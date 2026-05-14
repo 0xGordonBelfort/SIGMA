@@ -1,0 +1,227 @@
+// POST /api/prediction-markets/bet
+//
+// Records a binary stake against a single outcome and recomputes
+// both outcomes' currentPrice based on the new stake distribution.
+// Single Prisma transaction so the bet row, the per-outcome volume
+// + price updates, and the market's volume + betCount aggregates
+// land atomically (no half-applied bets on a mid-flight DB blip).
+//
+// Pricing model (v1 — stake-ratio AMM with virtual liquidity seed):
+//   new_price[i] = (real_volume[i] + L) / (total_real_volume + N*L)
+// where L is a per-outcome virtual seed and N is the outcome count.
+// L exists so the very first bet doesn't snap prices to 100/0 —
+// with L = 500 and a single $20 Yes bet on a fresh market, Yes
+// lands at ~51% rather than 100%. Clamped to [0.01, 0.99] to keep
+// both sides always payable. When the LMSR / CPMM upgrade ships,
+// only this route changes — the schema is stable.
+//
+// priceAtBet is FROZEN at the price the user saw when they clicked,
+// before the bet itself moves the curve. shares = stake / priceAtBet,
+// also frozen — payout math at resolution time becomes
+// `payout = shares * 1.0` for winners, `0` for losers.
+
+import { NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
+import { requireUser } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+
+const MIN_STAKE_USDC = 1;
+const MAX_STAKE_USDC = 10_000;
+const VIRTUAL_LIQUIDITY = 500; // Higher value = smoother price curve on small bets
+const PRICE_MIN = 0.01;
+const PRICE_MAX = 0.99;
+
+export async function POST(req: Request) {
+  let user;
+  try {
+    user = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+
+  let raw: unknown;
+  try {
+    raw = await req.json();
+  } catch {
+    return NextResponse.json({ error: "INVALID_JSON" }, { status: 400 });
+  }
+  const body = (raw ?? {}) as Record<string, unknown>;
+
+  // ── Validation ───────────────────────────────────────────────
+  const marketId =
+    typeof body.marketId === "string" ? body.marketId : "";
+  const outcomeId =
+    typeof body.outcomeId === "string" ? body.outcomeId : "";
+  const stakeRaw = body.stakeUsdc;
+  const stake =
+    typeof stakeRaw === "number"
+      ? stakeRaw
+      : typeof stakeRaw === "string"
+        ? Number(stakeRaw)
+        : NaN;
+
+  if (!marketId || !outcomeId) {
+    return NextResponse.json(
+      {
+        error: "VALIDATION",
+        message: "marketId and outcomeId are required.",
+      },
+      { status: 400 }
+    );
+  }
+  if (!Number.isFinite(stake)) {
+    return NextResponse.json(
+      { error: "VALIDATION", message: "stakeUsdc must be a number." },
+      { status: 400 }
+    );
+  }
+  if (stake < MIN_STAKE_USDC || stake > MAX_STAKE_USDC) {
+    return NextResponse.json(
+      {
+        error: "VALIDATION",
+        message: `Stake must be between $${MIN_STAKE_USDC} and $${MAX_STAKE_USDC}.`,
+      },
+      { status: 400 }
+    );
+  }
+
+  // ── Atomic bet placement ─────────────────────────────────────
+  try {
+    const result = await prisma.$transaction(async (tx) => {
+      const market = await tx.predictionMarket.findUnique({
+        where: { id: marketId },
+        include: { outcomes: true },
+      });
+      if (!market) return { kind: "error" as const, code: "MARKET_NOT_FOUND" };
+      if (market.status !== "OPEN")
+        return { kind: "error" as const, code: "MARKET_CLOSED" };
+      if (market.closesAt.getTime() <= Date.now())
+        return { kind: "error" as const, code: "MARKET_PAST_CLOSE" };
+
+      const chosen = market.outcomes.find((o) => o.id === outcomeId);
+      if (!chosen)
+        return { kind: "error" as const, code: "OUTCOME_NOT_FOUND" };
+
+      // Freeze the user-facing price BEFORE the bet moves the curve.
+      const priceAtBet = chosen.currentPrice;
+      const priceNum = Number(priceAtBet);
+      if (!Number.isFinite(priceNum) || priceNum <= 0) {
+        return { kind: "error" as const, code: "PRICE_INVALID" };
+      }
+      const shares = stake / priceNum;
+
+      // Compute the post-bet volumes (chosen +stake, others unchanged)
+      // and derive new prices from the stake-ratio AMM with the
+      // virtual-liquidity seed. Same formula for every outcome so
+      // binary AND future multi-outcome markets share one code path.
+      const newVolumes = market.outcomes.map((o) => ({
+        id: o.id,
+        volume:
+          Number(o.volumeUsdc) + (o.id === outcomeId ? stake : 0),
+      }));
+      const denom = newVolumes.reduce(
+        (sum, o) => sum + o.volume + VIRTUAL_LIQUIDITY,
+        0
+      );
+
+      // Update every outcome (chosen gets +stake on volume; both get
+      // the recomputed currentPrice). Sequential awaits inside the
+      // transaction so Prisma's interactive-tx serializability still
+      // holds — Promise.all would interleave SQL and break the
+      // transaction's row-locking guarantees on some drivers.
+      const updatedOutcomes = [];
+      for (const o of newVolumes) {
+        // Stake-ratio AMM with virtual-liquidity seed — picked
+        // deliberately for v1 because it's the simplest model that
+        // (a) gives sensible prices on the very first bet, (b)
+        // smoothly converges to the crowd's belief as real stake
+        // accumulates, and (c) has zero off-chain state to
+        // maintain. LMSR / CPMM are better long-term but require a
+        // bookkeeping layer (b parameter / virtual reserves) that
+        // isn't worth building before the trading surface has
+        // shipped. Replace this block — not the schema — when the
+        // upgrade lands.
+        const rawPrice = (o.volume + VIRTUAL_LIQUIDITY) / denom;
+        const clamped = Math.max(
+          PRICE_MIN,
+          Math.min(PRICE_MAX, rawPrice)
+        );
+        updatedOutcomes.push(
+          await tx.predictionOutcome.update({
+            where: { id: o.id },
+            data: {
+              volumeUsdc: new Prisma.Decimal(o.volume),
+              currentPrice: new Prisma.Decimal(clamped),
+            },
+          })
+        );
+      }
+
+      const bet = await tx.predictionBet.create({
+        data: {
+          marketId,
+          outcomeId,
+          userId: user.id,
+          stakeUsdc: new Prisma.Decimal(stake),
+          priceAtBet,
+          shares: new Prisma.Decimal(shares),
+          status: "OPEN",
+        },
+        select: { id: true },
+      });
+
+      const updatedMarket = await tx.predictionMarket.update({
+        where: { id: marketId },
+        data: {
+          volumeUsdc: { increment: new Prisma.Decimal(stake) },
+          betCount: { increment: 1 },
+        },
+        select: { volumeUsdc: true, betCount: true },
+      });
+
+      return {
+        kind: "ok" as const,
+        bet: {
+          id: bet.id,
+          stakeUsdc: stake,
+          priceAtBet: priceNum,
+          shares,
+        },
+        market: {
+          volumeUsdc: updatedMarket.volumeUsdc.toString(),
+          betCount: updatedMarket.betCount,
+          outcomes: updatedOutcomes.map((o) => ({
+            id: o.id,
+            label: o.label,
+            currentPrice: o.currentPrice.toString(),
+            volumeUsdc: o.volumeUsdc.toString(),
+          })),
+        },
+      };
+    });
+
+    if (result.kind === "error") {
+      const statusMap: Record<string, number> = {
+        MARKET_NOT_FOUND: 404,
+        MARKET_CLOSED: 409,
+        MARKET_PAST_CLOSE: 409,
+        OUTCOME_NOT_FOUND: 400,
+        PRICE_INVALID: 500,
+      };
+      return NextResponse.json(
+        { error: result.code },
+        { status: statusMap[result.code] ?? 500 }
+      );
+    }
+    return NextResponse.json({ ok: true, ...result });
+  } catch (err) {
+    console.error(
+      "[prediction-markets/bet] tx failed:",
+      err instanceof Error ? err.message : err
+    );
+    return NextResponse.json(
+      { error: "INTERNAL", message: "Failed to place bet." },
+      { status: 500 }
+    );
+  }
+}
