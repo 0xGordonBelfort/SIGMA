@@ -1263,6 +1263,14 @@ function MessageRow({
     : [];
   const isHostRole = message.role === "host";
   const isCohostRole = message.role === "cohost";
+  // Dedupe — when the sender is both a host AND a founder, the
+  // BadgeRow below already renders a gold VerifiedCheck for the
+  // founder badge (BadgeIcon.tsx renders a VerifiedCheck for any
+  // badge with goldCheck=true). Without this guard the row would
+  // show two identical gold shields side-by-side. Founder badge
+  // wins — it carries the same "verified" signal AND the org
+  // attribution tooltip.
+  const hasFounderGoldCheck = senderBadges.some((b) => b.goldCheck);
   return (
     <div className="relative flex items-start gap-2 pr-2 animate-max-message-in">
       <Avatar
@@ -1283,8 +1291,12 @@ function MessageRow({
               uses, just placed on a human row). Cohost gets the
               Σ Delta chip — green-on-black ring, capital Σ glyph
               in matrix-green. Speakers and listeners get no
-              badge. */}
-          {isHostRole && (
+              badge.
+              Suppressed when the sender already has a founder
+              goldCheck badge — the BadgeRow below renders the
+              same gold shield and we don't want two side by
+              side. */}
+          {isHostRole && !hasFounderGoldCheck && (
             <VerifiedCheck size={16} title="Host" />
           )}
           {isCohostRole && (
