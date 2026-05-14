@@ -743,7 +743,7 @@ export function MaxStageChatDrawer({
                   "brightness(1.25) saturate(2.4) contrast(1.25)",
               }}
             >
-              <MaxOrb size={28} glow breathing />
+              <MaxOrb size={40} glow breathing />
             </span>
             <div className="flex-1 min-w-0">
               <div className="text-[13px] font-extrabold text-white leading-none">
