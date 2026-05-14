@@ -167,6 +167,13 @@ interface AudioSpaceLayoutProps {
    *  need to know about its state so it can tell MobileLiveLayout
    *  to hide the in-room action bar while the drawer is up. */
   stageChatOpen?: boolean;
+  /** True when the listener-side MaxCoPilotDrawer is open at the
+   *  parent level. Forwarded to MobileLiveLayout so the live chat
+   *  drawer (z-200) is unmounted while the co-pilot drawer (z-30)
+   *  is up — without this, the chat drawer obscures the co-pilot.
+   *  Action-bar visibility is unaffected on purpose; the co-pilot
+   *  drawer is designed to coexist with the action bar. */
+  coPilotDrawerOpen?: boolean;
   /** Bridge for the MaxCoPilotDrawer's "Pin response" action.
    *  AudioSpaceLayout owns the pinned-state and broadcaster wires,
    *  but the drawer lives one level up at StreamRoom. On mount,
@@ -251,6 +258,7 @@ export function AudioSpaceLayout({
   coPilotContext: initialCoPilotContext = null,
   onOpenMaxCoPilotChat,
   stageChatOpen,
+  coPilotDrawerOpen,
   registerPinMaxResponseHandler,
 }: AudioSpaceLayoutProps) {
   const room = useRoomContext();
@@ -1780,6 +1788,7 @@ export function AudioSpaceLayout({
             }
             loreDrawerOpen={maxLoreModalOpen}
             stageChatOpen={stageChatOpen}
+            coPilotDrawerOpen={coPilotDrawerOpen}
             maxIsSpeaking={maxIsSpeaking}
             coPilotContext={coPilotContextState || null}
             onOpenMaxCoPilotChat={onOpenMaxCoPilotChat}
@@ -1991,6 +2000,7 @@ export function AudioSpaceLayout({
             }
             loreDrawerOpen={maxLoreModalOpen}
             stageChatOpen={stageChatOpen}
+            coPilotDrawerOpen={coPilotDrawerOpen}
             maxIsSpeaking={maxIsSpeaking}
             coPilotContext={coPilotContextState || null}
             onOpenMaxCoPilotChat={onOpenMaxCoPilotChat}
@@ -2427,6 +2437,7 @@ export function AudioSpaceLayout({
           }
           loreDrawerOpen={maxLoreModalOpen}
           stageChatOpen={stageChatOpen}
+          coPilotDrawerOpen={coPilotDrawerOpen}
           maxIsSpeaking={maxIsSpeaking}
           coPilotContext={coPilotContextState || null}
           onOpenMaxCoPilotChat={onOpenMaxCoPilotChat}

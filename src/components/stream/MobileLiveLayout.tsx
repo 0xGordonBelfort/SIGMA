@@ -321,6 +321,14 @@ export interface MobileLiveLayoutProps {
    *  composer + mic + minimize controls are the only footer the
    *  user should see, not the action bar peeking out below. */
   stageChatOpen?: boolean;
+  /** True while the listener-side private MaxCoPilotDrawer is open.
+   *  Used to unmount the live ChatDrawer subtree so the co-pilot
+   *  (z-30) is not obscured by the chat drawer (z-200), and to
+   *  close peer drawers (host-info, super-chat) for the same
+   *  one-bottom-sheet-at-a-time policy that already governs the
+   *  host path. Action-bar visibility is unaffected — the co-pilot
+   *  drawer is designed to coexist with the action bar. */
+  coPilotDrawerOpen?: boolean;
   /** Tap handler for the Max co-host tile — opens the in-room Max AI
    *  chat overlay. Owned by the parent (DesktopLiveRoomModal /
    *  /streams/[id] page) so the same callback can flip whatever
@@ -694,26 +702,36 @@ export function MobileLiveLayout(props: MobileLiveLayoutProps) {
   const [superChatOpen, setSuperChatOpen] = useState(false);
 
   // Peer-drawer coordination — only one bottom-sheet can be open
-  // at a time. The lore drawer and the shared MaxStageChatDrawer
-  // both live above MobileLiveLayout (lore at AudioSpaceLayout,
-  // stage chat at StreamRoom), so neither can reach in and close
+  // at a time. The lore drawer, the shared MaxStageChatDrawer, and
+  // the listener-side MaxCoPilotDrawer all live above
+  // MobileLiveLayout (lore at AudioSpaceLayout, the two Max
+  // drawers at StreamRoom), so none of them can reach in and close
   // the chat / host-info / super-chat drawers directly; instead
   // each signals its open state via a prop (`loreDrawerOpen` /
-  // `stageChatOpen`), and we react here by closing any peer
-  // drawers that share the same bottom-sheet slot. The reverse
-  // direction (chat opens → lore/stage-chat closes) doesn't need
-  // a hook here because the action bar (the only entry point to
-  // the chat drawer mid-stream) is already hidden when either
-  // `loreDrawerOpen` or `stageChatOpen` is true, so the chat
-  // drawer physically can't be opened from the UI while one of
-  // those drawers is up.
+  // `stageChatOpen` / `coPilotDrawerOpen`), and we react here by
+  // closing any peer drawers that share the same bottom-sheet
+  // slot. The reverse direction (chat opens → lore / stage-chat /
+  // co-pilot closes) doesn't need a hook here because the action
+  // bar is hidden whenever loreDrawerOpen or stageChatOpen is true
+  // (so chat physically can't be opened from there), and on the
+  // listener path the co-pilot's own backdrop captures taps
+  // outside the drawer before the action bar's chat button can
+  // fire.
   useEffect(() => {
-    if (props.loreDrawerOpen || props.stageChatOpen) {
+    if (
+      props.loreDrawerOpen ||
+      props.stageChatOpen ||
+      props.coPilotDrawerOpen
+    ) {
       setChatOpen(false);
       setHostInfoOpen(false);
       setSuperChatOpen(false);
     }
-  }, [props.loreDrawerOpen, props.stageChatOpen]);
+  }, [
+    props.loreDrawerOpen,
+    props.stageChatOpen,
+    props.coPilotDrawerOpen,
+  ]);
   // Clip-recording flow — three-phase state machine driven from the
   // emoji popover's "Create Clip" item:
   //   "idle"      — nothing to render; default state.
@@ -1999,15 +2017,20 @@ export function MobileLiveLayout(props: MobileLiveLayoutProps) {
           Hidden entirely in full-screen mode — full-screen is pure
           video with only a Minimize button visible.
           Also unmounted entirely while the shared MaxStageChatDrawer
-          is up (stage chat is a higher-priority bottom sheet that
-          fully owns the screen — the prior soft-close via
-          `setChatOpen(false)` left the ChatDrawer panel mounted and
-          in some cases the off-screen transform didn't fully hide it,
-          so we now drop the whole subtree from the DOM until the
-          stage chat closes). The peer-drawer useEffect above still
-          flips `chatOpen` to false so that when ChatDrawer remounts
-          after the stage chat closes, it reads as closed. */}
-      {!props.isFullScreen && !props.stageChatOpen && (
+          (host path) or the private MaxCoPilotDrawer (listener path)
+          is up — each is a higher-priority bottom sheet that should
+          fully own the screen. For the stage chat, the prior soft-
+          close via `setChatOpen(false)` left the ChatDrawer panel
+          mounted and in some cases the off-screen transform didn't
+          fully hide it. For the co-pilot, the chat drawer's z-200
+          would otherwise obscure the co-pilot's z-30 panel entirely.
+          Unmounting via the render guard fixes both cases. The
+          peer-drawer useEffect above still flips `chatOpen` to false
+          so that when ChatDrawer remounts after the Max drawer
+          closes, it reads as closed. */}
+      {!props.isFullScreen &&
+        !props.stageChatOpen &&
+        !props.coPilotDrawerOpen && (
       <ChatDrawer
         open={chatOpen}
         onClose={() => {

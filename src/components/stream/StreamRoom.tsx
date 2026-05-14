@@ -226,6 +226,14 @@ export function StreamRoom({
           // drawer's own composer + mic + minimize controls are
           // the only footer the user sees.
           stageChatOpen={isHost && maxChatOpen}
+          // True only when the listener-side private MaxCoPilotDrawer
+          // is up. Distinct from `stageChatOpen` because the co-pilot
+          // drawer is supposed to keep the action bar visible — only
+          // the live chat / host-info / super-chat peer drawers need
+          // to coordinate. Downstream MobileLiveLayout unmounts the
+          // ChatDrawer subtree while this is true so the co-pilot
+          // (z-30) isn't obscured by the live chat (z-200).
+          coPilotDrawerOpen={!isHost && maxChatOpen}
           // AudioSpaceLayout registers its pin handler here on
           // mount. Receives null on unmount so a stale handler
           // can't be invoked by the drawer.
