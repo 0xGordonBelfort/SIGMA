@@ -1,0 +1,149 @@
+// Toggle / set a reaction on a post.
+//
+// POST  { emoji?: string } → upsert a Like row with that emoji (or ❤️
+//                            by default). Re-POSTing with a new emoji
+//                            swaps the existing row's emoji in place
+//                            (one reaction per user per post).
+// DELETE                   → clear the row.
+//
+// Points: any reaction = 1 like. The points engine still counts rows in
+// the Like table without caring which emoji is set, so swapping a heart
+// for a thumbs-down doesn't double-count.
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import { requireUser } from "@/lib/auth";
+import { createNotification } from "@/lib/notifications";
+
+// 9-emoji whitelist — same set the long-press picker shows on mobile.
+// Anything outside this list falls back to ❤️ so a malformed client
+// can't poison the row with arbitrary text.
+const ALLOWED_EMOJIS = [
+  "❤️",
+  "😂",
+  "😢",
+  "😡",
+  "💀",
+  "👍",
+  "👎",
+  "👏",
+  "⭕",
+] as const;
+type ReactionEmoji = (typeof ALLOWED_EMOJIS)[number];
+
+const PostSchema = z.object({
+  emoji: z.string().optional(),
+});
+
+function normalizeEmoji(raw: string | undefined): ReactionEmoji {
+  if (!raw) return "❤️";
+  const trimmed = raw.trim();
+  return (ALLOWED_EMOJIS as readonly string[]).includes(trimmed)
+    ? (trimmed as ReactionEmoji)
+    : "❤️";
+}
+
+/**
+ * Aggregate count of every emoji used on a given post. Returned with
+ * each toggle so the client can refresh the chip row without an extra
+ * round-trip. Defensive against missing `emoji` column on Prisma
+ * client (pre-`prisma generate`) — falls back to `count`.
+ */
+async function readBreakdown(postId: string) {
+  try {
+    const grouped = (await (prisma as any).like.groupBy?.({
+      by: ["emoji"],
+      where: { postId },
+      _count: { _all: true },
+    })) as { emoji: string; _count: { _all: number } }[] | undefined;
+    if (Array.isArray(grouped)) {
+      return grouped
+        .map((g) => ({ emoji: g.emoji, count: g._count._all }))
+        .sort((a, b) => b.count - a.count);
+    }
+  } catch {
+    /* fall through */
+  }
+  return null;
+}
+
+export async function POST(
+  req: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  let me;
+  try {
+    me = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+  const { id } = await params;
+
+  // Body is optional — a plain POST with no body lights a heart.
+  let parsed: { emoji?: string } = {};
+  try {
+    parsed = PostSchema.parse(await req.json());
+  } catch {
+    /* empty body — defaults to heart */
+  }
+  const emoji = normalizeEmoji(parsed.emoji);
+
+  // Detect first-time-like so we only notify once per (liker, post)
+  // pair, regardless of how many times they swap emoji.
+  const existing = await prisma.like.findUnique({
+    where: { userId_postId: { userId: me.id, postId: id } },
+  });
+  await prisma.like.upsert({
+    where: { userId_postId: { userId: me.id, postId: id } },
+    update: { emoji } as any,
+    create: { userId: me.id, postId: id, emoji } as any,
+  });
+  const count = await prisma.like.count({ where: { postId: id } });
+  const breakdown = await readBreakdown(id);
+  if (!existing) {
+    const post = await prisma.post.findUnique({
+      where: { id },
+      select: { authorId: true },
+    });
+    if (post) {
+      createNotification({
+        recipientId: post.authorId,
+        actorId: me.id,
+        type: "LIKE",
+        postId: id,
+      }).catch(() => {});
+    }
+  }
+  return NextResponse.json({
+    ok: true,
+    liked: true,
+    emoji,
+    count,
+    breakdown,
+  });
+}
+
+export async function DELETE(
+  _: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  let me;
+  try {
+    me = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+  const { id } = await params;
+  await prisma.like
+    .delete({ where: { userId_postId: { userId: me.id, postId: id } } })
+    .catch(() => {});
+  const count = await prisma.like.count({ where: { postId: id } });
+  const breakdown = await readBreakdown(id);
+  return NextResponse.json({
+    ok: true,
+    liked: false,
+    emoji: null,
+    count,
+    breakdown,
+  });
+}

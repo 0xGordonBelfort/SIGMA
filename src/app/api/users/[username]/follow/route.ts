@@ -1,0 +1,137 @@
+// Follow / unfollow a user by username + per-follow notification preference.
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import { requireUser } from "@/lib/auth";
+import { createNotification } from "@/lib/notifications";
+
+async function resolveTarget(username: string) {
+  return prisma.user.findUnique({
+    where: { username: username.toLowerCase() },
+    select: { id: true },
+  });
+}
+
+export async function POST(
+  _: Request,
+  { params }: { params: Promise<{ username: string }> }
+) {
+  let me;
+  try {
+    me = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+
+  const { username } = await params;
+  const target = await resolveTarget(username);
+  if (!target) return NextResponse.json({ error: "USER_NOT_FOUND" }, { status: 404 });
+  if (target.id === me.id)
+    return NextResponse.json({ error: "Cannot follow yourself" }, { status: 400 });
+
+  // Detect first-time-follow so we only fire NEW_FOLLOWER once.
+  const existing = await prisma.follow.findUnique({
+    where: {
+      followerId_followingId: { followerId: me.id, followingId: target.id },
+    },
+  });
+
+  // Private profiles reject new follow rows. Existing followers pass
+  // through unchanged (we don't yank historical follows when the toggle
+  // flips on). The Prisma client may not yet know about `isPrivate` if
+  // generate is pending, so we read it through `as any` defensively.
+  if (!existing) {
+    const privacy = (await prisma.user.findUnique({
+      where: { id: target.id },
+      select: { isPrivate: true } as any,
+    })) as { isPrivate?: boolean } | null;
+    if (privacy?.isPrivate) {
+      return NextResponse.json(
+        { error: "PROFILE_PRIVATE" },
+        { status: 403 }
+      );
+    }
+  }
+  const follow = await prisma.follow.upsert({
+    where: {
+      followerId_followingId: { followerId: me.id, followingId: target.id },
+    },
+    update: {},
+    create: { followerId: me.id, followingId: target.id },
+  });
+
+  if (!existing) {
+    createNotification({
+      recipientId: target.id,
+      actorId: me.id,
+      type: "NEW_FOLLOWER",
+    }).catch(() => {});
+  }
+
+  return NextResponse.json({
+    ok: true,
+    following: true,
+    notifyOn: follow.notifyOn,
+  });
+}
+
+export async function DELETE(
+  _: Request,
+  { params }: { params: Promise<{ username: string }> }
+) {
+  let me;
+  try {
+    me = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+
+  const { username } = await params;
+  const target = await resolveTarget(username);
+  if (!target) return NextResponse.json({ error: "USER_NOT_FOUND" }, { status: 404 });
+
+  await prisma.follow
+    .delete({
+      where: {
+        followerId_followingId: { followerId: me.id, followingId: target.id },
+      },
+    })
+    .catch(() => {});
+
+  return NextResponse.json({ ok: true, following: false });
+}
+
+const PatchSchema = z.object({
+  notifyOn: z.enum(["NONE", "POSTS", "POSTS_AND_REPLIES"]),
+});
+
+/** Update notification preference for an existing follow */
+export async function PATCH(
+  req: Request,
+  { params }: { params: Promise<{ username: string }> }
+) {
+  let me;
+  try {
+    me = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+  const { username } = await params;
+  const target = await resolveTarget(username);
+  if (!target)
+    return NextResponse.json({ error: "USER_NOT_FOUND" }, { status: 404 });
+
+  const { notifyOn } = PatchSchema.parse(await req.json());
+  const updated = await prisma.follow
+    .update({
+      where: {
+        followerId_followingId: { followerId: me.id, followingId: target.id },
+      },
+      data: { notifyOn },
+    })
+    .catch(() => null);
+  if (!updated)
+    return NextResponse.json({ error: "NOT_FOLLOWING" }, { status: 404 });
+
+  return NextResponse.json({ ok: true, notifyOn: updated.notifyOn });
+}

@@ -1,0 +1,84 @@
+// Respond to a co-host invitation: accept or decline.
+// On accept, creates a StreamHost row (if a slot is available) and broadcasts
+// to all participants in the stream so the host panel can refresh.
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import { requireUser } from "@/lib/auth";
+import { supabaseAdmin } from "@/lib/supabase/server";
+
+const Schema = z.object({
+  action: z.enum(["accept", "decline"]),
+});
+
+export async function POST(
+  req: Request,
+  { params }: { params: Promise<{ id: string; inviteId: string }> }
+) {
+  let me;
+  try {
+    me = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+
+  const { id, inviteId } = await params;
+  const { action } = Schema.parse(await req.json());
+
+  const invite = await prisma.coHostInvite.findUnique({
+    where: { id: inviteId },
+    include: { stream: { include: { hosts: true } } },
+  });
+  if (!invite) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  if (invite.streamId !== id)
+    return NextResponse.json({ error: "BAD_REQUEST" }, { status: 400 });
+  if (invite.invitedUserId !== me.id)
+    return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
+  if (invite.status !== "PENDING")
+    return NextResponse.json({ error: "ALREADY_RESPONDED" }, { status: 400 });
+
+  if (action === "decline") {
+    await prisma.coHostInvite.update({
+      where: { id: inviteId },
+      data: { status: "DECLINED", respondedAt: new Date() },
+    });
+    return NextResponse.json({ ok: true, accepted: false });
+  }
+
+  // Accept path: ensure capacity, then add host
+  const hosts = invite.stream.hosts;
+  if (hosts.length >= 4) {
+    await prisma.coHostInvite.update({
+      where: { id: inviteId },
+      data: { status: "EXPIRED", respondedAt: new Date() },
+    });
+    return NextResponse.json({ error: "MAX_HOSTS_REACHED" }, { status: 400 });
+  }
+
+  // Find first empty slot 0..3
+  const taken = new Set(hosts.map((h) => h.slot));
+  let slot = 0;
+  while (slot < 4 && taken.has(slot)) slot += 1;
+
+  await prisma.$transaction([
+    prisma.streamHost.create({
+      data: { streamId: id, userId: me.id, slot },
+    }),
+    prisma.coHostInvite.update({
+      where: { id: inviteId },
+      data: { status: "ACCEPTED", respondedAt: new Date() },
+    }),
+  ]);
+
+  // Notify the room so all clients refresh their host list
+  await supabaseAdmin
+    .channel(`stream:${id}:hosts`)
+    .send({
+      type: "broadcast",
+      event: "host_added",
+      payload: { userId: me.id },
+    })
+    .catch(() => {});
+
+  return NextResponse.json({ ok: true, accepted: true });
+}

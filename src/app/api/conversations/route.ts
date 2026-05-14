@@ -1,0 +1,103 @@
+// List the current user's conversations + create (or fetch existing) 1:1
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import { requireUser } from "@/lib/auth";
+import { getBadgesForUsers } from "@/lib/badges";
+
+function pairKey(a: string, b: string) {
+  return [a, b].sort().join(":");
+}
+
+export async function GET() {
+  let user;
+  try {
+    user = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+
+  const convos = await prisma.conversation.findMany({
+    where: { participants: { some: { userId: user.id } } },
+    orderBy: { updatedAt: "desc" },
+    take: 50,
+    include: {
+      participants: {
+        include: {
+          user: {
+            select: { id: true, username: true, displayName: true, avatarUrl: true },
+          },
+        },
+      },
+      messages: { orderBy: { createdAt: "desc" }, take: 1 },
+    },
+  });
+
+  // Collect "other" user ids to fetch their badges in one batch
+  const otherIds = convos
+    .map((c) => c.participants.find((p) => p.userId !== user.id)?.userId)
+    .filter((x): x is string => !!x);
+  const badgeMap = await getBadgesForUsers(otherIds);
+
+  const shaped = convos.map((c) => {
+    const other = c.participants.find((p) => p.userId !== user.id)?.user;
+    const last = c.messages[0];
+    const myParticipant = c.participants.find((p) => p.userId === user.id);
+    const unread =
+      last && myParticipant?.lastReadAt
+        ? last.createdAt > myParticipant.lastReadAt
+        : !!last && !myParticipant?.lastReadAt;
+    return {
+      id: c.id,
+      other: other
+        ? { ...other, badges: badgeMap.get(other.id) ?? [] }
+        : null,
+      lastMessage: last
+        ? {
+            body: last.body,
+            createdAt: last.createdAt.toISOString(),
+            fromMe: last.senderId === user.id,
+          }
+        : null,
+      updatedAt: c.updatedAt.toISOString(),
+      unread,
+    };
+  });
+
+  return NextResponse.json({ conversations: shaped });
+}
+
+const CreateSchema = z.object({
+  userId: z.string().min(1),
+});
+
+export async function POST(req: Request) {
+  let user;
+  try {
+    user = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+
+  const { userId } = CreateSchema.parse(await req.json());
+  if (userId === user.id) {
+    return NextResponse.json({ error: "Cannot DM yourself" }, { status: 400 });
+  }
+
+  const other = await prisma.user.findUnique({ where: { id: userId } });
+  if (!other) return NextResponse.json({ error: "USER_NOT_FOUND" }, { status: 404 });
+
+  const key = pairKey(user.id, other.id);
+  const conv = await prisma.conversation.upsert({
+    where: { pairKey: key },
+    update: {},
+    create: {
+      pairKey: key,
+      participants: {
+        create: [{ userId: user.id }, { userId: other.id }],
+      },
+    },
+  });
+
+  return NextResponse.json({ conversation: { id: conv.id } });
+}

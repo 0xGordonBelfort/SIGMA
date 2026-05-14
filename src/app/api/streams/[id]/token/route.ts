@@ -1,0 +1,166 @@
+// Mint a LiveKit access token for the current user.
+// In hybrid mode, this proxies to the standalone Express realtime server,
+// which is the canonical token issuer. Falls back to local issuance if
+// NEXT_PUBLIC_REALTIME_SERVER_URL is unset.
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { requireUser } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { createLiveKitToken } from "@/lib/livekit";
+import { walletHoldsSplMint } from "@/lib/solana";
+
+const Schema = z.object({
+  asHost: z.boolean().default(false),
+});
+
+export async function POST(
+  req: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  let user;
+  try {
+    user = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+
+  const { id } = await params;
+  const { asHost } = Schema.parse(await req.json());
+
+  const stream = await prisma.stream.findUnique({
+    where: { id },
+    include: { hosts: true },
+  });
+  if (!stream) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+
+  const verifiedHost =
+    stream.creatorId === user.id ||
+    stream.hosts.some((h) => h.userId === user.id);
+
+  // Privacy gate — for private spaces, only verified hosts and listeners
+  // with an APPROVED access request get a token. Everyone else gets a 403
+  // with a clear code so the client can render the "Request access" UI.
+  if ((stream as any).requestAccessRequired && !verifiedHost) {
+    const approved = await prisma.speakRequest.findFirst({
+      where: {
+        streamId: stream.id,
+        userId: user.id,
+        kind: "SPEAK", // reused as ACCESS until a dedicated kind is added
+        status: "APPROVED",
+      },
+    });
+    if (!approved) {
+      return NextResponse.json(
+        { error: "ACCESS_REQUEST_REQUIRED" },
+        { status: 403 }
+      );
+    }
+  }
+
+  // Token gate — when set, the viewer's saved Solana wallet must hold ≥ 1
+  // of the configured mint. Hosts skip this check. Currently only the
+  // SOLANA_NFT chain is wired; ERC20 returns NOT_IMPLEMENTED so we don't
+  // silently let anyone in.
+  if ((stream as any).tokenGateEnabled && !verifiedHost) {
+    const chain = (stream as any).tokenGateChain as string | null;
+    const mint = (stream as any).tokenGateMint as string | null;
+    if (!mint) {
+      return NextResponse.json(
+        { error: "TOKEN_GATE_MISCONFIGURED" },
+        { status: 500 }
+      );
+    }
+    // SOLANA_NFT — any positive balance grants entry.
+    // SOLANA_SPL — must hold at least `tokenGateMinAmount` of the mint
+    //              (defaults to 1 if creator forgot to set it).
+    if (chain === "SOLANA_NFT" || chain === "SOLANA_SPL") {
+      if (!user.walletAddress) {
+        return NextResponse.json(
+          { error: "TOKEN_GATE_NO_WALLET" },
+          { status: 403 }
+        );
+      }
+      const minAmount =
+        chain === "SOLANA_SPL"
+          ? Number((stream as any).tokenGateMinAmount) || 1
+          : 1;
+      const holds = await walletHoldsSplMint({
+        walletAddress: user.walletAddress,
+        mintAddress: mint,
+        minAmount,
+      });
+      if (!holds) {
+        return NextResponse.json(
+          { error: "TOKEN_GATE_FAILED", mint, minAmount, chain },
+          { status: 403 }
+        );
+      }
+    } else if (
+      chain === "BTC_INSCRIPTION" ||
+      chain === "DOGE_INSCRIPTION" ||
+      chain === "ERC20"
+    ) {
+      // Coming-soon placeholders — refuse cleanly so we never silently
+      // grant access while the on-chain check isn't wired.
+      return NextResponse.json(
+        { error: "TOKEN_GATE_NOT_IMPLEMENTED", chain },
+        { status: 501 }
+      );
+    } else {
+      return NextResponse.json(
+        { error: "TOKEN_GATE_UNKNOWN_CHAIN", chain },
+        { status: 500 }
+      );
+    }
+  }
+
+  // Token: hosts publish, viewers only subscribe
+  const allowPublish = asHost && verifiedHost;
+
+  // User metadata visible to all participants — avatar + displayName for rich UI
+  const metadata = JSON.stringify({
+    userId: user.id,
+    avatarUrl: user.avatarUrl ?? null,
+    displayName: user.displayName ?? null,
+    isCreator: stream.creatorId === user.id,
+  });
+
+  // Optionally proxy to Express server
+  const realtimeServer = process.env.NEXT_PUBLIC_REALTIME_SERVER_URL;
+  if (realtimeServer) {
+    try {
+      const r = await fetch(`${realtimeServer}/livekit/token`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-internal-key": process.env.SUPABASE_SERVICE_ROLE_KEY ?? "",
+        },
+        body: JSON.stringify({
+          identity: user.username,
+          name: user.displayName ?? user.username,
+          roomName: stream.roomName,
+          canPublish: allowPublish,
+          metadata,
+        }),
+      });
+      if (r.ok) {
+        const json = await r.json();
+        return NextResponse.json({ token: json.token });
+      }
+    } catch {
+      // Fall through to local issuance
+    }
+  }
+
+  const token = await createLiveKitToken({
+    identity: user.username,
+    name: user.displayName ?? user.username,
+    roomName: stream.roomName,
+    canPublish: allowPublish,
+    canSubscribe: true,
+    canPublishData: true,
+    metadata,
+  });
+
+  return NextResponse.json({ token });
+}

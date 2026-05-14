@@ -1,0 +1,117 @@
+// All streams hosted by this user — chronological with status badges.
+import { notFound } from "next/navigation";
+import Link from "next/link";
+import { ArrowLeft, Radio } from "lucide-react";
+import { prisma } from "@/lib/prisma";
+import { Card } from "@/components/ui/Card";
+import { Avatar } from "@/components/ui/Avatar";
+import { formatRelative } from "@/lib/utils";
+import { cn } from "@/lib/utils";
+
+export const dynamic = "force-dynamic";
+
+export default async function ProfileStreamsPage({
+  params,
+}: {
+  params: Promise<{ username: string }>;
+}) {
+  const { username } = await params;
+  const user = await prisma.user.findUnique({
+    where: { username },
+    include: {
+      ownedStreams: {
+        orderBy: { createdAt: "desc" },
+        include: {
+          hosts: {
+            include: {
+              user: {
+                select: { id: true, username: true, avatarUrl: true },
+              },
+            },
+          },
+        },
+      },
+    },
+  });
+  if (!user) notFound();
+
+  return (
+    <div className="-mx-4">
+      <header className="px-3 h-14 border-b border-ink-600 flex items-center gap-3 sticky top-0 bg-black/90 backdrop-blur z-10">
+        <Link
+          href={`/profile/${username}`}
+          className="h-9 w-9 rounded-full hover:bg-ink-700 inline-flex items-center justify-center"
+          aria-label="Back"
+        >
+          <ArrowLeft size={18} />
+        </Link>
+        <div>
+          <h1 className="font-bold leading-tight">Streams</h1>
+          <div className="text-xs text-ink-400">@{username}</div>
+        </div>
+      </header>
+
+      {user.ownedStreams.length === 0 ? (
+        <div className="px-6 py-16 text-center text-ink-400">
+          <Radio size={28} className="mx-auto mb-3" />
+          <p className="font-semibold text-white mb-1">No streams yet</p>
+          <p className="text-sm">@{username} hasn't gone live.</p>
+        </div>
+      ) : (
+        <div className="space-y-2 p-4">
+          {user.ownedStreams.map((s) => (
+            <Link key={s.id} href={`/streams/${s.id}`}>
+              <Card className="p-4 hover:bg-ink-700/40 transition">
+                <div className="flex items-center gap-2 mb-2">
+                  <span
+                    className={cn(
+                      "px-2 py-0.5 rounded-full text-[10px] uppercase font-bold border",
+                      s.status === "LIVE" &&
+                        "border-green-400 text-green-400 bg-transparent",
+                      s.status === "SCHEDULED" &&
+                        "bg-ink-700 text-white border-ink-400",
+                      s.status === "ENDED" &&
+                        "bg-ink-800 text-ink-300 border-ink-600"
+                    )}
+                    style={
+                      s.status === "LIVE"
+                        ? {
+                            textShadow: "0 0 6px rgba(74, 222, 128, 0.8)",
+                            boxShadow: "0 0 6px rgba(74, 222, 128, 0.45)",
+                          }
+                        : undefined
+                    }
+                  >
+                    {s.status}
+                  </span>
+                  <span className="text-[11px] uppercase text-ink-400 font-semibold">
+                    {s.mode.toLowerCase()}
+                  </span>
+                  <span className="ml-auto text-xs text-ink-400">
+                    {s.startedAt
+                      ? formatRelative(s.startedAt)
+                      : s.scheduledFor
+                        ? new Date(s.scheduledFor).toLocaleString()
+                        : "—"}
+                  </span>
+                </div>
+                <h3 className="font-semibold mb-2">{s.title}</h3>
+                <div className="flex -space-x-2">
+                  {s.hosts.slice(0, 4).map((h) => (
+                    <Avatar
+                      key={h.id}
+                      src={h.user.avatarUrl}
+                      alt={h.user.username}
+                      size={24}
+                      className="ring-2 ring-black"
+                    />
+                  ))}
+                </div>
+              </Card>
+            </Link>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

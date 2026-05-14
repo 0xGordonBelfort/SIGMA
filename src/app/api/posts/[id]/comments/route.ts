@@ -1,0 +1,112 @@
+// List + create comments on a post. Comments are modeled as Posts with parentPostId set.
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import { requireUser } from "@/lib/auth";
+import { createNotification } from "@/lib/notifications";
+
+export async function GET(
+  _: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  const { id } = await params;
+  const comments = await prisma.post.findMany({
+    where: { parentPostId: id },
+    orderBy: { createdAt: "asc" },
+    include: {
+      author: {
+        select: {
+          id: true,
+          username: true,
+          displayName: true,
+          avatarUrl: true,
+        },
+      },
+    },
+    take: 100,
+  });
+  return NextResponse.json({ comments });
+}
+
+const PostSchema = z.object({ body: z.string().min(1).max(500) });
+
+export async function POST(
+  req: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  let me;
+  try {
+    me = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+  const { id } = await params;
+  const { body } = PostSchema.parse(await req.json());
+
+  // Enforce the parent post's replyAudience setting before creating the
+  // reply. Authors can always reply to themselves regardless of the gate.
+  const parent = await prisma.post.findUnique({
+    where: { id },
+    select: { authorId: true, replyAudience: true },
+  });
+  if (!parent) {
+    return NextResponse.json({ error: "PARENT_NOT_FOUND" }, { status: 404 });
+  }
+  if (parent.authorId !== me.id) {
+    if (parent.replyAudience === "FOLLOWERS") {
+      // Viewer must be followed by the post's author for "people you follow"
+      // (the author follows them).
+      const allowed = await prisma.follow.findUnique({
+        where: {
+          followerId_followingId: {
+            followerId: parent.authorId,
+            followingId: me.id,
+          },
+        },
+        select: { followerId: true },
+      });
+      if (!allowed) {
+        return NextResponse.json(
+          { error: "REPLIES_RESTRICTED_TO_FOLLOWS" },
+          { status: 403 }
+        );
+      }
+    } else if (parent.replyAudience === "MENTIONED") {
+      // Mention parsing isn't wired yet — until then, "Only mentioned"
+      // means only the author can reply.
+      return NextResponse.json(
+        { error: "REPLIES_RESTRICTED_TO_MENTIONED" },
+        { status: 403 }
+      );
+    }
+  }
+
+  const comment = await prisma.post.create({
+    data: {
+      authorId: me.id,
+      body,
+      type: "TEXT",
+      parentPostId: id,
+    },
+    include: {
+      author: {
+        select: {
+          id: true,
+          username: true,
+          displayName: true,
+          avatarUrl: true,
+        },
+      },
+    },
+  });
+
+  // Notify the parent post's author that someone replied to them.
+  createNotification({
+    recipientId: parent.authorId,
+    actorId: me.id,
+    type: "REPLY",
+    postId: comment.id,
+  }).catch(() => {});
+
+  return NextResponse.json({ comment });
+}

@@ -1,0 +1,32 @@
+import Link from "next/link";
+import { ArrowLeft } from "lucide-react";
+import { UserList } from "@/components/users/UserList";
+
+export default async function FollowingPage({
+  params,
+}: {
+  params: Promise<{ username: string }>;
+}) {
+  const { username } = await params;
+  return (
+    <div className="-mx-4">
+      <header className="px-3 h-14 border-b border-ink-600 flex items-center gap-3 sticky top-0 bg-black/90 backdrop-blur z-10">
+        <Link
+          href={`/profile/${username}`}
+          className="h-9 w-9 rounded-full hover:bg-ink-700 inline-flex items-center justify-center"
+          aria-label="Back"
+        >
+          <ArrowLeft size={18} />
+        </Link>
+        <div>
+          <h1 className="font-bold leading-tight">Following</h1>
+          <div className="text-xs text-ink-400">@{username}</div>
+        </div>
+      </header>
+      <UserList
+        endpoint={`/api/users/${username}/following`}
+        emptyText="Not following anyone yet."
+      />
+    </div>
+  );
+}

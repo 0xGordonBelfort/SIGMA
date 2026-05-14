@@ -1,0 +1,17 @@
+node_modules/
+.next/
+.vercel/
+out/
+dist/
+.env
+.env.local
+.env.*.local
+*.log
+.DS_Store
+.idea/
+.vscode/
+prisma/migrations/dev.db*
+coverage/
+server/dist/
+tsconfig.tsbuildinfo
+.claude/settings.local.json

@@ -1,0 +1,500 @@
+"use client";
+
+// Full-height left-edge drawer for mobile (≤lg breakpoint). Opens when
+// the Sigma logo in the mobile top bar is tapped and mirrors the
+// desktop LeftSidebar's nav exactly:
+//
+//   For You · Notifications · Profile · Live · Communities ·
+//   Bookmarks · Organizations · Creator Studio · Direct Messages ·
+//   Points Parlor · Merch Store · 🚀 Pump Max · DEX · Prediction Markets ·
+//   (Dashboard if admin) · Settings · Connect Wallet ·
+//   <bottom-left identity tile>
+//
+// (Clips lives as a top-level feed tab in the mobile header, so it
+// intentionally doesn't appear in this drawer — would otherwise be
+// duplicate.)
+//
+// Responsiveness: the drawer is built as a strict three-section flex
+// column anchored at `100dvh` (with `100vh` fallback) so it always
+// fills the visible viewport on every iPhone (SE 568pt → 17 Pro Max
+// 932pt). The header pads with `env(safe-area-inset-top)` so the
+// identity tile clears the notch / Dynamic Island; the footer pads
+// with `env(safe-area-inset-bottom)` so the Connect Wallet row +
+// points pill clear the home indicator. The middle nav is the only
+// scrolling region.
+//
+// Desktop is intentionally unchanged — this component returns null on
+// lg+ and the LeftSidebar continues to render there.
+
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { Fragment, useEffect, useRef, useState } from "react";
+import { MaxAvatar } from "@/components/max/MaxAvatar";
+import { MaxAIModal } from "@/components/max/MaxAIModal";
+import {
+  Home,
+  User,
+  Users,
+  Bookmark,
+  Mic,
+  PenSquare,
+  Settings,
+  Building2,
+  BarChart3,
+  Bell,
+  Mail,
+  ArrowLeftRight,
+  Shirt,
+  TrendingUp,
+  Rocket,
+  Film,
+  X,
+} from "lucide-react";
+import { Avatar } from "@/components/ui/Avatar";
+import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
+import {
+  UnreadBadge,
+  useUnreadNotifications,
+} from "@/components/notifications/UnreadBadge";
+import { cn } from "@/lib/utils";
+import {
+  AccountSwitcherFooter,
+  type LinkedAccountRow,
+} from "@/components/nav/AccountSwitcherFooter";
+
+interface NavItem {
+  href: string;
+  label: string;
+  icon: React.ComponentType<{ size?: number; strokeWidth?: number }>;
+  badge?: "coming-soon";
+  showUnread?: boolean;
+}
+
+export function MobileNavDrawer({
+  open,
+  onClose,
+  username,
+  displayName,
+  avatarUrl,
+  isAdmin,
+  followersCount = 0,
+  followingCount = 0,
+  points = 0,
+  badges = [],
+  linkedAccounts = [],
+  embeddedWalletAddress = null,
+}: {
+  open: boolean;
+  onClose: () => void;
+  username: string;
+  displayName?: string | null;
+  avatarUrl?: string | null;
+  isAdmin?: boolean;
+  /** Server-rendered counts so the header tile shows real numbers
+   *  on first paint instead of flashing zeroes. */
+  followersCount?: number;
+  followingCount?: number;
+  /** Engagement points — rendered as a green parachute pill in the
+   *  bottom-right of the drawer's fixed footer. */
+  points?: number;
+  /** Badges the viewer has earned — only rendered when the array is
+   *  non-empty. Founders get a gold-check entry; active org members
+   *  get one entry per active org membership. Anyone else: no
+   *  badges, no checkmark. */
+  badges?: UserBadge[];
+  linkedAccounts?: LinkedAccountRow[];
+  /** Privy-provisioned embedded Solana wallet address — shown by
+   *  default in the bottom-left wallet row of the footer. An
+   *  externally-connected wallet (Connect Wallet flow) overrides
+   *  it via localStorage in `<AccountSwitcherFooter>`. */
+  embeddedWalletAddress?: string | null;
+}) {
+  const pathname = usePathname();
+  const unread = useUnreadNotifications();
+  const asideRef = useRef<HTMLElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  // Max AI modal — opened from the dedicated nav row below Clips.
+  // Closing the drawer is fine; the modal portals to <body> and
+  // stays mounted independently.
+  const [maxOpen, setMaxOpen] = useState(false);
+
+  // Esc closes — keyboard parity with the click-outside backdrop.
+  useEffect(() => {
+    if (!open) return;
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") onClose();
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
+  // Lock body scroll while open. We use the `position: fixed` +
+  // `top: -{scrollY}` pattern instead of the simpler `overflow: hidden`
+  // because iOS Safari ignores body overflow for rubber-band scroll —
+  // the page behind the drawer still drags. Saving scrollY at open and
+  // restoring it on close keeps the page visually stationary across
+  // the lock/unlock transition.
+  useEffect(() => {
+    if (!open) return;
+    const scrollY = window.scrollY;
+    const body = document.body;
+    const prev = {
+      position: body.style.position,
+      top: body.style.top,
+      width: body.style.width,
+    };
+    body.style.position = "fixed";
+    body.style.top = `-${scrollY}px`;
+    body.style.width = "100%";
+    return () => {
+      body.style.position = prev.position;
+      body.style.top = prev.top;
+      body.style.width = prev.width;
+      window.scrollTo(0, scrollY);
+    };
+  }, [open]);
+
+  // Close on route change. Link taps already call onClose via their
+  // onClick handlers, so the navs that actually need this are the
+  // programmatic ones — primarily the browser back/forward button.
+  // Without it, the drawer would stay open across a back nav, leaving
+  // the user with body-scroll-locked, focus-trapped content from the
+  // previous page. We hold onClose in a ref so the effect can list
+  // [pathname] honestly without going stale on parent re-renders.
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  useEffect(() => {
+    onCloseRef.current();
+  }, [pathname]);
+
+  // Move focus into the drawer when it opens, restore to whatever was
+  // focused before (typically the Sigma button in the top bar) when it
+  // closes. rAF defers the .focus() call so it lands after React has
+  // committed and the aside is in the DOM.
+  useEffect(() => {
+    if (!open) return;
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+    const id = window.requestAnimationFrame(() => {
+      closeButtonRef.current?.focus();
+    });
+    return () => {
+      window.cancelAnimationFrame(id);
+      previouslyFocused?.focus?.();
+    };
+  }, [open]);
+
+  // Tab trap — keeps keyboard users inside the drawer while it's open.
+  // Re-queries focusables on every Tab press so dynamically-rendered
+  // children (linked-account avatars, the Add-Account modal inputs)
+  // are picked up without rebuilding the listener.
+  useEffect(() => {
+    if (!open) return;
+    function onKey(e: KeyboardEvent) {
+      if (e.key !== "Tab" || !asideRef.current) return;
+      const focusables = asideRef.current.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      );
+      if (focusables.length === 0) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement as HTMLElement | null;
+      // If focus has escaped (e.g. backdrop click cleared it), pull
+      // it back to the first focusable element on the next Tab.
+      if (!active || !asideRef.current.contains(active)) {
+        e.preventDefault();
+        first.focus();
+        return;
+      }
+      if (e.shiftKey && active === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && active === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open]);
+
+  const items: NavItem[] = [
+    { href: "/feed", label: "For You", icon: Home },
+    {
+      href: "/notifications",
+      label: "Notifications",
+      icon: Bell,
+      showUnread: true,
+    },
+    { href: `/profile/${username}`, label: "Profile", icon: User },
+    // "Live" — microphone glyph (was Radio) so the mobile drawer
+    // matches the desktop LeftSidebar and the Go Live CTA on the
+    // /streams page top bar. One consistent on-air symbol across
+    // every surface the user reaches Live from.
+    { href: "/streams", label: "Live", icon: Mic },
+    { href: "/clips", label: "Clips", icon: Film },
+    // Stream Setup intentionally NOT in this drawer — it's a
+    // settings sub-section, reachable via Settings → Stream Setup
+    // (collapsible). Mirrors the desktop LeftSidebar so neither
+    // surface duplicates the same content.
+    { href: "/communities", label: "Communities", icon: Users },
+    { href: "/bookmarks", label: "Bookmarks", icon: Bookmark },
+    { href: "/orgs", label: "Organizations", icon: Building2 },
+    { href: "/studio", label: "Creator Studio", icon: PenSquare },
+    { href: "/messages", label: "Direct Messages", icon: Mail },
+    // Points Parlor intentionally OMITTED — the green PTS pill in the
+    // footer opens the Parlor in a modal. Mirrors LeftSidebar.
+    { href: "/merch", label: "Merch Store", icon: Shirt },
+    { href: "/pump-max", label: "Pump Max", icon: Rocket },
+    {
+      href: "/dex",
+      label: "DEX",
+      icon: ArrowLeftRight,
+      badge: "coming-soon",
+    },
+    {
+      href: "/prediction-markets",
+      label: "Prediction Markets",
+      icon: TrendingUp,
+      badge: "coming-soon",
+    },
+    ...(isAdmin
+      ? [{ href: "/admin", label: "Dashboard", icon: BarChart3 }]
+      : []),
+    { href: "/settings", label: "Settings", icon: Settings },
+  ];
+
+  return (
+    <div
+      // Wrapper — backdrop layer + click-outside catch + opacity
+      // toggle. It can extend behind iOS chrome (URL bar / home
+      // indicator) without consequence: the only thing that lives
+      // here is a dark overlay, which is meant to cover the whole
+      // page anyway. The drawer ITSELF is sized independently
+      // below via `position: fixed; height: 100dvh`, so it never
+      // depends on this wrapper's height.
+      className={cn(
+        "lg:hidden fixed inset-0 z-50 transition-opacity duration-200",
+        open ? "opacity-100 pointer-events-auto" : "opacity-0 pointer-events-none"
+      )}
+      aria-hidden={!open}
+    >
+      {/* Backdrop */}
+      <div
+        className="absolute inset-0 bg-black/70 backdrop-blur-sm"
+        onClick={onClose}
+      />
+
+      {/* Drawer — simple `h-screen` + `pb-24` (96px bottom padding).
+          ───────────────────────────────────────────────────────
+          We tried clever solutions (100dvh, safe-area-inset math
+          on header + footer) and the Connect Wallet button kept
+          getting clipped on iPhone 14/16 Pro Max. The pragmatic
+          fix that actually works on every device is to take the
+          full 100vh and reserve a fat constant 96px breathing
+          gutter at the bottom. That gutter is bigger than any
+          iOS browser chrome (URL bar collapsed/expanded, home
+          indicator, gesture bar combined), so the footer is
+          always above the chrome — no math, no edge cases.
+          Layout: strict 3-part flex column.
+            ┌─ HEADER (shrink-0) ───────┐  identity tile
+            │ MIDDLE (flex-1, scrolls)  │  the long nav list
+            └─ FOOTER (shrink-0) ───────┘  Connect Wallet + Sigma + ⋯ + points
+          The footer is the last child of the flex column, so
+          `pb-24` on the aside pushes the footer's bottom edge
+          96px above the viewport bottom.
+          Width: capped at 300px so big phones don't get a
+          half-screen drawer; 78% floor on small phones keeps
+          enough page peek that the modal nature is obvious. */}
+      <aside
+        ref={asideRef}
+        className={cn(
+          "fixed top-0 left-0 w-[78%] max-w-[300px] h-screen pb-24 bg-black border-r border-ink-600 flex flex-col transition-transform duration-200 overflow-hidden",
+          open ? "translate-x-0" : "-translate-x-full"
+        )}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Navigation"
+      >
+        {/* ── FIXED HEADER ─────────────────────────────────────────
+            Plain `pt-4` (16px) — no safe-area math. The drawer
+            already eats a fat `pb-24` gutter at the bottom; we keep
+            the top simple to match. If the Dynamic Island ever
+            ends up overlapping the identity tile on a particular
+            phone, bump this to `pt-12` rather than re-introducing
+            env(safe-area-inset-top). */}
+        <div
+          className="shrink-0 px-4 pt-4 pb-3 border-b border-ink-700/60 flex items-start justify-between gap-3"
+        >
+          <Link
+            href={`/profile/${username}`}
+            onClick={onClose}
+            className="flex items-center gap-3 min-w-0 flex-1"
+          >
+            <Avatar
+              src={avatarUrl ?? null}
+              alt={username}
+              size={48}
+              className="!rounded-2xl shrink-0"
+            />
+            <div className="min-w-0">
+              {/* Display name + badges. BadgeRow self-suppresses when
+                  `badges` is empty, so non-founder / non-org-member
+                  viewers see no checkmark or affiliate marks here. */}
+              <div className="flex items-center gap-1 text-sm font-bold text-white">
+                <span className="truncate">
+                  {displayName ?? `@${username}`}
+                </span>
+                {badges.length > 0 && (
+                  <BadgeRow badges={badges} size={14} />
+                )}
+              </div>
+              <div className="text-xs text-ink-400 truncate">
+                @{username}
+              </div>
+              <div className="mt-1.5 flex items-center gap-3 text-[12px]">
+                <span className="text-ink-200">
+                  <span className="font-bold text-white tabular-nums">
+                    {followingCount.toLocaleString()}
+                  </span>{" "}
+                  <span className="text-ink-400">Following</span>
+                </span>
+                <span className="text-ink-200">
+                  <span className="font-bold text-white tabular-nums">
+                    {followersCount.toLocaleString()}
+                  </span>{" "}
+                  <span className="text-ink-400">Followers</span>
+                </span>
+              </div>
+            </div>
+          </Link>
+          <button
+            ref={closeButtonRef}
+            type="button"
+            onClick={onClose}
+            aria-label="Close navigation"
+            className="shrink-0 h-9 w-9 rounded-full hover:bg-ink-700 inline-flex items-center justify-center text-ink-300"
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        {/* ── SCROLLING MIDDLE — the long nav list ─────────────── */}
+        <nav className="flex-1 min-h-0 overflow-y-auto px-3 py-2">
+          <div className="flex flex-col gap-0.5">
+            {items.map((item) => {
+              const Icon = item.icon;
+              const active =
+                item.href === "/feed"
+                  ? pathname === "/feed"
+                  : pathname.startsWith(item.href);
+              return (
+                <Fragment key={item.href}>
+                  <Link
+                    href={item.href}
+                    onClick={onClose}
+                    className={cn(
+                      "flex items-center gap-4 px-4 py-3 rounded-full text-base transition",
+                      active
+                        ? "font-bold text-white bg-ink-800/60"
+                        : "text-ink-200 hover:bg-ink-700"
+                    )}
+                  >
+                    <span className="relative inline-flex">
+                      <Icon size={20} strokeWidth={active ? 2.5 : 2} />
+                      {item.showUnread && <UnreadBadge count={unread} />}
+                    </span>
+                    <span className="flex-1">{item.label}</span>
+                    {item.badge === "coming-soon" && (
+                      <span
+                        className="text-[8px] uppercase font-bold tracking-wide px-1 py-px rounded-full border border-green-400 text-green-400 bg-transparent leading-none"
+                        style={{
+                          textShadow: "0 0 4px rgba(74, 222, 128, 0.7)",
+                          boxShadow: "0 0 4px rgba(74, 222, 128, 0.3)",
+                        }}
+                      >
+                        Soon
+                      </span>
+                    )}
+                  </Link>
+                  {/* Max AI — opens the chat modal in place,
+                      slotted directly under "Clips" so the mobile
+                      drawer mirrors the desktop sidebar's order. */}
+                  {item.href === "/clips" && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMaxOpen(true);
+                        onClose();
+                      }}
+                      aria-label="Open Max AI"
+                      className={cn(
+                        "flex items-center gap-4 px-4 py-3 rounded-full text-base transition w-full text-left",
+                        "text-ink-200 hover:bg-ink-700"
+                      )}
+                    >
+                      <span className="relative inline-flex shrink-0">
+                        <MaxAvatar size={20} />
+                      </span>
+                      <span className="flex-1">Max AI</span>
+                      <span
+                        className="text-[8px] uppercase font-bold tracking-wide px-1 py-px rounded-full border border-green-400 text-green-300 bg-transparent leading-none"
+                        style={{
+                          textShadow: "0 0 4px rgba(74, 222, 128, 0.7)",
+                          boxShadow: "0 0 4px rgba(74, 222, 128, 0.3)",
+                        }}
+                      >
+                        Beta
+                      </span>
+                    </button>
+                  )}
+                </Fragment>
+              );
+            })}
+          </div>
+        </nav>
+
+        {/* ── FIXED FOOTER ─────────────────────────────────────────
+            No safe-area-inset math here — the parent aside already
+            reserves a 96px (`pb-24`) gutter beneath us, so the
+            Connect Wallet button + Sigma/⋯ row + points pill always
+            sit comfortably above any iOS / Android browser chrome.
+            Footer's own bottom padding is just `pb-3` for breathing
+            room between the points pill and the aside's gutter. */}
+        <div
+          className="shrink-0 px-3 pt-2 pb-3 border-t border-ink-700/60"
+        >
+          {/* Search bar + ⋯ menu + linked accounts + points pill +
+              Σ wallet row — all owned by AccountSwitcherFooter so
+              desktop and mobile render identical footer chrome. The
+              old Connect Wallet pill was promoted into the ⋯ menu
+              and the search bar took its place at the top of the
+              block. */}
+          <AccountSwitcherFooter
+            linkedAccounts={linkedAccounts}
+            points={points}
+            viewerUsername={username}
+            viewerDisplayName={displayName}
+            viewerAvatarUrl={avatarUrl}
+            embeddedWalletAddress={embeddedWalletAddress}
+            onSwitched={() => {
+              // After a successful switch, full-page reload so server
+              // components pick up the new session cookies.
+              if (typeof window !== "undefined") window.location.reload();
+            }}
+          />
+        </div>
+      </aside>
+
+      {/* Max AI modal — portals to <body>, sits above the drawer
+          backdrop. Stays mounted across drawer open/close so the
+          chat history is preserved if the user dismisses the
+          drawer with the modal still open behind it. */}
+      <MaxAIModal open={maxOpen} onClose={() => setMaxOpen(false)} />
+    </div>
+  );
+}
+
+/* AccountSwitcherFooter + AddAccountModal previously lived here as
+   non-exported helpers. They're now in
+   `@/components/nav/AccountSwitcherFooter` so the desktop LeftSidebar
+   can render the same chrome — see the import at the top of this file. */

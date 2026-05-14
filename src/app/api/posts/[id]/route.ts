@@ -1,0 +1,191 @@
+// Get a single post, edit (within 10 minutes), or delete (author only).
+// PATCH also handles the menu surface: pin / unpin, highlight on/off, reply
+// audience, content disclosure, promotional label.
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import { requireUser } from "@/lib/auth";
+
+// Edit window for the body — server-side guard. The 3-dot menu also hides the
+// option past this window, but never trust the client.
+const EDIT_WINDOW_MS = 10 * 60 * 1000;
+
+export async function GET(
+  _: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  const { id } = await params;
+  const post = await prisma.post.findUnique({
+    where: { id },
+    include: {
+      author: {
+        select: { id: true, username: true, displayName: true, avatarUrl: true },
+      },
+      media: { orderBy: { position: "asc" } },
+    },
+  });
+  if (!post) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  return NextResponse.json({ post });
+}
+
+const PatchSchema = z.object({
+  action: z.enum([
+    "edit",
+    "pin",
+    "unpin",
+    "highlight",
+    "unhighlight",
+    "replyAudience",
+    "contentDisclosure",
+    "promotionalLabel",
+  ]),
+  // edit
+  body: z.string().max(500).optional(),
+  // setters
+  replyAudience: z.enum(["PUBLIC", "FOLLOWERS", "MENTIONED"]).optional(),
+  contentDisclosure: z
+    .enum(["NONE", "SENSITIVE", "AI_GENERATED", "GRAPHIC"])
+    .optional(),
+  promotionalLabel: z.boolean().optional(),
+});
+
+export async function PATCH(
+  req: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  let user;
+  try {
+    user = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+  const { id } = await params;
+  const post = await prisma.post.findUnique({ where: { id } });
+  if (!post) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  if (post.authorId !== user.id) {
+    return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
+  }
+
+  const body = PatchSchema.parse(await req.json());
+
+  switch (body.action) {
+    case "edit": {
+      const age = Date.now() - post.createdAt.getTime();
+      if (age > EDIT_WINDOW_MS) {
+        return NextResponse.json(
+          { error: "EDIT_WINDOW_CLOSED" },
+          { status: 409 }
+        );
+      }
+      if (typeof body.body !== "string") {
+        return NextResponse.json(
+          { error: "BODY_REQUIRED" },
+          { status: 400 }
+        );
+      }
+      const updated = await prisma.post.update({
+        where: { id },
+        data: { body: body.body, editedAt: new Date() },
+      });
+      return NextResponse.json({ post: updated });
+    }
+    case "pin": {
+      // Only one pinned post per profile — clear any existing pin first.
+      await prisma.post.updateMany({
+        where: { authorId: user.id, pinnedAt: { not: null } },
+        data: { pinnedAt: null },
+      });
+      const updated = await prisma.post.update({
+        where: { id },
+        data: { pinnedAt: new Date() },
+      });
+      return NextResponse.json({ post: updated });
+    }
+    case "unpin": {
+      const updated = await prisma.post.update({
+        where: { id },
+        data: { pinnedAt: null },
+      });
+      return NextResponse.json({ post: updated });
+    }
+    case "highlight": {
+      const updated = await prisma.post.update({
+        where: { id },
+        data: { highlightedAt: new Date() },
+      });
+      return NextResponse.json({ post: updated });
+    }
+    case "unhighlight": {
+      const updated = await prisma.post.update({
+        where: { id },
+        data: { highlightedAt: null },
+      });
+      return NextResponse.json({ post: updated });
+    }
+    case "replyAudience": {
+      if (!body.replyAudience) {
+        return NextResponse.json({ error: "VALUE_REQUIRED" }, { status: 400 });
+      }
+      const updated = await prisma.post.update({
+        where: { id },
+        data: { replyAudience: body.replyAudience },
+      });
+      return NextResponse.json({ post: updated });
+    }
+    case "contentDisclosure": {
+      if (!body.contentDisclosure) {
+        return NextResponse.json({ error: "VALUE_REQUIRED" }, { status: 400 });
+      }
+      const updated = await prisma.post.update({
+        where: { id },
+        data: { contentDisclosure: body.contentDisclosure },
+      });
+      return NextResponse.json({ post: updated });
+    }
+    case "promotionalLabel": {
+      if (typeof body.promotionalLabel !== "boolean") {
+        return NextResponse.json({ error: "VALUE_REQUIRED" }, { status: 400 });
+      }
+      const updated = await prisma.post.update({
+        where: { id },
+        data: { promotionalLabel: body.promotionalLabel },
+      });
+      return NextResponse.json({ post: updated });
+    }
+  }
+}
+
+export async function DELETE(
+  _: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  let user;
+  try {
+    user = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+  const { id } = await params;
+  const post = await prisma.post.findUnique({ where: { id } });
+  if (!post) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  if (post.authorId !== user.id) {
+    return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
+  }
+  try {
+    await prisma.post.delete({ where: { id } });
+  } catch (e: any) {
+    // Surface a readable reason instead of a 500 stack trace. Common
+    // cause: a related row whose foreign key isn't ON DELETE CASCADE.
+    console.error("[posts/delete] failed", e);
+    return NextResponse.json(
+      {
+        error:
+          e?.code === "P2003"
+            ? "DELETE_BLOCKED_BY_RELATION"
+            : `DELETE_FAILED: ${e?.message ?? "unknown error"}`,
+      },
+      { status: 500 }
+    );
+  }
+  return NextResponse.json({ ok: true });
+}

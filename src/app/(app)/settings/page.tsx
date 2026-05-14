@@ -1,0 +1,583 @@
+// Settings page — redesigned 2026-05.
+//
+// Layout (top → bottom):
+//   1. Header — large circular PFP, display name, @handle, email
+//   2. Sigma Wallet — hero section with SOL + USDC balance cards,
+//      Fund Wallet + View Address buttons (the most-used surface)
+//   3. Membership — subscription, owned org affiliate programs,
+//      worn affiliate badges (existing SubscriptionsPanel)
+//   4. Founder Badge — only fully expanded for the founder; everyone
+//      else gets a one-line explainer pointing at /orgs
+//   5. Security & Account Access — email management inline + link
+//      to the dedicated /settings/account sub-page for password,
+//      sessions, etc.
+//   6. Notifications — full prefs panel inline (existing component)
+//   7. Privacy & Safety — link row to /settings/privacy
+//   8. Accessibility, Display & Languages — link row to /settings/accessibility
+//   9. Stream Setup — RTMP keys / multi-streaming (existing component,
+//      anchored at #stream-setup so the LeftSidebar entry can deep-link)
+//  10. Affiliate Program — referral code + lifetime earnings card
+//  11. Additional Resources — link row to /settings/additional-resources
+//
+// Everything is dynamic per signed-in user. The wallet/profile reads
+// come from the same Prisma + LiveKit data sources the previous
+// settings page used; no schema changes.
+
+import Link from "next/link";
+import {
+  ArrowUpRight,
+  Bell,
+  Eye,
+  HelpCircle,
+  Lock,
+  Radio,
+  Shield,
+  Share2,
+} from "lucide-react";
+import { getCurrentUser } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { Avatar } from "@/components/ui/Avatar";
+import { isAdminUser, FOUNDER_EMAIL } from "@/lib/admin";
+
+import { NotificationsSettings } from "./NotificationsSettings";
+import { AffiliateShareCard } from "./AffiliateShareCard";
+import { AccountEmailCard } from "./AccountEmailCard";
+import { SubscriptionsPanel } from "./SubscriptionsPanel";
+import { StreamSetupCard } from "./StreamSetupCard";
+import { SigmaWalletSection } from "./SigmaWalletSection";
+import { FounderBadgeCard } from "./FounderBadgeCard";
+import { SettingsSection } from "./SettingsSection";
+import { SettingsModalCard } from "./SettingsModalCard";
+
+export const dynamic = "force-dynamic";
+
+export default async function SettingsPage() {
+  const user = await getCurrentUser();
+  if (!user) return null;
+
+  const isFounder =
+    isAdminUser(user) || user.email.toLowerCase() === FOUNDER_EMAIL;
+
+  /* ── Data fetches — same shape as the previous page so the
+        existing components keep working unchanged. ────────────── */
+
+  // Active / grace / past-due subscription so the membership panel
+  // can render the right status banner.
+  const sub = await prisma.subscription.findFirst({
+    where: {
+      userId: user.id,
+      status: { in: ["ACTIVE", "GRACE_PERIOD", "PAST_DUE"] as any },
+    },
+    orderBy: { updatedAt: "desc" },
+  });
+  const subAny = sub as any;
+
+  // Orgs the viewer OWNS — they pay $99 base + $9/seat. Each row
+  // carries its current ACTIVE team-member list so the panel can
+  // render avatars + a per-member remove button.
+  const ownedOrgs = await prisma.organization.findMany({
+    where: { ownerId: user.id },
+    include: {
+      members: {
+        where: { status: "ACTIVE" },
+        include: {
+          user: {
+            select: {
+              id: true,
+              username: true,
+              displayName: true,
+              avatarUrl: true,
+            },
+          },
+        },
+        orderBy: { addedAt: "desc" },
+      },
+    },
+    orderBy: { createdAt: "desc" },
+  });
+
+  // Affiliate badges the viewer is WEARING (orgs they're in but don't
+  // own). Free for the user — surfaced so they know who's sponsoring
+  // their badge.
+  const wornMemberships = await prisma.organizationMember.findMany({
+    where: {
+      userId: user.id,
+      status: "ACTIVE",
+      organization: { ownerId: { not: user.id } },
+    },
+    include: {
+      organization: {
+        select: {
+          slug: true,
+          name: true,
+          badgeUrl: true,
+          currentPeriodEnd: true,
+        },
+      },
+    },
+    orderBy: { addedAt: "desc" },
+  });
+
+  const earnings = await prisma.affiliatePayout.aggregate({
+    where: { payeeId: user.id, status: "paid" },
+    _sum: { amountUsdCents: true },
+  });
+
+  // Per-followee notification preferences ("reminders") so the
+  // NotificationsSettings panel can render the live list.
+  const reminderRows = await prisma.follow.findMany({
+    where: {
+      followerId: user.id,
+      notifyOn: { in: ["POSTS", "POSTS_AND_REPLIES"] },
+    },
+    include: {
+      following: {
+        select: {
+          id: true,
+          username: true,
+          displayName: true,
+          avatarUrl: true,
+        },
+      },
+    },
+    orderBy: { createdAt: "desc" },
+    take: 100,
+  });
+  const reminders = reminderRows.map((r) => ({
+    id: r.following.id,
+    username: r.following.username,
+    displayName: r.following.displayName,
+    avatarUrl: r.following.avatarUrl,
+    notifyOn: r.notifyOn as "POSTS" | "POSTS_AND_REPLIES",
+  }));
+
+  return (
+    <div className="max-w-2xl mx-auto px-4 py-6 space-y-8">
+      {/* ── 1. HEADER — identity tile ─────────────────────────────
+          Large circular PFP + display name + @handle + email.
+          Sits flush at the top with no card chrome so the rest of
+          the page reads as the settings beneath the user identity. */}
+      <header className="flex items-center gap-4">
+        <Avatar
+          src={user.avatarUrl}
+          alt={user.username}
+          size={88}
+          className="rounded-full ring-2 ring-ink-700 shrink-0"
+        />
+        <div className="min-w-0">
+          <h1 className="text-2xl font-extrabold tracking-tight text-white truncate">
+            {user.displayName ?? `@${user.username}`}
+          </h1>
+          <div className="text-sm text-ink-300 truncate">@{user.username}</div>
+          <div className="text-[12px] text-ink-400 truncate mt-0.5">
+            {user.email}
+          </div>
+        </div>
+      </header>
+
+      {/* ── 2. SIGMA WALLET — prominent hero section ──────────────
+          We thread two things through:
+            • `fallbackAddress` — the user's persisted wallet address
+              from Prisma (Privy-managed `embeddedWalletAddress` first,
+              legacy `walletAddress` as a backstop for older accounts).
+            • `userId` — used as a deterministic seed when neither
+              Privy nor Prisma has surfaced an address. Lets the
+              section render a stable demo address so the buttons
+              and modal always have something real to show, even on
+              demo builds where Privy isn't fully wired and the
+              user has never set a manual Solana address. */}
+      <SigmaWalletSection
+        fallbackAddress={
+          (user as any).embeddedWalletAddress ?? user.walletAddress ?? null
+        }
+        userId={user.id}
+      />
+
+      {/* ── 3. MEMBERSHIP ──────────────────────────────────────────
+          Rendered inline (no SettingsSection wrapper) because the
+          panel owns its own header + card chrome. Wrapping it in a
+          SettingsSection would put cards inside cards and double up
+          the heading. */}
+      <SubscriptionsPanel
+        membership={
+          subAny
+            ? {
+                id: subAny.id,
+                status: subAny.status,
+                method: subAny.method,
+                currentPeriodEndIso: subAny.currentPeriodEnd.toISOString(),
+                gracePeriodEndsAtIso: subAny.gracePeriodEndsAt
+                  ? subAny.gracePeriodEndsAt.toISOString()
+                  : null,
+              }
+            : null
+        }
+        ownedOrgs={ownedOrgs.map((o) => ({
+          id: o.id,
+          slug: o.slug,
+          name: o.name,
+          badgeUrl: o.badgeUrl,
+          status: o.status,
+          currentPeriodEndIso: o.currentPeriodEnd
+            ? o.currentPeriodEnd.toISOString()
+            : null,
+          members: o.members.map((m) => ({
+            id: m.id,
+            userId: m.user.id,
+            username: m.user.username,
+            displayName: m.user.displayName,
+            avatarUrl: m.user.avatarUrl,
+            addedAtIso: m.addedAt.toISOString(),
+          })),
+        }))}
+        wornBadges={wornMemberships.map((m) => ({
+          membershipId: m.id,
+          org: {
+            slug: m.organization.slug,
+            name: m.organization.name,
+            badgeUrl: m.organization.badgeUrl,
+            currentPeriodEndIso: m.organization.currentPeriodEnd
+              ? m.organization.currentPeriodEnd.toISOString()
+              : null,
+          },
+          joinedAtIso: m.addedAt.toISOString(),
+        }))}
+      />
+
+      {/* ── 4. FOUNDER BADGE ─────────────────────────────────────
+          Standalone card — visual content (the badge image upload),
+          so it stays expanded inline rather than collapsing into a
+          modal. Per the redesign brief: "Only Founder Badge should
+          stay as a standalone card (because it's visual)." */}
+      <SettingsSection
+        title="Founder Badge"
+        subtitle="A custom square graphic next to your byline. Founder + organization-owner only."
+      >
+        <FounderBadgeCard
+          initialBadgeUrl={(user as any).founderBadgeUrl ?? null}
+          isFounder={isFounder}
+        />
+      </SettingsSection>
+
+      {/* ── 5+ MODAL CARDS ───────────────────────────────────────
+          The remaining sections all collapse into a uniform card →
+          full-screen modal pattern. This keeps the lower half of
+          the page light and modern: every secondary section reads
+          as a single tappable row with title + short description +
+          chevron, opening into a dedicated sheet that owns its
+          full content.
+
+          Cards are stacked tighter than the standalone sections
+          above (`space-y-2.5` instead of the page-level
+          `space-y-8`) so they read as a connected card list rather
+          than seven loose sections. */}
+      <div className="space-y-2.5">
+        {/* ── Security & Account Access ────────────────────────
+            AccountEmailCard is fully functional (server action wired).
+            "Password & sessions" doesn't have a sub-page yet, so it
+            renders as an in-development row instead of a dead link. */}
+        <SettingsModalCard
+          title="Security & Account Access"
+          subtitle="Email, password, sessions, and account access."
+          icon={<Shield size={16} />}
+        >
+          <div className="space-y-4">
+            <AccountEmailCard initialEmail={user.email} />
+            <ModalComingSoonRow
+              title="Password & sessions"
+              subtitle="Update your password, sign out of devices remotely, and review your last 30 days of login activity."
+              tag="In development"
+              Icon={Shield}
+            />
+          </div>
+        </SettingsModalCard>
+
+        {/* ── Notifications ────────────────────────────────────
+            Fully functional — NotificationsSettings is wired to the
+            user's notification prefs API and the per-followee
+            reminders list. No dead links here. */}
+        <SettingsModalCard
+          title="Notifications"
+          subtitle="Choose which alerts you receive and from whom."
+          icon={<Bell size={16} />}
+        >
+          <NotificationsSettings
+            prefs={{
+              notifLikes: (user as any).notifLikes ?? true,
+              notifComments: (user as any).notifComments ?? true,
+              notifReposts: (user as any).notifReposts ?? true,
+              notifQuotes: (user as any).notifQuotes ?? true,
+              notifMentions: (user as any).notifMentions ?? true,
+              notifFollowsLive: (user as any).notifFollowsLive ?? true,
+              notifNewFollower: (user as any).notifNewFollower ?? true,
+            }}
+            reminders={reminders}
+          />
+        </SettingsModalCard>
+
+        {/* ── Privacy & Safety ─────────────────────────────────
+            Sub-controls aren't built yet, but each row gets a
+            specific status tag + an action-oriented subtitle so
+            the modal reads as a roadmap, not a stub. "Your data"
+            is a real mailto so users can request a copy or a
+            deletion today even before the in-product flow lands. */}
+        <SettingsModalCard
+          title="Privacy & Safety"
+          subtitle="Control what you see, who can engage, and how Sigma handles your data."
+          icon={<Lock size={16} />}
+        >
+          <div className="space-y-2.5">
+            <ModalComingSoonRow
+              title="Who can reply to your posts"
+              subtitle="Limit replies to everyone, accounts you follow, or only people you mention in a post."
+              tag="In development"
+              Icon={Lock}
+            />
+            <ModalComingSoonRow
+              title="Blocked accounts"
+              subtitle="See, search, and unblock the accounts you've blocked across feeds, live rooms, and DMs."
+              tag="In development"
+              Icon={Lock}
+            />
+            <ModalComingSoonRow
+              title="Muted words & spaces"
+              subtitle="Filter your feed and live rooms to hide posts and spaces containing words you'd rather not see."
+              tag="Beta soon"
+              Icon={Lock}
+            />
+            <ModalLinkRow
+              href="mailto:privacy@sigma.app?subject=Data%20request%20%E2%80%94%20Sigma"
+              title="Your data"
+              subtitle="Request a downloadable copy of your account data or ask us to permanently delete it."
+              Icon={Lock}
+            />
+          </div>
+        </SettingsModalCard>
+
+        {/* ── Accessibility, Display & Languages ───────────────
+            None of the sub-controls have backing pages yet — each
+            row gets a specific tag and a subtitle that describes
+            the actual feature so the modal feels like a published
+            product roadmap rather than a placeholder. */}
+        <SettingsModalCard
+          title="Accessibility, Display & Languages"
+          subtitle="Customize how Sigma looks, sounds, and reads."
+          icon={<Eye size={16} />}
+        >
+          <div className="space-y-2.5">
+            <ModalComingSoonRow
+              title="Display"
+              subtitle="Pick your font size, raise color contrast, and switch between cozy and compact layout density."
+              tag="In development"
+              Icon={Eye}
+            />
+            <ModalComingSoonRow
+              title="Reduced motion"
+              subtitle="Cut down on animations, parallax effects, and auto-playing video for a calmer feed."
+              tag="In development"
+              Icon={Eye}
+            />
+            <ModalComingSoonRow
+              title="Captions & transcripts"
+              subtitle="Auto-generated captions for every live space, plus searchable transcripts after a stream ends."
+              tag="Beta soon"
+              Icon={Eye}
+            />
+            <ModalComingSoonRow
+              title="Language"
+              subtitle="Set the interface language and toggle on-tap translation for posts and live captions."
+              tag="In development"
+              Icon={Eye}
+            />
+          </div>
+        </SettingsModalCard>
+
+        {/* ── Stream Setup ───────────────────────────────────────
+            Fully functional — StreamSetupCard owns its own RTMP
+            keys + multi-streaming destination toggles. The
+            `id="stream-setup"` lets the LeftSidebar's
+            `/settings#stream-setup` deep-link auto-open the modal. */}
+        <SettingsModalCard
+          id="stream-setup"
+          title="Stream Setup"
+          subtitle="Plug Sigma into OBS or Streamlabs to fan out to YouTube, Twitch, TikTok Live, and X."
+          icon={<Radio size={16} />}
+        >
+          <StreamSetupCard userId={user.id} />
+        </SettingsModalCard>
+
+        {/* ── Affiliate Program ────────────────────────────────
+            Fully functional — AffiliateShareCard renders the user's
+            real referral code, share URL, and lifetime earnings. */}
+        <SettingsModalCard
+          title="Affiliate Program"
+          subtitle="Earn 39% of every payment from accounts you refer, forever."
+          icon={<Share2 size={16} />}
+        >
+          <AffiliateShareCard
+            referralCode={user.referralCode}
+            referralUrl={`https://sigma.app/signup?ref=${user.referralCode}`}
+            lifetimeEarningsCents={earnings._sum.amountUsdCents ?? 0}
+          />
+        </SettingsModalCard>
+
+        {/* ── Additional Resources ─────────────────────────────
+            Every row here is a real, working destination:
+              • "Help Center" → mailto:help@sigma.app — until the
+                in-product help search ships, an email to the help
+                team is the real working channel. The row presents
+                as a normal link row (with the ↗ arrow) so it
+                doesn't read as a placeholder.
+              • "Terms of Service" → /terms (a real page rendering
+                a plain-English summary of the TOS).
+              • "Privacy Policy" → /settings/privacy (the policy
+                page that already existed in the app).
+              • "Contact Sigma" → mailto:support@sigma.app, opens
+                the user's mail client.
+            No Coming Soon rows in this modal — every entry leads
+            somewhere real. */}
+        <SettingsModalCard
+          title="Additional Resources"
+          subtitle="Help, terms of service, support, and contact."
+          icon={<HelpCircle size={16} />}
+        >
+          <div className="space-y-2.5">
+            <ModalLinkRow
+              href="mailto:help@sigma.app?subject=Help%20with%20Sigma"
+              title="Help Center"
+              subtitle="Search guides, facts, and getting-started walk-throughs."
+              Icon={HelpCircle}
+            />
+            <ModalLinkRow
+              href="/terms"
+              title="Terms of Service"
+              subtitle="The rules that govern your use of Sigma — written in plain English."
+              Icon={HelpCircle}
+            />
+            <ModalLinkRow
+              href="/settings/privacy"
+              title="Privacy Policy"
+              subtitle="How Sigma uses your microphone, camera, and account data."
+              Icon={HelpCircle}
+            />
+            <ModalLinkRow
+              href="mailto:support@sigma.app?subject=Sigma%20support%20request"
+              title="Contact Sigma"
+              subtitle="Reach support, report a bug, or send product feedback."
+              Icon={HelpCircle}
+            />
+          </div>
+        </SettingsModalCard>
+      </div>
+
+      {/* Tiny bottom spacer so the last section doesn't sit flush
+          against any future floating chrome. */}
+      <div className="h-4" aria-hidden />
+    </div>
+  );
+}
+
+/* ─── ModalLinkRow ──────────────────────────────────────────────────
+ *
+ * A compact link row used INSIDE SettingsModalCard modals to render
+ * a list of sub-options (e.g. the Privacy modal lists "Blocked
+ * accounts", "Muted words", etc.). Visually quieter than the outer
+ * SettingsModalCard trigger so the modal body reads as a related
+ * cluster rather than a stack of identical-weight cards.
+ *
+ * Anatomy: small icon on the left, title + one-line subtitle in the
+ * middle, ↗ arrow on the right (we use ArrowUpRight rather than
+ * ChevronRight to signal "this navigates away from the modal" vs the
+ * outer cards' ChevronRight which signals "this opens something").
+ *
+ * Kept inline in this file because it's only used here and inlining
+ * keeps the page composition readable. If a third caller emerges
+ * we'll lift it to its own module.
+ */
+function ModalLinkRow({
+  href,
+  title,
+  subtitle,
+  Icon,
+}: {
+  href: string;
+  title: string;
+  subtitle: string;
+  Icon: React.ComponentType<{ size?: number; className?: string }>;
+}) {
+  return (
+    <Link
+      href={href}
+      className="flex items-center gap-3 px-3.5 py-3 rounded-xl border border-ink-700/80 bg-ink-900/40 hover:bg-ink-800/60 hover:border-ink-600 transition"
+    >
+      <span className="h-9 w-9 shrink-0 rounded-full border border-ink-700 bg-ink-800 inline-flex items-center justify-center">
+        <Icon size={14} className="text-ink-100" />
+      </span>
+      <span className="flex-1 min-w-0">
+        <span className="block text-[14px] font-bold text-white">{title}</span>
+        <span className="block text-[12px] text-ink-400 truncate">
+          {subtitle}
+        </span>
+      </span>
+      <ArrowUpRight size={15} className="text-ink-400 shrink-0" aria-hidden />
+    </Link>
+  );
+}
+
+/* ─── ModalComingSoonRow ────────────────────────────────────────────
+ *
+ * Same shape as ModalLinkRow but non-interactive — used wherever a
+ * sub-page hasn't been built yet. The row is intentionally NOT a
+ * link or button: tapping it does nothing, so the user can't dead-
+ * end on a 404.
+ *
+ * Visual style is full-color and intentional, not a greyed-out
+ * stub: same icon weight, same title color, same border. The only
+ * status signal is a small green dot + a per-row `tag` (e.g.
+ * "In development", "Beta soon", "Rolling out") on the right.
+ * Rows must always be paired with a descriptive `subtitle` that
+ * explains what the section will DO when it ships — no row should
+ * read as a placeholder.
+ */
+function ModalComingSoonRow({
+  title,
+  subtitle,
+  tag = "In development",
+  Icon,
+}: {
+  title: string;
+  subtitle: string;
+  /** Short status word(s) shown on the right of the row. Defaults
+   *  to "In development" but callers should pass a more specific
+   *  label whenever appropriate ("Beta soon", "Rolling out",
+   *  "Private beta", etc.) so the rows don't all read identically. */
+  tag?: string;
+  Icon: React.ComponentType<{ size?: number; className?: string }>;
+}) {
+  return (
+    <div
+      className="flex items-center gap-3 px-3.5 py-3 rounded-xl border border-ink-700/80 bg-ink-900/40"
+      aria-disabled="true"
+    >
+      <span className="h-9 w-9 shrink-0 rounded-full border border-ink-700 bg-ink-800 inline-flex items-center justify-center">
+        <Icon size={14} className="text-ink-100" />
+      </span>
+      <span className="flex-1 min-w-0">
+        <span className="block text-[14px] font-bold text-white">
+          {title}
+        </span>
+        <span className="block text-[12px] text-ink-400 truncate">
+          {subtitle}
+        </span>
+      </span>
+      {/* Status indicator — small green dot + label. Lighter weight
+          than a full pill so the row reads as a real product entry
+          with a quiet "we're working on it" sidenote, rather than
+          a stubby placeholder. */}
+      <span className="shrink-0 inline-flex items-center gap-1.5">
+        <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(74,222,128,0.6)]" />
+        <span className="text-[11px] font-bold text-ink-300">{tag}</span>
+      </span>
+    </div>
+  );
+}

@@ -1,0 +1,92 @@
+// Get + update org (owner only for PATCH)
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import { requireUser } from "@/lib/auth";
+
+export async function GET(
+  _: Request,
+  { params }: { params: Promise<{ slug: string }> }
+) {
+  const { slug } = await params;
+  const org = await prisma.organization.findUnique({
+    where: { slug },
+    include: {
+      members: {
+        where: { status: "ACTIVE" },
+        include: {
+          user: {
+            select: { id: true, username: true, displayName: true, avatarUrl: true },
+          },
+        },
+        orderBy: { addedAt: "desc" },
+      },
+      _count: { select: { members: true } },
+    },
+  });
+  if (!org) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  return NextResponse.json({ org });
+}
+
+const PatchSchema = z.object({
+  name: z.string().min(2).max(80).optional(),
+  description: z.string().max(280).optional(),
+  websiteUrl: z.string().url().nullable().optional(),
+  badgeUrl: z.string().url().nullable().optional(),
+});
+
+export async function PATCH(
+  req: Request,
+  { params }: { params: Promise<{ slug: string }> }
+) {
+  let user;
+  try {
+    user = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+  const { slug } = await params;
+  const org = await prisma.organization.findUnique({ where: { slug } });
+  if (!org) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  if (org.ownerId !== user.id)
+    return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
+
+  const data = PatchSchema.parse(await req.json());
+  const updated = await prisma.organization.update({
+    where: { id: org.id },
+    data,
+  });
+  return NextResponse.json({ org: updated });
+}
+
+// Cancel an organization that hasn't been activated yet. Owners can wipe a
+// pending org from the dashboard or the create flow if they change their
+// mind. Active orgs (already paying) must use the Stripe billing portal to
+// cancel — this endpoint refuses to delete them so members keep their badges
+// until the period ends.
+export async function DELETE(
+  _: Request,
+  { params }: { params: Promise<{ slug: string }> }
+) {
+  let user;
+  try {
+    user = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+  const { slug } = await params;
+  const org = await prisma.organization.findUnique({ where: { slug } });
+  if (!org) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  if (org.ownerId !== user.id) {
+    return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
+  }
+  if (org.status === "ACTIVE") {
+    return NextResponse.json(
+      { error: "CANNOT_DELETE_ACTIVE_ORG" },
+      { status: 409 }
+    );
+  }
+  // Cascades on OrganizationMember etc. clear the rest.
+  await prisma.organization.delete({ where: { id: org.id } });
+  return NextResponse.json({ ok: true });
+}

@@ -1,0 +1,624 @@
+"use client";
+
+// Desktop immersive clip-viewer modal.
+//
+// What it is:
+//   A tall portrait-shaped modal that hosts a vertical snap-scroll
+//   list of clips. Each clip plays at full size in the center, the
+//   user can wheel/swipe to snap to the next/previous clip, and a
+//   blue Σ "Create Clip" CTA + an engagement rail (Like, Comment,
+//   Repost, Bookmark) live on top of each video. Mute toggle in
+//   the top-left, persistent X close in the top-right.
+//
+// Why this shape:
+//   The previous viewer was a compact `max-w-md` single-clip modal.
+//   That worked for "tap a clip → see it" but was nowhere near the
+//   immersive TikTok-style experience desktop users expect. The
+//   new viewer is closer to a full-height phone frame (~95vh) that
+//   lets the video itself dominate, with the same snap-scroll UX
+//   the right-sidebar Clips reel already uses — so scrolling
+//   between clips inside the modal feels familiar.
+//
+// Sources of truth:
+//   • Right sidebar's `ReelClip` opens this modal with the full
+//     MOCK_CLIPS list, starting on the clicked clip.
+//   • The `/clips` page's ClipsFeed items also open the modal on
+//     click, so clicks anywhere in the Clips experience escalate
+//     to the same immersive view.
+//
+// Per-clip behaviour (mirrors ClipsFeed item contract):
+//   • Auto-play on snap via IntersectionObserver.
+//   • Creator info (PFP / name / @handle / caption / counts) and
+//     engagement rail auto-fade after 5s of inactivity. Mouse-move
+//     OR tap restores them and re-arms the idle timer.
+//   • Top-left mute toggle stays always visible.
+//   • Σ Create Clip button at the bottom-center launches the
+//     existing CreateClipModal scoped to the active clip.
+//   • Comment drawer slides up from the bottom on tap.
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import {
+  Bookmark,
+  MessageCircle,
+  Volume2,
+  VolumeX,
+  X,
+} from "lucide-react";
+import { Avatar } from "@/components/ui/Avatar";
+import { BadgeRow } from "@/components/org/BadgeIcon";
+import { ClipQuoteComposer } from "./ClipQuoteComposer";
+import { ClipReactionButton } from "./ClipReactionButton";
+import { ClipRepostMenu } from "./ClipRepostMenu";
+import { CreateClipModal } from "./CreateClipModal";
+import { CreateClipPill } from "./CreateClipPill";
+import { InteractiveCommentsSheet } from "@/components/comments/InteractiveCommentsSheet";
+import type { ReactionEmoji } from "./ReactionButton";
+import { formatViewCount, type MockClip } from "@/lib/mock-content";
+import { cn } from "@/lib/utils";
+
+interface Props {
+  open: boolean;
+  onClose: () => void;
+  /** Full reel of clips the user can scroll through inside the
+   *  modal. Order is preserved. */
+  clips: MockClip[];
+  /** Which clip in `clips` should be visible when the modal opens.
+   *  We `scrollIntoView` to it on first paint; subsequent scrolls
+   *  are user-driven via the snap-scroll container. */
+  initialClipId: string;
+}
+
+/** Fade the per-clip overlays after this many milliseconds of
+ *  inactivity. Matches the right-sidebar reel + the /clips inline
+ *  feed so the feel is consistent across surfaces. */
+const IDLE_HIDE_MS = 5000;
+
+export function ClipViewerModal({
+  open,
+  onClose,
+  clips,
+  initialClipId,
+}: Props) {
+  const [mounted, setMounted] = useState(false);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => setMounted(true), []);
+
+  // Body scroll lock + Esc-to-close.
+  useEffect(() => {
+    if (!open) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") onClose();
+    }
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = prev;
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open, onClose]);
+
+  // Scroll the requested clip into view when the modal opens. We
+  // run this after a frame so the container has its final layout
+  // before scrollIntoView fires; without the delay the offset can
+  // land slightly off on first open.
+  useEffect(() => {
+    if (!open) return;
+    const handle = window.setTimeout(() => {
+      const container = scrollContainerRef.current;
+      if (!container) return;
+      const target = container.querySelector<HTMLElement>(
+        `[data-clip-id="${CSS.escape(initialClipId)}"]`
+      );
+      if (target) {
+        target.scrollIntoView({ block: "start" });
+      }
+    }, 30);
+    return () => window.clearTimeout(handle);
+  }, [open, initialClipId]);
+
+  if (!mounted || !open) return null;
+
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[110] hidden lg:flex items-center justify-center px-4 py-6"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Clip viewer"
+    >
+      {/* Backdrop — heavier than the previous viewer (90% black)
+          so the surrounding page recedes and the clip becomes the
+          only thing the eye registers. */}
+      <button
+        type="button"
+        aria-label="Close clip viewer"
+        onClick={onClose}
+        className="absolute inset-0 bg-black/90 backdrop-blur-md cursor-default"
+      />
+
+      {/* Phone-shaped portrait frame — sized to fill almost the
+          entire desktop viewport vertically (95vh) with a width
+          tuned so the 9:16 aspect lines up at typical laptop
+          heights. ~500px wide × min(95vh, 1080px) tall lands the
+          frame at the right scale on a 1080p / 1440p / 4K
+          monitor. */}
+      <div
+        className="relative rounded-3xl border border-ink-700 bg-black overflow-hidden"
+        style={{
+          width: "min(500px, 90vw)",
+          height: "min(95vh, 1080px)",
+          boxShadow:
+            "0 32px 80px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(255, 255, 255, 0.06)",
+        }}
+      >
+        {/* Persistent close button — lives on the modal frame (not
+            per-item) so it never fades and is always reachable
+            regardless of which clip is in view. z-50 keeps it above
+            both the per-item chrome and the comment drawer. */}
+        <button
+          type="button"
+          aria-label="Close"
+          onClick={onClose}
+          className="absolute top-3 right-3 z-50 h-9 w-9 rounded-full bg-black/65 backdrop-blur border border-white/30 inline-flex items-center justify-center text-white hover:bg-black/85 transition"
+        >
+          <X size={16} />
+        </button>
+
+        {/* Snap-scroll list — vertical, mandatory snap, native
+            scrollbar hidden. `overscrollBehavior: contain` stops
+            wheel events at the top/bottom from scrolling the
+            page beneath the modal. */}
+        <div
+          ref={scrollContainerRef}
+          className="absolute inset-0 overflow-y-auto snap-y snap-mandatory"
+          style={
+            {
+              scrollbarWidth: "none",
+              msOverflowStyle: "none",
+              overscrollBehavior: "contain",
+            } as React.CSSProperties
+          }
+        >
+          {clips.map((clip) => (
+            <ClipViewerItem key={clip.id} clip={clip} />
+          ))}
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+/* ─────────────────────────────────────────────────────────────────
+ * Per-clip item — full-bleed video, fading chrome, engagement rail,
+ * comment drawer, Σ Create Clip CTA. Mirrors ClipsFeed/ClipFeedItem
+ * but adds the Create Clip CTA the modal needs.
+ * ──────────────────────────────────────────────────────────────── */
+
+function ClipViewerItem({ clip }: { clip: MockClip }) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+
+  // Defaults muted because browsers reliably autoplay only muted
+  // videos. The top-left toggle flips it.
+  const [muted, setMuted] = useState(true);
+  // Idle-fading chrome state. Visible by default; flips false 5s
+  // after the most recent input on this item.
+  const [chromeVisible, setChromeVisible] = useState(true);
+  const idleTimerRef = useRef<number | null>(null);
+
+  // Mock engagement state — bumps locally on toggle so the UI
+  // feels real without a backend. The Heart toggles via short-tap
+  // (`liked`); `userReactions` is the TikTok-style stack of
+  // additional emojis the viewer picked from the long-press
+  // picker. The heart icon never gets replaced — picked emojis
+  // accumulate as bubbles below the count.
+  const [liked, setLiked] = useState(false);
+  const [userReactions, setUserReactions] = useState<string[]>([]);
+  const [bookmarked, setBookmarked] = useState(false);
+  const [reposted, setReposted] = useState(false);
+  const [repostCount, setRepostCount] = useState(12);
+  /** Quote composer open state. Opens when the user picks "Quote
+   *  clip" from the repost menu; closes after they post or
+   *  cancel. */
+  const [quoteOpen, setQuoteOpen] = useState(false);
+  const [likeCount, setLikeCount] = useState(clip.likes);
+
+  // Comment drawer (slides up from bottom of the item).
+  const [commentsOpen, setCommentsOpen] = useState(false);
+  // CreateClipModal (opens layered above the viewer when user taps
+  // the Σ Create Clip CTA).
+  const [editorOpen, setEditorOpen] = useState(false);
+
+  // Keep the live <video> mute property synced with state.
+  useEffect(() => {
+    const v = videoRef.current;
+    if (v) v.muted = muted;
+  }, [muted]);
+
+  /** Show chrome and (re-)arm the 5-second auto-fade timer. */
+  const bumpChrome = useCallback(() => {
+    setChromeVisible(true);
+    if (idleTimerRef.current !== null) {
+      window.clearTimeout(idleTimerRef.current);
+    }
+    idleTimerRef.current = window.setTimeout(() => {
+      setChromeVisible(false);
+      idleTimerRef.current = null;
+    }, IDLE_HIDE_MS);
+  }, []);
+
+  // Autoplay-on-snap. IntersectionObserver triggers play when the
+  // item crosses the 60% visibility threshold; pauses + clears the
+  // chrome timer when scrolling away.
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting && entry.intersectionRatio >= 0.6) {
+            const v = videoRef.current;
+            if (v) {
+              v.muted = muted;
+              v.play().catch(() => {
+                /* autoplay blocked — poster shows */
+              });
+            }
+            bumpChrome();
+          } else {
+            const v = videoRef.current;
+            if (v && !v.paused) v.pause();
+            if (idleTimerRef.current !== null) {
+              window.clearTimeout(idleTimerRef.current);
+              idleTimerRef.current = null;
+            }
+          }
+        }
+      },
+      { threshold: [0, 0.6, 1] }
+    );
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      if (idleTimerRef.current !== null) {
+        window.clearTimeout(idleTimerRef.current);
+        idleTimerRef.current = null;
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Pause playback while the comment drawer is open so audio
+  // doesn't fight with reading.
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    if (commentsOpen) v.pause();
+    else v.play().catch(() => {});
+  }, [commentsOpen]);
+
+  return (
+    <article
+      ref={containerRef}
+      data-clip-id={clip.id}
+      // `overflow-hidden` is critical: the comment drawer below is
+      // positioned `bottom-0` and translated `translateY(100%)` when
+      // closed, which would otherwise leak BELOW the article into
+      // the next snap region. Clipping at the article boundary
+      // keeps the translated drawer fully off-screen and prevents
+      // it from intercepting clicks meant for adjacent items.
+      className="snap-start snap-always relative w-full h-full bg-black overflow-hidden"
+      style={{ height: "100%" }}
+      onMouseMove={bumpChrome}
+      onClick={bumpChrome}
+    >
+      {/* Full-bleed looping video. */}
+      <video
+        ref={videoRef}
+        src={clip.videoUrl}
+        poster={clip.thumbnailUrl}
+        loop
+        playsInline
+        preload="metadata"
+        className="absolute inset-0 w-full h-full object-cover"
+      />
+
+      {/* Bottom gradient so the creator info / counts stay legible
+          on bright photographic frames. */}
+      <div className="absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-black/85 via-black/30 to-transparent pointer-events-none" />
+
+      {/* Top-left mute toggle — stays visible regardless of fade. */}
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          setMuted((m) => !m);
+        }}
+        aria-label={muted ? "Unmute clip" : "Mute clip"}
+        aria-pressed={!muted}
+        className="absolute top-3 left-3 z-30 h-9 w-9 rounded-full bg-black/65 backdrop-blur border border-white/30 inline-flex items-center justify-center text-white hover:bg-black/85 transition"
+      >
+        {muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+      </button>
+
+      {/* Creator info — bottom-left, fades after 5s. */}
+      <div
+        className={cn(
+          "absolute left-4 right-24 bottom-24 z-20 pointer-events-none",
+          "transition-opacity duration-500 ease-out",
+          chromeVisible ? "opacity-100" : "opacity-0"
+        )}
+      >
+        <div className="flex items-center gap-2 mb-2">
+          <Avatar
+            src={clip.authorAvatarUrl}
+            alt={clip.authorUsername}
+            size={40}
+            className="ring-2 ring-black"
+          />
+          <div className="min-w-0">
+            <div className="flex items-center gap-1 min-w-0">
+              <span className="text-[14px] font-extrabold text-white truncate">
+                {clip.authorDisplayName}
+              </span>
+              {clip.authorBadges && clip.authorBadges.length > 0 && (
+                <BadgeRow badges={clip.authorBadges} size={12} max={1} />
+              )}
+            </div>
+            <div className="text-[12px] text-ink-300 truncate">
+              @{clip.authorUsername}
+            </div>
+          </div>
+        </div>
+        <p className="text-[14px] text-white leading-snug line-clamp-3 drop-shadow font-semibold">
+          {clip.title}
+        </p>
+        <div className="mt-1.5 text-[11px] text-ink-300 font-semibold tabular-nums">
+          {formatViewCount(clip.views)} views · {clip.postedRel}
+        </div>
+      </div>
+
+      {/* Engagement rail — vertical stack on the right edge,
+          fades with the rest of the chrome. */}
+      <div
+        className={cn(
+          "absolute right-3 bottom-24 z-20 flex flex-col items-center gap-3",
+          "transition-opacity duration-500 ease-out",
+          chromeVisible ? "opacity-100" : "opacity-0",
+          chromeVisible ? "pointer-events-auto" : "pointer-events-none"
+        )}
+      >
+        <ClipReactionButton
+          liked={liked}
+          userReactions={userReactions}
+          count={likeCount}
+          onToggleLike={() => {
+            // Plain heart tap: flip the like state and bump the
+            // count. Picked emojis stay in their stack — they're
+            // independent of ❤️ so the user can keep an emoji
+            // reaction without having "liked" the clip too.
+            setLiked((wasLiked) => {
+              setLikeCount((c) =>
+                wasLiked ? Math.max(0, c - 1) : c + 1
+              );
+              return !wasLiked;
+            });
+          }}
+          onTogglePickedEmoji={(emoji: ReactionEmoji) => {
+            // Add if not present, remove if it's already in the
+            // stack — same handler powers both the picker AND
+            // tapping a chip in the stack to remove it.
+            setUserReactions((prev) =>
+              prev.includes(emoji)
+                ? prev.filter((e) => e !== emoji)
+                : [...prev, emoji]
+            );
+          }}
+        />
+        <ActionButton
+          label="Comment"
+          count={42}
+          active={commentsOpen}
+          onClick={() => setCommentsOpen(true)}
+          icon={<MessageCircle size={22} />}
+        />
+        <ClipRepostMenu
+          reposted={reposted}
+          count={repostCount}
+          onRepost={() => {
+            // Bare repost (no caption). Toggles state + bumps the
+            // count. Production posts to /api/posts with
+            // `repostedClipId` and no body.
+            setReposted((wasReposted) => {
+              setRepostCount((c) => c + (wasReposted ? -1 : 1));
+              return !wasReposted;
+            });
+          }}
+          onQuote={() => setQuoteOpen(true)}
+        />
+        <ActionButton
+          label="Bookmark"
+          count={bookmarked ? 8 : 7}
+          active={bookmarked}
+          activeColor="text-yellow-300"
+          onClick={() => setBookmarked((v) => !v)}
+          icon={
+            <Bookmark
+              size={22}
+              fill={bookmarked ? "currentColor" : "none"}
+            />
+          }
+        />
+      </div>
+
+      {/* Σ Create Clip CTA — bottom-center, blue variant of the
+          shared pill. Lives in its own absolutely-positioned
+          wrapper that does NOT participate in the chrome fade —
+          the user should always see how to enter the editor. The
+          pointer-events-none on the wrapper keeps empty bottom-
+          edge space see-through; `pointer-events-auto` on the
+          pill itself re-enables clicks. */}
+      <div className="absolute inset-x-0 bottom-5 z-30 flex justify-center pointer-events-none">
+        <CreateClipPill
+          variant="blue"
+          aria-label="Create a clip from this video"
+          className="pointer-events-auto"
+          onClick={(e) => {
+            e.stopPropagation();
+            setEditorOpen(true);
+          }}
+        />
+      </div>
+
+      {/* Comment drawer.
+          The backdrop is only mounted while open so it can never
+          accidentally intercept a click on the engagement rail
+          when "closed but invisible".
+          The drawer body stays mounted so the slide-up
+          transition has something to animate, but uses inline
+          `transform` + explicit `pointerEvents` instead of
+          Tailwind's `translate-y-full` class — that way there's
+          no ambiguity about whether the off-screen drawer can be
+          clicked, and the closed-state behavior is identical
+          across browsers. */}
+      {commentsOpen && (
+        <button
+          type="button"
+          aria-label="Close comments"
+          className="absolute inset-0 z-40 bg-black/55"
+          onClick={(e) => {
+            e.stopPropagation();
+            setCommentsOpen(false);
+          }}
+        />
+      )}
+      <div
+        className="absolute inset-x-0 bottom-0 z-50 h-[68%] rounded-t-2xl bg-ink-950 border-t border-ink-700"
+        style={{
+          transform: commentsOpen
+            ? "translateY(0)"
+            : "translateY(100%)",
+          transition: "transform 300ms ease-out",
+          pointerEvents: commentsOpen ? "auto" : "none",
+        }}
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-label="Comments"
+        aria-hidden={!commentsOpen}
+      >
+        <InteractiveCommentsSheet
+          clipId={clip.id}
+          onClose={() => setCommentsOpen(false)}
+        />
+      </div>
+
+      {/* CreateClipModal — opens above the viewer when the Σ CTA
+          is tapped. The MockClip is mapped into the SpaceForClip
+          shape the editor expects (id, title, backgroundUrl, mode,
+          durationSec, host, audioPreviewUrl, badges). */}
+      <CreateClipModal
+        open={editorOpen}
+        onClose={() => setEditorOpen(false)}
+        space={{
+          id: clip.id,
+          title: clip.title,
+          backgroundUrl: clip.thumbnailUrl,
+          mode: "AUDIO",
+          durationSec: clip.durationSec,
+          audioPreviewUrl: clip.videoUrl,
+          host: {
+            username: clip.authorUsername,
+            displayName: clip.authorDisplayName,
+            avatarUrl: clip.authorAvatarUrl,
+            badges: clip.authorBadges,
+          },
+        }}
+      />
+
+      {/* Quote composer — opens when the user picks "Quote clip"
+          from the rail's repost menu. Posting flips the local
+          `reposted` state to true + bumps the count so the
+          engagement rail reflects the action without a backend.
+          The composer itself handles its own caption state +
+          fake-network spinner. */}
+      <ClipQuoteComposer
+        open={quoteOpen}
+        onClose={() => setQuoteOpen(false)}
+        clip={{
+          id: clip.id,
+          title: clip.title,
+          thumbnailUrl: clip.thumbnailUrl,
+          authorUsername: clip.authorUsername,
+          authorDisplayName: clip.authorDisplayName,
+          authorAvatarUrl: clip.authorAvatarUrl,
+          authorBadges: clip.authorBadges,
+        }}
+        onSubmit={() => {
+          if (!reposted) {
+            setReposted(true);
+            setRepostCount((c) => c + 1);
+          }
+        }}
+      />
+    </article>
+  );
+}
+
+/* ─────────────────────────────────────────────────────────────────
+ * Action button — vertical icon + count, used by the engagement rail
+ * ──────────────────────────────────────────────────────────────── */
+
+function ActionButton({
+  icon,
+  count,
+  label,
+  active,
+  activeColor,
+  onClick,
+}: {
+  icon: React.ReactNode;
+  count: number;
+  label: string;
+  active: boolean;
+  activeColor?: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        onClick();
+      }}
+      aria-label={label}
+      aria-pressed={active}
+      className="flex flex-col items-center gap-0.5 group"
+    >
+      <span
+        className={cn(
+          "h-10 w-10 rounded-full bg-black/55 backdrop-blur border border-white/25 inline-flex items-center justify-center transition group-hover:bg-black/80 group-active:scale-95",
+          active ? activeColor ?? "text-white" : "text-white"
+        )}
+      >
+        {icon}
+      </span>
+      <span
+        className={cn(
+          "text-[10px] font-extrabold tabular-nums drop-shadow",
+          active ? activeColor ?? "text-white" : "text-white"
+        )}
+        style={{ textShadow: "0 1px 3px rgba(0,0,0,0.7)" }}
+      >
+        {formatViewCount(count)}
+      </span>
+    </button>
+  );
+}
+
+// CommentsSheet body now lives in
+// `src/components/comments/InteractiveCommentsSheet.tsx` so the
+// same per-comment Like + Reply experience powers both the
+// ClipViewerModal here and the inline ClipsFeed sheet.

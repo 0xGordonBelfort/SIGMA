@@ -1,0 +1,47 @@
+// Get conversation metadata (participants) — verifies viewer is a participant
+import { NextResponse } from "next/server";
+import { prisma } from "@/lib/prisma";
+import { requireUser } from "@/lib/auth";
+
+export async function GET(
+  _: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  let user;
+  try {
+    user = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+
+  const { id } = await params;
+  const conv = await prisma.conversation.findUnique({
+    where: { id },
+    include: {
+      participants: {
+        include: {
+          user: {
+            select: { id: true, username: true, displayName: true, avatarUrl: true },
+          },
+        },
+      },
+    },
+  });
+  if (!conv) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+
+  if (!conv.participants.some((p) => p.userId === user.id)) {
+    return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
+  }
+
+  // Mark as read
+  await prisma.conversationParticipant.update({
+    where: { conversationId_userId: { conversationId: id, userId: user.id } },
+    data: { lastReadAt: new Date() },
+  });
+
+  const other = conv.participants.find((p) => p.userId !== user.id)?.user ?? null;
+
+  return NextResponse.json({
+    conversation: { id: conv.id, other },
+  });
+}

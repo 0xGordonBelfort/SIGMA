@@ -1,0 +1,46 @@
+// PATCH and DELETE for an individual merch item — admin only.
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import { requireAdmin } from "@/lib/admin";
+
+const PatchSchema = z.object({
+  name: z.string().min(1).max(120).optional(),
+  description: z.string().max(2000).nullable().optional(),
+  imageUrl: z.string().url().nullable().optional(),
+  priceUsdCents: z.number().int().min(0).max(1_000_000).optional(),
+  stripeProductId: z.string().max(120).nullable().optional(),
+  active: z.boolean().optional(),
+});
+
+export async function PATCH(
+  req: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  try {
+    await requireAdmin();
+  } catch {
+    return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
+  }
+  const { id } = await params;
+  const data = PatchSchema.parse(await req.json());
+  const item = await prisma.merchItem.update({
+    where: { id },
+    data,
+  });
+  return NextResponse.json({ item });
+}
+
+export async function DELETE(
+  _: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  try {
+    await requireAdmin();
+  } catch {
+    return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
+  }
+  const { id } = await params;
+  await prisma.merchItem.delete({ where: { id } }).catch(() => {});
+  return NextResponse.json({ ok: true });
+}

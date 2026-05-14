@@ -1,0 +1,356 @@
+// Single source of truth for shaping Post rows into the JSON shape that
+// PostCard expects. Used by /api/posts, /api/posts/trending, /api/bookmarks,
+// and any server page that renders posts directly.
+import { prisma } from "@/lib/prisma";
+import { getBadgesForUsers } from "@/lib/badges";
+import { listLiveKitParticipants } from "@/lib/livekit";
+
+export interface ShapedPost {
+  id: string;
+  body: string | null;
+  type: "TEXT" | "PHOTO" | "VIDEO" | "MIXED";
+  createdAt: string;
+  author: {
+    id: string;
+    username: string;
+    displayName: string | null;
+    avatarUrl: string | null;
+    badges: { orgSlug: string; orgName: string; badgeUrl: string | null }[];
+  };
+  media: {
+    id: string;
+    url: string;
+    thumbnailUrl: string | null;
+    kind: string;
+    width: number | null;
+    height: number | null;
+  }[];
+  counts: {
+    likes: number;
+    comments: number;
+    bookmarks: number;
+    reposts: number;
+  };
+  /** Per-emoji breakdown of the post's reactions — drives the small
+   *  Facebook-style chip row beneath the engagement bar. Sorted by
+   *  count desc, capped at the 9 supported emojis. */
+  reactions: { emoji: string; count: number }[];
+  viewer: {
+    liked: boolean;
+    bookmarked: boolean;
+    reposted: boolean;
+    /** Which emoji the viewer reacted with, or null if they haven't.
+     *  Used to highlight the matching chip + drive the like button's
+     *  active state on the post. */
+    reactionEmoji: string | null;
+  };
+  pinnedAt: string | null;
+  highlightedAt: string | null;
+  replyAudience: "PUBLIC" | "FOLLOWERS" | "MENTIONED";
+  contentDisclosure: "NONE" | "SENSITIVE" | "AI_GENERATED" | "GRAPHIC";
+  promotionalLabel: boolean;
+  editedAt: string | null;
+  stream: {
+    id: string;
+    title: string;
+    backgroundUrl: string | null;
+    status: string;
+    recordingUrl: string | null;
+    recordingEnabled: boolean;
+    hosts: { id: string; username: string; displayName: string | null; avatarUrl: string | null }[];
+    /** UTC ISO — null for streams without a scheduled time. */
+    scheduledFor: string | null;
+    /** Audience size — LIVE streams only. Excludes hosts. */
+    listenerCount: number;
+    /** Up to three audience profile pics for the stacked avatar group. */
+    audience: { id: string; username: string; avatarUrl: string | null }[];
+    /** Whether the current viewer already has a reminder set for this space. */
+    viewerHasReminder: boolean;
+    /** Whether at least one host currently has their camera on. Used to
+        swap the static graphic for a live camera preview on the card. */
+    hostCameraOn: boolean;
+    /** LiveKit identity of the host whose camera feed should be subscribed
+        to when rendering the live preview. Null when no host camera is on. */
+    cameraHostIdentity: string | null;
+    /** LiveKit room name — needed by the camera-preview component to mint
+        a viewer token and subscribe to the right room. */
+    roomName: string;
+  } | null;
+  quotedPost: ShapedPost | null;
+}
+
+/**
+ * Decorate a list of Post rows with counts, viewer-state booleans, badges,
+ * linked streams, and (one level deep) quoted-post embeds.
+ *
+ * The input rows MUST be queried with these `include`s:
+ *   - author (id/username/displayName/avatarUrl)
+ *   - media (orderBy position)
+ *   - bookmarks: viewer-only filter (or false)
+ *   - likes:     viewer-only filter (or false)
+ *   - reposts:   viewer-only filter (or false)
+ *   - _count: { likes, bookmarks, reposts, replies }
+ */
+export async function shapePosts(
+  rows: any[],
+  me: { id: string } | null
+): Promise<ShapedPost[]> {
+  if (rows.length === 0) return [];
+
+  // Resolve linked streams
+  const streamIds = rows
+    .map((p) => p.streamId)
+    .filter((s: any): s is string => !!s);
+  const streams = streamIds.length
+    ? await prisma.stream.findMany({
+        where: { id: { in: streamIds } },
+        include: {
+          hosts: {
+            include: {
+              user: {
+                select: {
+                  id: true,
+                  username: true,
+                  displayName: true,
+                  avatarUrl: true,
+                },
+              },
+            },
+          },
+        },
+      })
+    : [];
+  const streamById = new Map(streams.map((s) => [s.id, s]));
+
+  // For each LIVE stream, ask LiveKit who's currently in the room so we can
+  // render the listener count + a stacked avatar group on the timeline card.
+  // Calls run in parallel and tolerate failure (we just show 0 listeners).
+  const liveStreams = streams.filter((s) => s.status === "LIVE");
+  const listenerMap = new Map<
+    string,
+    {
+      count: number;
+      audience: { id: string; username: string; avatarUrl: string | null }[];
+      /** Identity of the host whose camera is live, if any. The card's
+          camera-preview component subscribes to this identity. */
+      cameraHostIdentity: string | null;
+      /** True when at least one host has an active CAMERA track. */
+      hostCameraOn: boolean;
+    }
+  >();
+  if (liveStreams.length) {
+    // Resolve audience userIds via Prisma so we get reliable usernames + avatars
+    // even if room metadata is malformed.
+    const results = await Promise.all(
+      liveStreams.map(async (s) => {
+        const participants = await listLiveKitParticipants(s.roomName);
+        const hostUserIds = new Set(s.hosts.map((h: any) => h.userId));
+        const listeners = participants.filter(
+          (p) => !p.isCreator && p.userId && !hostUserIds.has(p.userId)
+        );
+        // Detect a host whose camera is live. Prefer the creator if they
+        // have one on; otherwise fall back to any co-host with a camera
+        // track. The card video preview targets exactly one identity at
+        // a time so we don't multiplex tracks at the card level.
+        const hostParticipants = participants.filter(
+          (p) => p.userId && hostUserIds.has(p.userId)
+        );
+        const cameraHost =
+          hostParticipants.find((p) => p.isCreator && p.hasCameraOn) ??
+          hostParticipants.find((p) => p.hasCameraOn) ??
+          null;
+        // Sample up to 5 listener userIds so the timeline + profile
+        // live cards can render the same right-to-left audience stack
+        // the /streams page uses. Cap matches the spec ("at least
+        // three to five listener avatars").
+        const sampleUserIds = listeners
+          .slice(0, 5)
+          .map((p) => p.userId!)
+          .filter(Boolean);
+        const audienceUsers =
+          sampleUserIds.length > 0
+            ? await prisma.user.findMany({
+                where: { id: { in: sampleUserIds } },
+                select: { id: true, username: true, avatarUrl: true },
+              })
+            : [];
+        return {
+          streamId: s.id,
+          count: listeners.length,
+          audience: audienceUsers,
+          cameraHostIdentity: cameraHost?.identity ?? null,
+          hostCameraOn: !!cameraHost,
+        };
+      })
+    );
+    for (const r of results) {
+      listenerMap.set(r.streamId, {
+        count: r.count,
+        audience: r.audience,
+        cameraHostIdentity: r.cameraHostIdentity,
+        hostCameraOn: r.hostCameraOn,
+      });
+    }
+  }
+
+  // Per-viewer reminder lookup — one query covers every embedded stream.
+  // Anonymous viewers can't have reminders so we skip the round-trip.
+  // Defensive against the Prisma client missing the new StreamReminder
+  // model (i.e. before `prisma generate` is rerun) so feeds keep working.
+  const reminderSet = new Set<string>();
+  if (me && streamIds.length) {
+    try {
+      const reminderModel = (prisma as any).streamReminder;
+      if (reminderModel?.findMany) {
+        const reminders = await reminderModel.findMany({
+          where: { userId: me.id, streamId: { in: streamIds } },
+          select: { streamId: true },
+        });
+        for (const r of reminders) reminderSet.add(r.streamId);
+      }
+    } catch {
+      /* best-effort — leave the set empty */
+    }
+  }
+
+  // Resolve quoted posts (one level deep, no nested-quote embedding)
+  const quotedIds = rows
+    .map((p) => p.quotedPostId)
+    .filter((s: any): s is string => !!s);
+  const quotedRows = quotedIds.length
+    ? await prisma.post.findMany({
+        where: { id: { in: quotedIds } },
+        include: {
+          author: {
+            select: { id: true, username: true, displayName: true, avatarUrl: true },
+          },
+          media: { orderBy: { position: "asc" } },
+          _count: {
+            select: {
+              likes: true,
+              bookmarks: true,
+              reposts: true,
+              replies: true,
+            },
+          },
+        },
+      })
+    : [];
+  // Recursively shape quoted posts (no further nesting — pass null for stream/quote)
+  const shapedQuoted = await shapePosts(
+    quotedRows.map((q) => ({
+      ...q,
+      bookmarks: [],
+      likes: [],
+      reposts: [],
+      // Don't recurse infinitely on quote chains
+      quotedPostId: null,
+      streamId: null,
+    })),
+    me
+  );
+  const quotedById = new Map(shapedQuoted.map((q) => [q.id, q]));
+
+  // Badge lookups (authors of top-level posts only — quoted authors get badges in their own shape)
+  const badgeMap = await getBadgesForUsers(rows.map((p) => p.author.id));
+
+  // Per-post reaction breakdown — one groupBy across every visible
+  // post in this batch so the chip row beneath each post can render
+  // without N-per-post round trips. Defensive against the Prisma
+  // client missing the new `emoji` column (pre-`prisma generate`).
+  const postIds = rows.map((p) => p.id);
+  const reactionMap = new Map<string, { emoji: string; count: number }[]>();
+  if (postIds.length) {
+    try {
+      const grouped = (await (prisma as any).like.groupBy?.({
+        by: ["postId", "emoji"],
+        where: { postId: { in: postIds } },
+        _count: { _all: true },
+      })) as
+        | { postId: string; emoji: string; _count: { _all: number } }[]
+        | undefined;
+      if (Array.isArray(grouped)) {
+        for (const g of grouped) {
+          const arr = reactionMap.get(g.postId) ?? [];
+          arr.push({ emoji: g.emoji, count: g._count._all });
+          reactionMap.set(g.postId, arr);
+        }
+        // Sort each post's chip row most-popular-first.
+        for (const [k, v] of reactionMap) {
+          reactionMap.set(
+            k,
+            [...v].sort((a, b) => b.count - a.count)
+          );
+        }
+      }
+    } catch {
+      /* schema not generated yet — no chips rendered */
+    }
+  }
+
+  return rows.map((p) => {
+    const linkedStream = p.streamId ? streamById.get(p.streamId) : null;
+    return {
+      id: p.id,
+      body: p.body,
+      type: p.type,
+      createdAt: p.createdAt.toISOString(),
+      author: { ...p.author, badges: badgeMap.get(p.author.id) ?? [] },
+      media: (p.media ?? []).map((m: any) => ({
+        id: m.id,
+        url: m.url,
+        thumbnailUrl: m.thumbnailUrl,
+        kind: m.kind,
+        width: m.width,
+        height: m.height,
+      })),
+      counts: {
+        likes: p._count?.likes ?? 0,
+        comments: p._count?.replies ?? 0,
+        bookmarks: p._count?.bookmarks ?? 0,
+        reposts: p._count?.reposts ?? 0,
+      },
+      reactions: reactionMap.get(p.id) ?? [],
+      viewer: {
+        liked: Array.isArray(p.likes) && p.likes.length > 0,
+        bookmarked: Array.isArray(p.bookmarks) && p.bookmarks.length > 0,
+        reposted: Array.isArray(p.reposts) && p.reposts.length > 0,
+        reactionEmoji:
+          Array.isArray(p.likes) && p.likes.length > 0
+            ? (p.likes[0] as any)?.emoji ?? "❤️"
+            : null,
+      },
+      pinnedAt: p.pinnedAt ? p.pinnedAt.toISOString() : null,
+      highlightedAt: p.highlightedAt ? p.highlightedAt.toISOString() : null,
+      replyAudience: p.replyAudience ?? "PUBLIC",
+      contentDisclosure: p.contentDisclosure ?? "NONE",
+      promotionalLabel: !!p.promotionalLabel,
+      editedAt: p.editedAt ? p.editedAt.toISOString() : null,
+      stream: linkedStream
+        ? {
+            id: linkedStream.id,
+            title: linkedStream.title,
+            backgroundUrl: linkedStream.backgroundUrl,
+            status: linkedStream.status,
+            recordingUrl: linkedStream.recordingUrl,
+            recordingEnabled: linkedStream.recordingEnabled,
+            hosts: linkedStream.hosts.map((h: any) => h.user),
+            scheduledFor: linkedStream.scheduledFor
+              ? linkedStream.scheduledFor.toISOString()
+              : null,
+            listenerCount:
+              listenerMap.get(linkedStream.id)?.count ?? 0,
+            audience:
+              listenerMap.get(linkedStream.id)?.audience ?? [],
+            viewerHasReminder: reminderSet.has(linkedStream.id),
+            hostCameraOn:
+              listenerMap.get(linkedStream.id)?.hostCameraOn ?? false,
+            cameraHostIdentity:
+              listenerMap.get(linkedStream.id)?.cameraHostIdentity ?? null,
+            roomName: linkedStream.roomName,
+          }
+        : null,
+      quotedPost: p.quotedPostId ? quotedById.get(p.quotedPostId) ?? null : null,
+    };
+  });
+}

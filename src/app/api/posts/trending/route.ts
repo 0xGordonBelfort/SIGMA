@@ -1,0 +1,66 @@
+// Trending posts — top posts in the last 7 days, ranked by engagement.
+// Engagement = bookmark count (only signal we currently track in MVP).
+// Ties broken by recency.
+import { NextResponse } from "next/server";
+import { prisma } from "@/lib/prisma";
+import { getCurrentUser } from "@/lib/auth";
+
+export async function GET(req: Request) {
+  const url = new URL(req.url);
+  const cursor = Number(url.searchParams.get("cursor") ?? 0); // page index
+  const limit = Math.min(50, Number(url.searchParams.get("limit") ?? 20));
+  const me = await getCurrentUser();
+
+  const since = new Date();
+  since.setDate(since.getDate() - 7);
+
+  // Pull a candidate window then sort by engagement.
+  // For real scale you'd materialize a `trending_score` column.
+  const posts = await prisma.post.findMany({
+    where: { createdAt: { gte: since } },
+    include: {
+      author: {
+        select: { id: true, username: true, displayName: true, avatarUrl: true },
+      },
+      media: { orderBy: { position: "asc" } },
+      bookmarks: me ? { where: { userId: me.id }, take: 1 } : false,
+      _count: { select: { bookmarks: true } },
+    },
+    orderBy: [{ createdAt: "desc" }],
+    take: 200, // candidate window
+  });
+
+  const ranked = posts
+    .sort((a, b) => {
+      const diff = b._count.bookmarks - a._count.bookmarks;
+      if (diff !== 0) return diff;
+      return b.createdAt.getTime() - a.createdAt.getTime();
+    })
+    .slice(cursor * limit, cursor * limit + limit);
+
+  const shaped = ranked.map((p) => ({
+    id: p.id,
+    body: p.body,
+    type: p.type,
+    createdAt: p.createdAt.toISOString(),
+    bookmarked: me ? p.bookmarks.length > 0 : false,
+    author: p.author,
+    media: p.media.map((m) => ({
+      id: m.id,
+      url: m.url,
+      thumbnailUrl: m.thumbnailUrl,
+      kind: m.kind,
+      width: m.width,
+      height: m.height,
+    })),
+  }));
+
+  // Use a numeric "page index" as the cursor for the trending feed
+  return NextResponse.json({
+    posts: shaped,
+    nextCursor:
+      shaped.length === limit && (cursor + 1) * limit < posts.length
+        ? cursor + 1
+        : null,
+  });
+}

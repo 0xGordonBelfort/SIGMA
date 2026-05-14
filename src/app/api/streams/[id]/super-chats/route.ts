@@ -1,0 +1,265 @@
+// Super Chats — paid, highlighted messages in a live space.
+//
+// POST creates a PENDING SuperChat row and returns the next step:
+//  - For "CARD"  → a Stripe Checkout URL the client redirects to. The Stripe
+//                  webhook flips status to PAID and broadcasts.
+//  - For "USDC"  → the Solana destination wallet + amount; the client signs &
+//                  sends the transfer with their connected wallet, then POSTs
+//                  to /api/streams/[id]/super-chats/[scid]/confirm with the
+//                  tx signature.
+//
+// GET lists PAID super chats for a stream so the chat sidebar can hydrate the
+// pinned section.
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import { requireUser } from "@/lib/auth";
+import { stripe } from "@/lib/stripe";
+import {
+  SUPER_CHAT_MIN_USD,
+  SUPER_CHAT_MAX_USD,
+  splitSuperChatCents,
+  splitMobileSuperChatCents,
+} from "@/lib/super-chats";
+
+const CreateSchema = z.object({
+  // Any whole-dollar amount from SUPER_CHAT_MIN_USD ($1) up to
+  // SUPER_CHAT_MAX_USD ($5,000) is accepted. This is the BASE
+  // (web-equivalent) amount — when `clientPlatform` is "ios" or
+  // "android" the actual charge is `amountUsd * 1.15` (computed
+  // server-side via `splitMobileSuperChatCents`). The composer
+  // slider mirrors this range in $1 increments.
+  amountUsd: z
+    .number()
+    .int()
+    .min(SUPER_CHAT_MIN_USD)
+    .max(SUPER_CHAT_MAX_USD),
+  message: z.string().min(1).max(200),
+  method: z.enum(["USDC", "CARD"]),
+  // Recipient choice — defaults to HOST. CHARITY routes 100% of the
+  // tip to the stream's charityWalletAddress (no platform fee, no
+  // creator share); the API rejects CHARITY if the stream has no
+  // charity wallet configured.
+  recipient: z.enum(["HOST", "CHARITY"]).default("HOST"),
+  // Origin platform of the request, used purely to decide whether
+  // to apply the 15% mobile-app markup (Apple Pay / Google Play).
+  // Trusting the client here is fine for the mockup; in production
+  // we'd cross-check against a signed App Attest / Play Integrity
+  // token. Defaults to "web" if missing.
+  clientPlatform: z.enum(["web", "ios", "android"]).optional(),
+});
+
+export async function GET(
+  _: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  const { id } = await params;
+  const superChats = await prisma.superChat.findMany({
+    where: { streamId: id, status: "PAID" },
+    orderBy: { paidAt: "desc" },
+    take: 50,
+    include: {
+      sender: { select: { id: true, username: true, avatarUrl: true } },
+    },
+  });
+  return NextResponse.json({ superChats });
+}
+
+export async function POST(
+  req: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  let user;
+  try {
+    user = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+  const { id: streamId } = await params;
+  const body = CreateSchema.parse(await req.json());
+
+  const stream = await prisma.stream.findUnique({
+    where: { id: streamId },
+    include: { creator: { select: { walletAddress: true } } },
+  });
+  if (!stream) {
+    return NextResponse.json({ error: "STREAM_NOT_FOUND" }, { status: 404 });
+  }
+  // Host turned off Super Chats for this stream — refuse new ones up front.
+  if ((stream as any).superChatsEnabled === false) {
+    return NextResponse.json(
+      { error: "SUPER_CHATS_DISABLED" },
+      { status: 403 }
+    );
+  }
+
+  // Resolve the CREATOR-side destination wallet for USDC super chats.
+  //   1. Per-stream override (e.g. host promoting a charity)
+  //   2. Creator's saved personal wallet
+  //   3. Platform treasury fallback (so payments can still complete)
+  const creatorWallet =
+    (stream as any).superChatReceiverWallet ||
+    stream.creator?.walletAddress ||
+    process.env.SOLANA_TREASURY_ADDRESS ||
+    null;
+  // Platform-side destination is always the treasury.
+  const platformWallet = process.env.SOLANA_TREASURY_ADDRESS ?? null;
+  const charityWallet = (stream as any).charityWalletAddress ?? null;
+
+  // Reject CHARITY tips when the stream has no charity wallet configured —
+  // a UI-side guard already hides the toggle, but defense in depth.
+  if (body.recipient === "CHARITY" && !charityWallet) {
+    return NextResponse.json(
+      { error: "NO_CHARITY_WALLET_CONFIGURED" },
+      { status: 400 }
+    );
+  }
+
+  // Compute the split.
+  //   - CHARITY tips: 100% to the charity wallet, no platform fee, no
+  //     creator share, no markup. We pass through the user's chosen
+  //     amount as-is so the donation is unambiguous.
+  //   - HOST tips on web (or unknown platform): standard 75/25 of the
+  //     base amount.
+  //   - HOST tips on native iOS/Android: the user is forced through
+  //     Apple Pay / Google Play Billing, so we mark up the gross by
+  //     15% (Apple takes ~30% off the top), the platform takes a
+  //     flat 15% of the base, and the creator gets whatever's left
+  //     after the store fee + platform cut. See
+  //     `splitMobileSuperChatCents` for the exact math.
+  const baseCents = body.amountUsd * 100;
+  const isMobileApp =
+    body.clientPlatform === "ios" || body.clientPlatform === "android";
+
+  let grossCents: number;
+  let creatorCents: number;
+  let platformCents: number;
+
+  if (body.recipient === "CHARITY") {
+    grossCents = baseCents;
+    creatorCents = baseCents;
+    platformCents = 0;
+  } else if (isMobileApp) {
+    const mobile = splitMobileSuperChatCents(baseCents);
+    grossCents = mobile.grossCents;
+    creatorCents = mobile.creatorCents;
+    platformCents = mobile.platformCents;
+  } else {
+    grossCents = baseCents;
+    const split = splitSuperChatCents(grossCents);
+    creatorCents = split.creatorCents;
+    platformCents = split.platformCents;
+  }
+
+  // The persisted `amountUsd` is the user-facing GROSS — what we
+  // actually billed. On web/charity that equals the base; on mobile
+  // it's `base × 1.15`. We round to the nearest whole dollar for the
+  // column (it's a rough display value); the cents-precise figures
+  // live on `creatorAmountCents` + `platformAmountCents` and on
+  // Stripe / on-chain receipts.
+  const recordedAmountUsd = Math.round(grossCents / 100);
+
+  const superChat = await prisma.superChat.create({
+    data: {
+      streamId,
+      senderId: user.id,
+      amountUsd: recordedAmountUsd,
+      creatorAmountCents: creatorCents,
+      platformAmountCents: platformCents,
+      message: body.message,
+      method: body.method,
+      status: "PENDING",
+    },
+  });
+
+  if (body.method === "CARD") {
+    const session = await stripe.checkout.sessions.create({
+      mode: "payment",
+      customer_email: user.email,
+      client_reference_id: user.id,
+      line_items: [
+        {
+          price_data: {
+            currency: "usd",
+            // Show the BASE amount in the product name so the line
+            // item reads naturally on the receipt; the marked-up
+            // gross is what Stripe actually charges via unit_amount.
+            product_data: {
+              name: isMobileApp
+                ? `Sigma Super Chat — $${body.amountUsd} (mobile)`
+                : `Sigma Super Chat — $${body.amountUsd}`,
+            },
+            unit_amount: grossCents,
+          },
+          quantity: 1,
+        },
+      ],
+      metadata: {
+        kind: "super_chat",
+        superChatId: superChat.id,
+        streamId,
+        userId: user.id,
+      },
+      success_url: `${process.env.NEXT_PUBLIC_APP_URL}/streams/${streamId}?sc=ok`,
+      cancel_url: `${process.env.NEXT_PUBLIC_APP_URL}/streams/${streamId}?sc=cancel`,
+    });
+
+    await prisma.superChat.update({
+      where: { id: superChat.id },
+      data: { stripePaymentId: session.id },
+    });
+
+    return NextResponse.json({
+      superChat: { ...superChat, stripePaymentId: session.id },
+      checkoutUrl: session.url,
+    });
+  }
+
+  // USDC path — for HOST tips we return BOTH destinations so the client
+  // signs ONE tx with two SPL transfers (atomic 75/25 split). For CHARITY
+  // tips we collapse to a single destination since 100% goes to the
+  // charity wallet — the client can use the legacy single-destination
+  // payload path.
+  const usdcDestination =
+    body.recipient === "CHARITY" ? charityWallet! : creatorWallet;
+  if (!usdcDestination || (body.recipient === "HOST" && !platformWallet)) {
+    return NextResponse.json(
+      { error: "NO_RECEIVER_WALLET_CONFIGURED" },
+      { status: 500 }
+    );
+  }
+  // USDC has 6 decimals — convert cents to atomic units (cents * 10_000).
+  // The legacy `amountAtomic` field reflects the GROSS the user is
+  // sending; on mobile that's `base × 1.15` cents converted to atomic.
+  const creatorAtomic = creatorCents * 10_000;
+  const platformAtomic = platformCents * 10_000;
+  return NextResponse.json({
+    superChat,
+    usdc: {
+      mint: process.env.NEXT_PUBLIC_USDC_MINT,
+      // `amountUsd` mirrors the recorded gross dollar value so older
+      // clients show the right total on the receipt screen.
+      amountUsd: recordedAmountUsd,
+      // Legacy single-destination fields — used by the CHARITY path
+      // (100% to one wallet) and for back-compat with older clients.
+      destination: usdcDestination,
+      amountAtomic: grossCents * 10_000,
+      // Split-aware fields — only meaningful for HOST tips. CHARITY tips
+      // set platformCents=0 so the second leg is a no-op; clients that
+      // honor `split` will still sign a valid transaction.
+      split: {
+        creator: {
+          wallet: usdcDestination,
+          cents: creatorCents,
+          atomic: creatorAtomic,
+        },
+        platform: {
+          wallet: platformWallet ?? usdcDestination,
+          cents: platformCents,
+          atomic: platformAtomic,
+        },
+      },
+      recipient: body.recipient,
+    },
+  });
+}

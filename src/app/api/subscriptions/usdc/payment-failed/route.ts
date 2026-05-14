@@ -1,0 +1,86 @@
+// USDC subscription payment-failed handler.
+// Triggered by our Solana payment-watcher when a recurring USDC charge
+// against a SOLANA-method subscription doesn't land. Opens a 24-hour
+// grace window — the subscriber is still usable during that window.
+// A separate /freeze-overdue cron flips the account to frozen if the
+// window passes without payment.
+//
+// Auth: this is an internal endpoint called by either the payment
+// watcher or a manual admin trigger. We require the caller to present
+// the SIGMA_INTERNAL_TOKEN env var as a Bearer token, falling back to
+// admin-user auth so the founder can manually open a grace window if
+// needed (e.g. to test the flow).
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import { getCurrentUser } from "@/lib/auth";
+import { isAdminUser } from "@/lib/admin";
+
+const Schema = z.object({
+  subscriptionId: z.string(),
+  /** Optional explicit reason — surfaced in the notification body. */
+  reason: z.string().max(200).optional(),
+});
+
+/** 24h grace window — flat, simple. */
+const GRACE_PERIOD_MS = 24 * 60 * 60 * 1000;
+
+export async function POST(req: Request) {
+  // 1) Internal-token auth path (preferred for the watcher service).
+  const authHeader = req.headers.get("authorization") ?? "";
+  const internalToken = process.env.SIGMA_INTERNAL_TOKEN;
+  const internalAuthed =
+    !!internalToken &&
+    authHeader.toLowerCase() === `bearer ${internalToken.toLowerCase()}`;
+
+  // 2) Admin fallback — useful for manual recovery.
+  if (!internalAuthed) {
+    const me = await getCurrentUser();
+    if (!me || !isAdminUser(me)) {
+      return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+    }
+  }
+
+  const body = Schema.parse(await req.json());
+  const sub = await prisma.subscription.findUnique({
+    where: { id: body.subscriptionId },
+    include: { user: { select: { id: true } } },
+  });
+  if (!sub) {
+    return NextResponse.json({ error: "SUBSCRIPTION_NOT_FOUND" }, { status: 404 });
+  }
+  if (sub.method !== "SOLANA") {
+    return NextResponse.json(
+      { error: "ONLY_USDC_SUBSCRIPTIONS_SUPPORTED" },
+      { status: 400 }
+    );
+  }
+
+  const gracePeriodEndsAt = new Date(Date.now() + GRACE_PERIOD_MS);
+
+  await prisma.$transaction(async (tx) => {
+    await tx.subscription.update({
+      where: { id: sub.id },
+      data: {
+        status: "GRACE_PERIOD",
+        gracePeriodEndsAt,
+      },
+    });
+    // Notify the user. We use the subscriber as both recipient and actor
+    // (the schema requires both) since the action is system-driven; the
+    // notifications UI handles SUBSCRIPTION_PAYMENT_FAILED specially so
+    // the actor avatar is replaced with the platform mark.
+    await tx.notification.create({
+      data: {
+        recipientId: sub.user.id,
+        actorId: sub.user.id,
+        type: "SUBSCRIPTION_PAYMENT_FAILED",
+      },
+    });
+  });
+
+  return NextResponse.json({
+    ok: true,
+    gracePeriodEndsAt: gracePeriodEndsAt.toISOString(),
+  });
+}

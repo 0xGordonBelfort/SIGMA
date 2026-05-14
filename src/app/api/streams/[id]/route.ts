@@ -1,0 +1,210 @@
+// Get + end a stream, manage hosts
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import { requireUser } from "@/lib/auth";
+import { fanoutGoLive } from "@/lib/notifications";
+import { onStreamLive } from "@/lib/max/bot-lifecycle";
+
+export async function GET(
+  _: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  const { id } = await params;
+  const stream = await prisma.stream.findUnique({
+    where: { id },
+    include: {
+      creator: true,
+      hosts: { include: { user: true } },
+      coHostInvites: {
+        where: { status: "PENDING" },
+        include: {
+          invitedUser: {
+            select: {
+              id: true,
+              username: true,
+              displayName: true,
+              avatarUrl: true,
+            },
+          },
+        },
+      },
+      speakRequests: {
+        where: { status: "PENDING" },
+        include: {
+          user: {
+            select: {
+              id: true,
+              username: true,
+              displayName: true,
+              avatarUrl: true,
+            },
+          },
+        },
+        orderBy: { createdAt: "desc" },
+      },
+    },
+  });
+  if (!stream) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  return NextResponse.json({ stream });
+}
+
+const PatchSchema = z.object({
+  action: z.enum([
+    "end",
+    "addHost",
+    "removeHost",
+    "edit",
+    "goLive",
+    "setCharityWallet",
+  ]),
+  userId: z.string().optional(),
+  // edit-only — all optional; only provided fields are updated
+  title: z.string().min(1).max(120).optional(),
+  description: z.string().max(500).optional(),
+  backgroundUrl: z.string().url().nullable().optional(),
+  scheduledFor: z.string().datetime().optional(),
+  // setCharityWallet-only — null/empty clears the wallet.
+  charityWalletAddress: z.string().min(0).max(64).nullable().optional(),
+});
+
+export async function PATCH(
+  req: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  let user;
+  try {
+    user = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+
+  const { id } = await params;
+  const stream = await prisma.stream.findUnique({
+    where: { id },
+    include: { hosts: true },
+  });
+  if (!stream) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  if (stream.creatorId !== user.id)
+    return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
+
+  const body = PatchSchema.parse(await req.json());
+
+  if (body.action === "end") {
+    await prisma.stream.update({
+      where: { id },
+      data: { status: "ENDED", endedAt: new Date() },
+    });
+    return NextResponse.json({ ok: true });
+  }
+
+  if (body.action === "addHost") {
+    if (!body.userId) return NextResponse.json({ error: "userId required" }, { status: 400 });
+    if (stream.hosts.length >= 4)
+      return NextResponse.json({ error: "MAX_HOSTS_REACHED" }, { status: 400 });
+    const slot = stream.hosts.length;
+    await prisma.streamHost.create({
+      data: { streamId: id, userId: body.userId, slot },
+    });
+    return NextResponse.json({ ok: true });
+  }
+
+  if (body.action === "removeHost") {
+    if (!body.userId) return NextResponse.json({ error: "userId required" }, { status: 400 });
+    await prisma.streamHost.deleteMany({
+      where: { streamId: id, userId: body.userId },
+    });
+    return NextResponse.json({ ok: true });
+  }
+
+  if (body.action === "edit") {
+    // Only SCHEDULED streams can be edited — once a space is LIVE, the title
+    // and graphic are baked in. Live streams use addHost/removeHost.
+    if (stream.status !== "SCHEDULED") {
+      return NextResponse.json(
+        { error: "ONLY_SCHEDULED_CAN_BE_EDITED" },
+        { status: 409 }
+      );
+    }
+    const updated = await prisma.stream.update({
+      where: { id },
+      data: {
+        ...(body.title !== undefined ? { title: body.title } : {}),
+        ...(body.description !== undefined
+          ? { description: body.description }
+          : {}),
+        ...(body.backgroundUrl !== undefined
+          ? { backgroundUrl: body.backgroundUrl }
+          : {}),
+        ...(body.scheduledFor !== undefined
+          ? { scheduledFor: new Date(body.scheduledFor) }
+          : {}),
+      },
+    });
+    return NextResponse.json({ stream: updated });
+  }
+
+  if (body.action === "setCharityWallet") {
+    // Host-only update that works on any status (including LIVE) so the
+    // creator can advertise / change a charity wallet mid-stream without
+    // ending the space. Empty string is treated as "clear it".
+    const next = (body.charityWalletAddress ?? "").trim();
+    const updated = await prisma.stream.update({
+      where: { id },
+      data: { charityWalletAddress: next.length > 0 ? next : null } as any,
+    });
+    return NextResponse.json({ stream: updated });
+  }
+
+  if (body.action === "goLive") {
+    // Flip a SCHEDULED stream to LIVE. Used by the edit page's "Go live now"
+    // shortcut so creators don't have to wait for the scheduled time.
+    if (stream.status !== "SCHEDULED") {
+      return NextResponse.json(
+        { error: "ONLY_SCHEDULED_CAN_GO_LIVE" },
+        { status: 409 }
+      );
+    }
+    const updated = await prisma.stream.update({
+      where: { id },
+      data: { status: "LIVE", startedAt: new Date() },
+    });
+    // Auto-share to host's timeline at go-live. Idempotent: if a "share to
+    // timeline" Post was already created at scheduling time we don't make a
+    // second one. The scheduled card auto-rotates to the LIVE state since
+    // the same Post.streamId points at the now-LIVE Stream.
+    const existingShare = await prisma.post.findFirst({
+      where: { streamId: id, authorId: user.id },
+      select: { id: true },
+    });
+    if (!existingShare) {
+      await prisma.post
+        .create({
+          data: {
+            authorId: user.id,
+            body: null,
+            type: "TEXT",
+            streamId: id,
+          },
+        })
+        .catch((e) =>
+          console.error("[go-live] auto post create failed", e)
+        );
+    }
+    // Notify followers now that the space is actually live.
+    fanoutGoLive({ creatorId: user.id, streamId: id }).catch(() => {});
+    // Spawn the Max-bot if Co-Pilot is enabled for this stream.
+    // Fire-and-forget: bot service may be unreachable / slow, and
+    // the human side of the room shouldn't block on it. The bot
+    // service is idempotent so duplicate calls (e.g., host clicks
+    // Go Live twice) are safe. See src/lib/max/bot-lifecycle.ts.
+    onStreamLive({
+      streamId: id,
+      roomName: updated.roomName,
+      coPilotEnabled: updated.coPilotEnabled,
+    }).catch(() => {});
+    return NextResponse.json({ stream: updated });
+  }
+
+  return NextResponse.json({ error: "BAD_REQUEST" }, { status: 400 });
+}

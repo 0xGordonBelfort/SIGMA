@@ -1,0 +1,139 @@
+// People this user referred to Sigma. Owner sees a small earnings panel too.
+import { notFound } from "next/navigation";
+import Link from "next/link";
+import { ArrowLeft, Users } from "lucide-react";
+import { prisma } from "@/lib/prisma";
+import { getCurrentUser } from "@/lib/auth";
+import { Card } from "@/components/ui/Card";
+import { Avatar } from "@/components/ui/Avatar";
+import { formatRelative } from "@/lib/utils";
+
+export const dynamic = "force-dynamic";
+
+export default async function ProfileReferralsPage({
+  params,
+}: {
+  params: Promise<{ username: string }>;
+}) {
+  const { username } = await params;
+  const [me, user] = await Promise.all([
+    getCurrentUser(),
+    prisma.user.findUnique({
+      where: { username },
+      include: {
+        referrals: {
+          include: {
+            referred: {
+              select: {
+                id: true,
+                username: true,
+                displayName: true,
+                avatarUrl: true,
+                createdAt: true,
+              },
+            },
+          },
+          orderBy: { createdAt: "desc" },
+        },
+      },
+    }),
+  ]);
+  if (!user) notFound();
+
+  const isOwner = me?.id === user.id;
+
+  // Earnings (owner only)
+  let paidCents = 0;
+  let pendingCents = 0;
+  if (isOwner) {
+    const [paid, pending] = await Promise.all([
+      prisma.affiliatePayout.aggregate({
+        where: { payeeId: user.id, status: "paid" },
+        _sum: { amountUsdCents: true },
+      }),
+      prisma.affiliatePayout.aggregate({
+        where: { payeeId: user.id, status: "pending" },
+        _sum: { amountUsdCents: true },
+      }),
+    ]);
+    paidCents = paid._sum.amountUsdCents ?? 0;
+    pendingCents = pending._sum.amountUsdCents ?? 0;
+  }
+
+  return (
+    <div className="-mx-4">
+      <header className="px-3 h-14 border-b border-ink-600 flex items-center gap-3 sticky top-0 bg-black/90 backdrop-blur z-10">
+        <Link
+          href={`/profile/${username}`}
+          className="h-9 w-9 rounded-full hover:bg-ink-700 inline-flex items-center justify-center"
+          aria-label="Back"
+        >
+          <ArrowLeft size={18} />
+        </Link>
+        <div>
+          <h1 className="font-bold leading-tight">Referrals</h1>
+          <div className="text-xs text-ink-400">@{username}</div>
+        </div>
+      </header>
+
+      {isOwner && (
+        <div className="px-4 pt-4 grid grid-cols-2 gap-2">
+          <Card className="p-3">
+            <div className="text-[10px] uppercase tracking-wide text-ink-400 font-bold mb-1">
+              Earnings (paid)
+            </div>
+            <div className="text-2xl font-bold">
+              ${(paidCents / 100).toFixed(2)}
+            </div>
+          </Card>
+          <Card className="p-3">
+            <div className="text-[10px] uppercase tracking-wide text-ink-400 font-bold mb-1">
+              Pending payouts
+            </div>
+            <div className="text-2xl font-bold">
+              ${(pendingCents / 100).toFixed(2)}
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {user.referrals.length === 0 ? (
+        <div className="px-6 py-16 text-center text-ink-400">
+          <Users size={28} className="mx-auto mb-3" />
+          <p className="font-semibold text-white mb-1">No referrals yet</p>
+          <p className="text-sm">
+            {isOwner
+              ? "Share your code to earn 39% of every payment they make."
+              : `@${username} hasn't referred anyone.`}
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-1 p-4">
+          {user.referrals.map((r) => (
+            <Link
+              key={r.id}
+              href={`/profile/${r.referred.username}`}
+            >
+              <Card className="p-3 flex items-center gap-3 hover:bg-ink-700/40 transition">
+                <Avatar
+                  src={r.referred.avatarUrl}
+                  alt={r.referred.username}
+                  size={36}
+                />
+                <div className="flex-1 min-w-0">
+                  <div className="font-bold truncate">
+                    {r.referred.displayName ?? r.referred.username}
+                  </div>
+                  <div className="text-xs text-ink-400 truncate">
+                    @{r.referred.username} · joined{" "}
+                    {formatRelative(r.referred.createdAt)}
+                  </div>
+                </div>
+              </Card>
+            </Link>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

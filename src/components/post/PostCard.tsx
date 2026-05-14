@@ -1,0 +1,1193 @@
+"use client";
+
+import Link from "next/link";
+import Image from "next/image";
+import { useState } from "react";
+import {
+  Bookmark,
+  BookmarkCheck,
+  Heart,
+  MessageCircle,
+  Headphones,
+  Play,
+  Disc,
+  Repeat2,
+  Quote,
+  Calendar,
+  Pin,
+  AlertTriangle,
+  Sparkles,
+  Eye,
+  DollarSign,
+  Bell,
+  Check,
+  Loader2,
+} from "lucide-react";
+import { Avatar } from "@/components/ui/Avatar";
+import { BadgeRow, UserBadge } from "@/components/org/BadgeIcon";
+import { useQuoteCompose } from "@/components/post/QuoteComposeContext";
+import { PostActionsMenu } from "@/components/post/PostActionsMenu";
+import { ReactionButton, ReactionSummary } from "@/components/post/ReactionButton";
+import {
+  HostCameraPreview,
+  useInViewport,
+} from "@/components/post/HostCameraPreview";
+import { ChartPlaceholder } from "@/components/stream/TradeViewLayout";
+import { ClipButton } from "@/components/post/ClipButton";
+import { tunedInFor } from "@/lib/mock-content";
+import { formatRelative, cn } from "@/lib/utils";
+
+export interface LinkedStream {
+  id: string;
+  title: string;
+  backgroundUrl: string | null;
+  status: "SCHEDULED" | "LIVE" | "ENDED";
+  recordingUrl: string | null;
+  recordingEnabled: boolean;
+  hosts: {
+    id: string;
+    username: string;
+    displayName: string | null;
+    avatarUrl: string | null;
+  }[];
+  /** UTC ISO. Present for SCHEDULED + LIVE streams; null otherwise. */
+  scheduledFor?: string | null;
+  /** Audience size — LIVE streams only. Excludes hosts. */
+  listenerCount?: number;
+  /** Up to three audience profile pics for the stacked avatar group. */
+  audience?: {
+    id: string;
+    username: string;
+    avatarUrl: string | null;
+  }[];
+  /** Whether the current viewer already has a reminder set for this space. */
+  viewerHasReminder?: boolean;
+  /** Whether at least one host has their camera on right now. Server-
+      hydrated; the card's preview component polls to keep it fresh. */
+  hostCameraOn?: boolean;
+  /** LiveKit identity of the host whose camera the preview should
+      subscribe to. Server-hydrated; the polling loop keeps it fresh. */
+  cameraHostIdentity?: string | null;
+  /** LiveKit room name — needed so the preview component can mint the
+      right viewer token without an extra round-trip. */
+  roomName?: string | null;
+  /** Current view mode the host has the room set to. Drives the cue
+      card's background strategy:
+        - AUDIO         → graphic only
+        - STAGE/PODCAST → graphic + live camera feed
+        - TRADE         → graphic + low-opacity chart overlay
+      Defaults to AUDIO when missing/null so old data renders sanely. */
+  viewMode?: "AUDIO" | "STAGE" | "PODCAST" | "TRADE" | null;
+}
+
+export interface PostCardData {
+  id: string;
+  body: string | null;
+  type: "TEXT" | "PHOTO" | "VIDEO" | "MIXED";
+  createdAt: string;
+  // Legacy bookmarked field — preferred path is viewer.bookmarked
+  bookmarked?: boolean;
+  author: {
+    id: string;
+    username: string;
+    displayName: string | null;
+    avatarUrl: string | null;
+    badges?: UserBadge[];
+  };
+  /** When non-null, this post is a share of a live space. */
+  stream?: LinkedStream | null;
+  /** When non-null, this post is a quote-post embedding another post. */
+  quotedPost?: PostCardData | null;
+  media: {
+    id: string;
+    url: string;
+    thumbnailUrl: string | null;
+    kind: "image" | "video" | string;
+    width: number | null;
+    height: number | null;
+  }[];
+  counts?: {
+    likes: number;
+    comments: number;
+    bookmarks: number;
+    reposts: number;
+  };
+  viewer?: {
+    liked: boolean;
+    bookmarked: boolean;
+    reposted: boolean;
+    /** Which emoji the viewer reacted with — null when not reacted.
+     *  Drives the like-button's active glyph + the highlighted chip
+     *  in the reaction summary row beneath the post. */
+    reactionEmoji?: string | null;
+  };
+  /** Per-emoji breakdown of reactions on the post — drives the
+   *  Facebook-style chip row beneath the engagement bar. */
+  reactions?: { emoji: string; count: number }[];
+  /**
+   * Author moderation state — drives the 3-dot menu. Optional so callers
+   * that don't need the menu (search results, embeds) can omit them.
+   */
+  pinnedAt?: string | null;
+  highlightedAt?: string | null;
+  replyAudience?: "PUBLIC" | "FOLLOWERS" | "MENTIONED";
+  contentDisclosure?: "NONE" | "SENSITIVE" | "AI_GENERATED" | "GRAPHIC";
+  promotionalLabel?: boolean;
+  editedAt?: string | null;
+  /** Fired when the user clicks the quote button — parent owns the compose modal. */
+  onQuotePost?: never; // not on data; handled via prop on PostCard
+}
+
+export function PostCard({
+  post,
+  onQuoteRequested,
+  embedded,
+  viewerUserId,
+  pinnedHeader,
+  onDeleted,
+}: {
+  post: PostCardData;
+  /** Called when the user wants to quote this post — host should open the composer */
+  onQuoteRequested?: (post: PostCardData) => void;
+  /** When true, render in compact "embedded inside another post" mode (no actions) */
+  embedded?: boolean;
+  /** Current viewer's User.id — drives the 3-dot author menu visibility. */
+  viewerUserId?: string | null;
+  /** When true, render a small "Pinned post" tag above the row. */
+  pinnedHeader?: boolean;
+  /** Called after a successful delete so client-side feeds can drop the row. */
+  onDeleted?: (postId: string) => void;
+}) {
+  const quoteCtx = useQuoteCompose();
+  // If parent didn't pass an explicit handler, fall back to the global compose context
+  const handleQuoteRequest =
+    onQuoteRequested ??
+    ((p: PostCardData) => quoteCtx?.openQuoteModal(p));
+
+  // Optimistic engagement state
+  const initial = post.viewer ?? {
+    liked: false,
+    bookmarked: !!post.bookmarked,
+    reposted: false,
+    reactionEmoji: null,
+  };
+  const initialCounts = post.counts ?? {
+    likes: 0,
+    comments: 0,
+    bookmarks: 0,
+    reposts: 0,
+  };
+  const [liked, setLiked] = useState(initial.liked);
+  const [reactionEmoji, setReactionEmoji] = useState<string | null>(
+    initial.reactionEmoji ?? (initial.liked ? "❤️" : null)
+  );
+  const [bookmarked, setBookmarked] = useState(initial.bookmarked);
+  const [reposted, setReposted] = useState(initial.reposted);
+  const [likeCount, setLikeCount] = useState(initialCounts.likes);
+  const [reactions, setReactions] = useState<
+    { emoji: string; count: number }[]
+  >(post.reactions ?? []);
+  const [bookmarkCount, setBookmarkCount] = useState(initialCounts.bookmarks);
+  const [repostCount, setRepostCount] = useState(initialCounts.reposts);
+
+  async function toggleBookmark() {
+    const next = !bookmarked;
+    setBookmarked(next);
+    setBookmarkCount((c) => c + (next ? 1 : -1));
+    try {
+      const res = await fetch("/api/bookmarks", {
+        method: next ? "POST" : "DELETE",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ postId: post.id }),
+      });
+      if (!res.ok) throw new Error();
+    } catch {
+      setBookmarked(!next);
+      setBookmarkCount((c) => c - (next ? 1 : -1));
+    }
+  }
+
+  /** Mutate the local chip array — bumps target emoji + decrements
+   *  the previous one. Used for both setReaction and clearReaction. */
+  function adjustReactionRow(prev: string | null, next: string | null) {
+    setReactions((rows) => {
+      const map = new Map(rows.map((r) => [r.emoji, r.count]));
+      if (prev) map.set(prev, Math.max(0, (map.get(prev) ?? 0) - 1));
+      if (next) map.set(next, (map.get(next) ?? 0) + 1);
+      return Array.from(map.entries())
+        .map(([emoji, count]) => ({ emoji, count }))
+        .filter((r) => r.count > 0)
+        .sort((a, b) => b.count - a.count);
+    });
+  }
+
+  /** Set the viewer's reaction to `next` — replaces the current emoji
+   *  if any. The total like count only changes when going from no-react
+   *  to react (or react to no-react via clearReaction). */
+  async function setReaction(next: string) {
+    const wasLiked = liked;
+    const prev = reactionEmoji;
+    // Optimistic
+    setLiked(true);
+    setReactionEmoji(next);
+    if (!wasLiked) setLikeCount((c) => c + 1);
+    adjustReactionRow(prev, next);
+    try {
+      const res = await fetch(`/api/posts/${post.id}/like`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ emoji: next }),
+      });
+      if (!res.ok) throw new Error();
+      const data = await res.json();
+      // Reconcile the count + chip row to the server's canonical state
+      // — covers race conditions when other viewers reacted simultaneously.
+      if (typeof data.count === "number") setLikeCount(data.count);
+      if (Array.isArray(data.breakdown)) setReactions(data.breakdown);
+    } catch {
+      // Roll back optimistic state on failure.
+      setLiked(wasLiked);
+      setReactionEmoji(prev);
+      if (!wasLiked) setLikeCount((c) => c - 1);
+      adjustReactionRow(next, prev);
+    }
+  }
+
+  /** Remove the viewer's reaction entirely. */
+  async function clearReaction() {
+    if (!liked) return;
+    const prev = reactionEmoji;
+    setLiked(false);
+    setReactionEmoji(null);
+    setLikeCount((c) => c - 1);
+    adjustReactionRow(prev, null);
+    try {
+      const res = await fetch(`/api/posts/${post.id}/like`, {
+        method: "DELETE",
+      });
+      if (!res.ok) throw new Error();
+      const data = await res.json();
+      if (typeof data.count === "number") setLikeCount(data.count);
+      if (Array.isArray(data.breakdown)) setReactions(data.breakdown);
+    } catch {
+      setLiked(true);
+      setReactionEmoji(prev);
+      setLikeCount((c) => c + 1);
+      adjustReactionRow(null, prev);
+    }
+  }
+
+  async function toggleRepost() {
+    const next = !reposted;
+    setReposted(next);
+    setRepostCount((c) => c + (next ? 1 : -1));
+    try {
+      const res = await fetch(`/api/posts/${post.id}/repost`, {
+        method: next ? "POST" : "DELETE",
+      });
+      if (!res.ok) throw new Error();
+    } catch {
+      setReposted(!next);
+      setRepostCount((c) => c - (next ? 1 : -1));
+    }
+  }
+
+  // Embedded variant — used inside a quote post. Skip action buttons.
+  if (embedded) {
+    return (
+      <Link
+        href={`/profile/${post.author.username}`}
+        className="block mt-3 rounded-2xl border border-ink-600 px-3 py-2.5 hover:bg-ink-800/40 transition"
+      >
+        <div className="flex items-center gap-2 text-xs">
+          <Avatar src={post.author.avatarUrl} alt={post.author.username} size={20} />
+          <span className="font-bold text-white truncate">
+            {post.author.displayName ?? post.author.username}
+          </span>
+          <span className="text-ink-400 truncate">@{post.author.username}</span>
+          <span className="text-ink-500">·</span>
+          <span className="text-ink-400">{formatRelative(post.createdAt)}</span>
+        </div>
+        {post.body && (
+          <p className="mt-1 text-sm text-ink-100 whitespace-pre-wrap break-words line-clamp-4">
+            {post.body}
+          </p>
+        )}
+        {post.media.length > 0 && (
+          <div className="mt-2 rounded-xl overflow-hidden border border-ink-600 aspect-video relative bg-ink-800">
+            {post.media[0].kind === "video" ? (
+              <video
+                src={post.media[0].url}
+                poster={post.media[0].thumbnailUrl ?? undefined}
+                className="w-full h-full object-cover"
+                controls
+                playsInline
+              />
+            ) : (
+              <Image
+                src={post.media[0].url}
+                alt=""
+                fill
+                sizes="(max-width: 768px) 100vw, 600px"
+                className="object-cover"
+              />
+            )}
+          </div>
+        )}
+      </Link>
+    );
+  }
+
+  return (
+    <article className="border-b border-ink-600 px-4 py-3 hover:bg-ink-800/30 transition">
+      {pinnedHeader && (
+        <div className="ml-14 -mt-0.5 mb-1 inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-ink-400">
+          <Pin size={11} /> Pinned post
+        </div>
+      )}
+      <div className="flex gap-3">
+        <Link href={`/profile/${post.author.username}`} className="shrink-0">
+          <Avatar src={post.author.avatarUrl} alt={post.author.username} size={44} />
+        </Link>
+
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-1 text-sm">
+            <Link
+              href={`/profile/${post.author.username}`}
+              className="font-bold text-white hover:underline"
+            >
+              {post.author.displayName ?? post.author.username}
+            </Link>
+            {post.author.badges && post.author.badges.length > 0 && (
+              <BadgeRow badges={post.author.badges} size={14} />
+            )}
+            <span className="text-ink-400">@{post.author.username}</span>
+            <span className="text-ink-400">·</span>
+            <span className="text-ink-400">{formatRelative(post.createdAt)}</span>
+            {post.editedAt && (
+              <span
+                className="text-ink-500 italic"
+                title={`Edited ${new Date(post.editedAt).toLocaleString()}`}
+              >
+                · edited
+              </span>
+            )}
+          </div>
+
+          {/* Disclosure + promotional pills — sit between the byline and the
+              body so they're impossible to miss. */}
+          {(post.contentDisclosure && post.contentDisclosure !== "NONE") ||
+          post.promotionalLabel ? (
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              {post.contentDisclosure === "SENSITIVE" && (
+                <DisclosurePill
+                  icon={<Eye size={11} />}
+                  label="Sensitive content"
+                  className="border-amber-500/50 text-amber-300 bg-amber-500/10"
+                />
+              )}
+              {post.contentDisclosure === "AI_GENERATED" && (
+                <DisclosurePill
+                  icon={<Sparkles size={11} />}
+                  label="AI-generated"
+                  className="border-violet-500/50 text-violet-300 bg-violet-500/10"
+                />
+              )}
+              {post.contentDisclosure === "GRAPHIC" && (
+                <DisclosurePill
+                  icon={<AlertTriangle size={11} />}
+                  label="Graphic content"
+                  className="border-red-500/50 text-red-300 bg-red-500/10"
+                />
+              )}
+              {post.promotionalLabel && (
+                <DisclosurePill
+                  icon={<DollarSign size={11} />}
+                  label="Promoted · Paid content"
+                  className="border-ink-400 text-ink-200 bg-ink-800"
+                />
+              )}
+            </div>
+          ) : null}
+
+          {post.body && (
+            <p className="mt-1 text-white whitespace-pre-wrap break-words">
+              {post.body}
+            </p>
+          )}
+
+          {/* Live-space share card */}
+          {post.stream && <LiveSpaceCardOverlay stream={post.stream} />}
+
+          {/* Quoted post embed */}
+          {post.quotedPost && (
+            <PostCard post={post.quotedPost} embedded />
+          )}
+
+          {post.media.length > 0 && (
+            <div
+              className={cn(
+                "mt-3 grid gap-1 rounded-2xl overflow-hidden border border-ink-600",
+                post.media.length === 1 && "grid-cols-1",
+                post.media.length === 2 && "grid-cols-2",
+                post.media.length === 3 && "grid-cols-2",
+                post.media.length >= 4 && "grid-cols-2"
+              )}
+            >
+              {post.media.slice(0, 4).map((m) => (
+                <div
+                  key={m.id}
+                  className="relative bg-ink-800 aspect-video"
+                >
+                  {m.kind === "video" ? (
+                    <video
+                      src={m.url}
+                      poster={m.thumbnailUrl ?? undefined}
+                      controls
+                      playsInline
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <Image
+                      src={m.url}
+                      alt=""
+                      fill
+                      sizes="(max-width: 768px) 100vw, 600px"
+                      className="object-cover"
+                    />
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Reaction summary — Facebook-style chip row showing the
+              top emojis people reacted with. The viewer's own emoji
+              gets a red-tinted highlight. Empty array → renders
+              nothing so untouched posts stay clean. */}
+          <ReactionSummary
+            reactions={reactions}
+            viewerEmoji={reactionEmoji}
+          />
+
+          {/* Engagement bar — Comments / Repost / Like / Bookmark, plus the
+              3-dot post-actions menu pinned to the bottom-right. */}
+          <div className="mt-3 flex items-center justify-between gap-2 text-ink-400">
+            <div className="flex items-center justify-between text-ink-400 max-w-md flex-1">
+              <ActionButton
+                icon={<MessageCircle size={16} />}
+                count={initialCounts.comments}
+                hoverClass="hover:text-blue-400"
+                label="Reply"
+                href={`/posts/${post.id}`}
+              />
+              <RepostMenu
+                reposted={reposted}
+                count={repostCount}
+                onRepost={toggleRepost}
+                onQuote={() => handleQuoteRequest(post)}
+              />
+              {/* Long-press picker on mobile, single-tap = ❤️ everywhere.
+                  Component owns its own emoji-picker overlay; we feed
+                  it the optimistic state + handlers. */}
+              <ReactionButton
+                liked={liked}
+                reactionEmoji={reactionEmoji}
+                count={likeCount}
+                onSetReaction={(e) => void setReaction(e)}
+                onClear={() => void clearReaction()}
+              />
+              <ActionButton
+                icon={
+                  bookmarked ? (
+                    <BookmarkCheck size={16} fill="currentColor" />
+                  ) : (
+                    <Bookmark size={16} />
+                  )
+                }
+                count={bookmarkCount}
+                active={bookmarked}
+                activeClass="text-white"
+                hoverClass="hover:text-white"
+                onClick={toggleBookmark}
+                label={bookmarked ? "Remove bookmark" : "Bookmark"}
+              />
+            </div>
+            {!embedded && (
+              <PostActionsMenu
+                postId={post.id}
+                authorId={post.author.id}
+                body={post.body}
+                createdAt={post.createdAt}
+                viewerUserId={viewerUserId}
+                pinnedAt={post.pinnedAt}
+                highlightedAt={post.highlightedAt}
+                replyAudience={post.replyAudience}
+                contentDisclosure={post.contentDisclosure}
+                promotionalLabel={post.promotionalLabel}
+                onDeleted={
+                  onDeleted ? () => onDeleted(post.id) : undefined
+                }
+              />
+            )}
+          </div>
+        </div>
+      </div>
+    </article>
+  );
+}
+
+function DisclosurePill({
+  icon,
+  label,
+  className,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  className: string;
+}) {
+  return (
+    <span
+      className={
+        "inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-bold uppercase tracking-wider " +
+        className
+      }
+    >
+      {icon}
+      {label}
+    </span>
+  );
+}
+
+function ActionButton({
+  icon,
+  count,
+  onClick,
+  active,
+  activeClass,
+  hoverClass,
+  label,
+  href,
+}: {
+  icon: React.ReactNode;
+  count: number;
+  onClick?: () => void;
+  active?: boolean;
+  activeClass?: string;
+  hoverClass?: string;
+  label: string;
+  /** When provided, the action renders as a Link (e.g. comments → /posts/[id]) */
+  href?: string;
+}) {
+  const inner = (
+    <>
+      <span
+        className={cn(
+          "h-8 w-8 rounded-full inline-flex items-center justify-center transition",
+          hoverClass && "group-hover:bg-ink-800/60"
+        )}
+      >
+        {icon}
+      </span>
+      {count > 0 && <span className="text-xs">{formatNumber(count)}</span>}
+    </>
+  );
+  const className = cn(
+    "flex items-center gap-1.5 text-sm transition group",
+    active ? activeClass : "text-ink-400",
+    hoverClass
+  );
+  if (href) {
+    return (
+      <Link href={href} aria-label={label} className={className}>
+        {inner}
+      </Link>
+    );
+  }
+  return (
+    <button onClick={onClick} aria-label={label} className={className}>
+      {inner}
+    </button>
+  );
+}
+
+function RepostMenu({
+  reposted,
+  count,
+  onRepost,
+  onQuote,
+}: {
+  reposted: boolean;
+  count: number;
+  onRepost: () => void;
+  onQuote: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="relative">
+      <button
+        onClick={() => setOpen((v) => !v)}
+        aria-label="Repost"
+        className={cn(
+          "flex items-center gap-1.5 text-sm transition group",
+          reposted ? "text-green-400" : "text-ink-400 hover:text-green-400"
+        )}
+      >
+        <span className="h-8 w-8 rounded-full inline-flex items-center justify-center group-hover:bg-ink-800/60 transition">
+          <Repeat2 size={18} />
+        </span>
+        {count > 0 && <span className="text-xs">{formatNumber(count)}</span>}
+      </button>
+      {open && (
+        <>
+          <div
+            className="fixed inset-0 z-30"
+            onClick={() => setOpen(false)}
+          />
+          <div className="absolute z-40 mt-1 w-44 rounded-2xl border border-ink-600 bg-black shadow-2xl py-1 left-0">
+            <button
+              onClick={() => {
+                setOpen(false);
+                onRepost();
+              }}
+              className="w-full text-left px-3 py-2 text-sm hover:bg-ink-800 inline-flex items-center gap-2"
+            >
+              <Repeat2 size={14} />
+              {reposted ? "Undo repost" : "Repost"}
+            </button>
+            <button
+              onClick={() => {
+                setOpen(false);
+                onQuote();
+              }}
+              className="w-full text-left px-3 py-2 text-sm hover:bg-ink-800 inline-flex items-center gap-2"
+            >
+              <Quote size={14} />
+              Quote post
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function formatNumber(n: number): string {
+  if (n >= 1000000) return `${(n / 1000000).toFixed(1)}M`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}K`;
+  return String(n);
+}
+
+/**
+ * Live-space card embedded inside a Post when post.streamId is set.
+ *
+ * Three states with three different shapes:
+ *   • LIVE  — big aspect-[16/9] card. Glowing LIVE pill + title on
+ *             the left, headphones + listener count + audience
+ *             stack on the right, host avatar + @handle + "Host"
+ *             pill at the bottom. The wrapping Link is the entire
+ *             tap target.
+ *   • ENDED — same big card as LIVE so past spaces feel like part
+ *             of the same visual family. Differences vs LIVE:
+ *               - "Ended" badge replaces the LIVE pill (top-left)
+ *               - Headphones + "Tuned In" + total count pill
+ *                 replaces the live-listener pill (top-right)
+ *               - No live audience stack (those listeners are gone)
+ *               - Whole card links to the recording when present,
+ *                 otherwise to the room page
+ *   • SCHEDULED — keeps the tighter 200px layout (no listeners yet,
+ *             no Join CTA, just title + reminder button + date).
+ */
+function LiveSpaceCardOverlay({ stream }: { stream: LinkedStream }) {
+  const isLive = stream.status === "LIVE";
+  const isScheduled = stream.status === "SCHEDULED";
+  const isEnded = stream.status === "ENDED";
+  const hasRecording = isEnded && !!stream.recordingUrl;
+  const primaryHost = stream.hosts[0];
+  const targetHref = isLive
+    ? `/streams/${stream.id}`
+    : hasRecording
+      ? stream.recordingUrl!
+      : `/streams/${stream.id}`;
+
+  // (No local clip state needed — the <ClipButton> component
+  // owns its own modal open/close so the host card stays
+  // presentational. Anyone can clip a recorded space — the
+  // button isn't host-gated.)
+
+  // Friendly "Today · 7 PM EDT" / "Tomorrow · 7 PM EDT" label.
+  const scheduledLabel = stream.scheduledFor
+    ? formatScheduled(stream.scheduledFor)
+    : null;
+
+  const listenerCount = stream.listenerCount ?? 0;
+  const audience = stream.audience ?? [];
+
+  // Shared wrapper styling — same dimensions/padding/aspect ratio as the
+  // /streams Live tab cards so the cards look uniform across surfaces.
+  const wrapperClass =
+    "group mt-4 block rounded-2xl overflow-hidden border border-ink-600 relative hover:border-white transition";
+
+  if (isLive || isEnded) {
+    // Total tuned-in count for ENDED cards — derived from the
+    // stream id so the number is stable across renders. No real
+    // peak-listener tracking in the schema yet.
+    const tunedInTotal = isEnded ? tunedInFor(stream.id) : listenerCount;
+
+    return (
+      <>
+      <LiveCardWrapper
+        href={targetHref}
+        // `w-full` defends against `aspect-[16/9] + min-h-[240px]` ever
+        // computing an intrinsic width from the height (260*16/9 ≈
+        // 462px) on narrow viewports, which would otherwise bleed past
+        // the parent column on profiles + timelines.
+        className={wrapperClass + " w-full aspect-[16/9] min-h-[240px]"}
+        backgroundUrl={stream.backgroundUrl}
+        streamId={stream.id}
+        roomName={stream.roomName ?? null}
+        cameraHostIdentity={stream.cameraHostIdentity ?? null}
+        hostCameraOn={!!stream.hostCameraOn}
+        // ENDED cards never mount the live camera preview — the room
+        // is gone. AUDIO mode keeps the meme/background graphic
+        // untouched, which is the visual we want on past spaces too.
+        viewMode={isEnded ? "AUDIO" : (stream.viewMode ?? "AUDIO")}
+      >
+        <div
+          className={
+            stream.backgroundUrl
+              ? "absolute inset-0 bg-gradient-to-b from-black/30 via-black/55 to-black/85 pointer-events-none"
+              : "absolute inset-0 bg-gradient-to-br from-ink-700 to-ink-900 pointer-events-none"
+          }
+        />
+        <div className="relative h-full flex flex-col justify-between px-7 py-6">
+          {/* TOP — phase pill + title left; phase-aware listener
+              chip on the right. LIVE shows the glowing green pill +
+              live count + audience stack; ENDED shows a quieter
+              "Ended" pill + total "Tuned In" count (no audience
+              stack since those listeners are no longer present). */}
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex flex-col gap-3 min-w-0 flex-1">
+              {isLive ? (
+                <span
+                  className="self-start inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-ink-600 text-white text-[10px] font-extrabold tracking-wider"
+                  style={{
+                    boxShadow:
+                      "0 0 8px rgba(74, 222, 128, 0.65), 0 0 14px rgba(74, 222, 128, 0.4)",
+                  }}
+                >
+                  <span
+                    className="h-1.5 w-1.5 rounded-full bg-green-400 animate-pulse"
+                    style={{
+                      boxShadow:
+                        "0 0 6px rgba(74, 222, 128, 1), 0 0 10px rgba(74, 222, 128, 0.7)",
+                    }}
+                  />
+                  LIVE
+                </span>
+              ) : (
+                <span className="self-start inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-ink-700/90 backdrop-blur border border-ink-500 text-ink-200 text-[10px] font-extrabold tracking-wider">
+                  <span
+                    aria-hidden
+                    className="h-1.5 w-1.5 rounded-full bg-ink-400"
+                  />
+                  ENDED
+                </span>
+              )}
+              {/* Title — LIVE keeps the existing text-xl (20px) so the
+                  card chrome stays balanced with the listener pill /
+                  audience stack. ENDED jumps to text-4xl on desktop
+                  (~1.8× larger) so past spaces still read weightier
+                  than live ones in a mixed feed but don't dominate
+                  the column. Mobile keeps text-xl on both — the
+                  smaller viewport doesn't have room for the larger
+                  desktop treatment. */}
+              <h3
+                className={cn(
+                  "text-white drop-shadow leading-tight line-clamp-2",
+                  isLive
+                    ? "text-xl font-bold"
+                    : "text-xl lg:text-4xl font-extrabold lg:leading-[1.1] tracking-tight"
+                )}
+              >
+                {stream.title}
+              </h3>
+            </div>
+            <div className="shrink-0 flex items-center gap-2">
+              <span
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/60 border border-ink-400 text-white text-xs font-bold tabular-nums"
+                title={
+                  isLive
+                    ? `${listenerCount} ${listenerCount === 1 ? "listener" : "listeners"}`
+                    : `${tunedInTotal.toLocaleString()} total tuned in`
+                }
+              >
+                <Headphones size={13} />
+                {isLive ? (
+                  listenerCount.toLocaleString()
+                ) : (
+                  <>
+                    <span className="text-[10px] uppercase tracking-wider text-ink-200 font-extrabold mr-0.5">
+                      Tuned&nbsp;In
+                    </span>
+                    {tunedInTotal.toLocaleString()}
+                  </>
+                )}
+              </span>
+              {/* Audience stack only on LIVE — ENDED rooms don't
+                  have current listeners to surface. */}
+              {isLive && audience.length > 0 && (
+                <div className="flex -space-x-2">
+                  {audience.slice(0, 5).map((a) => (
+                    <Avatar
+                      key={a.id}
+                      src={a.avatarUrl}
+                      alt={a.username}
+                      size={28}
+                      className="ring-2 ring-black"
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* BOTTOM — host avatar + @handle + "Host" badge on the
+              left; "Clip" button on the right (ENDED + recorded
+              only). The wrapping LiveCardWrapper IS the Link, so
+              the Clip button stops propagation + preventDefault to
+              avoid navigating to the recording. The button is
+              visible to everyone — not gated to the host — so any
+              viewer can clip a recorded space and help it spread. */}
+          <div className="flex items-center justify-between gap-3 min-w-0">
+            <div className="flex items-center gap-3 min-w-0 flex-1">
+              {primaryHost && (
+                <>
+                  <Avatar
+                    src={primaryHost.avatarUrl}
+                    alt={primaryHost.username}
+                    size={44}
+                    className="ring-2 ring-black shrink-0"
+                  />
+                  <span className="text-sm font-semibold text-white truncate">
+                    @{primaryHost.username}
+                  </span>
+                  <span className="text-[10px] uppercase tracking-wider font-extrabold px-2 py-0.5 rounded-md bg-white/10 border border-white/30 text-white shrink-0">
+                    Host
+                  </span>
+                </>
+              )}
+            </div>
+
+            {hasRecording && (
+              <ClipButton
+                space={{
+                  id: stream.id,
+                  title: stream.title,
+                  backgroundUrl: stream.backgroundUrl,
+                  mode: stream.viewMode ?? "AUDIO",
+                  host: {
+                    username: primaryHost?.username ?? "host",
+                    displayName: primaryHost?.displayName ?? null,
+                    avatarUrl: primaryHost?.avatarUrl ?? null,
+                  },
+                }}
+              />
+            )}
+          </div>
+        </div>
+      </LiveCardWrapper>
+      </>
+    );
+  }
+
+  // ─── SCHEDULED state — compact 200px layout with Reminder CTA ────
+  // (LIVE + ENDED both render the big card above; this branch is
+  // SCHEDULED-only.)
+  return (
+    <Link
+      href={targetHref}
+      className={wrapperClass}
+      style={
+        stream.backgroundUrl
+          ? {
+              backgroundImage: `url(${stream.backgroundUrl})`,
+              backgroundSize: "cover",
+              backgroundPosition: "center",
+            }
+          : undefined
+      }
+    >
+      <div
+        className={
+          stream.backgroundUrl
+            ? "absolute inset-0 bg-gradient-to-b from-black/35 via-black/55 to-black/85"
+            : "absolute inset-0 bg-gradient-to-br from-ink-700 to-ink-900"
+        }
+      />
+      <div className="relative px-6 py-7 flex flex-col gap-5 min-h-[200px]">
+        <div>
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-ink-600 text-ink-200 text-[10px] font-extrabold tracking-wider">
+            Upcoming
+          </span>
+        </div>
+
+        <div className="space-y-2">
+          <h3 className="text-lg font-bold text-white drop-shadow leading-snug line-clamp-2">
+            {stream.title}
+          </h3>
+          {primaryHost && (
+            <div className="flex items-center gap-2">
+              <Avatar
+                src={primaryHost.avatarUrl}
+                alt={primaryHost.username}
+                size={24}
+                className="ring-2 ring-black"
+              />
+              <span className="text-sm text-white/90 truncate">
+                {primaryHost.displayName ?? `@${primaryHost.username}`}
+              </span>
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center justify-between gap-3 pt-1">
+          <span className="text-sm text-white/90 inline-flex items-center gap-1.5 truncate">
+            {scheduledLabel ? (
+              <>
+                <Calendar size={14} className="shrink-0" />
+                <span className="font-semibold">{scheduledLabel}</span>
+              </>
+            ) : null}
+          </span>
+
+          <ReminderToggleButton
+            streamId={stream.id}
+            initialReminded={!!stream.viewerHasReminder}
+            primary
+          />
+        </div>
+      </div>
+    </Link>
+  );
+}
+
+/**
+ * Set Reminder / Reminded toggle button. Lives on every live-space card so
+ * viewers can subscribe to a SCHEDULED space (or "tune in" to a LIVE one)
+ * without leaving the surface they're on. POSTing creates a Post on the
+ * viewer's timeline so their followers see the upcoming/live space too.
+ *
+ * Used by PostCard.LiveSpaceCardOverlay and exported for the /streams page
+ * + LiveSpacesGrid card surfaces. The button stops propagation since it's
+ * almost always wrapped in a Link to /streams/[id].
+ */
+export function ReminderToggleButton({
+  streamId,
+  initialReminded,
+  primary,
+  size = "md",
+}: {
+  streamId: string;
+  initialReminded: boolean;
+  /** When true, render solid white (the SCHEDULED-card primary CTA). */
+  primary?: boolean;
+  /** "sm" — compact pill for grid cards. "md" — full-height button. */
+  size?: "sm" | "md";
+}) {
+  const [reminded, setReminded] = useState(initialReminded);
+  const [busy, setBusy] = useState(false);
+
+  async function toggle(e: React.MouseEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (busy) return;
+    const next = !reminded;
+    setBusy(true);
+    setReminded(next); // optimistic
+    try {
+      const res = await fetch(`/api/streams/${streamId}/reminder`, {
+        method: next ? "POST" : "DELETE",
+      });
+      if (res.status === 401) {
+        // Not signed in — bounce to login (preserve current path).
+        setReminded(!next);
+        if (typeof window !== "undefined") {
+          const back = encodeURIComponent(window.location.pathname);
+          window.location.href = `/login?next=${back}`;
+        }
+        return;
+      }
+      if (!res.ok) throw new Error();
+    } catch {
+      setReminded(!next); // rollback
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // Style — primary fills white (used as the only CTA on SCHEDULED cards),
+  // secondary outlines (used alongside Start Listening on LIVE cards).
+  const heightCls =
+    size === "sm" ? "h-7 px-2.5 text-[11px]" : "h-9 px-3 text-xs";
+  const bgCls = reminded
+    ? primary
+      ? "bg-ink-600 text-white border border-white/30"
+      : "bg-white/10 text-white border border-white"
+    : primary
+      ? "bg-white text-black hover:bg-ink-200"
+      : "border border-white/60 text-white hover:bg-white/10";
+
+  return (
+    <button
+      type="button"
+      onClick={toggle}
+      aria-pressed={reminded}
+      aria-label={reminded ? "Remove reminder" : "Set reminder"}
+      disabled={busy}
+      className={cn(
+        "inline-flex items-center gap-1.5 rounded-full font-bold transition disabled:opacity-60",
+        heightCls,
+        bgCls
+      )}
+    >
+      {busy ? (
+        <Loader2 size={13} className="animate-spin" />
+      ) : reminded ? (
+        <Check size={13} />
+      ) : (
+        <Bell size={13} />
+      )}
+      {reminded ? "Reminded" : "Set Reminder"}
+    </button>
+  );
+}
+
+/**
+ * Wrapper for the LIVE-state card. Picks the background strategy based
+ * on the room's current viewMode:
+ *
+ *   AUDIO          → graphic background only (no overlay).
+ *   STAGE/PODCAST  → graphic + live camera feed (HostCameraPreview).
+ *                    Lazy-mounted via IntersectionObserver so off-screen
+ *                    cards don't open LiveKit connections.
+ *   TRADE          → graphic + low-opacity SVG chart overlay (matches
+ *                    the Max Feed cards stylistically). No LiveKit
+ *                    connection — the chart is the focal point.
+ *
+ * The graphic background is always painted (when present) so any of the
+ * overlays sit on top of it; the gradient veil rendered by the parent
+ * keeps the text legible whatever shows underneath.
+ */
+function LiveCardWrapper({
+  href,
+  className,
+  backgroundUrl,
+  streamId,
+  roomName,
+  cameraHostIdentity,
+  hostCameraOn,
+  viewMode,
+  children,
+}: {
+  href: string;
+  className: string;
+  backgroundUrl: string | null;
+  streamId: string;
+  roomName: string | null;
+  cameraHostIdentity: string | null;
+  hostCameraOn: boolean;
+  /** Defaults to "AUDIO" upstream so this is always populated. */
+  viewMode: "AUDIO" | "STAGE" | "PODCAST" | "TRADE";
+  children: React.ReactNode;
+}) {
+  const { ref, inView } = useInViewport<HTMLAnchorElement>();
+
+  // Only mount the camera preview for STAGE / PODCAST — those are the
+  // modes where the host's video is the canonical content. AUDIO and
+  // TRADE keep the graphic surface untouched (TRADE adds a chart).
+  const wantsCamera =
+    viewMode === "STAGE" || viewMode === "PODCAST";
+  const cameraEnabled =
+    wantsCamera && inView && !!roomName;
+
+  // TRADE-mode chart overlay seed — keyed off the streamId so the path
+  // is stable across re-renders for the same space.
+  const tradeChart = viewMode === "TRADE";
+
+  return (
+    <Link
+      ref={ref as any}
+      href={href}
+      className={className}
+      style={
+        backgroundUrl
+          ? {
+              backgroundImage: `url(${backgroundUrl})`,
+              backgroundSize: "cover",
+              backgroundPosition: "center",
+            }
+          : undefined
+      }
+    >
+      {/* Live camera feed — stacked under the gradient veil so text
+          stays legible on top. Hidden until a track actually attaches. */}
+      {cameraEnabled && roomName && (
+        <HostCameraPreview
+          streamId={streamId}
+          roomName={roomName}
+          initialHostIdentity={cameraHostIdentity}
+          initialHostCameraOn={hostCameraOn}
+          enabled={cameraEnabled}
+        />
+      )}
+
+      {/* TRADE-mode chart overlay — sits on top of the graphic but
+          underneath the gradient veil + content. Same procedural
+          sparkline used by the Max Feed cards. */}
+      {tradeChart && (
+        <div className="absolute inset-x-0 inset-y-6 pointer-events-none">
+          <ChartPlaceholder seed={streamId} up={true} dim={true} />
+        </div>
+      )}
+
+      {children}
+    </Link>
+  );
+}
+
+/**
+ * "April 13 · 7:00 PM EDT" — viewer-local. Uses friendly labels for today
+ * ("Today · 7 PM EDT") and tomorrow ("Tomorrow · 7 PM EDT"). Falls back to
+ * the raw ISO if the date can't be parsed.
+ */
+function formatScheduled(iso: string): string {
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return iso;
+  const now = new Date();
+  const startOfToday = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate()
+  );
+  const startOfTomorrow = new Date(startOfToday);
+  startOfTomorrow.setDate(startOfTomorrow.getDate() + 1);
+  const startOfDayAfter = new Date(startOfTomorrow);
+  startOfDayAfter.setDate(startOfDayAfter.getDate() + 1);
+
+  const time = d.toLocaleTimeString(undefined, {
+    hour: "numeric",
+    minute: "2-digit",
+    timeZoneName: "short",
+  });
+
+  if (d >= startOfToday && d < startOfTomorrow) return `Today · ${time}`;
+  if (d >= startOfTomorrow && d < startOfDayAfter) return `Tomorrow · ${time}`;
+
+  const date = d.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    ...(d.getFullYear() !== now.getFullYear() ? { year: "numeric" } : {}),
+  });
+  return `${date} · ${time}`;
+}

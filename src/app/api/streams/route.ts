@@ -1,0 +1,185 @@
+// List + create streams
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import { requireUser } from "@/lib/auth";
+import { generateRoomName } from "@/lib/utils";
+import { fanoutGoLive } from "@/lib/notifications";
+import { onStreamLive } from "@/lib/max/bot-lifecycle";
+
+export async function GET() {
+  const streams = await prisma.stream.findMany({
+    where: { status: "LIVE" },
+    include: { creator: true, hosts: { include: { user: true } } },
+    orderBy: { startedAt: "desc" },
+    take: 50,
+  });
+  return NextResponse.json({ streams });
+}
+
+const CreateSchema = z.object({
+  title: z.string().min(1).max(120),
+  description: z.string().max(500).optional(),
+  mode: z.enum(["VIDEO", "AUDIO"]).default("AUDIO"),
+  scheduledFor: z.string().datetime().optional(),
+  goLive: z.boolean().default(false),
+  backgroundUrl: z.string().url().nullable().optional(),
+  recordingEnabled: z.boolean().default(false),
+  shareToTimeline: z.boolean().default(false),
+  requestAccessRequired: z.boolean().default(false),
+  superChatsEnabled: z.boolean().default(true),
+  // Optional per-stream override; null/empty falls back to the creator's
+  // personal wallet at receive time.
+  superChatReceiverWallet: z
+    .string()
+    .min(32)
+    .max(64)
+    .nullable()
+    .optional(),
+  // Optional charity wallet — surfaced in the host info dropdown and
+  // offered as a Super Chat target alongside the host's own wallet so
+  // viewers can choose where their tip lands.
+  charityWalletAddress: z
+    .string()
+    .min(32)
+    .max(64)
+    .nullable()
+    .optional(),
+  // Token gate — defaults to off. When on, tokenGateChain + tokenGateMint
+  // are required server-side at join time. Only SOLANA_SPL is wired today
+  // (Beta — covers NFTs, meme coins, utility tokens, etc); BTC_INSCRIPTION
+  // / DOGE_INSCRIPTION / ERC20 are reserved placeholders. We still accept
+  // the legacy "SOLANA_NFT" value so streams created before the rename keep
+  // working — the token endpoint treats them the same as SOLANA_SPL.
+  tokenGateEnabled: z.boolean().default(false),
+  tokenGateChain: z
+    .enum([
+      "SOLANA_NFT",
+      "SOLANA_SPL",
+      "BTC_INSCRIPTION",
+      "DOGE_INSCRIPTION",
+      "ERC20",
+    ])
+    .nullable()
+    .optional(),
+  tokenGateMint: z.string().min(32).max(64).nullable().optional(),
+  // Minimum holder balance for SPL fungibles (in human-readable / UI units).
+  // Ignored for NFTs — those gate on "any positive balance".
+  tokenGateMinAmount: z.number().positive().nullable().optional(),
+  // Max AI Co-Pilot — when true, Max joins the live room as a co-host
+  // and the optional context blurb scopes his replies to this space
+  // only. Empty / whitespace context normalizes to null at write time
+  // so the row stays clean.
+  coPilotEnabled: z.boolean().default(false),
+  coPilotContext: z.string().max(1000).nullable().optional(),
+});
+
+export async function POST(req: Request) {
+  let user;
+  try {
+    user = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+
+  const data = CreateSchema.parse(await req.json());
+  const tmpId = `s_${Date.now().toString(36)}`;
+  const roomName = generateRoomName(tmpId);
+
+  // Background resolution waterfall:
+  //   1. Explicit upload from the new-space form (`data.backgroundUrl`).
+  //   2. The creator's profile banner (`user.bannerUrl`) if they have
+  //      one set — keeps the room visually consistent with the rest of
+  //      their profile so audiences recognize who's hosting at a glance.
+  //   3. null — surfaces the dark gradient fallback in the existing
+  //      card / modal renderers.
+  // Snapshotted at creation time on purpose: if the user later changes
+  // their banner the existing space keeps the original look so cards
+  // posted to followers' timelines stay visually stable.
+  const resolvedBackgroundUrl =
+    data.backgroundUrl?.trim() || user.bannerUrl?.trim() || null;
+
+  // Max AI Co-Pilot extras — split out so the Prisma `data` object
+  // can keep its inferred types for the existing columns. The `as
+  // Record<string, unknown>` is a temporary bridge: once `npx prisma
+  // generate` runs on the user's machine (or in CI), the Prisma
+  // client knows about `coPilotEnabled` / `coPilotContext` as real
+  // scalar fields and the bridge can be removed. Context is only
+  // persisted when the toggle is on; whitespace normalizes to null.
+  const coPilotExtras = {
+    coPilotEnabled: data.coPilotEnabled,
+    coPilotContext: data.coPilotEnabled
+      ? data.coPilotContext?.trim() || null
+      : null,
+  } as Record<string, unknown>;
+
+  const stream = await prisma.stream.create({
+    data: {
+      title: data.title,
+      description: data.description,
+      mode: data.mode,
+      backgroundUrl: resolvedBackgroundUrl,
+      recordingEnabled: data.recordingEnabled,
+      requestAccessRequired: data.requestAccessRequired,
+      superChatsEnabled: data.superChatsEnabled,
+      superChatReceiverWallet:
+        data.superChatReceiverWallet?.trim() || null,
+      charityWalletAddress:
+        data.charityWalletAddress?.trim() || null,
+      tokenGateEnabled: data.tokenGateEnabled,
+      tokenGateChain: data.tokenGateEnabled
+        ? data.tokenGateChain ?? "SOLANA_NFT"
+        : null,
+      tokenGateMint: data.tokenGateEnabled
+        ? data.tokenGateMint?.trim() || null
+        : null,
+      tokenGateMinAmount:
+        data.tokenGateEnabled && data.tokenGateChain === "SOLANA_SPL"
+          ? data.tokenGateMinAmount ?? null
+          : null,
+      scheduledFor: data.scheduledFor ? new Date(data.scheduledFor) : null,
+      status: data.goLive ? "LIVE" : "SCHEDULED",
+      startedAt: data.goLive ? new Date() : null,
+      roomName,
+      creatorId: user.id,
+      hosts: {
+        create: { userId: user.id, slot: 0 },
+      },
+      ...coPilotExtras,
+    },
+    include: { hosts: true },
+  });
+
+  // Auto-share to timeline as a Post when requested OR whenever the stream
+  // is actually starting LIVE — going live is a real event followers want
+  // to see, so we don't make it opt-in. Scheduled streams still respect the
+  // share-to-timeline toggle so creators can quietly test scheduling.
+  if (data.shareToTimeline || data.goLive) {
+    await prisma.post
+      .create({
+        data: {
+          authorId: user.id,
+          // Body is optional — the rendered card reads from the Stream.
+          body: null,
+          type: "TEXT",
+          streamId: stream.id,
+        },
+      })
+      .catch((e) => console.error("[share-to-timeline] post create failed", e));
+  }
+
+  // FOLLOW_LIVE notification fanout — only when actually starting the space.
+  if (data.goLive) {
+    fanoutGoLive({ creatorId: user.id, streamId: stream.id }).catch(() => {});
+    // Spawn Max-bot if this stream went LIVE on creation AND
+    // coPilotEnabled is true. Fire-and-forget — see the goLive
+    // hook in /api/streams/[id]/route.ts for the same pattern.
+    onStreamLive({
+      streamId: stream.id,
+      roomName: stream.roomName,
+      coPilotEnabled: stream.coPilotEnabled,
+    }).catch(() => {});
+  }
+
+  return NextResponse.json({ stream });
+}

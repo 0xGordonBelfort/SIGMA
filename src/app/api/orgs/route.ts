@@ -1,0 +1,80 @@
+// List orgs the current user owns or belongs to + create new org
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import { requireUser } from "@/lib/auth";
+
+function slugify(name: string) {
+  return name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/(^-|-$)/g, "")
+    .slice(0, 40);
+}
+
+export async function GET() {
+  let user;
+  try {
+    user = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+
+  const [owned, member] = await Promise.all([
+    prisma.organization.findMany({
+      where: { ownerId: user.id },
+      orderBy: { createdAt: "desc" },
+      include: { _count: { select: { members: true } } },
+    }),
+    prisma.organizationMember.findMany({
+      where: { userId: user.id, status: "ACTIVE" },
+      include: {
+        organization: { include: { _count: { select: { members: true } } } },
+      },
+    }),
+  ]);
+
+  return NextResponse.json({
+    owned,
+    memberOf: member.map((m) => m.organization),
+  });
+}
+
+const CreateSchema = z.object({
+  name: z.string().min(2).max(80),
+  description: z.string().max(280).optional(),
+  websiteUrl: z.string().url().optional().or(z.literal("")),
+  badgeUrl: z.string().url().optional().or(z.literal("")),
+});
+
+export async function POST(req: Request) {
+  let user;
+  try {
+    user = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+
+  const data = CreateSchema.parse(await req.json());
+  let slug = slugify(data.name);
+  // Ensure unique slug
+  let suffix = 0;
+  while (await prisma.organization.findUnique({ where: { slug } })) {
+    suffix += 1;
+    slug = `${slugify(data.name)}-${suffix}`;
+  }
+
+  const org = await prisma.organization.create({
+    data: {
+      name: data.name,
+      slug,
+      description: data.description ?? null,
+      websiteUrl: data.websiteUrl || null,
+      badgeUrl: data.badgeUrl || null,
+      ownerId: user.id,
+      status: "PENDING_PAYMENT",
+    },
+  });
+
+  return NextResponse.json({ org });
+}

@@ -1,0 +1,94 @@
+// Merch checkout — same dual-rail pattern as Super Chats and the org
+// subscription. Card path mints a Stripe Checkout session; USDC path
+// returns the treasury wallet + amount so the client signs an SPL
+// transfer with their Phantom wallet.
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import { requireUser } from "@/lib/auth";
+import { stripe } from "@/lib/stripe";
+
+const Schema = z.object({
+  method: z.enum(["CARD", "USDC"]),
+});
+
+export async function POST(
+  req: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  let user;
+  try {
+    user = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+
+  const { id } = await params;
+  const { method } = Schema.parse(await req.json());
+
+  const item = await prisma.merchItem.findUnique({ where: { id } });
+  if (!item || !item.active) {
+    return NextResponse.json({ error: "ITEM_UNAVAILABLE" }, { status: 404 });
+  }
+
+  if (method === "CARD") {
+    // Prefer the admin-supplied Stripe Price/Product ID when set; fall
+    // back to a one-shot price_data line item for items that haven't been
+    // wired up in the Stripe dashboard yet.
+    const lineItem: any = item.stripeProductId
+      ? { price: item.stripeProductId, quantity: 1 }
+      : {
+          quantity: 1,
+          price_data: {
+            currency: "usd",
+            product_data: {
+              name: item.name,
+              ...(item.description ? { description: item.description } : {}),
+              ...(item.imageUrl ? { images: [item.imageUrl] } : {}),
+            },
+            unit_amount: item.priceUsdCents,
+          },
+        };
+
+    const session = await stripe.checkout.sessions.create({
+      mode: "payment",
+      customer_email: user.email,
+      client_reference_id: user.id,
+      line_items: [lineItem],
+      metadata: {
+        kind: "merch",
+        itemId: item.id,
+        userId: user.id,
+      },
+      success_url: `${process.env.NEXT_PUBLIC_APP_URL}/merch?bought=${item.id}`,
+      cancel_url: `${process.env.NEXT_PUBLIC_APP_URL}/merch?cancel=1`,
+    });
+    return NextResponse.json({ checkoutUrl: session.url });
+  }
+
+  // USDC path — return the treasury wallet + atomic amount. Client
+  // signs the SPL transfer with Phantom and we record the tx hash via
+  // a follow-up confirm endpoint (TODO when fulfilment is wired).
+  const destination = process.env.SOLANA_TREASURY_ADDRESS;
+  const mint = process.env.NEXT_PUBLIC_USDC_MINT;
+  if (!destination || !mint) {
+    return NextResponse.json(
+      { error: "USDC_NOT_CONFIGURED" },
+      { status: 500 }
+    );
+  }
+  return NextResponse.json({
+    usdc: {
+      destination,
+      mint,
+      priceUsd: item.priceUsdCents / 100,
+      // USDC has 6 decimals; cents × 10_000 keeps the math exact.
+      amountAtomic: item.priceUsdCents * 10_000,
+    },
+    item: {
+      id: item.id,
+      name: item.name,
+      priceUsdCents: item.priceUsdCents,
+    },
+  });
+}

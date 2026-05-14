@@ -1,0 +1,1114 @@
+// Sigma database schema
+// Models: User, Stream, StreamHost, ChatMessage, Subscription, Payment, Affiliate, AffiliatePayout
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ──────────────────────────────────────────────────────────
+// USERS
+// ──────────────────────────────────────────────────────────
+model User {
+  id            String   @id @default(cuid())
+  // Mirrors Supabase auth.users.id when authenticated via Supabase
+  supabaseId    String?  @unique
+  email         String   @unique
+  username      String   @unique
+  displayName   String?
+  bio           String?
+  websiteUrl    String?
+  avatarUrl     String?
+  bannerUrl     String?
+  // ── Wallets ───────────────────────────────────────────────
+  // The embedded "Sigma Wallet" is the user's primary wallet —
+  // a Privy-managed Solana wallet provisioned silently at signup.
+  // All earnings, payouts, subscription charges, and Super Chat
+  // sends default to this address. Users never handle a recovery
+  // phrase during onboarding; Privy holds the keys and gates
+  // access via their email auth. Nullable because legacy accounts
+  // created before the Privy migration may not have one.
+  embeddedWalletAddress String? @unique
+  // Legacy "external" Solana wallet — kept for back-compat with
+  // accounts created before the Privy migration. Surfaced in the
+  // profile's "Other Wallets" section as a display-only secondary.
+  walletAddress         String? @unique
+  // Optional manually-added secondary wallets — for cross-chain
+  // identity correlation and display only (no platform transactions
+  // route through these).
+  bitcoinAddress        String? @unique
+  ethereumAddress       String? @unique
+  dogecoinAddress       String? @unique
+
+  // Affiliate code this user owns — others can use it on signup
+  referralCode  String   @unique @default(cuid())
+  // Affiliate code this user used at signup (the *referrer*'s code)
+  referredByCode String?
+
+  isCreator     Boolean  @default(false)
+  isAdmin       Boolean  @default(false)
+  // System AI account — true ONLY for the singleton Max AI user row
+  // (id = "max-ai"). Drives the orb-avatar branch in shared author
+  // renderers so every surface (chat rows, host info panels,
+  // participant list, mention chips, profile previews) renders the
+  // <MaxAvatar /> orb in place of the regular <Avatar /> without
+  // inline `if (id === "max-ai")` checks scattered around the
+  // codebase. Also gates internal system actions (e.g. the
+  // Max-bot worker can post chat messages with senderId = the
+  // matching row, but auth flows treat any isSystemAI row as
+  // un-loginable). Defaults to false; the seed in
+  // `prisma/seed.ts` is the only thing that flips it to true.
+  isSystemAI    Boolean  @default(false)
+  // Private profile — when true, no new follow rows can be created
+  // against this user (the follow API rejects with PROFILE_PRIVATE).
+  // Existing followers stay attached so flipping the toggle is non-
+  // destructive. Posts are still public; this only gates follow.
+  isPrivate     Boolean  @default(false)
+  // Account freeze — when frozenAt is non-null, getCurrentUser returns
+  // null for this user so they're effectively signed out everywhere.
+  // Unfreezing is a single column update.
+  frozenAt      DateTime?
+  frozenById    String?
+  // Founder-only: a custom badge image uploaded in /settings, displayed next
+  // to the gold checkmark wherever the founder's name appears.
+  founderBadgeUrl String?
+
+  // Admin-controlled point gifting privilege. When true, this user
+  // can call POST /api/points/gift to award engagement points to
+  // any other user (1–1000 per gift). Used by the founder + a
+  // small set of trusted operators to seed early-platform activity
+  // and reward standout community members live in spaces. Defaults
+  // to false; flipped on per account from the admin dashboard.
+  canGiftPoints Boolean @default(false)
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  subscriptions Subscription[]
+  payments      Payment[]
+  hostedStreams StreamHost[]
+  ownedStreams  Stream[]       @relation("StreamCreator")
+  messages      ChatMessage[]
+  // Users this person referred
+  referrals     Affiliate[]    @relation("AffiliateReferrer")
+  // Affiliate record where this user is the referred party
+  asReferred    Affiliate?     @relation("AffiliateReferred")
+  payouts       AffiliatePayout[]
+  posts         Post[]
+  bookmarks     Bookmark[]
+  likes         Like[]
+  reposts       Repost[]
+  dmParticipations ConversationParticipant[]
+  sentMessages     DirectMessage[]
+  ownedOrgs        Organization[]       @relation("OrgOwner")
+  orgMemberships   OrganizationMember[]
+  // Users I follow
+  following        Follow[]             @relation("Follower")
+  // Users who follow me
+  followers        Follow[]             @relation("Following")
+  coHostInvitesSent     CoHostInvite[] @relation("CoHostInviteSent")
+  coHostInvitesReceived CoHostInvite[] @relation("CoHostInviteReceived")
+  addedHandleBlacklist  BlacklistedHandle[] @relation("BlacklistAddedBy")
+  speakRequests         SpeakRequest[]
+  superChatsSent        SuperChat[]
+  heartsSent            StreamHeart[]
+  streamReminders       StreamReminder[]
+  // Multi-account support — accounts THIS user has linked + accounts
+  // that link to THIS user. Drives the mobile drawer's account switcher
+  // (Sigma + ⋯ row at the bottom of the drawer).
+  linkedAccountsOwned   LinkedAccount[]   @relation("LinkedAccountOwner")
+  linkedAccountsAsTarget LinkedAccount[]  @relation("LinkedAccountTarget")
+  // Org badge program admin surfaces
+  orgWhitelistEntry        OrgWhitelistEntry?  @relation("OrgWhitelisted")
+  orgWhitelistAdded        OrgWhitelistEntry[] @relation("OrgWhitelistAdder")
+  orgDiscountCodesCreated  OrgDiscountCode[]
+
+  // Per-type notification preferences. Defaults are friendly but quiet —
+  // mentions / replies / reposts / live-from-follows on; raw likes off so
+  // popular accounts don't drown.
+  notifLikes        Boolean @default(true)
+  notifComments     Boolean @default(true)
+  notifReposts      Boolean @default(true)
+  notifQuotes       Boolean @default(true)
+  notifMentions     Boolean @default(true)
+  notifFollowsLive  Boolean @default(true)
+  notifNewFollower  Boolean @default(true)
+
+  notificationsReceived Notification[] @relation("NotificationRecipient")
+  notificationsSent     Notification[] @relation("NotificationActor")
+
+  // Admin-controlled point gifts (see PointGift model below).
+  pointGiftsSent       PointGift[] @relation("PointGiftSender")
+  pointGiftsReceived   PointGift[] @relation("PointGiftRecipient")
+
+  // Max AI lore entries authored / last-edited by this user (see
+  // MaxLoreEntry below). SetNull on user delete preserves the lore.
+  maxLoreCreated       MaxLoreEntry[] @relation("MaxLoreCreator")
+  maxLoreUpdated       MaxLoreEntry[] @relation("MaxLoreUpdater")
+
+  @@index([username])
+  @@index([walletAddress])
+}
+
+// ──────────────────────────────────────────────────────────
+// SPEAK REQUESTS — listeners "raise hand" or "request to speak"
+// ──────────────────────────────────────────────────────────
+enum SpeakRequestKind {
+  HAND
+  SPEAK
+}
+
+enum SpeakRequestStatus {
+  PENDING
+  PROMOTED
+  DISMISSED
+  CANCELED
+}
+
+model SpeakRequest {
+  id         String             @id @default(cuid())
+  streamId   String
+  userId     String
+  kind       SpeakRequestKind
+  status     SpeakRequestStatus @default(PENDING)
+  createdAt  DateTime           @default(now())
+  resolvedAt DateTime?
+
+  stream     Stream @relation(fields: [streamId], references: [id], onDelete: Cascade)
+  user       User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // A user can have only one pending request per kind per stream
+  @@unique([streamId, userId, kind, status])
+  @@index([streamId, status])
+}
+
+// ──────────────────────────────────────────────────────────
+// HANDLE BLACKLIST — DB-backed reserved handles managed by admins
+// ──────────────────────────────────────────────────────────
+model BlacklistedHandle {
+  id        String   @id @default(cuid())
+  handle    String   @unique // always stored lowercase
+  reason    String?
+  addedById String?
+  createdAt DateTime @default(now())
+
+  addedBy   User?    @relation("BlacklistAddedBy", fields: [addedById], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+}
+
+// ──────────────────────────────────────────────────────────
+// FOLLOWS — directional, A follows B
+// ──────────────────────────────────────────────────────────
+enum FollowNotify {
+  NONE
+  POSTS
+  POSTS_AND_REPLIES
+}
+
+model Follow {
+  id          String       @id @default(cuid())
+  followerId  String
+  followingId String
+  notifyOn    FollowNotify @default(NONE)
+  createdAt   DateTime     @default(now())
+
+  follower    User @relation("Follower", fields: [followerId], references: [id], onDelete: Cascade)
+  following   User @relation("Following", fields: [followingId], references: [id], onDelete: Cascade)
+
+  @@unique([followerId, followingId])
+  @@index([followingId, createdAt])
+  @@index([followerId, createdAt])
+}
+
+// ──────────────────────────────────────────────────────────
+// ORGANIZATIONS — branded badge program ($99/mo + $9/seat)
+// ──────────────────────────────────────────────────────────
+enum OrgStatus {
+  PENDING_PAYMENT
+  ACTIVE
+  PAST_DUE
+  CANCELED
+}
+
+enum OrgMemberStatus {
+  ACTIVE
+  REMOVED
+}
+
+model Organization {
+  id          String    @id @default(cuid())
+  name        String
+  slug        String    @unique
+  description String?
+  websiteUrl  String?
+  badgeUrl    String?   // The custom square badge image
+  ownerId     String
+  status      OrgStatus @default(PENDING_PAYMENT)
+
+  // Stripe — single subscription with two line items: base ($99) + seats ($9 * qty)
+  stripeCustomerId      String?
+  stripeSubscriptionId  String? @unique
+  baseSubscriptionItem  String? // price item id for $99 base
+  seatSubscriptionItem  String? // price item id for $9 per seat
+  currentPeriodEnd      DateTime?
+
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  owner       User                  @relation("OrgOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  members     OrganizationMember[]
+
+  @@index([ownerId])
+  @@index([status])
+}
+
+model OrganizationMember {
+  id              String          @id @default(cuid())
+  organizationId  String
+  userId          String
+  status          OrgMemberStatus @default(ACTIVE)
+  addedById       String?
+  addedAt         DateTime        @default(now())
+  removedAt       DateTime?
+
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user            User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, userId])
+  @@index([userId, status])
+}
+
+// ──────────────────────────────────────────────────────────
+// DIRECT MESSAGES
+// ──────────────────────────────────────────────────────────
+model Conversation {
+  id        String   @id @default(cuid())
+  // Deterministic key for 1:1 dedup — sorted userIds joined with ":"
+  pairKey   String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  participants ConversationParticipant[]
+  messages     DirectMessage[]
+
+  @@index([updatedAt])
+}
+
+model ConversationParticipant {
+  id              String    @id @default(cuid())
+  conversationId  String
+  userId          String
+  joinedAt        DateTime  @default(now())
+  lastReadAt      DateTime?
+
+  conversation    Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user            User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([conversationId, userId])
+  @@index([userId])
+}
+
+model DirectMessage {
+  id              String   @id @default(cuid())
+  conversationId  String
+  senderId        String
+  body            String
+  createdAt       DateTime @default(now())
+
+  conversation    Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender          User         @relation(fields: [senderId], references: [id], onDelete: Cascade)
+
+  @@index([conversationId, createdAt])
+}
+
+// ──────────────────────────────────────────────────────────
+// POSTS (User-generated text / photo / video content)
+// ──────────────────────────────────────────────────────────
+enum PostType {
+  TEXT
+  PHOTO
+  VIDEO
+  MIXED
+}
+
+enum ReplyAudience {
+  PUBLIC
+  FOLLOWERS
+  MENTIONED
+}
+
+enum ContentDisclosure {
+  NONE
+  SENSITIVE
+  AI_GENERATED
+  GRAPHIC
+}
+
+model Post {
+  id        String   @id @default(cuid())
+  authorId  String
+  body      String?
+  type      PostType @default(TEXT)
+  // For VIDEO posts, optional reference to a Stream (recap of a live stream)
+  streamId  String?
+  // Quote post — references the post being quoted
+  quotedPostId String?
+  // Reply / comment thread — references the parent post
+  parentPostId String?
+
+  // Author moderation surface — the 3-dot menu writes to all of these.
+  editedAt          DateTime?
+  pinnedAt          DateTime?         // non-null = pinned to author's profile
+  highlightedAt     DateTime?         // non-null = appears in Highlights tab
+  replyAudience     ReplyAudience    @default(PUBLIC)
+  contentDisclosure ContentDisclosure @default(NONE)
+  promotionalLabel  Boolean           @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  author    User        @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  media     PostMedia[]
+  bookmarks Bookmark[]
+  likes     Like[]
+  reposts   Repost[]
+
+  quotedPost Post?  @relation("QuotedPosts", fields: [quotedPostId], references: [id], onDelete: SetNull)
+  quotes     Post[] @relation("QuotedPosts")
+  parentPost Post?  @relation("PostReplies", fields: [parentPostId], references: [id], onDelete: Cascade)
+  replies    Post[] @relation("PostReplies")
+  notifications Notification[]
+  reminderEntries StreamReminder[] @relation("ReminderPost")
+
+  @@index([authorId, createdAt])
+  @@index([type, createdAt])
+  @@index([createdAt])
+  @@index([parentPostId, createdAt])
+  @@index([quotedPostId])
+}
+
+model Like {
+  id        String   @id @default(cuid())
+  userId    String
+  postId    String
+  // Reaction emoji — defaults to ❤️ so any pre-existing rows keep
+  // their semantics. Long-press on mobile lets the user pick one of
+  // 9 reactions; the row stays one-per-(user, post) so flipping from
+  // ❤️ → 😂 swaps the emoji rather than creating a second row.
+  // Points still only count "any reaction = 1 like", so no schema
+  // change is needed in the points engine.
+  emoji     String   @default("❤️")
+  createdAt DateTime @default(now())
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, postId])
+  @@index([postId])
+  @@index([userId, createdAt])
+  @@index([postId, emoji])
+}
+
+model Repost {
+  id        String   @id @default(cuid())
+  userId    String
+  postId    String
+  createdAt DateTime @default(now())
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, postId])
+  @@index([postId, createdAt])
+  @@index([userId, createdAt])
+}
+
+model PostMedia {
+  id           String   @id @default(cuid())
+  postId       String
+  url          String
+  thumbnailUrl String?
+  // "image" or "video"
+  kind         String
+  width        Int?
+  height       Int?
+  durationSec  Int?
+  position     Int      @default(0)
+
+  post         Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@index([postId, position])
+}
+
+model Bookmark {
+  id        String   @id @default(cuid())
+  userId    String
+  postId    String
+  createdAt DateTime @default(now())
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, postId])
+  @@index([userId, createdAt])
+}
+
+// ──────────────────────────────────────────────────────────
+// STREAMS (Live audio/video rooms — up to 4 equal hosts)
+// ──────────────────────────────────────────────────────────
+enum StreamMode {
+  AUDIO
+  VIDEO
+}
+
+enum StreamStatus {
+  SCHEDULED
+  LIVE
+  ENDED
+}
+
+model Stream {
+  id            String       @id @default(cuid())
+  title         String
+  description   String?
+  mode          StreamMode   @default(VIDEO)
+  status        StreamStatus @default(SCHEDULED)
+  // Optional cover/background image — used most by audio spaces
+  backgroundUrl String?
+  // Whether to record the space; recording URL set after end if true
+  recordingEnabled Boolean @default(false)
+  recordingUrl     String?
+  // Privacy: when true, listeners must request access and the host must
+  // approve before LiveKit tokens are issued for joining.
+  requestAccessRequired Boolean @default(false)
+  // Super Chats: when false, the API rejects new super chats for this stream.
+  // When true, USDC routes to superChatReceiverWallet if set, otherwise to
+  // the creator's personal walletAddress, otherwise the platform treasury.
+  superChatsEnabled        Boolean @default(true)
+  // Optional per-stream override (e.g. a charity wallet). Bypasses creator's
+  // personal wallet for THIS stream's super chats only.
+  superChatReceiverWallet  String?
+  // Dedicated charity wallet for the stream — surfaced in the host info
+  // panel and offered as a Super Chat target alongside the host wallet.
+  // Independent of superChatReceiverWallet so the host can keep their
+  // personal payout wallet AND advertise a separate charity address.
+  charityWalletAddress     String?
+  // Token gate — when enabled, listeners must hold the specified NFT/token
+  // before the LiveKit token endpoint will issue them a join token.
+  //   tokenGateChain  : "SOLANA_NFT" | "SOLANA_SPL" today; BTC/DOGE
+  //                     inscriptions and ERC20 are reserved.
+  //   tokenGateMint   : the mint address (Base58 for Solana).
+  //   tokenGateMinAmount : human-readable balance threshold for SPL tokens
+  //                        (e.g. 100, 500, 1_000_000). Ignored for NFTs —
+  //                        any positive balance grants access there.
+  tokenGateEnabled    Boolean @default(false)
+  tokenGateChain      String?
+  tokenGateMint       String?
+  tokenGateMinAmount  Float?
+
+  // Max AI Co-Pilot — when true, Max joins this stream as a co-host
+  // (rendered as a special speaker tile on the audience grid). The
+  // optional context is a free-form blurb the creator seeds at create
+  // time so Max's replies are scoped to this conversation only — e.g.
+  //   "We're discussing the upcoming mainnet launch. Focus on
+  //    technical questions and avoid speculative price talk."
+  // Stored on the Stream row rather than passed through realtime so a
+  // late-joiner who opens the room mid-stream sees Max with the same
+  // scoping the creator set at start, no replay needed.
+  coPilotEnabled  Boolean @default(false)
+  coPilotContext  String?
+
+  // Synced layout state for late-joiner hydration. Holds the host's
+  // current pinned-ticker bar, the actually-pinned subset, the
+  // in-video ticker overlay, the active TRADE-mode token, the
+  // pinned NFT collection bar + collection overlay, and the
+  // pinned Presale / Prediction cards + their overlay slot.
+  // Realtime updates flow through Supabase broadcasts on
+  // stream:{id}:layout; this column is the snapshot that mid-stream
+  // joiners read on initial page load.
+  //
+  // Schema (loosely typed because Prisma's Json doesn't constrain it
+  // — the API + client both validate before reading):
+  //   {
+  //     pinnedTickers: FakePumpFunToken[],
+  //     pinnedTickerAddresses: string[],
+  //     overlayTicker: FakePumpFunToken | null,
+  //     tradeToken: FakePumpFunToken | null,
+  //     pinnedCollections: MagicEdenCollection[],
+  //     overlayCollection: MagicEdenCollection | null,
+  //     pinnedPresales: any[],            // card type TBD
+  //     overlayPresale: any | null        // card type TBD
+  //   }
+  // The presale slots are intentionally loose (`any`) because the
+  // Pump.Max Presale + Prediction Market card types haven't shipped
+  // yet. The data layer (column, broadcasts, state) is in place so
+  // the UI work can drop in without further plumbing.
+  //
+  // Mutated only by host actions (creator + StreamHost members) via
+  // PUT /api/streams/{id}/pinned-state, which read-modify-writes the
+  // matching slice. Null until the first host action; the consumer
+  // treats null as "all empty".
+  pinnedState Json?
+
+  // LiveKit room name — globally unique
+  roomName    String       @unique
+
+  creatorId   String
+  creator     User         @relation("StreamCreator", fields: [creatorId], references: [id], onDelete: Cascade)
+
+  startedAt   DateTime?
+  endedAt     DateTime?
+  scheduledFor DateTime?
+
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  hosts       StreamHost[]
+  messages    ChatMessage[]
+  coHostInvites CoHostInvite[] @relation("StreamCoHostInvites")
+  speakRequests SpeakRequest[]
+  superChats    SuperChat[]
+  notifications Notification[]
+  hearts        StreamHeart[]
+  reminders     StreamReminder[]
+
+  @@index([status, startedAt])
+  @@index([creatorId])
+}
+
+model StreamHost {
+  id        String   @id @default(cuid())
+  streamId  String
+  userId    String
+  // 0..3 — Sigma supports up to 4 equal hosts
+  slot      Int
+  joinedAt  DateTime @default(now())
+  leftAt    DateTime?
+
+  stream    Stream   @relation(fields: [streamId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([streamId, userId])
+  @@unique([streamId, slot])
+  @@index([streamId])
+}
+
+// ──────────────────────────────────────────────────────────
+// CO-HOST INVITES (creator → listener)
+// ──────────────────────────────────────────────────────────
+enum CoHostInviteStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+  CANCELED
+  EXPIRED
+}
+
+model CoHostInvite {
+  id            String             @id @default(cuid())
+  streamId      String
+  invitedById   String             // The creator who issued the invite
+  invitedUserId String             // The listener being invited
+  status        CoHostInviteStatus @default(PENDING)
+  createdAt     DateTime           @default(now())
+  respondedAt   DateTime?
+
+  stream        Stream @relation("StreamCoHostInvites", fields: [streamId], references: [id], onDelete: Cascade)
+  invitedBy     User   @relation("CoHostInviteSent", fields: [invitedById], references: [id], onDelete: Cascade)
+  invitedUser   User   @relation("CoHostInviteReceived", fields: [invitedUserId], references: [id], onDelete: Cascade)
+
+  @@unique([streamId, invitedUserId, status], name: "unique_pending_invite")
+  @@index([invitedUserId, status])
+  @@index([streamId, status])
+}
+
+// ──────────────────────────────────────────────────────────
+// CHAT
+// ──────────────────────────────────────────────────────────
+model ChatMessage {
+  id        String   @id @default(cuid())
+  streamId  String
+  userId    String
+  body      String
+  createdAt DateTime @default(now())
+
+  stream    Stream   @relation(fields: [streamId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([streamId, createdAt])
+}
+
+// ──────────────────────────────────────────────────────────
+// REMINDERS — viewers tap "Set Reminder" on a live space card and
+// the platform creates a timeline post on their behalf so their
+// followers see the upcoming event. Removing the reminder cleans
+// both this row and the linked post.
+// ──────────────────────────────────────────────────────────
+model StreamReminder {
+  id        String   @id @default(cuid())
+  userId    String
+  streamId  String
+  // Post the reminder spawned on the user's timeline. Nullable so we
+  // can still record reminders that bypass the timeline (e.g. someone
+  // toggling reminders quickly while their feed is loading).
+  postId    String?
+  createdAt DateTime @default(now())
+
+  user      User    @relation(fields: [userId],   references: [id], onDelete: Cascade)
+  stream    Stream  @relation(fields: [streamId], references: [id], onDelete: Cascade)
+  post      Post?   @relation("ReminderPost", fields: [postId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, streamId])
+  @@index([streamId])
+  @@index([userId])
+}
+
+// ──────────────────────────────────────────────────────────
+// LINKED ACCOUNTS — multi-account support. Each row represents an
+// account the OWNER has authenticated against and can switch into
+// without re-entering credentials. The Supabase refresh token for the
+// linked account is stored so the switch endpoint can mint a new
+// access token + cookie pair on demand.
+//
+// Refresh tokens are stored as plaintext for now — a follow-up
+// migration should encrypt them at rest with a server-side key.
+// ──────────────────────────────────────────────────────────
+model LinkedAccount {
+  id            String   @id @default(cuid())
+  // The user who added this link (whoever was signed in when the
+  // additional account was authenticated).
+  ownerId       String
+  // The user being linked — i.e. the account the owner can switch into.
+  linkedUserId  String
+  // Supabase refresh token for the linked account. Used by the switch
+  // endpoint to mint fresh access tokens for the new session.
+  refreshToken  String
+  createdAt     DateTime @default(now())
+  // Last time the link was actually used to switch into this account.
+  // Drives the ordering of avatars in the switcher (most-recent first).
+  lastUsedAt    DateTime @default(now())
+
+  owner   User @relation("LinkedAccountOwner",  fields: [ownerId],      references: [id], onDelete: Cascade)
+  linked  User @relation("LinkedAccountTarget", fields: [linkedUserId], references: [id], onDelete: Cascade)
+
+  @@unique([ownerId, linkedUserId])
+  @@index([ownerId])
+  @@index([linkedUserId])
+}
+
+// ──────────────────────────────────────────────────────────
+// HEARTS — viewers tap the dedicated heart button to send hearts
+// floating across the stream. Aggregated per (stream, sender) so a
+// single row can hold thousands of taps without bloating the table.
+// ──────────────────────────────────────────────────────────
+model StreamHeart {
+  id        String   @id @default(cuid())
+  streamId  String
+  senderId  String
+  count     Int      @default(0)
+  updatedAt DateTime @updatedAt
+  createdAt DateTime @default(now())
+
+  stream    Stream   @relation(fields: [streamId], references: [id], onDelete: Cascade)
+  sender    User     @relation(fields: [senderId], references: [id], onDelete: Cascade)
+
+  @@unique([streamId, senderId])
+  @@index([streamId])
+  @@index([senderId])
+}
+
+// ──────────────────────────────────────────────────────────
+// SUPER CHATS — paid, highlighted messages in live spaces
+// ──────────────────────────────────────────────────────────
+enum SuperChatStatus {
+  PENDING
+  PAID
+  FAILED
+  REFUNDED
+}
+
+enum SuperChatMethod {
+  USDC
+  CARD
+}
+
+model SuperChat {
+  id              String          @id @default(cuid())
+  streamId        String
+  senderId        String
+  // Total paid by the sender, in whole USD (slider 0..1000)
+  amountUsd       Int
+  // Revenue split — recorded at creation so payout reports reproduce
+  // exactly even if the percentages change later. Stored in cents to
+  // avoid fractional rounding errors (75% of $5 = $3.75 = 375 cents).
+  creatorAmountCents  Int @default(0)
+  platformAmountCents Int @default(0)
+  message         String
+  method          SuperChatMethod
+  status          SuperChatStatus @default(PENDING)
+  // For USDC: on-chain transfer signature/hash
+  txHash          String?
+  // For card: Stripe Checkout / PaymentIntent id
+  stripePaymentId String?
+  createdAt       DateTime        @default(now())
+  paidAt          DateTime?
+
+  stream          Stream          @relation(fields: [streamId], references: [id], onDelete: Cascade)
+  sender          User            @relation(fields: [senderId], references: [id], onDelete: Cascade)
+
+  @@index([streamId, status, createdAt])
+  @@index([senderId])
+}
+
+// ──────────────────────────────────────────────────────────
+// NOTIFICATIONS — bell feed (likes, replies, reposts, quotes,
+// mentions, follow goes live, reminder posts, new follower)
+// ──────────────────────────────────────────────────────────
+enum NotificationType {
+  LIKE
+  REPLY
+  REPOST
+  QUOTE
+  MENTION
+  FOLLOW_LIVE
+  REMINDER_POST
+  NEW_FOLLOWER
+  // Sent when a USDC subscription charge fails — opens the grace-period
+  // window. The recipient is the subscriber; actor is the system (we
+  // reuse the recipient's own id since notifications require a non-null
+  // actor and there's no system user).
+  SUBSCRIPTION_PAYMENT_FAILED
+  // Sent 24 hours before a subscription's currentPeriodEnd so the user
+  // can confirm/sign the renewal transaction (USDC) or verify their
+  // card is still valid (Stripe). If the window passes without payment
+  // landing, the freeze cron freezes the account.
+  SUBSCRIPTION_RENEWAL_DUE
+}
+
+model Notification {
+  id          String           @id @default(cuid())
+  recipientId String
+  actorId     String
+  type        NotificationType
+  postId      String?
+  streamId    String?
+  read        Boolean          @default(false)
+  createdAt   DateTime         @default(now())
+
+  recipient   User    @relation("NotificationRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
+  actor       User    @relation("NotificationActor", fields: [actorId], references: [id], onDelete: Cascade)
+  post        Post?   @relation(fields: [postId], references: [id], onDelete: Cascade)
+  stream      Stream? @relation(fields: [streamId], references: [id], onDelete: Cascade)
+
+  @@index([recipientId, createdAt])
+  @@index([recipientId, read])
+}
+
+// ──────────────────────────────────────────────────────────
+// ORG WHITELIST + DISCOUNT CODES — admin tools for the badge program
+// ──────────────────────────────────────────────────────────
+model OrgWhitelistEntry {
+  id        String   @id @default(cuid())
+  // The whitelisted user — at-handle is denormalized for display.
+  userId    String   @unique
+  username  String
+  // Founder who added them, for audit.
+  addedById String
+  note      String?
+  createdAt DateTime @default(now())
+
+  user      User @relation("OrgWhitelisted",     fields: [userId],    references: [id], onDelete: Cascade)
+  addedBy   User @relation("OrgWhitelistAdder",  fields: [addedById], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model OrgDiscountCode {
+  id              String   @id @default(cuid())
+  // Stored as written but compared case-insensitively at lookup time.
+  code            String   @unique
+  // 1..100. Caps to 100 (free) so a discount can fully zero out a bill.
+  percentOff      Int
+  active          Boolean  @default(true)
+  // Optional usage cap. null = unlimited.
+  maxRedemptions  Int?
+  redemptionCount Int      @default(0)
+  // Optional expiry. null = never expires.
+  expiresAt       DateTime?
+  note            String?
+  createdById     String
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  createdBy       User @relation(fields: [createdById], references: [id], onDelete: Cascade)
+
+  @@index([code])
+  @@index([active])
+}
+
+// ──────────────────────────────────────────────────────────
+// MERCH STORE — admin-managed product catalog
+// ──────────────────────────────────────────────────────────
+model MerchItem {
+  id              String   @id @default(cuid())
+  name            String
+  description     String?
+  imageUrl        String?
+  priceUsdCents   Int
+  stripeProductId String?  // Stripe Price ID OR Product ID for card checkout
+  active          Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([active, createdAt])
+}
+
+// ──────────────────────────────────────────────────────────
+// SUBSCRIPTIONS & PAYMENTS
+// ──────────────────────────────────────────────────────────
+enum SubscriptionStatus {
+  ACTIVE
+  // Payment just failed — user is in the 24h manual-pay grace window.
+  // While in this state the account is still usable; if the window
+  // elapses without payment we flip the user to FROZEN via User.frozenAt.
+  GRACE_PERIOD
+  PAST_DUE
+  CANCELED
+  EXPIRED
+}
+
+enum PaymentMethod {
+  STRIPE
+  SOLANA
+}
+
+model Subscription {
+  id        String             @id @default(cuid())
+  userId    String
+  status    SubscriptionStatus @default(ACTIVE)
+  method    PaymentMethod
+  // Stripe subscription id OR Solana payment series id
+  externalId String?           @unique
+
+  currentPeriodStart DateTime
+  currentPeriodEnd   DateTime
+  canceledAt         DateTime?
+  // When the subscription enters GRACE_PERIOD (USDC charge failed), this
+  // marks the deadline. A scheduled job freezes the account once it passes
+  // without a successful payment. Null when the sub is healthy.
+  gracePeriodEndsAt  DateTime?
+  // Last time we surfaced the "renewal due in 24h" prompt for this sub.
+  // The renewals cron uses this to dedupe — once promptedAt is set for
+  // a given currentPeriodEnd, we won't re-fire the notification until
+  // the period rolls over. Cleared on each successful renewal.
+  renewalPromptedAt  DateTime?
+
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  payments   Payment[]
+
+  @@index([userId, status])
+  @@index([status, gracePeriodEndsAt])
+}
+
+model Payment {
+  id              String        @id @default(cuid())
+  userId          String
+  subscriptionId  String?
+  amountUsdCents  Int           // Always normalized to USD cents
+  method          PaymentMethod
+  // Stripe payment_intent / Solana transaction signature
+  externalId      String        @unique
+  status          String        // succeeded | failed | pending
+  createdAt       DateTime      @default(now())
+
+  user            User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  subscription    Subscription? @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
+  affiliatePayouts AffiliatePayout[]
+
+  @@index([userId, createdAt])
+}
+
+// ──────────────────────────────────────────────────────────
+// AFFILIATE PROGRAM (39% of subscription revenue — see AFFILIATE_PERCENTAGE in src/lib/stripe.ts)
+// ──────────────────────────────────────────────────────────
+model Affiliate {
+  id          String   @id @default(cuid())
+  // The user who owns the referral code (gets paid)
+  referrerId  String
+  // The user who was referred (only one record per referred user)
+  referredId  String   @unique
+  code        String
+  createdAt   DateTime @default(now())
+
+  referrer    User     @relation("AffiliateReferrer", fields: [referrerId], references: [id], onDelete: Cascade)
+  referred    User     @relation("AffiliateReferred", fields: [referredId], references: [id], onDelete: Cascade)
+
+  payouts     AffiliatePayout[]
+
+  @@index([referrerId])
+  @@index([code])
+}
+
+model AffiliatePayout {
+  id            String        @id @default(cuid())
+  affiliateId   String
+  paymentId     String
+  // Receiver — denormalized for easy querying / payouts
+  payeeId       String
+  amountUsdCents Int
+  method        PaymentMethod
+  status        String        // pending | paid | failed
+  // Tx signature / Stripe transfer id
+  externalId    String?
+  createdAt     DateTime      @default(now())
+  paidAt        DateTime?
+
+  affiliate     Affiliate     @relation(fields: [affiliateId], references: [id], onDelete: Cascade)
+  payment       Payment       @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  payee         User          @relation(fields: [payeeId], references: [id], onDelete: Cascade)
+
+  @@index([payeeId, status])
+}
+
+// ──────────────────────────────────────────────────────────
+// POINT GIFTS — admin-awarded engagement points
+// ──────────────────────────────────────────────────────────
+// Recorded when a user with `User.canGiftPoints = true` calls
+// POST /api/points/gift. The recipient's points balance includes
+// SUM(amount) of all PointGift rows where they are the recipient,
+// summed inside computePointsForUser / computePointsForUsers (see
+// src/lib/points.ts). Append-only — no edits, no deletes — so the
+// engagement scoreboard is auditable end-to-end.
+model PointGift {
+  id          String   @id @default(cuid())
+  senderId    String
+  recipientId String
+  // Point value of this gift. Validated server-side to be 1–1000.
+  amount      Int
+  // Optional context — e.g. the live stream the gift was sent from.
+  // Not used for any joins yet; surfaced on /admin point ledger
+  // when we build the full audit view.
+  context     String?
+  createdAt   DateTime @default(now())
+
+  sender      User     @relation("PointGiftSender", fields: [senderId], references: [id], onDelete: Cascade)
+  recipient   User     @relation("PointGiftRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
+
+  @@index([recipientId])
+  @@index([senderId, createdAt])
+}
+
+// ──────────────────────────────────────────────────────────
+// MAX AI — CORE LORE (admin-curated knowledge base)
+// ──────────────────────────────────────────────────────────
+//
+// Max's permanent knowledge base. Admin-edited via the /admin/max-lore
+// dashboard. Every active entry is concatenated into Max's system
+// prompt at chat time so he can answer questions about Pump.Max
+// raises, prediction-market outcomes, meme coins launched on the
+// platform, founders, crews, and "what's working / what's not" with
+// real specificity.
+//
+// Design notes:
+//   • Discrete entries (not one big blob) so the admin UI can list,
+//     filter, edit, and toggle individual facts cheaply.
+//   • `category` is a coarse enum for filtering; `tags` is a free-
+//     form array for cross-cutting concerns (e.g. ticker symbol,
+//     season, founder handle).
+//   • `priority` lets the admin promote critical entries when the
+//     token budget tightens — higher priority gets included first.
+//   • `pinned` is the override for entries that MUST always be
+//     included (e.g. core platform principles). Cheap boolean
+//     check beats relying on priority alone.
+//   • `isActive` is a soft-toggle. Retired lore stays in the table
+//     for audit + future reactivation; only active rows flow into
+//     the prompt.
+//   • `expiresAt` is for time-sensitive lore (live raises, current
+//     leaderboard). The cache layer treats expired entries the same
+//     as inactive — pulled out of the prompt without an admin click.
+//   • `sourceUrl` is an audit trail back to where the fact came
+//     from (Stream URL, Post URL, on-chain tx). Optional but
+//     helpful when an admin reviews "where did Max learn this?".
+//
+// The cache layer (see `src/lib/max/lore.ts`) holds the active set
+// in-process with a TTL + write-driven invalidation, so chat calls
+// never wait on a DB read. Writes through the admin API bump a
+// version cursor; serverless instances pick up changes within the
+// TTL window (default 30s) without realtime plumbing.
+model MaxLoreEntry {
+  id          String           @id @default(cuid())
+  // Short label shown in the admin list view and used as a header
+  // when the entry is injected into the prompt — e.g.
+  // "$DOGE2 raise — outcome & lessons".
+  title       String
+  // The actual lore body. Markdown is fine; the model interprets it
+  // when this gets stuffed into the system prompt. Keep entries
+  // self-contained (a few sentences to a short paragraph) so any
+  // single entry is digestible in isolation.
+  content     String
+  category    MaxLoreCategory  @default(GENERAL)
+  // Free-form tags — e.g. ["$DOGE2", "season-1", "presale-outcome"].
+  // The admin UI surfaces these for filter chips; the chat prompt
+  // doesn't read them directly.
+  tags        String[]         @default([])
+  // Higher = more important. The prompt builder sorts active
+  // entries DESC by (pinned, priority, updatedAt) and includes
+  // them in that order until it hits the token budget.
+  priority    Int              @default(0)
+  // Soft toggle — retired entries stay in the table for audit but
+  // are excluded from the prompt.
+  isActive    Boolean          @default(true)
+  // Forces inclusion regardless of budget pressure. Reserve for
+  // core, evergreen lore (platform principles, founder identity).
+  pinned      Boolean          @default(false)
+  // Optional audit link back to where this fact came from. No
+  // validation on shape (any URL is fine).
+  sourceUrl   String?
+  // Optional auto-deactivation timestamp. The cache treats rows
+  // past this date the same as `isActive = false`.
+  expiresAt   DateTime?
+
+  // Audit — who created / last updated this entry. SetNull on user
+  // delete so the lore survives admin churn (the entry's intrinsic
+  // value doesn't depend on who wrote it).
+  createdById String?
+  createdBy   User?            @relation("MaxLoreCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  updatedById String?
+  updatedBy   User?            @relation("MaxLoreUpdater", fields: [updatedById], references: [id], onDelete: SetNull)
+
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  // Fast paths for the cache loader (`isActive, priority DESC`)
+  // and the admin list filter (`category, updatedAt DESC`).
+  @@index([isActive, priority])
+  @@index([category, updatedAt])
+}
+
+enum MaxLoreCategory {
+  // Specific Pump.Max raises — outcomes, lessons, post-mortems.
+  PUMP_MAX_PRESALE
+  // Prediction market outcomes and resolution stories.
+  PREDICTION_MARKET
+  // Tokens that launched on the platform — performance, narrative.
+  MEME_COIN
+  // Founders, crews, and key personalities on Sigma.
+  PERSONALITY
+  // What's working — strategies, formats, hosting patterns that win.
+  WHATS_WORKING
+  // What's not working — known issues, anti-patterns, lessons learned.
+  WHATS_NOT_WORKING
+  // How platform features work (Pump.Max mechanics, points playbook).
+  PLATFORM_FEATURE
+  // Catch-all for lore that doesn't fit the above buckets.
+  GENERAL
+}

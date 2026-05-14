@@ -1,0 +1,510 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+
+html, body {
+  background: #000;
+  color: #fff;
+  font-family: 'Inter', ui-sans-serif, system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  /* Body text weight — bumped from the browser-default 400 to 500
+     ("Medium") so smaller paragraphs and chrome feel more solid on
+     dark backgrounds without crossing into "bold" territory (700+).
+     Crisper for username @handles, captions, helper text, etc.
+     Tailwind's explicit weight utilities (`font-bold`, `font-semibold`,
+     `font-medium`, `font-normal`) still win wherever they're applied —
+     this only changes the inherited default. We picked 500 over 450
+     because 450 is a synthetic interpolated weight that only renders
+     correctly when Inter is loaded as a variable font; 500 is a
+     standard static weight that maps cleanly across every fallback
+     in the stack (Inter, system-ui, San Francisco, Segoe UI, Roboto). */
+  font-weight: 500;
+}
+
+/* X-style hairline borders */
+.hairline { border-color: #2F3336; }
+
+/* Pump.Max — Max Feed scroll container.
+   Hides the WebKit scrollbar so the snap-feed reads as a media surface
+   instead of a document. Firefox + IE legacy are handled inline on the
+   element itself via scrollbarWidth/msOverflowStyle. We keep this in
+   globals.css (rather than `<style jsx>`) because Next 15's compiler
+   chokes when styled-jsx tries to splice its class hash into a multi-
+   line className string. */
+.pump-max-feed::-webkit-scrollbar { display: none; }
+
+/* Square avatar styling — rounded corners, not full circle */
+.avatar-square {
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+/* Scrollbar styling for chat */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: #2F3336; border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: #536471; }
+
+/* Floating emoji reaction animation — used on profile tiles in live spaces */
+@keyframes sigma-float-up {
+  0%   { transform: translate(-50%, 0)    scale(0.6);  opacity: 0; }
+  15%  { transform: translate(-50%, -10px) scale(1.15); opacity: 1; }
+  60%  { transform: translate(-50%, -50px) scale(1);    opacity: 1; }
+  100% { transform: translate(-50%, -110px) scale(0.9); opacity: 0; }
+}
+.animate-sigma-float-up {
+  animation: sigma-float-up 2400ms ease-out forwards;
+}
+
+/* Floor-of-the-room floating hearts for Podcast view — start near the
+   bottom controls, drift upward with a slight horizontal sway. */
+@keyframes sigma-room-heart {
+  0%   { transform: translate(0, 0)     scale(0.6); opacity: 0; }
+  10%  { transform: translate(0, -20px) scale(1);   opacity: 1; }
+  60%  { transform: translate(40px, -45vh) scale(1.05); opacity: 1; }
+  100% { transform: translate(-20px, -85vh) scale(0.7); opacity: 0; }
+}
+.animate-sigma-room-heart {
+  animation: sigma-room-heart 2800ms ease-out forwards;
+}
+
+/* Quick fade-in used by the long-press reaction picker on PostCard.
+   Slides up + scales in so the bubble pops above the like button
+   without feeling abrupt. The `translate(-50%, …)` keeps the picker
+   horizontally centered against its `left-1/2 -translate-x-1/2` anchor
+   while it animates in. */
+@keyframes sigma-fade-in {
+  0%   { transform: translate(-50%, 4px) scale(0.92); opacity: 0; }
+  100% { transform: translate(-50%, 0)   scale(1);    opacity: 1; }
+}
+.animate-sigma-fade-in {
+  animation: sigma-fade-in 140ms ease-out forwards;
+}
+
+/* Three-dot "thinking" pulse used by Max AI's reply indicator while
+   the LLM is composing a response. Each dot fades from 0.25 → 1 →
+   0.25 over 1.1s; the three dots are staggered by 150ms each so the
+   bubble has a continuous loop of motion. Loop is infinite — caller
+   removes the indicator from the DOM when the reply lands. */
+@keyframes max-think {
+  0%, 100% { opacity: 0.25; transform: translateY(0); }
+  50%      { opacity: 1;    transform: translateY(-1px); }
+}
+/* Branded "is thinking" dot. Three of these in a row, each
+   delayed 150-180ms after the previous, produces the staggered
+   pulsing-glow effect used in the MaxCoPilotDrawer's loading
+   indicator. The animation is opacity + a 1px vertical bounce —
+   enough to look "alive" without the cartoony hop of a regular
+   bounce keyframe. Pair with a green drop-shadow on the inline
+   style for the glow. */
+.animate-max-think {
+  animation: max-think 1.2s ease-in-out infinite;
+}
+
+/* Subtle "breathing" pulse on Max's avatar — telegraphs that he's
+   alive and listening even when no message is mid-flight. Scale
+   stays small (1 → 1.04 → 1) so the avatar doesn't visibly bob
+   in a way that competes with the rest of the UI; the brightness
+   shift on the halo is what catches the peripheral eye. 4-second
+   cycle is slow enough to feel ambient, not anxious. */
+@keyframes max-breathe {
+  0%, 100% {
+    transform: scale(1);
+    filter: drop-shadow(0 0 6px rgba(74, 222, 128, 0.45))
+            drop-shadow(0 0 14px rgba(74, 222, 128, 0.20));
+  }
+  50% {
+    transform: scale(1.04);
+    filter: drop-shadow(0 0 10px rgba(74, 222, 128, 0.85))
+            drop-shadow(0 0 22px rgba(74, 222, 128, 0.45));
+  }
+}
+.animate-max-breathe { animation: max-breathe 4s ease-in-out infinite; }
+
+/* Online status dot pulse — green dot that glows and shrinks on a
+   1.6s loop. Used in the Max AI modal header to communicate the
+   "live" state alongside the rotating subtitle line. */
+@keyframes max-status-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(74, 222, 128, 0.75);
+    transform: scale(1);
+  }
+  60% {
+    box-shadow: 0 0 0 6px rgba(74, 222, 128, 0);
+    transform: scale(0.92);
+  }
+}
+.animate-max-status-pulse { animation: max-status-pulse 1.6s ease-out infinite; }
+
+/* Message-in animation — chat bubble fades up and softly scales
+   from 96% to 100% on mount. Short (260ms) so rapid replies don't
+   feel chained together; the slight upward translate gives the
+   sense of bubbles "rising" into the conversation rather than
+   popping in place. */
+@keyframes max-message-in {
+  0%   { opacity: 0; transform: translateY(8px) scale(0.96); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+.animate-max-message-in {
+  animation: max-message-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+}
+
+/* Max AI · stage-chat "composing" dot pulse. Three of these
+   render side-by-side with staggered animation-delay to read as a
+   wave. Compositor-friendly properties (transform: scale + opacity)
+   so the browser can offload them to the GPU and the dots stay
+   buttery even while the rest of the drawer is laying out incoming
+   messages. The 0.9s cycle + 180ms stagger lands closer to what
+   modern chat apps use — feels alive without looking jittery. */
+@keyframes max-stage-dot {
+  0%, 100% {
+    opacity: 0.28;
+    transform: scale(0.7);
+  }
+  40% {
+    opacity: 1;
+    transform: scale(1.18);
+  }
+}
+.animate-max-stage-dot {
+  animation: max-stage-dot 0.9s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  will-change: transform, opacity;
+}
+
+/* Welcome-state cards fade in with a small upward float on first
+   open. Used by the suggestion cards in the empty state so they
+   read as "presented" rather than just rendered. */
+@keyframes max-card-in {
+  0%   { opacity: 0; transform: translateY(10px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+.animate-max-card-in {
+  animation: max-card-in 380ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+  opacity: 0;
+}
+
+/* ─── Max AI · MaxOrb (orbiting particle → glowing ring) ─────────────
+   The awakening visual is a single glowing green particle that
+   orbits an imaginary sphere at the modal center. Its orbital
+   plane varies and the motion gets erratic during a chaotic phase,
+   then settles back to a fixed tilt — the particle's own trail
+   crystallizes into a clean glowing green ring. The ring is the
+   final form: a thin luminous green ellipse (the same shape the
+   particle traced) that stays as the steady centerpiece of the
+   modal — gently breathing.
+
+   Phase timeline (tightened so the modal feels like the orb is
+   "powering it up" — the orb's energy peak coincides with the
+   greeting fade-in, and the chrome appears as the energy
+   continues to fill the modal):
+     0–1000ms     slow orbit — sub-bass swelling, low-energy
+                  intro, single clear ring path
+     1000–3000ms  acceleration + plane variation builds; the
+                  wireframe begins accumulating
+     3000ms+      peak chaos engaged forever — dense multi-plane
+                  trails at top speed; the steady-state visual
+     3000–4100ms  greeting fades in (synced to peak)
+     4300–5300ms  chrome (chips/chat/composer/actions) fades in
+     5500ms+      modal is fully interactive; the orb keeps
+                  flying around in chaotic steady state */
+
+/* The awakening — orbital motion, occlusion behind the imaginary
+   sphere, trail decay, plane variation, erratic noise — is all
+   canvas-driven inside `ParticleLayer` in MaxOrb.tsx. The same
+   canvas remains mounted post-awakening, so the trail-built ring
+   IS the steady visual; the CSS keyframes below (breathe /
+   voice-pulse) are applied to the ParticleLayer wrapper to
+   gently scale + opacity-pulse the whole canvas as a unit. */
+
+/* (max-disc-appear removed — the awakening visual is now a single
+   continuous canvas inside `ParticleLayer` that persists into the
+   steady state, so there's no separate disc/ring element that
+   needs to fade in.) */
+
+/* Disc breathe — subtle scale + opacity pulse on the disc after
+   the awakening completes. Replaces the previous orb breathing
+   animation. */
+@keyframes max-disc-breathe {
+  0%, 100% { opacity: 0.92; transform: scale(1);    }
+  50%      { opacity: 1;    transform: scale(1.03); }
+}
+.animate-max-disc-breathe {
+  animation: max-disc-breathe 5s ease-in-out infinite;
+  transform-origin: center;
+  transform-box: fill-box;
+}
+
+/* ─── Max AI · "Awakening" sequence ──────────────────────────────────
+   The cinematic power-up that plays when the modal opens. The
+   visual is a single glowing particle that orbits an imaginary
+   sphere at varying planes, accelerating through a chaotic phase
+   and then settling into a steady glowing green ring. The ring
+   is the final form — the same canvas keeps rendering the ring
+   and fades in over the last ~2 s of the visual so the canvas-
+   to-svg hand-off is invisible. Greeting and chrome reveals
+   start near the end of the visual so the total awakening fits
+   in ~12 s.
+
+   Phase timeline:
+     0–12000ms     awakening visual — particle → ring crystallizes
+     10000–11100ms greeting in     — "Hey, I'm Max. Your co-pilot."
+     11300–12300ms chrome in       — chips/chat/composer/action buttons
+     12300ms+      done            — normal modal state */
+
+/* Greeting reveal — fades the greeting up below the orb right
+   as the orb's energy peaks (≈3 s into the awakening). This
+   sync makes the greeting feel like a direct consequence of the
+   orb's energy peak rather than a delayed afterthought. */
+@keyframes max-awaken-greeting-in {
+  0%   { opacity: 0; transform: translateY(12px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+.animate-max-awaken-greeting-in {
+  animation: max-awaken-greeting-in 1100ms cubic-bezier(0.2, 0.8, 0.2, 1) 3000ms forwards;
+  opacity: 0;
+  transform: translateY(12px);
+}
+
+/* Chrome reveal — fades the modal's suggestion chips / chat area /
+   composer / action buttons in just after the greeting lands, so
+   the energy reads as "spreading out from the orb into the rest
+   of the modal." 200ms after greeting ends (3000+1100=4100 →
+   4300). */
+@keyframes max-awaken-chrome-in {
+  0%   { opacity: 0; transform: translateY(8px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+.animate-max-awaken-chrome-in {
+  animation: max-awaken-chrome-in 1000ms cubic-bezier(0.2, 0.8, 0.2, 1) 4300ms forwards;
+  opacity: 0;
+  transform: translateY(8px);
+}
+
+/* ─── Max AI · Voice-active orb (ChatGPT voice-mode style) ─────────
+   Used by <MaxAvatar talking /> when Max is actively speaking via
+   the Web Speech API. Two layers drive the effect:
+
+     max-voice-pulse  — replaces the breathing animation on the orb
+                        body with a faster, irregular cadence that
+                        reads as speech rhythm rather than calm
+                        breathing
+     max-voice-ripple — outward expanding rings emanating from the
+                        orb. The component renders three of these
+                        with staggered delays so a continuous wave
+                        radiates while Max is talking. */
+
+/* Cadence-irregular scale pulse — multiple peaks at irregular
+   intervals so the orb "speaks" rather than ticks on a metronome.
+   1400ms cycle so the rhythm matches typical syllable pace at
+   normal speech rate. */
+@keyframes max-voice-pulse {
+  0%   { transform: scale(1);    }
+  12%  { transform: scale(1.07); }
+  22%  { transform: scale(1.02); }
+  35%  { transform: scale(1.10); }
+  48%  { transform: scale(1.04); }
+  62%  { transform: scale(1.13); }
+  76%  { transform: scale(1.03); }
+  90%  { transform: scale(1.06); }
+  100% { transform: scale(1);    }
+}
+.animate-max-voice-pulse {
+  animation: max-voice-pulse 1400ms ease-in-out infinite;
+  transform-origin: center;
+}
+
+/* Outward voice ripple — expanding ring that fades as it travels.
+   Component renders three of these on different delays so a wave
+   appears to roll outward continuously. Border-only ring so it
+   doesn't dim the orb behind it. */
+@keyframes max-voice-ripple {
+  0%   { transform: scale(0.85); opacity: 0; }
+  10%  { opacity: 0.7; }
+  100% { transform: scale(2.0);  opacity: 0; }
+}
+.animate-max-voice-ripple {
+  animation: max-voice-ripple 1800ms ease-out infinite;
+  transform-origin: center;
+}
+
+/* Full-cycle keyframe for a reaction emoji landing over a PFP in the
+   live-room SpacesTile. Pure scale + opacity (no translate) so the
+   overlay stays anchored inside the tile's overflow-hidden box. The
+   emoji softly fades in with a tiny overshoot, holds at full size
+   through the middle of the 1500ms window, and fades back out at the
+   end so there's no abrupt unmount. */
+@keyframes sigma-tile-emoji-pop {
+  0%   { transform: scale(0.55); opacity: 0; }
+  18%  { transform: scale(1.08); opacity: 1; }
+  35%  { transform: scale(1);    opacity: 1; }
+  75%  { transform: scale(1);    opacity: 1; }
+  100% { transform: scale(0.92); opacity: 0; }
+}
+
+/* Super Chat Celebration — unified premium overlay. Two timing
+   tracks now share the same effect:
+     • Diamonds + center number + glow run for 6000ms (the
+       "explosion" track).
+     • Sliding Super Chat bar runs for 7000ms — it lingers a beat
+       longer than the burst to leave the room with the
+       sender's @handle on screen as the diamonds clear out.
+   The auto-dismiss timer in MobileLiveLayout runs for 7000ms so
+   nothing gets clipped mid-fade. Most of each track's window is
+   the HOLD phase — entrance + exit are short so the celebration
+   feels substantial. The diamonds + center fire on every mode
+   (Audio + Video); the bar is Video-only (Audio's pinned strip
+   is already the persistent record above the audience grid). */
+
+/* Full-bleed radial glow — pulses in fast, holds, fades. Tracks
+   the diamond burst's 6s window so the glow leaves the screen
+   when the diamonds do. */
+@keyframes sigma-celebrate-glow {
+  0%   { opacity: 0;   transform: scale(0.6); }
+  6%   { opacity: 1;   transform: scale(1.1); }
+  88%  { opacity: 0.85; transform: scale(1.0); }
+  100% { opacity: 0;   transform: scale(1.35); }
+}
+.sigma-celebrate-glow {
+  animation: sigma-celebrate-glow 6000ms ease-out both;
+}
+
+/* Center points number + label — overshoot pop early, hold steady
+   through ~88% of the 6s window, then fade out at the same time
+   as the diamonds. */
+@keyframes sigma-celebrate-center {
+  0%   { transform: scale(0.4);  opacity: 0; }
+  7%   { transform: scale(1.12); opacity: 1; }
+  13%  { transform: scale(1);    opacity: 1; }
+  88%  { transform: scale(1);    opacity: 1; }
+  100% { transform: scale(1.06); opacity: 0; }
+}
+.sigma-celebrate-center {
+  animation: sigma-celebrate-center 6000ms cubic-bezier(0.2, 1.2, 0.4, 1) both;
+}
+
+/* Sliding Super Chat bar — 7s window. Enters from the left, parks
+   at the bottom for the middle ~85% of the window, fades out at
+   the very end (a beat after the diamonds + points number have
+   left). */
+@keyframes sigma-celebrate-bar {
+  0%   { transform: translateX(-110%); opacity: 0; }
+  6%   { transform: translateX(0);     opacity: 1; }
+  91%  { transform: translateX(0);     opacity: 1; }
+  100% { transform: translateX(0);     opacity: 0; }
+}
+.sigma-celebrate-bar {
+  animation: sigma-celebrate-bar 7000ms cubic-bezier(0.18, 0.7, 0.25, 1) both;
+}
+
+/* Diamond particle keyframe — reads `--tx`, `--ty`, `--rot`,
+   `--scale` set inline by the React component. Each diamond
+   starts at center scale 0, expands to its full size early in the
+   timeline, drifts slowly outward, holds at the outer position
+   while the celebration is "live", then fades at the very end so
+   it leaves the screen with the center number. Per-particle
+   duration is set inline in JS (5–6s); these percentages map onto
+   that range. */
+@keyframes sigma-celebrate-diamond {
+  0% {
+    transform: translate(-50%, -50%) translate(0, 0) rotate(0deg) scale(0);
+    opacity: 0;
+  }
+  7% {
+    transform: translate(-50%, -50%) translate(0, 0)
+      rotate(calc(var(--rot, 0deg) * 0.1))
+      scale(var(--scale, 1));
+    opacity: 1;
+  }
+  55% {
+    transform: translate(-50%, -50%)
+      translate(calc(var(--tx, 0) * 0.85), calc(var(--ty, 0) * 0.85))
+      rotate(calc(var(--rot, 0deg) * 0.6))
+      scale(var(--scale, 1));
+    opacity: 1;
+  }
+  88% {
+    transform: translate(-50%, -50%)
+      translate(var(--tx, 0), var(--ty, 0))
+      rotate(var(--rot, 0deg))
+      scale(var(--scale, 1));
+    opacity: 1;
+  }
+  100% {
+    transform: translate(-50%, -50%)
+      translate(var(--tx, 0), var(--ty, 0))
+      rotate(var(--rot, 0deg))
+      scale(calc(var(--scale, 1) * 0.85));
+    opacity: 0;
+  }
+}
+.sigma-celebrate-diamond {
+  pointer-events: none;
+  animation-name: sigma-celebrate-diamond;
+  animation-timing-function: cubic-bezier(0.18, 0.7, 0.32, 1);
+  animation-fill-mode: both;
+  /* Promote to its own compositor layer so 36 simultaneous
+     diamonds stay at 60fps without repainting the video stream
+     underneath. */
+  will-change: transform, opacity;
+}
+
+/* ─── Clip editor: animated soundwave bars ─────────────────────────
+   Used by CreateClipModal's preview when the user toggles
+   "Soundwave" on for an audio clip. 18 thin vertical bars scale
+   on the Y axis between 0.4 and 1.5 — different per-bar delays
+   produce the staggered "speaker animation" feel. */
+@keyframes sigma-clip-wave {
+  0%, 100% { transform: scaleY(0.4); }
+  50%      { transform: scaleY(1.5); }
+}
+.sigma-clip-wave-bar {
+  animation: sigma-clip-wave 1.2s ease-in-out infinite;
+  transform-origin: center;
+  will-change: transform;
+}
+
+/* ─── Clip editor: scrub bar handles ───────────────────────────────
+   Two stacked range inputs drive the start + end of the clip; the
+   default browser thumb is replaced with a 16px white disc ringed
+   in green so it tracks visually with the green selected region
+   between the handles. */
+.sigma-clip-scrub-handle {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+}
+.sigma-clip-scrub-handle::-webkit-slider-runnable-track {
+  background: transparent;
+  height: 100%;
+}
+.sigma-clip-scrub-handle::-moz-range-track {
+  background: transparent;
+  height: 100%;
+}
+.sigma-clip-scrub-handle::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: white;
+  border: 2px solid #22c55e;
+  cursor: grab;
+  box-shadow: 0 0 6px rgba(34, 197, 94, 0.7);
+  margin-top: 0;
+  pointer-events: auto;
+}
+.sigma-clip-scrub-handle::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: white;
+  border: 2px solid #22c55e;
+  cursor: grab;
+  box-shadow: 0 0 6px rgba(34, 197, 94, 0.7);
+  pointer-events: auto;
+}

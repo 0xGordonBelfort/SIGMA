@@ -1,0 +1,104 @@
+import { notFound } from "next/navigation";
+import Link from "next/link";
+import { ArrowLeft } from "lucide-react";
+import { prisma } from "@/lib/prisma";
+import { getCurrentUser } from "@/lib/auth";
+import { shapePosts } from "@/lib/posts";
+import { PostCard } from "@/components/post/PostCard";
+import { CommentThread } from "./CommentThread";
+
+export const dynamic = "force-dynamic";
+
+export default async function PostDetailPage({
+  params,
+}: {
+  params: Promise<{ id: string }>;
+}) {
+  const { id } = await params;
+  const me = await getCurrentUser();
+
+  // Fetch the main post + counts + viewer state
+  const postRow = await prisma.post.findUnique({
+    where: { id },
+    include: {
+      author: {
+        select: { id: true, username: true, displayName: true, avatarUrl: true },
+      },
+      media: { orderBy: { position: "asc" } },
+      bookmarks: me ? { where: { userId: me.id }, take: 1 } : false,
+      likes: me ? { where: { userId: me.id }, take: 1 } : false,
+      reposts: me ? { where: { userId: me.id }, take: 1 } : false,
+      _count: {
+        select: {
+          likes: true,
+          bookmarks: true,
+          reposts: true,
+          replies: true,
+        },
+      },
+    },
+  });
+  if (!postRow) notFound();
+
+  const [shapedTop] = await shapePosts([postRow], me);
+
+  // Comments (replies) — also shaped for engagement counts so they show their own metrics
+  const commentRows = await prisma.post.findMany({
+    where: { parentPostId: id },
+    orderBy: { createdAt: "asc" },
+    take: 200,
+    include: {
+      author: {
+        select: { id: true, username: true, displayName: true, avatarUrl: true },
+      },
+      media: { orderBy: { position: "asc" } },
+      bookmarks: me ? { where: { userId: me.id }, take: 1 } : false,
+      likes: me ? { where: { userId: me.id }, take: 1 } : false,
+      reposts: me ? { where: { userId: me.id }, take: 1 } : false,
+      _count: {
+        select: {
+          likes: true,
+          bookmarks: true,
+          reposts: true,
+          replies: true,
+        },
+      },
+    },
+  });
+  const shapedComments = await shapePosts(commentRows, me);
+
+  return (
+    <div className="-mx-4">
+      {/* Sticky header — back arrow + page label */}
+      <header className="sticky top-0 z-10 bg-black/90 backdrop-blur border-b border-ink-600 px-3 h-14 flex items-center gap-3">
+        <Link
+          href="/feed"
+          className="h-9 w-9 rounded-full hover:bg-ink-700 inline-flex items-center justify-center"
+          aria-label="Back"
+        >
+          <ArrowLeft size={18} />
+        </Link>
+        <h1 className="font-bold text-base">Post</h1>
+      </header>
+
+      {/* Main post */}
+      <PostCard post={shapedTop} viewerUserId={me?.id} />
+
+      {/* Comments section */}
+      <CommentThread
+        postId={id}
+        currentUser={
+          me
+            ? {
+                id: me.id,
+                username: me.username,
+                displayName: me.displayName,
+                avatarUrl: me.avatarUrl,
+              }
+            : null
+        }
+        initialComments={shapedComments}
+      />
+    </div>
+  );
+}
