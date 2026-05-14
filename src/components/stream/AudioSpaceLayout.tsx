@@ -82,6 +82,7 @@ import type {
 import { createClient } from "@/lib/supabase/client";
 import { formatPoints } from "@/lib/points";
 import { cn } from "@/lib/utils";
+import type { LivePredictionCardData } from "@/components/prediction-markets/LivePredictionCard";
 
 interface HostInfo {
   userId: string;
@@ -527,18 +528,19 @@ export function AudioSpaceLayout({
     initialPinnedState.overlayPresale
   );
 
-  // ── Pinned PredictionMarket ids ─────────────────────────────────
-  // Same shape as `pinnedPresales` but holds only the market ids —
-  // the LivePredictionCard re-fetches its own data from
-  // /api/prediction-markets/open so we don't double the broadcast
-  // payload size once this gets persisted. Tap-to-pin inside the
-  // PresalePanel's Predictions tab toggles ids in this list. The
-  // overlay-on-video equivalent (`overlayPredictionMarket`) is
-  // intentionally NOT added yet — the actual draggable overlay
-  // component is a follow-up; without it there's nothing to
-  // overlay onto.
-  const [pinnedPredictionMarketIds, setPinnedPredictionMarketIds] =
-    useState<string[]>([]);
+  // ── Pinned PredictionMarkets ────────────────────────────────────
+  // Mirrors `pinnedPresales`: a flat array of full market objects
+  // so the PinnedPredictionOverlay can render image / question /
+  // outcome prices without re-fetching. Pin order is front-of-list
+  // first (most recent pin at index 0). The overlay renders only
+  // index 0 today; the list shape is preserved for the eventual
+  // "pinned strip" carousel (same pattern as the existing pinned
+  // ticker strip below the video).
+  //
+  // Local-only state in v1 — persistence + broadcast through
+  // `/api/streams/[id]/pinned-state` is a follow-up.
+  const [pinnedPredictionMarkets, setPinnedPredictionMarkets] =
+    useState<LivePredictionCardData[]>([]);
 
   // ── Pinned Max AI responses ─────────────────────────────────────
   // Same architecture as pinnedCollections / pinnedPresales: a flat
@@ -1781,9 +1783,9 @@ export function AudioSpaceLayout({
             // they can pin to the room; listeners just see what's
             // pinned). Local-only for v1; persistence + broadcast
             // wire-up ships with the overlay component.
-            pinnedPredictionMarketIds={pinnedPredictionMarketIds}
-            setPinnedPredictionMarketIds={
-              isHost ? setPinnedPredictionMarketIds : undefined
+            pinnedPredictionMarkets={pinnedPredictionMarkets}
+            setPinnedPredictionMarkets={
+              isHost ? setPinnedPredictionMarkets : undefined
             }
             // Pinned Max-AI responses — read-only list here;
             // pins originate from the MaxCoPilotDrawer's 3-dot
@@ -2001,9 +2003,9 @@ export function AudioSpaceLayout({
             // they can pin to the room; listeners just see what's
             // pinned). Local-only for v1; persistence + broadcast
             // wire-up ships with the overlay component.
-            pinnedPredictionMarketIds={pinnedPredictionMarketIds}
-            setPinnedPredictionMarketIds={
-              isHost ? setPinnedPredictionMarketIds : undefined
+            pinnedPredictionMarkets={pinnedPredictionMarkets}
+            setPinnedPredictionMarkets={
+              isHost ? setPinnedPredictionMarkets : undefined
             }
             // Pinned Max-AI responses — read-only list here;
             // pins originate from the MaxCoPilotDrawer's 3-dot
@@ -2446,9 +2448,9 @@ export function AudioSpaceLayout({
           // Pinned PredictionMarket ids — local-only state for v1.
           // See the matching block at the other MobileLiveLayout
           // call sites for the full rationale.
-          pinnedPredictionMarketIds={pinnedPredictionMarketIds}
-          setPinnedPredictionMarketIds={
-            isHost ? setPinnedPredictionMarketIds : undefined
+          pinnedPredictionMarkets={pinnedPredictionMarkets}
+          setPinnedPredictionMarkets={
+            isHost ? setPinnedPredictionMarkets : undefined
           }
           // Pinned Max-AI responses — see note in the other call
           // sites above. Pins originate from the drawer's 3-dot

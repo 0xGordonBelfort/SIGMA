@@ -44,7 +44,11 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { usePortalRoot } from "@/components/nav/PortalRootContext";
-import { PredictionsTabContent } from "@/components/prediction-markets/LivePredictionCard";
+import {
+  PredictionsTabContent,
+  type LivePredictionCardData,
+} from "@/components/prediction-markets/LivePredictionCard";
+import { PinnedPredictionOverlay } from "@/components/prediction-markets/PinnedPredictionOverlay";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -482,10 +486,10 @@ export interface MobileLiveLayoutProps {
    *  /api/prediction-markets/open) so we don't double the
    *  payload size in the broadcast layer when this is wired into
    *  the persisted pinned-state route. */
-  pinnedPredictionMarketIds?: string[];
+  pinnedPredictionMarkets?: LivePredictionCardData[];
   /** Setter for the pinned-prediction id list. Undefined for
    *  listeners hides the tap-to-pin interaction. */
-  setPinnedPredictionMarketIds?: (next: string[]) => void;
+  setPinnedPredictionMarkets?: (next: LivePredictionCardData[]) => void;
 
   /** Max AI responses that someone in the room has pinned via the
    *  MaxCoPilotDrawer's 3-dot menu. Rendered as cards at the head
@@ -1979,9 +1983,9 @@ export function MobileLiveLayout(props: MobileLiveLayoutProps) {
           // Pinned-prediction state for the Predictions tab. The
           // tap-to-pin gesture on each LivePredictionCard reads
           // and writes through this prop pair.
-          pinnedPredictionMarketIds={props.pinnedPredictionMarketIds}
-          setPinnedPredictionMarketIds={
-            props.setPinnedPredictionMarketIds
+          pinnedPredictionMarkets={props.pinnedPredictionMarkets}
+          setPinnedPredictionMarkets={
+            props.setPinnedPredictionMarkets
           }
         />
       )}
@@ -3603,8 +3607,8 @@ function PresalePanel({
   setPinnedPresales,
   overlayPresale,
   setOverlayPresale,
-  pinnedPredictionMarketIds,
-  setPinnedPredictionMarketIds,
+  pinnedPredictionMarkets,
+  setPinnedPredictionMarkets,
 }: {
   onClose: () => void;
   /** Drives whether Pin / Overlay buttons render on each card.
@@ -3636,8 +3640,8 @@ function PresalePanel({
    *  AudioSpaceLayout; this prop pair drives the tap-to-pin
    *  behavior on each LivePredictionCard. Undefined for listeners
    *  hides the pin interaction. */
-  pinnedPredictionMarketIds?: string[];
-  setPinnedPredictionMarketIds?: (next: string[]) => void;
+  pinnedPredictionMarkets?: LivePredictionCardData[];
+  setPinnedPredictionMarkets?: (next: LivePredictionCardData[]) => void;
 }) {
   const [tab, setTab] = useState<"presale" | "predictions">("presale");
 
@@ -3932,23 +3936,28 @@ function PresalePanel({
         // AudioSpaceLayout. The card reads its own "pinned" badge
         // from the same set so all cards stay in sync.
         <PredictionsTabContent
+          // Derive the id-Set from the full-data list so the
+          // PredictionsTabContent's prop contract stays narrow
+          // (it only needs ids for the active-pin badge, not
+          // full market objects).
           pinnedMarketIds={
-            new Set(pinnedPredictionMarketIds ?? [])
+            new Set(
+              (pinnedPredictionMarkets ?? []).map((m) => m.id)
+            )
           }
           onTogglePin={
-            setPinnedPredictionMarketIds
+            setPinnedPredictionMarkets
               ? (market) => {
-                  const current = pinnedPredictionMarketIds ?? [];
-                  const has = current.includes(market.id);
+                  const current = pinnedPredictionMarkets ?? [];
+                  const has = current.some((m) => m.id === market.id);
                   const next = has
-                    ? current.filter((id) => id !== market.id)
-                    : // New pins go to the FRONT so they're
-                      // immediately visible in any future strip
-                      // / overlay UI that reads the list in
-                      // order — same convention the presale
-                      // togglePin uses.
-                      [market.id, ...current];
-                  setPinnedPredictionMarketIds(next);
+                    ? current.filter((m) => m.id !== market.id)
+                    : // New pins go to the FRONT so the overlay
+                      // (which reads index 0) shows the most
+                      // recent pick immediately. Same convention
+                      // the presale togglePin uses.
+                      [market, ...current];
+                  setPinnedPredictionMarkets(next);
                 }
               : undefined
           }
@@ -4409,7 +4418,7 @@ function usePersistedState<T extends string | boolean>(
   return [value, setValue];
 }
 
-function useDraggableOverlay(storageKey: string) {
+export function useDraggableOverlay(storageKey: string) {
   // Initial offset reads from localStorage when available so a
   // dragged position survives page refresh / overlay remount.
   // SSR-safe: guard the `window` access so server render returns
@@ -4607,6 +4616,8 @@ function VideoView({
   setOverlayPresale,
   pinnedPresales,
   setPinnedPresales,
+  pinnedPredictionMarkets,
+  setPinnedPredictionMarkets,
   pinnedMaxResponses,
   overlayMaxResponse,
   setOverlayMaxResponse,
@@ -5315,6 +5326,42 @@ function VideoView({
               </div>
             );
           })()}
+
+          {/* Pinned prediction overlay — fed by the
+              pinnedPredictionMarkets state at AudioSpaceLayout. We
+              show ONLY the front-of-list market (most recent pin);
+              the rest of the list is preserved so an eventual
+              pinned-strip carousel can read it in order, mirroring
+              how pinnedPresales / pinnedTickers work. The overlay
+              owns its own drag offsets + minimize state through
+              the shared useDraggableOverlay hook — same chrome
+              family as the presale + post overlays above. Gated on
+              !isFullScreen (full-screen video hides all overlays)
+              and !pinnedExpanded (the legacy pinned-strip expansion
+              UI takes priority when active). */}
+          {pinnedPredictionMarkets &&
+            pinnedPredictionMarkets[0] &&
+            !isFullScreen &&
+            !pinnedExpanded && (
+              <PinnedPredictionOverlay
+                market={pinnedPredictionMarkets[0]}
+                onUnpin={(marketId) => {
+                  // Drop just the unpinned market; if the user had
+                  // multiple pinned, the next one in line becomes
+                  // the visible overlay automatically.
+                  setPinnedPredictionMarkets?.(
+                    pinnedPredictionMarkets.filter(
+                      (m) => m.id !== marketId
+                    )
+                  );
+                }}
+                // Tap-on-body handler reserved for the future
+                // detail page navigation; v1 is intentionally a
+                // no-op so the overlay stays purely visual until
+                // the detail surface ships.
+                onOpen={undefined}
+              />
+            )}
 
           {/* Pinned post video overlay — set by the host via the
               pinned-post 3-dot menu's "Overlay" action. Dimensions
