@@ -527,6 +527,19 @@ export function AudioSpaceLayout({
     initialPinnedState.overlayPresale
   );
 
+  // ── Pinned PredictionMarket ids ─────────────────────────────────
+  // Same shape as `pinnedPresales` but holds only the market ids —
+  // the LivePredictionCard re-fetches its own data from
+  // /api/prediction-markets/open so we don't double the broadcast
+  // payload size once this gets persisted. Tap-to-pin inside the
+  // PresalePanel's Predictions tab toggles ids in this list. The
+  // overlay-on-video equivalent (`overlayPredictionMarket`) is
+  // intentionally NOT added yet — the actual draggable overlay
+  // component is a follow-up; without it there's nothing to
+  // overlay onto.
+  const [pinnedPredictionMarketIds, setPinnedPredictionMarketIds] =
+    useState<string[]>([]);
+
   // ── Pinned Max AI responses ─────────────────────────────────────
   // Same architecture as pinnedCollections / pinnedPresales: a flat
   // array, full-list rebroadcast on each pin, server-snapshot seeded
@@ -1764,6 +1777,14 @@ export function AudioSpaceLayout({
             setOverlayPresale={
               isHost ? setOverlayPresaleAndBroadcast : undefined
             }
+            // Pinned PredictionMarket ids — gated to hosts (only
+            // they can pin to the room; listeners just see what's
+            // pinned). Local-only for v1; persistence + broadcast
+            // wire-up ships with the overlay component.
+            pinnedPredictionMarketIds={pinnedPredictionMarketIds}
+            setPinnedPredictionMarketIds={
+              isHost ? setPinnedPredictionMarketIds : undefined
+            }
             // Pinned Max-AI responses — read-only list here;
             // pins originate from the MaxCoPilotDrawer's 3-dot
             // menu (via StreamRoom's ref). The overlay setter
@@ -1975,6 +1996,14 @@ export function AudioSpaceLayout({
             overlayPresale={overlayPresale}
             setOverlayPresale={
               isHost ? setOverlayPresaleAndBroadcast : undefined
+            }
+            // Pinned PredictionMarket ids — gated to hosts (only
+            // they can pin to the room; listeners just see what's
+            // pinned). Local-only for v1; persistence + broadcast
+            // wire-up ships with the overlay component.
+            pinnedPredictionMarketIds={pinnedPredictionMarketIds}
+            setPinnedPredictionMarketIds={
+              isHost ? setPinnedPredictionMarketIds : undefined
             }
             // Pinned Max-AI responses — read-only list here;
             // pins originate from the MaxCoPilotDrawer's 3-dot
@@ -2413,6 +2442,13 @@ export function AudioSpaceLayout({
           overlayPresale={overlayPresale}
           setOverlayPresale={
             isHost ? setOverlayPresaleAndBroadcast : undefined
+          }
+          // Pinned PredictionMarket ids — local-only state for v1.
+          // See the matching block at the other MobileLiveLayout
+          // call sites for the full rationale.
+          pinnedPredictionMarketIds={pinnedPredictionMarketIds}
+          setPinnedPredictionMarketIds={
+            isHost ? setPinnedPredictionMarketIds : undefined
           }
           // Pinned Max-AI responses — see note in the other call
           // sites above. Pins originate from the drawer's 3-dot

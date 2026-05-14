@@ -44,6 +44,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { usePortalRoot } from "@/components/nav/PortalRootContext";
+import { PredictionsTabContent } from "@/components/prediction-markets/LivePredictionCard";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -471,6 +472,20 @@ export interface MobileLiveLayoutProps {
    *  overlay. Undefined for listeners hides the Overlay button on
    *  presale / prediction cards once that UI lands. */
   setOverlayPresale?: (p: any | null) => void;
+
+  /** Host-pinned PredictionMarket ids — same role as
+   *  `pinnedPresales` but for the Predictions tab inside the
+   *  PresalePanel drawer. Source of truth lives in AudioSpaceLayout;
+   *  this list drives the "Pinned" tag on each LivePredictionCard
+   *  and is mutated by the card's tap-to-pin gesture. v1 stores
+   *  only the id list (cards re-fetch their own market data from
+   *  /api/prediction-markets/open) so we don't double the
+   *  payload size in the broadcast layer when this is wired into
+   *  the persisted pinned-state route. */
+  pinnedPredictionMarketIds?: string[];
+  /** Setter for the pinned-prediction id list. Undefined for
+   *  listeners hides the tap-to-pin interaction. */
+  setPinnedPredictionMarketIds?: (next: string[]) => void;
 
   /** Max AI responses that someone in the room has pinned via the
    *  MaxCoPilotDrawer's 3-dot menu. Rendered as cards at the head
@@ -1961,6 +1976,13 @@ export function MobileLiveLayout(props: MobileLiveLayoutProps) {
           setPinnedPresales={props.setPinnedPresales}
           overlayPresale={props.overlayPresale}
           setOverlayPresale={props.setOverlayPresale}
+          // Pinned-prediction state for the Predictions tab. The
+          // tap-to-pin gesture on each LivePredictionCard reads
+          // and writes through this prop pair.
+          pinnedPredictionMarketIds={props.pinnedPredictionMarketIds}
+          setPinnedPredictionMarketIds={
+            props.setPinnedPredictionMarketIds
+          }
         />
       )}
 
@@ -3581,6 +3603,8 @@ function PresalePanel({
   setPinnedPresales,
   overlayPresale,
   setOverlayPresale,
+  pinnedPredictionMarketIds,
+  setPinnedPredictionMarketIds,
 }: {
   onClose: () => void;
   /** Drives whether Pin / Overlay buttons render on each card.
@@ -3608,6 +3632,12 @@ function PresalePanel({
    *  against this so the active "On video" state shows up. */
   overlayPresale?: any | null;
   setOverlayPresale?: (p: any | null) => void;
+  /** Pinned-prediction id list. Source of truth lives in
+   *  AudioSpaceLayout; this prop pair drives the tap-to-pin
+   *  behavior on each LivePredictionCard. Undefined for listeners
+   *  hides the pin interaction. */
+  pinnedPredictionMarketIds?: string[];
+  setPinnedPredictionMarketIds?: (next: string[]) => void;
 }) {
   const [tab, setTab] = useState<"presale" | "predictions">("presale");
 
@@ -3890,25 +3920,43 @@ function PresalePanel({
           </div>
         </div>
       ) : (
-        <div className="flex-1 overflow-y-auto p-3 space-y-2">
-          {/* Prediction Market Cards — coming-soon placeholders.
-              The real prediction-markets feature hasn't shipped
-              yet; this list will be replaced when it does. */}
-          {[1, 2].map((i) => (
-            <div
-              key={`pred-${i}`}
-              className="rounded-xl bg-ink-900 border border-ink-700 p-3"
-            >
-              <div className="text-sm font-extrabold text-white">
-                Prediction Market #{i}
-              </div>
-              <div className="mt-1 text-[11px] text-ink-400">
-                Coming soon — yes/no markets and resolution will live
-                here once the prediction-markets feature ships.
-              </div>
-            </div>
-          ))}
-        </div>
+        // Predictions tab — vertical snap feed of OPEN markets,
+        // same chrome treatment as the Pump.Max Feed above. The
+        // tab content owns its own fetch lifecycle so opening this
+        // tab triggers a single GET /api/prediction-markets/open
+        // call on first mount (and refetches on subsequent panel
+        // mounts as the user navigates in and out).
+        //
+        // Tap-to-pin: each card invokes `onPin` which toggles the
+        // market's id in the pinned-prediction list owned by
+        // AudioSpaceLayout. The card reads its own "pinned" badge
+        // from the same set so all cards stay in sync.
+        <PredictionsTabContent
+          pinnedMarketIds={
+            new Set(pinnedPredictionMarketIds ?? [])
+          }
+          onTogglePin={
+            setPinnedPredictionMarketIds
+              ? (market) => {
+                  const current = pinnedPredictionMarketIds ?? [];
+                  const has = current.includes(market.id);
+                  const next = has
+                    ? current.filter((id) => id !== market.id)
+                    : // New pins go to the FRONT so they're
+                      // immediately visible in any future strip
+                      // / overlay UI that reads the list in
+                      // order — same convention the presale
+                      // togglePin uses.
+                      [market.id, ...current];
+                  setPinnedPredictionMarketIds(next);
+                }
+              : undefined
+          }
+          // Betting flow isn't wired yet — the buttons render but
+          // the handler is a no-op for v1. We pass it explicitly
+          // (undefined) so the type contract stays visible.
+          onBet={undefined}
+        />
       )}
       {/* Create Presale modal — single instance shared by every
           card's Rocket FAB. Lives at the PresalePanel root so

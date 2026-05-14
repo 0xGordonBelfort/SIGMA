@@ -1,0 +1,497 @@
+"use client";
+
+// LivePredictionCard — full-bleed snap card used inside the live-
+// room PresalePanel's Predictions tab. Visual treatment intentionally
+// mirrors PumpMaxCard:
+//
+//   1. Full-bleed background image (object-cover)
+//   2. Two stacked dark gradient overlays for legibility
+//   3. Mid-card SVG sparkline (transparent fill, green stroke, soft
+//      green area gradient under the line) — same colors + opacity
+//      tier as PumpMaxCard's chart
+//   4. Bottom content block: question + Yes/No prices + volume +
+//      Bet Yes / Bet No buttons
+//
+// Whole-card tap (excluding the action buttons) fires `onPin`. The
+// "pinned" visual state is owned by the parent so the same card
+// reads as active across mounts. Bet buttons are placeholders — the
+// betting flow ships in a follow-up; `onBet?` is reserved for that
+// wire-up.
+
+import { useEffect, useMemo, useState } from "react";
+import { Loader2, Pin, TrendingUp } from "lucide-react";
+import { cn } from "@/lib/utils";
+
+export interface LivePredictionCardOutcome {
+  id: string;
+  label: string;
+  /** Decimal serialized as a string (0..1). */
+  currentPrice: string;
+}
+
+export interface LivePredictionCardData {
+  id: string;
+  slug: string;
+  question: string;
+  imageUrl: string | null;
+  category: string;
+  closesAt: string;
+  volumeUsdc: string;
+  liquidityUsdc: string | null;
+  /** First two = Yes/No for binary v1. */
+  outcomes: LivePredictionCardOutcome[];
+}
+
+export interface LivePredictionCardProps {
+  market: LivePredictionCardData;
+  /** True when this market is currently pinned to the live room.
+   *  Drives the "Pinned" tag in the top-right corner. */
+  pinned?: boolean;
+  /** Whole-card tap (anywhere except the action buttons). Used by
+   *  the parent to toggle the pinned-prediction state in
+   *  AudioSpaceLayout. */
+  onPin?: (marketId: string) => void;
+  /** Optional — Bet Yes / Bet No CTA. Receives the chosen outcome
+   *  id so the betting flow can route correctly when it ships. */
+  onBet?: (marketId: string, outcomeId: string) => void;
+}
+
+export function LivePredictionCard({
+  market,
+  pinned,
+  onPin,
+  onBet,
+}: LivePredictionCardProps) {
+  const [yes, no] = market.outcomes;
+  const yesPct = pricePct(yes?.currentPrice);
+  const noPct = pricePct(no?.currentPrice);
+
+  // Deterministic sparkline path so the chart shape stays stable
+  // across re-renders for a given market. Same green palette as
+  // PumpMaxCard's chart so the two cards read as a family.
+  const chartPath = useMemo(
+    () => generateSparkline(market.id, 56, 1000, 240),
+    [market.id]
+  );
+
+  return (
+    <article
+      // The wrapper is a button-like surface for the tap-to-pin
+      // gesture, but we render as <article> + onClick so screen
+      // readers don't announce the entire card as a single button
+      // (the inner Bet Yes / Bet No buttons are the real
+      // interactive nodes).
+      onClick={() => onPin?.(market.id)}
+      className={cn(
+        "snap-start snap-always relative h-full w-full overflow-hidden bg-black cursor-pointer select-none",
+        // No focus ring on the article itself — the Bet buttons
+        // carry the focus affordance for keyboard users.
+        pinned && "ring-2 ring-green-400/55"
+      )}
+      aria-label={`Prediction market: ${market.question}. Tap to ${
+        pinned ? "unpin" : "pin"
+      } to the live room.`}
+    >
+      {/* ─── Hero image — full-bleed ─────────────────────────── */}
+      {market.imageUrl ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={market.imageUrl}
+          alt=""
+          aria-hidden
+          className="absolute inset-0 w-full h-full object-cover"
+          draggable={false}
+        />
+      ) : (
+        // Fallback: subtle radial wash + icon so cards without
+        // images still read as a market and not a blank tile.
+        <div
+          className="absolute inset-0 flex items-center justify-center text-white/10"
+          style={{
+            background:
+              "radial-gradient(circle at 50% 35%, rgba(74, 222, 128, 0.18), rgba(0,0,0,0.95))",
+          }}
+          aria-hidden
+        >
+          <TrendingUp size={96} />
+        </div>
+      )}
+
+      {/* ─── Dark gradient overlays — match PumpMaxCard exactly */}
+      <div className="absolute inset-0 bg-gradient-to-b from-black/15 via-transparent to-transparent pointer-events-none" />
+      <div className="absolute inset-x-0 bottom-0 h-[60%] bg-gradient-to-b from-transparent via-black/70 to-black/92 pointer-events-none" />
+
+      {/* ─── Sparkline chart overlay ────────────────────────────
+          Same shape, palette, and opacity as PumpMaxCard's chart:
+          transparent SVG canvas, soft green area gradient under
+          the line, crisp non-scaling 2.5px green stroke on top. */}
+      <div
+        className="absolute inset-x-0 top-1/2 -translate-y-1/2 pointer-events-none"
+        aria-hidden
+      >
+        <svg
+          viewBox="0 0 1000 240"
+          preserveAspectRatio="none"
+          className="w-full h-56 lg:h-72 opacity-55"
+        >
+          <defs>
+            <linearGradient
+              id={`pred-chart-fill-${market.id}`}
+              x1="0"
+              x2="0"
+              y1="0"
+              y2="1"
+            >
+              <stop offset="0%" stopColor="#22c55e" stopOpacity="0.55" />
+              <stop offset="100%" stopColor="#22c55e" stopOpacity="0" />
+            </linearGradient>
+          </defs>
+          <path
+            d={`${chartPath} L 1000 240 L 0 240 Z`}
+            fill={`url(#pred-chart-fill-${market.id})`}
+          />
+          <path
+            d={chartPath}
+            fill="none"
+            stroke="#4ade80"
+            strokeWidth="2.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            vectorEffect="non-scaling-stroke"
+          />
+        </svg>
+      </div>
+
+      {/* ─── Top chrome — category pill + pinned marker ────── */}
+      <div className="absolute z-10 top-3 left-3 right-3 flex items-start justify-between gap-2 pointer-events-none">
+        <span
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/60 backdrop-blur-md border border-white/30 text-white text-[11px] font-bold tracking-wider"
+          style={{
+            textShadow: "0 0 6px rgba(74, 222, 128, 0.5)",
+          }}
+        >
+          {formatCategory(market.category)}
+        </span>
+        {pinned && (
+          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-green-500/25 border border-green-400 text-green-100 text-[10px] uppercase font-extrabold tracking-wider">
+            <Pin size={10} />
+            Pinned
+          </span>
+        )}
+      </div>
+
+      {/* ─── Bottom content block ──────────────────────────────
+          Sits inside the dark gradient. `relative z-10` lifts it
+          above the chart SVG (which is non-interactive but
+          stacks visually). The whole block is wrapped in
+          pointer-events-auto so taps on the question / stats
+          still trigger the article's onPin gesture, but the Bet
+          buttons stopPropagation themselves below. */}
+      <div className="absolute z-10 inset-x-0 bottom-0 px-4 pb-4 pt-3 flex flex-col gap-3">
+        <h3 className="text-[17px] font-extrabold leading-snug text-white">
+          {market.question}
+        </h3>
+
+        <div className="grid grid-cols-2 gap-2">
+          <OutcomeChip
+            label={yes?.label ?? "Yes"}
+            pct={yesPct}
+            tone="yes"
+          />
+          <OutcomeChip
+            label={no?.label ?? "No"}
+            pct={noPct}
+            tone="no"
+          />
+        </div>
+
+        <div className="flex items-center justify-between text-[11px] text-white/80 tabular-nums">
+          <span>
+            <span className="text-white/55 mr-1.5">Volume</span>
+            <span className="font-bold">{formatUsdc(market.volumeUsdc)}</span>
+          </span>
+          <span>
+            <span className="text-white/55 mr-1.5">Closes</span>
+            <span className="font-bold">
+              {formatTimeRemaining(market.closesAt)}
+            </span>
+          </span>
+        </div>
+
+        {/* Action buttons — stopPropagation so a tap on Bet does
+            NOT also trigger the card's tap-to-pin handler. */}
+        <div className="grid grid-cols-2 gap-2">
+          <BetButton
+            tone="yes"
+            label={`Bet Yes ${yesPct}%`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onBet?.(market.id, yes?.id ?? "");
+            }}
+          />
+          <BetButton
+            tone="no"
+            label={`Bet No ${noPct}%`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onBet?.(market.id, no?.id ?? "");
+            }}
+          />
+        </div>
+      </div>
+    </article>
+  );
+}
+
+/* ── Building blocks ─────────────────────────────────────────── */
+
+function OutcomeChip({
+  label,
+  pct,
+  tone,
+}: {
+  label: string;
+  pct: number;
+  tone: "yes" | "no";
+}) {
+  return (
+    <div
+      className={cn(
+        "flex flex-col items-center justify-center rounded-xl border px-3 py-2",
+        tone === "yes"
+          ? "bg-green-500/12 border-green-500/40"
+          : "bg-red-500/12 border-red-500/40"
+      )}
+    >
+      <span
+        className={cn(
+          "text-[22px] font-extrabold leading-none tabular-nums",
+          tone === "yes" ? "text-green-300" : "text-red-300"
+        )}
+      >
+        {pct}%
+      </span>
+      <span className="mt-1 text-[10px] uppercase tracking-wider text-white/90 font-bold">
+        {label}
+      </span>
+    </div>
+  );
+}
+
+function BetButton({
+  tone,
+  label,
+  onClick,
+}: {
+  tone: "yes" | "no";
+  label: string;
+  onClick: (e: React.MouseEvent) => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn(
+        "h-10 rounded-xl text-[12px] font-extrabold uppercase tracking-wider transition border-2",
+        tone === "yes"
+          ? "bg-green-500/30 border-green-400 text-green-50 hover:bg-green-500/45"
+          : "bg-red-500/25 border-red-400 text-red-50 hover:bg-red-500/40"
+      )}
+    >
+      {label}
+    </button>
+  );
+}
+
+/* ── Formatters ──────────────────────────────────────────────── */
+
+function pricePct(price?: string): number {
+  if (!price) return 0;
+  const n = Number(price);
+  if (!Number.isFinite(n)) return 0;
+  return Math.round(Math.max(0, Math.min(1, n)) * 100);
+}
+
+function formatUsdc(value: string): string {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return "—";
+  if (n >= 1_000_000) return `$${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `$${(n / 1_000).toFixed(1)}K`;
+  return `$${n.toFixed(0)}`;
+}
+
+function formatTimeRemaining(closesAt: string): string {
+  const diff = new Date(closesAt).getTime() - Date.now();
+  if (diff <= 0) return "Closed";
+  const d = Math.floor(diff / 86_400_000);
+  const h = Math.floor((diff % 86_400_000) / 3_600_000);
+  const m = Math.floor((diff % 3_600_000) / 60_000);
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m`;
+  return "<1m";
+}
+
+function formatCategory(c: string): string {
+  switch (c) {
+    case "POLITICS":
+      return "Politics";
+    case "CRYPTO":
+      return "Crypto";
+    case "SPORTS":
+      return "Sports";
+    case "ENTERTAINMENT":
+      return "Entertainment";
+    case "TECH":
+      return "Tech";
+    case "CULTURE":
+      return "Culture";
+    case "GENERAL":
+      return "General";
+    default:
+      return c;
+  }
+}
+
+/* ── Deterministic sparkline ─────────────────────────────────── */
+
+/** Generates a stable random-walk path keyed off the market id so
+ *  the chart shape never reshuffles between renders. Walks slightly
+ *  upward on average so the curve reads as "trending YES" by default.
+ *  Lower-fidelity than the real chart that'll ship with live data,
+ *  but visually indistinguishable at thumbnail scale. */
+function generateSparkline(
+  seed: string,
+  points: number,
+  width: number,
+  height: number
+): string {
+  let s = 0;
+  for (let i = 0; i < seed.length; i++) {
+    s = (s * 31 + seed.charCodeAt(i)) >>> 0;
+  }
+  const rand = () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 0x100000000;
+  };
+  let y = height * 0.6;
+  const out: string[] = [];
+  for (let i = 0; i < points; i++) {
+    const x = (i / (points - 1)) * width;
+    // Soft upward drift + jitter; clamped well inside the canvas so
+    // peaks/troughs don't kiss the edges.
+    y += (rand() - 0.48) * (height * 0.08);
+    y = Math.max(height * 0.18, Math.min(height * 0.82, y));
+    out.push(`${i === 0 ? "M" : "L"} ${x.toFixed(1)} ${y.toFixed(1)}`);
+  }
+  return out.join(" ");
+}
+
+/* ── PredictionsTabContent ─────────────────────────────────────
+ * Drop-in body for the PresalePanel's Predictions tab. Owns the
+ * fetch lifecycle (initial GET on mount, no pagination yet — capped
+ * server-side at 50) and wraps each card in the same snap-page
+ * shell the Pump.Max feed uses. The parent passes the pinned-market
+ * state + setter so tap-to-pin reflects across mounts.
+ */
+export function PredictionsTabContent({
+  pinnedMarketIds,
+  onTogglePin,
+  onBet,
+}: {
+  /** IDs of markets currently pinned to the live room. The card
+   *  shows a "Pinned" tag when its id is in this set. */
+  pinnedMarketIds: Set<string>;
+  /** Whole-card tap handler — toggles pin state in
+   *  AudioSpaceLayout. Pass null/undefined to hide the pinning
+   *  interaction entirely (e.g. for unauthenticated listeners). */
+  onTogglePin?: (market: LivePredictionCardData) => void;
+  /** Reserved hook for the betting flow that ships next. */
+  onBet?: (marketId: string, outcomeId: string) => void;
+}) {
+  const [markets, setMarkets] = useState<LivePredictionCardData[] | null>(
+    null
+  );
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch("/api/prediction-markets/open", {
+          cache: "no-store",
+        });
+        if (!res.ok) {
+          throw new Error(`Status ${res.status}`);
+        }
+        const data = (await res.json()) as {
+          ok?: boolean;
+          markets?: LivePredictionCardData[];
+        };
+        if (cancelled) return;
+        setMarkets(data.markets ?? []);
+        setError(null);
+      } catch (err) {
+        if (cancelled) return;
+        // Surface the message inline; the empty state handles the
+        // visual. We DON'T retry — the user can reopen the panel
+        // to refetch.
+        setError(err instanceof Error ? err.message : "Fetch failed");
+        setMarkets([]);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  if (markets === null) {
+    // Initial load — small spinner. Matches the loading feel of
+    // the Pump.Max tab's empty-while-fetching state.
+    return (
+      <div className="flex-1 flex items-center justify-center text-ink-300">
+        <Loader2 size={18} className="animate-spin" />
+      </div>
+    );
+  }
+
+  if (markets.length === 0) {
+    return (
+      <div className="flex-1 flex items-center justify-center px-8">
+        <div className="max-w-sm text-center space-y-2">
+          <h3 className="text-base font-bold text-white">
+            No open markets yet
+          </h3>
+          <p className="text-sm text-ink-300">
+            {error
+              ? "Couldn't load markets. Reopen this drawer to try again."
+              : "Suggested markets appear here once an admin approves them."}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    // Snap shell mirrors the Pump.Max tab: full-height per card,
+    // snap-start + snap-always so flicks always land on a card,
+    // px-3 + pb-3 outer padding and mb-3 between cards for a thin
+    // breathing band that doesn't fight the snap.
+    <div className="flex-1 overflow-y-auto snap-y snap-mandatory px-3 pb-3">
+      {markets.map((m) => (
+        <div
+          key={m.id}
+          className="w-full h-full shrink-0 snap-start snap-always rounded-2xl overflow-hidden mb-3 last:mb-0"
+        >
+          <LivePredictionCard
+            market={m}
+            pinned={pinnedMarketIds.has(m.id)}
+            onPin={onTogglePin ? () => onTogglePin(m) : undefined}
+            onBet={onBet}
+          />
+        </div>
+      ))}
+    </div>
+  );
+}
+
