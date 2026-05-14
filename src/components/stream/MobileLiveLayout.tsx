@@ -694,24 +694,26 @@ export function MobileLiveLayout(props: MobileLiveLayoutProps) {
   const [superChatOpen, setSuperChatOpen] = useState(false);
 
   // Peer-drawer coordination — only one bottom-sheet can be open
-  // at a time. The lore drawer lives at the AudioSpaceLayout level
-  // (above MobileLiveLayout), so it can't reach in and close the
-  // chat / host-info / super-chat drawers directly; instead it
-  // signals its open state via the `loreDrawerOpen` prop, and we
-  // react here by closing any peer drawers that share the same
-  // bottom-sheet slot. The reverse direction (chat opens → lore
-  // closes) doesn't need a hook here because the action bar
-  // (the only entry point to the chat drawer mid-stream) is
-  // already hidden when `loreDrawerOpen` is true, so the chat
-  // drawer physically can't be opened from the UI while the lore
-  // drawer is up.
+  // at a time. The lore drawer and the shared MaxStageChatDrawer
+  // both live above MobileLiveLayout (lore at AudioSpaceLayout,
+  // stage chat at StreamRoom), so neither can reach in and close
+  // the chat / host-info / super-chat drawers directly; instead
+  // each signals its open state via a prop (`loreDrawerOpen` /
+  // `stageChatOpen`), and we react here by closing any peer
+  // drawers that share the same bottom-sheet slot. The reverse
+  // direction (chat opens → lore/stage-chat closes) doesn't need
+  // a hook here because the action bar (the only entry point to
+  // the chat drawer mid-stream) is already hidden when either
+  // `loreDrawerOpen` or `stageChatOpen` is true, so the chat
+  // drawer physically can't be opened from the UI while one of
+  // those drawers is up.
   useEffect(() => {
-    if (props.loreDrawerOpen) {
+    if (props.loreDrawerOpen || props.stageChatOpen) {
       setChatOpen(false);
       setHostInfoOpen(false);
       setSuperChatOpen(false);
     }
-  }, [props.loreDrawerOpen]);
+  }, [props.loreDrawerOpen, props.stageChatOpen]);
   // Clip-recording flow — three-phase state machine driven from the
   // emoji popover's "Create Clip" item:
   //   "idle"      — nothing to render; default state.
