@@ -663,7 +663,7 @@ export function MaxStageChatDrawer({
           // exist in the theme, which is why the panel had been
           // reading as translucent — Tailwind was silently
           // applying no background.)
-          "rounded-t-3xl border-t-2 border-green-500/55 bg-black shadow-2xl",
+          "rounded-t-3xl border-t border-ink-600 bg-black shadow-2xl",
           "flex flex-col"
         )}
         style={{
