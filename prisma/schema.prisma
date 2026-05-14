@@ -15,16 +15,16 @@ datasource db {
 // USERS
 // ──────────────────────────────────────────────────────────
 model User {
-  id            String   @id @default(cuid())
+  id                    String  @id @default(cuid())
   // Mirrors Supabase auth.users.id when authenticated via Supabase
-  supabaseId    String?  @unique
-  email         String   @unique
-  username      String   @unique
-  displayName   String?
-  bio           String?
-  websiteUrl    String?
-  avatarUrl     String?
-  bannerUrl     String?
+  supabaseId            String? @unique
+  email                 String  @unique
+  username              String  @unique
+  displayName           String?
+  bio                   String?
+  websiteUrl            String?
+  avatarUrl             String?
+  bannerUrl             String?
   // ── Wallets ───────────────────────────────────────────────
   // The embedded "Sigma Wallet" is the user's primary wallet —
   // a Privy-managed Solana wallet provisioned silently at signup.
@@ -46,12 +46,12 @@ model User {
   dogecoinAddress       String? @unique
 
   // Affiliate code this user owns — others can use it on signup
-  referralCode  String   @unique @default(cuid())
+  referralCode   String  @unique @default(cuid())
   // Affiliate code this user used at signup (the *referrer*'s code)
   referredByCode String?
 
-  isCreator     Boolean  @default(false)
-  isAdmin       Boolean  @default(false)
+  isCreator       Boolean   @default(false)
+  isAdmin         Boolean   @default(false)
   // System AI account — true ONLY for the singleton Max AI user row
   // (id = "max-ai"). Drives the orb-avatar branch in shared author
   // renderers so every surface (chat rows, host info panels,
@@ -63,17 +63,17 @@ model User {
   // matching row, but auth flows treat any isSystemAI row as
   // un-loginable). Defaults to false; the seed in
   // `prisma/seed.ts` is the only thing that flips it to true.
-  isSystemAI    Boolean  @default(false)
+  isSystemAI      Boolean   @default(false)
   // Private profile — when true, no new follow rows can be created
   // against this user (the follow API rejects with PROFILE_PRIVATE).
   // Existing followers stay attached so flipping the toggle is non-
   // destructive. Posts are still public; this only gates follow.
-  isPrivate     Boolean  @default(false)
+  isPrivate       Boolean   @default(false)
   // Account freeze — when frozenAt is non-null, getCurrentUser returns
   // null for this user so they're effectively signed out everywhere.
   // Unfreezing is a single column update.
-  frozenAt      DateTime?
-  frozenById    String?
+  frozenAt        DateTime?
+  frozenById      String?
   // Founder-only: a custom badge image uploaded in /settings, displayed next
   // to the gold checkmark wherever the founder's name appears.
   founderBadgeUrl String?
@@ -86,70 +86,78 @@ model User {
   // to false; flipped on per account from the admin dashboard.
   canGiftPoints Boolean @default(false)
 
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
-  subscriptions Subscription[]
-  payments      Payment[]
-  hostedStreams StreamHost[]
-  ownedStreams  Stream[]       @relation("StreamCreator")
-  messages      ChatMessage[]
+  subscriptions           Subscription[]
+  payments                Payment[]
+  hostedStreams           StreamHost[]
+  ownedStreams            Stream[]                  @relation("StreamCreator")
+  messages                ChatMessage[]
   // Users this person referred
-  referrals     Affiliate[]    @relation("AffiliateReferrer")
+  referrals               Affiliate[]               @relation("AffiliateReferrer")
   // Affiliate record where this user is the referred party
-  asReferred    Affiliate?     @relation("AffiliateReferred")
-  payouts       AffiliatePayout[]
-  posts         Post[]
-  bookmarks     Bookmark[]
-  likes         Like[]
-  reposts       Repost[]
-  dmParticipations ConversationParticipant[]
-  sentMessages     DirectMessage[]
-  ownedOrgs        Organization[]       @relation("OrgOwner")
-  orgMemberships   OrganizationMember[]
+  asReferred              Affiliate?                @relation("AffiliateReferred")
+  payouts                 AffiliatePayout[]
+  posts                   Post[]
+  bookmarks               Bookmark[]
+  likes                   Like[]
+  reposts                 Repost[]
+  dmParticipations        ConversationParticipant[]
+  sentMessages            DirectMessage[]
+  ownedOrgs               Organization[]            @relation("OrgOwner")
+  orgMemberships          OrganizationMember[]
   // Users I follow
-  following        Follow[]             @relation("Follower")
+  following               Follow[]                  @relation("Follower")
   // Users who follow me
-  followers        Follow[]             @relation("Following")
-  coHostInvitesSent     CoHostInvite[] @relation("CoHostInviteSent")
-  coHostInvitesReceived CoHostInvite[] @relation("CoHostInviteReceived")
-  addedHandleBlacklist  BlacklistedHandle[] @relation("BlacklistAddedBy")
-  speakRequests         SpeakRequest[]
-  superChatsSent        SuperChat[]
-  heartsSent            StreamHeart[]
-  streamReminders       StreamReminder[]
+  followers               Follow[]                  @relation("Following")
+  coHostInvitesSent       CoHostInvite[]            @relation("CoHostInviteSent")
+  coHostInvitesReceived   CoHostInvite[]            @relation("CoHostInviteReceived")
+  addedHandleBlacklist    BlacklistedHandle[]       @relation("BlacklistAddedBy")
+  speakRequests           SpeakRequest[]
+  superChatsSent          SuperChat[]
+  heartsSent              StreamHeart[]
+  streamReminders         StreamReminder[]
   // Multi-account support — accounts THIS user has linked + accounts
   // that link to THIS user. Drives the mobile drawer's account switcher
   // (Sigma + ⋯ row at the bottom of the drawer).
-  linkedAccountsOwned   LinkedAccount[]   @relation("LinkedAccountOwner")
-  linkedAccountsAsTarget LinkedAccount[]  @relation("LinkedAccountTarget")
+  linkedAccountsOwned     LinkedAccount[]           @relation("LinkedAccountOwner")
+  linkedAccountsAsTarget  LinkedAccount[]           @relation("LinkedAccountTarget")
   // Org badge program admin surfaces
-  orgWhitelistEntry        OrgWhitelistEntry?  @relation("OrgWhitelisted")
-  orgWhitelistAdded        OrgWhitelistEntry[] @relation("OrgWhitelistAdder")
-  orgDiscountCodesCreated  OrgDiscountCode[]
+  orgWhitelistEntry       OrgWhitelistEntry?        @relation("OrgWhitelisted")
+  orgWhitelistAdded       OrgWhitelistEntry[]       @relation("OrgWhitelistAdder")
+  orgDiscountCodesCreated OrgDiscountCode[]
 
   // Per-type notification preferences. Defaults are friendly but quiet —
   // mentions / replies / reposts / live-from-follows on; raw likes off so
   // popular accounts don't drown.
-  notifLikes        Boolean @default(true)
-  notifComments     Boolean @default(true)
-  notifReposts      Boolean @default(true)
-  notifQuotes       Boolean @default(true)
-  notifMentions     Boolean @default(true)
-  notifFollowsLive  Boolean @default(true)
-  notifNewFollower  Boolean @default(true)
+  notifLikes       Boolean @default(true)
+  notifComments    Boolean @default(true)
+  notifReposts     Boolean @default(true)
+  notifQuotes      Boolean @default(true)
+  notifMentions    Boolean @default(true)
+  notifFollowsLive Boolean @default(true)
+  notifNewFollower Boolean @default(true)
 
   notificationsReceived Notification[] @relation("NotificationRecipient")
   notificationsSent     Notification[] @relation("NotificationActor")
 
   // Admin-controlled point gifts (see PointGift model below).
-  pointGiftsSent       PointGift[] @relation("PointGiftSender")
-  pointGiftsReceived   PointGift[] @relation("PointGiftRecipient")
+  pointGiftsSent     PointGift[] @relation("PointGiftSender")
+  pointGiftsReceived PointGift[] @relation("PointGiftRecipient")
 
   // Max AI lore entries authored / last-edited by this user (see
   // MaxLoreEntry below). SetNull on user delete preserves the lore.
-  maxLoreCreated       MaxLoreEntry[] @relation("MaxLoreCreator")
-  maxLoreUpdated       MaxLoreEntry[] @relation("MaxLoreUpdater")
+  maxLoreCreated MaxLoreEntry[] @relation("MaxLoreCreator")
+  maxLoreUpdated MaxLoreEntry[] @relation("MaxLoreUpdater")
+
+  // Prediction Markets — back-relations for markets this user has
+  // proposed/created, markets they resolved as an admin, and bets
+  // they placed. See the prediction models at the bottom of this
+  // file for the full lifecycle.
+  predictionMarketsCreated  PredictionMarket[] @relation("PredictionMarketsCreated")
+  predictionMarketsResolved PredictionMarket[] @relation("PredictionMarketsResolved")
+  predictionBets            PredictionBet[]    @relation("PredictionBets")
 
   @@index([username])
   @@index([walletAddress])
@@ -179,8 +187,8 @@ model SpeakRequest {
   createdAt  DateTime           @default(now())
   resolvedAt DateTime?
 
-  stream     Stream @relation(fields: [streamId], references: [id], onDelete: Cascade)
-  user       User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  stream Stream @relation(fields: [streamId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   // A user can have only one pending request per kind per stream
   @@unique([streamId, userId, kind, status])
@@ -197,7 +205,7 @@ model BlacklistedHandle {
   addedById String?
   createdAt DateTime @default(now())
 
-  addedBy   User?    @relation("BlacklistAddedBy", fields: [addedById], references: [id], onDelete: SetNull)
+  addedBy User? @relation("BlacklistAddedBy", fields: [addedById], references: [id], onDelete: SetNull)
 
   @@index([createdAt])
 }
@@ -218,8 +226,8 @@ model Follow {
   notifyOn    FollowNotify @default(NONE)
   createdAt   DateTime     @default(now())
 
-  follower    User @relation("Follower", fields: [followerId], references: [id], onDelete: Cascade)
-  following   User @relation("Following", fields: [followingId], references: [id], onDelete: Cascade)
+  follower  User @relation("Follower", fields: [followerId], references: [id], onDelete: Cascade)
+  following User @relation("Following", fields: [followingId], references: [id], onDelete: Cascade)
 
   @@unique([followerId, followingId])
   @@index([followingId, createdAt])
@@ -247,38 +255,38 @@ model Organization {
   slug        String    @unique
   description String?
   websiteUrl  String?
-  badgeUrl    String?   // The custom square badge image
+  badgeUrl    String? // The custom square badge image
   ownerId     String
   status      OrgStatus @default(PENDING_PAYMENT)
 
   // Stripe — single subscription with two line items: base ($99) + seats ($9 * qty)
-  stripeCustomerId      String?
-  stripeSubscriptionId  String? @unique
-  baseSubscriptionItem  String? // price item id for $99 base
-  seatSubscriptionItem  String? // price item id for $9 per seat
-  currentPeriodEnd      DateTime?
+  stripeCustomerId     String?
+  stripeSubscriptionId String?   @unique
+  baseSubscriptionItem String? // price item id for $99 base
+  seatSubscriptionItem String? // price item id for $9 per seat
+  currentPeriodEnd     DateTime?
 
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
-  owner       User                  @relation("OrgOwner", fields: [ownerId], references: [id], onDelete: Cascade)
-  members     OrganizationMember[]
+  owner   User                 @relation("OrgOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  members OrganizationMember[]
 
   @@index([ownerId])
   @@index([status])
 }
 
 model OrganizationMember {
-  id              String          @id @default(cuid())
-  organizationId  String
-  userId          String
-  status          OrgMemberStatus @default(ACTIVE)
-  addedById       String?
-  addedAt         DateTime        @default(now())
-  removedAt       DateTime?
+  id             String          @id @default(cuid())
+  organizationId String
+  userId         String
+  status         OrgMemberStatus @default(ACTIVE)
+  addedById      String?
+  addedAt        DateTime        @default(now())
+  removedAt      DateTime?
 
-  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  user            User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([organizationId, userId])
   @@index([userId, status])
@@ -301,28 +309,28 @@ model Conversation {
 }
 
 model ConversationParticipant {
-  id              String    @id @default(cuid())
-  conversationId  String
-  userId          String
-  joinedAt        DateTime  @default(now())
-  lastReadAt      DateTime?
+  id             String    @id @default(cuid())
+  conversationId String
+  userId         String
+  joinedAt       DateTime  @default(now())
+  lastReadAt     DateTime?
 
-  conversation    Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
-  user            User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([conversationId, userId])
   @@index([userId])
 }
 
 model DirectMessage {
-  id              String   @id @default(cuid())
-  conversationId  String
-  senderId        String
-  body            String
-  createdAt       DateTime @default(now())
+  id             String   @id @default(cuid())
+  conversationId String
+  senderId       String
+  body           String
+  createdAt      DateTime @default(now())
 
-  conversation    Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
-  sender          User         @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender       User         @relation(fields: [senderId], references: [id], onDelete: Cascade)
 
   @@index([conversationId, createdAt])
 }
@@ -351,12 +359,12 @@ enum ContentDisclosure {
 }
 
 model Post {
-  id        String   @id @default(cuid())
-  authorId  String
-  body      String?
-  type      PostType @default(TEXT)
+  id           String   @id @default(cuid())
+  authorId     String
+  body         String?
+  type         PostType @default(TEXT)
   // For VIDEO posts, optional reference to a Stream (recap of a live stream)
-  streamId  String?
+  streamId     String?
   // Quote post — references the post being quoted
   quotedPostId String?
   // Reply / comment thread — references the parent post
@@ -364,9 +372,9 @@ model Post {
 
   // Author moderation surface — the 3-dot menu writes to all of these.
   editedAt          DateTime?
-  pinnedAt          DateTime?         // non-null = pinned to author's profile
-  highlightedAt     DateTime?         // non-null = appears in Highlights tab
-  replyAudience     ReplyAudience    @default(PUBLIC)
+  pinnedAt          DateTime? // non-null = pinned to author's profile
+  highlightedAt     DateTime? // non-null = appears in Highlights tab
+  replyAudience     ReplyAudience     @default(PUBLIC)
   contentDisclosure ContentDisclosure @default(NONE)
   promotionalLabel  Boolean           @default(false)
 
@@ -379,11 +387,11 @@ model Post {
   likes     Like[]
   reposts   Repost[]
 
-  quotedPost Post?  @relation("QuotedPosts", fields: [quotedPostId], references: [id], onDelete: SetNull)
-  quotes     Post[] @relation("QuotedPosts")
-  parentPost Post?  @relation("PostReplies", fields: [parentPostId], references: [id], onDelete: Cascade)
-  replies    Post[] @relation("PostReplies")
-  notifications Notification[]
+  quotedPost      Post?            @relation("QuotedPosts", fields: [quotedPostId], references: [id], onDelete: SetNull)
+  quotes          Post[]           @relation("QuotedPosts")
+  parentPost      Post?            @relation("PostReplies", fields: [parentPostId], references: [id], onDelete: Cascade)
+  replies         Post[]           @relation("PostReplies")
+  notifications   Notification[]
   reminderEntries StreamReminder[] @relation("ReminderPost")
 
   @@index([authorId, createdAt])
@@ -406,8 +414,8 @@ model Like {
   emoji     String   @default("❤️")
   createdAt DateTime @default(now())
 
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  post Post @relation(fields: [postId], references: [id], onDelete: Cascade)
 
   @@unique([userId, postId])
   @@index([postId])
@@ -421,8 +429,8 @@ model Repost {
   postId    String
   createdAt DateTime @default(now())
 
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  post Post @relation(fields: [postId], references: [id], onDelete: Cascade)
 
   @@unique([userId, postId])
   @@index([postId, createdAt])
@@ -430,7 +438,7 @@ model Repost {
 }
 
 model PostMedia {
-  id           String   @id @default(cuid())
+  id           String  @id @default(cuid())
   postId       String
   url          String
   thumbnailUrl String?
@@ -439,9 +447,9 @@ model PostMedia {
   width        Int?
   height       Int?
   durationSec  Int?
-  position     Int      @default(0)
+  position     Int     @default(0)
 
-  post         Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  post Post @relation(fields: [postId], references: [id], onDelete: Cascade)
 
   @@index([postId, position])
 }
@@ -452,8 +460,8 @@ model Bookmark {
   postId    String
   createdAt DateTime @default(now())
 
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  post Post @relation(fields: [postId], references: [id], onDelete: Cascade)
 
   @@unique([userId, postId])
   @@index([userId, createdAt])
@@ -474,31 +482,31 @@ enum StreamStatus {
 }
 
 model Stream {
-  id            String       @id @default(cuid())
-  title         String
-  description   String?
-  mode          StreamMode   @default(VIDEO)
-  status        StreamStatus @default(SCHEDULED)
+  id                      String       @id @default(cuid())
+  title                   String
+  description             String?
+  mode                    StreamMode   @default(VIDEO)
+  status                  StreamStatus @default(SCHEDULED)
   // Optional cover/background image — used most by audio spaces
-  backgroundUrl String?
+  backgroundUrl           String?
   // Whether to record the space; recording URL set after end if true
-  recordingEnabled Boolean @default(false)
-  recordingUrl     String?
+  recordingEnabled        Boolean      @default(false)
+  recordingUrl            String?
   // Privacy: when true, listeners must request access and the host must
   // approve before LiveKit tokens are issued for joining.
-  requestAccessRequired Boolean @default(false)
+  requestAccessRequired   Boolean      @default(false)
   // Super Chats: when false, the API rejects new super chats for this stream.
   // When true, USDC routes to superChatReceiverWallet if set, otherwise to
   // the creator's personal walletAddress, otherwise the platform treasury.
-  superChatsEnabled        Boolean @default(true)
+  superChatsEnabled       Boolean      @default(true)
   // Optional per-stream override (e.g. a charity wallet). Bypasses creator's
   // personal wallet for THIS stream's super chats only.
-  superChatReceiverWallet  String?
+  superChatReceiverWallet String?
   // Dedicated charity wallet for the stream — surfaced in the host info
   // panel and offered as a Super Chat target alongside the host wallet.
   // Independent of superChatReceiverWallet so the host can keep their
   // personal payout wallet AND advertise a separate charity address.
-  charityWalletAddress     String?
+  charityWalletAddress    String?
   // Token gate — when enabled, listeners must hold the specified NFT/token
   // before the LiveKit token endpoint will issue them a join token.
   //   tokenGateChain  : "SOLANA_NFT" | "SOLANA_SPL" today; BTC/DOGE
@@ -507,10 +515,10 @@ model Stream {
   //   tokenGateMinAmount : human-readable balance threshold for SPL tokens
   //                        (e.g. 100, 500, 1_000_000). Ignored for NFTs —
   //                        any positive balance grants access there.
-  tokenGateEnabled    Boolean @default(false)
-  tokenGateChain      String?
-  tokenGateMint       String?
-  tokenGateMinAmount  Float?
+  tokenGateEnabled        Boolean      @default(false)
+  tokenGateChain          String?
+  tokenGateMint           String?
+  tokenGateMinAmount      Float?
 
   // Max AI Co-Pilot — when true, Max joins this stream as a co-host
   // (rendered as a special speaker tile on the audience grid). The
@@ -521,8 +529,8 @@ model Stream {
   // Stored on the Stream row rather than passed through realtime so a
   // late-joiner who opens the room mid-stream sees Max with the same
   // scoping the creator set at start, no replay needed.
-  coPilotEnabled  Boolean @default(false)
-  coPilotContext  String?
+  coPilotEnabled Boolean @default(false)
+  coPilotContext String?
 
   // Synced layout state for late-joiner hydration. Holds the host's
   // current pinned-ticker bar, the actually-pinned subset, the
@@ -557,42 +565,47 @@ model Stream {
   pinnedState Json?
 
   // LiveKit room name — globally unique
-  roomName    String       @unique
+  roomName String @unique
 
-  creatorId   String
-  creator     User         @relation("StreamCreator", fields: [creatorId], references: [id], onDelete: Cascade)
+  creatorId String
+  creator   User   @relation("StreamCreator", fields: [creatorId], references: [id], onDelete: Cascade)
 
-  startedAt   DateTime?
-  endedAt     DateTime?
+  startedAt    DateTime?
+  endedAt      DateTime?
   scheduledFor DateTime?
 
-  createdAt   DateTime     @default(now())
-  updatedAt   DateTime     @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
-  hosts       StreamHost[]
-  messages    ChatMessage[]
-  coHostInvites CoHostInvite[] @relation("StreamCoHostInvites")
-  speakRequests SpeakRequest[]
-  superChats    SuperChat[]
-  notifications Notification[]
-  hearts        StreamHeart[]
-  reminders     StreamReminder[]
+  hosts             StreamHost[]
+  messages          ChatMessage[]
+  coHostInvites     CoHostInvite[]     @relation("StreamCoHostInvites")
+  speakRequests     SpeakRequest[]
+  superChats        SuperChat[]
+  notifications     Notification[]
+  hearts            StreamHeart[]
+  reminders         StreamReminder[]
+  // Prediction markets that originated from this stream — set when
+  // a host proposes a market from the live-room drawer. Optional on
+  // the market side (a market can be created from the standalone
+  // /prediction-markets page with no stream context).
+  predictionMarkets PredictionMarket[]
 
   @@index([status, startedAt])
   @@index([creatorId])
 }
 
 model StreamHost {
-  id        String   @id @default(cuid())
-  streamId  String
-  userId    String
+  id       String    @id @default(cuid())
+  streamId String
+  userId   String
   // 0..3 — Sigma supports up to 4 equal hosts
-  slot      Int
-  joinedAt  DateTime @default(now())
-  leftAt    DateTime?
+  slot     Int
+  joinedAt DateTime  @default(now())
+  leftAt   DateTime?
 
-  stream    Stream   @relation(fields: [streamId], references: [id], onDelete: Cascade)
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  stream Stream @relation(fields: [streamId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([streamId, userId])
   @@unique([streamId, slot])
@@ -613,15 +626,15 @@ enum CoHostInviteStatus {
 model CoHostInvite {
   id            String             @id @default(cuid())
   streamId      String
-  invitedById   String             // The creator who issued the invite
-  invitedUserId String             // The listener being invited
+  invitedById   String // The creator who issued the invite
+  invitedUserId String // The listener being invited
   status        CoHostInviteStatus @default(PENDING)
   createdAt     DateTime           @default(now())
   respondedAt   DateTime?
 
-  stream        Stream @relation("StreamCoHostInvites", fields: [streamId], references: [id], onDelete: Cascade)
-  invitedBy     User   @relation("CoHostInviteSent", fields: [invitedById], references: [id], onDelete: Cascade)
-  invitedUser   User   @relation("CoHostInviteReceived", fields: [invitedUserId], references: [id], onDelete: Cascade)
+  stream      Stream @relation("StreamCoHostInvites", fields: [streamId], references: [id], onDelete: Cascade)
+  invitedBy   User   @relation("CoHostInviteSent", fields: [invitedById], references: [id], onDelete: Cascade)
+  invitedUser User   @relation("CoHostInviteReceived", fields: [invitedUserId], references: [id], onDelete: Cascade)
 
   @@unique([streamId, invitedUserId, status], name: "unique_pending_invite")
   @@index([invitedUserId, status])
@@ -638,8 +651,8 @@ model ChatMessage {
   body      String
   createdAt DateTime @default(now())
 
-  stream    Stream   @relation(fields: [streamId], references: [id], onDelete: Cascade)
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  stream Stream @relation(fields: [streamId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([streamId, createdAt])
 }
@@ -660,9 +673,9 @@ model StreamReminder {
   postId    String?
   createdAt DateTime @default(now())
 
-  user      User    @relation(fields: [userId],   references: [id], onDelete: Cascade)
-  stream    Stream  @relation(fields: [streamId], references: [id], onDelete: Cascade)
-  post      Post?   @relation("ReminderPost", fields: [postId], references: [id], onDelete: SetNull)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  stream Stream @relation(fields: [streamId], references: [id], onDelete: Cascade)
+  post   Post?  @relation("ReminderPost", fields: [postId], references: [id], onDelete: SetNull)
 
   @@unique([userId, streamId])
   @@index([streamId])
@@ -680,22 +693,22 @@ model StreamReminder {
 // migration should encrypt them at rest with a server-side key.
 // ──────────────────────────────────────────────────────────
 model LinkedAccount {
-  id            String   @id @default(cuid())
+  id           String   @id @default(cuid())
   // The user who added this link (whoever was signed in when the
   // additional account was authenticated).
-  ownerId       String
+  ownerId      String
   // The user being linked — i.e. the account the owner can switch into.
-  linkedUserId  String
+  linkedUserId String
   // Supabase refresh token for the linked account. Used by the switch
   // endpoint to mint fresh access tokens for the new session.
-  refreshToken  String
-  createdAt     DateTime @default(now())
+  refreshToken String
+  createdAt    DateTime @default(now())
   // Last time the link was actually used to switch into this account.
   // Drives the ordering of avatars in the switcher (most-recent first).
-  lastUsedAt    DateTime @default(now())
+  lastUsedAt   DateTime @default(now())
 
-  owner   User @relation("LinkedAccountOwner",  fields: [ownerId],      references: [id], onDelete: Cascade)
-  linked  User @relation("LinkedAccountTarget", fields: [linkedUserId], references: [id], onDelete: Cascade)
+  owner  User @relation("LinkedAccountOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  linked User @relation("LinkedAccountTarget", fields: [linkedUserId], references: [id], onDelete: Cascade)
 
   @@unique([ownerId, linkedUserId])
   @@index([ownerId])
@@ -715,8 +728,8 @@ model StreamHeart {
   updatedAt DateTime @updatedAt
   createdAt DateTime @default(now())
 
-  stream    Stream   @relation(fields: [streamId], references: [id], onDelete: Cascade)
-  sender    User     @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  stream Stream @relation(fields: [streamId], references: [id], onDelete: Cascade)
+  sender User   @relation(fields: [senderId], references: [id], onDelete: Cascade)
 
   @@unique([streamId, senderId])
   @@index([streamId])
@@ -739,28 +752,28 @@ enum SuperChatMethod {
 }
 
 model SuperChat {
-  id              String          @id @default(cuid())
-  streamId        String
-  senderId        String
+  id                  String          @id @default(cuid())
+  streamId            String
+  senderId            String
   // Total paid by the sender, in whole USD (slider 0..1000)
-  amountUsd       Int
+  amountUsd           Int
   // Revenue split — recorded at creation so payout reports reproduce
   // exactly even if the percentages change later. Stored in cents to
   // avoid fractional rounding errors (75% of $5 = $3.75 = 375 cents).
-  creatorAmountCents  Int @default(0)
-  platformAmountCents Int @default(0)
-  message         String
-  method          SuperChatMethod
-  status          SuperChatStatus @default(PENDING)
+  creatorAmountCents  Int             @default(0)
+  platformAmountCents Int             @default(0)
+  message             String
+  method              SuperChatMethod
+  status              SuperChatStatus @default(PENDING)
   // For USDC: on-chain transfer signature/hash
-  txHash          String?
+  txHash              String?
   // For card: Stripe Checkout / PaymentIntent id
-  stripePaymentId String?
-  createdAt       DateTime        @default(now())
-  paidAt          DateTime?
+  stripePaymentId     String?
+  createdAt           DateTime        @default(now())
+  paidAt              DateTime?
 
-  stream          Stream          @relation(fields: [streamId], references: [id], onDelete: Cascade)
-  sender          User            @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  stream Stream @relation(fields: [streamId], references: [id], onDelete: Cascade)
+  sender User   @relation(fields: [senderId], references: [id], onDelete: Cascade)
 
   @@index([streamId, status, createdAt])
   @@index([senderId])
@@ -801,10 +814,10 @@ model Notification {
   read        Boolean          @default(false)
   createdAt   DateTime         @default(now())
 
-  recipient   User    @relation("NotificationRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
-  actor       User    @relation("NotificationActor", fields: [actorId], references: [id], onDelete: Cascade)
-  post        Post?   @relation(fields: [postId], references: [id], onDelete: Cascade)
-  stream      Stream? @relation(fields: [streamId], references: [id], onDelete: Cascade)
+  recipient User    @relation("NotificationRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
+  actor     User    @relation("NotificationActor", fields: [actorId], references: [id], onDelete: Cascade)
+  post      Post?   @relation(fields: [postId], references: [id], onDelete: Cascade)
+  stream    Stream? @relation(fields: [streamId], references: [id], onDelete: Cascade)
 
   @@index([recipientId, createdAt])
   @@index([recipientId, read])
@@ -823,30 +836,30 @@ model OrgWhitelistEntry {
   note      String?
   createdAt DateTime @default(now())
 
-  user      User @relation("OrgWhitelisted",     fields: [userId],    references: [id], onDelete: Cascade)
-  addedBy   User @relation("OrgWhitelistAdder",  fields: [addedById], references: [id], onDelete: Cascade)
+  user    User @relation("OrgWhitelisted", fields: [userId], references: [id], onDelete: Cascade)
+  addedBy User @relation("OrgWhitelistAdder", fields: [addedById], references: [id], onDelete: Cascade)
 
   @@index([userId])
 }
 
 model OrgDiscountCode {
-  id              String   @id @default(cuid())
+  id              String    @id @default(cuid())
   // Stored as written but compared case-insensitively at lookup time.
-  code            String   @unique
+  code            String    @unique
   // 1..100. Caps to 100 (free) so a discount can fully zero out a bill.
   percentOff      Int
-  active          Boolean  @default(true)
+  active          Boolean   @default(true)
   // Optional usage cap. null = unlimited.
   maxRedemptions  Int?
-  redemptionCount Int      @default(0)
+  redemptionCount Int       @default(0)
   // Optional expiry. null = never expires.
   expiresAt       DateTime?
   note            String?
   createdById     String
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
 
-  createdBy       User @relation(fields: [createdById], references: [id], onDelete: Cascade)
+  createdBy User @relation(fields: [createdById], references: [id], onDelete: Cascade)
 
   @@index([code])
   @@index([active])
@@ -861,7 +874,7 @@ model MerchItem {
   description     String?
   imageUrl        String?
   priceUsdCents   Int
-  stripeProductId String?  // Stripe Price ID OR Product ID for card checkout
+  stripeProductId String? // Stripe Price ID OR Product ID for card checkout
   active          Boolean  @default(true)
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
@@ -889,12 +902,12 @@ enum PaymentMethod {
 }
 
 model Subscription {
-  id        String             @id @default(cuid())
-  userId    String
-  status    SubscriptionStatus @default(ACTIVE)
-  method    PaymentMethod
+  id         String             @id @default(cuid())
+  userId     String
+  status     SubscriptionStatus @default(ACTIVE)
+  method     PaymentMethod
   // Stripe subscription id OR Solana payment series id
-  externalId String?           @unique
+  externalId String?            @unique
 
   currentPeriodStart DateTime
   currentPeriodEnd   DateTime
@@ -909,29 +922,29 @@ model Subscription {
   // the period rolls over. Cleared on each successful renewal.
   renewalPromptedAt  DateTime?
 
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
-  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  payments   Payment[]
+  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  payments Payment[]
 
   @@index([userId, status])
   @@index([status, gracePeriodEndsAt])
 }
 
 model Payment {
-  id              String        @id @default(cuid())
-  userId          String
-  subscriptionId  String?
-  amountUsdCents  Int           // Always normalized to USD cents
-  method          PaymentMethod
+  id             String        @id @default(cuid())
+  userId         String
+  subscriptionId String?
+  amountUsdCents Int // Always normalized to USD cents
+  method         PaymentMethod
   // Stripe payment_intent / Solana transaction signature
-  externalId      String        @unique
-  status          String        // succeeded | failed | pending
-  createdAt       DateTime      @default(now())
+  externalId     String        @unique
+  status         String // succeeded | failed | pending
+  createdAt      DateTime      @default(now())
 
-  user            User          @relation(fields: [userId], references: [id], onDelete: Cascade)
-  subscription    Subscription? @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
+  user             User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  subscription     Subscription?     @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
   affiliatePayouts AffiliatePayout[]
 
   @@index([userId, createdAt])
@@ -941,40 +954,40 @@ model Payment {
 // AFFILIATE PROGRAM (39% of subscription revenue — see AFFILIATE_PERCENTAGE in src/lib/stripe.ts)
 // ──────────────────────────────────────────────────────────
 model Affiliate {
-  id          String   @id @default(cuid())
+  id         String   @id @default(cuid())
   // The user who owns the referral code (gets paid)
-  referrerId  String
+  referrerId String
   // The user who was referred (only one record per referred user)
-  referredId  String   @unique
-  code        String
-  createdAt   DateTime @default(now())
+  referredId String   @unique
+  code       String
+  createdAt  DateTime @default(now())
 
-  referrer    User     @relation("AffiliateReferrer", fields: [referrerId], references: [id], onDelete: Cascade)
-  referred    User     @relation("AffiliateReferred", fields: [referredId], references: [id], onDelete: Cascade)
+  referrer User @relation("AffiliateReferrer", fields: [referrerId], references: [id], onDelete: Cascade)
+  referred User @relation("AffiliateReferred", fields: [referredId], references: [id], onDelete: Cascade)
 
-  payouts     AffiliatePayout[]
+  payouts AffiliatePayout[]
 
   @@index([referrerId])
   @@index([code])
 }
 
 model AffiliatePayout {
-  id            String        @id @default(cuid())
-  affiliateId   String
-  paymentId     String
+  id             String        @id @default(cuid())
+  affiliateId    String
+  paymentId      String
   // Receiver — denormalized for easy querying / payouts
-  payeeId       String
+  payeeId        String
   amountUsdCents Int
-  method        PaymentMethod
-  status        String        // pending | paid | failed
+  method         PaymentMethod
+  status         String // pending | paid | failed
   // Tx signature / Stripe transfer id
-  externalId    String?
-  createdAt     DateTime      @default(now())
-  paidAt        DateTime?
+  externalId     String?
+  createdAt      DateTime      @default(now())
+  paidAt         DateTime?
 
-  affiliate     Affiliate     @relation(fields: [affiliateId], references: [id], onDelete: Cascade)
-  payment       Payment       @relation(fields: [paymentId], references: [id], onDelete: Cascade)
-  payee         User          @relation(fields: [payeeId], references: [id], onDelete: Cascade)
+  affiliate Affiliate @relation(fields: [affiliateId], references: [id], onDelete: Cascade)
+  payment   Payment   @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  payee     User      @relation(fields: [payeeId], references: [id], onDelete: Cascade)
 
   @@index([payeeId, status])
 }
@@ -1000,8 +1013,8 @@ model PointGift {
   context     String?
   createdAt   DateTime @default(now())
 
-  sender      User     @relation("PointGiftSender", fields: [senderId], references: [id], onDelete: Cascade)
-  recipient   User     @relation("PointGiftRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
+  sender    User @relation("PointGiftSender", fields: [senderId], references: [id], onDelete: Cascade)
+  recipient User @relation("PointGiftRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
 
   @@index([recipientId])
   @@index([senderId, createdAt])
@@ -1045,48 +1058,48 @@ model PointGift {
 // version cursor; serverless instances pick up changes within the
 // TTL window (default 30s) without realtime plumbing.
 model MaxLoreEntry {
-  id          String           @id @default(cuid())
+  id        String          @id @default(cuid())
   // Short label shown in the admin list view and used as a header
   // when the entry is injected into the prompt — e.g.
   // "$DOGE2 raise — outcome & lessons".
-  title       String
+  title     String
   // The actual lore body. Markdown is fine; the model interprets it
   // when this gets stuffed into the system prompt. Keep entries
   // self-contained (a few sentences to a short paragraph) so any
   // single entry is digestible in isolation.
-  content     String
-  category    MaxLoreCategory  @default(GENERAL)
+  content   String
+  category  MaxLoreCategory @default(GENERAL)
   // Free-form tags — e.g. ["$DOGE2", "season-1", "presale-outcome"].
   // The admin UI surfaces these for filter chips; the chat prompt
   // doesn't read them directly.
-  tags        String[]         @default([])
+  tags      String[]        @default([])
   // Higher = more important. The prompt builder sorts active
   // entries DESC by (pinned, priority, updatedAt) and includes
   // them in that order until it hits the token budget.
-  priority    Int              @default(0)
+  priority  Int             @default(0)
   // Soft toggle — retired entries stay in the table for audit but
   // are excluded from the prompt.
-  isActive    Boolean          @default(true)
+  isActive  Boolean         @default(true)
   // Forces inclusion regardless of budget pressure. Reserve for
   // core, evergreen lore (platform principles, founder identity).
-  pinned      Boolean          @default(false)
+  pinned    Boolean         @default(false)
   // Optional audit link back to where this fact came from. No
   // validation on shape (any URL is fine).
-  sourceUrl   String?
+  sourceUrl String?
   // Optional auto-deactivation timestamp. The cache treats rows
   // past this date the same as `isActive = false`.
-  expiresAt   DateTime?
+  expiresAt DateTime?
 
   // Audit — who created / last updated this entry. SetNull on user
   // delete so the lore survives admin churn (the entry's intrinsic
   // value doesn't depend on who wrote it).
   createdById String?
-  createdBy   User?            @relation("MaxLoreCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  createdBy   User?   @relation("MaxLoreCreator", fields: [createdById], references: [id], onDelete: SetNull)
   updatedById String?
-  updatedBy   User?            @relation("MaxLoreUpdater", fields: [updatedById], references: [id], onDelete: SetNull)
+  updatedBy   User?   @relation("MaxLoreUpdater", fields: [updatedById], references: [id], onDelete: SetNull)
 
-  createdAt   DateTime         @default(now())
-  updatedAt   DateTime         @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   // Fast paths for the cache loader (`isActive, priority DESC`)
   // and the admin list filter (`category, updatedAt DESC`).
@@ -1111,4 +1124,187 @@ enum MaxLoreCategory {
   PLATFORM_FEATURE
   // Catch-all for lore that doesn't fit the above buckets.
   GENERAL
+}
+
+// ──────────────────────────────────────────────────────────
+// PREDICTION MARKETS
+//
+// User- or admin-proposed markets with binary OR multi-outcome
+// resolution. Two-tier moderation: anyone can SUGGEST a market;
+// an admin (or, later, on-chain governance) APPROVES it before
+// trading opens. Markets can optionally trace back to the live
+// space where they were proposed. V1 starts as binary YES/NO
+// (enforced in the create route, not the schema) so the
+// PredictionOutcome table is ready when multi-outcome ships.
+// ──────────────────────────────────────────────────────────
+
+enum PredictionStatus {
+  SUGGESTED // user-proposed, awaiting moderation
+  REJECTED // moderation declined; kept for audit
+  OPEN // approved, trading is live
+  CLOSED // past closesAt, no new bets, awaiting resolution
+  RESOLVED // outcome decided, payouts settled
+  CANCELLED // pulled (resolution criteria broke, etc.) → refunds
+}
+
+enum PredictionCategory {
+  POLITICS
+  CRYPTO
+  SPORTS
+  ENTERTAINMENT
+  TECH
+  CULTURE
+  GENERAL
+}
+
+model PredictionMarket {
+  id String @id @default(cuid())
+
+  // URL-safe slug derived from `question` at create time. Used for
+  // /prediction-markets/<slug> deeplinks and share URLs. Indexed
+  // unique so collisions force the create route to append a short
+  // suffix. Slug stays stable across edits — never auto-regenerated.
+  slug String @unique
+
+  // Optional on-chain identifier. Populated when the market settles
+  // through the future Solana program (hex hash of the resolution
+  // condition). Nullable for v1 — we may settle off-chain into
+  // points-equivalents before the program ships.
+  conditionId String? @unique
+
+  // Short headline question shown on cue cards ("Will $DOGE2 hit
+  // $1B FDV by Friday?"). 200-char soft cap enforced in app code.
+  question String
+
+  // Long-form body — resolution criteria, context, sources. Nullable
+  // for user suggestions; required at approval time (enforced in the
+  // moderation route, not the schema).
+  description String?
+
+  // Cue-card image. Required at approval time but nullable so user
+  // suggestions can submit without one and admins can fill it in.
+  imageUrl String?
+
+  category PredictionCategory @default(GENERAL)
+  status   PredictionStatus   @default(SUGGESTED)
+
+  // Trading window. closesAt = no more bets; resolvesAt = expected
+  // resolution. They differ for markets where the event lands AFTER
+  // trading closes (e.g. election: bets close Mon midnight, results
+  // resolve Wed). resolvedAt is the actual settlement time.
+  closesAt   DateTime
+  resolvesAt DateTime
+  resolvedAt DateTime?
+
+  // Cached aggregates updated on every bet inside the bet route's
+  // transaction. Computed columns would be cleaner long-term.
+  volumeUsdc Decimal @default(0) @db.Decimal(20, 6)
+  betCount   Int     @default(0)
+
+  // Liquidity sitting in the market's pool — distinct from `volume`
+  // (total stake placed) because partial cash-outs / AMM reserves
+  // reduce liquidity without reducing historical volume. Surfaced
+  // on cue cards so users can gauge how much room there is to take
+  // size before slippage. Nullable until liquidity provisioning
+  // exists; the create route can leave it null for now.
+  liquidityUsdc Decimal? @db.Decimal(20, 6)
+
+  // Winning outcome — null until status = RESOLVED. SetNull on
+  // outcome delete because outcomes shouldn't be hard-deleted once
+  // bets reference them; this is a defensive backstop.
+  winningOutcomeId String?            @unique
+  winningOutcome   PredictionOutcome? @relation("WinningOutcome", fields: [winningOutcomeId], references: [id], onDelete: SetNull)
+
+  // Origin stream — set when a host proposes a market from a live
+  // room. Optional because markets can be created from the
+  // /prediction-markets page directly with no live-room context.
+  streamId String?
+  stream   Stream? @relation(fields: [streamId], references: [id], onDelete: SetNull)
+
+  // Authorship + moderation audit.
+  createdById    String
+  createdBy      User    @relation("PredictionMarketsCreated", fields: [createdById], references: [id], onDelete: Restrict)
+  resolverId     String?
+  resolver       User?   @relation("PredictionMarketsResolved", fields: [resolverId], references: [id], onDelete: SetNull)
+  rejectedReason String?
+
+  // Children
+  outcomes PredictionOutcome[] @relation("MarketOutcomes")
+  bets     PredictionBet[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Fast paths: feed query filters by status + category + sort by
+  // closesAt; pinned-from-stream lookups by streamId; user's own
+  // markets by createdById.
+  @@index([status, category, closesAt])
+  @@index([streamId])
+  @@index([createdById])
+}
+
+model PredictionOutcome {
+  id       String           @id @default(cuid())
+  marketId String
+  market   PredictionMarket @relation("MarketOutcomes", fields: [marketId], references: [id], onDelete: Cascade)
+
+  // Display label. Binary markets get exactly two: "Yes" / "No".
+  // Multi-outcome markets get one per option ("Team A", "Team B",
+  // "Draw") with `order` for stable rendering.
+  label String
+  order Int    @default(0)
+
+  // Current implied probability in [0, 1]. Updated by the bet
+  // route on every wager (v1: stake ratio; LMSR or CPMM later).
+  currentPrice Decimal @default(0.5) @db.Decimal(8, 6)
+  // Per-outcome stake total.
+  volumeUsdc   Decimal @default(0) @db.Decimal(20, 6)
+
+  bets        PredictionBet[]
+  // Back-reference for the optional WinningOutcome relation above.
+  // Prisma requires the inverse side to exist even if we never
+  // query through it.
+  wonByMarket PredictionMarket? @relation("WinningOutcome")
+
+  createdAt DateTime @default(now())
+
+  @@unique([marketId, order])
+  @@index([marketId])
+}
+
+enum PredictionBetStatus {
+  OPEN
+  WON
+  LOST
+  REFUNDED // market cancelled
+}
+
+model PredictionBet {
+  id        String            @id @default(cuid())
+  marketId  String
+  market    PredictionMarket  @relation(fields: [marketId], references: [id], onDelete: Cascade)
+  outcomeId String
+  outcome   PredictionOutcome @relation(fields: [outcomeId], references: [id], onDelete: Restrict)
+  userId    String
+  user      User              @relation("PredictionBets", fields: [userId], references: [id], onDelete: Restrict)
+
+  // Stake the user committed. `shares = stake / priceAtBet`, frozen
+  // at bet time so subsequent price drift doesn't change payout math.
+  stakeUsdc  Decimal @db.Decimal(20, 6)
+  priceAtBet Decimal @db.Decimal(8, 6)
+  shares     Decimal @db.Decimal(20, 6)
+
+  status     PredictionBetStatus @default(OPEN)
+  payoutUsdc Decimal?            @db.Decimal(20, 6)
+  settledAt  DateTime?
+
+  // On-chain settlement audit (USDC on Solana per the teaser copy).
+  // Nullable because v1 may settle off-chain before the Solana
+  // program ships.
+  txHash String? @unique
+
+  createdAt DateTime @default(now())
+
+  @@index([userId, status])
+  @@index([marketId, outcomeId])
 }
