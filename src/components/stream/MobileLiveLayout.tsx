@@ -1997,8 +1997,17 @@ export function MobileLiveLayout(props: MobileLiveLayoutProps) {
           the pinned post, and a "Request to Join Video" button so the
           main video surface can stay clean and full-screen.
           Hidden entirely in full-screen mode — full-screen is pure
-          video with only a Minimize button visible. */}
-      {!props.isFullScreen && (
+          video with only a Minimize button visible.
+          Also unmounted entirely while the shared MaxStageChatDrawer
+          is up (stage chat is a higher-priority bottom sheet that
+          fully owns the screen — the prior soft-close via
+          `setChatOpen(false)` left the ChatDrawer panel mounted and
+          in some cases the off-screen transform didn't fully hide it,
+          so we now drop the whole subtree from the DOM until the
+          stage chat closes). The peer-drawer useEffect above still
+          flips `chatOpen` to false so that when ChatDrawer remounts
+          after the stage chat closes, it reads as closed. */}
+      {!props.isFullScreen && !props.stageChatOpen && (
       <ChatDrawer
         open={chatOpen}
         onClose={() => {
