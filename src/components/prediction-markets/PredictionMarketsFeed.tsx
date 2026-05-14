@@ -15,9 +15,11 @@
 // add infinite scroll / per-category endpoints, the tab change
 // will swap to a server-driven refetch.
 //
-// The "+" button is intentionally a no-op for now: the suggestion
-// form lands in a separate build. Wired as `disabled` so it reads
-// as "coming soon" instead of broken.
+// The "+" button opens <SuggestMarketDrawer />. Submissions create
+// a new PredictionMarket in status=SUGGESTED that an admin moderates
+// before it appears in the public feed — so a successful submit
+// here does NOT need to push the new market into the local feed
+// state. We just close the drawer and let the user keep browsing.
 
 import { useMemo, useState } from "react";
 import { Plus, TrendingUp } from "lucide-react";
@@ -25,6 +27,7 @@ import {
   PredictionMarketCard,
   type PredictionMarketCardData,
 } from "./PredictionMarketCard";
+import { SuggestMarketDrawer } from "./SuggestMarketDrawer";
 import { cn } from "@/lib/utils";
 
 type TabId =
@@ -64,6 +67,7 @@ export function PredictionMarketsFeed({
   markets: PredictionMarketCardData[];
 }) {
   const [active, setActive] = useState<TabId>("all");
+  const [suggestOpen, setSuggestOpen] = useState(false);
 
   const filtered = useMemo(() => {
     const tab = TABS.find((t) => t.id === active) ?? TABS[0];
@@ -111,13 +115,10 @@ export function PredictionMarketsFeed({
 
         <button
           type="button"
-          // Suggestion form is a separate build. Leaving the button
-          // visible-but-inert so the affordance is in place; the
-          // disabled state reads as "coming soon" without an alert.
-          disabled
-          aria-label="Suggest a new market (coming soon)"
-          title="Suggest a new market — coming soon"
-          className="shrink-0 h-9 w-9 rounded-full inline-flex items-center justify-center bg-green-500/15 border border-green-500/40 text-green-300 disabled:opacity-60 disabled:cursor-not-allowed transition"
+          onClick={() => setSuggestOpen(true)}
+          aria-label="Suggest a new market"
+          title="Suggest a new market"
+          className="shrink-0 h-9 w-9 rounded-full inline-flex items-center justify-center bg-green-500/15 border border-green-500/40 text-green-300 hover:bg-green-500/25 transition"
         >
           <Plus size={16} />
         </button>
@@ -126,18 +127,32 @@ export function PredictionMarketsFeed({
       {/* Snap-scrolling feed */}
       <div className="flex-1 min-h-0 overflow-y-auto snap-y snap-mandatory">
         {filtered.length === 0 ? (
-          <EmptyState hasAnyMarkets={markets.length > 0} />
+          <EmptyState
+            hasAnyMarkets={markets.length > 0}
+            onSuggest={() => setSuggestOpen(true)}
+          />
         ) : (
           filtered.map((m) => (
             <PredictionMarketCard key={m.id} market={m} />
           ))
         )}
       </div>
+
+      <SuggestMarketDrawer
+        open={suggestOpen}
+        onClose={() => setSuggestOpen(false)}
+      />
     </div>
   );
 }
 
-function EmptyState({ hasAnyMarkets }: { hasAnyMarkets: boolean }) {
+function EmptyState({
+  hasAnyMarkets,
+  onSuggest,
+}: {
+  hasAnyMarkets: boolean;
+  onSuggest: () => void;
+}) {
   return (
     <div className="h-full flex items-center justify-center px-8">
       <div className="max-w-sm text-center space-y-3">
@@ -151,9 +166,17 @@ function EmptyState({ hasAnyMarkets }: { hasAnyMarkets: boolean }) {
         </h3>
         <p className="text-sm text-ink-300">
           {hasAnyMarkets
-            ? "Try a different tab — or tap the + to suggest a market for this category."
-            : "Tap the + in the top right to suggest one. Once an admin approves it, it'll show up in this feed."}
+            ? "Try a different tab — or suggest a market for this category."
+            : "Be the first to suggest one. Once an admin approves it, it'll show up in this feed."}
         </p>
+        <button
+          type="button"
+          onClick={onSuggest}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-bold bg-green-500/15 border border-green-500/40 text-green-200 hover:bg-green-500/25 transition"
+        >
+          <Plus size={13} />
+          Suggest a market
+        </button>
       </div>
     </div>
   );
