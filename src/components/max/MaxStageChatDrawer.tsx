@@ -716,7 +716,7 @@ export function MaxStageChatDrawer({
           onPointerUp={onDragEnd}
           onPointerCancel={onDragEnd}
         >
-          <div className="flex items-center justify-center pt-[5px] pb-1">
+          <div className="flex items-center justify-center pt-0 pb-[3px]">
             <div className="h-1 w-10 rounded-full bg-ink-600" />
           </div>
         </div>
@@ -727,7 +727,7 @@ export function MaxStageChatDrawer({
             handlers) so users can grab the orb / title area to
             dismiss as well; the action buttons are siblings of
             the swipe zone so taps on them never start a drag. */}
-        <div className="shrink-0 flex items-center gap-2 px-3 pt-1 pb-[5px] border-b border-green-500/25">
+        <div className="shrink-0 flex items-center gap-2 px-3 pt-1 pb-[9px] border-b border-green-500/25">
           <div
             className="flex-1 min-w-0 flex items-center gap-2 select-none cursor-grab active:cursor-grabbing touch-none"
             onPointerDown={onDragStart}
