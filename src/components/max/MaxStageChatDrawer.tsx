@@ -716,14 +716,7 @@ export function MaxStageChatDrawer({
           onPointerUp={onDragEnd}
           onPointerCancel={onDragEnd}
         >
-          {/* Drag-handle pill — visual affordance that the panel
-              can be swiped down to dismiss. Top padding cut to
-              zero so the pill sits hard against the drawer's
-              rounded top edge (saves ~5px of dead chrome above
-              the header). The swipe-zone's parent div still
-              extends the actual pointer target generously, so
-              mobile users can grab the area without precision. */}
-          <div className="flex items-center justify-center pt-0 pb-1">
+          <div className="flex items-center justify-center pt-[5px] pb-1">
             <div className="h-1 w-10 rounded-full bg-ink-600" />
           </div>
         </div>
@@ -733,24 +726,8 @@ export function MaxStageChatDrawer({
             is a continuation of the swipe zone (same pointer
             handlers) so users can grab the orb / title area to
             dismiss as well; the action buttons are siblings of
-            the swipe zone so taps on them never start a drag.
-            `pt-1 pb-2.5` — asymmetric vertical padding adds the
-            extra 5px below the mic button so the action cluster
-            doesn't sit tight against the divider. The tighter
-            top continues to play well with the zero-padding
-            drag-handle pill above; net header height holds at
-            roughly its prior value but the visual weight is
-            rebalanced downward.
-            `bg-ink-800` (#0A0A0A — one notch up from pure
-            black in the ink scale) is the minimal, safe way to
-            make the header read as distinct chrome against the
-            pitch-black message body. It's solid (no
-            transparency), one shade lighter than the panel's
-            `bg-black` body, and stays inside the panel's
-            rounded corners cleanly without needing
-            overflow-hidden or wrapper-level rounded classes —
-            both of which broke layout in a prior attempt. */}
-        <div className="shrink-0 flex items-center gap-2 px-3 pt-1 pb-2.5 bg-ink-800 border-b border-green-500/25">
+            the swipe zone so taps on them never start a drag. */}
+        <div className="shrink-0 flex items-center gap-2 px-3 pt-1 pb-[5px] border-b border-green-500/25">
           <div
             className="flex-1 min-w-0 flex items-center gap-2 select-none cursor-grab active:cursor-grabbing touch-none"
             onPointerDown={onDragStart}
@@ -1160,19 +1137,9 @@ export function MaxStageChatDrawer({
             not here, because hosts often want to dictate without
             the keyboard popping up. Enter sends; Shift-Enter
             inserts a newline (Input is single-line so this just
-            documents intent).
-            `pb-[15px]` lifts the input + send button 15px above
-            the drawer's bottom edge. When the drawer is portalled
-            inside the desktop live-room modal frame (which has
-            `rounded-3xl overflow-hidden`), the modal's rounded
-            bottom corner clips a sliver off any pixels at the
-            very bottom — without this padding the send button
-            and input would visually crop into the corner curve.
-            The drawer's bg + border still extend to `bottom-0`
-            of the frame, so there's no gap behind it — only
-            the composer's interactive content sits up 15px. */}
+            documents intent). */}
         <form
-          className="shrink-0 flex items-center gap-2 px-2 pt-2 pb-[15px] border-t border-white/10"
+          className="shrink-0 flex items-center gap-2 px-2 py-2 border-t border-white/10"
           onSubmit={(e) => {
             e.preventDefault();
             void handleSend();
