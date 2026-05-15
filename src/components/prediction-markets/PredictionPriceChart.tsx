@@ -60,6 +60,16 @@ interface ChartResponse {
   series: ChartSeries[];
 }
 
+export interface ActivityMarker {
+  betId: string;
+  createdAt: string;
+  username: string;
+  avatarUrl: string | null;
+  priceAtBet: string;
+  stakeUsdc: string;
+  side: "YES" | "NO";
+}
+
 export interface PredictionPriceChartProps {
   slug: string;
   /** Outcomes from the consuming card, used to draw a flat
@@ -69,11 +79,16 @@ export interface PredictionPriceChartProps {
     label: string;
     currentPrice: string;
   }>;
+  /** Floating PFP + stake markers at each bet's (timestamp,
+   *  priceAtBet). Capped to top-N by stake when rendered so a
+   *  busy market doesn't crowd the chart into noise. */
+  activity?: ActivityMarker[];
 }
 
 export function PredictionPriceChart({
   slug,
   fallbackOutcomes,
+  activity = [],
 }: PredictionPriceChartProps) {
   const [timeframe, setTimeframe] = useState<Timeframe>("1D");
   const [data, setData] = useState<ChartResponse | null>(null);
@@ -136,6 +151,7 @@ export function PredictionPriceChart({
         loading={loading}
         series={data?.series ?? []}
         fallbackOutcomes={fallbackOutcomes}
+        activity={activity}
       />
 
       {/* Legend — outcome label + color swatch + current price.
@@ -172,10 +188,12 @@ function ChartCanvas({
   loading,
   series,
   fallbackOutcomes,
+  activity,
 }: {
   loading: boolean;
   series: ChartSeries[];
   fallbackOutcomes: PredictionPriceChartProps["fallbackOutcomes"];
+  activity: ActivityMarker[];
 }) {
   // Derive the effective set of (color, line points) to draw.
   // When series is empty (no snapshots in window), fall back to a
@@ -323,6 +341,78 @@ function ChartCanvas({
           </g>
         );
       })}
+
+      {/* Activity markers — floating PFP + stake at each bet's
+          (timestamp, priceAtBet). Cap to top-N by stake so a busy
+          market doesn't crowd the chart. Renders inside the SVG
+          as <image> + <text> so positioning + scaling stay in
+          sync with the rest of the chart's coordinate system. */}
+      {activity
+        .filter((m) => Number(m.stakeUsdc) > 0)
+        .sort((a, b) => Number(b.stakeUsdc) - Number(a.stakeUsdc))
+        .slice(0, 5)
+        .map((m) => {
+          const x = projectX(m.createdAt);
+          const y = projectY(m.priceAtBet);
+          const stake = Number(m.stakeUsdc);
+          const stakeLabel =
+            stake >= 1000 ? `+$${(stake / 1000).toFixed(1)}K` : `+$${stake.toFixed(0)}`;
+          const sideColor = m.side === "YES" ? "#22c55e" : "#f87171";
+          // First-letter monogram for the avatar disc. We deliberately
+          // skip rendering the real avatarUrl image here because SVG
+          // clip-circle on a raster image at 9px is fiddly cross-
+          // browser AND the user only needs to identify "someone bet
+          // here" at this scale — the comments stream below has the
+          // full avatars with the usernames. The disc + side-color
+          // ring + monogram reads clearly at this size.
+          const monogram = (m.username[0] ?? "?").toUpperCase();
+          return (
+            <g key={m.betId}>
+              {/* Avatar circle — side-colored ring around a dark disc */}
+              <circle
+                cx={x}
+                cy={y}
+                r={5}
+                fill="#0f172a"
+                stroke={sideColor}
+                strokeWidth={1.5}
+              />
+              <text
+                x={x}
+                y={y + 2}
+                fontSize={6}
+                fontWeight={700}
+                fill="white"
+                textAnchor="middle"
+                fontFamily="system-ui, sans-serif"
+              >
+                {monogram}
+              </text>
+              {/* Stake pill above the avatar */}
+              <rect
+                x={x - 14}
+                y={y - 14}
+                width={28}
+                height={8}
+                rx={2}
+                fill="rgba(0,0,0,0.85)"
+                stroke={sideColor}
+                strokeWidth={0.5}
+              />
+              <text
+                x={x}
+                y={y - 8}
+                fontSize={6}
+                fontWeight={700}
+                fill={sideColor}
+                textAnchor="middle"
+                fontFamily="system-ui, sans-serif"
+              >
+                {stakeLabel}
+              </text>
+            </g>
+          );
+        })}
     </svg>
   );
 }

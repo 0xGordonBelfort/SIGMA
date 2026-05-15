@@ -39,7 +39,12 @@ import {
   PredictionBuyForm,
   type BuyFormSuccessPayload,
 } from "./PredictionBuyForm";
-import { PredictionPriceChart } from "./PredictionPriceChart";
+import {
+  PredictionPriceChart,
+  type ActivityMarker,
+} from "./PredictionPriceChart";
+import { PredictionActivityStream } from "./PredictionActivityStream";
+import { PredictionNewsFeed } from "./PredictionNewsFeed";
 
 export interface PredictionPageRightRailProps {
   /** Currently focused market — drives DETAIL mode. Null = DEFAULT mode. */
@@ -206,6 +211,12 @@ function DetailModeContent({
     `/api/prediction-markets/${market.slug}/traders`
   );
 
+  // Activity items are owned here so the chart + activity stream
+  // share one source. The stream component fetches on mount and
+  // polls every 20s; it passes the latest items up via onItems
+  // so the chart overlay re-renders with the latest markers.
+  const [activity, setActivity] = useState<ActivityMarker[]>([]);
+
   return (
     <div className="p-4 space-y-4">
       <header className="space-y-2.5">
@@ -236,6 +247,7 @@ function DetailModeContent({
       <PredictionPriceChart
         slug={market.slug}
         fallbackOutcomes={localOutcomes}
+        activity={activity}
       />
 
       <InlineTrade
@@ -262,6 +274,15 @@ function DetailModeContent({
         }}
       />
 
+      {/* News feed — binary markets only. Multi-outcome / sports /
+          crypto-micro have their own type-specific signal blocks
+          that land in slice 2E. */}
+      {localOutcomes.length === 2 && (
+        <Section title="News" icon={null}>
+          <PredictionNewsFeed category={market.category} />
+        </Section>
+      )}
+
       <Section title="Top traders" icon={<Users size={12} />}>
         {loading ? (
           <LeaderboardSkeleton />
@@ -285,6 +306,28 @@ function DetailModeContent({
             )}
           </>
         )}
+      </Section>
+
+      <Section title="Activity" icon={null}>
+        <PredictionActivityStream
+          slug={market.slug}
+          onItems={(items) => {
+            // Map activity items into the chart-marker shape and
+            // hoist into local state so the chart overlay updates
+            // in sync with the comments stream below.
+            setActivity(
+              items.map((i) => ({
+                betId: i.betId,
+                createdAt: i.createdAt,
+                username: i.user.username,
+                avatarUrl: i.user.avatarUrl,
+                priceAtBet: i.priceAtBet,
+                stakeUsdc: i.stakeUsdc,
+                side: i.side,
+              }))
+            );
+          }}
+        />
       </Section>
     </div>
   );
