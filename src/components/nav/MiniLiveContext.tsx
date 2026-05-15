@@ -18,7 +18,13 @@
 // the space. The design-review version just renders mock chat +
 // audience tiles; no real audio.
 
-import { createContext, useContext, useState, useCallback } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useMemo,
+  useState,
+} from "react";
 
 interface MiniLiveContextValue {
   /** Right-rail mini player target (Profile, For You, etc.). */
@@ -52,18 +58,25 @@ export function MiniLiveProvider({
   const setModalSpaceId = useCallback((id: string | null) => {
     setModalSpaceIdState(id);
   }, []);
-  return (
-    <Ctx.Provider
-      value={{
-        activeSpaceId,
-        setActiveSpaceId,
-        modalSpaceId,
-        setModalSpaceId,
-      }}
-    >
-      {children}
-    </Ctx.Provider>
+  // Memoize the context value so consumers don't re-render every
+  // time MiniLiveProvider's parent (AppShell) re-renders. AppShell
+  // re-runs on every navigation (usePathname), compose-modal
+  // toggle, and mobile-drawer toggle — without this memo, the
+  // un-stable value object was triggering full re-renders of every
+  // useMiniLive consumer (DesktopLiveRoomModal, MiniLivePlayer,
+  // RightSidebar, every Live Space card), which is what was making
+  // sidebar navigation feel sluggish. Setters are already useCallback-
+  // stable so the dependency array only needs the two state slices.
+  const value = useMemo(
+    () => ({
+      activeSpaceId,
+      setActiveSpaceId,
+      modalSpaceId,
+      setModalSpaceId,
+    }),
+    [activeSpaceId, setActiveSpaceId, modalSpaceId, setModalSpaceId]
   );
+  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 
 export function useMiniLive() {
