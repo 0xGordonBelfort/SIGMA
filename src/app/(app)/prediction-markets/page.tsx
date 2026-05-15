@@ -16,6 +16,8 @@
 import { prisma } from "@/lib/prisma";
 import { PredictionMarketsPageLayout } from "@/components/prediction-markets/PredictionMarketsPageLayout";
 import type { LivePredictionCardData } from "@/components/prediction-markets/LivePredictionCard";
+import { getCurrentUser } from "@/lib/auth";
+import { isAdminUser } from "@/lib/admin";
 import type {
   PredictionMarket,
   PredictionOutcome,
@@ -34,6 +36,8 @@ type MarketWithOutcomes = PredictionMarket & {
 };
 
 export default async function PredictionMarketsPage() {
+  const me = await getCurrentUser();
+  const isAdmin = isAdminUser(me);
   let markets: LivePredictionCardData[] = [];
   try {
     const rows = (await prisma.predictionMarket.findMany({
@@ -58,7 +62,9 @@ export default async function PredictionMarketsPage() {
     );
   }
 
-  return <PredictionMarketsPageLayout markets={markets} />;
+  return (
+    <PredictionMarketsPageLayout markets={markets} isAdmin={isAdmin} />
+  );
 }
 
 function toCardData(m: MarketWithOutcomes): LivePredictionCardData {

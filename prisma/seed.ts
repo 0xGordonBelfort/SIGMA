@@ -28,6 +28,50 @@ async function main() {
   );
 
   await seedPredictionMarkets(maxAI.id);
+  await seedSimulatedTraders();
+}
+
+/**
+ * Seeds a handful of low-key simulated user rows. Used by the
+ * /api/sim/prediction-bet endpoint as the betting identities for
+ * the simulator. Names sound human enough that the activity stream
+ * + leaderboard look populated during design review without real
+ * users on the platform.
+ *
+ * isSystemAI is left FALSE so these users don't trip the Max AI
+ * orb-avatar branch elsewhere — they're plain user rows with
+ * recognizable usernames and no avatars. Once real users sign up
+ * they'll out-rank the sim accounts on volume anyway.
+ *
+ * Idempotent: upsert by username.
+ */
+async function seedSimulatedTraders(): Promise<void> {
+  const sims = [
+    { username: "nightshade", displayName: "Nightshade" },
+    { username: "stormrider", displayName: "Storm Rider" },
+    { username: "calypsa", displayName: "Calypsa" },
+    { username: "voltage", displayName: "Voltage" },
+    { username: "junipr", displayName: "Junipr" },
+    { username: "rookwave", displayName: "Rook Wave" },
+    { username: "marina_q", displayName: "Marina Q" },
+  ];
+  for (const s of sims) {
+    await prisma.user.upsert({
+      where: { username: s.username },
+      // Sim accounts need an email (User.email is unique-non-null);
+      // the @sim.local TLD is reserved-style so it can't collide
+      // with a real signup.
+      create: {
+        username: s.username,
+        displayName: s.displayName,
+        email: `${s.username}@sim.local`,
+      },
+      update: {
+        displayName: s.displayName,
+      },
+    });
+  }
+  console.log(`[seed] simulated traders OK: ${sims.length} users`);
 }
 
 /**

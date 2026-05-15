@@ -32,12 +32,18 @@ import {
 } from "./LivePredictionCard";
 import { PredictionPageRightRail } from "./PredictionPageRightRail";
 import { SuggestMarketDrawer } from "./SuggestMarketDrawer";
+import { PredictionSimulator } from "./PredictionSimulator";
 import { cn } from "@/lib/utils";
 
 export function PredictionMarketsPageLayout({
   markets,
+  isAdmin = false,
 }: {
   markets: LivePredictionCardData[];
+  /** Admin gate for the floating PredictionSimulator. Server-side
+   *  derived from isAdminUser(getCurrentUser()); the sim endpoint
+   *  itself also gates server-side so this is purely visual. */
+  isAdmin?: boolean;
 }) {
   // Selected-market state. First card wins by default so users see
   // a real DETAIL right rail on page load, not the bare DEFAULT
@@ -145,6 +151,7 @@ export function PredictionMarketsPageLayout({
         open={suggestOpen}
         onClose={() => setSuggestOpen(false)}
       />
+      {isAdmin && <PredictionSimulator />}
     </>
   );
 }
