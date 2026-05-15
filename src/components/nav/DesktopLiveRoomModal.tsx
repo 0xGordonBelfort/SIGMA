@@ -15,7 +15,7 @@
 //   bottom-0` resolve relative to the FRAME, not the viewport.
 //   No changes needed to MobileLiveLayout itself.
 
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
 // Type-only imports — these are erased at compile time so they
 // don't pull MobileLiveLayout's runtime bundle into this file.
@@ -102,8 +102,35 @@ function findLiveSpace(id: string): LiveSpaceCardData | undefined {
   );
 }
 
-export function DesktopLiveRoomModal() {
+// Outer gate — does ONLY the context read + early return.
+// Memoized so AppShell re-renders that don't touch MiniLiveContext
+// (compose toggle, drawer toggle, etc.) skip this component entirely.
+// When modalSpaceId is null nothing below mounts, so the ~10 hooks
+// inside DesktopLiveRoomModalInner are never run on an idle session.
+function DesktopLiveRoomModalGate() {
   const { modalSpaceId, setModalSpaceId } = useMiniLive();
+  if (!modalSpaceId) return null;
+  return (
+    <DesktopLiveRoomModalInner
+      modalSpaceId={modalSpaceId}
+      setModalSpaceId={setModalSpaceId}
+    />
+  );
+}
+
+export const DesktopLiveRoomModal = memo(DesktopLiveRoomModalGate);
+
+// Inner — runs ONLY when there's a space to render. All the heavy
+// hooks (useRef, useEffect for Esc + scroll-lock, useState chunks
+// further down, useMemo prop-builders) live here so they only
+// execute while the modal is actually visible.
+function DesktopLiveRoomModalInner({
+  modalSpaceId,
+  setModalSpaceId,
+}: {
+  modalSpaceId: string;
+  setModalSpaceId: (id: string | null) => void;
+}) {
   // Ref to the phone-frame element. We hand it to PortalRootProvider
   // so MobileLiveLayout's chat drawer (and any other overlay that
   // uses `usePortalRoot`) renders INSIDE the frame instead of
@@ -111,9 +138,9 @@ export function DesktopLiveRoomModal() {
   const frameRef = useRef<HTMLDivElement | null>(null);
 
   // Esc to close + body scroll lock — same affordances the mobile
-  // drawer uses while open.
+  // drawer uses while open. modalSpaceId is guaranteed non-null
+  // here (the Gate above wouldn't have mounted us otherwise).
   useEffect(() => {
-    if (!modalSpaceId) return;
     function onKey(e: KeyboardEvent) {
       if (e.key === "Escape") {
         setModalSpaceId(null);
@@ -126,9 +153,8 @@ export function DesktopLiveRoomModal() {
       window.removeEventListener("keydown", onKey);
       document.body.style.overflow = prev;
     };
-  }, [modalSpaceId, setModalSpaceId]);
+  }, [setModalSpaceId]);
 
-  if (!modalSpaceId) return null;
   const space = findLiveSpace(modalSpaceId);
   if (!space) return null;
 
