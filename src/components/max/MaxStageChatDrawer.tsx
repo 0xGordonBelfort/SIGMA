@@ -671,19 +671,23 @@ export function MaxStageChatDrawer({
             ? `${MINIMIZED_HEIGHT_VH}vh`
             : `${DEFAULT_HEIGHT_VH}vh`,
           paddingBottom: "env(safe-area-inset-bottom)",
-          // Three transform states stack together:
-          //   1. closed → translateY(100%)
-          //   2. open + dragging → translateY(dragOffsetY)
-          //   3. open + idle    → translateY(0)
-          // Transitions are SUPPRESSED while dragging so the
-          // panel tracks the finger 1:1; otherwise we ease back
-          // (snap-back) or out (close) at 300ms.
-          transform: open
-            ? `translateY(${dragOffsetY}px)`
-            : "translateY(100%)",
+          // Open animation is a slow opacity fade (2500ms) — the
+          // previous instant translateY snap read as jarring. The
+          // panel sits at its final position (translateY of the
+          // drag offset, 0 when not dragging) regardless of state;
+          // visibility is gated entirely by `opacity` + the
+          // `pointerEvents` interlock below so an invisible panel
+          // can't receive taps. Close is kept at 300ms so dismiss
+          // still feels snappy. Transform still transitions at
+          // 300ms so the drag snap-back is smooth.
+          opacity: open ? 1 : 0,
+          pointerEvents: open ? "auto" : "none",
+          transform: `translateY(${open ? dragOffsetY : 0}px)`,
           transition: dragging
             ? "none"
-            : "transform 300ms ease-out, height 300ms ease-out",
+            : open
+              ? "opacity 2500ms ease-out, transform 300ms ease-out, height 300ms ease-out"
+              : "opacity 300ms ease-out, transform 300ms ease-out, height 300ms ease-out",
           boxShadow:
             "0 -12px 32px rgba(0, 0, 0, 0.55), 0 0 18px rgba(74, 222, 128, 0.22), inset 0 0 14px rgba(74, 222, 128, 0.06)",
           touchAction: "pan-y",
