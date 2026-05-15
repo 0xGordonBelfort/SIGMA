@@ -9,26 +9,36 @@
 //   • DETAIL (a card is selected) — that market's chart, leaderboard,
 //     and trade interface above; same crypto micro panel below.
 //
-// Slice 1 status: layout shell + the SOL/BTC crypto toggle UI are
-// real; leaderboard rows and chart are placeholders pending the
-// follow-up slices that wire snapshot history and trader aggregations.
-// Buy YES / Buy NO open the existing PredictionBetModal so real bets
-// land today even before the inline trade form ships.
+// Slice 2B status:
+//   - Trader leaderboard now reads from real API routes:
+//       /api/prediction-markets/traders/top         (DEFAULT mode)
+//       /api/prediction-markets/[slug]/traders      (DETAIL mode)
+//   - Buy YES / Buy NO buttons now open <PredictionBuyForm /> INLINE
+//     in the right rail (replacing the buttons until Cancel or
+//     successful bet). No modal hop for the page surface.
+//
+// Still placeholder (lands in slices 2C–2F):
+//   - Multi-line chart with snapshot history (placeholder SVG today)
+//   - Crypto micro markets (Up/Down disabled until price-feed worker)
+//   - News feed below trade (binary markets only)
+//   - Activity overlay (PFP markers on chart at bet timestamps)
 
 import { useEffect, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
+  ChevronLeft,
   ChevronRight,
+  Loader2,
   TrendingUp,
   Users,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import {
-  PredictionBetModal,
-  type BetSuccessPayload,
-} from "./PredictionBetModal";
 import type { LivePredictionCardData } from "./LivePredictionCard";
+import {
+  PredictionBuyForm,
+  type BuyFormSuccessPayload,
+} from "./PredictionBuyForm";
 
 export interface PredictionPageRightRailProps {
   /** Currently focused market — drives DETAIL mode. Null = DEFAULT mode. */
@@ -43,7 +53,6 @@ export function PredictionPageRightRail({
 }: PredictionPageRightRailProps) {
   return (
     <div className="h-full flex flex-col gap-3">
-      {/* Top half — swaps based on mode */}
       <div className="flex-1 min-h-0 overflow-y-auto rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm">
         {selectedMarket ? (
           <DetailModeContent
@@ -54,9 +63,6 @@ export function PredictionPageRightRail({
           <DefaultModeContent />
         )}
       </div>
-
-      {/* Bottom — always visible, both modes. 5-min crypto micro
-          predictions with SOL/BTC toggle. */}
       <div className="shrink-0 rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm">
         <CryptoMicroPanel />
       </div>
@@ -64,9 +70,74 @@ export function PredictionPageRightRail({
   );
 }
 
+/* ── Trader data hooks ───────────────────────────────────────── */
+
+interface TraderRow {
+  userId: string;
+  username: string;
+  displayName: string | null;
+  avatarUrl: string | null;
+  side: "YES" | "NO";
+  stakeUsdc: string;
+  pnlUsdc: string;
+  pnlPct: number;
+  betCount: number;
+  marketCount?: number;
+}
+
+interface UseTradersState {
+  traders: TraderRow[];
+  loading: boolean;
+  error: string | null;
+}
+
+function useTraders(url: string | null): UseTradersState {
+  const [state, setState] = useState<UseTradersState>({
+    traders: [],
+    loading: true,
+    error: null,
+  });
+  useEffect(() => {
+    if (!url) return;
+    let cancelled = false;
+    setState((s) => ({ ...s, loading: true, error: null }));
+    (async () => {
+      try {
+        const res = await fetch(url, { cache: "no-store" });
+        if (!res.ok) throw new Error(`Status ${res.status}`);
+        const data = (await res.json()) as {
+          ok?: boolean;
+          traders?: TraderRow[];
+        };
+        if (cancelled) return;
+        setState({
+          traders: data.traders ?? [],
+          loading: false,
+          error: null,
+        });
+      } catch (err) {
+        if (cancelled) return;
+        setState({
+          traders: [],
+          loading: false,
+          error: err instanceof Error ? err.message : "Fetch failed",
+        });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [url]);
+  return state;
+}
+
 /* ── DEFAULT mode — platform-wide stats + leaderboard ─────────── */
 
 function DefaultModeContent() {
+  const { traders, loading, error } = useTraders(
+    "/api/prediction-markets/traders/top"
+  );
+
   return (
     <div className="p-4 space-y-4">
       <header className="space-y-1">
@@ -79,20 +150,31 @@ function DefaultModeContent() {
       </header>
 
       <div className="space-y-1">
-        {PLACEHOLDER_TOP_TRADERS.map((t, i) => (
-          <TraderRow key={t.username} rank={i + 1} {...t} />
-        ))}
+        {loading ? (
+          <LeaderboardSkeleton />
+        ) : traders.length === 0 ? (
+          <p className="text-[12px] text-ink-400 px-2 py-3 text-center">
+            {error
+              ? "Couldn't load traders right now."
+              : "No bets placed yet. Be the first."}
+          </p>
+        ) : (
+          traders.slice(0, 5).map((t, i) => (
+            <TraderRowComponent key={t.userId} rank={i + 1} trader={t} />
+          ))
+        )}
       </div>
 
       <Section title="Volume — last 24h" icon={<TrendingUp size={12} />}>
-        <Stat label="All markets" value="$58.4K" />
-        <Stat label="Politics" value="$24.3K" delta="+18%" />
-        <Stat label="Crypto" value="$11.2K" delta="+6%" />
+        <Stat label="All markets" value={`$${aggregate24h(traders)}`} />
+        <Stat label="Active traders" value={`${traders.length}`} />
       </Section>
 
       <Section title="Most active" icon={<Users size={12} />}>
-        <Stat label="Open markets" value="4" />
-        <Stat label="Bets placed (24h)" value="207" />
+        <Stat
+          label="Bets placed (all open)"
+          value={`${traders.reduce((s, t) => s + t.betCount, 0)}`}
+        />
       </Section>
     </div>
   );
@@ -107,9 +189,21 @@ function DetailModeContent({
   market: LivePredictionCardData;
   onClearSelection: () => void;
 }) {
-  const [yes, no] = market.outcomes;
+  // Local overrides so the displayed prices refresh from the bet
+  // route's response without a refetch. Reset when the market id
+  // changes (parent swapped the selected card).
+  const [localOutcomes, setLocalOutcomes] = useState(market.outcomes);
+  useEffect(() => {
+    setLocalOutcomes(market.outcomes);
+  }, [market.id, market.outcomes]);
+
+  const [yes, no] = localOutcomes;
   const yesPct = pricePct(yes?.currentPrice);
   const noPct = pricePct(no?.currentPrice);
+
+  const { traders, loading } = useTraders(
+    `/api/prediction-markets/${market.slug}/traders`
+  );
 
   return (
     <div className="p-4 space-y-4">
@@ -132,89 +226,148 @@ function DetailModeContent({
         <h2 className="text-[16px] font-extrabold text-white leading-snug">
           {market.question}
         </h2>
-        {/* Big percentage display — the leading side gets the
-            jumbo number + directional arrow. Reads at a glance
-            even from across the room, matches the Polymarket-style
-            "where's this market" headline density. */}
         <BigLeadDisplay yesPct={yesPct} noPct={noPct} />
         <div className="text-[11px] text-ink-400 tabular-nums">
           {formatUsdc(market.volumeUsdc)} volume
         </div>
       </header>
 
-      {/* Chart placeholder — slice 2 wires the snapshot model + real
-          multi-line chart with timeframe pills + trader filter. */}
       <ChartPlaceholder market={market} />
 
-      {/* Inline trade buttons — slice 2 extracts a shared
-          <PredictionBuyForm /> for inline trade. For now we open the
-          existing modal which already handles the full flow. */}
-      <TradeButtonsThroughModal market={market} />
+      <InlineTrade
+        marketId={market.id}
+        outcomes={localOutcomes}
+        onSuccess={(result) => {
+          // Refresh displayed prices from the server's response so
+          // the BigLeadDisplay + button labels update immediately
+          // without a refetch.
+          setLocalOutcomes(
+            localOutcomes.map((o) => {
+              const updated = result.market.outcomes.find(
+                (u) => u.id === o.id
+              );
+              return updated
+                ? {
+                    id: updated.id,
+                    label: updated.label,
+                    currentPrice: updated.currentPrice,
+                  }
+                : o;
+            })
+          );
+        }}
+      />
 
-      {/* Per-market leaderboard placeholder — slice 2 wires the real
-          /api/prediction-markets/[slug]/traders query. */}
       <Section title="Top traders" icon={<Users size={12} />}>
-        {PLACEHOLDER_MARKET_TRADERS.map((t, i) => (
-          <TraderRow key={t.username} rank={i + 1} {...t} />
-        ))}
-        <button
-          type="button"
-          className="w-full mt-1 px-2 py-1.5 rounded-md text-[11px] text-ink-300 hover:text-white hover:bg-ink-800 transition inline-flex items-center justify-center gap-1"
-        >
-          See all traders
-          <ChevronRight size={11} />
-        </button>
+        {loading ? (
+          <LeaderboardSkeleton />
+        ) : traders.length === 0 ? (
+          <p className="text-[12px] text-ink-400 px-2 py-3 text-center">
+            No bets on this market yet.
+          </p>
+        ) : (
+          <>
+            {traders.slice(0, 5).map((t, i) => (
+              <TraderRowComponent key={t.userId} rank={i + 1} trader={t} />
+            ))}
+            {traders.length > 5 && (
+              <button
+                type="button"
+                className="w-full mt-1 px-2 py-1.5 rounded-md text-[11px] text-ink-300 hover:text-white hover:bg-ink-800 transition inline-flex items-center justify-center gap-1"
+              >
+                See all {traders.length} traders
+                <ChevronRight size={11} />
+              </button>
+            )}
+          </>
+        )}
       </Section>
     </div>
   );
 }
 
-/** Inline trade buttons that open the existing PredictionBetModal —
- *  same path the cue card uses. Slice 2 replaces this with an inline
- *  PredictionBuyForm that lives in the right rail. */
-function TradeButtonsThroughModal({
-  market,
+/* ── Inline trade — Buy YES / Buy NO buttons swap for the form ─ */
+
+function InlineTrade({
+  marketId,
+  outcomes,
+  onSuccess,
 }: {
-  market: LivePredictionCardData;
+  marketId: string;
+  outcomes: LivePredictionCardData["outcomes"];
+  onSuccess: (result: BuyFormSuccessPayload) => void;
 }) {
-  const [betOutcomeId, setBetOutcomeId] = useState<string | null>(null);
-  const openOutcome = betOutcomeId
-    ? market.outcomes.find((o) => o.id === betOutcomeId)
+  const [activeOutcomeId, setActiveOutcomeId] = useState<string | null>(null);
+  const activeOutcome = activeOutcomeId
+    ? outcomes.find((o) => o.id === activeOutcomeId) ?? null
     : null;
 
+  const [successBanner, setSuccessBanner] = useState<{
+    side: string;
+    stake: number;
+  } | null>(null);
+
+  // Form open — render it in place of the buttons until cancel
+  // or success.
+  if (activeOutcome) {
+    return (
+      <div className="rounded-xl border border-ink-700 bg-ink-950/60 p-3 space-y-3">
+        <div className="flex items-center justify-between">
+          <span className="text-[11px] uppercase font-extrabold tracking-wider text-ink-300">
+            Place bet
+          </span>
+          <button
+            type="button"
+            onClick={() => setActiveOutcomeId(null)}
+            className="inline-flex items-center gap-1 text-[11px] text-ink-400 hover:text-white transition"
+          >
+            <ChevronLeft size={11} />
+            Cancel
+          </button>
+        </div>
+        <PredictionBuyForm
+          marketId={marketId}
+          outcome={activeOutcome}
+          compact
+          onSuccess={(result) => {
+            onSuccess(result);
+            setSuccessBanner({
+              side: activeOutcome.label,
+              stake: result.stakeUsdc,
+            });
+            setActiveOutcomeId(null);
+            setTimeout(() => setSuccessBanner(null), 2400);
+          }}
+        />
+      </div>
+    );
+  }
+
   return (
-    <>
+    <div className="space-y-2">
       <div className="grid grid-cols-2 gap-2">
         <button
           type="button"
-          onClick={() => market.outcomes[0] && setBetOutcomeId(market.outcomes[0].id)}
+          onClick={() => outcomes[0] && setActiveOutcomeId(outcomes[0].id)}
           className="h-11 rounded-xl bg-green-700 hover:bg-green-500 text-white text-[13px] font-extrabold uppercase tracking-wider transition shadow-inner"
         >
           Buy YES
         </button>
         <button
           type="button"
-          onClick={() => market.outcomes[1] && setBetOutcomeId(market.outcomes[1].id)}
+          onClick={() => outcomes[1] && setActiveOutcomeId(outcomes[1].id)}
           className="h-11 rounded-xl bg-red-700 hover:bg-red-500 text-white text-[13px] font-extrabold uppercase tracking-wider transition shadow-inner"
         >
           Buy NO
         </button>
       </div>
-      {openOutcome && (
-        <PredictionBetModal
-          open={!!betOutcomeId}
-          marketId={market.id}
-          question={market.question}
-          outcome={openOutcome}
-          onClose={() => setBetOutcomeId(null)}
-          onSuccess={(_result: BetSuccessPayload) => {
-            // Slice 2: refresh the right rail's displayed prices
-            // from the response. For now we rely on a follow-up
-            // load to update — same as the modal-only path today.
-          }}
-        />
+      {successBanner && (
+        <div className="rounded-lg border border-green-500/45 bg-green-500/15 px-2.5 py-1.5 text-[11px] text-green-200 text-center font-bold">
+          Bet placed — ${successBanner.stake.toLocaleString()} on{" "}
+          {successBanner.side}
+        </div>
       )}
-    </>
+    </div>
   );
 }
 
@@ -244,9 +397,7 @@ function CryptoMicroPanel() {
                 onClick={() => setAsset(a)}
                 className={cn(
                   "px-2.5 py-1 rounded text-[10px] font-extrabold uppercase tracking-wider transition",
-                  selected
-                    ? "bg-white text-black"
-                    : "text-ink-300 hover:text-white"
+                  selected ? "bg-white text-black" : "text-ink-300 hover:text-white"
                 )}
               >
                 {a}
@@ -256,9 +407,6 @@ function CryptoMicroPanel() {
         </div>
       </div>
 
-      {/* Placeholder card — slice 4 wires real Pyth/Coinbase price
-          feed + CryptoMicroMarket model + auto-resolve. UI shape is
-          final so consumers can review the affordance. */}
       <div className="rounded-xl border border-ink-700 bg-ink-950/60 p-3 space-y-2">
         <div className="flex items-center justify-between">
           <span className="text-[11px] uppercase tracking-wider font-bold text-ink-300">
@@ -280,7 +428,7 @@ function CryptoMicroPanel() {
           <button
             type="button"
             disabled
-            className="h-9 rounded-lg bg-green-500/20 border border-green-500/45 text-green-100 text-[12px] font-extrabold uppercase tracking-wider opacity-60 cursor-not-allowed"
+            className="h-9 rounded-lg bg-green-700 text-white text-[12px] font-extrabold uppercase tracking-wider opacity-60 cursor-not-allowed"
             title="Crypto micro markets — coming soon"
           >
             Up
@@ -288,7 +436,7 @@ function CryptoMicroPanel() {
           <button
             type="button"
             disabled
-            className="h-9 rounded-lg bg-red-500/20 border border-red-500/45 text-red-100 text-[12px] font-extrabold uppercase tracking-wider opacity-60 cursor-not-allowed"
+            className="h-9 rounded-lg bg-red-700 text-white text-[12px] font-extrabold uppercase tracking-wider opacity-60 cursor-not-allowed"
             title="Crypto micro markets — coming soon"
           >
             Down
@@ -316,9 +464,7 @@ function ChartPlaceholder({ market }: { market: LivePredictionCardData }) {
               disabled
               className={cn(
                 "px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums opacity-60 cursor-not-allowed",
-                i === 2
-                  ? "bg-white/10 text-white"
-                  : "text-ink-400"
+                i === 2 ? "bg-white/10 text-white" : "text-ink-400"
               )}
             >
               {tf}
@@ -326,11 +472,11 @@ function ChartPlaceholder({ market }: { market: LivePredictionCardData }) {
           ))}
         </div>
       </div>
-      {/* Stub — real multi-line chart with snapshot history ships
-          in slice 2. We render a static dual-line SVG so the visual
-          shape lands today and the data wire-up is a swap, not a
-          redesign. */}
-      <svg viewBox="0 0 200 80" className="w-full h-20 opacity-70" aria-label={`${market.question} chart placeholder`}>
+      <svg
+        viewBox="0 0 200 80"
+        className="w-full h-20 opacity-70"
+        aria-label={`${market.question} chart placeholder`}
+      >
         <path
           d="M 0 50 L 25 45 L 50 48 L 75 40 L 100 35 L 125 38 L 150 32 L 175 30 L 200 28"
           fill="none"
@@ -404,69 +550,68 @@ function Stat({
   );
 }
 
-interface PlaceholderTrader {
-  username: string;
-  side: "YES" | "NO";
-  volume: string;
-  pnlPct: string;
+function LeaderboardSkeleton() {
+  return (
+    <div className="flex items-center justify-center py-4 text-ink-400">
+      <Loader2 size={14} className="animate-spin" />
+    </div>
+  );
 }
 
-function TraderRow({
+function TraderRowComponent({
   rank,
-  username,
-  side,
-  volume,
-  pnlPct,
-}: { rank: number } & PlaceholderTrader) {
-  const negative = pnlPct.startsWith("-");
+  trader,
+}: {
+  rank: number;
+  trader: TraderRow;
+}) {
+  const negative = trader.pnlPct < 0;
+  const sign = trader.pnlPct >= 0 ? "+" : "";
   return (
     <div className="flex items-center gap-2 px-2 py-1.5 rounded-md hover:bg-white/5 transition cursor-pointer">
       <span className="text-[10px] text-ink-500 tabular-nums w-3">{rank}</span>
       <span className="flex-1 min-w-0 truncate text-[12px] font-bold text-white">
-        @{username}
+        @{trader.username}
       </span>
       <span
         className={cn(
           "text-[9px] uppercase font-extrabold tracking-wider px-1 py-0.5 rounded",
-          side === "YES"
+          trader.side === "YES"
             ? "bg-green-500/20 text-green-300"
             : "bg-red-500/20 text-red-300"
         )}
       >
-        {side}
+        {trader.side}
       </span>
       <span className="text-[11px] font-bold text-white tabular-nums">
-        {volume}
+        {formatUsdc(trader.stakeUsdc)}
       </span>
       <span
         className={cn(
-          "text-[10px] font-bold tabular-nums w-9 text-right",
+          "text-[10px] font-bold tabular-nums w-10 text-right",
           negative ? "text-red-300" : "text-green-300"
         )}
       >
-        {pnlPct}
+        {sign}{trader.pnlPct.toFixed(0)}%
       </span>
     </div>
   );
 }
 
-/* ── Placeholders — replaced by real queries in slice 2 ───────── */
+/* ── Misc helpers ─────────────────────────────────────────────── */
 
-const PLACEHOLDER_TOP_TRADERS: PlaceholderTrader[] = [
-  { username: "cameron", side: "YES", volume: "$202K", pnlPct: "-8%" },
-  { username: "ruby", side: "NO", volume: "$94K", pnlPct: "+14%" },
-  { username: "junodelta", side: "YES", volume: "$42K", pnlPct: "-2%" },
-  { username: "ariascout", side: "NO", volume: "$19K", pnlPct: "+6%" },
-  { username: "kirawave", side: "YES", volume: "$9K", pnlPct: "-1%" },
-];
-
-const PLACEHOLDER_MARKET_TRADERS: PlaceholderTrader[] = [
-  { username: "cameron", side: "YES", volume: "$24K", pnlPct: "-3%" },
-  { username: "ruby", side: "NO", volume: "$11K", pnlPct: "+7%" },
-  { username: "ariascout", side: "YES", volume: "$5K", pnlPct: "+1%" },
-];
-
-/* ── Tiny formatters (copy of LivePredictionCard's helpers) ───── */
+function aggregate24h(traders: TraderRow[]): string {
+  // Rough proxy until the bet route emits 24h-bucketed metrics —
+  // sum the platform-wide stake totals returned by the top-traders
+  // endpoint. Reasonable enough for the DEFAULT-mode stats block.
+  const total = traders.reduce(
+    (sum, t) => sum + Number(t.stakeUsdc),
+    0
+  );
+  if (total >= 1_000_000) return `${(total / 1_000_000).toFixed(1)}M`;
+  if (total >= 1_000) return `${(total / 1_000).toFixed(1)}K`;
+  return total.toFixed(0);
+}
 
 function pricePct(price?: string): number {
   if (!price) return 0;
@@ -496,11 +641,6 @@ function formatCategory(c: string): string {
 
 /* ── Detail-mode polish components ───────────────────────────── */
 
-/** Big jumbo percentage with a directional arrow for whichever side
- *  is leading. Tied to YES/NO above 50% — the LEADING side gets the
- *  large display; the other side reads as a small secondary line so
- *  the user instantly knows "where this market thinks it's going."
- *  Polymarket-density treatment in Sigma's green palette. */
 function BigLeadDisplay({
   yesPct,
   noPct,
@@ -513,9 +653,7 @@ function BigLeadDisplay({
   const trailPct = yesLeading ? noPct : yesPct;
   const leadLabel = yesLeading ? "YES" : "NO";
   const trailLabel = yesLeading ? "NO" : "YES";
-  const toneClass = yesLeading
-    ? "text-green-300"
-    : "text-red-300";
+  const toneClass = yesLeading ? "text-green-300" : "text-red-300";
   const shadowColor = yesLeading
     ? "0 0 16px rgba(74, 222, 128, 0.45)"
     : "0 0 16px rgba(248, 113, 113, 0.45)";
@@ -552,9 +690,6 @@ function BigLeadDisplay({
   );
 }
 
-/** Same live-pulse semantics as the cue card's LivePulseDot, but
- *  styled for the right-rail header context (inline tag rather than
- *  floating badge over an image). */
 function DetailLivePulseDot({ closesAt }: { closesAt: string }) {
   const [isLive, setIsLive] = useState(
     () => new Date(closesAt).getTime() > Date.now()

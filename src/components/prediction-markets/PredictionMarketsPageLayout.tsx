@@ -24,12 +24,14 @@
 // trade sheet lands in a follow-up slice.
 
 import { useEffect, useState } from "react";
+import { Plus } from "lucide-react";
 import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext";
 import {
   LivePredictionCard,
   type LivePredictionCardData,
 } from "./LivePredictionCard";
 import { PredictionPageRightRail } from "./PredictionPageRightRail";
+import { SuggestMarketDrawer } from "./SuggestMarketDrawer";
 import { cn } from "@/lib/utils";
 
 export function PredictionMarketsPageLayout({
@@ -44,6 +46,9 @@ export function PredictionMarketsPageLayout({
   const [selectedId, setSelectedId] = useState<string | null>(
     markets[0]?.id ?? null
   );
+  // Suggest market drawer — same component that ships in the old
+  // feed, just re-mounted in this layout's chrome.
+  const [suggestOpen, setSuggestOpen] = useState(false);
   const selectedMarket =
     markets.find((m) => m.id === selectedId) ?? null;
 
@@ -71,12 +76,27 @@ export function PredictionMarketsPageLayout({
 
   if (markets.length === 0) {
     return (
-      <div className="py-20 text-center space-y-2">
-        <p className="text-base font-bold text-white">No open markets yet</p>
-        <p className="text-sm text-ink-300">
-          Suggested markets appear here once an admin approves them.
-        </p>
-      </div>
+      <>
+        <PageChrome onSuggest={() => setSuggestOpen(true)} />
+        <div className="py-20 text-center space-y-3">
+          <p className="text-base font-bold text-white">No open markets yet</p>
+          <p className="text-sm text-ink-300">
+            Suggested markets appear here once an admin approves them.
+          </p>
+          <button
+            type="button"
+            onClick={() => setSuggestOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-bold bg-green-500/15 border border-green-500/40 text-green-200 hover:bg-green-500/25 transition"
+          >
+            <Plus size={13} />
+            Suggest a market
+          </button>
+        </div>
+        <SuggestMarketDrawer
+          open={suggestOpen}
+          onClose={() => setSuggestOpen(false)}
+        />
+      </>
     );
   }
 
@@ -87,7 +107,9 @@ export function PredictionMarketsPageLayout({
     // snap-mandatory here (unlike the live-room drawer) because the
     // page is meant to be browsed top-to-bottom; the drawer is the
     // one-card-at-a-time surface.
-    <div className="py-3 space-y-3">
+    <>
+      <PageChrome onSuggest={() => setSuggestOpen(true)} />
+      <div className="py-3 space-y-3">
       {markets.map((m) => {
         const selected = m.id === selectedId;
         return (
@@ -118,6 +140,34 @@ export function PredictionMarketsPageLayout({
           </button>
         );
       })}
+      </div>
+      <SuggestMarketDrawer
+        open={suggestOpen}
+        onClose={() => setSuggestOpen(false)}
+      />
+    </>
+  );
+}
+
+/** Top chrome for the page — title + Suggest Market button. Sticks
+ *  to the top of main as the user scrolls so the affordance to
+ *  suggest a new market stays reachable. Kept thin so it doesn't
+ *  steal vertical space from the cue-card stack. */
+function PageChrome({ onSuggest }: { onSuggest: () => void }) {
+  return (
+    <div className="sticky top-0 z-10 -mx-4 px-4 py-2 bg-black/85 backdrop-blur-sm border-b border-ink-700/60 flex items-center justify-between">
+      <h1 className="text-[15px] font-extrabold text-white tracking-tight">
+        Prediction Markets
+      </h1>
+      <button
+        type="button"
+        onClick={onSuggest}
+        aria-label="Suggest a new market"
+        title="Suggest a new market"
+        className="h-8 w-8 rounded-full inline-flex items-center justify-center bg-green-500/15 border border-green-500/40 text-green-300 hover:bg-green-500/25 transition"
+      >
+        <Plus size={14} />
+      </button>
     </div>
   );
 }
