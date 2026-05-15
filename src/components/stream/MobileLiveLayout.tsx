@@ -7941,19 +7941,29 @@ function FixedTitleRow({
           >
             {truncateLiveTitleInline(title)}
           </h1>
-          {/* Stage-voice mic — host's one-tap voice path to Max
-              without opening any drawer. Renders only when
-              Co-Pilot is enabled AND the local user is a stage
-              member AND the browser supports SpeechRecognition.
-              Tap to start dictating; tap again to stop. Final
-              transcripts POST to /api/streams/{id}/max-stage-chat
-              and Max replies via realtime broadcast. The button
-              glows Sigma-green when listening so the host (and
-              everyone watching the title row) sees the mic is
-              live. Squeezed in between the title and the 3-dot
-              menu — `shrink-0` so it never gets compressed by a
-              long title; the title above already has `flex-1
-              min-w-0` so the truncation happens there. */}
+          {/* Stage-voice mic — host's HOLD-to-talk walkie-talkie
+              path to Max without opening any drawer. Renders only
+              when Co-Pilot is enabled AND the local user is a
+              stage member AND the browser supports
+              SpeechRecognition.
+              Press and HOLD to dictate; the moment the user
+              releases, the engine stops and the final transcript
+              POSTs to /api/streams/{id}/max-stage-chat (Max
+              replies via realtime broadcast). The mic INSIDE the
+              MaxStageChatDrawer keeps its tap-toggle behavior;
+              this title-bar mic is the push-and-release variant.
+              The button glows Sigma-BLUE when listening (distinct
+              from the in-drawer green to signal "walkie-talkie
+              mode is active"). Squeezed in between the title and
+              the 3-dot menu — `shrink-0` so it never gets
+              compressed by a long title.
+              setPointerCapture on pointerdown is what makes
+              hold-to-talk robust on touch: even if the user
+              slides their finger off the button mid-press, the
+              pointerup still fires on this element and we cleanly
+              stop the engine. onPointerCancel + onPointerLeave
+              are belt-and-braces for browsers that lose the
+              capture (e.g., a system gesture interrupting). */}
           {/* Visible in BOTH audio and video modes — the mic gives
               every stage member (host / co-host / speaker) a quick
               voice path to Max without opening the drawer.
@@ -7967,29 +7977,50 @@ function FixedTitleRow({
             stageVoice.supported && (
               <button
                 type="button"
-                onClick={() => stageVoice.toggle()}
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  try {
+                    (e.currentTarget as Element).setPointerCapture(
+                      e.pointerId
+                    );
+                  } catch {
+                    /* capture is best-effort */
+                  }
+                  stageVoice.start();
+                }}
+                onPointerUp={() => stageVoice.stop()}
+                onPointerCancel={() => stageVoice.stop()}
+                onPointerLeave={() => {
+                  // Defensive: if capture was lost AND the engine
+                  // is still listening, force-stop. With capture
+                  // working, pointerleave won't normally fire
+                  // mid-hold, so this is a fallback for the rare
+                  // capture-failure path.
+                  if (stageVoice.listening) stageVoice.stop();
+                }}
+                onContextMenu={(e) => e.preventDefault()}
                 aria-pressed={stageVoice.listening}
                 aria-label={
                   stageVoice.listening
-                    ? "Stop talking to Max"
-                    : "Talk to Max"
+                    ? "Release to send to Max"
+                    : "Hold to talk to Max"
                 }
                 title={
                   stageVoice.listening
-                    ? "Listening — tap to stop"
-                    : "Talk to Max"
+                    ? "Listening — release to send"
+                    : "Hold to talk to Max"
                 }
                 className={cn(
-                  "shrink-0 h-9 w-9 rounded-full inline-flex items-center justify-center border-2 transition",
+                  "shrink-0 h-9 w-9 rounded-full inline-flex items-center justify-center border-2 transition select-none touch-none",
                   stageVoice.listening
-                    ? "bg-green-500/20 border-green-400 text-green-300"
+                    ? "bg-blue-500/25 border-blue-400 text-blue-200"
                     : "bg-ink-900/80 border-white/15 text-white/85 hover:text-white"
                 )}
                 style={
                   stageVoice.listening
                     ? {
                         boxShadow:
-                          "0 0 12px rgba(74, 222, 128, 0.75), 0 0 24px rgba(74, 222, 128, 0.45)",
+                          "0 0 12px rgba(59, 130, 246, 0.75), 0 0 24px rgba(59, 130, 246, 0.45)",
                       }
                     : undefined
                 }
