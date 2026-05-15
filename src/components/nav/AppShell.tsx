@@ -13,6 +13,10 @@ import { MobileTopBar } from "./MobileTopBar";
 import { MobileNavDrawer } from "./MobileNavDrawer";
 import { NavDrawerProvider } from "./NavDrawerContext";
 import { MiniLiveProvider } from "./MiniLiveContext";
+import {
+  RightRailOverrideProvider,
+  useRightRailOverride,
+} from "./RightRailOverrideContext";
 import { DesktopLiveRoomModal } from "./DesktopLiveRoomModal";
 import { ComposeFab } from "./ComposeFab";
 import { CreatePostModal } from "@/components/post/CreatePostModal";
@@ -109,6 +113,7 @@ export function AppShell({
     <QuoteComposeProvider value={quoteCtx}>
       <NavDrawerProvider value={{ openDrawer: () => setDrawerOpen(true) }}>
       <MiniLiveProvider>
+      <RightRailOverrideProvider>
       <div className="min-h-screen flex justify-center">
         {/* ── LEFT SIDEBAR — desktop only (lg+) ─────────────────────
             Mirrors the mobile drawer's three-section structure:
@@ -150,8 +155,12 @@ export function AppShell({
             rooms / top clips) that adapts based on the current
             pathname. Only shows from xl breakpoint up so smaller
             laptops with the left sidebar still get a comfortable
-            main column width. */}
-        <RightSidebar currentUsername={username} />
+            main column width.
+            Pages can take over this slot via useRightRailOverride()
+            (e.g. /prediction-markets's dynamic trade + stats rail).
+            When no override is registered, falls back to the standard
+            <RightSidebar />. */}
+        <RightRailSlot username={username} />
 
         <BottomMobileNav username={username} onCompose={openCompose} />
 
@@ -196,8 +205,18 @@ export function AppShell({
             existing /streams/[id] full-page experience. */}
         <DesktopLiveRoomModal />
       </div>
+      </RightRailOverrideProvider>
       </MiniLiveProvider>
       </NavDrawerProvider>
     </QuoteComposeProvider>
   );
+}
+
+/** Reads the optional right-rail override from context and renders it
+ *  in place of the default <RightSidebar />. Kept as a thin inner
+ *  component so the hook call sits inside RightRailOverrideProvider. */
+function RightRailSlot({ username }: { username?: string }) {
+  const { rightRail } = useRightRailOverride();
+  if (rightRail) return <>{rightRail}</>;
+  return <RightSidebar currentUsername={username} />;
 }

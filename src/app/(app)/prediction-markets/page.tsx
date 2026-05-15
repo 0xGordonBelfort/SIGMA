@@ -1,10 +1,8 @@
-// /prediction-markets — server entry for the cue-card feed.
-//
-// V1 query: every OPEN market, ordered "most active first"
-// (volume DESC, betCount DESC, recency DESC), capped at
-// FEED_PAGE_SIZE rows. The client wrapper filters by category tab
-// over the loaded set; infinite scroll + per-category endpoints
-// land in a follow-up.
+// /prediction-markets — server entry for the prediction-markets
+// page. Loads the OPEN market set and hands it off to the
+// PredictionMarketsPageLayout client component, which owns the
+// 3-column UX (LeftSidebar from AppShell | middle cue-card stack |
+// right rail registered via the AppShell override context).
 //
 // `dynamic = "force-dynamic"` matches the feed page — these rows
 // change on every bet, so the page should never be statically
@@ -12,13 +10,12 @@
 //
 // Decimal handling: Prisma Decimal values serialize awkwardly
 // across the server -> client component boundary. We stringify
-// each `Decimal` here (its `.toString()` canonical form) so the
-// client can parse on render without pulling Prisma's Decimal
-// class into the browser bundle.
+// each `Decimal` here so the client can parse on render without
+// pulling Prisma's Decimal class into the browser bundle.
 
 import { prisma } from "@/lib/prisma";
-import { PredictionMarketsFeed } from "@/components/prediction-markets/PredictionMarketsFeed";
-import type { PredictionMarketCardData } from "@/components/prediction-markets/PredictionMarketCard";
+import { PredictionMarketsPageLayout } from "@/components/prediction-markets/PredictionMarketsPageLayout";
+import type { LivePredictionCardData } from "@/components/prediction-markets/LivePredictionCard";
 import type {
   PredictionMarket,
   PredictionOutcome,
@@ -37,7 +34,7 @@ type MarketWithOutcomes = PredictionMarket & {
 };
 
 export default async function PredictionMarketsPage() {
-  let markets: PredictionMarketCardData[] = [];
+  let markets: LivePredictionCardData[] = [];
   try {
     const rows = (await prisma.predictionMarket.findMany({
       where: { status: "OPEN" },
@@ -61,10 +58,10 @@ export default async function PredictionMarketsPage() {
     );
   }
 
-  return <PredictionMarketsFeed markets={markets} />;
+  return <PredictionMarketsPageLayout markets={markets} />;
 }
 
-function toCardData(m: MarketWithOutcomes): PredictionMarketCardData {
+function toCardData(m: MarketWithOutcomes): LivePredictionCardData {
   return {
     id: m.id,
     slug: m.slug,

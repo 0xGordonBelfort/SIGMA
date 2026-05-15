@@ -1,0 +1,119 @@
+"use client";
+
+// PredictionMarketsPageLayout — top-level client component for the
+// /prediction-markets page. Owns:
+//
+//   • Selected-market state. Defaults to the first market in the
+//     feed; clicking another card swaps it.
+//   • Middle-column rendering of the vertical parallax stack of cue
+//     cards (SAME <LivePredictionCard /> used in the live-room
+//     drawer — pixel-identical, gesture-overridden).
+//   • Registration of the right-rail content via useRightRailOverride
+//     so AppShell's default <RightSidebar /> is replaced with the
+//     dynamic trade + stats rail while this page is mounted.
+//
+// On lg+ the standard AppShell layout already gives us:
+//   [LeftSidebar 256px] [main flex-1 max-w-[640px]] [Right (override)]
+//
+// The middle column rendered HERE lives inside main. Right rail is
+// portalled through the override context to AppShell's right slot.
+//
+// Mobile: AppShell's right slot is xl+ only, so on phones the right
+// rail simply doesn't render. The middle column takes the full width
+// of main with snap-scrolling parallax. A bottom-anchored sticky
+// trade sheet lands in a follow-up slice.
+
+import { useEffect, useState } from "react";
+import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext";
+import {
+  LivePredictionCard,
+  type LivePredictionCardData,
+} from "./LivePredictionCard";
+import { PredictionPageRightRail } from "./PredictionPageRightRail";
+import { cn } from "@/lib/utils";
+
+export function PredictionMarketsPageLayout({
+  markets,
+}: {
+  markets: LivePredictionCardData[];
+}) {
+  // Selected-market state. First card wins by default so users see
+  // a real DETAIL right rail on page load, not the bare DEFAULT
+  // state (which they'd reach by clicking "Clear" — useful but not
+  // the intended landing experience).
+  const [selectedId, setSelectedId] = useState<string | null>(
+    markets[0]?.id ?? null
+  );
+  const selectedMarket =
+    markets.find((m) => m.id === selectedId) ?? null;
+
+  // Register the right-rail content with AppShell's override context.
+  // Re-registers whenever selectedId or markets change so the rail
+  // always reflects current state. Clears on unmount so navigating
+  // away restores the default <RightSidebar />.
+  const { setRightRail } = useRightRailOverride();
+  useEffect(() => {
+    setRightRail(
+      <div
+        // Mirror the standard RightSidebar's slot dimensions + position
+        // so the override lands in the same place. AppShell renders
+        // the right-rail slot above xl breakpoint only.
+        className="hidden xl:flex shrink-0 w-[360px] sticky top-0 h-screen p-4 pl-2"
+      >
+        <PredictionPageRightRail
+          selectedMarket={selectedMarket}
+          onClearSelection={() => setSelectedId(null)}
+        />
+      </div>
+    );
+    return () => setRightRail(null);
+  }, [setRightRail, selectedMarket]);
+
+  if (markets.length === 0) {
+    return (
+      <div className="py-20 text-center space-y-2">
+        <p className="text-base font-bold text-white">No open markets yet</p>
+        <p className="text-sm text-ink-300">
+          Suggested markets appear here once an admin approves them.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    // Middle column — lives inside AppShell's <main> (max-w-[640px]).
+    // Each card sits in its own vertically-stacked container so the
+    // parallax scroll feels weighty without snapping. We DON'T use
+    // snap-mandatory here (unlike the live-room drawer) because the
+    // page is meant to be browsed top-to-bottom; the drawer is the
+    // one-card-at-a-time surface.
+    <div className="py-3 space-y-3">
+      {markets.map((m) => {
+        const selected = m.id === selectedId;
+        return (
+          <button
+            key={m.id}
+            type="button"
+            onClick={() => setSelectedId(m.id)}
+            className={cn(
+              // Banner-tall card target. Aspect roughly 16:10 — same
+              // proportion as the cue card's hero image.
+              "w-full block rounded-2xl overflow-hidden transition",
+              "h-[420px]",
+              selected
+                ? "ring-2 ring-amber-400/70 ring-offset-2 ring-offset-black"
+                : "ring-1 ring-transparent hover:ring-white/15"
+            )}
+          >
+            {/* The card itself is the same component the drawer uses
+                — no fork. We pass an empty onPin so the in-card
+                tap-to-pin gesture is suppressed (no live room to
+                pin to from here), and the wrapper's onClick handles
+                selection instead. */}
+            <LivePredictionCard market={m} pinned={selected} />
+          </button>
+        );
+      })}
+    </div>
+  );
+}
