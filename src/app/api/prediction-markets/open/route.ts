@@ -43,13 +43,17 @@ export async function GET() {
       question: m.question,
       imageUrl: m.imageUrl,
       category: m.category,
+      marketType: m.marketType,
       closesAt: m.closesAt.toISOString(),
       volumeUsdc: m.volumeUsdc.toString(),
       liquidityUsdc: m.liquidityUsdc ? m.liquidityUsdc.toString() : null,
-      outcomes: m.outcomes.slice(0, 2).map((o) => ({
+      outcomes: m.outcomes.map((o) => ({
         id: o.id,
         label: o.label,
         currentPrice: o.currentPrice.toString(),
+        sportsTeamName: o.sportsTeamName,
+        sportsTeamLogoUrl: o.sportsTeamLogoUrl,
+        sportsTeamColorHex: o.sportsTeamColorHex,
       })),
     }));
 

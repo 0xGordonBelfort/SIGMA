@@ -28,11 +28,22 @@ import {
   type BetSuccessOutcome,
 } from "./PredictionBetModal";
 
+export type LiveMarketType =
+  | "BINARY"
+  | "MULTI_OUTCOME"
+  | "CRYPTO_MICRO"
+  | "SPORTS";
+
 export interface LivePredictionCardOutcome {
   id: string;
   label: string;
   /** Decimal serialized as a string (0..1). */
   currentPrice: string;
+  /** Sports-only — null for everything else. Populated by the
+   *  server's toCardData mapper for SPORTS markets. */
+  sportsTeamName?: string | null;
+  sportsTeamLogoUrl?: string | null;
+  sportsTeamColorHex?: string | null;
 }
 
 export interface LivePredictionCardData {
@@ -41,10 +52,17 @@ export interface LivePredictionCardData {
   question: string;
   imageUrl: string | null;
   category: string;
+  /** Layout discriminator — see PredictionMarketType in
+   *  prisma/schema.prisma. The card switches its outcomes block
+   *  based on this value. */
+  marketType: LiveMarketType;
   closesAt: string;
   volumeUsdc: string;
   liquidityUsdc: string | null;
-  /** First two = Yes/No for binary v1. */
+  /** For BINARY: exactly two outcomes (Yes, No).
+   *  For MULTI_OUTCOME: N outcomes sorted by order.
+   *  For SPORTS: exactly two outcomes, each with sports* fields.
+   *  For CRYPTO_MICRO: exactly two (Up, Down). */
   outcomes: LivePredictionCardOutcome[];
 }
 
@@ -271,18 +289,36 @@ export function LivePredictionCard({
           {market.question}
         </h3>
 
-        <div className="grid grid-cols-2 gap-2">
-          <OutcomeChip
-            label={yes?.label ?? "Yes"}
-            pct={yesPct}
-            tone="yes"
+        {/* Outcome block — dispatched on marketType. Each variant
+            keeps the same outer shape (gap-3 stack) so the rest
+            of the card chrome (question above + stats below)
+            stays consistent across types. */}
+        {market.marketType === "MULTI_OUTCOME" ? (
+          <MultiOutcomeBlock outcomes={effectiveOutcomes} />
+        ) : market.marketType === "SPORTS" ? (
+          <SportsOutcomesBlock
+            outcomes={effectiveOutcomes}
+            onBet={(o) => setBetOutcomeId(o.id)}
           />
-          <OutcomeChip
-            label={no?.label ?? "No"}
-            pct={noPct}
-            tone="no"
-          />
-        </div>
+        ) : market.marketType === "CRYPTO_MICRO" ? (
+          <CryptoMicroBlock outcomes={effectiveOutcomes} />
+        ) : (
+          // BINARY (default) — Yes/No chips + Bet Yes / Bet No
+          <>
+            <div className="grid grid-cols-2 gap-2">
+              <OutcomeChip
+                label={yes?.label ?? "Yes"}
+                pct={yesPct}
+                tone="yes"
+              />
+              <OutcomeChip
+                label={no?.label ?? "No"}
+                pct={noPct}
+                tone="no"
+              />
+            </div>
+          </>
+        )}
 
         <div className="flex items-center justify-between text-[11px] text-white/80 tabular-nums">
           <span>
@@ -312,26 +348,31 @@ export function LivePredictionCard({
           </div>
         )}
 
-        {/* Action buttons — stopPropagation so a tap on Bet does
-            NOT also trigger the card's tap-to-pin handler. */}
-        <div className="grid grid-cols-2 gap-2">
-          <BetButton
-            tone="yes"
-            label={`Bet Yes ${yesPct}%`}
-            onClick={(e) => {
-              e.stopPropagation();
-              if (yes?.id) setBetOutcomeId(yes.id);
-            }}
-          />
-          <BetButton
-            tone="no"
-            label={`Bet No ${noPct}%`}
-            onClick={(e) => {
-              e.stopPropagation();
-              if (no?.id) setBetOutcomeId(no.id);
-            }}
-          />
-        </div>
+        {/* Bet buttons — BINARY only. Other types either route to
+            the right rail / detail (MULTI_OUTCOME) or have their
+            own inline UI (SPORTS handles trade per-team via
+            SportsOutcomesBlock above; CRYPTO_MICRO is disabled
+            until slice 2F). */}
+        {market.marketType === "BINARY" && (
+          <div className="grid grid-cols-2 gap-2">
+            <BetButton
+              tone="yes"
+              label={`Bet Yes ${yesPct}%`}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (yes?.id) setBetOutcomeId(yes.id);
+              }}
+            />
+            <BetButton
+              tone="no"
+              label={`Bet No ${noPct}%`}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (no?.id) setBetOutcomeId(no.id);
+              }}
+            />
+          </div>
+        )}
       </div>
 
       {/* Bet modal — portalled to document.body so it escapes the
@@ -389,6 +430,153 @@ function OutcomeChip({
       <span className="mt-1 text-[10px] uppercase tracking-wider text-white/90 font-bold">
         {label}
       </span>
+    </div>
+  );
+}
+
+/** Vertical outcome list for MULTI_OUTCOME markets. Each row:
+ *  small color swatch (matching the chart's per-outcome line color)
+ *  + label + horizontal share bar + big percent on the right.
+ *  Polymarket-reference: this is the Eurovision-style vertical
+ *  list. No inline bet buttons — multi-outcome trade happens in
+ *  the right rail or detail modal where there's room. */
+function MultiOutcomeBlock({
+  outcomes,
+}: {
+  outcomes: LivePredictionCardOutcome[];
+}) {
+  const palette = ["#22c55e", "#f87171", "#fbbf24", "#a78bfa", "#22d3ee", "#f472b6"];
+  const sorted = [...outcomes].sort(
+    (a, b) => Number(b.currentPrice) - Number(a.currentPrice)
+  );
+  return (
+    <div className="space-y-1.5">
+      {sorted.slice(0, 5).map((o, i) => {
+        const pct = pricePct(o.currentPrice);
+        return (
+          <div key={o.id} className="flex items-center gap-2">
+            <span
+              className="inline-block h-1.5 w-3 rounded-sm shrink-0"
+              style={{ backgroundColor: palette[i % palette.length] }}
+            />
+            <span className="flex-1 min-w-0 truncate text-[12px] font-bold text-white">
+              {o.label}
+            </span>
+            <div className="w-16 h-1.5 rounded-full bg-white/10 overflow-hidden shrink-0">
+              <div
+                className="h-full"
+                style={{
+                  width: `${pct}%`,
+                  backgroundColor: palette[i % palette.length],
+                }}
+              />
+            </div>
+            <span className="text-[12px] font-bold text-white tabular-nums w-8 text-right">
+              {pct}%
+            </span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Two team-styled buttons for SPORTS markets. Uses the outcome's
+ *  sportsTeamColorHex (when present) to tint the button + ring;
+ *  falls back to neutral red/blue when missing. Each button is
+ *  the trade trigger for that team — same modal path as BINARY. */
+function SportsOutcomesBlock({
+  outcomes,
+  onBet,
+}: {
+  outcomes: LivePredictionCardOutcome[];
+  onBet: (outcome: LivePredictionCardOutcome) => void;
+}) {
+  return (
+    <div className="grid grid-cols-2 gap-2">
+      {outcomes.slice(0, 2).map((o) => {
+        const pct = pricePct(o.currentPrice);
+        const color = o.sportsTeamColorHex ?? "#94a3b8";
+        return (
+          <button
+            key={o.id}
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onBet(o);
+            }}
+            className="h-14 rounded-xl border-2 text-white font-extrabold uppercase tracking-wider transition flex flex-col items-center justify-center gap-0.5 hover:brightness-125"
+            style={{
+              borderColor: color,
+              backgroundColor: `${color}30`,
+            }}
+          >
+            <span className="text-[12px] truncate max-w-full px-2">
+              {o.sportsTeamName ?? o.label}
+            </span>
+            <span className="text-[10px] tabular-nums opacity-80">
+              {pct}%
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** CRYPTO_MICRO outcome block. Shows the asset + "Price to Beat /
+ *  Current / Ends in" header strip and the two side buttons in
+ *  multiplier style. Trade is disabled here until the price-feed
+ *  worker lands in slice 2F — the seed market just exercises the
+ *  visual treatment. */
+function CryptoMicroBlock({
+  outcomes,
+}: {
+  outcomes: LivePredictionCardOutcome[];
+}) {
+  const [up, down] = outcomes;
+  const upPct = pricePct(up?.currentPrice);
+  const downPct = pricePct(down?.currentPrice);
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between rounded-lg bg-black/40 backdrop-blur-sm border border-white/10 px-3 py-2">
+        <div className="flex flex-col">
+          <span className="text-[9px] uppercase tracking-wider text-white/55 font-bold">
+            Price to beat
+          </span>
+          <span className="text-[14px] font-extrabold text-white tabular-nums">
+            $189.40
+          </span>
+        </div>
+        <div className="flex flex-col items-end">
+          <span className="text-[9px] uppercase tracking-wider text-white/55 font-bold">
+            Closes in
+          </span>
+          <span className="text-[14px] font-extrabold text-red-300 tabular-nums">
+            4:08
+          </span>
+        </div>
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          disabled
+          className="h-12 rounded-xl bg-green-700 text-white font-extrabold uppercase tracking-wider flex flex-col items-center justify-center opacity-60 cursor-not-allowed"
+          title="Crypto micro markets — wires up in slice 2F"
+        >
+          <span className="text-[12px]">{up?.label ?? "Up"}</span>
+          <span className="text-[10px] opacity-80">{upPct}%</span>
+        </button>
+        <button
+          type="button"
+          disabled
+          className="h-12 rounded-xl bg-red-700 text-white font-extrabold uppercase tracking-wider flex flex-col items-center justify-center opacity-60 cursor-not-allowed"
+          title="Crypto micro markets — wires up in slice 2F"
+        >
+          <span className="text-[12px]">{down?.label ?? "Down"}</span>
+          <span className="text-[10px] opacity-80">{downPct}%</span>
+        </button>
+      </div>
     </div>
   );
 }

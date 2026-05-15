@@ -11,7 +11,11 @@
 // recovering a drifted DB. Failing seeds break the dev loop, and
 // non-idempotent ones corrupt data. Stick to upserts.
 
-import { PrismaClient, type PredictionCategory } from "@prisma/client";
+import {
+  PrismaClient,
+  type PredictionCategory,
+  type PredictionMarketType,
+} from "@prisma/client";
 import { ensureMaxAIUser } from "../src/lib/max/bootstrap";
 
 const prisma = new PrismaClient();
@@ -51,6 +55,11 @@ async function seedPredictionMarkets(creatorId: string): Promise<void> {
     order: number;
     currentPrice: number;
     volumeUsdc: number;
+    // Sports-only metadata. Ignored unless the parent market's
+    // marketType is SPORTS.
+    sportsTeamName?: string;
+    sportsTeamLogoUrl?: string | null;
+    sportsTeamColorHex?: string;
   };
   type SeedMarket = {
     slug: string;
@@ -58,12 +67,13 @@ async function seedPredictionMarkets(creatorId: string): Promise<void> {
     description: string;
     imageUrl: string | null;
     category: PredictionCategory;
+    marketType: PredictionMarketType;
     closesInDays: number;
     resolvesInDays: number;
     volumeUsdc: number;
     betCount: number;
     liquidityUsdc: number | null;
-    outcomes: [SeedOutcome, SeedOutcome];
+    outcomes: SeedOutcome[];
   };
 
   const markets: SeedMarket[] = [
@@ -74,6 +84,7 @@ async function seedPredictionMarkets(creatorId: string): Promise<void> {
         "Resolves YES if $DOGE2 reaches a fully-diluted valuation of $1,000,000,000 USDC at any point before market close on the upcoming Friday. Resolution source: Birdeye on-chain market-cap snapshot at 23:59 UTC Friday.",
       imageUrl: null,
       category: "CRYPTO",
+      marketType: "BINARY",
       closesInDays: 5,
       resolvesInDays: 6,
       volumeUsdc: 8500,
@@ -91,6 +102,7 @@ async function seedPredictionMarkets(creatorId: string): Promise<void> {
         "Resolves YES if certified national turnout in the 2026 US midterm elections (eligible-voter denominator) exceeds 50.0% per the United States Elections Project's final report. Resolves NO at or below 50.0%.",
       imageUrl: null,
       category: "POLITICS",
+      marketType: "BINARY",
       closesInDays: 180,
       resolvesInDays: 210,
       volumeUsdc: 24_300,
@@ -108,6 +120,7 @@ async function seedPredictionMarkets(creatorId: string): Promise<void> {
         "Resolves YES if Game 7 of the 2026 NBA Finals is played. Resolves NO if the series ends in 4, 5, or 6 games. Source of truth: NBA.com official series record.",
       imageUrl: null,
       category: "SPORTS",
+      marketType: "BINARY",
       closesInDays: 10,
       resolvesInDays: 35,
       volumeUsdc: 1240,
@@ -126,6 +139,7 @@ async function seedPredictionMarkets(creatorId: string): Promise<void> {
         "Resolves YES if any token whose initial liquidity event was a Pump.Max presale reaches a position in the top 50 of CoinGecko's all-coins ranking at any point during calendar year 2026. CoinGecko ranking snapshots are checked daily by the resolver bot.",
       imageUrl: null,
       category: "ENTERTAINMENT",
+      marketType: "BINARY",
       closesInDays: 230,
       resolvesInDays: 231,
       volumeUsdc: 250,
@@ -134,6 +148,80 @@ async function seedPredictionMarkets(creatorId: string): Promise<void> {
       outcomes: [
         { label: "Yes", order: 0, currentPrice: 0.18, volumeUsdc: 45 },
         { label: "No", order: 1, currentPrice: 0.82, volumeUsdc: 205 },
+      ],
+    },
+    // ── Type examples for slice 2E ─────────────────────────────
+    {
+      slug: "nba-champion-2026",
+      question: "2026 NBA Champion",
+      description:
+        "Resolves to whichever team wins the 2026 NBA Finals. Tracking the four favorites; other teams can be added on request.",
+      imageUrl: null,
+      category: "SPORTS",
+      marketType: "MULTI_OUTCOME",
+      closesInDays: 40,
+      resolvesInDays: 45,
+      volumeUsdc: 18_400,
+      betCount: 92,
+      liquidityUsdc: 25_000,
+      outcomes: [
+        { label: "Thunder", order: 0, currentPrice: 0.32, volumeUsdc: 6200 },
+        { label: "Celtics", order: 1, currentPrice: 0.26, volumeUsdc: 4800 },
+        { label: "Nuggets", order: 2, currentPrice: 0.21, volumeUsdc: 3900 },
+        { label: "Bucks", order: 3, currentPrice: 0.13, volumeUsdc: 2400 },
+        { label: "Field", order: 4, currentPrice: 0.08, volumeUsdc: 1100 },
+      ],
+    },
+    {
+      slug: "pistons-cavaliers-2026-05-15",
+      question: "Pistons vs Cavaliers — May 15",
+      description:
+        "Resolves to the winner of the May 15, 2026 regular-season matchup at Rocket Mortgage FieldHouse. Tip-off 7:00 PM ET.",
+      imageUrl: null,
+      category: "SPORTS",
+      marketType: "SPORTS",
+      closesInDays: 1,
+      resolvesInDays: 1,
+      volumeUsdc: 2050,
+      betCount: 31,
+      liquidityUsdc: 4000,
+      outcomes: [
+        {
+          label: "Pistons",
+          order: 0,
+          currentPrice: 0.39,
+          volumeUsdc: 820,
+          sportsTeamName: "Detroit Pistons",
+          sportsTeamLogoUrl: null,
+          sportsTeamColorHex: "#C8102E",
+        },
+        {
+          label: "Cavaliers",
+          order: 1,
+          currentPrice: 0.61,
+          volumeUsdc: 1230,
+          sportsTeamName: "Cleveland Cavaliers",
+          sportsTeamLogoUrl: null,
+          sportsTeamColorHex: "#860038",
+        },
+      ],
+    },
+    {
+      slug: "sol-up-5m-demo",
+      question: "Will SOL be UP in the next 5 minutes?",
+      description:
+        "Crypto micro market. Resolves UP if the spot SOL price 5 minutes from market open exceeds the recorded entry price. Resolves DOWN otherwise. Pyth price feed; real auto-resolution lands in slice 2F.",
+      imageUrl: null,
+      category: "CRYPTO",
+      marketType: "CRYPTO_MICRO",
+      closesInDays: 0, // window-based; the real lifecycle ships with slice 2F
+      resolvesInDays: 0,
+      volumeUsdc: 410,
+      betCount: 7,
+      liquidityUsdc: 1500,
+      outcomes: [
+        { label: "Up", order: 0, currentPrice: 0.54, volumeUsdc: 230 },
+        { label: "Down", order: 1, currentPrice: 0.46, volumeUsdc: 180 },
       ],
     },
   ];
@@ -152,6 +240,7 @@ async function seedPredictionMarkets(creatorId: string): Promise<void> {
         description: m.description,
         imageUrl: m.imageUrl,
         category: m.category,
+        marketType: m.marketType,
         status: "OPEN",
         closesAt,
         resolvesAt,
@@ -161,13 +250,11 @@ async function seedPredictionMarkets(creatorId: string): Promise<void> {
         createdById: creatorId,
       },
       update: {
-        // Don't overwrite createdById on re-seed — preserves the
-        // original author even if seeding gets re-run later with
-        // a different creator id.
         question: m.question,
         description: m.description,
         imageUrl: m.imageUrl,
         category: m.category,
+        marketType: m.marketType,
         status: "OPEN",
         closesAt,
         resolvesAt,
@@ -191,11 +278,17 @@ async function seedPredictionMarkets(creatorId: string): Promise<void> {
           order: o.order,
           currentPrice: o.currentPrice,
           volumeUsdc: o.volumeUsdc,
+          sportsTeamName: o.sportsTeamName,
+          sportsTeamLogoUrl: o.sportsTeamLogoUrl ?? null,
+          sportsTeamColorHex: o.sportsTeamColorHex,
         },
         update: {
           label: o.label,
           currentPrice: o.currentPrice,
           volumeUsdc: o.volumeUsdc,
+          sportsTeamName: o.sportsTeamName,
+          sportsTeamLogoUrl: o.sportsTeamLogoUrl ?? null,
+          sportsTeamColorHex: o.sportsTeamColorHex,
         },
         select: { id: true },
       });

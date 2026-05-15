@@ -68,15 +68,19 @@ function toCardData(m: MarketWithOutcomes): LivePredictionCardData {
     question: m.question,
     imageUrl: m.imageUrl,
     category: m.category,
+    marketType: m.marketType,
     closesAt: m.closesAt.toISOString(),
     volumeUsdc: m.volumeUsdc.toString(),
     liquidityUsdc: m.liquidityUsdc ? m.liquidityUsdc.toString() : null,
-    // Slice to two for binary v1 — schema supports more, the UI
-    // doesn't render them yet.
-    outcomes: m.outcomes.slice(0, 2).map((o) => ({
+    // Pass through all outcomes — MULTI_OUTCOME markets need them
+    // all; the card's BINARY path will slice to two on its own.
+    outcomes: m.outcomes.map((o) => ({
       id: o.id,
       label: o.label,
       currentPrice: o.currentPrice.toString(),
+      sportsTeamName: o.sportsTeamName,
+      sportsTeamLogoUrl: o.sportsTeamLogoUrl,
+      sportsTeamColorHex: o.sportsTeamColorHex,
     })),
   };
 }

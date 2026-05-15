@@ -1157,6 +1157,18 @@ enum PredictionCategory {
   GENERAL
 }
 
+// Layout discriminator — orthogonal to PredictionCategory. Category
+// answers "what subject area is this?"; marketType answers "how
+// should the cue card + detail rail render this?". A POLITICS
+// market is usually BINARY but a sports POLITICS market (rare) could
+// be MULTI_OUTCOME, etc.
+enum PredictionMarketType {
+  BINARY // Yes/No (today's only mode)
+  MULTI_OUTCOME // 3+ outcomes, vertical list + colored chart line per outcome
+  CRYPTO_MICRO // 5-min window markets keyed off external price feed
+  SPORTS // Team logos + spread/total sub-markets
+}
+
 model PredictionMarket {
   id String @id @default(cuid())
 
@@ -1185,8 +1197,10 @@ model PredictionMarket {
   // suggestions can submit without one and admins can fill it in.
   imageUrl String?
 
-  category PredictionCategory @default(GENERAL)
-  status   PredictionStatus   @default(SUGGESTED)
+  category   PredictionCategory   @default(GENERAL)
+  // Layout discriminator. See PredictionMarketType enum.
+  marketType PredictionMarketType @default(BINARY)
+  status     PredictionStatus     @default(SUGGESTED)
 
   // Trading window. closesAt = no more bets; resolvesAt = expected
   // resolution. They differ for markets where the event lands AFTER
@@ -1260,6 +1274,14 @@ model PredictionOutcome {
   currentPrice Decimal @default(0.5) @db.Decimal(8, 6)
   // Per-outcome stake total.
   volumeUsdc   Decimal @default(0) @db.Decimal(20, 6)
+
+  // Sports-only metadata. Populated for outcomes of SPORTS-type
+  // markets and ignored elsewhere. Nullable so non-sports outcomes
+  // don't carry empty strings. teamColorHex drives the chart-line
+  // color override + team button background tint.
+  sportsTeamName     String?
+  sportsTeamLogoUrl  String?
+  sportsTeamColorHex String?
 
   bets        PredictionBet[]
   // Time-series price snapshots — one row per outcome per bet plus
