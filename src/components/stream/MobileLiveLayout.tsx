@@ -3961,10 +3961,6 @@ function PresalePanel({
                 }
               : undefined
           }
-          // Betting flow isn't wired yet — the buttons render but
-          // the handler is a no-op for v1. We pass it explicitly
-          // (undefined) so the type contract stays visible.
-          onBet={undefined}
         />
       )}
       {/* Create Presale modal — single instance shared by every

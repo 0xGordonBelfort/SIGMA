@@ -14,13 +14,19 @@
 //
 // Whole-card tap (excluding the action buttons) fires `onPin`. The
 // "pinned" visual state is owned by the parent so the same card
-// reads as active across mounts. Bet buttons are placeholders — the
-// betting flow ships in a follow-up; `onBet?` is reserved for that
-// wire-up.
+// reads as active across mounts. Bet buttons open
+// <PredictionBetModal /> which posts to /api/prediction-markets/
+// bet and returns the updated outcomes; the card overrides its
+// displayed prices from that response (no refetch needed) and
+// flashes a brief success banner.
 
-import { useEffect, useMemo, useState } from "react";
-import { Loader2, Pin, TrendingUp } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Check, Loader2, Pin, TrendingUp } from "lucide-react";
 import { cn } from "@/lib/utils";
+import {
+  PredictionBetModal,
+  type BetSuccessOutcome,
+} from "./PredictionBetModal";
 
 export interface LivePredictionCardOutcome {
   id: string;
@@ -51,20 +57,87 @@ export interface LivePredictionCardProps {
    *  the parent to toggle the pinned-prediction state in
    *  AudioSpaceLayout. */
   onPin?: (marketId: string) => void;
-  /** Optional — Bet Yes / Bet No CTA. Receives the chosen outcome
-   *  id so the betting flow can route correctly when it ships. */
-  onBet?: (marketId: string, outcomeId: string) => void;
 }
 
 export function LivePredictionCard({
   market,
   pinned,
   onPin,
-  onBet,
 }: LivePredictionCardProps) {
-  const [yes, no] = market.outcomes;
+  // Local outcome state — initialized from props, overridden by the
+  // server's response after a successful bet. Reset whenever the
+  // parent passes a fresh market id (e.g. the feed swaps in a
+  // different card) so we don't pin a stale override on a different
+  // market. We compare by id (not reference) since the parent may
+  // create new array instances on each refetch.
+  const [localOutcomes, setLocalOutcomes] = useState<
+    LivePredictionCardOutcome[] | null
+  >(null);
+  const lastSyncedMarketIdRef = useRef<string>(market.id);
+  useEffect(() => {
+    if (lastSyncedMarketIdRef.current !== market.id) {
+      lastSyncedMarketIdRef.current = market.id;
+      setLocalOutcomes(null);
+    }
+  }, [market.id]);
+
+  const effectiveOutcomes = localOutcomes ?? market.outcomes;
+  const [yes, no] = effectiveOutcomes;
   const yesPct = pricePct(yes?.currentPrice);
   const noPct = pricePct(no?.currentPrice);
+
+  // Modal state — which outcome (if any) has its bet sheet open.
+  // null = modal closed. We don't conditionally mount the modal
+  // itself; it owns its own open prop so animation can smooth in.
+  const [betOutcomeId, setBetOutcomeId] = useState<string | null>(null);
+  const openOutcome = useMemo(() => {
+    if (!betOutcomeId) return null;
+    return effectiveOutcomes.find((o) => o.id === betOutcomeId) ?? null;
+  }, [betOutcomeId, effectiveOutcomes]);
+
+  // Success banner — transient confirmation rendered above the
+  // outcome chips for ~2s after a successful bet. Auto-dismisses
+  // via a timer so the user doesn't have to tap anywhere; ref'd
+  // so we can clear on unmount and on a follow-up bet.
+  const [successBanner, setSuccessBanner] = useState<{
+    stake: number;
+    shares: number;
+    outcomeLabel: string;
+  } | null>(null);
+  const bannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    return () => {
+      if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
+    };
+  }, []);
+
+  function applyBetSuccess(updatedOutcomes: BetSuccessOutcome[], extras: {
+    stake: number;
+    shares: number;
+    outcomeLabel: string;
+  }) {
+    // Server returns full outcome rows — merge by id so a future
+    // multi-outcome response doesn't accidentally drop unrelated
+    // outcomes from our local view.
+    const byId = new Map(updatedOutcomes.map((o) => [o.id, o]));
+    setLocalOutcomes(
+      effectiveOutcomes.map((o) => {
+        const next = byId.get(o.id);
+        return next
+          ? {
+              id: next.id,
+              label: next.label,
+              currentPrice: next.currentPrice,
+            }
+          : o;
+      })
+    );
+    if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
+    setSuccessBanner(extras);
+    bannerTimerRef.current = setTimeout(() => {
+      setSuccessBanner(null);
+    }, 2400);
+  }
 
   // Deterministic sparkline path so the chart shape stays stable
   // across re-renders for a given market. Same green palette as
@@ -218,6 +291,21 @@ export function LivePredictionCard({
           </span>
         </div>
 
+        {/* Success banner — slides in for ~2.4s after a successful
+            bet, then auto-dismisses. Reads as a green chip above
+            the action buttons so the user gets confirmation
+            without losing the rest of the card. */}
+        {successBanner && (
+          <div className="rounded-lg border border-green-500/45 bg-green-500/15 px-2.5 py-1.5 text-[11px] text-green-200 inline-flex items-center gap-1.5">
+            <Check size={12} />
+            <span className="font-bold">
+              Bet placed — ${successBanner.stake.toLocaleString()} on{" "}
+              {successBanner.outcomeLabel} for{" "}
+              {successBanner.shares.toFixed(2)} shares.
+            </span>
+          </div>
+        )}
+
         {/* Action buttons — stopPropagation so a tap on Bet does
             NOT also trigger the card's tap-to-pin handler. */}
         <div className="grid grid-cols-2 gap-2">
@@ -226,7 +314,7 @@ export function LivePredictionCard({
             label={`Bet Yes ${yesPct}%`}
             onClick={(e) => {
               e.stopPropagation();
-              onBet?.(market.id, yes?.id ?? "");
+              if (yes?.id) setBetOutcomeId(yes.id);
             }}
           />
           <BetButton
@@ -234,11 +322,32 @@ export function LivePredictionCard({
             label={`Bet No ${noPct}%`}
             onClick={(e) => {
               e.stopPropagation();
-              onBet?.(market.id, no?.id ?? "");
+              if (no?.id) setBetOutcomeId(no.id);
             }}
           />
         </div>
       </div>
+
+      {/* Bet modal — portalled to document.body so it escapes the
+          live-room frame's containing-block. Only renders something
+          when an outcome is selected; the open boolean drives the
+          fade/scale animation inside the modal. */}
+      {openOutcome && (
+        <PredictionBetModal
+          open={!!betOutcomeId}
+          marketId={market.id}
+          question={market.question}
+          outcome={openOutcome}
+          onClose={() => setBetOutcomeId(null)}
+          onSuccess={(result) => {
+            applyBetSuccess(result.market.outcomes, {
+              stake: result.stakeUsdc,
+              shares: result.shares,
+              outcomeLabel: openOutcome.label,
+            });
+          }}
+        />
+      )}
     </article>
   );
 }
@@ -397,7 +506,6 @@ function generateSparkline(
 export function PredictionsTabContent({
   pinnedMarketIds,
   onTogglePin,
-  onBet,
 }: {
   /** IDs of markets currently pinned to the live room. The card
    *  shows a "Pinned" tag when its id is in this set. */
@@ -406,8 +514,6 @@ export function PredictionsTabContent({
    *  AudioSpaceLayout. Pass null/undefined to hide the pinning
    *  interaction entirely (e.g. for unauthenticated listeners). */
   onTogglePin?: (market: LivePredictionCardData) => void;
-  /** Reserved hook for the betting flow that ships next. */
-  onBet?: (marketId: string, outcomeId: string) => void;
 }) {
   const [markets, setMarkets] = useState<LivePredictionCardData[] | null>(
     null
@@ -487,7 +593,6 @@ export function PredictionsTabContent({
             market={m}
             pinned={pinnedMarketIds.has(m.id)}
             onPin={onTogglePin ? () => onTogglePin(m) : undefined}
-            onBet={onBet}
           />
         </div>
       ))}
