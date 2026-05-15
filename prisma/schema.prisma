@@ -1229,8 +1229,9 @@ model PredictionMarket {
   rejectedReason String?
 
   // Children
-  outcomes PredictionOutcome[] @relation("MarketOutcomes")
-  bets     PredictionBet[]
+  outcomes  PredictionOutcome[]       @relation("MarketOutcomes")
+  bets      PredictionBet[]
+  snapshots PredictionPriceSnapshot[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1261,15 +1262,36 @@ model PredictionOutcome {
   volumeUsdc   Decimal @default(0) @db.Decimal(20, 6)
 
   bets        PredictionBet[]
+  // Time-series price snapshots — one row per outcome per bet plus
+  // a t0 row at seed time. Drives the multi-line chart.
+  snapshots   PredictionPriceSnapshot[]
   // Back-reference for the optional WinningOutcome relation above.
   // Prisma requires the inverse side to exist even if we never
   // query through it.
-  wonByMarket PredictionMarket? @relation("WinningOutcome")
+  wonByMarket PredictionMarket?         @relation("WinningOutcome")
 
   createdAt DateTime @default(now())
 
   @@unique([marketId, order])
   @@index([marketId])
+}
+
+// Time-series capture of (price, volume) per outcome. Written by
+// the bet route on every wager and by the seed at market creation.
+// One row per outcome per snapshot event, indexed for the chart
+// query's hot path (marketId + capturedAt window).
+model PredictionPriceSnapshot {
+  id         String            @id @default(cuid())
+  marketId   String
+  market     PredictionMarket  @relation(fields: [marketId], references: [id], onDelete: Cascade)
+  outcomeId  String
+  outcome    PredictionOutcome @relation(fields: [outcomeId], references: [id], onDelete: Cascade)
+  price      Decimal           @db.Decimal(8, 6)
+  volumeUsdc Decimal           @db.Decimal(20, 6)
+  capturedAt DateTime          @default(now())
+
+  @@index([marketId, capturedAt])
+  @@index([marketId, outcomeId, capturedAt])
 }
 
 enum PredictionBetStatus {

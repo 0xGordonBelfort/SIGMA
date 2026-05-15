@@ -124,6 +124,11 @@ export async function POST(req: Request) {
         0
       );
 
+      // Capture timestamp for ALL snapshots written in this
+      // transaction so the chart's per-bet event lines up on a
+      // single point in time across outcomes.
+      const capturedAt = new Date();
+
       // Update every outcome (chosen gets +stake on volume; both get
       // the recomputed currentPrice). Sequential awaits inside the
       // transaction so Prisma's interactive-tx serializability still
@@ -146,15 +151,27 @@ export async function POST(req: Request) {
           PRICE_MIN,
           Math.min(PRICE_MAX, rawPrice)
         );
-        updatedOutcomes.push(
-          await tx.predictionOutcome.update({
-            where: { id: o.id },
-            data: {
-              volumeUsdc: new Prisma.Decimal(o.volume),
-              currentPrice: new Prisma.Decimal(clamped),
-            },
-          })
-        );
+        const updated = await tx.predictionOutcome.update({
+          where: { id: o.id },
+          data: {
+            volumeUsdc: new Prisma.Decimal(o.volume),
+            currentPrice: new Prisma.Decimal(clamped),
+          },
+        });
+        updatedOutcomes.push(updated);
+
+        // Snapshot row — drives the multi-line chart. Same
+        // capturedAt across all outcomes for this bet so the
+        // chart's per-event ticks line up across lines.
+        await tx.predictionPriceSnapshot.create({
+          data: {
+            marketId,
+            outcomeId: o.id,
+            price: new Prisma.Decimal(clamped),
+            volumeUsdc: new Prisma.Decimal(o.volume),
+            capturedAt,
+          },
+        });
       }
 
       const bet = await tx.predictionBet.create({

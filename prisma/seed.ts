@@ -181,7 +181,7 @@ async function seedPredictionMarkets(creatorId: string): Promise<void> {
     // Outcomes — unique on (marketId, order) so re-runs update in
     // place rather than appending duplicate rows.
     for (const o of m.outcomes) {
-      await prisma.predictionOutcome.upsert({
+      const outcome = await prisma.predictionOutcome.upsert({
         where: {
           marketId_order: { marketId: market.id, order: o.order },
         },
@@ -197,7 +197,27 @@ async function seedPredictionMarkets(creatorId: string): Promise<void> {
           currentPrice: o.currentPrice,
           volumeUsdc: o.volumeUsdc,
         },
+        select: { id: true },
       });
+
+      // Seed a single t0 PredictionPriceSnapshot per outcome so the
+      // chart has at least one point to anchor against before any
+      // bets land. Idempotent guard: only insert if no snapshot
+      // exists for this outcome yet (otherwise re-seeds would pile
+      // up identical t0 rows).
+      const existingSnapshots = await prisma.predictionPriceSnapshot.count(
+        { where: { outcomeId: outcome.id } }
+      );
+      if (existingSnapshots === 0) {
+        await prisma.predictionPriceSnapshot.create({
+          data: {
+            marketId: market.id,
+            outcomeId: outcome.id,
+            price: o.currentPrice,
+            volumeUsdc: o.volumeUsdc,
+          },
+        });
+      }
     }
 
     console.log(

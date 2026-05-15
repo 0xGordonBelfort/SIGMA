@@ -39,6 +39,7 @@ import {
   PredictionBuyForm,
   type BuyFormSuccessPayload,
 } from "./PredictionBuyForm";
+import { PredictionPriceChart } from "./PredictionPriceChart";
 
 export interface PredictionPageRightRailProps {
   /** Currently focused market — drives DETAIL mode. Null = DEFAULT mode. */
@@ -232,7 +233,10 @@ function DetailModeContent({
         </div>
       </header>
 
-      <ChartPlaceholder market={market} />
+      <PredictionPriceChart
+        slug={market.slug}
+        fallbackOutcomes={localOutcomes}
+      />
 
       <InlineTrade
         marketId={market.id}
@@ -448,58 +452,6 @@ function CryptoMicroPanel() {
 }
 
 /* ── Shared building blocks ───────────────────────────────────── */
-
-function ChartPlaceholder({ market }: { market: LivePredictionCardData }) {
-  return (
-    <div className="rounded-xl border border-ink-700 bg-ink-950/60 p-3">
-      <div className="flex items-center justify-between mb-2">
-        <h3 className="text-[11px] uppercase font-extrabold tracking-wider text-white/85">
-          Price chart
-        </h3>
-        <div className="flex items-center gap-1">
-          {["1H", "6H", "1D", "1W", "1M", "ALL"].map((tf, i) => (
-            <button
-              key={tf}
-              type="button"
-              disabled
-              className={cn(
-                "px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums opacity-60 cursor-not-allowed",
-                i === 2 ? "bg-white/10 text-white" : "text-ink-400"
-              )}
-            >
-              {tf}
-            </button>
-          ))}
-        </div>
-      </div>
-      <svg
-        viewBox="0 0 200 80"
-        className="w-full h-20 opacity-70"
-        aria-label={`${market.question} chart placeholder`}
-      >
-        <path
-          d="M 0 50 L 25 45 L 50 48 L 75 40 L 100 35 L 125 38 L 150 32 L 175 30 L 200 28"
-          fill="none"
-          stroke="#4ade80"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <path
-          d="M 0 30 L 25 35 L 50 32 L 75 40 L 100 45 L 125 42 L 150 48 L 175 50 L 200 52"
-          fill="none"
-          stroke="#f87171"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      </svg>
-      <p className="text-[10px] text-ink-500 italic mt-1">
-        Snapshot history wires next slice.
-      </p>
-    </div>
-  );
-}
 
 function Section({
   title,
