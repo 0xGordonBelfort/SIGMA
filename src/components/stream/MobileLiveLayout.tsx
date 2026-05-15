@@ -1718,6 +1718,12 @@ export function MobileLiveLayout(props: MobileLiveLayoutProps) {
             {...props}
             isClipRecording={clipPhase === "recording"}
             isCurrentHost={isCurrentHost}
+            // Local presale/predictions drawer state. Threaded
+            // through so VideoView can hide the MaxCopilotVideoOverlay
+            // for the LOCAL user when their own drawer is up — the
+            // drawer is per-user (never broadcast), so other viewers
+            // who don't have it open still see the orb.
+            presalePanelOpen={presalePanelOpen}
             onOpenTransferHost={
               isCurrentHost ? () => setTransferPickerMode("transfer") : undefined
             }
@@ -4614,6 +4620,7 @@ function VideoView({
   setPinnedPresales,
   pinnedPredictionMarkets,
   setPinnedPredictionMarkets,
+  presalePanelOpen,
   pinnedMaxResponses,
   overlayMaxResponse,
   setOverlayMaxResponse,
@@ -4647,6 +4654,13 @@ function VideoView({
   onOpenTransferHost?: () => void;
   /** Opens the Hand Off & Leave picker (current host only). */
   onOpenHandOffLeave?: () => void;
+  /** True while the LOCAL user has the presale + predictions drawer
+   *  open. Drawer state is per-user (never broadcast), so this prop
+   *  reflects only this client's drawer — every other viewer sees
+   *  `false`. Used to hide the floating MaxCopilotVideoOverlay orb
+   *  just for the user whose drawer is up, so they don't see the
+   *  orb stacked behind their own open drawer. */
+  presalePanelOpen?: boolean;
   onOpenChat: () => void;
   /** Tap handler for an inline pinned-ticker card — opens the chat
    *  drawer with the Ticker tab focused on the tapped token. */
@@ -5770,9 +5784,17 @@ function VideoView({
               transient surface so it keeps the literal corner.
               z-[36] sits just below the other overlay-stack items
               at z-[37] so a temporary pinned-post banner can layer
-              over it without an extra dismiss step. Hidden in full-
-              screen mode (the video goes edge-to-edge there). */}
-          {coPilotEnabled && !isFullScreen && (
+              over it without an extra dismiss step.
+              ── Visibility gates ──
+              Hidden in full-screen mode (the video goes edge-to-
+              edge there). ALSO hidden ONLY for the local user
+              while their presale + predictions drawer is open —
+              that drawer is per-user React state in
+              MobileLiveLayout (never broadcast), so
+              `presalePanelOpen` is true only on the client whose
+              drawer is up. Every other viewer keeps seeing the
+              orb. Closes the moment the drawer closes. */}
+          {coPilotEnabled && !isFullScreen && !presalePanelOpen && (
             <div
               // `right-[27px]` (12px standard + 15px inset) nudges
               // the cluster a touch left of the canonical right
