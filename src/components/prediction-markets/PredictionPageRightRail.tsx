@@ -15,8 +15,14 @@
 // Buy YES / Buy NO open the existing PredictionBetModal so real bets
 // land today even before the inline trade form ships.
 
-import { useState } from "react";
-import { ChevronRight, TrendingUp, Users } from "lucide-react";
+import { useEffect, useState } from "react";
+import {
+  ArrowDown,
+  ArrowUp,
+  ChevronRight,
+  TrendingUp,
+  Users,
+} from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
   PredictionBetModal,
@@ -107,11 +113,14 @@ function DetailModeContent({
 
   return (
     <div className="p-4 space-y-4">
-      <header className="space-y-2">
+      <header className="space-y-2.5">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[10px] uppercase font-bold tracking-widest text-green-300">
-            {formatCategory(market.category)}
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="text-[10px] uppercase font-bold tracking-widest text-green-300">
+              {formatCategory(market.category)}
+            </span>
+            <DetailLivePulseDot closesAt={market.closesAt} />
+          </div>
           <button
             type="button"
             onClick={onClearSelection}
@@ -123,14 +132,13 @@ function DetailModeContent({
         <h2 className="text-[16px] font-extrabold text-white leading-snug">
           {market.question}
         </h2>
-        <div className="flex items-center gap-3 text-[12px] tabular-nums">
-          <span className="text-green-300 font-bold">YES {yesPct}%</span>
-          <span className="text-ink-600">·</span>
-          <span className="text-red-300 font-bold">NO {noPct}%</span>
-          <span className="text-ink-600">·</span>
-          <span className="text-ink-300">
-            {formatUsdc(market.volumeUsdc)} vol
-          </span>
+        {/* Big percentage display — the leading side gets the
+            jumbo number + directional arrow. Reads at a glance
+            even from across the room, matches the Polymarket-style
+            "where's this market" headline density. */}
+        <BigLeadDisplay yesPct={yesPct} noPct={noPct} />
+        <div className="text-[11px] text-ink-400 tabular-nums">
+          {formatUsdc(market.volumeUsdc)} volume
         </div>
       </header>
 
@@ -180,14 +188,14 @@ function TradeButtonsThroughModal({
         <button
           type="button"
           onClick={() => market.outcomes[0] && setBetOutcomeId(market.outcomes[0].id)}
-          className="h-11 rounded-xl bg-green-500/25 border-2 border-green-400 text-green-50 text-[13px] font-extrabold uppercase tracking-wider hover:bg-green-500/40 transition"
+          className="h-11 rounded-xl bg-green-700 hover:bg-green-500 text-white text-[13px] font-extrabold uppercase tracking-wider transition shadow-inner"
         >
           Buy YES
         </button>
         <button
           type="button"
           onClick={() => market.outcomes[1] && setBetOutcomeId(market.outcomes[1].id)}
-          className="h-11 rounded-xl bg-red-500/20 border-2 border-red-400 text-red-50 text-[13px] font-extrabold uppercase tracking-wider hover:bg-red-500/35 transition"
+          className="h-11 rounded-xl bg-red-700 hover:bg-red-500 text-white text-[13px] font-extrabold uppercase tracking-wider transition shadow-inner"
         >
           Buy NO
         </button>
@@ -484,4 +492,90 @@ function formatCategory(c: string): string {
     case "GENERAL": return "General";
     default: return c;
   }
+}
+
+/* ── Detail-mode polish components ───────────────────────────── */
+
+/** Big jumbo percentage with a directional arrow for whichever side
+ *  is leading. Tied to YES/NO above 50% — the LEADING side gets the
+ *  large display; the other side reads as a small secondary line so
+ *  the user instantly knows "where this market thinks it's going."
+ *  Polymarket-density treatment in Sigma's green palette. */
+function BigLeadDisplay({
+  yesPct,
+  noPct,
+}: {
+  yesPct: number;
+  noPct: number;
+}) {
+  const yesLeading = yesPct >= noPct;
+  const leadPct = yesLeading ? yesPct : noPct;
+  const trailPct = yesLeading ? noPct : yesPct;
+  const leadLabel = yesLeading ? "YES" : "NO";
+  const trailLabel = yesLeading ? "NO" : "YES";
+  const toneClass = yesLeading
+    ? "text-green-300"
+    : "text-red-300";
+  const shadowColor = yesLeading
+    ? "0 0 16px rgba(74, 222, 128, 0.45)"
+    : "0 0 16px rgba(248, 113, 113, 0.45)";
+  return (
+    <div className="flex items-end gap-3">
+      <div className="flex items-baseline gap-1.5">
+        <span
+          className={cn(
+            "text-[44px] font-extrabold tabular-nums leading-none",
+            toneClass
+          )}
+          style={{ textShadow: shadowColor }}
+        >
+          {leadPct}%
+        </span>
+        <span
+          className={cn(
+            "inline-flex items-center text-[11px] font-extrabold uppercase tracking-widest",
+            toneClass
+          )}
+        >
+          {yesLeading ? (
+            <ArrowUp size={13} className="-mb-0.5" />
+          ) : (
+            <ArrowDown size={13} className="-mb-0.5" />
+          )}
+          {leadLabel}
+        </span>
+      </div>
+      <div className="text-[11px] text-ink-400 tabular-nums leading-tight pb-1">
+        {trailLabel} {trailPct}%
+      </div>
+    </div>
+  );
+}
+
+/** Same live-pulse semantics as the cue card's LivePulseDot, but
+ *  styled for the right-rail header context (inline tag rather than
+ *  floating badge over an image). */
+function DetailLivePulseDot({ closesAt }: { closesAt: string }) {
+  const [isLive, setIsLive] = useState(
+    () => new Date(closesAt).getTime() > Date.now()
+  );
+  useEffect(() => {
+    const tick = () => setIsLive(new Date(closesAt).getTime() > Date.now());
+    tick();
+    const iv = setInterval(tick, 60_000);
+    return () => clearInterval(iv);
+  }, [closesAt]);
+  if (!isLive) return null;
+  return (
+    <span
+      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] uppercase font-extrabold tracking-wider text-red-200 bg-red-500/15 border border-red-500/40"
+      aria-label="Market is live"
+    >
+      <span className="relative flex h-1.5 w-1.5">
+        <span className="absolute inline-flex h-full w-full rounded-full bg-red-500 opacity-75 animate-ping" />
+        <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-red-500" />
+      </span>
+      Live
+    </span>
+  );
 }

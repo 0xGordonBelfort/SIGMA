@@ -235,16 +235,22 @@ export function LivePredictionCard({
         </svg>
       </div>
 
-      {/* ─── Top chrome — category pill + pinned marker ────── */}
+      {/* ─── Top chrome — category pill + LIVE pulse + pinned marker
+          LIVE = the market is OPEN and closesAt is still in the
+          future. Mirrors the established X / Twitch / Polymarket
+          convention: red dot pulse on active streams. */}
       <div className="absolute z-10 top-3 left-3 right-3 flex items-start justify-between gap-2 pointer-events-none">
-        <span
-          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/60 backdrop-blur-md border border-white/30 text-white text-[11px] font-bold tracking-wider"
-          style={{
-            textShadow: "0 0 6px rgba(74, 222, 128, 0.5)",
-          }}
-        >
-          {formatCategory(market.category)}
-        </span>
+        <div className="flex items-center gap-1.5">
+          <span
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/60 backdrop-blur-md border border-white/30 text-white text-[11px] font-bold tracking-wider"
+            style={{
+              textShadow: "0 0 6px rgba(74, 222, 128, 0.5)",
+            }}
+          >
+            {formatCategory(market.category)}
+          </span>
+          <LivePulseDot closesAt={market.closesAt} />
+        </div>
         {pinned && (
           <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-green-500/25 border border-green-400 text-green-100 text-[10px] uppercase font-extrabold tracking-wider">
             <Pin size={10} />
@@ -387,6 +393,37 @@ function OutcomeChip({
   );
 }
 
+/** Pulsing red dot inside a small "LIVE" pill. Renders only when
+ *  the market hasn't closed yet (closesAt > now). Same red-dot
+ *  pulse convention live streams + Polymarket-style trading
+ *  surfaces use to signal "active right now". Re-evaluates the
+ *  open/closed boundary every minute via the same pattern as the
+ *  card's closes-in stat. */
+function LivePulseDot({ closesAt }: { closesAt: string }) {
+  const [isLive, setIsLive] = useState(
+    () => new Date(closesAt).getTime() > Date.now()
+  );
+  useEffect(() => {
+    const tick = () => setIsLive(new Date(closesAt).getTime() > Date.now());
+    tick();
+    const iv = setInterval(tick, 60_000);
+    return () => clearInterval(iv);
+  }, [closesAt]);
+  if (!isLive) return null;
+  return (
+    <span
+      className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-black/60 backdrop-blur-md border border-white/20 text-white text-[10px] uppercase font-extrabold tracking-wider"
+      aria-label="Market is live"
+    >
+      <span className="relative flex h-1.5 w-1.5">
+        <span className="absolute inline-flex h-full w-full rounded-full bg-red-500 opacity-75 animate-ping" />
+        <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-red-500" />
+      </span>
+      Live
+    </span>
+  );
+}
+
 function BetButton({
   tone,
   label,
@@ -401,10 +438,17 @@ function BetButton({
       type="button"
       onClick={onClick}
       className={cn(
-        "h-10 rounded-xl text-[12px] font-extrabold uppercase tracking-wider transition border-2",
+        // Solid color blocks with no heavy borders — matches the
+        // refined v2 spec. The base is a deeper saturation
+        // (-700 family) so the block reads as substantial chrome
+        // without competing with the card's hero image; hover
+        // brightens to full saturation (-500) for clear feedback.
+        // Subtle inner-shadow gives the block depth without an
+        // outline border.
+        "h-10 rounded-xl text-[12px] font-extrabold uppercase tracking-wider transition shadow-inner",
         tone === "yes"
-          ? "bg-green-500/30 border-green-400 text-green-50 hover:bg-green-500/45"
-          : "bg-red-500/25 border-red-400 text-red-50 hover:bg-red-500/40"
+          ? "bg-green-700 hover:bg-green-500 text-white"
+          : "bg-red-700 hover:bg-red-500 text-white"
       )}
     >
       {label}

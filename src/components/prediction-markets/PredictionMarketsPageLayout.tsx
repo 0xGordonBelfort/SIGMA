@@ -98,11 +98,15 @@ export function PredictionMarketsPageLayout({
             className={cn(
               // Banner-tall card target. Aspect roughly 16:10 — same
               // proportion as the cue card's hero image.
-              "w-full block rounded-2xl overflow-hidden transition",
+              // Selected: subtle white border + tiny lift (translateY)
+              // + soft glow shadow. Keeps the card on-brand with the
+              // dark Sigma palette — the prior amber/orange ring read
+              // too hot against the rest of the chrome.
+              "w-full block rounded-2xl overflow-hidden transition-all duration-200",
               "h-[420px]",
               selected
-                ? "ring-2 ring-amber-400/70 ring-offset-2 ring-offset-black"
-                : "ring-1 ring-transparent hover:ring-white/15"
+                ? "border border-white/35 -translate-y-0.5 shadow-[0_6px_24px_-8px_rgba(255,255,255,0.18)]"
+                : "border border-transparent hover:border-white/15"
             )}
           >
             {/* The card itself is the same component the drawer uses
