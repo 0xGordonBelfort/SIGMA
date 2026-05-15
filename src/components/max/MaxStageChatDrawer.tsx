@@ -57,6 +57,7 @@ import {
   Maximize2,
   Mic,
   Minimize2,
+  Pin,
   Send,
   Volume2,
   X,
@@ -173,6 +174,16 @@ export function MaxStageChatDrawer({
   // gives hosts + cohosts a private back-channel inside the
   // shared stage chat without triggering Max.
   const [privateMode, setPrivateMode] = useState<boolean>(false);
+  // Pin keeps the drawer open against user-driven dismiss gestures
+  // (backdrop click + Escape). The parent's own forced-close path
+  // (parent setMaxChatOpen(false)) is NOT gated — pin is about
+  // sticky UX inside this drawer, not a hard lock against the
+  // owning component. Reset on every open → false so a fresh
+  // session never inherits stale pin state from before.
+  const [pinned, setPinned] = useState<boolean>(false);
+  useEffect(() => {
+    if (!open) setPinned(false);
+  }, [open]);
   // Top-right dropdown menu — anchors below the caret button.
   // Houses the private-chat toggle, MAX-voice toggle, and the
   // minimize/expand button. Pulled out of the header bar so the
@@ -284,14 +295,19 @@ export function MaxStageChatDrawer({
     const prev = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      // Pin gate — ESC is ignored while pinned (same policy as
+      // the backdrop click). Reading the latest pinned value via
+      // closure on every keypress is fine; the listener is
+      // re-installed whenever `pinned` changes via the dep array
+      // below.
+      if (e.key === "Escape" && !pinned) onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => {
       document.body.style.overflow = prev;
       window.removeEventListener("keydown", onKey);
     };
-  }, [open, onClose]);
+  }, [open, onClose, pinned]);
 
   // Focus the text input when the drawer opens — most stage
   // members will start typing within a beat of tapping the
@@ -642,7 +658,13 @@ export function MaxStageChatDrawer({
           "fixed inset-0 z-[300] bg-black/55 transition-opacity duration-300",
           open ? "opacity-100" : "opacity-0 pointer-events-none"
         )}
-        onClick={onClose}
+        // Pin gate — when pinned, backdrop taps are ignored. The
+        // backdrop still receives the event (so the click doesn't
+        // fall through to whatever is behind it), it just doesn't
+        // close the drawer.
+        onClick={() => {
+          if (!pinned) onClose();
+        }}
         aria-hidden
       />
 
@@ -923,6 +945,73 @@ export function MaxStageChatDrawer({
                   </span>
                 </label>
 
+                {/* Pin chat row — when ON, backdrop taps and Esc
+                    are ignored so the drawer stays open while the
+                    user navigates around the rest of the room.
+                    Same toggle-switch chrome as the rows above
+                    for consistency; the icon flips between
+                    outline (unpinned) and filled (pinned) so the
+                    state reads at a glance in the menu too. */}
+                <label
+                  className="flex items-center justify-between gap-3 px-2.5 py-2.5 rounded-lg cursor-pointer select-none hover:bg-white/5"
+                  title={
+                    pinned
+                      ? "Pinned — outside clicks won't close it. Tap to unpin."
+                      : "Pin to keep the drawer open on outside clicks."
+                  }
+                >
+                  <span className="flex items-center gap-2">
+                    <Pin
+                      size={14}
+                      className={cn(
+                        pinned
+                          ? "text-amber-300 fill-current"
+                          : "text-ink-400"
+                      )}
+                    />
+                    <span className="flex flex-col">
+                      <span className="text-[13px] font-semibold text-white leading-tight">
+                        Pin chat
+                      </span>
+                      <span className="text-[10px] text-ink-400 leading-tight">
+                        {pinned
+                          ? "Stays open on outside clicks"
+                          : "Closes on outside click"}
+                      </span>
+                    </span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={pinned}
+                    onChange={(e) => setPinned(e.target.checked)}
+                    aria-label={
+                      pinned ? "Unpin drawer" : "Pin drawer"
+                    }
+                    className="sr-only"
+                  />
+                  <span
+                    aria-hidden
+                    className={cn(
+                      "relative inline-flex h-5 w-9 shrink-0 rounded-full border transition-colors duration-200",
+                      pinned
+                        ? "bg-amber-500/35 border-amber-400"
+                        : "bg-ink-700 border-ink-600"
+                    )}
+                    style={{
+                      boxShadow: pinned
+                        ? "0 0 8px rgba(251, 191, 36, 0.55), inset 0 0 6px rgba(251, 191, 36, 0.20)"
+                        : undefined,
+                    }}
+                  >
+                    <span
+                      className={cn(
+                        "absolute top-1/2 -translate-y-1/2 left-0.5 inline-block h-4 w-4 rounded-full shadow-md transition-transform duration-200 bg-white",
+                        pinned ? "translate-x-4" : "translate-x-0"
+                      )}
+                    />
+                  </span>
+                </label>
+
                 {/* Minimize / expand row — collapses the drawer
                     to 25vh so the audience grid takes the screen,
                     or restores it to 50vh. Closes the menu on
@@ -962,6 +1051,47 @@ export function MaxStageChatDrawer({
               </div>
             )}
           </div>
+
+          {/* Pin indicator + quick-toggle — sits between the menu
+              chevron and the mic button. Always rendered so the
+              user can see at a glance whether the drawer is
+              pinned (filled amber icon) or not (outline). Tap to
+              toggle without opening the menu; the menu still has
+              the full row with copy explaining what pin does. */}
+          <button
+            type="button"
+            onClick={() => setPinned((v) => !v)}
+            aria-pressed={pinned}
+            aria-label={
+              pinned
+                ? "Unpin drawer — outside clicks will close it again"
+                : "Pin drawer — keep it open on outside clicks"
+            }
+            title={
+              pinned
+                ? "Pinned — tap to unpin"
+                : "Pin drawer to keep it open"
+            }
+            className={cn(
+              "ml-2 h-8 w-8 shrink-0 rounded-full inline-flex items-center justify-center border-2 transition",
+              pinned
+                ? "bg-amber-500/25 border-amber-400 text-amber-300"
+                : "bg-white/5 border-white/15 text-white/70 hover:bg-white/10 hover:border-white/25 hover:text-white"
+            )}
+            style={
+              pinned
+                ? {
+                    boxShadow:
+                      "0 0 10px rgba(251, 191, 36, 0.55), inset 0 0 6px rgba(251, 191, 36, 0.18)",
+                  }
+                : undefined
+            }
+          >
+            <Pin
+              size={13}
+              className={cn(pinned && "fill-current")}
+            />
+          </button>
 
           {/* Mic toggle — far-right anchor. 1.4× the original
               header-button size (44px vs 32px). The smoother
