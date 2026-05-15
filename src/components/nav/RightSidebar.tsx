@@ -32,7 +32,7 @@
 //   default                → Who to Follow + Live Spaces.
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { useParams, usePathname } from "next/navigation";
 import { Film, Headphones, Play, TrendingUp, Volume2, VolumeX } from "lucide-react";
 import {
@@ -57,7 +57,7 @@ import { useMiniLive } from "./MiniLiveContext";
 import { MiniLivePlayer } from "./MiniLivePlayer";
 import { ClipViewerModal } from "@/components/post/ClipViewerModal";
 
-export function RightSidebar({
+function RightSidebarImpl({
   currentUsername,
 }: {
   /** Active session's @handle. Used to detect "viewing your own
@@ -1201,3 +1201,14 @@ function CardFooterLink({
 // MOCK_CLIPS / formatViewCount / formatClipDuration / Play / Film are
 // now actually used by SidebarClipsCard above — the dead-code stubs
 // previously kept them in the bundle have been removed.
+
+// React.memo wrap — RightSidebar is always mounted in AppShell and
+// re-rendered any time AppShell's state changes (compose modal,
+// drawer toggle, etc.). Memoizing it (the only prop is the stable
+// `currentUsername` string) means the 1.2k-line sidebar only re-
+// runs when its inputs actually change, not when the parent ticks
+// state for unrelated reasons. Internal hooks (usePathname,
+// useMiniLive) still trigger re-renders when their values change —
+// which is the desired behavior — but stop firing on unrelated
+// AppShell churn.
+export const RightSidebar = memo(RightSidebarImpl);
