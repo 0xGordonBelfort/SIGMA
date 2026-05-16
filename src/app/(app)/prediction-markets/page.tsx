@@ -52,10 +52,37 @@ export default async function PredictionMarketsPage() {
         outcomes: { orderBy: { order: "asc" } },
       },
     })) as MarketWithOutcomes[];
-    markets = rows.map(toCardData);
+
+    // Bundled bet fetch — same shape as /api/prediction-markets/open
+    // builds. Drives the per-card topTraders + recentActivity strips
+    // without a per-card fetch fan-out.
+    const marketIds = rows.map((m) => m.id);
+    const bets = marketIds.length
+      ? await prisma.predictionBet.findMany({
+          where: { marketId: { in: marketIds } },
+          include: {
+            user: { select: { username: true, avatarUrl: true } },
+            outcome: {
+              select: { id: true, label: true, currentPrice: true },
+            },
+          },
+          orderBy: { createdAt: "desc" },
+          take: 5_000,
+        })
+      : [];
+    const betsByMarket = new Map<string, typeof bets>();
+    for (const b of bets) {
+      let arr = betsByMarket.get(b.marketId);
+      if (!arr) {
+        arr = [];
+        betsByMarket.set(b.marketId, arr);
+      }
+      arr.push(b);
+    }
+    markets = rows.map((m) =>
+      toCardData(m, betsByMarket.get(m.id) ?? [])
+    );
   } catch (err) {
-    // Brand-new DB / transient DB error — the empty state covers
-    // it visually. Log loud so ops can see real failures.
     console.warn(
       "[prediction-markets] feed query failed:",
       err instanceof Error ? err.message : err
@@ -67,7 +94,91 @@ export default async function PredictionMarketsPage() {
   );
 }
 
-function toCardData(m: MarketWithOutcomes): LivePredictionCardData {
+function toCardData(
+  m: MarketWithOutcomes,
+  bets: Array<{
+    userId: string;
+    stakeUsdc: { toString(): string };
+    priceAtBet: { toString(): string };
+    shares: { toString(): string };
+    createdAt: Date;
+    user: { username: string; avatarUrl: string | null };
+    outcome: {
+      id: string;
+      label: string;
+      currentPrice: { toString(): string };
+    };
+  }>
+): LivePredictionCardData {
+  // ── Top traders + recent activity from the bundled bet array.
+  // Mirror of the /api/prediction-markets/open aggregation so the
+  // server-rendered page and the client-fetched /open endpoint
+  // produce identical card shapes.
+  const byUser = new Map<
+    string,
+    {
+      username: string;
+      avatarUrl: string | null;
+      yesStake: number;
+      noStake: number;
+      totalStake: number;
+      pnl: number;
+    }
+  >();
+  for (const b of bets) {
+    let entry = byUser.get(b.userId);
+    if (!entry) {
+      entry = {
+        username: b.user.username,
+        avatarUrl: b.user.avatarUrl,
+        yesStake: 0,
+        noStake: 0,
+        totalStake: 0,
+        pnl: 0,
+      };
+      byUser.set(b.userId, entry);
+    }
+    const stake = Number(b.stakeUsdc);
+    const priceAtBet = Number(b.priceAtBet);
+    const shares = Number(b.shares);
+    const currentPrice = Number(b.outcome.currentPrice);
+    entry.totalStake += stake;
+    if (b.outcome.label.toLowerCase() === "yes") {
+      entry.yesStake += stake;
+    } else {
+      entry.noStake += stake;
+    }
+    if (
+      Number.isFinite(priceAtBet) &&
+      Number.isFinite(shares) &&
+      Number.isFinite(currentPrice)
+    ) {
+      entry.pnl += shares * (currentPrice - priceAtBet);
+    }
+  }
+  const topTraders = [...byUser.values()]
+    .sort((a, b) => b.totalStake - a.totalStake)
+    .slice(0, 2)
+    .map((e) => ({
+      username: e.username,
+      avatarUrl: e.avatarUrl,
+      side: (e.yesStake >= e.noStake ? "YES" : "NO") as "YES" | "NO",
+      stakeUsdc: e.totalStake.toFixed(2),
+      pnlPct:
+        e.totalStake > 0
+          ? Number(((e.pnl / e.totalStake) * 100).toFixed(1))
+          : 0,
+    }));
+  const recentActivity = bets.slice(0, 3).map((b) => ({
+    username: b.user.username,
+    avatarUrl: b.user.avatarUrl,
+    side: (b.outcome.label.toLowerCase() === "yes" ? "YES" : "NO") as
+      | "YES"
+      | "NO",
+    stakeUsdc: b.stakeUsdc.toString(),
+    createdAt: b.createdAt.toISOString(),
+  }));
+
   return {
     id: m.id,
     slug: m.slug,
@@ -78,8 +189,6 @@ function toCardData(m: MarketWithOutcomes): LivePredictionCardData {
     closesAt: m.closesAt.toISOString(),
     volumeUsdc: m.volumeUsdc.toString(),
     liquidityUsdc: m.liquidityUsdc ? m.liquidityUsdc.toString() : null,
-    // Pass through all outcomes — MULTI_OUTCOME markets need them
-    // all; the card's BINARY path will slice to two on its own.
     outcomes: m.outcomes.map((o) => ({
       id: o.id,
       label: o.label,
@@ -88,5 +197,7 @@ function toCardData(m: MarketWithOutcomes): LivePredictionCardData {
       sportsTeamLogoUrl: o.sportsTeamLogoUrl,
       sportsTeamColorHex: o.sportsTeamColorHex,
     })),
+    topTraders,
+    recentActivity,
   };
 }

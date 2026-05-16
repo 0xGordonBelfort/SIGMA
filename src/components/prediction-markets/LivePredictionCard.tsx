@@ -46,6 +46,22 @@ export interface LivePredictionCardOutcome {
   sportsTeamColorHex?: string | null;
 }
 
+export interface CardTraderPreview {
+  username: string;
+  avatarUrl: string | null;
+  side: "YES" | "NO";
+  stakeUsdc: string;
+  pnlPct: number;
+}
+
+export interface CardActivityPreview {
+  username: string;
+  avatarUrl: string | null;
+  side: "YES" | "NO";
+  stakeUsdc: string;
+  createdAt: string;
+}
+
 export interface LivePredictionCardData {
   id: string;
   slug: string;
@@ -64,6 +80,13 @@ export interface LivePredictionCardData {
    *  For SPORTS: exactly two outcomes, each with sports* fields.
    *  For CRYPTO_MICRO: exactly two (Up, Down). */
   outcomes: LivePredictionCardOutcome[];
+  /** Top 2 traders by total stake on this market. Bundled into the
+   *  /open response so the card renders the mini leaderboard
+   *  without a per-card fetch. Empty until first bets land. */
+  topTraders?: CardTraderPreview[];
+  /** Most-recent 3 bets on this market. Same bundling rationale
+   *  as topTraders — drives the card's recent-activity strip. */
+  recentActivity?: CardActivityPreview[];
 }
 
 export interface LivePredictionCardProps {
@@ -210,7 +233,7 @@ export function LivePredictionCard({
 
       {/* ─── Dark gradient overlays — match PumpMaxCard exactly */}
       <div className="absolute inset-0 bg-gradient-to-b from-black/15 via-transparent to-transparent pointer-events-none" />
-      <div className="absolute inset-x-0 bottom-0 h-[60%] bg-gradient-to-b from-transparent via-black/70 to-black/92 pointer-events-none" />
+      <div className="absolute inset-x-0 bottom-0 h-[78%] bg-gradient-to-b from-transparent via-black/70 to-black/95 pointer-events-none" />
 
       {/* ─── Sparkline chart overlay ────────────────────────────
           Same shape, palette, and opacity as PumpMaxCard's chart:
@@ -373,6 +396,21 @@ export function LivePredictionCard({
             />
           </div>
         )}
+
+        {/* ─── Density block: top traders + recent activity ────
+            Drives the Polymarket-style 'this card is alive' feel
+            without a per-card fetch (the /open API bundles both
+            previews into the card data). Rendered as a single
+            translucent plate so the rows sit on a clean dark
+            base even when the image behind the card is bright.
+            Hidden when both lists are empty so brand-new markets
+            (no bets yet) don't surface an empty block. */}
+        {(market.topTraders?.length || market.recentActivity?.length) ? (
+          <DensityBlock
+            topTraders={market.topTraders ?? []}
+            recentActivity={market.recentActivity ?? []}
+          />
+        ) : null}
       </div>
 
       {/* Bet modal — portalled to document.body so it escapes the
@@ -432,6 +470,146 @@ function OutcomeChip({
       </span>
     </div>
   );
+}
+
+/** Top traders mini + recent activity strip — the density block
+ *  beneath the action buttons on every cue card. Renders as a
+ *  single translucent plate so the rows sit on a clean dark base
+ *  even on bright hero images. Each row is intentionally compact
+ *  (10-11px font, 14px avatars) to fit two or three lines without
+ *  blowing out the card's footer. */
+function DensityBlock({
+  topTraders,
+  recentActivity,
+}: {
+  topTraders: CardTraderPreview[];
+  recentActivity: CardActivityPreview[];
+}) {
+  return (
+    <div className="rounded-lg bg-black/55 backdrop-blur-sm border border-white/8 px-2.5 py-2 space-y-2">
+      {topTraders.length > 0 && (
+        <div className="space-y-1">
+          <div className="text-[9px] uppercase font-extrabold tracking-wider text-white/55">
+            Top traders
+          </div>
+          <div className="space-y-1">
+            {topTraders.map((t) => (
+              <TraderRow key={t.username} trader={t} />
+            ))}
+          </div>
+        </div>
+      )}
+      {recentActivity.length > 0 && (
+        <div className="space-y-1">
+          <div className="text-[9px] uppercase font-extrabold tracking-wider text-white/55">
+            Recent
+          </div>
+          <div className="space-y-1">
+            {recentActivity.map((a, i) => (
+              <ActivityRow key={`${a.username}-${a.createdAt}-${i}`} item={a} />
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TraderRow({ trader }: { trader: CardTraderPreview }) {
+  const negative = trader.pnlPct < 0;
+  const sign = trader.pnlPct >= 0 ? "+" : "";
+  return (
+    <div className="flex items-center gap-1.5 text-[10px]">
+      <MiniAvatar username={trader.username} avatarUrl={trader.avatarUrl} />
+      <span className="font-bold text-white truncate flex-1 min-w-0">
+        @{trader.username}
+      </span>
+      <span
+        className={cn(
+          "text-[8px] uppercase font-extrabold tracking-wider px-1 py-px rounded",
+          trader.side === "YES"
+            ? "bg-green-500/25 text-green-300"
+            : "bg-red-500/25 text-red-300"
+        )}
+      >
+        {trader.side}
+      </span>
+      <span className="font-bold text-white tabular-nums w-12 text-right">
+        {formatUsdc(trader.stakeUsdc)}
+      </span>
+      <span
+        className={cn(
+          "tabular-nums font-bold w-10 text-right",
+          negative ? "text-red-300" : "text-green-300"
+        )}
+      >
+        {sign}
+        {trader.pnlPct.toFixed(0)}%
+      </span>
+    </div>
+  );
+}
+
+function ActivityRow({ item }: { item: CardActivityPreview }) {
+  return (
+    <div className="flex items-center gap-1.5 text-[10px]">
+      <MiniAvatar username={item.username} avatarUrl={item.avatarUrl} />
+      <span className="font-bold text-white truncate flex-1 min-w-0">
+        @{item.username}
+      </span>
+      <span
+        className={cn(
+          "tabular-nums font-bold",
+          item.side === "YES" ? "text-green-300" : "text-red-300"
+        )}
+      >
+        {formatUsdc(item.stakeUsdc)} {item.side}
+      </span>
+      <span className="text-white/45 tabular-nums w-8 text-right">
+        {formatRelative(item.createdAt)}
+      </span>
+    </div>
+  );
+}
+
+/** 14px avatar — uses the real image when present, falls back to
+ *  a side-neutral monogram disc. Tighter than the avatars in the
+ *  right-rail activity stream (18px) because card real estate is
+ *  scarcer. */
+function MiniAvatar({
+  username,
+  avatarUrl,
+}: {
+  username: string;
+  avatarUrl: string | null;
+}) {
+  if (avatarUrl) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
+        src={avatarUrl}
+        alt=""
+        aria-hidden
+        className="h-3.5 w-3.5 shrink-0 rounded-full object-cover bg-ink-900"
+      />
+    );
+  }
+  const initial = (username[0] ?? "?").toUpperCase();
+  return (
+    <span className="h-3.5 w-3.5 shrink-0 rounded-full bg-ink-700 border border-ink-600 inline-flex items-center justify-center text-[8px] font-bold text-ink-200">
+      {initial}
+    </span>
+  );
+}
+
+function formatRelative(iso: string): string {
+  const t = new Date(iso).getTime();
+  if (!Number.isFinite(t)) return "—";
+  const diff = Date.now() - t;
+  if (diff < 60_000) return "now";
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m`;
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h`;
+  return `${Math.floor(diff / 86_400_000)}d`;
 }
 
 /** Vertical outcome list for MULTI_OUTCOME markets. Each row:

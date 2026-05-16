@@ -171,13 +171,16 @@ export function PredictionMarketsPageLayout({
             onClick={() => setSelectedId(m.id)}
             className={cn(
               // Banner-tall card target. Aspect roughly 16:10 — same
-              // proportion as the cue card's hero image.
+              // proportion as the cue card's hero image. Height grew
+              // (420 -> 540) in slice 3B to make room for the
+              // top-traders + recent-activity density block under
+              // the action buttons.
               // Selected: subtle white border + tiny lift (translateY)
               // + soft glow shadow. Keeps the card on-brand with the
               // dark Sigma palette — the prior amber/orange ring read
               // too hot against the rest of the chrome.
               "w-full block rounded-2xl overflow-hidden transition-all duration-200",
-              "h-[420px]",
+              "h-[540px]",
               selected
                 ? "border border-white/35 -translate-y-0.5 shadow-[0_6px_24px_-8px_rgba(255,255,255,0.18)]"
                 : "border border-transparent hover:border-white/15"
