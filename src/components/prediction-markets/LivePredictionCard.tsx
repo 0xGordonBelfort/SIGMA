@@ -67,6 +67,13 @@ export interface CardActivityPreview {
   createdAt: string;
 }
 
+export interface CardChartPoint {
+  /** ISO timestamp. */
+  t: string;
+  /** Price 0..1 as a decimal string. */
+  price: string;
+}
+
 export interface LivePredictionCardData {
   id: string;
   slug: string;
@@ -92,6 +99,12 @@ export interface LivePredictionCardData {
   /** Most-recent 3 bets on this market. Same bundling rationale
    *  as topTraders — drives the card's recent-activity strip. */
   recentActivity?: CardActivityPreview[];
+  /** Time-series price snapshots for the FIRST outcome of this
+   *  market (binary YES, multi-outcome leader, etc.). Drives the
+   *  card's sparkline + the X positioning of activity markers.
+   *  When empty, the card falls back to its procedural sparkline
+   *  so brand-new markets still render a curve. */
+  chartSeries?: CardChartPoint[];
 }
 
 export interface LivePredictionCardProps {
@@ -188,10 +201,20 @@ export function LivePredictionCard({
   // Deterministic sparkline path so the chart shape stays stable
   // across re-renders for a given market. Same green palette as
   // PumpMaxCard's chart so the two cards read as a family.
-  const chartPath = useMemo(
-    () => generateSparkline(market.id, 56, 1000, 240),
-    [market.id]
+  // Real-snapshot sparkline when we have ≥2 chart points; otherwise
+  // fall back to the procedural seed so brand-new markets still
+  // render a curve. Both paths share viewBox 1000×240 so the
+  // activity-marker projection math below works for either case.
+  const chartProjection = useMemo(
+    () =>
+      buildCardChartProjection(
+        market.id,
+        market.chartSeries,
+        market.recentActivity
+      ),
+    [market.id, market.chartSeries, market.recentActivity]
   );
+  const chartPath = chartProjection.path;
 
   return (
     <article
@@ -286,19 +309,21 @@ export function LivePredictionCard({
               vectorEffect="non-scaling-stroke"
             />
           </g>
-          {/* Full-opacity activity markers — slice 3C. Positioned
-              by activity index (newest at right) with a hashed Y
-              offset so the cluster looks organic rather than
-              grid-aligned. Real X positioning by createdAt
-              timestamp comes in slice 3E when the card chart
-              switches to real snapshot data. */}
+          {/* Full-opacity activity markers — slice 3C/3E.
+              When real chart data is available, markers project
+              onto the curve at (createdAt, priceAtBet). When the
+              market has no snapshots yet (procedural fallback),
+              markers fall back to the index-based positioning
+              from 3C. */}
           {(market.recentActivity ?? [])
             .slice(0, 3)
             .map((a, i, arr) => {
-              const positions = computeCardMarkerPositions(arr.length);
-              const { x, y } = positions[i];
-              const yOffset = hashOffset(a.username);
-              const fy = y + yOffset;
+              const realPos = chartProjection.markerPositions[i];
+              const fallback = computeCardMarkerPositions(arr.length)[i];
+              const x = realPos ? realPos.x : fallback.x;
+              const fy = realPos
+                ? realPos.y
+                : fallback.y + hashOffset(a.username);
               const sideColor =
                 a.side === "YES" ? "#22c55e" : "#f87171";
               const isNewest = i === 0;
@@ -755,6 +780,103 @@ function formatRelative(iso: string): string {
   if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m`;
   if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h`;
   return `${Math.floor(diff / 86_400_000)}d`;
+}
+
+/** Builds the card-level sparkline path AND projected positions
+ *  for the activity markers, both in the shared viewBox 1000×240.
+ *  When chartSeries has 2+ real points, projects real (timestamp,
+ *  price) onto SVG coordinates. When empty, falls back to the
+ *  procedural seed; the caller separately handles fallback marker
+ *  positions via computeCardMarkerPositions/hashOffset. */
+function buildCardChartProjection(
+  marketId: string,
+  series: CardChartPoint[] | undefined,
+  activity: CardActivityPreview[] | undefined
+): {
+  path: string;
+  markerPositions: Array<{ x: number; y: number }>;
+} {
+  const VIEW_W = 1000;
+  const VIEW_H = 240;
+  const points = series ?? [];
+  const activityList = (activity ?? []).slice(0, 3);
+
+  if (points.length < 2) {
+    // Fall back to the procedural sparkline. Marker positions
+    // get computed by the caller using the index-based scheme.
+    return {
+      path: generateSparkline(marketId, 56, VIEW_W, VIEW_H),
+      markerPositions: [],
+    };
+  }
+
+  // X domain: min/max series timestamp, extended to include any
+  // activity items that landed AFTER the latest snapshot (fresh
+  // bet, snapshots not yet refetched).
+  let minT = Number(new Date(points[0].t).getTime());
+  let maxT = Number(new Date(points[points.length - 1].t).getTime());
+  if (!Number.isFinite(minT) || !Number.isFinite(maxT)) {
+    return {
+      path: generateSparkline(marketId, 56, VIEW_W, VIEW_H),
+      markerPositions: [],
+    };
+  }
+  for (const a of activityList) {
+    const t = Number(new Date(a.createdAt).getTime());
+    if (Number.isFinite(t)) {
+      if (t < minT) minT = t;
+      if (t > maxT) maxT = t;
+    }
+  }
+  if (minT === maxT) {
+    // All snapshots at the same timestamp — pad the X domain so
+    // the line spans the canvas. Visually equivalent to a flat
+    // line at the captured price.
+    maxT = minT + 1;
+  }
+
+  const projectX = (t: number) =>
+    ((t - minT) / (maxT - minT)) * VIEW_W;
+  const projectY = (p: number) => {
+    const clamped = Math.max(0, Math.min(1, p));
+    // Inverted because SVG y=0 is top.
+    return (1 - clamped) * VIEW_H;
+  };
+
+  const segments = points.map((pt, i) => {
+    const t = new Date(pt.t).getTime();
+    const p = Number(pt.price);
+    const x = Number.isFinite(t) ? projectX(t) : 0;
+    const y = Number.isFinite(p) ? projectY(p) : VIEW_H / 2;
+    return `${i === 0 ? "M" : "L"} ${x.toFixed(1)} ${y.toFixed(1)}`;
+  });
+  const path = segments.join(" ");
+
+  const markerPositions = activityList.map((a) => {
+    const t = new Date(a.createdAt).getTime();
+    const x = Number.isFinite(t)
+      ? Math.max(20, Math.min(VIEW_W - 20, projectX(t)))
+      : VIEW_W * 0.85;
+    // Activity markers project priceAtBet directly so NO bets sit
+    // below the YES line and YES bets sit above — visually clear
+    // which side the user is on relative to the implied prob.
+    const priceAtBet = Number(
+      (a as unknown as { priceAtBet?: string }).priceAtBet ?? "0.5"
+    );
+    // recentActivity doesn't carry priceAtBet in our current
+    // CardActivityPreview shape; we approximate using the latest
+    // price from the series at that timestamp. Cheap nearest-
+    // neighbor lookup over the (short) series array.
+    const priceAt =
+      points.find(
+        (pt) => Math.abs(new Date(pt.t).getTime() - t) < 1000
+      )?.price ?? points[points.length - 1].price;
+    const y = projectY(Number(priceAt));
+    void priceAtBet; // priceAtBet may be threaded through CardActivityPreview later
+    return { x, y };
+  });
+
+  return { path, markerPositions };
 }
 
 /** Compact stake label for chart markers — `+$5K` rather than

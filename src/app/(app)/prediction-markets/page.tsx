@@ -79,8 +79,45 @@ export default async function PredictionMarketsPage() {
       }
       arr.push(b);
     }
+
+    // Per-market snapshot series — same shape as /api/prediction-
+    // markets/open. Scoped to each market's first outcome.
+    const firstOutcomeIds = rows
+      .map((m) => m.outcomes[0]?.id)
+      .filter((id): id is string => Boolean(id));
+    const snapshots = firstOutcomeIds.length
+      ? await prisma.predictionPriceSnapshot.findMany({
+          where: { outcomeId: { in: firstOutcomeIds } },
+          orderBy: { capturedAt: "desc" },
+          select: { marketId: true, price: true, capturedAt: true },
+          take: 32 * rows.length,
+        })
+      : [];
+    const seriesByMarket = new Map<
+      string,
+      Array<{ t: string; price: string }>
+    >();
+    for (const s of snapshots) {
+      let arr = seriesByMarket.get(s.marketId);
+      if (!arr) {
+        arr = [];
+        seriesByMarket.set(s.marketId, arr);
+      }
+      if (arr.length < 32) {
+        arr.push({
+          t: s.capturedAt.toISOString(),
+          price: s.price.toString(),
+        });
+      }
+    }
+    for (const arr of seriesByMarket.values()) arr.reverse();
+
     markets = rows.map((m) =>
-      toCardData(m, betsByMarket.get(m.id) ?? [])
+      toCardData(
+        m,
+        betsByMarket.get(m.id) ?? [],
+        seriesByMarket.get(m.id) ?? []
+      )
     );
   } catch (err) {
     console.warn(
@@ -108,7 +145,8 @@ function toCardData(
       label: string;
       currentPrice: { toString(): string };
     };
-  }>
+  }>,
+  chartSeries: Array<{ t: string; price: string }>
 ): LivePredictionCardData {
   // ── Top traders + recent activity from the bundled bet array.
   // Mirror of the /api/prediction-markets/open aggregation so the
@@ -199,5 +237,6 @@ function toCardData(
     })),
     topTraders,
     recentActivity,
+    chartSeries,
   };
 }

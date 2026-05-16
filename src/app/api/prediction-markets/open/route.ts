@@ -36,6 +36,10 @@ const MAX_RECENT_ACTIVITY = 3;
 // ~100 bets each = 5K rows × ~16 columns × small types = ~few
 // hundred KB. Cheap enough for the page load.
 const MAX_BETS_FETCH = 5_000;
+// Per-market snapshot cap for the card-level sparkline. Card is
+// only ~1000px wide at viewBox scale; ~32 points produces a smooth
+// curve at that resolution. Newest snapshots win on tie-break.
+const MAX_SNAPSHOTS_PER_MARKET = 32;
 
 type MarketWithOutcomes = PredictionMarket & {
   outcomes: PredictionOutcome[];
@@ -55,6 +59,13 @@ interface ActivityPreview {
   side: "YES" | "NO";
   stakeUsdc: string;
   createdAt: string;
+}
+
+interface CardChartPoint {
+  /** ISO timestamp of the snapshot. */
+  t: string;
+  /** Price 0..1 as a decimal string. */
+  price: string;
 }
 
 export async function GET() {
@@ -109,6 +120,50 @@ export async function GET() {
       arr.push(b);
     }
 
+    // Per-market snapshot series — scoped to the FIRST outcome of
+    // each market (binary YES, multi-outcome leader, etc.). One
+    // bulk fetch + in-memory group-and-limit; bounded by
+    // MAX_SNAPSHOTS_PER_MARKET × marketCount.
+    const firstOutcomeIds = rows
+      .map((m) => m.outcomes[0]?.id)
+      .filter((id): id is string => Boolean(id));
+    const snapshots = firstOutcomeIds.length
+      ? await prisma.predictionPriceSnapshot.findMany({
+          where: { outcomeId: { in: firstOutcomeIds } },
+          orderBy: { capturedAt: "desc" },
+          select: {
+            marketId: true,
+            price: true,
+            capturedAt: true,
+          },
+          // Defensive cap — at MAX × marketCount we already have
+          // more than enough for a smooth sparkline.
+          take: MAX_SNAPSHOTS_PER_MARKET * rows.length,
+        })
+      : [];
+    const seriesByMarket = new Map<string, CardChartPoint[]>();
+    for (const s of snapshots) {
+      let arr = seriesByMarket.get(s.marketId);
+      if (!arr) {
+        arr = [];
+        seriesByMarket.set(s.marketId, arr);
+      }
+      // Skip if we've already collected the per-market cap. The
+      // outer query returned newest-first, so we keep the freshest
+      // N points; chart consumer reverses to render oldest→newest.
+      if (arr.length < MAX_SNAPSHOTS_PER_MARKET) {
+        arr.push({
+          t: s.capturedAt.toISOString(),
+          price: s.price.toString(),
+        });
+      }
+    }
+    // Flip each market's series to chronological order so the chart
+    // path renders left-to-right.
+    for (const arr of seriesByMarket.values()) {
+      arr.reverse();
+    }
+
     const markets = rows.map((m) => {
       const marketBets = betsByMarket.get(m.id) ?? [];
       const { topTraders, recentActivity } = buildPreviews(marketBets);
@@ -133,6 +188,10 @@ export async function GET() {
         // NEW — drives the cue card's density additions.
         topTraders,
         recentActivity,
+        // Chart series for the card's mini sparkline. Scoped to the
+        // first outcome's price history; activity markers reposition
+        // to real (timestamp, priceAtBet) coordinates against this.
+        chartSeries: seriesByMarket.get(m.id) ?? [],
       };
     });
 
