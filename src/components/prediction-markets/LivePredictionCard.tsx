@@ -27,6 +27,11 @@ import {
   PredictionBetModal,
   type BetSuccessOutcome,
 } from "./PredictionBetModal";
+import {
+  firstNewsItem,
+  formatNewsAge,
+  newspaperIconForSource,
+} from "./mockNews";
 
 export type LiveMarketType =
   | "BINARY"
@@ -492,6 +497,18 @@ export function LivePredictionCard({
           </div>
         )}
 
+        {/* ─── News snippet — BINARY markets only ─────────────
+            Single line of source-attributed news pulled from the
+            same mockNews module that powers the right-rail
+            detail-mode news feed. Polymarket-style: source chip
+            + source name + age + one-line headline.
+            Hidden for non-binary types (their dense chrome
+            doesn't need news on the card; the right rail handles
+            it). */}
+        {market.marketType === "BINARY" && (
+          <CardNewsSnippet category={market.category} />
+        )}
+
         {/* ─── Density block: top traders + recent activity ────
             Drives the Polymarket-style 'this card is alive' feel
             without a per-card fetch (the /open API bundles both
@@ -562,6 +579,39 @@ function OutcomeChip({
       </span>
       <span className="mt-1 text-[10px] uppercase tracking-wider text-white/90 font-bold">
         {label}
+      </span>
+    </div>
+  );
+}
+
+/** Single-line news snippet for BINARY cue cards. Source chip +
+ *  source name + age + truncated headline. Reads as one tight
+ *  row beneath the bet buttons so the card surfaces "what's
+ *  driving this market right now" without crowding the density
+ *  block below. Mock data per category — slot drops in real
+ *  pipeline data when it ships. */
+function CardNewsSnippet({ category }: { category: string }) {
+  const item = firstNewsItem(category);
+  if (!item) return null;
+  return (
+    <div className="flex items-center gap-2 px-1">
+      <span
+        className={cn(
+          "shrink-0 inline-flex items-center justify-center h-4 w-4 rounded-sm text-[8px] font-extrabold leading-none",
+          newspaperIconForSource(item.source)
+        )}
+      >
+        {item.source.slice(0, 1)}
+      </span>
+      <span className="text-[10px] text-white/70 font-bold shrink-0">
+        {item.source}
+      </span>
+      <span className="text-[10px] text-white/40 shrink-0">·</span>
+      <span className="text-[10px] text-white/40 shrink-0">
+        {formatNewsAge(item.ageHours)}
+      </span>
+      <span className="text-[11px] text-white/90 truncate flex-1 min-w-0">
+        {item.headline}
       </span>
     </div>
   );

@@ -1,9 +1,8 @@
-// Small helper module — keeps the news-source vocabulary + the
-// per-source visual treatment co-located. Used by
-// PredictionNewsFeed to color the source-letter chip on each card.
-// When a real news pipeline lands (RSS or admin-curated), this
-// module's keys become the source-id namespace and the color map
-// stays useful.
+// Shared mock news data — keys the news cards in BOTH the right-
+// rail PredictionNewsFeed AND the per-card snippet on each binary
+// cue card. Real news pipeline (RSS pull, admin-curated, or
+// category-keyed) replaces these constants without changing either
+// consumer.
 
 export type MockNewsSource =
   | "NYT"
@@ -17,6 +16,103 @@ export type MockNewsSource =
   | "Variety"
   | "Deadline"
   | "TechCrunch";
+
+export interface MockNewsItem {
+  source: MockNewsSource;
+  ageHours: number;
+  headline: string;
+}
+
+export const MOCK_NEWS_BY_CATEGORY: Record<string, MockNewsItem[]> = {
+  POLITICS: [
+    {
+      source: "NYT",
+      ageHours: 4,
+      headline: "State elections officials brace for record turnout.",
+    },
+    {
+      source: "CNN",
+      ageHours: 14,
+      headline: "Early-ballot mailings outpace last cycle by 18%.",
+    },
+    {
+      source: "Reuters",
+      ageHours: 32,
+      headline:
+        "Polling shows enthusiasm gap narrowing in three swing districts.",
+    },
+  ],
+  CRYPTO: [
+    {
+      source: "CoinDesk",
+      ageHours: 2,
+      headline: "$DOGE2 liquidity pool deepens as launch crosses 80% raise.",
+    },
+    {
+      source: "The Block",
+      ageHours: 8,
+      headline:
+        "Solana DEX volume hits monthly high; meme tickers lead the tape.",
+    },
+    {
+      source: "Decrypt",
+      ageHours: 26,
+      headline:
+        "Pump.Max sets new presale cadence with weekly graduation criteria.",
+    },
+  ],
+  SPORTS: [
+    {
+      source: "ESPN",
+      ageHours: 5,
+      headline:
+        "Series tied at 2-2 — Game 5 expected to be a defensive grind.",
+    },
+    {
+      source: "The Athletic",
+      ageHours: 20,
+      headline:
+        "Coach's rotation tweaks signaling a longer-series strategy.",
+    },
+  ],
+  ENTERTAINMENT: [
+    {
+      source: "Variety",
+      ageHours: 6,
+      headline:
+        "Streaming numbers point to a sleeper-hit pattern for Q3 releases.",
+    },
+    {
+      source: "Deadline",
+      ageHours: 22,
+      headline: "Indie distributors picking up tokens-as-tickets pilots.",
+    },
+  ],
+  TECH: [
+    {
+      source: "TechCrunch",
+      ageHours: 3,
+      headline:
+        "Solana-native crypto-micro markets see 4x volume week-over-week.",
+    },
+  ],
+  GENERAL: [
+    {
+      source: "Reuters",
+      ageHours: 9,
+      headline:
+        "Market observers flag the prediction-market sector as the year's surprise.",
+    },
+  ],
+};
+
+/** Returns the first (most recent) mock-news item for a category,
+ *  falling back to GENERAL when the category has no entry. Used
+ *  by the cue card's single-line news snippet. */
+export function firstNewsItem(category: string): MockNewsItem | null {
+  const list = MOCK_NEWS_BY_CATEGORY[category] ?? MOCK_NEWS_BY_CATEGORY.GENERAL;
+  return list[0] ?? null;
+}
 
 const SOURCE_CHIP_CLASSES: Record<MockNewsSource, string> = {
   NYT: "bg-white text-black",
@@ -34,4 +130,10 @@ const SOURCE_CHIP_CLASSES: Record<MockNewsSource, string> = {
 
 export function newspaperIconForSource(source: MockNewsSource): string {
   return SOURCE_CHIP_CLASSES[source] ?? "bg-ink-700 text-white";
+}
+
+export function formatNewsAge(hours: number): string {
+  if (hours < 1) return "just now";
+  if (hours < 24) return `${Math.round(hours)}h ago`;
+  return `${Math.round(hours / 24)}d ago`;
 }
