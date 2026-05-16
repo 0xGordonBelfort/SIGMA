@@ -238,7 +238,12 @@ export function LivePredictionCard({
       {/* ─── Sparkline chart overlay ────────────────────────────
           Same shape, palette, and opacity as PumpMaxCard's chart:
           transparent SVG canvas, soft green area gradient under
-          the line, crisp non-scaling 2.5px green stroke on top. */}
+          the line, crisp non-scaling 2.5px green stroke on top.
+          Activity markers (slice 3C) overlay the chart at full
+          opacity — only the line + fill are faded via the inner
+          <g opacity=0.55>, so the PFP+stake markers read clearly
+          against the hero image regardless of how busy the
+          backdrop is. */}
       <div
         className="absolute inset-x-0 top-1/2 -translate-y-1/2 pointer-events-none"
         aria-hidden
@@ -246,7 +251,7 @@ export function LivePredictionCard({
         <svg
           viewBox="0 0 1000 240"
           preserveAspectRatio="none"
-          className="w-full h-56 lg:h-72 opacity-55"
+          className="w-full h-56 lg:h-72"
         >
           <defs>
             <linearGradient
@@ -260,19 +265,109 @@ export function LivePredictionCard({
               <stop offset="100%" stopColor="#22c55e" stopOpacity="0" />
             </linearGradient>
           </defs>
-          <path
-            d={`${chartPath} L 1000 240 L 0 240 Z`}
-            fill={`url(#pred-chart-fill-${market.id})`}
-          />
-          <path
-            d={chartPath}
-            fill="none"
-            stroke="#4ade80"
-            strokeWidth="2.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            vectorEffect="non-scaling-stroke"
-          />
+          {/* Faded chart layer */}
+          <g opacity={0.55}>
+            <path
+              d={`${chartPath} L 1000 240 L 0 240 Z`}
+              fill={`url(#pred-chart-fill-${market.id})`}
+            />
+            <path
+              d={chartPath}
+              fill="none"
+              stroke="#4ade80"
+              strokeWidth="2.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              vectorEffect="non-scaling-stroke"
+            />
+          </g>
+          {/* Full-opacity activity markers — slice 3C. Positioned
+              by activity index (newest at right) with a hashed Y
+              offset so the cluster looks organic rather than
+              grid-aligned. Real X positioning by createdAt
+              timestamp comes in slice 3E when the card chart
+              switches to real snapshot data. */}
+          {(market.recentActivity ?? [])
+            .slice(0, 3)
+            .map((a, i, arr) => {
+              const positions = computeCardMarkerPositions(arr.length);
+              const { x, y } = positions[i];
+              const yOffset = hashOffset(a.username);
+              const fy = y + yOffset;
+              const sideColor =
+                a.side === "YES" ? "#22c55e" : "#f87171";
+              const isNewest = i === 0;
+              return (
+                <g key={`${a.username}-${a.createdAt}-${i}`}>
+                  {/* Outer halo — only on newest, pulses to draw
+                      the eye to the most recent action. */}
+                  {isNewest && (
+                    <circle
+                      cx={x}
+                      cy={fy}
+                      r={16}
+                      fill={sideColor}
+                      opacity={0.18}
+                    >
+                      <animate
+                        attributeName="r"
+                        values="14;22;14"
+                        dur="1.8s"
+                        repeatCount="indefinite"
+                      />
+                      <animate
+                        attributeName="opacity"
+                        values="0.28;0.05;0.28"
+                        dur="1.8s"
+                        repeatCount="indefinite"
+                      />
+                    </circle>
+                  )}
+                  <circle
+                    cx={x}
+                    cy={fy}
+                    r={9}
+                    fill="#0f172a"
+                    stroke={sideColor}
+                    strokeWidth={2}
+                  />
+                  <text
+                    x={x}
+                    y={fy + 3}
+                    fontSize={8}
+                    fontWeight={700}
+                    fill="white"
+                    textAnchor="middle"
+                    fontFamily="system-ui, sans-serif"
+                  >
+                    {(a.username[0] ?? "?").toUpperCase()}
+                  </text>
+                  {/* Stake pill — sits to the right of the avatar
+                      so it doesn't crowd the curve below. */}
+                  <rect
+                    x={x + 12}
+                    y={fy - 9}
+                    width={42}
+                    height={14}
+                    rx={3}
+                    fill="rgba(0,0,0,0.88)"
+                    stroke={sideColor}
+                    strokeWidth={0.5}
+                  />
+                  <text
+                    x={x + 33}
+                    y={fy + 1}
+                    fontSize={9}
+                    fontWeight={700}
+                    fill={sideColor}
+                    textAnchor="middle"
+                    fontFamily="system-ui, sans-serif"
+                  >
+                    +{formatStakeShort(a.stakeUsdc)}
+                  </text>
+                </g>
+              );
+            })}
         </svg>
       </div>
 
@@ -610,6 +705,48 @@ function formatRelative(iso: string): string {
   if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m`;
   if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h`;
   return `${Math.floor(diff / 86_400_000)}d`;
+}
+
+/** Compact stake label for chart markers — `+$5K` rather than
+ *  `+$5000` so the pill stays narrow at small viewBox scale. */
+function formatStakeShort(value: string): string {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return "$0";
+  if (n >= 1_000_000) return `$${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `$${(n / 1_000).toFixed(1)}K`;
+  return `$${Math.round(n)}`;
+}
+
+/** Marker X positions inside the card's 1000×240 viewBox. Newest
+ *  marker (index 0) sits at ~85% width; older markers stack to
+ *  the left at evenly-spaced beats. Single-marker case parks at
+ *  85% so it doesn't look randomly placed. */
+function computeCardMarkerPositions(count: number): Array<{ x: number; y: number }> {
+  if (count <= 0) return [];
+  if (count === 1) return [{ x: 850, y: 120 }];
+  const positions: Array<{ x: number; y: number }> = [];
+  // Newest at index 0 → rightmost. Last index → leftmost. Span
+  // ~60% of the viewBox width.
+  const xStart = 350;
+  const xEnd = 870;
+  for (let i = 0; i < count; i++) {
+    const t = i / Math.max(1, count - 1);
+    // Reverse so index 0 (newest) lands at xEnd.
+    const x = xEnd - (xEnd - xStart) * t;
+    positions.push({ x, y: 120 });
+  }
+  return positions;
+}
+
+/** Tiny username-hash → Y offset so co-located markers don't sit
+ *  on a perfect horizontal line. Range: -45..+45 px in the
+ *  240-height viewBox. */
+function hashOffset(username: string): number {
+  let h = 0;
+  for (let i = 0; i < username.length; i++) {
+    h = (h * 31 + username.charCodeAt(i)) >>> 0;
+  }
+  return ((h % 90) - 45);
 }
 
 /** Vertical outcome list for MULTI_OUTCOME markets. Each row:
