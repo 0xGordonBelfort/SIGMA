@@ -80,28 +80,34 @@ export default async function PredictionMarketsPage() {
       arr.push(b);
     }
 
-    // Per-market snapshot series — same shape as /api/prediction-
-    // markets/open. Scoped to each market's first outcome.
-    const firstOutcomeIds = rows
-      .map((m) => m.outcomes[0]?.id)
-      .filter((id): id is string => Boolean(id));
-    const snapshots = firstOutcomeIds.length
+    // Per-outcome snapshot series — same shape as /api/prediction-
+    // markets/open. One series per outcome so MULTI_OUTCOME cards
+    // can render a colored line per outcome.
+    const allOutcomeIds = rows.flatMap((m) =>
+      m.outcomes.map((o) => o.id)
+    );
+    const snapshots = allOutcomeIds.length
       ? await prisma.predictionPriceSnapshot.findMany({
-          where: { outcomeId: { in: firstOutcomeIds } },
+          where: { outcomeId: { in: allOutcomeIds } },
           orderBy: { capturedAt: "desc" },
-          select: { marketId: true, price: true, capturedAt: true },
-          take: 32 * rows.length,
+          select: {
+            marketId: true,
+            outcomeId: true,
+            price: true,
+            capturedAt: true,
+          },
+          take: 32 * allOutcomeIds.length,
         })
       : [];
-    const seriesByMarket = new Map<
+    const seriesByOutcome = new Map<
       string,
       Array<{ t: string; price: string }>
     >();
     for (const s of snapshots) {
-      let arr = seriesByMarket.get(s.marketId);
+      let arr = seriesByOutcome.get(s.outcomeId);
       if (!arr) {
         arr = [];
-        seriesByMarket.set(s.marketId, arr);
+        seriesByOutcome.set(s.outcomeId, arr);
       }
       if (arr.length < 32) {
         arr.push({
@@ -110,13 +116,18 @@ export default async function PredictionMarketsPage() {
         });
       }
     }
-    for (const arr of seriesByMarket.values()) arr.reverse();
+    for (const arr of seriesByOutcome.values()) arr.reverse();
 
     markets = rows.map((m) =>
       toCardData(
         m,
         betsByMarket.get(m.id) ?? [],
-        seriesByMarket.get(m.id) ?? []
+        m.outcomes.map((o) => ({
+          outcomeId: o.id,
+          label: o.label,
+          order: o.order,
+          points: seriesByOutcome.get(o.id) ?? [],
+        }))
       )
     );
   } catch (err) {
@@ -146,7 +157,12 @@ function toCardData(
       currentPrice: { toString(): string };
     };
   }>,
-  chartSeries: Array<{ t: string; price: string }>
+  chartSeries: Array<{
+    outcomeId: string;
+    label: string;
+    order: number;
+    points: Array<{ t: string; price: string }>;
+  }>
 ): LivePredictionCardData {
   // ── Top traders + recent activity from the bundled bet array.
   // Mirror of the /api/prediction-markets/open aggregation so the

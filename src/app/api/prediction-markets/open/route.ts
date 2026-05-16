@@ -120,37 +120,37 @@ export async function GET() {
       arr.push(b);
     }
 
-    // Per-market snapshot series — scoped to the FIRST outcome of
-    // each market (binary YES, multi-outcome leader, etc.). One
-    // bulk fetch + in-memory group-and-limit; bounded by
-    // MAX_SNAPSHOTS_PER_MARKET × marketCount.
-    const firstOutcomeIds = rows
-      .map((m) => m.outcomes[0]?.id)
-      .filter((id): id is string => Boolean(id));
-    const snapshots = firstOutcomeIds.length
+    // Per-outcome snapshot series. We collect ALL outcomes'
+    // snapshots — multi-outcome cards render up to OUTCOME_COLORS
+    // lines (6 by default); other types render only the first
+    // outcome's series. Bundling per outcome keeps the payload
+    // bounded (cap × outcomes × markets) and lets the consumer
+    // choose how many lines to draw.
+    const allOutcomeIds = rows.flatMap((m) =>
+      m.outcomes.map((o) => o.id)
+    );
+    const snapshots = allOutcomeIds.length
       ? await prisma.predictionPriceSnapshot.findMany({
-          where: { outcomeId: { in: firstOutcomeIds } },
+          where: { outcomeId: { in: allOutcomeIds } },
           orderBy: { capturedAt: "desc" },
           select: {
             marketId: true,
+            outcomeId: true,
             price: true,
             capturedAt: true,
           },
-          // Defensive cap — at MAX × marketCount we already have
-          // more than enough for a smooth sparkline.
-          take: MAX_SNAPSHOTS_PER_MARKET * rows.length,
+          take: MAX_SNAPSHOTS_PER_MARKET * allOutcomeIds.length,
         })
       : [];
-    const seriesByMarket = new Map<string, CardChartPoint[]>();
+    // Group snapshots by outcome, capping each list to keep the
+    // payload tight.
+    const seriesByOutcome = new Map<string, CardChartPoint[]>();
     for (const s of snapshots) {
-      let arr = seriesByMarket.get(s.marketId);
+      let arr = seriesByOutcome.get(s.outcomeId);
       if (!arr) {
         arr = [];
-        seriesByMarket.set(s.marketId, arr);
+        seriesByOutcome.set(s.outcomeId, arr);
       }
-      // Skip if we've already collected the per-market cap. The
-      // outer query returned newest-first, so we keep the freshest
-      // N points; chart consumer reverses to render oldest→newest.
       if (arr.length < MAX_SNAPSHOTS_PER_MARKET) {
         arr.push({
           t: s.capturedAt.toISOString(),
@@ -158,9 +158,9 @@ export async function GET() {
         });
       }
     }
-    // Flip each market's series to chronological order so the chart
-    // path renders left-to-right.
-    for (const arr of seriesByMarket.values()) {
+    // Flip each outcome's series to chronological order so chart
+    // paths render left-to-right.
+    for (const arr of seriesByOutcome.values()) {
       arr.reverse();
     }
 
@@ -188,10 +188,16 @@ export async function GET() {
         // NEW — drives the cue card's density additions.
         topTraders,
         recentActivity,
-        // Chart series for the card's mini sparkline. Scoped to the
-        // first outcome's price history; activity markers reposition
-        // to real (timestamp, priceAtBet) coordinates against this.
-        chartSeries: seriesByMarket.get(m.id) ?? [],
+        // Chart series array, one entry per outcome. Multi-outcome
+        // cards render all entries (up to palette length) as
+        // color-coded lines; other types use only the first
+        // entry. Empty when the market has no snapshots yet.
+        chartSeries: m.outcomes.map((o) => ({
+          outcomeId: o.id,
+          label: o.label,
+          order: o.order,
+          points: seriesByOutcome.get(o.id) ?? [],
+        })),
       };
     });
 

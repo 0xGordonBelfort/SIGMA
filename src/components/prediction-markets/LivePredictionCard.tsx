@@ -74,6 +74,13 @@ export interface CardChartPoint {
   price: string;
 }
 
+export interface CardChartSeries {
+  outcomeId: string;
+  label: string;
+  order: number;
+  points: CardChartPoint[];
+}
+
 export interface LivePredictionCardData {
   id: string;
   slug: string;
@@ -99,12 +106,13 @@ export interface LivePredictionCardData {
   /** Most-recent 3 bets on this market. Same bundling rationale
    *  as topTraders — drives the card's recent-activity strip. */
   recentActivity?: CardActivityPreview[];
-  /** Time-series price snapshots for the FIRST outcome of this
-   *  market (binary YES, multi-outcome leader, etc.). Drives the
-   *  card's sparkline + the X positioning of activity markers.
-   *  When empty, the card falls back to its procedural sparkline
-   *  so brand-new markets still render a curve. */
-  chartSeries?: CardChartPoint[];
+  /** Time-series price snapshots, one entry per outcome (sorted
+   *  by outcome order). BINARY/SPORTS/CRYPTO_MICRO render only
+   *  the FIRST entry as a single line. MULTI_OUTCOME renders all
+   *  entries as color-coded lines (capped at the palette length
+   *  in the chart component). When empty, the card falls back to
+   *  its procedural sparkline so brand-new markets still render. */
+  chartSeries?: CardChartSeries[];
 }
 
 export interface LivePredictionCardProps {
@@ -203,18 +211,24 @@ export function LivePredictionCard({
   // PumpMaxCard's chart so the two cards read as a family.
   // Real-snapshot sparkline when we have ≥2 chart points; otherwise
   // fall back to the procedural seed so brand-new markets still
-  // render a curve. Both paths share viewBox 1000×240 so the
-  // activity-marker projection math below works for either case.
+  // render a curve. Returns one path per outcome line PLUS the
+  // shared projection helpers so the activity markers can
+  // re-project onto the same coordinate system.
   const chartProjection = useMemo(
     () =>
       buildCardChartProjection(
         market.id,
+        market.marketType,
         market.chartSeries,
         market.recentActivity
       ),
-    [market.id, market.chartSeries, market.recentActivity]
+    [
+      market.id,
+      market.marketType,
+      market.chartSeries,
+      market.recentActivity,
+    ]
   );
-  const chartPath = chartProjection.path;
 
   return (
     <article
@@ -293,21 +307,52 @@ export function LivePredictionCard({
               <stop offset="100%" stopColor="#22c55e" stopOpacity="0" />
             </linearGradient>
           </defs>
-          {/* Faded chart layer */}
-          <g opacity={0.55}>
-            <path
-              d={`${chartPath} L 1000 240 L 0 240 Z`}
-              fill={`url(#pred-chart-fill-${market.id})`}
-            />
-            <path
-              d={chartPath}
-              fill="none"
-              stroke="#4ade80"
-              strokeWidth="2.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              vectorEffect="non-scaling-stroke"
-            />
+          {/* Faded chart layer — single line for BINARY/SPORTS/
+              CRYPTO_MICRO, multi-line for MULTI_OUTCOME. The
+              first path also gets the soft green area fill;
+              subsequent lines are drawn line-only so the chart
+              area doesn't darken proportionally with the line
+              count. Live end-dot on each line so the user sees
+              where each outcome currently sits. */}
+          <g opacity={0.7}>
+            {chartProjection.lines.map((line, i) => {
+              const isFirst = i === 0;
+              const last = line.points[line.points.length - 1];
+              return (
+                <g key={line.outcomeId}>
+                  {isFirst && (
+                    <path
+                      d={`${line.path} L 1000 240 L 0 240 Z`}
+                      fill={`url(#pred-chart-fill-${market.id})`}
+                    />
+                  )}
+                  <path
+                    d={line.path}
+                    fill="none"
+                    stroke={line.color}
+                    strokeWidth={2.5}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                  {last && (
+                    <circle
+                      cx={last.x}
+                      cy={last.y}
+                      r={4}
+                      fill={line.color}
+                    >
+                      <animate
+                        attributeName="r"
+                        values="4;6;4"
+                        dur="1.8s"
+                        repeatCount="indefinite"
+                      />
+                    </circle>
+                  )}
+                </g>
+              );
+            })}
           </g>
           {/* Full-opacity activity markers — slice 3C/3E.
               When real chart data is available, markers project
@@ -782,101 +827,163 @@ function formatRelative(iso: string): string {
   return `${Math.floor(diff / 86_400_000)}d`;
 }
 
-/** Builds the card-level sparkline path AND projected positions
- *  for the activity markers, both in the shared viewBox 1000×240.
- *  When chartSeries has 2+ real points, projects real (timestamp,
- *  price) onto SVG coordinates. When empty, falls back to the
- *  procedural seed; the caller separately handles fallback marker
- *  positions via computeCardMarkerPositions/hashOffset. */
+// 6-color palette matching the spec's trader-highlight cap. Order
+// matters: index 0 (binary YES / multi-outcome leader) gets emerald
+// to stay on brand with the rest of the green-themed chrome.
+const CARD_LINE_COLORS = [
+  "#22c55e",
+  "#f87171",
+  "#fbbf24",
+  "#a78bfa",
+  "#22d3ee",
+  "#f472b6",
+] as const;
+
+interface CardChartLine {
+  outcomeId: string;
+  label: string;
+  color: string;
+  path: string;
+  points: Array<{ x: number; y: number }>;
+}
+
+/** Builds N line paths + projected positions for the activity
+ *  markers, all in the shared viewBox 1000×240. BINARY/SPORTS/
+ *  CRYPTO_MICRO render only the first line; MULTI_OUTCOME renders
+ *  up to CARD_LINE_COLORS.length lines (capped at 6 for visual
+ *  clarity). Empty series falls back to a single procedural line. */
 function buildCardChartProjection(
   marketId: string,
-  series: CardChartPoint[] | undefined,
+  marketType: LiveMarketType,
+  seriesArr: CardChartSeries[] | undefined,
   activity: CardActivityPreview[] | undefined
 ): {
-  path: string;
+  lines: CardChartLine[];
   markerPositions: Array<{ x: number; y: number }>;
 } {
   const VIEW_W = 1000;
   const VIEW_H = 240;
-  const points = series ?? [];
   const activityList = (activity ?? []).slice(0, 3);
 
-  if (points.length < 2) {
-    // Fall back to the procedural sparkline. Marker positions
-    // get computed by the caller using the index-based scheme.
+  // Which series count to draw. Multi-outcome shows all (capped);
+  // every other type shows only the first.
+  const all = seriesArr ?? [];
+  const visible =
+    marketType === "MULTI_OUTCOME"
+      ? all.slice(0, CARD_LINE_COLORS.length)
+      : all.slice(0, 1);
+
+  // Hands-up case: no real points anywhere → procedural fallback.
+  const totalPoints = visible.reduce(
+    (sum, s) => sum + s.points.length,
+    0
+  );
+  if (totalPoints < 2) {
     return {
-      path: generateSparkline(marketId, 56, VIEW_W, VIEW_H),
+      lines: [
+        {
+          outcomeId: "fallback",
+          label: "",
+          color: CARD_LINE_COLORS[0],
+          path: generateSparkline(marketId, 56, VIEW_W, VIEW_H),
+          points: [],
+        },
+      ],
       markerPositions: [],
     };
   }
 
-  // X domain: min/max series timestamp, extended to include any
-  // activity items that landed AFTER the latest snapshot (fresh
-  // bet, snapshots not yet refetched).
-  let minT = Number(new Date(points[0].t).getTime());
-  let maxT = Number(new Date(points[points.length - 1].t).getTime());
-  if (!Number.isFinite(minT) || !Number.isFinite(maxT)) {
-    return {
-      path: generateSparkline(marketId, 56, VIEW_W, VIEW_H),
-      markerPositions: [],
-    };
+  // Shared X domain across all visible series + any activity
+  // timestamps that landed past the latest snapshot.
+  let minT = Infinity;
+  let maxT = -Infinity;
+  for (const s of visible) {
+    for (const p of s.points) {
+      const t = new Date(p.t).getTime();
+      if (Number.isFinite(t)) {
+        if (t < minT) minT = t;
+        if (t > maxT) maxT = t;
+      }
+    }
   }
   for (const a of activityList) {
-    const t = Number(new Date(a.createdAt).getTime());
+    const t = new Date(a.createdAt).getTime();
     if (Number.isFinite(t)) {
       if (t < minT) minT = t;
       if (t > maxT) maxT = t;
     }
   }
-  if (minT === maxT) {
-    // All snapshots at the same timestamp — pad the X domain so
-    // the line spans the canvas. Visually equivalent to a flat
-    // line at the captured price.
-    maxT = minT + 1;
+  if (!Number.isFinite(minT) || !Number.isFinite(maxT)) {
+    return {
+      lines: [
+        {
+          outcomeId: "fallback",
+          label: "",
+          color: CARD_LINE_COLORS[0],
+          path: generateSparkline(marketId, 56, VIEW_W, VIEW_H),
+          points: [],
+        },
+      ],
+      markerPositions: [],
+    };
   }
+  if (minT === maxT) maxT = minT + 1;
 
   const projectX = (t: number) =>
     ((t - minT) / (maxT - minT)) * VIEW_W;
   const projectY = (p: number) => {
     const clamped = Math.max(0, Math.min(1, p));
-    // Inverted because SVG y=0 is top.
     return (1 - clamped) * VIEW_H;
   };
 
-  const segments = points.map((pt, i) => {
-    const t = new Date(pt.t).getTime();
-    const p = Number(pt.price);
-    const x = Number.isFinite(t) ? projectX(t) : 0;
-    const y = Number.isFinite(p) ? projectY(p) : VIEW_H / 2;
-    return `${i === 0 ? "M" : "L"} ${x.toFixed(1)} ${y.toFixed(1)}`;
+  const lines: CardChartLine[] = visible.map((s, i) => {
+    const projectedPoints = s.points.map((pt) => {
+      const t = new Date(pt.t).getTime();
+      const p = Number(pt.price);
+      return {
+        x: Number.isFinite(t) ? projectX(t) : 0,
+        y: Number.isFinite(p) ? projectY(p) : VIEW_H / 2,
+      };
+    });
+    const path = projectedPoints.length
+      ? projectedPoints
+          .map(
+            (pt, j) =>
+              `${j === 0 ? "M" : "L"} ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`
+          )
+          .join(" ")
+      : "";
+    return {
+      outcomeId: s.outcomeId,
+      label: s.label,
+      color: CARD_LINE_COLORS[i] ?? CARD_LINE_COLORS[0],
+      path,
+      points: projectedPoints,
+    };
   });
-  const path = segments.join(" ");
 
+  // Marker Y comes from the FIRST line's series at the nearest
+  // timestamp (markers sit on the leader's curve). The X comes
+  // from projecting their createdAt onto the shared domain. Fresh
+  // bets that landed after the latest snapshot get pinned just
+  // inside the right edge so they don't fall off the canvas.
+  const firstLinePoints = visible[0]?.points ?? [];
   const markerPositions = activityList.map((a) => {
     const t = new Date(a.createdAt).getTime();
     const x = Number.isFinite(t)
       ? Math.max(20, Math.min(VIEW_W - 20, projectX(t)))
       : VIEW_W * 0.85;
-    // Activity markers project priceAtBet directly so NO bets sit
-    // below the YES line and YES bets sit above — visually clear
-    // which side the user is on relative to the implied prob.
-    const priceAtBet = Number(
-      (a as unknown as { priceAtBet?: string }).priceAtBet ?? "0.5"
-    );
-    // recentActivity doesn't carry priceAtBet in our current
-    // CardActivityPreview shape; we approximate using the latest
-    // price from the series at that timestamp. Cheap nearest-
-    // neighbor lookup over the (short) series array.
-    const priceAt =
-      points.find(
+    const nearest =
+      firstLinePoints.find(
         (pt) => Math.abs(new Date(pt.t).getTime() - t) < 1000
-      )?.price ?? points[points.length - 1].price;
-    const y = projectY(Number(priceAt));
-    void priceAtBet; // priceAtBet may be threaded through CardActivityPreview later
+      )?.price ??
+      firstLinePoints[firstLinePoints.length - 1]?.price ??
+      "0.5";
+    const y = projectY(Number(nearest));
     return { x, y };
   });
 
-  return { path, markerPositions };
+  return { lines, markerPositions };
 }
 
 /** Compact stake label for chart markers — `+$5K` rather than
@@ -971,7 +1078,10 @@ function MultiOutcomeBlock({
 /** Two team-styled buttons for SPORTS markets. Uses the outcome's
  *  sportsTeamColorHex (when present) to tint the button + ring;
  *  falls back to neutral red/blue when missing. Each button is
- *  the trade trigger for that team — same modal path as BINARY. */
+ *  the trade trigger for that team — same modal path as BINARY.
+ *  Sub-markets (Spread + Total) render below the team buttons
+ *  as read-only chips for slice 3F — real betting on sub-markets
+ *  is a follow-up that needs schema for sub-market outcomes. */
 function SportsOutcomesBlock({
   outcomes,
   onBet,
@@ -979,36 +1089,109 @@ function SportsOutcomesBlock({
   outcomes: LivePredictionCardOutcome[];
   onBet: (outcome: LivePredictionCardOutcome) => void;
 }) {
+  // Sub-market mock values — derived from the team color so each
+  // sports card gets a coherent (if deterministic) sub-market
+  // display. Real values land when the SportsSubMarket schema
+  // ships in a follow-up; for now this lets the card surface the
+  // Spread/Total affordance Polymarket-style without dummy hand-
+  // wiring per market.
+  const subMarkets = useMemo(
+    () => deriveMockSportsSubMarkets(outcomes),
+    [outcomes]
+  );
+
   return (
-    <div className="grid grid-cols-2 gap-2">
-      {outcomes.slice(0, 2).map((o) => {
-        const pct = pricePct(o.currentPrice);
-        const color = o.sportsTeamColorHex ?? "#94a3b8";
-        return (
-          <button
-            key={o.id}
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onBet(o);
-            }}
-            className="h-14 rounded-xl border-2 text-white font-extrabold uppercase tracking-wider transition flex flex-col items-center justify-center gap-0.5 hover:brightness-125"
-            style={{
-              borderColor: color,
-              backgroundColor: `${color}30`,
-            }}
-          >
-            <span className="text-[12px] truncate max-w-full px-2">
-              {o.sportsTeamName ?? o.label}
+    <div className="space-y-2">
+      <div className="grid grid-cols-2 gap-2">
+        {outcomes.slice(0, 2).map((o) => {
+          const pct = pricePct(o.currentPrice);
+          const color = o.sportsTeamColorHex ?? "#94a3b8";
+          return (
+            <button
+              key={o.id}
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onBet(o);
+              }}
+              className="h-14 rounded-xl border-2 text-white font-extrabold uppercase tracking-wider transition flex flex-col items-center justify-center gap-0.5 hover:brightness-125"
+              style={{
+                borderColor: color,
+                backgroundColor: `${color}30`,
+              }}
+            >
+              <span className="text-[12px] truncate max-w-full px-2">
+                {o.sportsTeamName ?? o.label}
+              </span>
+              <span className="text-[10px] tabular-nums opacity-80">
+                {pct}%
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Spread + Total sub-markets — Polymarket-style chip pair.
+          Read-only for slice 3F; real per-side betting needs a
+          SportsSubMarket schema addition. */}
+      <div className="grid grid-cols-2 gap-2">
+        <div className="rounded-lg bg-black/40 backdrop-blur-sm border border-white/10 px-2 py-1.5">
+          <div className="text-[9px] uppercase tracking-wider text-white/55 font-bold">
+            Spread
+          </div>
+          <div className="flex items-center justify-between text-[11px] font-bold text-white mt-0.5 tabular-nums">
+            <span className="truncate">{subMarkets.spread.away}</span>
+            <span className="truncate text-right">
+              {subMarkets.spread.home}
             </span>
-            <span className="text-[10px] tabular-nums opacity-80">
-              {pct}%
-            </span>
-          </button>
-        );
-      })}
+          </div>
+        </div>
+        <div className="rounded-lg bg-black/40 backdrop-blur-sm border border-white/10 px-2 py-1.5">
+          <div className="text-[9px] uppercase tracking-wider text-white/55 font-bold">
+            Total
+          </div>
+          <div className="flex items-center justify-between text-[11px] font-bold text-white mt-0.5 tabular-nums">
+            <span>O {subMarkets.total}</span>
+            <span>U {subMarkets.total}</span>
+          </div>
+        </div>
+      </div>
     </div>
   );
+}
+
+/** Deterministic mock spread + total values keyed off the team
+ *  short codes. Returns sub-market values that LOOK plausible
+ *  (Pistons +3.5 / Cavaliers -3.5, total 201.5) so the chip
+ *  pair has content during design review. Real values land when
+ *  the SportsSubMarket schema ships. */
+function deriveMockSportsSubMarkets(outcomes: LivePredictionCardOutcome[]): {
+  spread: { away: string; home: string };
+  total: string;
+} {
+  const a = outcomes[0];
+  const b = outcomes[1];
+  if (!a || !b) {
+    return { spread: { away: "—", home: "—" }, total: "—" };
+  }
+  // Spread sized off the price gap — wider gap = bigger spread.
+  const gap = Math.abs(
+    Number(a.currentPrice) - Number(b.currentPrice)
+  );
+  const spreadPts = Math.max(1.5, Math.round(gap * 30) / 2);
+  // Direction: favorite (lower price for the underdog convention
+  // is reversed here — higher YES probability = favorite).
+  const aIsFavorite = Number(a.currentPrice) >= Number(b.currentPrice);
+  const teamA = (a.sportsTeamName ?? a.label).slice(0, 3).toUpperCase();
+  const teamB = (b.sportsTeamName ?? b.label).slice(0, 3).toUpperCase();
+  return {
+    spread: aIsFavorite
+      ? { away: `${teamA} -${spreadPts}`, home: `${teamB} +${spreadPts}` }
+      : { away: `${teamA} +${spreadPts}`, home: `${teamB} -${spreadPts}` },
+    // Total — fixed-ish but with a small per-card variance so
+    // every sports card doesn't show 201.5.
+    total: (200 + Math.round(gap * 50)).toFixed(1),
+  };
 }
 
 /** CRYPTO_MICRO outcome block. Shows the asset + "Price to Beat /
