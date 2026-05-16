@@ -1154,6 +1154,7 @@ enum PredictionCategory {
   ENTERTAINMENT
   TECH
   CULTURE
+  FINANCE
   GENERAL
 }
 

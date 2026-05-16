@@ -251,6 +251,24 @@ async function seedPredictionMarkets(creatorId: string): Promise<void> {
       ],
     },
     {
+      slug: "fed-cut-by-q3",
+      question: "Will the Fed cut rates by end of Q3 2026?",
+      description:
+        "Resolves YES if the Federal Reserve announces at least one rate cut to the federal funds target range at any FOMC meeting on or before September 30, 2026. Resolution source: the official FOMC statement.",
+      imageUrl: null,
+      category: "FINANCE",
+      marketType: "BINARY",
+      closesInDays: 135,
+      resolvesInDays: 140,
+      volumeUsdc: 14_200,
+      betCount: 76,
+      liquidityUsdc: 22_000,
+      outcomes: [
+        { label: "Yes", order: 0, currentPrice: 0.57, volumeUsdc: 8_100 },
+        { label: "No", order: 1, currentPrice: 0.43, volumeUsdc: 6_100 },
+      ],
+    },
+    {
       slug: "sol-up-5m-demo",
       question: "Will SOL be UP in the next 5 minutes?",
       description:

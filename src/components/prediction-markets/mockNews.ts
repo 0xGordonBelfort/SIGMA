@@ -15,7 +15,10 @@ export type MockNewsSource =
   | "The Athletic"
   | "Variety"
   | "Deadline"
-  | "TechCrunch";
+  | "TechCrunch"
+  | "Bloomberg"
+  | "WSJ"
+  | "FT";
 
 export interface MockNewsItem {
   source: MockNewsSource;
@@ -96,6 +99,26 @@ export const MOCK_NEWS_BY_CATEGORY: Record<string, MockNewsItem[]> = {
         "Solana-native crypto-micro markets see 4x volume week-over-week.",
     },
   ],
+  FINANCE: [
+    {
+      source: "Bloomberg",
+      ageHours: 2,
+      headline:
+        "Treasury 10y yields drift higher as data prints inflation steady.",
+    },
+    {
+      source: "WSJ",
+      ageHours: 11,
+      headline:
+        "Fund flows into prediction-market ETFs accelerate ahead of cycle.",
+    },
+    {
+      source: "FT",
+      ageHours: 28,
+      headline:
+        "Regulators eye US$-settled prediction venues as on-chain tradables expand.",
+    },
+  ],
   GENERAL: [
     {
       source: "Reuters",
@@ -126,6 +149,9 @@ const SOURCE_CHIP_CLASSES: Record<MockNewsSource, string> = {
   Variety: "bg-yellow-400 text-black",
   Deadline: "bg-rose-500 text-white",
   TechCrunch: "bg-emerald-500 text-black",
+  Bloomberg: "bg-orange-600 text-white",
+  WSJ: "bg-black text-white border border-white/40",
+  FT: "bg-pink-200 text-black",
 };
 
 export function newspaperIconForSource(source: MockNewsSource): string {

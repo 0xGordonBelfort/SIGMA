@@ -49,6 +49,7 @@ const CATEGORY_TABS: Array<{
   { id: "all", label: "All", categories: [] },
   { id: "politics", label: "Politics", categories: ["POLITICS"] },
   { id: "crypto", label: "Crypto", categories: ["CRYPTO"] },
+  { id: "finance", label: "Finance", categories: ["FINANCE"] },
   { id: "sports", label: "Sports", categories: ["SPORTS"] },
   { id: "ent", label: "Entertainment", categories: ["ENTERTAINMENT"] },
   { id: "tech", label: "Tech", categories: ["TECH"] },
