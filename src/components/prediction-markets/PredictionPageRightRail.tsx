@@ -45,6 +45,7 @@ import {
 } from "./PredictionPriceChart";
 import { PredictionActivityStream } from "./PredictionActivityStream";
 import { PredictionNewsFeed } from "./PredictionNewsFeed";
+import { CryptoMicroLiveChart } from "./CryptoMicroLiveChart";
 
 export interface PredictionPageRightRailProps {
   /** Currently focused market — drives DETAIL mode. Null = DEFAULT mode. */
@@ -459,17 +460,32 @@ function CryptoMicroPanel() {
           <span className="text-[11px] uppercase tracking-wider font-bold text-ink-300">
             {asset === "SOL" ? "Will SOL be UP in 5m?" : "Will BTC be UP in 5m?"}
           </span>
-          <span className="text-[10px] text-ink-400 tabular-nums">
+          <span className="text-[10px] text-ink-400 tabular-nums inline-flex items-center gap-1">
+            <span className="relative flex h-1.5 w-1.5">
+              <span className="absolute inline-flex h-full w-full rounded-full bg-red-500 opacity-75 animate-ping" />
+              <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-red-500" />
+            </span>
             closes 4:08
           </span>
         </div>
         <div className="flex items-baseline gap-2">
-          <span className="text-2xl font-extrabold text-white tabular-nums leading-none">
+          <span
+            className="text-2xl font-extrabold text-white tabular-nums leading-none"
+            style={{
+              textShadow: "0 0 14px rgba(34, 197, 94, 0.45)",
+            }}
+          >
             {asset === "SOL" ? "$189.40" : "$73,438"}
           </span>
           <span className="text-[11px] text-green-300 font-bold tabular-nums">
             +0.4%
           </span>
+        </div>
+        {/* Real-time animated green-glow chart. Client-side random
+            walk drives the visual until the Pyth/Coinbase feed
+            worker lands. */}
+        <div className="-mx-1">
+          <CryptoMicroLiveChart asset={asset} />
         </div>
         <div className="grid grid-cols-2 gap-2">
           <button

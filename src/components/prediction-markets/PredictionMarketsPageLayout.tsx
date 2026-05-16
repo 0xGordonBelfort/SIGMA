@@ -23,7 +23,7 @@
 // of main with snap-scrolling parallax. A bottom-anchored sticky
 // trade sheet lands in a follow-up slice.
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Plus } from "lucide-react";
 import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext";
 import {
@@ -34,6 +34,26 @@ import { PredictionPageRightRail } from "./PredictionPageRightRail";
 import { SuggestMarketDrawer } from "./SuggestMarketDrawer";
 import { PredictionSimulator } from "./PredictionSimulator";
 import { cn } from "@/lib/utils";
+
+/** Categories surfaced as filter tabs above the cue card stack.
+ *  Each tab maps to a set of PredictionCategory enum values (or
+ *  empty for "All"). 'Other' folds the long-tail categories
+ *  (Tech / Culture / General) into one bucket so the visible
+ *  tab count stays compact. */
+const CATEGORY_TABS: Array<{
+  id: string;
+  label: string;
+  /** Match if market.category ∈ these values, or empty = all. */
+  categories: string[];
+}> = [
+  { id: "all", label: "All", categories: [] },
+  { id: "politics", label: "Politics", categories: ["POLITICS"] },
+  { id: "crypto", label: "Crypto", categories: ["CRYPTO"] },
+  { id: "sports", label: "Sports", categories: ["SPORTS"] },
+  { id: "ent", label: "Entertainment", categories: ["ENTERTAINMENT"] },
+  { id: "tech", label: "Tech", categories: ["TECH"] },
+  { id: "other", label: "Other", categories: ["CULTURE", "GENERAL"] },
+];
 
 export function PredictionMarketsPageLayout({
   markets,
@@ -55,8 +75,21 @@ export function PredictionMarketsPageLayout({
   // Suggest market drawer — same component that ships in the old
   // feed, just re-mounted in this layout's chrome.
   const [suggestOpen, setSuggestOpen] = useState(false);
+  // Category tab state. Filtering is client-side over the loaded
+  // set — fine while the feed cap stays at 50. Once we add infinite
+  // scroll / per-category endpoints, this becomes a server-driven
+  // refetch keyed on the tab id.
+  const [activeTab, setActiveTab] = useState<string>("all");
+  const filteredMarkets = useMemo(() => {
+    const tab = CATEGORY_TABS.find((t) => t.id === activeTab);
+    if (!tab || tab.categories.length === 0) return markets;
+    const allow = new Set(tab.categories);
+    return markets.filter((m) => allow.has(m.category));
+  }, [markets, activeTab]);
   const selectedMarket =
-    markets.find((m) => m.id === selectedId) ?? null;
+    filteredMarkets.find((m) => m.id === selectedId) ??
+    markets.find((m) => m.id === selectedId) ??
+    null;
 
   // Register the right-rail content with AppShell's override context.
   // Re-registers whenever selectedId or markets change so the rail
@@ -83,7 +116,11 @@ export function PredictionMarketsPageLayout({
   if (markets.length === 0) {
     return (
       <>
-        <PageChrome onSuggest={() => setSuggestOpen(true)} />
+        <PageChrome
+          onSuggest={() => setSuggestOpen(true)}
+          activeTab={activeTab}
+          onTabChange={setActiveTab}
+        />
         <div className="py-20 text-center space-y-3">
           <p className="text-base font-bold text-white">No open markets yet</p>
           <p className="text-sm text-ink-300">
@@ -114,9 +151,18 @@ export function PredictionMarketsPageLayout({
     // page is meant to be browsed top-to-bottom; the drawer is the
     // one-card-at-a-time surface.
     <>
-      <PageChrome onSuggest={() => setSuggestOpen(true)} />
+      <PageChrome
+        onSuggest={() => setSuggestOpen(true)}
+        activeTab={activeTab}
+        onTabChange={setActiveTab}
+      />
       <div className="py-3 space-y-3">
-      {markets.map((m) => {
+      {filteredMarkets.length === 0 ? (
+        <div className="py-12 text-center text-sm text-ink-400">
+          No markets in this category yet.
+        </div>
+      ) : null}
+      {filteredMarkets.map((m) => {
         const selected = m.id === selectedId;
         return (
           <button
@@ -156,25 +202,68 @@ export function PredictionMarketsPageLayout({
   );
 }
 
-/** Top chrome for the page — title + Suggest Market button. Sticks
- *  to the top of main as the user scrolls so the affordance to
- *  suggest a new market stays reachable. Kept thin so it doesn't
- *  steal vertical space from the cue-card stack. */
-function PageChrome({ onSuggest }: { onSuggest: () => void }) {
+/** Top chrome for the page — title + category tabs + Suggest
+ *  Market button. Sticks to the top of main as the user scrolls so
+ *  the filter and suggest affordances stay reachable. Two-row
+ *  layout: title + plus on top, scrollable tab strip below.
+ *  Sized to be compact (~88px total) so the cue card stack still
+ *  dominates above the fold. */
+function PageChrome({
+  onSuggest,
+  activeTab,
+  onTabChange,
+}: {
+  onSuggest: () => void;
+  activeTab: string;
+  onTabChange: (id: string) => void;
+}) {
   return (
-    <div className="sticky top-0 z-10 -mx-4 px-4 py-2 bg-black/85 backdrop-blur-sm border-b border-ink-700/60 flex items-center justify-between">
-      <h1 className="text-[15px] font-extrabold text-white tracking-tight">
-        Prediction Markets
-      </h1>
-      <button
-        type="button"
-        onClick={onSuggest}
-        aria-label="Suggest a new market"
-        title="Suggest a new market"
-        className="h-8 w-8 rounded-full inline-flex items-center justify-center bg-green-500/15 border border-green-500/40 text-green-300 hover:bg-green-500/25 transition"
+    <div className="sticky top-0 z-10 -mx-4 px-4 pt-2 pb-1.5 bg-black/85 backdrop-blur-sm border-b border-ink-700/60">
+      <div className="flex items-center justify-between mb-1.5">
+        <h1 className="text-[15px] font-extrabold text-white tracking-tight">
+          Prediction Markets
+        </h1>
+        <button
+          type="button"
+          onClick={onSuggest}
+          aria-label="Suggest a new market"
+          title="Suggest a new market"
+          className="h-8 w-8 rounded-full inline-flex items-center justify-center bg-green-500/15 border border-green-500/40 text-green-300 hover:bg-green-500/25 transition"
+        >
+          <Plus size={14} />
+        </button>
+      </div>
+      {/* Tab strip — overflow-x-auto with hidden scrollbar so the
+          tabs scroll horizontally on narrow viewports without
+          adding visual chrome. */}
+      <div
+        role="tablist"
+        aria-label="Market categories"
+        className="overflow-x-auto no-scrollbar"
       >
-        <Plus size={14} />
-      </button>
+        <div className="inline-flex items-center gap-1">
+          {CATEGORY_TABS.map((t) => {
+            const selected = activeTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                onClick={() => onTabChange(t.id)}
+                className={cn(
+                  "shrink-0 px-3 py-1 rounded-full text-[11px] font-bold transition whitespace-nowrap",
+                  selected
+                    ? "bg-white text-black"
+                    : "text-ink-300 hover:bg-ink-800/60 hover:text-white"
+                )}
+              >
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
     </div>
   );
 }
