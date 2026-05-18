@@ -18,6 +18,16 @@ export const POINTS = {
   // Hearts in live spaces — awarded in 25-heart milestones.
   HEARTS_SENT_PER_25: 2,
   HEARTS_RECEIVED_PER_25: 5,
+  // Prediction-market engagement (slice "Social Issue 1"). Mirrors
+  // the timeline values so a heart on a market is worth roughly
+  // the same as a like on a post, with bookmark slightly lower
+  // (low effort) and quote slightly higher (most effort).
+  PREDICTION_HEART: 2,
+  PREDICTION_REPLY: 4,
+  PREDICTION_REPOST: 8,
+  PREDICTION_QUOTE: 10,
+  PREDICTION_BOOKMARK: 1,
+  PREDICTION_SHARE: 5,
 } as const;
 
 // Listed in the order requested by product — "originate → amplify → react →
@@ -59,6 +69,39 @@ export const POINTS_PLAYBOOK: { action: string; value: number; description: stri
     value: POINTS.REFERRAL,
     description: "Bring a new builder onto Sigma",
   },
+  // Prediction-market engagement entries — appended after the
+  // core social actions so the parlor playbook reads
+  // "post stuff → react → recruit → ALSO earn on predictions".
+  {
+    action: "Heart a prediction market",
+    value: POINTS.PREDICTION_HEART,
+    description: "Drop a quick like on any market",
+  },
+  {
+    action: "Reply on a prediction market",
+    value: POINTS.PREDICTION_REPLY,
+    description: "Add commentary to the market chat",
+  },
+  {
+    action: "Repost a prediction market",
+    value: POINTS.PREDICTION_REPOST,
+    description: "Share a market to your timeline",
+  },
+  {
+    action: "Quote a prediction market",
+    value: POINTS.PREDICTION_QUOTE,
+    description: "Share with your own take",
+  },
+  {
+    action: "Bookmark a prediction market",
+    value: POINTS.PREDICTION_BOOKMARK,
+    description: "Save for later",
+  },
+  {
+    action: "Share a prediction market",
+    value: POINTS.PREDICTION_SHARE,
+    description: "Send the market outside Sigma",
+  },
 ];
 
 export async function computePointsForUser(userId: string): Promise<number> {
@@ -81,6 +124,9 @@ export async function computePointsForUser(userId: string): Promise<number> {
     heartsSentAgg,
     heartsReceivedAgg,
     giftsReceivedAgg,
+    // Prediction-market engagement counts — grouped by kind so a
+    // single round-trip returns all six in one query.
+    predictionEngagements,
   ] = await Promise.all([
     // Original top-level posts (not replies, not quote posts)
     prisma.post.count({
@@ -121,11 +167,33 @@ export async function computePointsForUser(userId: string): Promise<number> {
           _sum: { amount: true },
         })
       : Promise.resolve({ _sum: { amount: 0 } }),
+    // Group prediction engagement rows by kind so one query gives
+    // us all six counts at once. Defensive against the model not
+    // existing yet (returns [] in dev environments where the
+    // generated client is stale).
+    (prisma as any).marketEngagement?.groupBy
+      ? (prisma as any).marketEngagement.groupBy({
+          by: ["kind"],
+          where: { userId },
+          _count: { _all: true },
+        })
+      : Promise.resolve([] as Array<{ kind: string; _count: { _all: number } }>),
   ]);
 
   const heartsSent = heartsSentAgg._sum.count ?? 0;
   const heartsReceived = heartsReceivedAgg._sum.count ?? 0;
   const giftsReceived = giftsReceivedAgg?._sum?.amount ?? 0;
+
+  // Bucket the engagement counts by kind. Falls back to 0 for any
+  // kind the user hasn't touched yet.
+  const engagementCount = new Map<string, number>();
+  for (const row of predictionEngagements as Array<{
+    kind: string;
+    _count: { _all: number };
+  }>) {
+    engagementCount.set(row.kind, row._count._all);
+  }
+  const ec = (kind: string) => engagementCount.get(kind) ?? 0;
 
   return (
     posts * POINTS.CREATE_POST +
@@ -136,7 +204,13 @@ export async function computePointsForUser(userId: string): Promise<number> {
     referrals * POINTS.REFERRAL +
     Math.floor(heartsSent / 25) * POINTS.HEARTS_SENT_PER_25 +
     Math.floor(heartsReceived / 25) * POINTS.HEARTS_RECEIVED_PER_25 +
-    giftsReceived
+    giftsReceived +
+    ec("HEART") * POINTS.PREDICTION_HEART +
+    ec("REPLY") * POINTS.PREDICTION_REPLY +
+    ec("REPOST") * POINTS.PREDICTION_REPOST +
+    ec("QUOTE") * POINTS.PREDICTION_QUOTE +
+    ec("BOOKMARK") * POINTS.PREDICTION_BOOKMARK +
+    ec("SHARE") * POINTS.PREDICTION_SHARE
   );
 }
 
@@ -162,6 +236,7 @@ export async function computePointsForUsers(
     heartsSent,
     streamsByCreator,
     giftsByRecipientRaw,
+    predictionEngagementsRaw,
   ] = await Promise.all([
     prisma.post.groupBy({
       by: ["authorId"],
@@ -222,10 +297,26 @@ export async function computePointsForUsers(
           where: { recipientId: { in: userIds } },
         })
       : Promise.resolve([] as { recipientId: string; _sum: { amount: number | null } }[]),
+    // Prediction-market engagement counts — grouped by (userId,
+    // kind) so we get all six kinds per user in one round-trip.
+    (prisma as any).marketEngagement?.groupBy
+      ? (prisma as any).marketEngagement.groupBy({
+          by: ["userId", "kind"],
+          _count: { _all: true },
+          where: { userId: { in: userIds } },
+        })
+      : Promise.resolve(
+          [] as Array<{ userId: string; kind: string; _count: { _all: number } }>
+        ),
   ]);
   const giftsByRecipient = giftsByRecipientRaw as Array<{
     recipientId: string;
     _sum: { amount: number | null };
+  }>;
+  const predictionEngagements = predictionEngagementsRaw as Array<{
+    userId: string;
+    kind: string;
+    _count: { _all: number };
   }>;
 
   const map = new Map<string, number>();
@@ -264,6 +355,23 @@ export async function computePointsForUsers(
   // Admin-awarded point gifts — straight sum, no multiplier.
   for (const r of giftsByRecipient) {
     add(r.recipientId, r._sum.amount ?? 0);
+  }
+
+  // Prediction-market engagements — multiply the kind count by
+  // the matching POINTS constant. Unknown kinds (defensive
+  // against future enum additions) contribute 0.
+  const PREDICTION_PTS_BY_KIND: Record<string, number> = {
+    HEART: POINTS.PREDICTION_HEART,
+    REPLY: POINTS.PREDICTION_REPLY,
+    REPOST: POINTS.PREDICTION_REPOST,
+    QUOTE: POINTS.PREDICTION_QUOTE,
+    BOOKMARK: POINTS.PREDICTION_BOOKMARK,
+    SHARE: POINTS.PREDICTION_SHARE,
+  };
+  for (const r of predictionEngagements) {
+    const pts = PREDICTION_PTS_BY_KIND[r.kind] ?? 0;
+    if (pts === 0) continue;
+    add(r.userId, r._count._all * pts);
   }
 
   return map;

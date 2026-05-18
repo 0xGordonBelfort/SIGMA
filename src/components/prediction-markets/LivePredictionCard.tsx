@@ -100,12 +100,14 @@ export interface LivePredictionCardData {
    *  panel (see slice 4M architecture notes); render the chip
    *  only when this value is > 0. */
   diamondReward?: number | null;
-  /** Social-engagement counter — total hearts users have given
-   *  the market. Drives the heart chip on the pinned-card header
-   *  for at-a-glance social proof. Defaults to a deterministic
-   *  per-market example via `resolveHeartCount()` when the
-   *  backend hasn't surfaced a real count yet. */
+  /** Social-engagement counters — total per-kind events recorded
+   *  by the /[slug]/engagement endpoint. Drive the engagement row
+   *  under Bet Yes/No on cue cards + the pinned-card chips. */
   heartCount?: number | null;
+  replyCount?: number | null;
+  repostCount?: number | null;
+  bookmarkCount?: number | null;
+  shareCount?: number | null;
   /** Layout discriminator — see PredictionMarketType in
    *  prisma/schema.prisma. The card switches its outcomes block
    *  based on this value. */

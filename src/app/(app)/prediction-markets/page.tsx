@@ -243,8 +243,15 @@ function toCardData(
     closesAt: m.closesAt.toISOString(),
     volumeUsdc: m.volumeUsdc.toString(),
     liquidityUsdc: m.liquidityUsdc ? m.liquidityUsdc.toString() : null,
-    // Social-engagement counter — surfaces on the pinned-card chip.
+    // Social-engagement counters — surface on the engagement
+    // row + pinned-card chips. Server-rendered initial payload
+    // matches the /open API shape so SSR + client hydration
+    // line up.
     heartCount: m.heartCount,
+    replyCount: m.replyCount,
+    repostCount: m.repostCount,
+    bookmarkCount: m.bookmarkCount,
+    shareCount: m.shareCount,
     outcomes: m.outcomes.map((o) => ({
       id: o.id,
       label: o.label,

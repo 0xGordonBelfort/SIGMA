@@ -177,10 +177,14 @@ export async function GET() {
         closesAt: m.closesAt.toISOString(),
         volumeUsdc: m.volumeUsdc.toString(),
         liquidityUsdc: m.liquidityUsdc ? m.liquidityUsdc.toString() : null,
-        // Social-engagement counter — drives the heart chip on the
-        // pinned-card header. Incremented by the engagement
-        // endpoint (Social Issue 1, follow-up slice).
+        // Social-engagement counters — drive the engagement row
+        // below Bet Yes/No + the pinned-card chips. Incremented
+        // by the /[slug]/engagement endpoint inside a Prisma tx.
         heartCount: m.heartCount,
+        replyCount: m.replyCount,
+        repostCount: m.repostCount,
+        bookmarkCount: m.bookmarkCount,
+        shareCount: m.shareCount,
         outcomes: m.outcomes.map((o) => ({
           id: o.id,
           label: o.label,

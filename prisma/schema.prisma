@@ -158,6 +158,7 @@ model User {
   predictionMarketsCreated  PredictionMarket[] @relation("PredictionMarketsCreated")
   predictionMarketsResolved PredictionMarket[] @relation("PredictionMarketsResolved")
   predictionBets            PredictionBet[]    @relation("PredictionBets")
+  marketEngagements         MarketEngagement[] @relation("MarketEngagements")
 
   @@index([username])
   @@index([walletAddress])
@@ -1216,12 +1217,14 @@ model PredictionMarket {
   volumeUsdc Decimal @default(0) @db.Decimal(20, 6)
   betCount   Int     @default(0)
   // Social-engagement counters — incremented atomically by the
-  // engagement endpoints (slice "Social Issue 1") and surfaced
-  // on the pinned-card header chip for at-a-glance social proof.
-  // `heartCount` lands first as part of Social Issue 2; the rest
-  // (replies/reposts/bookmarks/shares) ship with the full
-  // engagement row.
-  heartCount Int     @default(0)
+  // engagement endpoint inside a Prisma transaction. Heart was
+  // first (Social Issue 2 for the pinned-card chip); the rest
+  // ship with Social Issue 1's full engagement row.
+  heartCount    Int @default(0)
+  replyCount    Int @default(0)
+  repostCount   Int @default(0)
+  bookmarkCount Int @default(0)
+  shareCount    Int @default(0)
 
   // Liquidity sitting in the market's pool — distinct from `volume`
   // (total stake placed) because partial cash-outs / AMM reserves
@@ -1251,9 +1254,10 @@ model PredictionMarket {
   rejectedReason String?
 
   // Children
-  outcomes  PredictionOutcome[]       @relation("MarketOutcomes")
-  bets      PredictionBet[]
-  snapshots PredictionPriceSnapshot[]
+  outcomes    PredictionOutcome[]       @relation("MarketOutcomes")
+  bets        PredictionBet[]
+  snapshots   PredictionPriceSnapshot[]
+  engagements MarketEngagement[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1329,6 +1333,50 @@ enum PredictionBetStatus {
   WON
   LOST
   REFUNDED // market cancelled
+}
+
+// Six kinds of social engagement users can apply to a prediction
+// market. The toggle-style kinds (HEART, REPOST, BOOKMARK) keep
+// at most one row per (user, market, kind) — POST flips presence,
+// counter increments/decrements accordingly. The action-style
+// kinds (REPLY, QUOTE, SHARE) accept many rows per user per
+// market — every POST creates a new row and bumps the counter.
+// The split is enforced in the engagement route, not the schema,
+// so future "undo share" / "undo quote" features won't require a
+// migration.
+enum MarketEngagementKind {
+  HEART
+  REPLY
+  REPOST
+  QUOTE
+  BOOKMARK
+  SHARE
+}
+
+// Per-user engagement events on a prediction market. Powers the
+// six-button engagement row beneath Bet Yes/No on every cue card.
+// Each row also counts as a point-earning event via the
+// computePointsForUser aggregator in src/lib/points.ts — same
+// pattern the timeline uses (Post / Like / Repost), just with
+// prediction-market-specific POINTS constants.
+model MarketEngagement {
+  id       String               @id @default(cuid())
+  marketId String
+  market   PredictionMarket     @relation(fields: [marketId], references: [id], onDelete: Cascade)
+  userId   String
+  user     User                 @relation("MarketEngagements", fields: [userId], references: [id], onDelete: Cascade)
+  kind     MarketEngagementKind
+
+  // Optional caption — populated for REPLY and QUOTE rows, ignored
+  // for the toggle / share kinds. Soft-capped to 280 chars at the
+  // route level to match the timeline's post limit.
+  caption String?
+
+  createdAt DateTime @default(now())
+
+  @@index([marketId, kind])
+  @@index([userId, marketId])
+  @@index([userId, kind])
 }
 
 model PredictionBet {
