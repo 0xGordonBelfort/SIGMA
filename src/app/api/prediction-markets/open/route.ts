@@ -185,6 +185,17 @@ export async function GET() {
         repostCount: m.repostCount,
         bookmarkCount: m.bookmarkCount,
         shareCount: m.shareCount,
+        // Admin-configured: market identifier + per-market reward.
+        displayNumber:
+          m.marketNumber != null
+            ? String(m.marketNumber).padStart(4, "0")
+            : null,
+        diamondReward:
+          m.diamondRewardBase > 0
+            ? m.diamondRewardBase
+            : Number(m.diamondRewardPerDollar) > 0
+              ? Math.round(Number(m.diamondRewardPerDollar) * 25)
+              : null,
         outcomes: m.outcomes.map((o) => ({
           id: o.id,
           label: o.label,

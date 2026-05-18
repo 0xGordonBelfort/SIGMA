@@ -8,6 +8,7 @@ import { Avatar } from "@/components/ui/Avatar";
 import { LiveBadge } from "@/components/ui/LiveBadge";
 import { HandleBlacklistManager } from "./HandleBlacklistManager";
 import { MerchManager } from "./MerchManager";
+import { PredictionMarketManager } from "./PredictionMarketManager";
 import { OrgWhitelistManager } from "./OrgWhitelistManager";
 import { OrgDiscountCodeManager } from "./OrgDiscountCodeManager";
 import { SuperChatAnalytics } from "./SuperChatAnalytics";
@@ -349,6 +350,10 @@ export default async function AdminDashboard() {
 
       {/* Merchandise (founder-only catalog management) */}
       <MerchManager />
+
+      {/* Prediction markets — create, edit, approve suggested, set
+          diamond reward + market number per-market. */}
+      <PredictionMarketManager />
 
       {/* Max AI · Core Lore — dedicated page link. Surfaces the
           knowledge-base editor without inlining its UI (which is

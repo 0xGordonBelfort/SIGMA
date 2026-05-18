@@ -1226,6 +1226,22 @@ model PredictionMarket {
   bookmarkCount Int @default(0)
   shareCount    Int @default(0)
 
+  // Admin-configured market identifier — auto-assigned sequentially
+  // at create-time, surfaced on every card as the #XXXX chip. Never
+  // edited after assignment so the value stays stable across edits
+  // and across category moves. Nullable on the schema only to allow
+  // backfilling existing rows; new rows always have a value via the
+  // autoincrement default applied in the create paths.
+  marketNumber Int? @unique @default(autoincrement())
+
+  // Diamond reward configuration (Slice B admin panel). Bets on
+  // this market grant `diamondRewardBase + diamondRewardPerDollar
+  // * stakeUsdc` diamonds to the bettor. Computed at bet-fill time
+  // and credited via the existing points engine. Both 0 = no reward
+  // for this market (chip hides on cards).
+  diamondRewardBase      Int     @default(0)
+  diamondRewardPerDollar Decimal @default(0) @db.Decimal(8, 2)
+
   // Liquidity sitting in the market's pool — distinct from `volume`
   // (total stake placed) because partial cash-outs / AMM reserves
   // reduce liquidity without reducing historical volume. Surfaced
