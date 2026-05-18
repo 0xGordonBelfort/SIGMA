@@ -239,20 +239,27 @@ export function PredictionMarketsPageLayout({
             type="button"
             onClick={() => setSelectedId(m.id)}
             className={cn(
-              // Selected: white border + lift + soft glow.
-              // Hover (unselected): same lift + softer shadow +
-              // brighter border so the card responds tactilely
-              // when the user moves over it — Polymarket-style
-              // micro-interaction. `active:scale-[0.99]` adds a
-              // press-down acknowledgement on click. All driven
-              // by the 200ms transition-all so the motion stays
-              // smooth, never jumpy.
+              // Three border states for clear interactive
+              // feedback:
+              //   • default: subtle `border-white/10` so every
+              //     card has visible definition at rest (the
+              //     prior transparent default made cards feel
+              //     unframed). Polymarket-style micro-line.
+              //   • hover: brightens to `border-white/30` + lifts
+              //     -translate-y-0.5 + soft shadow — clear "this
+              //     is interactive" cue.
+              //   • selected: brightest at `border-white/45` so
+              //     the active card stays the strongest visual
+              //     emphasis. Same lift the hover state uses.
+              // `active:scale-[0.99]` is the press-down ack on
+              // click. All driven by 200ms transition-all so the
+              // motion stays smooth, never jumpy.
               "w-full block rounded-2xl overflow-hidden transition-all duration-200",
               cardLayout === "grid" ? "h-[280px]" : "h-[440px]",
               "active:scale-[0.99]",
               selected
-                ? "border border-white/35 -translate-y-0.5 shadow-[0_8px_28px_-10px_rgba(255,255,255,0.22)]"
-                : "border border-transparent hover:border-white/25 hover:-translate-y-0.5 hover:shadow-[0_8px_24px_-12px_rgba(255,255,255,0.18)]"
+                ? "border border-white/45 -translate-y-0.5 shadow-[0_8px_28px_-10px_rgba(255,255,255,0.22)]"
+                : "border border-white/10 hover:border-white/30 hover:-translate-y-0.5 hover:shadow-[0_8px_24px_-12px_rgba(255,255,255,0.18)]"
             )}
           >
             {/* Same LivePredictionCard the drawer uses — no fork.

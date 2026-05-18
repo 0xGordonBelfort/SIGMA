@@ -21,7 +21,7 @@
 // flashes a brief success banner.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, Loader2, Pin, TrendingUp } from "lucide-react";
+import { Check, Loader2, TrendingUp } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
   PredictionBetModal,
@@ -538,18 +538,13 @@ export function LivePredictionCard({
             {formatCategory(market.category)}
           </span>
           <LivePulseDot closesAt={market.closesAt} />
-          {/* Pinned indicator — simplified to a small icon-only
-              badge next to the LIVE pulse so it saves the row
-              space the prior "Pinned" text used to take. */}
-          {pinned && (
-            <span
-              className="inline-flex items-center justify-center h-5 w-5 rounded-full bg-blue-500/25 border border-blue-400 text-blue-100"
-              aria-label="Pinned to right rail"
-              title="Pinned"
-            >
-              <Pin size={10} />
-            </span>
-          )}
+          {/* No visible pinned badge — pinning is implicit in
+              the whole-card click (handled by the wrapper button
+              in PredictionMarketsPageLayout). The selected state
+              still reads via the wrapper's brighter border + lift
+              + shadow, and the chart's blue ring when applicable;
+              no need for a dedicated icon chip cluttering the top
+              of the card. */}
         </div>
         {/* Top-right cluster — market identifier + diamond
             reward. Both render every card so users see the
