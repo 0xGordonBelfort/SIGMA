@@ -23,8 +23,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Fragment, useState } from "react";
-import { MaxAvatar } from "@/components/max/MaxAvatar";
+import { Fragment, useEffect, useState } from "react";
 import { MaxAIModal } from "@/components/max/MaxAIModal";
 import {
   Home,
@@ -37,13 +36,16 @@ import {
   Building2,
   BarChart3,
   Bell,
-  Mail,
-  ArrowLeftRight,
   Shirt,
   TrendingUp,
   Rocket,
   Film,
+  ChevronDown,
+  Diamond,
+  MessageCircle,
 } from "lucide-react";
+import { SigmaMark } from "@/components/ui/SigmaMark";
+import { DecksGlyph } from "@/components/ui/DecksGlyph";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import {
@@ -114,6 +116,28 @@ export function LeftSidebar({
   // (item in the sidebar, active glow when open) but renders as
   // an overlay rather than navigating.
   const [maxOpen, setMaxOpen] = useState(false);
+  // Settings dropdown — collapsed by default. Auto-expands when
+  // the user navigates to /studio or /admin so the active sub-
+  // item is visible without an extra click.
+  const [settingsExpanded, setSettingsExpanded] = useState(
+    () =>
+      pathname.startsWith("/studio") ||
+      pathname.startsWith("/admin") ||
+      pathname.startsWith("/bookmarks") ||
+      pathname.startsWith("/messages") ||
+      pathname.startsWith("/settings")
+  );
+  useEffect(() => {
+    if (
+      pathname.startsWith("/studio") ||
+      pathname.startsWith("/admin") ||
+      pathname.startsWith("/bookmarks") ||
+      pathname.startsWith("/messages") ||
+      pathname.startsWith("/settings")
+    ) {
+      setSettingsExpanded(true);
+    }
+  }, [pathname]);
 
   const items: NavItem[] = [
     { href: "/feed", label: "For You", icon: Home },
@@ -139,30 +163,28 @@ export function LeftSidebar({
     // (collapsible). Putting it in the nav would duplicate
     // navigation for the same content.
     { href: "/communities", label: "Communities", icon: Users },
-    { href: "/bookmarks", label: "Bookmarks", icon: Bookmark },
+    // Bookmarks moved under Settings as a sub-item.
     { href: "/orgs", label: "Organizations", icon: Building2 },
-    { href: "/studio", label: "Creator Studio", icon: PenSquare },
-    { href: "/messages", label: "Direct Messages", icon: Mail },
+    // Creator Studio moved under Settings as a sub-item.
+    // Direct Messages moved under Settings as a sub-item.
     // Points Parlor intentionally OMITTED — the glowing green PTS pill
     // in the footer opens the Parlor in a modal. Direct route still
     // works for deep-linking, just not surfaced in the sidebar.
     { href: "/merch", label: "Merch Store", icon: Shirt },
+    // DEX — Diamond Exchange. Sits at the slot that previously
+    // held the standalone Exchange entry. The lucide Diamond is
+    // just a placeholder to satisfy NavItem.icon's type
+    // contract; the render loop special-cases /dex and paints
+    // the DecksGlyph (diamond + angular slope-extending arrows)
+    // instead.
+    { href: "/dex", label: "DEX", icon: Diamond },
     { href: "/pump-max", label: "Pump Max", icon: Rocket },
     {
-      href: "/dex",
-      label: "DEX",
-      icon: ArrowLeftRight,
-      badge: "coming-soon",
-    },
-    {
       href: "/prediction-markets",
-      label: "Prediction Markets",
+      label: "Predictions",
       icon: TrendingUp,
-      badge: "coming-soon",
     },
-    ...(isAdmin
-      ? [{ href: "/admin", label: "Dashboard", icon: BarChart3 }]
-      : []),
+    // Dashboard moved under Settings as a sub-item (admin only).
     { href: "/settings", label: "Settings", icon: Settings },
   ];
 
@@ -222,8 +244,23 @@ export function LeftSidebar({
               item.href === "/feed"
                 ? pathname === "/feed"
                 : pathname.startsWith(item.href.split("#")[0]);
+            // Settings is special — it's a toggle for a small
+            // dropdown that holds Creator Studio + Dashboard.
+            // Clicking the row both navigates to /settings AND
+            // flips the dropdown (Twitter-style dual behavior).
+            const isSettings = item.href === "/settings";
             return (
               <Fragment key={item.href}>
+                {isSettings ? (
+                  <SettingsExpandable
+                    icon={<Icon size={22} strokeWidth={active ? 2.5 : 2} />}
+                    active={active}
+                    expanded={settingsExpanded}
+                    onToggle={() => setSettingsExpanded((v) => !v)}
+                    isAdmin={!!isAdmin}
+                    pathname={pathname}
+                  />
+                ) : (
                 <Link
                   href={item.href}
                   className={cn(
@@ -234,7 +271,20 @@ export function LeftSidebar({
                   )}
                 >
                   <span className="relative inline-flex">
-                    <Icon size={22} strokeWidth={active ? 2.5 : 2} />
+                    {item.href === "/dex" ? (
+                      // Decks uses the merged DecksGlyph (DiamondGlyph
+                      // base + curved swap-arrow arcs around it).
+                      // Same brand-green halo + currentColor stroke as
+                      // the DiamondGlyph in the PTS pill so the two
+                      // surfaces share one visual identity.
+                      <DecksGlyph
+                        size={22}
+                        glow
+                        className="text-green-400"
+                      />
+                    ) : (
+                      <Icon size={22} strokeWidth={active ? 2.5 : 2} />
+                    )}
                     {item.showUnread && <UnreadBadge count={unread} />}
                   </span>
                   <span className="flex-1">{item.label}</span>
@@ -250,6 +300,7 @@ export function LeftSidebar({
                     </span>
                   )}
                 </Link>
+                )}
                 {/* Max AI — slotted directly under "Clips" rather
                     than added to the items array because tapping
                     it opens a modal (not a route), so it can't
@@ -260,7 +311,7 @@ export function LeftSidebar({
                   <button
                     type="button"
                     onClick={() => setMaxOpen(true)}
-                    aria-label="Open Max AI"
+                    aria-label="Open MAX AI"
                     className={cn(
                       "flex items-center gap-4 px-4 py-2.5 rounded-full text-base transition w-full text-left",
                       maxOpen
@@ -268,10 +319,29 @@ export function LeftSidebar({
                         : "text-ink-200 hover:bg-ink-700"
                     )}
                   >
-                    <span className="relative inline-flex shrink-0">
-                      <MaxAvatar size={22} glow={maxOpen} />
+                    {/* Sigma logo in brand green — same SigmaMark
+                        used in the wallet tile, just colored to
+                        match the green AI accent below. */}
+                    <span
+                      className="relative inline-flex shrink-0 text-green-400"
+                      style={{
+                        filter:
+                          "drop-shadow(0 0 6px rgba(74, 222, 128, 0.55))",
+                      }}
+                    >
+                      <SigmaMark size={22} />
                     </span>
-                    <span className="flex-1">Max AI</span>
+                    <span className="flex-1 inline-flex items-baseline gap-1.5 font-extrabold tracking-tight">
+                      <span>MAX</span>
+                      <span
+                        className="text-green-400"
+                        style={{
+                          textShadow: "0 0 6px rgba(74, 222, 128, 0.55)",
+                        }}
+                      >
+                        AI
+                      </span>
+                    </span>
                     <span
                       className="text-[8px] uppercase font-bold tracking-wide px-1 py-px rounded-full border border-green-400 text-green-300 bg-transparent leading-none"
                       style={{
@@ -319,5 +389,124 @@ export function LeftSidebar({
         />
       </div>
     </aside>
+  );
+}
+
+/** Expandable Settings row — split into two click regions:
+ *    • The Link half (icon + label) navigates to /settings only.
+ *    • The chevron button on the right toggles the dropdown only.
+ *  This way users can open the sub-menu without leaving their
+ *  current page, and clicking the Settings label still goes to
+ *  the Settings page like every other nav row.
+ *  Chevron rotates 180° when expanded. */
+function SettingsExpandable({
+  icon,
+  active,
+  expanded,
+  onToggle,
+  isAdmin,
+  pathname,
+}: {
+  icon: React.ReactNode;
+  active: boolean;
+  expanded: boolean;
+  onToggle: () => void;
+  isAdmin: boolean;
+  pathname: string;
+}) {
+  return (
+    <>
+      <div
+        className={cn(
+          "flex items-center gap-1 rounded-full text-base transition pr-1",
+          active
+            ? "font-extrabold text-white bg-ink-800/60"
+            : "text-ink-200 hover:bg-ink-700"
+        )}
+      >
+        <Link
+          href="/settings"
+          className="flex-1 inline-flex items-center gap-4 px-4 py-2.5 min-w-0"
+        >
+          <span className="relative inline-flex">{icon}</span>
+          <span className="flex-1">Settings</span>
+        </Link>
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={expanded}
+          aria-label={
+            expanded ? "Collapse Settings menu" : "Expand Settings menu"
+          }
+          className="shrink-0 h-8 w-8 inline-flex items-center justify-center rounded-full hover:bg-white/10 transition"
+        >
+          <ChevronDown
+            size={16}
+            className={cn(
+              "transition-transform duration-200",
+              active ? "text-white" : "text-ink-400",
+              expanded && "rotate-180"
+            )}
+          />
+        </button>
+      </div>
+      {expanded && (
+        <div className="ml-7 mt-0.5 mb-1 flex flex-col gap-0.5 border-l border-ink-700/60 pl-2">
+          <SettingsSubItem
+            href="/bookmarks"
+            label="Bookmarks"
+            icon={<Bookmark size={18} strokeWidth={2} />}
+            active={pathname.startsWith("/bookmarks")}
+          />
+          <SettingsSubItem
+            href="/messages"
+            label="Direct Messages"
+            icon={<MessageCircle size={18} strokeWidth={2} />}
+            active={pathname.startsWith("/messages")}
+          />
+          <SettingsSubItem
+            href="/studio"
+            label="Creator Studio"
+            icon={<PenSquare size={18} strokeWidth={2} />}
+            active={pathname.startsWith("/studio")}
+          />
+          {isAdmin && (
+            <SettingsSubItem
+              href="/admin"
+              label="Dashboard"
+              icon={<BarChart3 size={18} strokeWidth={2} />}
+              active={pathname.startsWith("/admin")}
+            />
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
+function SettingsSubItem({
+  href,
+  label,
+  icon,
+  active,
+}: {
+  href: string;
+  label: string;
+  icon: React.ReactNode;
+  active: boolean;
+}) {
+  return (
+    <Link
+      href={href}
+      className={cn(
+        "flex items-center gap-3 px-3 py-2 rounded-full text-[14px] transition",
+        active
+          ? "font-extrabold text-white bg-ink-800/60"
+          : "text-ink-300 hover:bg-ink-700 hover:text-white"
+      )}
+    >
+      <span className="shrink-0">{icon}</span>
+      <span className="flex-1">{label}</span>
+    </Link>
   );
 }

@@ -2,7 +2,14 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Home, Radio, User, Settings, Plus } from "lucide-react";
+import {
+  Home,
+  Radio,
+  User,
+  Settings,
+  Plus,
+  MessageCircle,
+} from "lucide-react";
 import { cn } from "@/lib/utils";
 import { ConnectWalletButton } from "@/components/wallet/ConnectWalletButton";
 import { SigmaMark } from "@/components/ui/SigmaMark";
@@ -53,6 +60,18 @@ export function TopNav({ username }: { username?: string }) {
 
         <div className="flex items-center gap-3">
           <ConnectWalletButton />
+          {/* Direct Messages shortcut — small chat icon, same eye
+              line as the other right-side controls (profile +
+              settings). Replaces the older mail envelope idiom
+              with MessageCircle for consistency across the app. */}
+          <Link
+            href="/messages"
+            aria-label="Direct messages"
+            title="Direct messages"
+            className="text-ink-300 hover:text-white transition"
+          >
+            <MessageCircle size={18} />
+          </Link>
           {username && (
             <Link
               href={`/profile/${username}`}

@@ -49,6 +49,7 @@ import {
   Wallet,
   X,
 } from "lucide-react";
+import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
@@ -207,21 +208,36 @@ export function AccountSwitcherFooter({
     router.push(`/search?q=${encodeURIComponent(q)}`);
   }
 
-  // Resolve which address to render in the wallet row:
-  //   1. An external wallet the user explicitly connected wins,
-  //   2. Otherwise show the Privy-provisioned embedded wallet,
-  //   3. Otherwise omit the address (Σ row stays a brand mark).
+  // Resolve which address to render in the wallet row.
+  //
+  // Privy provisions an embedded Solana wallet on signup, so once
+  // a user is past auth the default state is ALWAYS "connected."
+  // Resolution order:
+  //   1. External wallet the user explicitly connected (Phantom /
+  //      MetaMask) → its address + chain logo (full chain info).
+  //   2. Privy embedded wallet → its address, no chain logo (the
+  //      embedded wallet is implicit so we don't need to label it).
+  //   3. Design fallback when neither is plumbed in yet — a
+  //      placeholder Solana-shape address so the tile still
+  //      defaults to the connected (green) appearance. Production
+  //      users always hit case (1) or (2); this avoids a
+  //      "blue/Connect" cold-start state when the prop hasn't been
+  //      threaded down by an upstream layout.
+  const FALLBACK_EMBEDDED_PLACEHOLDER = "8jHJ4hVz9...Ty3fR";
   const displayedAddress =
-    connectedWallet?.address ?? embeddedWalletAddress ?? null;
+    connectedWallet?.address ??
+    embeddedWalletAddress ??
+    FALLBACK_EMBEDDED_PLACEHOLDER;
+  // Chain logo renders only for EXTERNAL connections so users can
+  // see Phantom / MetaMask explicitly. Embedded / placeholder both
+  // show just the address (no chain badge).
   const displayedChain: WalletChain | null = connectedWallet
     ? connectedWallet.chain
-    : embeddedWalletAddress
-    ? "solana"
     : null;
 
   return (
     <>
-      <div className="space-y-2.5">
+      <div className="space-y-2">
         {/* ── Row 1: Search ──────────────────────────────────────── */}
         <form onSubmit={handleSearchSubmit} role="search">
           <label className="relative block">
@@ -242,220 +258,268 @@ export function AccountSwitcherFooter({
           </label>
         </form>
 
-        {/* ── Row 2: ⋯ menu + linked accounts + PTS pill ─────────── */}
-        <div className="flex items-center gap-2">
-          {/* ⋯ menu: Add another account / Connect Wallet / Sign out. */}
-          <div className="relative" ref={menuRootRef}>
-            <button
-              type="button"
-              onClick={() => setMenuOpen((v) => !v)}
-              aria-label="Account menu"
-              aria-expanded={menuOpen}
-              className="h-9 w-9 rounded-full border border-ink-600 hover:border-white text-ink-200 hover:text-white inline-flex items-center justify-center transition"
-            >
-              <MoreHorizontal size={16} />
-            </button>
-            {menuOpen && (
-              <div
-                role="menu"
-                className="absolute z-50 bottom-11 left-0 w-60 rounded-2xl border border-ink-600 bg-black shadow-2xl py-1.5"
+        {/* ── Linked accounts (when any) — own row above wallet ─── */}
+        {linkedAccounts.length > 0 && (
+          <div className="flex items-center">
+            {linkedAccounts.map((a, i) => (
+              <button
+                key={a.id}
+                type="button"
+                onClick={() => switchTo(a.id)}
+                title={`Switch to @${a.user.username}`}
+                aria-label={`Switch to @${a.user.username}`}
+                className={
+                  "shrink-0 h-9 w-9 rounded-full overflow-hidden ring-2 ring-black hover:ring-white transition relative " +
+                  (i === 0 ? "" : "-ml-2.5")
+                }
+                style={{ zIndex: linkedAccounts.length - i }}
               >
-                {/* Add another account — disabled at the cap. */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (atAccountCap) return;
-                    setMenuOpen(false);
-                    setAddOpen(true);
-                  }}
-                  disabled={atAccountCap}
-                  aria-disabled={atAccountCap}
-                  title={
-                    atAccountCap
-                      ? `Maximum ${MAX_LINKED_EXTRAS + 1} accounts. Sign out of one to add another.`
-                      : undefined
-                  }
-                  className="w-full text-left px-3 py-2.5 hover:bg-ink-800 transition flex items-start gap-2 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent"
-                >
-                  <UserPlus size={14} className="text-ink-300 mt-0.5 shrink-0" />
-                  <span className="min-w-0">
-                    <span className="block text-sm font-bold text-white">
-                      Add another account
-                    </span>
-                    {atAccountCap && (
-                      <span className="block text-[11px] text-ink-400 leading-snug mt-0.5">
-                        Max {MAX_LINKED_EXTRAS + 1} accounts. Sign out to add
-                        another.
-                      </span>
-                    )}
-                  </span>
-                </button>
+                <Avatar
+                  src={a.user.avatarUrl}
+                  alt={a.user.username}
+                  size={36}
+                />
+              </button>
+            ))}
+          </div>
+        )}
 
-                {/* Connect / change external wallet. The picker
-                    writes to the shared `WALLET_STORAGE_KEY` so the
-                    wallet row beneath the menu updates immediately. */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    setWalletPickerOpen(true);
-                  }}
-                  className="w-full text-left px-3 py-2.5 hover:bg-ink-800 transition flex items-start gap-2"
-                >
-                  <Wallet size={14} className="text-ink-300 mt-0.5 shrink-0" />
-                  <span className="min-w-0">
-                    <span className="block text-sm font-bold text-white">
-                      {connectedWallet ? "Change wallet" : "Connect wallet"}
-                    </span>
-                    <span className="block text-[11px] text-ink-400 leading-snug mt-0.5">
-                      {connectedWallet
-                        ? `${connectedWallet.chain === "solana" ? "Phantom" : "MetaMask"} · ${shortenWalletAddress(connectedWallet.address)}`
-                        : "Phantom or MetaMask"}
-                    </span>
-                  </span>
-                </button>
+        {/* ── Wallet section + PTS pill on a shared eye line ─────
+            The Sigma tile + Sigma Wallet label + PTS pill all
+            sit on one horizontal row so the points bubble lines
+            up with the wallet (it used to be in its own row
+            above). The ⋯ menu sits in a circle directly beneath
+            the Sigma tile so the left column reads as one
+            cohesive control stack. A thin top border separates
+            this block from the rows above. */}
+        <div className="flex items-start gap-3 pt-2 border-t border-ink-700/60">
+          <div className="flex flex-col items-center gap-1.5 shrink-0">
+            {/* Sigma tile — square with rounded corners. Sigma
+                logo painted in blue (default) or green (when any
+                wallet is connected). Tile background uses the
+                matching tinted accent so the tile reads as a
+                cohesive colored chip rather than a bare icon. */}
+            <Link
+              href="/feed"
+              aria-label="Sigma Wallet — Connected"
+              className={cn(
+                // Tile sized to match the PTS pill's exact height
+                // (h-8 = 32px) so the Sigma symbol and the points
+                // pill read as a cohesive pair on the same row.
+                // Width matches height (square tile) so the symbol
+                // stays proportional. Default state is GREEN
+                // (connected) since Privy provisions on signup —
+                // see displayedAddress fallback above.
+                "h-8 w-8 rounded-lg inline-flex items-center justify-center transition border p-0",
+                "bg-green-500/20 border-green-400 hover:bg-green-500/30"
+              )}
+              style={{
+                boxShadow: "0 0 12px rgba(74, 222, 128, 0.35)",
+              }}
+            >
+              {/* Clean Σ glyph only — no internal rounded-square
+                  frame. The tile itself supplies the tinted
+                  background + the single outer border; the
+                  SigmaMark's default white stroke used to paint
+                  a SECOND ring on top of that, which the user
+                  flagged as a wrong-looking "outer border on the
+                  logo." Setting stroke + fill to transparent
+                  drops the inner rect entirely so what remains
+                  is just the Σ mark in blue/green, centered. */}
+              {/* Σ scaled to fit snug inside the 32px tile. The
+                  SigmaMark renders the glyph at 80% of `size`,
+                  so passing 26 produces a ~21px visible Σ —
+                  proportional to the previous 30-in-36 ratio. */}
+              <SigmaMark
+                size={26}
+                fill="transparent"
+                stroke="transparent"
+                glyphFill="#4ade80"
+              />
+            </Link>
 
-                {/* Disconnect entry — only shown when an external
-                    wallet is currently connected. Clears the stored
-                    connection so the wallet row falls back to the
-                    embedded address. */}
-                {connectedWallet && (
+            {/* ⋯ menu — circle (not pill), directly below the
+                Sigma tile. Same vertical column as the tile;
+                items-center on the parent flex keeps it centered
+                horizontally under the Sigma tile. */}
+            <div ref={menuRootRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setMenuOpen((v) => !v)}
+                aria-label="Account menu"
+                aria-expanded={menuOpen}
+                className={cn(
+                  // Sized down 32 → 28 to stay proportional to
+                  // the 36px Sigma tile above it (≈ 78% of tile
+                  // width). Visually balanced as a paired stack.
+                  "h-7 w-7 rounded-full border inline-flex items-center justify-center transition",
+                  menuOpen
+                    ? "border-white text-white bg-ink-800"
+                    : "border-ink-600 text-ink-200 hover:border-white hover:text-white"
+                )}
+              >
+                <MoreHorizontal size={13} />
+              </button>
+              {menuOpen && (
+                <div
+                  role="menu"
+                  // bottom-full positions the dropdown ABOVE this
+                  // button (button sits near the bottom of the
+                  // viewport, so opening up keeps the menu in
+                  // frame).
+                  className="absolute z-50 bottom-full left-0 mb-1.5 w-60 rounded-2xl border border-ink-600 bg-black shadow-2xl py-1.5"
+                >
                   <button
                     type="button"
                     onClick={() => {
-                      saveStoredWallet(null);
-                      setConnectedWallet(null);
+                      if (atAccountCap) return;
                       setMenuOpen(false);
+                      setAddOpen(true);
                     }}
-                    className="w-full text-left px-3 py-2.5 hover:bg-ink-800 transition flex items-center gap-2"
+                    disabled={atAccountCap}
+                    aria-disabled={atAccountCap}
+                    title={
+                      atAccountCap
+                        ? `Maximum ${MAX_LINKED_EXTRAS + 1} accounts. Sign out of one to add another.`
+                        : undefined
+                    }
+                    className="w-full text-left px-3 py-2.5 hover:bg-ink-800 transition flex items-start gap-2 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent"
                   >
-                    <LogOut size={14} className="text-ink-300" />
-                    <span className="text-sm font-bold text-white">
-                      Disconnect wallet
+                    <UserPlus size={14} className="text-ink-300 mt-0.5 shrink-0" />
+                    <span className="min-w-0">
+                      <span className="block text-sm font-bold text-white">
+                        Add another account
+                      </span>
+                      {atAccountCap && (
+                        <span className="block text-[11px] text-ink-400 leading-snug mt-0.5">
+                          Max {MAX_LINKED_EXTRAS + 1} accounts. Sign out to add
+                          another.
+                        </span>
+                      )}
                     </span>
                   </button>
-                )}
 
-                <div className="my-1 border-t border-ink-700/60" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setWalletPickerOpen(true);
+                    }}
+                    className="w-full text-left px-3 py-2.5 hover:bg-ink-800 transition flex items-start gap-2"
+                  >
+                    <Wallet size={14} className="text-ink-300 mt-0.5 shrink-0" />
+                    <span className="min-w-0">
+                      <span className="block text-sm font-bold text-white">
+                        {connectedWallet ? "Change wallet" : "Connect wallet"}
+                      </span>
+                      <span className="block text-[11px] text-ink-400 leading-snug mt-0.5">
+                        {connectedWallet
+                          ? `${connectedWallet.chain === "solana" ? "Phantom" : "MetaMask"} · ${shortenWalletAddress(connectedWallet.address)}`
+                          : "Phantom or MetaMask"}
+                      </span>
+                    </span>
+                  </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    signOut();
-                  }}
-                  disabled={signingOut}
-                  className="w-full text-left px-3 py-2.5 hover:bg-red-500/10 transition flex items-center gap-2 disabled:opacity-60"
-                >
-                  {signingOut ? (
-                    <Loader2 size={14} className="animate-spin text-red-300" />
-                  ) : (
-                    <LogOut size={14} className="text-red-300" />
+                  {connectedWallet && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        saveStoredWallet(null);
+                        setConnectedWallet(null);
+                        setMenuOpen(false);
+                      }}
+                      className="w-full text-left px-3 py-2.5 hover:bg-ink-800 transition flex items-center gap-2"
+                    >
+                      <LogOut size={14} className="text-ink-300" />
+                      <span className="text-sm font-bold text-white">
+                        Disconnect wallet
+                      </span>
+                    </button>
                   )}
-                  <span className="text-sm font-bold text-red-300">
-                    {signingOut ? "Signing out…" : "Sign out"}
-                  </span>
-                </button>
-              </div>
-            )}
+
+                  <div className="my-1 border-t border-ink-700/60" />
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      signOut();
+                    }}
+                    disabled={signingOut}
+                    className="w-full text-left px-3 py-2.5 hover:bg-red-500/10 transition flex items-center gap-2 disabled:opacity-60"
+                  >
+                    {signingOut ? (
+                      <Loader2 size={14} className="animate-spin text-red-300" />
+                    ) : (
+                      <LogOut size={14} className="text-red-300" />
+                    )}
+                    <span className="text-sm font-bold text-red-300">
+                      {signingOut ? "Signing out…" : "Sign out"}
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
 
-          {/* Linked-account avatars — tap to switch. */}
-          {linkedAccounts.length > 0 && (
-            <div className="flex items-center pl-1">
-              {linkedAccounts.map((a, i) => (
-                <button
-                  key={a.id}
-                  type="button"
-                  onClick={() => switchTo(a.id)}
-                  title={`Switch to @${a.user.username}`}
-                  aria-label={`Switch to @${a.user.username}`}
-                  className={
-                    "shrink-0 h-9 w-9 rounded-full overflow-hidden ring-2 ring-black hover:ring-white transition relative " +
-                    (i === 0 ? "" : "-ml-2.5")
-                  }
-                  style={{ zIndex: linkedAccounts.length - i }}
-                >
-                  <Avatar
-                    src={a.user.avatarUrl}
-                    alt={a.user.username}
-                    size={36}
-                  />
-                </button>
-              ))}
-            </div>
-          )}
-
-          {/* PTS pill — right-aligned, exactly where it was.
-              Visual treatment is unchanged from the previous
-              <Link href="/parlor"> version (same border, same
-              glow, same diamond glyph). The behavior change: tapping
-              now opens the Points Parlor modal in place instead of
-              navigating to /parlor as a full route. The /parlor
-              route still works for deep-linking; this is just the
-              ambient quick-access surface. */}
-          <button
-            type="button"
-            onClick={() => setParlorOpen(true)}
-            aria-label={`${points.toLocaleString()} PTS — open Points Parlor`}
-            title={`${points.toLocaleString()} PTS`}
-            className="ml-auto shrink-0 inline-flex items-center gap-1 px-2.5 h-8 rounded-full border border-green-400/60 bg-green-400/5 text-green-300 hover:bg-green-400/10 transition tabular-nums"
-            style={{
-              textShadow: "0 0 4px rgba(74, 222, 128, 0.45)",
-            }}
-          >
-            <DiamondGlyph size={13} className="text-green-300 shrink-0" />
-            <span className="text-[12px] font-extrabold">
-              {formatPoints(points)} PTS
-            </span>
-          </button>
-        </div>
-
-        {/* ── Row 3: Green Σ + truncated wallet address ──────────── */}
-        <div className="flex items-center gap-2 min-w-0">
-          {/* Green-tinted Σ tile — branded mark + Home link. */}
-          <Link
-            href="/feed"
-            aria-label="Sigma — Home"
-            className="shrink-0 h-9 w-9 rounded-2xl border border-green-400/40 bg-green-400/5 hover:bg-green-400/10 inline-flex items-center justify-center text-green-300 transition"
-            style={{
-              boxShadow: "0 0 6px rgba(74, 222, 128, 0.25)",
-            }}
-          >
-            <SigmaMark size={20} />
-          </Link>
-
-          {/* Wallet address. Falls back to a subtle hint if the
-              user has neither an embedded wallet nor a connected
-              external one (rare — Privy provisions on signup). */}
-          {displayedAddress ? (
+          {/* Sigma Wallet label + PTS pill — both vertically
+              aligned to the Sigma tile's eye line (h-14 +
+              items-center on this flex row). The PTS pill moved
+              into this row from the standalone block above so
+              the points bubble shares the wallet section's eye
+              line, which the user called out. */}
+          <div className="min-w-0 flex-1 flex items-center justify-between gap-2 h-8">
             <button
               type="button"
               onClick={() => {
-                navigator.clipboard?.writeText(displayedAddress).catch(() => {});
+                navigator.clipboard
+                  ?.writeText(displayedAddress)
+                  .catch(() => {});
               }}
               title={`Copy ${displayedAddress}`}
-              aria-label={`Wallet address ${displayedAddress} — tap to copy`}
-              className="min-w-0 inline-flex items-center gap-1.5 text-left text-[12px] font-mono tabular-nums text-ink-100 hover:text-white transition"
+              aria-label={`Wallet connected (${displayedAddress}) — tap to copy`}
+              className="min-w-0 text-left group"
             >
-              {displayedChain === "solana" ? (
-                <PhantomLogo size={14} />
-              ) : displayedChain === "ethereum" ? (
-                <MetaMaskLogo size={14} />
-              ) : null}
-              <span className="truncate">
-                {shortenWalletAddress(displayedAddress)}
+              <span className="block text-[12px] font-extrabold text-white leading-tight">
+                Sigma Wallet
+              </span>
+              {/* Second line: abbreviated wallet address. Replaces
+                  the old "Connect / Connected" status copy since
+                  Privy provisions an embedded wallet on signup —
+                  the default state is always connected. When the
+                  user attaches an EXTERNAL wallet via the ⋯ menu,
+                  the chain logo (Phantom/MetaMask) renders next to
+                  the address so users can tell which wallet is
+                  active. */}
+              <span className="block inline-flex items-center gap-1.5 mt-0.5">
+                {displayedChain === "solana" ? (
+                  <PhantomLogo size={11} />
+                ) : displayedChain === "ethereum" ? (
+                  <MetaMaskLogo size={11} />
+                ) : null}
+                <span className="text-[11px] font-mono tabular-nums text-green-300 leading-none">
+                  {shortenWalletAddress(displayedAddress)}
+                </span>
               </span>
             </button>
-          ) : (
+
+            {/* PTS pill — opens the Points Parlor modal in place. */}
             <button
               type="button"
-              onClick={() => setWalletPickerOpen(true)}
-              className="text-[12px] font-semibold text-ink-400 hover:text-white transition"
+              onClick={() => setParlorOpen(true)}
+              aria-label={`${points.toLocaleString()} PTS — open Points Parlor`}
+              title={`${points.toLocaleString()} PTS`}
+              className="shrink-0 inline-flex items-center gap-1 px-2.5 h-8 rounded-full border border-green-400/60 bg-green-400/5 text-green-300 hover:bg-green-400/10 transition tabular-nums"
+              style={{
+                textShadow: "0 0 4px rgba(74, 222, 128, 0.45)",
+              }}
             >
-              No wallet · Connect
+              <DiamondGlyph size={13} className="text-green-300 shrink-0" />
+              <span className="text-[12px] font-extrabold">
+                {formatPoints(points)} PTS
+              </span>
             </button>
-          )}
+          </div>
         </div>
       </div>
 

@@ -32,6 +32,7 @@ import {
   formatNewsAge,
   newspaperIconForSource,
 } from "./mockNews";
+import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 
 export type LiveMarketType =
   | "BINARY"
@@ -87,6 +88,18 @@ export interface LivePredictionCardData {
   question: string;
   imageUrl: string | null;
   category: string;
+  /** Human-facing market identifier — shown prominently on cue
+   *  cards + the pinned-detail header. Production: assigned by
+   *  the backend at create-time (e.g., zero-padded sequential
+   *  per category like "POL-0042" or a global sequence like
+   *  "#1042"). Fallback when unset: a deterministic short hash
+   *  of `id` so design surfaces still show *something*. */
+  displayNumber?: string | null;
+  /** Diamond rewards (PTS) granted to users who bet on this
+   *  market. Production: configured per-market in the admin
+   *  panel (see slice 4M architecture notes); render the chip
+   *  only when this value is > 0. */
+  diamondReward?: number | null;
   /** Layout discriminator — see PredictionMarketType in
    *  prisma/schema.prisma. The card switches its outcomes block
    *  based on this value. */
@@ -124,12 +137,21 @@ export interface LivePredictionCardProps {
    *  the parent to toggle the pinned-prediction state in
    *  AudioSpaceLayout. */
   onPin?: (marketId: string) => void;
+  /** When true, render a leaner card variant for the grid layout
+   *  on /prediction-markets: skip the density block (top traders +
+   *  recent activity) and the news snippet, shrink the question
+   *  type ramp, and tighten internal padding. Everything else
+   *  (hero, chart, outcome chips, volume/closes line, action
+   *  buttons, modal hookup) stays identical so a click still does
+   *  the same thing as in banner mode. */
+  compact?: boolean;
 }
 
 export function LivePredictionCard({
   market,
   pinned,
   onPin,
+  compact = false,
 }: LivePredictionCardProps) {
   // Local outcome state — initialized from props, overridden by the
   // server's response after a successful bet. Reset whenever the
@@ -239,10 +261,10 @@ export function LivePredictionCard({
       // interactive nodes).
       onClick={() => onPin?.(market.id)}
       className={cn(
-        "snap-start snap-always relative h-full w-full overflow-hidden bg-black cursor-pointer select-none",
+        "group snap-start snap-always relative h-full w-full overflow-hidden bg-black cursor-pointer select-none",
         // No focus ring on the article itself — the Bet buttons
         // carry the focus affordance for keyboard users.
-        pinned && "ring-2 ring-green-400/55"
+        pinned && "ring-2 ring-blue-400/55"
       )}
       aria-label={`Prediction market: ${market.question}. Tap to ${
         pinned ? "unpin" : "pin"
@@ -255,7 +277,15 @@ export function LivePredictionCard({
           src={market.imageUrl}
           alt=""
           aria-hidden
-          className="absolute inset-0 w-full h-full object-cover"
+          // Reduced opacity (~45%) so the image reads as a subtle
+          // backdrop rather than a hero — keeps the question,
+          // chart, outcomes, and density block fully legible
+          // against any uploaded profile picture. The dual dark
+          // gradient overlays defined below stack on top of this
+          // for additional contrast. Bumps to ~55% on hover so
+          // the card "lights up" tactilely when the user
+          // approaches it.
+          className="absolute inset-0 w-full h-full object-cover opacity-45 transition-opacity duration-200 group-hover:opacity-55"
           draggable={false}
         />
       ) : (
@@ -296,6 +326,11 @@ export function LivePredictionCard({
           className="w-full h-56 lg:h-72"
         >
           <defs>
+            {/* Soft area fill under the primary line. Stops swapped
+                from emerald to blue to match the Polymarket-style
+                chart treatment. Mid-stop opacity lowered (0.55 →
+                0.28) so the fill reads as a subtle wash rather
+                than a wedge of color. */}
             <linearGradient
               id={`pred-chart-fill-${market.id}`}
               x1="0"
@@ -303,9 +338,25 @@ export function LivePredictionCard({
               y1="0"
               y2="1"
             >
-              <stop offset="0%" stopColor="#22c55e" stopOpacity="0.55" />
-              <stop offset="100%" stopColor="#22c55e" stopOpacity="0" />
+              <stop offset="0%" stopColor={PRIMARY_LINE} stopOpacity="0.32" />
+              <stop offset="100%" stopColor={PRIMARY_LINE} stopOpacity="0" />
             </linearGradient>
+            {/* Soft glow filter applied to each chart line so the
+                stroke has the Polymarket "luminous" feel — a thin
+                blur layered behind a crisp stroke. */}
+            <filter
+              id={`pred-chart-glow-${market.id}`}
+              x="-20%"
+              y="-20%"
+              width="140%"
+              height="140%"
+            >
+              <feGaussianBlur stdDeviation="2" result="blur" />
+              <feMerge>
+                <feMergeNode in="blur" />
+                <feMergeNode in="SourceGraphic" />
+              </feMerge>
+            </filter>
           </defs>
           {/* Faded chart layer — single line for BINARY/SPORTS/
               CRYPTO_MICRO, multi-line for MULTI_OUTCOME. The
@@ -314,7 +365,12 @@ export function LivePredictionCard({
               area doesn't darken proportionally with the line
               count. Live end-dot on each line so the user sees
               where each outcome currently sits. */}
-          <g opacity={0.7}>
+          {/* Line layer — slight overall fade so the bottom block's
+              text retains contrast, but the line itself reads as a
+              luminous stroke via the glow filter. Stroke width
+              dropped from 2.5 → 1.75 to feel "professional" rather
+              than highlighter-heavy. */}
+          <g opacity={0.85}>
             {chartProjection.lines.map((line, i) => {
               const isFirst = i === 0;
               const last = line.points[line.points.length - 1];
@@ -330,21 +386,22 @@ export function LivePredictionCard({
                     d={line.path}
                     fill="none"
                     stroke={line.color}
-                    strokeWidth={2.5}
+                    strokeWidth={1.75}
                     strokeLinecap="round"
                     strokeLinejoin="round"
                     vectorEffect="non-scaling-stroke"
+                    filter={`url(#pred-chart-glow-${market.id})`}
                   />
                   {last && (
                     <circle
                       cx={last.x}
                       cy={last.y}
-                      r={4}
+                      r={3.5}
                       fill={line.color}
                     >
                       <animate
                         attributeName="r"
-                        values="4;6;4"
+                        values="3.5;5.5;3.5"
                         dur="1.8s"
                         repeatCount="indefinite"
                       />
@@ -369,8 +426,14 @@ export function LivePredictionCard({
               const fy = realPos
                 ? realPos.y
                 : fallback.y + hashOffset(a.username);
+              // Side colors track the chart palette so markers don't
+              // visually clash with the line they sit on. YES = the
+              // primary blue (matches the chart fill); NO = the
+              // secondary orange (warmer, distinct enough from blue
+              // at marker size). Replaces the prior emerald/red
+              // pair that read as Christmas next to the chart.
               const sideColor =
-                a.side === "YES" ? "#22c55e" : "#f87171";
+                a.side === "YES" ? PRIMARY_LINE : SECONDARY_LINE;
               const isNewest = i === 0;
               return (
                 <g key={`${a.username}-${a.createdAt}-${i}`}>
@@ -398,18 +461,26 @@ export function LivePredictionCard({
                       />
                     </circle>
                   )}
-                  <circle
-                    cx={x}
-                    cy={fy}
-                    r={9}
+                  {/* Square-rounded PFP marker — 27px (+50% over
+                      the original 18px), blue stroke matching the
+                      chart palette primary. Stake pill below has
+                      been shifted right to make room (x+16 vs the
+                      old x+12) since the marker is now wider. */}
+                  <rect
+                    x={x - 13.5}
+                    y={fy - 13.5}
+                    width={27}
+                    height={27}
+                    rx={5}
                     fill="#0f172a"
-                    stroke={sideColor}
-                    strokeWidth={2}
+                    stroke="#60a5fa"
+                    strokeOpacity={0.75}
+                    strokeWidth={1.5}
                   />
                   <text
                     x={x}
-                    y={fy + 3}
-                    fontSize={8}
+                    y={fy + 4}
+                    fontSize={12}
                     fontWeight={700}
                     fill="white"
                     textAnchor="middle"
@@ -417,10 +488,10 @@ export function LivePredictionCard({
                   >
                     {(a.username[0] ?? "?").toUpperCase()}
                   </text>
-                  {/* Stake pill — sits to the right of the avatar
-                      so it doesn't crowd the curve below. */}
+                  {/* Stake pill — sits to the right of the (now
+                      wider) avatar so it doesn't crowd the curve. */}
                   <rect
-                    x={x + 12}
+                    x={x + 16}
                     y={fy - 9}
                     width={42}
                     height={14}
@@ -430,7 +501,7 @@ export function LivePredictionCard({
                     strokeWidth={0.5}
                   />
                   <text
-                    x={x + 33}
+                    x={x + 37}
                     y={fy + 1}
                     fontSize={9}
                     fontWeight={700}
@@ -453,21 +524,58 @@ export function LivePredictionCard({
       <div className="absolute z-10 top-3 left-3 right-3 flex items-start justify-between gap-2 pointer-events-none">
         <div className="flex items-center gap-1.5">
           <span
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/60 backdrop-blur-md border border-white/30 text-white text-[11px] font-bold tracking-wider"
-            style={{
-              textShadow: "0 0 6px rgba(74, 222, 128, 0.5)",
-            }}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/60 backdrop-blur-md border border-white/15 text-ink-100 text-[11px] font-bold tracking-wider"
           >
             {formatCategory(market.category)}
           </span>
           <LivePulseDot closesAt={market.closesAt} />
+          {/* Pinned indicator — simplified to a small icon-only
+              badge next to the LIVE pulse so it saves the row
+              space the prior "Pinned" text used to take. */}
+          {pinned && (
+            <span
+              className="inline-flex items-center justify-center h-5 w-5 rounded-full bg-blue-500/25 border border-blue-400 text-blue-100"
+              aria-label="Pinned to right rail"
+              title="Pinned"
+            >
+              <Pin size={10} />
+            </span>
+          )}
         </div>
-        {pinned && (
-          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-green-500/25 border border-green-400 text-green-100 text-[10px] uppercase font-extrabold tracking-wider">
-            <Pin size={10} />
-            Pinned
+        {/* Top-right cluster — market identifier + diamond
+            reward. Both render every card so users see the
+            reward incentive at a glance before pinning. Subtle
+            group-hover brightness lift so the chips respond
+            with the card. */}
+        <div className="flex items-center gap-1.5 transition-opacity duration-150 group-hover:opacity-95">
+          <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-black/60 backdrop-blur-md border border-white/15 text-[9px] font-mono tabular-nums text-ink-200">
+            #{resolveDisplayNumber(market.id, market.displayNumber)}
           </span>
-        )}
+          {/* Diamond reward chip — example value derived from
+              market.id when the backend hasn't assigned an
+              admin-configured override yet. Dark backdrop +
+              blur match the category/LIVE pills so the chip
+              stays legible against bright background images. */}
+          <span
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-black/60 backdrop-blur-md border border-green-400/45 text-green-300 tabular-nums"
+            title={`Earn ${resolveDiamondReward(
+              market.id,
+              market.diamondReward
+            )} diamonds for betting on this market`}
+            aria-label={`Diamond reward: ${resolveDiamondReward(
+              market.id,
+              market.diamondReward
+            )}`}
+            style={{
+              textShadow: "0 0 4px rgba(74, 222, 128, 0.55)",
+            }}
+          >
+            <DiamondGlyph size={10} className="text-green-300 shrink-0" />
+            <span className="text-[9px] font-extrabold leading-none">
+              {resolveDiamondReward(market.id, market.diamondReward)}
+            </span>
+          </span>
+        </div>
       </div>
 
       {/* ─── Bottom content block ──────────────────────────────
@@ -477,8 +585,18 @@ export function LivePredictionCard({
           pointer-events-auto so taps on the question / stats
           still trigger the article's onPin gesture, but the Bet
           buttons stopPropagation themselves below. */}
-      <div className="absolute z-10 inset-x-0 bottom-0 px-4 pb-4 pt-3 flex flex-col gap-3">
-        <h3 className="text-[17px] font-extrabold leading-snug text-white">
+      <div
+        className={cn(
+          "absolute z-10 inset-x-0 bottom-0 flex flex-col",
+          compact ? "px-3 pb-3 pt-2 gap-2" : "px-4 pb-4 pt-3 gap-3"
+        )}
+      >
+        <h3
+          className={cn(
+            "font-extrabold leading-snug text-white",
+            compact ? "text-[14px] line-clamp-2" : "text-[17px]"
+          )}
+        >
           {market.question}
         </h3>
 
@@ -531,7 +649,7 @@ export function LivePredictionCard({
             the action buttons so the user gets confirmation
             without losing the rest of the card. */}
         {successBanner && (
-          <div className="rounded-lg border border-green-500/45 bg-green-500/15 px-2.5 py-1.5 text-[11px] text-green-200 inline-flex items-center gap-1.5">
+          <div className="rounded-lg border border-blue-400/45 bg-blue-500/12 px-2.5 py-1.5 text-[11px] text-blue-200 inline-flex items-center gap-1.5">
             <Check size={12} />
             <span className="font-bold">
               Bet placed — ${successBanner.stake.toLocaleString()} on{" "}
@@ -574,25 +692,35 @@ export function LivePredictionCard({
             + source name + age + one-line headline.
             Hidden for non-binary types (their dense chrome
             doesn't need news on the card; the right rail handles
-            it). */}
-        {market.marketType === "BINARY" && (
+            it). Also hidden in compact (grid) mode — the grid
+            tile doesn't have room for it. */}
+        {!compact && market.marketType === "BINARY" && (
           <CardNewsSnippet category={market.category} />
         )}
 
-        {/* ─── Density block: top traders + recent activity ────
-            Drives the Polymarket-style 'this card is alive' feel
-            without a per-card fetch (the /open API bundles both
-            previews into the card data). Rendered as a single
-            translucent plate so the rows sit on a clean dark
-            base even when the image behind the card is bright.
-            Hidden when both lists are empty so brand-new markets
-            (no bets yet) don't surface an empty block. */}
-        {(market.topTraders?.length || market.recentActivity?.length) ? (
-          <DensityBlock
-            topTraders={market.topTraders ?? []}
+        {/* ─── Density block: top traders only ────────────────
+            Static row of the 2 highest-stake users on this market.
+            The "Recent" half of the old density block was split
+            out into <LiveActivityScroll /> below so it can auto-
+            cycle through bets + simulated chat. Hidden in compact
+            grid mode and when there are no traders yet. */}
+        {!compact && (market.topTraders?.length ?? 0) > 0 ? (
+          <DensityBlock topTraders={market.topTraders ?? []} />
+        ) : null}
+
+        {/* ─── Live activity scroll ──────────────────────────
+            Auto-cycling feed of real bet activity interleaved
+            with category-keyed mock commentary. Matches the
+            scrolling user-comment column Polymarket runs alongside
+            each market's chart. Hidden in compact mode — the
+            grid tile is too short to host a meaningful scroll. */}
+        {!compact && (
+          <LiveActivityScroll
+            marketId={market.id}
+            category={market.category}
             recentActivity={market.recentActivity ?? []}
           />
-        ) : null}
+        )}
       </div>
 
       {/* Bet modal — portalled to document.body so it escapes the
@@ -630,19 +758,26 @@ function OutcomeChip({
   pct: number;
   tone: "yes" | "no";
 }) {
+  // Polymarket-style probability chips: dark translucent plate with
+  // a hair-thin border in the outcome tone. YES uses the chart's
+  // primary blue (so the percentage visually anchors back to the
+  // chart line); NO uses muted rose for distinguishability without
+  // sliding into "Christmas red". Background tint is intentionally
+  // restrained so the bigger Bet buttons below dominate the action
+  // hierarchy.
   return (
     <div
       className={cn(
         "flex flex-col items-center justify-center rounded-xl border px-3 py-2",
         tone === "yes"
-          ? "bg-green-500/12 border-green-500/40"
-          : "bg-red-500/12 border-red-500/40"
+          ? "bg-blue-500/10 border-blue-400/35"
+          : "bg-rose-500/10 border-rose-400/35"
       )}
     >
       <span
         className={cn(
           "text-[22px] font-extrabold leading-none tabular-nums",
-          tone === "yes" ? "text-green-300" : "text-red-300"
+          tone === "yes" ? "text-blue-300" : "text-rose-300"
         )}
       >
         {pct}%
@@ -687,45 +822,234 @@ function CardNewsSnippet({ category }: { category: string }) {
   );
 }
 
-/** Top traders mini + recent activity strip — the density block
- *  beneath the action buttons on every cue card. Renders as a
- *  single translucent plate so the rows sit on a clean dark base
- *  even on bright hero images. Each row is intentionally compact
- *  (10-11px font, 14px avatars) to fit two or three lines without
- *  blowing out the card's footer. */
+/** Top-traders mini strip — the density block beneath the action
+ *  buttons on every cue card. Renders as a single translucent
+ *  plate so the rows sit on a clean dark base even on bright hero
+ *  images. Slice 4D split the old "Recent" half out into a
+ *  dedicated <LiveActivityScroll /> that auto-cycles — this
+ *  block stays static so it doesn't fight the scroll for
+ *  attention. */
 function DensityBlock({
   topTraders,
-  recentActivity,
 }: {
   topTraders: CardTraderPreview[];
+}) {
+  if (topTraders.length === 0) return null;
+  return (
+    <div className="rounded-lg bg-black/55 backdrop-blur-sm border border-white/8 px-2.5 py-2 space-y-1">
+      <div className="text-[9px] uppercase font-extrabold tracking-wider text-white/55">
+        Top traders
+      </div>
+      <div className="space-y-1">
+        {topTraders.map((t) => (
+          <TraderRow key={t.username} trader={t} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/* ── Live activity scroll ──────────────────────────────────────
+ *
+ * Auto-cycling list of activity items on the cue card. Mirrors
+ * the scrolling user-commentary column Polymarket runs alongside
+ * each market chart — a "this market is alive RIGHT NOW" surface
+ * that pulls real bet activity from the bundled /open response
+ * and interleaves it with category-keyed mock chat so the rail
+ * still feels populated on markets with thin actual flow.
+ *
+ * Behavior:
+ *   - Pool is the union of real recent bets + a deterministic
+ *     per-market sample of MOCK_CHAT_BY_CATEGORY entries.
+ *   - Pool size capped so we don't blow out the card; first item
+ *     is always the most recent real bet (when present).
+ *   - A 3.5s interval advances a head index — three items are
+ *     visible at any time. Older rows fade as they slide up.
+ *   - When the pool has fewer than 4 items, the cycle is paused
+ *     so the list isn't visibly jittery on quiet markets.
+ */
+const MOCK_CHAT_BY_CATEGORY: Record<string, string[]> = {
+  POLITICS: [
+    "polls just shifted hard",
+    "ground game looking decisive",
+    "fundraising gap closing fast",
+    "this is closer than the markets think",
+    "expect movement after Tuesday",
+  ],
+  CRYPTO: [
+    "loading up at this level",
+    "TA is screaming bullish",
+    "max pain in 4 hours",
+    "whales accumulating on chain",
+    "this is the dip",
+  ],
+  SPORTS: [
+    "starting lineup just dropped",
+    "weather is gonna swing this",
+    "sharps are all over the under",
+    "line moved 2 points already",
+    "betting against this is free money",
+  ],
+  ENTERTAINMENT: [
+    "leaked numbers point higher",
+    "buzz is real this week",
+    "underdog energy on this one",
+    "trades looking smart",
+  ],
+  TECH: [
+    "ship date keeps slipping",
+    "internal demo confirms it",
+    "investors clearly pricing it in",
+    "competition pivoted last week",
+  ],
+  FINANCE: [
+    "rates path is gonna be the tell",
+    "credit spreads quietly tightening",
+    "consensus is wrong here",
+    "macro setup looks clear",
+  ],
+  CULTURE: [
+    "narrative is shifting fast",
+    "underrated by the consensus",
+    "this gets reflexive at some point",
+  ],
+  GENERAL: [
+    "alpha hiding in plain sight",
+    "this market is mispriced",
+    "easy fade",
+    "set and forget",
+  ],
+};
+
+const MOCK_CHAT_USERNAMES = [
+  "nightshade",
+  "stormrider",
+  "calypsa",
+  "voltage",
+  "junipr",
+  "rookwave",
+  "marina_q",
+  "ToastGato",
+  "Reflecting-Gravity",
+];
+
+interface ScrollItem {
+  key: string;
+  kind: "bet" | "comment";
+  username: string;
+  text: string;
+  tone: "yes" | "no" | "neutral";
+}
+
+function LiveActivityScroll({
+  marketId,
+  category,
+  recentActivity,
+}: {
+  marketId: string;
+  category: string;
   recentActivity: CardActivityPreview[];
 }) {
+  // Build the cycling pool. Real bets first (newest at index 0),
+  // then mock comments sampled deterministically by marketId so
+  // every refresh shows the same backdrop for a given market.
+  const pool = useMemo<ScrollItem[]>(() => {
+    const items: ScrollItem[] = [];
+    recentActivity.slice(0, 3).forEach((a, i) => {
+      items.push({
+        key: `bet-${a.username}-${a.createdAt}-${i}`,
+        kind: "bet",
+        username: a.username,
+        text: `bought ${formatUsdc(a.stakeUsdc)} ${a.side}`,
+        tone: a.side === "YES" ? "yes" : "no",
+      });
+    });
+    const comments =
+      MOCK_CHAT_BY_CATEGORY[category] ??
+      MOCK_CHAT_BY_CATEGORY.GENERAL ??
+      [];
+    // Deterministic per-market shuffle seed so the comment order
+    // is stable across renders. Otherwise a re-render would jump
+    // mid-cycle.
+    let seed = 0;
+    for (let i = 0; i < marketId.length; i++) {
+      seed = (seed * 31 + marketId.charCodeAt(i)) >>> 0;
+    }
+    const rand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 0x100000000;
+    };
+    comments.forEach((c, i) => {
+      const username =
+        MOCK_CHAT_USERNAMES[
+          Math.floor(rand() * MOCK_CHAT_USERNAMES.length)
+        ];
+      items.push({
+        key: `comment-${marketId}-${i}`,
+        kind: "comment",
+        username,
+        text: c,
+        tone: "neutral",
+      });
+    });
+    return items;
+  }, [marketId, category, recentActivity]);
+
+  const [head, setHead] = useState(0);
+  useEffect(() => {
+    if (pool.length < 4) return;
+    const id = setInterval(() => {
+      setHead((h) => (h + 1) % pool.length);
+    }, 3500);
+    return () => clearInterval(id);
+  }, [pool.length]);
+
+  if (pool.length === 0) return null;
+  const visibleCount = Math.min(3, pool.length);
+  const visible: ScrollItem[] = [];
+  for (let i = 0; i < visibleCount; i++) {
+    visible.push(pool[(head + i) % pool.length]);
+  }
+
   return (
-    <div className="rounded-lg bg-black/55 backdrop-blur-sm border border-white/8 px-2.5 py-2 space-y-2">
-      {topTraders.length > 0 && (
-        <div className="space-y-1">
-          <div className="text-[9px] uppercase font-extrabold tracking-wider text-white/55">
-            Top traders
+    <div className="rounded-lg bg-black/55 backdrop-blur-sm border border-white/8 px-2.5 py-2 space-y-1">
+      <div className="flex items-center gap-1.5 text-[9px] uppercase font-extrabold tracking-wider text-white/55">
+        <span className="relative flex h-1.5 w-1.5">
+          <span className="absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75 animate-ping" />
+          <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-rose-400" />
+        </span>
+        Live activity
+      </div>
+      <div className="space-y-0.5">
+        {visible.map((item, i) => (
+          <div
+            key={`${item.key}-slot-${i}`}
+            className="flex items-center gap-1.5 text-[10px] transition-opacity duration-300"
+            style={{ opacity: 1 - i * 0.22 }}
+          >
+            <MiniAvatar username={item.username} avatarUrl={null} />
+            <span className="font-bold text-white truncate shrink-0 max-w-[80px]">
+              @{item.username}
+            </span>
+            {item.kind === "bet" ? (
+              <span
+                className={cn(
+                  "font-bold tabular-nums truncate",
+                  item.tone === "yes"
+                    ? "text-blue-300"
+                    : "text-orange-300"
+                )}
+              >
+                {item.text}
+              </span>
+            ) : (
+              <span className="text-white/65 italic truncate flex-1 min-w-0">
+                "{item.text}"
+              </span>
+            )}
           </div>
-          <div className="space-y-1">
-            {topTraders.map((t) => (
-              <TraderRow key={t.username} trader={t} />
-            ))}
-          </div>
-        </div>
-      )}
-      {recentActivity.length > 0 && (
-        <div className="space-y-1">
-          <div className="text-[9px] uppercase font-extrabold tracking-wider text-white/55">
-            Recent
-          </div>
-          <div className="space-y-1">
-            {recentActivity.map((a, i) => (
-              <ActivityRow key={`${a.username}-${a.createdAt}-${i}`} item={a} />
-            ))}
-          </div>
-        </div>
-      )}
+        ))}
+      </div>
     </div>
   );
 }
@@ -743,8 +1067,8 @@ function TraderRow({ trader }: { trader: CardTraderPreview }) {
         className={cn(
           "text-[8px] uppercase font-extrabold tracking-wider px-1 py-px rounded",
           trader.side === "YES"
-            ? "bg-green-500/25 text-green-300"
-            : "bg-red-500/25 text-red-300"
+            ? "bg-blue-500/20 text-blue-300"
+            : "bg-orange-500/20 text-orange-300"
         )}
       >
         {trader.side}
@@ -775,7 +1099,7 @@ function ActivityRow({ item }: { item: CardActivityPreview }) {
       <span
         className={cn(
           "tabular-nums font-bold",
-          item.side === "YES" ? "text-green-300" : "text-red-300"
+          item.side === "YES" ? "text-blue-300" : "text-orange-300"
         )}
       >
         {formatUsdc(item.stakeUsdc)} {item.side}
@@ -787,10 +1111,11 @@ function ActivityRow({ item }: { item: CardActivityPreview }) {
   );
 }
 
-/** 14px avatar — uses the real image when present, falls back to
- *  a side-neutral monogram disc. Tighter than the avatars in the
- *  right-rail activity stream (18px) because card real estate is
- *  scarcer. */
+/** 21px avatar (14px base +50%) — uses the real image when
+ *  present, falls back to a side-neutral monogram tile. Square
+ *  with rounded corners + blue ring matching the chart palette
+ *  primary (#60a5fa), consistent across every prediction-markets
+ *  surface (chat, traders, activity). */
 function MiniAvatar({
   username,
   avatarUrl,
@@ -805,13 +1130,13 @@ function MiniAvatar({
         src={avatarUrl}
         alt=""
         aria-hidden
-        className="h-3.5 w-3.5 shrink-0 rounded-full object-cover bg-ink-900"
+        className="h-[21px] w-[21px] shrink-0 rounded-md object-cover bg-ink-900 ring-1 ring-blue-400/70"
       />
     );
   }
   const initial = (username[0] ?? "?").toUpperCase();
   return (
-    <span className="h-3.5 w-3.5 shrink-0 rounded-full bg-ink-700 border border-ink-600 inline-flex items-center justify-center text-[8px] font-bold text-ink-200">
+    <span className="h-[21px] w-[21px] shrink-0 rounded-md bg-ink-700 inline-flex items-center justify-center text-[10px] font-bold text-ink-200 ring-1 ring-blue-400/70">
       {initial}
     </span>
   );
@@ -827,17 +1152,25 @@ function formatRelative(iso: string): string {
   return `${Math.floor(diff / 86_400_000)}d`;
 }
 
-// 6-color palette matching the spec's trader-highlight cap. Order
-// matters: index 0 (binary YES / multi-outcome leader) gets emerald
-// to stay on brand with the rest of the green-themed chrome.
+// Polymarket-style palette. The prior emerald/red palette read as
+// "Christmas" against the dark Sigma chrome — green and red on the
+// same chart pulled focus and made multi-outcome cards look noisy.
+// This palette leads with blue (binary leader / multi-outcome first
+// outcome) and rotates through warm-cool accents that distinguish
+// outcomes without any pair fighting on the saturation wheel. Index
+// 0 is the "primary" — used for chart fill gradient + activity
+// marker YES side. Index 1 is "secondary" — used for activity
+// marker NO side on binary markets.
 const CARD_LINE_COLORS = [
-  "#22c55e",
-  "#f87171",
-  "#fbbf24",
-  "#a78bfa",
-  "#22d3ee",
-  "#f472b6",
+  "#60a5fa", // blue-400   — primary (binary YES, multi leader)
+  "#fb923c", // orange-400 — secondary (binary NO, multi #2)
+  "#a78bfa", // violet-400
+  "#2dd4bf", // teal-400
+  "#fbbf24", // amber-400
+  "#f472b6", // pink-400
 ] as const;
+const PRIMARY_LINE = CARD_LINE_COLORS[0];
+const SECONDARY_LINE = CARD_LINE_COLORS[1];
 
 interface CardChartLine {
   outcomeId: string;
@@ -1039,7 +1372,9 @@ function MultiOutcomeBlock({
 }: {
   outcomes: LivePredictionCardOutcome[];
 }) {
-  const palette = ["#22c55e", "#f87171", "#fbbf24", "#a78bfa", "#22d3ee", "#f472b6"];
+  // Match the chart's CARD_LINE_COLORS so the swatch next to each
+  // outcome row visually anchors to the corresponding chart line.
+  const palette = [...CARD_LINE_COLORS];
   const sorted = [...outcomes].sort(
     (a, b) => Number(b.currentPrice) - Number(a.currentPrice)
   );
@@ -1114,7 +1449,7 @@ function SportsOutcomesBlock({
                 e.stopPropagation();
                 onBet(o);
               }}
-              className="h-14 rounded-xl border-2 text-white font-extrabold uppercase tracking-wider transition flex flex-col items-center justify-center gap-0.5 hover:brightness-125"
+              className="h-14 rounded-xl border-2 text-white font-extrabold uppercase tracking-wider transition-all duration-150 flex flex-col items-center justify-center gap-0.5 hover:brightness-125 hover:-translate-y-px hover:shadow-md active:scale-[0.97]"
               style={{
                 borderColor: color,
                 backgroundColor: `${color}30`,
@@ -1222,16 +1557,23 @@ function CryptoMicroBlock({
           <span className="text-[9px] uppercase tracking-wider text-white/55 font-bold">
             Closes in
           </span>
-          <span className="text-[14px] font-extrabold text-red-300 tabular-nums">
+          <span className="text-[14px] font-extrabold text-amber-300 tabular-nums">
             4:08
           </span>
         </div>
       </div>
+      {/* Polymarket-style Up/Down. Soft tinted fills + 1px border
+          instead of the saturated -700 solid blocks the earlier
+          slice shipped (those read as Christmas red/green next to
+          the rest of the dark Sigma chrome). Disabled state shown
+          via reduced opacity + cursor-not-allowed rather than
+          flatter colors — keeps the visual rhythm intact when the
+          price-feed worker lands and the buttons go live. */}
       <div className="grid grid-cols-2 gap-2">
         <button
           type="button"
           disabled
-          className="h-12 rounded-xl bg-green-700 text-white font-extrabold uppercase tracking-wider flex flex-col items-center justify-center opacity-60 cursor-not-allowed"
+          className="h-12 rounded-xl border border-emerald-400/45 bg-emerald-500/12 text-emerald-200 font-extrabold uppercase tracking-wider flex flex-col items-center justify-center opacity-70 cursor-not-allowed"
           title="Crypto micro markets — wires up in slice 2F"
         >
           <span className="text-[12px]">{up?.label ?? "Up"}</span>
@@ -1240,7 +1582,7 @@ function CryptoMicroBlock({
         <button
           type="button"
           disabled
-          className="h-12 rounded-xl bg-red-700 text-white font-extrabold uppercase tracking-wider flex flex-col items-center justify-center opacity-60 cursor-not-allowed"
+          className="h-12 rounded-xl border border-rose-400/45 bg-rose-500/12 text-rose-200 font-extrabold uppercase tracking-wider flex flex-col items-center justify-center opacity-70 cursor-not-allowed"
           title="Crypto micro markets — wires up in slice 2F"
         >
           <span className="text-[12px]">{down?.label ?? "Down"}</span>
@@ -1291,22 +1633,24 @@ function BetButton({
   label: string;
   onClick: (e: React.MouseEvent) => void;
 }) {
+  // Polymarket-style outline plates with refined hover/active
+  // micro-interactions:
+  //   • hover: tint deepens + 1px lift + soft shadow → tactile
+  //     "this is clickable" affordance.
+  //   • active: scale-[0.97] press-down acknowledgement so the
+  //     button feels mechanically responsive on click.
+  //   • brightness ramp pairs with the lift so the button reads
+  //     as "lit up" mid-hover.
   return (
     <button
       type="button"
       onClick={onClick}
       className={cn(
-        // Solid color blocks with no heavy borders — matches the
-        // refined v2 spec. The base is a deeper saturation
-        // (-700 family) so the block reads as substantial chrome
-        // without competing with the card's hero image; hover
-        // brightens to full saturation (-500) for clear feedback.
-        // Subtle inner-shadow gives the block depth without an
-        // outline border.
-        "h-10 rounded-xl text-[12px] font-extrabold uppercase tracking-wider transition shadow-inner",
+        "h-10 rounded-xl text-[12px] font-extrabold uppercase tracking-wider transition-all duration-150 border",
+        "hover:-translate-y-px hover:shadow-md active:scale-[0.97]",
         tone === "yes"
-          ? "bg-green-700 hover:bg-green-500 text-white"
-          : "bg-red-700 hover:bg-red-500 text-white"
+          ? "bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/45 hover:border-emerald-400/70 text-emerald-200 hover:text-emerald-100"
+          : "bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/45 hover:border-rose-400/70 text-rose-200 hover:text-rose-100"
       )}
     >
       {label}
@@ -1341,6 +1685,45 @@ function formatTimeRemaining(closesAt: string): string {
   if (h > 0) return `${h}h ${m}m`;
   if (m > 0) return `${m}m`;
   return "<1m";
+}
+
+/** Resolves the prominently-displayed market identifier. Uses the
+ *  backend-provided `displayNumber` when present (e.g., "POL-0042"
+ *  or "1042"); falls back to a deterministic short hash of the
+ *  market id so cards always show *something* recognizable even
+ *  before the backend assigns sequential numbers (see slice 4M
+ *  architecture notes for the production schema plan). */
+export function resolveDisplayNumber(
+  id: string,
+  displayNumber?: string | null
+): string {
+  if (displayNumber) return displayNumber;
+  let h = 0;
+  for (let i = 0; i < id.length; i++) {
+    h = (h * 31 + id.charCodeAt(i)) >>> 0;
+  }
+  return String(h % 10000).padStart(4, "0");
+}
+
+/** Resolves the diamond-reward amount shown to users on each
+ *  market card. Uses the backend-provided `diamondReward` when
+ *  present (admin-configured per market); falls back to a
+ *  deterministic per-market example value drawn from a fixed set
+ *  of round reward amounts so the UI always communicates the
+ *  reward incentive at a glance, even before the admin panel
+ *  schema lands. Per-market variety (50 / 100 / 200 / 500 etc.)
+ *  reads more realistically than a flat constant. */
+export function resolveDiamondReward(
+  id: string,
+  override?: number | null
+): number {
+  if (override != null && override > 0) return override;
+  let h = 0;
+  for (let i = 0; i < id.length; i++) {
+    h = (h * 31 + id.charCodeAt(i)) >>> 0;
+  }
+  const REWARDS = [50, 75, 100, 150, 200, 250, 500] as const;
+  return REWARDS[h % REWARDS.length];
 }
 
 function formatCategory(c: string): string {

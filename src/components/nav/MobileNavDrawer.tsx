@@ -29,7 +29,6 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Fragment, useEffect, useRef, useState } from "react";
-import { MaxAvatar } from "@/components/max/MaxAvatar";
 import { MaxAIModal } from "@/components/max/MaxAIModal";
 import {
   Home,
@@ -42,14 +41,17 @@ import {
   Building2,
   BarChart3,
   Bell,
-  Mail,
-  ArrowLeftRight,
   Shirt,
   TrendingUp,
   Rocket,
   Film,
+  ChevronDown,
+  Diamond,
+  MessageCircle,
   X,
 } from "lucide-react";
+import { SigmaMark } from "@/components/ui/SigmaMark";
+import { DecksGlyph } from "@/components/ui/DecksGlyph";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import {
@@ -117,6 +119,28 @@ export function MobileNavDrawer({
   // Closing the drawer is fine; the modal portals to <body> and
   // stays mounted independently.
   const [maxOpen, setMaxOpen] = useState(false);
+  // Settings dropdown — collapsed by default. Auto-expands when
+  // the user navigates to a sub-route so the active sub-item is
+  // visible without an extra click.
+  const [settingsExpanded, setSettingsExpanded] = useState(
+    () =>
+      pathname.startsWith("/studio") ||
+      pathname.startsWith("/admin") ||
+      pathname.startsWith("/bookmarks") ||
+      pathname.startsWith("/messages") ||
+      pathname.startsWith("/settings")
+  );
+  useEffect(() => {
+    if (
+      pathname.startsWith("/studio") ||
+      pathname.startsWith("/admin") ||
+      pathname.startsWith("/bookmarks") ||
+      pathname.startsWith("/messages") ||
+      pathname.startsWith("/settings")
+    ) {
+      setSettingsExpanded(true);
+    }
+  }, [pathname]);
 
   // Esc closes — keyboard parity with the click-outside backdrop.
   useEffect(() => {
@@ -237,29 +261,24 @@ export function MobileNavDrawer({
     // (collapsible). Mirrors the desktop LeftSidebar so neither
     // surface duplicates the same content.
     { href: "/communities", label: "Communities", icon: Users },
-    { href: "/bookmarks", label: "Bookmarks", icon: Bookmark },
+    // Bookmarks moved under Settings as a sub-item.
     { href: "/orgs", label: "Organizations", icon: Building2 },
-    { href: "/studio", label: "Creator Studio", icon: PenSquare },
-    { href: "/messages", label: "Direct Messages", icon: Mail },
+    // Creator Studio moved under Settings as a sub-item.
+    // Direct Messages moved under Settings as a sub-item.
     // Points Parlor intentionally OMITTED — the green PTS pill in the
     // footer opens the Parlor in a modal. Mirrors LeftSidebar.
     { href: "/merch", label: "Merch Store", icon: Shirt },
+    // DEX — Diamond Exchange. Placeholder lucide Diamond
+    // satisfies NavItem.icon's type contract; the render loop
+    // special-cases /dex to render DecksGlyph.
+    { href: "/dex", label: "DEX", icon: Diamond },
     { href: "/pump-max", label: "Pump Max", icon: Rocket },
     {
-      href: "/dex",
-      label: "DEX",
-      icon: ArrowLeftRight,
-      badge: "coming-soon",
-    },
-    {
       href: "/prediction-markets",
-      label: "Prediction Markets",
+      label: "Predictions",
       icon: TrendingUp,
-      badge: "coming-soon",
     },
-    ...(isAdmin
-      ? [{ href: "/admin", label: "Dashboard", icon: BarChart3 }]
-      : []),
+    // Dashboard moved under Settings as a sub-item (admin only).
     { href: "/settings", label: "Settings", icon: Settings },
   ];
 
@@ -387,8 +406,20 @@ export function MobileNavDrawer({
                 item.href === "/feed"
                   ? pathname === "/feed"
                   : pathname.startsWith(item.href);
+              const isSettings = item.href === "/settings";
               return (
                 <Fragment key={item.href}>
+                  {isSettings ? (
+                    <MobileSettingsExpandable
+                      icon={<Icon size={20} strokeWidth={active ? 2.5 : 2} />}
+                      active={active}
+                      expanded={settingsExpanded}
+                      onToggle={() => setSettingsExpanded((v) => !v)}
+                      isAdmin={!!isAdmin}
+                      pathname={pathname}
+                      onCloseDrawer={onClose}
+                    />
+                  ) : (
                   <Link
                     href={item.href}
                     onClick={onClose}
@@ -400,7 +431,17 @@ export function MobileNavDrawer({
                     )}
                   >
                     <span className="relative inline-flex">
-                      <Icon size={20} strokeWidth={active ? 2.5 : 2} />
+                      {item.href === "/dex" ? (
+                        // Decks uses the merged DecksGlyph icon —
+                        // mirrors the desktop sidebar treatment.
+                        <DecksGlyph
+                          size={20}
+                          glow
+                          className="text-green-400"
+                        />
+                      ) : (
+                        <Icon size={20} strokeWidth={active ? 2.5 : 2} />
+                      )}
                       {item.showUnread && <UnreadBadge count={unread} />}
                     </span>
                     <span className="flex-1">{item.label}</span>
@@ -416,6 +457,7 @@ export function MobileNavDrawer({
                       </span>
                     )}
                   </Link>
+                  )}
                   {/* Max AI — opens the chat modal in place,
                       slotted directly under "Clips" so the mobile
                       drawer mirrors the desktop sidebar's order. */}
@@ -426,16 +468,35 @@ export function MobileNavDrawer({
                         setMaxOpen(true);
                         onClose();
                       }}
-                      aria-label="Open Max AI"
+                      aria-label="Open MAX AI"
                       className={cn(
                         "flex items-center gap-4 px-4 py-3 rounded-full text-base transition w-full text-left",
                         "text-ink-200 hover:bg-ink-700"
                       )}
                     >
-                      <span className="relative inline-flex shrink-0">
-                        <MaxAvatar size={20} />
+                      {/* Sigma logo in brand green — matches the
+                          desktop sidebar treatment. */}
+                      <span
+                        className="relative inline-flex shrink-0 text-green-400"
+                        style={{
+                          filter:
+                            "drop-shadow(0 0 6px rgba(74, 222, 128, 0.55))",
+                        }}
+                      >
+                        <SigmaMark size={20} />
                       </span>
-                      <span className="flex-1">Max AI</span>
+                      <span className="flex-1 inline-flex items-baseline gap-1.5 font-extrabold tracking-tight">
+                        <span>MAX</span>
+                        <span
+                          className="text-green-400"
+                          style={{
+                            textShadow:
+                              "0 0 6px rgba(74, 222, 128, 0.55)",
+                          }}
+                        >
+                          AI
+                        </span>
+                      </span>
                       <span
                         className="text-[8px] uppercase font-bold tracking-wide px-1 py-px rounded-full border border-green-400 text-green-300 bg-transparent leading-none"
                         style={{
@@ -498,3 +559,132 @@ export function MobileNavDrawer({
    non-exported helpers. They're now in
    `@/components/nav/AccountSwitcherFooter` so the desktop LeftSidebar
    can render the same chrome — see the import at the top of this file. */
+
+/** Mobile expandable Settings row — split into two click regions:
+ *    • The Link half (icon + label) navigates to /settings and
+ *      closes the drawer like every other nav row.
+ *    • The chevron button on the right toggles the dropdown only,
+ *      without navigating and without closing the drawer.
+ *  Mirrors the desktop SettingsExpandable's behavior with mobile-
+ *  appropriate paddings + 20px icons. */
+function MobileSettingsExpandable({
+  icon,
+  active,
+  expanded,
+  onToggle,
+  isAdmin,
+  pathname,
+  onCloseDrawer,
+}: {
+  icon: React.ReactNode;
+  active: boolean;
+  expanded: boolean;
+  onToggle: () => void;
+  isAdmin: boolean;
+  pathname: string;
+  onCloseDrawer: () => void;
+}) {
+  return (
+    <>
+      <div
+        className={cn(
+          "flex items-center gap-1 rounded-full text-base transition pr-1",
+          active
+            ? "font-bold text-white bg-ink-800/60"
+            : "text-ink-200 hover:bg-ink-700"
+        )}
+      >
+        <Link
+          href="/settings"
+          onClick={onCloseDrawer}
+          className="flex-1 inline-flex items-center gap-4 px-4 py-3 min-w-0"
+        >
+          <span className="relative inline-flex">{icon}</span>
+          <span className="flex-1">Settings</span>
+        </Link>
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={expanded}
+          aria-label={
+            expanded ? "Collapse Settings menu" : "Expand Settings menu"
+          }
+          className="shrink-0 h-9 w-9 inline-flex items-center justify-center rounded-full hover:bg-white/10 transition"
+        >
+          <ChevronDown
+            size={16}
+            className={cn(
+              "transition-transform duration-200",
+              active ? "text-white" : "text-ink-400",
+              expanded && "rotate-180"
+            )}
+          />
+        </button>
+      </div>
+      {expanded && (
+        <div className="ml-7 mt-0.5 mb-1 flex flex-col gap-0.5 border-l border-ink-700/60 pl-2">
+          <MobileSettingsSubItem
+            href="/bookmarks"
+            label="Bookmarks"
+            icon={<Bookmark size={18} strokeWidth={2} />}
+            active={pathname.startsWith("/bookmarks")}
+            onClose={onCloseDrawer}
+          />
+          <MobileSettingsSubItem
+            href="/messages"
+            label="Direct Messages"
+            icon={<MessageCircle size={18} strokeWidth={2} />}
+            active={pathname.startsWith("/messages")}
+            onClose={onCloseDrawer}
+          />
+          <MobileSettingsSubItem
+            href="/studio"
+            label="Creator Studio"
+            icon={<PenSquare size={18} strokeWidth={2} />}
+            active={pathname.startsWith("/studio")}
+            onClose={onCloseDrawer}
+          />
+          {isAdmin && (
+            <MobileSettingsSubItem
+              href="/admin"
+              label="Dashboard"
+              icon={<BarChart3 size={18} strokeWidth={2} />}
+              active={pathname.startsWith("/admin")}
+              onClose={onCloseDrawer}
+            />
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
+function MobileSettingsSubItem({
+  href,
+  label,
+  icon,
+  active,
+  onClose,
+}: {
+  href: string;
+  label: string;
+  icon: React.ReactNode;
+  active: boolean;
+  onClose: () => void;
+}) {
+  return (
+    <Link
+      href={href}
+      onClick={onClose}
+      className={cn(
+        "flex items-center gap-3 px-3 py-2.5 rounded-full text-[14px] transition",
+        active
+          ? "font-bold text-white bg-ink-800/60"
+          : "text-ink-300 hover:bg-ink-700 hover:text-white"
+      )}
+    >
+      <span className="shrink-0">{icon}</span>
+      <span className="flex-1">{label}</span>
+    </Link>
+  );
+}

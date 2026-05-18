@@ -23,52 +23,86 @@
 //   - News feed below trade (binary markets only)
 //   - Activity overlay (PFP markers on chart at bet timestamps)
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
+  ChevronDown,
   ChevronLeft,
-  ChevronRight,
   Loader2,
+  Maximize2,
+  Quote,
+  Repeat2,
   TrendingUp,
   Users,
+  X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import type { LivePredictionCardData } from "./LivePredictionCard";
+import {
+  resolveDiamondReward,
+  resolveDisplayNumber,
+  type LivePredictionCardData,
+} from "./LivePredictionCard";
 import {
   PredictionBuyForm,
   type BuyFormSuccessPayload,
 } from "./PredictionBuyForm";
-import {
-  PredictionPriceChart,
-  type ActivityMarker,
-} from "./PredictionPriceChart";
-import { PredictionActivityStream } from "./PredictionActivityStream";
-import { PredictionNewsFeed } from "./PredictionNewsFeed";
+import { PredictionPriceChart } from "./PredictionPriceChart";
 import { CryptoMicroLiveChart } from "./CryptoMicroLiveChart";
+import { MarketChatNewsPanel } from "./MarketChatNewsPanel";
+import { MarketQuoteComposer } from "./MarketQuoteComposer";
+import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 
 export interface PredictionPageRightRailProps {
   /** Currently focused market — drives DETAIL mode. Null = DEFAULT mode. */
   selectedMarket: LivePredictionCardData | null;
   /** Clear the selection (go back to DEFAULT mode). */
   onClearSelection: () => void;
+  /** Click handler for the expand button in the pinned-detail
+   *  header. The page layout owns the modal state; the rail just
+   *  fires the request. */
+  onExpand?: (marketId: string) => void;
 }
 
 export function PredictionPageRightRail({
   selectedMarket,
   onClearSelection,
+  onExpand,
 }: PredictionPageRightRailProps) {
+  // DETAIL mode (a market is pinned) renders three distinct
+  // sections, each its own rounded plate — pinned market detail,
+  // chat/news toggle, crypto-micro mini cue card. The chat panel
+  // gets `flex-1` so it absorbs all spare vertical space, which
+  // is the right behavior for a scrolling messages surface.
+  //
+  // DEFAULT mode (no selection) collapses sections 1+2 into the
+  // top-traders surface, with the same crypto-micro panel below.
+  if (selectedMarket) {
+    return (
+      <div className="h-full flex flex-col gap-3">
+        {/* Section 1 — pinned market detail (sized to content). */}
+        <div className="shrink-0 rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm overflow-hidden">
+          <PinnedDetailSection
+            market={selectedMarket}
+            onClearSelection={onClearSelection}
+            onExpand={onExpand}
+          />
+        </div>
+        {/* Section 2 — chat / news toggle (fills remaining space). */}
+        <div className="flex-1 min-h-0 rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm overflow-hidden flex flex-col">
+          <MarketChatNewsPanel market={selectedMarket} />
+        </div>
+        {/* Section 3 — crypto micro mini cue card. */}
+        <div className="shrink-0 rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm">
+          <CryptoMicroPanel />
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="h-full flex flex-col gap-3">
       <div className="flex-1 min-h-0 overflow-y-auto rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm">
-        {selectedMarket ? (
-          <DetailModeContent
-            market={selectedMarket}
-            onClearSelection={onClearSelection}
-          />
-        ) : (
-          <DefaultModeContent />
-        )}
+        <DefaultModeContent />
       </div>
       <div className="shrink-0 rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm">
         <CryptoMicroPanel />
@@ -79,7 +113,7 @@ export function PredictionPageRightRail({
 
 /* ── Trader data hooks ───────────────────────────────────────── */
 
-interface TraderRow {
+export interface TraderRow {
   userId: string;
   username: string;
   displayName: string | null;
@@ -98,7 +132,7 @@ interface UseTradersState {
   error: string | null;
 }
 
-function useTraders(url: string | null): UseTradersState {
+export function useTraders(url: string | null): UseTradersState {
   const [state, setState] = useState<UseTradersState>({
     traders: [],
     loading: true,
@@ -187,14 +221,31 @@ function DefaultModeContent() {
   );
 }
 
-/* ── DETAIL mode — selected market's full surface ─────────────── */
-
-function DetailModeContent({
+/* ── SECTION 1 — Pinned market detail ─────────────────────────
+ *
+ * The "pinned market" surface at the top of the right rail when
+ * a cue card is selected. Holds the market metadata header, big
+ * lead percent, chart, and the inline trade (Buy YES / Buy NO →
+ * inline buy form). Trader rosters, news, and activity moved
+ * out into their own sections (chat panel below, density block
+ * on the cue card itself) so this section reads as one focused
+ * "trade this market" surface.
+ *
+ * Chart activity overlay is intentionally empty here in this
+ * slice — the cue cards in the middle column already render
+ * activity markers from the bundled recentActivity, and the
+ * detail chart didn't need a second copy. Wiring real-time
+ * detail-chart markers from the chat's bet feed lands in a
+ * follow-up.
+ */
+function PinnedDetailSection({
   market,
   onClearSelection,
+  onExpand,
 }: {
   market: LivePredictionCardData;
   onClearSelection: () => void;
+  onExpand?: (marketId: string) => void;
 }) {
   // Local overrides so the displayed prices refresh from the bet
   // route's response without a refetch. Reset when the market id
@@ -208,35 +259,197 @@ function DetailModeContent({
   const yesPct = pricePct(yes?.currentPrice);
   const noPct = pricePct(no?.currentPrice);
 
-  const { traders, loading } = useTraders(
-    `/api/prediction-markets/${market.slug}/traders`
+  // Consolidated actions menu — replaces the three separate
+  // header buttons (Expand, Repost, Clear) with a single
+  // ChevronDown dropdown trigger. Menu items: Expand, Repost,
+  // Quote post, Clear pin. The MarketQuoteComposer modal still
+  // overlays the rail when the user picks Quote post; it's
+  // portalled to document.body via createPortal.
+  const [reposted, setReposted] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [quoteOpen, setQuoteOpen] = useState(false);
+  const [flash, setFlash] = useState<string | null>(null);
+  const menuRootRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    function onPointer(e: PointerEvent) {
+      if (!menuRootRef.current) return;
+      if (!menuRootRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    }
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") setMenuOpen(false);
+    }
+    document.addEventListener("pointerdown", onPointer);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [menuOpen]);
+
+  function flashFor(msg: string) {
+    setFlash(msg);
+    window.setTimeout(() => setFlash(null), 1600);
+  }
+  function handleExpand() {
+    setMenuOpen(false);
+    onExpand?.(market.id);
+  }
+  function handleDirectRepost() {
+    setMenuOpen(false);
+    setReposted((r) => !r);
+    flashFor(reposted ? "Unreposted" : "Reposted to feed");
+  }
+  function handleQuotePost() {
+    setMenuOpen(false);
+    setQuoteOpen(true);
+  }
+  function handleQuoteSubmit(caption: string) {
+    setReposted(true);
+    flashFor(caption ? "Quote posted to feed" : "Reposted to feed");
+  }
+  function handleClear() {
+    setMenuOpen(false);
+    onClearSelection();
+  }
+
+  const displayNumber = resolveDisplayNumber(
+    market.id,
+    market.displayNumber
+  );
+  // Diamond rewards always render now — when no backend override
+  // is set, resolveDiamondReward derives a deterministic per-
+  // market example value so users see the reward incentive at
+  // a glance. Admin panel writes will populate market.diamondReward
+  // and override the example value.
+  const diamondReward = resolveDiamondReward(
+    market.id,
+    market.diamondReward
   );
 
-  // Activity items are owned here so the chart + activity stream
-  // share one source. The stream component fetches on mount and
-  // polls every 20s; it passes the latest items up via onItems
-  // so the chart overlay re-renders with the latest markers.
-  const [activity, setActivity] = useState<ActivityMarker[]>([]);
-
   return (
-    <div className="p-4 space-y-4">
+    <div className="p-4 space-y-3 relative">
+      {flash && (
+        <div className="absolute top-2 right-3 z-50 px-2.5 py-1 rounded-full bg-black/85 border border-white/20 text-[10px] uppercase font-extrabold tracking-wider text-white">
+          {flash}
+        </div>
+      )}
       <header className="space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <span className="text-[10px] uppercase font-bold tracking-widest text-green-300">
+        {/* Top row — left cluster: category + LIVE pulse.
+            Right cluster: market identifier (#1234), diamond
+            reward chip, then action buttons. The number and
+            reward sit adjacent in the top-right corner so users
+            see the market's identity + earn-rate at a glance. */}
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-center gap-2 flex-wrap min-w-0">
+            <span className="text-[10px] uppercase font-bold tracking-widest text-ink-300">
               {formatCategory(market.category)}
             </span>
             <DetailLivePulseDot closesAt={market.closesAt} />
           </div>
-          <button
-            type="button"
-            onClick={onClearSelection}
-            className="text-[11px] text-ink-400 hover:text-white transition"
-          >
-            Clear
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            <span className="inline-flex items-center px-1.5 h-6 rounded bg-white/5 border border-white/10 text-[9px] font-mono tabular-nums text-ink-200">
+              #{displayNumber}
+            </span>
+            {/* Diamond reward chip — sits next to the market
+                identifier. Always renders so users see the reward
+                incentive at a glance. Dark backdrop + blur match
+                the cue card's chip styling so the chip family is
+                cohesive across surfaces. */}
+            <span
+              className="inline-flex items-center gap-1 px-1.5 h-6 rounded-full border border-green-400/45 bg-black/60 backdrop-blur-md text-green-300 tabular-nums"
+              style={{
+                textShadow: "0 0 4px rgba(74, 222, 128, 0.55)",
+              }}
+              title={`Earn ${diamondReward} diamonds for betting on this market`}
+              aria-label={`Diamond rewards: ${diamondReward}`}
+            >
+              <DiamondGlyph size={10} className="text-green-300 shrink-0" />
+              <span className="text-[10px] font-extrabold leading-none">
+                {diamondReward}
+              </span>
+            </span>
+            {/* Consolidated actions dropdown — single trigger
+                replaces the prior Expand / Repost / Clear button
+                cluster. The chevron rotates 180° when the menu is
+                open as a visual affordance. */}
+            <div ref={menuRootRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setMenuOpen((v) => !v)}
+                aria-haspopup="menu"
+                aria-expanded={menuOpen}
+                aria-label="Pinned market actions"
+                title="Actions"
+                className={cn(
+                  "h-7 w-7 rounded-full inline-flex items-center justify-center border transition-all duration-150 active:scale-[0.92]",
+                  menuOpen
+                    ? "bg-white/10 border-white/30 text-white"
+                    : "bg-white/5 border-white/15 text-ink-200 hover:bg-white/10 hover:border-white/30 hover:text-white"
+                )}
+              >
+                <ChevronDown
+                  size={14}
+                  className={cn(
+                    "transition-transform duration-200",
+                    menuOpen && "rotate-180"
+                  )}
+                />
+              </button>
+              {menuOpen && (
+                <div
+                  role="menu"
+                  aria-label="Pinned market actions"
+                  className="absolute z-50 top-full right-0 mt-1.5 w-48 rounded-2xl border border-ink-600 bg-black shadow-2xl py-1 animate-sigma-fade-in"
+                >
+                  {onExpand && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={handleExpand}
+                      className="w-full text-left px-3 py-2 text-sm text-white hover:bg-ink-800 inline-flex items-center gap-2"
+                    >
+                      <Maximize2 size={14} />
+                      Expand
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={handleDirectRepost}
+                    className="w-full text-left px-3 py-2 text-sm text-white hover:bg-ink-800 inline-flex items-center gap-2"
+                  >
+                    <Repeat2 size={14} />
+                    {reposted ? "Undo repost" : "Repost"}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={handleQuotePost}
+                    className="w-full text-left px-3 py-2 text-sm text-white hover:bg-ink-800 inline-flex items-center gap-2"
+                  >
+                    <Quote size={14} />
+                    Quote post
+                  </button>
+                  <div className="my-1 border-t border-ink-700/60" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={handleClear}
+                    className="w-full text-left px-3 py-2 text-sm text-white hover:bg-red-500/10 inline-flex items-center gap-2"
+                  >
+                    <X size={14} />
+                    Clear pin
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
         </div>
-        <h2 className="text-[16px] font-extrabold text-white leading-snug">
+        <h2 className="text-[15px] font-extrabold text-white leading-snug">
           {market.question}
         </h2>
         <BigLeadDisplay yesPct={yesPct} noPct={noPct} />
@@ -248,16 +461,13 @@ function DetailModeContent({
       <PredictionPriceChart
         slug={market.slug}
         fallbackOutcomes={localOutcomes}
-        activity={activity}
+        activity={[]}
       />
 
       <InlineTrade
         marketId={market.id}
         outcomes={localOutcomes}
         onSuccess={(result) => {
-          // Refresh displayed prices from the server's response so
-          // the BigLeadDisplay + button labels update immediately
-          // without a refetch.
           setLocalOutcomes(
             localOutcomes.map((o) => {
               const updated = result.market.outcomes.find(
@@ -275,68 +485,32 @@ function DetailModeContent({
         }}
       />
 
-      {/* News feed — binary markets only. Multi-outcome / sports /
-          crypto-micro have their own type-specific signal blocks
-          that land in slice 2E. */}
-      {localOutcomes.length === 2 && (
-        <Section title="News" icon={null}>
-          <PredictionNewsFeed category={market.category} />
-        </Section>
-      )}
-
-      <Section title="Top traders" icon={<Users size={12} />}>
-        {loading ? (
-          <LeaderboardSkeleton />
-        ) : traders.length === 0 ? (
-          <p className="text-[12px] text-ink-400 px-2 py-3 text-center">
-            No bets on this market yet.
-          </p>
-        ) : (
-          <>
-            {traders.slice(0, 5).map((t, i) => (
-              <TraderRowComponent key={t.userId} rank={i + 1} trader={t} />
-            ))}
-            {traders.length > 5 && (
-              <button
-                type="button"
-                className="w-full mt-1 px-2 py-1.5 rounded-md text-[11px] text-ink-300 hover:text-white hover:bg-ink-800 transition inline-flex items-center justify-center gap-1"
-              >
-                See all {traders.length} traders
-                <ChevronRight size={11} />
-              </button>
-            )}
-          </>
-        )}
-      </Section>
-
-      <Section title="Activity" icon={null}>
-        <PredictionActivityStream
-          slug={market.slug}
-          onItems={(items) => {
-            // Map activity items into the chart-marker shape and
-            // hoist into local state so the chart overlay updates
-            // in sync with the comments stream below.
-            setActivity(
-              items.map((i) => ({
-                betId: i.betId,
-                createdAt: i.createdAt,
-                username: i.user.username,
-                avatarUrl: i.user.avatarUrl,
-                priceAtBet: i.priceAtBet,
-                stakeUsdc: i.stakeUsdc,
-                side: i.side,
-              }))
-            );
-          }}
-        />
-      </Section>
+      {/* Quote composer — portalled modal at z-[160] so it
+          overlays the rail itself when the user picks Quote
+          post from the repost dropdown. Same composer the
+          expanded modal uses, so users get the same compose
+          experience without having to expand the market first. */}
+      <MarketQuoteComposer
+        open={quoteOpen}
+        onClose={() => setQuoteOpen(false)}
+        market={market}
+        onSubmit={handleQuoteSubmit}
+      />
     </div>
   );
 }
 
+/* ── SECTION 2 — Chat / News dual-mode panel ──────────────────
+ *
+ * Thin wrapper that delegates to the shared MarketChatNewsPanel.
+ * The full chat implementation (PFP avatars, @-mentions, likes,
+ * reposts, threaded replies, Send-icon compose) lives in
+ * MarketChatNewsPanel so the modal can render the same surface
+ * without a copy-fork. */
+
 /* ── Inline trade — Buy YES / Buy NO buttons swap for the form ─ */
 
-function InlineTrade({
+export function InlineTrade({
   marketId,
   outcomes,
   onSuccess,
@@ -393,24 +567,27 @@ function InlineTrade({
 
   return (
     <div className="space-y-2">
+      {/* Polymarket-style outline plates with refined micro-
+          interactions — hover lifts + brightens + shadows, active
+          press scales down for tactile feedback. */}
       <div className="grid grid-cols-2 gap-2">
         <button
           type="button"
           onClick={() => outcomes[0] && setActiveOutcomeId(outcomes[0].id)}
-          className="h-11 rounded-xl bg-green-700 hover:bg-green-500 text-white text-[13px] font-extrabold uppercase tracking-wider transition shadow-inner"
+          className="h-11 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/45 hover:border-emerald-400/70 text-emerald-200 hover:text-emerald-100 text-[13px] font-extrabold uppercase tracking-wider transition-all duration-150 hover:-translate-y-px hover:shadow-lg active:scale-[0.97]"
         >
           Buy YES
         </button>
         <button
           type="button"
           onClick={() => outcomes[1] && setActiveOutcomeId(outcomes[1].id)}
-          className="h-11 rounded-xl bg-red-700 hover:bg-red-500 text-white text-[13px] font-extrabold uppercase tracking-wider transition shadow-inner"
+          className="h-11 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/45 hover:border-rose-400/70 text-rose-200 hover:text-rose-100 text-[13px] font-extrabold uppercase tracking-wider transition-all duration-150 hover:-translate-y-px hover:shadow-lg active:scale-[0.97]"
         >
           Buy NO
         </button>
       </div>
       {successBanner && (
-        <div className="rounded-lg border border-green-500/45 bg-green-500/15 px-2.5 py-1.5 text-[11px] text-green-200 text-center font-bold">
+        <div className="rounded-lg border border-blue-400/45 bg-blue-500/12 px-2.5 py-1.5 text-[11px] text-blue-200 text-center font-bold">
           Bet placed — ${successBanner.stake.toLocaleString()} on{" "}
           {successBanner.side}
         </div>
@@ -472,12 +649,15 @@ function CryptoMicroPanel() {
           <span
             className="text-2xl font-extrabold text-white tabular-nums leading-none"
             style={{
-              textShadow: "0 0 14px rgba(34, 197, 94, 0.45)",
+              // Amber glow matches the orange CryptoMicroLiveChart
+              // stroke below — keeps the price + chart visually
+              // bonded as one unit instead of fighting on green.
+              textShadow: "0 0 14px rgba(251, 146, 60, 0.45)",
             }}
           >
             {asset === "SOL" ? "$189.40" : "$73,438"}
           </span>
-          <span className="text-[11px] text-green-300 font-bold tabular-nums">
+          <span className="text-[11px] text-amber-300 font-bold tabular-nums">
             +0.4%
           </span>
         </div>
@@ -487,11 +667,18 @@ function CryptoMicroPanel() {
         <div className="-mx-1">
           <CryptoMicroLiveChart asset={asset} />
         </div>
+        {/* Polymarket-style Up/Down. Soft tinted fills + 1px border
+            in place of the saturated -700 solid blocks the earlier
+            slice shipped (which read as Christmas red/green and
+            fought the rest of the rail's dark chrome). Disabled
+            state shown via reduced opacity + cursor-not-allowed so
+            the buttons stay visually consistent once the price-
+            feed worker lands and they go live. */}
         <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
             disabled
-            className="h-9 rounded-lg bg-green-700 text-white text-[12px] font-extrabold uppercase tracking-wider opacity-60 cursor-not-allowed"
+            className="h-9 rounded-lg border border-emerald-400/45 bg-emerald-500/12 text-emerald-200 text-[12px] font-extrabold uppercase tracking-wider opacity-70 cursor-not-allowed"
             title="Crypto micro markets — coming soon"
           >
             Up
@@ -499,7 +686,7 @@ function CryptoMicroPanel() {
           <button
             type="button"
             disabled
-            className="h-9 rounded-lg bg-red-700 text-white text-[12px] font-extrabold uppercase tracking-wider opacity-60 cursor-not-allowed"
+            className="h-9 rounded-lg border border-rose-400/45 bg-rose-500/12 text-rose-200 text-[12px] font-extrabold uppercase tracking-wider opacity-70 cursor-not-allowed"
             title="Crypto micro markets — coming soon"
           >
             Down
@@ -512,7 +699,7 @@ function CryptoMicroPanel() {
 
 /* ── Shared building blocks ───────────────────────────────────── */
 
-function Section({
+export function Section({
   title,
   icon,
   children,
@@ -561,7 +748,7 @@ function Stat({
   );
 }
 
-function LeaderboardSkeleton() {
+export function LeaderboardSkeleton() {
   return (
     <div className="flex items-center justify-center py-4 text-ink-400">
       <Loader2 size={14} className="animate-spin" />
@@ -569,7 +756,7 @@ function LeaderboardSkeleton() {
   );
 }
 
-function TraderRowComponent({
+export function TraderRowComponent({
   rank,
   trader,
 }: {
@@ -581,6 +768,7 @@ function TraderRowComponent({
   return (
     <div className="flex items-center gap-2 px-2 py-1.5 rounded-md hover:bg-white/5 transition cursor-pointer">
       <span className="text-[10px] text-ink-500 tabular-nums w-3">{rank}</span>
+      <TraderAvatar username={trader.username} avatarUrl={trader.avatarUrl} />
       <span className="flex-1 min-w-0 truncate text-[12px] font-bold text-white">
         @{trader.username}
       </span>
@@ -588,8 +776,8 @@ function TraderRowComponent({
         className={cn(
           "text-[9px] uppercase font-extrabold tracking-wider px-1 py-0.5 rounded",
           trader.side === "YES"
-            ? "bg-green-500/20 text-green-300"
-            : "bg-red-500/20 text-red-300"
+            ? "bg-blue-500/20 text-blue-300"
+            : "bg-orange-500/20 text-orange-300"
         )}
       >
         {trader.side}
@@ -609,6 +797,36 @@ function TraderRowComponent({
   );
 }
 
+/** 27px square PFP (+50% over the 18px original) for trader
+ *  rows. Matches the unified avatar treatment used across chat +
+ *  activity stream — rounded corners, blue ring matching the
+ *  chart palette primary, monogram fallback when no avatar URL. */
+function TraderAvatar({
+  username,
+  avatarUrl,
+}: {
+  username: string;
+  avatarUrl: string | null;
+}) {
+  if (avatarUrl) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
+        src={avatarUrl}
+        alt=""
+        aria-hidden
+        className="h-[27px] w-[27px] shrink-0 rounded-md object-cover bg-ink-900 ring-1 ring-blue-400/70"
+      />
+    );
+  }
+  const initial = (username[0] ?? "?").toUpperCase();
+  return (
+    <span className="h-[27px] w-[27px] shrink-0 rounded-md bg-ink-800 inline-flex items-center justify-center text-[12px] font-bold text-ink-200 ring-1 ring-blue-400/70">
+      {initial}
+    </span>
+  );
+}
+
 /* ── Misc helpers ─────────────────────────────────────────────── */
 
 function aggregate24h(traders: TraderRow[]): string {
@@ -624,20 +842,20 @@ function aggregate24h(traders: TraderRow[]): string {
   return total.toFixed(0);
 }
 
-function pricePct(price?: string): number {
+export function pricePct(price?: string): number {
   if (!price) return 0;
   const n = Number(price);
   if (!Number.isFinite(n)) return 0;
   return Math.round(Math.max(0, Math.min(1, n)) * 100);
 }
-function formatUsdc(value: string): string {
+export function formatUsdc(value: string): string {
   const n = Number(value);
   if (!Number.isFinite(n)) return "—";
   if (n >= 1_000_000) return `$${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `$${(n / 1_000).toFixed(1)}K`;
   return `$${n.toFixed(0)}`;
 }
-function formatCategory(c: string): string {
+export function formatCategory(c: string): string {
   switch (c) {
     case "POLITICS": return "Politics";
     case "CRYPTO": return "Crypto";
@@ -652,22 +870,27 @@ function formatCategory(c: string): string {
 
 /* ── Detail-mode polish components ───────────────────────────── */
 
-function BigLeadDisplay({
+export function BigLeadDisplay({
   yesPct,
   noPct,
 }: {
   yesPct: number;
   noPct: number;
 }) {
+  // Tone follows Polymarket: YES leader shows in primary blue,
+  // NO leader shows in secondary orange. The previous emerald/red
+  // pair pulled too much focus and made every market header read
+  // as "alarm." Glow shadow tracks the same hue so the big number
+  // still has presence without the saturation.
   const yesLeading = yesPct >= noPct;
   const leadPct = yesLeading ? yesPct : noPct;
   const trailPct = yesLeading ? noPct : yesPct;
   const leadLabel = yesLeading ? "YES" : "NO";
   const trailLabel = yesLeading ? "NO" : "YES";
-  const toneClass = yesLeading ? "text-green-300" : "text-red-300";
+  const toneClass = yesLeading ? "text-blue-300" : "text-orange-300";
   const shadowColor = yesLeading
-    ? "0 0 16px rgba(74, 222, 128, 0.45)"
-    : "0 0 16px rgba(248, 113, 113, 0.45)";
+    ? "0 0 16px rgba(96, 165, 250, 0.45)"
+    : "0 0 16px rgba(251, 146, 60, 0.45)";
   return (
     <div className="flex items-end gap-3">
       <div className="flex items-baseline gap-1.5">
@@ -701,7 +924,7 @@ function BigLeadDisplay({
   );
 }
 
-function DetailLivePulseDot({ closesAt }: { closesAt: string }) {
+export function DetailLivePulseDot({ closesAt }: { closesAt: string }) {
   const [isLive, setIsLive] = useState(
     () => new Date(closesAt).getTime() > Date.now()
   );

@@ -24,6 +24,7 @@ import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { supabaseAdmin } from "@/lib/supabase/server";
 
 const MIN_STAKE_USDC = 1;
 const MAX_STAKE_USDC = 10_000;
@@ -214,6 +215,14 @@ export async function POST(req: Request) {
             volumeUsdc: o.volumeUsdc.toString(),
           })),
         },
+        // Realtime broadcast fields — captured inside the tx so the
+        // broadcast payload below has slug + the chosen outcome's
+        // label without an extra round-trip after commit.
+        _broadcast: {
+          slug: market.slug,
+          outcomeLabel: chosen.label,
+          createdAt: capturedAt.toISOString(),
+        },
       };
     });
 
@@ -230,7 +239,44 @@ export async function POST(req: Request) {
         { status: statusMap[result.code] ?? 500 }
       );
     }
-    return NextResponse.json({ ok: true, ...result });
+
+    // ── Realtime broadcast ────────────────────────────────────
+    // Push the new bet to the market's prediction-market channel
+    // so any clients subscribed (right-rail activity stream,
+    // expanded modal chart markers, future live-chat overlay)
+    // re-render in <1s instead of waiting for a 20s poll. Best-
+    // effort: failure here does NOT fail the bet — the DB rows
+    // are committed; a subsequent GET /activity will still
+    // surface this bet on the next page load.
+    const { slug, outcomeLabel, createdAt } = result._broadcast;
+    const payload = {
+      betId: result.bet.id,
+      createdAt,
+      user: {
+        userId: user.id,
+        username: user.username,
+        avatarUrl: user.avatarUrl ?? null,
+      },
+      outcomeId,
+      outcomeLabel,
+      side: outcomeLabel.toLowerCase() === "yes" ? "YES" : "NO",
+      stakeUsdc: result.bet.stakeUsdc.toString(),
+      priceAtBet: result.bet.priceAtBet.toString(),
+      shares: result.bet.shares.toString(),
+    };
+    await supabaseAdmin
+      .channel(`prediction-market:${slug}`)
+      .send({
+        type: "broadcast",
+        event: "bet:created",
+        payload,
+      })
+      .catch(() => {});
+
+    // Strip the internal _broadcast field before responding so
+    // it never reaches the wire format clients consume.
+    const { _broadcast: _ignored, ...publicResult } = result;
+    return NextResponse.json({ ok: true, ...publicResult });
   } catch (err) {
     console.error(
       "[prediction-markets/bet] tx failed:",

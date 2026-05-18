@@ -28,17 +28,19 @@ import { cn } from "@/lib/utils";
 const TIMEFRAMES = ["1H", "6H", "1D", "1W", "1M", "ALL"] as const;
 type Timeframe = (typeof TIMEFRAMES)[number];
 
-// 6-color palette — matches the trader-highlight cap from the spec
-// (§7.4) so future trader-overlay markers and outcome lines share
-// the same color budget. Order matters: outcome index 0 always
-// gets index-0 color (binary YES = emerald = "on brand").
+// Polymarket-style 6-color palette — matches CARD_LINE_COLORS in
+// LivePredictionCard so the right-rail chart and the cue card mini
+// chart speak the same color language. Slice 4D dropped the prior
+// emerald-YES / red-NO pair (the "Christmas" combo) for blue-YES /
+// orange-NO, which feels more professional + on-brand with the
+// dark Sigma chrome.
 const OUTCOME_COLORS = [
-  "#22c55e", // emerald — binary YES
-  "#f87171", // red — binary NO
-  "#fbbf24", // amber
-  "#a78bfa", // violet
-  "#22d3ee", // cyan
-  "#f472b6", // pink
+  "#60a5fa", // blue-400   — binary YES, multi #1
+  "#fb923c", // orange-400 — binary NO,  multi #2
+  "#a78bfa", // violet-400
+  "#2dd4bf", // teal-400
+  "#fbbf24", // amber-400
+  "#f472b6", // pink-400
 ] as const;
 
 interface ChartPoint {
@@ -357,7 +359,7 @@ function ChartCanvas({
           const stake = Number(m.stakeUsdc);
           const stakeLabel =
             stake >= 1000 ? `+$${(stake / 1000).toFixed(1)}K` : `+$${stake.toFixed(0)}`;
-          const sideColor = m.side === "YES" ? "#22c55e" : "#f87171";
+          const sideColor = m.side === "YES" ? "#60a5fa" : "#fb923c";
           // First-letter monogram for the avatar disc. We deliberately
           // skip rendering the real avatarUrl image here because SVG
           // clip-circle on a raster image at 9px is fiddly cross-

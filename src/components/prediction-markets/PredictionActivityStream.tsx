@@ -9,12 +9,18 @@
 // PredictionBet rows. First-class user comments (text body, threading,
 // likes) is a Phase 5+ feature.
 //
-// Auto-refreshes every 20s via a useEffect interval — same cadence
-// as the live-spaces grid polls. A live-update Supabase channel is
-// a slice 2F follow-up.
+// Live updates now arrive via a Supabase Realtime channel
+// (`prediction-market:${slug}`). The bet route broadcasts a
+// `bet:created` event after every successful AMM write, so the
+// activity stream + the chart-marker overlay update in <1s
+// instead of waiting on a poll cadence. Initial state is still
+// hydrated via the same /activity endpoint so a cold mount has
+// content immediately; the subscription handles every update
+// from there.
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
+import { createClient } from "@/lib/supabase/client";
 
 interface ActivityItem {
   betId: string;
@@ -34,12 +40,13 @@ interface ActivityItem {
 
 export interface PredictionActivityStreamProps {
   slug: string;
-  /** Optional callback — fires whenever activity reloads. Lets the
-   *  parent chart re-render its overlay with the latest markers. */
+  /** Optional callback — fires whenever activity changes (initial
+   *  fetch + every realtime broadcast). Lets the parent chart
+   *  re-render its overlay with the latest markers. */
   onItems?: (items: ActivityItem[]) => void;
 }
 
-const POLL_INTERVAL_MS = 20_000;
+const MAX_ITEMS = 20;
 
 export function PredictionActivityStream({
   slug,
@@ -47,12 +54,21 @@ export function PredictionActivityStream({
 }: PredictionActivityStreamProps) {
   const [items, setItems] = useState<ActivityItem[] | null>(null);
 
+  // Stash onItems in a ref so the realtime subscription effect
+  // doesn't tear down + recreate when the parent passes a new
+  // closure on each render. Subscription only depends on `slug`.
+  const onItemsRef = useRef(onItems);
+  useEffect(() => {
+    onItemsRef.current = onItems;
+  }, [onItems]);
+
+  // Initial fetch — cold mount needs content immediately.
   useEffect(() => {
     let cancelled = false;
-    async function load() {
+    (async () => {
       try {
         const res = await fetch(
-          `/api/prediction-markets/${slug}/activity?limit=20`,
+          `/api/prediction-markets/${slug}/activity?limit=${MAX_ITEMS}`,
           { cache: "no-store" }
         );
         if (!res.ok) return;
@@ -63,19 +79,42 @@ export function PredictionActivityStream({
         if (cancelled) return;
         const next = data.activity ?? [];
         setItems(next);
-        onItems?.(next);
+        onItemsRef.current?.(next);
       } catch {
         // Best-effort; silent fail so the UI degrades to its empty
         // state if the endpoint hiccups.
       }
-    }
-    void load();
-    const iv = setInterval(load, POLL_INTERVAL_MS);
+    })();
     return () => {
       cancelled = true;
-      clearInterval(iv);
     };
-  }, [slug, onItems]);
+  }, [slug]);
+
+  // Realtime subscription — replaces the prior 20s poll.
+  const supabase = useMemo(() => createClient(), []);
+  useEffect(() => {
+    const channel = supabase
+      .channel(`prediction-market:${slug}`)
+      .on("broadcast", { event: "bet:created" }, ({ payload }) => {
+        const next = payload as ActivityItem;
+        if (!next || typeof next !== "object" || !next.betId) return;
+        setItems((prev) => {
+          const base = prev ?? [];
+          // Dedup — if the initial fetch raced ahead of the
+          // broadcast and already included this bet, no-op.
+          if (base.some((p) => p.betId === next.betId)) return base;
+          const updated = [next, ...base].slice(0, MAX_ITEMS);
+          // Fire the parent callback off the latest list so the
+          // chart-marker overlay re-renders in the same tick.
+          onItemsRef.current?.(updated);
+          return updated;
+        });
+      })
+      .subscribe();
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [slug, supabase]);
 
   if (items === null) {
     // First-load skeleton — three thin rows so the layout doesn't
@@ -117,7 +156,7 @@ export function PredictionActivityStream({
             <span
               className={cn(
                 "font-bold tabular-nums",
-                item.side === "YES" ? "text-green-300" : "text-red-300"
+                item.side === "YES" ? "text-blue-300" : "text-orange-300"
               )}
             >
               {formatUsdc(item.stakeUsdc)}
@@ -137,8 +176,10 @@ export function PredictionActivityStream({
 }
 
 /** Tiny avatar — uses the existing imageUrl when present, falls
- *  back to a side-colored monogram disc otherwise. 18px square
- *  matches the activity-stream row height. */
+ *  back to a side-colored monogram tile otherwise. 27px (+50%
+ *  over the 18px original). Square with rounded corners + blue
+ *  ring matching the chart palette primary, consistent across
+ *  every prediction-markets surface. */
 function AvatarStub({
   username,
   avatarUrl,
@@ -153,13 +194,13 @@ function AvatarStub({
         src={avatarUrl}
         alt=""
         aria-hidden
-        className="h-[18px] w-[18px] shrink-0 rounded-full object-cover bg-ink-900"
+        className="h-[27px] w-[27px] shrink-0 rounded-md object-cover bg-ink-900 ring-1 ring-blue-400/70"
       />
     );
   }
   const initial = (username[0] ?? "?").toUpperCase();
   return (
-    <span className="h-[18px] w-[18px] shrink-0 rounded-full bg-ink-800 border border-ink-600 inline-flex items-center justify-center text-[10px] font-bold text-ink-200">
+    <span className="h-[27px] w-[27px] shrink-0 rounded-md bg-ink-800 inline-flex items-center justify-center text-[12px] font-bold text-ink-200 ring-1 ring-blue-400/70">
       {initial}
     </span>
   );

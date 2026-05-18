@@ -12,7 +12,6 @@ import { PrimaryWalletCard } from "@/components/wallet/PrimaryWalletCard";
 import {
   CalendarDays,
   MessageCircle,
-  Mail,
   Loader2,
   Link as LinkIcon,
   Bell,
@@ -363,10 +362,28 @@ export function ProfileHeader({
                   {startingDm ? (
                     <Loader2 size={12} className="animate-spin" />
                   ) : (
-                    <Mail size={12} />
+                    // MessageCircle (chat symbol) instead of Mail
+                    // — consistent with the DM affordances in the
+                    // top header + left nav across the app.
+                    <MessageCircle size={12} />
                   )}
                 </button>
               </>
+            )}
+            {/* Owner-only chat shortcut — visitors already see the
+                DM button above. The owner pseudo-DM-button links to
+                /messages so users can jump to their inbox from
+                their own profile, on the same eye line as the
+                wallet menu + PTS pill. */}
+            {isOwner && (
+              <Link
+                href="/messages"
+                title="Direct messages"
+                aria-label="Direct messages"
+                className="h-7 w-7 rounded-full border border-ink-500 text-white inline-flex items-center justify-center hover:bg-ink-700 transition"
+              >
+                <MessageCircle size={12} />
+              </Link>
             )}
             {user.walletAddress && (
               // Wallet dropdown — chain logo trigger that opens a menu

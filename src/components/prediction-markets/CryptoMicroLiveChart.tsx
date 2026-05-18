@@ -1,15 +1,17 @@
 "use client";
 
-// CryptoMicroLiveChart — animated "live" green-glow line chart used
+// CryptoMicroLiveChart — animated "live" orange-glow line chart used
 // in the right-rail crypto micro panel. Client-side random walk
 // drives the visual because the real Pyth/Coinbase price feed
 // worker hasn't shipped yet (slice 2F deferred). Once the feed is
 // in, swap the `useSimulatedTick()` hook for one that reads from
 // the worker's broadcast — the rest of this component stays.
 //
-// Visual:
+// Visual (Polymarket-style):
 //   - 30-point window scrolling right-to-left
-//   - SVG path with green glow filter (filter blur + spread)
+//   - SVG path with orange glow filter (matches the Polymarket
+//     crypto-micro reference; the earlier emerald palette read as
+//     Christmas next to the rest of the dark chrome)
 //   - Tiny pulsing dot at the rightmost point — same idiom as
 //     the multi-line PredictionPriceChart's outcome dots
 //   - Re-rendered on a 1.5s tick so the line feels alive without
@@ -124,8 +126,8 @@ export function CryptoMicroLiveChart({
           y1="0"
           y2="1"
         >
-          <stop offset="0%" stopColor="#22c55e" stopOpacity="0.45" />
-          <stop offset="100%" stopColor="#22c55e" stopOpacity="0" />
+          <stop offset="0%" stopColor="#fb923c" stopOpacity="0.45" />
+          <stop offset="100%" stopColor="#fb923c" stopOpacity="0" />
         </linearGradient>
         {/* SVG glow filter — feGaussianBlur + feMerge layering for
             a Polymarket-style "the line is alive" feel. Heavier
@@ -147,7 +149,7 @@ export function CryptoMicroLiveChart({
       <path
         d={path}
         fill="none"
-        stroke="#22c55e"
+        stroke="#fb923c"
         strokeWidth={1.5}
         strokeLinecap="round"
         strokeLinejoin="round"
@@ -156,7 +158,7 @@ export function CryptoMicroLiveChart({
       />
 
       {/* Pulsing rightmost dot */}
-      <circle cx={lastX - 1} cy={lastY} r={2.4} fill="#22c55e">
+      <circle cx={lastX - 1} cy={lastY} r={2.4} fill="#fb923c">
         <animate
           attributeName="r"
           values="2.4;3.6;2.4"
