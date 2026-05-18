@@ -41,6 +41,7 @@ import {
   useTraders,
 } from "./PredictionPageRightRail";
 import { MarketChatNewsPanel } from "./MarketChatNewsPanel";
+import { MarketEngagementRow } from "./MarketEngagementRow";
 import { MarketQuoteComposer } from "./MarketQuoteComposer";
 
 export interface ExpandedMarketModalProps {
@@ -306,6 +307,14 @@ export function ExpandedMarketModal({
                 );
               }}
             />
+            {/* Engagement row — same component the cue cards use,
+                so the heart/reply/repost/bookmark/share affordance
+                is consistent across surfaces. Active states + counts
+                stay in sync via the realtime subscription inside
+                the row component. */}
+            <div className="px-2">
+              <MarketEngagementRow market={market} />
+            </div>
             <Section title="Top traders" icon={null}>
               {tradersLoading ? (
                 <LeaderboardSkeleton />

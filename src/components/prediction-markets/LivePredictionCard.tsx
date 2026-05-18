@@ -33,6 +33,7 @@ import {
   newspaperIconForSource,
 } from "./mockNews";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
+import { MarketEngagementRow } from "./MarketEngagementRow";
 
 export type LiveMarketType =
   | "BINARY"
@@ -699,6 +700,18 @@ export function LivePredictionCard({
             />
           </div>
         )}
+
+        {/* ─── Engagement row — heart / reply / repost / bookmark
+            / share. Visible on EVERY market type (BINARY, multi-
+            outcome, sports, crypto-micro), in BOTH layouts (banner
+            + grid). Each tap posts to the engagement endpoint +
+            updates counts via realtime broadcast so multi-tab
+            viewers stay in sync. Earns the user diamonds via the
+            points engine. */}
+        <MarketEngagementRow
+          market={market}
+          variant={compact ? "compact" : "default"}
+        />
 
         {/* ─── News snippet — BINARY markets only ─────────────
             Single line of source-attributed news pulled from the
