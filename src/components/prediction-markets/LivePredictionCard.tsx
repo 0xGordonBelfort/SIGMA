@@ -325,14 +325,23 @@ export function LivePredictionCard({
           <g opacity=0.55>, so the PFP+stake markers read clearly
           against the hero image regardless of how busy the
           backdrop is. */}
+      {/* Chart is anchored to a bounded region in the UPPER-MIDDLE
+          of the card instead of centered. Previous centered
+          treatment let the chart's bottom edge extend behind the
+          engagement row at the bottom — chart lines (especially
+          on sports cards with steep curves) showed through the
+          icons and made buttons hard to read. The new top/bottom
+          anchors give the engagement row clear space at the
+          bottom of every card while keeping the chart visible
+          behind the question + outcomes block in the middle. */}
       <div
-        className="absolute inset-x-0 top-1/2 -translate-y-1/2 pointer-events-none"
+        className="absolute inset-x-0 top-12 bottom-[42%] pointer-events-none"
         aria-hidden
       >
         <svg
           viewBox="0 0 1000 240"
           preserveAspectRatio="none"
-          className="w-full h-56 lg:h-72"
+          className="w-full h-full"
         >
           <defs>
             {/* Soft area fill under the primary line. Stops swapped

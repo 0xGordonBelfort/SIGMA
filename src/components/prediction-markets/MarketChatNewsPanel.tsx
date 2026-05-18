@@ -21,7 +21,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Heart, MessageCircle, Repeat2, Send } from "lucide-react";
 import { cn } from "@/lib/utils";
-import type { LivePredictionCardData } from "./LivePredictionCard";
+import {
+  resolveDisplayNumber,
+  resolveHeartCount,
+  type LivePredictionCardData,
+} from "./LivePredictionCard";
 import { PredictionNewsFeed } from "./PredictionNewsFeed";
 
 /* ── Types & seed pools ──────────────────────────────────────── */
@@ -386,6 +390,38 @@ function LiveChatBody({ market }: { market: LivePredictionCardData }) {
           </button>
         </div>
       </form>
+      {/* Footer chips — market identifier (left) + heart counter
+          (right). Moved here from the pinned-card header in slice
+          "decluttered top + bottom-grouped engagement" so the chat
+          panel reads as one unit: the messages are FOR this
+          market (#identifier) and this many people have hearted
+          it. Visually anchors the chat to its market context. */}
+      <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-1.5 border-t border-ink-800 bg-ink-950/80">
+        <span
+          className="inline-flex items-center px-1.5 h-5 rounded bg-white/5 border border-white/10 text-[9px] font-mono tabular-nums text-ink-300"
+          title="Market identifier"
+        >
+          #{resolveDisplayNumber(market.id, market.displayNumber)}
+        </span>
+        <span
+          className="inline-flex items-center gap-1 px-1.5 h-5 rounded-full bg-rose-500/10 border border-rose-400/40 text-rose-300 tabular-nums"
+          title={`${resolveHeartCount(market.id, market.heartCount).toLocaleString()} hearts on this market`}
+          aria-label={`${resolveHeartCount(market.id, market.heartCount)} hearts`}
+          style={{ textShadow: "0 0 4px rgba(244, 114, 182, 0.35)" }}
+        >
+          <Heart
+            size={9}
+            className="text-rose-400 shrink-0"
+            fill="currentColor"
+            strokeWidth={0}
+          />
+          <span className="text-[10px] font-extrabold leading-none">
+            {formatChatHeartCount(
+              resolveHeartCount(market.id, market.heartCount)
+            )}
+          </span>
+        </span>
+      </div>
     </>
   );
 }
@@ -645,6 +681,17 @@ function walkAndToggle(
     ...m,
     replies: m.replies.map((r) => walkAndToggle(r, id, flagKey, countKey)),
   };
+}
+
+/** Compact heart-count formatter for the chat-panel footer chip.
+ *  Same pattern as the engagement row's formatEngagementCount —
+ *  keeps the chip narrow at high engagement levels. */
+function formatChatHeartCount(n: number): string {
+  if (!Number.isFinite(n)) return "0";
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 10_000) return `${Math.round(n / 1_000)}K`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
+  return String(n);
 }
 
 function formatChatTime(ts: number): string {

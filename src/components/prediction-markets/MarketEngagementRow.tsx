@@ -31,8 +31,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Bookmark,
+  Copy,
   Heart,
+  Link as LinkIcon,
   MessageCircle,
+  MoreHorizontal,
   Quote,
   Repeat2,
   Send,
@@ -98,7 +101,9 @@ export function MarketEngagementRow({
   const [busy, setBusy] = useState<EngagementKind | null>(null);
   const [repostMenuOpen, setRepostMenuOpen] = useState(false);
   const [quoteOpen, setQuoteOpen] = useState(false);
+  const [shareMenuOpen, setShareMenuOpen] = useState(false);
   const repostBtnRef = useRef<HTMLDivElement>(null);
+  const shareBtnRef = useRef<HTMLDivElement>(null);
 
   // Hydrate user-specific active state on mount. Counts come back
   // too — if they drifted from the bundled payload, server wins.
@@ -149,17 +154,32 @@ export function MarketEngagementRow({
     };
   }, [market.slug, supabase]);
 
-  // Outside-tap closes the repost dropdown.
+  // Outside-tap closes both the repost dropdown and the share
+  // dropdown. Single listener pair handles both menus.
   useEffect(() => {
-    if (!repostMenuOpen) return;
+    if (!repostMenuOpen && !shareMenuOpen) return;
     function onPointer(e: PointerEvent) {
-      if (!repostBtnRef.current) return;
-      if (!repostBtnRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (
+        repostMenuOpen &&
+        repostBtnRef.current &&
+        !repostBtnRef.current.contains(target)
+      ) {
         setRepostMenuOpen(false);
+      }
+      if (
+        shareMenuOpen &&
+        shareBtnRef.current &&
+        !shareBtnRef.current.contains(target)
+      ) {
+        setShareMenuOpen(false);
       }
     }
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") setRepostMenuOpen(false);
+      if (e.key === "Escape") {
+        setRepostMenuOpen(false);
+        setShareMenuOpen(false);
+      }
     }
     document.addEventListener("pointerdown", onPointer);
     window.addEventListener("keydown", onKey);
@@ -167,7 +187,7 @@ export function MarketEngagementRow({
       document.removeEventListener("pointerdown", onPointer);
       window.removeEventListener("keydown", onKey);
     };
-  }, [repostMenuOpen]);
+  }, [repostMenuOpen, shareMenuOpen]);
 
   async function postEngagement(
     kind: EngagementKind,
@@ -268,22 +288,45 @@ export function MarketEngagementRow({
     stop(e);
     postEngagement("BOOKMARK");
   }
-  function handleShare(e: React.MouseEvent) {
-    stop(e);
-    const url =
-      typeof window !== "undefined"
-        ? `${window.location.origin}/prediction-markets#${market.slug}`
-        : undefined;
-    const shareData = {
-      title: market.question,
-      text: `Trading "${market.question}" on Sigma`,
-      ...(url ? { url } : {}),
-    };
+  function buildShareUrl() {
+    return typeof window !== "undefined"
+      ? `${window.location.origin}/prediction-markets#${market.slug}`
+      : undefined;
+  }
+  function handleShareNative() {
+    const url = buildShareUrl();
     if (typeof navigator !== "undefined" && navigator.share) {
-      navigator.share(shareData).catch(() => {});
+      navigator
+        .share({
+          title: market.question,
+          text: `Trading "${market.question}" on Sigma`,
+          ...(url ? { url } : {}),
+        })
+        .catch(() => {});
     } else if (url && typeof navigator !== "undefined" && navigator.clipboard) {
+      // Fallback when there's no native share sheet (desktop).
       navigator.clipboard.writeText(url).catch(() => {});
     }
+    setShareMenuOpen(false);
+    postEngagement("SHARE");
+  }
+  function handleCopyLink() {
+    const url = buildShareUrl();
+    if (url && typeof navigator !== "undefined" && navigator.clipboard) {
+      navigator.clipboard.writeText(url).catch(() => {});
+    }
+    setShareMenuOpen(false);
+    postEngagement("SHARE");
+  }
+  function handleSendDM() {
+    // Placeholder until /messages compose-with-prefilled-content
+    // lands. For now record the share intent + copy the URL so
+    // the user can paste into any DM destination they pick.
+    const url = buildShareUrl();
+    if (url && typeof navigator !== "undefined" && navigator.clipboard) {
+      navigator.clipboard.writeText(url).catch(() => {});
+    }
+    setShareMenuOpen(false);
     postEngagement("SHARE");
   }
 
@@ -405,19 +448,71 @@ export function MarketEngagementRow({
           compact={compact}
         />
 
-        {/* Share (telegram-style send arrow). Triggers native
-            share via navigator.share when available; clipboard
-            fallback otherwise. Always records a SHARE engagement
-            so the count and points still bump. */}
-        <EngagementButton
-          icon={<Send size={iconSize} strokeWidth={2} className="-ml-px" />}
-          count={counts.shareCount}
-          active={false}
-          activeClass="text-blue-300"
-          label="Share"
-          onClick={handleShare}
-          compact={compact}
-        />
+        {/* Share — 3-dot menu matching the timeline post pattern.
+            Click opens Share / Copy link / Send via DM. Each
+            picks a different distribution path but ALL three
+            record a SHARE engagement so the count + diamond
+            rewards bump uniformly. Prediction markets can't be
+            deleted or edited by viewers, so the menu stays
+            focused on outbound distribution actions only. */}
+        <div ref={shareBtnRef} className="relative">
+          <EngagementButton
+            icon={<MoreHorizontal size={iconSize + 2} strokeWidth={2} />}
+            count={counts.shareCount}
+            active={false}
+            activeClass="text-blue-300"
+            label="Share menu"
+            onClick={(e) => {
+              stop(e);
+              setShareMenuOpen((v) => !v);
+            }}
+            compact={compact}
+          />
+          {shareMenuOpen && (
+            <div
+              role="menu"
+              aria-label="Share options"
+              className="absolute z-50 bottom-full right-0 mb-1.5 w-48 rounded-2xl border border-ink-600 bg-black shadow-2xl py-1 animate-sigma-fade-in"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={(e) => {
+                  stop(e);
+                  handleShareNative();
+                }}
+                className="w-full text-left px-3 py-2 text-sm text-white hover:bg-ink-800 inline-flex items-center gap-2"
+              >
+                <Send size={14} />
+                Share
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={(e) => {
+                  stop(e);
+                  handleCopyLink();
+                }}
+                className="w-full text-left px-3 py-2 text-sm text-white hover:bg-ink-800 inline-flex items-center gap-2"
+              >
+                <LinkIcon size={14} />
+                Copy link
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={(e) => {
+                  stop(e);
+                  handleSendDM();
+                }}
+                className="w-full text-left px-3 py-2 text-sm text-white hover:bg-ink-800 inline-flex items-center gap-2"
+              >
+                <Copy size={14} />
+                Send via DM
+              </button>
+            </div>
+          )}
+        </div>
       </div>
 
       <MarketQuoteComposer
