@@ -601,8 +601,13 @@ export function LivePredictionCard({
       >
         <h3
           className={cn(
-            "font-extrabold leading-snug text-white",
-            compact ? "text-[14px] line-clamp-2" : "text-[17px]"
+            // Question is the card's visual anchor — Polymarket-
+            // style hierarchy with the question dominating over
+            // every other element. Banner mode bumped 17 → 18 to
+            // increase the gap between the question and the meta
+            // row + bet buttons below.
+            "font-extrabold leading-snug text-white tracking-tight",
+            compact ? "text-[14px] line-clamp-2" : "text-[18px]"
           )}
         >
           {market.question}
@@ -639,16 +644,18 @@ export function LivePredictionCard({
           </>
         )}
 
-        <div className="flex items-center justify-between text-[11px] text-white/80 tabular-nums">
-          <span>
-            <span className="text-white/55 mr-1.5">Volume</span>
-            <span className="font-bold">{formatUsdc(market.volumeUsdc)}</span>
+        {/* Polymarket-style single-line meta row: `$24.3K Vol. ·
+            14d left`. Compact, dot separator, no column split —
+            reads cleaner and matches Polymarket's footer pattern
+            without losing either piece of info. */}
+        <div className="inline-flex items-center gap-1.5 text-[11px] text-ink-300 tabular-nums">
+          <span className="font-bold text-white">
+            {formatUsdc(market.volumeUsdc)}
           </span>
-          <span>
-            <span className="text-white/55 mr-1.5">Closes</span>
-            <span className="font-bold">
-              {formatTimeRemaining(market.closesAt)}
-            </span>
+          <span className="text-ink-400">Vol.</span>
+          <span className="text-ink-600">·</span>
+          <span className="text-ink-300">
+            {formatMarketTiming(market.closesAt)}
           </span>
         </div>
 
@@ -766,17 +773,16 @@ function OutcomeChip({
   pct: number;
   tone: "yes" | "no";
 }) {
-  // Polymarket-style probability chips: dark translucent plate with
-  // a hair-thin border in the outcome tone. YES uses the chart's
-  // primary blue (so the percentage visually anchors back to the
-  // chart line); NO uses muted rose for distinguishability without
-  // sliding into "Christmas red". Background tint is intentionally
-  // restrained so the bigger Bet buttons below dominate the action
-  // hierarchy.
+  // Polymarket-style probability chips. Percentage size bumped
+  // (22 → 24px) so the YES/NO read carries more visual weight,
+  // matching Polymarket's typography hierarchy. The big bet
+  // buttons below still dominate the action hierarchy because
+  // their tinted background + hover lift give them more presence
+  // than these display-only chips.
   return (
     <div
       className={cn(
-        "flex flex-col items-center justify-center rounded-xl border px-3 py-2",
+        "flex flex-col items-center justify-center rounded-xl border px-3 py-2.5",
         tone === "yes"
           ? "bg-blue-500/10 border-blue-400/35"
           : "bg-rose-500/10 border-rose-400/35"
@@ -784,7 +790,7 @@ function OutcomeChip({
     >
       <span
         className={cn(
-          "text-[22px] font-extrabold leading-none tabular-nums",
+          "text-[24px] font-extrabold leading-none tabular-nums tracking-tight",
           tone === "yes" ? "text-blue-300" : "text-rose-300"
         )}
       >
@@ -1386,29 +1392,35 @@ function MultiOutcomeBlock({
   const sorted = [...outcomes].sort(
     (a, b) => Number(b.currentPrice) - Number(a.currentPrice)
   );
+  // Polymarket-style outcome rows — generous row gap, bigger
+  // outcome label so the question + outcomes form a clean visual
+  // hierarchy. We keep the colored progress bar (our visual
+  // signature versus Polymarket's text-only rows) but it sits
+  // adjacent to the percentage so the row reads outcome → bar →
+  // percentage left-to-right without crowding.
   return (
-    <div className="space-y-1.5">
+    <div className="space-y-2">
       {sorted.slice(0, 5).map((o, i) => {
         const pct = pricePct(o.currentPrice);
         return (
-          <div key={o.id} className="flex items-center gap-2">
+          <div key={o.id} className="flex items-center gap-2.5">
             <span
-              className="inline-block h-1.5 w-3 rounded-sm shrink-0"
+              className="inline-block h-2 w-2 rounded-sm shrink-0"
               style={{ backgroundColor: palette[i % palette.length] }}
             />
-            <span className="flex-1 min-w-0 truncate text-[12px] font-bold text-white">
+            <span className="flex-1 min-w-0 truncate text-[13px] font-bold text-white">
               {o.label}
             </span>
-            <div className="w-16 h-1.5 rounded-full bg-white/10 overflow-hidden shrink-0">
+            <div className="w-14 h-1.5 rounded-full bg-white/10 overflow-hidden shrink-0">
               <div
-                className="h-full"
+                className="h-full transition-all duration-500"
                 style={{
                   width: `${pct}%`,
                   backgroundColor: palette[i % palette.length],
                 }}
               />
             </div>
-            <span className="text-[12px] font-bold text-white tabular-nums w-8 text-right">
+            <span className="text-[13px] font-extrabold text-white tabular-nums w-9 text-right">
               {pct}%
             </span>
           </div>
@@ -1681,6 +1693,25 @@ function formatUsdc(value: string): string {
   if (n >= 1_000_000) return `$${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `$${(n / 1_000).toFixed(1)}K`;
   return `$${n.toFixed(0)}`;
+}
+
+/** Polymarket-style natural-language closing copy for the card
+ *  meta row. Returns short phrases like "Closes in 3h", "5d left",
+ *  "Resolved" so the meta row stays compact at any market lifecycle
+ *  stage. Pair with the per-market volume to read like
+ *  "$24.3K Vol. · 5d left". */
+function formatMarketTiming(closesAt: string): string {
+  const diff = new Date(closesAt).getTime() - Date.now();
+  if (!Number.isFinite(diff)) return "Active";
+  if (diff <= 0) return "Resolved";
+  const minutes = Math.floor(diff / 60_000);
+  const hours = Math.floor(diff / 3_600_000);
+  const days = Math.floor(diff / 86_400_000);
+  if (minutes < 60) return `Closes in ${Math.max(1, minutes)}m`;
+  if (hours < 24) return `Closes in ${hours}h`;
+  if (days < 30) return `${days}d left`;
+  const months = Math.floor(days / 30);
+  return `${months}mo left`;
 }
 
 function formatTimeRemaining(closesAt: string): string {
