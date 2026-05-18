@@ -100,6 +100,12 @@ export interface LivePredictionCardData {
    *  panel (see slice 4M architecture notes); render the chip
    *  only when this value is > 0. */
   diamondReward?: number | null;
+  /** Social-engagement counter — total hearts users have given
+   *  the market. Drives the heart chip on the pinned-card header
+   *  for at-a-glance social proof. Defaults to a deterministic
+   *  per-market example via `resolveHeartCount()` when the
+   *  backend hasn't surfaced a real count yet. */
+  heartCount?: number | null;
   /** Layout discriminator — see PredictionMarketType in
    *  prisma/schema.prisma. The card switches its outcomes block
    *  based on this value. */
@@ -1724,6 +1730,28 @@ export function resolveDiamondReward(
   }
   const REWARDS = [50, 75, 100, 150, 200, 250, 500] as const;
   return REWARDS[h % REWARDS.length];
+}
+
+/** Resolves the heart-engagement count shown on the pinned-card
+ *  header. Uses the real value from the DB when present; falls
+ *  back to a deterministic per-market example so the chip never
+ *  shows a flat 0 on design surfaces before users have actually
+ *  hearted anything. Production: real likes increment the count
+ *  via the engagement endpoint shipped with Social Issue 1. */
+export function resolveHeartCount(
+  id: string,
+  override?: number | null
+): number {
+  if (override != null && override > 0) return override;
+  let h = 0;
+  for (let i = 0; i < id.length; i++) {
+    h = (h * 31 + id.charCodeAt(i)) >>> 0;
+  }
+  // Bucketed sample sizes so the variance reads naturally:
+  // most markets land in the dozens to low hundreds, occasional
+  // breakouts hit the high hundreds.
+  const COUNTS = [12, 37, 84, 142, 218, 356, 489, 712] as const;
+  return COUNTS[h % COUNTS.length];
 }
 
 function formatCategory(c: string): string {

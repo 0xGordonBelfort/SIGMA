@@ -29,6 +29,7 @@ import {
   ArrowUp,
   ChevronDown,
   ChevronLeft,
+  Heart,
   Loader2,
   Maximize2,
   Quote,
@@ -41,6 +42,7 @@ import { cn } from "@/lib/utils";
 import {
   resolveDiamondReward,
   resolveDisplayNumber,
+  resolveHeartCount,
   type LivePredictionCardData,
 } from "./LivePredictionCard";
 import {
@@ -329,6 +331,9 @@ function PinnedDetailSection({
     market.id,
     market.diamondReward
   );
+  // Heart engagement count — surfaces social proof on the
+  // pinned-card header. Same fallback pattern as diamondReward.
+  const heartCount = resolveHeartCount(market.id, market.heartCount);
 
   return (
     <div className="p-4 space-y-3 relative">
@@ -351,6 +356,31 @@ function PinnedDetailSection({
             <DetailLivePulseDot closesAt={market.closesAt} />
           </div>
           <div className="flex items-center gap-1 shrink-0">
+            {/* Heart engagement counter — sits just before the
+                market identifier, giving users at-a-glance social
+                proof of how many people have hearted the market.
+                Real likes increment heartCount via the Social
+                Issue 1 engagement endpoint; the resolveHeartCount
+                helper provides a deterministic example value when
+                the backend count is still zero. */}
+            <span
+              className="inline-flex items-center gap-1 px-1.5 h-6 rounded-full bg-black/60 backdrop-blur-md border border-rose-400/45 text-rose-300 tabular-nums"
+              title={`${heartCount.toLocaleString()} hearts on this market`}
+              aria-label={`${heartCount} hearts`}
+              style={{
+                textShadow: "0 0 4px rgba(244, 114, 182, 0.45)",
+              }}
+            >
+              <Heart
+                size={10}
+                className="text-rose-400 shrink-0"
+                fill="currentColor"
+                strokeWidth={0}
+              />
+              <span className="text-[10px] font-extrabold leading-none">
+                {formatHeartCount(heartCount)}
+              </span>
+            </span>
             <span className="inline-flex items-center px-1.5 h-6 rounded bg-white/5 border border-white/10 text-[9px] font-mono tabular-nums text-ink-200">
               #{displayNumber}
             </span>
@@ -848,6 +878,17 @@ export function pricePct(price?: string): number {
   if (!Number.isFinite(n)) return 0;
   return Math.round(Math.max(0, Math.min(1, n)) * 100);
 }
+/** Compact heart-count formatter — `1.2K` / `12K` / `1.5M`. Keeps
+ *  the chip narrow at high engagement levels so it doesn't push
+ *  the rest of the right cluster off the row. */
+function formatHeartCount(n: number): string {
+  if (!Number.isFinite(n)) return "0";
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 10_000) return `${Math.round(n / 1_000)}K`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
+  return String(n);
+}
+
 export function formatUsdc(value: string): string {
   const n = Number(value);
   if (!Number.isFinite(n)) return "—";

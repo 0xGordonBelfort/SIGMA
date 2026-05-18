@@ -1215,6 +1215,13 @@ model PredictionMarket {
   // transaction. Computed columns would be cleaner long-term.
   volumeUsdc Decimal @default(0) @db.Decimal(20, 6)
   betCount   Int     @default(0)
+  // Social-engagement counters — incremented atomically by the
+  // engagement endpoints (slice "Social Issue 1") and surfaced
+  // on the pinned-card header chip for at-a-glance social proof.
+  // `heartCount` lands first as part of Social Issue 2; the rest
+  // (replies/reposts/bookmarks/shares) ship with the full
+  // engagement row.
+  heartCount Int     @default(0)
 
   // Liquidity sitting in the market's pool — distinct from `volume`
   // (total stake placed) because partial cash-outs / AMM reserves

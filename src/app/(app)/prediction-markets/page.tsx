@@ -243,6 +243,8 @@ function toCardData(
     closesAt: m.closesAt.toISOString(),
     volumeUsdc: m.volumeUsdc.toString(),
     liquidityUsdc: m.liquidityUsdc ? m.liquidityUsdc.toString() : null,
+    // Social-engagement counter — surfaces on the pinned-card chip.
+    heartCount: m.heartCount,
     outcomes: m.outcomes.map((o) => ({
       id: o.id,
       label: o.label,

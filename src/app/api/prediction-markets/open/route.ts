@@ -177,6 +177,10 @@ export async function GET() {
         closesAt: m.closesAt.toISOString(),
         volumeUsdc: m.volumeUsdc.toString(),
         liquidityUsdc: m.liquidityUsdc ? m.liquidityUsdc.toString() : null,
+        // Social-engagement counter — drives the heart chip on the
+        // pinned-card header. Incremented by the engagement
+        // endpoint (Social Issue 1, follow-up slice).
+        heartCount: m.heartCount,
         outcomes: m.outcomes.map((o) => ({
           id: o.id,
           label: o.label,
