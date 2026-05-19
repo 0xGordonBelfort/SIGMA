@@ -27,12 +27,10 @@
 
 import { useState } from "react";
 import {
+  ChevronRight,
   Coins,
   Flame,
-  Globe2,
   Maximize2,
-  Send,
-  Twitter,
   Users,
   X,
 } from "lucide-react";
@@ -85,14 +83,14 @@ export function SharedLaunchRightRail({
           {/* MINI CHART — sits directly under the token header so
               users see price action immediately on selection,
               before they decide to expand or trade. Click to
-              expand into the detail modal. Taller (~220px) so
-              the chart reads as the rail's hero visual element,
-              not a thumbnail. Same sigma-green treatment as the
-              cue card sparklines. */}
+              expand into the detail modal. Slightly shorter
+              (200px) than before to give the chat panel below
+              more breathing room. Same sigma-green treatment as
+              the cue card sparklines. */}
           <div className="shrink-0">
             <LaunchMiniChart
               mint={selectedLaunch.mint}
-              height={220}
+              height={200}
               showTimeframeTabs
               onExpand={() => setDetailOpen(true)}
             />
@@ -222,58 +220,30 @@ function PinnedLaunchSection({
         <LiveFinancialBlock launch={launch} up={up} />
       )}
 
-      {launch.tagline && (
-        <p className="text-[11px] text-ink-300 leading-snug">{launch.tagline}</p>
-      )}
-
-      {launch.socials && (
-        <div className="flex flex-wrap items-center gap-1.5">
-          {launch.socials.twitter && (
-            <SocialPill
-              href={launch.socials.twitter}
-              icon={<Twitter size={10} />}
-              label="Twitter"
-            />
-          )}
-          {launch.socials.telegram && (
-            <SocialPill
-              href={launch.socials.telegram}
-              icon={<Send size={10} />}
-              label="Telegram"
-            />
-          )}
-          {launch.socials.website && (
-            <SocialPill
-              href={launch.socials.website}
-              icon={<Globe2 size={10} />}
-              label="Website"
-            />
-          )}
-        </div>
+      {/* Description preview — single line clamp + a chevron
+          button on the right that opens the detail modal where
+          the full tagline + socials + chart history live. Per
+          design direction: the rail stays uncluttered, only the
+          essentials show until the user opts in to the bigger
+          modal view. Socials are intentionally GONE from the
+          rail; they're a modal-only surface now. */}
+      {launch.tagline && onExpand && (
+        <button
+          type="button"
+          onClick={onExpand}
+          aria-label="Expand to read full description"
+          className="w-full flex items-center gap-1.5 text-left group"
+        >
+          <p className="flex-1 min-w-0 text-[11px] text-ink-300 leading-snug truncate group-hover:text-white transition-colors">
+            {launch.tagline}
+          </p>
+          <ChevronRight
+            size={13}
+            className="text-ink-500 group-hover:text-white transition-colors shrink-0"
+          />
+        </button>
       )}
     </div>
-  );
-}
-
-function SocialPill({
-  href,
-  icon,
-  label,
-}: {
-  href: string;
-  icon: React.ReactNode;
-  label: string;
-}) {
-  return (
-    <a
-      href={href}
-      target="_blank"
-      rel="noopener noreferrer"
-      className="inline-flex items-center gap-1 px-2 h-6 rounded-full bg-white/5 border border-white/15 text-[10px] font-bold text-ink-200 hover:bg-white/10 hover:text-white transition"
-    >
-      {icon}
-      {label}
-    </a>
   );
 }
 

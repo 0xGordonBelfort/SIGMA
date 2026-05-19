@@ -157,6 +157,48 @@ export function LaunchActionPanel({ launch }: { launch: FakeSigmaLaunch }) {
             );
           })}
         </div>
+        {/* Range slider — picks any value 0..200 SOL. Syncs
+            bidirectionally with the amount input: typing in the
+            input moves the slider thumb, dragging the slider
+            updates the input. Step 0.01 so dragging gives
+            reasonable fine control for sub-1 SOL amounts; users
+            who need precision can type the exact value. The
+            slider's accent color tracks the kind tone (sigma
+            green for live, blue for presale). */}
+        <div className="space-y-1">
+          <input
+            type="range"
+            min={0}
+            max={200}
+            step={0.01}
+            value={Math.min(200, Math.max(0, numeric || 0))}
+            onChange={(e) => setAmount(e.target.value)}
+            aria-label="Amount in SOL"
+            className={cn(
+              "w-full h-1.5 rounded-full appearance-none bg-ink-800 cursor-pointer",
+              "[&::-webkit-slider-thumb]:appearance-none",
+              "[&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:w-4",
+              "[&::-webkit-slider-thumb]:rounded-full",
+              "[&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-black",
+              "[&::-webkit-slider-thumb]:shadow-[0_0_8px_-2px_currentColor]",
+              "[&::-webkit-slider-thumb]:transition-transform",
+              "[&::-webkit-slider-thumb]:hover:scale-110",
+              "[&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:w-4",
+              "[&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-2",
+              "[&::-moz-range-thumb]:border-black",
+              isPresale
+                ? "accent-blue-500 [&::-webkit-slider-thumb]:bg-blue-400 [&::-moz-range-thumb]:bg-blue-400 text-blue-400"
+                : "accent-green-500 [&::-webkit-slider-thumb]:bg-green-400 [&::-moz-range-thumb]:bg-green-400 text-green-400"
+            )}
+          />
+          {/* Endpoint labels — small, muted, anchored to the
+              slider's extents so users see the range at a
+              glance without crowding the thumb. */}
+          <div className="flex items-center justify-between text-[9px] uppercase font-extrabold tracking-wider text-ink-500 tabular-nums">
+            <span>0 SOL</span>
+            <span>200 SOL</span>
+          </div>
+        </div>
         {error && (
           <div className="rounded-lg border border-rose-400/45 bg-rose-500/10 px-2.5 py-1.5 text-[10px] text-rose-200 font-bold">
             {error}

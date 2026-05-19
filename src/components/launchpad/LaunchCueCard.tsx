@@ -29,14 +29,7 @@
 // pinned visual state the predictions card uses.
 
 import { useMemo } from "react";
-import {
-  Flame,
-  Heart,
-  Star,
-  TrendingDown,
-  TrendingUp,
-  Users,
-} from "lucide-react";
+import { Flame, Heart, Star, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
 import {
@@ -155,12 +148,11 @@ export function LaunchCueCard({
         }}
       />
 
-      {/* Top-left — ticker chip. Diamond chip moved to the bottom-
-          right corner (next to hearts) so the engagement signals
-          (diamond rewards + likes) read as a balanced pair in one
-          spatial cluster. Presales get a blue ring; live tokens
-          get sigma-green (up) or rose (down). */}
-      <div className="absolute top-2.5 left-2.5">
+      {/* Top-LEFT cluster — ticker chip on top, star + Δ% chip
+          stacked below it. The vertical stack was a fix for long
+          tickers (GOAT, BONK, etc.) crashing into the right-side
+          chips when both lived on the same horizontal line. */}
+      <div className="absolute top-2.5 left-2.5 flex flex-col items-start gap-1.5">
         <span
           className={cn(
             "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-widest text-white bg-black/55 border border-white/15 backdrop-blur-md ring-1",
@@ -174,85 +166,85 @@ export function LaunchCueCard({
           <span className="text-[12px] leading-none">{launch.emoji}</span>
           {launch.ticker}
         </span>
+        {/* Star + percentage row — sits directly under the ticker
+            chip. Star toggle stopPropagations so it doesn't
+            double-fire the card's outer select handler. */}
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              favorites.toggle(launch.mint);
+            }}
+            aria-label={
+              starred
+                ? `Remove ${launch.ticker} from favorites`
+                : `Add ${launch.ticker} to favorites`
+            }
+            title={starred ? "Unfavorite" : "Favorite"}
+            className={cn(
+              "h-6 w-6 inline-flex items-center justify-center rounded-full backdrop-blur-md border transition-colors",
+              starred
+                ? "bg-yellow-500/20 border-yellow-400/55 text-yellow-300 hover:bg-yellow-500/30"
+                : "bg-black/45 border-white/15 text-ink-300 hover:bg-black/65 hover:text-white"
+            )}
+          >
+            <Star
+              size={11}
+              fill={starred ? "currentColor" : "none"}
+              strokeWidth={1.8}
+            />
+          </button>
+          {/* Δ% chip — text-only "+N.N%" / "-N.N%" with no
+              TrendingUp/Down glyph. Matches the prediction-cards
+              treatment exactly: a simple signed-number chip,
+              tone-tinted, no chart icon competing with the
+              actual sparkline below. Kept asymmetric (large
+              when green, compact when red) per the prior design
+              direction — green dominates, red stays restrained. */}
+          {isPresale ? (
+            <span
+              className="inline-flex items-center gap-1 px-2 h-6 rounded-full text-[10px] font-extrabold uppercase tracking-wider text-blue-200 bg-blue-500/15 border border-blue-400/45 backdrop-blur-md"
+              style={{ textShadow: "0 0 6px rgba(59,130,246,0.55)" }}
+            >
+              <Flame size={10} />
+              Presale
+            </span>
+          ) : up ? (
+            <span
+              className="inline-flex items-center px-2.5 h-9 rounded-full text-[18px] font-extrabold tabular-nums backdrop-blur-md border bg-green-500/20 border-green-400/55 text-green-200"
+              style={{
+                textShadow: "0 0 10px rgba(74,222,128,0.65)",
+                boxShadow: "0 0 14px -4px rgba(74,222,128,0.45)",
+              }}
+            >
+              +{launch.change24h.toFixed(1)}%
+            </span>
+          ) : (
+            <span
+              className="inline-flex items-center px-2 h-6 rounded-full text-[10px] font-extrabold tabular-nums backdrop-blur-md border bg-rose-500/15 border-rose-400/45 text-rose-200"
+              style={{ textShadow: "0 0 6px rgba(251,113,133,0.55)" }}
+            >
+              {launch.change24h.toFixed(1)}%
+            </span>
+          )}
+        </div>
       </div>
 
-      {/* Top-right — star button + status chip. The two chips are
-          a paired set sharing the same chip family so the corner
-          reads as one control cluster. Star toggle stopPropagations
-          to avoid double-firing the card's onSelect. */}
-      <div className="absolute top-2.5 right-2.5 flex items-center gap-1.5">
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            favorites.toggle(launch.mint);
-          }}
-          aria-label={
-            starred
-              ? `Remove ${launch.ticker} from favorites`
-              : `Add ${launch.ticker} to favorites`
-          }
-          title={starred ? "Unfavorite" : "Favorite"}
-          className={cn(
-            "h-6 w-6 inline-flex items-center justify-center rounded-full backdrop-blur-md border transition-colors",
-            starred
-              ? "bg-yellow-500/20 border-yellow-400/55 text-yellow-300 hover:bg-yellow-500/30"
-              : "bg-black/45 border-white/15 text-ink-300 hover:bg-black/65 hover:text-white"
-          )}
-        >
-          <Star
-            size={11}
-            fill={starred ? "currentColor" : "none"}
-            strokeWidth={1.8}
-          />
-        </button>
-        {/* Holders chip — promoted from the bottom meta line to
-            sit alongside the star + Δ% in the top cluster. Frees
-            up vertical space below for the hero Market Cap +
-            Vol/ATH line. Live tokens only — presales don't have
-            meaningful holders yet (the count is creator + early
-            contributors). */}
-        {!isPresale && (
+      {/* Top-RIGHT — holders chip only. Used to share the corner
+          with star + Δ% but those moved to the top-left stack
+          when long tickers (GOAT, BONK, ...) started overlapping
+          the right cluster. Live tokens only — presales hide
+          this because their holder counts (creator + early
+          contributors) aren't meaningful yet. */}
+      {!isPresale && (
+        <div className="absolute top-2.5 right-2.5">
           <span className="inline-flex items-center gap-1 px-2 h-6 rounded-full text-[10px] font-bold text-ink-200 bg-black/55 border border-white/15 backdrop-blur-md tabular-nums">
             <Users size={10} className="text-ink-300" />
             {formatCompact(launch.holders)}
           </span>
-        )}
-        {isPresale ? (
-          <span
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider text-blue-200 bg-blue-500/15 border border-blue-400/45 backdrop-blur-md"
-            style={{ textShadow: "0 0 6px rgba(59,130,246,0.55)" }}
-          >
-            <Flame size={10} />
-            Presale
-          </span>
-        ) : up ? (
-          // POSITIVE — significantly larger chip (~2x). Bigger
-          // text, bigger icon, taller pill. Reads as the card's
-          // primary signal at-a-glance for movers.
-          <span
-            className="inline-flex items-center gap-1 px-2.5 h-9 rounded-full text-[18px] font-extrabold tabular-nums backdrop-blur-md border bg-green-500/20 border-green-400/55 text-green-200"
-            style={{
-              textShadow: "0 0 10px rgba(74,222,128,0.65)",
-              boxShadow: "0 0 14px -4px rgba(74,222,128,0.45)",
-            }}
-          >
-            <TrendingUp size={15} strokeWidth={2.5} />
-            +{launch.change24h.toFixed(1)}%
-          </span>
-        ) : (
-          // NEGATIVE — kept compact so the visual emphasis stays
-          // on gainers (per design direction: green dominates,
-          // red stays restrained). Same small chip size as before.
-          <span
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider tabular-nums backdrop-blur-md border bg-rose-500/15 border-rose-400/45 text-rose-200"
-            style={{ textShadow: "0 0 6px rgba(251,113,133,0.55)" }}
-          >
-            <TrendingDown size={10} />
-            {launch.change24h.toFixed(1)}%
-          </span>
-        )}
-      </div>
+        </div>
+      )}
 
       {/* Mid-card sparkline — live/graduated only. ALWAYS sigma
           green stroke + gradient area regardless of direction —
