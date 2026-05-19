@@ -135,6 +135,14 @@ export function CreatePumpMaxModal({
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!valid) return;
+    if (!sigma.configured) {
+      setError(
+        `Launchpad not configured in this environment. Set ${sigma.missingEnvKeys.join(
+          ", "
+        )} in .env, then restart.`
+      );
+      return;
+    }
     if (!sigma.ready) {
       try {
         await sigma.connect();
@@ -538,22 +546,29 @@ export function CreatePumpMaxModal({
 
           <button
             type="submit"
-            disabled={!valid || submitting}
+            disabled={!valid || submitting || !sigma.configured}
             className={cn(
               "w-full h-11 rounded-xl text-[13px] font-extrabold uppercase tracking-wider transition-all duration-150 inline-flex items-center justify-center gap-1.5 active:scale-[0.99]",
               submitting
                 ? "bg-ink-800 text-ink-500 cursor-not-allowed"
-                : !valid
-                  ? "bg-ink-800 text-ink-500 cursor-not-allowed"
-                  : !sigma.ready
-                    ? "bg-blue-500 hover:bg-blue-400 text-white hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(59,130,246,0.55)]"
-                    : "bg-green-500 hover:bg-green-400 text-black hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(74,222,128,0.55)]"
+                : !sigma.configured
+                  ? "bg-amber-500/15 border border-amber-400/55 text-amber-200 cursor-not-allowed"
+                  : !valid
+                    ? "bg-ink-800 text-ink-500 cursor-not-allowed"
+                    : !sigma.ready
+                      ? "bg-blue-500 hover:bg-blue-400 text-white hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(59,130,246,0.55)]"
+                      : "bg-green-500 hover:bg-green-400 text-black hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(74,222,128,0.55)]"
             )}
           >
             {submitting ? (
               <>
                 <Loader2 size={14} className="animate-spin" />
                 {currentStep ? describeStep(currentStep) : "Preparing launch…"}
+              </>
+            ) : !sigma.configured ? (
+              <>
+                <Flame size={14} />
+                Launchpad not configured
               </>
             ) : !sigma.ready ? (
               <>
@@ -567,6 +582,11 @@ export function CreatePumpMaxModal({
               </>
             )}
           </button>
+          {!sigma.configured && (
+            <p className="text-[10px] text-amber-300/90 text-center leading-snug">
+              Missing env: {sigma.missingEnvKeys.join(", ")}.
+            </p>
+          )}
           <p className="text-[10px] text-ink-500 text-center leading-snug inline-flex items-center justify-center gap-1">
             <Info size={10} />
             Sigma mint reserved from the pre-grinded pool before submission.

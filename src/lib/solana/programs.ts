@@ -19,39 +19,140 @@
 import { PublicKey, SystemProgram, SYSVAR_RENT_PUBKEY } from "@solana/web3.js";
 
 /* ── Program IDs ─────────────────────────────────────────────── */
+//
+// Each program ID + the platform treasury + the prediction admin is
+// resolved from an env var, validated, and falls back to
+// `PublicKey.default` (the System Program — all-zero pubkey, the
+// canonical "this is not configured" sentinel) when the var is
+// unset, empty, or not a valid base58 pubkey.
+//
+// Why the fallback matters: `new PublicKey("")` throws "Invalid
+// public key input" synchronously at module load — which crashes
+// EVERY page that touches the launchpad bundle (the SigmaWalletBridge
+// is imported from app/layout.tsx, so this crash propagates all the
+// way to the root). Falling back to `PublicKey.default` keeps the
+// module evaluable without configuration, and gates the rest of the
+// runtime behind a `programsConfigured()` flag so create / buy / sell
+// flows can short-circuit cleanly rather than submitting a tx routed
+// to the System Program.
+
+/** Pubkey we substitute when an env var is unset / invalid. The
+ *  System Program's address (`11111111111111111111111111111111`) —
+ *  always a valid base58 pubkey, always 32 bytes, and any tx that
+ *  accidentally targets it gets rejected on-chain with a clear
+ *  "called instruction is invalid" rather than a panic. */
+const SENTINEL_PUBKEY = PublicKey.default;
+
+/** Parse an env-var-supplied pubkey defensively. Returns the parsed
+ *  PublicKey on success; returns null + console.warns on every
+ *  failure path (unset, empty, malformed base58, wrong byte length).
+ *
+ *  Centralizing the warning here means each missing key surfaces
+ *  exactly one developer-visible message at module load — not on
+ *  every render. */
+function tryParsePubkey(envName: string, raw: string | undefined): PublicKey | null {
+  if (raw === undefined || raw === null || raw === "") {
+    // eslint-disable-next-line no-console
+    console.warn(
+      `[sigma/programs] ${envName} is not set. Launchpad write actions ` +
+        `(create / buy / sell) will be disabled until you fill this in. ` +
+        `See .env.example for the keys to add.`
+    );
+    return null;
+  }
+  try {
+    const pk = new PublicKey(raw);
+    // PublicKey accepts shorter base58 strings as long as they
+    // decode cleanly — we want the strict 32-byte invariant so
+    // typos don't slip through.
+    if (pk.toBytes().length !== 32) {
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[sigma/programs] ${envName}="${raw}" decoded to ${pk.toBytes().length} bytes ` +
+          `(expected 32). Treating as unset; replace with the real deploy address.`
+      );
+      return null;
+    }
+    return pk;
+  } catch (e) {
+    // eslint-disable-next-line no-console
+    console.warn(
+      `[sigma/programs] ${envName}="${raw}" is not a valid base58 pubkey: ` +
+        `${(e as Error).message}. Treating as unset.`
+    );
+    return null;
+  }
+}
+
+const PARSED_SIGMA = tryParsePubkey(
+  "NEXT_PUBLIC_SIGMA_PROGRAM_ID",
+  process.env.NEXT_PUBLIC_SIGMA_PROGRAM_ID
+);
+const PARSED_PREDICTIONS = tryParsePubkey(
+  "NEXT_PUBLIC_SIGMA_PREDICTIONS_PROGRAM_ID",
+  process.env.NEXT_PUBLIC_SIGMA_PREDICTIONS_PROGRAM_ID
+);
+const PARSED_TREASURY = tryParsePubkey(
+  "NEXT_PUBLIC_PLATFORM_TREASURY",
+  process.env.NEXT_PUBLIC_PLATFORM_TREASURY
+);
+const PARSED_ADMIN = tryParsePubkey(
+  "NEXT_PUBLIC_PREDICTION_ADMIN",
+  process.env.NEXT_PUBLIC_PREDICTION_ADMIN
+);
 
 /** Hardcoded program ID for `sigma` (launchpad + curves + DEX merged).
- *  Set via env so we can swap between localnet / devnet / mainnet
- *  without code changes. Falls back to a deterministic devnet
- *  placeholder so the module still evaluates pre-deploy. */
-export const SIGMA_PROGRAM_ID = new PublicKey(
-  process.env.NEXT_PUBLIC_SIGMA_PROGRAM_ID ??
-    // Devnet placeholder — replace once we deploy.
-    "SiGmAprgRamPxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-);
+ *  Set via NEXT_PUBLIC_SIGMA_PROGRAM_ID. Falls back to
+ *  PublicKey.default when unset/invalid — see `isSigmaConfigured()`
+ *  before relying on it. */
+export const SIGMA_PROGRAM_ID = PARSED_SIGMA ?? SENTINEL_PUBKEY;
 
 /** Hardcoded program ID for `sigma-predictions` (binary prediction
  *  markets with virtual curves). Separate program because the
  *  account layout doesn't overlap and admin-gating logic differs. */
-export const SIGMA_PREDICTIONS_PROGRAM_ID = new PublicKey(
-  process.env.NEXT_PUBLIC_SIGMA_PREDICTIONS_PROGRAM_ID ??
-    "SiGmAprdMrKtPxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-);
+export const SIGMA_PREDICTIONS_PROGRAM_ID =
+  PARSED_PREDICTIONS ?? SENTINEL_PUBKEY;
 
 /** Platform treasury — receives the 10% Pump.Max graduation cut and
  *  the 1% fair-launch trade fee. The program checks this address
  *  via constant comparison, so it must match the Rust constant. */
-export const PLATFORM_TREASURY = new PublicKey(
-  process.env.NEXT_PUBLIC_PLATFORM_TREASURY ??
-    "SiGmAtRsRyPxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-);
+export const PLATFORM_TREASURY = PARSED_TREASURY ?? SENTINEL_PUBKEY;
 
 /** Admin-only creator address for `sigma-predictions.create_market`.
  *  Matches the Rust `PREDICTION_ADMIN` constant. */
-export const PREDICTION_ADMIN = new PublicKey(
-  process.env.NEXT_PUBLIC_PREDICTION_ADMIN ??
-    "SiGmAprdMaDmiNxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-);
+export const PREDICTION_ADMIN = PARSED_ADMIN ?? SENTINEL_PUBKEY;
+
+/* ── Configuration gates ─────────────────────────────────────── */
+
+/** True when SIGMA_PROGRAM_ID + PLATFORM_TREASURY are both set to
+ *  real (non-sentinel) values. UI gates create / buy / sell on this
+ *  so users see a "launchpad not configured" message instead of a
+ *  tx that routes to PublicKey.default and gets rejected on-chain. */
+export function isSigmaConfigured(): boolean {
+  return (
+    PARSED_SIGMA !== null &&
+    PARSED_TREASURY !== null
+  );
+}
+
+/** True when the prediction program is set to a real value. Mirrors
+ *  isSigmaConfigured() for the predictions surface. */
+export function isPredictionsConfigured(): boolean {
+  return PARSED_PREDICTIONS !== null && PARSED_ADMIN !== null;
+}
+
+/** Human-readable list of the env keys that resolved to the
+ *  sentinel. Useful for the UI to render a "configure these vars"
+ *  hint without each component reimplementing the check. */
+export function missingProgramEnvKeys(): string[] {
+  const out: string[] = [];
+  if (PARSED_SIGMA === null) out.push("NEXT_PUBLIC_SIGMA_PROGRAM_ID");
+  if (PARSED_PREDICTIONS === null)
+    out.push("NEXT_PUBLIC_SIGMA_PREDICTIONS_PROGRAM_ID");
+  if (PARSED_TREASURY === null) out.push("NEXT_PUBLIC_PLATFORM_TREASURY");
+  if (PARSED_ADMIN === null) out.push("NEXT_PUBLIC_PREDICTION_ADMIN");
+  return out;
+}
 
 /** Side discriminator values used by `sigma-predictions.buy/sell`. */
 export const SIDE_YES = 0;

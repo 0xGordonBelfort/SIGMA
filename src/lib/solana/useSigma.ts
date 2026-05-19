@@ -47,6 +47,8 @@ import {
   buildSellData,
   deriveSigmaMarket,
   deriveSigmaVault,
+  isSigmaConfigured,
+  missingProgramEnvKeys,
 } from "./programs";
 
 /* ── Public types ────────────────────────────────────────────── */
@@ -55,6 +57,24 @@ export class NoWalletError extends Error {
   constructor(msg = "Wallet not connected") {
     super(msg);
     this.name = "NoWalletError";
+  }
+}
+
+/** Thrown by any mutating action when the program ID env vars
+ *  aren't configured. Surfaced to the UI so the failure copy can
+ *  tell the user "the launchpad isn't deployed in this environment"
+ *  rather than letting the action proceed and submit a tx to the
+ *  System Program (which would fail on-chain with a confusing
+ *  "instruction is invalid" error). */
+export class NotConfiguredError extends Error {
+  missingKeys: string[];
+  constructor(missingKeys: string[]) {
+    super(
+      `Sigma launchpad isn't configured in this environment. ` +
+        `Missing env keys: ${missingKeys.join(", ")}.`
+    );
+    this.name = "NotConfiguredError";
+    this.missingKeys = missingKeys;
   }
 }
 
@@ -100,8 +120,20 @@ export interface SigmaMarketSnapshot {
 
 export interface UseSigmaApi {
   /** True only when the underlying wallet snapshot is ready AND a
-   *  connected address is present. UI gates "Submit" on this. */
+   *  connected address is present AND the program env vars are
+   *  configured. UI gates "Submit" on this. */
   ready: boolean;
+  /** True when the sigma program ID + platform treasury env vars
+   *  are both set to valid base58 pubkeys. When false, every
+   *  mutating action throws NotConfiguredError immediately rather
+   *  than building a tx against the System Program sentinel.
+   *  Components use this to render a "launchpad not yet deployed
+   *  in this environment" message instead of an interactive form. */
+  configured: boolean;
+  /** Names of the env keys that are missing or invalid. Empty when
+   *  `configured` is true. Lets the UI render a "set these vars"
+   *  helper without re-checking the program IDs itself. */
+  missingEnvKeys: string[];
   /** Connected wallet address (or null when not ready). */
   walletAddress: string | null;
   /** Open the wallet connect flow. Surfaces Privy's import / connect
@@ -273,9 +305,27 @@ export function useSigma(): UseSigmaApi {
   );
 
   /* ── Mutating actions ───────────────────────────────────── */
+  //
+  // Every mutating action runs the same two-step gate:
+  //   1. `requireConfigured()` — throws NotConfiguredError if the
+  //      program env vars aren't set (SIGMA_PROGRAM_ID +
+  //      PLATFORM_TREASURY both resolve to PublicKey.default).
+  //      Catches the case where a deploy is half-finished.
+  //   2. Wallet check — throws NoWalletError if no connected
+  //      address is available.
+  // The UI separately gates the CTA on `configured + ready` so most
+  // users never hit either throw — these are belt-and-suspenders for
+  // the case where state changes mid-click.
+
+  function requireConfigured(): void {
+    if (!isSigmaConfigured()) {
+      throw new NotConfiguredError(missingProgramEnvKeys());
+    }
+  }
 
   const createPumpMax = useCallback(
     async (mint: PublicKey): Promise<SigmaTxResult> => {
+      requireConfigured();
       if (!wallet.address) throw new NoWalletError();
       const payer = new PublicKey(wallet.address);
       const [market] = deriveSigmaMarket(mint);
@@ -300,6 +350,7 @@ export function useSigma(): UseSigmaApi {
 
   const createFairLaunch = useCallback(
     async (mint: PublicKey, firstBuySol: number): Promise<SigmaTxResult> => {
+      requireConfigured();
       if (!wallet.address) throw new NoWalletError();
       const payer = new PublicKey(wallet.address);
       const [market] = deriveSigmaMarket(mint);
@@ -324,6 +375,7 @@ export function useSigma(): UseSigmaApi {
 
   const buy = useCallback(
     async (mint: PublicKey, solIn: number): Promise<SigmaTxResult> => {
+      requireConfigured();
       if (!wallet.address) throw new NoWalletError();
       const payer = new PublicKey(wallet.address);
       const [market] = deriveSigmaMarket(mint);
@@ -349,6 +401,7 @@ export function useSigma(): UseSigmaApi {
 
   const sell = useCallback(
     async (mint: PublicKey, tokensIn: bigint): Promise<SigmaTxResult> => {
+      requireConfigured();
       if (!wallet.address) throw new NoWalletError();
       const payer = new PublicKey(wallet.address);
       const [market] = deriveSigmaMarket(mint);
@@ -382,8 +435,24 @@ export function useSigma(): UseSigmaApi {
     [connection]
   );
 
+  // We evaluate the configured + missingEnvKeys snapshots once per
+  // render rather than baking them into useMemo — the values are
+  // module-level and don't change at runtime, but reading via the
+  // helper functions keeps the public API surface aligned with how
+  // the rest of the codebase asks about config state.
+  const configured = isSigmaConfigured();
+  const missingEnvKeys = missingProgramEnvKeys();
+
   return {
-    ready: wallet.ready && !!wallet.address,
+    // `ready` now requires the program env vars are configured too —
+    // a wallet alone isn't sufficient for the user to do anything
+    // useful with the launchpad. UI surfaces gating on `ready` see
+    // the "Configure launchpad" copy when env is missing, then the
+    // "Connect Sigma wallet" copy when env is set but wallet isn't,
+    // then the "Buy / Sell / Launch" copy when both are good.
+    ready: configured && wallet.ready && !!wallet.address,
+    configured,
+    missingEnvKeys,
     walletAddress: wallet.address,
     connect: async () => {
       // Privy exposes two affordances:

@@ -383,6 +383,14 @@ function SwapSection({ token }: { token: FakeSigmaLaunch }) {
 
   async function handleSwap() {
     if (!validInput) return;
+    if (!sigma.configured) {
+      setError(
+        `DEX not configured in this environment. Set ${sigma.missingEnvKeys.join(
+          ", "
+        )} in .env, then restart.`
+      );
+      return;
+    }
     // Wallet gate — clicking the disabled CTA pops the connect flow
     // and bails. User re-clicks once the wallet shows up.
     if (!sigma.ready) {
@@ -551,21 +559,26 @@ function SwapSection({ token }: { token: FakeSigmaLaunch }) {
         </div>
       )}
 
-      {/* Primary swap CTA. Three-state: not-ready → blue connect
-          prompt, ready+valid → green/rose by side, busy → spinner. */}
+      {/* Primary swap CTA. Four-state: not-configured → amber chip,
+          not-ready → blue connect prompt, ready+valid → green/rose
+          by side, busy → spinner. */}
       <button
         type="button"
         onClick={handleSwap}
-        disabled={!validInput || submitting}
+        disabled={!validInput || submitting || !sigma.configured}
         className={cn(
           "w-full h-11 rounded-xl text-[13px] font-extrabold uppercase tracking-wider transition-all duration-150 inline-flex items-center justify-center gap-1.5 active:scale-[0.97]",
-          submitting || !validInput
+          submitting
             ? "bg-ink-800 text-ink-500 cursor-not-allowed border border-ink-700"
-            : !sigma.ready
-              ? "bg-blue-500 hover:bg-blue-400 text-white hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(59,130,246,0.55)]"
-              : side === "buy"
-                ? "bg-green-500 hover:bg-green-400 text-black hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(74,222,128,0.55)]"
-                : "bg-rose-500 hover:bg-rose-400 text-white hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(244,63,94,0.55)]"
+            : !sigma.configured
+              ? "bg-amber-500/15 border border-amber-400/55 text-amber-200 cursor-not-allowed"
+              : !validInput
+                ? "bg-ink-800 text-ink-500 cursor-not-allowed border border-ink-700"
+                : !sigma.ready
+                  ? "bg-blue-500 hover:bg-blue-400 text-white hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(59,130,246,0.55)]"
+                  : side === "buy"
+                    ? "bg-green-500 hover:bg-green-400 text-black hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(74,222,128,0.55)]"
+                    : "bg-rose-500 hover:bg-rose-400 text-white hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(244,63,94,0.55)]"
         )}
       >
         {submitting ? (
@@ -573,6 +586,8 @@ function SwapSection({ token }: { token: FakeSigmaLaunch }) {
             <Loader2 size={14} className="animate-spin" />
             Sending tx…
           </>
+        ) : !sigma.configured ? (
+          <>DEX not configured</>
         ) : !sigma.ready ? (
           <>
             <Wallet size={14} />

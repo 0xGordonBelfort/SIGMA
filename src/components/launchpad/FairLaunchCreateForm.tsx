@@ -155,6 +155,19 @@ export function FairLaunchCreateForm({ onSubmit }: FairLaunchCreateFormProps) {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!valid) return;
+    // Config gate — when the sigma program env vars aren't set the
+    // launchpad simply can't accept writes. Surface the missing
+    // keys so the dev sees what to fix; bail without trying to
+    // connect (a wallet doesn't help when there's no program to
+    // call).
+    if (!sigma.configured) {
+      setError(
+        `Launchpad not configured in this environment. Set ${sigma.missingEnvKeys.join(
+          ", "
+        )} in .env, then restart.`
+      );
+      return;
+    }
     // Wallet gate — if the user clicks the disabled CTA without a
     // connected wallet, pop the Privy connect flow. We don't proceed
     // with the rest of the submit; the user will click again once
@@ -510,27 +523,35 @@ export function FairLaunchCreateForm({ onSubmit }: FairLaunchCreateFormProps) {
         )}
         <button
           type="submit"
-          disabled={!valid || submitting}
+          disabled={!valid || submitting || !sigma.configured}
           className={cn(
             "w-full h-11 rounded-xl text-[13px] font-extrabold uppercase tracking-wider transition-all duration-150 inline-flex items-center justify-center gap-1.5 active:scale-[0.99]",
-            // Three-state CTA appearance:
+            // Four-state CTA appearance:
+            //   • not configured → amber "Launchpad not configured"
+            //     (deploy hasn't happened; wallet won't help)
             //   • not valid → ink-800 disabled
-            //   • valid + wallet not ready → blue "Connect wallet" so
-            //     users see the gate is wallet (not validation)
+            //   • valid + wallet not ready → blue "Connect wallet"
             //   • valid + wallet ready → primary green "Launch token"
             submitting
               ? "bg-ink-800 text-ink-500 cursor-not-allowed"
-              : !valid
-                ? "bg-ink-800 text-ink-500 cursor-not-allowed"
-                : !sigma.ready
-                  ? "bg-blue-500 hover:bg-blue-400 text-white hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(59,130,246,0.55)]"
-                  : "bg-green-500 hover:bg-green-400 text-black hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(74,222,128,0.55)]"
+              : !sigma.configured
+                ? "bg-amber-500/15 border border-amber-400/55 text-amber-200 cursor-not-allowed"
+                : !valid
+                  ? "bg-ink-800 text-ink-500 cursor-not-allowed"
+                  : !sigma.ready
+                    ? "bg-blue-500 hover:bg-blue-400 text-white hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(59,130,246,0.55)]"
+                    : "bg-green-500 hover:bg-green-400 text-black hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(74,222,128,0.55)]"
           )}
         >
           {submitting ? (
             <>
               <Loader2 size={14} className="animate-spin" />
               {currentStep ? describeStep(currentStep) : "Preparing launch…"}
+            </>
+          ) : !sigma.configured ? (
+            <>
+              <Rocket size={14} />
+              Launchpad not configured
             </>
           ) : !sigma.ready ? (
             <>
@@ -544,6 +565,12 @@ export function FairLaunchCreateForm({ onSubmit }: FairLaunchCreateFormProps) {
             </>
           )}
         </button>
+        {!sigma.configured && (
+          <p className="text-[10px] text-amber-300/90 text-center leading-snug">
+            Missing env: {sigma.missingEnvKeys.join(", ")}. Fill in
+            and restart to enable launches.
+          </p>
+        )}
         <p className="text-[10px] text-ink-500 text-center leading-snug">
           Mint is reserved from the pre-grinded{" "}
           <code className="text-ink-300">sigma</code>-suffix pool before
