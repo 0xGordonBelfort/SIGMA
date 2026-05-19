@@ -39,7 +39,6 @@ import {
   Shirt,
   TrendingUp,
   Rocket,
-  Flame,
   Film,
   ChevronDown,
   Diamond,
@@ -178,20 +177,21 @@ export function LeftSidebar({
     // contract; the render loop special-cases /dex and paints
     // the DecksGlyph (diamond + angular slope-extending arrows)
     // instead.
-    // Launchpad + Presale + DEX — three sibling crypto surfaces.
-    // Launchpad = casual fair-launch creation + discovery (pump.fun-
-    // style stream). Presale = project-grade Sigma Presales (3 SOL
-    // fee, 1000 SOL graduation, locked LP). DEX = trade live tokens
-    // (Birdeye-style). All three ride the same on-chain bonding
-    // curve; the split is purely UX so each product has its own
-    // creation surface + discovery feed.
+    // Launchpad + DEX — two sibling crypto surfaces.
+    //   • Launchpad hosts BOTH Fair Launch and Sigma Presale via a
+    //     tab toggle in the page chrome (?tab=fair|presale). One
+    //     canonical destination, two modes. Deep-links to the
+    //     standalone /presale route redirect here.
+    //   • DEX = trade live tokens (Birdeye-style table).
+    // Both ride the same on-chain bonding curve; the split is
+    // purely UX so creation + discovery vs trading don't share
+    // chrome.
     { href: "/launchpad", label: "Launchpad", icon: Rocket },
-    { href: "/presale", label: "Presale", icon: Flame },
     { href: "/dex", label: "DEX", icon: Diamond },
     // Legacy /pump-max route is no longer surfaced in nav (the
-    // new /presale is the canonical Sigma Presale home; the legacy
-    // page is being retired). Direct deep-links to /pump-max still
-    // work for backwards-compat.
+    // Launchpad's Presale tab is the canonical Sigma Presale home;
+    // the Vol. 1 page is being retired). Direct deep-links to
+    // /pump-max still work for backwards-compat.
     {
       href: "/prediction-markets",
       label: "Predictions",

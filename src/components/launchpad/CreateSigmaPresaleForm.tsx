@@ -25,9 +25,10 @@
 // `createPumpMax` automatically (no firstBuySol arg; Sigma
 // Presales accumulate contributions via subsequent `buy` calls).
 //
-// Rendered inline by PresalePageLayout. Reuses the same visual
+// Rendered inside LaunchCreateModal when the user opens the
+// Presale tab's create flow on /launchpad. Reuses the same visual
 // idiom as FairLaunchCreateForm so the two creation flows feel
-// like siblings even though they live on separate pages.
+// like siblings within the unified launchpad surface.
 
 import { useRef, useState } from "react";
 import {

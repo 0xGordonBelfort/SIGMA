@@ -6,7 +6,7 @@
 //
 //   For You · Notifications · Profile · Live · Communities ·
 //   Bookmarks · Organizations · Creator Studio · Direct Messages ·
-//   Points Parlor · Merch Store · 🚀 Launchpad · 🔥 Presale · DEX ·
+//   Points Parlor · Merch Store · 🚀 Launchpad · DEX ·
 //   Prediction Markets · (Dashboard if admin) · Settings ·
 //   Connect Wallet · <bottom-left identity tile>
 //
@@ -44,7 +44,6 @@ import {
   Shirt,
   TrendingUp,
   Rocket,
-  Flame,
   Film,
   ChevronDown,
   Diamond,
@@ -272,10 +271,10 @@ export function MobileNavDrawer({
     // DEX — Diamond Exchange. Placeholder lucide Diamond
     // satisfies NavItem.icon's type contract; the render loop
     // special-cases /dex to render DecksGlyph.
-    // Launchpad + Presale + DEX — three sibling crypto surfaces.
-    // Mirrors LeftSidebar; see that file's comment for rationale.
+    // Launchpad + DEX — Launchpad hosts both Fair Launch and Sigma
+    // Presale via a tab toggle; DEX is the trading surface. Mirrors
+    // LeftSidebar.
     { href: "/launchpad", label: "Launchpad", icon: Rocket },
-    { href: "/presale", label: "Presale", icon: Flame },
     { href: "/dex", label: "DEX", icon: Diamond },
     {
       href: "/prediction-markets",
