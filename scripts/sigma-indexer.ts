@@ -64,6 +64,7 @@ import {
 } from "../src/lib/solana/programs";
 import { decodeMarketAccount } from "../src/lib/solana/useSigma";
 import { runAggregateSweep } from "../src/lib/launchpad/aggregateSweep";
+import { runJanitor } from "../src/lib/launchpad/janitor";
 
 const prisma = new PrismaClient();
 
@@ -466,10 +467,30 @@ async function main() {
       console.error("[indexer] sweep failed:", e);
     }
   }
-  // Run once on startup so a fresh deploy hydrates the aggregates
-  // without waiting 5 minutes.
-  void sweepTick();
-  setInterval(sweepTick, 5 * 60_000);
+  // Janitor runs alongside the aggregate sweep — two distinct jobs
+  // but the same cadence + lifecycle, so a single setInterval
+  // covers both. Order matters slightly: aggregate sweep first
+  // (it might convert a row that the janitor would otherwise flip).
+  async function janitorTick() {
+    try {
+      const stats = await runJanitor(prisma, connection);
+      console.log(
+        `[indexer] janitor done: staleFlipped=${stats.staleFlipped} holdersUpdated=${stats.holdersUpdated} holdersErrors=${stats.holdersErrors}`
+      );
+    } catch (e) {
+      console.error("[indexer] janitor failed:", e);
+    }
+  }
+  // Run both once on startup so a fresh deploy hydrates aggregates
+  // + clears any stale PENDING rows immediately.
+  void (async () => {
+    await sweepTick();
+    await janitorTick();
+  })();
+  setInterval(async () => {
+    await sweepTick();
+    await janitorTick();
+  }, 5 * 60_000);
 
   // Never resolve — keep the process alive until killed.
   await new Promise(() => {});
