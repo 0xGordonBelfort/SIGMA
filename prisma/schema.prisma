@@ -160,6 +160,12 @@ model User {
   predictionBets            PredictionBet[]    @relation("PredictionBets")
   marketEngagements         MarketEngagement[] @relation("MarketEngagements")
 
+  // Sigma launchpad — back-relations for the two new tables at
+  // the bottom of the schema. See TokenLaunch + GrindedMint
+  // models for the full lifecycle (PENDING → LIVE → GRADUATED).
+  launchesCreated     TokenLaunch[]  @relation("LaunchesCreated")
+  claimedGrindedMints GrindedMint[]  @relation("ClaimedGrindedMints")
+
   @@index([username])
   @@index([walletAddress])
 }
@@ -1156,6 +1162,7 @@ enum PredictionCategory {
   TECH
   CULTURE
   FINANCE
+  GEOPOLITICS
   GENERAL
 }
 
@@ -1423,4 +1430,244 @@ model PredictionBet {
 
   @@index([userId, status])
   @@index([marketId, outcomeId])
+}
+
+
+// ──────────────────────────────────────────────────────────
+// SIGMA LAUNCHPAD
+// ──────────────────────────────────────────────────────────
+
+// Lifecycle a TokenLaunch passes through. The indexer worker
+// drives every transition based on on-chain events:
+//   • PENDING   — metadata posted, mint reserved, create tx not yet
+//                 observed on chain. Lets the UI render the card
+//                 optimistically while the tx confirms.
+//   • LIVE      — create_pump_max / create_fair_launch confirmed
+//                 on chain. Cue cards on /dex + /launchpad surface
+//                 this row.
+//   • GRADUATED — Pump.Max curve filled (auto_finalize fired) OR
+//                 fair launch crossed its graduation threshold.
+//                 LP locked, trading continues post-curve.
+//   • FAILED    — create tx never confirmed within the grace window,
+//                 OR the indexer detected a program error. Hidden
+//                 from the feed; metadata is kept for audit.
+enum TokenLaunchStatus {
+  PENDING
+  LIVE
+  GRADUATED
+  FAILED
+}
+
+// Discriminator that maps to the on-chain `launch_type` byte.
+// Identical names in both spaces so debugging is one-to-one.
+enum TokenLaunchKind {
+  PUMP_MAX
+  FAIR_LAUNCH
+}
+
+// Pre-grinded mint keypair pool — every creation flow needs a mint
+// whose base58 address ends with "sigma", which takes 10s of seconds
+// of CPU per keypair. We grind them in a background script and
+// drop the JSON into this table; the /api/mint/grinded endpoint
+// hands one out per request and marks it consumed atomically.
+//
+// Security: the private key bytes are stored as base64 of the
+// 64-byte secret. Treat the table like a secrets store —
+// unreserved rows have value, and a leaked DB dump = lost SOL on
+// unconfirmed mints. We rotate by aging out unclaimed rows after
+// a week and re-grinding fresh ones.
+model GrindedMint {
+  id String @id @default(cuid())
+
+  // Base58 public key — guaranteed to end with the configured suffix
+  // (currently "sigma"). Unique so the pool can't double-serve the
+  // same mint.
+  publicKey String @unique
+  // Base64-encoded 64-byte secret key. The /api/mint/grinded route
+  // returns this once and only once — the secretKey field is nulled
+  // out on claim so a compromised row only leaks the empty slot.
+  secretKey String?
+
+  // Suffix that was matched at grind-time. Almost always "sigma" in
+  // production, but we keep it as a field so we can iterate on the
+  // suffix (e.g. "x" for personal handles) without schema migrations.
+  suffix String @default("sigma")
+
+  // Who claimed it + when. Both null while the mint is available.
+  // claimedBy is the user.id of the creator; claimedAt is the
+  // server-side timestamp at the moment /api/mint/grinded served
+  // this row.
+  claimedBy String?
+  claimedAt DateTime?
+  claimer   User?    @relation("ClaimedGrindedMints", fields: [claimedBy], references: [id], onDelete: SetNull)
+
+  // Once the on-chain create tx confirms, the indexer worker writes
+  // the signature here so we can audit "mint X claimed by user Y was
+  // used in tx Z."
+  consumedTxHash String? @unique
+
+  createdAt DateTime @default(now())
+
+  // Hot-path query: "give me one available mint for this suffix"
+  // (claimedBy IS NULL, suffix = "sigma", ORDER BY createdAt ASC).
+  @@index([suffix, claimedBy, createdAt])
+}
+
+// A token launched through the Sigma launchpad. The indexer worker
+// is the only writer for the on-chain fields (status, raisedSol,
+// graduatedAt, etc.); the API routes are the only writers for the
+// off-chain fields (imageUrl, tagline, socials).
+//
+// Row creation order:
+//   1. Client POSTs metadata → /api/launchpad/metadata creates the
+//      row with status=PENDING and the off-chain fields.
+//   2. Client signs + sends the on-chain create tx.
+//   3. Indexer worker observes the SigmaMarketCreated event and
+//      flips status → LIVE, fills in creator, finalized, etc.
+//   4. Indexer worker observes BuyEvent / SellEvent and updates
+//      virtualSol / virtualToken / lastPriceUsd / volume.
+//   5. Indexer worker observes Graduated event and flips status →
+//      GRADUATED.
+//
+// Failure path: if (3) doesn't happen within ~5 min, a periodic
+// janitor script flips PENDING → FAILED.
+model TokenLaunch {
+  id String @id @default(cuid())
+
+  // ── Identity (off-chain ↔ on-chain bridge) ──
+  // Solana mint pubkey. Guaranteed to end with "sigma". Unique.
+  mint String @unique
+  // Creator's wallet address. Lives on the on-chain Market struct
+  // too — we copy it here so /dex queries don't have to fan out to
+  // RPC for every card. Populated by the indexer on the LIVE
+  // transition.
+  creatorAddress String?
+  // Internal user id of the creator (when we can resolve the wallet
+  // back to a Sigma user). Lets /profile show "launches by @creator".
+  // Nullable when the wallet doesn't belong to a registered user.
+  createdById String?
+  createdBy   User?   @relation("LaunchesCreated", fields: [createdById], references: [id], onDelete: SetNull)
+
+  // ── Token metadata (off-chain) ──
+  name        String
+  ticker      String
+  tagline     String
+  description String?
+  // S3 public URL of the token graphic. Uploaded via
+  // /api/launchpad/upload before the metadata POST. Nullable so
+  // pre-uploaded metadata-only writes don't fail (the form enforces
+  // presence on submit, this is the schema's lower bound).
+  imageUrl    String?
+
+  // Socials — three optional links. We could move these to a separate
+  // Social row if we ever support N-many socials, but three is the
+  // typical pump.fun shape so a flat layout is fine.
+  twitterUrl  String?
+  telegramUrl String?
+  websiteUrl  String?
+
+  // ── Lifecycle (indexer-driven) ──
+  kind   TokenLaunchKind
+  status TokenLaunchStatus @default(PENDING)
+
+  // Timestamp when the create tx confirmed on chain. Null until the
+  // indexer flips status → LIVE.
+  liveAt      DateTime?
+  // Auto-finalization timestamp. Null until graduation.
+  graduatedAt DateTime?
+  // Signature of the create_pump_max / create_fair_launch tx.
+  // Indexed unique so duplicate create events from RPC retries don't
+  // double-write the row.
+  createTxHash String? @unique
+  // Signature of the graduation tx (the buy that crossed the
+  // threshold and inlined auto_finalize). Unique per launch.
+  graduateTxHash String? @unique
+
+  // ── Cached aggregates (indexer-driven) ──
+  // Latest known virtualSol from the on-chain Market account, in
+  // lamports. Drives the curve-fill bar on PresaleCueCard.
+  virtualSolLamports BigInt @default(0)
+  // Latest known virtualToken (raw token amount).
+  virtualTokenRaw    BigInt @default(0)
+  // Sum of SOL contributed to the curve so far (lamports). For
+  // Pump.Max this is the presale raise total.
+  raisedLamports     BigInt @default(0)
+  // Total tokens minted into circulation so far.
+  circulatingRaw     BigInt @default(0)
+  // Cached holder count from the indexer's holder scan. Refreshed
+  // every few minutes — not real-time.
+  holderCount        Int    @default(0)
+
+  // Last-trade price in USD. Recomputed by the indexer using the
+  // bonding curve + SOL/USD oracle on every buy/sell. Nullable for
+  // presales (no trading == no price).
+  lastPriceUsd     Decimal? @db.Decimal(20, 12)
+  // 24h volume in USD — recomputed in a rolling window by the
+  // indexer. Nullable for presales.
+  volume24hUsd     Decimal? @db.Decimal(20, 6)
+  // Market cap snapshot — circulating * lastPriceUsd, recomputed on
+  // every indexer pass. Cached so /dex doesn't have to do the
+  // multiply on every card.
+  marketCapUsd     Decimal? @db.Decimal(20, 6)
+  // 24h price change as a percentage.
+  change24hPct     Decimal? @db.Decimal(8, 4)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  trades TokenTrade[]
+
+  // Hot paths:
+  //   • /dex feed: status=LIVE, kind=FAIR_LAUNCH, sorted by volume24hUsd desc
+  //   • /launchpad presale grid: status=LIVE/PENDING, kind=PUMP_MAX
+  //   • indexer "row exists for this mint?" by mint (already unique)
+  //   • profile "launches by user" by createdById
+  @@index([status, kind, volume24hUsd])
+  @@index([status, kind, createdAt])
+  @@index([createdById])
+}
+
+// Time-series of bonding-curve trades, written by the indexer worker
+// as it observes BuyEvent / SellEvent on the sigma program. Drives
+// the sparklines on cue cards and the chart on the right rail. We
+// keep raw lamport / token amounts so the UI can compute derived
+// USD values from whatever oracle is current at render time.
+model TokenTrade {
+  id String @id @default(cuid())
+
+  mint   String
+  launch TokenLaunch @relation(fields: [mint], references: [mint], onDelete: Cascade)
+
+  // Trader wallet — pulled from the tx signers.
+  traderAddress String
+
+  // "buy" or "sell" — the program emits a single TradeEvent with an
+  // isBuy flag, but we split the enum here so the chart query can
+  // filter by side.
+  side TradeSide
+
+  // SOL delta (lamports). Positive for buy (SOL went in), positive
+  // for sell (SOL came out — sign tracked by `side`, not amount).
+  solLamports BigInt
+  // Token delta (raw).
+  tokensRaw   BigInt
+
+  // Bonding curve price at fill, in lamports per token (scaled by
+  // 1e12 to fit in a fixed-precision Decimal). The chart reads this
+  // directly.
+  pricePerToken Decimal @db.Decimal(40, 0)
+
+  // Tx signature — unique so duplicate emits from RPC retries don't
+  // create double rows.
+  txHash String @unique
+
+  createdAt DateTime @default(now())
+
+  // Hot path: chart query for one mint, last N events.
+  @@index([mint, createdAt])
+}
+
+enum TradeSide {
+  BUY
+  SELL
 }
