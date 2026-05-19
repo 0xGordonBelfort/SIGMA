@@ -141,11 +141,27 @@ export function LaunchMiniChart({
         </div>
       ) : (
         // No trades yet — common for fresh launches + presales.
-        <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 text-ink-500">
-          <TrendingUp size={14} strokeWidth={1.5} />
-          <span className="text-[10px] uppercase font-extrabold tracking-wider">
+        // Icon size + caption scale subtly with chart height so
+        // a tall 220px chart's empty state doesn't look like a
+        // tiny widget swimming in space.
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 text-ink-500">
+          <TrendingUp
+            size={height >= 160 ? 24 : 14}
+            strokeWidth={1.5}
+          />
+          <span
+            className={cn(
+              "uppercase font-extrabold tracking-wider",
+              height >= 160 ? "text-[11px]" : "text-[10px]"
+            )}
+          >
             No trades yet
           </span>
+          {height >= 160 && (
+            <span className="text-[10px] text-ink-600 leading-snug max-w-[80%] text-center">
+              Chart populates after the first on-chain trade.
+            </span>
+          )}
         </div>
       )}
 

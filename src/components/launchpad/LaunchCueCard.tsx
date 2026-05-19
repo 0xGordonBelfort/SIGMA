@@ -206,30 +206,49 @@ export function LaunchCueCard({
             strokeWidth={1.8}
           />
         </button>
+        {/* Holders chip — promoted from the bottom meta line to
+            sit alongside the star + Δ% in the top cluster. Frees
+            up vertical space below for the hero Market Cap +
+            Vol/ATH line. Live tokens only — presales don't have
+            meaningful holders yet (the count is creator + early
+            contributors). */}
+        {!isPresale && (
+          <span className="inline-flex items-center gap-1 px-2 h-6 rounded-full text-[10px] font-bold text-ink-200 bg-black/55 border border-white/15 backdrop-blur-md tabular-nums">
+            <Users size={10} className="text-ink-300" />
+            {formatCompact(launch.holders)}
+          </span>
+        )}
         {isPresale ? (
           <span
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider text-green-200 bg-green-500/15 border border-green-400/45 backdrop-blur-md"
-            style={{ textShadow: "0 0 6px rgba(74,222,128,0.55)" }}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider text-blue-200 bg-blue-500/15 border border-blue-400/45 backdrop-blur-md"
+            style={{ textShadow: "0 0 6px rgba(59,130,246,0.55)" }}
           >
             <Flame size={10} />
             Presale
           </span>
-        ) : (
+        ) : up ? (
+          // POSITIVE — significantly larger chip (~2x). Bigger
+          // text, bigger icon, taller pill. Reads as the card's
+          // primary signal at-a-glance for movers.
           <span
-            className={cn(
-              "inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider tabular-nums backdrop-blur-md border",
-              up
-                ? "bg-green-500/15 border-green-400/45 text-green-200"
-                : "bg-rose-500/15 border-rose-400/45 text-rose-200"
-            )}
+            className="inline-flex items-center gap-1 px-2.5 h-9 rounded-full text-[18px] font-extrabold tabular-nums backdrop-blur-md border bg-green-500/20 border-green-400/55 text-green-200"
             style={{
-              textShadow: up
-                ? "0 0 6px rgba(74,222,128,0.55)"
-                : "0 0 6px rgba(251,113,133,0.55)",
+              textShadow: "0 0 10px rgba(74,222,128,0.65)",
+              boxShadow: "0 0 14px -4px rgba(74,222,128,0.45)",
             }}
           >
-            {up ? <TrendingUp size={10} /> : <TrendingDown size={10} />}
-            {up ? "+" : ""}
+            <TrendingUp size={15} strokeWidth={2.5} />
+            +{launch.change24h.toFixed(1)}%
+          </span>
+        ) : (
+          // NEGATIVE — kept compact so the visual emphasis stays
+          // on gainers (per design direction: green dominates,
+          // red stays restrained). Same small chip size as before.
+          <span
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider tabular-nums backdrop-blur-md border bg-rose-500/15 border-rose-400/45 text-rose-200"
+            style={{ textShadow: "0 0 6px rgba(251,113,133,0.55)" }}
+          >
+            <TrendingDown size={10} />
             {launch.change24h.toFixed(1)}%
           </span>
         )}
@@ -300,28 +319,32 @@ export function LaunchCueCard({
         )}
       >
         <div className="space-y-0.5">
+          {/* Token name — promoted slightly (~17% larger) so it
+              reads as the card's headline before the hero
+              market-cap number below. */}
           <h3
             className={cn(
               "font-extrabold text-white leading-tight tracking-tight",
-              compact ? "text-[14px]" : "text-[16px]"
+              compact ? "text-[16px]" : "text-[19px]"
             )}
           >
             {launch.name}
           </h3>
           {!compact && (
-            <p className="text-[11px] text-ink-300 leading-snug line-clamp-2">
+            <p className="text-[11px] text-ink-300 leading-snug line-clamp-1">
               {launch.tagline}
             </p>
           )}
         </div>
 
-        {/* Financial line — diverges per kind. Presales: blue
-            curve-fill bar + raised/target caption. Live/graduated:
-            price + market cap stacked. Both surface a balanced
-            engagement pair [💎][♥] in the bottom-right so the
-            reward + social signals read as one cluster regardless
-            of kind. Holders count folds into the meta text line
-            (no separate chip) so the card stays uncluttered. */}
+        {/* Financial line — diverges per kind.
+              Live/graduated: HERO Market Cap big number + small
+              "Vol $X · ATH $X" caption underneath (ATH glows
+              green). Price intentionally NOT shown — market cap
+              is the headline number; tap to expand for price.
+              Presale: raised/target hero + blue progress bar.
+            Both surface a balanced [💎][♥] cluster in the bottom-
+            right so the reward + social signals read as one. */}
         {isPresale ? (
           <PresaleFinancialLine launch={launch} />
         ) : (
@@ -356,12 +379,22 @@ function PresaleFinancialLine({ launch }: { launch: FakeSigmaLaunch }) {
   const pct = Math.min(100, Math.max(0, (raised / target) * 100));
   return (
     <div className="space-y-1.5">
-      <div className="flex items-center justify-between text-[10px] font-extrabold tabular-nums">
-        <span className="text-white">
-          {raised.toFixed(0)} / {target} SOL
+      {/* Hero raised number — symmetrical to the live card's
+          Market Cap hero (big bold tabular). The "/ target SOL"
+          is rendered smaller alongside so the row reads as one
+          financial summary at a glance. */}
+      <div className="flex items-baseline gap-2">
+        <span
+          className="text-[26px] font-extrabold tabular-nums text-white leading-none"
+          style={{ textShadow: "0 0 10px rgba(59,130,246,0.3)" }}
+        >
+          {raised.toFixed(0)}
+        </span>
+        <span className="text-[11px] font-bold text-ink-400 tabular-nums">
+          / {target} SOL
         </span>
         <span
-          className="text-blue-300"
+          className="ml-auto text-[11px] font-extrabold tabular-nums text-blue-300"
           style={{ textShadow: "0 0 5px rgba(59,130,246,0.55)" }}
         >
           {pct.toFixed(0)}%
@@ -380,11 +413,8 @@ function PresaleFinancialLine({ launch }: { launch: FakeSigmaLaunch }) {
           }}
         />
       </div>
-      {/* Bottom row — left: holders count + age folded into a
-          single meta text line so the bottom row reads cleanly.
-          Right: [💎] [♥] balanced engagement pair per design
-          direction. Contribute button removed — the right-rail
-          action panel is the primary trade surface. */}
+      {/* Bottom row — left: holders + age meta. Right: [💎][♥]
+          balanced engagement pair. */}
       <div className="flex items-center justify-between gap-2 pt-0.5">
         <span className="inline-flex items-center gap-1.5 text-[10px] text-ink-400 tabular-nums">
           <Users size={10} className="text-ink-500" />
@@ -405,41 +435,85 @@ function LiveFinancialLine({
   launch: FakeSigmaLaunch;
   compact: boolean;
 }) {
-  const up = launch.change24h >= 0;
+  // Resolve ATH — when not provided on the launch row, derive a
+  // deterministic placeholder from priceUsd + change24h so cards
+  // never render a blank ATH. We assume current price has
+  // retraced from a higher point when change24h is negative, and
+  // the ATH is just above current when change24h is positive.
+  const ath = resolveAth(launch);
+  const athAtCurrent = launch.priceUsd >= ath * 0.99;
   return (
     <div className="flex items-end justify-between gap-2">
       <div className="min-w-0">
+        {/* HERO — Market Cap is the headline number on every live
+            card per design direction. Bigger than the prior price
+            display; sigma-green glow text-shadow on positive
+            momentum to push the eye toward it. */}
         <div
           className={cn(
             "font-extrabold tabular-nums text-white leading-none",
-            compact ? "text-[18px]" : "text-[22px]"
+            compact ? "text-[24px]" : "text-[30px]"
           )}
           style={{
-            textShadow: up
-              ? "0 0 10px rgba(74,222,128,0.35)"
-              : "0 0 10px rgba(251,113,133,0.35)",
+            textShadow: "0 0 12px rgba(74,222,128,0.35)",
           }}
         >
-          {formatPrice(launch.priceUsd)}
+          ${formatCompact(launch.marketCapUsd)}
         </div>
-        {/* Meta line — mcap, volume, AND holders count folded in
-            so we don't need a separate holders chip cluttering
-            the bottom-right. The middle-dot separators read as
-            one continuous "secondary data" line at a glance. */}
-        <div className="mt-1 text-[10px] text-ink-400 tabular-nums inline-flex items-center gap-1">
-          <span>${formatCompact(launch.marketCapUsd)} mcap</span>
+        <div className="mt-0.5 text-[9px] uppercase font-extrabold tracking-wider text-ink-500">
+          Market Cap
+        </div>
+        {/* Secondary metrics — Volume + All-Time High. ATH gets
+            the sigma-green glow regardless of whether current
+            price has retraced from it (per design direction
+            "make ATH glow green"). */}
+        <div className="mt-1.5 text-[10px] tabular-nums inline-flex items-center gap-1.5 flex-wrap">
+          <span className="text-ink-400">
+            Vol <span className="text-ink-200">${formatCompact(launch.volumeUsd24h)}</span>
+          </span>
           <span className="text-ink-600">·</span>
-          <span>${formatCompact(launch.volumeUsd24h)} vol</span>
-          <span className="text-ink-600">·</span>
-          <Users size={10} className="text-ink-500 inline" />
-          <span>{formatCompact(launch.holders)}</span>
+          <span className="text-ink-400">
+            ATH{" "}
+            <span
+              className="text-green-300 font-bold"
+              style={{ textShadow: "0 0 6px rgba(74,222,128,0.6)" }}
+            >
+              {formatPrice(ath)}
+            </span>
+            {athAtCurrent && (
+              <span
+                className="ml-1 text-green-300"
+                title="At all-time high"
+                aria-label="At all-time high"
+              >
+                ↑
+              </span>
+            )}
+          </span>
         </div>
       </div>
-      {/* Bottom-right engagement cluster — [💎 +200] [♥ 248]
-          balanced pair per design direction. */}
+      {/* Bottom-right engagement cluster — [💎 +200] [♥ 248]. */}
       <EngagementCluster mint={launch.mint} ticker={launch.ticker} />
     </div>
   );
+}
+
+/** Resolve all-time-high price for the card chrome. Prefer the
+ *  explicit launch.athUsd when set; otherwise derive a plausible
+ *  placeholder so cards never render a blank ATH. Derivation:
+ *  when the token is up 24h we assume current is near ATH (1.05x);
+ *  when down, we assume ATH was the recent peak before the drop
+ *  (current / (1 + change24h/100) * 1.3). */
+function resolveAth(launch: FakeSigmaLaunch): number {
+  if (launch.athUsd && launch.athUsd > 0) return launch.athUsd;
+  if (launch.priceUsd <= 0) return 0;
+  if (launch.change24h >= 0) {
+    return launch.priceUsd * 1.05;
+  }
+  // change24h is negative → reconstruct yesterday's price + add
+  // a small margin so ATH reads as "above where we are now".
+  const yesterday = launch.priceUsd / (1 + launch.change24h / 100);
+  return Math.max(launch.priceUsd, yesterday * 1.15);
 }
 
 /** Engagement cluster — diamond reward chip + hearts chip

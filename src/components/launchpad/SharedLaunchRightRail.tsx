@@ -85,12 +85,14 @@ export function SharedLaunchRightRail({
           {/* MINI CHART — sits directly under the token header so
               users see price action immediately on selection,
               before they decide to expand or trade. Click to
-              expand into the detail modal. Same sigma-green
-              treatment as the cue card sparklines. */}
+              expand into the detail modal. Taller (~220px) so
+              the chart reads as the rail's hero visual element,
+              not a thumbnail. Same sigma-green treatment as the
+              cue card sparklines. */}
           <div className="shrink-0">
             <LaunchMiniChart
               mint={selectedLaunch.mint}
-              height={90}
+              height={220}
               onExpand={() => setDetailOpen(true)}
             />
           </div>

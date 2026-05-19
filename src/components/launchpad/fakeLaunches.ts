@@ -53,6 +53,11 @@ export interface FakeSigmaLaunch {
   marketCapUsd: number;
   /** 24h trading volume in USD. */
   volumeUsd24h: number;
+  /** All-time-high price in USD. Surfaced as a small glow-green
+   *  chip on the cue card next to volume. When missing, the card
+   *  derives a deterministic placeholder from priceUsd + change24h
+   *  so cards never render a blank ATH. */
+  athUsd?: number;
   /** Total holder count — fed into the bubble map's bubble size. */
   holders: number;
   /** SOL raised so far (Sigma Presales) — null for fair launches. */
@@ -104,6 +109,7 @@ export const FAKE_SIGMA_LAUNCHES: FakeSigmaLaunch[] = [
     change24h: 28.4,
     marketCapUsd: 740_000_000,
     volumeUsd24h: 84_200_000,
+    athUsd: 1.36,
     holders: 48_212,
     raisedSol: null,
     graduationSol: 116,
@@ -129,6 +135,7 @@ export const FAKE_SIGMA_LAUNCHES: FakeSigmaLaunch[] = [
     change24h: -3.2,
     marketCapUsd: 1_840_000_000,
     volumeUsd24h: 142_000_000,
+    athUsd: 4.83,
     holders: 188_402,
     raisedSol: null,
     graduationSol: 116,
@@ -153,6 +160,7 @@ export const FAKE_SIGMA_LAUNCHES: FakeSigmaLaunch[] = [
     change24h: 12.4,
     marketCapUsd: 1_820_000_000,
     volumeUsd24h: 88_400_000,
+    athUsd: 0.00006841,
     holders: 712_000,
     raisedSol: null,
     graduationSol: 116,
@@ -177,6 +185,7 @@ export const FAKE_SIGMA_LAUNCHES: FakeSigmaLaunch[] = [
     change24h: 6.1,
     marketCapUsd: 83_000_000,
     volumeUsd24h: 4_100_000,
+    athUsd: 0.142,
     holders: 22_404,
     raisedSol: null,
     graduationSol: 116,
@@ -198,6 +207,7 @@ export const FAKE_SIGMA_LAUNCHES: FakeSigmaLaunch[] = [
     change24h: 15.3,
     marketCapUsd: 210_000_000,
     volumeUsd24h: 18_400_000,
+    athUsd: 0.7384,
     holders: 64_300,
     raisedSol: null,
     graduationSol: 116,
@@ -222,6 +232,7 @@ export const FAKE_SIGMA_LAUNCHES: FakeSigmaLaunch[] = [
     change24h: -2.7,
     marketCapUsd: 310_000_000,
     volumeUsd24h: 9_800_000,
+    athUsd: 0.485,
     holders: 34_120,
     raisedSol: null,
     graduationSol: 116,

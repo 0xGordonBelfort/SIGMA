@@ -76,48 +76,86 @@ export function LaunchActionPanel({ launch }: { launch: FakeSigmaLaunch }) {
     }
   }
 
+  // Disabled state is now a single combined flag — the button
+  // greys subtly but the panel chrome stays in the active trade-
+  // interface look regardless. Per design direction: the panel
+  // should never broadcast "this is broken" when env isn't
+  // configured; submit failures land inline as red banners
+  // alongside the existing error path.
+  const disabled = !valid || submitting;
+
   return (
     <div className="rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm overflow-hidden">
       <div className="p-3.5 space-y-2.5">
+        {/* Header — "Trade" label on live (matches Birdeye-style
+            convention), "Contribute SOL" on presale. The right
+            side shows a small mode chip so users always see
+            which surface they're acting on. */}
         <div className="flex items-center justify-between">
-          <h3 className="text-[10px] uppercase font-extrabold tracking-wider text-white/85">
-            {isPresale ? "Contribute SOL" : `Buy ${launch.ticker}`}
+          <h3 className="text-[11px] uppercase font-extrabold tracking-wider text-white">
+            {isPresale ? "Contribute SOL" : `Trade ${launch.ticker}`}
           </h3>
-          {isPresale && (
+          {isPresale ? (
             <span
               className="text-[9px] text-blue-300 font-bold uppercase tracking-wider"
               style={{ textShadow: "0 0 5px rgba(59,130,246,0.55)" }}
             >
               Presale
             </span>
+          ) : (
+            <span
+              className="text-[9px] text-green-300 font-bold uppercase tracking-wider"
+              style={{ textShadow: "0 0 5px rgba(74,222,128,0.55)" }}
+            >
+              Live
+            </span>
           )}
         </div>
-        <div className="rounded-xl bg-ink-950 border border-ink-700 p-2.5 flex items-center justify-between gap-2 focus-within:border-green-400/55 transition-colors">
-          <input
-            inputMode="decimal"
-            value={amount}
-            onChange={(e) => setAmount(e.target.value)}
-            placeholder="0.0"
-            className="w-full bg-transparent text-[18px] font-extrabold tabular-nums text-white focus:outline-none placeholder:text-ink-600"
-          />
-          <span className="inline-flex items-center gap-1.5 shrink-0 px-2 h-7 rounded-full bg-ink-900 border border-white/10 text-[11px] font-bold text-white">
-            <span className="text-[13px] leading-none">◎</span>
-            SOL
-          </span>
+        {/* Pay row — SOL amount input with token chip on the
+            right. Birdeye-pattern label on top so the row reads
+            as a labeled input. */}
+        <div className="rounded-xl bg-ink-950 border border-ink-700 px-3 py-2 focus-within:border-green-400/55 transition-colors">
+          <div className="text-[9px] uppercase font-extrabold tracking-wider text-ink-400 mb-0.5">
+            You pay
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <input
+              inputMode="decimal"
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
+              placeholder="0.0"
+              className="w-full bg-transparent text-[20px] font-extrabold tabular-nums text-white focus:outline-none placeholder:text-ink-600"
+            />
+            <span className="inline-flex items-center gap-1.5 shrink-0 px-2 h-7 rounded-full bg-ink-900 border border-white/10 text-[11px] font-bold text-white">
+              <span className="text-[13px] leading-none">◎</span>
+              SOL
+            </span>
+          </div>
         </div>
-        {/* Quick-pick chips — bigger amounts for presales (the
-            commitment shape is different), smaller for live. */}
+        {/* Quick-pick chips — bigger amounts for presales, smaller
+            for live. Active value tinted per kind so the
+            selection state tracks the rest of the color story. */}
         <div className="flex items-center gap-1.5">
-          {(isPresale ? [0.5, 1, 5, 10] : [0.1, 0.5, 1, 2]).map((amt) => (
-            <button
-              key={amt}
-              type="button"
-              onClick={() => setAmount(String(amt))}
-              className="flex-1 h-7 rounded-md bg-white/5 border border-white/10 text-[10px] font-extrabold tabular-nums text-ink-200 hover:bg-white/10 hover:text-white hover:border-white/25 transition"
-            >
-              {amt}
-            </button>
-          ))}
+          {(isPresale ? [0.5, 1, 5, 10] : [0.1, 0.5, 1, 2]).map((amt) => {
+            const selected = amount === String(amt);
+            return (
+              <button
+                key={amt}
+                type="button"
+                onClick={() => setAmount(String(amt))}
+                className={cn(
+                  "flex-1 h-7 rounded-md text-[10px] font-extrabold tabular-nums transition border",
+                  selected
+                    ? isPresale
+                      ? "bg-blue-500/20 border-blue-400/55 text-blue-100"
+                      : "bg-green-500/20 border-green-400/55 text-green-100"
+                    : "bg-white/5 border-white/10 text-ink-200 hover:bg-white/10 hover:text-white hover:border-white/25"
+                )}
+              >
+                {amt}
+              </button>
+            );
+          })}
         </div>
         {error && (
           <div className="rounded-lg border border-rose-400/45 bg-rose-500/10 px-2.5 py-1.5 text-[10px] text-rose-200 font-bold">
@@ -135,23 +173,28 @@ export function LaunchActionPanel({ launch }: { launch: FakeSigmaLaunch }) {
             </div>
           </div>
         )}
+        {/* Submit button — Three visual states:
+              • disabled (no amount / submitting / not configured) →
+                muted ink-800 with appropriate label
+              • wallet not connected → blue "Connect" pill
+              • ready → primary kind-tinted CTA
+            The "not configured" case shows as a normal disabled
+            state — no amber chrome takeover. If the user clicks
+            the underlying handler surfaces the missing env keys
+            as an inline red banner above. */}
         <button
           type="button"
           onClick={handleSubmit}
-          disabled={!valid || submitting || !sigma.configured}
+          disabled={disabled}
           className={cn(
-            "w-full h-10 rounded-xl text-[12px] font-extrabold uppercase tracking-wider transition-all duration-150 active:scale-[0.97] inline-flex items-center justify-center gap-1.5",
-            submitting
-              ? "bg-ink-800 text-ink-500 cursor-not-allowed"
-              : !sigma.configured
-                ? "bg-amber-500/15 border border-amber-400/55 text-amber-200 cursor-not-allowed"
-                : !valid
-                  ? "bg-ink-800 text-ink-500 cursor-not-allowed"
-                  : !sigma.ready
-                    ? "bg-blue-500 hover:bg-blue-400 text-white hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(59,130,246,0.55)]"
-                    : isPresale
-                      ? "bg-blue-500 hover:bg-blue-400 text-white hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(59,130,246,0.55)]"
-                      : "bg-green-500 hover:bg-green-400 text-black hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(74,222,128,0.55)]"
+            "w-full h-11 rounded-xl text-[12px] font-extrabold uppercase tracking-wider transition-all duration-150 active:scale-[0.97] inline-flex items-center justify-center gap-1.5",
+            disabled
+              ? "bg-ink-800 text-ink-500 cursor-not-allowed border border-ink-700"
+              : !sigma.ready
+                ? "bg-blue-500 hover:bg-blue-400 text-white hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(59,130,246,0.55)]"
+                : isPresale
+                  ? "bg-blue-500 hover:bg-blue-400 text-white hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(59,130,246,0.55)]"
+                  : "bg-green-500 hover:bg-green-400 text-black hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(74,222,128,0.55)]"
           )}
         >
           {submitting ? (
@@ -159,8 +202,10 @@ export function LaunchActionPanel({ launch }: { launch: FakeSigmaLaunch }) {
               <Loader2 size={12} className="animate-spin" />
               Sending tx…
             </>
-          ) : !sigma.configured ? (
-            "Launchpad not configured"
+          ) : !valid ? (
+            <>
+              {isPresale ? "Enter SOL to contribute" : "Enter SOL amount"}
+            </>
           ) : !sigma.ready ? (
             <>
               <Wallet size={12} />
@@ -173,9 +218,8 @@ export function LaunchActionPanel({ launch }: { launch: FakeSigmaLaunch }) {
           )}
         </button>
         <p className="text-[10px] text-ink-500 text-center leading-snug">
-          {!sigma.configured
-            ? `Missing env: ${sigma.missingEnvKeys.join(", ")}.`
-            : "Signs through your Sigma wallet — bonding-curve quote applied at fill."}
+          Signs through your Sigma wallet — bonding-curve quote
+          applied at fill.
         </p>
       </div>
     </div>
