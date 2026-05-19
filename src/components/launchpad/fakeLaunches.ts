@@ -1,0 +1,339 @@
+// fakeLaunches — DEV-ONLY placeholder dataset for the DEX + Launchpad
+// pages. Mirrors the shape the real on-chain sigma program will emit
+// after we wire `useSigma.fetchSigmaMarket()` into a server-side
+// indexer fan-out. Until that lands, the UI reads from this static
+// list so designers can iterate on the layout without spinning up
+// a localnet validator.
+//
+// Two launch types map to two UI surfaces:
+//   • "fair"   — Fair Launch tokens (post-curve trading on
+//                /dex; pre-grad cards include presale fill %).
+//   • "max"    — Pump.Max presales (1000 SOL raise target;
+//                cue cards show progress + creator royalty split).
+//
+// Every entry also carries a small `chartSeries` so the cards can
+// render the Sigma-green sparkline without a fetch on first paint.
+// Replace with the indexed Anchor account stream when the backend
+// indexer ships (search FAKE_SIGMA_LAUNCHES for the wire-up site).
+
+export type LaunchKind = "fair" | "max";
+export type LaunchPhase = "presale" | "live" | "graduated";
+
+export interface FakeSigmaLaunch {
+  /** Mint pubkey (always ends with "sigma" in production). */
+  mint: string;
+  /** Ticker symbol — uppercase, 3–6 chars. */
+  ticker: string;
+  /** Long-form token name. */
+  name: string;
+  /** Inline emoji used as a graphic fallback if `imageUrl` is null
+   *  — keeps the bubble + card surfaces visually populated even
+   *  when the creator never uploaded artwork. */
+  emoji: string;
+  /** Uploaded artwork URL (S3 in prod). null = use emoji. */
+  imageUrl: string | null;
+  /** One-liner description shown under the title on cue cards. */
+  tagline: string;
+  /** Creator handle (without the @). */
+  creator: string;
+  /** Launch type — drives which page surfaces the token. */
+  kind: LaunchKind;
+  /** Lifecycle state — drives chrome + CTA copy. */
+  phase: LaunchPhase;
+  /** Last-trade price in USD. Drives the big readout on the right rail. */
+  priceUsd: number;
+  /** 24h price change as a percentage (signed). */
+  change24h: number;
+  /** Market cap in USD. */
+  marketCapUsd: number;
+  /** 24h trading volume in USD. */
+  volumeUsd24h: number;
+  /** Total holder count — fed into the bubble map's bubble size. */
+  holders: number;
+  /** SOL raised so far (Pump.Max presales) — null for fair launches. */
+  raisedSol: number | null;
+  /** SOL graduation target (Pump.Max = 1000, Fair = ~116). */
+  graduationSol: number;
+  /** Sparkline points — last ~24h of prices, oldest → newest. */
+  chartSeries: number[];
+  /** ISO timestamp of when the launch went live. Used for the "X ago" caption. */
+  launchedAt: string;
+  /** Optional creator-provided socials. Surface as icon links on the
+   *  expanded detail rail. Omitted keys hide the corresponding icon. */
+  socials?: {
+    twitter?: string;
+    telegram?: string;
+    website?: string;
+  };
+}
+
+/** Deterministic random walk seeded by string — used to generate the
+ *  chart series for each launch so the values stay stable across
+ *  renders. Pure JS, no deps. */
+function seededWalk(seed: string, length: number, drift: number): number[] {
+  let h = 0;
+  for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) | 0;
+  const out: number[] = [];
+  let v = 0.5;
+  for (let i = 0; i < length; i++) {
+    h = (h * 9301 + 49297) & 0x7fffffff;
+    const r = (h / 0x7fffffff) - 0.5;
+    v = Math.max(0.05, Math.min(0.95, v + r * 0.08 + drift * 0.004));
+    out.push(v);
+  }
+  return out;
+}
+
+export const FAKE_SIGMA_LAUNCHES: FakeSigmaLaunch[] = [
+  {
+    mint: "GoaT8Y3hHmnUYHpcA1aT5RnNZ7zhMHb1xJunkpAPsigma",
+    ticker: "GOAT",
+    name: "Goatseus Maximus",
+    emoji: "🐐",
+    imageUrl: null,
+    tagline: "The terminal of truths returns. AI-driven, community-led.",
+    creator: "truthseeker",
+    kind: "fair",
+    phase: "live",
+    priceUsd: 0.74,
+    change24h: 28.4,
+    marketCapUsd: 740_000_000,
+    volumeUsd24h: 84_200_000,
+    holders: 48_212,
+    raisedSol: null,
+    graduationSol: 116,
+    chartSeries: seededWalk("GOAT", 48, 1.4),
+    launchedAt: "2026-05-15T14:00:00Z",
+    socials: {
+      twitter: "https://twitter.com/goatseus",
+      telegram: "https://t.me/goatseus",
+      website: "https://goat.sigma.fun",
+    },
+  },
+  {
+    mint: "wif3kJgKvqLU7yQ6Vj1VgABHaXYwhfDqNkjUq8sigma",
+    ticker: "WIF",
+    name: "dogwifhat",
+    emoji: "🐶",
+    imageUrl: null,
+    tagline: "Pink hat. No leash. Bonded forever.",
+    creator: "wifgang",
+    kind: "fair",
+    phase: "live",
+    priceUsd: 1.85,
+    change24h: -3.2,
+    marketCapUsd: 1_840_000_000,
+    volumeUsd24h: 142_000_000,
+    holders: 188_402,
+    raisedSol: null,
+    graduationSol: 116,
+    chartSeries: seededWalk("WIF", 48, -0.4),
+    launchedAt: "2026-05-12T09:00:00Z",
+    socials: {
+      twitter: "https://twitter.com/dogwifcoin",
+      website: "https://dogwifcoin.org",
+    },
+  },
+  {
+    mint: "BoNk9D8XPnRJZ3rWXBoRGiXC6xjnB7YaB1qpAPsigma",
+    ticker: "BONK",
+    name: "Bonk",
+    emoji: "🐕",
+    imageUrl: null,
+    tagline: "The first Solana dog. Still bonking, still community.",
+    creator: "bonkdao",
+    kind: "fair",
+    phase: "live",
+    priceUsd: 0.0000245,
+    change24h: 12.4,
+    marketCapUsd: 1_820_000_000,
+    volumeUsd24h: 88_400_000,
+    holders: 712_000,
+    raisedSol: null,
+    graduationSol: 116,
+    chartSeries: seededWalk("BONK", 48, 0.9),
+    launchedAt: "2026-05-10T20:00:00Z",
+    socials: {
+      twitter: "https://twitter.com/bonk_inu",
+      website: "https://bonkcoin.com",
+    },
+  },
+  {
+    mint: "FwOg7Q8KGNFsT2PXjwMmKR5jL3VqHbpJaXkY1Apsigma",
+    ticker: "FWOG",
+    name: "Fwog",
+    emoji: "🐸",
+    imageUrl: null,
+    tagline: "The fwog hops where the vibes are. Frens only.",
+    creator: "fwogfriends",
+    kind: "fair",
+    phase: "live",
+    priceUsd: 0.083,
+    change24h: 6.1,
+    marketCapUsd: 83_000_000,
+    volumeUsd24h: 4_100_000,
+    holders: 22_404,
+    raisedSol: null,
+    graduationSol: 116,
+    chartSeries: seededWalk("FWOG", 48, 0.6),
+    launchedAt: "2026-05-14T12:00:00Z",
+    socials: { twitter: "https://twitter.com/fwogfren" },
+  },
+  {
+    mint: "MoO4DengR5jKvqLU7yQ6Vj1VgABHaXYwhfDqNqsigma",
+    ticker: "MOODENG",
+    name: "Moo Deng",
+    emoji: "🦛",
+    imageUrl: null,
+    tagline: "Sassy hippo. Iconic energy. Bonding curve fully on-chain.",
+    creator: "moodenghq",
+    kind: "fair",
+    phase: "live",
+    priceUsd: 0.21,
+    change24h: 15.3,
+    marketCapUsd: 210_000_000,
+    volumeUsd24h: 18_400_000,
+    holders: 64_300,
+    raisedSol: null,
+    graduationSol: 116,
+    chartSeries: seededWalk("MOODENG", 48, 1.1),
+    launchedAt: "2026-05-13T16:00:00Z",
+    socials: {
+      twitter: "https://twitter.com/moodenghippo",
+      telegram: "https://t.me/moodeng",
+    },
+  },
+  {
+    mint: "MiChi5mbK36SZ7J19An8jFochhQS4of8g6BwUjbpsigma",
+    ticker: "MICHI",
+    name: "michi",
+    emoji: "😼",
+    imageUrl: null,
+    tagline: "Just a cat. Just on chain. Just vibing.",
+    creator: "michicat",
+    kind: "fair",
+    phase: "live",
+    priceUsd: 0.31,
+    change24h: -2.7,
+    marketCapUsd: 310_000_000,
+    volumeUsd24h: 9_800_000,
+    holders: 34_120,
+    raisedSol: null,
+    graduationSol: 116,
+    chartSeries: seededWalk("MICHI", 48, -0.2),
+    launchedAt: "2026-05-11T11:00:00Z",
+    socials: { twitter: "https://twitter.com/michicoin" },
+  },
+  // ── Pump.Max PRESALES (kind === "max") ────────────────────────
+  {
+    mint: "MaXxRakeR99w8oVAcA1aT5RnNZ7zhMHb1xJunkapsigma",
+    ticker: "RAKEN",
+    name: "Raken Protocol",
+    emoji: "🌀",
+    imageUrl: null,
+    tagline: "Liquidity routing across every Solana DEX. By Raken Labs.",
+    creator: "rakenlabs",
+    kind: "max",
+    phase: "presale",
+    priceUsd: 0.0,
+    change24h: 0,
+    marketCapUsd: 0,
+    volumeUsd24h: 0,
+    holders: 1_842,
+    raisedSol: 712,
+    graduationSol: 1000,
+    chartSeries: [],
+    launchedAt: "2026-05-17T09:00:00Z",
+    socials: {
+      twitter: "https://twitter.com/rakenlabs",
+      website: "https://raken.so",
+    },
+  },
+  {
+    mint: "MaXxNeBuLA9w8oVAcA1aT5RnNZ7zhMHb1xJunkapsigma",
+    ticker: "NEBL",
+    name: "Nebula Networks",
+    emoji: "🌌",
+    imageUrl: null,
+    tagline: "Privacy-preserving compute. Pre-launch raise live now.",
+    creator: "nebulaorg",
+    kind: "max",
+    phase: "presale",
+    priceUsd: 0.0,
+    change24h: 0,
+    marketCapUsd: 0,
+    volumeUsd24h: 0,
+    holders: 2_410,
+    raisedSol: 924,
+    graduationSol: 1000,
+    chartSeries: [],
+    launchedAt: "2026-05-18T15:00:00Z",
+    socials: { twitter: "https://twitter.com/nebulanw" },
+  },
+  {
+    mint: "MaXxPyRiTe9w8oVAcA1aT5RnNZ7zhMHb1xJunkapsigma",
+    ticker: "PYR",
+    name: "Pyrite Finance",
+    emoji: "🔥",
+    imageUrl: null,
+    tagline: "On-chain perpetuals with zero slippage matching engine.",
+    creator: "pyritedev",
+    kind: "max",
+    phase: "presale",
+    priceUsd: 0.0,
+    change24h: 0,
+    marketCapUsd: 0,
+    volumeUsd24h: 0,
+    holders: 884,
+    raisedSol: 342,
+    graduationSol: 1000,
+    chartSeries: [],
+    launchedAt: "2026-05-18T20:00:00Z",
+    socials: {
+      twitter: "https://twitter.com/pyritefi",
+      telegram: "https://t.me/pyritefi",
+      website: "https://pyrite.fi",
+    },
+  },
+  {
+    mint: "MaXxHaLcYon9w8oVAcA1aT5RnNZ7zhMHb1xJunkapsigma",
+    ticker: "HALCY",
+    name: "Halcyon Protocol",
+    emoji: "🪶",
+    imageUrl: null,
+    tagline: "Decentralized identity primitives for the next-gen creator economy.",
+    creator: "halcyonteam",
+    kind: "max",
+    phase: "presale",
+    priceUsd: 0.0,
+    change24h: 0,
+    marketCapUsd: 0,
+    volumeUsd24h: 0,
+    holders: 1_204,
+    raisedSol: 188,
+    graduationSol: 1000,
+    chartSeries: [],
+    launchedAt: "2026-05-19T08:00:00Z",
+    socials: { website: "https://halcyon.dev" },
+  },
+];
+
+/** Convenience — live fair-launch tokens, sorted by 24h volume desc.
+ *  Powers the /dex page bubble map + cue card grid. */
+export function liveFairLaunches(): FakeSigmaLaunch[] {
+  return FAKE_SIGMA_LAUNCHES
+    .filter((l) => l.kind === "fair" && l.phase === "live")
+    .sort((a, b) => b.volumeUsd24h - a.volumeUsd24h);
+}
+
+/** Convenience — Pump.Max presales, sorted by raise progress desc.
+ *  Powers the /launchpad page's active-presale grid. */
+export function activePresales(): FakeSigmaLaunch[] {
+  return FAKE_SIGMA_LAUNCHES
+    .filter((l) => l.kind === "max" && l.phase === "presale")
+    .sort(
+      (a, b) =>
+        (b.raisedSol ?? 0) / b.graduationSol -
+        (a.raisedSol ?? 0) / a.graduationSol
+    );
+}
