@@ -63,6 +63,7 @@ import {
   SIGMA_PROGRAM_ID,
 } from "../src/lib/solana/programs";
 import { decodeMarketAccount } from "../src/lib/solana/useSigma";
+import { runAggregateSweep } from "../src/lib/launchpad/aggregateSweep";
 
 const prisma = new PrismaClient();
 
@@ -445,18 +446,30 @@ async function main() {
   );
   console.log(`[indexer] subscribed onLogs subId=${subId}`);
 
-  // Periodic full sweep — every 5 minutes, scan every Market PDA on
-  // chain and reconcile aggregates we might have drifted on. Stub
-  // for now (real implementation: getProgramAccounts +
-  // decodeMarketAccount loop + price/volume recompute). Wired up
-  // for runtime even though the body is empty so the deploy lifecycle
-  // includes the timer.
-  setInterval(
-    () => {
-      console.log("[indexer] periodic sweep tick (no-op placeholder).");
-    },
-    5 * 60_000
-  );
+  // Periodic full sweep — every 5 minutes:
+  //   1. Reconcile virtual reserves from on-chain Market accounts
+  //      (catches gaps from missed WS events).
+  //   2. Recompute lastPriceUsd / marketCapUsd from the bonding-
+  //      curve spot price + SOL/USD oracle.
+  //   3. Recompute volume24hUsd as a rolling-window aggregate over
+  //      TokenTrade rows.
+  //   4. Recompute change24hPct vs the oldest trade in the window.
+  // Errors in one launch don't abort the whole pass — see
+  // aggregateSweep.ts for the per-launch try/catch.
+  async function sweepTick() {
+    try {
+      const stats = await runAggregateSweep(prisma, connection);
+      console.log(
+        `[indexer] sweep done: scanned=${stats.launchesScanned} updated=${stats.launchesUpdated} errors=${stats.errors} solUsd=${stats.solUsd ?? "n/a"}`
+      );
+    } catch (e) {
+      console.error("[indexer] sweep failed:", e);
+    }
+  }
+  // Run once on startup so a fresh deploy hydrates the aggregates
+  // without waiting 5 minutes.
+  void sweepTick();
+  setInterval(sweepTick, 5 * 60_000);
 
   // Never resolve — keep the process alive until killed.
   await new Promise(() => {});
