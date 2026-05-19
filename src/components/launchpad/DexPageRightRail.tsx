@@ -29,6 +29,7 @@ import {
   Globe2,
   Loader2,
   Send,
+  Star,
   Twitter,
   Users,
   Wallet,
@@ -36,6 +37,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { NoWalletError, TxError, useSigma } from "@/lib/solana/useSigma";
+import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
 import { useTokenChart } from "@/lib/launchpad/useTokenChart";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
@@ -104,6 +106,11 @@ function PinnedTokenSection({
   onClearSelection: () => void;
 }) {
   const up = token.change24h >= 0;
+  // Favorites — same hook the table uses, so the star here and the
+  // star on the table row stay in lockstep via the SYNC_EVENT
+  // broadcast.
+  const favorites = useLocalFavorites();
+  const starred = favorites.has(token.mint);
   // Live chart data from /api/launchpad/[mint]/chart, polling every
   // 30s. Falls back to the procedural `token.chartSeries` from the
   // card data when the live series hasn't arrived yet (first paint,
@@ -167,15 +174,38 @@ function PinnedTokenSection({
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={onClearSelection}
-          aria-label="Unpin token"
-          title="Unpin"
-          className="h-7 w-7 rounded-full inline-flex items-center justify-center bg-white/5 border border-white/15 text-ink-200 hover:bg-white/10 hover:text-white transition shrink-0"
-        >
-          <X size={14} />
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          {/* Star — toggles the token in/out of the favorites set.
+              Same hook backs the table-row star so the two stay in
+              sync without prop-drilling. */}
+          <button
+            type="button"
+            onClick={() => favorites.toggle(token.mint)}
+            aria-label={
+              starred
+                ? `Remove ${token.ticker} from favorites`
+                : `Add ${token.ticker} to favorites`
+            }
+            title={starred ? "Unfavorite" : "Favorite"}
+            className={cn(
+              "h-7 w-7 rounded-full inline-flex items-center justify-center border transition",
+              starred
+                ? "bg-yellow-500/15 border-yellow-400/55 text-yellow-300 hover:bg-yellow-500/25"
+                : "bg-white/5 border-white/15 text-ink-200 hover:bg-white/10 hover:text-white"
+            )}
+          >
+            <Star size={13} fill={starred ? "currentColor" : "none"} strokeWidth={1.8} />
+          </button>
+          <button
+            type="button"
+            onClick={onClearSelection}
+            aria-label="Unpin token"
+            title="Unpin"
+            className="h-7 w-7 rounded-full inline-flex items-center justify-center bg-white/5 border border-white/15 text-ink-200 hover:bg-white/10 hover:text-white transition"
+          >
+            <X size={14} />
+          </button>
+        </div>
       </div>
 
       {/* Big price readout + 24h change. */}

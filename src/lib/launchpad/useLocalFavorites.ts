@@ -1,0 +1,132 @@
+"use client";
+
+// useLocalFavorites — localStorage-backed favorites for the DEX
+// token table. Keyed by mint pubkey so favorites survive renames
+// (ticker / name can change, mint cannot).
+//
+// Why localStorage vs Prisma:
+//   • Zero backend cost — no API route, no DB migration.
+//   • Instant feedback — toggle persists synchronously, no
+//     in-flight spinner state to manage.
+//   • Trade-off: doesn't sync across devices. Trivially upgradeable
+//     to a Prisma `UserFavoriteMint` table later — the hook's
+//     public API (`toggle`, `has`, `mints`) stays identical and
+//     the swap is contained.
+//
+// Storage key: "sigma:dex-favorites". Value: JSON array of mint
+// strings. Bounded at 500 entries (way past any user's real list)
+// to keep the localStorage budget sane.
+
+import { useCallback, useEffect, useState } from "react";
+
+const STORAGE_KEY = "sigma:dex-favorites";
+const MAX_FAVORITES = 500;
+
+// One-time event the hook fires via window.dispatchEvent so multiple
+// mounts of the hook in the same tab stay in sync (e.g. the table
+// row's star toggle should also flip the right-rail header's star).
+// Cross-tab sync is handled separately via the native "storage"
+// event listener.
+const SYNC_EVENT = "sigma:dex-favorites:sync";
+
+function readStorage(): Set<string> {
+  if (typeof window === "undefined") return new Set();
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    // Defensive: enforce string + length cap on read so a tampered
+    // localStorage value can't blow up memory.
+    return new Set(
+      parsed
+        .filter((x): x is string => typeof x === "string")
+        .slice(0, MAX_FAVORITES)
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+function writeStorage(set: Set<string>): void {
+  if (typeof window === "undefined") return;
+  try {
+    const arr = [...set].slice(0, MAX_FAVORITES);
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(arr));
+    // Fire the in-tab sync event AFTER the write so listeners read
+    // the fresh value.
+    window.dispatchEvent(new CustomEvent(SYNC_EVENT));
+  } catch {
+    /* ignore quota / private-mode errors — the UI degrades to
+       "favorites don't persist" rather than crashing */
+  }
+}
+
+export interface FavoritesApi {
+  /** Set of mint addresses the user has favorited. */
+  mints: Set<string>;
+  /** Convenience — true if `mint` is in the set. */
+  has: (mint: string) => boolean;
+  /** Toggle a mint in/out of the set. Returns the new state
+   *  (true if now favorited). */
+  toggle: (mint: string) => boolean;
+  /** Remove every favorite. Used by the "Clear favorites" affordance
+   *  in the table header. */
+  clear: () => void;
+}
+
+export function useLocalFavorites(): FavoritesApi {
+  // Lazy initializer so we don't read storage on SSR.
+  const [mints, setMints] = useState<Set<string>>(() => readStorage());
+
+  // Cross-tab + in-tab sync. The storage event fires on OTHER tabs;
+  // the custom SYNC_EVENT fires on THIS tab. Together they keep
+  // every mounted hook reading the same source of truth.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    function refresh() {
+      setMints(readStorage());
+    }
+    window.addEventListener("storage", refresh);
+    window.addEventListener(SYNC_EVENT, refresh);
+    return () => {
+      window.removeEventListener("storage", refresh);
+      window.removeEventListener(SYNC_EVENT, refresh);
+    };
+  }, []);
+
+  const has = useCallback(
+    (mint: string) => mints.has(mint),
+    [mints]
+  );
+
+  const toggle = useCallback(
+    (mint: string) => {
+      let added = false;
+      setMints((prev) => {
+        const next = new Set(prev);
+        if (next.has(mint)) {
+          next.delete(mint);
+          added = false;
+        } else {
+          next.add(mint);
+          added = true;
+        }
+        writeStorage(next);
+        return next;
+      });
+      return added;
+    },
+    []
+  );
+
+  const clear = useCallback(() => {
+    setMints(() => {
+      const empty = new Set<string>();
+      writeStorage(empty);
+      return empty;
+    });
+  }, []);
+
+  return { mints, has, toggle, clear };
+}
