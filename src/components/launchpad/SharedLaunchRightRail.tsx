@@ -1,45 +1,47 @@
 "use client";
 
-// SharedLaunchRightRail — right-rail content shared between
-// /launchpad (fair launches) and /presale (Sigma Presales). Both
-// surfaces show the same "selected token detail + action panel +
-// how-it-works" rail when something is pinned, and the same
-// onboarding plate when nothing is.
+// SharedLaunchRightRail — right-rail content for /launchpad's
+// Live + Presale tabs. Two modes:
 //
-// Two modes:
-//   • DETAIL — when `selectedLaunch` is non-null, renders
-//     PinnedLaunchSection (emoji + name + price/curve-fill +
-//     socials), ActionPanel (Contribute/Buy SOL input), and a
-//     HowItWorks 4-step explainer.
+//   • DETAIL — when `selectedLaunch` is non-null, stack:
+//       1. PinnedLaunchSection — emoji + name + ticker + price/
+//          curve-fill, plus an Expand (Maximize2) button + Unpin.
+//       2. LaunchMiniChart — sigma-green area chart fed by
+//          useTokenChart. Click expands into LaunchDetailModal.
+//       3. LaunchActionPanel — Contribute (presale) or Buy
+//          (live) SOL input with quick picks + tx submit.
+//       4. MarketChatNewsPanel — live chat + news toggle, fed
+//          via launchToPredictionShape so each token gets a
+//          deterministic chat thread keyed by mint.
 //   • DEFAULT — when no launch is pinned, renders DefaultContent
 //     (Fair Launch vs Sigma Presale comparison plate + HowItWorks).
 //
-// `context` is a subtle copy switch: when set to "presale" we tweak
-// the DEFAULT-mode headline so it reads as the presale page's own
-// content, not a generic launchpad pitch. The DETAIL mode is
-// fully data-driven so it doesn't need a context-aware fork.
+// LaunchDetailModal opens from the Expand button + the mini-chart
+// click. Same chrome the LaunchCreateModal + ExpandedMarketModal
+// use (DesktopLiveRoomModal pattern). Shows a bigger chart +
+// roomier action panel + chat in a centered modal frame.
 //
-// Extracted from LaunchpadPageLayout when /presale became its own
-// dedicated page. Both pages import this; no fork.
+// `context` is a subtle copy switch for the DEFAULT mode only —
+// "launchpad" vs "presale" flips the headline so the rail reads
+// as the active tab's own content. DETAIL is fully data-driven.
 
-import { useEffect, useState } from "react";
-import { PublicKey } from "@solana/web3.js";
+import { useState } from "react";
 import {
-  Check,
   Coins,
   Flame,
   Globe2,
-  Loader2,
+  Maximize2,
   Send,
   Twitter,
   Users,
-  Wallet,
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { NoWalletError, TxError, useSigma } from "@/lib/solana/useSigma";
 import { MarketChatNewsPanel } from "@/components/prediction-markets/MarketChatNewsPanel";
 import { launchToPredictionShape } from "@/lib/launchpad/launchToPredictionShape";
+import { LaunchActionPanel } from "./LaunchActionPanel";
+import { LaunchDetailModal } from "./LaunchDetailModal";
+import { LaunchMiniChart } from "./LaunchMiniChart";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
 export type SharedLaunchRailContext = "launchpad" | "presale";
@@ -57,6 +59,12 @@ export function SharedLaunchRightRail({
   onClearSelection,
   context = "launchpad",
 }: SharedLaunchRightRailProps) {
+  // Expand-modal state — owned here so the rail's Maximize2 button
+  // can pop the LaunchDetailModal over the page chrome. Modal
+  // shows a bigger version of everything (chart + action panel +
+  // chat) in the canonical DesktopLiveRoomModal frame.
+  const [detailOpen, setDetailOpen] = useState(false);
+
   if (selectedLaunch) {
     // Adapter — synthesize a LivePredictionCardData from the
     // selected launch so we can drop the prediction-markets'
@@ -65,25 +73,52 @@ export function SharedLaunchRightRail({
     // RNG hashes off id, which we set to the mint).
     const chatMarket = launchToPredictionShape(selectedLaunch);
     return (
-      <div className="h-full flex flex-col gap-3">
-        <div className="shrink-0 rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm overflow-hidden">
-          <PinnedLaunchSection
-            launch={selectedLaunch}
-            onClearSelection={onClearSelection}
-          />
+      <>
+        <div className="h-full flex flex-col gap-3">
+          <div className="shrink-0 rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm overflow-hidden">
+            <PinnedLaunchSection
+              launch={selectedLaunch}
+              onClearSelection={onClearSelection}
+              onExpand={() => setDetailOpen(true)}
+            />
+          </div>
+          {/* MINI CHART — sits directly under the token header so
+              users see price action immediately on selection,
+              before they decide to expand or trade. Click to
+              expand into the detail modal. Same sigma-green
+              treatment as the cue card sparklines. */}
+          <div className="shrink-0">
+            <LaunchMiniChart
+              mint={selectedLaunch.mint}
+              height={90}
+              onExpand={() => setDetailOpen(true)}
+            />
+          </div>
+          <div className="shrink-0">
+            <LaunchActionPanel launch={selectedLaunch} />
+          </div>
+          {/* SOCIAL PANEL — same MarketChatNewsPanel the
+              predictions page uses, fed via the
+              launchToPredictionShape adapter so each token has
+              its own chat thread + engagement row. flex-1
+              absorbs the remaining vertical space; with the
+              chart added above this naturally shrinks the chat
+              region (~90px less vertical), keeping the rail
+              from getting too long. */}
+          <div className="flex-1 min-h-0 rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm overflow-hidden flex flex-col">
+            <MarketChatNewsPanel market={chatMarket} />
+          </div>
         </div>
-        <div className="shrink-0 rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm overflow-hidden">
-          <ActionPanel launch={selectedLaunch} />
-        </div>
-        {/* SOCIAL PANEL — same MarketChatNewsPanel the predictions
-            page uses, fed via the launchToPredictionShape adapter
-            so each token has its own chat thread + engagement
-            row. flex-1 absorbs the remaining vertical space the
-            same way predictions' chat panel does. */}
-        <div className="flex-1 min-h-0 rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm overflow-hidden flex flex-col">
-          <MarketChatNewsPanel market={chatMarket} />
-        </div>
-      </div>
+        {/* Detail modal — portaled via fixed positioning so it
+            escapes the rail's narrow column and centers over the
+            page. Same chrome the LaunchCreateModal +
+            ExpandedMarketModal use. */}
+        <LaunchDetailModal
+          open={detailOpen}
+          onClose={() => setDetailOpen(false)}
+          launch={selectedLaunch}
+        />
+      </>
     );
   }
   return (
@@ -100,9 +135,15 @@ export function SharedLaunchRightRail({
 function PinnedLaunchSection({
   launch,
   onClearSelection,
+  onExpand,
 }: {
   launch: FakeSigmaLaunch;
   onClearSelection: () => void;
+  /** Opens the LaunchDetailModal. Rendered as a Maximize2 chip
+   *  next to the Unpin button — same affordance shape the
+   *  predictions right rail uses (just exposed top-level here
+   *  rather than buried in an actions dropdown). */
+  onExpand?: () => void;
 }) {
   const isPresale = launch.kind === "max" && launch.phase === "presale";
   const up = launch.change24h >= 0;
@@ -137,14 +178,32 @@ function PinnedLaunchSection({
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={onClearSelection}
-          aria-label="Unpin"
-          className="h-7 w-7 rounded-full inline-flex items-center justify-center bg-white/5 border border-white/15 text-ink-200 hover:bg-white/10 hover:text-white transition shrink-0"
-        >
-          <X size={14} />
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          {/* Expand — opens the LaunchDetailModal with a bigger
+              chart + action panel + chat. Same Maximize2 icon
+              the predictions right rail uses for its expand
+              affordance, just promoted to top-level here so it's
+              one click away. */}
+          {onExpand && (
+            <button
+              type="button"
+              onClick={onExpand}
+              aria-label="Expand launch detail"
+              title="Expand"
+              className="h-7 w-7 rounded-full inline-flex items-center justify-center bg-white/5 border border-white/15 text-ink-200 hover:bg-white/10 hover:text-white transition"
+            >
+              <Maximize2 size={13} />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClearSelection}
+            aria-label="Unpin"
+            className="h-7 w-7 rounded-full inline-flex items-center justify-center bg-white/5 border border-white/15 text-ink-200 hover:bg-white/10 hover:text-white transition"
+          >
+            <X size={14} />
+          </button>
+        </div>
       </div>
 
       {/* Two presentations of the financial summary. Presale → curve
@@ -273,166 +332,6 @@ function SocialPill({
       {icon}
       {label}
     </a>
-  );
-}
-
-/* ── ACTION PANEL — Contribute (presale) or Swap (live) ──────── */
-
-function ActionPanel({ launch }: { launch: FakeSigmaLaunch }) {
-  const sigma = useSigma();
-  const isPresale = launch.kind === "max" && launch.phase === "presale";
-  const [amount, setAmount] = useState("");
-  const numeric = Number(amount);
-  const valid = amount !== "" && Number.isFinite(numeric) && numeric > 0;
-
-  const [submitting, setSubmitting] = useState(false);
-  const [success, setSuccess] = useState<{ signature: string } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    setSuccess(null);
-    setError(null);
-  }, [launch.mint]);
-
-  async function handleSubmit() {
-    if (!valid) return;
-    if (!sigma.configured) {
-      setError(
-        `Launchpad not configured in this environment. Set ${sigma.missingEnvKeys.join(
-          ", "
-        )} in .env, then restart.`
-      );
-      return;
-    }
-    if (!sigma.ready) {
-      try {
-        await sigma.connect();
-      } catch (e) {
-        setError(
-          e instanceof Error
-            ? `Wallet connect failed: ${e.message}`
-            : "Wallet connect failed."
-        );
-      }
-      return;
-    }
-    setSubmitting(true);
-    setError(null);
-    setSuccess(null);
-    try {
-      const mintPubkey = new PublicKey(launch.mint);
-      // Presale "Contribute" and live "Buy" both call the same
-      // on-chain `buy` ix — the program disambiguates internally
-      // by inspecting `launch_type` on the Market account.
-      const result = await sigma.buy(mintPubkey, numeric);
-      setSuccess({ signature: result.signature });
-      setAmount("");
-    } catch (e) {
-      if (e instanceof NoWalletError) {
-        setError("Wallet not ready. Reconnect and try again.");
-      } else if (e instanceof TxError) {
-        setError(`${e.code}: ${e.message}`);
-      } else {
-        setError(e instanceof Error ? e.message : "Submit failed.");
-      }
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  return (
-    <div className="p-3.5 space-y-2.5">
-      <div className="flex items-center justify-between">
-        <h3 className="text-[10px] uppercase font-extrabold tracking-wider text-white/85">
-          {isPresale ? "Contribute SOL" : `Buy ${launch.ticker}`}
-        </h3>
-        {isPresale && (
-          <span className="text-[9px] text-green-300 font-bold uppercase tracking-wider">
-            Presale
-          </span>
-        )}
-      </div>
-      <div className="rounded-xl bg-ink-950 border border-ink-700 p-2.5 flex items-center justify-between gap-2 focus-within:border-green-400/55 transition-colors">
-        <input
-          inputMode="decimal"
-          value={amount}
-          onChange={(e) => setAmount(e.target.value)}
-          placeholder="0.0"
-          className="w-full bg-transparent text-[18px] font-extrabold tabular-nums text-white focus:outline-none placeholder:text-ink-600"
-        />
-        <span className="inline-flex items-center gap-1.5 shrink-0 px-2 h-7 rounded-full bg-ink-900 border border-white/10 text-[11px] font-bold text-white">
-          <span className="text-[13px] leading-none">◎</span>
-          SOL
-        </span>
-      </div>
-      <div className="flex items-center gap-1.5">
-        {(isPresale ? [0.5, 1, 5, 10] : [0.1, 0.5, 1, 2]).map((amt) => (
-          <button
-            key={amt}
-            type="button"
-            onClick={() => setAmount(String(amt))}
-            className="flex-1 h-7 rounded-md bg-white/5 border border-white/10 text-[10px] font-extrabold tabular-nums text-ink-200 hover:bg-white/10 hover:text-white hover:border-white/25 transition"
-          >
-            {amt}
-          </button>
-        ))}
-      </div>
-      {error && (
-        <div className="rounded-lg border border-rose-400/45 bg-rose-500/10 px-2.5 py-1.5 text-[10px] text-rose-200 font-bold">
-          {error}
-        </div>
-      )}
-      {success && (
-        <div className="rounded-lg border border-green-400/55 bg-green-500/15 px-2.5 py-1.5 text-[10px] text-green-200 font-bold space-y-0.5">
-          <div className="inline-flex items-center gap-1.5">
-            <Check size={11} />
-            {isPresale ? "Contribution confirmed" : `Bought ${launch.ticker}`}
-          </div>
-          <div className="font-mono text-green-100/90 break-all">
-            tx: {success.signature.slice(0, 24)}…
-          </div>
-        </div>
-      )}
-      <button
-        type="button"
-        onClick={handleSubmit}
-        disabled={!valid || submitting || !sigma.configured}
-        className={cn(
-          "w-full h-10 rounded-xl text-[12px] font-extrabold uppercase tracking-wider transition-all duration-150 active:scale-[0.97] inline-flex items-center justify-center gap-1.5",
-          submitting
-            ? "bg-ink-800 text-ink-500 cursor-not-allowed"
-            : !sigma.configured
-              ? "bg-amber-500/15 border border-amber-400/55 text-amber-200 cursor-not-allowed"
-              : !valid
-                ? "bg-ink-800 text-ink-500 cursor-not-allowed"
-                : !sigma.ready
-                  ? "bg-blue-500 hover:bg-blue-400 text-white hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(59,130,246,0.55)]"
-                  : "bg-green-500 hover:bg-green-400 text-black hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(74,222,128,0.55)]"
-        )}
-      >
-        {submitting ? (
-          <>
-            <Loader2 size={12} className="animate-spin" />
-            Sending tx…
-          </>
-        ) : !sigma.configured ? (
-          "Launchpad not configured"
-        ) : !sigma.ready ? (
-          <>
-            <Wallet size={12} />
-            Connect Sigma wallet
-          </>
-        ) : isPresale ? (
-          "Contribute"
-        ) : (
-          `Buy ${launch.ticker}`
-        )}
-      </button>
-      <p className="text-[10px] text-ink-500 text-center leading-snug">
-        {!sigma.configured
-          ? `Missing env: ${sigma.missingEnvKeys.join(", ")}.`
-          : "Signs through your Sigma wallet — the bonding-curve quote is applied at fill time, no separate confirmation."}
-      </p>
-    </div>
   );
 }
 
