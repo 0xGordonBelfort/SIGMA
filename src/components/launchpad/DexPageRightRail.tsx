@@ -36,6 +36,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { NoWalletError, TxError, useSigma } from "@/lib/solana/useSigma";
+import { useTokenChart } from "@/lib/launchpad/useTokenChart";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
 export interface DexPageRightRailProps {
@@ -103,11 +104,25 @@ function PinnedTokenSection({
   onClearSelection: () => void;
 }) {
   const up = token.change24h >= 0;
+  // Live chart data from /api/launchpad/[mint]/chart, polling every
+  // 30s. Falls back to the procedural `token.chartSeries` from the
+  // card data when the live series hasn't arrived yet (first paint,
+  // network error, or no trades on this token yet).
+  const live = useTokenChart({
+    mint: token.mint,
+    range: "24h",
+    points: 64,
+  });
   const sparkline = useMemo(() => {
-    if (!token.chartSeries || token.chartSeries.length < 2) return null;
+    const pts =
+      live.priceSeries.length >= 2
+        ? live.priceSeries
+        : token.chartSeries && token.chartSeries.length >= 2
+          ? token.chartSeries
+          : null;
+    if (!pts) return null;
     const w = 300;
     const h = 80;
-    const pts = token.chartSeries;
     const min = Math.min(...pts);
     const max = Math.max(...pts);
     const range = Math.max(0.0001, max - min);
@@ -122,7 +137,7 @@ function PinnedTokenSection({
       .join(" ");
     const area = `${line} L ${w} ${h} L 0 ${h} Z`;
     return { line, area, w, h };
-  }, [token.chartSeries]);
+  }, [live.priceSeries, token.chartSeries]);
 
   return (
     <div className="p-4 space-y-3">
