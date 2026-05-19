@@ -32,6 +32,8 @@ import { useMemo } from "react";
 import { Flame, Star, TrendingDown, TrendingUp, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
+import { resolveDiamondReward } from "@/components/prediction-markets/LivePredictionCard";
+import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
 interface LaunchCueCardProps {
@@ -219,6 +221,29 @@ export function LaunchCueCard({
             {launch.change24h.toFixed(1)}%
           </span>
         )}
+      </div>
+
+      {/* Diamond reward chip — sits in its own row directly below
+          the ticker + status chip cluster. Same chip family the
+          prediction cards use (dark glass backing + green ring +
+          green-glow text-shadow on the number). Uses the shared
+          resolveDiamondReward function from LivePredictionCard so
+          the launchpad surface follows the same reward math as
+          predictions. Seeds off the mint pubkey for deterministic
+          per-token reward values until the admin panel surface
+          for per-launch reward overrides ships. */}
+      <div className="absolute top-12 left-0 right-0 flex justify-center pointer-events-none">
+        <span
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/55 backdrop-blur-md border border-green-400/45 text-green-300 tabular-nums"
+          style={{ textShadow: "0 0 4px rgba(74,222,128,0.55)" }}
+          title={`Earn ${resolveDiamondReward(launch.mint)} diamonds for trading ${launch.ticker}`}
+          aria-label={`Diamond reward: +${resolveDiamondReward(launch.mint)}`}
+        >
+          <DiamondGlyph size={10} className="text-green-300 shrink-0" />
+          <span className="text-[10px] font-extrabold leading-none">
+            +{resolveDiamondReward(launch.mint)}
+          </span>
+        </span>
       </div>
 
       {/* Mid-card sparkline — live/graduated only. Same green

@@ -239,17 +239,18 @@ function PageChrome({
               : "Fair launches · no creation fee · trade on /dex post-grad"}
           </p>
         </div>
-        {/* Create chip — Rocket on Fair Launch, Flame on Presale.
-            Same prominent green pill chrome on both so the affordance
-            stays recognizable across tab switches. The icon + label
-            swap signals which kind will be created when clicked. */}
+        {/* Create chip — universal "Create" label across both tabs.
+            The icon swaps (Rocket on Launch tab, Flame on Presale
+            tab) so users see which kind they're about to create,
+            but the verb stays consistent so the affordance is
+            unambiguous regardless of active tab. */}
         <button
           type="button"
           onClick={onCreate}
           aria-label={
-            isPresale ? "Start a Sigma Presale" : "Launch a new token"
+            isPresale ? "Create a Sigma Presale" : "Create a new launch"
           }
-          title={isPresale ? "Start a presale" : "Launch a token"}
+          title={isPresale ? "Create a presale" : "Create a launch"}
           className="shrink-0 h-9 px-3 rounded-full inline-flex items-center gap-1.5 text-[11px] uppercase font-extrabold tracking-wider bg-green-500/20 border border-green-400/70 text-green-100 hover:bg-green-500/30 hover:border-green-400 hover:text-white transition"
           style={{
             boxShadow:
@@ -258,9 +259,7 @@ function PageChrome({
           }}
         >
           {isPresale ? <Flame size={14} /> : <Rocket size={14} />}
-          <span className="hidden sm:inline">
-            {isPresale ? "Presale" : "Launch"}
-          </span>
+          <span className="hidden sm:inline">Create</span>
         </button>
       </div>
 
@@ -304,7 +303,7 @@ function PageChrome({
       >
         <ModeTab
           id="fair"
-          label="Fair Launch"
+          label="Launch"
           icon={<Coins size={13} />}
           count={fairCount}
           active={activeTab === "fair"}

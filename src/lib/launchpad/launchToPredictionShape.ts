@@ -1,0 +1,100 @@
+// launchToPredictionShape — adapter that converts a FakeSigmaLaunch
+// into the LivePredictionCardData shape so we can reuse the
+// MarketChatNewsPanel (and any future prediction-market-shaped
+// social components) on the launchpad page without forking.
+//
+// Why an adapter vs duplicating the chat panel:
+//   • The chat panel is 700+ lines of carefully-tuned UX (PFP
+//     monograms, @-mentions, likes, reposts, threaded replies,
+//     auto-scroll, soft simulator). Duplicating it would mean
+//     every future improvement has to land in two places.
+//   • The chat panel only reads 5 fields off `market`:
+//     `id`, `category`, `displayNumber`, `heartCount`,
+//     `recentActivity`. All are trivially synthesizable from a
+//     FakeSigmaLaunch.
+//   • The chat is keyed by `market.id` for its seed RNG — passing
+//     the launch's `mint` here means each token has its own
+//     deterministic chat thread, keyed independently from any
+//     prediction market that shared the same id by accident.
+//
+// Synthesized fields:
+//   • category = "CRYPTO" — drives the chat seed pool ("loading
+//     up at this level", "TA is screaming bullish", etc.) which
+//     reads naturally for token launches.
+//   • heartCount = launch.holders — the holder count is the
+//     closest existing "engagement" signal we have. When real
+//     hearts ship for launches they replace this seed.
+//   • recentActivity = [] — the panel interleaves recent bets
+//     into the chat. We don't have trade activity in scope here;
+//     when the indexer surfaces it via /api/launchpad/[mint]/chart
+//     or similar we can synthesize a few entries.
+//
+// Mint pubkeys are 32-44 chars of base58, which is a fine seed
+// for the chat panel's `for i in id` hash. Same determinism
+// guarantee predictions get.
+
+import type { LivePredictionCardData } from "@/components/prediction-markets/LivePredictionCard";
+import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
+
+/** Build a synthetic LivePredictionCardData from a FakeSigmaLaunch
+ *  so the launchpad's right rail can render the same
+ *  MarketChatNewsPanel the predictions page uses. */
+export function launchToPredictionShape(
+  launch: FakeSigmaLaunch
+): LivePredictionCardData {
+  // Match the prediction card's `slug` shape (URL-safe) so any
+  // downstream link generation doesn't choke. Prefix with `t-` to
+  // namespace token chats vs market chats in case the chat panel
+  // ever shares state across surfaces.
+  const slug = `t-${launch.ticker.toLowerCase()}-${launch.mint.slice(0, 8)}`;
+
+  return {
+    id: launch.mint,
+    slug,
+    // The chat panel renders `question` only as the modal title in
+    // some surfaces; in the right rail it's unused. Set to a
+    // sensible default so any sibling component that does read it
+    // sees the token's name.
+    question: launch.name,
+    imageUrl: launch.imageUrl,
+    // CRYPTO category steers the seed pool toward token-shaped
+    // chat lines ("whales accumulating on chain", "loading up at
+    // this level"). Better than GENERAL which has bland fallbacks.
+    category: "CRYPTO",
+    // No backend-set display number for launches; the chat panel's
+    // resolveDisplayNumber falls back to a deterministic short
+    // hash of `id`, which works fine for tokens.
+    displayNumber: null,
+    // No admin-configured override yet; the chat panel falls back
+    // to resolveDiamondReward(id) which we ALSO call directly on
+    // the cue card. Same number both places.
+    diamondReward: null,
+    // Holder count is the closest "engagement" proxy we have. The
+    // chat panel reads this for the footer chip below the message
+    // list; real heart counts will replace it when the engagement
+    // pipeline ships for token mints.
+    heartCount: launch.holders,
+    replyCount: 0,
+    repostCount: 0,
+    bookmarkCount: 0,
+    shareCount: 0,
+    marketType: "BINARY",
+    // closesAt is unused by the chat panel directly but the
+    // LivePulseDot child reads it. Tokens don't "close" — they
+    // graduate or just keep trading — so we set a far-future
+    // timestamp so the pulse stays lit. Drops away once we plumb
+    // a real "is trading" signal through.
+    closesAt: new Date(Date.now() + 365 * 86_400_000).toISOString(),
+    // Volume in USDC — the chat panel's footer surface doesn't
+    // read this, but other prediction-shaped consumers might.
+    // Pass the launch's volume figure through.
+    volumeUsdc: String(launch.volumeUsd24h ?? 0),
+    liquidityUsdc: null,
+    outcomes: [],
+    topTraders: [],
+    // No bet/trade activity interleaved into chat for this slice
+    // — the indexer's trade feed will eventually populate this.
+    recentActivity: [],
+    chartSeries: [],
+  };
+}

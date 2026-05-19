@@ -38,6 +38,8 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { NoWalletError, TxError, useSigma } from "@/lib/solana/useSigma";
+import { MarketChatNewsPanel } from "@/components/prediction-markets/MarketChatNewsPanel";
+import { launchToPredictionShape } from "@/lib/launchpad/launchToPredictionShape";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
 export type SharedLaunchRailContext = "launchpad" | "presale";
@@ -56,6 +58,12 @@ export function SharedLaunchRightRail({
   context = "launchpad",
 }: SharedLaunchRightRailProps) {
   if (selectedLaunch) {
+    // Adapter — synthesize a LivePredictionCardData from the
+    // selected launch so we can drop the prediction-markets'
+    // MarketChatNewsPanel in unchanged. Each token gets its own
+    // deterministic chat thread keyed by mint (the panel's seed
+    // RNG hashes off id, which we set to the mint).
+    const chatMarket = launchToPredictionShape(selectedLaunch);
     return (
       <div className="h-full flex flex-col gap-3">
         <div className="shrink-0 rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm overflow-hidden">
@@ -67,8 +75,13 @@ export function SharedLaunchRightRail({
         <div className="shrink-0 rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm overflow-hidden">
           <ActionPanel launch={selectedLaunch} />
         </div>
-        <div className="flex-1 min-h-0 rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm">
-          <HowItWorks />
+        {/* SOCIAL PANEL — same MarketChatNewsPanel the predictions
+            page uses, fed via the launchToPredictionShape adapter
+            so each token has its own chat thread + engagement
+            row. flex-1 absorbs the remaining vertical space the
+            same way predictions' chat panel does. */}
+        <div className="flex-1 min-h-0 rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm overflow-hidden flex flex-col">
+          <MarketChatNewsPanel market={chatMarket} />
         </div>
       </div>
     );
