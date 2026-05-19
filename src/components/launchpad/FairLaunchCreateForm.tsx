@@ -46,6 +46,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useSigma } from "@/lib/solana/useSigma";
+import { LaunchPreview } from "./LaunchPreview";
 import {
   describeStep,
   PipelineError,
@@ -268,11 +269,18 @@ export function FairLaunchCreateForm({ onSubmit }: FairLaunchCreateFormProps) {
   }
 
   return (
-    <form
-      onSubmit={handleSubmit}
-      className="rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm overflow-hidden"
-    >
-      <header className="px-4 pt-3.5 pb-2 border-b border-ink-700/70">
+    // Two-column layout on lg+ — form on the left, LaunchPreview on
+    // the right. Mirrors Pump.fun's "Create new coin" reference
+    // (image 1) where the right column shows "A preview of how the
+    // coin will look like." We render the preview live as the user
+    // types so they see the launched card materialize in real-time.
+    // Stacks vertically below lg so mobile still works.
+    <div className="lg:grid lg:grid-cols-[1fr,300px] lg:gap-3 lg:items-start">
+      <form
+        onSubmit={handleSubmit}
+        className="rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm overflow-hidden"
+      >
+        <header className="px-4 pt-3.5 pb-2 border-b border-ink-700/70">
         <div className="flex items-center gap-2">
           <span
             className="inline-flex items-center justify-center h-7 w-7 rounded-full bg-green-500/15 border border-green-400/40 shrink-0"
@@ -578,6 +586,19 @@ export function FairLaunchCreateForm({ onSubmit }: FairLaunchCreateFormProps) {
         </p>
       </div>
     </form>
+      {/* Live preview side panel — lg+ only. Sticky inside the
+          two-column grid so it stays in view as the user scrolls
+          the form fields. */}
+      <aside className="hidden lg:block lg:sticky lg:top-32 mt-3 lg:mt-0">
+        <LaunchPreview
+          name={name}
+          ticker={ticker}
+          tagline={tagline}
+          imageDataUrl={imageDataUrl}
+          kind="FAIR_LAUNCH"
+        />
+      </aside>
+    </div>
   );
 }
 

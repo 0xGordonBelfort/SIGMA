@@ -56,8 +56,10 @@ import {
   FairLaunchCreateForm,
   type FairLaunchSubmitPayload,
 } from "./FairLaunchCreateForm";
+import { FeaturedLaunchScroller } from "./FeaturedLaunchScroller";
 import { LaunchTokenCard } from "./LaunchTokenCard";
 import { PresaleCueCard } from "./PresaleCueCard";
+import { TrendingLaunchHero } from "./TrendingLaunchHero";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
 interface LaunchpadPageLayoutProps {
@@ -110,20 +112,52 @@ export function LaunchpadPageLayout({
   // LaunchTokenCard already visually disambiguates the row at the
   // tile level. Trading-surface filters (volume, gainers, etc.)
   // live on /dex.
-  const filteredLaunches = useMemo(() => {
-    const merged = [...presales, ...fairLaunches].sort(
-      (a, b) =>
-        new Date(b.launchedAt).getTime() - new Date(a.launchedAt).getTime()
+  const allLaunchesSorted = useMemo(
+    () =>
+      [...presales, ...fairLaunches].sort(
+        (a, b) =>
+          new Date(b.launchedAt).getTime() -
+          new Date(a.launchedAt).getTime()
+      ),
+    [fairLaunches, presales]
+  );
+
+  // Featured strip — top 7 live fair launches by market cap. Mirrors
+  // Pump.fun's "Charity coins" row that surfaces high-prominence
+  // tokens above the trending hero. We curate by market cap since
+  // we don't have an editorial "featured" flag yet; once that lands
+  // it slots in here.
+  const featuredTokens = useMemo(
+    () =>
+      [...fairLaunches]
+        .sort((a, b) => b.marketCapUsd - a.marketCapUsd)
+        .slice(0, 7),
+    [fairLaunches]
+  );
+
+  // Trending hero — top 5 by 24h volume across both kinds. Presales
+  // sort to the bottom naturally because they have 0 volume; if
+  // there are fewer than 5 live tokens we top up with presales so
+  // the hero strip never looks half-empty in dev.
+  const trendingHero = useMemo(() => {
+    const byVolume = [...fairLaunches].sort(
+      (a, b) => b.volumeUsd24h - a.volumeUsd24h
     );
+    const live = byVolume.slice(0, 5);
+    if (live.length >= 5) return live;
+    return [...live, ...presales.slice(0, 5 - live.length)];
+  }, [fairLaunches, presales]);
+
+  const filteredLaunches = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return merged;
-    return merged.filter(
+    if (!q) return allLaunchesSorted;
+    return allLaunchesSorted.filter(
       (l) =>
         l.ticker.toLowerCase().includes(q) ||
         l.name.toLowerCase().includes(q) ||
         l.mint.toLowerCase().includes(q)
     );
-  }, [fairLaunches, presales, searchQuery]);
+  }, [allLaunchesSorted, searchQuery]);
 
   // Right rail override — same pattern as Predictions/DEX.
   const { setRightRail } = useRightRailOverride();
@@ -170,9 +204,37 @@ export function LaunchpadPageLayout({
         onOpenPresale={() => setPresaleModalOpen(true)}
       />
 
-      {/* CREATE FORM — sits at the top of the middle column. Always
-          mounted (so users can re-expand it without losing state)
-          but visually collapsed via max-height + opacity transitions. */}
+      {/* DISCOVERY HEROES — Pump.fun's home-page rhythm: a small
+          numbered "Charity coins" strip on top, then a row of 5
+          large image-forward "Trending now" hero cards. Both
+          surfaces hide automatically when there are no launches.
+          They sit ABOVE the creation form so first-time visitors
+          see "what just got launched" before the create CTA — same
+          casino-floor energy Pump.fun broadcasts. */}
+      {featuredTokens.length > 0 && (
+        <div className="pt-3">
+          <FeaturedLaunchScroller
+            tokens={featuredTokens}
+            selectedMint={selectedMint}
+            onSelect={(mint) => setSelectedMint(mint)}
+            title="Featured launches"
+          />
+        </div>
+      )}
+      {trendingHero.length > 0 && (
+        <div className="pt-3">
+          <TrendingLaunchHero
+            tokens={trendingHero}
+            selectedMint={selectedMint}
+            onSelect={(mint) => setSelectedMint(mint)}
+            title="Trending now"
+          />
+        </div>
+      )}
+
+      {/* CREATE FORM — collapsible. Always mounted (so users can
+          re-expand without losing state) but visually collapsed
+          via max-height + opacity transitions. */}
       <section
         className={cn(
           "pt-3 transition-all duration-300 overflow-hidden",
@@ -190,10 +252,19 @@ export function LaunchpadPageLayout({
           first). The card component itself disambiguates the kind
           visually: PresaleCueCard renders a curve-fill bar +
           "Presale" pill; LaunchTokenCard renders a sparkline + 24h
-          chip. No need for a tab toggle. */}
+          chip. */}
+      <section className="pt-4">
+        <header className="mb-2 flex items-baseline justify-between gap-2">
+          <h2 className="text-[13px] font-extrabold text-white">
+            {searchQuery ? "Search results" : "Recently launched"}
+          </h2>
+          <span className="text-[10px] text-ink-400 tabular-nums">
+            {filteredLaunches.length}{" "}
+            {filteredLaunches.length === 1 ? "launch" : "launches"}
+          </span>
+        </header>
       <div
         className={cn(
-          "py-3",
           cardLayout === "grid" ? "grid grid-cols-2 gap-3" : "space-y-3"
         )}
       >
@@ -243,6 +314,7 @@ export function LaunchpadPageLayout({
           })
         )}
       </div>
+      </section>
 
       {/* Sigma Presale creation modal — separate UI surface (vs
           the inline Fair Launch form) because the action is
