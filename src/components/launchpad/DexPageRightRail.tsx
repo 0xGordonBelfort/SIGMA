@@ -20,17 +20,22 @@
 // button isn't read as broken.
 
 import { useEffect, useMemo, useState } from "react";
+import { PublicKey } from "@solana/web3.js";
 import {
   ArrowDownUp,
+  Check,
   ChevronDown,
   ExternalLink,
   Globe2,
+  Loader2,
   Send,
   Twitter,
   Users,
+  Wallet,
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { NoWalletError, TxError, useSigma } from "@/lib/solana/useSigma";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
 export interface DexPageRightRailProps {
@@ -318,6 +323,7 @@ function MintRow({ mint }: { mint: string }) {
 /* ── SWAP — Buy/Sell tabs + amount input + slippage readout ──── */
 
 function SwapSection({ token }: { token: FakeSigmaLaunch }) {
+  const sigma = useSigma();
   const [side, setSide] = useState<"buy" | "sell">("buy");
   // Input amount as a string so users can type "0." without React
   // clamping it to "0" mid-keystroke.
@@ -326,10 +332,10 @@ function SwapSection({ token }: { token: FakeSigmaLaunch }) {
   const validInput = amount !== "" && Number.isFinite(numeric) && numeric > 0;
 
   // Rough preview math — converts SOL → token at the displayed price.
-  // Production: replace with the on-chain bonding-curve quote from
-  // useSigma. Using current price is a "best effort" preview only;
-  // a tooltip below the row tells users that.
-  const SOL_USD = 189; // placeholder — wire to a price feed
+  // The on-chain bonding-curve quote is the real source of truth at
+  // fill time; this preview just gives users a number to anchor the
+  // swap row against. We tell them as much in the footer.
+  const SOL_USD = 189; // placeholder until the SOL/USD oracle wires up
   const previewOut = useMemo(() => {
     if (!validInput) return null;
     if (side === "buy") {
@@ -345,6 +351,75 @@ function SwapSection({ token }: { token: FakeSigmaLaunch }) {
 
   const SLIPPAGE_DEFAULT = 1.0;
   const [slippage, setSlippage] = useState<number>(SLIPPAGE_DEFAULT);
+
+  // Submit state — drives the CTA's busy spinner + the success/error
+  // banners. Reset on side switch so a successful buy doesn't carry
+  // its success banner into a subsequent sell.
+  const [submitting, setSubmitting] = useState(false);
+  const [success, setSuccess] = useState<{
+    side: "buy" | "sell";
+    signature: string;
+  } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    setSuccess(null);
+    setError(null);
+  }, [side, token.mint]);
+
+  async function handleSwap() {
+    if (!validInput) return;
+    // Wallet gate — clicking the disabled CTA pops the connect flow
+    // and bails. User re-clicks once the wallet shows up.
+    if (!sigma.ready) {
+      try {
+        await sigma.connect();
+      } catch (e) {
+        setError(
+          e instanceof Error
+            ? `Wallet connect failed: ${e.message}`
+            : "Wallet connect failed."
+        );
+      }
+      return;
+    }
+    setSubmitting(true);
+    setError(null);
+    setSuccess(null);
+    try {
+      // The fake-data shape stores the mint as a string; convert
+      // once at the boundary into a PublicKey for useSigma.
+      const mintPubkey = new PublicKey(token.mint);
+      let result;
+      if (side === "buy") {
+        result = await sigma.buy(mintPubkey, numeric);
+      } else {
+        // Sell takes a raw token amount (bigint). The input value is
+        // in user-facing token units; for now we assume 6 decimals
+        // which matches the on-chain mint init. When the indexer
+        // surfaces real decimals per launch, swap to that.
+        const TOKEN_DECIMALS = 6;
+        const tokensRaw = BigInt(
+          Math.round(numeric * 10 ** TOKEN_DECIMALS)
+        );
+        result = await sigma.sell(mintPubkey, tokensRaw);
+      }
+      setSuccess({ side, signature: result.signature });
+      setAmount("");
+    } catch (e) {
+      // NoWalletError can land if the bridge published null between
+      // the connect step and the actual call. TxError carries the
+      // failure code from the program / RPC.
+      if (e instanceof NoWalletError) {
+        setError("Wallet not ready. Reconnect and try again.");
+      } else if (e instanceof TxError) {
+        setError(`${e.code}: ${e.message}`);
+      } else {
+        setError(e instanceof Error ? e.message : "Swap failed.");
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  }
 
   return (
     <div className="p-3.5 space-y-3">
@@ -413,7 +488,11 @@ function SwapSection({ token }: { token: FakeSigmaLaunch }) {
         />
       </div>
 
-      {/* Slippage row — three presets + custom. Compact pill row. */}
+      {/* Slippage row — three presets + custom. Compact pill row.
+          NOTE: the on-chain `buy` instruction doesn't accept a
+          slippage param today — the user-set value is purely
+          informational. When the program grows a min_out / max_in
+          guard we'll pass this through. */}
       <div className="flex items-center justify-between gap-2">
         <span className="text-[10px] uppercase font-extrabold tracking-wider text-ink-300">
           Slippage
@@ -440,24 +519,58 @@ function SwapSection({ token }: { token: FakeSigmaLaunch }) {
         </div>
       </div>
 
-      {/* Primary swap CTA. Disabled until on-chain wiring lands. */}
+      {error && (
+        <div className="rounded-lg border border-rose-400/45 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200 font-bold">
+          {error}
+        </div>
+      )}
+      {success && (
+        <div className="rounded-lg border border-green-400/55 bg-green-500/15 px-3 py-2 text-[11px] text-green-200 font-bold space-y-0.5">
+          <div className="inline-flex items-center gap-1.5">
+            <Check size={12} />
+            {success.side === "buy" ? "Bought" : "Sold"} {token.ticker}.
+          </div>
+          <div className="text-[10px] font-mono text-green-100/90 break-all">
+            tx: {success.signature.slice(0, 24)}…
+          </div>
+        </div>
+      )}
+
+      {/* Primary swap CTA. Three-state: not-ready → blue connect
+          prompt, ready+valid → green/rose by side, busy → spinner. */}
       <button
         type="button"
-        disabled
-        title="Swap routing — coming soon"
+        onClick={handleSwap}
+        disabled={!validInput || submitting}
         className={cn(
-          "w-full h-11 rounded-xl text-[13px] font-extrabold uppercase tracking-wider transition border opacity-70 cursor-not-allowed",
-          side === "buy"
-            ? "bg-emerald-500/15 border-emerald-500/45 text-emerald-200"
-            : "bg-rose-500/15 border-rose-500/45 text-rose-200"
+          "w-full h-11 rounded-xl text-[13px] font-extrabold uppercase tracking-wider transition-all duration-150 inline-flex items-center justify-center gap-1.5 active:scale-[0.97]",
+          submitting || !validInput
+            ? "bg-ink-800 text-ink-500 cursor-not-allowed border border-ink-700"
+            : !sigma.ready
+              ? "bg-blue-500 hover:bg-blue-400 text-white hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(59,130,246,0.55)]"
+              : side === "buy"
+                ? "bg-green-500 hover:bg-green-400 text-black hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(74,222,128,0.55)]"
+                : "bg-rose-500 hover:bg-rose-400 text-white hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(244,63,94,0.55)]"
         )}
       >
-        {side === "buy" ? `Buy ${token.ticker}` : `Sell ${token.ticker}`}
+        {submitting ? (
+          <>
+            <Loader2 size={14} className="animate-spin" />
+            Sending tx…
+          </>
+        ) : !sigma.ready ? (
+          <>
+            <Wallet size={14} />
+            Connect Sigma wallet
+          </>
+        ) : (
+          <>{side === "buy" ? `Buy ${token.ticker}` : `Sell ${token.ticker}`}</>
+        )}
       </button>
       <p className="text-[10px] text-ink-500 text-center leading-snug">
-        On-chain routing lands when{" "}
-        <code className="text-ink-300">useSigma</code> wires up. Preview is
-        approximate — final fill uses the live bonding curve.
+        Final fill is the live bonding-curve quote on-chain; the
+        preview is approximate. Slippage % is advisory only until the
+        program grows a min-out guard.
       </p>
     </div>
   );

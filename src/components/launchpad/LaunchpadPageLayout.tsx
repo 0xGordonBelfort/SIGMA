@@ -20,23 +20,28 @@
 //         interface (swap for live, contribute for presale).
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { PublicKey } from "@solana/web3.js";
 import {
+  Check,
   ChevronDown,
   ChevronRight,
   Coins,
   Flame,
   Globe2,
   LayoutGrid,
+  Loader2,
   Rocket,
   Rows,
   Search,
   Send,
   Twitter,
   Users,
+  Wallet,
   X,
 } from "lucide-react";
 import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext";
 import { cn } from "@/lib/utils";
+import { NoWalletError, TxError, useSigma } from "@/lib/solana/useSigma";
 import {
   FairLaunchCreateForm,
   type FairLaunchSubmitPayload,
@@ -611,10 +616,61 @@ function SocialPill({
 /* ── ACTION PANEL — Contribute (presale) or Swap (live) ──────── */
 
 function ActionPanel({ launch }: { launch: FakeSigmaLaunch }) {
+  const sigma = useSigma();
   const isPresale = launch.kind === "max" && launch.phase === "presale";
   const [amount, setAmount] = useState("");
   const numeric = Number(amount);
   const valid = amount !== "" && Number.isFinite(numeric) && numeric > 0;
+
+  // Same submit lifecycle as the DEX swap section — reusable shape:
+  //   • submitting → spinner + disabled CTA
+  //   • success    → green chip with the tx signature truncated
+  //   • error      → red chip with the failure reason
+  const [submitting, setSubmitting] = useState(false);
+  const [success, setSuccess] = useState<{ signature: string } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    setSuccess(null);
+    setError(null);
+  }, [launch.mint]);
+
+  async function handleSubmit() {
+    if (!valid) return;
+    if (!sigma.ready) {
+      try {
+        await sigma.connect();
+      } catch (e) {
+        setError(
+          e instanceof Error
+            ? `Wallet connect failed: ${e.message}`
+            : "Wallet connect failed."
+        );
+      }
+      return;
+    }
+    setSubmitting(true);
+    setError(null);
+    setSuccess(null);
+    try {
+      const mintPubkey = new PublicKey(launch.mint);
+      // Presale "Contribute" and live "Buy" both call the same
+      // on-chain `buy` ix — the program disambiguates internally
+      // by inspecting `launch_type` on the Market account.
+      const result = await sigma.buy(mintPubkey, numeric);
+      setSuccess({ signature: result.signature });
+      setAmount("");
+    } catch (e) {
+      if (e instanceof NoWalletError) {
+        setError("Wallet not ready. Reconnect and try again.");
+      } else if (e instanceof TxError) {
+        setError(`${e.code}: ${e.message}`);
+      } else {
+        setError(e instanceof Error ? e.message : "Submit failed.");
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  }
 
   return (
     <div className="p-3.5 space-y-2.5">
@@ -655,21 +711,54 @@ function ActionPanel({ launch }: { launch: FakeSigmaLaunch }) {
           </button>
         ))}
       </div>
+      {error && (
+        <div className="rounded-lg border border-rose-400/45 bg-rose-500/10 px-2.5 py-1.5 text-[10px] text-rose-200 font-bold">
+          {error}
+        </div>
+      )}
+      {success && (
+        <div className="rounded-lg border border-green-400/55 bg-green-500/15 px-2.5 py-1.5 text-[10px] text-green-200 font-bold space-y-0.5">
+          <div className="inline-flex items-center gap-1.5">
+            <Check size={11} />
+            {isPresale ? "Contribution confirmed" : `Bought ${launch.ticker}`}
+          </div>
+          <div className="font-mono text-green-100/90 break-all">
+            tx: {success.signature.slice(0, 24)}…
+          </div>
+        </div>
+      )}
       <button
         type="button"
-        disabled={!valid}
+        onClick={handleSubmit}
+        disabled={!valid || submitting}
         className={cn(
-          "w-full h-10 rounded-xl text-[12px] font-extrabold uppercase tracking-wider transition-all duration-150 active:scale-[0.97]",
-          valid
-            ? "bg-green-500 hover:bg-green-400 text-black hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(74,222,128,0.55)]"
-            : "bg-ink-800 text-ink-500 cursor-not-allowed"
+          "w-full h-10 rounded-xl text-[12px] font-extrabold uppercase tracking-wider transition-all duration-150 active:scale-[0.97] inline-flex items-center justify-center gap-1.5",
+          submitting || !valid
+            ? "bg-ink-800 text-ink-500 cursor-not-allowed"
+            : !sigma.ready
+              ? "bg-blue-500 hover:bg-blue-400 text-white hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(59,130,246,0.55)]"
+              : "bg-green-500 hover:bg-green-400 text-black hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(74,222,128,0.55)]"
         )}
       >
-        {isPresale ? "Contribute" : `Buy ${launch.ticker}`}
+        {submitting ? (
+          <>
+            <Loader2 size={12} className="animate-spin" />
+            Sending tx…
+          </>
+        ) : !sigma.ready ? (
+          <>
+            <Wallet size={12} />
+            Connect Sigma wallet
+          </>
+        ) : isPresale ? (
+          "Contribute"
+        ) : (
+          `Buy ${launch.ticker}`
+        )}
       </button>
       <p className="text-[10px] text-ink-500 text-center leading-snug">
-        On-chain submit lands when{" "}
-        <code className="text-ink-300">useSigma.buy()</code> wires up.
+        Signs through your Sigma wallet — the bonding-curve quote is
+        applied at fill time, no separate confirmation.
       </p>
     </div>
   );
