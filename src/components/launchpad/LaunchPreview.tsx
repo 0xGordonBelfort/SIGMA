@@ -1,7 +1,7 @@
 "use client";
 
 // LaunchPreview — mini "this is what your launched token will look
-// like" card that mirrors the actual LaunchTokenCard / PresaleCueCard
+// like" card that mirrors the actual LaunchCueCard
 // rendering but reads from the in-flight form values instead of an
 // indexed TokenLaunch row. Sits in the right rail of /launchpad
 // while the Fair Launch creation form is open.
@@ -16,7 +16,7 @@
 // Empty / partial states:
 //   • No name yet → "Your token name" placeholder copy
 //   • No ticker → "$TICKER" placeholder
-//   • No image → emoji fallback (same as LaunchTokenCard)
+//   • No image → emoji fallback (same as LaunchCueCard)
 //   • No description → blank space (the real card line-clamps
 //     anyway, so showing nothing matches the production rendering)
 
@@ -91,7 +91,7 @@ export function LaunchPreview({
           )}
         >
           {/* Background — image when uploaded, emoji-on-radial wash
-              otherwise. Matches LaunchTokenCard's two-branch render. */}
+              otherwise. Matches LaunchCueCard's two-branch render. */}
           {imageDataUrl ? (
             // eslint-disable-next-line @next/next/no-img-element
             <img

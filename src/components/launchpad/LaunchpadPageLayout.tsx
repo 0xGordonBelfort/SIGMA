@@ -1,117 +1,118 @@
 "use client";
 
-// LaunchpadPageLayout — top-level client component for the
-// /launchpad page. FAIR LAUNCH product surface only. Sigma Presales
-// live on /presale (separate route, separate creation form,
-// separate discovery feed). Trading lives on /dex.
+// LaunchpadPageLayout — top-level client component for /launchpad.
+// Mirrors PredictionMarketsPageLayout's three-column pattern EXACTLY:
 //
-// Pump.fun-inspired three-tier rhythm:
-//   1. Page chrome — title, search.
-//   2. FeaturedLaunchScroller — top fair launches by market cap.
-//   3. TrendingLaunchHero — top 5 by 24h volume, image-forward.
-//   4. Inline Fair Launch creation form + LaunchPreview sticky
-//      side panel (lg+).
-//   5. "Recently launched" cue-card grid below.
+//   [LeftSidebar (AppShell)] [middle: chrome + cue card grid] [right rail (override)]
 //
-// The right rail (registered via useRightRailOverride) is the
-// SharedLaunchRightRail — same component /presale uses, so the
-// detail-mode UX is consistent across both creation pages.
+// Visual direction (per design brief): clean, minimalist,
+// Polymarket-meets-Apple. The middle column is JUST cue cards — no
+// inline creation form, no featured/trending hero scrollers. The
+// "Create" affordance is a rocket button in PageChrome's right
+// cluster that opens LaunchCreateModal, mirroring the "Suggest a
+// market" Plus chip on /prediction-markets.
+//
+// Right rail (SharedLaunchRightRail) stays — clicking a cue card
+// pins it to the rail with detail + buy/sell. Same model as
+// LivePredictionCard → PredictionPageRightRail.
+//
+// Sigma Presales live on /presale; this page is fair-launch only.
 
-import { useEffect, useMemo, useState } from "react";
-import { ChevronDown, LayoutGrid, Rocket, Rows, Search, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ChevronRight, LayoutGrid, Rocket, Rows, Search, X } from "lucide-react";
 import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext";
 import { cn } from "@/lib/utils";
-import {
-  FairLaunchCreateForm,
-  type FairLaunchSubmitPayload,
-} from "./FairLaunchCreateForm";
-import { FeaturedLaunchScroller } from "./FeaturedLaunchScroller";
-import { LaunchTokenCard } from "./LaunchTokenCard";
+import { LaunchCreateModal } from "./LaunchCreateModal";
+import { LaunchCueCard } from "./LaunchCueCard";
 import { SharedLaunchRightRail } from "./SharedLaunchRightRail";
-import { TrendingLaunchHero } from "./TrendingLaunchHero";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
 interface LaunchpadPageLayoutProps {
   fairLaunches: FakeSigmaLaunch[];
 }
 
+/** Sort tabs surfaced above the cue-card grid. Mirrors the
+ *  CATEGORY_TABS shape on /prediction-markets so the chrome reads
+ *  as a sibling. For launchpad we slice by financial signal rather
+ *  than topical category. */
+const SORT_TABS: Array<{
+  id: string;
+  label: string;
+  compare: (a: FakeSigmaLaunch, b: FakeSigmaLaunch) => number;
+}> = [
+  {
+    id: "trending",
+    label: "Trending",
+    compare: (a, b) => b.volumeUsd24h - a.volumeUsd24h,
+  },
+  {
+    id: "top-mc",
+    label: "Top MC",
+    compare: (a, b) => b.marketCapUsd - a.marketCapUsd,
+  },
+  {
+    id: "movers",
+    label: "Movers",
+    compare: (a, b) => Math.abs(b.change24h) - Math.abs(a.change24h),
+  },
+  {
+    id: "new",
+    label: "New",
+    compare: (a, b) =>
+      new Date(b.launchedAt).getTime() - new Date(a.launchedAt).getTime(),
+  },
+];
+
 export function LaunchpadPageLayout({
   fairLaunches,
 }: LaunchpadPageLayoutProps) {
-  // Default selection — first fair launch by display order. Lands
-  // the right rail populated on first paint instead of the bare
-  // DEFAULT onboarding plate.
-  const [selectedMint, setSelectedMint] = useState<string | null>(
-    fairLaunches[0]?.mint ?? null
+  // Default selection — first launch in the default sort order
+  // (trending). Lands the right rail populated on first paint.
+  const defaultSelected = useMemo(
+    () => [...fairLaunches].sort((a, b) => b.volumeUsd24h - a.volumeUsd24h)[0],
+    [fairLaunches]
   );
+  const [selectedMint, setSelectedMint] = useState<string | null>(
+    defaultSelected?.mint ?? null
+  );
+
+  const [activeTab, setActiveTab] = useState<string>("trending");
   const [searchQuery, setSearchQuery] = useState<string>("");
-  // Create-form collapsed state, persisted so a returning user
-  // doesn't have to re-collapse the (large) form on every page load.
-  const [createCollapsed, setCreateCollapsed] = useState(false);
+  // Layout — grid (2-up) vs banner (1-up). Persisted across loads.
+  const [cardLayout, setCardLayout] = useState<"grid" | "banner">("grid");
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const saved = window.localStorage.getItem("launchpad-create-collapsed");
-    if (saved === "1") setCreateCollapsed(true);
+    const saved = window.localStorage.getItem("launchpad-layout");
+    if (saved === "grid" || saved === "banner") setCardLayout(saved);
   }, []);
   useEffect(() => {
     if (typeof window === "undefined") return;
-    window.localStorage.setItem(
-      "launchpad-create-collapsed",
-      createCollapsed ? "1" : "0"
-    );
-  }, [createCollapsed]);
-  const [cardLayout, setCardLayout] = useState<"grid" | "banner">("grid");
+    window.localStorage.setItem("launchpad-layout", cardLayout);
+  }, [cardLayout]);
+
+  // Create modal state — opened from the rocket chip in the chrome.
+  const [createModalOpen, setCreateModalOpen] = useState(false);
+
+  const filteredLaunches = useMemo(() => {
+    const tab = SORT_TABS.find((t) => t.id === activeTab) ?? SORT_TABS[0]!;
+    let result = [...fairLaunches].sort(tab.compare);
+    const q = searchQuery.trim().toLowerCase();
+    if (q) {
+      result = result.filter(
+        (l) =>
+          l.ticker.toLowerCase().includes(q) ||
+          l.name.toLowerCase().includes(q) ||
+          l.mint.toLowerCase().includes(q)
+      );
+    }
+    return result;
+  }, [fairLaunches, activeTab, searchQuery]);
 
   const selectedLaunch =
     fairLaunches.find((l) => l.mint === selectedMint) ?? null;
 
-  // Newest-first stream of fair launches. The cue-card grid below
-  // renders this filtered by search; the discovery hero sections
-  // up top read from sorted slices of this same set.
-  const allLaunchesSorted = useMemo(
-    () =>
-      [...fairLaunches].sort(
-        (a, b) =>
-          new Date(b.launchedAt).getTime() -
-          new Date(a.launchedAt).getTime()
-      ),
-    [fairLaunches]
-  );
-
-  // Featured strip — top 7 fair launches by market cap. Mirrors
-  // Pump.fun's "Charity coins" row.
-  const featuredTokens = useMemo(
-    () =>
-      [...fairLaunches]
-        .sort((a, b) => b.marketCapUsd - a.marketCapUsd)
-        .slice(0, 7),
-    [fairLaunches]
-  );
-
-  // Trending hero — top 5 by 24h volume.
-  const trendingHero = useMemo(
-    () =>
-      [...fairLaunches]
-        .sort((a, b) => b.volumeUsd24h - a.volumeUsd24h)
-        .slice(0, 5),
-    [fairLaunches]
-  );
-
-  const filteredLaunches = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return allLaunchesSorted;
-    return allLaunchesSorted.filter(
-      (l) =>
-        l.ticker.toLowerCase().includes(q) ||
-        l.name.toLowerCase().includes(q) ||
-        l.mint.toLowerCase().includes(q)
-    );
-  }, [allLaunchesSorted, searchQuery]);
-
-  // Right rail override — SharedLaunchRightRail with the
-  // "launchpad" context so the DEFAULT-mode headline reads as
-  // "About Sigma Launchpad" rather than the presale variant. Same
-  // rail component /presale uses; DETAIL mode is identical.
+  // Right-rail override — same SharedLaunchRightRail /presale uses,
+  // with the "launchpad" context flipping the DEFAULT-mode headline.
   const { setRightRail } = useRightRailOverride();
   useEffect(() => {
     setRightRail(
@@ -126,83 +127,25 @@ export function LaunchpadPageLayout({
     return () => setRightRail(null);
   }, [setRightRail, selectedLaunch]);
 
-  function handleCreateSubmit(payload: FairLaunchSubmitPayload) {
-    // The form drives the full pipeline; this callback fires after
-    // a successful on-chain create. Parent-side: nothing to do
-    // immediately (the indexer will materialize the row), but we
-    // log so devs see the round trip during testing.
-    // eslint-disable-next-line no-console
-    console.info("[Launchpad] Fair Launch confirmed:", payload);
-  }
-
   return (
     <>
       <PageChrome
+        activeTab={activeTab}
+        onTabChange={setActiveTab}
         cardLayout={cardLayout}
         onLayoutChange={setCardLayout}
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
-        createCollapsed={createCollapsed}
-        onToggleCreate={() => setCreateCollapsed((c) => !c)}
+        onCreate={() => setCreateModalOpen(true)}
       />
 
-      {/* DISCOVERY HEROES — Pump.fun's home-page rhythm: a small
-          numbered "Charity coins" strip on top, then a row of 5
-          large image-forward "Trending now" hero cards. Both
-          surfaces hide automatically when there are no launches.
-          They sit ABOVE the creation form so first-time visitors
-          see "what just got launched" before the create CTA — same
-          casino-floor energy Pump.fun broadcasts. */}
-      {featuredTokens.length > 0 && (
-        <div className="pt-3">
-          <FeaturedLaunchScroller
-            tokens={featuredTokens}
-            selectedMint={selectedMint}
-            onSelect={(mint) => setSelectedMint(mint)}
-            title="Featured launches"
-          />
-        </div>
-      )}
-      {trendingHero.length > 0 && (
-        <div className="pt-3">
-          <TrendingLaunchHero
-            tokens={trendingHero}
-            selectedMint={selectedMint}
-            onSelect={(mint) => setSelectedMint(mint)}
-            title="Trending now"
-          />
-        </div>
-      )}
-
-      {/* CREATE FORM — collapsible. Always mounted (so users can
-          re-expand without losing state) but visually collapsed
-          via max-height + opacity transitions. */}
-      <section
-        className={cn(
-          "pt-3 transition-all duration-300 overflow-hidden",
-          createCollapsed
-            ? "max-h-0 opacity-0 pointer-events-none -mb-3"
-            : "max-h-[1400px] opacity-100"
-        )}
-        aria-hidden={createCollapsed}
-      >
-        <FairLaunchCreateForm onSubmit={handleCreateSubmit} />
-      </section>
-
-      {/* CUE CARD GRID — recently-launched fair launches, sorted
-          newest-first. Presales live on /presale, not here. */}
-      <section className="pt-4">
-        <header className="mb-2 flex items-baseline justify-between gap-2">
-          <h2 className="text-[13px] font-extrabold text-white">
-            {searchQuery ? "Search results" : "Recently launched"}
-          </h2>
-          <span className="text-[10px] text-ink-400 tabular-nums">
-            {filteredLaunches.length}{" "}
-            {filteredLaunches.length === 1 ? "launch" : "launches"}
-          </span>
-        </header>
+      {/* CUE CARD GRID — only surface in the middle column besides
+          the chrome above. Grid mode renders 2-up at ~280px tall so
+          ~6 tiles land above the fold inside main's max-w-640px.
+          Banner mode (440px tall, 1-up) is the deep-browse mode. */}
       <div
         className={cn(
+          "py-3",
           cardLayout === "grid" ? "grid grid-cols-2 gap-3" : "space-y-3"
         )}
       >
@@ -210,12 +153,12 @@ export function LaunchpadPageLayout({
           <div
             className={cn(
               cardLayout === "grid" && "col-span-2",
-              "py-12 text-center text-sm text-ink-400"
+              "py-16 text-center text-sm text-ink-400"
             )}
           >
             {searchQuery
               ? `No launches match "${searchQuery}".`
-              : "No launches yet. Be the first."}
+              : "No launches yet. Be the first to launch one."}
           </div>
         ) : (
           filteredLaunches.map((l) => {
@@ -230,12 +173,12 @@ export function LaunchpadPageLayout({
                   cardLayout === "grid" ? "h-[280px]" : "h-[440px]",
                   "active:scale-[0.99]",
                   selected
-                    ? "border border-green-400/55 -translate-y-0.5 shadow-[0_8px_28px_-10px_rgba(74,222,128,0.32)]"
+                    ? "border border-white/45 -translate-y-0.5 shadow-[0_8px_28px_-10px_rgba(255,255,255,0.22)]"
                     : "border border-white/10 hover:border-white/30 hover:-translate-y-0.5 hover:shadow-[0_8px_24px_-12px_rgba(255,255,255,0.18)]"
                 )}
               >
-                <LaunchTokenCard
-                  token={l}
+                <LaunchCueCard
+                  launch={l}
                   pinned={selected}
                   compact={cardLayout === "grid"}
                 />
@@ -244,75 +187,79 @@ export function LaunchpadPageLayout({
           })
         )}
       </div>
-      </section>
+
+      {/* Create modal — opened from the rocket chip. Same modal
+          surface /presale uses; kind dispatches to the right form. */}
+      <LaunchCreateModal
+        open={createModalOpen}
+        onClose={() => setCreateModalOpen(false)}
+        kind="FAIR_LAUNCH"
+        onFairLaunchSubmit={(payload) => {
+          // The form drives the full on-chain pipeline; this callback
+          // fires post-confirmation. Indexer materializes the row;
+          // we log so devs see the round trip.
+          // eslint-disable-next-line no-console
+          console.info("[Launchpad] Fair Launch confirmed:", payload);
+        }}
+      />
     </>
   );
 }
 
-/* ── Page chrome (header + creation chips + search) ───────── */
+/* ── Page chrome — mirrors PredictionMarketsPageLayout chrome ── */
 
 function PageChrome({
+  activeTab,
+  onTabChange,
   cardLayout,
   onLayoutChange,
   searchQuery,
   onSearchChange,
-  createCollapsed,
-  onToggleCreate,
+  onCreate,
 }: {
+  activeTab: string;
+  onTabChange: (id: string) => void;
   cardLayout: "grid" | "banner";
   onLayoutChange: (layout: "grid" | "banner") => void;
   searchQuery: string;
   onSearchChange: (q: string) => void;
-  createCollapsed: boolean;
-  onToggleCreate: () => void;
+  /** Opens the LaunchCreateModal. */
+  onCreate: () => void;
 }) {
   const nextLayout = cardLayout === "grid" ? "banner" : "grid";
+
+  // Tab strip scroller — same chevron + fade affordance the
+  // predictions chrome uses so the two pages feel like siblings.
+  const tabsScrollRef = useRef<HTMLDivElement>(null);
+  const [tabsAtEnd, setTabsAtEnd] = useState(false);
+  useEffect(() => {
+    const el = tabsScrollRef.current;
+    if (!el) return;
+    const update = () => {
+      const max = el.scrollWidth - el.clientWidth;
+      setTabsAtEnd(max <= 0 || el.scrollLeft >= max - 2);
+    };
+    update();
+    el.addEventListener("scroll", update, { passive: true });
+    window.addEventListener("resize", update);
+    return () => {
+      el.removeEventListener("scroll", update);
+      window.removeEventListener("resize", update);
+    };
+  }, []);
+  function nudgeTabsRight() {
+    tabsScrollRef.current?.scrollBy({ left: 140, behavior: "smooth" });
+  }
+
   return (
     <div className="sticky top-0 z-20 -mx-4 px-4 pt-2 pb-2 bg-black border-b border-ink-700/60">
       <div className="flex items-center justify-between mb-2">
-        <div className="min-w-0">
-          <h1 className="text-[15px] font-extrabold text-white tracking-tight">
-            Sigma Launchpad
-          </h1>
-          <p className="text-[10px] text-ink-400 leading-tight">
-            Fair launches · project-grade raises on{" "}
-            <span className="text-white/85 font-semibold">/presale</span> ·
-            trade on{" "}
-            <span className="text-white/85 font-semibold">/dex</span>
-          </p>
-        </div>
+        <h1 className="text-[15px] font-extrabold text-white tracking-tight">
+          Sigma Launchpad
+        </h1>
         <div className="flex items-center gap-1.5">
-          {/* Fair Launch chip — toggles the inline creation form
-              open/closed. ChevronDown rotates 180° when the form
-              is hidden so the chip reads as "expand to launch".
-              Sigma Presale creation lives on the /presale page now,
-              not behind a chip here. */}
-          <button
-            type="button"
-            onClick={onToggleCreate}
-            aria-label={
-              createCollapsed ? "Show Fair Launch form" : "Hide Fair Launch form"
-            }
-            title={
-              createCollapsed ? "Show Fair Launch form" : "Hide Fair Launch form"
-            }
-            className={cn(
-              "h-8 px-2.5 rounded-full inline-flex items-center gap-1 text-[10px] uppercase font-extrabold tracking-wider transition-all duration-150",
-              createCollapsed
-                ? "bg-green-500/15 border border-green-400/45 text-green-200 hover:bg-green-500/25"
-                : "bg-white/5 border border-white/15 text-ink-200 hover:bg-white/10 hover:text-white"
-            )}
-          >
-            <Rocket size={12} />
-            {createCollapsed ? "Fair Launch" : "Hide"}
-            <ChevronDown
-              size={11}
-              className={cn(
-                "transition-transform duration-200",
-                createCollapsed && "-rotate-180"
-              )}
-            />
-          </button>
+          {/* Layout toggle — grid ↔ banner. Same icon swap the
+              predictions chrome uses. */}
           <button
             type="button"
             onClick={() => onLayoutChange(nextLayout)}
@@ -334,9 +281,28 @@ function PageChrome({
               <LayoutGrid size={14} />
             )}
           </button>
+          {/* Create chip — sigma-green rocket button. Opens the
+              creation modal. Mirrors the predictions page's "+"
+              Suggest chip but with a Rocket icon to signal
+              "launch a token" specifically. */}
+          <button
+            type="button"
+            onClick={onCreate}
+            aria-label="Launch a new token"
+            title="Launch a token"
+            className="h-8 w-8 rounded-full inline-flex items-center justify-center bg-green-500/15 border border-green-400/55 text-green-300 hover:bg-green-500/25 hover:text-green-200 transition"
+            style={{
+              boxShadow: "0 0 12px -4px rgba(74,222,128,0.45)",
+            }}
+          >
+            <Rocket size={14} />
+          </button>
         </div>
       </div>
-      <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-ink-950 border border-ink-700 focus-within:border-green-400/55 transition-colors">
+
+      {/* Search — case-insensitive substring match over the loaded
+          set. Composes with the active tab filter. */}
+      <div className="flex items-center gap-2 mb-2 px-2.5 py-1.5 rounded-lg bg-ink-950 border border-ink-700 focus-within:border-green-400/55 transition-colors">
         <Search size={13} className="text-ink-500 shrink-0" />
         <input
           type="search"
@@ -357,7 +323,59 @@ function PageChrome({
           </button>
         )}
       </div>
+
+      {/* Tab strip — same horizontal-scroll + right-edge fade +
+          chevron nudge affordance the predictions chrome uses. */}
+      <div className="relative">
+        <div
+          ref={tabsScrollRef}
+          role="tablist"
+          aria-label="Launch categories"
+          className="overflow-x-auto no-scrollbar scroll-smooth"
+        >
+          <div className="inline-flex items-center gap-1 pr-10">
+            {SORT_TABS.map((t) => {
+              const selected = activeTab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  onClick={() => onTabChange(t.id)}
+                  className={cn(
+                    "shrink-0 px-3 py-1 rounded-full text-[11px] font-bold transition whitespace-nowrap",
+                    selected
+                      ? "bg-white text-black"
+                      : "text-ink-300 hover:bg-ink-800/60 hover:text-white"
+                  )}
+                >
+                  {t.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        <div
+          aria-hidden
+          className={cn(
+            "pointer-events-none absolute top-0 right-0 h-full w-12 bg-gradient-to-l from-black to-transparent transition-opacity duration-200",
+            tabsAtEnd ? "opacity-0" : "opacity-100"
+          )}
+        />
+        <button
+          type="button"
+          onClick={nudgeTabsRight}
+          aria-label="Scroll categories right"
+          title="More categories"
+          className={cn(
+            "absolute top-1/2 -translate-y-1/2 right-0 h-6 w-6 rounded-full inline-flex items-center justify-center bg-ink-900/85 border border-white/15 text-white shadow-md hover:bg-ink-800 hover:border-white/30 transition-all",
+            tabsAtEnd && "opacity-0 pointer-events-none"
+          )}
+        >
+          <ChevronRight size={13} />
+        </button>
+      </div>
     </div>
   );
 }
-
