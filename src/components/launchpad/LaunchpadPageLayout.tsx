@@ -281,21 +281,29 @@ function PageChrome({
               <LayoutGrid size={14} />
             )}
           </button>
-          {/* Create chip — sigma-green rocket button. Opens the
-              creation modal. Mirrors the predictions page's "+"
-              Suggest chip but with a Rocket icon to signal
-              "launch a token" specifically. */}
+          {/* Create chip — sigma-green Rocket pill, prominent.
+              Always shows the "Launch" label alongside the icon
+              so the purpose is unambiguous (per design brief:
+              "Ensure the Rocket and Flame buttons are prominent
+              and clearly indicate their purpose"). Sigma-green
+              boxShadow halo + bright text-shadow on the icon so
+              the chip reads as the primary action in the chrome.
+              On sm- the label collapses but the larger size keeps
+              the affordance tappable. */}
           <button
             type="button"
             onClick={onCreate}
             aria-label="Launch a new token"
             title="Launch a token"
-            className="h-8 w-8 rounded-full inline-flex items-center justify-center bg-green-500/15 border border-green-400/55 text-green-300 hover:bg-green-500/25 hover:text-green-200 transition"
+            className="h-9 px-3 rounded-full inline-flex items-center gap-1.5 text-[11px] uppercase font-extrabold tracking-wider bg-green-500/20 border border-green-400/70 text-green-100 hover:bg-green-500/30 hover:border-green-400 hover:text-white transition"
             style={{
-              boxShadow: "0 0 12px -4px rgba(74,222,128,0.45)",
+              boxShadow:
+                "0 0 16px -4px rgba(74,222,128,0.55), inset 0 0 0 1px rgba(74,222,128,0.15)",
+              textShadow: "0 0 6px rgba(74,222,128,0.55)",
             }}
           >
             <Rocket size={14} />
+            <span className="hidden sm:inline">Launch</span>
           </button>
         </div>
       </div>

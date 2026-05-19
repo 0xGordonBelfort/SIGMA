@@ -272,21 +272,24 @@ function PageChrome({
               <LayoutGrid size={14} />
             )}
           </button>
-          {/* Create chip — Flame icon signals "start a presale"
-              specifically (vs Launchpad's Rocket). Same sigma-
-              green chrome so the pair reads as one creation
-              family across both pages. */}
+          {/* Create chip — Flame pill signals "start a presale"
+              specifically (vs Launchpad's Rocket). Same prominent
+              treatment so the pair reads as one creation family
+              across both pages. */}
           <button
             type="button"
             onClick={onCreate}
             aria-label="Start a Sigma Presale"
             title="Start a presale"
-            className="h-8 w-8 rounded-full inline-flex items-center justify-center bg-green-500/15 border border-green-400/55 text-green-300 hover:bg-green-500/25 hover:text-green-200 transition"
+            className="h-9 px-3 rounded-full inline-flex items-center gap-1.5 text-[11px] uppercase font-extrabold tracking-wider bg-green-500/20 border border-green-400/70 text-green-100 hover:bg-green-500/30 hover:border-green-400 hover:text-white transition"
             style={{
-              boxShadow: "0 0 12px -4px rgba(74,222,128,0.45)",
+              boxShadow:
+                "0 0 16px -4px rgba(74,222,128,0.55), inset 0 0 0 1px rgba(74,222,128,0.15)",
+              textShadow: "0 0 6px rgba(74,222,128,0.55)",
             }}
           >
             <Flame size={14} />
+            <span className="hidden sm:inline">Presale</span>
           </button>
         </div>
       </div>
