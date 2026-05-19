@@ -30,7 +30,6 @@
 
 import { useMemo } from "react";
 import {
-  Coins,
   Flame,
   Heart,
   Star,
@@ -54,21 +53,12 @@ interface LaunchCueCardProps {
    *  more tagline + a bigger price block; grid trims to fit half-
    *  width tiles ~280px tall. */
   compact?: boolean;
-  /** Presale-only — when provided, renders a prominent blue
-   *  "Contribute" button in the financial line. The handler fires
-   *  on click (stopPropagation'd so the parent card's select
-   *  handler doesn't double-fire from the same click). Parent
-   *  typically wires this to the same selectMint handler that
-   *  clicking elsewhere on the card triggers, so users land in
-   *  the right rail's contribute action panel. */
-  onContribute?: () => void;
 }
 
 export function LaunchCueCard({
   launch,
   pinned = false,
   compact = false,
-  onContribute,
 }: LaunchCueCardProps) {
   const favorites = useLocalFavorites();
   const starred = favorites.has(launch.mint);
@@ -165,14 +155,12 @@ export function LaunchCueCard({
         }}
       />
 
-      {/* Top-left stack — ticker chip + diamond reward chip
-          underneath. Two-row layout so the diamond reads as a
-          distinct, prominent piece of metadata (the design intent:
-          users see the rewards-for-trading hook on every card at
-          a glance). Presales get a blue ring on the ticker chip
-          to track the rest of the presale color story; live
-          tokens get sigma-green (up) or rose (down). */}
-      <div className="absolute top-2.5 left-2.5 flex flex-col items-start gap-1.5">
+      {/* Top-left — ticker chip. Diamond chip moved to the bottom-
+          right corner (next to hearts) so the engagement signals
+          (diamond rewards + likes) read as a balanced pair in one
+          spatial cluster. Presales get a blue ring; live tokens
+          get sigma-green (up) or rose (down). */}
+      <div className="absolute top-2.5 left-2.5">
         <span
           className={cn(
             "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-widest text-white bg-black/55 border border-white/15 backdrop-blur-md ring-1",
@@ -185,24 +173,6 @@ export function LaunchCueCard({
         >
           <span className="text-[12px] leading-none">{launch.emoji}</span>
           {launch.ticker}
-        </span>
-        {/* Diamond reward chip — slightly larger than the standard
-            metadata chips (h-7 vs h-6, text-[11px] vs text-[10px])
-            so it reads as a prominent piece of info, not generic
-            chrome. Same green-glow chrome the prediction cards use.
-            Click target stays passive (pointer-events-none on the
-            chip itself) so the parent card's select handler
-            captures the click. */}
-        <span
-          className="pointer-events-none inline-flex items-center gap-1 px-2 h-7 rounded-full bg-black/60 backdrop-blur-md border border-green-400/55 text-green-300 tabular-nums"
-          style={{ textShadow: "0 0 5px rgba(74,222,128,0.6)" }}
-          title={`Earn ${resolveDiamondReward(launch.mint)} diamonds for trading ${launch.ticker}`}
-          aria-label={`Diamond reward: +${resolveDiamondReward(launch.mint)}`}
-        >
-          <DiamondGlyph size={11} className="text-green-300 shrink-0" />
-          <span className="text-[11px] font-extrabold leading-none">
-            +{resolveDiamondReward(launch.mint)}
-          </span>
         </span>
       </div>
 
@@ -346,15 +316,14 @@ export function LaunchCueCard({
         </div>
 
         {/* Financial line — diverges per kind. Presales: blue
-            curve-fill bar + prominent Contribute button. Live/
-            graduated: price + market cap stacked. Both surface a
-            holders chip + hearts chip in their bottom-right so the
-            engagement signal is consistent. */}
+            curve-fill bar + raised/target caption. Live/graduated:
+            price + market cap stacked. Both surface a balanced
+            engagement pair [💎][♥] in the bottom-right so the
+            reward + social signals read as one cluster regardless
+            of kind. Holders count folds into the meta text line
+            (no separate chip) so the card stays uncluttered. */}
         {isPresale ? (
-          <PresaleFinancialLine
-            launch={launch}
-            onContribute={onContribute}
-          />
+          <PresaleFinancialLine launch={launch} />
         ) : (
           <LiveFinancialLine launch={launch} compact={compact} />
         )}
@@ -381,13 +350,7 @@ export function LaunchCueCard({
 
 /* ── Financial line variants ─────────────────────────────────── */
 
-function PresaleFinancialLine({
-  launch,
-  onContribute,
-}: {
-  launch: FakeSigmaLaunch;
-  onContribute?: () => void;
-}) {
+function PresaleFinancialLine({ launch }: { launch: FakeSigmaLaunch }) {
   const raised = launch.raisedSol ?? 0;
   const target = launch.graduationSol;
   const pct = Math.min(100, Math.max(0, (raised / target) * 100));
@@ -397,9 +360,6 @@ function PresaleFinancialLine({
         <span className="text-white">
           {raised.toFixed(0)} / {target} SOL
         </span>
-        {/* % chip in blue to match the presale color story
-            (the green-on-progress reading was inconsistent with
-            the blue accent on the Create button + ring). */}
         <span
           className="text-blue-300"
           style={{ textShadow: "0 0 5px rgba(59,130,246,0.55)" }}
@@ -407,10 +367,8 @@ function PresaleFinancialLine({
           {pct.toFixed(0)}%
         </span>
       </div>
-      {/* Curve-fill progress — BLUE per the updated design
-          direction. Presales are visually distinct from live
-          tokens by their blue accent; the green-progress version
-          conflicted with the "sigma green = live trading" idiom. */}
+      {/* Curve-fill progress — blue, matches the presale color
+          story (Create button + selection ring + toggle accent). */}
       <div className="h-1.5 rounded-full bg-ink-800/80 overflow-hidden border border-ink-700">
         <div
           className="h-full rounded-full transition-all duration-500"
@@ -422,37 +380,19 @@ function PresaleFinancialLine({
           }}
         />
       </div>
+      {/* Bottom row — left: holders count + age folded into a
+          single meta text line so the bottom row reads cleanly.
+          Right: [💎] [♥] balanced engagement pair per design
+          direction. Contribute button removed — the right-rail
+          action panel is the primary trade surface. */}
       <div className="flex items-center justify-between gap-2 pt-0.5">
-        {/* Contribute button — prominent blue pill, only shown
-            when the parent wires an onContribute handler. Click
-            stops propagation only when we have a handler (so the
-            card's outer click handler still fires when there is
-            no contribute action). Right-side: hearts + holders
-            stack to keep the engagement signals together. */}
-        {onContribute ? (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onContribute();
-            }}
-            className="inline-flex items-center gap-1 px-2.5 h-7 rounded-full text-[10px] uppercase font-extrabold tracking-wider text-white bg-blue-500/90 border border-blue-400 hover:bg-blue-500 hover:-translate-y-px transition-all active:scale-[0.97]"
-            style={{
-              boxShadow:
-                "0 0 12px -2px rgba(59,130,246,0.55), inset 0 0 0 1px rgba(255,255,255,0.08)",
-              textShadow: "0 0 4px rgba(59,130,246,0.55)",
-            }}
-          >
-            <Coins size={11} />
-            Contribute
-          </button>
-        ) : (
-          <HoldersChip count={launch.holders} />
-        )}
-        <div className="flex items-center gap-1.5">
-          {onContribute && <HoldersChip count={launch.holders} />}
-          <HeartsChip mint={launch.mint} />
-        </div>
+        <span className="inline-flex items-center gap-1.5 text-[10px] text-ink-400 tabular-nums">
+          <Users size={10} className="text-ink-500" />
+          {formatCompact(launch.holders)}
+          <span className="text-ink-600">·</span>
+          {formatAge(launch.launchedAt)}
+        </span>
+        <EngagementCluster mint={launch.mint} ticker={launch.ticker} />
       </div>
     </div>
   );
@@ -482,50 +422,77 @@ function LiveFinancialLine({
         >
           {formatPrice(launch.priceUsd)}
         </div>
-        <div className="mt-1 text-[10px] text-ink-400 tabular-nums">
-          ${formatCompact(launch.marketCapUsd)} mcap · $
-          {formatCompact(launch.volumeUsd24h)} vol
+        {/* Meta line — mcap, volume, AND holders count folded in
+            so we don't need a separate holders chip cluttering
+            the bottom-right. The middle-dot separators read as
+            one continuous "secondary data" line at a glance. */}
+        <div className="mt-1 text-[10px] text-ink-400 tabular-nums inline-flex items-center gap-1">
+          <span>${formatCompact(launch.marketCapUsd)} mcap</span>
+          <span className="text-ink-600">·</span>
+          <span>${formatCompact(launch.volumeUsd24h)} vol</span>
+          <span className="text-ink-600">·</span>
+          <Users size={10} className="text-ink-500 inline" />
+          <span>{formatCompact(launch.holders)}</span>
         </div>
       </div>
-      {/* Bottom-right cluster — holders + hearts side-by-side so
-          the social signal (hearts) sits in the bottom-right
-          corner of the card per design direction, with the
-          financial holders chip immediately adjacent. */}
-      <div className="flex flex-col items-end gap-1 shrink-0">
-        <HoldersChip count={launch.holders} />
-        <HeartsChip mint={launch.mint} />
-      </div>
+      {/* Bottom-right engagement cluster — [💎 +200] [♥ 248]
+          balanced pair per design direction. */}
+      <EngagementCluster mint={launch.mint} ticker={launch.ticker} />
     </div>
   );
 }
 
-function HoldersChip({ count }: { count: number }) {
+/** Engagement cluster — diamond reward chip + hearts chip
+ *  side-by-side, anchored to the bottom-right corner of every
+ *  cue card (both Live and Presale). Reads as one balanced
+ *  "social + reward" signal pair. Click targets stay passive
+ *  (pointer-events-none on the wrapper) so the parent card's
+ *  select handler captures the click. */
+function EngagementCluster({
+  mint,
+  ticker,
+}: {
+  mint: string;
+  ticker: string;
+}) {
+  const diamonds = resolveDiamondReward(mint);
+  const hearts = resolveHeartCount(mint);
   return (
-    <span className="inline-flex items-center gap-1 text-[10px] font-bold text-ink-200 bg-black/45 border border-white/10 rounded-full px-2 py-0.5 backdrop-blur-md tabular-nums shrink-0">
-      <Users size={10} className="text-ink-300" />
-      {formatCompact(count)}
-    </span>
-  );
-}
-
-/** Hearts (like count) chip — sits in the bottom-right corner of
- *  the card per design direction. Uses resolveHeartCount from the
- *  prediction-markets module so the count math is shared across
- *  surfaces; seeds off the mint pubkey for deterministic per-token
- *  values until the real engagement endpoint surfaces likes for
- *  token mints. Same red-rose tone the prediction cards use. */
-function HeartsChip({ mint }: { mint: string }) {
-  const count = resolveHeartCount(mint);
-  return (
-    <span className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-200 bg-black/45 border border-rose-400/30 rounded-full px-2 py-0.5 backdrop-blur-md tabular-nums shrink-0">
-      <Heart
-        size={10}
-        className="text-rose-300"
-        fill="currentColor"
-        strokeWidth={0}
-      />
-      {formatCompact(count)}
-    </span>
+    <div className="pointer-events-none flex items-center gap-1.5 shrink-0">
+      {/* Diamond chip — uses shared resolveDiamondReward math so
+          the launchpad surface stays in sync with the predictions
+          page's reward signaling. */}
+      <span
+        className="inline-flex items-center gap-1 px-2 h-7 rounded-full bg-black/60 backdrop-blur-md border border-green-400/55 text-green-300 tabular-nums"
+        style={{ textShadow: "0 0 5px rgba(74,222,128,0.6)" }}
+        title={`Earn ${diamonds} diamonds for trading ${ticker}`}
+        aria-label={`Diamond reward: +${diamonds}`}
+      >
+        <DiamondGlyph size={11} className="text-green-300 shrink-0" />
+        <span className="text-[11px] font-extrabold leading-none">
+          +{diamonds}
+        </span>
+      </span>
+      {/* Hearts chip — same dark-glass backing with a rose ring
+          so the engagement pair reads as one chip family. Heart
+          icon filled (not outlined) so the social signal pops at
+          card-glance reading distance. */}
+      <span
+        className="inline-flex items-center gap-1 px-2 h-7 rounded-full bg-black/60 backdrop-blur-md border border-rose-400/40 text-rose-200 tabular-nums"
+        title={`${hearts} likes`}
+        aria-label={`${hearts} likes`}
+      >
+        <Heart
+          size={11}
+          className="text-rose-300 shrink-0"
+          fill="currentColor"
+          strokeWidth={0}
+        />
+        <span className="text-[11px] font-extrabold leading-none">
+          {formatCompact(hearts)}
+        </span>
+      </span>
+    </div>
   );
 }
 

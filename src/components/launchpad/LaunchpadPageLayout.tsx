@@ -166,14 +166,13 @@ export function LaunchpadPageLayout({
             const handleSelect = () =>
               setSelectedByTab((prev) => ({ ...prev, [activeTab]: l.mint }));
             // Wrapper is a div with role=button (NOT an actual
-            // <button>) because LaunchCueCard contains nested
-            // buttons of its own (★ favorite, Contribute action).
-            // <button> can't nest <button>; the role=button +
-            // keyboard handlers preserve a11y without breaking
-            // HTML validity. Selection ring tone follows the
-            // kind: blue ring on presales (tracks the blue
-            // accent on the Create button + progress bar);
-            // neutral white on live tokens.
+            // <button>) because LaunchCueCard contains a nested
+            // ★ favorite button. <button> can't nest <button>;
+            // the role=button + keyboard handlers preserve a11y
+            // without breaking HTML validity. Selection ring
+            // tone follows the kind: blue on presales (tracks
+            // the rest of the presale color story); neutral
+            // white on live tokens.
             return (
               <div
                 key={l.mint}
@@ -195,12 +194,7 @@ export function LaunchpadPageLayout({
                     : "border border-white/10 hover:border-white/30 hover:-translate-y-0.5 hover:shadow-[0_8px_24px_-12px_rgba(255,255,255,0.18)]"
                 )}
               >
-                <LaunchCueCard
-                  launch={l}
-                  pinned={isSelected}
-                  compact
-                  onContribute={isPresaleCard ? handleSelect : undefined}
-                />
+                <LaunchCueCard launch={l} pinned={isSelected} compact />
               </div>
             );
           })
@@ -322,19 +316,20 @@ function PageChrome({
         )}
       </div>
 
-      {/* Mode toggle — segmented Live | Presale switch (vs the
-          earlier underline-tab variant). Reads as a switch
-          because the two surfaces are mutually exclusive modes,
-          not parallel categories. Pattern mirrors the chat/news
-          toggle in MarketChatNewsPanel: pill container, sliding
-          white-on-black active state, count chip inside each
-          option. The Presale option carries a blue accent on the
-          count chip when active so the color cue tracks the
-          Create-button blue-vs-green distinction. */}
+      {/* Mode toggle — premium pill switch matching the Create
+          button chrome. Each option in its active state takes on
+          the same accent treatment as the Create button (green
+          for Live, blue for Presale): tinted background, bright
+          tone border, accent box-shadow halo, glow text-shadow.
+          Inactive options stay muted so the active state reads
+          as the obvious primary affordance, not just "selected
+          tab". The two ends of the toggle visually mirror the
+          Create button immediately to its right so users see
+          the trio of green-or-blue chrome as a coherent set. */}
       <div
         role="tablist"
         aria-label="Launchpad mode"
-        className="inline-flex p-0.5 rounded-full bg-ink-950 border border-ink-700"
+        className="inline-flex p-1 rounded-full bg-ink-950 border border-ink-700"
       >
         <ToggleOption
           id="fair"
@@ -372,17 +367,20 @@ function ToggleOption({
   icon: React.ReactNode;
   count: number;
   active: boolean;
-  /** Tone of the active count chip. Live tokens get the sigma-
-   *  green Sigma brand color; presales get a blue accent so the
-   *  mode distinction tracks the Create button color. */
+  /** Tone of the active state. Live = sigma-green; Presale =
+   *  blue. Drives BG, border, box-shadow halo, and text-shadow
+   *  glow so each active option mirrors the Create button's
+   *  accent treatment exactly. */
   tone: "green" | "blue";
   onClick: () => void;
 }) {
-  // Active state: solid white background with black text (high
-  // contrast, reads as "selected" the way iOS-style segmented
-  // controls do). Inactive: muted ink-300 with hover bump to
-  // white. The count chip's tone changes per active state +
-  // tone prop.
+  // Active state mirrors the Create button chrome: tinted bg
+  // (X-500/20) + bright tone border (X-400/70) + accent glow
+  // (box-shadow + inset 1px ring + text-shadow). Inactive
+  // options stay subtle ink-300 with a hover bump so the active
+  // option is unambiguously the primary affordance. The count
+  // chip embedded inside the option tints to match the active
+  // tone (or stays muted ink-800 on inactive).
   return (
     <button
       type="button"
@@ -390,11 +388,27 @@ function ToggleOption({
       aria-selected={active}
       onClick={onClick}
       className={cn(
-        "px-3 h-8 rounded-full text-[11px] font-extrabold uppercase tracking-wider transition inline-flex items-center gap-1.5",
+        "px-3 h-8 rounded-full text-[11px] uppercase font-extrabold tracking-wider transition-all duration-150 inline-flex items-center gap-1.5 border",
         active
-          ? "bg-white text-black shadow-sm"
-          : "text-ink-300 hover:text-white"
+          ? tone === "blue"
+            ? "bg-blue-500/20 border-blue-400/70 text-blue-100"
+            : "bg-green-500/20 border-green-400/70 text-green-100"
+          : "border-transparent text-ink-300 hover:text-white hover:bg-white/[0.04]"
       )}
+      style={
+        active
+          ? {
+              boxShadow:
+                tone === "blue"
+                  ? "0 0 14px -4px rgba(59,130,246,0.55), inset 0 0 0 1px rgba(59,130,246,0.15)"
+                  : "0 0 14px -4px rgba(74,222,128,0.55), inset 0 0 0 1px rgba(74,222,128,0.15)",
+              textShadow:
+                tone === "blue"
+                  ? "0 0 6px rgba(59,130,246,0.55)"
+                  : "0 0 6px rgba(74,222,128,0.55)",
+            }
+          : undefined
+      }
     >
       {icon}
       {label}
@@ -403,8 +417,8 @@ function ToggleOption({
           "px-1.5 py-0.5 rounded text-[9px] font-extrabold tabular-nums",
           active
             ? tone === "blue"
-              ? "bg-blue-500/85 text-white"
-              : "bg-green-500/85 text-black"
+              ? "bg-blue-500/30 text-blue-100"
+              : "bg-green-500/30 text-green-100"
             : "bg-ink-800 text-ink-400"
         )}
       >
