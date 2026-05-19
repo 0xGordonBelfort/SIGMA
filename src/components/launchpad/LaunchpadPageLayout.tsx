@@ -43,6 +43,10 @@ import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext"
 import { cn } from "@/lib/utils";
 import { NoWalletError, TxError, useSigma } from "@/lib/solana/useSigma";
 import {
+  CreatePumpMaxModal,
+  type PumpMaxSubmitPayload,
+} from "./CreatePumpMaxModal";
+import {
   FairLaunchCreateForm,
   type FairLaunchSubmitPayload,
 } from "./FairLaunchCreateForm";
@@ -122,13 +126,22 @@ export function LaunchpadPageLayout({
     return () => setRightRail(null);
   }, [setRightRail, selectedLaunch]);
 
+  // Pump.Max modal state — opened from the chrome's "Start presale"
+  // button + closed by the modal itself on success/cancel.
+  const [pumpMaxModalOpen, setPumpMaxModalOpen] = useState(false);
+
   function handleCreateSubmit(payload: FairLaunchSubmitPayload) {
-    // TODO: wire to useSigma.createFairLaunch(mint, firstBuySol) +
-    // upload the imageDataUrl to S3 + write the off-chain metadata
-    // record. For now this is a logging stub so the form lands
-    // useful in design review.
+    // The form drives the full pipeline; this callback fires after
+    // a successful on-chain create. Parent-side: nothing to do
+    // immediately (the indexer will materialize the row), but we
+    // log so devs see the round trip during testing.
     // eslint-disable-next-line no-console
-    console.info("[Launchpad] Fair Launch submit:", payload);
+    console.info("[Launchpad] Fair Launch confirmed:", payload);
+  }
+
+  function handlePumpMaxSubmit(payload: PumpMaxSubmitPayload) {
+    // eslint-disable-next-line no-console
+    console.info("[Launchpad] Pump.Max presale confirmed:", payload);
   }
 
   return (
@@ -142,6 +155,7 @@ export function LaunchpadPageLayout({
         onSearchChange={setSearchQuery}
         createCollapsed={createCollapsed}
         onToggleCreate={() => setCreateCollapsed((c) => !c)}
+        onOpenPumpMax={() => setPumpMaxModalOpen(true)}
       />
 
       {/* CREATE FORM — sits at the top of the middle column. Always
@@ -212,6 +226,17 @@ export function LaunchpadPageLayout({
           })
         )}
       </div>
+
+      {/* Pump.Max creation modal — separate UI surface (vs the
+          inline Fair Launch form) because the action is "heavier"
+          (3 SOL non-refundable fee, irreversible curve). Modal
+          state lives here so the chrome button + the modal stay
+          in sync. */}
+      <CreatePumpMaxModal
+        open={pumpMaxModalOpen}
+        onClose={() => setPumpMaxModalOpen(false)}
+        onSubmit={handlePumpMaxSubmit}
+      />
     </>
   );
 }
@@ -227,6 +252,7 @@ function PageChrome({
   onSearchChange,
   createCollapsed,
   onToggleCreate,
+  onOpenPumpMax,
 }: {
   activeTab: "fair" | "presale";
   onTabChange: (id: "fair" | "presale") => void;
@@ -236,6 +262,8 @@ function PageChrome({
   onSearchChange: (q: string) => void;
   createCollapsed: boolean;
   onToggleCreate: () => void;
+  /** Opens the Pump.Max presale creation modal. */
+  onOpenPumpMax: () => void;
 }) {
   const nextLayout = cardLayout === "grid" ? "banner" : "grid";
   const tabsScrollRef = useRef<HTMLDivElement>(null);
@@ -286,7 +314,7 @@ function PageChrome({
             )}
           >
             <Rocket size={12} />
-            {createCollapsed ? "Create" : "Hide"}
+            {createCollapsed ? "Fair Launch" : "Hide"}
             <ChevronDown
               size={11}
               className={cn(
@@ -294,6 +322,22 @@ function PageChrome({
                 createCollapsed && "-rotate-180"
               )}
             />
+          </button>
+          {/* Pump.Max presale modal trigger — sigma-green so users
+              immediately read it as the "heavier" launch action vs
+              the fair-launch toggle button next to it. Same chip
+              shape as the fair-launch button so the pair reads as
+              one paired set. */}
+          <button
+            type="button"
+            onClick={onOpenPumpMax}
+            aria-label="Start a Pump.Max presale"
+            title="Pump.Max presale (3 SOL fee, 1000 SOL graduation)"
+            className="h-8 px-2.5 rounded-full inline-flex items-center gap-1 text-[10px] uppercase font-extrabold tracking-wider transition-all duration-150 bg-green-500/15 border border-green-400/55 text-green-200 hover:bg-green-500/25 hover:border-green-400/80"
+            style={{ textShadow: "0 0 6px rgba(74,222,128,0.45)" }}
+          >
+            <Flame size={12} />
+            Pump.Max
           </button>
           <button
             type="button"
