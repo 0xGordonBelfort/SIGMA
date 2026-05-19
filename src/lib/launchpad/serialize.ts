@@ -1,0 +1,78 @@
+// Shared TokenLaunch → FakeSigmaLaunch-shape serializer. Lives in
+// /lib so multiple consumers can import it:
+//   • /api/launchpad/live (HTTP feed endpoint)
+//   • /dex page (direct Prisma server-component query)
+//   • /launchpad page (same)
+//
+// Lives outside `app/api/.../route.ts` because Next.js 13+ rejects
+// extra named exports from route files (only POST/GET/etc + config
+// + runtime are allowed).
+
+import type { TokenLaunch } from "@prisma/client";
+
+export interface LaunchCardData {
+  mint: string;
+  ticker: string;
+  name: string;
+  emoji: string;
+  imageUrl: string | null;
+  tagline: string;
+  creator: string;
+  kind: "fair" | "max";
+  phase: "presale" | "live" | "graduated";
+  priceUsd: number;
+  change24h: number;
+  marketCapUsd: number;
+  volumeUsd24h: number;
+  holders: number;
+  raisedSol: number | null;
+  graduationSol: number;
+  chartSeries: number[];
+  launchedAt: string;
+  socials?: { twitter?: string; telegram?: string; website?: string };
+}
+
+/** Map a Prisma TokenLaunch row into the same shape FakeSigmaLaunch
+ *  uses, so the UI components don't need a separate adapter. */
+export function serializeForCard(row: TokenLaunch): LaunchCardData {
+  const phase: "presale" | "live" | "graduated" =
+    row.status === "GRADUATED"
+      ? "graduated"
+      : row.status === "LIVE"
+        ? "live"
+        : "presale";
+  return {
+    mint: row.mint,
+    ticker: row.ticker,
+    name: row.name,
+    // Cheap placeholder — first char of ticker. The bubble + cue
+    // card components both fall back to this when imageUrl is null.
+    emoji: row.ticker.slice(0, 1) || "🪙",
+    imageUrl: row.imageUrl,
+    tagline: row.tagline,
+    creator: row.creatorAddress ?? "anon",
+    kind: row.kind === "PUMP_MAX" ? "max" : "fair",
+    phase,
+    priceUsd: row.lastPriceUsd ? Number(row.lastPriceUsd) : 0,
+    change24h: row.change24hPct ? Number(row.change24hPct) : 0,
+    marketCapUsd: row.marketCapUsd ? Number(row.marketCapUsd) : 0,
+    volumeUsd24h: row.volume24hUsd ? Number(row.volume24hUsd) : 0,
+    holders: row.holderCount,
+    raisedSol:
+      row.kind === "PUMP_MAX" ? Number(row.raisedLamports) / 1e9 : null,
+    graduationSol: row.kind === "PUMP_MAX" ? 1000 : 116,
+    chartSeries: [],
+    launchedAt: (row.liveAt ?? row.createdAt).toISOString(),
+    socials: socialsObject(row),
+  };
+}
+
+function socialsObject(row: TokenLaunch):
+  | { twitter?: string; telegram?: string; website?: string }
+  | undefined {
+  const out: { twitter?: string; telegram?: string; website?: string } = {};
+  if (row.twitterUrl) out.twitter = row.twitterUrl;
+  if (row.telegramUrl) out.telegram = row.telegramUrl;
+  if (row.websiteUrl) out.website = row.websiteUrl;
+  return Object.keys(out).length > 0 ? out : undefined;
+}

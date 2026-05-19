@@ -1,0 +1,78 @@
+// /api/launchpad/live — Prisma-backed feed endpoint for /dex and
+// /launchpad. Returns the live + presale launch lists in the shape
+// the FakeSigmaLaunch UI types expect, so the layout components
+// don't need to change.
+//
+// Query params:
+//   • ?kind=fair    → only FAIR_LAUNCH rows (default for /dex)
+//   • ?kind=presale → only PUMP_MAX presales
+//   • (omit)        → both, merged
+//
+// Behavior on empty/missing pool: returns `{ launches: [] }` with
+// 200. The caller (server page) falls back to the fake static data
+// only when there are zero on-chain launches AND the env flag
+// `LAUNCHPAD_FALLBACK_FAKE=1` is set. Keeps prod from accidentally
+// shipping fake tokens.
+
+import { NextResponse } from "next/server";
+import { prisma } from "@/lib/prisma";
+import { serializeForCard } from "@/lib/launchpad/serialize";
+import type { TokenLaunchKind, TokenLaunchStatus } from "@prisma/client";
+
+export const dynamic = "force-dynamic";
+
+export async function GET(req: Request) {
+  const { searchParams } = new URL(req.url);
+  const kind = searchParams.get("kind"); // "fair" | "presale" | null
+
+  // Filter map — different surface, different status set:
+  //   • /dex shows status=LIVE | GRADUATED (graduated tokens still
+  //     trade, just from the locked LP rather than the curve).
+  //   • /launchpad shows status=PENDING | LIVE for presales (so the
+  //     creator sees their pending launch render optimistically).
+  let where:
+    | { kind: TokenLaunchKind; status: { in: TokenLaunchStatus[] } }
+    | { status: { in: TokenLaunchStatus[] } };
+  if (kind === "fair") {
+    where = {
+      kind: "FAIR_LAUNCH",
+      status: { in: ["LIVE", "GRADUATED"] },
+    };
+  } else if (kind === "presale") {
+    where = {
+      kind: "PUMP_MAX",
+      status: { in: ["PENDING", "LIVE"] },
+    };
+  } else {
+    where = {
+      status: { in: ["PENDING", "LIVE", "GRADUATED"] },
+    };
+  }
+
+  try {
+    const rows = await prisma.tokenLaunch.findMany({
+      where,
+      orderBy: [
+        // Volume desc primarily — gainers and high-flow tokens float
+        // to the top of /dex. createdAt as a stable secondary key.
+        { volume24hUsd: { sort: "desc", nulls: "last" } },
+        { createdAt: "desc" },
+      ],
+      take: 100,
+    });
+    return NextResponse.json({
+      launches: rows.map(serializeForCard),
+    });
+  } catch (e) {
+    console.error("[launchpad/live] query failed:", e);
+    return NextResponse.json(
+      { error: "QUERY_FAILED", message: (e as Error).message },
+      { status: 500 }
+    );
+  }
+}
+
+// `serializeForCard` lives in `@/lib/launchpad/serialize` so the
+// /dex + /launchpad server components can import it too — Next.js
+// route files can only export specific named handlers (POST, GET,
+// etc.) so we can't host the helper here.
