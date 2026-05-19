@@ -29,7 +29,7 @@
 //      scroll region so the compose input stays in reach.
 
 import { useEffect } from "react";
-import { Flame, TrendingDown, TrendingUp, Users, X } from "lucide-react";
+import { Flame, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { MarketChatNewsPanel } from "@/components/prediction-markets/MarketChatNewsPanel";
 import { launchToPredictionShape } from "@/lib/launchpad/launchToPredictionShape";
@@ -109,50 +109,53 @@ export function LaunchDetailModal({
           <X size={14} />
         </button>
 
-        {/* Header — emoji disc + name/ticker + creator caption.
-            Mirrors the right rail's PinnedLaunchSection header
-            but with a bigger emoji disc + roomier typography. */}
-        <header className="shrink-0 px-5 pt-4 pb-3 border-b border-ink-700/70 flex items-start gap-3">
-          <span
-            className={cn(
-              "inline-flex items-center justify-center h-12 w-12 rounded-xl border bg-black/55 backdrop-blur-md shrink-0 text-[28px]",
-              isPresale
-                ? "border-blue-400/55"
-                : up
-                  ? "border-green-400/45"
-                  : "border-rose-400/45"
-            )}
-            aria-hidden
-          >
-            {launch.emoji}
-          </span>
-          <div className="min-w-0 flex-1">
-            <div className="flex items-baseline gap-1.5">
-              <h2
-                id="launch-detail-title"
-                className="text-[18px] font-extrabold text-white truncate"
-              >
-                {launch.name}
-              </h2>
-              <span className="text-[11px] font-bold uppercase tracking-wider text-ink-300">
-                ${launch.ticker}
-              </span>
-            </div>
-            <p className="text-[10px] text-ink-400 leading-tight truncate">
-              by @{launch.creator}
-            </p>
-            {/* Financial summary line. Mirrors the right rail's
-                two-mode treatment — curve-fill row for presales,
-                price + Δ% chip for live tokens — but inline (one
-                row) so the header stays compact. */}
-            <div className="mt-2">
-              {isPresale ? (
-                <PresaleSummary launch={launch} />
-              ) : (
-                <LiveSummary launch={launch} up={up} />
+        {/* Header — emoji disc + name + ticker + creator + HERO
+            financial block mirroring the Pump.fun reference. Big
+            MC number, inline meta row, ATH chip + progress bar
+            on the right edge. Identical to the right rail's
+            PinnedLaunchSection so the rail-to-modal transition
+            feels continuous. */}
+        <header className="shrink-0 px-5 pt-4 pb-3 border-b border-ink-700/70 space-y-3">
+          <div className="flex items-start gap-3">
+            <span
+              className={cn(
+                "inline-flex items-center justify-center h-12 w-12 rounded-xl border bg-black/55 backdrop-blur-md shrink-0 text-[28px]",
+                isPresale
+                  ? "border-blue-400/55"
+                  : up
+                    ? "border-green-400/45"
+                    : "border-rose-400/45"
               )}
+              aria-hidden
+            >
+              {launch.emoji}
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-baseline gap-1.5">
+                <h2
+                  id="launch-detail-title"
+                  className="text-[18px] font-extrabold text-white truncate"
+                >
+                  {launch.name}
+                </h2>
+                <span className="text-[11px] font-bold uppercase tracking-wider text-ink-300">
+                  ${launch.ticker}
+                </span>
+              </div>
+              <p className="text-[10px] text-ink-400 leading-tight truncate">
+                by @{launch.creator}
+              </p>
             </div>
           </div>
+          {/* Hero financial block — bigger version of the rail's
+              MC + ATH treatment. Same reference layout (Pump.fun
+              detail screen): big number + small unit suffix on
+              the left, ATH chip + green progress bar on the right. */}
+          {isPresale ? (
+            <PresaleHeroBlock launch={launch} />
+          ) : (
+            <LiveHeroBlock launch={launch} up={up} />
+          )}
         </header>
 
         {/* Scroll container — chart + action panel scroll
@@ -160,8 +163,14 @@ export function LaunchDetailModal({
             region so the compose input stays in reach. */}
         <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
           <div className="shrink-0 p-4 space-y-3 border-b border-ink-700/70">
-            {/* Big chart — 240px vs the 90px mini in the rail. */}
-            <LaunchMiniChart mint={launch.mint} height={240} />
+            {/* Big chart — 280px (vs the 220px in the rail). With
+                timeframe tabs underneath so the modal's chart
+                feels like a proper Pump.fun-style trading chart. */}
+            <LaunchMiniChart
+              mint={launch.mint}
+              height={280}
+              showTimeframeTabs
+            />
             {/* Action panel — same SOL input + quick picks the
                 rail uses; opens at the same wallet/configured
                 gating semantics. */}
@@ -181,96 +190,151 @@ export function LaunchDetailModal({
   );
 }
 
-/* ── Header summary helpers (inline, header-row sized) ────── */
+/* ── Header hero blocks — mirror Pump.fun detail reference ── */
+//
+// Larger-typography variants of the LiveFinancialBlock /
+// PresaleFinancialBlock helpers in SharedLaunchRightRail. Same
+// layout (big number + small unit suffix on the left; chip +
+// progress bar on the right) so the modal feels like a scaled-up
+// version of the rail rather than a different surface.
 
-function PresaleSummary({ launch }: { launch: FakeSigmaLaunch }) {
-  const raised = launch.raisedSol ?? 0;
-  const target = launch.graduationSol;
-  const pct = Math.min(100, Math.max(0, (raised / target) * 100));
-  return (
-    <div className="space-y-1">
-      <div className="flex items-baseline justify-between gap-2 text-[11px] font-extrabold tabular-nums">
-        <span className="text-white">
-          {raised.toFixed(0)} / {target} SOL
-        </span>
-        <span
-          className="text-blue-300"
-          style={{ textShadow: "0 0 5px rgba(59,130,246,0.55)" }}
-        >
-          {pct.toFixed(0)}%
-        </span>
-      </div>
-      <div className="h-1.5 rounded-full bg-ink-800/80 overflow-hidden border border-ink-700">
-        <div
-          className="h-full rounded-full transition-all duration-500"
-          style={{
-            width: `${pct}%`,
-            background:
-              "linear-gradient(90deg, rgba(59,130,246,0.95), rgba(59,130,246,0.55))",
-            boxShadow: "0 0 12px rgba(59,130,246,0.55)",
-          }}
-        />
-      </div>
-      <div className="flex items-center gap-1.5 text-[10px] text-ink-400 tabular-nums">
-        <Users size={10} className="text-ink-500" />
-        <span>{formatCompact(launch.holders)} holders</span>
-        <span className="text-ink-600">·</span>
-        <Flame size={10} className="text-blue-300" />
-        <span>Presale</span>
-      </div>
-    </div>
-  );
-}
-
-function LiveSummary({
+function LiveHeroBlock({
   launch,
   up,
 }: {
   launch: FakeSigmaLaunch;
   up: boolean;
 }) {
+  const ath = resolveAth(launch);
+  const athPct =
+    ath > 0 ? Math.min(100, Math.max(0, (launch.priceUsd / ath) * 100)) : 0;
+  const athMcap = launch.priceUsd > 0
+    ? launch.marketCapUsd * (ath / launch.priceUsd)
+    : launch.marketCapUsd;
   return (
-    <div className="flex items-baseline gap-3">
-      <span
-        className={cn(
-          "text-[22px] font-extrabold tabular-nums leading-none",
-          up ? "text-green-300" : "text-rose-300"
-        )}
-        style={{
-          textShadow: up
-            ? "0 0 14px rgba(74,222,128,0.45)"
-            : "0 0 14px rgba(251,113,133,0.45)",
-        }}
-      >
-        {formatPrice(launch.priceUsd)}
-      </span>
-      <span
-        className={cn(
-          "inline-flex items-center gap-0.5 text-[11px] font-extrabold tabular-nums px-2 py-0.5 rounded-full border",
-          up
-            ? "bg-green-500/15 border-green-400/45 text-green-200"
-            : "bg-rose-500/15 border-rose-400/45 text-rose-200"
-        )}
-      >
-        {up ? <TrendingUp size={10} /> : <TrendingDown size={10} />}
-        {up ? "+" : ""}
-        {launch.change24h.toFixed(2)}%
-      </span>
-      <span className="text-[10px] text-ink-400 tabular-nums">
-        ${formatCompact(launch.marketCapUsd)} mcap · $
-        {formatCompact(launch.volumeUsd24h)} vol
-      </span>
+    <div className="flex items-end justify-between gap-3">
+      <div className="min-w-0">
+        <div className="flex items-baseline gap-2">
+          <span
+            className="text-[34px] font-extrabold tabular-nums text-white leading-none"
+            style={{ textShadow: "0 0 16px rgba(74,222,128,0.35)" }}
+          >
+            ${formatCompact(launch.marketCapUsd)}
+          </span>
+          <span className="text-[11px] uppercase font-extrabold tracking-wider text-ink-500">
+            MC
+          </span>
+        </div>
+        <div className="mt-1.5 flex items-center gap-1.5 text-[12px] tabular-nums">
+          <span
+            className={cn(
+              "inline-flex items-center gap-0.5 font-extrabold",
+              up ? "text-green-300" : "text-rose-300"
+            )}
+            style={{
+              textShadow: up
+                ? "0 0 5px rgba(74,222,128,0.55)"
+                : "0 0 5px rgba(251,113,133,0.55)",
+            }}
+          >
+            {up ? "↑" : "↓"} {up ? "+" : ""}
+            {launch.change24h.toFixed(1)}%
+          </span>
+          <span className="text-ink-500">Today</span>
+          <span className="text-ink-600">·</span>
+          <span className="text-ink-300">
+            {formatCompact(launch.holders)} holders
+          </span>
+        </div>
+      </div>
+      <div className="shrink-0 text-right">
+        <div className="flex items-baseline justify-end gap-1.5">
+          <span className="text-[15px] font-extrabold tabular-nums text-white">
+            ${formatCompact(athMcap)}
+          </span>
+          <span className="text-[10px] uppercase font-extrabold tracking-wider text-ink-500">
+            ATH
+          </span>
+        </div>
+        <div className="mt-1.5 w-[140px] h-1.5 rounded-full bg-ink-800 overflow-hidden border border-ink-700/80">
+          <div
+            className="h-full rounded-full transition-all duration-500"
+            style={{
+              width: `${athPct}%`,
+              background:
+                "linear-gradient(90deg, rgba(74,222,128,0.9), rgba(74,222,128,0.55))",
+              boxShadow: "0 0 8px rgba(74,222,128,0.55)",
+            }}
+          />
+        </div>
+      </div>
     </div>
   );
 }
 
-function formatPrice(n: number): string {
-  if (!Number.isFinite(n) || n <= 0) return "$0";
-  if (n < 0.0001) return `$${n.toExponential(2)}`;
-  if (n < 0.01) return `$${n.toFixed(6)}`;
-  if (n < 1) return `$${n.toFixed(4)}`;
-  if (n < 100) return `$${n.toFixed(2)}`;
-  return `$${formatCompact(n)}`;
+function PresaleHeroBlock({ launch }: { launch: FakeSigmaLaunch }) {
+  const raised = launch.raisedSol ?? 0;
+  const target = launch.graduationSol;
+  const pct = Math.min(100, Math.max(0, (raised / target) * 100));
+  return (
+    <div className="flex items-end justify-between gap-3">
+      <div className="min-w-0">
+        <div className="flex items-baseline gap-2">
+          <span
+            className="text-[34px] font-extrabold tabular-nums text-white leading-none"
+            style={{ textShadow: "0 0 16px rgba(59,130,246,0.35)" }}
+          >
+            {raised.toFixed(0)}
+          </span>
+          <span className="text-[11px] uppercase font-extrabold tracking-wider text-blue-300">
+            SOL raised
+          </span>
+        </div>
+        <div className="mt-1.5 flex items-center gap-1.5 text-[12px] tabular-nums">
+          <span
+            className="inline-flex items-center gap-0.5 font-extrabold text-blue-300"
+            style={{ textShadow: "0 0 5px rgba(59,130,246,0.55)" }}
+          >
+            <Flame size={11} />
+            Presale
+          </span>
+          <span className="text-ink-600">·</span>
+          <span className="text-ink-300">
+            {formatCompact(launch.holders)} holders
+          </span>
+        </div>
+      </div>
+      <div className="shrink-0 text-right">
+        <div className="flex items-baseline justify-end gap-1.5">
+          <span className="text-[15px] font-extrabold tabular-nums text-white">
+            {pct.toFixed(0)}%
+          </span>
+          <span className="text-[10px] uppercase font-extrabold tracking-wider text-ink-500">
+            of {target}
+          </span>
+        </div>
+        <div className="mt-1.5 w-[140px] h-1.5 rounded-full bg-ink-800 overflow-hidden border border-ink-700/80">
+          <div
+            className="h-full rounded-full transition-all duration-500"
+            style={{
+              width: `${pct}%`,
+              background:
+                "linear-gradient(90deg, rgba(59,130,246,0.95), rgba(59,130,246,0.55))",
+              boxShadow: "0 0 8px rgba(59,130,246,0.55)",
+            }}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function resolveAth(launch: FakeSigmaLaunch): number {
+  if (launch.athUsd && launch.athUsd > 0) return launch.athUsd;
+  if (launch.priceUsd <= 0) return 0;
+  if (launch.change24h >= 0) return launch.priceUsd * 1.05;
+  const yesterday = launch.priceUsd / (1 + launch.change24h / 100);
+  return Math.max(launch.priceUsd, yesterday * 1.15);
 }
 
 function formatCompact(n: number): string {
