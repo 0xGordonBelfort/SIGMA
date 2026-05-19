@@ -1,15 +1,20 @@
 "use client";
 
-// CreateSigmaPresaleModal — Sigma Presale creation flow, surfaced
-// as a modal over /launchpad rather than an inline form. Why a modal:
+// CreateSigmaPresaleForm — Sigma Presale creation flow as an inline
+// form (formerly a modal called CreateSigmaPresaleModal; the modal
+// chrome was removed when /presale became its own dedicated page
+// rather than a launchpad sub-flow).
 //
-//   • Sigma Presales are "the bigger creator commitment" (3 SOL
-//     creation fee, 1000 SOL graduation target, locked LP at
-//     graduate-time) — putting it behind a deliberate "Start
-//     presale" button signals the gravity of the action vs the
-//     inline Fair Launch form (which is the casual default).
-//   • Sigma-green primary brand color signals the same "you're
-//     about to commit" energy that the presale cue card carries.
+// Why a separate page:
+//   • Sigma Presale and Sigma Launchpad (fair launch) are two
+//     distinct products, not two modes of the same launchpad. They
+//     have different economics (3 SOL fee vs none, 1000 SOL vs 116
+//     SOL graduation, locked LP vs auto-LP), different audiences
+//     (project-grade raises vs casual community launches), and
+//     should have their own discovery feeds + creation surfaces.
+//   • Putting them on separate routes (/launchpad vs /presale)
+//     makes the nav model explicit and keeps each page focused on
+//     one product's mental model.
 //
 // Drives `runFairLaunchPipeline` with `kind: "PUMP_MAX"` — same
 // orchestrator the Fair Launch form uses. The `PUMP_MAX` kind
@@ -20,9 +25,9 @@
 // `createPumpMax` automatically (no firstBuySol arg; Sigma
 // Presales accumulate contributions via subsequent `buy` calls).
 //
-// Mounted from LaunchpadPageLayout's PageChrome via a "Start
-// presale" button. Modal state owned by the parent so the chrome
-// can react to open/close (e.g., dim the rest of the page).
+// Rendered inline by PresalePageLayout. Reuses the same visual
+// idiom as FairLaunchCreateForm so the two creation flows feel
+// like siblings even though they live on separate pages.
 
 import { useRef, useState } from "react";
 import {
@@ -48,6 +53,7 @@ import {
   runFairLaunchPipeline,
   type LaunchPipelineStep,
 } from "@/lib/solana/launchPipeline";
+import { LaunchPreview } from "./LaunchPreview";
 
 /** Payload emitted to the parent after a successful Sigma Presale
  *  launch. Same shape as FairLaunchSubmitPayload but with kind
@@ -68,9 +74,7 @@ export interface SigmaPresaleSubmitPayload {
   };
 }
 
-interface CreateSigmaPresaleModalProps {
-  open: boolean;
-  onClose: () => void;
+interface CreateSigmaPresaleFormProps {
   /** Optional success callback — parents that want to optimistically
    *  insert the new presale into their list can hook here. */
   onSubmit?: (payload: SigmaPresaleSubmitPayload) => Promise<void> | void;
@@ -78,11 +82,9 @@ interface CreateSigmaPresaleModalProps {
 
 const TICKER_REGEX = /^[A-Z0-9]{3,6}$/;
 
-export function CreateSigmaPresaleModal({
-  open,
-  onClose,
+export function CreateSigmaPresaleForm({
   onSubmit,
-}: CreateSigmaPresaleModalProps) {
+}: CreateSigmaPresaleFormProps) {
   const sigma = useSigma();
 
   const [name, setName] = useState("");
@@ -209,17 +211,17 @@ export function CreateSigmaPresaleModal({
           // Don't surface parent callback errors as launch failures —
           // the on-chain create already confirmed.
           // eslint-disable-next-line no-console
-          console.warn("[CreateSigmaPresaleModal] onSubmit callback threw:", cbErr);
+          console.warn("[CreateSigmaPresaleForm] onSubmit callback threw:", cbErr);
         }
       }
-      // Auto-close after a brief success window so the user sees
-      // the chip then returns to the launchpad. They can re-open to
-      // start another presale.
+      // Auto-clear the success banner after a beat so the form is
+      // immediately reusable. Form fields reset alongside it so the
+      // creator can start a second presale from the same surface
+      // without manually clearing each input.
       setTimeout(() => {
         setSuccess(null);
         resetForm();
-        onClose();
-      }, 4500);
+      }, 6000);
     } catch (err) {
       if (err instanceof PipelineError) {
         setError(
@@ -250,31 +252,20 @@ export function CreateSigmaPresaleModal({
     setError(null);
   }
 
-  if (!open) return null;
-
   return (
+    // Two-column layout on lg+ — form on the left, LaunchPreview on
+    // the right. Matches FairLaunchCreateForm's shape so the two
+    // creation surfaces feel like siblings. Stacks vertically below
+    // lg for mobile.
     <div
-      role="dialog"
-      aria-modal="true"
       aria-labelledby="create-sigma-presale-title"
-      className="fixed inset-0 z-[120] flex items-center justify-center p-4"
+      className="lg:grid lg:grid-cols-[1fr,300px] lg:gap-3 lg:items-start"
     >
-      {/* Backdrop — clicking outside the dialog dismisses (but not
-          while submitting; we don't want to orphan a mid-pipeline
-          tx). Same convention as ExpandedMarketModal. */}
-      <button
-        type="button"
-        aria-label="Close modal"
-        onClick={() => {
-          if (!submitting) onClose();
-        }}
-        className="absolute inset-0 bg-black/70 backdrop-blur-sm cursor-default"
-      />
       <form
         onSubmit={handleSubmit}
-        className="relative w-full max-w-[560px] max-h-[90vh] overflow-y-auto rounded-2xl border border-ink-700 bg-ink-900 shadow-2xl"
+        className="rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm overflow-hidden"
       >
-        <header className="sticky top-0 z-10 px-4 pt-3.5 pb-2 bg-ink-900 border-b border-ink-700/70 flex items-start justify-between gap-3">
+        <header className="px-4 pt-3.5 pb-2 border-b border-ink-700/70 flex items-start justify-between gap-3">
           <div className="flex items-center gap-2 min-w-0">
             <span
               className="inline-flex items-center justify-center h-8 w-8 rounded-full bg-green-500/15 border border-green-400/40 shrink-0"
@@ -299,17 +290,6 @@ export function CreateSigmaPresaleModal({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              if (!submitting) onClose();
-            }}
-            aria-label="Close"
-            disabled={submitting}
-            className="h-8 w-8 rounded-full inline-flex items-center justify-center bg-white/5 border border-white/15 text-ink-200 hover:bg-white/10 hover:text-white transition disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
-          >
-            <X size={14} />
-          </button>
         </header>
 
         <div className="p-4 space-y-4">
@@ -599,6 +579,19 @@ export function CreateSigmaPresaleModal({
           </p>
         </div>
       </form>
+      {/* Live preview side panel — lg+ only. Mirrors the Fair
+          Launch form's preview pattern. Renders the PRESALE
+          variant (green pill, curve-fill bar) so creators see the
+          presale-specific card chrome materialize as they type. */}
+      <aside className="hidden lg:block lg:sticky lg:top-32 mt-3 lg:mt-0">
+        <LaunchPreview
+          name={name}
+          ticker={ticker}
+          tagline={tagline}
+          imageDataUrl={imageDataUrl}
+          kind="PUMP_MAX"
+        />
+      </aside>
     </div>
   );
 }

@@ -6,9 +6,9 @@
 //
 //   For You · Notifications · Profile · Live · Communities ·
 //   Bookmarks · Organizations · Creator Studio · Direct Messages ·
-//   Points Parlor · Merch Store · 🚀 Launchpad · DEX · Prediction Markets ·
-//   (Dashboard if admin) · Settings · Connect Wallet ·
-//   <bottom-left identity tile>
+//   Points Parlor · Merch Store · 🚀 Launchpad · 🔥 Presale · DEX ·
+//   Prediction Markets · (Dashboard if admin) · Settings ·
+//   Connect Wallet · <bottom-left identity tile>
 //
 // (Clips lives as a top-level feed tab in the mobile header, so it
 // intentionally doesn't appear in this drawer — would otherwise be
@@ -44,6 +44,7 @@ import {
   Shirt,
   TrendingUp,
   Rocket,
+  Flame,
   Film,
   ChevronDown,
   Diamond,
@@ -271,9 +272,10 @@ export function MobileNavDrawer({
     // DEX — Diamond Exchange. Placeholder lucide Diamond
     // satisfies NavItem.icon's type contract; the render loop
     // special-cases /dex to render DecksGlyph.
-    // Launchpad + DEX — paired creation/trading surfaces. Mirrors
-    // LeftSidebar; see that file's comment for rationale.
+    // Launchpad + Presale + DEX — three sibling crypto surfaces.
+    // Mirrors LeftSidebar; see that file's comment for rationale.
     { href: "/launchpad", label: "Launchpad", icon: Rocket },
+    { href: "/presale", label: "Presale", icon: Flame },
     { href: "/dex", label: "DEX", icon: Diamond },
     {
       href: "/prediction-markets",
