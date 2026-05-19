@@ -1,0 +1,355 @@
+// launchPipeline — orchestrates the full Fair Launch creation flow:
+//
+//   1. Claim a pre-grinded sigma-suffix mint from /api/mint/grinded
+//   2. Upload the token graphic to S3 via /api/launchpad/upload
+//   3. POST metadata to /api/launchpad/metadata (creates a PENDING
+//      TokenLaunch row keyed by mint)
+//   4. Call useSigma.createFairLaunch(mint, firstBuySol) to sign +
+//      send the on-chain create tx
+//
+// We split this out of the form component so:
+//   • the form only knows about "give me a function to call on
+//     submit" — it doesn't drag in @solana/web3.js
+//   • each step is independently testable / mockable
+//   • progress reporting via a `onStep` callback keeps the UI
+//     fluid (the form's "Preparing launch…" copy can update to
+//     reflect the actual current step)
+//
+// Every step throws a typed error on failure so the form's catch
+// can render an actionable message ("S3 upload failed", "RPC
+// rejected the tx", etc.).
+
+import { Keypair, PublicKey } from "@solana/web3.js";
+import type { UseSigmaApi } from "./useSigma";
+import { TxError } from "./useSigma";
+
+export type LaunchPipelineStep =
+  | "claiming-mint"
+  | "uploading-image"
+  | "writing-metadata"
+  | "signing-tx"
+  | "complete";
+
+export interface LaunchPipelineInput {
+  /** From FairLaunchCreateForm. */
+  name: string;
+  ticker: string;
+  tagline: string;
+  description: string;
+  /** Either a File (browser File object from the input) OR null
+   *  when the user didn't upload one. We accept File so we can
+   *  send multipart/form-data without re-encoding from base64. */
+  image: File | null;
+  socials: {
+    twitter?: string;
+    telegram?: string;
+    website?: string;
+  };
+  /** Atomic first-buy. 0 to skip. */
+  firstBuySol: number;
+  /** Discriminator — fair launches go through this same pipeline,
+   *  Pump.Max presales go through a parallel one (no first buy,
+   *  3 SOL creation fee). */
+  kind: "FAIR_LAUNCH" | "PUMP_MAX";
+}
+
+export interface LaunchPipelineResult {
+  mint: string;
+  signature: string;
+  imageUrl: string | null;
+}
+
+/** Pipeline runner. Pass the `useSigma()` return value as the second
+ *  argument — we can't construct a hook here (this isn't a React
+ *  component) so the form is responsible for grabbing the hook
+ *  value and passing it through. */
+export async function runFairLaunchPipeline(
+  input: LaunchPipelineInput,
+  sigma: UseSigmaApi,
+  onStep?: (step: LaunchPipelineStep) => void
+): Promise<LaunchPipelineResult> {
+  if (!sigma.ready || !sigma.walletAddress) {
+    throw new PipelineError({
+      step: "claiming-mint",
+      code: "NO_WALLET",
+      message: "Wallet not connected. Connect your Sigma wallet first.",
+    });
+  }
+
+  // ── Step 1: claim a grinded mint ──────────────────────────
+  onStep?.("claiming-mint");
+  const claim = await claimGrindedMint();
+  // Decode the base64 secret into a Keypair. The on-chain create
+  // ix requires the mint to sign so the program can initialize
+  // the SPL Mint account; we hold the keypair locally and use it
+  // to co-sign the transaction.
+  let mintKeypair: Keypair;
+  try {
+    const bytes = base64ToBytes(claim.secretKey);
+    if (bytes.length !== 64) {
+      throw new Error(`expected 64-byte secret, got ${bytes.length}`);
+    }
+    mintKeypair = Keypair.fromSecretKey(bytes);
+    if (mintKeypair.publicKey.toBase58() !== claim.publicKey) {
+      throw new Error("decoded mint keypair pubkey doesn't match claim");
+    }
+  } catch (e) {
+    throw new PipelineError({
+      step: "claiming-mint",
+      code: "BAD_MINT_KEY",
+      message: `Mint keypair invalid: ${(e as Error).message}`,
+    });
+  }
+  const mintPubkey = mintKeypair.publicKey;
+
+  // ── Step 2: image upload ──────────────────────────────────
+  let imageUrl: string | null = null;
+  if (input.image) {
+    onStep?.("uploading-image");
+    imageUrl = await uploadImage(input.image);
+  }
+
+  // ── Step 3: metadata write ────────────────────────────────
+  onStep?.("writing-metadata");
+  await postMetadata({
+    mint: mintPubkey.toBase58(),
+    kind: input.kind,
+    name: input.name,
+    ticker: input.ticker,
+    tagline: input.tagline,
+    description: input.description,
+    imageUrl,
+    twitterUrl: input.socials.twitter,
+    telegramUrl: input.socials.telegram,
+    websiteUrl: input.socials.website,
+  });
+
+  // ── Step 4: sign + send on-chain create ───────────────────
+  onStep?.("signing-tx");
+  let result;
+  try {
+    if (input.kind === "FAIR_LAUNCH") {
+      result = await sigma.createFairLaunch(mintPubkey, input.firstBuySol);
+    } else {
+      result = await sigma.createPumpMax(mintPubkey);
+    }
+  } catch (e) {
+    if (e instanceof TxError) {
+      throw new PipelineError({
+        step: "signing-tx",
+        code: e.code,
+        message: e.message,
+        signature: e.signature,
+      });
+    }
+    throw new PipelineError({
+      step: "signing-tx",
+      code: "UNKNOWN",
+      message: (e as Error).message,
+    });
+  }
+
+  onStep?.("complete");
+  return {
+    mint: result.mint,
+    signature: result.signature,
+    imageUrl,
+  };
+}
+
+/* ── Step implementations ────────────────────────────────────── */
+
+async function claimGrindedMint(): Promise<{
+  publicKey: string;
+  secretKey: string;
+}> {
+  let res: Response;
+  try {
+    res = await fetch("/api/mint/grinded", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+    });
+  } catch (e) {
+    throw new PipelineError({
+      step: "claiming-mint",
+      code: "NETWORK",
+      message: `Network error claiming mint: ${(e as Error).message}`,
+    });
+  }
+  if (!res.ok) {
+    const body = await safeJson(res);
+    throw new PipelineError({
+      step: "claiming-mint",
+      code: body?.error ?? `HTTP_${res.status}`,
+      message:
+        body?.message ??
+        `Mint pool returned ${res.status} ${res.statusText}`,
+    });
+  }
+  const body = (await res.json()) as {
+    publicKey?: string;
+    secretKey?: string;
+  };
+  if (!body.publicKey || !body.secretKey) {
+    throw new PipelineError({
+      step: "claiming-mint",
+      code: "BAD_RESPONSE",
+      message: "Mint pool response missing publicKey or secretKey.",
+    });
+  }
+  return { publicKey: body.publicKey, secretKey: body.secretKey };
+}
+
+async function uploadImage(file: File): Promise<string> {
+  const form = new FormData();
+  form.append("file", file);
+  let res: Response;
+  try {
+    res = await fetch("/api/launchpad/upload", {
+      method: "POST",
+      body: form,
+    });
+  } catch (e) {
+    throw new PipelineError({
+      step: "uploading-image",
+      code: "NETWORK",
+      message: `Network error uploading image: ${(e as Error).message}`,
+    });
+  }
+  if (!res.ok) {
+    const body = await safeJson(res);
+    throw new PipelineError({
+      step: "uploading-image",
+      code: body?.code ?? `HTTP_${res.status}`,
+      message:
+        body?.error ?? `Image upload failed: ${res.statusText}`,
+    });
+  }
+  const body = (await res.json()) as { publicUrl?: string };
+  if (!body.publicUrl) {
+    throw new PipelineError({
+      step: "uploading-image",
+      code: "BAD_RESPONSE",
+      message: "Image upload response missing publicUrl.",
+    });
+  }
+  return body.publicUrl;
+}
+
+interface MetadataPayload {
+  mint: string;
+  kind: "FAIR_LAUNCH" | "PUMP_MAX";
+  name: string;
+  ticker: string;
+  tagline: string;
+  description: string;
+  imageUrl: string | null;
+  twitterUrl?: string;
+  telegramUrl?: string;
+  websiteUrl?: string;
+}
+
+async function postMetadata(payload: MetadataPayload): Promise<void> {
+  let res: Response;
+  try {
+    res = await fetch("/api/launchpad/metadata", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        mint: payload.mint,
+        kind: payload.kind,
+        name: payload.name,
+        ticker: payload.ticker,
+        tagline: payload.tagline,
+        description: payload.description || undefined,
+        imageUrl: payload.imageUrl ?? undefined,
+        twitterUrl: payload.twitterUrl,
+        telegramUrl: payload.telegramUrl,
+        websiteUrl: payload.websiteUrl,
+      }),
+    });
+  } catch (e) {
+    throw new PipelineError({
+      step: "writing-metadata",
+      code: "NETWORK",
+      message: `Network error writing metadata: ${(e as Error).message}`,
+    });
+  }
+  if (!res.ok) {
+    const body = await safeJson(res);
+    throw new PipelineError({
+      step: "writing-metadata",
+      code: body?.error ?? `HTTP_${res.status}`,
+      message:
+        body?.message ??
+        (body?.issues
+          ? `Validation failed: ${body.issues.join("; ")}`
+          : `Metadata write failed: ${res.statusText}`),
+    });
+  }
+}
+
+/* ── Errors + helpers ────────────────────────────────────────── */
+
+export class PipelineError extends Error {
+  step: LaunchPipelineStep;
+  code: string;
+  signature?: string;
+  constructor(opts: {
+    step: LaunchPipelineStep;
+    code: string;
+    message: string;
+    signature?: string;
+  }) {
+    super(opts.message);
+    this.name = "PipelineError";
+    this.step = opts.step;
+    this.code = opts.code;
+    this.signature = opts.signature;
+  }
+}
+
+/** Optional shape that every error response from our launchpad APIs
+ *  is allowed to use. Every field is optional because the route may
+ *  return a partial body (e.g. just { error: "POOL_EMPTY" } with no
+ *  message, or { issues: [...] } with no code). */
+interface ApiErrorBody {
+  error?: string;
+  message?: string;
+  code?: string;
+  issues?: string[];
+}
+
+async function safeJson(res: Response): Promise<ApiErrorBody | null> {
+  try {
+    return (await res.json()) as ApiErrorBody;
+  } catch {
+    return null;
+  }
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  // atob is available in modern browsers and Node ≥16. We avoid
+  // Buffer because the pipeline runs in the browser.
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/* ── User-facing step labels ─────────────────────────────────── */
+
+export function describeStep(step: LaunchPipelineStep): string {
+  switch (step) {
+    case "claiming-mint":
+      return "Reserving sigma mint…";
+    case "uploading-image":
+      return "Uploading token graphic…";
+    case "writing-metadata":
+      return "Saving metadata…";
+    case "signing-tx":
+      return "Sign the on-chain create transaction…";
+    case "complete":
+      return "Launch confirmed on-chain.";
+  }
+}
