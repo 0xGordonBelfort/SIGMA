@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 import { WalletContextProvider } from "@/components/wallet/WalletProvider";
 import { PrivyAppProvider } from "@/lib/privy/PrivyAppProvider";
+import { SigmaWalletBridge } from "@/lib/solana/SigmaWalletBridge";
 
 export const metadata: Metadata = {
   title: "Sigma — 24/7 town square for builders",
@@ -42,6 +43,13 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             Privy SDK isn't installed or NEXT_PUBLIC_PRIVY_APP_ID is
             unset, so the existing manual-wallet flow still works. */}
         <PrivyAppProvider>
+          {/* SigmaWalletBridge mirrors the active Privy wallet onto
+              a global ref so the `useSigma` actions can sign txs
+              without each call site re-grabbing the wallet via
+              hooks. Renders nothing; safe to mount even when the
+              Privy SDK isn't installed (the inner useWallets() stub
+              returns [] and the bridge stays dormant). */}
+          <SigmaWalletBridge />
           <WalletContextProvider>{children}</WalletContextProvider>
         </PrivyAppProvider>
       </body>

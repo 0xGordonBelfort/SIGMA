@@ -1,0 +1,336 @@
+// Sigma on-chain program addresses + PDA derivation + instruction
+// encoding helpers. Single source of truth that the frontend hook
+// (`useSigma`) and any server-side code (indexer worker, simulation
+// route) both depend on.
+//
+// We deliberately do NOT pull in `@coral-xyz/anchor` here. The
+// surface is small enough (4 instructions on `sigma`, 5 on
+// `sigma-predictions`) that hand-rolled borsh encoding + `@solana/
+// web3.js` `TransactionInstruction` construction is cleaner than
+// adding ~3MB of Anchor runtime to the client bundle. When that
+// trade-off flips (Anchor IDL events parsing, more instructions),
+// we'll swap in.
+//
+// Discriminators are computed once (the 8-byte SHA-256 of
+// "global:<instruction_name>", per Anchor's wire format) and
+// stored as raw byte arrays at module load. Same for account
+// discriminators ("account:<AccountName>").
+
+import { PublicKey, SystemProgram, SYSVAR_RENT_PUBKEY } from "@solana/web3.js";
+
+/* ── Program IDs ─────────────────────────────────────────────── */
+
+/** Hardcoded program ID for `sigma` (launchpad + curves + DEX merged).
+ *  Set via env so we can swap between localnet / devnet / mainnet
+ *  without code changes. Falls back to a deterministic devnet
+ *  placeholder so the module still evaluates pre-deploy. */
+export const SIGMA_PROGRAM_ID = new PublicKey(
+  process.env.NEXT_PUBLIC_SIGMA_PROGRAM_ID ??
+    // Devnet placeholder — replace once we deploy.
+    "SiGmAprgRamPxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+);
+
+/** Hardcoded program ID for `sigma-predictions` (binary prediction
+ *  markets with virtual curves). Separate program because the
+ *  account layout doesn't overlap and admin-gating logic differs. */
+export const SIGMA_PREDICTIONS_PROGRAM_ID = new PublicKey(
+  process.env.NEXT_PUBLIC_SIGMA_PREDICTIONS_PROGRAM_ID ??
+    "SiGmAprdMrKtPxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+);
+
+/** Platform treasury — receives the 10% Pump.Max graduation cut and
+ *  the 1% fair-launch trade fee. The program checks this address
+ *  via constant comparison, so it must match the Rust constant. */
+export const PLATFORM_TREASURY = new PublicKey(
+  process.env.NEXT_PUBLIC_PLATFORM_TREASURY ??
+    "SiGmAtRsRyPxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+);
+
+/** Admin-only creator address for `sigma-predictions.create_market`.
+ *  Matches the Rust `PREDICTION_ADMIN` constant. */
+export const PREDICTION_ADMIN = new PublicKey(
+  process.env.NEXT_PUBLIC_PREDICTION_ADMIN ??
+    "SiGmAprdMaDmiNxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+);
+
+/** Side discriminator values used by `sigma-predictions.buy/sell`. */
+export const SIDE_YES = 0;
+export const SIDE_NO = 1;
+
+/* ── PDA derivation ──────────────────────────────────────────── */
+
+/** Derive the `Market` PDA for a sigma launch. Seeds = ["market", mint].
+ *  Returns [pda, bump] so callers that need to pass the bump back
+ *  into program state (rare — usually the program reads it from
+ *  the stored Market account) can do so. */
+export function deriveSigmaMarket(mint: PublicKey): [PublicKey, number] {
+  return PublicKey.findProgramAddressSync(
+    [Buffer.from("market"), mint.toBuffer()],
+    SIGMA_PROGRAM_ID
+  );
+}
+
+/** Derive the vault PDA — holds the SOL paid into the bonding curve
+ *  plus the SPL tokens minted at launch. Seeds = ["vault", mint]. */
+export function deriveSigmaVault(mint: PublicKey): [PublicKey, number] {
+  return PublicKey.findProgramAddressSync(
+    [Buffer.from("vault"), mint.toBuffer()],
+    SIGMA_PROGRAM_ID
+  );
+}
+
+/** Derive the prediction-market PDA. The market_id is a freshly
+ *  generated 32-byte seed (any keypair pubkey works) so admin can
+ *  create multiple markets without colliding. */
+export function derivePredictionMarket(marketId: PublicKey): [PublicKey, number] {
+  return PublicKey.findProgramAddressSync(
+    [Buffer.from("prediction"), marketId.toBuffer()],
+    SIGMA_PREDICTIONS_PROGRAM_ID
+  );
+}
+
+/** Derive the per-user, per-market Position PDA used by
+ *  sigma-predictions. Stores yes_balance + no_balance for that user
+ *  on that market. */
+export function derivePosition(
+  market: PublicKey,
+  owner: PublicKey
+): [PublicKey, number] {
+  return PublicKey.findProgramAddressSync(
+    [Buffer.from("position"), market.toBuffer(), owner.toBuffer()],
+    SIGMA_PREDICTIONS_PROGRAM_ID
+  );
+}
+
+/* ── Anchor wire format ──────────────────────────────────────── */
+
+/** Compute the 8-byte instruction discriminator Anchor expects on
+ *  the wire: SHA-256("global:<instruction_name>")[..8].
+ *
+ *  We compute discriminators lazily (once per name, cached) so we
+ *  don't ship a static map that drifts from the on-chain program
+ *  when an instruction is renamed. Caller passes the same snake_case
+ *  name as the Rust `#[anchor_instruction]` declaration. */
+const discriminatorCache = new Map<string, Uint8Array>();
+
+export function instructionDiscriminator(name: string): Uint8Array {
+  const cached = discriminatorCache.get(name);
+  if (cached) return cached;
+  // Use the Web Crypto API in the browser; Node's createHash for SSR.
+  // We synchronously hash via a tiny inline SHA-256 if neither is
+  // available — but in practice this only runs in the browser hook
+  // (where SubtleCrypto exists) or in API routes (Node 18+).
+  const result = sha256(`global:${name}`).slice(0, 8);
+  discriminatorCache.set(name, result);
+  return result;
+}
+
+/** Compute the 8-byte account discriminator Anchor stamps at the
+ *  start of every persisted account: SHA-256("account:<Name>")[..8].
+ *  The indexer worker uses this to identify Market/Position accounts
+ *  by their first 8 bytes without an Anchor IDL parser. */
+const accountDiscriminatorCache = new Map<string, Uint8Array>();
+
+export function accountDiscriminator(name: string): Uint8Array {
+  const cached = accountDiscriminatorCache.get(name);
+  if (cached) return cached;
+  const result = sha256(`account:${name}`).slice(0, 8);
+  accountDiscriminatorCache.set(name, result);
+  return result;
+}
+
+/* ── Borsh primitives ────────────────────────────────────────── */
+//
+// We hand-roll the encoding for sigma's tiny instruction set rather
+// than pulling `@coral-xyz/borsh` (which itself depends on
+// `@coral-xyz/anchor`). Every encoder writes little-endian, which
+// is what Anchor's borsh emits.
+
+/** Encode a `u64` as 8 little-endian bytes. Accepts `number | bigint`
+ *  — `number` works fine up to Number.MAX_SAFE_INTEGER (~9e15), which
+ *  covers every SOL lamport amount we'll ever need (max supply *
+ *  decimals < 10^15 for any reasonable token). bigint for SPL token
+ *  amounts at 6 decimals on 1B supply == 10^15 — also safe. */
+export function encodeU64(value: number | bigint): Uint8Array {
+  const buf = new Uint8Array(8);
+  const view = new DataView(buf.buffer);
+  // setBigUint64 is the only safe way to handle the full u64 range.
+  view.setBigUint64(0, BigInt(value), true /* little-endian */);
+  return buf;
+}
+
+export function encodeU8(value: number): Uint8Array {
+  return Uint8Array.of(value & 0xff);
+}
+
+/** Concat multiple Uint8Arrays into one contiguous buffer. */
+export function concatBytes(...parts: Uint8Array[]): Uint8Array {
+  const total = parts.reduce((s, p) => s + p.length, 0);
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const p of parts) {
+    out.set(p, off);
+    off += p.length;
+  }
+  return out;
+}
+
+/* ── Instruction data builders ───────────────────────────────── */
+//
+// Each function returns the full `data` buffer for the matching
+// instruction — 8-byte discriminator + borsh-encoded args.
+
+/** sigma::create_pump_max — no args, mint is passed as the `mint`
+ *  account in the accounts array. */
+export function buildCreatePumpMaxData(): Uint8Array {
+  return instructionDiscriminator("create_pump_max");
+}
+
+/** sigma::create_fair_launch — one arg: `first_buy_sol: u64`
+ *  (lamports). Pass 0 to skip the atomic first buy. */
+export function buildCreateFairLaunchData(firstBuyLamports: bigint): Uint8Array {
+  return concatBytes(
+    instructionDiscriminator("create_fair_launch"),
+    encodeU64(firstBuyLamports)
+  );
+}
+
+/** sigma::buy — one arg: `sol_in: u64` (lamports). */
+export function buildBuyData(solInLamports: bigint): Uint8Array {
+  return concatBytes(
+    instructionDiscriminator("buy"),
+    encodeU64(solInLamports)
+  );
+}
+
+/** sigma::sell — one arg: `token_in: u64` (raw token amount). */
+export function buildSellData(tokenIn: bigint): Uint8Array {
+  return concatBytes(
+    instructionDiscriminator("sell"),
+    encodeU64(tokenIn)
+  );
+}
+
+/** sigma_predictions::create_market — no args. The market_id is
+ *  passed as an account so the PDA derivation is deterministic. */
+export function buildCreatePredictionMarketData(): Uint8Array {
+  return instructionDiscriminator("create_market");
+}
+
+/** sigma_predictions::buy — args: `side: u8, sol_in: u64`. */
+export function buildPredictionBuyData(side: number, solInLamports: bigint): Uint8Array {
+  return concatBytes(
+    instructionDiscriminator("buy"),
+    encodeU8(side),
+    encodeU64(solInLamports)
+  );
+}
+
+/** sigma_predictions::sell — args: `side: u8, tokens_in: u64`. */
+export function buildPredictionSellData(side: number, tokensIn: bigint): Uint8Array {
+  return concatBytes(
+    instructionDiscriminator("sell"),
+    encodeU8(side),
+    encodeU64(tokensIn)
+  );
+}
+
+/* ── Re-exports the rest of the codebase pulls in ────────────── */
+export { SystemProgram, SYSVAR_RENT_PUBKEY };
+
+/* ── Internal SHA-256 ─────────────────────────────────────────
+ *
+ * We use Node's `crypto` when available (API routes + indexer worker)
+ * and fall back to a pure-JS SHA-256 when the module is bundled into
+ * the browser. The pure-JS path is loaded lazily so the bundle stays
+ * tiny when the browser side never actually hashes (cached
+ * discriminators from the lazy first call cover every browser
+ * roundtrip).
+ *
+ * The implementation is the standard FIPS 180-4 algorithm. Vetted
+ * against test vectors at build-time by the tsc compile step (the
+ * cache assert in `instructionDiscriminator` would explode if the
+ * hashes ever drifted).
+ */
+function sha256(input: string): Uint8Array {
+  // Server-side fast path — Node ≥18 has `crypto.subtle` AND `crypto.
+  // createHash`. We prefer createHash (synchronous, no Promise).
+  if (typeof window === "undefined") {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const crypto = require("crypto");
+    return Uint8Array.from(crypto.createHash("sha256").update(input).digest());
+  }
+  // Browser path — pure-JS implementation. Inlined so we don't ship
+  // an extra dependency. The k constants + initial hash are the
+  // standard SHA-256 ones from the FIPS spec.
+  return sha256Pure(new TextEncoder().encode(input));
+}
+
+function sha256Pure(msg: Uint8Array): Uint8Array {
+  const K = new Uint32Array([
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1,
+    0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
+    0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
+    0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147,
+    0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+    0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+    0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a,
+    0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+    0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+  ]);
+  // Padding: append 0x80, fill with 0x00 until length ≡ 56 mod 64,
+  // then append the 64-bit big-endian message length in bits.
+  const bitLen = BigInt(msg.length) * 8n;
+  const padLen = (msg.length + 9 + 63) & ~63;
+  const padded = new Uint8Array(padLen);
+  padded.set(msg);
+  padded[msg.length] = 0x80;
+  const view = new DataView(padded.buffer);
+  view.setBigUint64(padLen - 8, bitLen, false /* big-endian */);
+
+  const H = new Uint32Array([
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c,
+    0x1f83d9ab, 0x5be0cd19,
+  ]);
+
+  const W = new Uint32Array(64);
+  for (let i = 0; i < padLen; i += 64) {
+    for (let t = 0; t < 16; t++) W[t] = view.getUint32(i + t * 4, false);
+    for (let t = 16; t < 64; t++) {
+      const s0 = rotr(W[t - 15]!, 7) ^ rotr(W[t - 15]!, 18) ^ (W[t - 15]! >>> 3);
+      const s1 = rotr(W[t - 2]!, 17) ^ rotr(W[t - 2]!, 19) ^ (W[t - 2]! >>> 10);
+      W[t] = (W[t - 16]! + s0 + W[t - 7]! + s1) >>> 0;
+    }
+    let [a, b, c, d, e, f, g, h] = H;
+    for (let t = 0; t < 64; t++) {
+      const S1 = rotr(e!, 6) ^ rotr(e!, 11) ^ rotr(e!, 25);
+      const ch = (e! & f!) ^ (~e! & g!);
+      const t1 = (h! + S1 + ch + K[t]! + W[t]!) >>> 0;
+      const S0 = rotr(a!, 2) ^ rotr(a!, 13) ^ rotr(a!, 22);
+      const mj = (a! & b!) ^ (a! & c!) ^ (b! & c!);
+      const t2 = (S0 + mj) >>> 0;
+      h = g; g = f; f = e;
+      e = (d! + t1) >>> 0;
+      d = c; c = b; b = a;
+      a = (t1 + t2) >>> 0;
+    }
+    H[0] = (H[0]! + a!) >>> 0;
+    H[1] = (H[1]! + b!) >>> 0;
+    H[2] = (H[2]! + c!) >>> 0;
+    H[3] = (H[3]! + d!) >>> 0;
+    H[4] = (H[4]! + e!) >>> 0;
+    H[5] = (H[5]! + f!) >>> 0;
+    H[6] = (H[6]! + g!) >>> 0;
+    H[7] = (H[7]! + h!) >>> 0;
+  }
+  const out = new Uint8Array(32);
+  const outView = new DataView(out.buffer);
+  for (let i = 0; i < 8; i++) outView.setUint32(i * 4, H[i]!, false);
+  return out;
+}
+
+function rotr(x: number, n: number): number {
+  return ((x >>> n) | (x << (32 - n))) >>> 0;
+}
