@@ -29,10 +29,21 @@
 // pinned visual state the predictions card uses.
 
 import { useMemo } from "react";
-import { Flame, Star, TrendingDown, TrendingUp, Users } from "lucide-react";
+import {
+  Coins,
+  Flame,
+  Heart,
+  Star,
+  TrendingDown,
+  TrendingUp,
+  Users,
+} from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
-import { resolveDiamondReward } from "@/components/prediction-markets/LivePredictionCard";
+import {
+  resolveDiamondReward,
+  resolveHeartCount,
+} from "@/components/prediction-markets/LivePredictionCard";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
@@ -43,12 +54,21 @@ interface LaunchCueCardProps {
    *  more tagline + a bigger price block; grid trims to fit half-
    *  width tiles ~280px tall. */
   compact?: boolean;
+  /** Presale-only — when provided, renders a prominent blue
+   *  "Contribute" button in the financial line. The handler fires
+   *  on click (stopPropagation'd so the parent card's select
+   *  handler doesn't double-fire from the same click). Parent
+   *  typically wires this to the same selectMint handler that
+   *  clicking elsewhere on the card triggers, so users land in
+   *  the right rail's contribute action panel. */
+  onContribute?: () => void;
 }
 
 export function LaunchCueCard({
   launch,
   pinned = false,
   compact = false,
+  onContribute,
 }: LaunchCueCardProps) {
   const favorites = useLocalFavorites();
   const starred = favorites.has(launch.mint);
@@ -145,15 +165,19 @@ export function LaunchCueCard({
         }}
       />
 
-      {/* Top-left — ticker chip. Always present. Sigma-green outline
-          ring on live, green-bright on presales for the PRESALE
-          signal. */}
-      <div className="absolute top-2.5 left-2.5">
+      {/* Top-left stack — ticker chip + diamond reward chip
+          underneath. Two-row layout so the diamond reads as a
+          distinct, prominent piece of metadata (the design intent:
+          users see the rewards-for-trading hook on every card at
+          a glance). Presales get a blue ring on the ticker chip
+          to track the rest of the presale color story; live
+          tokens get sigma-green (up) or rose (down). */}
+      <div className="absolute top-2.5 left-2.5 flex flex-col items-start gap-1.5">
         <span
           className={cn(
             "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-widest text-white bg-black/55 border border-white/15 backdrop-blur-md ring-1",
             isPresale
-              ? "ring-green-400/55"
+              ? "ring-blue-400/55"
               : up
                 ? "ring-green-400/40"
                 : "ring-rose-400/40"
@@ -161,6 +185,24 @@ export function LaunchCueCard({
         >
           <span className="text-[12px] leading-none">{launch.emoji}</span>
           {launch.ticker}
+        </span>
+        {/* Diamond reward chip — slightly larger than the standard
+            metadata chips (h-7 vs h-6, text-[11px] vs text-[10px])
+            so it reads as a prominent piece of info, not generic
+            chrome. Same green-glow chrome the prediction cards use.
+            Click target stays passive (pointer-events-none on the
+            chip itself) so the parent card's select handler
+            captures the click. */}
+        <span
+          className="pointer-events-none inline-flex items-center gap-1 px-2 h-7 rounded-full bg-black/60 backdrop-blur-md border border-green-400/55 text-green-300 tabular-nums"
+          style={{ textShadow: "0 0 5px rgba(74,222,128,0.6)" }}
+          title={`Earn ${resolveDiamondReward(launch.mint)} diamonds for trading ${launch.ticker}`}
+          aria-label={`Diamond reward: +${resolveDiamondReward(launch.mint)}`}
+        >
+          <DiamondGlyph size={11} className="text-green-300 shrink-0" />
+          <span className="text-[11px] font-extrabold leading-none">
+            +{resolveDiamondReward(launch.mint)}
+          </span>
         </span>
       </div>
 
@@ -223,33 +265,13 @@ export function LaunchCueCard({
         )}
       </div>
 
-      {/* Diamond reward chip — sits in its own row directly below
-          the ticker + status chip cluster. Same chip family the
-          prediction cards use (dark glass backing + green ring +
-          green-glow text-shadow on the number). Uses the shared
-          resolveDiamondReward function from LivePredictionCard so
-          the launchpad surface follows the same reward math as
-          predictions. Seeds off the mint pubkey for deterministic
-          per-token reward values until the admin panel surface
-          for per-launch reward overrides ships. */}
-      <div className="absolute top-12 left-0 right-0 flex justify-center pointer-events-none">
-        <span
-          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/55 backdrop-blur-md border border-green-400/45 text-green-300 tabular-nums"
-          style={{ textShadow: "0 0 4px rgba(74,222,128,0.55)" }}
-          title={`Earn ${resolveDiamondReward(launch.mint)} diamonds for trading ${launch.ticker}`}
-          aria-label={`Diamond reward: +${resolveDiamondReward(launch.mint)}`}
-        >
-          <DiamondGlyph size={10} className="text-green-300 shrink-0" />
-          <span className="text-[10px] font-extrabold leading-none">
-            +{resolveDiamondReward(launch.mint)}
-          </span>
-        </span>
-      </div>
-
-      {/* Mid-card sparkline — live/graduated only. Same green
-          stroke + gradient area LivePredictionCard uses. Sits
-          across the middle third of the card so the bottom text
-          block has its own breathing room. */}
+      {/* Mid-card sparkline — live/graduated only. ALWAYS sigma
+          green stroke + gradient area regardless of direction —
+          per design direction the sparkline communicates "this
+          token is alive and trading", and the green-on-loss case
+          felt wrong because it implied an action. Direction info
+          lives in the 24h Δ% chip (red/green) where it belongs.
+          Same sparkline math LivePredictionCard uses. */}
       {sparkline && (
         <div
           aria-hidden
@@ -273,12 +295,12 @@ export function LaunchCueCard({
               >
                 <stop
                   offset="0%"
-                  stopColor={up ? "rgb(74,222,128)" : "rgb(251,113,133)"}
+                  stopColor="rgb(74,222,128)"
                   stopOpacity="0.42"
                 />
                 <stop
                   offset="100%"
-                  stopColor={up ? "rgb(74,222,128)" : "rgb(251,113,133)"}
+                  stopColor="rgb(74,222,128)"
                   stopOpacity="0"
                 />
               </linearGradient>
@@ -287,14 +309,12 @@ export function LaunchCueCard({
             <path
               d={sparkline.line}
               fill="none"
-              stroke={up ? "rgb(74,222,128)" : "rgb(251,113,133)"}
+              stroke="rgb(74,222,128)"
               strokeWidth={1.4}
               strokeLinejoin="round"
               strokeLinecap="round"
               style={{
-                filter: up
-                  ? "drop-shadow(0 0 4px rgba(74,222,128,0.6))"
-                  : "drop-shadow(0 0 4px rgba(251,113,133,0.6))",
+                filter: "drop-shadow(0 0 4px rgba(74,222,128,0.6))",
               }}
             />
           </svg>
@@ -325,13 +345,16 @@ export function LaunchCueCard({
           )}
         </div>
 
-        {/* Financial line — diverges per kind. Presales: curve-fill
-            bar with X / 1000 SOL caption. Live/graduated: price +
-            market cap stacked. Both render a small holders chip on
-            the right edge so the row reads as one financial
-            summary. */}
+        {/* Financial line — diverges per kind. Presales: blue
+            curve-fill bar + prominent Contribute button. Live/
+            graduated: price + market cap stacked. Both surface a
+            holders chip + hearts chip in their bottom-right so the
+            engagement signal is consistent. */}
         {isPresale ? (
-          <PresaleFinancialLine launch={launch} />
+          <PresaleFinancialLine
+            launch={launch}
+            onContribute={onContribute}
+          />
         ) : (
           <LiveFinancialLine launch={launch} compact={compact} />
         )}
@@ -358,7 +381,13 @@ export function LaunchCueCard({
 
 /* ── Financial line variants ─────────────────────────────────── */
 
-function PresaleFinancialLine({ launch }: { launch: FakeSigmaLaunch }) {
+function PresaleFinancialLine({
+  launch,
+  onContribute,
+}: {
+  launch: FakeSigmaLaunch;
+  onContribute?: () => void;
+}) {
   const raised = launch.raisedSol ?? 0;
   const target = launch.graduationSol;
   const pct = Math.min(100, Math.max(0, (raised / target) * 100));
@@ -368,29 +397,62 @@ function PresaleFinancialLine({ launch }: { launch: FakeSigmaLaunch }) {
         <span className="text-white">
           {raised.toFixed(0)} / {target} SOL
         </span>
+        {/* % chip in blue to match the presale color story
+            (the green-on-progress reading was inconsistent with
+            the blue accent on the Create button + ring). */}
         <span
-          className="text-green-300"
-          style={{ textShadow: "0 0 5px rgba(74,222,128,0.55)" }}
+          className="text-blue-300"
+          style={{ textShadow: "0 0 5px rgba(59,130,246,0.55)" }}
         >
           {pct.toFixed(0)}%
         </span>
       </div>
+      {/* Curve-fill progress — BLUE per the updated design
+          direction. Presales are visually distinct from live
+          tokens by their blue accent; the green-progress version
+          conflicted with the "sigma green = live trading" idiom. */}
       <div className="h-1.5 rounded-full bg-ink-800/80 overflow-hidden border border-ink-700">
         <div
           className="h-full rounded-full transition-all duration-500"
           style={{
             width: `${pct}%`,
             background:
-              "linear-gradient(90deg, rgba(74,222,128,0.9), rgba(74,222,128,0.55))",
-            boxShadow: "0 0 12px rgba(74,222,128,0.55)",
+              "linear-gradient(90deg, rgba(59,130,246,0.95), rgba(59,130,246,0.55))",
+            boxShadow: "0 0 12px rgba(59,130,246,0.55)",
           }}
         />
       </div>
       <div className="flex items-center justify-between gap-2 pt-0.5">
-        <HoldersChip count={launch.holders} />
-        <span className="text-[10px] text-ink-400">
-          {formatAge(launch.launchedAt)}
-        </span>
+        {/* Contribute button — prominent blue pill, only shown
+            when the parent wires an onContribute handler. Click
+            stops propagation only when we have a handler (so the
+            card's outer click handler still fires when there is
+            no contribute action). Right-side: hearts + holders
+            stack to keep the engagement signals together. */}
+        {onContribute ? (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onContribute();
+            }}
+            className="inline-flex items-center gap-1 px-2.5 h-7 rounded-full text-[10px] uppercase font-extrabold tracking-wider text-white bg-blue-500/90 border border-blue-400 hover:bg-blue-500 hover:-translate-y-px transition-all active:scale-[0.97]"
+            style={{
+              boxShadow:
+                "0 0 12px -2px rgba(59,130,246,0.55), inset 0 0 0 1px rgba(255,255,255,0.08)",
+              textShadow: "0 0 4px rgba(59,130,246,0.55)",
+            }}
+          >
+            <Coins size={11} />
+            Contribute
+          </button>
+        ) : (
+          <HoldersChip count={launch.holders} />
+        )}
+        <div className="flex items-center gap-1.5">
+          {onContribute && <HoldersChip count={launch.holders} />}
+          <HeartsChip mint={launch.mint} />
+        </div>
       </div>
     </div>
   );
@@ -425,7 +487,14 @@ function LiveFinancialLine({
           {formatCompact(launch.volumeUsd24h)} vol
         </div>
       </div>
-      <HoldersChip count={launch.holders} />
+      {/* Bottom-right cluster — holders + hearts side-by-side so
+          the social signal (hearts) sits in the bottom-right
+          corner of the card per design direction, with the
+          financial holders chip immediately adjacent. */}
+      <div className="flex flex-col items-end gap-1 shrink-0">
+        <HoldersChip count={launch.holders} />
+        <HeartsChip mint={launch.mint} />
+      </div>
     </div>
   );
 }
@@ -434,6 +503,27 @@ function HoldersChip({ count }: { count: number }) {
   return (
     <span className="inline-flex items-center gap-1 text-[10px] font-bold text-ink-200 bg-black/45 border border-white/10 rounded-full px-2 py-0.5 backdrop-blur-md tabular-nums shrink-0">
       <Users size={10} className="text-ink-300" />
+      {formatCompact(count)}
+    </span>
+  );
+}
+
+/** Hearts (like count) chip — sits in the bottom-right corner of
+ *  the card per design direction. Uses resolveHeartCount from the
+ *  prediction-markets module so the count math is shared across
+ *  surfaces; seeds off the mint pubkey for deterministic per-token
+ *  values until the real engagement endpoint surfaces likes for
+ *  token mints. Same red-rose tone the prediction cards use. */
+function HeartsChip({ mint }: { mint: string }) {
+  const count = resolveHeartCount(mint);
+  return (
+    <span className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-200 bg-black/45 border border-rose-400/30 rounded-full px-2 py-0.5 backdrop-blur-md tabular-nums shrink-0">
+      <Heart
+        size={10}
+        className="text-rose-300"
+        fill="currentColor"
+        strokeWidth={0}
+      />
       {formatCompact(count)}
     </span>
   );

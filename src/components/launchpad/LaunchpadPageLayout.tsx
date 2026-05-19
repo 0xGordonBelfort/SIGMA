@@ -163,24 +163,45 @@ export function LaunchpadPageLayout({
             const isSelected = l.mint === selectedMint;
             const isPresaleCard =
               l.kind === "max" && l.phase === "presale";
+            const handleSelect = () =>
+              setSelectedByTab((prev) => ({ ...prev, [activeTab]: l.mint }));
+            // Wrapper is a div with role=button (NOT an actual
+            // <button>) because LaunchCueCard contains nested
+            // buttons of its own (★ favorite, Contribute action).
+            // <button> can't nest <button>; the role=button +
+            // keyboard handlers preserve a11y without breaking
+            // HTML validity. Selection ring tone follows the
+            // kind: blue ring on presales (tracks the blue
+            // accent on the Create button + progress bar);
+            // neutral white on live tokens.
             return (
-              <button
+              <div
                 key={l.mint}
-                type="button"
-                onClick={() =>
-                  setSelectedByTab((prev) => ({ ...prev, [activeTab]: l.mint }))
-                }
+                role="button"
+                tabIndex={0}
+                onClick={handleSelect}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    handleSelect();
+                  }
+                }}
                 className={cn(
-                  "w-full block rounded-2xl overflow-hidden transition-all duration-200 h-[280px] active:scale-[0.99]",
+                  "w-full block rounded-2xl overflow-hidden transition-all duration-200 h-[280px] active:scale-[0.99] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-green-400/70",
                   isSelected
                     ? isPresaleCard
-                      ? "border border-green-400/55 -translate-y-0.5 shadow-[0_8px_28px_-10px_rgba(74,222,128,0.32)]"
+                      ? "border border-blue-400/55 -translate-y-0.5 shadow-[0_8px_28px_-10px_rgba(59,130,246,0.35)]"
                       : "border border-white/45 -translate-y-0.5 shadow-[0_8px_28px_-10px_rgba(255,255,255,0.22)]"
                     : "border border-white/10 hover:border-white/30 hover:-translate-y-0.5 hover:shadow-[0_8px_24px_-12px_rgba(255,255,255,0.18)]"
                 )}
               >
-                <LaunchCueCard launch={l} pinned={isSelected} compact />
-              </button>
+                <LaunchCueCard
+                  launch={l}
+                  pinned={isSelected}
+                  compact
+                  onContribute={isPresaleCard ? handleSelect : undefined}
+                />
+              </div>
             );
           })
         )}
@@ -239,11 +260,13 @@ function PageChrome({
               : "Fair launches · no creation fee · trade on /dex post-grad"}
           </p>
         </div>
-        {/* Create chip — universal "Create" label across both tabs.
-            The icon swaps (Rocket on Launch tab, Flame on Presale
-            tab) so users see which kind they're about to create,
-            but the verb stays consistent so the affordance is
-            unambiguous regardless of active tab. */}
+        {/* Create chip — universal "Create" label across both
+            tabs. Tone follows the active mode: sigma-green for
+            Live (matches the brand's primary launch color), blue
+            for Presale (signals the "different product" distinction
+            cleanly without rewriting the verb). Icon also swaps
+            (Rocket on Live, Flame on Presale) so users see the
+            kind they're about to create. */}
         <button
           type="button"
           onClick={onCreate}
@@ -251,11 +274,19 @@ function PageChrome({
             isPresale ? "Create a Sigma Presale" : "Create a new launch"
           }
           title={isPresale ? "Create a presale" : "Create a launch"}
-          className="shrink-0 h-9 px-3 rounded-full inline-flex items-center gap-1.5 text-[11px] uppercase font-extrabold tracking-wider bg-green-500/20 border border-green-400/70 text-green-100 hover:bg-green-500/30 hover:border-green-400 hover:text-white transition"
+          className={cn(
+            "shrink-0 h-9 px-3 rounded-full inline-flex items-center gap-1.5 text-[11px] uppercase font-extrabold tracking-wider transition border",
+            isPresale
+              ? "bg-blue-500/20 border-blue-400/70 text-blue-100 hover:bg-blue-500/30 hover:border-blue-400 hover:text-white"
+              : "bg-green-500/20 border-green-400/70 text-green-100 hover:bg-green-500/30 hover:border-green-400 hover:text-white"
+          )}
           style={{
-            boxShadow:
-              "0 0 16px -4px rgba(74,222,128,0.55), inset 0 0 0 1px rgba(74,222,128,0.15)",
-            textShadow: "0 0 6px rgba(74,222,128,0.55)",
+            boxShadow: isPresale
+              ? "0 0 16px -4px rgba(59,130,246,0.55), inset 0 0 0 1px rgba(59,130,246,0.15)"
+              : "0 0 16px -4px rgba(74,222,128,0.55), inset 0 0 0 1px rgba(74,222,128,0.15)",
+            textShadow: isPresale
+              ? "0 0 6px rgba(59,130,246,0.55)"
+              : "0 0 6px rgba(74,222,128,0.55)",
           }}
         >
           {isPresale ? <Flame size={14} /> : <Rocket size={14} />}
@@ -291,30 +322,36 @@ function PageChrome({
         )}
       </div>
 
-      {/* Mode tabs — Fair Launch | Presale. Underline-style tabs
-          matching the prediction-markets / DEX cadence. Each tab
-          shows its row count chip so users see "what's in here"
-          before they click. The active tab gets the sigma-green
-          underline + brighter text. */}
+      {/* Mode toggle — segmented Live | Presale switch (vs the
+          earlier underline-tab variant). Reads as a switch
+          because the two surfaces are mutually exclusive modes,
+          not parallel categories. Pattern mirrors the chat/news
+          toggle in MarketChatNewsPanel: pill container, sliding
+          white-on-black active state, count chip inside each
+          option. The Presale option carries a blue accent on the
+          count chip when active so the color cue tracks the
+          Create-button blue-vs-green distinction. */}
       <div
         role="tablist"
         aria-label="Launchpad mode"
-        className="flex items-center gap-6 border-b border-transparent"
+        className="inline-flex p-0.5 rounded-full bg-ink-950 border border-ink-700"
       >
-        <ModeTab
+        <ToggleOption
           id="fair"
-          label="Launch"
+          label="Live"
           icon={<Coins size={13} />}
           count={fairCount}
           active={activeTab === "fair"}
+          tone="green"
           onClick={() => onTabChange("fair")}
         />
-        <ModeTab
+        <ToggleOption
           id="presale"
           label="Presale"
           icon={<Flame size={13} />}
           count={presaleCount}
           active={activeTab === "presale"}
+          tone="blue"
           onClick={() => onTabChange("presale")}
         />
       </div>
@@ -322,11 +359,12 @@ function PageChrome({
   );
 }
 
-function ModeTab({
+function ToggleOption({
   label,
   icon,
   count,
   active,
+  tone,
   onClick,
 }: {
   id: LaunchpadTab;
@@ -334,8 +372,17 @@ function ModeTab({
   icon: React.ReactNode;
   count: number;
   active: boolean;
+  /** Tone of the active count chip. Live tokens get the sigma-
+   *  green Sigma brand color; presales get a blue accent so the
+   *  mode distinction tracks the Create button color. */
+  tone: "green" | "blue";
   onClick: () => void;
 }) {
+  // Active state: solid white background with black text (high
+  // contrast, reads as "selected" the way iOS-style segmented
+  // controls do). Inactive: muted ink-300 with hover bump to
+  // white. The count chip's tone changes per active state +
+  // tone prop.
   return (
     <button
       type="button"
@@ -343,24 +390,21 @@ function ModeTab({
       aria-selected={active}
       onClick={onClick}
       className={cn(
-        "shrink-0 -mb-px py-2 text-[12px] font-extrabold transition-colors inline-flex items-center gap-1.5 border-b-2",
+        "px-3 h-8 rounded-full text-[11px] font-extrabold uppercase tracking-wider transition inline-flex items-center gap-1.5",
         active
-          ? "text-green-300 border-green-400/80"
-          : "text-ink-300 border-transparent hover:text-white"
+          ? "bg-white text-black shadow-sm"
+          : "text-ink-300 hover:text-white"
       )}
-      style={
-        active
-          ? { textShadow: "0 0 6px rgba(74,222,128,0.45)" }
-          : undefined
-      }
     >
       {icon}
       {label}
       <span
         className={cn(
-          "ml-0.5 px-1.5 py-0.5 rounded text-[9px] font-extrabold tabular-nums uppercase tracking-wider",
+          "px-1.5 py-0.5 rounded text-[9px] font-extrabold tabular-nums",
           active
-            ? "bg-green-500/20 text-green-200"
+            ? tone === "blue"
+              ? "bg-blue-500/85 text-white"
+              : "bg-green-500/85 text-black"
             : "bg-ink-800 text-ink-400"
         )}
       >
