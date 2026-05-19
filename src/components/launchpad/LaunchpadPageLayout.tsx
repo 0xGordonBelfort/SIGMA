@@ -1,20 +1,27 @@
 "use client";
 
 // LaunchpadPageLayout — top-level client component for the
-// /launchpad page. Sibling of DexPageLayout, with a different shape:
+// /launchpad page. PURE CREATION + DISCOVERY surface; /dex is the
+// trading surface.
 //
 //   • The middle column opens with the Fair Launch create form
 //     (collapsible — once a user has launched, the collapsed
 //     state lives in localStorage so the form doesn't dominate
 //     the page forever).
-//   • Below the create form, a category tab strip lets users
-//     filter the cue-card grid: Fair Launches / Pump.Max Presales.
-//   • The cue-card grid below renders LaunchTokenCard (for live
-//     fair launches) or PresaleCueCard (for active Pump.Max
-//     presales) depending on which tab is active.
+//   • A "Sigma Presale" chip in the chrome opens the heavier
+//     creation modal (3 SOL fee, 1000 SOL graduation). The two
+//     creation surfaces sit next to each other in the chrome so
+//     users see both paths from the same entry point.
+//   • Below the create form, the cue-card grid is a UNIFIED
+//     pump.fun-style stream of recently-launched tokens —
+//     fair launches AND active presales mixed together, sorted
+//     newest-first. The grid no longer has the Fair Launches ↔
+//     Sigma Presales tab toggle that earlier slices shipped;
+//     trading-surface filters live on /dex, this page is purely
+//     "look what just launched + start one yourself."
 //   • The right rail registered via the override context shows:
 //       - DEFAULT (no card pinned) — How-it-works onboarding
-//         + Pump.Max vs Fair Launch comparison table.
+//         + Fair Launch vs Sigma Presale comparison plate.
 //       - DETAIL (a launch pinned) — Selected launch detail
 //         with chart (or curve fill bar) + the matching trade
 //         interface (swap for live, contribute for presale).
@@ -24,7 +31,6 @@ import { PublicKey } from "@solana/web3.js";
 import {
   Check,
   ChevronDown,
-  ChevronRight,
   Coins,
   Flame,
   Globe2,
@@ -43,9 +49,9 @@ import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext"
 import { cn } from "@/lib/utils";
 import { NoWalletError, TxError, useSigma } from "@/lib/solana/useSigma";
 import {
-  CreatePumpMaxModal,
-  type PumpMaxSubmitPayload,
-} from "./CreatePumpMaxModal";
+  CreateSigmaPresaleModal,
+  type SigmaPresaleSubmitPayload,
+} from "./CreateSigmaPresaleModal";
 import {
   FairLaunchCreateForm,
   type FairLaunchSubmitPayload,
@@ -59,21 +65,16 @@ interface LaunchpadPageLayoutProps {
   presales: FakeSigmaLaunch[];
 }
 
-const TABS: Array<{ id: "fair" | "presale"; label: string }> = [
-  { id: "fair", label: "Fair Launches" },
-  { id: "presale", label: "Pump.Max Presales" },
-];
-
 export function LaunchpadPageLayout({
   fairLaunches,
   presales,
 }: LaunchpadPageLayoutProps) {
-  // Default selection — first presale (it's the high-energy surface
-  // and the more "Pump.fun-style" focal point users will recognize).
+  // Default selection — first presale (the high-energy surface and
+  // the more pump.fun-style focal point users will recognize). Fair
+  // launch first card as fallback when no presales are active.
   const [selectedMint, setSelectedMint] = useState<string | null>(
     presales[0]?.mint ?? fairLaunches[0]?.mint ?? null
   );
-  const [activeTab, setActiveTab] = useState<"fair" | "presale">("presale");
   const [searchQuery, setSearchQuery] = useState<string>("");
   // Create-form collapsed state, persisted so a returning user
   // doesn't have to re-collapse the (large) form on every page load.
@@ -99,18 +100,30 @@ export function LaunchpadPageLayout({
   const selectedLaunch =
     allLaunches.find((l) => l.mint === selectedMint) ?? null;
 
-  // Filter the grid by tab + free-text search.
+  // Unified launch stream — presales + fair launches mixed together,
+  // sorted newest-first. Pump.fun's home page does the same: you
+  // see new tokens land in real-time regardless of which curve type
+  // they're on, and that creates the "casino floor" energy the
+  // creation surface is supposed to broadcast.
+  //
+  // We don't tab/separate by kind here — the PresaleCueCard vs
+  // LaunchTokenCard already visually disambiguates the row at the
+  // tile level. Trading-surface filters (volume, gainers, etc.)
+  // live on /dex.
   const filteredLaunches = useMemo(() => {
-    const source = activeTab === "fair" ? fairLaunches : presales;
+    const merged = [...presales, ...fairLaunches].sort(
+      (a, b) =>
+        new Date(b.launchedAt).getTime() - new Date(a.launchedAt).getTime()
+    );
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return source;
-    return source.filter(
+    if (!q) return merged;
+    return merged.filter(
       (l) =>
         l.ticker.toLowerCase().includes(q) ||
         l.name.toLowerCase().includes(q) ||
         l.mint.toLowerCase().includes(q)
     );
-  }, [activeTab, fairLaunches, presales, searchQuery]);
+  }, [fairLaunches, presales, searchQuery]);
 
   // Right rail override — same pattern as Predictions/DEX.
   const { setRightRail } = useRightRailOverride();
@@ -126,9 +139,10 @@ export function LaunchpadPageLayout({
     return () => setRightRail(null);
   }, [setRightRail, selectedLaunch]);
 
-  // Pump.Max modal state — opened from the chrome's "Start presale"
-  // button + closed by the modal itself on success/cancel.
-  const [pumpMaxModalOpen, setPumpMaxModalOpen] = useState(false);
+  // Sigma Presale modal state — opened from the chrome's
+  // "Sigma Presale" chip + closed by the modal itself on
+  // success/cancel.
+  const [presaleModalOpen, setPresaleModalOpen] = useState(false);
 
   function handleCreateSubmit(payload: FairLaunchSubmitPayload) {
     // The form drives the full pipeline; this callback fires after
@@ -139,23 +153,21 @@ export function LaunchpadPageLayout({
     console.info("[Launchpad] Fair Launch confirmed:", payload);
   }
 
-  function handlePumpMaxSubmit(payload: PumpMaxSubmitPayload) {
+  function handlePresaleSubmit(payload: SigmaPresaleSubmitPayload) {
     // eslint-disable-next-line no-console
-    console.info("[Launchpad] Pump.Max presale confirmed:", payload);
+    console.info("[Launchpad] Sigma Presale confirmed:", payload);
   }
 
   return (
     <>
       <PageChrome
-        activeTab={activeTab}
-        onTabChange={setActiveTab}
         cardLayout={cardLayout}
         onLayoutChange={setCardLayout}
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
         createCollapsed={createCollapsed}
         onToggleCreate={() => setCreateCollapsed((c) => !c)}
-        onOpenPumpMax={() => setPumpMaxModalOpen(true)}
+        onOpenPresale={() => setPresaleModalOpen(true)}
       />
 
       {/* CREATE FORM — sits at the top of the middle column. Always
@@ -173,7 +185,12 @@ export function LaunchpadPageLayout({
         <FairLaunchCreateForm onSubmit={handleCreateSubmit} />
       </section>
 
-      {/* CUE CARD GRID — fair launches OR presales depending on tab. */}
+      {/* CUE CARD GRID — unified stream of recently-launched tokens
+          (both fair launches and active presales, sorted newest-
+          first). The card component itself disambiguates the kind
+          visually: PresaleCueCard renders a curve-fill bar +
+          "Presale" pill; LaunchTokenCard renders a sparkline + 24h
+          chip. No need for a tab toggle. */}
       <div
         className={cn(
           "py-3",
@@ -187,9 +204,9 @@ export function LaunchpadPageLayout({
               "py-12 text-center text-sm text-ink-400"
             )}
           >
-            {activeTab === "fair"
-              ? "No live fair launches yet. Be the first."
-              : "No active presales. Start one above."}
+            {searchQuery
+              ? `No launches match "${searchQuery}".`
+              : "No launches yet. Be the first."}
           </div>
         ) : (
           filteredLaunches.map((l) => {
@@ -227,84 +244,65 @@ export function LaunchpadPageLayout({
         )}
       </div>
 
-      {/* Pump.Max creation modal — separate UI surface (vs the
-          inline Fair Launch form) because the action is "heavier"
-          (3 SOL non-refundable fee, irreversible curve). Modal
-          state lives here so the chrome button + the modal stay
-          in sync. */}
-      <CreatePumpMaxModal
-        open={pumpMaxModalOpen}
-        onClose={() => setPumpMaxModalOpen(false)}
-        onSubmit={handlePumpMaxSubmit}
+      {/* Sigma Presale creation modal — separate UI surface (vs
+          the inline Fair Launch form) because the action is
+          "heavier" (3 SOL non-refundable fee, irreversible curve).
+          Modal state lives here so the chrome chip + the modal
+          stay in sync. */}
+      <CreateSigmaPresaleModal
+        open={presaleModalOpen}
+        onClose={() => setPresaleModalOpen(false)}
+        onSubmit={handlePresaleSubmit}
       />
     </>
   );
 }
 
-/* ── Page chrome (header + search + tabs + collapse) ───────── */
+/* ── Page chrome (header + creation chips + search) ───────── */
 
 function PageChrome({
-  activeTab,
-  onTabChange,
   cardLayout,
   onLayoutChange,
   searchQuery,
   onSearchChange,
   createCollapsed,
   onToggleCreate,
-  onOpenPumpMax,
+  onOpenPresale,
 }: {
-  activeTab: "fair" | "presale";
-  onTabChange: (id: "fair" | "presale") => void;
   cardLayout: "grid" | "banner";
   onLayoutChange: (layout: "grid" | "banner") => void;
   searchQuery: string;
   onSearchChange: (q: string) => void;
   createCollapsed: boolean;
   onToggleCreate: () => void;
-  /** Opens the Pump.Max presale creation modal. */
-  onOpenPumpMax: () => void;
+  /** Opens the Sigma Presale creation modal. */
+  onOpenPresale: () => void;
 }) {
   const nextLayout = cardLayout === "grid" ? "banner" : "grid";
-  const tabsScrollRef = useRef<HTMLDivElement>(null);
-  const [tabsAtEnd, setTabsAtEnd] = useState(false);
-  useEffect(() => {
-    const el = tabsScrollRef.current;
-    if (!el) return;
-    const update = () => {
-      const max = el.scrollWidth - el.clientWidth;
-      setTabsAtEnd(max <= 0 || el.scrollLeft >= max - 2);
-    };
-    update();
-    el.addEventListener("scroll", update, { passive: true });
-    window.addEventListener("resize", update);
-    return () => {
-      el.removeEventListener("scroll", update);
-      window.removeEventListener("resize", update);
-    };
-  }, []);
-  function nudge() {
-    tabsScrollRef.current?.scrollBy({ left: 140, behavior: "smooth" });
-  }
-
   return (
     <div className="sticky top-0 z-20 -mx-4 px-4 pt-2 pb-2 bg-black border-b border-ink-700/60">
       <div className="flex items-center justify-between mb-2">
-        <h1 className="text-[15px] font-extrabold text-white tracking-tight">
-          Sigma Launchpad
-        </h1>
+        <div className="min-w-0">
+          <h1 className="text-[15px] font-extrabold text-white tracking-tight">
+            Sigma Launchpad
+          </h1>
+          <p className="text-[10px] text-ink-400 leading-tight">
+            Launch a token · trade lives on{" "}
+            <span className="text-white/85 font-semibold">/dex</span>
+          </p>
+        </div>
         <div className="flex items-center gap-1.5">
-          {/* Collapse / expand create form — explicit button so the
-              user always has a way to bring the form back without
-              navigating. ChevronDown rotates 180° when collapsed. */}
+          {/* Fair Launch chip — toggles the inline creation form
+              open/closed. ChevronDown rotates 180° when the form
+              is hidden so the chip reads as "expand to launch". */}
           <button
             type="button"
             onClick={onToggleCreate}
             aria-label={
-              createCollapsed ? "Show create form" : "Hide create form"
+              createCollapsed ? "Show Fair Launch form" : "Hide Fair Launch form"
             }
             title={
-              createCollapsed ? "Show create form" : "Hide create form"
+              createCollapsed ? "Show Fair Launch form" : "Hide Fair Launch form"
             }
             className={cn(
               "h-8 px-2.5 rounded-full inline-flex items-center gap-1 text-[10px] uppercase font-extrabold tracking-wider transition-all duration-150",
@@ -323,21 +321,19 @@ function PageChrome({
               )}
             />
           </button>
-          {/* Pump.Max presale modal trigger — sigma-green so users
-              immediately read it as the "heavier" launch action vs
-              the fair-launch toggle button next to it. Same chip
-              shape as the fair-launch button so the pair reads as
-              one paired set. */}
+          {/* Sigma Presale chip — opens the heavier modal flow.
+              Same chip shape as the fair-launch button so the
+              pair reads as one paired creation set. */}
           <button
             type="button"
-            onClick={onOpenPumpMax}
-            aria-label="Start a Pump.Max presale"
-            title="Pump.Max presale (3 SOL fee, 1000 SOL graduation)"
+            onClick={onOpenPresale}
+            aria-label="Start a Sigma Presale"
+            title="Sigma Presale (3 SOL fee, 1000 SOL graduation)"
             className="h-8 px-2.5 rounded-full inline-flex items-center gap-1 text-[10px] uppercase font-extrabold tracking-wider transition-all duration-150 bg-green-500/15 border border-green-400/55 text-green-200 hover:bg-green-500/25 hover:border-green-400/80"
             style={{ textShadow: "0 0 6px rgba(74,222,128,0.45)" }}
           >
             <Flame size={12} />
-            Pump.Max
+            Sigma Presale
           </button>
           <button
             type="button"
@@ -362,7 +358,7 @@ function PageChrome({
           </button>
         </div>
       </div>
-      <div className="flex items-center gap-2 mb-2 px-2.5 py-1.5 rounded-lg bg-ink-950 border border-ink-700 focus-within:border-green-400/55 transition-colors">
+      <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-ink-950 border border-ink-700 focus-within:border-green-400/55 transition-colors">
         <Search size={13} className="text-ink-500 shrink-0" />
         <input
           type="search"
@@ -382,61 +378,6 @@ function PageChrome({
             <X size={12} />
           </button>
         )}
-      </div>
-      <div className="relative">
-        <div
-          ref={tabsScrollRef}
-          role="tablist"
-          aria-label="Launch type"
-          className="overflow-x-auto no-scrollbar scroll-smooth"
-        >
-          <div className="inline-flex items-center gap-1 pr-10">
-            {TABS.map((t) => {
-              const selected = activeTab === t.id;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={selected}
-                  onClick={() => onTabChange(t.id)}
-                  className={cn(
-                    "shrink-0 px-3 py-1 rounded-full text-[11px] font-bold transition whitespace-nowrap inline-flex items-center gap-1",
-                    selected
-                      ? "bg-white text-black"
-                      : "text-ink-300 hover:bg-ink-800/60 hover:text-white"
-                  )}
-                >
-                  {t.id === "fair" ? (
-                    <Coins size={11} />
-                  ) : (
-                    <Flame size={11} />
-                  )}
-                  {t.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-        <div
-          aria-hidden
-          className={cn(
-            "pointer-events-none absolute top-0 right-0 h-full w-12 bg-gradient-to-l from-black to-transparent transition-opacity duration-200",
-            tabsAtEnd ? "opacity-0" : "opacity-100"
-          )}
-        />
-        <button
-          type="button"
-          onClick={nudge}
-          aria-label="Scroll tabs right"
-          title="More tabs"
-          className={cn(
-            "absolute top-1/2 -translate-y-1/2 right-0 h-6 w-6 rounded-full inline-flex items-center justify-center bg-ink-900/85 border border-white/15 text-white shadow-md hover:bg-ink-800 hover:border-white/30 transition-all",
-            tabsAtEnd && "opacity-0 pointer-events-none"
-          )}
-        >
-          <ChevronRight size={13} />
-        </button>
       </div>
     </div>
   );
@@ -838,8 +779,9 @@ function DefaultLaunchpadContent() {
         </p>
       </header>
 
-      {/* Comparison row — Fair Launch vs Pump.Max. Two small plates
-          side-by-side at first glance, stacked on narrow rails. */}
+      {/* Comparison row — Fair Launch vs Sigma Presale. Two small
+          plates side-by-side at first glance, stacked on narrow
+          rails. */}
       <div className="space-y-2">
         <ComparisonCard
           icon={<Coins size={14} className="text-green-300" />}
@@ -849,7 +791,7 @@ function DefaultLaunchpadContent() {
         />
         <ComparisonCard
           icon={<Flame size={14} className="text-green-300" />}
-          title="Pump.Max Presale"
+          title="Sigma Presale"
           chips={["3 SOL creation fee", "1000 SOL graduation", "10 / 21 / 69 split"]}
           blurb="Project-grade raise. Curve fills at 1000 SOL → 10% platform, 21% creator, 69% locked LP."
         />

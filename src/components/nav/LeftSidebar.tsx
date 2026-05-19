@@ -177,8 +177,17 @@ export function LeftSidebar({
     // contract; the render loop special-cases /dex and paints
     // the DecksGlyph (diamond + angular slope-extending arrows)
     // instead.
+    // Launchpad + DEX — paired creation/trading surfaces.
+    // Launchpad = create + discover (pump.fun-style stream of new
+    // launches). DEX = trade live markets (Birdeye-style). Both
+    // ride the same on-chain bonding curve; the split is purely
+    // UX so the creation surface doesn't drown in trading chrome.
+    { href: "/launchpad", label: "Launchpad", icon: Rocket },
     { href: "/dex", label: "DEX", icon: Diamond },
-    { href: "/pump-max", label: "Pump Max", icon: Rocket },
+    // Legacy /pump-max route is no longer surfaced in nav (the
+    // new /launchpad is the canonical creation home). Direct
+    // deep-links to /pump-max still work for backwards-compat
+    // until the Vol. 1 surface is fully retired.
     {
       href: "/prediction-markets",
       label: "Predictions",

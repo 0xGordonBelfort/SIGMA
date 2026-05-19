@@ -8,8 +8,13 @@
 // Two launch types map to two UI surfaces:
 //   • "fair"   — Fair Launch tokens (post-curve trading on
 //                /dex; pre-grad cards include presale fill %).
-//   • "max"    — Pump.Max presales (1000 SOL raise target;
-//                cue cards show progress + creator royalty split).
+//   • "max"    — Sigma Presales (1000 SOL raise target; cue
+//                cards show progress + creator royalty split).
+//                The "max" literal is preserved as the legacy
+//                backend-style discriminator string (paired with
+//                the on-chain PUMP_MAX enum value) so existing
+//                serialization paths don't break during the
+//                Pump.Max → Sigma Presale frontend rebrand.
 //
 // Every entry also carries a small `chartSeries` so the cards can
 // render the Sigma-green sparkline without a fetch on first paint.
@@ -50,9 +55,9 @@ export interface FakeSigmaLaunch {
   volumeUsd24h: number;
   /** Total holder count — fed into the bubble map's bubble size. */
   holders: number;
-  /** SOL raised so far (Pump.Max presales) — null for fair launches. */
+  /** SOL raised so far (Sigma Presales) — null for fair launches. */
   raisedSol: number | null;
-  /** SOL graduation target (Pump.Max = 1000, Fair = ~116). */
+  /** SOL graduation target (Sigma Presale = 1000, Fair = ~116). */
   graduationSol: number;
   /** Sparkline points — last ~24h of prices, oldest → newest. */
   chartSeries: number[];
@@ -224,7 +229,7 @@ export const FAKE_SIGMA_LAUNCHES: FakeSigmaLaunch[] = [
     launchedAt: "2026-05-11T11:00:00Z",
     socials: { twitter: "https://twitter.com/michicoin" },
   },
-  // ── Pump.Max PRESALES (kind === "max") ────────────────────────
+  // ── Sigma Presales (kind === "max" on the wire) ──────────────
   {
     mint: "MaXxRakeR99w8oVAcA1aT5RnNZ7zhMHb1xJunkapsigma",
     ticker: "RAKEN",
@@ -326,7 +331,7 @@ export function liveFairLaunches(): FakeSigmaLaunch[] {
     .sort((a, b) => b.volumeUsd24h - a.volumeUsd24h);
 }
 
-/** Convenience — Pump.Max presales, sorted by raise progress desc.
+/** Convenience — Sigma Presales, sorted by raise progress desc.
  *  Powers the /launchpad page's active-presale grid. */
 export function activePresales(): FakeSigmaLaunch[] {
   return FAKE_SIGMA_LAUNCHES

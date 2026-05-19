@@ -1,9 +1,9 @@
 "use client";
 
-// CreatePumpMaxModal — Pump.Max presale creation flow, surfaced as
-// a modal over /launchpad rather than an inline form. Why a modal:
+// CreateSigmaPresaleModal — Sigma Presale creation flow, surfaced
+// as a modal over /launchpad rather than an inline form. Why a modal:
 //
-//   • Pump.Max launches are "the bigger creator commitment" (3 SOL
+//   • Sigma Presales are "the bigger creator commitment" (3 SOL
 //     creation fee, 1000 SOL graduation target, locked LP at
 //     graduate-time) — putting it behind a deliberate "Start
 //     presale" button signals the gravity of the action vs the
@@ -12,12 +12,15 @@
 //     about to commit" energy that the presale cue card carries.
 //
 // Drives `runFairLaunchPipeline` with `kind: "PUMP_MAX"` — same
-// orchestrator the Fair Launch form uses. The pipeline routes the
-// on-chain call to `createPumpMax` automatically (no firstBuySol
-// arg; Pump.Max presales accumulate contributions via subsequent
-// `buy` calls).
+// orchestrator the Fair Launch form uses. The `PUMP_MAX` kind
+// string is the on-chain / DB enum value (it maps 1:1 to the
+// Anchor `create_pump_max` instruction) and is intentionally
+// preserved so we don't break the backend contract during the
+// frontend rebrand. The pipeline routes the on-chain call to
+// `createPumpMax` automatically (no firstBuySol arg; Sigma
+// Presales accumulate contributions via subsequent `buy` calls).
 //
-// Mounted from LaunchpadPageLayout's PageChrome via a new "Start
+// Mounted from LaunchpadPageLayout's PageChrome via a "Start
 // presale" button. Modal state owned by the parent so the chrome
 // can react to open/close (e.g., dim the rest of the page).
 
@@ -46,10 +49,11 @@ import {
   type LaunchPipelineStep,
 } from "@/lib/solana/launchPipeline";
 
-/** Payload emitted to the parent after a successful Pump.Max launch.
- *  Same shape as FairLaunchSubmitPayload but with kind locked to
- *  PUMP_MAX and no firstBuySol (presales don't atomically buy). */
-export interface PumpMaxSubmitPayload {
+/** Payload emitted to the parent after a successful Sigma Presale
+ *  launch. Same shape as FairLaunchSubmitPayload but with kind
+ *  locked to PUMP_MAX (the on-chain enum value) and no firstBuySol
+ *  (presales don't atomically buy). */
+export interface SigmaPresaleSubmitPayload {
   mint: string;
   signature: string;
   name: string;
@@ -64,21 +68,21 @@ export interface PumpMaxSubmitPayload {
   };
 }
 
-interface CreatePumpMaxModalProps {
+interface CreateSigmaPresaleModalProps {
   open: boolean;
   onClose: () => void;
   /** Optional success callback — parents that want to optimistically
    *  insert the new presale into their list can hook here. */
-  onSubmit?: (payload: PumpMaxSubmitPayload) => Promise<void> | void;
+  onSubmit?: (payload: SigmaPresaleSubmitPayload) => Promise<void> | void;
 }
 
 const TICKER_REGEX = /^[A-Z0-9]{3,6}$/;
 
-export function CreatePumpMaxModal({
+export function CreateSigmaPresaleModal({
   open,
   onClose,
   onSubmit,
-}: CreatePumpMaxModalProps) {
+}: CreateSigmaPresaleModalProps) {
   const sigma = useSigma();
 
   const [name, setName] = useState("");
@@ -91,8 +95,8 @@ export function CreatePumpMaxModal({
   const [imageDataUrl, setImageDataUrl] = useState<string | null>(null);
   const [imageFile, setImageFile] = useState<File | null>(null);
   // Explicit acknowledgement that the 3 SOL fee is non-refundable.
-  // Pump.Max is a "you're committing capital" surface, so we gate
-  // the submit on a checkbox so users can't whiff and lose 3 SOL.
+  // Sigma Presale is a "you're committing capital" surface, so we
+  // gate the submit on a checkbox so users can't whiff and lose 3 SOL.
   const [acknowledgeFee, setAcknowledgeFee] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
@@ -172,10 +176,12 @@ export function CreatePumpMaxModal({
             telegram: telegram.trim() || undefined,
             website: website.trim() || undefined,
           },
-          // Pump.Max creates have no atomic first buy — the on-chain
-          // create_pump_max ix doesn't accept a firstBuySol arg. We
-          // still pass 0 here for shape uniformity; the pipeline
-          // ignores it when kind === "PUMP_MAX".
+          // Sigma Presale creates have no atomic first buy — the
+          // on-chain create_pump_max ix doesn't accept a firstBuySol
+          // arg. We still pass 0 here for shape uniformity; the
+          // pipeline ignores it when kind === "PUMP_MAX". The
+          // PUMP_MAX enum value is preserved as the on-chain ↔ DB
+          // contract — only the user-facing branding rebranded.
           firstBuySol: 0,
           kind: "PUMP_MAX",
         },
@@ -203,7 +209,7 @@ export function CreatePumpMaxModal({
           // Don't surface parent callback errors as launch failures —
           // the on-chain create already confirmed.
           // eslint-disable-next-line no-console
-          console.warn("[CreatePumpMaxModal] onSubmit callback threw:", cbErr);
+          console.warn("[CreateSigmaPresaleModal] onSubmit callback threw:", cbErr);
         }
       }
       // Auto-close after a brief success window so the user sees
@@ -250,7 +256,7 @@ export function CreatePumpMaxModal({
     <div
       role="dialog"
       aria-modal="true"
-      aria-labelledby="create-pumpmax-title"
+      aria-labelledby="create-sigma-presale-title"
       className="fixed inset-0 z-[120] flex items-center justify-center p-4"
     >
       {/* Backdrop — clicking outside the dialog dismisses (but not
@@ -283,10 +289,10 @@ export function CreatePumpMaxModal({
             </span>
             <div>
               <h2
-                id="create-pumpmax-title"
+                id="create-sigma-presale-title"
                 className="text-[15px] font-extrabold text-white tracking-tight leading-tight"
               >
-                Start a Pump.Max presale
+                Start a Sigma Presale
               </h2>
               <p className="text-[10px] text-ink-400 leading-tight">
                 3 SOL creation fee · 1000 SOL graduation · 10 / 21 / 69 split
@@ -457,9 +463,9 @@ export function CreatePumpMaxModal({
 
           {/* Fee + graduation summary. Two-row plate so the
               economics of the launch are visible at a glance —
-              this is what differentiates Pump.Max from Fair Launch
-              and the user shouldn't have to leave to a docs link
-              to read them. */}
+              this is what differentiates Sigma Presale from Fair
+              Launch and the user shouldn't have to leave to a
+              docs link to read them. */}
           <div className="rounded-xl border border-green-400/30 bg-green-500/[0.05] p-3 space-y-2">
             <div className="flex items-center gap-2">
               <span className="inline-flex items-center justify-center h-7 w-7 rounded-full bg-green-500/15 border border-green-400/45 shrink-0">

@@ -6,7 +6,7 @@
 //
 //   For You · Notifications · Profile · Live · Communities ·
 //   Bookmarks · Organizations · Creator Studio · Direct Messages ·
-//   Points Parlor · Merch Store · 🚀 Pump Max · DEX · Prediction Markets ·
+//   Points Parlor · Merch Store · 🚀 Launchpad · DEX · Prediction Markets ·
 //   (Dashboard if admin) · Settings · Connect Wallet ·
 //   <bottom-left identity tile>
 //
@@ -271,8 +271,10 @@ export function MobileNavDrawer({
     // DEX — Diamond Exchange. Placeholder lucide Diamond
     // satisfies NavItem.icon's type contract; the render loop
     // special-cases /dex to render DecksGlyph.
+    // Launchpad + DEX — paired creation/trading surfaces. Mirrors
+    // LeftSidebar; see that file's comment for rationale.
+    { href: "/launchpad", label: "Launchpad", icon: Rocket },
     { href: "/dex", label: "DEX", icon: Diamond },
-    { href: "/pump-max", label: "Pump Max", icon: Rocket },
     {
       href: "/prediction-markets",
       label: "Predictions",

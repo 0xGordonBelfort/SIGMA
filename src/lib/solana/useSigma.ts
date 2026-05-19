@@ -141,7 +141,7 @@ export interface UseSigmaApi {
    *  submit when ready is false. */
   connect: () => Promise<void>;
 
-  /** Pump.Max creation — no first-buy here (presales accumulate
+  /** Sigma Presale creation — no first-buy here (presales accumulate
    *  contributions via subsequent `buy` calls). */
   createPumpMax: (mint: PublicKey) => Promise<SigmaTxResult>;
 

@@ -1,12 +1,13 @@
 "use client";
 
-// PresaleCueCard — middle-column tile for an active Pump.Max presale.
+// PresaleCueCard — middle-column tile for an active Sigma Presale
+// (the curve-phase kind formerly branded Pump.Max in earlier
+// slices; backend `PUMP_MAX` enum value preserved unchanged).
 // Visually rhymes with LaunchTokenCard so users immediately know
 // they're looking at a launch surface, but the data block differs:
 //
 //   • No chart yet (presales aren't trading until the 1000 SOL
-//     curve fills). We show a "Curve fill" progress bar instead —
-//     same affordance PumpMaxCard uses on its presale-phase cards.
+//     curve fills). We show a "Curve fill" progress bar instead.
 //   • The 24h price chip is replaced with a sigma-green PRESALE
 //     pill so users don't read the card as a tradable token.
 //   • The CTA copy says "Contribute" until 100%, then flips to

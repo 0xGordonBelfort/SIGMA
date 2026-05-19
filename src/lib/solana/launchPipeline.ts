@@ -48,8 +48,9 @@ export interface LaunchPipelineInput {
   /** Atomic first-buy. 0 to skip. */
   firstBuySol: number;
   /** Discriminator — fair launches go through this same pipeline,
-   *  Pump.Max presales go through a parallel one (no first buy,
-   *  3 SOL creation fee). */
+   *  Sigma Presales go through the PUMP_MAX branch (no first buy,
+   *  3 SOL creation fee). PUMP_MAX is the on-chain enum value
+   *  preserved across the frontend rebrand. */
   kind: "FAIR_LAUNCH" | "PUMP_MAX";
 }
 
