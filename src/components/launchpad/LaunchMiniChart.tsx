@@ -1,28 +1,29 @@
 "use client";
 
-// LaunchMiniChart — small area chart for the right rail. Sits
-// between the pinned token header and the action panel so users
-// see live price action immediately when they click a cue card,
-// before deciding to expand or trade.
+// LaunchMiniChart — chart panel for the right rail (and embedded
+// in the detail modal). Sits between the pinned token header and
+// the action panel so users see price action immediately when
+// they click a cue card.
 //
-// Data source: useTokenChart hook (the same one that backs the
-// cue card sparklines). Polls /api/launchpad/[mint]/chart every
-// 30s; emits priceSeries: number[] which we render as an SVG
-// area + line path. Sigma-green stroke + gradient area regardless
-// of direction — direction info lives in the header's 24h Δ% chip.
+// Data source: useTokenChart hook polls /api/launchpad/[mint]/chart
+// every 30s and emits a `priceSeries: number[]`. When real points
+// arrive we render the sigma-green SVG sparkline (matches the cue
+// card sparkline idiom). When no real data exists yet (fresh
+// launches, presales without trades), we fall back to the same
+// TradingView-style `CandlestickChart` the live audio/video space
+// modals render — synthetic OHLC seeded off the mint so the chart
+// is deterministic per token but reads as a real trading chart
+// instead of an empty "No trades yet" box.
 //
-// Empty / loading states:
-//   • First fetch in flight → faint shimmer placeholder (we don't
-//     show a spinner — the chip family stays calm).
-//   • Fetch landed with <2 points → "No trades yet" empty state.
-//     Common for fresh launches / presales.
-//   • Error → fall back to the empty state silently. The error
-//     comes through state.error if a caller wants to surface it.
+// States:
+//   • Loading → faint placeholder caption (no spinner).
+//   • Has live data → sparkline path.
+//   • No live data → seeded CandlestickChart fallback.
 
 import { useMemo, useState } from "react";
-import { TrendingUp } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useTokenChart, type ChartRange } from "@/lib/launchpad/useTokenChart";
+import { CandlestickChart } from "@/components/stream/TradeViewLayout";
 
 interface LaunchMiniChartProps {
   mint: string;
@@ -53,6 +54,9 @@ interface LaunchMiniChartProps {
  *  pattern, mapped to the lookback ranges useTokenChart's API
  *  supports. */
 const TIMEFRAME_TABS: Array<{ id: ChartRange; label: string }> = [
+  { id: "5m", label: "5M" },
+  { id: "15m", label: "15M" },
+  { id: "30m", label: "30M" },
   { id: "1h", label: "1H" },
   { id: "6h", label: "6H" },
   { id: "24h", label: "1D" },
@@ -156,28 +160,20 @@ export function LaunchMiniChart({
             Loading chart…
           </div>
         ) : (
-          // No trades yet — common for fresh launches + presales.
-          // Icon size + caption scale subtly with chart height so
-          // a tall 220px chart's empty state doesn't look like a
-          // tiny widget swimming in space.
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 text-ink-500">
-            <TrendingUp
-              size={height >= 160 ? 24 : 14}
-              strokeWidth={1.5}
+          // Fallback when there's no live price series (fresh
+          // launches, presales without trades). Renders the
+          // same TradingView-style candlestick chart the live
+          // audio/video space modals use, seeded off the mint
+          // so each token gets a deterministic synthetic chart
+          // instead of a "No trades yet" empty box. Direction
+          // bias derived from the same mint seed so the green/
+          // red mix stays varied across the grid.
+          <div className="absolute inset-0">
+            <CandlestickChart
+              seed={mint}
+              up={deriveDirectionFromMint(mint)}
+              timeframe="5m"
             />
-            <span
-              className={cn(
-                "uppercase font-extrabold tracking-wider",
-                height >= 160 ? "text-[11px]" : "text-[10px]"
-              )}
-            >
-              No trades yet
-            </span>
-            {height >= 160 && (
-              <span className="text-[10px] text-ink-600 leading-snug max-w-[80%] text-center">
-                Chart populates after the first on-chain trade.
-              </span>
-            )}
           </div>
         )}
 
@@ -239,4 +235,17 @@ export function LaunchMiniChart({
       )}
     </div>
   );
+}
+
+/** Cheap deterministic boolean from a mint string. Lets the
+ *  CandlestickChart fallback get a stable up/down bias per token
+ *  (the seeded OHLC walk inside the chart picks up the direction
+ *  to bias the synthetic candles) without us needing to hash the
+ *  string properly. */
+function deriveDirectionFromMint(mint: string): boolean {
+  let h = 0;
+  for (let i = 0; i < mint.length; i++) {
+    h = (h * 31 + mint.charCodeAt(i)) | 0;
+  }
+  return (h & 1) === 0;
 }

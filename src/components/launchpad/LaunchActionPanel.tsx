@@ -16,7 +16,19 @@ import { cn } from "@/lib/utils";
 import { NoWalletError, TxError, useSigma } from "@/lib/solana/useSigma";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
-export function LaunchActionPanel({ launch }: { launch: FakeSigmaLaunch }) {
+interface LaunchActionPanelProps {
+  launch: FakeSigmaLaunch;
+  /** Compact mode — used by the right rail where vertical space
+   *  is tight and the chat panel below needs to breathe. Hides
+   *  the bottom wallet/bonding-curve disclaimer so the panel's
+   *  footprint shrinks by ~38px (the `<p>` text + its
+   *  `space-y-2.5` gap above). The disclaimer still surfaces in
+   *  the expanded LaunchDetailModal where the rendered panel
+   *  defaults to compact=false. */
+  compact?: boolean;
+}
+
+export function LaunchActionPanel({ launch, compact = false }: LaunchActionPanelProps) {
   const sigma = useSigma();
   const isPresale = launch.kind === "max" && launch.phase === "presale";
   const [amount, setAmount] = useState("");
@@ -111,94 +123,125 @@ export function LaunchActionPanel({ launch }: { launch: FakeSigmaLaunch }) {
             </span>
           )}
         </div>
-        {/* Pay row — SOL amount input with token chip on the
-            right. Birdeye-pattern label on top so the row reads
-            as a labeled input. */}
-        <div className="rounded-xl bg-ink-950 border border-ink-700 px-3 py-2 focus-within:border-green-400/55 transition-colors">
-          <div className="text-[9px] uppercase font-extrabold tracking-wider text-ink-400 mb-0.5">
-            You pay
+        {/* Compact 2-column trade body:
+              LEFT — labeled "You pay" input with the large SOL
+                amount + ◎ SOL chip. Stretches vertically to
+                match the right column's grid height (items-
+                stretch via the parent grid + flex-col + justify-
+                between on this block).
+              RIGHT — 2×2 grid of quick-pick presets (0.1 / 0.5
+                / 1 / 2 for live, 0.5 / 1 / 5 / 10 for presales).
+                Each cell is a square-ish button that paints in
+                the kind tone (green/blue) when selected.
+            This layout replaces the previous full-width pay row
+            + horizontal quick-picks + 0..maxSol range slider.
+            The slider was dropped because the 4 presets cover
+            the common amounts and the input still accepts any
+            typed value — net ~50px reclaimed from the trade
+            section, given back to the header above. */}
+        <div className="grid grid-cols-[1fr,148px] gap-2 items-stretch">
+          {/* LEFT — You pay */}
+          <div className="rounded-xl bg-ink-950 border border-ink-700 px-3 py-2 focus-within:border-green-400/55 transition-colors flex flex-col justify-between">
+            <div className="text-[9px] uppercase font-extrabold tracking-wider text-ink-400">
+              You pay
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <input
+                inputMode="decimal"
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                placeholder="0.0"
+                className="w-full min-w-0 bg-transparent text-[22px] font-extrabold tabular-nums text-white focus:outline-none placeholder:text-ink-600"
+              />
+              <span className="inline-flex items-center gap-1.5 shrink-0 px-2 h-7 rounded-md bg-ink-900 border border-white/10 text-[11px] font-bold text-white">
+                <span className="text-[13px] leading-none">◎</span>
+                SOL
+              </span>
+            </div>
           </div>
-          <div className="flex items-center justify-between gap-2">
-            <input
-              inputMode="decimal"
-              value={amount}
-              onChange={(e) => setAmount(e.target.value)}
-              placeholder="0.0"
-              className="w-full bg-transparent text-[20px] font-extrabold tabular-nums text-white focus:outline-none placeholder:text-ink-600"
-            />
-            <span className="inline-flex items-center gap-1.5 shrink-0 px-2 h-7 rounded-full bg-ink-900 border border-white/10 text-[11px] font-bold text-white">
-              <span className="text-[13px] leading-none">◎</span>
-              SOL
-            </span>
+
+          {/* RIGHT — 2×2 quick-pick grid. Each cell stretches
+              to fill its slot so the four buttons stay perfectly
+              square-ish regardless of the column height the
+              YOU PAY block dictates. */}
+          <div className="grid grid-cols-2 grid-rows-2 gap-1.5">
+            {(isPresale ? [0.5, 1, 5, 10] : [0.1, 0.5, 1, 2]).map((amt) => {
+              const selected = amount === String(amt);
+              return (
+                <button
+                  key={amt}
+                  type="button"
+                  onClick={() => setAmount(String(amt))}
+                  className={cn(
+                    "rounded-md text-[11px] font-extrabold tabular-nums transition border active:scale-[0.97]",
+                    selected
+                      ? isPresale
+                        ? "bg-blue-500/20 border-blue-400/55 text-blue-100"
+                        : "bg-green-500/20 border-green-400/55 text-green-100"
+                      : "bg-white/5 border-white/10 text-ink-200 hover:bg-white/10 hover:text-white hover:border-white/25"
+                  )}
+                >
+                  {amt}
+                </button>
+              );
+            })}
           </div>
         </div>
-        {/* Quick-pick chips — bigger amounts for presales, smaller
-            for live. Active value tinted per kind so the
-            selection state tracks the rest of the color story. */}
-        <div className="flex items-center gap-1.5">
-          {(isPresale ? [0.5, 1, 5, 10] : [0.1, 0.5, 1, 2]).map((amt) => {
-            const selected = amount === String(amt);
-            return (
-              <button
-                key={amt}
-                type="button"
-                onClick={() => setAmount(String(amt))}
+
+        {/* Range slider — sits BELOW the 2×2 preset grid. Picks
+            any value 0..maxSol (presales cap at 10, live trade
+            at 200). Syncs bidirectionally with the YOU PAY
+            input + preset buttons above; track fills in left of
+            the thumb via the inline linear-gradient (browsers
+            don't fill range tracks by default). */}
+        {(() => {
+          const maxSol = isPresale ? 10 : 200;
+          const step = isPresale ? 0.05 : 0.01;
+          const sliderPct = Math.max(
+            0,
+            Math.min(100, ((numeric || 0) / maxSol) * 100)
+          );
+          const fillColor = isPresale
+            ? "rgb(59,130,246)"
+            : "rgb(74,222,128)";
+          const trackColor = "rgba(255,255,255,0.10)";
+          return (
+            <div className="space-y-1">
+              <input
+                type="range"
+                min={0}
+                max={maxSol}
+                step={step}
+                value={Math.min(maxSol, Math.max(0, numeric || 0))}
+                onChange={(e) => setAmount(e.target.value)}
+                aria-label="Amount in SOL"
                 className={cn(
-                  "flex-1 h-7 rounded-md text-[10px] font-extrabold tabular-nums transition border",
-                  selected
-                    ? isPresale
-                      ? "bg-blue-500/20 border-blue-400/55 text-blue-100"
-                      : "bg-green-500/20 border-green-400/55 text-green-100"
-                    : "bg-white/5 border-white/10 text-ink-200 hover:bg-white/10 hover:text-white hover:border-white/25"
+                  "w-full h-1.5 rounded-full appearance-none cursor-pointer",
+                  "[&::-webkit-slider-thumb]:appearance-none",
+                  "[&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:w-4",
+                  "[&::-webkit-slider-thumb]:rounded-full",
+                  "[&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-black",
+                  "[&::-webkit-slider-thumb]:shadow-[0_0_8px_-2px_currentColor]",
+                  "[&::-webkit-slider-thumb]:transition-transform",
+                  "[&::-webkit-slider-thumb]:hover:scale-110",
+                  "[&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:w-4",
+                  "[&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-2",
+                  "[&::-moz-range-thumb]:border-black",
+                  isPresale
+                    ? "[&::-webkit-slider-thumb]:bg-blue-400 [&::-moz-range-thumb]:bg-blue-400 text-blue-400"
+                    : "[&::-webkit-slider-thumb]:bg-green-400 [&::-moz-range-thumb]:bg-green-400 text-green-400"
                 )}
-              >
-                {amt}
-              </button>
-            );
-          })}
-        </div>
-        {/* Range slider — picks any value 0..200 SOL. Syncs
-            bidirectionally with the amount input: typing in the
-            input moves the slider thumb, dragging the slider
-            updates the input. Step 0.01 so dragging gives
-            reasonable fine control for sub-1 SOL amounts; users
-            who need precision can type the exact value. The
-            slider's accent color tracks the kind tone (sigma
-            green for live, blue for presale). */}
-        <div className="space-y-1">
-          <input
-            type="range"
-            min={0}
-            max={200}
-            step={0.01}
-            value={Math.min(200, Math.max(0, numeric || 0))}
-            onChange={(e) => setAmount(e.target.value)}
-            aria-label="Amount in SOL"
-            className={cn(
-              "w-full h-1.5 rounded-full appearance-none bg-ink-800 cursor-pointer",
-              "[&::-webkit-slider-thumb]:appearance-none",
-              "[&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:w-4",
-              "[&::-webkit-slider-thumb]:rounded-full",
-              "[&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-black",
-              "[&::-webkit-slider-thumb]:shadow-[0_0_8px_-2px_currentColor]",
-              "[&::-webkit-slider-thumb]:transition-transform",
-              "[&::-webkit-slider-thumb]:hover:scale-110",
-              "[&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:w-4",
-              "[&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-2",
-              "[&::-moz-range-thumb]:border-black",
-              isPresale
-                ? "accent-blue-500 [&::-webkit-slider-thumb]:bg-blue-400 [&::-moz-range-thumb]:bg-blue-400 text-blue-400"
-                : "accent-green-500 [&::-webkit-slider-thumb]:bg-green-400 [&::-moz-range-thumb]:bg-green-400 text-green-400"
-            )}
-          />
-          {/* Endpoint labels — small, muted, anchored to the
-              slider's extents so users see the range at a
-              glance without crowding the thumb. */}
-          <div className="flex items-center justify-between text-[9px] uppercase font-extrabold tracking-wider text-ink-500 tabular-nums">
-            <span>0 SOL</span>
-            <span>200 SOL</span>
-          </div>
-        </div>
+                style={{
+                  background: `linear-gradient(to right, ${fillColor} 0%, ${fillColor} ${sliderPct}%, ${trackColor} ${sliderPct}%, ${trackColor} 100%)`,
+                }}
+              />
+              <div className="flex items-center justify-between text-[9px] uppercase font-extrabold tracking-wider text-ink-500 tabular-nums">
+                <span>0 SOL</span>
+                <span>{maxSol} SOL</span>
+              </div>
+            </div>
+          );
+        })()}
         {error && (
           <div className="rounded-lg border border-rose-400/45 bg-rose-500/10 px-2.5 py-1.5 text-[10px] text-rose-200 font-bold">
             {error}
@@ -259,10 +302,17 @@ export function LaunchActionPanel({ launch }: { launch: FakeSigmaLaunch }) {
             `Buy ${launch.ticker}`
           )}
         </button>
-        <p className="text-[10px] text-ink-500 text-center leading-snug">
-          Signs through your Sigma wallet — bonding-curve quote
-          applied at fill.
-        </p>
+        {/* Disclaimer — hidden in compact (right-rail) mode to
+            give the chat panel below ~38px more vertical room.
+            The expanded LaunchDetailModal renders this panel
+            with compact=false so the disclaimer still reads in
+            the bigger view. */}
+        {!compact && (
+          <p className="text-[10px] text-ink-500 text-center leading-snug">
+            Signs through your Sigma wallet — bonding-curve quote
+            applied at fill.
+          </p>
+        )}
       </div>
     </div>
   );

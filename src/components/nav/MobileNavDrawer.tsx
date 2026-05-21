@@ -41,13 +41,14 @@ import {
   Building2,
   BarChart3,
   Bell,
-  Shirt,
+  Store,
   TrendingUp,
   Rocket,
   Film,
   ChevronDown,
   Diamond,
   MessageCircle,
+  Bot,
   X,
 } from "lucide-react";
 import { SigmaMark } from "@/components/ui/SigmaMark";
@@ -241,6 +242,12 @@ export function MobileNavDrawer({
     return () => window.removeEventListener("keydown", onKey);
   }, [open]);
 
+  // Nav order mirrors the desktop LeftSidebar exactly: identity
+  // (For You / Notifications / Profile) → social (Live + Max AI)
+  // → crypto (Create / DEX / Predictions) → content & community
+  // (Clips / Communities / Marketplace / Organizations) →
+  // Settings. Max AI is rendered conditionally after the
+  // `/streams` (Live) item because it opens a modal.
   const items: NavItem[] = [
     { href: "/feed", label: "For You", icon: Home },
     {
@@ -250,38 +257,31 @@ export function MobileNavDrawer({
       showUnread: true,
     },
     { href: `/profile/${username}`, label: "Profile", icon: User },
-    // "Live" — microphone glyph (was Radio) so the mobile drawer
-    // matches the desktop LeftSidebar and the Go Live CTA on the
-    // /streams page top bar. One consistent on-air symbol across
-    // every surface the user reaches Live from.
+    // "Live" — microphone glyph matches the desktop sidebar +
+    // the Go Live CTA on /streams. One consistent on-air symbol
+    // across every surface.
     { href: "/streams", label: "Live", icon: Mic },
-    { href: "/clips", label: "Clips", icon: Film },
-    // Stream Setup intentionally NOT in this drawer — it's a
-    // settings sub-section, reachable via Settings → Stream Setup
-    // (collapsible). Mirrors the desktop LeftSidebar so neither
-    // surface duplicates the same content.
-    { href: "/communities", label: "Communities", icon: Users },
-    // Bookmarks moved under Settings as a sub-item.
-    { href: "/orgs", label: "Organizations", icon: Building2 },
-    // Creator Studio moved under Settings as a sub-item.
-    // Direct Messages moved under Settings as a sub-item.
-    // Points Parlor intentionally OMITTED — the green PTS pill in the
-    // footer opens the Parlor in a modal. Mirrors LeftSidebar.
-    { href: "/merch", label: "Merch Store", icon: Shirt },
-    // DEX — Diamond Exchange. Placeholder lucide Diamond
-    // satisfies NavItem.icon's type contract; the render loop
-    // special-cases /dex to render DecksGlyph.
-    // Launchpad + DEX — Launchpad hosts both Fair Launch and Sigma
-    // Presale via a tab toggle; DEX is the trading surface. Mirrors
-    // LeftSidebar.
-    { href: "/launchpad", label: "Launchpad", icon: Rocket },
+    // Max AI conditionally rendered AFTER the /streams row in
+    // the loop below (it's a modal, not a route).
+    // Crypto trio. DEX uses the signature DiamondGlyph via the
+    // render special-case below; lucide Diamond is just a type
+    // placeholder.
+    // "Sigma Tokens" — renders the signature SigmaMark in solid
+    // brand green via the special-case in the render loop below
+    // (mirrors the desktop LeftSidebar). Lucide Rocket is a
+    // placeholder for the NavItem.icon type contract.
+    { href: "/launchpad", label: "Sigma Tokens", icon: Rocket },
     { href: "/dex", label: "DEX", icon: Diamond },
     {
       href: "/prediction-markets",
       label: "Predictions",
       icon: TrendingUp,
     },
-    // Dashboard moved under Settings as a sub-item (admin only).
+    // Content + community.
+    { href: "/clips", label: "Clips", icon: Film },
+    { href: "/communities", label: "Communities", icon: Users },
+    { href: "/merch", label: "Marketplace", icon: Store },
+    { href: "/orgs", label: "Organizations", icon: Building2 },
     { href: "/settings", label: "Settings", icon: Settings },
   ];
 
@@ -394,7 +394,7 @@ export function MobileNavDrawer({
             type="button"
             onClick={onClose}
             aria-label="Close navigation"
-            className="shrink-0 h-9 w-9 rounded-full hover:bg-ink-700 inline-flex items-center justify-center text-ink-300"
+            className="shrink-0 h-9 w-9 rounded-full inline-flex items-center justify-center text-ink-300 transition-all duration-150 ease-out hover:bg-white/[0.12] hover:text-white active:scale-95"
           >
             <X size={18} />
           </button>
@@ -426,22 +426,55 @@ export function MobileNavDrawer({
                   <Link
                     href={item.href}
                     onClick={onClose}
+                    // Same premium hover idiom as the desktop
+                    // LeftSidebar — `transition-all duration-150
+                    // ease-out` for snappy reveal, translucent
+                    // `hover:bg-white/[0.08]` reads stronger than
+                    // the prior `bg-ink-700` flat box,
+                    // `active:scale-[0.98]` press feedback.
                     className={cn(
-                      "flex items-center gap-4 px-4 py-3 rounded-full text-base transition",
+                      "flex items-center gap-4 px-4 py-3 rounded-full text-base transition-all duration-150 ease-out active:scale-[0.98]",
                       active
                         ? "font-bold text-white bg-ink-800/60"
-                        : "text-ink-200 hover:bg-ink-700"
+                        : "text-ink-200 hover:bg-white/[0.08] hover:text-white"
                     )}
                   >
                     <span className="relative inline-flex">
                       {item.href === "/dex" ? (
-                        // Decks uses the merged DecksGlyph icon —
-                        // mirrors the desktop sidebar treatment.
+                        // DEX → DecksGlyph in solid brand green,
+                        // glow EXPLICITLY OFF (DecksGlyph
+                        // defaults `glow` to true). Mirrors the
+                        // desktop LeftSidebar treatment.
                         <DecksGlyph
                           size={20}
-                          glow
+                          glow={false}
                           className="text-green-400"
                         />
+                      ) : item.href === "/launchpad" ? (
+                        // Sigma Tokens → just the Σ glyph in
+                        // brand green. SigmaMark's hardcoded
+                        // black-frame + white-Σ ignored the
+                        // parent text-green-400; we render the
+                        // frame transparent + override the glyph
+                        // fill directly. Mirrors the desktop
+                        // LeftSidebar treatment.
+                        <SigmaMark
+                          size={20}
+                          fill="transparent"
+                          stroke="#4ade80"
+                          glyphFill="#4ade80"
+                        />
+                      ) : item.href === "/prediction-markets" ? (
+                        // Predictions → lucide TrendingUp in
+                        // solid brand green so it lives in the
+                        // same green-icon family as Sigma Tokens,
+                        // DEX, and Max AI below. Wrapped in a
+                        // span with `text-green-400` because the
+                        // NavItem.icon type doesn't accept
+                        // className directly.
+                        <span className="text-green-400">
+                          <Icon size={20} strokeWidth={active ? 2.5 : 2} />
+                        </span>
                       ) : (
                         <Icon size={20} strokeWidth={active ? 2.5 : 2} />
                       )}
@@ -462,9 +495,9 @@ export function MobileNavDrawer({
                   </Link>
                   )}
                   {/* Max AI — opens the chat modal in place,
-                      slotted directly under "Clips" so the mobile
+                      slotted directly under "Live" so the mobile
                       drawer mirrors the desktop sidebar's order. */}
-                  {item.href === "/clips" && (
+                  {item.href === "/streams" && (
                     <button
                       type="button"
                       onClick={() => {
@@ -473,20 +506,18 @@ export function MobileNavDrawer({
                       }}
                       aria-label="Open MAX AI"
                       className={cn(
-                        "flex items-center gap-4 px-4 py-3 rounded-full text-base transition w-full text-left",
-                        "text-ink-200 hover:bg-ink-700"
+                        "flex items-center gap-4 px-4 py-3 rounded-full text-base transition-all duration-150 ease-out w-full text-left active:scale-[0.98]",
+                        "text-ink-200 hover:bg-white/[0.08] hover:text-white"
                       )}
                     >
-                      {/* Sigma logo in brand green — matches the
-                          desktop sidebar treatment. */}
-                      <span
-                        className="relative inline-flex shrink-0 text-green-400"
-                        style={{
-                          filter:
-                            "drop-shadow(0 0 6px rgba(74, 222, 128, 0.55))",
-                        }}
-                      >
-                        <SigmaMark size={20} />
+                      {/* Bot — clean robot-head icon from lucide,
+                          mirroring the desktop sidebar's Max AI
+                          treatment. Solid brand green, no glow,
+                          so it lives in the same green-icon
+                          family as Sigma Tokens, DEX, and
+                          Predictions above. */}
+                      <span className="relative inline-flex shrink-0 text-green-400">
+                        <Bot size={20} strokeWidth={2} />
                       </span>
                       <span className="flex-1 inline-flex items-baseline gap-1.5 font-extrabold tracking-tight">
                         <span>MAX</span>
@@ -591,10 +622,10 @@ function MobileSettingsExpandable({
     <>
       <div
         className={cn(
-          "flex items-center gap-1 rounded-full text-base transition pr-1",
+          "flex items-center gap-1 rounded-full text-base pr-1 transition-all duration-150 ease-out",
           active
             ? "font-bold text-white bg-ink-800/60"
-            : "text-ink-200 hover:bg-ink-700"
+            : "text-ink-200 hover:bg-white/[0.08] hover:text-white"
         )}
       >
         <Link
@@ -680,10 +711,10 @@ function MobileSettingsSubItem({
       href={href}
       onClick={onClose}
       className={cn(
-        "flex items-center gap-3 px-3 py-2.5 rounded-full text-[14px] transition",
+        "flex items-center gap-3 px-3 py-2.5 rounded-full text-[14px] transition-all duration-150 ease-out active:scale-[0.98]",
         active
           ? "font-bold text-white bg-ink-800/60"
-          : "text-ink-300 hover:bg-ink-700 hover:text-white"
+          : "text-ink-300 hover:bg-white/[0.08] hover:text-white"
       )}
     >
       <span className="shrink-0">{icon}</span>

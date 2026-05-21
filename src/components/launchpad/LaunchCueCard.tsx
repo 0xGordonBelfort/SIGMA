@@ -101,18 +101,28 @@ export function LaunchCueCard({
         "bg-gradient-to-br from-ink-900 to-ink-950"
       )}
     >
-      {/* Background — token image at opacity-25 (per design
-          direction: full-bleed image at 25-30%). Bumps to 35% on
-          hover so users get a "this card is alive" cue without the
-          image dominating the text. Emoji fallback at the same
-          restrained intensity when no artwork uploaded. */}
+      {/* Background — token image. Two opacity treatments:
+            • LIVE tokens (isLive=true) render the image at FULL
+              opacity so the cue card reads as a live video
+              preview, not a muted artwork backdrop. The scrim
+              below uses a stronger gradient to keep the text +
+              pills readable over the bright video frame.
+            • Non-live tokens render at 25% (35% on hover) so
+              the artwork grounds the card visually without
+              dominating the financial readout — the original
+              Polymarket-style treatment. */}
       {launch.imageUrl ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img
           src={launch.imageUrl}
           alt=""
           aria-hidden
-          className="absolute inset-0 w-full h-full object-cover opacity-25 transition-opacity duration-200 group-hover:opacity-35"
+          className={cn(
+            "absolute inset-0 w-full h-full object-cover transition-opacity duration-200",
+            launch.isLive
+              ? "opacity-100"
+              : "opacity-25 group-hover:opacity-35"
+          )}
         />
       ) : (
         <div
@@ -136,115 +146,162 @@ export function LaunchCueCard({
         </div>
       )}
 
-      {/* Top vignette + bottom legibility scrim — exact two-layer
-          treatment LivePredictionCard uses. Keeps the text block
-          readable against any artwork at any opacity. */}
+      {/* Legibility scrim — two-layer gradient that sits BEHIND
+          every chip / text element so they read cleanly over
+          whatever's underneath.
+            • LIVE tokens get a stronger top + bottom dark wash
+              (85% at the very top to anchor the ticker / LIVE
+              pill / Δ% pill cluster, 92% at the very bottom to
+              anchor the name + financial line) because the
+              image is at 100% opacity and could be a colorful
+              selfie behind the text.
+            • Non-live tokens keep the original lighter scrim
+              (55% top, 85% bottom) — the image is already at
+              25% so the existing values work. */}
       <div
         aria-hidden
         className="absolute inset-0"
         style={{
-          background:
-            "linear-gradient(180deg, rgba(0,0,0,0.55) 0%, rgba(0,0,0,0.15) 35%, rgba(0,0,0,0.15) 55%, rgba(0,0,0,0.85) 100%)",
+          background: launch.isLive
+            ? "linear-gradient(180deg, rgba(0,0,0,0.85) 0%, rgba(0,0,0,0.40) 18%, rgba(0,0,0,0.10) 40%, rgba(0,0,0,0.10) 55%, rgba(0,0,0,0.55) 78%, rgba(0,0,0,0.92) 100%)"
+            : "linear-gradient(180deg, rgba(0,0,0,0.55) 0%, rgba(0,0,0,0.15) 35%, rgba(0,0,0,0.15) 55%, rgba(0,0,0,0.85) 100%)",
         }}
       />
 
-      {/* Top-LEFT cluster — ticker chip on top, star + Δ% chip
-          stacked below it. The vertical stack was a fix for long
-          tickers (GOAT, BONK, etc.) crashing into the right-side
-          chips when both lived on the same horizontal line. */}
+      {/* Top-LEFT — ticker chip + star, stacked vertically. The
+          star sits directly under the ticker so a long ticker
+          (GOAT, BONK, MOODENG, ...) never collides with the
+          right-side stack. The Δ% pill lives on the right. */}
       <div className="absolute top-2.5 left-2.5 flex flex-col items-start gap-1.5">
-        <span
-          className={cn(
-            "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-widest text-white bg-black/55 border border-white/15 backdrop-blur-md ring-1",
-            isPresale
-              ? "ring-blue-400/55"
-              : up
-                ? "ring-green-400/40"
-                : "ring-rose-400/40"
-          )}
-        >
-          <span className="text-[12px] leading-none">{launch.emoji}</span>
-          {launch.ticker}
-        </span>
-        {/* Star + percentage row — sits directly under the ticker
-            chip. Star toggle stopPropagations so it doesn't
-            double-fire the card's outer select handler. */}
+        {/* Top row — ticker chip + (optional) premium LIVE pill
+            sitting flush against it on the same baseline. The
+            LIVE pill renders only when the token has an active
+            Sigma live space; bold white text on a solid sigma-
+            green background with a faint pulse + glow so it
+            reads as "broadcasting right now" at a glance. */}
         <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              favorites.toggle(launch.mint);
-            }}
-            aria-label={
-              starred
-                ? `Remove ${launch.ticker} from favorites`
-                : `Add ${launch.ticker} to favorites`
-            }
-            title={starred ? "Unfavorite" : "Favorite"}
+          <span
             className={cn(
-              "h-6 w-6 inline-flex items-center justify-center rounded-full backdrop-blur-md border transition-colors",
-              starred
-                ? "bg-yellow-500/20 border-yellow-400/55 text-yellow-300 hover:bg-yellow-500/30"
-                : "bg-black/45 border-white/15 text-ink-300 hover:bg-black/65 hover:text-white"
+              "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-widest text-white bg-black/55 border border-white/15 backdrop-blur-md ring-1",
+              isPresale
+                ? "ring-blue-400/55"
+                : up
+                  ? "ring-green-400/40"
+                  : "ring-rose-400/40"
             )}
           >
-            <Star
-              size={11}
-              fill={starred ? "currentColor" : "none"}
-              strokeWidth={1.8}
-            />
-          </button>
-          {/* Δ% chip — text-only "+N.N%" / "-N.N%" with no
-              TrendingUp/Down glyph. Matches the prediction-cards
-              treatment exactly: a simple signed-number chip,
-              tone-tinted, no chart icon competing with the
-              actual sparkline below. Kept asymmetric (large
-              when green, compact when red) per the prior design
-              direction — green dominates, red stays restrained. */}
-          {isPresale ? (
+            <span className="text-[12px] leading-none">{launch.emoji}</span>
+            {launch.ticker}
+          </span>
+          {launch.isLive && (
+            // LIVE pill — exact match to the canonical live
+            // spaces modal pill (see AudioSpaceLayout's top-bar):
+            // gray `bg-ink-600` chip + green pulsing dot + green
+            // glow shadow, rounded-md corners, `text-xs
+            // font-extrabold tracking-wider`, `px-3 py-1`. Same
+            // colors, padding, radius, and font weight as the
+            // modal so a token broadcasting a live space reads
+            // as one consistent "LIVE" affordance across cue
+            // card → modal → live room.
             <span
-              className="inline-flex items-center gap-1 px-2 h-6 rounded-full text-[10px] font-extrabold uppercase tracking-wider text-blue-200 bg-blue-500/15 border border-blue-400/45 backdrop-blur-md"
-              style={{ textShadow: "0 0 6px rgba(59,130,246,0.55)" }}
-            >
-              <Flame size={10} />
-              Presale
-            </span>
-          ) : up ? (
-            <span
-              className="inline-flex items-center px-2.5 h-9 rounded-full text-[18px] font-extrabold tabular-nums backdrop-blur-md border bg-green-500/20 border-green-400/55 text-green-200"
+              // Sized 30% down from the canonical modal pill —
+              // dimensions only (padding / gap / font size / dot)
+              // were scaled; colors, glow, radius, font weight,
+              // and animate-pulse all preserved exactly. The pill
+              // still reads as the same affordance, just sized
+              // proportionally to the smaller cue-card chip family.
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-ink-600 text-white text-[8px] font-extrabold tracking-wider shrink-0"
               style={{
-                textShadow: "0 0 10px rgba(74,222,128,0.65)",
-                boxShadow: "0 0 14px -4px rgba(74,222,128,0.45)",
+                boxShadow:
+                  "0 0 8px rgba(74, 222, 128, 0.6), 0 0 14px rgba(74, 222, 128, 0.35)",
               }}
+              title={`${launch.ticker} has a live space active`}
+              aria-label={`${launch.ticker} live`}
             >
-              +{launch.change24h.toFixed(1)}%
-            </span>
-          ) : (
-            <span
-              className="inline-flex items-center px-2 h-6 rounded-full text-[10px] font-extrabold tabular-nums backdrop-blur-md border bg-rose-500/15 border-rose-400/45 text-rose-200"
-              style={{ textShadow: "0 0 6px rgba(251,113,133,0.55)" }}
-            >
-              {launch.change24h.toFixed(1)}%
+              <span
+                className="h-1 w-1 rounded-full bg-green-400 animate-pulse"
+                style={{
+                  boxShadow:
+                    "0 0 6px rgba(74, 222, 128, 1), 0 0 10px rgba(74, 222, 128, 0.7)",
+                }}
+              />
+              LIVE
             </span>
           )}
         </div>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            favorites.toggle(launch.mint);
+          }}
+          aria-label={
+            starred
+              ? `Remove ${launch.ticker} from favorites`
+              : `Add ${launch.ticker} to favorites`
+          }
+          title={starred ? "Unfavorite" : "Favorite"}
+          className={cn(
+            "h-6 w-6 inline-flex items-center justify-center rounded-full backdrop-blur-md border transition-colors",
+            starred
+              ? "bg-yellow-500/20 border-yellow-400/55 text-yellow-300 hover:bg-yellow-500/30"
+              : "bg-black/45 border-white/15 text-ink-300 hover:bg-black/65 hover:text-white"
+          )}
+        >
+          <Star
+            size={11}
+            fill={starred ? "currentColor" : "none"}
+            strokeWidth={1.8}
+          />
+        </button>
       </div>
 
-      {/* Top-RIGHT — holders chip only. Used to share the corner
-          with star + Δ% but those moved to the top-left stack
-          when long tickers (GOAT, BONK, ...) started overlapping
-          the right cluster. Live tokens only — presales hide
-          this because their holder counts (creator + early
-          contributors) aren't meaningful yet. */}
-      {!isPresale && (
-        <div className="absolute top-2.5 right-2.5">
-          <span className="inline-flex items-center gap-1 px-2 h-6 rounded-full text-[10px] font-bold text-ink-200 bg-black/55 border border-white/15 backdrop-blur-md tabular-nums">
+      {/* Top-RIGHT — Δ% pill on top, holders chip cascading below
+          it. `flex-col items-end gap-1.5` is intentional: when
+          the green-positive pill grows to h-9 (vs the compact
+          h-6 negative / presale variants), the holders chip
+          slides down naturally — no manual offset math, no
+          overlap when the chip family swells. Asymmetric sizing
+          keeps green dominant (it's the action signal) while red
+          and presale stay restrained. */}
+      <div className="absolute top-2.5 right-2.5 flex flex-col items-end gap-1.5">
+        {isPresale ? (
+          <span
+            className="inline-flex items-center gap-1 px-2 h-6 rounded-md text-[10px] font-extrabold uppercase tracking-wider text-blue-200 bg-blue-500/15 border border-blue-400/45 backdrop-blur-md"
+            style={{ textShadow: "0 0 6px rgba(59,130,246,0.55)" }}
+          >
+            <Flame size={10} />
+            Presale
+          </span>
+        ) : up ? (
+          <span
+            className="inline-flex items-center px-2.5 h-9 rounded-md text-[18px] font-extrabold tabular-nums backdrop-blur-md border bg-green-500/20 border-green-400/55 text-green-200"
+            style={{
+              textShadow: "0 0 10px rgba(74,222,128,0.65)",
+              boxShadow: "0 0 14px -4px rgba(74,222,128,0.45)",
+            }}
+          >
+            +{launch.change24h.toFixed(1)}%
+          </span>
+        ) : (
+          <span
+            className="inline-flex items-center px-2 h-6 rounded-md text-[10px] font-extrabold tabular-nums backdrop-blur-md border bg-rose-500/15 border-rose-400/45 text-rose-200"
+            style={{ textShadow: "0 0 6px rgba(251,113,133,0.55)" }}
+          >
+            {launch.change24h.toFixed(1)}%
+          </span>
+        )}
+        {/* Holders chip — sits directly under the Δ% pill. Live
+            tokens only — presale holders aren't meaningful yet.
+            The flex-column gap above auto-spaces this so it
+            stays below the percentage at any pill height. */}
+        {!isPresale && (
+          <span className="inline-flex items-center gap-1 px-2 h-6 rounded-md text-[10px] font-bold text-ink-200 bg-black/55 border border-white/15 backdrop-blur-md tabular-nums">
             <Users size={10} className="text-ink-300" />
             {formatCompact(launch.holders)}
           </span>
-        </div>
-      )}
+        )}
+      </div>
 
       {/* Mid-card sparkline — live/graduated only. ALWAYS sigma
           green stroke + gradient area regardless of direction —
@@ -529,7 +586,7 @@ function EngagementCluster({
           the launchpad surface stays in sync with the predictions
           page's reward signaling. */}
       <span
-        className="inline-flex items-center gap-1 px-2 h-7 rounded-full bg-black/60 backdrop-blur-md border border-green-400/55 text-green-300 tabular-nums"
+        className="inline-flex items-center gap-1 px-2 h-7 rounded-md bg-black/60 backdrop-blur-md border border-green-400/55 text-green-300 tabular-nums"
         style={{ textShadow: "0 0 5px rgba(74,222,128,0.6)" }}
         title={`Earn ${diamonds} diamonds for trading ${ticker}`}
         aria-label={`Diamond reward: +${diamonds}`}
@@ -544,7 +601,7 @@ function EngagementCluster({
           icon filled (not outlined) so the social signal pops at
           card-glance reading distance. */}
       <span
-        className="inline-flex items-center gap-1 px-2 h-7 rounded-full bg-black/60 backdrop-blur-md border border-rose-400/40 text-rose-200 tabular-nums"
+        className="inline-flex items-center gap-1 px-2 h-7 rounded-md bg-black/60 backdrop-blur-md border border-rose-400/40 text-rose-200 tabular-nums"
         title={`${hearts} likes`}
         aria-label={`${hearts} likes`}
       >

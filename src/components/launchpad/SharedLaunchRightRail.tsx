@@ -8,8 +8,10 @@
 //          curve-fill, plus an Expand (Maximize2) button + Unpin.
 //       2. LaunchMiniChart — sigma-green area chart fed by
 //          useTokenChart. Click expands into LaunchDetailModal.
-//       3. LaunchActionPanel — Contribute (presale) or Buy
-//          (live) SOL input with quick picks + tx submit.
+//       3. SimpleSwapPanel — Pump.fun-style swap (Buy/Sell
+//          pill, big $0 display with USD/USDC/SOL toggle,
+//          borderless preset chips, drag slider, green CTA).
+//          Same component the LaunchDetailModal companion uses.
 //       4. MarketChatNewsPanel — live chat + news toggle, fed
 //          via launchToPredictionShape so each token gets a
 //          deterministic chat thread keyed by mint.
@@ -26,20 +28,13 @@
 // as the active tab's own content. DETAIL is fully data-driven.
 
 import { useState } from "react";
-import {
-  ChevronRight,
-  Coins,
-  Flame,
-  Maximize2,
-  Users,
-  X,
-} from "lucide-react";
+import { Coins, Flame, Maximize2, Users, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { MarketChatNewsPanel } from "@/components/prediction-markets/MarketChatNewsPanel";
 import { launchToPredictionShape } from "@/lib/launchpad/launchToPredictionShape";
-import { LaunchActionPanel } from "./LaunchActionPanel";
 import { LaunchDetailModal } from "./LaunchDetailModal";
 import { LaunchMiniChart } from "./LaunchMiniChart";
+import { SimpleSwapPanel } from "./SimpleSwapPanel";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
 export type SharedLaunchRailContext = "launchpad" | "presale";
@@ -95,8 +90,16 @@ export function SharedLaunchRightRail({
               onExpand={() => setDetailOpen(true)}
             />
           </div>
-          <div className="shrink-0">
-            <LaunchActionPanel launch={selectedLaunch} />
+          <div className="shrink-0 rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm overflow-hidden">
+            {/* SimpleSwapPanel — same Pump.fun-style swap surface
+                used in the expanded LaunchDetailModal's companion
+                side panel. Buy/Sell pill, big $0 display with
+                USD/USDC/SOL toggle, borderless preset chips,
+                drag/purchase slider, big green CTA, Sigma brand
+                mark. Replaces the older LaunchActionPanel so the
+                rail's pinned trade UI matches the expanded
+                modal's swap pixel-for-pixel. */}
+            <SimpleSwapPanel launch={selectedLaunch} compact />
           </div>
           {/* SOCIAL PANEL — same MarketChatNewsPanel the
               predictions page uses, fed via the
@@ -149,7 +152,11 @@ function PinnedLaunchSection({
   const isPresale = launch.kind === "max" && launch.phase === "presale";
   const up = launch.change24h >= 0;
   return (
-    <div className="p-4 space-y-3">
+    // Tightened from p-4 / space-y-3 → p-3 / space-y-2 to claw
+    // back ~12px of vertical room for the chat panel below.
+    // MC font size + placement inside LiveFinancialBlock are
+    // unchanged per the spec.
+    <div className="p-3 space-y-2">
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <span
@@ -220,29 +227,11 @@ function PinnedLaunchSection({
         <LiveFinancialBlock launch={launch} up={up} />
       )}
 
-      {/* Description preview — single line clamp + a chevron
-          button on the right that opens the detail modal where
-          the full tagline + socials + chart history live. Per
-          design direction: the rail stays uncluttered, only the
-          essentials show until the user opts in to the bigger
-          modal view. Socials are intentionally GONE from the
-          rail; they're a modal-only surface now. */}
-      {launch.tagline && onExpand && (
-        <button
-          type="button"
-          onClick={onExpand}
-          aria-label="Expand to read full description"
-          className="w-full flex items-center gap-1.5 text-left group"
-        >
-          <p className="flex-1 min-w-0 text-[11px] text-ink-300 leading-snug truncate group-hover:text-white transition-colors">
-            {launch.tagline}
-          </p>
-          <ChevronRight
-            size={13}
-            className="text-ink-500 group-hover:text-white transition-colors shrink-0"
-          />
-        </button>
-      )}
+      {/* Tagline row intentionally removed — the line above the
+          chart was eating ~25px of vertical room the chat panel
+          below needed. The full description still lives in the
+          expanded LaunchDetailModal one click away via the
+          Maximize2 button at the top of this section. */}
     </div>
   );
 }
@@ -385,28 +374,78 @@ function PresaleFinancialBlock({ launch }: { launch: FakeSigmaLaunch }) {
             </span>
           </div>
         </div>
-        <div className="shrink-0 text-right">
-          <div className="flex items-baseline justify-end gap-1.5">
-            <span className="text-[14px] font-extrabold tabular-nums text-white">
-              {pct.toFixed(0)}%
-            </span>
-            <span className="text-[10px] uppercase font-extrabold tracking-wider text-ink-500">
-              of {target}
-            </span>
-          </div>
-          <div className="mt-1.5 w-[120px] h-1.5 rounded-full bg-ink-800 overflow-hidden border border-ink-700/80">
-            <div
-              className="h-full rounded-full transition-all duration-500"
-              style={{
-                width: `${pct}%`,
-                background:
-                  "linear-gradient(90deg, rgba(59,130,246,0.95), rgba(59,130,246,0.55))",
-                boxShadow: "0 0 8px rgba(59,130,246,0.55)",
-              }}
-            />
-          </div>
+        {/* Circular progress wheel — same pattern as the
+            PresaleProgressRing in LaunchDetailModal, sized down
+            to fit the rail (80px vs 100px). Per design: the
+            percentage text inside the ring reads in WHITE
+            (vs the modal's blue) so it pops against the dark
+            rail chrome; the arc + caption stay in the presale
+            blue color story. */}
+        <PresaleRingRail pct={pct} target={target} />
+      </div>
+    </div>
+  );
+}
+
+/** Small circular presale-progress ring used by the right
+ *  rail's PresaleFinancialBlock. White center percentage so the
+ *  number pops against the rail's dark plate; blue arc tracks
+ *  the rest of the presale color story. */
+function PresaleRingRail({ pct, target }: { pct: number; target: number }) {
+  const size = 80;
+  const strokeWidth = 7;
+  const r = (size - strokeWidth) / 2;
+  const circumference = 2 * Math.PI * r;
+  const dashOffset = circumference * (1 - pct / 100);
+  return (
+    <div className="shrink-0 flex flex-col items-center gap-1">
+      <div
+        className="relative"
+        style={{ width: size, height: size }}
+        aria-label={`Presale curve ${pct.toFixed(0)}% filled`}
+      >
+        <svg
+          viewBox={`0 0 ${size} ${size}`}
+          className="absolute inset-0 -rotate-90"
+        >
+          {/* Track */}
+          <circle
+            cx={size / 2}
+            cy={size / 2}
+            r={r}
+            fill="none"
+            stroke="rgb(26,26,32)"
+            strokeWidth={strokeWidth}
+          />
+          {/* Progress arc */}
+          <circle
+            cx={size / 2}
+            cy={size / 2}
+            r={r}
+            fill="none"
+            stroke="rgb(59,130,246)"
+            strokeWidth={strokeWidth}
+            strokeLinecap="round"
+            strokeDasharray={circumference}
+            strokeDashoffset={dashOffset}
+            style={{
+              transition: "stroke-dashoffset 500ms ease-out",
+              filter: "drop-shadow(0 0 6px rgba(59,130,246,0.55))",
+            }}
+          />
+        </svg>
+        <div className="absolute inset-0 flex items-center justify-center">
+          <span
+            className="text-[20px] font-extrabold tabular-nums text-white leading-none"
+            style={{ textShadow: "0 0 10px rgba(59,130,246,0.55)" }}
+          >
+            {pct.toFixed(0)}%
+          </span>
         </div>
       </div>
+      <span className="text-[9px] uppercase font-extrabold tracking-wider text-ink-500 tabular-nums">
+        of {target} SOL
+      </span>
     </div>
   );
 }

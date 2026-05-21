@@ -54,7 +54,6 @@ import {
   runFairLaunchPipeline,
   type LaunchPipelineStep,
 } from "@/lib/solana/launchPipeline";
-import { LaunchPreview } from "./LaunchPreview";
 
 /** Payload emitted to the parent after a successful Sigma Presale
  *  launch. Same shape as FairLaunchSubmitPayload but with kind
@@ -253,347 +252,313 @@ export function CreateSigmaPresaleForm({
     setError(null);
   }
 
+  // Section-based layout matching FairLaunchCreateForm:
+  // Identity → Description → Socials → Economics (blue plate +
+  // ack) → Submit, divided by hairline borders. Inner duplicate
+  // header dropped (modal owns one). Image tile shrunk to 120×120.
   return (
-    // Two-column layout on lg+ — form on the left, LaunchPreview on
-    // the right. Matches FairLaunchCreateForm's shape so the two
-    // creation surfaces feel like siblings. Stacks vertically below
-    // lg for mobile.
-    <div
-      aria-labelledby="create-sigma-presale-title"
-      className="lg:grid lg:grid-cols-[1fr,300px] lg:gap-3 lg:items-start"
-    >
-      <form
-        onSubmit={handleSubmit}
-        className="rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm overflow-hidden"
-      >
-        <header className="px-4 pt-3.5 pb-2 border-b border-ink-700/70 flex items-start justify-between gap-3">
-          <div className="flex items-center gap-2 min-w-0">
-            <span
-              className="inline-flex items-center justify-center h-8 w-8 rounded-full bg-green-500/15 border border-green-400/40 shrink-0"
-              aria-hidden
+    <form onSubmit={handleSubmit} className="divide-y divide-ink-800/70">
+      {/* ── Identity (image + name + ticker + tagline) ── */}
+      <section className="space-y-2.5 pb-4">
+        <SectionHeader>Identity</SectionHeader>
+        <div className="flex items-start gap-3">
+          <div className="flex flex-col items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault();
+                const file = e.dataTransfer.files?.[0];
+                if (file) handleImageFile(file);
+              }}
+              className={cn(
+                "relative h-[120px] w-[120px] rounded-2xl border-2 border-dashed flex flex-col items-center justify-center gap-1 transition-all overflow-hidden",
+                imageDataUrl
+                  ? "border-green-400/55 bg-ink-950"
+                  : "border-ink-700 bg-ink-950/60 hover:border-white/30 hover:bg-ink-900"
+              )}
+              aria-label={
+                imageDataUrl ? "Change token graphic" : "Add token graphic"
+              }
             >
-              <Flame
-                size={16}
-                className="text-green-300"
-                strokeWidth={2}
-                style={{ filter: "drop-shadow(0 0 4px rgba(74,222,128,0.6))" }}
-              />
-            </span>
-            <div>
-              <h2
-                id="create-sigma-presale-title"
-                className="text-[15px] font-extrabold text-white tracking-tight leading-tight"
-              >
-                Start a Sigma Presale
-              </h2>
-              <p className="text-[10px] text-ink-400 leading-tight">
-                3 SOL creation fee · 1000 SOL graduation · 10 / 21 / 69 split
-              </p>
-            </div>
-          </div>
-        </header>
-
-        <div className="p-4 space-y-4">
-          {/* Image + identity row — same layout as the inline fair
-              launch form so users recognize the pattern. */}
-          <div className="grid grid-cols-1 sm:grid-cols-[140px,1fr] gap-4">
-            <div className="flex flex-col items-center gap-2">
+              {imageDataUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={imageDataUrl}
+                  alt=""
+                  aria-hidden
+                  className="absolute inset-0 h-full w-full object-cover"
+                />
+              ) : (
+                <>
+                  <Camera size={18} className="text-ink-400" />
+                  <span className="text-[10px] uppercase font-extrabold tracking-wider text-ink-400">
+                    Add graphic
+                  </span>
+                  <span className="text-[9px] text-ink-500">PNG · JPG · GIF</span>
+                </>
+              )}
+              {imageDataUrl && (
+                <span className="absolute top-1 right-1 inline-flex items-center justify-center h-5 w-5 rounded-full bg-black/70 backdrop-blur text-green-300">
+                  <Check size={12} />
+                </span>
+              )}
+            </button>
+            {imageDataUrl && (
               <button
                 type="button"
-                onClick={() => fileInputRef.current?.click()}
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  const file = e.dataTransfer.files?.[0];
-                  if (file) handleImageFile(file);
+                onClick={() => {
+                  setImageDataUrl(null);
+                  setImageFile(null);
                 }}
-                className={cn(
-                  "relative h-[140px] w-[140px] rounded-2xl border-2 border-dashed flex flex-col items-center justify-center gap-1 transition-all overflow-hidden",
-                  imageDataUrl
-                    ? "border-green-400/55 bg-ink-950"
-                    : "border-ink-700 bg-ink-950/60 hover:border-white/30 hover:bg-ink-900"
-                )}
-                aria-label={
-                  imageDataUrl ? "Change token graphic" : "Add token graphic"
-                }
+                className="text-[10px] text-ink-400 hover:text-white transition inline-flex items-center gap-1"
               >
-                {imageDataUrl ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={imageDataUrl}
-                    alt=""
-                    aria-hidden
-                    className="absolute inset-0 h-full w-full object-cover"
-                  />
-                ) : (
-                  <>
-                    <Camera size={20} className="text-ink-400" />
-                    <span className="text-[10px] uppercase font-extrabold tracking-wider text-ink-400">
-                      Add graphic
-                    </span>
-                    <span className="text-[9px] text-ink-500">
-                      PNG · JPG · GIF
-                    </span>
-                  </>
-                )}
-                {imageDataUrl && (
-                  <span className="absolute top-1 right-1 inline-flex items-center justify-center h-5 w-5 rounded-full bg-black/70 backdrop-blur text-green-300">
-                    <Check size={12} />
-                  </span>
-                )}
+                <X size={10} /> Remove
               </button>
-              {imageDataUrl && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setImageDataUrl(null);
-                    setImageFile(null);
-                  }}
-                  className="text-[10px] text-ink-400 hover:text-white transition inline-flex items-center gap-1"
-                >
-                  <X size={10} /> Remove
-                </button>
-              )}
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*"
-                className="hidden"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) handleImageFile(file);
-                  e.currentTarget.value = "";
-                }}
-              />
-            </div>
-
-            <div className="space-y-2.5">
-              <div className="grid grid-cols-[1fr,120px] gap-2">
-                <Field
-                  id="pm-name"
-                  label="Name"
-                  value={name}
-                  onChange={setName}
-                  placeholder="Raken Protocol"
-                  maxLength={32}
-                  valid={!name || nameValid}
-                />
-                <Field
-                  id="pm-ticker"
-                  label="Ticker"
-                  value={ticker}
-                  onChange={(v) =>
-                    setTicker(v.toUpperCase().slice(0, 6))
-                  }
-                  placeholder="RAKEN"
-                  maxLength={6}
-                  valid={!ticker || tickerValid}
-                  mono
-                />
-              </div>
-              <Field
-                id="pm-tagline"
-                label="Tagline"
-                value={tagline}
-                onChange={setTagline}
-                placeholder="One-line elevator pitch."
-                maxLength={80}
-                valid={!tagline || taglineValid}
-              />
-              <Textarea
-                id="pm-description"
-                label="Description"
-                value={description}
-                onChange={setDescription}
-                placeholder="Long-form pitch shown on the right rail. Who's behind it, what's the plan, why this raise."
-                maxLength={400}
-                rows={3}
-              />
-            </div>
-          </div>
-
-          {/* Socials row — same three-pill layout as the inline form. */}
-          <div>
-            <div className="text-[10px] uppercase font-extrabold tracking-wider text-ink-300 mb-1.5">
-              Socials (optional)
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              <PrefixInput
-                icon={<Twitter size={12} />}
-                value={twitter}
-                onChange={setTwitter}
-                placeholder="twitter.com/yourproject"
-                ariaLabel="Twitter URL"
-              />
-              <PrefixInput
-                icon={<Send size={12} />}
-                value={telegram}
-                onChange={setTelegram}
-                placeholder="t.me/yourproject"
-                ariaLabel="Telegram URL"
-              />
-              <PrefixInput
-                icon={<Globe2 size={12} />}
-                value={website}
-                onChange={setWebsite}
-                placeholder="yourproject.fun"
-                ariaLabel="Website URL"
-              />
-            </div>
-          </div>
-
-          {/* Fee + graduation summary. Two-row plate so the
-              economics of the launch are visible at a glance —
-              this is what differentiates Sigma Presale from Fair
-              Launch and the user shouldn't have to leave to a
-              docs link to read them. */}
-          <div className="rounded-xl border border-green-400/30 bg-green-500/[0.05] p-3 space-y-2">
-            <div className="flex items-center gap-2">
-              <span className="inline-flex items-center justify-center h-7 w-7 rounded-full bg-green-500/15 border border-green-400/45 shrink-0">
-                <Coins size={13} className="text-green-300" />
-              </span>
-              <div className="flex-1 min-w-0">
-                <div className="text-[11px] font-extrabold text-white">
-                  Creation fee
-                </div>
-                <p className="text-[10px] text-ink-400 leading-snug">
-                  3 SOL paid to the platform treasury at create-time.
-                  Non-refundable — the curve goes live regardless of
-                  whether it eventually graduates.
-                </p>
-              </div>
-              <span className="text-[14px] font-extrabold tabular-nums text-green-300 shrink-0">
-                3 SOL
-              </span>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="inline-flex items-center justify-center h-7 w-7 rounded-full bg-green-500/15 border border-green-400/45 shrink-0">
-                <Rocket size={13} className="text-green-300" />
-              </span>
-              <div className="flex-1 min-w-0">
-                <div className="text-[11px] font-extrabold text-white">
-                  Graduation target
-                </div>
-                <p className="text-[10px] text-ink-400 leading-snug">
-                  When the curve fills at 1000 SOL, liquidity locks
-                  automatically. Split is 10% platform / 21% creator
-                  / 69% locked LP.
-                </p>
-              </div>
-              <span className="text-[14px] font-extrabold tabular-nums text-green-300 shrink-0">
-                1000 SOL
-              </span>
-            </div>
-          </div>
-
-          {/* Acknowledge checkbox — required to enable submit. The
-              fee is real money so we force a deliberate ack. */}
-          <label className="flex items-start gap-2.5 px-3 py-2.5 rounded-xl bg-ink-950 border border-ink-700 cursor-pointer hover:border-white/30 transition">
+            )}
             <input
-              type="checkbox"
-              checked={acknowledgeFee}
-              onChange={(e) => setAcknowledgeFee(e.target.checked)}
-              className="mt-0.5 h-3.5 w-3.5 accent-green-500 cursor-pointer"
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) handleImageFile(file);
+                e.currentTarget.value = "";
+              }}
             />
-            <span className="text-[11px] text-ink-200 leading-snug">
-              I understand the{" "}
-              <span className="font-extrabold text-white">
-                3 SOL creation fee is non-refundable
-              </span>{" "}
-              and that this launch is irreversible once on-chain.
-            </span>
-          </label>
-
-          {error && (
-            <div className="rounded-lg border border-rose-400/45 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200 font-bold inline-flex items-start gap-1.5">
-              <AlertTriangle size={12} className="mt-0.5 shrink-0" />
-              <span>{error}</span>
+          </div>
+          <div className="flex-1 min-w-0 space-y-2">
+            <div className="grid grid-cols-[1fr,90px] gap-2">
+              <Field
+                id="pm-name"
+                label="Name"
+                value={name}
+                onChange={setName}
+                placeholder="Raken Protocol"
+                maxLength={32}
+                valid={!name || nameValid}
+              />
+              <Field
+                id="pm-ticker"
+                label="Ticker"
+                value={ticker}
+                onChange={(v) => setTicker(v.toUpperCase().slice(0, 6))}
+                placeholder="RAKEN"
+                maxLength={6}
+                valid={!ticker || tickerValid}
+                mono
+              />
             </div>
-          )}
-          {success && (
-            <div className="rounded-lg border border-green-400/55 bg-green-500/15 px-3 py-2 text-[11px] text-green-200 font-bold space-y-1">
-              <div className="inline-flex items-center gap-1.5">
-                <Check size={12} />
-                Presale launched. Curve is live.
-              </div>
-              <div className="text-[10px] font-mono text-green-100/90 break-all">
-                mint: {success.mint}
-              </div>
-              <div className="text-[10px] font-mono text-green-100/90 break-all">
-                tx: {success.signature}
-              </div>
-            </div>
-          )}
-          {submitting && currentStep && (
-            <div className="rounded-lg border border-green-400/30 bg-green-500/[0.06] px-3 py-2 text-[11px] text-green-200 font-bold inline-flex items-center gap-2">
-              <Loader2 size={12} className="animate-spin" />
-              {describeStep(currentStep)}
-            </div>
-          )}
-
-          <button
-            type="submit"
-            disabled={!valid || submitting || !sigma.configured}
-            className={cn(
-              "w-full h-11 rounded-xl text-[13px] font-extrabold uppercase tracking-wider transition-all duration-150 inline-flex items-center justify-center gap-1.5 active:scale-[0.99]",
-              submitting
-                ? "bg-ink-800 text-ink-500 cursor-not-allowed"
-                : !sigma.configured
-                  ? "bg-amber-500/15 border border-amber-400/55 text-amber-200 cursor-not-allowed"
-                  : !valid
-                    ? "bg-ink-800 text-ink-500 cursor-not-allowed"
-                    : !sigma.ready
-                      ? "bg-blue-500 hover:bg-blue-400 text-white hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(59,130,246,0.55)]"
-                      : "bg-green-500 hover:bg-green-400 text-black hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(74,222,128,0.55)]"
-            )}
-          >
-            {submitting ? (
-              <>
-                <Loader2 size={14} className="animate-spin" />
-                {currentStep ? describeStep(currentStep) : "Preparing launch…"}
-              </>
-            ) : !sigma.configured ? (
-              <>
-                <Flame size={14} />
-                Launchpad not configured
-              </>
-            ) : !sigma.ready ? (
-              <>
-                <Wallet size={14} />
-                Connect Sigma wallet
-              </>
-            ) : (
-              <>
-                <Flame size={14} />
-                Start presale (3 SOL)
-              </>
-            )}
-          </button>
-          {!sigma.configured && (
-            <p className="text-[10px] text-amber-300/90 text-center leading-snug">
-              Missing env: {sigma.missingEnvKeys.join(", ")}.
-            </p>
-          )}
-          <p className="text-[10px] text-ink-500 text-center leading-snug inline-flex items-center justify-center gap-1">
-            <Info size={10} />
-            Sigma mint reserved from the pre-grinded pool before submission.
-          </p>
+            <Field
+              id="pm-tagline"
+              label="Tagline"
+              value={tagline}
+              onChange={setTagline}
+              placeholder="One-line elevator pitch."
+              maxLength={80}
+              valid={!tagline || taglineValid}
+            />
+          </div>
         </div>
-      </form>
-      {/* Live preview side panel — lg+ only. Mirrors the Fair
-          Launch form's preview pattern. Renders the PRESALE
-          variant (green pill, curve-fill bar) so creators see the
-          presale-specific card chrome materialize as they type. */}
-      <aside className="hidden lg:block lg:sticky lg:top-32 mt-3 lg:mt-0">
-        <LaunchPreview
-          name={name}
-          ticker={ticker}
-          tagline={tagline}
-          imageDataUrl={imageDataUrl}
-          kind="PUMP_MAX"
+      </section>
+
+      {/* ── Description ── */}
+      <section className="space-y-2.5 py-4">
+        <SectionHeader>Description</SectionHeader>
+        <Textarea
+          id="pm-description"
+          value={description}
+          onChange={setDescription}
+          placeholder="Long-form pitch shown on the right rail. Who's behind it, what's the plan, why this raise."
+          maxLength={400}
+          rows={3}
         />
-      </aside>
-    </div>
+      </section>
+
+      {/* ── Socials ── */}
+      <section className="space-y-2.5 py-4">
+        <SectionHeader subtle>Socials · optional</SectionHeader>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <PrefixInput
+            icon={<Twitter size={12} />}
+            value={twitter}
+            onChange={setTwitter}
+            placeholder="twitter.com/yourproject"
+            ariaLabel="Twitter URL"
+          />
+          <PrefixInput
+            icon={<Send size={12} />}
+            value={telegram}
+            onChange={setTelegram}
+            placeholder="t.me/yourproject"
+            ariaLabel="Telegram URL"
+          />
+          <PrefixInput
+            icon={<Globe2 size={12} />}
+            value={website}
+            onChange={setWebsite}
+            placeholder="yourproject.fun"
+            ariaLabel="Website URL"
+          />
+        </div>
+      </section>
+
+      {/* ── Economics (blue plate + non-refundable ack) ──
+          What differentiates Sigma Presale from Fair Launch —
+          surfaced inline so users don't need to leave to docs.
+          Blue accents match the rest of the presale color story
+          (header Flame icon, cue card selection ring, Create
+          button on the Presale tab). */}
+      <section className="space-y-2.5 py-4">
+        <SectionHeader>Economics</SectionHeader>
+        <div className="rounded-xl border border-blue-400/30 bg-blue-500/[0.05] p-3 space-y-2">
+          <div className="flex items-center gap-2">
+            <span className="inline-flex items-center justify-center h-7 w-7 rounded-full bg-blue-500/15 border border-blue-400/45 shrink-0">
+              <Coins size={13} className="text-blue-300" />
+            </span>
+            <div className="flex-1 min-w-0">
+              <div className="text-[11px] font-extrabold text-white">
+                Creation fee
+              </div>
+              <p className="text-[10px] text-ink-400 leading-snug">
+                Paid to the platform treasury at create-time.
+                Non-refundable.
+              </p>
+            </div>
+            <span className="text-[14px] font-extrabold tabular-nums text-blue-300 shrink-0">
+              3 SOL
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="inline-flex items-center justify-center h-7 w-7 rounded-full bg-blue-500/15 border border-blue-400/45 shrink-0">
+              <Rocket size={13} className="text-blue-300" />
+            </span>
+            <div className="flex-1 min-w-0">
+              <div className="text-[11px] font-extrabold text-white">
+                Graduation target
+              </div>
+              <p className="text-[10px] text-ink-400 leading-snug">
+                When the curve fills, liquidity locks automatically.
+                10 / 21 / 69 split.
+              </p>
+            </div>
+            <span className="text-[14px] font-extrabold tabular-nums text-blue-300 shrink-0">
+              1000 SOL
+            </span>
+          </div>
+        </div>
+        {/* Acknowledge — required to enable submit. The fee is
+            real money so we force a deliberate ack. */}
+        <label className="flex items-start gap-2.5 px-3 py-2.5 rounded-xl bg-ink-950 border border-ink-700 cursor-pointer hover:border-white/30 transition">
+          <input
+            type="checkbox"
+            checked={acknowledgeFee}
+            onChange={(e) => setAcknowledgeFee(e.target.checked)}
+            className="mt-0.5 h-3.5 w-3.5 accent-blue-500 cursor-pointer"
+          />
+          <span className="text-[11px] text-ink-200 leading-snug">
+            I understand the{" "}
+            <span className="font-extrabold text-white">
+              3 SOL creation fee is non-refundable
+            </span>{" "}
+            and that this launch is irreversible once on-chain.
+          </span>
+        </label>
+      </section>
+
+      {/* ── Submit (banners + CTA + footnote) ── */}
+      <section className="space-y-2 pt-4">
+        {error && (
+          <div className="rounded-lg border border-rose-400/45 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200 font-bold inline-flex items-start gap-1.5">
+            <AlertTriangle size={12} className="mt-0.5 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
+        {success && (
+          <div className="rounded-lg border border-green-400/55 bg-green-500/15 px-3 py-2 text-[11px] text-green-200 font-bold space-y-1">
+            <div className="inline-flex items-center gap-1.5">
+              <Check size={12} />
+              Presale launched. Curve is live.
+            </div>
+            <div className="text-[10px] font-mono text-green-100/90 break-all">
+              mint: {success.mint}
+            </div>
+            <div className="text-[10px] font-mono text-green-100/90 break-all">
+              tx: {success.signature}
+            </div>
+          </div>
+        )}
+        {submitting && currentStep && (
+          <div className="rounded-lg border border-green-400/30 bg-green-500/[0.06] px-3 py-2 text-[11px] text-green-200 font-bold inline-flex items-center gap-2">
+            <Loader2 size={12} className="animate-spin" />
+            {describeStep(currentStep)}
+          </div>
+        )}
+
+        {/* Submit — the `!sigma.configured` branch used to take
+            over the button + paint a long amber warning below it.
+            Both were dropped: when the program isn't deployed in
+            this env the button simply renders as a normal
+            disabled state. If a user clicks it anyway, the
+            handler surfaces the missing-env detail as a red
+            inline banner alongside the existing error path
+            (see handleSubmit above). */}
+        <button
+          type="submit"
+          disabled={!valid || submitting || !sigma.configured}
+          className={cn(
+            "w-full h-11 rounded-xl text-[13px] font-extrabold uppercase tracking-wider transition-all duration-150 inline-flex items-center justify-center gap-1.5 active:scale-[0.99]",
+            submitting || !valid || !sigma.configured
+              ? "bg-ink-800 text-ink-500 cursor-not-allowed"
+              : !sigma.ready
+                ? "bg-blue-500 hover:bg-blue-400 text-white hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(59,130,246,0.55)]"
+                : "bg-green-500 hover:bg-green-400 text-black hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(74,222,128,0.55)]"
+          )}
+        >
+          {submitting ? (
+            <>
+              <Loader2 size={14} className="animate-spin" />
+              {currentStep ? describeStep(currentStep) : "Preparing launch…"}
+            </>
+          ) : !sigma.ready ? (
+            <>
+              <Wallet size={14} />
+              Connect Sigma wallet
+            </>
+          ) : (
+            <>
+              <Flame size={14} />
+              Start presale (3 SOL)
+            </>
+          )}
+        </button>
+        <p className="text-[10px] text-ink-500 text-center leading-snug inline-flex items-center justify-center gap-1 w-full">
+          <Info size={10} />
+          Sigma mint reserved from the pre-grinded pool before submission.
+        </p>
+      </section>
+    </form>
+  );
+}
+
+function SectionHeader({
+  children,
+  subtle,
+}: {
+  children: React.ReactNode;
+  subtle?: boolean;
+}) {
+  return (
+    <h3
+      className={cn(
+        "text-[10px] uppercase font-extrabold tracking-wider",
+        subtle ? "text-ink-400" : "text-white"
+      )}
+    >
+      {children}
+    </h3>
   );
 }
 
@@ -657,26 +622,41 @@ function Textarea({
   rows,
 }: {
   id: string;
-  label: string;
+  /** Optional inline label. Omit when the parent section already
+   *  names the field (the Description SectionHeader does this).
+   *  The maxLength counter still renders in either case. */
+  label?: string;
   value: string;
   onChange: (v: string) => void;
   placeholder: string;
   maxLength?: number;
   rows?: number;
 }) {
+  const showHeader = !!label || !!maxLength;
   return (
     <div className="space-y-1">
-      <label
-        htmlFor={id}
-        className="block text-[10px] uppercase font-extrabold tracking-wider text-ink-300"
-      >
-        {label}
-        {maxLength && (
-          <span className="ml-1.5 text-ink-500 tabular-nums normal-case font-bold">
-            {value.length}/{maxLength}
-          </span>
-        )}
-      </label>
+      {showHeader && (
+        <div
+          className={cn(
+            "flex items-center",
+            label ? "justify-between" : "justify-end"
+          )}
+        >
+          {label && (
+            <label
+              htmlFor={id}
+              className="block text-[10px] uppercase font-extrabold tracking-wider text-ink-300"
+            >
+              {label}
+            </label>
+          )}
+          {maxLength && (
+            <span className="text-[10px] text-ink-500 tabular-nums font-bold">
+              {value.length}/{maxLength}
+            </span>
+          )}
+        </div>
+      )}
       <textarea
         id={id}
         value={value}

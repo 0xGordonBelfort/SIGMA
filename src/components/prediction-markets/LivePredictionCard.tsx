@@ -21,7 +21,7 @@
 // flashes a brief success banner.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, Loader2, TrendingUp } from "lucide-react";
+import { Check, Heart, Loader2, TrendingUp } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
   PredictionBetModal,
@@ -33,7 +33,6 @@ import {
   newspaperIconForSource,
 } from "./mockNews";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
-import { MarketEngagementRow } from "./MarketEngagementRow";
 
 export type LiveMarketType =
   | "BINARY"
@@ -294,7 +293,7 @@ export function LivePredictionCard({
           // for additional contrast. Bumps to ~55% on hover so
           // the card "lights up" tactilely when the user
           // approaches it.
-          className="absolute inset-0 w-full h-full object-cover opacity-45 transition-opacity duration-200 group-hover:opacity-55"
+          className="absolute inset-0 w-full h-full object-cover opacity-25 transition-opacity duration-200 group-hover:opacity-35"
           draggable={false}
         />
       ) : (
@@ -446,10 +445,9 @@ export function LivePredictionCard({
                 : fallback.y + hashOffset(a.username);
               // Side colors track the chart palette so markers don't
               // visually clash with the line they sit on. YES = the
-              // primary blue (matches the chart fill); NO = the
-              // secondary orange (warmer, distinct enough from blue
-              // at marker size). Replaces the prior emerald/red
-              // pair that read as Christmas next to the chart.
+              // primary green (matches the chart fill); NO = the
+              // secondary orange (warmer, distinct enough from green
+              // at marker size).
               const sideColor =
                 a.side === "YES" ? PRIMARY_LINE : SECONDARY_LINE;
               const isNewest = i === 0;
@@ -480,7 +478,7 @@ export function LivePredictionCard({
                     </circle>
                   )}
                   {/* Square-rounded PFP marker — 27px (+50% over
-                      the original 18px), blue stroke matching the
+                      the original 18px), green stroke matching the
                       chart palette primary. Stake pill below has
                       been shifted right to make room (x+16 vs the
                       old x+12) since the marker is now wider. */}
@@ -491,7 +489,7 @@ export function LivePredictionCard({
                     height={27}
                     rx={5}
                     fill="#0f172a"
-                    stroke="#60a5fa"
+                    stroke="#4ade80"
                     strokeOpacity={0.75}
                     strokeWidth={1.5}
                   />
@@ -539,56 +537,38 @@ export function LivePredictionCard({
           LIVE = the market is OPEN and closesAt is still in the
           future. Mirrors the established X / Twitch / Polymarket
           convention: red dot pulse on active streams. */}
-      <div className="absolute z-10 top-3 left-3 right-3 flex items-start justify-between gap-2 pointer-events-none">
-        <div className="flex items-center gap-1.5">
-          <span
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/60 backdrop-blur-md border border-white/15 text-ink-100 text-[11px] font-bold tracking-wider"
-          >
-            {formatCategory(market.category)}
+      {/* Top chrome — 3-way split:
+          LEFT:   [CATEGORY] pill
+          CENTER: [● LIVE] pulse
+          RIGHT:  [💎+N]   reward chip
+          The flex wrapper uses justify-between with the LivePulseDot
+          centered through `mx-auto`. Each cluster stays pointer-
+          events-none so the underlying card click-target captures
+          taps unmolested. */}
+      <div className="absolute z-10 top-3 left-3 right-3 flex items-center justify-between gap-1.5 pointer-events-none">
+        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-black/60 backdrop-blur-md border border-white/15 text-ink-100 text-[10px] font-bold tracking-wider uppercase">
+          {formatCategory(market.category)}
+        </span>
+        <LivePulseDot closesAt={market.closesAt} />
+        <span
+          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-black/60 backdrop-blur-md border border-green-400/45 text-green-300 tabular-nums"
+          title={`Earn ${resolveDiamondReward(
+            market.id,
+            market.diamondReward
+          )} diamonds for betting on this market`}
+          aria-label={`Diamond reward: ${resolveDiamondReward(
+            market.id,
+            market.diamondReward
+          )}`}
+          style={{
+            textShadow: "0 0 4px rgba(74, 222, 128, 0.55)",
+          }}
+        >
+          <DiamondGlyph size={10} className="text-green-300 shrink-0" />
+          <span className="text-[10px] font-extrabold leading-none">
+            +{resolveDiamondReward(market.id, market.diamondReward)}
           </span>
-          <LivePulseDot closesAt={market.closesAt} />
-          {/* No visible pinned badge — pinning is implicit in
-              the whole-card click (handled by the wrapper button
-              in PredictionMarketsPageLayout). The selected state
-              still reads via the wrapper's brighter border + lift
-              + shadow, and the chart's blue ring when applicable;
-              no need for a dedicated icon chip cluttering the top
-              of the card. */}
-        </div>
-        {/* Top-right cluster — market identifier + diamond
-            reward. Both render every card so users see the
-            reward incentive at a glance before pinning. Subtle
-            group-hover brightness lift so the chips respond
-            with the card. */}
-        <div className="flex items-center gap-1.5 transition-opacity duration-150 group-hover:opacity-95">
-          <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-black/60 backdrop-blur-md border border-white/15 text-[9px] font-mono tabular-nums text-ink-200">
-            #{resolveDisplayNumber(market.id, market.displayNumber)}
-          </span>
-          {/* Diamond reward chip — example value derived from
-              market.id when the backend hasn't assigned an
-              admin-configured override yet. Dark backdrop +
-              blur match the category/LIVE pills so the chip
-              stays legible against bright background images. */}
-          <span
-            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-black/60 backdrop-blur-md border border-green-400/45 text-green-300 tabular-nums"
-            title={`Earn ${resolveDiamondReward(
-              market.id,
-              market.diamondReward
-            )} diamonds for betting on this market`}
-            aria-label={`Diamond reward: ${resolveDiamondReward(
-              market.id,
-              market.diamondReward
-            )}`}
-            style={{
-              textShadow: "0 0 4px rgba(74, 222, 128, 0.55)",
-            }}
-          >
-            <DiamondGlyph size={10} className="text-green-300 shrink-0" />
-            <span className="text-[9px] font-extrabold leading-none">
-              {resolveDiamondReward(market.id, market.diamondReward)}
-            </span>
-          </span>
-        </div>
+        </span>
       </div>
 
       {/* ─── Bottom content block ──────────────────────────────
@@ -649,19 +629,33 @@ export function LivePredictionCard({
           </>
         )}
 
-        {/* Polymarket-style single-line meta row: `$24.3K Vol. ·
-            14d left`. Compact, dot separator, no column split —
-            reads cleaner and matches Polymarket's footer pattern
-            without losing either piece of info. */}
-        <div className="inline-flex items-center gap-1.5 text-[11px] text-ink-300 tabular-nums">
+        {/* Footer meta row — Polymarket-style single line.
+            Volume + time left only. The market identifier and
+            heart counter live in their own identity row below so
+            the corners read as #0006 (bottom-left) / ♡ (bottom-
+            right) — clean Polymarket-style stamping. Comment +
+            repost counts intentionally absent from cards: they
+            live in the pinned-rail engagement row + expanded modal. */}
+        <div className="flex items-center gap-1.5 text-[11px] tabular-nums">
           <span className="font-bold text-white">
             {formatUsdc(market.volumeUsdc)}
           </span>
           <span className="text-ink-400">Vol.</span>
           <span className="text-ink-600">·</span>
-          <span className="text-ink-300">
+          <span className="text-ink-300 truncate">
             {formatMarketTiming(market.closesAt)}
           </span>
+        </div>
+
+        {/* Identity row — bottom edge of the card. #marketNumber
+            anchors the bottom-LEFT corner, heart counter anchors
+            the bottom-RIGHT. Two visual stamps with the rest of
+            the engagement actions handled in the rail/modal. */}
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-mono text-ink-500 text-[10px]">
+            #{resolveDisplayNumber(market.id, market.displayNumber)}
+          </span>
+          <CardHeartCount count={market.heartCount ?? 0} />
         </div>
 
         {/* Success banner — slides in for ~2.4s after a successful
@@ -705,17 +699,10 @@ export function LivePredictionCard({
           </div>
         )}
 
-        {/* ─── Engagement row — heart / reply / repost / bookmark
-            / share. Visible on EVERY market type (BINARY, multi-
-            outcome, sports, crypto-micro), in BOTH layouts (banner
-            + grid). Each tap posts to the engagement endpoint +
-            updates counts via realtime broadcast so multi-tab
-            viewers stay in sync. Earns the user diamonds via the
-            points engine. */}
-        <MarketEngagementRow
-          market={market}
-          variant={compact ? "compact" : "default"}
-        />
+        {/* Full 6-button engagement row REMOVED from cue cards.
+            Lives now only in the right rail (below the chat) and
+            the ExpandedMarketModal. Cue cards show the compact
+            display-only metrics inline with the meta row above. */}
 
         {/* ─── News snippet — BINARY markets only ─────────────
             Single line of source-attributed news pulled from the
@@ -1144,9 +1131,11 @@ function ActivityRow({ item }: { item: CardActivityPreview }) {
 
 /** 21px avatar (14px base +50%) — uses the real image when
  *  present, falls back to a side-neutral monogram tile. Square
- *  with rounded corners + blue ring matching the chart palette
- *  primary (#60a5fa), consistent across every prediction-markets
- *  surface (chat, traders, activity). */
+ *  with rounded corners + a blue accent ring (#60a5fa) that
+ *  stays consistent across every prediction-markets surface
+ *  (chat, traders, activity). The ring intentionally sits OUT
+ *  of the chart palette family (which is green) so that PFPs
+ *  stand out against the green chart line they overlay. */
 function MiniAvatar({
   username,
   avatarUrl,
@@ -1183,17 +1172,17 @@ function formatRelative(iso: string): string {
   return `${Math.floor(diff / 86_400_000)}d`;
 }
 
-// Polymarket-style palette. The prior emerald/red palette read as
-// "Christmas" against the dark Sigma chrome — green and red on the
-// same chart pulled focus and made multi-outcome cards look noisy.
-// This palette leads with blue (binary leader / multi-outcome first
-// outcome) and rotates through warm-cool accents that distinguish
-// outcomes without any pair fighting on the saturation wheel. Index
-// 0 is the "primary" — used for chart fill gradient + activity
-// marker YES side. Index 1 is "secondary" — used for activity
-// marker NO side on binary markets.
+// Polymarket-style palette, now on the Sigma-green primary so the
+// chart sits in the same color family as Diamond Rewards + the
+// Geopolitics map. Index 0 is the "primary" — used for chart fill
+// gradient + activity marker YES side. Index 1 is "secondary" —
+// used for activity marker NO side on binary markets. The orange
+// secondary still contrasts cleanly with green (warm vs cool) so
+// binary markets read at-a-glance without any pair fighting on the
+// saturation wheel. Multi-outcome markers keep rotating through
+// violet/teal/amber/pink so longer-tail markets stay distinguishable.
 const CARD_LINE_COLORS = [
-  "#60a5fa", // blue-400   — primary (binary YES, multi leader)
+  "#4ade80", // green-400  — primary (binary YES, multi leader)
   "#fb923c", // orange-400 — secondary (binary NO, multi #2)
   "#a78bfa", // violet-400
   "#2dd4bf", // teal-400
@@ -1627,6 +1616,27 @@ function CryptoMicroBlock({
         </button>
       </div>
     </div>
+  );
+}
+
+/** Heart-only social counter for the card's bottom-right corner.
+ *  Display-only (no toggle) — the actionable heart lives in the
+ *  pinned-rail engagement row + expanded modal. Renders even at
+ *  zero so the visual rhythm of the bottom row stays stable across
+ *  the feed. Formats counts above 1k with a "k" suffix so the row
+ *  doesn't push the #marketNumber out of the corner. */
+function CardHeartCount({ count }: { count: number }) {
+  const display =
+    count >= 1_000 ? `${(count / 1_000).toFixed(1)}k` : String(count);
+  return (
+    <span
+      className="inline-flex items-center gap-1 text-ink-400"
+      aria-label={`${count} hearts`}
+      title={`${count} hearts`}
+    >
+      <Heart size={11} strokeWidth={2} className="text-ink-400" />
+      <span className="text-[10px] font-bold tabular-nums">{display}</span>
+    </span>
   );
 }
 

@@ -46,7 +46,6 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useSigma } from "@/lib/solana/useSigma";
-import { LaunchPreview } from "./LaunchPreview";
 import {
   describeStep,
   PipelineError,
@@ -268,165 +267,138 @@ export function FairLaunchCreateForm({ onSubmit }: FairLaunchCreateFormProps) {
     }
   }
 
+  // Section-based layout — Identity → Description → Socials →
+  // Atomic first buy → Submit, divided by hairline borders for
+  // a clean cohesive read. Inner duplicate header dropped (the
+  // modal already provides one). Image tile shrunk to 120×120 so
+  // the identity row fits at the modal's 520px envelope without
+  // pushing the text fields off the right edge.
   return (
-    // Two-column layout on lg+ — form on the left, LaunchPreview on
-    // the right. Mirrors Pump.fun's "Create new coin" reference
-    // (image 1) where the right column shows "A preview of how the
-    // coin will look like." We render the preview live as the user
-    // types so they see the launched card materialize in real-time.
-    // Stacks vertically below lg so mobile still works.
-    <div className="lg:grid lg:grid-cols-[1fr,300px] lg:gap-3 lg:items-start">
-      <form
-        onSubmit={handleSubmit}
-        className="rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm overflow-hidden"
-      >
-        <header className="px-4 pt-3.5 pb-2 border-b border-ink-700/70">
-        <div className="flex items-center gap-2">
-          <span
-            className="inline-flex items-center justify-center h-7 w-7 rounded-full bg-green-500/15 border border-green-400/40 shrink-0"
-            aria-hidden
-          >
-            <Rocket
-              size={14}
-              className="text-green-300"
-              strokeWidth={2}
-              style={{ filter: "drop-shadow(0 0 4px rgba(74,222,128,0.6))" }}
-            />
-          </span>
-          <div>
-            <h2 className="text-[14px] font-extrabold text-white tracking-tight leading-tight">
-              Launch a Fair Launch token
-            </h2>
-            <p className="text-[10px] text-ink-400 leading-tight">
-              No creation fee · 2% trade fee · graduates at ~$100K MC
-            </p>
-          </div>
-        </div>
-      </header>
-
-      <div className="p-4 grid grid-cols-1 sm:grid-cols-[140px,1fr] gap-4">
-        {/* LEFT — image uploader. Square 140×140 tile with drag-drop
-            or click-to-upload. Shows a faint placeholder with the
-            "Add token graphic" copy when empty. */}
-        <div className="flex flex-col items-center gap-2">
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            onDragOver={(e) => {
-              e.preventDefault();
-            }}
-            onDrop={(e) => {
-              e.preventDefault();
-              const file = e.dataTransfer.files?.[0];
-              if (file) handleImageFile(file);
-            }}
-            className={cn(
-              "relative h-[140px] w-[140px] rounded-2xl border-2 border-dashed flex flex-col items-center justify-center gap-1 transition-all overflow-hidden",
-              imageDataUrl
-                ? "border-green-400/55 bg-ink-950"
-                : "border-ink-700 bg-ink-950/60 hover:border-white/30 hover:bg-ink-900"
-            )}
-            aria-label={imageDataUrl ? "Change token graphic" : "Add token graphic"}
-          >
-            {imageDataUrl ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={imageDataUrl}
-                alt=""
-                aria-hidden
-                className="absolute inset-0 h-full w-full object-cover"
-              />
-            ) : (
-              <>
-                <Camera size={20} className="text-ink-400" />
-                <span className="text-[10px] uppercase font-extrabold tracking-wider text-ink-400">
-                  Add graphic
-                </span>
-                <span className="text-[9px] text-ink-500">PNG · JPG · GIF</span>
-              </>
-            )}
-            {imageDataUrl && (
-              <span className="absolute top-1 right-1 inline-flex items-center justify-center h-5 w-5 rounded-full bg-black/70 backdrop-blur text-green-300">
-                <Check size={12} />
-              </span>
-            )}
-          </button>
-          {imageDataUrl && (
+    <form onSubmit={handleSubmit} className="divide-y divide-ink-800/70">
+      {/* ── Identity (image + name + ticker + tagline) ── */}
+      <section className="space-y-2.5 pb-4">
+        <SectionHeader>Identity</SectionHeader>
+        <div className="flex items-start gap-3">
+          <div className="flex flex-col items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={() => {
-                setImageDataUrl(null);
-                setImageFile(null);
+              onClick={() => fileInputRef.current?.click()}
+              onDragOver={(e) => {
+                e.preventDefault();
               }}
-              className="text-[10px] text-ink-400 hover:text-white transition inline-flex items-center gap-1"
+              onDrop={(e) => {
+                e.preventDefault();
+                const file = e.dataTransfer.files?.[0];
+                if (file) handleImageFile(file);
+              }}
+              className={cn(
+                "relative h-[120px] w-[120px] rounded-2xl border-2 border-dashed flex flex-col items-center justify-center gap-1 transition-all overflow-hidden",
+                imageDataUrl
+                  ? "border-green-400/55 bg-ink-950"
+                  : "border-ink-700 bg-ink-950/60 hover:border-white/30 hover:bg-ink-900"
+              )}
+              aria-label={
+                imageDataUrl ? "Change token graphic" : "Add token graphic"
+              }
             >
-              <X size={10} /> Remove
+              {imageDataUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={imageDataUrl}
+                  alt=""
+                  aria-hidden
+                  className="absolute inset-0 h-full w-full object-cover"
+                />
+              ) : (
+                <>
+                  <Camera size={18} className="text-ink-400" />
+                  <span className="text-[10px] uppercase font-extrabold tracking-wider text-ink-400">
+                    Add graphic
+                  </span>
+                  <span className="text-[9px] text-ink-500">PNG · JPG · GIF</span>
+                </>
+              )}
+              {imageDataUrl && (
+                <span className="absolute top-1 right-1 inline-flex items-center justify-center h-5 w-5 rounded-full bg-black/70 backdrop-blur text-green-300">
+                  <Check size={12} />
+                </span>
+              )}
             </button>
-          )}
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/*"
-            className="hidden"
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              if (file) handleImageFile(file);
-              e.currentTarget.value = "";
-            }}
-          />
-        </div>
-
-        {/* RIGHT — text fields */}
-        <div className="space-y-2.5">
-          <div className="grid grid-cols-[1fr,120px] gap-2">
-            <LabeledInput
-              id="lf-name"
-              label="Name"
-              value={name}
-              onChange={setName}
-              placeholder="Sigma Reserve"
-              maxLength={32}
-              valid={!name || nameValid}
-            />
-            <LabeledInput
-              id="lf-ticker"
-              label="Ticker"
-              value={ticker}
-              onChange={(v) => setTicker(v.toUpperCase().slice(0, 6))}
-              placeholder="SIGMA"
-              maxLength={6}
-              valid={!ticker || tickerValid}
-              mono
+            {imageDataUrl && (
+              <button
+                type="button"
+                onClick={() => {
+                  setImageDataUrl(null);
+                  setImageFile(null);
+                }}
+                className="text-[10px] text-ink-400 hover:text-white transition inline-flex items-center gap-1"
+              >
+                <X size={10} /> Remove
+              </button>
+            )}
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) handleImageFile(file);
+                e.currentTarget.value = "";
+              }}
             />
           </div>
-          <LabeledInput
-            id="lf-tagline"
-            label="Tagline"
-            value={tagline}
-            onChange={setTagline}
-            placeholder="One-line pitch that lands the vibe."
-            maxLength={80}
-            valid={!tagline || taglineValid}
-          />
-          <LabeledTextarea
-            id="lf-description"
-            label="Description"
-            value={description}
-            onChange={setDescription}
-            placeholder="Long-form story shown on the right rail. Why this token, who's behind it, what's the plan."
-            maxLength={400}
-            rows={3}
-          />
+          <div className="flex-1 min-w-0 space-y-2">
+            <div className="grid grid-cols-[1fr,90px] gap-2">
+              <LabeledInput
+                id="lf-name"
+                label="Name"
+                value={name}
+                onChange={setName}
+                placeholder="Sigma Reserve"
+                maxLength={32}
+                valid={!name || nameValid}
+              />
+              <LabeledInput
+                id="lf-ticker"
+                label="Ticker"
+                value={ticker}
+                onChange={(v) => setTicker(v.toUpperCase().slice(0, 6))}
+                placeholder="SIGMA"
+                maxLength={6}
+                valid={!ticker || tickerValid}
+                mono
+              />
+            </div>
+            <LabeledInput
+              id="lf-tagline"
+              label="Tagline"
+              value={tagline}
+              onChange={setTagline}
+              placeholder="One-line pitch that lands the vibe."
+              maxLength={80}
+              valid={!tagline || taglineValid}
+            />
+          </div>
         </div>
-      </div>
+      </section>
 
-      {/* Socials row — three pill inputs side-by-side. Each one
-          starts with its icon prefix so the affordance reads as a
-          "type a URL" surface, not free text. */}
-      <div className="px-4 pb-3">
-        <div className="text-[10px] uppercase font-extrabold tracking-wider text-ink-300 mb-1.5">
-          Socials (optional)
-        </div>
+      {/* ── Description ── */}
+      <section className="space-y-2.5 py-4">
+        <SectionHeader>Description</SectionHeader>
+        <LabeledTextarea
+          id="lf-description"
+          value={description}
+          onChange={setDescription}
+          placeholder="Long-form story shown on the right rail. Why this token, who's behind it, what's the plan."
+          maxLength={400}
+          rows={3}
+        />
+      </section>
+
+      {/* ── Socials ── */}
+      <section className="space-y-2.5 py-4">
+        <SectionHeader subtle>Socials · optional</SectionHeader>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
           <PrefixedInput
             icon={<Twitter size={12} />}
@@ -450,12 +422,11 @@ export function FairLaunchCreateForm({ onSubmit }: FairLaunchCreateFormProps) {
             aria-label="Website URL"
           />
         </div>
-      </div>
+      </section>
 
-      {/* Optional first-buy SOL — atomic with the create tx. Sigma-
-          green-accented input so it reads as the "lock in your
-          allocation" step (Pump.fun's same affordance). */}
-      <div className="px-4 pb-3">
+      {/* ── Atomic first buy (optional) ── */}
+      <section className="space-y-2.5 py-4">
+        <SectionHeader subtle>Atomic first buy · optional</SectionHeader>
         <div className="rounded-xl border border-green-400/30 bg-green-500/[0.04] p-3 flex items-center gap-3">
           <span
             className="h-9 w-9 rounded-full inline-flex items-center justify-center bg-green-500/15 border border-green-400/45 shrink-0"
@@ -468,15 +439,14 @@ export function FairLaunchCreateForm({ onSubmit }: FairLaunchCreateFormProps) {
               htmlFor="lf-firstbuy"
               className="block text-[11px] font-extrabold text-white"
             >
-              Atomic first buy (optional)
+              Lock in your allocation
             </label>
             <p className="text-[10px] text-ink-400 leading-snug">
-              Buy your own tokens in the same transaction that creates the
-              market. Locks in a creator allocation at the lowest possible
-              entry. Max 100 SOL.
+              Buy your own tokens in the same tx that creates the
+              market. Max 100 SOL.
             </p>
           </div>
-          <div className="relative shrink-0 w-[120px]">
+          <div className="relative shrink-0 w-[110px]">
             <input
               id="lf-firstbuy"
               type="text"
@@ -496,10 +466,10 @@ export function FairLaunchCreateForm({ onSubmit }: FairLaunchCreateFormProps) {
             </span>
           </div>
         </div>
-      </div>
+      </section>
 
-      {/* Footer — error / success banners + primary CTA. */}
-      <div className="px-4 pb-4 space-y-2">
+      {/* ── Submit (banners + CTA + footnote) ── */}
+      <section className="space-y-2 pt-4">
         {error && (
           <div className="rounded-lg border border-rose-400/45 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200 font-bold">
             {error}
@@ -511,10 +481,6 @@ export function FairLaunchCreateForm({ onSubmit }: FairLaunchCreateFormProps) {
               <Check size={12} />
               Launch confirmed on-chain.
             </div>
-            {/* Mint + tx — copy-able so the user can share the launch
-                or check the explorer. Keeping the data here also gives
-                a visible "the create actually landed" proof, distinct
-                from the optimistic banner the prior version showed. */}
             <div className="text-[10px] font-mono text-green-100/90 break-all">
               mint: {success.mint}
             </div>
@@ -529,37 +495,28 @@ export function FairLaunchCreateForm({ onSubmit }: FairLaunchCreateFormProps) {
             {describeStep(currentStep)}
           </div>
         )}
+        {/* Submit — `!sigma.configured` no longer paints the
+            button amber + a long warning text below. When the
+            program isn't deployed in this env the button renders
+            as a normal disabled state; the missing-env detail
+            surfaces inline as a red banner via handleSubmit if
+            the user clicks anyway. */}
         <button
           type="submit"
           disabled={!valid || submitting || !sigma.configured}
           className={cn(
             "w-full h-11 rounded-xl text-[13px] font-extrabold uppercase tracking-wider transition-all duration-150 inline-flex items-center justify-center gap-1.5 active:scale-[0.99]",
-            // Four-state CTA appearance:
-            //   • not configured → amber "Launchpad not configured"
-            //     (deploy hasn't happened; wallet won't help)
-            //   • not valid → ink-800 disabled
-            //   • valid + wallet not ready → blue "Connect wallet"
-            //   • valid + wallet ready → primary green "Launch token"
-            submitting
+            submitting || !valid || !sigma.configured
               ? "bg-ink-800 text-ink-500 cursor-not-allowed"
-              : !sigma.configured
-                ? "bg-amber-500/15 border border-amber-400/55 text-amber-200 cursor-not-allowed"
-                : !valid
-                  ? "bg-ink-800 text-ink-500 cursor-not-allowed"
-                  : !sigma.ready
-                    ? "bg-blue-500 hover:bg-blue-400 text-white hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(59,130,246,0.55)]"
-                    : "bg-green-500 hover:bg-green-400 text-black hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(74,222,128,0.55)]"
+              : !sigma.ready
+                ? "bg-blue-500 hover:bg-blue-400 text-white hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(59,130,246,0.55)]"
+                : "bg-green-500 hover:bg-green-400 text-black hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(74,222,128,0.55)]"
           )}
         >
           {submitting ? (
             <>
               <Loader2 size={14} className="animate-spin" />
               {currentStep ? describeStep(currentStep) : "Preparing launch…"}
-            </>
-          ) : !sigma.configured ? (
-            <>
-              <Rocket size={14} />
-              Launchpad not configured
             </>
           ) : !sigma.ready ? (
             <>
@@ -573,32 +530,35 @@ export function FairLaunchCreateForm({ onSubmit }: FairLaunchCreateFormProps) {
             </>
           )}
         </button>
-        {!sigma.configured && (
-          <p className="text-[10px] text-amber-300/90 text-center leading-snug">
-            Missing env: {sigma.missingEnvKeys.join(", ")}. Fill in
-            and restart to enable launches.
-          </p>
-        )}
         <p className="text-[10px] text-ink-500 text-center leading-snug">
-          Mint is reserved from the pre-grinded{" "}
+          Mint reserved from the pre-grinded{" "}
           <code className="text-ink-300">sigma</code>-suffix pool before
           submission. No creation fee — only the 2% trade fee post-launch.
         </p>
-      </div>
+      </section>
     </form>
-      {/* Live preview side panel — lg+ only. Sticky inside the
-          two-column grid so it stays in view as the user scrolls
-          the form fields. */}
-      <aside className="hidden lg:block lg:sticky lg:top-32 mt-3 lg:mt-0">
-        <LaunchPreview
-          name={name}
-          ticker={ticker}
-          tagline={tagline}
-          imageDataUrl={imageDataUrl}
-          kind="FAIR_LAUNCH"
-        />
-      </aside>
-    </div>
+  );
+}
+
+function SectionHeader({
+  children,
+  subtle,
+}: {
+  children: React.ReactNode;
+  subtle?: boolean;
+}) {
+  // Two tones — primary headers (Identity, Description) read in
+  // white; optional/secondary headers (Socials, first buy) read
+  // in muted ink so users naturally prioritize required fields.
+  return (
+    <h3
+      className={cn(
+        "text-[10px] uppercase font-extrabold tracking-wider",
+        subtle ? "text-ink-400" : "text-white"
+      )}
+    >
+      {children}
+    </h3>
   );
 }
 
@@ -660,26 +620,46 @@ function LabeledTextarea({
   rows,
 }: {
   id: string;
-  label: string;
+  /** Optional inline label rendered above the textarea. Omit
+   *  when the parent section already names the field (e.g.
+   *  the Description section's SectionHeader does this, so
+   *  rendering "Description" twice would be redundant). The
+   *  maxLength counter still renders in either case. */
+  label?: string;
   value: string;
   onChange: (v: string) => void;
   placeholder: string;
   maxLength?: number;
   rows?: number;
 }) {
+  // Header row only renders when a label OR a counter is needed
+  // — keeps the textarea sitting flush in the section when both
+  // are omitted.
+  const showHeader = !!label || !!maxLength;
   return (
     <div className="space-y-1">
-      <label
-        htmlFor={id}
-        className="block text-[10px] uppercase font-extrabold tracking-wider text-ink-300"
-      >
-        {label}
-        {maxLength && (
-          <span className="ml-1.5 text-ink-500 tabular-nums normal-case font-bold">
-            {value.length}/{maxLength}
-          </span>
-        )}
-      </label>
+      {showHeader && (
+        <div
+          className={cn(
+            "flex items-center",
+            label ? "justify-between" : "justify-end"
+          )}
+        >
+          {label && (
+            <label
+              htmlFor={id}
+              className="block text-[10px] uppercase font-extrabold tracking-wider text-ink-300"
+            >
+              {label}
+            </label>
+          )}
+          {maxLength && (
+            <span className="text-[10px] text-ink-500 tabular-nums font-bold">
+              {value.length}/{maxLength}
+            </span>
+          )}
+        </div>
+      )}
       <textarea
         id={id}
         value={value}

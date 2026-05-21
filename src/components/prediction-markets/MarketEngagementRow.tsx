@@ -599,3 +599,44 @@ function formatEngagementCount(n: number): string {
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
   return String(n);
 }
+
+/* ── CompactSocialMetrics — display-only strip for cue cards ──
+ *
+ * Renders `♡ 218 · 💬 47 · ↻ 12` inline. NO buttons, NO state, NO
+ * realtime subscription — pure read-out from the bundled market
+ * payload. Full engagement actions (with subscription, optimistic
+ * UI, dropdowns, quote composer) live in MarketEngagementRow,
+ * which is mounted ONLY in the pinned right rail + expanded
+ * modal now.
+ */
+export function CompactSocialMetrics({
+  market,
+}: {
+  market: LivePredictionCardData;
+}) {
+  const heart = market.heartCount ?? 0;
+  const reply = market.replyCount ?? 0;
+  const repost = market.repostCount ?? 0;
+  return (
+    <span className="inline-flex items-center gap-2 text-ink-400 shrink-0">
+      <span className="inline-flex items-center gap-1" title={`${heart} hearts`}>
+        <Heart size={10} strokeWidth={2} />
+        <span className="text-[10px] font-bold tabular-nums">
+          {formatEngagementCount(heart)}
+        </span>
+      </span>
+      <span className="inline-flex items-center gap-1" title={`${reply} replies`}>
+        <MessageCircle size={10} strokeWidth={2} />
+        <span className="text-[10px] font-bold tabular-nums">
+          {formatEngagementCount(reply)}
+        </span>
+      </span>
+      <span className="inline-flex items-center gap-1" title={`${repost} reposts`}>
+        <Repeat2 size={11} strokeWidth={2} />
+        <span className="text-[10px] font-bold tabular-nums">
+          {formatEngagementCount(repost)}
+        </span>
+      </span>
+    </span>
+  );
+}

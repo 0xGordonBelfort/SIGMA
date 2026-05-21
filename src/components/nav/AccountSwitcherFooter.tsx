@@ -310,8 +310,8 @@ export function AccountSwitcherFooter({
                 // stays proportional. Default state is GREEN
                 // (connected) since Privy provisions on signup —
                 // see displayedAddress fallback above.
-                "h-8 w-8 rounded-lg inline-flex items-center justify-center transition border p-0",
-                "bg-green-500/20 border-green-400 hover:bg-green-500/30"
+                "h-8 w-8 rounded-lg inline-flex items-center justify-center border p-0 transition-all duration-150 ease-out active:scale-95",
+                "bg-green-500/20 border-green-400 hover:bg-green-500/30 hover:border-green-300"
               )}
               style={{
                 boxShadow: "0 0 12px rgba(74, 222, 128, 0.35)",
@@ -352,10 +352,10 @@ export function AccountSwitcherFooter({
                   // Sized down 32 → 28 to stay proportional to
                   // the 36px Sigma tile above it (≈ 78% of tile
                   // width). Visually balanced as a paired stack.
-                  "h-7 w-7 rounded-full border inline-flex items-center justify-center transition",
+                  "h-7 w-7 rounded-full border inline-flex items-center justify-center transition-all duration-150 ease-out active:scale-95",
                   menuOpen
                     ? "border-white text-white bg-ink-800"
-                    : "border-ink-600 text-ink-200 hover:border-white hover:text-white"
+                    : "border-ink-600 text-ink-200 hover:border-white hover:text-white hover:bg-white/[0.06]"
                 )}
               >
                 <MoreHorizontal size={13} />
@@ -509,7 +509,7 @@ export function AccountSwitcherFooter({
               onClick={() => setParlorOpen(true)}
               aria-label={`${points.toLocaleString()} PTS — open Points Parlor`}
               title={`${points.toLocaleString()} PTS`}
-              className="shrink-0 inline-flex items-center gap-1 px-2.5 h-8 rounded-full border border-green-400/60 bg-green-400/5 text-green-300 hover:bg-green-400/10 transition tabular-nums"
+              className="shrink-0 inline-flex items-center gap-1 px-2.5 h-8 rounded-full border border-green-400/60 bg-green-400/5 text-green-300 hover:bg-green-400/10 hover:border-green-300 transition-all duration-150 ease-out active:scale-95 tabular-nums"
               style={{
                 textShadow: "0 0 4px rgba(74, 222, 128, 0.45)",
               }}

@@ -1,30 +1,33 @@
 "use client";
 
-// Points Parlor modal — opens when the user taps the glowing green
-// PTS pill in the AccountSwitcherFooter. Two-column desktop layout
-// that ties Sigma's points system to Bitcoin halving culture:
+// Points Parlor modal — premium single-column variant. Same six
+// sections the desktop page carries, restacked for the narrow phone-
+// frame footprint shared by the Live Room modal (520px × 96vh):
 //
-//   ┌─────────────────────────────┬───────────────────┐
-//   │ CENTER COLUMN               │ RIGHT COLUMN      │
-//   │  • Profile card             │  • Points         │
-//   │  • Bitcoin halving airdrop  │     Playbook      │
-//   │  • Top 25 leaderboard       │  • Points Store   │
-//   │  • Find a user search       │     (Coming Soon) │
-//   └─────────────────────────────┴───────────────────┘
+//   1. Standing card (avatar + big glowing points number + rank chip)
+//   2. Bitcoin halving countdown
+//   3. Top 25 leaderboard
+//   4. Find-a-user rank search
+//   5. Points Playbook
+//   6. Points Store (with a mini 3D loot box teaser)
 //
-// On viewports below `lg` (1024px) the layout collapses to a
-// single column with the right-column cards stacked under the
-// leaderboard.
+// Visual polish over the prior modal:
+//   - Cards use the same hero-style green-glow chrome as the desktop
+//     page (radial gradient, inset glow, HUD-style corner brackets)
+//     so the modal reads as "the Parlor in compact form" rather than
+//     a separate-looking surface.
+//   - Big points number uses the shared `.points-shimmer` keyframe
+//     so it pulses subtly (same animation the desktop standing card
+//     uses).
+//   - Playbook + Store are open-by-default (no CollapsibleSection
+//     wrapper) — the modal is a quick-glance surface and hiding
+//     content behind chevrons added friction.
+//   - Store carries a 110px LootBox3D so the user still gets the
+//     game-y hook on mobile.
 //
-// Leaderboard data is fetched from `/api/points/leaderboard?limit=25`
-// on first open and cached in component state — no refetch on
-// re-open within the same session unless the modal is unmounted.
-// User search uses the existing `<RankSearch>` client component
-// (which calls `/api/points/search`).
-//
-// Mounted via createPortal to document.body so it sits above every
-// other surface (live room modal, presale panel, etc.) regardless
-// of the parent's transform / containing-block context.
+// Leaderboard is fetched on first open and cached for the session.
+// Mounted via createPortal to <body> so it sits above every other
+// surface (live room, etc.) regardless of parent transform context.
 
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
@@ -40,6 +43,7 @@ import {
   Calendar,
   Layers,
   Camera,
+  ArrowUpRight,
   X,
   Loader2,
 } from "lucide-react";
@@ -47,18 +51,16 @@ import { POINTS_PLAYBOOK, formatPoints } from "@/lib/points";
 import { CountdownClock } from "@/app/(app)/parlor/CountdownClock";
 import { RankSearch } from "@/app/(app)/parlor/RankSearch";
 import { ParachuteIcon } from "@/app/(app)/parlor/ParachuteIcon";
-import { Card } from "@/components/ui/Card";
 import { Avatar } from "@/components/ui/Avatar";
-import { CollapsibleSection } from "@/components/ui/CollapsibleSection";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
+import { LootBox3D } from "@/components/ui/LootBox3D";
 
 interface ParlorModalProps {
   open: boolean;
   onClose: () => void;
-  /** Viewer's points balance — same value already passed to the
-   *  PTS pill so we don't have to refetch on open. */
+  /** Viewer's points balance — already in the PTS pill so we don't
+   *  refetch on open. */
   points: number;
-  /** Viewer identity for the standing card at the top. */
   username: string;
   displayName?: string | null;
   avatarUrl?: string | null;
@@ -85,14 +87,15 @@ export function ParlorModal({
   displayName,
   avatarUrl,
 }: ParlorModalProps) {
-  // Leaderboard fetch — runs the first time the modal is opened.
   const [leaderboard, setLeaderboard] = useState<LeaderboardResponse | null>(
     null
   );
   const [loading, setLoading] = useState(false);
+
+  // Lazy fetch on first open; session-cached.
   useEffect(() => {
     if (!open) return;
-    if (leaderboard) return; // already fetched this session
+    if (leaderboard) return;
     let cancelled = false;
     setLoading(true);
     fetch("/api/points/leaderboard?limit=25")
@@ -101,8 +104,7 @@ export function ParlorModal({
         if (!cancelled) setLeaderboard(data);
       })
       .catch(() => {
-        // Network error / not signed in — leave leaderboard null and
-        // the section will render its own empty state.
+        /* network error / not signed in — section renders empty */
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -145,291 +147,63 @@ export function ParlorModal({
         type="button"
         aria-label="Close Points Parlor"
         onClick={onClose}
-        className="absolute inset-0 bg-black/70 backdrop-blur-sm cursor-default"
+        className="absolute inset-0 bg-black/75 backdrop-blur-sm cursor-default"
       />
 
-      {/* Modal frame — matches the Live Room modal exactly:
-            • max-w-[520px]  (phone-shaped portrait frame)
-            • height: min(960px, 96vh)
-            • same border + box-shadow + rounded-3xl
-          All Sigma modals are standardizing on this footprint, so
-          opening the Parlor from the green PTS pill feels like
-          opening any other room overlay. The 2-column desktop
-          layout the page uses can't fit at 520px wide, so the
-          modal collapses to a single scrollable column with the
-          right-column cards (Playbook, Store) stacked at the
-          bottom under the search box. */}
+      {/* Modal frame — same 520px × 96vh shell shared across the
+          Live Room modal and other Sigma overlays. */}
       <div
-        className="relative w-full max-w-[520px] rounded-3xl border border-ink-600 bg-black overflow-hidden flex flex-col"
+        className="relative w-full max-w-[520px] rounded-3xl border border-green-500/25 bg-black overflow-hidden flex flex-col"
         style={{
           maxWidth: 520,
           height: "min(960px, 96vh)",
           boxShadow:
-            "0 24px 60px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(74, 222, 128, 0.15)",
+            "0 24px 80px rgba(0, 0, 0, 0.75), 0 0 0 1px rgba(74, 222, 128, 0.18), 0 0 40px -8px rgba(74, 222, 128, 0.25)",
         }}
       >
         {/* Header */}
-        <div className="shrink-0 flex items-center justify-between gap-3 px-5 lg:px-7 pt-4 pb-3 border-b border-ink-700/60">
+        <div className="shrink-0 flex items-center justify-between gap-3 px-5 pt-4 pb-3 border-b border-ink-800">
           <div>
-            <h2 className="text-xl lg:text-2xl font-extrabold tracking-tight flex items-center gap-2">
-              <Trophy size={22} className="text-green-400" /> Points Parlor
+            <h2 className="text-xl font-extrabold tracking-tight flex items-center gap-2">
+              <Trophy size={20} className="text-green-400" />
+              Points Parlor
             </h2>
             <p className="text-[11px] text-ink-400 mt-0.5">
-              Build, post, host, refer — earn points toward the airdrop.
+              Build, post, host, refer — earn toward the airdrop.
             </p>
           </div>
           <button
             type="button"
             aria-label="Close"
             onClick={onClose}
-            className="h-9 w-9 rounded-full inline-flex items-center justify-center bg-ink-900 border border-ink-700 hover:bg-ink-800 text-white transition shrink-0"
+            className="h-9 w-9 rounded-full inline-flex items-center justify-center bg-white/[0.04] border border-white/10 text-ink-200 hover:bg-white/10 hover:border-white/25 hover:text-white hover:scale-105 active:scale-95 transition-all duration-150 shrink-0"
           >
             <X size={16} />
           </button>
         </div>
 
-        {/* Scrollable body — single-column stack to fit the narrow
-            phone-frame footprint shared with the Live Room modal.
-            Sections stack in reading order: standing → halving →
-            leaderboard → search → playbook → store. The /parlor
-            page keeps the wider 2-column layout for desktop deep-
-            linkers; this is the modal's compact variant. */}
+        {/* Scrollable body — sections stack in reading priority:
+            standing → halving → leaderboard → search → playbook →
+            store. */}
         <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4">
           <div className="space-y-4">
-              {/* Profile card */}
-              <Card className="p-4 border border-ink-600">
-                <div className="flex items-center gap-3">
-                  <Avatar
-                    src={avatarUrl ?? null}
-                    alt={username}
-                    size={56}
-                    className="!rounded-2xl"
-                  />
-                  <div className="flex-1 min-w-0">
-                    <div className="text-[10px] text-ink-400 font-bold uppercase tracking-widest">
-                      Your standing
-                    </div>
-                    <div className="font-bold text-base truncate">
-                      {displayName ?? username}
-                    </div>
-                    <div className="text-[12px] text-ink-400 truncate">
-                      @{username}
-                    </div>
-                    {myRank != null && totalUsers != null && (
-                      <div className="text-[11px] text-ink-300 mt-0.5">
-                        Rank{" "}
-                        <span className="font-bold text-white tabular-nums">
-                          #{myRank.toLocaleString()}
-                        </span>{" "}
-                        of {totalUsers.toLocaleString()}
-                      </div>
-                    )}
-                  </div>
-                  <div className="text-right">
-                    <div
-                      className="text-3xl font-extrabold text-green-400 leading-none tabular-nums"
-                      style={{
-                        textShadow:
-                          "0 0 8px rgba(74, 222, 128, 0.85), 0 0 16px rgba(74, 222, 128, 0.5)",
-                      }}
-                    >
-                      {formatPoints(points)}
-                    </div>
-                    <div className="text-[9px] uppercase tracking-widest text-ink-400 font-bold mt-1">
-                      Points
-                    </div>
-                  </div>
-                </div>
-              </Card>
-
-              {/* Bitcoin Halving Airdrop — orange Bitcoin theme */}
-              <BitcoinHalvingCard />
-
-              {/* Leaderboard — Top 25 */}
-              <section>
-                <div className="flex items-baseline justify-between gap-3 mb-2">
-                  <h3 className="text-[11px] font-bold uppercase tracking-widest text-ink-300 flex items-center gap-2">
-                    <Trophy size={12} /> Top 25
-                  </h3>
-                  <span className="text-[10px] text-ink-400 italic">
-                    Updates every minute
-                  </span>
-                </div>
-                <div className="rounded-2xl border border-ink-600 overflow-hidden">
-                  <div className="flex items-center gap-3 px-3 py-2 bg-ink-900/60 border-b border-ink-700 text-[9px] font-bold uppercase tracking-widest text-ink-400">
-                    <span className="w-7 text-center">#</span>
-                    <span className="w-9" />
-                    <span className="flex-1">User</span>
-                    <span>Points</span>
-                  </div>
-                  {loading ? (
-                    <div className="flex justify-center py-12">
-                      <Loader2
-                        size={20}
-                        className="animate-spin text-ink-400"
-                      />
-                    </div>
-                  ) : leaderboard?.top.length ? (
-                    leaderboard.top.map((u, i) => (
-                      <Link
-                        key={u.id}
-                        href={`/profile/${u.username}`}
-                        onClick={onClose}
-                        className="flex items-center gap-3 px-3 py-2 hover:bg-ink-800/60 transition border-b border-ink-700 last:border-0"
-                      >
-                        <span
-                          className={
-                            "w-7 text-center font-extrabold text-[13px] tabular-nums " +
-                            (i === 0
-                              ? "text-yellow-400"
-                              : i === 1
-                                ? "text-zinc-200"
-                                : i === 2
-                                  ? "text-amber-700"
-                                  : "text-ink-400")
-                          }
-                          style={
-                            i < 3
-                              ? {
-                                  textShadow:
-                                    "0 0 6px rgba(255, 220, 130, 0.5)",
-                                }
-                              : undefined
-                          }
-                        >
-                          #{i + 1}
-                        </span>
-                        <Avatar
-                          src={u.avatarUrl}
-                          alt={u.username}
-                          size={32}
-                          className="!rounded-xl"
-                        />
-                        <div className="flex-1 min-w-0">
-                          <div className="font-bold text-[13px] truncate">
-                            @{u.username}
-                          </div>
-                        </div>
-                        <div
-                          className="font-bold text-[13px] text-green-400 tabular-nums"
-                          style={{
-                            textShadow:
-                              "0 0 6px rgba(74, 222, 128, 0.6)",
-                          }}
-                        >
-                          {formatPoints(u.points)}
-                        </div>
-                      </Link>
-                    ))
-                  ) : (
-                    <div className="px-6 py-10 text-center text-ink-400 text-[13px]">
-                      No engagement yet — be the first.
-                    </div>
-                  )}
-                </div>
-              </section>
-
-              {/* Find a user — search box. */}
-              <section>
-                <h3 className="text-[11px] font-bold uppercase tracking-widest text-ink-300 mb-2">
-                  Find your rank
-                </h3>
-                <RankSearch />
-              </section>
-
-              {/* Points Playbook — collapsible. Header row carries
-                  the same uppercase label + icon; chevron on the
-                  right toggles the body. */}
-              <CollapsibleSection
-                header={
-                  <div className="text-[11px] font-bold uppercase tracking-widest text-ink-300 flex items-center gap-2">
-                    <BookOpen size={11} /> Points Playbook
-                  </div>
-                }
-              >
-                <div className="rounded-2xl border border-ink-600 px-3 py-2 space-y-1.5">
-                  {POINTS_PLAYBOOK.map((row) => (
-                    <div
-                      key={row.action}
-                      className="flex items-center justify-between gap-2 text-[12px] py-0.5"
-                    >
-                      <span className="text-ink-200 truncate">
-                        {row.action}
-                      </span>
-                      <span
-                        className="font-extrabold text-green-400 tabular-nums shrink-0"
-                        style={{
-                          textShadow: "0 0 5px rgba(74, 222, 128, 0.7)",
-                        }}
-                      >
-                        +{row.value}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </CollapsibleSection>
-
-              {/* Points Store — collapsible, "Coming Soon" badge
-                  stays inside the header so it's still visible
-                  when the section is closed. */}
-              <CollapsibleSection
-                header={
-                  <div className="text-[11px] font-bold uppercase tracking-widest text-ink-300 flex items-center gap-2">
-                    <ShoppingBag size={11} /> Points Store
-                    <span
-                      className="text-[8px] uppercase font-bold tracking-wide px-1.5 py-0.5 rounded-full border border-green-400 text-green-400 bg-transparent"
-                      style={{
-                        textShadow: "0 0 6px rgba(74, 222, 128, 0.8)",
-                        boxShadow: "0 0 6px rgba(74, 222, 128, 0.45)",
-                      }}
-                    >
-                      Coming Soon
-                    </span>
-                  </div>
-                }
-              >
-                <Card className="p-3 border border-ink-600 bg-gradient-to-b from-ink-900/30 to-black/60 relative">
-                  <div className="absolute top-3 right-3 inline-flex items-center gap-1.5 text-[9px] uppercase font-bold tracking-widest text-ink-400">
-                    <Lock size={9} />
-                    Locked
-                  </div>
-                  <p className="text-[12px] text-ink-200 pr-16 mb-3">
-                    Spend points on real-world rewards. Five redemption
-                    tracks at launch:
-                  </p>
-                  <div className="space-y-1.5">
-                    <RewardTile
-                      icon={<Coins size={12} className="text-green-300" />}
-                      title="Tokens"
-                      subtitle="SOL, USDC, partner tokens"
-                    />
-                    <RewardTile
-                      icon={<Shirt size={12} className="text-pink-300" />}
-                      title="Merch"
-                      subtitle="Sigma drops & swag"
-                    />
-                    <RewardTile
-                      icon={
-                        <Calendar size={12} className="text-purple-300" />
-                      }
-                      title="Exclusive events"
-                      subtitle="Token-gated rooms & founder dinners"
-                    />
-                    <RewardTile
-                      icon={<Layers size={12} className="text-blue-300" />}
-                      title="Trading cards"
-                      subtitle="Limited-edition Sigma collectibles"
-                    />
-                    <RewardTile
-                      icon={
-                        <Sparkles size={12} className="text-yellow-300" />
-                      }
-                      title="Special perks"
-                      subtitle="Early access, priority features"
-                    />
-                  </div>
-                </Card>
-              </CollapsibleSection>
+            <StandingCard
+              avatarUrl={avatarUrl ?? null}
+              username={username}
+              displayName={displayName ?? null}
+              myPoints={points}
+              myRank={myRank}
+              totalUsers={totalUsers}
+            />
+            <HalvingCard />
+            <LeaderboardBlock
+              loading={loading}
+              top={leaderboard?.top ?? []}
+              onLinkClick={onClose}
+            />
+            <SearchBlock />
+            <PlaybookBlock />
+            <StoreBlock />
           </div>
         </div>
       </div>
@@ -439,39 +213,96 @@ export function ParlorModal({
   return createPortal(modal, document.body);
 }
 
-/* ─── Bitcoin Halving Airdrop card ─────────────────────────────────
- * Sized to match the profile-standing card above it. Green-glow
- * chrome matches the rest of the app's points identity. Header is
- * just the "Bitcoin Halving 2028" chip on the left and two icon
- * marks on the right (parachute = airdrop, camera = snapshot at
- * the halving epoch). Explanatory copy was removed — the icons +
- * countdown carry the meaning without any text to read. */
-function BitcoinHalvingCard() {
+/* ─── Standing card ───────────────────────────────────────────── */
+
+function StandingCard({
+  avatarUrl,
+  username,
+  displayName,
+  myPoints,
+  myRank,
+  totalUsers,
+}: {
+  avatarUrl: string | null;
+  username: string;
+  displayName: string | null;
+  myPoints: number;
+  myRank: number | null;
+  totalUsers: number | null;
+}) {
   return (
     <section
-      className="relative rounded-2xl border border-green-500/55 bg-black/80 p-4"
+      className="relative rounded-2xl border border-green-500/45 bg-gradient-to-br from-[#0a1410] via-black to-black p-4 overflow-hidden"
       style={{
         boxShadow:
-          "0 0 14px rgba(74, 222, 128, 0.20), inset 0 0 14px rgba(74, 222, 128, 0.06)",
+          "0 0 18px rgba(74, 222, 128, 0.18), inset 0 0 18px rgba(74, 222, 128, 0.06)",
       }}
     >
-      {/* Header row — chip on the left, icons on the right. */}
+      <CornerBrackets />
+      <div className="flex items-center gap-3">
+        <Avatar
+          src={avatarUrl}
+          alt={username}
+          size={56}
+          className="!rounded-2xl shrink-0 ring-1 ring-green-400/40"
+        />
+        <div className="flex-1 min-w-0">
+          <div className="text-[10px] uppercase tracking-[0.2em] text-green-300/70 font-bold">
+            Your standing
+          </div>
+          <div className="font-extrabold text-base leading-tight truncate mt-0.5">
+            {displayName ?? username}
+          </div>
+          <div className="text-[12px] text-ink-400 truncate">
+            @{username}
+          </div>
+          {myRank != null && totalUsers != null && (
+            <div className="inline-flex items-center gap-1.5 mt-1.5 px-2 py-0.5 rounded-full border border-white/10 bg-white/[0.04] text-[11px]">
+              <Trophy size={10} className="text-yellow-300" />
+              <span className="font-bold text-white tabular-nums">
+                #{myRank.toLocaleString()}
+              </span>
+              <span className="text-ink-400">
+                of {totalUsers.toLocaleString()}
+              </span>
+            </div>
+          )}
+        </div>
+        <div className="text-right shrink-0">
+          <div className="points-shimmer text-3xl font-extrabold text-green-400 leading-none tabular-nums">
+            {formatPoints(myPoints)}
+          </div>
+          <div className="text-[9px] uppercase tracking-[0.2em] text-ink-400 font-bold mt-1.5">
+            Points
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/* ─── Halving card ────────────────────────────────────────────── */
+
+function HalvingCard() {
+  return (
+    <section
+      className="relative rounded-2xl border border-green-500/45 bg-gradient-to-br from-[#0a1410] via-black to-black p-4 overflow-hidden"
+      style={{
+        boxShadow:
+          "0 0 18px rgba(74, 222, 128, 0.18), inset 0 0 18px rgba(74, 222, 128, 0.06)",
+      }}
+    >
+      <CornerBrackets />
       <div className="flex items-center justify-between gap-2 mb-3">
         <div className="inline-flex items-center gap-1.5 rounded-full border border-green-400/60 bg-green-500/10 px-2 py-0.5">
           <BitcoinGlyph size={11} className="text-green-400" />
           <span
-            className="text-[10px] uppercase tracking-widest font-extrabold text-green-300"
-            style={{
-              textShadow: "0 0 5px rgba(74, 222, 128, 0.7)",
-            }}
+            className="text-[10px] uppercase tracking-[0.18em] font-extrabold text-green-300"
+            style={{ textShadow: "0 0 5px rgba(74, 222, 128, 0.7)" }}
           >
             Bitcoin Halving 2028
           </span>
         </div>
-        {/* Three-icon group — Sigma diamond, parachute (airdrop),
-            camera (snapshot). All three share the same green tint
-            and a matching soft drop-shadow glow applied via the
-            parent's filter so they read as one icon family. */}
         <div
           className="flex items-center gap-2 shrink-0 text-green-300"
           style={{
@@ -484,37 +315,300 @@ function BitcoinHalvingCard() {
           <Camera size={15} strokeWidth={1.8} />
         </div>
       </div>
-
-      {/* Larger countdown digits — `size="sm"` (text-2xl) so the
-          numbers pop without the card growing taller than the
-          standing card above it. */}
       <CountdownClock variant="bitcoin" size="sm" />
     </section>
   );
 }
 
-/* ─── Compact reward tile (Points Store) ───────────────────────── */
-function RewardTile({
+/* ─── Leaderboard ─────────────────────────────────────────────── */
+
+function LeaderboardBlock({
+  loading,
+  top,
+  onLinkClick,
+}: {
+  loading: boolean;
+  top: LeaderboardEntry[];
+  onLinkClick: () => void;
+}) {
+  return (
+    <section>
+      <ModalSectionHeader
+        icon={<Trophy size={12} />}
+        title="Top 25"
+        subtitle="Updates every minute"
+      />
+      <div className="rounded-2xl border border-ink-700 bg-black/40 overflow-hidden">
+        {loading ? (
+          <div className="flex justify-center py-10">
+            <Loader2 size={20} className="animate-spin text-ink-400" />
+          </div>
+        ) : top.length === 0 ? (
+          <div className="px-6 py-10 text-center text-ink-400 text-[13px]">
+            No engagement yet — be the first.
+          </div>
+        ) : (
+          <ul className="divide-y divide-ink-800">
+            {top.map((u, i) => (
+              <li key={u.id}>
+                <Link
+                  href={`/profile/${u.username}`}
+                  onClick={onLinkClick}
+                  className="flex items-center gap-2.5 px-3 py-2 hover:bg-green-500/[0.04] transition-colors"
+                >
+                  <RankBadge rank={i + 1} />
+                  <Avatar
+                    src={u.avatarUrl}
+                    alt={u.username}
+                    size={30}
+                    className="!rounded-lg shrink-0"
+                  />
+                  <span className="flex-1 min-w-0 truncate font-bold text-[13px]">
+                    @{u.username}
+                  </span>
+                  <span
+                    className="shrink-0 font-extrabold text-green-400 tabular-nums text-[13px]"
+                    style={{
+                      textShadow: "0 0 6px rgba(74, 222, 128, 0.55)",
+                    }}
+                  >
+                    {formatPoints(u.points)}
+                  </span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/* ─── Find your rank ──────────────────────────────────────────── */
+
+function SearchBlock() {
+  return (
+    <section>
+      <ModalSectionHeader
+        icon={<ArrowUpRight size={12} />}
+        title="Find your rank"
+        subtitle="Search any handle"
+      />
+      <div className="rounded-2xl border border-ink-700 bg-black/40 p-3">
+        <RankSearch />
+      </div>
+    </section>
+  );
+}
+
+/* ─── Points Playbook ─────────────────────────────────────────── */
+
+function PlaybookBlock() {
+  return (
+    <section>
+      <ModalSectionHeader
+        icon={<BookOpen size={12} />}
+        title="Points Playbook"
+        subtitle="What earns what"
+      />
+      <div className="rounded-2xl border border-ink-700 bg-black/40 overflow-hidden">
+        <div className="divide-y divide-ink-800">
+          {POINTS_PLAYBOOK.map((row) => (
+            <div
+              key={row.action}
+              className="flex items-center justify-between gap-3 px-3 py-2 hover:bg-green-500/[0.03] transition-colors"
+            >
+              <div className="min-w-0">
+                <div className="text-[12px] font-bold text-white truncate">
+                  {row.action}
+                </div>
+                <div className="text-[10px] text-ink-500 mt-0.5 truncate">
+                  {row.description}
+                </div>
+              </div>
+              <span
+                className="shrink-0 inline-flex items-center px-2 py-0.5 rounded-md border border-green-400/45 bg-green-500/10 text-green-300 font-extrabold tabular-nums text-[12px]"
+                style={{ textShadow: "0 0 5px rgba(74, 222, 128, 0.7)" }}
+              >
+                +{row.value}
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/* ─── Points Store ────────────────────────────────────────────── */
+
+function StoreBlock() {
+  return (
+    <section>
+      <ModalSectionHeader
+        icon={<ShoppingBag size={12} />}
+        title="Points Store"
+        subtitle="Five tracks at launch"
+        rightBadge={<ComingSoonBadge />}
+      />
+      <div
+        className="relative rounded-2xl border border-green-500/35 overflow-hidden"
+        style={{
+          background:
+            "radial-gradient(ellipse 90% 60% at 50% 0%, rgba(74, 222, 128, 0.10) 0%, rgba(10, 13, 12, 0) 70%), linear-gradient(180deg, #050907 0%, #02050a 100%)",
+        }}
+      >
+        <CornerBrackets />
+        <div className="relative px-4 pt-7 pb-3 flex flex-col items-center text-center">
+          <div
+            className="absolute top-2.5 left-2.5 inline-flex items-center gap-1.5 text-[9px] uppercase font-bold tracking-[0.18em] text-ink-400 px-1.5 py-0.5 rounded-md border border-white/10 bg-black/40"
+          >
+            <Lock size={9} />
+            Locked
+          </div>
+          <LootBox3D size={110} />
+          <h3
+            className="mt-5 text-[14px] font-extrabold tracking-tight text-white"
+            style={{ textShadow: "0 0 10px rgba(74, 222, 128, 0.5)" }}
+          >
+            The Store is loading…
+          </h3>
+          <p className="text-[11px] text-ink-400 mt-1 max-w-[280px] leading-snug">
+            Spend points on real-world rewards. Vault opens at the
+            2028 halving snapshot.
+          </p>
+        </div>
+        <div className="grid grid-cols-2 gap-1.5 p-3 pt-1">
+          <MiniRewardTile
+            icon={<Coins size={12} className="text-green-300" />}
+            title="Tokens"
+          />
+          <MiniRewardTile
+            icon={<Shirt size={12} className="text-pink-300" />}
+            title="Merch"
+          />
+          <MiniRewardTile
+            icon={<Calendar size={12} className="text-purple-300" />}
+            title="Events"
+          />
+          <MiniRewardTile
+            icon={<Layers size={12} className="text-blue-300" />}
+            title="Cards"
+          />
+          <MiniRewardTile
+            icon={<Sparkles size={12} className="text-yellow-300" />}
+            title="Perks"
+            full
+          />
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/* ─── Shared building blocks ──────────────────────────────────── */
+
+function ModalSectionHeader({
   icon,
   title,
   subtitle,
+  rightBadge,
 }: {
   icon: React.ReactNode;
   title: string;
-  subtitle: string;
+  subtitle?: string;
+  rightBadge?: React.ReactNode;
 }) {
   return (
-    <div className="rounded-xl border border-ink-700 bg-ink-900/40 px-2.5 py-2">
-      <div className="flex items-center gap-1.5 text-[12px] font-bold text-white">
-        {icon}
+    <div className="flex items-baseline justify-between gap-3 mb-2 px-1">
+      <h3 className="text-[10px] uppercase tracking-[0.2em] font-extrabold text-white inline-flex items-center gap-1.5">
+        <span className="text-green-400">{icon}</span>
         {title}
-      </div>
-      <div className="text-[10px] text-ink-400 mt-0.5">{subtitle}</div>
+        {rightBadge}
+      </h3>
+      {subtitle && (
+        <span className="text-[9px] text-ink-500 italic shrink-0">
+          {subtitle}
+        </span>
+      )}
     </div>
   );
 }
 
-/* ─── Bitcoin ₿ glyph (inline SVG, no extra deps) ──────────────── */
+function ComingSoonBadge() {
+  return (
+    <span
+      className="ml-1 text-[7px] uppercase font-bold tracking-[0.15em] px-1.5 py-0.5 rounded-full border border-green-400 text-green-400 bg-transparent"
+      style={{
+        textShadow: "0 0 5px rgba(74, 222, 128, 0.8)",
+        boxShadow: "0 0 5px rgba(74, 222, 128, 0.45)",
+      }}
+    >
+      Coming Soon
+    </span>
+  );
+}
+
+function MiniRewardTile({
+  icon,
+  title,
+  full = false,
+}: {
+  icon: React.ReactNode;
+  title: string;
+  full?: boolean;
+}) {
+  return (
+    <div
+      className={
+        "rounded-lg border border-ink-700 bg-ink-900/40 px-2 py-1.5 transition-colors hover:border-green-400/35 " +
+        (full ? "col-span-2" : "")
+      }
+    >
+      <div className="flex items-center gap-1.5 text-[11px] font-bold text-white">
+        {icon}
+        {title}
+      </div>
+    </div>
+  );
+}
+
+function RankBadge({ rank }: { rank: number }) {
+  const tone =
+    rank === 1
+      ? "text-yellow-400"
+      : rank === 2
+        ? "text-zinc-200"
+        : rank === 3
+          ? "text-amber-600"
+          : "text-ink-400";
+  return (
+    <span
+      className={`w-7 text-center font-extrabold text-[13px] tabular-nums shrink-0 ${tone}`}
+      style={
+        rank <= 3
+          ? { textShadow: "0 0 6px rgba(255, 220, 130, 0.5)" }
+          : undefined
+      }
+    >
+      #{rank}
+    </span>
+  );
+}
+
+function CornerBrackets() {
+  const base =
+    "pointer-events-none absolute w-2.5 h-2.5 border-green-400/55";
+  return (
+    <>
+      <span className={`${base} top-2 left-2 border-t border-l`} />
+      <span className={`${base} top-2 right-2 border-t border-r`} />
+      <span className={`${base} bottom-2 left-2 border-b border-l`} />
+      <span className={`${base} bottom-2 right-2 border-b border-r`} />
+    </>
+  );
+}
+
 function BitcoinGlyph({
   size = 14,
   className,

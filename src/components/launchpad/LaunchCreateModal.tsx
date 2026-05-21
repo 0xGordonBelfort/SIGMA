@@ -44,7 +44,8 @@
 //   • kind="PUMP_MAX"    → CreateSigmaPresaleForm (3 SOL fee,
 //                          1000 SOL graduation)
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { Coins, Flame, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
@@ -96,13 +97,24 @@ export function LaunchCreateModal({
     };
   }, [open, onClose]);
 
-  if (!open) return null;
+  // Portal mount — gate the first paint on the client. The modal
+  // renders to document.body so it escapes the launchpad page's
+  // sticky header stacking context (`sticky top-0 z-20` on
+  // PageChrome). Without this, the modal could land beneath the
+  // header even at z-[120] because the parent middle column's
+  // transform/contain ancestor scoped the z-index.
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  if (!open || !mounted) return null;
 
   const isPresale = kind === "PUMP_MAX";
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-[120] flex items-center justify-center px-4 py-6"
+      className="fixed inset-0 z-[200] flex items-center justify-center px-4 py-6"
       role="dialog"
       aria-modal="true"
       aria-labelledby="launch-create-title"
@@ -124,14 +136,14 @@ export function LaunchCreateModal({
           on lg+ to fit the form's two-column layout. */}
       <div
         className={cn(
-          "relative w-full max-w-[920px] rounded-3xl border border-ink-600 bg-black overflow-hidden flex flex-col"
+          "relative w-full max-w-[520px] rounded-3xl border border-ink-600 bg-black overflow-hidden flex flex-col"
         )}
         style={{
-          maxWidth: 920,
-          // Cap height so the modal never exceeds the viewport;
-          // inner content scrolls. min() matches the live-room
-          // modal's pattern (it uses min(960px, 96vh)).
-          maxHeight: "min(900px, 92vh)",
+          // Matches the live audio/video space modal envelope —
+          // same 520px phone-shape so every major modal in the
+          // app (Create, Live Room, Detail) reads as one system.
+          maxWidth: 520,
+          height: "min(960px, 96vh)",
           transform: "translateZ(0)",
           contain: "layout style paint",
           isolation: "isolate",
@@ -158,8 +170,10 @@ export function LaunchCreateModal({
           <span
             className={cn(
               "inline-flex items-center justify-center h-9 w-9 rounded-full border shrink-0",
+              // Presale halo flips to blue to match the rest of the
+              // presale color story; fair launches stay green.
               isPresale
-                ? "bg-green-500/15 border-green-400/55"
+                ? "bg-blue-500/15 border-blue-400/55"
                 : "bg-green-500/15 border-green-400/40"
             )}
             aria-hidden
@@ -167,9 +181,9 @@ export function LaunchCreateModal({
             {isPresale ? (
               <Flame
                 size={16}
-                className="text-green-300"
+                className="text-blue-300"
                 strokeWidth={2}
-                style={{ filter: "drop-shadow(0 0 4px rgba(74,222,128,0.6))" }}
+                style={{ filter: "drop-shadow(0 0 4px rgba(59,130,246,0.6))" }}
               />
             ) : (
               <Coins size={16} className="text-green-300" strokeWidth={2} />
@@ -180,7 +194,7 @@ export function LaunchCreateModal({
               id="launch-create-title"
               className="text-[15px] font-extrabold text-white tracking-tight leading-tight"
             >
-              {isPresale ? "Start a Sigma Presale" : "Launch a Fair Launch token"}
+              {isPresale ? "Create Sigma Presale" : "Launch a Fair Launch token"}
             </h2>
             <p className="text-[10px] text-ink-400 leading-tight">
               {isPresale
@@ -202,6 +216,7 @@ export function LaunchCreateModal({
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

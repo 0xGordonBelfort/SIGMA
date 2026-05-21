@@ -730,6 +730,12 @@ export function TradingViewChart({
         background: { color: "transparent" },
         textColor: "rgba(255,255,255,0.55)",
         fontSize: 10,
+        // Temporarily hide the TradingView attribution logo while
+        // we finalize the design pass. The official Lightweight
+        // Charts license requires attribution before going live —
+        // restore this to `true` (or remove the override) plus the
+        // CSS-level hide in globals.css before shipping.
+        attributionLogo: false,
       },
       grid: {
         vertLines: { color: "rgba(255,255,255,0.04)" },

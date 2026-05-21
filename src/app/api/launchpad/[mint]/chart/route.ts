@@ -5,7 +5,7 @@
 // regardless of how active the token is.
 //
 // Query params:
-//   • ?range=1h|6h|24h|7d  — time window (default 24h)
+//   • ?range=5m|15m|30m|1h|6h|24h|7d  — time window (default 24h)
 //   • ?points=N            — max returned data points (default 48)
 //
 // Response shape mirrors the FakeSigmaLaunch.chartSeries the UI
@@ -22,6 +22,9 @@ export const dynamic = "force-dynamic";
 
 const MAX_POINTS = 200;
 const VALID_RANGES: Record<string, number> = {
+  "5m": 5 * 60_000,
+  "15m": 15 * 60_000,
+  "30m": 30 * 60_000,
   "1h": 60 * 60_000,
   "6h": 6 * 60 * 60_000,
   "24h": 24 * 60 * 60_000,

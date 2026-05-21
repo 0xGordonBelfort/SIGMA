@@ -36,16 +36,17 @@ import {
   Building2,
   BarChart3,
   Bell,
-  Shirt,
+  Store,
   TrendingUp,
   Rocket,
   Film,
   ChevronDown,
   Diamond,
   MessageCircle,
+  Bot,
 } from "lucide-react";
 import { SigmaMark } from "@/components/ui/SigmaMark";
-import { DecksGlyph } from "@/components/ui/DecksGlyph";
+import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import {
@@ -139,12 +140,16 @@ export function LeftSidebar({
     }
   }, [pathname]);
 
+  // Nav order intentionally curated — identity surfaces (For
+  // You / Notifications / Profile) at the top, then the social
+  // surface (Live + Max AI), then the crypto trio (Create / DEX /
+  // Predictions), then content & community (Clips / Communities /
+  // Marketplace / Organizations), with Settings pinned to the
+  // bottom. Max AI is rendered conditionally after the `/streams`
+  // (Live) item because it opens a modal rather than navigating
+  // — see the render loop below.
   const items: NavItem[] = [
     { href: "/feed", label: "For You", icon: Home },
-    // Search intentionally OMITTED — there's a dedicated search bar in
-    // the AccountSwitcherFooter at the bottom of this sidebar. A
-    // duplicate nav entry would compete with that input for the same
-    // job. Reach the same flow by typing into the footer search.
     {
       href: "/notifications",
       label: "Notifications",
@@ -152,52 +157,32 @@ export function LeftSidebar({
       showUnread: true,
     },
     { href: `/profile/${username}`, label: "Profile", icon: User },
-    // "Live" — uses the microphone glyph (was Radio). Same icon as
-    // the Go Live CTA on the /streams page, so the audience sees one
-    // consistent symbol from the sidebar entry through to the page
-    // header through to the on-air affordance.
+    // "Live" — uses the microphone glyph (was Radio). Same icon
+    // as the Go Live CTA on the /streams page, so the audience
+    // sees one consistent symbol across surfaces.
     { href: "/streams", label: "Live", icon: Mic },
-    { href: "/clips", label: "Clips", icon: Film },
-    // Stream Setup intentionally NOT in the sidebar — it's a
-    // settings sub-section, reachable via Settings → Stream Setup
-    // (collapsible). Putting it in the nav would duplicate
-    // navigation for the same content.
-    { href: "/communities", label: "Communities", icon: Users },
-    // Bookmarks moved under Settings as a sub-item.
-    { href: "/orgs", label: "Organizations", icon: Building2 },
-    // Creator Studio moved under Settings as a sub-item.
-    // Direct Messages moved under Settings as a sub-item.
-    // Points Parlor intentionally OMITTED — the glowing green PTS pill
-    // in the footer opens the Parlor in a modal. Direct route still
-    // works for deep-linking, just not surfaced in the sidebar.
-    { href: "/merch", label: "Merch Store", icon: Shirt },
-    // DEX — Diamond Exchange. Sits at the slot that previously
-    // held the standalone Exchange entry. The lucide Diamond is
-    // just a placeholder to satisfy NavItem.icon's type
-    // contract; the render loop special-cases /dex and paints
-    // the DecksGlyph (diamond + angular slope-extending arrows)
-    // instead.
-    // Launchpad + DEX — two sibling crypto surfaces.
-    //   • Launchpad hosts BOTH Fair Launch and Sigma Presale via a
-    //     tab toggle in the page chrome (?tab=fair|presale). One
-    //     canonical destination, two modes. Deep-links to the
-    //     standalone /presale route redirect here.
-    //   • DEX = trade live tokens (Birdeye-style table).
-    // Both ride the same on-chain bonding curve; the split is
-    // purely UX so creation + discovery vs trading don't share
-    // chrome.
-    { href: "/launchpad", label: "Launchpad", icon: Rocket },
+    // Max AI conditionally rendered AFTER the /streams row in
+    // the loop below (it's a modal, not a route).
+    // Crypto trio.
+    //   • /launchpad hosts both Fair Launch and Sigma Presale.
+    //   • /dex is the trading surface (DiamondGlyph treatment).
+    //   • /prediction-markets is the prediction surface.
+    // "Sigma Tokens" — the unified token creation + discovery
+    // destination. Renders the signature SigmaMark in solid
+    // brand green via the special-case below; lucide Rocket is
+    // just a placeholder to satisfy NavItem.icon's type contract.
+    { href: "/launchpad", label: "Sigma Tokens", icon: Rocket },
     { href: "/dex", label: "DEX", icon: Diamond },
-    // Legacy /pump-max route is no longer surfaced in nav (the
-    // Launchpad's Presale tab is the canonical Sigma Presale home;
-    // the Vol. 1 page is being retired). Direct deep-links to
-    // /pump-max still work for backwards-compat.
     {
       href: "/prediction-markets",
       label: "Predictions",
       icon: TrendingUp,
     },
-    // Dashboard moved under Settings as a sub-item (admin only).
+    // Content + community.
+    { href: "/clips", label: "Clips", icon: Film },
+    { href: "/communities", label: "Communities", icon: Users },
+    { href: "/merch", label: "Marketplace", icon: Store },
+    { href: "/orgs", label: "Organizations", icon: Building2 },
     { href: "/settings", label: "Settings", icon: Settings },
   ];
 
@@ -210,7 +195,7 @@ export function LeftSidebar({
       <div className="shrink-0 px-4 pt-4 pb-3 border-b border-ink-700/60">
         <Link
           href={`/profile/${username}`}
-          className="flex items-center gap-3 min-w-0 hover:bg-ink-800/40 -mx-2 px-2 py-2 rounded-2xl transition"
+          className="flex items-center gap-3 min-w-0 -mx-2 px-2 py-2 rounded-2xl transition-all duration-150 ease-out hover:bg-white/[0.08] active:scale-[0.99]"
         >
           <Avatar
             src={avatarUrl ?? null}
@@ -276,25 +261,65 @@ export function LeftSidebar({
                 ) : (
                 <Link
                   href={item.href}
+                  // Premium hover idiom shared across every nav row:
+                  // - `transition-all duration-150 ease-out` for a
+                  //   snappy, not-sluggish reveal
+                  // - `hover:bg-white/[0.08]` reads stronger than
+                  //   the old `bg-ink-700` because it's translucent
+                  //   over the page chrome (picks up the surface
+                  //   beneath rather than painting a flat box)
+                  // - `hover:text-white` for a subtle contrast lift
+                  // - `active:scale-[0.98]` press feedback so the
+                  //   row reads as tactile, not flat
                   className={cn(
-                    "flex items-center gap-4 px-4 py-2.5 rounded-full text-base transition",
+                    "flex items-center gap-4 px-4 py-2.5 rounded-full text-base transition-all duration-150 ease-out active:scale-[0.98]",
                     active
                       ? "font-extrabold text-white bg-ink-800/60"
-                      : "text-ink-200 hover:bg-ink-700"
+                      : "text-ink-200 hover:bg-white/[0.08] hover:text-white"
                   )}
                 >
                   <span className="relative inline-flex">
                     {item.href === "/dex" ? (
-                      // Decks uses the merged DecksGlyph (DiamondGlyph
-                      // base + curved swap-arrow arcs around it).
-                      // Same brand-green halo + currentColor stroke as
-                      // the DiamondGlyph in the PTS pill so the two
-                      // surfaces share one visual identity.
-                      <DecksGlyph
-                        size={22}
-                        glow
+                      // DEX → DiamondGlyph in solid brand green,
+                      // glow EXPLICITLY OFF. DiamondGlyph
+                      // defaults `glow` to true; omitting the
+                      // prop wasn't enough on its own — needs an
+                      // explicit `glow={false}` to drop the
+                      // drop-shadow filter. Sized 26 so the entry
+                      // reads as a flagship destination.
+                      <DiamondGlyph
+                        size={26}
+                        glow={false}
                         className="text-green-400"
                       />
+                    ) : item.href === "/launchpad" ? (
+                      // Sigma Tokens → just the Σ glyph, painted
+                      // brand green. SigmaMark's hardcoded inner
+                      // colors (black square frame + white border
+                      // + white Σ) ignored the parent's
+                      // text-green-400, so we render the frame
+                      // transparent and override the glyph's fill
+                      // directly. Result is a clean green Σ at
+                      // the same visual weight as the other
+                      // green-family icons (Bot, DiamondGlyph,
+                      // TrendingUp).
+                      <SigmaMark
+                        size={22}
+                        fill="transparent"
+                        stroke="#4ade80"
+                        glyphFill="#4ade80"
+                      />
+                    ) : item.href === "/prediction-markets" ? (
+                      // Predictions → lucide TrendingUp painted
+                      // solid brand green so it lives in the same
+                      // green-icon family as Sigma Tokens, DEX,
+                      // and Max AI below. Wrapped in a span with
+                      // `text-green-400` because lucide picks up
+                      // `currentColor`; this avoids changing the
+                      // NavItem.icon type signature.
+                      <span className="text-green-400">
+                        <Icon size={22} strokeWidth={active ? 2.5 : 2} />
+                      </span>
                     ) : (
                       <Icon size={22} strokeWidth={active ? 2.5 : 2} />
                     )}
@@ -314,35 +339,31 @@ export function LeftSidebar({
                   )}
                 </Link>
                 )}
-                {/* Max AI — slotted directly under "Clips" rather
-                    than added to the items array because tapping
-                    it opens a modal (not a route), so it can't
-                    use the Link-based render path the array uses.
-                    Same chrome / spacing as the regular rows so
-                    the user reads it as one of the nav items. */}
-                {item.href === "/clips" && (
+                {/* Max AI — slotted directly under "Live" (per
+                    the curated nav order). Lives outside the
+                    items array because tapping it opens a modal
+                    rather than navigating, so it can't use the
+                    Link-based render path the array uses. Same
+                    chrome / spacing as the regular rows. */}
+                {item.href === "/streams" && (
                   <button
                     type="button"
                     onClick={() => setMaxOpen(true)}
                     aria-label="Open MAX AI"
                     className={cn(
-                      "flex items-center gap-4 px-4 py-2.5 rounded-full text-base transition w-full text-left",
+                      "flex items-center gap-4 px-4 py-2.5 rounded-full text-base transition-all duration-150 ease-out w-full text-left active:scale-[0.98]",
                       maxOpen
                         ? "font-extrabold text-white bg-ink-800/60"
-                        : "text-ink-200 hover:bg-ink-700"
+                        : "text-ink-200 hover:bg-white/[0.08] hover:text-white"
                     )}
                   >
-                    {/* Sigma logo in brand green — same SigmaMark
-                        used in the wallet tile, just colored to
-                        match the green AI accent below. */}
-                    <span
-                      className="relative inline-flex shrink-0 text-green-400"
-                      style={{
-                        filter:
-                          "drop-shadow(0 0 6px rgba(74, 222, 128, 0.55))",
-                      }}
-                    >
-                      <SigmaMark size={22} />
+                    {/* Bot — clean geometric robot-head icon
+                        from lucide. Painted solid brand green,
+                        no drop-shadow glow, so it lives in the
+                        same green-icon family as Sigma Tokens,
+                        DEX, and Predictions above. */}
+                    <span className="relative inline-flex shrink-0 text-green-400">
+                      <Bot size={22} strokeWidth={2} />
                     </span>
                     <span className="flex-1 inline-flex items-baseline gap-1.5 font-extrabold tracking-tight">
                       <span>MAX</span>
@@ -431,10 +452,10 @@ function SettingsExpandable({
     <>
       <div
         className={cn(
-          "flex items-center gap-1 rounded-full text-base transition pr-1",
+          "flex items-center gap-1 rounded-full text-base pr-1 transition-all duration-150 ease-out",
           active
             ? "font-extrabold text-white bg-ink-800/60"
-            : "text-ink-200 hover:bg-ink-700"
+            : "text-ink-200 hover:bg-white/[0.08] hover:text-white"
         )}
       >
         <Link
@@ -451,7 +472,7 @@ function SettingsExpandable({
           aria-label={
             expanded ? "Collapse Settings menu" : "Expand Settings menu"
           }
-          className="shrink-0 h-8 w-8 inline-flex items-center justify-center rounded-full hover:bg-white/10 transition"
+          className="shrink-0 h-8 w-8 inline-flex items-center justify-center rounded-full transition-all duration-150 ease-out hover:bg-white/[0.12] active:scale-95"
         >
           <ChevronDown
             size={16}
@@ -512,10 +533,10 @@ function SettingsSubItem({
     <Link
       href={href}
       className={cn(
-        "flex items-center gap-3 px-3 py-2 rounded-full text-[14px] transition",
+        "flex items-center gap-3 px-3 py-2 rounded-full text-[14px] transition-all duration-150 ease-out active:scale-[0.98]",
         active
           ? "font-extrabold text-white bg-ink-800/60"
-          : "text-ink-300 hover:bg-ink-700 hover:text-white"
+          : "text-ink-300 hover:bg-white/[0.08] hover:text-white"
       )}
     >
       <span className="shrink-0">{icon}</span>

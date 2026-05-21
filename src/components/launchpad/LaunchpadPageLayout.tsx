@@ -29,15 +29,16 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Coins, Flame, Rocket, Search, X } from "lucide-react";
+import { Coins, Flame, LayoutGrid, Rocket, Search, X } from "lucide-react";
 import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext";
+import { useSigma } from "@/lib/solana/useSigma";
 import { cn } from "@/lib/utils";
 import { LaunchCreateModal } from "./LaunchCreateModal";
 import { LaunchCueCard } from "./LaunchCueCard";
 import { SharedLaunchRightRail } from "./SharedLaunchRightRail";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
-export type LaunchpadTab = "fair" | "presale";
+export type LaunchpadTab = "fair" | "presale" | "dashboard";
 
 interface LaunchpadPageLayoutProps {
   fairLaunches: FakeSigmaLaunch[];
@@ -54,7 +55,31 @@ export function LaunchpadPageLayout({
   initialTab = "fair",
 }: LaunchpadPageLayoutProps) {
   const router = useRouter();
+  const sigma = useSigma();
   const [activeTab, setActiveTab] = useState<LaunchpadTab>(initialTab);
+
+  // Dashboard ownership — true when the connected Privy wallet
+  // matches any launch's creatorWallet. The Dashboard tab is
+  // hidden when this is false so non-creator viewers never see
+  // it. Computed against BOTH fair launches and presales since a
+  // creator may have launched in either flow.
+  const ownedLaunches = useMemo(() => {
+    const wallet = sigma.walletAddress;
+    if (!wallet) return [] as FakeSigmaLaunch[];
+    return [...fairLaunches, ...presales].filter(
+      (l) => l.creatorWallet === wallet
+    );
+  }, [sigma.walletAddress, fairLaunches, presales]);
+  const showDashboard = ownedLaunches.length > 0;
+
+  // If the URL points at the dashboard but the viewer isn't a
+  // creator (or signed out), bounce them to the fair tab so they
+  // don't see an empty grid with no toggle to escape.
+  useEffect(() => {
+    if (activeTab === "dashboard" && !showDashboard) {
+      setActiveTab("fair");
+    }
+  }, [activeTab, showDashboard]);
 
   // Selected mint is per-tab so switching tabs doesn't try to pin a
   // mint that doesn't exist in the new tab's data. Map<tab, mint>.
@@ -63,6 +88,7 @@ export function LaunchpadPageLayout({
   >(() => ({
     fair: fairLaunches[0]?.mint ?? null,
     presale: presales[0]?.mint ?? null,
+    dashboard: null,
   }));
   const selectedMint = selectedByTab[activeTab];
 
@@ -87,10 +113,24 @@ export function LaunchpadPageLayout({
 
   // Filter + sort per active tab. Fair launches sort by 24h volume
   // (trending); presales sort by curve-fill % (closest to grad first
-  // — the most active raises bubble up). Search composes on top.
+  // — the most active raises bubble up). Dashboard surfaces the
+  // viewer's own launches in newest-first order. Search composes on
+  // top of any source.
   const visibleLaunches = useMemo(() => {
-    const source = activeTab === "fair" ? fairLaunches : presales;
+    let source: FakeSigmaLaunch[];
+    if (activeTab === "dashboard") {
+      source = ownedLaunches;
+    } else if (activeTab === "fair") {
+      source = fairLaunches;
+    } else {
+      source = presales;
+    }
     const sorted = [...source].sort((a, b) => {
+      if (activeTab === "dashboard") {
+        return (
+          new Date(b.launchedAt).getTime() - new Date(a.launchedAt).getTime()
+        );
+      }
       if (activeTab === "fair") {
         return b.volumeUsd24h - a.volumeUsd24h;
       }
@@ -106,12 +146,15 @@ export function LaunchpadPageLayout({
         l.name.toLowerCase().includes(q) ||
         l.mint.toLowerCase().includes(q)
     );
-  }, [activeTab, fairLaunches, presales, searchQuery]);
+  }, [activeTab, fairLaunches, presales, ownedLaunches, searchQuery]);
 
   const selectedLaunch = useMemo(() => {
+    if (activeTab === "dashboard") {
+      return ownedLaunches.find((l) => l.mint === selectedMint) ?? null;
+    }
     const source = activeTab === "fair" ? fairLaunches : presales;
     return source.find((l) => l.mint === selectedMint) ?? null;
-  }, [activeTab, fairLaunches, presales, selectedMint]);
+  }, [activeTab, fairLaunches, presales, ownedLaunches, selectedMint]);
 
   // Right rail registration — same SharedLaunchRightRail both
   // surfaces used before the consolidation; the context prop just
@@ -143,6 +186,8 @@ export function LaunchpadPageLayout({
         onCreate={() => setCreateModalOpen(true)}
         fairCount={fairLaunches.length}
         presaleCount={presales.length}
+        showDashboard={showDashboard}
+        dashboardCount={ownedLaunches.length}
       />
 
       {/* CUE CARD GRID — fair or presale depending on active tab.
@@ -153,26 +198,34 @@ export function LaunchpadPageLayout({
         {visibleLaunches.length === 0 ? (
           <div className="col-span-2 py-16 text-center text-sm text-ink-400">
             {searchQuery
-              ? `No ${activeTab === "fair" ? "launches" : "presales"} match "${searchQuery}".`
+              ? `No ${activeTab === "fair" ? "launches" : activeTab === "presale" ? "presales" : "owned launches"} match "${searchQuery}".`
               : activeTab === "fair"
                 ? "No launches yet. Be the first to launch one."
-                : "No active presales. Be the first to start one."}
+                : activeTab === "presale"
+                  ? "No active presales. Be the first to start one."
+                  : "You haven't launched any tokens yet."}
           </div>
         ) : (
           visibleLaunches.map((l) => {
             const isSelected = l.mint === selectedMint;
-            const isPresaleCard =
-              l.kind === "max" && l.phase === "presale";
             const handleSelect = () =>
               setSelectedByTab((prev) => ({ ...prev, [activeTab]: l.mint }));
             // Wrapper is a div with role=button (NOT an actual
             // <button>) because LaunchCueCard contains a nested
             // ★ favorite button. <button> can't nest <button>;
             // the role=button + keyboard handlers preserve a11y
-            // without breaking HTML validity. Selection ring
-            // tone follows the kind: blue on presales (tracks
-            // the rest of the presale color story); neutral
-            // white on live tokens.
+            // without breaking HTML validity.
+            //
+            // Selection state = the same `border-white/30 + lift
+            // + soft shadow` chrome the hover state shows, just
+            // made permanent. Previously the selected state used
+            // a thicker tinted border (white/45 or blue/55) AND
+            // the cue card's inner `pinned` halo painted an
+            // additional inset ring on top — the two layered
+            // into an ugly double border. Now we drop the inner
+            // halo (`pinned` no longer passed) and reuse the
+            // hover treatment exactly so a clicked card just
+            // "sticks" to its hover look.
             return (
               <div
                 key={l.mint}
@@ -186,15 +239,13 @@ export function LaunchpadPageLayout({
                   }
                 }}
                 className={cn(
-                  "w-full block rounded-2xl overflow-hidden transition-all duration-200 h-[280px] active:scale-[0.99] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-green-400/70",
+                  "w-full block rounded-2xl overflow-hidden transition-all duration-200 h-[280px] active:scale-[0.99] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-green-400/70 border",
                   isSelected
-                    ? isPresaleCard
-                      ? "border border-blue-400/55 -translate-y-0.5 shadow-[0_8px_28px_-10px_rgba(59,130,246,0.35)]"
-                      : "border border-white/45 -translate-y-0.5 shadow-[0_8px_28px_-10px_rgba(255,255,255,0.22)]"
-                    : "border border-white/10 hover:border-white/30 hover:-translate-y-0.5 hover:shadow-[0_8px_24px_-12px_rgba(255,255,255,0.18)]"
+                    ? "border-white/30 -translate-y-0.5 shadow-[0_8px_24px_-12px_rgba(255,255,255,0.18)]"
+                    : "border-white/10 hover:border-white/30 hover:-translate-y-0.5 hover:shadow-[0_8px_24px_-12px_rgba(255,255,255,0.18)]"
                 )}
               >
-                <LaunchCueCard launch={l} pinned={isSelected} compact />
+                <LaunchCueCard launch={l} compact />
               </div>
             );
           })
@@ -231,6 +282,8 @@ function PageChrome({
   onCreate,
   fairCount,
   presaleCount,
+  showDashboard,
+  dashboardCount,
 }: {
   activeTab: LaunchpadTab;
   onTabChange: (next: LaunchpadTab) => void;
@@ -239,6 +292,13 @@ function PageChrome({
   onCreate: () => void;
   fairCount: number;
   presaleCount: number;
+  /** True when the connected Privy wallet is the creator of at
+   *  least one token in the feed. The Dashboard tab only renders
+   *  when this is true. */
+  showDashboard: boolean;
+  /** Count of owned launches displayed inside the Dashboard tab
+   *  chip. Only meaningful when `showDashboard` is true. */
+  dashboardCount: number;
 }) {
   const isPresale = activeTab === "presale";
   return (
@@ -246,7 +306,7 @@ function PageChrome({
       <div className="flex items-center justify-between mb-2 gap-2">
         <div className="min-w-0">
           <h1 className="text-[15px] font-extrabold text-white tracking-tight">
-            Sigma Launchpad
+            Create Token
           </h1>
           <p className="text-[10px] text-ink-400 leading-tight">
             {isPresale
@@ -349,6 +409,23 @@ function PageChrome({
           tone="blue"
           onClick={() => onTabChange("presale")}
         />
+        {/* Dashboard — only renders when the viewer is the
+            creator of at least one launch in the feed. Surfaces
+            their own tokens so they can manage what they've
+            shipped. Amber tone so it reads as a distinct
+            personal-space affordance vs the green/blue product
+            tabs. */}
+        {showDashboard && (
+          <ToggleOption
+            id="dashboard"
+            label="Dashboard"
+            icon={<LayoutGrid size={13} />}
+            count={dashboardCount}
+            active={activeTab === "dashboard"}
+            tone="amber"
+            onClick={() => onTabChange("dashboard")}
+          />
+        )}
       </div>
     </div>
   );
@@ -368,19 +445,33 @@ function ToggleOption({
   count: number;
   active: boolean;
   /** Tone of the active state. Live = sigma-green; Presale =
-   *  blue. Drives BG, border, box-shadow halo, and text-shadow
-   *  glow so each active option mirrors the Create button's
-   *  accent treatment exactly. */
-  tone: "green" | "blue";
+   *  blue; Dashboard = amber (personal-space affordance,
+   *  distinct from the green/blue product tabs). Drives BG,
+   *  border, box-shadow halo, and text-shadow glow so each
+   *  active option mirrors its product's accent treatment. */
+  tone: "green" | "blue" | "amber";
   onClick: () => void;
 }) {
-  // Active state mirrors the Create button chrome: tinted bg
-  // (X-500/20) + bright tone border (X-400/70) + accent glow
-  // (box-shadow + inset 1px ring + text-shadow). Inactive
-  // options stay subtle ink-300 with a hover bump so the active
-  // option is unambiguously the primary affordance. The count
-  // chip embedded inside the option tints to match the active
-  // tone (or stays muted ink-800 on inactive).
+  // Tone → tailwind class + rgba tuple lookup, kept inline so
+  // the active-state chrome stays a single declarative block.
+  const toneActiveBg =
+    tone === "blue"
+      ? "bg-blue-500/20 border-blue-400/70 text-blue-100"
+      : tone === "amber"
+        ? "bg-amber-500/20 border-amber-400/70 text-amber-100"
+        : "bg-green-500/20 border-green-400/70 text-green-100";
+  const toneRgba =
+    tone === "blue"
+      ? "59,130,246"
+      : tone === "amber"
+        ? "251,191,36"
+        : "74,222,128";
+  const toneCountBg =
+    tone === "blue"
+      ? "bg-blue-500/30 text-blue-100"
+      : tone === "amber"
+        ? "bg-amber-500/30 text-amber-100"
+        : "bg-green-500/30 text-green-100";
   return (
     <button
       type="button"
@@ -390,22 +481,14 @@ function ToggleOption({
       className={cn(
         "px-3 h-8 rounded-full text-[11px] uppercase font-extrabold tracking-wider transition-all duration-150 inline-flex items-center gap-1.5 border",
         active
-          ? tone === "blue"
-            ? "bg-blue-500/20 border-blue-400/70 text-blue-100"
-            : "bg-green-500/20 border-green-400/70 text-green-100"
+          ? toneActiveBg
           : "border-transparent text-ink-300 hover:text-white hover:bg-white/[0.04]"
       )}
       style={
         active
           ? {
-              boxShadow:
-                tone === "blue"
-                  ? "0 0 14px -4px rgba(59,130,246,0.55), inset 0 0 0 1px rgba(59,130,246,0.15)"
-                  : "0 0 14px -4px rgba(74,222,128,0.55), inset 0 0 0 1px rgba(74,222,128,0.15)",
-              textShadow:
-                tone === "blue"
-                  ? "0 0 6px rgba(59,130,246,0.55)"
-                  : "0 0 6px rgba(74,222,128,0.55)",
+              boxShadow: `0 0 14px -4px rgba(${toneRgba},0.55), inset 0 0 0 1px rgba(${toneRgba},0.15)`,
+              textShadow: `0 0 6px rgba(${toneRgba},0.55)`,
             }
           : undefined
       }
@@ -415,11 +498,7 @@ function ToggleOption({
       <span
         className={cn(
           "px-1.5 py-0.5 rounded text-[9px] font-extrabold tabular-nums",
-          active
-            ? tone === "blue"
-              ? "bg-blue-500/30 text-blue-100"
-              : "bg-green-500/30 text-green-100"
-            : "bg-ink-800 text-ink-400"
+          active ? toneCountBg : "bg-ink-800 text-ink-400"
         )}
       >
         {count}

@@ -28,14 +28,14 @@ import { cn } from "@/lib/utils";
 const TIMEFRAMES = ["1H", "6H", "1D", "1W", "1M", "ALL"] as const;
 type Timeframe = (typeof TIMEFRAMES)[number];
 
-// Polymarket-style 6-color palette — matches CARD_LINE_COLORS in
-// LivePredictionCard so the right-rail chart and the cue card mini
-// chart speak the same color language. Slice 4D dropped the prior
-// emerald-YES / red-NO pair (the "Christmas" combo) for blue-YES /
-// orange-NO, which feels more professional + on-brand with the
-// dark Sigma chrome.
+// 6-color palette — matches CARD_LINE_COLORS in LivePredictionCard
+// so the right-rail chart and the cue card mini chart speak the
+// same color language. Primary is now Sigma green to stay on-brand
+// with Diamond Rewards + the Geopolitics map; secondary stays
+// orange so binary YES/NO read at-a-glance without the warm-cool
+// pair fighting on saturation.
 const OUTCOME_COLORS = [
-  "#60a5fa", // blue-400   — binary YES, multi #1
+  "#4ade80", // green-400  — binary YES, multi #1
   "#fb923c", // orange-400 — binary NO,  multi #2
   "#a78bfa", // violet-400
   "#2dd4bf", // teal-400
@@ -359,7 +359,7 @@ function ChartCanvas({
           const stake = Number(m.stakeUsdc);
           const stakeLabel =
             stake >= 1000 ? `+$${(stake / 1000).toFixed(1)}K` : `+$${stake.toFixed(0)}`;
-          const sideColor = m.side === "YES" ? "#60a5fa" : "#fb923c";
+          const sideColor = m.side === "YES" ? "#4ade80" : "#fb923c";
           // First-letter monogram for the avatar disc. We deliberately
           // skip rendering the real avatarUrl image here because SVG
           // clip-circle on a raster image at 9px is fiddly cross-

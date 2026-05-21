@@ -75,6 +75,16 @@ export interface FakeSigmaLaunch {
     telegram?: string;
     website?: string;
   };
+  /** True when the token currently has an active Sigma live space
+   *  attached (the creator is broadcasting to holders right now).
+   *  Drives the red LIVE pill in the cue card's top-left. */
+  isLive?: boolean;
+  /** Solana wallet address of the token creator. Used by the
+   *  Dashboard tab to gate visibility on "is the connected wallet
+   *  the creator of any tokens in the feed?" Optional — most fake
+   *  rows leave this undefined; a handful set it to a known test
+   *  address so the Dashboard tab surfaces during design review. */
+  creatorWallet?: string;
 }
 
 /** Deterministic random walk seeded by string — used to generate the
@@ -100,7 +110,12 @@ export const FAKE_SIGMA_LAUNCHES: FakeSigmaLaunch[] = [
     ticker: "GOAT",
     name: "Goatseus Maximus",
     emoji: "🐐",
-    imageUrl: null,
+    // Selfie-style portrait — reads as a streamer broadcasting
+    // a live community AMA. Cropped center on faces so the
+    // image at opacity-25 over the cue card reads as a real
+    // phone-cam thumbnail when overlaid on the dark frame.
+    imageUrl:
+      "https://images.unsplash.com/photo-1607746882042-944635dfe10e?w=600&h=600&fit=crop&crop=faces&auto=format&q=80",
     tagline: "The terminal of truths returns. AI-driven, community-led.",
     creator: "truthseeker",
     kind: "fair",
@@ -120,13 +135,20 @@ export const FAKE_SIGMA_LAUNCHES: FakeSigmaLaunch[] = [
       telegram: "https://t.me/goatseus",
       website: "https://goat.sigma.fun",
     },
+    isLive: true,
+    creatorWallet: "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
   },
   {
     mint: "wif3kJgKvqLU7yQ6Vj1VgABHaXYwhfDqNkjUq8sigma",
     ticker: "WIF",
     name: "dogwifhat",
     emoji: "🐶",
-    imageUrl: null,
+    // Portrait image so the WIF cue card has a real artwork
+    // backdrop (the emoji-only fallback was reading too plain
+    // next to the live tokens). At opacity-25 the photo grounds
+    // the card without competing with the financial readout.
+    imageUrl:
+      "https://images.unsplash.com/photo-1517841905240-472988babdf9?w=600&h=600&fit=crop&crop=faces&auto=format&q=80",
     tagline: "Pink hat. No leash. Bonded forever.",
     creator: "wifgang",
     kind: "fair",
@@ -151,7 +173,11 @@ export const FAKE_SIGMA_LAUNCHES: FakeSigmaLaunch[] = [
     ticker: "BONK",
     name: "Bonk",
     emoji: "🐕",
-    imageUrl: null,
+    // Selfie-style portrait — looks like the BONK community
+    // lead broadcasting from their phone. Reads as a live
+    // stream thumbnail at opacity-25 on the cue card.
+    imageUrl:
+      "https://images.unsplash.com/photo-1488161628813-04466f872be2?w=600&h=600&fit=crop&crop=faces&auto=format&q=80",
     tagline: "The first Solana dog. Still bonking, still community.",
     creator: "bonkdao",
     kind: "fair",
@@ -170,6 +196,7 @@ export const FAKE_SIGMA_LAUNCHES: FakeSigmaLaunch[] = [
       twitter: "https://twitter.com/bonk_inu",
       website: "https://bonkcoin.com",
     },
+    isLive: true,
   },
   {
     mint: "FwOg7Q8KGNFsT2PXjwMmKR5jL3VqHbpJaXkY1Apsigma",
@@ -223,7 +250,11 @@ export const FAKE_SIGMA_LAUNCHES: FakeSigmaLaunch[] = [
     ticker: "MICHI",
     name: "michi",
     emoji: "😼",
-    imageUrl: null,
+    // Portrait — gives the MICHI card visual texture (cat
+    // tokens look better with an actual photo backdrop than
+    // an emoji-on-radial wash).
+    imageUrl:
+      "https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=600&h=600&fit=crop&crop=faces&auto=format&q=80",
     tagline: "Just a cat. Just on chain. Just vibing.",
     creator: "michicat",
     kind: "fair",
@@ -239,6 +270,7 @@ export const FAKE_SIGMA_LAUNCHES: FakeSigmaLaunch[] = [
     chartSeries: seededWalk("MICHI", 48, -0.2),
     launchedAt: "2026-05-11T11:00:00Z",
     socials: { twitter: "https://twitter.com/michicoin" },
+    creatorWallet: "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
   },
   // ── Sigma Presales (kind === "max" on the wire) ──────────────
   {
@@ -270,7 +302,12 @@ export const FAKE_SIGMA_LAUNCHES: FakeSigmaLaunch[] = [
     ticker: "NEBL",
     name: "Nebula Networks",
     emoji: "🌌",
-    imageUrl: null,
+    // Selfie-style portrait — reads as the Nebula founder
+    // doing a live AMA from their phone the night before the
+    // presale wraps. Image appears at opacity-25 over the
+    // cue card's dark frame.
+    imageUrl:
+      "https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=600&h=600&fit=crop&crop=faces&auto=format&q=80",
     tagline: "Privacy-preserving compute. Pre-launch raise live now.",
     creator: "nebulaorg",
     kind: "max",
@@ -285,6 +322,8 @@ export const FAKE_SIGMA_LAUNCHES: FakeSigmaLaunch[] = [
     chartSeries: [],
     launchedAt: "2026-05-18T15:00:00Z",
     socials: { twitter: "https://twitter.com/nebulanw" },
+    isLive: true,
+    creatorWallet: "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
   },
   {
     mint: "MaXxPyRiTe9w8oVAcA1aT5RnNZ7zhMHb1xJunkapsigma",
