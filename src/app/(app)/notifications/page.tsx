@@ -4,7 +4,7 @@
 // read on render so the badge resets when you visit. Client hydration is
 // minimal — the rows themselves are static <Link>s.
 import Link from "next/link";
-import { Bell, Heart, Repeat2, Quote, MessageCircle, AtSign, Radio, UserPlus } from "lucide-react";
+import { Bell, Heart, Repeat2, Quote, MessageCircle, AtSign, Radio, UserPlus, Megaphone } from "lucide-react";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { Avatar } from "@/components/ui/Avatar";
@@ -38,6 +38,9 @@ export default async function NotificationsPage() {
           status: true,
           scheduledFor: true,
         },
+      },
+      callout: {
+        select: { id: true, subjectKind: true, subjectName: true },
       },
     },
   });
@@ -74,6 +77,7 @@ export default async function NotificationsPage() {
                 actor: n.actor,
                 post: n.post,
                 stream: n.stream,
+                callout: n.callout,
               }}
             />
           ))}
@@ -101,6 +105,11 @@ interface NotificationRowProps {
       title: string;
       status: string;
       scheduledFor: Date | null;
+    } | null;
+    callout: {
+      id: string;
+      subjectKind: "TOKEN" | "MARKET";
+      subjectName: string | null;
     } | null;
   };
 }
@@ -142,6 +151,11 @@ function NotificationRow({ n }: NotificationRowProps) {
         {n.stream && (
           <div className="text-xs text-ink-400 truncate mt-0.5">
             {n.stream.title}
+          </div>
+        )}
+        {n.callout?.subjectName && (
+          <div className="text-xs text-ink-400 truncate mt-0.5">
+            {n.callout.subjectName}
           </div>
         )}
         <div className="text-[11px] text-ink-500 mt-0.5">{ago}</div>
@@ -216,6 +230,15 @@ function decorate(n: NotificationRowProps["n"]) {
         color: "text-white",
         summary: "started following you.",
         href: `/profile/${n.actor.username}`,
+      };
+    case "CALLOUT":
+      return {
+        Icon: Megaphone,
+        color: "text-green-400",
+        summary: n.callout?.subjectName
+          ? `just called ${n.callout.subjectName}.`
+          : "just made a call.",
+        href: n.callout?.subjectKind === "MARKET" ? "/prediction-markets" : "/launchpad",
       };
     case "SUBSCRIPTION_RENEWAL_DUE":
       return {

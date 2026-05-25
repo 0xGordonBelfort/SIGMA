@@ -1,5 +1,6 @@
 import { headers } from "next/headers";
 import { AppShell } from "@/components/nav/AppShell";
+import { CalloutRewardToaster } from "@/components/launchpad/CalloutRewardToaster";
 import { getCurrentUser } from "@/lib/auth";
 import { isAdminUser, getFounderUser } from "@/lib/admin";
 import { getBadgesForUser } from "@/lib/badges";
@@ -157,6 +158,9 @@ export default async function AppLayout({
       showFollowFounderPrompt={showFollowFounderPrompt}
     >
       {children}
+      {/* App-wide listener for "your call is climbing" Diamond-Point
+          toasts (resolver cron broadcasts on callouts:<userId>). */}
+      <CalloutRewardToaster userId={user.id} />
     </AppShell>
   );
 }

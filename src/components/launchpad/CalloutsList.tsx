@@ -1,0 +1,166 @@
+"use client";
+
+// CalloutsList — scrollable list of "calls" (callouts) on a token:
+// users who publicly called it, the market cap they called it at,
+// and the multiplier it's done since. Used in two places:
+//   • the non-live Trading View data dropdown ("Callouts")
+//   • the right-column bubble's "Calls" tab
+//
+// Each row carries a repost icon so the user can repost / quote-post
+// that specific caller. Mock data is deterministic per mint.
+
+import { useMemo } from "react";
+import { cn } from "@/lib/utils";
+import { pravatarFor } from "@/components/prediction-markets/MarketChatNewsPanel";
+import { RepostEntryMenu } from "./RepostEntryMenu";
+import type { FakeSigmaLaunch } from "./fakeLaunches";
+
+interface MockCallout {
+  id: string;
+  username: string;
+  /** Market cap (USD) the caller called the token at. */
+  calledAtMc: number;
+  /** Multiplier since the call (currentMc / calledAtMc). */
+  multiple: number;
+  ageSec: number;
+}
+
+export function CalloutsList({ launch }: { launch: FakeSigmaLaunch }) {
+  const callouts = useMemo(
+    () => generateMockCallouts(launch.mint, 18, launch.marketCapUsd),
+    [launch.mint, launch.marketCapUsd]
+  );
+
+  return (
+    <div className="h-full overflow-y-auto">
+      <div className="flex flex-col gap-2 px-3 py-3">
+        {callouts.map((c) => {
+          const handle = `@${c.username}`;
+          const up = c.multiple >= 1;
+          return (
+            <div
+              key={c.id}
+              className="rounded-xl border border-ink-800/70 bg-white/[0.02] hover:bg-white/[0.05] hover:border-ink-700 transition-colors px-3.5 py-3"
+            >
+              <div className="flex items-center gap-3">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={pravatarFor(c.username, 72)}
+                  alt=""
+                  aria-hidden
+                  className="shrink-0 rounded-md object-cover bg-ink-900"
+                  style={{ width: 36, height: 36 }}
+                />
+                <div className="min-w-0 flex-1 flex flex-col leading-tight">
+                  <span className="text-[13px] font-extrabold text-white truncate">
+                    {handle}
+                  </span>
+                  <span className="text-[10px] text-ink-500 tabular-nums truncate mt-1">
+                    Called at ${formatCompact(c.calledAtMc)} MC ·{" "}
+                    {formatCalloutAge(c.ageSec)}
+                  </span>
+                </div>
+                {/* Multiplier badge — the headline number people scan. */}
+                <span
+                  className={cn(
+                    "shrink-0 text-[13px] font-extrabold tabular-nums px-2 py-0.5 rounded-md border",
+                    up
+                      ? "text-green-300 border-green-500/40 bg-green-500/10"
+                      : "text-rose-300 border-rose-500/40 bg-rose-500/10"
+                  )}
+                  style={{
+                    textShadow: up
+                      ? "0 0 6px rgba(74,222,128,0.45)"
+                      : "0 0 6px rgba(251,113,133,0.45)",
+                  }}
+                >
+                  {c.multiple.toFixed(c.multiple >= 10 ? 0 : 1)}×
+                </span>
+                <RepostEntryMenu
+                  label={handle}
+                  onRepost={() => {}}
+                  onQuote={() => {}}
+                />
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      <div className="px-3 py-2 text-center text-[9px] uppercase font-extrabold tracking-[0.12em] text-ink-600">
+        {callouts.length} calls · ${launch.ticker}
+      </div>
+    </div>
+  );
+}
+
+/* ── Mock data generator ────────────────────────────────────── */
+
+const CALLER_NAMES = [
+  "alphahunter",
+  "degenmike",
+  "moonfarmer",
+  "satoshiska",
+  "chartwizard",
+  "gigabrain",
+  "earlybird",
+  "solsniper",
+  "tapeworm",
+  "frogfather",
+  "vibesonly",
+  "exitliquidity",
+  "pumpdetector",
+  "ngmi_andy",
+  "wagmiqueen",
+];
+
+function generateMockCallouts(
+  mint: string,
+  count: number,
+  marketCapUsd: number
+): MockCallout[] {
+  let seed = 0;
+  for (let i = 0; i < mint.length; i++) {
+    seed = (seed * 31 + mint.charCodeAt(i) + 7) | 0;
+  }
+  if (seed === 0) seed = 0xbeef;
+  function next(): number {
+    seed = (Math.imul(seed, 1664525) + 1013904223) | 0;
+    return ((seed >>> 0) % 1_000_000) / 1_000_000;
+  }
+  let age = 0;
+  return Array.from({ length: count }, (_, i) => {
+    age += 120 + Math.floor(next() * 5400);
+    // Earlier calls (lower index here = more recent) tend to be at a
+    // higher MC; deeper calls were made cheaper → bigger multiples.
+    const depth = (i + 1) / count;
+    const calledAtMc = Math.max(
+      5_000,
+      marketCapUsd * (0.05 + (1 - depth) * 0.85) * (0.6 + next() * 0.8)
+    );
+    const multiple = Math.max(0.4, marketCapUsd / calledAtMc);
+    return {
+      id: `${mint}-call-${i}`,
+      username: CALLER_NAMES[Math.floor(next() * CALLER_NAMES.length)],
+      calledAtMc,
+      multiple,
+      ageSec: age,
+    };
+  });
+}
+
+function formatCalloutAge(sec: number): string {
+  if (sec < 60) return `${sec}s ago`;
+  const m = Math.floor(sec / 60);
+  if (m < 60) return `${m}m ago`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h ago`;
+  return `${Math.floor(h / 24)}d ago`;
+}
+
+function formatCompact(n: number): string {
+  if (!Number.isFinite(n)) return "—";
+  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1)}B`;
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
+  return n.toFixed(0);
+}

@@ -34,14 +34,25 @@ import {
   Copy,
   Heart,
   Link as LinkIcon,
+  Megaphone,
   MessageCircle,
   MoreHorizontal,
   Quote,
   Repeat2,
   Send,
 } from "lucide-react";
+import { createPortal } from "react-dom";
 import { createClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/utils";
+import {
+  CALLOUT_BASE_REWARD,
+  CALLOUT_COOLDOWN_MS,
+  formatCalloutCooldown,
+} from "@/lib/launchpad/callouts";
+import {
+  setCalloutCooldown,
+  useCalloutCooldownRemaining,
+} from "@/lib/launchpad/useCalloutCooldown";
 import type { LivePredictionCardData } from "./LivePredictionCard";
 import { MarketQuoteComposer } from "./MarketQuoteComposer";
 
@@ -78,12 +89,18 @@ export interface MarketEngagementRowProps {
    *  input, etc. If omitted, the REPLY engagement event still
    *  records but no UI side-effect fires. */
   onReply?: () => void;
+  /** Suppress the Reply (comment) icon entirely. Used on surfaces
+   *  where a compose input sits directly above the row (e.g. the
+   *  Sigma-tokens right column) — the redundant comment button
+   *  there reads as duplicate affordance. */
+  hideReply?: boolean;
 }
 
 export function MarketEngagementRow({
   market,
   variant = "default",
   onReply,
+  hideReply = false,
 }: MarketEngagementRowProps) {
   // Seed counts from the bundled market payload so cold render
   // has data immediately. GET /engagement hydrates active toggle
@@ -104,6 +121,21 @@ export function MarketEngagementRow({
   const [shareMenuOpen, setShareMenuOpen] = useState(false);
   const repostBtnRef = useRef<HTMLDivElement>(null);
   const shareBtnRef = useRef<HTMLDivElement>(null);
+  // 📣 Call feedback toast — { tone, text }. Auto-dismisses.
+  const [callNotice, setCallNotice] = useState<{
+    tone: "ok" | "cooldown";
+    text: string;
+  } | null>(null);
+  const [portalReady, setPortalReady] = useState(false);
+  const [calling, setCalling] = useState(false);
+  // Shared 6h cooldown countdown (global per user across all buttons).
+  const cooldownRemaining = useCalloutCooldownRemaining();
+  useEffect(() => setPortalReady(true), []);
+  useEffect(() => {
+    if (!callNotice) return;
+    const t = window.setTimeout(() => setCallNotice(null), 3800);
+    return () => window.clearTimeout(t);
+  }, [callNotice]);
 
   // Hydrate user-specific active state on mount. Counts come back
   // too — if they drifted from the bundled payload, server wins.
@@ -288,6 +320,65 @@ export function MarketEngagementRow({
     stop(e);
     postEngagement("BOOKMARK");
   }
+  async function handleCall(e: React.MouseEvent) {
+    stop(e);
+    if (calling) return;
+    setCalling(true);
+    try {
+      // Token cue cards adapt launches into this market shape with a
+      // `t-` slug prefix (see launchToPredictionShape); everything
+      // else is a real prediction market.
+      const subjectKind = market.slug?.startsWith("t-") ? "TOKEN" : "MARKET";
+      const res = await fetch("/api/callouts", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          subjectKind,
+          subjectId: market.id,
+          subjectName: market.question,
+        }),
+      });
+      if (res.status === 429) {
+        // Server-enforced 6h cooldown.
+        const data = (await res.json().catch(() => ({}))) as {
+          remainingMs?: number;
+        };
+        const remaining = data.remainingMs ?? CALLOUT_COOLDOWN_MS;
+        setCalloutCooldown(remaining);
+        setCallNotice({
+          tone: "cooldown",
+          text: `On cooldown — you can call again in ${formatCalloutCooldown(
+            remaining
+          )}.`,
+        });
+        return;
+      }
+      if (!res.ok) {
+        setCallNotice({
+          tone: "cooldown",
+          text: "Couldn't record your call — try again.",
+        });
+        return;
+      }
+      const data = (await res.json().catch(() => ({}))) as { reward?: number };
+      const reward = typeof data.reward === "number" ? data.reward : CALLOUT_BASE_REWARD;
+      // Start the shared 6h countdown so every Call button greys out.
+      setCalloutCooldown(CALLOUT_COOLDOWN_MS);
+      setCallNotice({
+        tone: "ok",
+        text: `📣 Called! +${reward} Diamond Points — now climb, baby, climb 🚀`,
+      });
+      // Multiplier bonuses (+100/×1 to 10×, +200/×1 beyond) accrue
+      // server-side via the resolver cron as the token climbs.
+    } catch {
+      setCallNotice({
+        tone: "cooldown",
+        text: "Network error — try again.",
+      });
+    } finally {
+      setCalling(false);
+    }
+  }
   function buildShareUrl() {
     return typeof window !== "undefined"
       ? `${window.location.origin}/prediction-markets#${market.slug}`
@@ -361,16 +452,21 @@ export function MarketEngagementRow({
           compact={compact}
         />
 
-        {/* Reply */}
-        <EngagementButton
-          icon={<MessageCircle size={iconSize} strokeWidth={2} />}
-          count={counts.replyCount}
-          active={false}
-          activeClass="text-blue-300"
-          label="Reply"
-          onClick={handleReply}
-          compact={compact}
-        />
+        {/* Reply — suppressed via `hideReply` on surfaces where a
+            compose input sits directly above the row (Sigma
+            tokens). Removing it lets the remaining 4 icons spread
+            evenly via the parent's justify-between. */}
+        {!hideReply && (
+          <EngagementButton
+            icon={<MessageCircle size={iconSize} strokeWidth={2} />}
+            count={counts.replyCount}
+            active={false}
+            activeClass="text-blue-300"
+            label="Reply"
+            onClick={handleReply}
+            compact={compact}
+          />
+        )}
 
         {/* Repost — chevron-down menu with Repost + Quote post */}
         <div ref={repostBtnRef} className="relative">
@@ -425,43 +521,58 @@ export function MarketEngagementRow({
           )}
         </div>
 
-        {/* Bookmark */}
-        <EngagementButton
-          icon={
-            <Bookmark
-              size={iconSize}
-              className={
-                activeKinds.has("BOOKMARK")
-                  ? "fill-amber-400 text-amber-400"
-                  : ""
-              }
-              strokeWidth={2}
-            />
-          }
-          count={counts.bookmarkCount}
-          active={activeKinds.has("BOOKMARK")}
-          activeClass="text-amber-300"
-          label={
-            activeKinds.has("BOOKMARK") ? "Remove bookmark" : "Bookmark"
-          }
-          onClick={handleBookmark}
-          compact={compact}
-        />
+        {/* Call — 📣 megaphone. On cooldown the button greys out and
+            shows the time remaining; otherwise it fires a call. The
+            6h cooldown is global per user (shared across every Call
+            button on screen). */}
+        {cooldownRemaining > 0 ? (
+          <button
+            type="button"
+            disabled
+            aria-label={`On cooldown — call again in ${formatCalloutCooldown(
+              cooldownRemaining
+            )}`}
+            title={`On cooldown — call again in ${formatCalloutCooldown(
+              cooldownRemaining
+            )}`}
+            className={cn(
+              "inline-flex items-center text-ink-600 cursor-not-allowed",
+              compact ? "gap-1" : "gap-1.5"
+            )}
+          >
+            <Megaphone size={iconSize + 1} strokeWidth={2} />
+            <span
+              className={cn(
+                "font-bold tabular-nums",
+                compact ? "text-[10px]" : "text-[11px]"
+              )}
+            >
+              {formatCalloutCooldown(cooldownRemaining)}
+            </span>
+          </button>
+        ) : (
+          <EngagementButton
+            icon={<Megaphone size={iconSize + 1} strokeWidth={2} />}
+            count={0}
+            active={false}
+            activeClass="text-green-300"
+            label="Call"
+            onClick={handleCall}
+            compact={compact}
+          />
+        )}
 
-        {/* Share — 3-dot menu matching the timeline post pattern.
-            Click opens Share / Copy link / Send via DM. Each
-            picks a different distribution path but ALL three
-            record a SHARE engagement so the count + diamond
-            rewards bump uniformly. Prediction markets can't be
-            deleted or edited by viewers, so the menu stays
-            focused on outbound distribution actions only. */}
+        {/* 3-dot menu — Bookmark (moved here from the row) +
+            outbound distribution actions (Share / Copy link / Send
+            via DM). Each share action records a SHARE engagement so
+            the count + diamond rewards bump uniformly. */}
         <div ref={shareBtnRef} className="relative">
           <EngagementButton
             icon={<MoreHorizontal size={iconSize + 2} strokeWidth={2} />}
             count={counts.shareCount}
             active={false}
             activeClass="text-blue-300"
-            label="Share menu"
+            label="More options"
             onClick={(e) => {
               stop(e);
               setShareMenuOpen((v) => !v);
@@ -471,9 +582,31 @@ export function MarketEngagementRow({
           {shareMenuOpen && (
             <div
               role="menu"
-              aria-label="Share options"
+              aria-label="More options"
               className="absolute z-50 bottom-full right-0 mb-1.5 w-48 rounded-2xl border border-ink-600 bg-black shadow-2xl py-1 animate-sigma-fade-in"
             >
+              {/* Bookmark — moved here from the row (the row's 4th
+                  slot is now the Call button). Toggles the bookmark
+                  engagement just like the old inline button did. */}
+              <button
+                type="button"
+                role="menuitem"
+                onClick={(e) => {
+                  setShareMenuOpen(false);
+                  handleBookmark(e);
+                }}
+                className="w-full text-left px-3 py-2 text-sm text-white hover:bg-ink-800 inline-flex items-center gap-2"
+              >
+                <Bookmark
+                  size={14}
+                  className={
+                    activeKinds.has("BOOKMARK")
+                      ? "fill-amber-400 text-amber-400"
+                      : ""
+                  }
+                />
+                {activeKinds.has("BOOKMARK") ? "Remove bookmark" : "Bookmark"}
+              </button>
               <button
                 type="button"
                 role="menuitem"
@@ -521,6 +654,31 @@ export function MarketEngagementRow({
         market={market}
         onSubmit={handleQuoteSubmit}
       />
+
+      {/* 📣 Call feedback toast — bottom-center, above the modal
+          (z-[260]). Confirms the award or surfaces the cooldown. */}
+      {portalReady &&
+        callNotice &&
+        createPortal(
+          <div
+            className="fixed inset-x-0 bottom-6 z-[260] flex justify-center px-4 pointer-events-none"
+            role="status"
+            aria-live="polite"
+          >
+            <div
+              className={cn(
+                "pointer-events-auto max-w-sm rounded-2xl border px-4 py-2.5 text-[13px] font-bold text-center backdrop-blur",
+                callNotice.tone === "ok"
+                  ? "border-green-400/50 bg-black/90 text-green-200"
+                  : "border-amber-400/50 bg-black/90 text-amber-200"
+              )}
+              style={{ boxShadow: "0 12px 40px rgba(0,0,0,0.6)" }}
+            >
+              {callNotice.text}
+            </div>
+          </div>,
+          document.body
+        )}
     </>
   );
 }

@@ -166,6 +166,12 @@ model User {
   launchesCreated     TokenLaunch[]  @relation("LaunchesCreated")
   claimedGrindedMints GrindedMint[]  @relation("ClaimedGrindedMints")
 
+  // 📣 Callouts — calls this user made + the Diamond-Point rewards
+  // they earned (base + multiplier bonuses). See Callout +
+  // CalloutReward models at the bottom of the schema.
+  callouts       Callout[]       @relation("UserCallouts")
+  calloutRewards CalloutReward[] @relation("UserCalloutRewards")
+
   @@index([username])
   @@index([walletAddress])
 }
@@ -799,6 +805,8 @@ enum NotificationType {
   FOLLOW_LIVE
   REMINDER_POST
   NEW_FOLLOWER
+  // Fan-out to a caller's followers when they 📣 call a token/market.
+  CALLOUT
   // Sent when a USDC subscription charge fails — opens the grace-period
   // window. The recipient is the subscriber; actor is the system (we
   // reuse the recipient's own id since notifications require a non-null
@@ -818,13 +826,17 @@ model Notification {
   type        NotificationType
   postId      String?
   streamId    String?
+  // Set for CALLOUT notifications — links to the call so the feed can
+  // render "<actor> just called <subjectName>".
+  calloutId   String?
   read        Boolean          @default(false)
   createdAt   DateTime         @default(now())
 
-  recipient User    @relation("NotificationRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
-  actor     User    @relation("NotificationActor", fields: [actorId], references: [id], onDelete: Cascade)
-  post      Post?   @relation(fields: [postId], references: [id], onDelete: Cascade)
-  stream    Stream? @relation(fields: [streamId], references: [id], onDelete: Cascade)
+  recipient User     @relation("NotificationRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
+  actor     User     @relation("NotificationActor", fields: [actorId], references: [id], onDelete: Cascade)
+  post      Post?    @relation(fields: [postId], references: [id], onDelete: Cascade)
+  stream    Stream?  @relation(fields: [streamId], references: [id], onDelete: Cascade)
+  callout   Callout? @relation(fields: [calloutId], references: [id], onDelete: Cascade)
 
   @@index([recipientId, createdAt])
   @@index([recipientId, read])
@@ -1670,4 +1682,76 @@ model TokenTrade {
 enum TradeSide {
   BUY
   SELL
+}
+
+// ──────────────────────────────────────────────────────────
+// CALLOUTS — the 📣 Call feature
+// ──────────────────────────────────────────────────────────
+// A user "calls" a token (or prediction market). They earn a base
+// 100 Diamond Points immediately, then additional points as the
+// subject climbs to higher multiples of the market cap it was called
+// at (+100 per 1× up to 10×, +200 per 1× beyond). Each award is a
+// CalloutReward row; computePointsForUser sums them (same ledger
+// pattern as PointGift). A 6-hour cooldown between calls is enforced
+// server-side off the user's most recent Callout.createdAt.
+
+enum CalloutSubjectKind {
+  TOKEN
+  MARKET
+}
+
+enum CalloutStatus {
+  OPEN // still tracking multiples
+  RESOLVED // tracking window closed
+}
+
+model Callout {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation("UserCallouts", fields: [userId], references: [id], onDelete: Cascade)
+
+  // What was called — a token (subjectId = mint) or a prediction
+  // market (subjectId = market id). subjectName is a denormalized
+  // display label captured at call time.
+  subjectKind CalloutSubjectKind
+  subjectId   String
+  subjectName String?
+
+  // Market cap (USD) at call time — the 1× baseline for the multiple.
+  calledAtMarketCapUsd Float @default(0)
+
+  // Highest whole multiple already rewarded (1 = base only). The
+  // resolver awards the delta when the realized multiple climbs past
+  // this.
+  lastMultipleAwarded Int @default(1)
+
+  status     CalloutStatus @default(OPEN)
+  createdAt  DateTime      @default(now())
+  resolvedAt DateTime?
+
+  rewards       CalloutReward[]
+  notifications Notification[]
+
+  // Cooldown lookup (latest call per user) + resolver scan.
+  @@index([userId, createdAt])
+  @@index([status, createdAt])
+}
+
+model CalloutReward {
+  id        String  @id @default(cuid())
+  calloutId String
+  callout   Callout @relation(fields: [calloutId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User    @relation("UserCalloutRewards", fields: [userId], references: [id], onDelete: Cascade)
+
+  // Diamond Points awarded by this row, and the whole multiple it
+  // corresponds to (1 = base call reward).
+  amount   Int
+  multiple Int
+
+  createdAt DateTime @default(now())
+
+  // Summed per-user by computePointsForUser.
+  @@index([userId])
+  @@index([calloutId])
 }

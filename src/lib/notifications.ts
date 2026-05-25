@@ -24,6 +24,7 @@ interface CreateNotificationInput {
   type: NotificationType;
   postId?: string | null;
   streamId?: string | null;
+  calloutId?: string | null;
 }
 
 /** Map a NotificationType to the User pref column that governs it. */
@@ -38,6 +39,13 @@ const PREF_COLUMN: Record<NotificationType, keyof PrefShape | null> = {
   // REMINDER_POST is gated by Follow.notifyOn, not a global pref — always on
   // when the per-account reminder is set.
   REMINDER_POST: null,
+  // Callout fan-out to followers — no global pref yet, always delivered.
+  CALLOUT: null,
+  // System/subscription notices — no global pref; created directly by
+  // the subscription routes, listed here only to keep this map
+  // exhaustive over NotificationType.
+  SUBSCRIPTION_PAYMENT_FAILED: null,
+  SUBSCRIPTION_RENEWAL_DUE: null,
 };
 
 type PrefShape = {
@@ -70,6 +78,7 @@ export async function createNotification(input: CreateNotificationInput) {
       type: input.type,
       postId: input.postId ?? null,
       streamId: input.streamId ?? null,
+      calloutId: input.calloutId ?? null,
     },
   });
 
@@ -135,6 +144,33 @@ export async function fanoutGoLive(args: {
         actorId: args.creatorId,
         type: "FOLLOW_LIVE",
         streamId: args.streamId,
+      })
+    )
+  );
+}
+
+/**
+ * Fan out CALLOUT notifications when a user 📣 calls a token/market.
+ * Recipients = everyone following the caller. The notification links
+ * to the callout so the feed can render "<caller> just called
+ * <subjectName>".
+ */
+export async function fanoutCallout(args: {
+  callerId: string;
+  calloutId: string;
+}) {
+  const followers = await prisma.follow.findMany({
+    where: { followingId: args.callerId },
+    select: { followerId: true },
+  });
+
+  await Promise.all(
+    followers.map((f) =>
+      createNotification({
+        recipientId: f.followerId,
+        actorId: args.callerId,
+        type: "CALLOUT",
+        calloutId: args.calloutId,
       })
     )
   );

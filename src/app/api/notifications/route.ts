@@ -46,6 +46,9 @@ export async function GET(req: Request) {
           scheduledFor: true,
         },
       },
+      callout: {
+        select: { id: true, subjectKind: true, subjectName: true },
+      },
     },
   });
 
@@ -73,6 +76,13 @@ export async function GET(req: Request) {
             status: n.stream.status,
             backgroundUrl: n.stream.backgroundUrl,
             scheduledFor: n.stream.scheduledFor?.toISOString() ?? null,
+          }
+        : null,
+      callout: n.callout
+        ? {
+            id: n.callout.id,
+            subjectKind: n.callout.subjectKind,
+            subjectName: n.callout.subjectName,
           }
         : null,
     })),

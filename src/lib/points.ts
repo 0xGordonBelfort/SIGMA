@@ -113,6 +113,11 @@ export async function computePointsForUser(userId: string): Promise<number> {
   // generated Prisma client picks up the schema change on the next
   // `prisma generate` (which happens automatically in `build`).
   const giftsClient = (prisma as any).pointGift;
+  // CalloutReward — Diamond Points earned from 📣 calls (base + climb
+  // bonuses). Summed straight in, same as gifts. The `.catch` on the
+  // aggregate below keeps points working even before the Callout
+  // migration has been applied (missing table → 0).
+  const calloutRewardsClient = (prisma as any).calloutReward;
 
   const [
     posts,
@@ -127,6 +132,8 @@ export async function computePointsForUser(userId: string): Promise<number> {
     // Prediction-market engagement counts — grouped by kind so a
     // single round-trip returns all six in one query.
     predictionEngagements,
+    // Sum of Diamond Points earned from callouts.
+    calloutRewardsAgg,
   ] = await Promise.all([
     // Original top-level posts (not replies, not quote posts)
     prisma.post.count({
@@ -178,11 +185,19 @@ export async function computePointsForUser(userId: string): Promise<number> {
           _count: { _all: true },
         })
       : Promise.resolve([] as Array<{ kind: string; _count: { _all: number } }>),
+    // Diamond Points from callouts. `.catch` so a not-yet-migrated
+    // table degrades to 0 instead of breaking the whole points calc.
+    calloutRewardsClient?.aggregate
+      ? calloutRewardsClient
+          .aggregate({ where: { userId }, _sum: { amount: true } })
+          .catch(() => ({ _sum: { amount: 0 } }))
+      : Promise.resolve({ _sum: { amount: 0 } }),
   ]);
 
   const heartsSent = heartsSentAgg._sum.count ?? 0;
   const heartsReceived = heartsReceivedAgg._sum.count ?? 0;
   const giftsReceived = giftsReceivedAgg?._sum?.amount ?? 0;
+  const calloutPoints = calloutRewardsAgg?._sum?.amount ?? 0;
 
   // Bucket the engagement counts by kind. Falls back to 0 for any
   // kind the user hasn't touched yet.
@@ -205,6 +220,7 @@ export async function computePointsForUser(userId: string): Promise<number> {
     Math.floor(heartsSent / 25) * POINTS.HEARTS_SENT_PER_25 +
     Math.floor(heartsReceived / 25) * POINTS.HEARTS_RECEIVED_PER_25 +
     giftsReceived +
+    calloutPoints +
     ec("HEART") * POINTS.PREDICTION_HEART +
     ec("REPLY") * POINTS.PREDICTION_REPLY +
     ec("REPOST") * POINTS.PREDICTION_REPOST +
