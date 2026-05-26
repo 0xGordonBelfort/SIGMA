@@ -670,7 +670,11 @@ export function MaxStageChatDrawer({
           covers everything in the room while the drawer is up. */}
       <div
         className={cn(
-          "fixed inset-0 z-[300] bg-black/55 transition-opacity duration-300",
+          "fixed inset-0 z-[300] transition-opacity duration-300",
+          // Launchpad (altView): a much lighter scrim so the video above
+          // the lower-anchored drawer stays clearly visible. Live rooms
+          // keep the standard dim.
+          altView ? "bg-black/25" : "bg-black/55",
           open ? "opacity-100" : "opacity-0 pointer-events-none"
         )}
         // Pin gate — when pinned, backdrop taps are ignored. The
@@ -700,7 +704,10 @@ export function MaxStageChatDrawer({
           // exist in the theme, which is why the panel had been
           // reading as translucent — Tailwind was silently
           // applying no background.)
-          "rounded-t-3xl border-t border-ink-600 bg-black shadow-2xl",
+          "rounded-t-3xl border-t border-ink-600 shadow-2xl",
+          // Launchpad (altView): semi-transparent + blur so the video
+          // behind the drawer is faintly visible. Live rooms stay opaque.
+          altView ? "bg-black/80 backdrop-blur-xl" : "bg-black",
           "flex flex-col"
         )}
         style={{
@@ -710,30 +717,38 @@ export function MaxStageChatDrawer({
           // covering the video. Everywhere else it keeps the viewport-vh
           // height the live rooms use. Both shrink in the minimized state.
           ...(altView
-            ? { top: minimized ? "62%" : "44%" }
+            ? { top: minimized ? "70%" : "56%" }
             : {
                 height: minimized
                   ? `${MINIMIZED_HEIGHT_VH}vh`
                   : `${DEFAULT_HEIGHT_VH}vh`,
               }),
           paddingBottom: "env(safe-area-inset-bottom)",
-          // Open animation is a slow opacity fade (2500ms) — the
-          // previous instant translateY snap read as jarring. The
-          // panel sits at its final position (translateY of the
-          // drag offset, 0 when not dragging) regardless of state;
-          // visibility is gated entirely by `opacity` + the
-          // `pointerEvents` interlock below so an invisible panel
-          // can't receive taps. Close is kept at 300ms so dismiss
-          // still feels snappy. Transform still transitions at
-          // 300ms so the drag snap-back is smooth.
-          opacity: open ? 1 : 0,
-          pointerEvents: open ? "auto" : "none",
-          transform: `translateY(${open ? dragOffsetY : 0}px)`,
-          transition: dragging
-            ? "none"
-            : open
-              ? "opacity 2500ms ease-out, transform 300ms ease-out, height 300ms ease-out, top 300ms ease-out"
-              : "opacity 300ms ease-out, transform 300ms ease-out, height 300ms ease-out, top 300ms ease-out",
+          // Visibility / motion. altView (launchpad): NO opacity fade —
+          // the panel slides straight up from the bottom (translateY) and
+          // is always fully opaque, so it reads as an instant sheet. Live
+          // rooms keep the original slow opacity fade-in.
+          ...(altView
+            ? {
+                opacity: 1,
+                pointerEvents: open ? ("auto" as const) : ("none" as const),
+                transform: open
+                  ? `translateY(${dragOffsetY}px)`
+                  : "translateY(100%)",
+                transition: dragging
+                  ? "none"
+                  : "transform 220ms ease-out, top 220ms ease-out",
+              }
+            : {
+                opacity: open ? 1 : 0,
+                pointerEvents: open ? ("auto" as const) : ("none" as const),
+                transform: `translateY(${open ? dragOffsetY : 0}px)`,
+                transition: dragging
+                  ? "none"
+                  : open
+                    ? "opacity 2500ms ease-out, transform 300ms ease-out, height 300ms ease-out, top 300ms ease-out"
+                    : "opacity 300ms ease-out, transform 300ms ease-out, height 300ms ease-out, top 300ms ease-out",
+              }),
           boxShadow:
             "0 -12px 32px rgba(0, 0, 0, 0.55), 0 0 18px rgba(74, 222, 128, 0.22), inset 0 0 14px rgba(74, 222, 128, 0.06)",
           touchAction: "pan-y",
@@ -779,7 +794,13 @@ export function MaxStageChatDrawer({
             the swipe zone so taps on them never start a drag. */}
         <div className="shrink-0 flex items-center gap-2 px-3 pt-1 pb-[9px] border-b border-green-500/25">
           <div
-            className="flex-1 min-w-0 flex items-center gap-2 select-none cursor-grab active:cursor-grabbing touch-none"
+            className={cn(
+              "min-w-0 flex items-center gap-2 select-none cursor-grab active:cursor-grabbing touch-none",
+              // Launchpad: shrink to the logo so the mic sits right next to
+              // it (the spacer below pushes the right cluster away). Live
+              // rooms keep flex-1 so the title fills the row.
+              altView ? "shrink-0" : "flex-1"
+            )}
             onPointerDown={onDragStart}
             onPointerMove={onDragMove}
             onPointerUp={onDragEnd}
@@ -796,9 +817,9 @@ export function MaxStageChatDrawer({
               <MaxOrb size={altView ? 34 : 40} glow breathing />
             </span>
             {altView ? (
-              // Compact, logo-like title — just "Max AI", roughly orb-height.
+              // Compact, logo-like title — "MAX AI", roughly orb-height.
               <div className="text-[26px] font-extrabold leading-none tracking-tight shrink-0">
-                <span className="text-white">Max </span>
+                <span className="text-white">MAX </span>
                 <span
                   className="text-green-300"
                   style={{
@@ -830,14 +851,19 @@ export function MaxStageChatDrawer({
             )}
           </div>
 
-          {/* View switch — Stage Chat / DEX. Lives in the header (placed
-              on the right via flex order); stays visible on BOTH tabs so
+          {/* Flex spacer — pushes the dropdown + view switch to the
+              top-right, leaving the logo + mic clustered on the left.
+              Outside the chat-only gate so it persists on the DEX tab. */}
+          {altView && <div className="order-2 flex-1" aria-hidden />}
+
+          {/* View switch — Stage Chat / DEX. Top-right of the header
+              (rightmost via flex order-4); stays visible on BOTH tabs so
               users can always switch back. Only when an altView exists. */}
           {altView && (
             <div
               role="tablist"
               aria-label="Drawer view"
-              className="order-2 shrink-0 flex p-0.5 rounded-full border border-ink-700 bg-ink-900/80"
+              className="order-4 shrink-0 flex p-0.5 rounded-full border border-ink-700 bg-ink-900/80"
             >
               <StageViewTab
                 active={view === "chat"}

@@ -71,7 +71,7 @@ import {
   CLIP_RECORDING_STUB_URL,
 } from "@/components/stream/MobileLiveLayout";
 import { MaxStageChatDrawer } from "@/components/max/MaxStageChatDrawer";
-import { SimpleSwapPanel } from "./SimpleSwapPanel";
+import { DexTokenList } from "./DexTokenList";
 // LaunchDexDrawer (standalone Sigma DEX bottom sheet) is intentionally
 // retained for the deferred retail-viewer experience; not wired this
 // phase since the Stage Chat drawer now hosts the DEX via its altView
@@ -719,7 +719,7 @@ export function LaunchDetailModal({
                 currentUser={currentUser}
                 altView={{
                   label: "DEX",
-                  node: <SimpleSwapPanel launch={launch} />,
+                  node: <DexTokenList />,
                 }}
               />
             )}
