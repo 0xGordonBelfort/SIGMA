@@ -19,6 +19,8 @@ import { MarketEngagementRow } from "@/components/prediction-markets/MarketEngag
 import { launchToPredictionShape } from "@/lib/launchpad/launchToPredictionShape";
 import { CalloutsList } from "./CalloutsList";
 import { RepostEntryMenu } from "./RepostEntryMenu";
+import { ItemActionsMenu } from "./ItemActionsMenu";
+import { usePinnedItems } from "./pinnedItems";
 import { useTokenQuote } from "./useTokenQuote";
 import { FAKE_SIGMA_LAUNCHES, type FakeSigmaLaunch } from "./fakeLaunches";
 
@@ -41,6 +43,7 @@ export function TokenChatHoldersPanel({
   // seeded data the rest of the app uses.
   const market = useMemo(() => launchToPredictionShape(launch), [launch]);
   const secondLabel = secondTab === "trending" ? "Trending" : "Calls";
+  const { pin } = usePinnedItems();
 
   return (
     <>
@@ -90,7 +93,25 @@ export function TokenChatHoldersPanel({
       </div>
 
       {mode === "chat" ? (
-        <LiveChatBody market={market} hideEngagement />
+        <LiveChatBody
+          market={market}
+          hideEngagement
+          renderItemMenu={(msg) => (
+            <ItemActionsMenu
+              label={`@${msg.username}`}
+              onPin={() =>
+                pin({
+                  id: `comment:${msg.id}`,
+                  kind: "comment",
+                  label: `@${msg.username}`,
+                  sublabel: msg.text,
+                  data: msg,
+                })
+              }
+              onSendDM={() => {}}
+            />
+          )}
+        />
       ) : (
         <div className="flex-1 min-h-0">
           {secondTab === "trending" ? (
@@ -125,6 +146,7 @@ function TrendingTokensList() {
     []
   );
   const { openQuote, repost, composer } = useTokenQuote();
+  const { pin } = usePinnedItems();
 
   return (
     <div className="h-full overflow-y-auto">
@@ -192,6 +214,19 @@ function TrendingTokensList() {
                 label={`$${t.ticker}`}
                 onRepost={() => repost(t)}
                 onQuote={() => openQuote(t)}
+              />
+              <ItemActionsMenu
+                label={`$${t.ticker}`}
+                onPin={() =>
+                  pin({
+                    id: `token:${t.mint}`,
+                    kind: "token",
+                    label: `$${t.ticker}`,
+                    sublabel: t.name,
+                    data: t,
+                  })
+                }
+                onSendDM={() => {}}
               />
             </div>
           );

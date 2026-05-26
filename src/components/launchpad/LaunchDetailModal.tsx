@@ -29,6 +29,7 @@
 //      scroll region so the compose input stays in reach.
 
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -84,6 +85,8 @@ import {
 } from "./TradingDataPanel";
 import { HoldersList } from "./HoldersList";
 import { CalloutsList } from "./CalloutsList";
+import { PinnedItemsProvider, type PinnedItem } from "./pinnedItems";
+import { PinnedItemsBar } from "./PinnedItemsBar";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
 // Clip editor — same lazy-loaded modal the live room uses (large
@@ -154,19 +157,13 @@ export function LaunchDetailModal({
   // keeps its own in-chart tabs.
   const [liveChartRange, setLiveChartRange] = useState<ChartRange>("24h");
 
-  // LIVE Trading View main-area data view, driven by the second
-  // ATH-line dropdown. Recent Trades / Holders replace the chart in the
-  // main area (Callouts stays on the Calls tab). Defaults to trades.
+  // LIVE Trading View main-area view, driven by the second ATH-line
+  // dropdown: the chart (default) or one of the data panels. The
+  // timeframe dropdown only shows over the chart.
   const [liveDataView, setLiveDataView] = useState<
-    "trades" | "holders" | "callouts"
-  >("trades");
-  // Whether the live main area is currently the chart. The chart was
-  // replaced by Recent Trades / Holders, so this is always false for
-  // now — it gates the timeframe dropdown (only shown over the chart).
-  // When a chart view is re-added to the data dropdown, derive this
-  // from it (e.g. liveDataView === "chart") and the timeframe dropdown
-  // reappears automatically.
-  const liveMainShowsChart = false;
+    "chart" | "trades" | "holders" | "callouts"
+  >("chart");
+  const liveMainShowsChart = liveDataView === "chart";
 
   // Chart timeframe for the NON-LIVE trading view. Lifted out of
   // LaunchMiniChart so the tab strip can share the TradingDataPanel
@@ -180,6 +177,11 @@ export function LaunchDetailModal({
   // sheet) mount inside this modal frame instead of escaping to
   // document.body — same pattern LiveStreamShell uses on /streams/[id].
   const liveFrameRef = useRef<HTMLDivElement>(null);
+  // Containing-block ref for the OUTER modal frame — the Trading / Full
+  // Video bottom-nav drawers (chat, super chat, presale) portal into
+  // this via PortalRootProvider so they stay scoped to the modal
+  // instead of escaping to document.body / full screen.
+  const modalFrameRef = useRef<HTMLDivElement>(null);
 
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
   useEffect(() => {
@@ -216,6 +218,9 @@ export function LaunchDetailModal({
     username: string;
     displayName?: string | null;
   } | null>(null);
+  // Pinned items — the modal's top pinned area. Typed via the
+  // PinnedItem union so any panel can pin any content kind.
+  const [pinnedItems, setPinnedItems] = useState<PinnedItem[]>([]);
   useEffect(() => {
     if (!open) {
       setChatOpen(false);
@@ -224,6 +229,7 @@ export function LaunchDetailModal({
       setClipPhase("idle");
       setRecordedVideoUrl(null);
       setFloatingEmojis([]);
+      setPinnedItems([]);
       return;
     }
     let cancelled = false;
@@ -243,6 +249,19 @@ export function LaunchDetailModal({
       cancelled = true;
     };
   }, [open]);
+
+  const pinItem = useCallback((item: PinnedItem) => {
+    setPinnedItems((prev) =>
+      prev.some((p) => p.id === item.id) ? prev : [...prev, item]
+    );
+  }, []);
+  const unpinItem = useCallback((id: string) => {
+    setPinnedItems((prev) => prev.filter((p) => p.id !== id));
+  }, []);
+  const pinnedApi = useMemo(
+    () => ({ items: pinnedItems, pin: pinItem, unpin: unpinItem }),
+    [pinnedItems, pinItem, unpinItem]
+  );
 
   // Emoji reaction (+ menu) — flutters the picked emoji up across the
   // content, same sigma-room-heart drift the live room uses. Auto-clears
@@ -306,6 +325,7 @@ export function LaunchDetailModal({
           separate floating UI elements with a gap between them.
           On screens below lg the companion is hidden and the
           main modal centers on its own. */}
+      <PinnedItemsProvider value={pinnedApi}>
       <div className="relative flex items-stretch justify-center gap-3 max-w-full">
 
       {/* Frame — matches the live audio space modal envelope:
@@ -314,6 +334,7 @@ export function LaunchDetailModal({
           DesktopLiveRoomModal so every primary modal in the
           app reads as one system. */}
       <div
+        ref={modalFrameRef}
         className="relative shrink-0 rounded-3xl border border-ink-600 bg-black overflow-hidden flex flex-col"
         style={{
           // Explicit width so the flex parent can't squeeze it.
@@ -454,6 +475,14 @@ export function LaunchDetailModal({
           </div>
         ) : (
           <>
+            {/* Pinned area — the modal's top pinned strip. Multiple
+                items, scrollable (v1: overflow scroll; drag/parallax +
+                indicator next). Self-hides when nothing is pinned. */}
+            {pinnedItems.length > 0 && (
+              <div className="shrink-0 px-4 pt-2">
+                <PinnedItemsBar />
+              </div>
+            )}
             {/* MC/Holders/24h strip — non-live (and presale) only. In
                 the LIVE Trading View these metrics move into the pinned
                 drawer header's lower bubble (see PinnedTokenDrawer), so
@@ -503,19 +532,19 @@ export function LaunchDetailModal({
                     </div>
                     <div className="flex items-center gap-2 shrink-0 ml-auto">
                       {/* Timeframe dropdown shows only when the main area
-                          is the chart. The live view currently shows
-                          Recent Trades / Holders, so it stays hidden. */}
+                          is the chart (the default Chart view). */}
                       {liveMainShowsChart && (
                         <ChartTimeframeDropdown
                           value={liveChartRange}
                           onChange={setLiveChartRange}
                         />
                       )}
-                      {/* Data-view selector — same dropdown as the
-                          non-live panel. Toggles the main area between
-                          Recent Trades and Holders. */}
+                      {/* Main-area selector — Chart (default) + the data
+                          panels. Picking Chart brings the chart + its
+                          timeframe dropdown back. */}
                       <DataViewDropdown
                         options={[
+                          { id: "chart", label: "Chart" },
                           { id: "trades", label: "Recent Trades" },
                           { id: "holders", label: "Holders" },
                           { id: "callouts", label: "Callouts" },
@@ -560,23 +589,35 @@ export function LaunchDetailModal({
               </>
             ) : !isPresale && launch.isLive ? (
               // ── LIVE ──
-              // The main area shows Recent Trades / Holders (selected via
-              // the second ATH-line dropdown) in place of the chart. Same
-              // panel bodies + container chrome as the non-live data panel;
-              // fills the remaining space and scrolls.
-              <div className="flex-1 min-h-0 px-4 pt-1 pb-2 flex flex-col">
-                <div className="h-full flex flex-col rounded-2xl border border-ink-700 bg-ink-900/50 overflow-hidden">
-                  <div className="flex-1 min-h-0">
-                    {liveDataView === "trades" ? (
-                      <RecentTradesBody launch={launch} />
-                    ) : liveDataView === "holders" ? (
-                      <HoldersList launch={launch} />
-                    ) : (
-                      <CalloutsList launch={launch} />
-                    )}
+              // The second ATH-line dropdown picks the main-area view:
+              // the chart (default; timeframe dropdown drives its range)
+              // or one of the data panels (Recent Trades / Holders /
+              // Callouts) in the same container chrome as the non-live
+              // data panel.
+              liveDataView === "chart" ? (
+                <div className="shrink-0 px-4 pt-1 pb-2">
+                  <LaunchMiniChart
+                    mint={launch.mint}
+                    height={280}
+                    range={liveChartRange}
+                    onRangeChange={setLiveChartRange}
+                  />
+                </div>
+              ) : (
+                <div className="flex-1 min-h-0 px-4 pt-1 pb-2 flex flex-col">
+                  <div className="h-full flex flex-col rounded-2xl border border-ink-700 bg-ink-900/50 overflow-hidden">
+                    <div className="flex-1 min-h-0">
+                      {liveDataView === "trades" ? (
+                        <RecentTradesBody launch={launch} />
+                      ) : liveDataView === "holders" ? (
+                        <HoldersList launch={launch} />
+                      ) : (
+                        <CalloutsList launch={launch} />
+                      )}
+                    </div>
                   </div>
                 </div>
-              </div>
+              )
             ) : (
               // ── PRESALE ──
               // Chart in its normal lower position, beneath the video.
@@ -609,7 +650,11 @@ export function LaunchDetailModal({
             real composer for this token; the live-only side buttons
             have no session to act on in these two non-live views. */}
         {(viewMode === "trading" || viewMode === "video") && (
-          <>
+          // Scope the bottom-nav drawers (chat, super chat, presale) to
+          // the modal frame so they portal INTO it instead of escaping
+          // to document.body and breaking out full-screen. The frame's
+          // contain:paint keeps them rendered within the modal.
+          <PortalRootProvider rootRef={modalFrameRef}>
             <ActionBar
               // Mirrors the live room from the viewer's role: non-creators
               // (the common case) get the mic's request-to-speak flow, and
@@ -727,7 +772,7 @@ export function LaunchDetailModal({
                 ))}
               </div>
             )}
-          </>
+          </PortalRootProvider>
         )}
       </div>
 
@@ -736,6 +781,7 @@ export function LaunchDetailModal({
           per-mode layout details. */}
       <ModalRightColumn launch={launch} viewMode={viewMode} />
       </div>
+      </PinnedItemsProvider>
     </div>,
     document.body
   );
@@ -1645,6 +1691,12 @@ function PinnedTokenDrawer({
   // co-pilot OFF — so the full host menu reads like the live modals.
   const [readAloudEnabled, setReadAloudEnabled] = useState(true);
   const [coPilotEnabled, setCoPilotEnabled] = useState(false);
+  // Inline title editing, opened from the menu's "Edit Title" item.
+  // Local for now (the launch name is mock data) — `titleOverride` wins
+  // over the headerTitle prop once edited.
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState("");
+  const [titleOverride, setTitleOverride] = useState<string | null>(null);
   useEffect(() => {
     setExpanded(false);
     setPinned(true);
@@ -1653,7 +1705,15 @@ function PinnedTokenDrawer({
     setTransferPickerMode(null);
     setReadAloudEnabled(true);
     setCoPilotEnabled(false);
+    setEditingTitle(false);
+    setTitleOverride(null);
   }, [launch.mint]);
+  const displayTitle = titleOverride ?? headerTitle;
+  function commitTitle() {
+    const t = titleDraft.trim();
+    if (t) setTitleOverride(t);
+    setEditingTitle(false);
+  }
 
   return (
     <div className={cn("flex flex-col min-h-0", fill && "flex-1")}>
@@ -1672,9 +1732,25 @@ function PinnedTokenDrawer({
             {/* Top bubble — title pill + ⋯ + Pin on one row. */}
             <div className="w-full flex items-center gap-2">
               <div className="flex-1 min-w-0 flex items-center h-11 px-3.5 rounded-2xl bg-ink-900/80 backdrop-blur border border-ink-700">
-                <span className="min-w-0 truncate text-[18px] font-extrabold tracking-tight text-white leading-none">
-                  {headerTitle}
-                </span>
+                {editingTitle ? (
+                  <input
+                    autoFocus
+                    value={titleDraft}
+                    onChange={(e) => setTitleDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") commitTitle();
+                      else if (e.key === "Escape") setEditingTitle(false);
+                    }}
+                    onBlur={commitTitle}
+                    maxLength={80}
+                    aria-label="Edit title"
+                    className="min-w-0 flex-1 bg-transparent text-[18px] font-extrabold tracking-tight text-white leading-none focus:outline-none"
+                  />
+                ) : (
+                  <span className="min-w-0 truncate text-[18px] font-extrabold tracking-tight text-white leading-none">
+                    {displayTitle}
+                  </span>
+                )}
               </div>
               {/* Standard live-room 3-dot menu (FixedTitleRowMenu) in
                   HOST mode, so the Trading View shows the full host menu
@@ -1699,6 +1775,10 @@ function PinnedTokenDrawer({
                 coPilotEnabled={coPilotEnabled}
                 onToggleCoPilot={(next) => setCoPilotEnabled(next)}
                 onOpenRequests={() => {}}
+                onEditTitle={() => {
+                  setTitleDraft(displayTitle ?? "");
+                  setEditingTitle(true);
+                }}
                 triggerWrapperClassName="relative shrink-0"
                 triggerClassName="shrink-0 grid place-items-center w-9 h-9 rounded-full bg-ink-900/80 backdrop-blur border border-ink-700 text-ink-400 hover:text-white hover:border-ink-500 transition"
                 triggerContent={<MoreVertical size={16} />}

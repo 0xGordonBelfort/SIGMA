@@ -170,6 +170,7 @@ export function MarketChatNewsPanel({ market }: MarketChatNewsPanelProps) {
 export function LiveChatBody({
   market,
   hideEngagement = false,
+  renderItemMenu,
 }: {
   market: LivePredictionCardData;
   /** Suppress the bottom-anchored engagement row. Used by surfaces
@@ -178,6 +179,11 @@ export function LiveChatBody({
    *  tab — not only the chat tab. Default false preserves the
    *  existing predictions behavior. */
   hideEngagement?: boolean;
+  /** Optional per-message ⋯ menu (e.g. Pin / Send via DM), rendered on
+   *  the right of every message AND reply. The launchpad Live Chat
+   *  supplies this; prediction-markets chat leaves it undefined so the
+   *  menu only appears where it's wired. */
+  renderItemMenu?: (msg: ChatMessage) => React.ReactNode;
 }) {
   // Seed the chat from a deterministic per-market sample so the
   // initial state is stable across remounts. Real bet activity
@@ -351,6 +357,7 @@ export function LiveChatBody({
             onRepost={toggleRepost}
             onReply={(id) => setReplyTarget(id)}
             activeReplyId={replyTarget}
+            renderItemMenu={renderItemMenu}
           />
         ))}
       </div>
@@ -432,12 +439,14 @@ function ChatThread({
   onRepost,
   onReply,
   activeReplyId,
+  renderItemMenu,
 }: {
   message: ChatMessage;
   onLike: (id: string) => void;
   onRepost: (id: string) => void;
   onReply: (id: string) => void;
   activeReplyId: string | null;
+  renderItemMenu?: (msg: ChatMessage) => React.ReactNode;
 }) {
   return (
     <div className="space-y-1.5">
@@ -447,6 +456,7 @@ function ChatThread({
         onRepost={onRepost}
         onReply={onReply}
         isReplyTarget={activeReplyId === message.id}
+        renderItemMenu={renderItemMenu}
       />
       {message.replies.length > 0 && (
         <div className="ml-6 pl-2 border-l border-ink-700/60 space-y-1.5">
@@ -459,6 +469,7 @@ function ChatThread({
               onReply={onReply}
               isReplyTarget={false}
               isNested
+              renderItemMenu={renderItemMenu}
             />
           ))}
         </div>
@@ -474,6 +485,7 @@ function ChatRow({
   onReply,
   isReplyTarget,
   isNested = false,
+  renderItemMenu,
 }: {
   message: ChatMessage;
   onLike: (id: string) => void;
@@ -481,6 +493,7 @@ function ChatRow({
   onReply: (id: string) => void;
   isReplyTarget: boolean;
   isNested?: boolean;
+  renderItemMenu?: (msg: ChatMessage) => React.ReactNode;
 }) {
   const isYou = message.kind === "you";
   return (
@@ -553,6 +566,9 @@ function ChatRow({
           />
         </div>
       </div>
+      {/* Per-message ⋯ menu (Pin / Send via DM), supplied by the
+          launchpad Live Chat. Renders on every message AND reply. */}
+      {renderItemMenu?.(message)}
     </article>
   );
 }

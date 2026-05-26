@@ -17,6 +17,8 @@ import { pravatarFor } from "@/components/prediction-markets/MarketChatNewsPanel
 import { HoldersList } from "./HoldersList";
 import { CalloutsList } from "./CalloutsList";
 import { RepostEntryMenu } from "./RepostEntryMenu";
+import { ItemActionsMenu } from "./ItemActionsMenu";
+import { usePinnedItems } from "./pinnedItems";
 import { useTokenQuote } from "./useTokenQuote";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
@@ -181,6 +183,7 @@ const TRADER_NAMES = [
 export function RecentTradesBody({ launch }: { launch: FakeSigmaLaunch }) {
   const trades = useMemo(() => seededRecentTrades(launch.mint, 30), [launch.mint]);
   const { openQuote, repost, composer } = useTokenQuote();
+  const { pin } = usePinnedItems();
   return (
     <div className="h-full overflow-y-auto">
       {trades.map((t) => {
@@ -231,6 +234,19 @@ export function RecentTradesBody({ launch }: { launch: FakeSigmaLaunch }) {
               label={`${buy ? "buy" : "sell"} by @${t.username}`}
               onRepost={() => repost(launch)}
               onQuote={() => openQuote(launch)}
+            />
+            <ItemActionsMenu
+              label={`${buy ? "buy" : "sell"} by @${t.username}`}
+              onPin={() =>
+                pin({
+                  id: `trade:${t.id}`,
+                  kind: "trade",
+                  label: `${buy ? "Buy" : "Sell"} ◎${t.sol.toFixed(2)}`,
+                  sublabel: `@${t.username}`,
+                  data: t,
+                })
+              }
+              onSendDM={() => {}}
             />
           </div>
         );

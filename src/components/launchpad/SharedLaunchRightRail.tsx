@@ -28,14 +28,27 @@
 // "launchpad" vs "presale" flips the headline so the rail reads
 // as the active tab's own content. DETAIL is fully data-driven.
 
-import { useState } from "react";
+import { useState, lazy, Suspense } from "react";
 import { Coins, Flame, Maximize2, Users, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { TokenChatHoldersPanel } from "./TokenChatHoldersPanel";
-import { LaunchDetailModal } from "./LaunchDetailModal";
-import { LaunchMiniChart } from "./LaunchMiniChart";
 import { SimpleSwapPanel } from "./SimpleSwapPanel";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
+
+// Code-split the two heaviest pieces of the rail out of the Creator
+// Tokens page's INITIAL bundle so the page (and this right rail) paint
+// fast on a hard refresh:
+//   • LaunchDetailModal — transitively pulls in the entire live-room
+//     stack (MobileLiveLayout ~13k lines, AudioSpaceLayout, LiveKit,
+//     the post composer, etc.). Only mounted when the modal opens.
+//   • LaunchMiniChart — the CandlestickChart render. Streams in behind
+//     a skeleton so the rail's token info / swap / chat show first.
+const LaunchDetailModal = lazy(() =>
+  import("./LaunchDetailModal").then((m) => ({ default: m.LaunchDetailModal }))
+);
+const LaunchMiniChart = lazy(() =>
+  import("./LaunchMiniChart").then((m) => ({ default: m.LaunchMiniChart }))
+);
 
 export type SharedLaunchRailContext = "launchpad" | "presale";
 
@@ -85,12 +98,22 @@ export function SharedLaunchRightRail({
             selectedLaunch.phase === "presale" ? null : (
               <ChartMetaBar launch={selectedLaunch} />
             )}
-            <LaunchMiniChart
-              mint={selectedLaunch.mint}
-              height={200}
-              showTimeframeTabs
-              onExpand={() => setDetailOpen(true)}
-            />
+            <Suspense
+              fallback={
+                <div
+                  className="w-full rounded-xl border border-ink-700 bg-ink-950 animate-pulse"
+                  style={{ height: 200 }}
+                  aria-label="Loading chart"
+                />
+              }
+            >
+              <LaunchMiniChart
+                mint={selectedLaunch.mint}
+                height={200}
+                showTimeframeTabs
+                onExpand={() => setDetailOpen(true)}
+              />
+            </Suspense>
           </div>
           <div className="shrink-0 rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm overflow-hidden">
             {/* SimpleSwapPanel — same Pump.fun-style swap surface
@@ -118,11 +141,17 @@ export function SharedLaunchRightRail({
             escapes the rail's narrow column and centers over the
             page. Same chrome the LaunchCreateModal +
             ExpandedMarketModal use. */}
-        <LaunchDetailModal
-          open={detailOpen}
-          onClose={() => setDetailOpen(false)}
-          launch={selectedLaunch}
-        />
+        {/* Mounted only when opened so the heavy modal chunk isn't in
+            the page's initial bundle (loads on first expand). */}
+        {detailOpen && (
+          <Suspense fallback={null}>
+            <LaunchDetailModal
+              open
+              onClose={() => setDetailOpen(false)}
+              launch={selectedLaunch}
+            />
+          </Suspense>
+        )}
       </>
     );
   }

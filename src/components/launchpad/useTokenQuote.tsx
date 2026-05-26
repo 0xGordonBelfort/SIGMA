@@ -11,10 +11,18 @@
 // ABOVE the launch detail modal (z-[200] + paint containment), which
 // would otherwise clip / hide a composer rendered inline.
 
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { CreatePostModal } from "@/components/post/CreatePostModal";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
+
+// Lazy so the post composer isn't pulled into the initial bundle of
+// pages that render these lists (notably the Creator Tokens rail via
+// TokenChatHoldersPanel) — it only loads when a quote is opened.
+const CreatePostModal = lazy(() =>
+  import("@/components/post/CreatePostModal").then((m) => ({
+    default: m.CreatePostModal,
+  }))
+);
 
 export function useTokenQuote() {
   const [quoteLaunch, setQuoteLaunch] = useState<FakeSigmaLaunch | null>(null);
@@ -45,11 +53,13 @@ export function useTokenQuote() {
     mounted && quoteLaunch
       ? createPortal(
           <div className="fixed inset-0 z-[220]">
-            <CreatePostModal
-              open
-              quotedLaunch={quoteLaunch}
-              onClose={() => setQuoteLaunch(null)}
-            />
+            <Suspense fallback={null}>
+              <CreatePostModal
+                open
+                quotedLaunch={quoteLaunch}
+                onClose={() => setQuoteLaunch(null)}
+              />
+            </Suspense>
           </div>,
           document.body
         )
