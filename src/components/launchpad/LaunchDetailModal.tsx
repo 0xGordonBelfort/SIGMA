@@ -45,11 +45,13 @@ import {
   Eye,
   Flame,
   Headphones,
+  Layers,
   LineChart,
   Maximize2,
   Minimize2,
   MoreVertical,
   Pin,
+  PinOff,
   Radio,
   Video,
   X,
@@ -86,7 +88,11 @@ import {
 import { HoldersList } from "./HoldersList";
 import { CalloutsList } from "./CalloutsList";
 import { PinnedItemsProvider, type PinnedItem } from "./pinnedItems";
-import { PinnedItemsBar, PinnedOverlayBubble } from "./PinnedItemsBar";
+import {
+  PinnedItemsBar,
+  PinnedOverlayBubble,
+  PinnedTokenCard,
+} from "./PinnedItemsBar";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
 // Clip editor — same lazy-loaded modal the live room uses (large
@@ -1884,15 +1890,35 @@ function PinnedTokenDrawer({
               }
               leadingSlide={
                 pinned ? (
-                  <PinnedLaunchTickerCard
-                    launch={launch}
-                    compact={compact}
-                    overlayActive={overlay}
-                    onToggleOverlay={() => setOverlay((v) => !v)}
-                    onRemove={() => {
-                      setPinned(false);
-                      setOverlay(false);
-                    }}
+                  // The modal's own token — rendered with the SAME shared
+                  // rich card as pinned Trending tokens (so the default
+                  // ticker and trending tokens look identical), but with
+                  // the ticker's own ⋯ actions (overlay on video / remove
+                  // from drawer) and no "Trending" footnote.
+                  <PinnedTokenCard
+                    imageUrl={launch.imageUrl}
+                    emoji={launch.emoji}
+                    ticker={launch.ticker}
+                    name={launch.name}
+                    marketCapUsd={launch.marketCapUsd}
+                    change24h={launch.change24h}
+                    chartSeries={launch.chartSeries}
+                    menuLabel={`$${launch.ticker}`}
+                    actions={[
+                      {
+                        label: overlay ? "Remove from video" : "Overlay on video",
+                        icon: Layers,
+                        onClick: () => setOverlay((v) => !v),
+                      },
+                      {
+                        label: "Remove from drawer",
+                        icon: PinOff,
+                        onClick: () => {
+                          setPinned(false);
+                          setOverlay(false);
+                        },
+                      },
+                    ]}
                   />
                 ) : null
               }

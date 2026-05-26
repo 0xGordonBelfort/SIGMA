@@ -14,7 +14,10 @@
 
 import { useMemo, useState } from "react";
 import { cn } from "@/lib/utils";
-import { LiveChatBody } from "@/components/prediction-markets/MarketChatNewsPanel";
+import {
+  LiveChatBody,
+  pravatarFor,
+} from "@/components/prediction-markets/MarketChatNewsPanel";
 import { MarketEngagementRow } from "@/components/prediction-markets/MarketEngagementRow";
 import { launchToPredictionShape } from "@/lib/launchpad/launchToPredictionShape";
 import { CalloutsList } from "./CalloutsList";
@@ -22,6 +25,7 @@ import { RepostEntryMenu } from "./RepostEntryMenu";
 import { ItemActionsMenu } from "./ItemActionsMenu";
 import { usePinnedItems } from "./pinnedItems";
 import { useTokenQuote } from "./useTokenQuote";
+import { useShareDM } from "./useShareDM";
 import { FAKE_SIGMA_LAUNCHES, type FakeSigmaLaunch } from "./fakeLaunches";
 
 interface TokenChatHoldersPanelProps {
@@ -44,6 +48,7 @@ export function TokenChatHoldersPanel({
   const market = useMemo(() => launchToPredictionShape(launch), [launch]);
   const secondLabel = secondTab === "trending" ? "Trending" : "Calls";
   const { pin } = usePinnedItems();
+  const { shareViaDM, dmModal } = useShareDM();
 
   return (
     <>
@@ -108,7 +113,14 @@ export function TokenChatHoldersPanel({
                   data: msg,
                 })
               }
-              onSendDM={() => {}}
+              onSendDM={() =>
+                shareViaDM({
+                  title: `@${msg.username}`,
+                  subtitle: "Live chat message",
+                  avatarUrl: pravatarFor(msg.username, 80),
+                  message: `From $${launch.ticker} live chat — @${msg.username}: “${msg.text}”`,
+                })
+              }
             />
           )}
         />
@@ -128,6 +140,7 @@ export function TokenChatHoldersPanel({
       <div className="shrink-0 border-t border-ink-800 bg-ink-950/80 px-4 py-3">
         <MarketEngagementRow market={market} hideReply />
       </div>
+      {dmModal}
     </>
   );
 }
@@ -147,6 +160,7 @@ function TrendingTokensList() {
   );
   const { openQuote, repost, composer } = useTokenQuote();
   const { pin } = usePinnedItems();
+  const { shareViaDM, dmModal } = useShareDM();
 
   return (
     <div className="h-full overflow-y-auto">
@@ -223,10 +237,22 @@ function TrendingTokensList() {
                     kind: "token",
                     label: `$${t.ticker}`,
                     sublabel: t.name,
-                    data: t,
+                    // Carry the trending rank so the pinned bubble can
+                    // show "#N Trending" fine print.
+                    data: { ...t, trendingRank: i + 1 },
                   })
                 }
-                onSendDM={() => {}}
+                onSendDM={() =>
+                  shareViaDM({
+                    title: `$${t.ticker}`,
+                    subtitle: `${t.name} · MC $${formatTrendingMcap(t.marketCapUsd)}`,
+                    avatarUrl: t.imageUrl ?? undefined,
+                    emoji: t.emoji,
+                    message: `Check out $${t.ticker} (${t.name}) — MC $${formatTrendingMcap(
+                      t.marketCapUsd
+                    )}, ${t.change24h >= 0 ? "+" : ""}${t.change24h.toFixed(1)}% 24h`,
+                  })
+                }
               />
             </div>
           );
@@ -236,6 +262,7 @@ function TrendingTokensList() {
         Trending · top {trending.length} by 24h volume
       </div>
       {composer}
+      {dmModal}
     </div>
   );
 }

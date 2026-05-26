@@ -20,6 +20,7 @@ import { RepostEntryMenu } from "./RepostEntryMenu";
 import { ItemActionsMenu } from "./ItemActionsMenu";
 import { usePinnedItems } from "./pinnedItems";
 import { useTokenQuote } from "./useTokenQuote";
+import { useShareDM } from "./useShareDM";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
 type DataView = "trades" | "holders" | "callouts";
@@ -184,6 +185,7 @@ export function RecentTradesBody({ launch }: { launch: FakeSigmaLaunch }) {
   const trades = useMemo(() => seededRecentTrades(launch.mint, 30), [launch.mint]);
   const { openQuote, repost, composer } = useTokenQuote();
   const { pin } = usePinnedItems();
+  const { shareViaDM, dmModal } = useShareDM();
   return (
     <div className="h-full overflow-y-auto">
       {trades.map((t) => {
@@ -246,12 +248,20 @@ export function RecentTradesBody({ launch }: { launch: FakeSigmaLaunch }) {
                   data: t,
                 })
               }
-              onSendDM={() => {}}
+              onSendDM={() =>
+                shareViaDM({
+                  title: `@${t.username}`,
+                  subtitle: `${buy ? "Buy" : "Sell"} ◎${t.sol.toFixed(2)} · $${t.usd.toLocaleString()}`,
+                  avatarUrl: pravatarFor(t.username, 80),
+                  message: `@${t.username} ${buy ? "bought" : "sold"} ◎${t.sol.toFixed(2)} ($${t.usd.toLocaleString()}) of $${launch.ticker}`,
+                })
+              }
             />
           </div>
         );
       })}
       {composer}
+      {dmModal}
     </div>
   );
 }

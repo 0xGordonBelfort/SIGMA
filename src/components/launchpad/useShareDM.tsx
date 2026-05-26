@@ -1,0 +1,54 @@
+"use client";
+
+// useShareDM — shared "Send via DM" wiring for the launchpad list rows
+// and pinned bubbles (Trending, Recent Trades, Holders, Callouts, Live
+// Chat, pinned items). Each ItemActionsMenu's "Send via DM" action calls
+// shareViaDM(payload) → opens a real DM share modal pre-loaded with the
+// selected item, where the user picks a recipient and sends an actual
+// direct message via the existing conversations API.
+//
+// Mirrors useTokenQuote: the modal is portaled to <body> in a high-z
+// layer so it sits ABOVE the launch detail modal (z-[200] + paint
+// containment), and lazy-loaded so it stays out of the initial bundle.
+
+import { lazy, Suspense, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+
+export interface ShareDMPayload {
+  /** Short title for the preview, e.g. "$BONK" or "@nightshade". */
+  title: string;
+  /** Secondary preview line, e.g. "Bonk · MC $1.2M" or "4.2% held". */
+  subtitle?: string;
+  /** Avatar image for the preview (token image or seeded pravatar). */
+  avatarUrl?: string;
+  /** Emoji fallback when there's no avatarUrl (e.g. a token's emoji). */
+  emoji?: string;
+  /** The pre-filled message body the composer seeds with. */
+  message: string;
+}
+
+const ShareViaDMModal = lazy(() =>
+  import("./ShareViaDMModal").then((m) => ({ default: m.ShareViaDMModal }))
+);
+
+export function useShareDM() {
+  const [payload, setPayload] = useState<ShareDMPayload | null>(null);
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+
+  function shareViaDM(p: ShareDMPayload) {
+    setPayload(p);
+  }
+
+  const dmModal =
+    mounted && payload
+      ? createPortal(
+          <Suspense fallback={null}>
+            <ShareViaDMModal payload={payload} onClose={() => setPayload(null)} />
+          </Suspense>,
+          document.body
+        )
+      : null;
+
+  return { shareViaDM, dmModal };
+}

@@ -18,6 +18,7 @@ import { RepostEntryMenu } from "./RepostEntryMenu";
 import { ItemActionsMenu } from "./ItemActionsMenu";
 import { usePinnedItems } from "./pinnedItems";
 import { useTokenQuote } from "./useTokenQuote";
+import { useShareDM } from "./useShareDM";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
 interface MockHolder {
@@ -37,6 +38,7 @@ export function HoldersList({ launch }: { launch: FakeSigmaLaunch }) {
   );
   const { openQuote, repost, composer } = useTokenQuote();
   const { pin } = usePinnedItems();
+  const { shareViaDM, dmModal } = useShareDM();
 
   return (
     <div className="h-full overflow-y-auto">
@@ -128,7 +130,14 @@ export function HoldersList({ launch }: { launch: FakeSigmaLaunch }) {
                     data: h,
                   })
                 }
-                onSendDM={() => {}}
+                onSendDM={() =>
+                  shareViaDM({
+                    title: handle ?? shortWallet,
+                    subtitle: `${h.pct.toFixed(2)}% held · $${formatCompact(h.usdValue)}`,
+                    avatarUrl: pravatarFor(h.username ?? h.wallet, 80),
+                    message: `${handle ?? shortWallet} holds ${h.pct.toFixed(2)}% of $${launch.ticker} ($${formatCompact(h.usdValue)})`,
+                  })
+                }
               />
             </div>
           );
@@ -138,6 +147,7 @@ export function HoldersList({ launch }: { launch: FakeSigmaLaunch }) {
         Top {holders.length} holders · ${launch.ticker}
       </div>
       {composer}
+      {dmModal}
     </div>
   );
 }

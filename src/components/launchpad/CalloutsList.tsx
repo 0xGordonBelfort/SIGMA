@@ -16,6 +16,7 @@ import { RepostEntryMenu } from "./RepostEntryMenu";
 import { ItemActionsMenu } from "./ItemActionsMenu";
 import { usePinnedItems } from "./pinnedItems";
 import { useTokenQuote } from "./useTokenQuote";
+import { useShareDM } from "./useShareDM";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
 interface MockCallout {
@@ -35,6 +36,7 @@ export function CalloutsList({ launch }: { launch: FakeSigmaLaunch }) {
   );
   const { openQuote, repost, composer } = useTokenQuote();
   const { pin } = usePinnedItems();
+  const { shareViaDM, dmModal } = useShareDM();
 
   return (
     <div className="h-full overflow-y-auto">
@@ -99,7 +101,20 @@ export function CalloutsList({ launch }: { launch: FakeSigmaLaunch }) {
                       data: c,
                     })
                   }
-                  onSendDM={() => {}}
+                  onSendDM={() =>
+                    shareViaDM({
+                      title: handle,
+                      subtitle: `${c.multiple.toFixed(
+                        c.multiple >= 10 ? 0 : 1
+                      )}× · called at $${formatCompact(c.calledAtMc)} MC`,
+                      avatarUrl: pravatarFor(c.username, 80),
+                      message: `${handle} called $${launch.ticker} at $${formatCompact(
+                        c.calledAtMc
+                      )} MC — now ${c.multiple.toFixed(
+                        c.multiple >= 10 ? 0 : 1
+                      )}×`,
+                    })
+                  }
                 />
               </div>
             </div>
@@ -110,6 +125,7 @@ export function CalloutsList({ launch }: { launch: FakeSigmaLaunch }) {
         {callouts.length} calls · ${launch.ticker}
       </div>
       {composer}
+      {dmModal}
     </div>
   );
 }

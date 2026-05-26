@@ -20,12 +20,18 @@
 // click-drag (mouse can't natively drag a scroll container). On release we
 // snap to the nearest slide.
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Layers, PinOff, Send, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { pravatarFor } from "@/components/prediction-markets/MarketChatNewsPanel";
-import { ItemActionsMenu } from "./ItemActionsMenu";
+import { ItemActionsMenu, type ItemAction } from "./ItemActionsMenu";
 import { usePinnedItems, type PinnedItem } from "./pinnedItems";
+import { useShareDM, type ShareDMPayload } from "./useShareDM";
+
+// Shared height for EVERY pinned slide (leading ticker, token bubbles,
+// and non-token bubbles) so the carousel reads as one consistent strip
+// regardless of the per-type internal design.
+const PINNED_SLIDE_H = "h-16";
 
 const KIND_LABEL: Record<PinnedItem["kind"], string> = {
   token: "Token",
@@ -61,6 +67,7 @@ export function PinnedItemsBar({
   onOverlayItem?: (item: PinnedItem) => void;
 }) {
   const { items, unpin } = usePinnedItems();
+  const { shareViaDM, dmModal } = useShareDM();
   const scrollerRef = useRef<HTMLDivElement>(null);
   // Mouse-only drag bookkeeping. `active` here means "a real drag began"
   // (past the threshold) — so a plain click on the ⋯ button or a card's
@@ -85,6 +92,7 @@ export function PinnedItemsBar({
           item={item}
           onUnpin={() => unpin(item.id)}
           onOverlay={onOverlayItem ? () => onOverlayItem(item) : undefined}
+          onSendDM={() => shareViaDM(payloadForItem(item))}
         />
       ),
     })),
@@ -253,6 +261,7 @@ export function PinnedItemsBar({
           ))}
         </div>
       )}
+      {dmModal}
     </div>
   );
 }
@@ -268,11 +277,14 @@ type PinnedData = {
   wallet?: string;
   author?: { username?: string | null };
   // Token (FakeSigmaLaunch) fields — used to render a token's pinned
-  // bubble like the main ticker card (image · ticker+name · MC · 24h).
+  // bubble like the main ticker card (image · ticker+name · MC · 24h
+  // + sparkline). `trendingRank` drives the "#N Trending" fine print.
   ticker?: string;
   name?: string;
   marketCapUsd?: number;
   change24h?: number;
+  chartSeries?: number[];
+  trendingRank?: number;
 };
 
 function formatCompactUsd(n: number): string {
@@ -281,6 +293,161 @@ function formatCompactUsd(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
   return n.toFixed(0);
+}
+
+/** Normalize a price series into a 0..100 × 0..30 SVG path (y inverted
+ *  so higher prices sit higher). Flat fallback when the series is
+ *  missing/too short. Mirrors the modal's sparklineFromSeries — kept
+ *  local to avoid a circular import with LaunchDetailModal. */
+function sparklinePath(series?: number[]): string {
+  if (!series || series.length < 2) return "M 0 15 L 100 15";
+  const min = Math.min(...series);
+  const max = Math.max(...series);
+  const range = max - min || 1;
+  const n = series.length;
+  return series
+    .map((v, i) => {
+      const x = (100 * i) / (n - 1);
+      const y = 28 - ((v - min) / range) * 26;
+      return `${i === 0 ? "M" : "L"} ${x.toFixed(1)} ${y.toFixed(1)}`;
+    })
+    .join(" ");
+}
+
+/* ── Rich token card (default ticker + pinned Trending tokens) ── */
+
+/** The shared rich token treatment used for BOTH the carousel's leading
+ *  ticker (the modal's own token) and any pinned Trending tokens, so
+ *  they're visually identical: tinted border + glow, faint area-chart
+ *  background, token graphic, $ticker + name, market cap + 24h change,
+ *  and optional fine-print footnote ("#N Trending"). The ⋯ actions are
+ *  supplied by the caller (overlay/remove for the ticker; overlay/unpin/
+ *  DM for pinned tokens). Fixed PINNED_SLIDE_H keeps it level with every
+ *  other slide. */
+export function PinnedTokenCard({
+  imageUrl,
+  emoji,
+  ticker,
+  name,
+  marketCapUsd,
+  change24h,
+  chartSeries,
+  footnote,
+  menuLabel,
+  actions,
+}: {
+  imageUrl?: string | null;
+  emoji?: string;
+  ticker: string;
+  name: string;
+  marketCapUsd: number;
+  change24h: number;
+  chartSeries?: number[];
+  footnote?: string;
+  menuLabel: string;
+  actions: ItemAction[];
+}) {
+  const up = change24h >= 0;
+  const path = sparklinePath(chartSeries);
+  const gradId = useId();
+  return (
+    <div
+      className={cn(
+        "relative w-full overflow-hidden rounded-xl border-2 bg-black/80 backdrop-blur-md flex items-center gap-2.5 px-3",
+        PINNED_SLIDE_H,
+        up ? "border-green-500/40" : "border-rose-500/40"
+      )}
+      style={{
+        boxShadow: up
+          ? "0 0 14px rgba(74, 222, 128, 0.18), inset 0 0 0 1px rgba(74, 222, 128, 0.08)"
+          : "0 0 14px rgba(248, 113, 113, 0.18), inset 0 0 0 1px rgba(248, 113, 113, 0.08)",
+      }}
+    >
+      {/* Faint area-chart background. */}
+      <svg
+        aria-hidden
+        className="absolute inset-x-0 bottom-0 h-[55%] w-full pointer-events-none"
+        viewBox="0 0 100 30"
+        preserveAspectRatio="none"
+      >
+        <defs>
+          <linearGradient id={gradId} x1="0" x2="0" y1="0" y2="1">
+            <stop
+              offset="0%"
+              stopColor={up ? "rgba(74,222,128,0.32)" : "rgba(248,113,113,0.32)"}
+            />
+            <stop
+              offset="100%"
+              stopColor={up ? "rgba(74,222,128,0)" : "rgba(248,113,113,0)"}
+            />
+          </linearGradient>
+        </defs>
+        <path d={`${path} L 100 30 L 0 30 Z`} fill={`url(#${gradId})`} />
+        <path
+          d={path}
+          fill="none"
+          stroke={up ? "rgba(74,222,128,0.7)" : "rgba(248,113,113,0.7)"}
+          strokeWidth={1.2}
+          strokeLinejoin="round"
+          strokeLinecap="round"
+          vectorEffect="non-scaling-stroke"
+        />
+      </svg>
+
+      {imageUrl ? (
+        /* eslint-disable-next-line @next/next/no-img-element */
+        <img
+          src={imageUrl}
+          alt=""
+          aria-hidden
+          className="relative shrink-0 rounded-lg object-cover bg-ink-900"
+          style={{ width: 36, height: 36 }}
+        />
+      ) : (
+        <div
+          className="relative shrink-0 grid place-items-center rounded-lg bg-ink-900 text-[19px]"
+          style={{ width: 36, height: 36 }}
+          aria-hidden
+        >
+          {emoji ?? "🪙"}
+        </div>
+      )}
+
+      <div className="relative min-w-0 flex-1 flex flex-col leading-tight">
+        <div className="flex items-baseline gap-1.5 min-w-0">
+          <span className="shrink-0 text-[13px] font-extrabold text-white leading-none">
+            ${ticker}
+          </span>
+          {footnote && (
+            <span className="min-w-0 truncate text-[8.5px] uppercase tracking-wider font-bold text-ink-500">
+              {footnote}
+            </span>
+          )}
+        </div>
+        <span className="truncate text-[11px] text-ink-400 mt-1">{name}</span>
+      </div>
+
+      <div className="relative shrink-0 text-right leading-tight">
+        <div className="text-[13px] font-extrabold tabular-nums text-white leading-none">
+          ${formatCompactUsd(marketCapUsd)}
+        </div>
+        <div
+          className={cn(
+            "text-[11px] font-extrabold tabular-nums mt-1",
+            up ? "text-green-300" : "text-rose-300"
+          )}
+        >
+          {up ? "+" : ""}
+          {change24h.toFixed(1)}%
+        </div>
+      </div>
+
+      {/* data-no-drag keeps a menu click from starting a carousel drag. */}
+      <span data-no-drag className="relative shrink-0">
+        <ItemActionsMenu label={menuLabel} actions={actions} />
+      </span>
+    </div>
+  );
 }
 
 function resolveFace(
@@ -297,96 +464,116 @@ function resolveFace(
   return { img: pravatarFor(handle, 68) };
 }
 
+/** Derive a Share-via-DM payload from a pinned item — tokens get the
+ *  rich "$ticker · MC · 24h" framing, everything else falls back to its
+ *  label + sublabel. */
+function payloadForItem(item: PinnedItem): ShareDMPayload {
+  const d = (item.data ?? {}) as PinnedData;
+  const face = resolveFace(item.kind, d, item.label);
+  if (item.kind === "token") {
+    const ticker = d.ticker ?? item.label.replace(/^\$/, "");
+    const name = d.name ?? item.sublabel ?? "";
+    const mc = d.marketCapUsd ?? 0;
+    const ch = d.change24h ?? 0;
+    return {
+      title: item.label,
+      subtitle: `${name}${name ? " · " : ""}MC $${formatCompactUsd(mc)}`,
+      avatarUrl: face.img,
+      emoji: face.emoji,
+      message: `Check out $${ticker}${name ? ` (${name})` : ""} — MC $${formatCompactUsd(
+        mc
+      )}, ${ch >= 0 ? "+" : ""}${ch.toFixed(1)}% 24h`,
+    };
+  }
+  return {
+    title: item.label,
+    subtitle: item.sublabel,
+    avatarUrl: face.img,
+    emoji: face.emoji,
+    message: `${item.label}${item.sublabel ? ` — ${item.sublabel}` : ""}`,
+  };
+}
+
 function PinnedBubble({
   item,
   onUnpin,
   onOverlay,
+  onSendDM,
 }: {
   item: PinnedItem;
   onUnpin: () => void;
   /** When provided, adds an "Overlay" action that floats this item over
    *  the video (host-supplied). */
   onOverlay?: () => void;
+  /** Opens the Share-via-DM modal pre-loaded with this item. */
+  onSendDM: () => void;
 }) {
   const d = (item.data ?? {}) as PinnedData;
   const face = resolveFace(item.kind, d, item.label);
 
-  const avatar = face.img ? (
-    /* eslint-disable-next-line @next/next/no-img-element */
-    <img
-      src={face.img}
-      alt=""
-      aria-hidden
-      className="shrink-0 rounded-lg object-cover bg-ink-900"
-      style={{ width: 34, height: 34 }}
-    />
-  ) : (
-    <div
-      className="shrink-0 grid place-items-center rounded-lg bg-ink-900 text-[18px]"
-      style={{ width: 34, height: 34 }}
-      aria-hidden
-    >
-      {face.emoji ?? "📌"}
-    </div>
-  );
+  // Overlay / Unpin / Send-via-DM — the same action set the panel rows
+  // use, reused for both token cards and generic bubbles.
+  const actions: ItemAction[] = [
+    ...(onOverlay ? [{ label: "Overlay", icon: Layers, onClick: onOverlay }] : []),
+    { label: "Unpin", icon: PinOff, onClick: onUnpin },
+    { label: "Send via DM", icon: Send, onClick: onSendDM },
+  ];
+
+  // Token bubble — the SHARED rich token card (image · $ticker + name ·
+  // MC · 24h · sparkline), identical to the leading pinned ticker. Only
+  // trending tokens reach here, so they always carry the fine print.
+  if (item.kind === "token") {
+    return (
+      <PinnedTokenCard
+        imageUrl={d.imageUrl}
+        emoji={d.emoji}
+        ticker={d.ticker ?? item.label.replace(/^\$/, "")}
+        name={d.name ?? item.sublabel ?? ""}
+        marketCapUsd={d.marketCapUsd ?? 0}
+        change24h={d.change24h ?? 0}
+        chartSeries={d.chartSeries}
+        footnote={d.trendingRank ? `#${d.trendingRank} Trending` : "Trending"}
+        menuLabel={item.label}
+        actions={actions}
+      />
+    );
+  }
 
   // data-no-drag keeps a click on the menu from starting a carousel drag
   // (mouse-drag handler bails when the target is inside it).
   const menu = (
     <span data-no-drag className="shrink-0">
-      <ItemActionsMenu
-        label={item.label}
-        actions={[
-          ...(onOverlay
-            ? [{ label: "Overlay", icon: Layers, onClick: onOverlay }]
-            : []),
-          { label: "Unpin", icon: PinOff, onClick: onUnpin },
-          { label: "Send via DM", icon: Send, onClick: () => {} },
-        ]}
-      />
+      <ItemActionsMenu label={item.label} actions={actions} />
     </span>
   );
 
-  // Token bubble — mirrors the main pinned ticker card / Trending row:
-  // image · $ticker + name · market cap · 24h change. No volume clutter.
-  if (item.kind === "token") {
-    const up = (d.change24h ?? 0) >= 0;
-    return (
-      <div className="w-full flex items-center gap-2.5 rounded-xl bg-ink-900/80 backdrop-blur border border-ink-700 px-3 py-2">
-        {avatar}
-        <div className="min-w-0 flex-1 flex flex-col leading-tight">
-          <span className="min-w-0 truncate text-[13px] font-extrabold text-white">
-            {d.ticker ? `$${d.ticker}` : item.label}
-          </span>
-          <span className="min-w-0 truncate text-[11px] text-ink-400 mt-0.5">
-            {d.name ?? item.sublabel}
-          </span>
-        </div>
-        <div className="shrink-0 text-right leading-tight">
-          <div className="text-[13px] font-extrabold tabular-nums text-white">
-            ${formatCompactUsd(d.marketCapUsd ?? 0)}
-          </div>
-          {typeof d.change24h === "number" && (
-            <div
-              className={cn(
-                "text-[11px] font-extrabold tabular-nums mt-0.5",
-                up ? "text-green-300" : "text-rose-300"
-              )}
-            >
-              {up ? "+" : ""}
-              {d.change24h.toFixed(1)}%
-            </div>
-          )}
-        </div>
-        {menu}
-      </div>
-    );
-  }
-
-  // Generic bubble — kind tag + label + sublabel.
+  // Generic bubble (non-token) — kind tag + label + sublabel, at the
+  // shared slide height so it sits level with the token cards.
   return (
-    <div className="w-full flex items-center gap-2.5 rounded-xl bg-ink-900/80 backdrop-blur border border-ink-700 px-3 py-2">
-      {avatar}
+    <div
+      className={cn(
+        "w-full flex items-center gap-2.5 rounded-xl bg-ink-900/80 backdrop-blur border border-ink-700 px-3",
+        PINNED_SLIDE_H
+      )}
+    >
+      {face.img ? (
+        /* eslint-disable-next-line @next/next/no-img-element */
+        <img
+          src={face.img}
+          alt=""
+          aria-hidden
+          className="shrink-0 rounded-lg object-cover bg-ink-900"
+          style={{ width: 36, height: 36 }}
+        />
+      ) : (
+        <div
+          className="shrink-0 grid place-items-center rounded-lg bg-ink-900 text-[19px]"
+          style={{ width: 36, height: 36 }}
+          aria-hidden
+        >
+          {face.emoji ?? "📌"}
+        </div>
+      )}
       <div className="min-w-0 flex-1 flex flex-col leading-tight">
         <div className="flex items-center gap-1.5 min-w-0">
           <span className="shrink-0 text-[8px] uppercase font-extrabold tracking-wider text-ink-500 px-1.5 py-0.5 rounded bg-white/5 border border-ink-700">
