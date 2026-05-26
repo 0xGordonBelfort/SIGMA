@@ -245,6 +245,7 @@ export function LaunchDetailModal({
       setPinnedItems([]);
       setOverlaidItems([]);
       setChartOverlay(null);
+      setSwapToken(null);
       return;
     }
     let cancelled = false;
@@ -286,6 +287,10 @@ export function LaunchDetailModal({
   const [overlaidItems, setOverlaidItems] = useState<PinnedItem[]>([]);
   // A single full-size chart floated over the video (DEX "Overlay Chart").
   const [chartOverlay, setChartOverlay] = useState<PinnedItem | null>(null);
+  // The token the right-column swap trades. null = the modal's own
+  // launch; the DEX drawer's "Full Trade" points it at a selected token
+  // so the right rail becomes one live swap that follows the selection.
+  const [swapToken, setSwapToken] = useState<FakeSigmaLaunch | null>(null);
   const overlayItem = useCallback((item: PinnedItem) => {
     setOverlaidItems((prev) =>
       prev.some((p) => p.id === item.id) ? prev : [...prev, item]
@@ -749,7 +754,11 @@ export function LaunchDetailModal({
                 currentUser={currentUser}
                 altView={{
                   label: "DEX",
-                  node: <DexTokenList />,
+                  node: (
+                    <DexTokenList
+                      onFullTrade={(t) => setSwapToken(t)}
+                    />
+                  ),
                 }}
               />
             )}
@@ -830,7 +839,11 @@ export function LaunchDetailModal({
       {/* Right column — chat / chart / swap stack with content
           that flips based on viewMode. See ModalRightColumn for
           per-mode layout details. */}
-      <ModalRightColumn launch={launch} viewMode={viewMode} />
+      <ModalRightColumn
+        launch={launch}
+        viewMode={viewMode}
+        swapLaunch={swapToken ?? launch}
+      />
       </div>
       </OverlayItemsProvider>
       </PinnedItemsProvider>

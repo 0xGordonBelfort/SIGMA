@@ -26,7 +26,6 @@ import { cn } from "@/lib/utils";
 import type { ChartRange } from "@/lib/launchpad/useTokenChart";
 import { LaunchMiniChart, TIMEFRAME_TABS } from "./LaunchMiniChart";
 import { DataViewDropdown } from "./TradingDataPanel";
-import { FullSwapModal } from "./FullSwapModal";
 import { TokenGraphic } from "./TokenGraphic";
 import { usePinnedItems, type PinnedItem } from "./pinnedItems";
 import { useOverlayItems } from "./overlayItems";
@@ -34,7 +33,13 @@ import { FAKE_SIGMA_LAUNCHES, type FakeSigmaLaunch } from "./fakeLaunches";
 
 type DexScope = "creators" | "all";
 
-export function DexTokenList() {
+export function DexTokenList({
+  onFullTrade,
+}: {
+  /** Point the main Trading View's right-column swap at this token
+   *  (the DEX detail's "Full Trade" action). */
+  onFullTrade?: (token: FakeSigmaLaunch) => void;
+}) {
   const [scope, setScope] = useState<DexScope>("creators");
   const [query, setQuery] = useState("");
   const [selectedMint, setSelectedMint] = useState<string | null>(null);
@@ -69,6 +74,7 @@ export function DexTokenList() {
         key={selectedToken.mint}
         token={selectedToken}
         onBack={() => setSelectedMint(null)}
+        onFullTrade={onFullTrade}
       />
     );
   }
@@ -196,15 +202,16 @@ export function DexTokenList() {
 function DexTokenDetail({
   token,
   onBack,
+  onFullTrade,
 }: {
   token: FakeSigmaLaunch;
   onBack: () => void;
+  onFullTrade?: (token: FakeSigmaLaunch) => void;
 }) {
   const { pin } = usePinnedItems();
   const { overlay, setChartOverlay } = useOverlayItems();
   const [pinned, setPinned] = useState(false);
   const [overlaid, setOverlaid] = useState(false);
-  const [fullSwapOpen, setFullSwapOpen] = useState(false);
   // Chart timeframe — defaults to 15m; changed via the small dropdown
   // next to Overlay (no inline 1m/5m/15m/1H tab row anymore).
   const [tf, setTf] = useState<ChartRange>("15m");
@@ -265,7 +272,7 @@ function DexTokenDetail({
             />
             <button
               type="button"
-              onClick={() => setFullSwapOpen(true)}
+              onClick={() => onFullTrade?.(token)}
               className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-green-500 text-black text-[11px] font-extrabold uppercase tracking-wider hover:bg-green-400 transition"
             >
               <Maximize2 size={13} />
@@ -305,10 +312,6 @@ function DexTokenDetail({
           </div>
         </div>
       </div>
-
-      {fullSwapOpen && (
-        <FullSwapModal launch={token} onClose={() => setFullSwapOpen(false)} />
-      )}
     </div>
   );
 }

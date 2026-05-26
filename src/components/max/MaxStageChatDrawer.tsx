@@ -740,9 +740,11 @@ export function MaxStageChatDrawer({
                 // Promote to its own layer + a smooth ease-out so the
                 // slide-up reads cleanly instead of janking.
                 willChange: "transform",
+                // Smooth iOS-sheet easing (even accel + decel) over the
+                // earlier aggressive ease-out that snapped up then crawled.
                 transition: dragging
                   ? "none"
-                  : "transform 280ms cubic-bezier(0.22, 1, 0.36, 1), top 280ms cubic-bezier(0.22, 1, 0.36, 1)",
+                  : "transform 360ms cubic-bezier(0.32, 0.72, 0, 1), top 360ms cubic-bezier(0.32, 0.72, 0, 1)",
               }
             : {
                 opacity: open ? 1 : 0,

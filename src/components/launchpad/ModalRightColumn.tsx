@@ -32,6 +32,11 @@ export type ModalRightColumnViewMode =
 interface ModalRightColumnProps {
   launch: FakeSigmaLaunch;
   viewMode: ModalRightColumnViewMode;
+  /** Token the SWAP trades. Defaults to `launch`; the live Trading
+   *  View points it at whatever token is selected in the DEX drawer
+   *  ("Full Trade"), so the right rail is one live swap that follows
+   *  the selection. The chart + chat stay on the modal's own launch. */
+  swapLaunch?: FakeSigmaLaunch;
 }
 
 // Shared chrome for the modal's default bubble family (Trading /
@@ -71,7 +76,10 @@ function ModalBubble({
 export function ModalRightColumn({
   launch,
   viewMode,
+  swapLaunch,
 }: ModalRightColumnProps) {
+  // The token the swap trades — follows the DEX selection when set.
+  const swapTarget = swapLaunch ?? launch;
   if (viewMode === "video") {
     // Verbatim copy of SharedLaunchRightRail's chart → swap →
     // chat stack — same outer wrapper, same rounded-2xl bubble
@@ -100,7 +108,7 @@ export function ModalRightColumn({
           {/* SimpleSwapPanel — same Pump.fun-style swap surface
               used in the expanded LaunchDetailModal's companion
               side panel. */}
-          <SimpleSwapPanel launch={launch} compact />
+          <SimpleSwapPanel launch={swapTarget} compact />
         </div>
         {/* SOCIAL PANEL — same TokenChatHoldersPanel the
             expanded LaunchDetailModal uses. flex-1 absorbs the
@@ -135,9 +143,9 @@ export function ModalRightColumn({
           }
         />
       </ModalBubble>
-      {/* Swap — bottom 40%. */}
+      {/* Swap — bottom 40%. Follows the DEX "Full Trade" selection. */}
       <ModalBubble className="flex-[2] min-h-0 overflow-y-auto">
-        <SimpleSwapPanel launch={launch} />
+        <SimpleSwapPanel launch={swapTarget} />
       </ModalBubble>
     </div>
   );
