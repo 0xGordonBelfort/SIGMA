@@ -47,21 +47,83 @@ interface LaunchMiniChartProps {
    *  triggers, so the chart area doubles as a tap target for
    *  "show me more". */
   onExpand?: () => void;
+  /** Controlled timeframe range. When provided, the chart reflects
+   *  this value and reports changes through `onRangeChange` instead
+   *  of owning the range internally — used by the live detail modal,
+   *  which lifts the timeframe selector out onto the ATH eyeline. */
+  range?: ChartRange;
+  onRangeChange?: (range: ChartRange) => void;
 }
 
 /** Pill tabs surfaced below the chart when showTimeframeTabs is
  *  set. Mirrors the Pump.fun reference's 1m/5m/15m/1h/4h/1d/1w
  *  pattern, mapped to the lookback ranges useTokenChart's API
  *  supports. */
-const TIMEFRAME_TABS: Array<{ id: ChartRange; label: string }> = [
+export const TIMEFRAME_TABS: Array<{ id: ChartRange; label: string }> = [
+  { id: "1m", label: "1M" },
   { id: "5m", label: "5M" },
   { id: "15m", label: "15M" },
-  { id: "30m", label: "30M" },
   { id: "1h", label: "1H" },
-  { id: "6h", label: "6H" },
+  { id: "4h", label: "4H" },
   { id: "24h", label: "1D" },
   { id: "7d", label: "1W" },
 ];
+
+/** The sigma-green pill row of timeframe tabs. Rendered below the
+ *  chart when `showTimeframeTabs` is set, and reused standalone by the
+ *  non-live Trading View so the tabs can share a row with the data-view
+ *  dropdown instead of taking their own row. */
+export function ChartTimeframeTabs({
+  value,
+  onChange,
+  className,
+}: {
+  value: ChartRange;
+  onChange: (range: ChartRange) => void;
+  className?: string;
+}) {
+  return (
+    <div
+      role="tablist"
+      aria-label="Chart timeframe"
+      className={cn(
+        "inline-flex p-0.5 rounded-full bg-ink-950 border border-ink-700",
+        className
+      )}
+    >
+      {TIMEFRAME_TABS.map((t) => {
+        const selected = value === t.id;
+        return (
+          <button
+            key={t.id}
+            type="button"
+            role="tab"
+            aria-selected={selected}
+            onClick={(e) => {
+              // Stop propagation so clicking a tab doesn't also fire the
+              // chart's onExpand handler when the chart is interactive.
+              e.stopPropagation();
+              onChange(t.id);
+            }}
+            className={cn(
+              "px-2.5 h-7 rounded-full text-[10px] font-extrabold uppercase tracking-wider tabular-nums transition",
+              selected
+                ? "bg-green-500/20 text-green-200 border border-green-400/55"
+                : "text-ink-400 hover:text-white border border-transparent"
+            )}
+            style={
+              selected
+                ? { textShadow: "0 0 5px rgba(74,222,128,0.55)" }
+                : undefined
+            }
+          >
+            {t.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
 export function LaunchMiniChart({
   mint,
@@ -69,8 +131,14 @@ export function LaunchMiniChart({
   height = 90,
   showTimeframeTabs = false,
   onExpand,
+  range: controlledRange,
+  onRangeChange,
 }: LaunchMiniChartProps) {
-  const [range, setRange] = useState<ChartRange>(initialRange);
+  // Range is controlled when the parent passes `range` + `onRangeChange`
+  // (live detail modal); otherwise the chart owns it internally.
+  const [internalRange, setInternalRange] = useState<ChartRange>(initialRange);
+  const range = controlledRange ?? internalRange;
+  const setRange = onRangeChange ?? setInternalRange;
   const live = useTokenChart({
     mint,
     range,
@@ -118,7 +186,7 @@ export function LaunchMiniChart({
         onClick={isInteractive ? onExpand : undefined}
         aria-label={isInteractive ? "Expand chart" : undefined}
         className={cn(
-          "relative w-full block rounded-xl border border-ink-700 bg-ink-950/60 overflow-hidden",
+          "relative w-full block rounded-xl border border-ink-700 bg-ink-950 overflow-hidden",
           isInteractive &&
             "cursor-pointer hover:border-green-400/40 transition-colors"
         )}
@@ -195,43 +263,7 @@ export function LaunchMiniChart({
           ranges useTokenChart supports. Active tab is sigma-green
           tinted to match the chart's stroke color. */}
       {showTimeframeTabs && (
-        <div
-          role="tablist"
-          aria-label="Chart timeframe"
-          className="inline-flex p-0.5 rounded-full bg-ink-950 border border-ink-700"
-        >
-          {TIMEFRAME_TABS.map((t) => {
-            const selected = range === t.id;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                role="tab"
-                aria-selected={selected}
-                onClick={(e) => {
-                  // Stop propagation so clicking a tab doesn't
-                  // also fire the chart's onExpand handler when
-                  // the chart surface is interactive.
-                  e.stopPropagation();
-                  setRange(t.id);
-                }}
-                className={cn(
-                  "px-2.5 h-7 rounded-full text-[10px] font-extrabold uppercase tracking-wider tabular-nums transition",
-                  selected
-                    ? "bg-green-500/20 text-green-200 border border-green-400/55"
-                    : "text-ink-400 hover:text-white border border-transparent"
-                )}
-                style={
-                  selected
-                    ? { textShadow: "0 0 5px rgba(74,222,128,0.55)" }
-                    : undefined
-                }
-              >
-                {t.label}
-              </button>
-            );
-          })}
-        </div>
+        <ChartTimeframeTabs value={range} onChange={setRange} />
       )}
     </div>
   );

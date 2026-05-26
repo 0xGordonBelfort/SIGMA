@@ -96,7 +96,17 @@ export default async function StreamsPage() {
       const liveResults = await Promise.all(
         live.map(async (s) => {
           try {
-            const participants = await listLiveKitParticipants(s.roomName);
+            // Skip LiveKit lookups for synthesized bridge rooms
+            // ("sigma-live-*"). These rows are created by
+            // ensureSigmaLaunchStream when a viewer enters via
+            // the LaunchDetailModal bridge — they have no actual
+            // LiveKit room behind them, so listParticipants would
+            // either 404 or hang. Returning empty avoids the
+            // network roundtrip on every /streams index visit.
+            const isBridgeRoom = s.roomName.startsWith("sigma-live-");
+            const participants = isBridgeRoom
+              ? []
+              : await listLiveKitParticipants(s.roomName);
             const hostIds = new Set(s.hosts.map((h) => h.userId));
             const listeners = participants.filter(
               (p) => !p.isCreator && p.userId && !hostIds.has(p.userId)

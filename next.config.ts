@@ -15,6 +15,13 @@ const nextConfig: NextConfig = {
       // test live space. Remove alongside the FAKE_COHOSTS fixture in
       // src/app/(app)/streams/test-audio-space/TestAudioSpaceRoom.tsx.
       { protocol: "https", hostname: "i.pravatar.cc" },
+      // DEV-ONLY: Unsplash thumbnails used by the FakeSigmaLaunch
+      // mocks (`imageUrl` on each entry in fakeLaunches.ts) — they
+      // surface as the cue-card backgrounds + the LaunchDetailModal
+      // media area + the host-tile background when bridging into a
+      // synthesized Live Studio room. Remove with the launch
+      // fixture set when real per-token images are in place.
+      { protocol: "https", hostname: "images.unsplash.com" },
     ],
   },
   experimental: {

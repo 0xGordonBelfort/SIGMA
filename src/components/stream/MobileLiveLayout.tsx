@@ -674,8 +674,8 @@ const TOP_BAR_PX = TOP_BAR_CHROME_PX + TOP_BAR_BREATHING_PX; // 112
 // internal vertical padding). ACTION_BAR_BOTTOM_INSET_PX is the gap
 // between the bar's BOTTOM edge and the safe-area-inset-bottom — i.e.
 // the visible breathing room beneath the bar.
-const ACTION_BAR_PX = 76;
-const ACTION_BAR_BOTTOM_INSET_PX = 16;
+export const ACTION_BAR_PX = 76;
+export const ACTION_BAR_BOTTOM_INSET_PX = 16;
 // Reserved vertical space, in pixels, for the locked pinned area at
 // the top of every view (room title row + pinned super chats row +
 // pinned post card). The chat drawer's top edge anchors below this
@@ -709,7 +709,7 @@ const DRAWER_TOP_PX = TOP_BAR_PX + PINNED_AREA_RESERVED_PX; // 332
 // `setRecordedVideoUrl` (declared inside MobileLiveLayout) and that
 // state is what the editor reads — so swapping the engine in is a
 // one-line change at the call site, not a refactor.
-const CLIP_RECORDING_STUB_URL =
+export const CLIP_RECORDING_STUB_URL =
   "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4";
 
 /* ──────────────────────────────────────────────────────────────────── */
@@ -2889,7 +2889,7 @@ function AudioVideoToggle({
 
 /* ── Action bar (in-room) ─────────────────────────────────────────── */
 
-function ActionBar({
+export function ActionBar({
   isHost,
   micOn,
   toggleMic,
@@ -3241,7 +3241,7 @@ function ActionBar({
  *      everything the local viewer sees, overlays included.
  * Whichever ships, the engine returns a URL that the parent
  * passes into CreateClipModal as `recordedVideoUrl`. */
-function ClipRecordingIndicator({
+export function ClipRecordingIndicator({
   onComplete,
 }: {
   onComplete: () => void;
@@ -3605,7 +3605,7 @@ function PlusMenuButton({
  * the chart / ticker drawer chrome so this reads as part of the
  * same in-room surface family rather than a separate modal. Closes
  * via the ✕ in the header. */
-function PresalePanel({
+export function PresalePanel({
   onClose,
   isHost,
   viewMode,
@@ -8111,7 +8111,7 @@ function FixedTitleRow({
 //         Hidden entirely in Video / Stage mode and for listeners.
 //   • [divider] Share Space — copies "Join my Space: <title> <url>"
 //         to clipboard. Available to everyone.
-function FixedTitleRowMenu({
+export function FixedTitleRowMenu({
   isCreator,
   isCurrentHost,
   isHost,
@@ -8141,6 +8141,9 @@ function FixedTitleRowMenu({
   coPilotEnabled,
   onToggleCoPilot,
   onOpenMaxLoreEditor,
+  triggerWrapperClassName,
+  triggerClassName,
+  triggerContent,
 }: {
   isCreator: boolean;
   /** Local viewer is the room's CURRENT host — drives gating for
@@ -8229,6 +8232,14 @@ function FixedTitleRowMenu({
    *  the same `/api/streams/{id}/copilot` endpoint the toggle
    *  uses. */
   onOpenMaxLoreEditor?: () => void;
+  /** Optional trigger overrides so non-live-room callers (e.g. the
+   *  launchpad detail modal's Trading View title bar) can keep their
+   *  own button styling while reusing this exact menu + items. They
+   *  default to the live-room ⋯ button when omitted. A wrapper override
+   *  MUST keep `relative` so the dropdown still positions correctly. */
+  triggerWrapperClassName?: string;
+  triggerClassName?: string;
+  triggerContent?: React.ReactNode;
 }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
@@ -8312,7 +8323,7 @@ function FixedTitleRowMenu({
   const itemDisabled = "text-ink-500 cursor-not-allowed";
 
   return (
-    <div className="relative shrink-0 mt-0.5">
+    <div className={triggerWrapperClassName ?? "relative shrink-0 mt-0.5"}>
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
@@ -8320,9 +8331,14 @@ function FixedTitleRowMenu({
         aria-expanded={open}
         aria-label="Room options"
         title="Options"
-        className="h-8 w-8 rounded-full inline-flex items-center justify-center text-ink-300 hover:text-white hover:bg-ink-800 transition"
+        className={
+          triggerClassName ??
+          "h-8 w-8 rounded-full inline-flex items-center justify-center text-ink-300 hover:text-white hover:bg-ink-800 transition"
+        }
       >
-        <span className="text-[18px] leading-none font-bold tracking-tight">⋯</span>
+        {triggerContent ?? (
+          <span className="text-[18px] leading-none font-bold tracking-tight">⋯</span>
+        )}
       </button>
       {open && (
         <>
@@ -8963,7 +8979,7 @@ function SpeakRequestBanner({
    touched — only the in-room runtime "current host" identity flips.
    Listeners can never reach this picker (the menu items that open
    it are gated on isCurrentHost). */
-function TransferHostPicker({
+export function TransferHostPicker({
   mode,
   coHosts,
   onClose,
@@ -13316,7 +13332,7 @@ function ToolToggle({
 
 /* ── Slide-up chat drawer ─────────────────────────────────────────── */
 
-function ChatDrawer({
+export function ChatDrawer({
   open,
   onClose,
   streamId,

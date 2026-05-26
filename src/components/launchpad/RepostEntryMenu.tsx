@@ -1,0 +1,114 @@
+"use client";
+
+// RepostEntryMenu — a compact repost icon shown on each row of the
+// Holders / Callouts lists. Tapping it opens a small Repost / Quote
+// post menu for that specific holder or caller.
+//
+// The menu is portal-anchored (fixed, z-[210]) so it escapes the
+// scrollable list's overflow clip and renders above the launch modal
+// (which sits at z-[200]).
+//
+// NOTE: the Repost / Quote actions are UI-only for now — wiring them
+// to actually create a timeline post is the deferred backend work
+// (same rendering-layer-first scope as the rest of the Callouts /
+// repost feature).
+
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { Quote, Repeat2 } from "lucide-react";
+
+export function RepostEntryMenu({
+  label,
+  onRepost,
+  onQuote,
+}: {
+  /** Describes the entry for a11y, e.g. "@nightshade" or "holder #3". */
+  label: string;
+  onRepost: () => void;
+  onQuote: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const [pos, setPos] = useState<{ top: number; right: number } | null>(null);
+
+  function openMenu() {
+    const el = triggerRef.current;
+    if (el) {
+      const rect = el.getBoundingClientRect();
+      setPos({ top: rect.bottom + 6, right: window.innerWidth - rect.right });
+    }
+    setOpen(true);
+  }
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (open) setOpen(false);
+          else openMenu();
+        }}
+        aria-label={`Repost ${label}`}
+        title="Repost"
+        className="shrink-0 h-7 w-7 inline-flex items-center justify-center rounded-full text-ink-400 hover:text-emerald-300 hover:bg-white/5 transition"
+      >
+        <Repeat2 size={15} />
+      </button>
+      {mounted &&
+        open &&
+        pos &&
+        createPortal(
+          <>
+            <div
+              className="fixed inset-0 z-[209]"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setOpen(false);
+              }}
+            />
+            <div
+              role="menu"
+              aria-label="Repost options"
+              className="fixed z-[210] min-w-[170px] rounded-xl border border-ink-600 bg-black shadow-2xl py-1"
+              style={{ top: pos.top, right: pos.right }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onRepost();
+                  setOpen(false);
+                }}
+                className="w-full text-left px-3 py-2 text-sm text-white hover:bg-ink-800 inline-flex items-center gap-2"
+              >
+                <Repeat2 size={14} />
+                Repost
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onQuote();
+                  setOpen(false);
+                }}
+                className="w-full text-left px-3 py-2 text-sm text-white hover:bg-ink-800 inline-flex items-center gap-2"
+              >
+                <Quote size={14} />
+                Quote post
+              </button>
+            </div>
+          </>,
+          document.body
+        )}
+    </>
+  );
+}

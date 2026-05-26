@@ -270,7 +270,7 @@ export function MobileNavDrawer({
     // brand green via the special-case in the render loop below
     // (mirrors the desktop LeftSidebar). Lucide Rocket is a
     // placeholder for the NavItem.icon type contract.
-    { href: "/launchpad", label: "Sigma Tokens", icon: Rocket },
+    { href: "/launchpad", label: "Creator Tokens", icon: Rocket },
     { href: "/dex", label: "DEX", icon: Diamond },
     {
       href: "/prediction-markets",

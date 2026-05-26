@@ -1,0 +1,8 @@
+{
+  "crons": [
+    {
+      "path": "/api/callouts/cron/resolve",
+      "schedule": "*/10 * * * *"
+    }
+  ]
+}

@@ -364,8 +364,37 @@ export function SimpleSwapPanel({
         {ctaLabel}
       </button>
 
-      {/* Sigma branding mark — bottom-right under the CTA */}
-      <div className={cn("flex justify-end", compact ? "pt-2" : "pt-3")}>
+      {/* Footer row: token ticker bottom-left, Sigma mark bottom-right */}
+      <div
+        className={cn(
+          "flex items-center justify-between",
+          compact ? "pt-2" : "pt-3"
+        )}
+      >
+        <div
+          className="inline-flex items-center gap-1.5 min-w-0"
+          aria-label={`Token ${launch.ticker}`}
+        >
+          {launch.imageUrl ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={launch.imageUrl}
+              alt=""
+              className="h-5 w-5 rounded-full object-cover shrink-0"
+              aria-hidden
+            />
+          ) : (
+            <span
+              className="inline-flex items-center justify-center h-5 w-5 rounded-full bg-ink-800 text-[12px] leading-none shrink-0"
+              aria-hidden
+            >
+              {launch.emoji}
+            </span>
+          )}
+          <span className="text-[12px] font-extrabold uppercase tracking-[0.1em] text-white truncate">
+            ${launch.ticker}
+          </span>
+        </div>
         <div
           className="inline-flex items-center gap-1.5"
           aria-label="Sigma"

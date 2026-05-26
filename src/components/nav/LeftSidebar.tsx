@@ -171,7 +171,7 @@ export function LeftSidebar({
     // destination. Renders the signature SigmaMark in solid
     // brand green via the special-case below; lucide Rocket is
     // just a placeholder to satisfy NavItem.icon's type contract.
-    { href: "/launchpad", label: "Sigma Tokens", icon: Rocket },
+    { href: "/launchpad", label: "Creator Tokens", icon: Rocket },
     { href: "/dex", label: "DEX", icon: Diamond },
     {
       href: "/prediction-markets",

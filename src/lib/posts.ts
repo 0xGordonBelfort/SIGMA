@@ -4,6 +4,10 @@
 import { prisma } from "@/lib/prisma";
 import { getBadgesForUsers } from "@/lib/badges";
 import { listLiveKitParticipants } from "@/lib/livekit";
+import {
+  FAKE_SIGMA_LAUNCHES,
+  type FakeSigmaLaunch,
+} from "@/components/launchpad/fakeLaunches";
 
 export interface ShapedPost {
   id: string;
@@ -77,6 +81,9 @@ export interface ShapedPost {
     roomName: string;
   } | null;
   quotedPost: ShapedPost | null;
+  /** Token Q-card — resolved from `quotedLaunchMint` against the launch
+   *  dataset. PostCard renders it as a LaunchCueCard "Q-card". */
+  quotedLaunch: FakeSigmaLaunch | null;
 }
 
 /**
@@ -351,6 +358,9 @@ export async function shapePosts(
           }
         : null,
       quotedPost: p.quotedPostId ? quotedById.get(p.quotedPostId) ?? null : null,
+      quotedLaunch: p.quotedLaunchMint
+        ? FAKE_SIGMA_LAUNCHES.find((l) => l.mint === p.quotedLaunchMint) ?? null
+        : null,
     };
   });
 }

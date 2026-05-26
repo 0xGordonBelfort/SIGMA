@@ -12,9 +12,10 @@
 //          pill, big $0 display with USD/USDC/SOL toggle,
 //          borderless preset chips, drag slider, green CTA).
 //          Same component the LaunchDetailModal companion uses.
-//       4. MarketChatNewsPanel — live chat + news toggle, fed
-//          via launchToPredictionShape so each token gets a
-//          deterministic chat thread keyed by mint.
+//       4. TokenChatHoldersPanel — Live Chat / Holders tabs,
+//          same component the expanded LaunchDetailModal uses.
+//          Holders tab shows the per-mint top-holder cohort
+//          (PFP + handle + held % + value + recent delta).
 //   • DEFAULT — when no launch is pinned, renders DefaultContent
 //     (Fair Launch vs Sigma Presale comparison plate + HowItWorks).
 //
@@ -30,8 +31,7 @@
 import { useState } from "react";
 import { Coins, Flame, Maximize2, Users, X } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { MarketChatNewsPanel } from "@/components/prediction-markets/MarketChatNewsPanel";
-import { launchToPredictionShape } from "@/lib/launchpad/launchToPredictionShape";
+import { TokenChatHoldersPanel } from "./TokenChatHoldersPanel";
 import { LaunchDetailModal } from "./LaunchDetailModal";
 import { LaunchMiniChart } from "./LaunchMiniChart";
 import { SimpleSwapPanel } from "./SimpleSwapPanel";
@@ -60,11 +60,9 @@ export function SharedLaunchRightRail({
 
   if (selectedLaunch) {
     // Adapter — synthesize a LivePredictionCardData from the
-    // selected launch so we can drop the prediction-markets'
-    // MarketChatNewsPanel in unchanged. Each token gets its own
-    // deterministic chat thread keyed by mint (the panel's seed
-    // RNG hashes off id, which we set to the mint).
-    const chatMarket = launchToPredictionShape(selectedLaunch);
+    // TokenChatHoldersPanel handles its own launch →
+    // prediction-shape adaptation internally now; no per-render
+    // marshalling needed in the rail.
     return (
       <>
         <div className="h-full flex flex-col gap-3">
@@ -75,14 +73,18 @@ export function SharedLaunchRightRail({
               onExpand={() => setDetailOpen(true)}
             />
           </div>
-          {/* MINI CHART — sits directly under the token header so
-              users see price action immediately on selection,
-              before they decide to expand or trade. Click to
-              expand into the detail modal. Slightly shorter
-              (200px) than before to give the chat panel below
-              more breathing room. Same sigma-green treatment as
-              the cue card sparklines. */}
+          {/* MINI CHART — sits directly under the token header.
+              The ChartMetaBar above it carries the % · holders ·
+              age line on the left and the ATH progress bar on the
+              right; both used to live in the header card but moved
+              here so the chart region reads as one cohesive band
+              (meta label → progress → chart). Live tokens only —
+              presales don't have ATH or a 24h delta yet. */}
           <div className="shrink-0">
+            {selectedLaunch.kind === "max" &&
+            selectedLaunch.phase === "presale" ? null : (
+              <ChartMetaBar launch={selectedLaunch} />
+            )}
             <LaunchMiniChart
               mint={selectedLaunch.mint}
               height={200}
@@ -101,16 +103,15 @@ export function SharedLaunchRightRail({
                 modal's swap pixel-for-pixel. */}
             <SimpleSwapPanel launch={selectedLaunch} compact />
           </div>
-          {/* SOCIAL PANEL — same MarketChatNewsPanel the
-              predictions page uses, fed via the
-              launchToPredictionShape adapter so each token has
-              its own chat thread + engagement row. flex-1
-              absorbs the remaining vertical space; with the
-              chart added above this naturally shrinks the chat
-              region (~90px less vertical), keeping the rail
-              from getting too long. */}
+          {/* SOCIAL PANEL — same TokenChatHoldersPanel the
+              expanded LaunchDetailModal uses, so the rail and
+              the modal share the exact same chat + holders
+              treatment (green-pill tab toggle, card-style
+              holder rows, comment icon removed, evenly-spaced
+              engagement footer). flex-1 absorbs the remaining
+              vertical space. */}
           <div className="flex-1 min-h-0 rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm overflow-hidden flex flex-col">
-            <MarketChatNewsPanel market={chatMarket} />
+            <TokenChatHoldersPanel launch={selectedLaunch} />
           </div>
         </div>
         {/* Detail modal — portaled via fixed positioning so it
@@ -224,7 +225,7 @@ function PinnedLaunchSection({
       {isPresale ? (
         <PresaleFinancialBlock launch={launch} />
       ) : (
-        <LiveFinancialBlock launch={launch} up={up} />
+        <LiveFinancialBlock launch={launch} />
       )}
 
       {/* Tagline row intentionally removed — the line above the
@@ -238,97 +239,117 @@ function PinnedLaunchSection({
 
 /* ── Financial blocks — mirror Pump.fun reference screenshot ── */
 
-/** Live tokens: BIG market cap on the left + small "MC" suffix
- *  + an inline meta row (↑ 15.6% Today · ● 193 · Y 4mo). On the
- *  right: ATH chip + a thin green progress bar visualizing
- *  current/ATH ratio. Exact mirror of the Pump.fun mobile detail
- *  screen's header treatment. */
-function LiveFinancialBlock({
-  launch,
-  up,
-}: {
-  launch: FakeSigmaLaunch;
-  up: boolean;
-}) {
+/** Live tokens: single-row header — BIG market cap on the LEFT
+ *  + small "MC" suffix, ATH chip on the RIGHT on the same text
+ *  baseline. The 24h delta + holders + age meta line and the
+ *  ATH progress bar moved out to <ChartMetaBar> directly above
+ *  the chart so the header reads as one clean MC | ATH eyeline. */
+function LiveFinancialBlock({ launch }: { launch: FakeSigmaLaunch }) {
   const ath = resolveAth(launch);
-  // Progress bar = currentPrice / ath, clamped 0..100. Same ratio
-  // as currentMcap / athMcap since circulating supply stays
-  // constant across the interval.
+  // ATH ratio is no longer surfaced here — it lives on
+  // ChartMetaBar above the chart. resolveAth(...) is still
+  // needed below to compute the ATH market-cap chip.
+  return (
+    // Single-row header — MC on the LEFT, ATH on the RIGHT, both
+    // aligned on the same text baseline so the ATH numeric reads
+    // on the same eyeline as MC (instead of bottom-aligned which
+    // dropped it visually because the ATH text size is smaller).
+    // The prior meta row (% · holders · age) and ATH progress bar
+    // moved OUT to <ChartMetaBar> below — that band sits directly
+    // above the chart and ties the chart's price story to the
+    // header at a glance.
+    <div className="flex items-baseline justify-between gap-3">
+      {/* LEFT — Big Market Cap + "MC" suffix (font + placement
+          intentionally unchanged per spec). */}
+      <div className="flex items-baseline gap-1.5 min-w-0">
+        <span
+          className="text-[26px] font-extrabold tabular-nums text-white leading-none"
+          style={{ textShadow: "0 0 14px rgba(74,222,128,0.35)" }}
+        >
+          ${formatCompact(launch.marketCapUsd)}
+        </span>
+        <span className="text-[10px] uppercase font-extrabold tracking-wider text-ink-500">
+          MC
+        </span>
+      </div>
+      {/* RIGHT — ATH on the same eyeline as MC */}
+      <div className="flex items-baseline justify-end gap-1.5 shrink-0">
+        <span
+          className="text-[16px] font-extrabold tabular-nums text-white leading-none"
+          style={{ textShadow: "0 0 10px rgba(74,222,128,0.35)" }}
+        >
+          ${formatCompact(athToMcap(launch, ath))}
+        </span>
+        <span className="text-[10px] uppercase font-extrabold tracking-wider text-ink-500">
+          ATH
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/** Thin label band that sits DIRECTLY ABOVE the mini chart in
+ *  the right rail. Two halves on one eyeline:
+ *    LEFT  — ↑ change% Today · holders · age (the meta line
+ *            that used to live under the MC in the header)
+ *    RIGHT — ATH progress bar (current price ÷ ATH) with a
+ *            tiny % tag. Same sigma-green gradient as the
+ *            chart's line so the visual story stays consistent.
+ *  Presales don't get this row (no ATH progress to show and no
+ *  24h delta to surface) — handled by the caller. */
+export function ChartMetaBar({ launch }: { launch: FakeSigmaLaunch }) {
+  const up = launch.change24h >= 0;
+  const ath = resolveAth(launch);
   const athPct =
     ath > 0 ? Math.min(100, Math.max(0, (launch.priceUsd / ath) * 100)) : 0;
   return (
-    <div className="space-y-2">
-      <div className="flex items-end justify-between gap-3">
-        {/* LEFT — Big Market Cap + "MC" suffix */}
-        <div className="min-w-0">
-          <div className="flex items-baseline gap-1.5">
-            <span
-              className="text-[26px] font-extrabold tabular-nums text-white leading-none"
-              style={{
-                textShadow: "0 0 14px rgba(74,222,128,0.35)",
-              }}
-            >
-              ${formatCompact(launch.marketCapUsd)}
-            </span>
-            <span className="text-[10px] uppercase font-extrabold tracking-wider text-ink-500">
-              MC
-            </span>
-          </div>
-          {/* Inline meta row — ↑ percent · holders · age. Mirrors
-              the reference's "↑ 15.6% Today · ● 193 · Y 4mo"
-              line exactly. */}
-          <div className="mt-1.5 flex items-center gap-1.5 text-[11px] tabular-nums">
-            <span
-              className={cn(
-                "inline-flex items-center gap-0.5 font-extrabold",
-                up ? "text-green-300" : "text-rose-300"
-              )}
-              style={{
-                textShadow: up
-                  ? "0 0 5px rgba(74,222,128,0.55)"
-                  : "0 0 5px rgba(251,113,133,0.55)",
-              }}
-            >
-              {up ? "↑" : "↓"} {up ? "+" : ""}
-              {launch.change24h.toFixed(1)}%
-            </span>
-            <span className="text-ink-500">Today</span>
-            <span className="text-ink-600">·</span>
-            <span className="inline-flex items-center gap-0.5 text-ink-300">
-              <span className="inline-block h-1 w-1 rounded-full bg-ink-400" />
-              {formatCompact(launch.holders)}
-            </span>
-            <span className="text-ink-600">·</span>
-            <span className="text-ink-300">
-              {formatRelativeShort(launch.launchedAt)}
-            </span>
-          </div>
+    <div className="flex items-center justify-between gap-2 pb-1.5">
+      {/* LEFT — meta line */}
+      <div className="flex items-center gap-1.5 text-[11px] tabular-nums min-w-0">
+        <span
+          className={cn(
+            "inline-flex items-center gap-0.5 font-extrabold shrink-0",
+            up ? "text-green-300" : "text-rose-300"
+          )}
+          style={{
+            textShadow: up
+              ? "0 0 5px rgba(74,222,128,0.55)"
+              : "0 0 5px rgba(251,113,133,0.55)",
+          }}
+        >
+          {up ? "↑" : "↓"} {up ? "+" : ""}
+          {launch.change24h.toFixed(1)}%
+        </span>
+        <span className="text-ink-500 shrink-0">Today</span>
+        <span className="text-ink-600 shrink-0">·</span>
+        <span className="inline-flex items-center gap-0.5 text-ink-300 shrink-0">
+          <span className="inline-block h-1 w-1 rounded-full bg-ink-400" />
+          {formatCompact(launch.holders)}
+        </span>
+        <span className="text-ink-600 shrink-0">·</span>
+        <span className="text-ink-300 shrink-0 truncate">
+          {formatRelativeShort(launch.launchedAt)}
+        </span>
+      </div>
+      {/* RIGHT — ATH progress bar */}
+      <div className="flex items-center gap-1.5 shrink-0">
+        <div className="w-[100px] h-1.5 rounded-full bg-ink-800 overflow-hidden border border-ink-700/80">
+          <div
+            className="h-full rounded-full transition-all duration-500"
+            style={{
+              width: `${athPct}%`,
+              background:
+                "linear-gradient(90deg, rgba(74,222,128,0.9), rgba(74,222,128,0.55))",
+              boxShadow: "0 0 6px rgba(74,222,128,0.55)",
+            }}
+          />
         </div>
-        {/* RIGHT — ATH chip + progress bar visualizing distance.
-            The bar uses the same sigma-green gradient the chart's
-            line uses, so the visual story (green dominates) reads
-            consistently. */}
-        <div className="shrink-0 text-right">
-          <div className="flex items-baseline justify-end gap-1.5">
-            <span className="text-[14px] font-extrabold tabular-nums text-white">
-              ${formatCompact(athToMcap(launch, ath))}
-            </span>
-            <span className="text-[10px] uppercase font-extrabold tracking-wider text-ink-500">
-              ATH
-            </span>
-          </div>
-          <div className="mt-1.5 w-[120px] h-1.5 rounded-full bg-ink-800 overflow-hidden border border-ink-700/80">
-            <div
-              className="h-full rounded-full transition-all duration-500"
-              style={{
-                width: `${athPct}%`,
-                background:
-                  "linear-gradient(90deg, rgba(74,222,128,0.9), rgba(74,222,128,0.55))",
-                boxShadow: "0 0 8px rgba(74,222,128,0.55)",
-              }}
-            />
-          </div>
-        </div>
+        <span
+          className="text-[10px] font-extrabold tabular-nums text-green-300 leading-none"
+          style={{ textShadow: "0 0 5px rgba(74,222,128,0.55)" }}
+        >
+          {athPct.toFixed(0)}%
+        </span>
       </div>
     </div>
   );

@@ -380,6 +380,10 @@ model Post {
   streamId     String?
   // Quote post — references the post being quoted
   quotedPostId String?
+  // Token Q-card — mint of a launch this post quotes (renders the
+  // LaunchCueCard "Q-card" on the timeline). Not a DB relation: it
+  // points at a FakeSigmaLaunch by mint, resolved client/shaper side.
+  quotedLaunchMint String?
   // Reply / comment thread — references the parent post
   parentPostId String?
 

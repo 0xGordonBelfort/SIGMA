@@ -19,7 +19,7 @@
 // `replies` array. Wires to Supabase realtime in a follow-up.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Heart, MessageCircle, Repeat2, Send } from "lucide-react";
+import { Heart, MessageCircle, Repeat2, SendHorizontal } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
   type LivePredictionCardData,
@@ -167,7 +167,18 @@ export function MarketChatNewsPanel({ market }: MarketChatNewsPanelProps) {
 
 /* ── Live chat body ─────────────────────────────────────────── */
 
-function LiveChatBody({ market }: { market: LivePredictionCardData }) {
+export function LiveChatBody({
+  market,
+  hideEngagement = false,
+}: {
+  market: LivePredictionCardData;
+  /** Suppress the bottom-anchored engagement row. Used by surfaces
+   *  (e.g. TokenChatHoldersPanel) that render their own engagement
+   *  footer at the wrapper level so it stays visible across every
+   *  tab — not only the chat tab. Default false preserves the
+   *  existing predictions behavior. */
+  hideEngagement?: boolean;
+}) {
   // Seed the chat from a deterministic per-market sample so the
   // initial state is stable across remounts. Real bet activity
   // from the bundled recentActivity gets interleaved so the chat
@@ -372,7 +383,7 @@ function LiveChatBody({ market }: { market: LivePredictionCardData }) {
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             placeholder={replyingTo ? "Reply..." : "Send a message..."}
-            className="flex-1 bg-ink-950 border border-ink-700 rounded-lg px-3 py-2 text-[12px] text-white placeholder:text-ink-500 focus:outline-none focus:border-blue-400/55 transition-colors"
+            className="flex-1 bg-ink-950 border border-ink-700 rounded-full px-4 py-2 text-[12px] text-white placeholder:text-ink-500 focus:outline-none focus:border-blue-400/55 transition-colors"
             aria-label="Compose a chat message"
           />
           <button
@@ -380,17 +391,16 @@ function LiveChatBody({ market }: { market: LivePredictionCardData }) {
             aria-label="Send message"
             disabled={!draft.trim()}
             className={cn(
-              "h-9 w-9 rounded-lg inline-flex items-center justify-center transition border",
+              "h-9 w-9 rounded-full inline-flex items-center justify-center transition border",
               draft.trim()
                 ? "bg-blue-500/20 hover:bg-blue-500/30 border-blue-400/55 text-blue-200"
                 : "bg-ink-900 border-ink-700 text-ink-500 cursor-not-allowed"
             )}
           >
-            {/* Telegram-style paper-plane send arrow. The original
-                Mail envelope read as "compose new email" — Send is
-                the standard chat-input icon and reads as "submit
-                this message." */}
-            <Send size={14} className="-ml-0.5" />
+            {/* SendHorizontal — lucide's clearest paper-airplane
+                glyph (flat horizontal silhouette, more obviously
+                a folded paper plane than the generic Send icon). */}
+            <SendHorizontal size={14} className="-ml-0.5" />
           </button>
         </div>
       </form>
@@ -401,10 +411,15 @@ function LiveChatBody({ market }: { market: LivePredictionCardData }) {
           and the expanded modal. The redundant #identifier +
           heart-count footer below this used to sit here and
           duplicated the engagement row's own heart count — it
-          was removed to give the chat above ~28px more room. */}
-      <div className="shrink-0 border-t border-ink-800 bg-ink-950/80 px-4 py-3">
-        <MarketEngagementRow market={market} />
-      </div>
+          was removed to give the chat above ~28px more room.
+          Suppressed when the consumer wants to render its own
+          engagement row at the wrapper level (so it stays visible
+          across every tab, not just chat). */}
+      {!hideEngagement && (
+        <div className="shrink-0 border-t border-ink-800 bg-ink-950/80 px-4 py-3">
+          <MarketEngagementRow market={market} />
+        </div>
+      )}
     </>
   );
 }
@@ -587,33 +602,35 @@ function Avatar({
   avatarUrl: string | null;
   size: number;
 }) {
-  // Square with rounded corners + crisp blue accent ring (#60a5fa).
-  // The ring intentionally sits OUT of the chart palette family
-  // (which is now Sigma green) so PFPs stand out against the green
-  // chart line they overlay. Ring is a box-shadow under the hood
-  // so it doesn't affect layout dimensions; the avatar stays
-  // exactly `size` × `size`.
-  if (avatarUrl) {
-    return (
-      // eslint-disable-next-line @next/next/no-img-element
-      <img
-        src={avatarUrl}
-        alt=""
-        aria-hidden
-        className="shrink-0 rounded-md object-cover bg-ink-900 ring-1 ring-blue-400/70"
-        style={{ width: size, height: size }}
-      />
-    );
-  }
-  const initial = (username[0] ?? "?").toUpperCase();
+  // Square-rounded PFP. When the participant has no real avatar we
+  // fall back to a deterministic stock face (seeded by @handle) so
+  // chat participants read as real people instead of colored blocks.
+  // No accent ring — the photo carries the identity on its own.
+  const src = avatarUrl ?? pravatarFor(username, size * 2);
   return (
-    <span
-      className="shrink-0 rounded-md bg-ink-700 inline-flex items-center justify-center font-bold text-ink-200 ring-1 ring-blue-400/70"
-      style={{ width: size, height: size, fontSize: Math.max(8, size * 0.45) }}
-    >
-      {initial}
-    </span>
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={src}
+      alt=""
+      aria-hidden
+      className="shrink-0 rounded-md object-cover bg-ink-900"
+      style={{ width: size, height: size }}
+    />
   );
+}
+
+/** Deterministic stock-face URL (i.pravatar.cc photos 1–70) keyed
+ *  off a seed string, so the same user always renders the same face
+ *  across reloads AND between server render + client hydration. Used
+ *  as the realistic fallback for mock chat / holder participants who
+ *  have no uploaded avatar. */
+export function pravatarFor(seed: string, size: number): string {
+  let h = 0;
+  for (let i = 0; i < seed.length; i++) {
+    h = (h * 31 + seed.charCodeAt(i)) | 0;
+  }
+  const n = (Math.abs(h) % 70) + 1;
+  return `https://i.pravatar.cc/${Math.round(size)}?img=${n}`;
 }
 
 /** Splits message text on @mentions and renders the mentions in

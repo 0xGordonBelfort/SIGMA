@@ -31,6 +31,8 @@ import {
 import { Button } from "@/components/ui/Button";
 import { PostCard, PostCardData } from "@/components/post/PostCard";
 import { SigmaMark } from "@/components/ui/SigmaMark";
+import { LaunchCueCard } from "@/components/launchpad/LaunchCueCard";
+import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 
 interface CreatePostModalProps {
   open: boolean;
@@ -38,6 +40,10 @@ interface CreatePostModalProps {
   onCreated?: () => void;
   /** When set, modal is in "quote post" mode and embeds this post. */
   quotedPost?: PostCardData | null;
+  /** When set, the modal quotes a TOKEN — embeds the launch as a Q-card
+   *  preview and posts with `quotedLaunchMint`, so the timeline renders
+   *  the token Q-card (LaunchCueCard). */
+  quotedLaunch?: FakeSigmaLaunch | null;
   /** When set, prefills the composer with an existing draft so the
    *  user can finish + post (or re-save). The /drafts page wires this
    *  prop when the user taps a saved draft. */
@@ -89,6 +95,7 @@ export function CreatePostModal({
   onClose,
   onCreated,
   quotedPost,
+  quotedLaunch,
   initialDraft,
 }: CreatePostModalProps) {
   const [body, setBody] = useState("");
@@ -224,7 +231,14 @@ export function CreatePostModal({
   }
 
   async function submit() {
-    if (!body.trim() && media.length === 0) {
+    // Quote posts (a quoted post OR a token Q-card) are content-bearing
+    // on their own, so an empty comment is allowed for those.
+    if (
+      !body.trim() &&
+      media.length === 0 &&
+      !quotedPost &&
+      !quotedLaunch
+    ) {
       return setError("Add some text or media.");
     }
     setSubmitting(true);
@@ -257,6 +271,7 @@ export function CreatePostModal({
           body: body.trim() || null,
           media: uploadedMedia,
           quotedPostId: quotedPost?.id ?? null,
+          quotedLaunchMint: quotedLaunch?.mint ?? null,
           // Where to publish — drives Timeline / Clips / Communities
           // routing once those endpoints land. The current /api/posts
           // handler ignores this field and still treats every post as
@@ -420,27 +435,35 @@ export function CreatePostModal({
         </div>
 
         <div className="p-4">
-          {quotedPost && (
+          {(quotedPost || quotedLaunch) && (
             <div className="mb-2 inline-flex items-center gap-1 text-xs text-ink-400">
               <Quote size={12} />
-              Quoting @{quotedPost.author.username}
+              {quotedLaunch
+                ? `Quoting $${quotedLaunch.ticker}`
+                : `Quoting @${quotedPost?.author.username}`}
             </div>
           )}
           <textarea
             value={body}
             onChange={(e) => setBody(e.target.value)}
             placeholder={
-              quotedPost
+              quotedPost || quotedLaunch
                 ? "Add a comment…"
                 : "What's happening on Sigma?"
             }
-            rows={quotedPost ? 3 : 4}
+            rows={quotedPost || quotedLaunch ? 3 : 4}
             maxLength={500}
             className="w-full bg-transparent text-white text-lg placeholder:text-ink-400 focus:outline-none resize-none"
           />
 
           {/* Quoted post embedded preview */}
           {quotedPost && <PostCard post={quotedPost} embedded />}
+          {/* Quoted token — the Q-card preview the timeline will render */}
+          {quotedLaunch && (
+            <div className="mt-1">
+              <LaunchCueCard launch={quotedLaunch} compact />
+            </div>
+          )}
 
           {media.length > 0 && (
             <div className="mt-3 grid grid-cols-2 gap-2">

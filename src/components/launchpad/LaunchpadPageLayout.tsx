@@ -161,20 +161,32 @@ export function LaunchpadPageLayout({
   // flips the DEFAULT-mode headline copy ("About Sigma Launchpad"
   // vs "About Sigma Presale").
   const { setRightRail } = useRightRailOverride();
-  useEffect(() => {
-    setRightRail(
+  // Stable callback for the rail's "unpin" affordance so the
+  // memoized JSX below doesn't re-construct on every parent tick.
+  const clearSelection = useCallback(() => {
+    setSelectedByTab((prev) => ({ ...prev, [activeTab]: null }));
+  }, [activeTab]);
+  // Memoize the rail JSX so the override only churns when the
+  // inputs the rail actually cares about change. Without this,
+  // the JSX is re-created every parent render, which (a) thrashes
+  // the context's stored node and (b) can cause SharedLaunchRightRail
+  // to remount + drop its internal state.
+  const railContent = useMemo(
+    () => (
       <div className="hidden xl:flex shrink-0 w-[360px] sticky top-0 h-screen p-4 pl-2">
         <SharedLaunchRightRail
           selectedLaunch={selectedLaunch}
-          onClearSelection={() =>
-            setSelectedByTab((prev) => ({ ...prev, [activeTab]: null }))
-          }
+          onClearSelection={clearSelection}
           context={activeTab === "presale" ? "presale" : "launchpad"}
         />
       </div>
-    );
+    ),
+    [selectedLaunch, activeTab, clearSelection]
+  );
+  useEffect(() => {
+    setRightRail(railContent);
     return () => setRightRail(null);
-  }, [setRightRail, selectedLaunch, activeTab]);
+  }, [setRightRail, railContent]);
 
   return (
     <>
@@ -306,7 +318,7 @@ function PageChrome({
       <div className="flex items-center justify-between mb-2 gap-2">
         <div className="min-w-0">
           <h1 className="text-[15px] font-extrabold text-white tracking-tight">
-            Create Token
+            Sigma Creators
           </h1>
           <p className="text-[10px] text-ink-400 leading-tight">
             {isPresale
@@ -314,13 +326,13 @@ function PageChrome({
               : "Fair launches · no creation fee · trade on /dex post-grad"}
           </p>
         </div>
-        {/* Create chip — universal "Create" label across both
-            tabs. Tone follows the active mode: sigma-green for
-            Live (matches the brand's primary launch color), blue
-            for Presale (signals the "different product" distinction
-            cleanly without rewriting the verb). Icon also swaps
-            (Rocket on Live, Flame on Presale) so users see the
-            kind they're about to create. */}
+        {/* Create chip — solid swap-style pill that mirrors the
+            SimpleSwapPanel CTA exactly. Tone flips with the
+            active tab while keeping the same shape + halo:
+              • Live tab    → bg-green-500 / text-black / green halo
+              • Presale tab → bg-blue-500  / text-white / blue halo
+            Icon swaps Rocket ↔ Flame so users see the kind they're
+            about to create. */}
         <button
           type="button"
           onClick={onCreate}
@@ -329,19 +341,11 @@ function PageChrome({
           }
           title={isPresale ? "Create a presale" : "Create a launch"}
           className={cn(
-            "shrink-0 h-9 px-3 rounded-full inline-flex items-center gap-1.5 text-[11px] uppercase font-extrabold tracking-wider transition border",
+            "shrink-0 h-9 px-3.5 rounded-full inline-flex items-center gap-1.5 text-[11px] uppercase font-extrabold tracking-wider transition-all duration-150 active:scale-[0.98] hover:-translate-y-px",
             isPresale
-              ? "bg-blue-500/20 border-blue-400/70 text-blue-100 hover:bg-blue-500/30 hover:border-blue-400 hover:text-white"
-              : "bg-green-500/20 border-green-400/70 text-green-100 hover:bg-green-500/30 hover:border-green-400 hover:text-white"
+              ? "bg-blue-500 hover:bg-blue-400 text-white shadow-[0_10px_28px_-10px_rgba(59,130,246,0.65)]"
+              : "bg-green-500 hover:bg-green-400 text-black shadow-[0_10px_28px_-10px_rgba(74,222,128,0.65)]"
           )}
-          style={{
-            boxShadow: isPresale
-              ? "0 0 16px -4px rgba(59,130,246,0.55), inset 0 0 0 1px rgba(59,130,246,0.15)"
-              : "0 0 16px -4px rgba(74,222,128,0.55), inset 0 0 0 1px rgba(74,222,128,0.15)",
-            textShadow: isPresale
-              ? "0 0 6px rgba(59,130,246,0.55)"
-              : "0 0 6px rgba(74,222,128,0.55)",
-          }}
         >
           {isPresale ? <Flame size={14} /> : <Rocket size={14} />}
           <span className="hidden sm:inline">Create</span>
@@ -452,14 +456,24 @@ function ToggleOption({
   tone: "green" | "blue" | "amber";
   onClick: () => void;
 }) {
-  // Tone → tailwind class + rgba tuple lookup, kept inline so
-  // the active-state chrome stays a single declarative block.
+  // Tone → tailwind class + rgba tuple lookup.
+  //   • GREEN — Live tokens. Solid sigma-green, dark text, soft
+  //             green halo. Canonical "primary action" treatment
+  //             shared with the SimpleSwapPanel CTA + Create.
+  //   • BLUE  — Presale. Same solid CTA treatment but in the
+  //             presale blue theme (bg-blue-500, white text,
+  //             blue halo). Mirrors how the Create button on the
+  //             presale tab paints in blue.
+  //   • AMBER — Dashboard. Keeps the older tinted-chip look so
+  //             the personal-space tab stays visually distinct
+  //             from the two product CTAs.
+  const isSolid = tone === "green" || tone === "blue";
   const toneActiveBg =
-    tone === "blue"
-      ? "bg-blue-500/20 border-blue-400/70 text-blue-100"
-      : tone === "amber"
-        ? "bg-amber-500/20 border-amber-400/70 text-amber-100"
-        : "bg-green-500/20 border-green-400/70 text-green-100";
+    tone === "green"
+      ? "bg-green-500 border-transparent text-black"
+      : tone === "blue"
+        ? "bg-blue-500 border-transparent text-white"
+        : "bg-amber-500/20 border-amber-400/70 text-amber-100";
   const toneRgba =
     tone === "blue"
       ? "59,130,246"
@@ -467,11 +481,11 @@ function ToggleOption({
         ? "251,191,36"
         : "74,222,128";
   const toneCountBg =
-    tone === "blue"
-      ? "bg-blue-500/30 text-blue-100"
-      : tone === "amber"
-        ? "bg-amber-500/30 text-amber-100"
-        : "bg-green-500/30 text-green-100";
+    tone === "green"
+      ? "bg-black/25 text-black"
+      : tone === "blue"
+        ? "bg-white/20 text-white"
+        : "bg-amber-500/30 text-amber-100";
   return (
     <button
       type="button"
@@ -486,10 +500,16 @@ function ToggleOption({
       )}
       style={
         active
-          ? {
-              boxShadow: `0 0 14px -4px rgba(${toneRgba},0.55), inset 0 0 0 1px rgba(${toneRgba},0.15)`,
-              textShadow: `0 0 6px rgba(${toneRgba},0.55)`,
-            }
+          ? isSolid
+            ? {
+                // Match the SimpleSwapPanel CTA's drop-shadow halo
+                // (tone-coloured: green for Live, blue for Presale).
+                boxShadow: `0 10px 28px -10px rgba(${toneRgba},0.65)`,
+              }
+            : {
+                boxShadow: `0 0 14px -4px rgba(${toneRgba},0.55), inset 0 0 0 1px rgba(${toneRgba},0.15)`,
+                textShadow: `0 0 6px rgba(${toneRgba},0.55)`,
+              }
           : undefined
       }
     >

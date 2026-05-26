@@ -37,6 +37,9 @@ import {
   MOCK_FOR_YOU_POSTS,
   MOCK_TRENDING_POSTS,
 } from "@/lib/mock-content";
+// TEMPORARY (Phase 2 rendering demo) — remove with the file once the
+// DB-backed token/market repost path lands.
+import { PHASE2_DEMO_QCARDS } from "@/components/feed/phase2DemoQCards";
 import { cn } from "@/lib/utils";
 
 const PAGE_SIZE = 20;
@@ -57,7 +60,12 @@ export function FeedTabs({
   // user sees their own content first; mocks fill in below to make
   // the page feel populated. Once the database is properly seeded
   // this can drop back to a `length === 0` guard or be removed.
+  //
+  // PHASE2_DEMO_QCARDS are pinned to the VERY TOP so the token /
+  // prediction-market Q-card rendering is the first thing visible on
+  // the For You tab. Temporary — remove with the demo file.
   const seededForYou: PostCardData[] = [
+    ...PHASE2_DEMO_QCARDS,
     ...initialForYou,
     ...MOCK_FOR_YOU_POSTS,
   ];

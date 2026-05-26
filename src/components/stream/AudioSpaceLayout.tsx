@@ -149,6 +149,12 @@ interface AudioSpaceLayoutProps {
    *  first paint. Realtime updates after this still flow through
    *  the existing Supabase broadcasts on stream:{id}:layout. */
   initialPinnedState: PinnedStateSnapshot;
+  /** Initial view-mode override — set when the page was opened via
+   *  the LaunchDetailModal bridge (`?mode=video` → STAGE,
+   *  `?mode=audio` → AUDIO). Only seeds the useState on first
+   *  render; realtime layout broadcasts after mount still flow
+   *  through `stream:{id}:layout` and can change the mode normally. */
+  initialViewMode?: ViewMode;
   /** Max AI Co-Pilot — read off the stream row on the server and
    *  threaded straight through to MobileLiveLayout's SpacesView,
    *  which renders the special <MaxCoHostTile /> at the head of the
@@ -255,6 +261,7 @@ export function AudioSpaceLayout({
   hostBadges,
   initialHeartTotal,
   initialPinnedState,
+  initialViewMode,
   coPilotEnabled: initialCoPilotEnabled = false,
   coPilotContext: initialCoPilotContext = null,
   onOpenMaxCoPilotChat,
@@ -436,7 +443,12 @@ export function AudioSpaceLayout({
   //   STAGE   — 2×2 host video grid replacing the audio cards
   //   PODCAST — full-screen camera grid with chat + controls anchored at the bottom
   //   TRADE   — search + Pump.fun chart on the right, host on the left, chat below
-  const [viewMode, setViewMode] = useState<ViewMode>("AUDIO");
+  // `initialViewMode` seeds the initial value when the page was
+  // opened via the LaunchDetailModal bridge (`?mode=video|audio`).
+  // Defaults to AUDIO when undefined.
+  const [viewMode, setViewMode] = useState<ViewMode>(
+    initialViewMode ?? "AUDIO"
+  );
   // Keep the legacy boolean for any code paths still reading it.
   const videoGrid = viewMode === "STAGE";
   const podcastView = viewMode === "PODCAST";

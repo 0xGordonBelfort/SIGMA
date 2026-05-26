@@ -46,6 +46,9 @@ export async function GET(req: Request) {
 const CreateSchema = z.object({
   body: z.string().max(500).nullable().optional(),
   quotedPostId: z.string().nullable().optional(),
+  // Mint of a launch this post quotes — renders as a token Q-card on
+  // the timeline (resolved against FakeSigmaLaunch in the shaper).
+  quotedLaunchMint: z.string().nullable().optional(),
   // When set, the post is a "live space share" — feed renders it as a card
   // with the live-space metadata. Author can pair quote text with the share.
   streamId: z.string().nullable().optional(),
@@ -75,7 +78,7 @@ export async function POST(req: Request) {
   const body = CreateSchema.parse(await req.json());
   // Quote posts may have empty body + no media (the quoted post itself is
   // content). Stream-share posts are similarly content-bearing on their own.
-  const isQuote = !!body.quotedPostId;
+  const isQuote = !!body.quotedPostId || !!body.quotedLaunchMint;
   const isStreamShare = !!body.streamId;
   if (!isQuote && !isStreamShare && !body.body && body.media.length === 0) {
     return NextResponse.json(
@@ -97,6 +100,7 @@ export async function POST(req: Request) {
       body: body.body ?? null,
       type,
       quotedPostId: body.quotedPostId ?? null,
+      quotedLaunchMint: body.quotedLaunchMint ?? null,
       streamId: body.streamId ?? null,
       media: {
         create: body.media.map((m, i) => ({

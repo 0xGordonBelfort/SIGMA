@@ -55,7 +55,7 @@ interface SpeakRequestRow {
   isMine: boolean;
 }
 
-interface StreamRoomProps {
+export interface StreamRoomProps {
   streamId: string;
   roomName: string;
   title: string;
@@ -109,6 +109,13 @@ interface StreamRoomProps {
    *  chars). Threaded through so future enhancements can scope Max's
    *  replies to the room's conversation. Not rendered in chrome. */
   coPilotContext?: string | null;
+  /** Initial view-mode override — set by the server when the page
+   *  was opened via the LaunchDetailModal bridge with `?mode=video`
+   *  (→ "STAGE") or `?mode=audio` (→ "AUDIO"). When undefined,
+   *  AudioSpaceLayout falls back to its built-in default ("AUDIO").
+   *  Only honored on first render; subsequent realtime layout
+   *  broadcasts can still change the mode. */
+  initialViewMode?: "AUDIO" | "STAGE";
 }
 
 export function StreamRoom({
@@ -133,6 +140,7 @@ export function StreamRoom({
   initialPinnedState,
   coPilotEnabled = false,
   coPilotContext = null,
+  initialViewMode,
 }: StreamRoomProps) {
   const [token, setToken] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -216,6 +224,7 @@ export function StreamRoom({
           hostBadges={hostBadges}
           initialHeartTotal={initialHeartTotal}
           initialPinnedState={initialPinnedState}
+          initialViewMode={initialViewMode}
           coPilotEnabled={coPilotEnabled}
           coPilotContext={coPilotContext}
           onOpenMaxCoPilotChat={() => setMaxChatOpen(true)}

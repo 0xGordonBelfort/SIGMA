@@ -1,0 +1,252 @@
+// Shared server-side loader that builds the exact prop set
+// `<StreamRoom>` needs for a given stream id. Used by BOTH the
+// `/streams/[id]` page AND the in-modal `EmbeddedLiveExperience`
+// so the live room renders 1:1 in either context — same hosts,
+// badges, current user, pinned state, view mode, and bridge
+// hydration. Keeping one loader is the only way to guarantee the
+// embedded experience matches the standalone route.
+
+import { prisma } from "@/lib/prisma";
+import { getCurrentUser } from "@/lib/auth";
+import { getBadgesForUsers } from "@/lib/badges";
+import { parsePinnedState } from "@/lib/pinned-state";
+import { FAKE_SIGMA_LAUNCHES } from "@/components/launchpad/fakeLaunches";
+import type { FakePumpFunToken } from "@/lib/fake-pumpfun-tokens";
+import type { StreamRoomProps } from "@/components/stream/StreamRoom";
+
+// Find the launch a synthesized live id belongs to. Matches the
+// canonical `activeStreamId` (e.g. "sigma-live-goat") OR a derived
+// `sigma-live-<mint>` id — the latter lets the modal open a live
+// room for any token, even ones without a pre-assigned stream id.
+function findBridgeLaunch(id: string) {
+  return FAKE_SIGMA_LAUNCHES.find(
+    (l) => l.activeStreamId === id || `sigma-live-${l.mint}` === id
+  );
+}
+
+// Auto-seed a Stream row for known per-token live ids on every load
+// so the room lands on a real row (and the LiveKit token endpoint
+// finds it) instead of a 404. The current viewer is cast as the
+// synthesized stream's creator — fine for the dev flow; production
+// replaces this with real per-creator Stream rows.
+async function ensureSigmaLaunchStream(
+  id: string,
+  userId: string
+): Promise<void> {
+  const launch = findBridgeLaunch(id);
+  if (!launch) return;
+  try {
+    await prisma.stream.upsert({
+      where: { id },
+      create: {
+        id,
+        title: `${launch.name} ($${launch.ticker}) · Live`,
+        mode: "AUDIO",
+        status: "LIVE",
+        roomName: id,
+        creatorId: userId,
+        backgroundUrl: launch.imageUrl ?? null,
+      },
+      update: {},
+    });
+  } catch (err) {
+    console.error(
+      `[sigma-live] ensureSigmaLaunchStream failed for ${id}:`,
+      err
+    );
+  }
+}
+
+const streamInclude = {
+  hosts: { include: { user: true } },
+  creator: true,
+  coHostInvites: {
+    where: { status: "PENDING" as const },
+    include: {
+      invitedUser: {
+        select: {
+          id: true,
+          username: true,
+          displayName: true,
+          avatarUrl: true,
+        },
+      },
+    },
+  },
+  speakRequests: {
+    where: { status: "PENDING" as const },
+    include: {
+      user: {
+        select: {
+          id: true,
+          username: true,
+          displayName: true,
+          avatarUrl: true,
+        },
+      },
+    },
+    orderBy: { createdAt: "desc" as const },
+  },
+};
+
+/**
+ * Build the full StreamRoom prop set for `id`. Returns null when the
+ * viewer is unauthenticated or the stream can't be found/synthesized
+ * (callers map null → notFound() on the page, or an error state in
+ * the embed).
+ *
+ * `pinToken` (a launch mint) and `mode` ("video" | "audio") mirror
+ * the URL bridge the standalone route accepts: pinToken seeds the
+ * room's overlay/pinned ticker, mode picks the initial view (STAGE
+ * vs AUDIO).
+ */
+export async function loadStreamRoomData(
+  id: string,
+  opts: { pinToken?: string; mode?: string } = {}
+): Promise<StreamRoomProps | null> {
+  const { pinToken, mode } = opts;
+
+  const [user, firstStream] = await Promise.all([
+    getCurrentUser(),
+    prisma.stream.findUnique({ where: { id }, include: streamInclude }),
+  ]);
+  if (!user) return null;
+
+  let stream = firstStream;
+  if (!stream) {
+    await ensureSigmaLaunchStream(id, user.id);
+    stream = await prisma.stream.findUnique({
+      where: { id },
+      include: streamInclude,
+    });
+  }
+  if (!stream) return null;
+
+  const isHost =
+    stream.creatorId === user.id ||
+    stream.hosts.some((h) => h.userId === user.id);
+
+  // Bridge-launch context — when this is a synthesized sigma-live-*
+  // room, override the host identity props so every viewer sees the
+  // TOKEN creator's handle + PFP as the host.
+  const bridgeLaunch = findBridgeLaunch(id);
+
+  const [hostBadgeMap, heartAgg] = await Promise.all([
+    getBadgesForUsers(stream.hosts.map((h) => h.user.id)),
+    prisma.streamHeart.aggregate({
+      where: { streamId: stream.id },
+      _sum: { count: true },
+    }),
+  ]);
+  const initialHeartTotal = heartAgg._sum.count ?? 0;
+
+  const realHosts = stream.hosts.map((h) => ({
+    userId: h.user.id,
+    username: h.user.username,
+    displayName: h.user.displayName,
+    avatarUrl: h.user.avatarUrl,
+    isCreator: h.user.id === stream.creatorId,
+    badges: hostBadgeMap.get(h.user.id) ?? [],
+  }));
+  const initialHosts =
+    realHosts.length === 0 && bridgeLaunch
+      ? [
+          {
+            userId: `bridge-${bridgeLaunch.mint}`,
+            username: bridgeLaunch.creator,
+            displayName: bridgeLaunch.creator,
+            avatarUrl: bridgeLaunch.imageUrl,
+            isCreator: true,
+            badges: [] as {
+              orgSlug: string;
+              orgName: string;
+              badgeUrl: string | null;
+            }[],
+          },
+        ]
+      : realHosts;
+
+  const initialPendingInvites = stream.coHostInvites.map((i) => ({
+    id: i.id,
+    userId: i.invitedUser.id,
+    username: i.invitedUser.username,
+    displayName: i.invitedUser.displayName,
+    avatarUrl: i.invitedUser.avatarUrl,
+  }));
+
+  const initialSpeakRequests = stream.speakRequests.map((r) => ({
+    id: r.id,
+    kind: r.kind as "HAND" | "SPEAK",
+    user: r.user,
+    isMine: r.userId === user.id,
+  }));
+
+  const initialPinnedState = parsePinnedState(
+    (stream as any).pinnedState ?? null
+  );
+
+  // Bridge hydration — when `pinToken=<mint>` is supplied, inject the
+  // launch as the room's overlay/pinned ticker on first paint (unless
+  // a real host pin is already persisted, which always wins).
+  const bridgePinnedState = (() => {
+    if (!pinToken) return initialPinnedState;
+    const launch = FAKE_SIGMA_LAUNCHES.find((l) => l.mint === pinToken);
+    if (!launch) return initialPinnedState;
+    if (initialPinnedState.overlayTicker) return initialPinnedState;
+    const token: FakePumpFunToken = {
+      ticker: launch.ticker,
+      name: launch.name,
+      address: launch.mint,
+      priceUsd: launch.priceUsd,
+      change24h: launch.change24h,
+      marketCapUsd: launch.marketCapUsd,
+      athUsd:
+        launch.athUsd && launch.athUsd > 0
+          ? launch.athUsd
+          : Math.max(launch.priceUsd * 1.5, launch.priceUsd),
+    };
+    return {
+      ...initialPinnedState,
+      overlayTicker: token,
+      pinnedTickers: [token, ...initialPinnedState.pinnedTickers],
+      pinnedTickerAddresses: Array.from(
+        new Set([token.address, ...initialPinnedState.pinnedTickerAddresses])
+      ),
+    };
+  })();
+
+  const initialViewMode: "AUDIO" | "STAGE" | undefined =
+    mode === "video" ? "STAGE" : mode === "audio" ? "AUDIO" : undefined;
+
+  return {
+    streamId: stream.id,
+    roomName: stream.roomName,
+    title: stream.title,
+    backgroundUrl: stream.backgroundUrl,
+    isHost,
+    isCreator: stream.creatorId === user.id,
+    initialHosts,
+    initialPendingInvites,
+    initialSpeakRequests,
+    currentUser: {
+      id: user.id,
+      username: user.username,
+      displayName: user.displayName,
+      avatarUrl: user.avatarUrl,
+    },
+    hostReferralCode: stream.creator.referralCode,
+    hostWalletAddress:
+      bridgeLaunch?.creatorWallet ?? stream.creator.walletAddress,
+    hostEthereumAddress: stream.creator.ethereumAddress,
+    hostUsername: bridgeLaunch?.creator ?? stream.creator.username,
+    charityWalletAddress: (stream as any).charityWalletAddress ?? null,
+    hostIsVerified:
+      (hostBadgeMap.get(stream.creator.id)?.length ?? 0) > 0,
+    hostBadges: hostBadgeMap.get(stream.creator.id) ?? [],
+    initialHeartTotal,
+    initialPinnedState: bridgePinnedState,
+    initialViewMode,
+    coPilotEnabled: (stream as any).coPilotEnabled ?? false,
+    coPilotContext: (stream as any).coPilotContext ?? null,
+  };
+}

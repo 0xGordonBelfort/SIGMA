@@ -1,0 +1,217 @@
+"use client";
+
+// HoldersList — scrollable holder directory for a token. Extracted
+// from TokenChatHoldersPanel so it can be reused in the non-live
+// Trading View's data dropdown (Recent Trades / Holders / Callouts).
+//
+// Each row: rank · real-looking PFP · @handle / wallet · % held ·
+// USD value · recent delta, plus a repost icon that lets the user
+// repost / quote-post that specific holder.
+//
+// Mock data is generated deterministically from the mint so the same
+// token always renders the same cohort across reloads.
+
+import { useMemo } from "react";
+import { cn } from "@/lib/utils";
+import { pravatarFor } from "@/components/prediction-markets/MarketChatNewsPanel";
+import { RepostEntryMenu } from "./RepostEntryMenu";
+import { useTokenQuote } from "./useTokenQuote";
+import type { FakeSigmaLaunch } from "./fakeLaunches";
+
+interface MockHolder {
+  rank: number;
+  wallet: string;
+  username: string | null;
+  pct: number;
+  usdValue: number;
+  recentDeltaUsd: number | null;
+  recentDeltaPct: number | null;
+}
+
+export function HoldersList({ launch }: { launch: FakeSigmaLaunch }) {
+  const holders = useMemo(
+    () => generateMockHolders(launch.mint, 24, launch.marketCapUsd),
+    [launch.mint, launch.marketCapUsd]
+  );
+  const { openQuote, repost, composer } = useTokenQuote();
+
+  return (
+    <div className="h-full overflow-y-auto">
+      <div className="flex flex-col gap-1.5 px-3 py-3">
+        {holders.map((h) => {
+          const handle = h.username ? `@${h.username}` : null;
+          const shortWallet = `${h.wallet.slice(0, 4)}…${h.wallet.slice(-4)}`;
+          const up = (h.recentDeltaUsd ?? 0) >= 0;
+          return (
+            <div
+              key={h.wallet}
+              className="flex items-center gap-3 rounded-xl border border-ink-800/70 bg-white/[0.02] hover:bg-white/[0.05] hover:border-ink-700 transition-colors px-3.5 py-2.5"
+              title={`#${h.rank} · ${h.wallet}`}
+            >
+              <span className="text-[10px] font-extrabold tabular-nums text-ink-500 w-5 text-right shrink-0">
+                {h.rank}
+              </span>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={pravatarFor(h.username ?? h.wallet, 80)}
+                alt=""
+                aria-hidden
+                className="shrink-0 rounded-md object-cover bg-ink-900"
+                style={{ width: 40, height: 40 }}
+              />
+              {/* Identity — @handle to the LEFT of the abbreviated
+                  wallet (when known), with % held on the subline. */}
+              <div className="min-w-0 flex-1 flex flex-col leading-tight">
+                <div className="flex items-baseline gap-2 min-w-0">
+                  {handle ? (
+                    <>
+                      <span className="text-[13px] font-extrabold text-white truncate">
+                        {handle}
+                      </span>
+                      <span className="text-[11px] font-mono text-ink-500 shrink-0">
+                        {shortWallet}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="text-[13px] font-extrabold font-mono text-white truncate">
+                      {shortWallet}
+                    </span>
+                  )}
+                </div>
+                <span className="text-[10px] text-ink-400 tabular-nums mt-0.5">
+                  {h.pct.toFixed(2)}% held
+                </span>
+              </div>
+              {/* Position value + recent move, right-aligned. */}
+              <div className="shrink-0 text-right leading-tight">
+                <div className="text-[13px] font-extrabold tabular-nums text-white">
+                  ${formatCompact(h.usdValue)}
+                </div>
+                {h.recentDeltaUsd !== null ? (
+                  <div
+                    className={cn(
+                      "text-[11px] font-extrabold tabular-nums mt-0.5",
+                      up ? "text-green-300" : "text-rose-300"
+                    )}
+                    style={{
+                      textShadow: up
+                        ? "0 0 5px rgba(74,222,128,0.45)"
+                        : "0 0 5px rgba(251,113,133,0.45)",
+                    }}
+                  >
+                    {up ? "+" : "-"}${formatCompact(Math.abs(h.recentDeltaUsd))}
+                    <span className="ml-1 opacity-85">
+                      {h.recentDeltaPct! >= 0 ? "+" : ""}
+                      {h.recentDeltaPct!.toFixed(1)}%
+                    </span>
+                  </div>
+                ) : (
+                  <div className="text-[11px] text-ink-600 mt-0.5">—</div>
+                )}
+              </div>
+              <RepostEntryMenu
+                label={handle ?? shortWallet}
+                onRepost={() => repost(launch)}
+                onQuote={() => openQuote(launch)}
+              />
+            </div>
+          );
+        })}
+      </div>
+      <div className="px-3 py-2 text-center text-[9px] uppercase font-extrabold tracking-[0.12em] text-ink-600">
+        Top {holders.length} holders · ${launch.ticker}
+      </div>
+      {composer}
+    </div>
+  );
+}
+
+/* ── Mock data generator ────────────────────────────────────── */
+
+const HOLDER_NAMES = [
+  "nightshade",
+  "stormrider",
+  "calypsa",
+  "voltage",
+  "junipr",
+  "rookwave",
+  "marina_q",
+  "ToastGato",
+  "Reflecting-Gravity",
+  "shadowx",
+  "delta_one",
+  "kyber_blue",
+  "ramen_eth",
+  "papa_solana",
+  "mufasathegreat",
+  "diorwgmi",
+  "inyourwalls",
+];
+
+function generateMockHolders(
+  mint: string,
+  count: number,
+  marketCapUsd: number
+): MockHolder[] {
+  let seed = 0;
+  for (let i = 0; i < mint.length; i++) {
+    seed = (seed * 31 + mint.charCodeAt(i)) | 0;
+  }
+  if (seed === 0) seed = 0xc0ffee;
+  function next(): number {
+    seed = (Math.imul(seed, 1664525) + 1013904223) | 0;
+    return ((seed >>> 0) % 1_000_000) / 1_000_000;
+  }
+  const walletAlphabet =
+    "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+  function genWallet(): string {
+    let out = "";
+    for (let i = 0; i < 44; i++) {
+      out += walletAlphabet[Math.floor(next() * walletAlphabet.length)];
+    }
+    return out;
+  }
+  const raw: number[] = [];
+  for (let i = 0; i < count; i++) {
+    raw.push(Math.pow(1 - i / count, 1.6) * (0.5 + next() * 0.8));
+  }
+  const rawSum = raw.reduce((a, b) => a + b, 0);
+  const topShare = 0.55 + next() * 0.1;
+  const out: MockHolder[] = [];
+  for (let i = 0; i < count; i++) {
+    const pct = (raw[i] / rawSum) * topShare * 100;
+    const hasUsername = next() > 0.35;
+    const username = hasUsername
+      ? HOLDER_NAMES[Math.floor(next() * HOLDER_NAMES.length)]
+      : null;
+    const wallet = genWallet();
+    const usdValue = (pct / 100) * marketCapUsd;
+    const hasDelta = next() > 0.45;
+    let recentDeltaUsd: number | null = null;
+    let recentDeltaPct: number | null = null;
+    if (hasDelta) {
+      const direction = next() > 0.4 ? 1 : -1;
+      const moveFraction = 0.05 + next() * 0.5;
+      recentDeltaUsd = direction * usdValue * moveFraction;
+      recentDeltaPct = direction * moveFraction * 100;
+    }
+    out.push({
+      rank: i + 1,
+      wallet,
+      username,
+      pct,
+      usdValue,
+      recentDeltaUsd,
+      recentDeltaPct,
+    });
+  }
+  return out;
+}
+
+function formatCompact(n: number): string {
+  if (!Number.isFinite(n)) return "—";
+  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1)}B`;
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
+  return n.toFixed(2);
+}

@@ -21,6 +21,8 @@
 // Replace with the indexed Anchor account stream when the backend
 // indexer ships (search FAKE_SIGMA_LAUNCHES for the wire-up site).
 
+import type { UserBadge } from "@/components/org/BadgeIcon";
+
 export type LaunchKind = "fair" | "max";
 export type LaunchPhase = "presale" | "live" | "graduated";
 
@@ -79,12 +81,49 @@ export interface FakeSigmaLaunch {
    *  attached (the creator is broadcasting to holders right now).
    *  Drives the red LIVE pill in the cue card's top-left. */
   isLive?: boolean;
+  /** Which medium the creator is broadcasting on. Drives the
+   *  badge variant on the cue card + the modal video frame:
+   *    • "video" (default) — green LIVE pill + viewer-count chip
+   *    • "audio" — Headphones + "Live Voice" pill (no video feed,
+   *                static token graphic fills the frame)
+   *  Only meaningful when `isLive` is true; ignored otherwise. */
+  liveMode?: "video" | "audio";
   /** Solana wallet address of the token creator. Used by the
    *  Dashboard tab to gate visibility on "is the connected wallet
    *  the creator of any tokens in the feed?" Optional — most fake
    *  rows leave this undefined; a handful set it to a known test
    *  address so the Dashboard tab surfaces during design review. */
   creatorWallet?: string;
+  /** Stream ID of the live room broadcasting THIS token. Each
+   *  live launch gets its OWN dedicated stream ID (e.g.
+   *  "sigma-live-goat", "sigma-live-bonk") so the
+   *  LaunchDetailModal's "Open in → Live Studio / Voice Chat"
+   *  bridge routes to that token's dedicated room — not a
+   *  shared demo room. The URL also carries `pinToken=<mint>`
+   *  so the destination room pins this token in its overlay
+   *  layer. When real per-creator streams ship, this 1:1
+   *  mapping holds; the IDs just become DB-backed Stream rows. */
+  activeStreamId?: string;
+  /** DEV-ONLY mock host profile for the live Trading View's Host Info
+   *  panel, so it renders fully populated (PFP, badges, diamond count,
+   *  wallets, charity) without a real creator User row behind the token
+   *  handle. Only seeded for live launches — the panel only surfaces in
+   *  the live Trading View. */
+  mockHost?: {
+    displayName?: string;
+    avatarUrl?: string | null;
+    badges?: UserBadge[];
+    /** Diamond-points total shown in the panel header. */
+    points?: number;
+    /** Solana receive address. */
+    solWallet?: string | null;
+    /** Ethereum receive address. */
+    ethWallet?: string | null;
+    /** Per-stream charity wallet (Solana). */
+    charityWallet?: string | null;
+    referralCode?: string;
+    verified?: boolean;
+  };
 }
 
 /** Deterministic random walk seeded by string — used to generate the
@@ -136,7 +175,29 @@ export const FAKE_SIGMA_LAUNCHES: FakeSigmaLaunch[] = [
       website: "https://goat.sigma.fun",
     },
     isLive: true,
+    activeStreamId: "sigma-live-goat",
     creatorWallet: "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
+    mockHost: {
+      displayName: "TruthSeeker",
+      avatarUrl:
+        "https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=200&h=200&fit=crop&crop=faces&auto=format&q=80",
+      badges: [
+        {
+          kind: "FOUNDER",
+          orgSlug: "sigma",
+          orgName: "Sigma Founder",
+          badgeUrl: null,
+          goldCheck: true,
+        },
+        { kind: "ORG", orgSlug: "delta", orgName: "Delta", badgeUrl: null },
+      ],
+      points: 184_320,
+      solWallet: "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
+      ethWallet: "0x71C7656EC7ab88b098defB751B7401B5f6d8976F",
+      charityWallet: "ChAr1tySgM4Truthx7Qe3RnNZ7zhMHb1xJunkpAPwxyz",
+      referralCode: "TRUTH",
+      verified: true,
+    },
   },
   {
     mint: "wif3kJgKvqLU7yQ6Vj1VgABHaXYwhfDqNkjUq8sigma",
@@ -197,6 +258,29 @@ export const FAKE_SIGMA_LAUNCHES: FakeSigmaLaunch[] = [
       website: "https://bonkcoin.com",
     },
     isLive: true,
+    liveMode: "audio",
+    activeStreamId: "sigma-live-bonk",
+    mockHost: {
+      displayName: "Bonk DAO",
+      avatarUrl:
+        "https://images.unsplash.com/photo-1543466835-00a7907e9de1?w=200&h=200&fit=crop&crop=faces&auto=format&q=80",
+      badges: [
+        {
+          kind: "FOUNDER",
+          orgSlug: "sigma",
+          orgName: "Sigma Founder",
+          badgeUrl: null,
+          goldCheck: true,
+        },
+        { kind: "ORG", orgSlug: "bonk", orgName: "BONK", badgeUrl: null },
+      ],
+      points: 92_640,
+      solWallet: "BoNkWa11et5jKvqLU7yQ6Vj1VgABHaXYwhfDqNkjUq8z",
+      ethWallet: "0x2170Ed0880ac9A755fd29B2688956BD959F933F8",
+      charityWallet: "ChAr1tyBoNk7Qe3RnNZ7zhMHb1xJunkpAPsigmaWxyz9",
+      referralCode: "BONKDAO",
+      verified: true,
+    },
   },
   {
     mint: "FwOg7Q8KGNFsT2PXjwMmKR5jL3VqHbpJaXkY1Apsigma",
@@ -323,6 +407,7 @@ export const FAKE_SIGMA_LAUNCHES: FakeSigmaLaunch[] = [
     launchedAt: "2026-05-18T15:00:00Z",
     socials: { twitter: "https://twitter.com/nebulanw" },
     isLive: true,
+    activeStreamId: "sigma-live-nebl",
     creatorWallet: "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
   },
   {

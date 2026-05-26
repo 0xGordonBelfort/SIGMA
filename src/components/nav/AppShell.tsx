@@ -217,6 +217,22 @@ export function AppShell({
  *  component so the hook call sits inside RightRailOverrideProvider. */
 function RightRailSlot({ username }: { username?: string }) {
   const { rightRail } = useRightRailOverride();
+  const pathname = usePathname();
   if (rightRail) return <>{rightRail}</>;
+  // Pages that ALWAYS register their own rail (via
+  // useRightRailOverride) get a blank slot during the brief window
+  // between first paint and useEffect-fired override registration.
+  // Without this, the default RightSidebar (Trending / Who-to-follow
+  // / Live Spaces) flashes for a frame on /launchpad, /dex, and
+  // /prediction-markets — readable as "stale data" by users. The
+  // path list mirrors the consumer set of useRightRailOverride.
+  const isOverrideRoute =
+    pathname === "/launchpad" ||
+    pathname.startsWith("/launchpad/") ||
+    pathname === "/dex" ||
+    pathname.startsWith("/dex/") ||
+    pathname === "/prediction-markets" ||
+    pathname.startsWith("/prediction-markets/");
+  if (isOverrideRoute) return null;
   return <RightSidebar currentUsername={username} />;
 }

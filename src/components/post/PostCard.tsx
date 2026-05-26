@@ -34,6 +34,14 @@ import {
 } from "@/components/post/HostCameraPreview";
 import { ChartPlaceholder } from "@/components/stream/TradeViewLayout";
 import { ClipButton } from "@/components/post/ClipButton";
+import { LaunchCueCard } from "@/components/launchpad/LaunchCueCard";
+import { launchToPredictionShape } from "@/lib/launchpad/launchToPredictionShape";
+import {
+  LivePredictionCard,
+  type LivePredictionCardData,
+} from "@/components/prediction-markets/LivePredictionCard";
+import { MarketEngagementRow } from "@/components/prediction-markets/MarketEngagementRow";
+import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import { tunedInFor } from "@/lib/mock-content";
 import { formatRelative, cn } from "@/lib/utils";
 
@@ -98,6 +106,15 @@ export interface PostCardData {
   stream?: LinkedStream | null;
   /** When non-null, this post is a quote-post embedding another post. */
   quotedPost?: PostCardData | null;
+  /** When non-null, this post is a repost/quote of a TOKEN launch.
+   *  Rendered as a cue-card "Q-card" (LaunchCueCard) with a
+   *  MarketEngagementRow beneath it (so the 📣 Call button shows).
+   *  Phase 2: client-side rendering only — not yet persisted. */
+  quotedLaunch?: FakeSigmaLaunch | null;
+  /** When non-null, this post is a repost/quote of a PREDICTION
+   *  MARKET. Rendered as a LivePredictionCard Q-card with a
+   *  MarketEngagementRow beneath it. */
+  quotedMarket?: LivePredictionCardData | null;
   media: {
     id: string;
     url: string;
@@ -177,6 +194,16 @@ export function PostCard({
     bookmarks: 0,
     reposts: 0,
   };
+
+  // Token / prediction-market Q-card. When the post wraps a token
+  // launch or a prediction market, it renders as a cue-card with
+  // MarketEngagementRow instead of the regular post engagement bar.
+  // Suppressed in `embedded` mode (a Q-card never nests inside
+  // another quote embed).
+  const quotedLaunch = post.quotedLaunch ?? null;
+  const quotedMarket = post.quotedMarket ?? null;
+  const isQcard = !embedded && !!(quotedLaunch || quotedMarket);
+
   const [liked, setLiked] = useState(initial.liked);
   const [reactionEmoji, setReactionEmoji] = useState<string | null>(
     initial.reactionEmoji ?? (initial.liked ? "❤️" : null)
@@ -416,15 +443,44 @@ export function PostCard({
             </p>
           )}
 
+          {/* Token / prediction-market Q-card. The quoter's text (if
+              any) sits above via the body block; here we render the
+              cue card in the same h-[280px] frame the launchpad
+              middle column uses, with MarketEngagementRow beneath it
+              so the 📣 Call button appears in the engagement bar. */}
+          {isQcard && (
+            <div className="mt-3">
+              <div className="h-[280px] rounded-2xl overflow-hidden border border-ink-700">
+                {quotedLaunch ? (
+                  <LaunchCueCard launch={quotedLaunch} compact />
+                ) : quotedMarket ? (
+                  <LivePredictionCard market={quotedMarket} compact />
+                ) : null}
+              </div>
+              <div className="mt-1 max-w-md">
+                {quotedLaunch ? (
+                  <MarketEngagementRow
+                    market={launchToPredictionShape(quotedLaunch)}
+                    hideReply
+                  />
+                ) : quotedMarket ? (
+                  <MarketEngagementRow market={quotedMarket} hideReply />
+                ) : null}
+              </div>
+            </div>
+          )}
+
           {/* Live-space share card */}
-          {post.stream && <LiveSpaceCardOverlay stream={post.stream} />}
+          {!isQcard && post.stream && (
+            <LiveSpaceCardOverlay stream={post.stream} />
+          )}
 
           {/* Quoted post embed */}
-          {post.quotedPost && (
+          {!isQcard && post.quotedPost && (
             <PostCard post={post.quotedPost} embedded />
           )}
 
-          {post.media.length > 0 && (
+          {!isQcard && post.media.length > 0 && (
             <div
               className={cn(
                 "mt-3 grid gap-1 rounded-2xl overflow-hidden border border-ink-600",
@@ -464,73 +520,81 @@ export function PostCard({
           {/* Reaction summary — Facebook-style chip row showing the
               top emojis people reacted with. The viewer's own emoji
               gets a red-tinted highlight. Empty array → renders
-              nothing so untouched posts stay clean. */}
-          <ReactionSummary
-            reactions={reactions}
-            viewerEmoji={reactionEmoji}
-          />
+              nothing so untouched posts stay clean. Hidden on Q-cards
+              (their engagement lives in MarketEngagementRow above). */}
+          {!isQcard && (
+            <ReactionSummary
+              reactions={reactions}
+              viewerEmoji={reactionEmoji}
+            />
+          )}
 
           {/* Engagement bar — Comments / Repost / Like / Bookmark, plus the
-              3-dot post-actions menu pinned to the bottom-right. */}
-          <div className="mt-3 flex items-center justify-between gap-2 text-ink-400">
-            <div className="flex items-center justify-between text-ink-400 max-w-md flex-1">
-              <ActionButton
-                icon={<MessageCircle size={16} />}
-                count={initialCounts.comments}
-                hoverClass="hover:text-blue-400"
-                label="Reply"
-                href={`/posts/${post.id}`}
-              />
-              <RepostMenu
-                reposted={reposted}
-                count={repostCount}
-                onRepost={toggleRepost}
-                onQuote={() => handleQuoteRequest(post)}
-              />
-              {/* Long-press picker on mobile, single-tap = ❤️ everywhere.
-                  Component owns its own emoji-picker overlay; we feed
-                  it the optimistic state + handlers. */}
-              <ReactionButton
-                liked={liked}
-                reactionEmoji={reactionEmoji}
-                count={likeCount}
-                onSetReaction={(e) => void setReaction(e)}
-                onClear={() => void clearReaction()}
-              />
-              <ActionButton
-                icon={
-                  bookmarked ? (
-                    <BookmarkCheck size={16} fill="currentColor" />
-                  ) : (
-                    <Bookmark size={16} />
-                  )
-                }
-                count={bookmarkCount}
-                active={bookmarked}
-                activeClass="text-white"
-                hoverClass="hover:text-white"
-                onClick={toggleBookmark}
-                label={bookmarked ? "Remove bookmark" : "Bookmark"}
-              />
+              3-dot post-actions menu pinned to the bottom-right. Token /
+              prediction-market Q-cards skip this entirely — their
+              engagement bar is the MarketEngagementRow rendered with the
+              cue card above. */}
+          {!isQcard && (
+            <div className="mt-3 flex items-center justify-between gap-2 text-ink-400">
+              <div className="flex items-center justify-between text-ink-400 max-w-md flex-1">
+                <ActionButton
+                  icon={<MessageCircle size={16} />}
+                  count={initialCounts.comments}
+                  hoverClass="hover:text-blue-400"
+                  label="Reply"
+                  href={`/posts/${post.id}`}
+                />
+                <RepostMenu
+                  reposted={reposted}
+                  count={repostCount}
+                  onRepost={toggleRepost}
+                  onQuote={() => handleQuoteRequest(post)}
+                />
+                {/* Long-press picker on mobile, single-tap = ❤️ everywhere.
+                    Component owns its own emoji-picker overlay; we feed
+                    it the optimistic state + handlers. */}
+                <ReactionButton
+                  liked={liked}
+                  reactionEmoji={reactionEmoji}
+                  count={likeCount}
+                  onSetReaction={(e) => void setReaction(e)}
+                  onClear={() => void clearReaction()}
+                />
+                <ActionButton
+                  icon={
+                    bookmarked ? (
+                      <BookmarkCheck size={16} fill="currentColor" />
+                    ) : (
+                      <Bookmark size={16} />
+                    )
+                  }
+                  count={bookmarkCount}
+                  active={bookmarked}
+                  activeClass="text-white"
+                  hoverClass="hover:text-white"
+                  onClick={toggleBookmark}
+                  label={bookmarked ? "Remove bookmark" : "Bookmark"}
+                />
+              </div>
+              {!embedded && (
+                <PostActionsMenu
+                  postId={post.id}
+                  authorId={post.author.id}
+                  body={post.body}
+                  createdAt={post.createdAt}
+                  viewerUserId={viewerUserId}
+                  pinnedAt={post.pinnedAt}
+                  highlightedAt={post.highlightedAt}
+                  replyAudience={post.replyAudience}
+                  contentDisclosure={post.contentDisclosure}
+                  promotionalLabel={post.promotionalLabel}
+                  onDeleted={
+                    onDeleted ? () => onDeleted(post.id) : undefined
+                  }
+                />
+              )}
             </div>
-            {!embedded && (
-              <PostActionsMenu
-                postId={post.id}
-                authorId={post.author.id}
-                body={post.body}
-                createdAt={post.createdAt}
-                viewerUserId={viewerUserId}
-                pinnedAt={post.pinnedAt}
-                highlightedAt={post.highlightedAt}
-                replyAudience={post.replyAudience}
-                contentDisclosure={post.contentDisclosure}
-                promotionalLabel={post.promotionalLabel}
-                onDeleted={
-                  onDeleted ? () => onDeleted(post.id) : undefined
-                }
-              />
-            )}
-          </div>
+          )}
         </div>
       </div>
     </article>

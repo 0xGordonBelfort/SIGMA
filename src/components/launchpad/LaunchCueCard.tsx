@@ -29,7 +29,7 @@
 // pinned visual state the predictions card uses.
 
 import { useMemo } from "react";
-import { Flame, Heart, Star, Users } from "lucide-react";
+import { Flame, Headphones, Heart, Star, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
 import {
@@ -101,28 +101,18 @@ export function LaunchCueCard({
         "bg-gradient-to-br from-ink-900 to-ink-950"
       )}
     >
-      {/* Background — token image. Two opacity treatments:
-            • LIVE tokens (isLive=true) render the image at FULL
-              opacity so the cue card reads as a live video
-              preview, not a muted artwork backdrop. The scrim
-              below uses a stronger gradient to keep the text +
-              pills readable over the bright video frame.
-            • Non-live tokens render at 25% (35% on hover) so
-              the artwork grounds the card visually without
-              dominating the financial readout — the original
-              Polymarket-style treatment. */}
+      {/* Background — token image. Every card (live or not)
+          renders the image at FULL opacity so the artwork is
+          the dominant visual layer; the legibility scrim below
+          carries the metric shadows (matches the live-video
+          card treatment). */}
       {launch.imageUrl ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img
           src={launch.imageUrl}
           alt=""
           aria-hidden
-          className={cn(
-            "absolute inset-0 w-full h-full object-cover transition-opacity duration-200",
-            launch.isLive
-              ? "opacity-100"
-              : "opacity-25 group-hover:opacity-35"
-          )}
+          className="absolute inset-0 w-full h-full object-cover"
         />
       ) : (
         <div
@@ -148,23 +138,19 @@ export function LaunchCueCard({
 
       {/* Legibility scrim — two-layer gradient that sits BEHIND
           every chip / text element so they read cleanly over
-          whatever's underneath.
-            • LIVE tokens get a stronger top + bottom dark wash
-              (85% at the very top to anchor the ticker / LIVE
-              pill / Δ% pill cluster, 92% at the very bottom to
-              anchor the name + financial line) because the
-              image is at 100% opacity and could be a colorful
-              selfie behind the text.
-            • Non-live tokens keep the original lighter scrim
-              (55% top, 85% bottom) — the image is already at
-              25% so the existing values work. */}
+          the 100%-opacity image underneath. Same stronger top +
+          bottom dark wash the live-video cards use (85% at the
+          very top to anchor the ticker / LIVE pill / Δ% pill
+          cluster, 92% at the very bottom to anchor the name +
+          financial line) — applied to EVERY card now so the
+          metrics have the same gradient shadows regardless of
+          live status. */}
       <div
         aria-hidden
         className="absolute inset-0"
         style={{
-          background: launch.isLive
-            ? "linear-gradient(180deg, rgba(0,0,0,0.85) 0%, rgba(0,0,0,0.40) 18%, rgba(0,0,0,0.10) 40%, rgba(0,0,0,0.10) 55%, rgba(0,0,0,0.55) 78%, rgba(0,0,0,0.92) 100%)"
-            : "linear-gradient(180deg, rgba(0,0,0,0.55) 0%, rgba(0,0,0,0.15) 35%, rgba(0,0,0,0.15) 55%, rgba(0,0,0,0.85) 100%)",
+          background:
+            "linear-gradient(180deg, rgba(0,0,0,0.85) 0%, rgba(0,0,0,0.40) 18%, rgba(0,0,0,0.10) 40%, rgba(0,0,0,0.10) 55%, rgba(0,0,0,0.55) 78%, rgba(0,0,0,0.92) 100%)",
         }}
       />
 
@@ -193,23 +179,14 @@ export function LaunchCueCard({
             <span className="text-[12px] leading-none">{launch.emoji}</span>
             {launch.ticker}
           </span>
-          {launch.isLive && (
-            // LIVE pill — exact match to the canonical live
+          {launch.isLive && launch.liveMode !== "audio" && (
+            // VIDEO LIVE pill — exact match to the canonical live
             // spaces modal pill (see AudioSpaceLayout's top-bar):
             // gray `bg-ink-600` chip + green pulsing dot + green
-            // glow shadow, rounded-md corners, `text-xs
-            // font-extrabold tracking-wider`, `px-3 py-1`. Same
-            // colors, padding, radius, and font weight as the
-            // modal so a token broadcasting a live space reads
-            // as one consistent "LIVE" affordance across cue
-            // card → modal → live room.
+            // glow shadow. Only renders when the creator is
+            // actually broadcasting VIDEO. Audio-only sessions
+            // get the alternate "Live Voice" pill below.
             <span
-              // Sized 30% down from the canonical modal pill —
-              // dimensions only (padding / gap / font size / dot)
-              // were scaled; colors, glow, radius, font weight,
-              // and animate-pulse all preserved exactly. The pill
-              // still reads as the same affordance, just sized
-              // proportionally to the smaller cue-card chip family.
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-ink-600 text-white text-[8px] font-extrabold tracking-wider shrink-0"
               style={{
                 boxShadow:
@@ -226,6 +203,32 @@ export function LaunchCueCard({
                 }}
               />
               LIVE
+            </span>
+          )}
+          {launch.isLive && launch.liveMode === "audio" && (
+            // AUDIO-ONLY pill — Headphones icon + "LIVE VOICE"
+            // label. Same chrome dimensions as the video LIVE
+            // pill so the cue-card layout doesn't shift; the
+            // icon + altered text make it clear the creator is
+            // broadcasting audio, not video.
+            <span
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-ink-600 text-white text-[8px] font-extrabold tracking-wider shrink-0"
+              style={{
+                boxShadow:
+                  "0 0 8px rgba(74, 222, 128, 0.6), 0 0 14px rgba(74, 222, 128, 0.35)",
+              }}
+              title={`${launch.ticker} is broadcasting audio only`}
+              aria-label={`${launch.ticker} live voice chat`}
+            >
+              <Headphones
+                size={8}
+                className="text-green-300"
+                style={{
+                  filter:
+                    "drop-shadow(0 0 4px rgba(74,222,128,0.9))",
+                }}
+              />
+              LIVE VOICE
             </span>
           )}
         </div>
@@ -491,6 +494,15 @@ function LiveFinancialLine({
   // the ATH is just above current when change24h is positive.
   const ath = resolveAth(launch);
   const athAtCurrent = launch.priceUsd >= ath * 0.99;
+  // ATH market cap — translate the ATH PRICE into a market-cap
+  // figure by scaling current marketCap by (ath / current price).
+  // Mirrors the right-rail header treatment so the same number
+  // appears across all surfaces, just bigger here. Falls back to
+  // the current market cap when current price is zero/unknown.
+  const athMcap =
+    launch.priceUsd > 0
+      ? launch.marketCapUsd * (ath / launch.priceUsd)
+      : launch.marketCapUsd;
   return (
     <div className="flex items-end justify-between gap-2">
       <div className="min-w-0">
@@ -515,8 +527,14 @@ function LiveFinancialLine({
         {/* Secondary metrics — Volume + All-Time High. ATH gets
             the sigma-green glow regardless of whether current
             price has retraced from it (per design direction
-            "make ATH glow green"). */}
-        <div className="mt-1.5 text-[10px] tabular-nums inline-flex items-center gap-1.5 flex-wrap">
+            "make ATH glow green"). Text sized at 14px — the
+            sweet spot that's ~40% larger than the original 10px
+            (clearly more readable) while still keeping "Vol $X
+            · ATH $X" on a single line across the typical cue-
+            card widths. 16px wrapped to two lines; 13px wasn't
+            prominent enough. Everything else on the card
+            untouched. */}
+        <div className="mt-1.5 text-[14px] tabular-nums inline-flex items-center gap-1.5 flex-wrap">
           <span className="text-ink-400">
             Vol <span className="text-ink-200">${formatCompact(launch.volumeUsd24h)}</span>
           </span>
@@ -527,7 +545,7 @@ function LiveFinancialLine({
               className="text-green-300 font-bold"
               style={{ textShadow: "0 0 6px rgba(74,222,128,0.6)" }}
             >
-              {formatPrice(ath)}
+              ${formatCompact(athMcap)}
             </span>
             {athAtCurrent && (
               <span

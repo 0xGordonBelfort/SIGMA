@@ -13,6 +13,7 @@ import { useMemo } from "react";
 import { cn } from "@/lib/utils";
 import { pravatarFor } from "@/components/prediction-markets/MarketChatNewsPanel";
 import { RepostEntryMenu } from "./RepostEntryMenu";
+import { useTokenQuote } from "./useTokenQuote";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
 interface MockCallout {
@@ -30,6 +31,7 @@ export function CalloutsList({ launch }: { launch: FakeSigmaLaunch }) {
     () => generateMockCallouts(launch.mint, 18, launch.marketCapUsd),
     [launch.mint, launch.marketCapUsd]
   );
+  const { openQuote, repost, composer } = useTokenQuote();
 
   return (
     <div className="h-full overflow-y-auto">
@@ -78,8 +80,8 @@ export function CalloutsList({ launch }: { launch: FakeSigmaLaunch }) {
                 </span>
                 <RepostEntryMenu
                   label={handle}
-                  onRepost={() => {}}
-                  onQuote={() => {}}
+                  onRepost={() => repost(launch)}
+                  onQuote={() => openQuote(launch)}
                 />
               </div>
             </div>
@@ -89,6 +91,7 @@ export function CalloutsList({ launch }: { launch: FakeSigmaLaunch }) {
       <div className="px-3 py-2 text-center text-[9px] uppercase font-extrabold tracking-[0.12em] text-ink-600">
         {callouts.length} calls · ${launch.ticker}
       </div>
+      {composer}
     </div>
   );
 }
