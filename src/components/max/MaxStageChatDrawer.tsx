@@ -806,29 +806,64 @@ export function MaxStageChatDrawer({
             onPointerUp={onDragEnd}
             onPointerCancel={onDragEnd}
           >
-            <span
-              className="inline-flex items-center justify-center shrink-0"
-              aria-hidden
-              style={{
-                filter:
-                  "brightness(1.25) saturate(2.4) contrast(1.25)",
-              }}
-            >
-              <MaxOrb size={altView ? 34 : 40} glow breathing />
-            </span>
+            {altView && view === "alt" ? (
+              // DEX tab — swap the Max orb for a glowing green Σ.
+              <span
+                className="inline-flex items-center justify-center shrink-0 text-green-300"
+                aria-hidden
+                style={{
+                  fontSize: 30,
+                  fontWeight: 800,
+                  lineHeight: 1,
+                  textShadow:
+                    "0 0 8px rgba(74,222,128,0.7), 0 0 16px rgba(74,222,128,0.4)",
+                }}
+              >
+                Σ
+              </span>
+            ) : (
+              <span
+                className="inline-flex items-center justify-center shrink-0"
+                aria-hidden
+                style={{
+                  filter:
+                    "brightness(1.25) saturate(2.4) contrast(1.25)",
+                }}
+              >
+                <MaxOrb size={altView ? 34 : 40} glow breathing />
+              </span>
+            )}
             {altView ? (
-              // Compact, logo-like title — "MAX AI", roughly orb-height.
+              // Compact, logo-like title — "MAX AI" on the chat tab,
+              // "SIGMA DEX" on the DEX tab. Both white + green, all caps.
               <div className="text-[26px] font-extrabold leading-none tracking-tight shrink-0">
-                <span className="text-white">MAX </span>
-                <span
-                  className="text-green-300"
-                  style={{
-                    textShadow:
-                      "0 0 6px rgba(74, 222, 128, 0.85), 0 0 14px rgba(74, 222, 128, 0.45)",
-                  }}
-                >
-                  AI
-                </span>
+                {view === "alt" ? (
+                  <>
+                    <span className="text-white">SIGMA </span>
+                    <span
+                      className="text-green-300"
+                      style={{
+                        textShadow:
+                          "0 0 6px rgba(74, 222, 128, 0.85), 0 0 14px rgba(74, 222, 128, 0.45)",
+                      }}
+                    >
+                      DEX
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="text-white">MAX </span>
+                    <span
+                      className="text-green-300"
+                      style={{
+                        textShadow:
+                          "0 0 6px rgba(74, 222, 128, 0.85), 0 0 14px rgba(74, 222, 128, 0.45)",
+                      }}
+                    >
+                      AI
+                    </span>
+                  </>
+                )}
               </div>
             ) : (
               <div className="flex-1 min-w-0">

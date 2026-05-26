@@ -20,7 +20,9 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { LaunchMiniChart } from "./LaunchMiniChart";
+import type { ChartRange } from "@/lib/launchpad/useTokenChart";
+import { LaunchMiniChart, TIMEFRAME_TABS } from "./LaunchMiniChart";
+import { DataViewDropdown } from "./TradingDataPanel";
 import { SimpleSwapPanel } from "./SimpleSwapPanel";
 import { FullSwapModal } from "./FullSwapModal";
 import { usePinnedItems, type PinnedItem } from "./pinnedItems";
@@ -213,6 +215,9 @@ function DexTokenDetail({
   const [pinned, setPinned] = useState(false);
   const [overlaid, setOverlaid] = useState(false);
   const [fullSwapOpen, setFullSwapOpen] = useState(false);
+  // Chart timeframe — defaults to 15m; changed via the small dropdown
+  // next to Overlay (no inline 1m/5m/15m/1H tab row anymore).
+  const [tf, setTf] = useState<ChartRange>("15m");
   const up = token.change24h >= 0;
 
   const asItem: PinnedItem = {
@@ -299,6 +304,12 @@ function DexTokenDetail({
               setOverlaid(true);
             }}
           />
+          {/* Timeframe — small dropdown next to Overlay (default 15m). */}
+          <DataViewDropdown
+            options={TIMEFRAME_TABS}
+            value={tf}
+            onChange={setTf}
+          />
           <button
             type="button"
             onClick={() => setFullSwapOpen(true)}
@@ -309,8 +320,14 @@ function DexTokenDetail({
           </button>
         </div>
 
-        {/* Full-size chart. */}
-        <LaunchMiniChart mint={token.mint} height={190} showTimeframeTabs />
+        {/* Full-size chart — fixed 15m default, timeframe via the
+            dropdown above (no inline tab row). */}
+        <LaunchMiniChart
+          mint={token.mint}
+          height={190}
+          range={tf}
+          onRangeChange={setTf}
+        />
 
         {/* Buy / sell. */}
         <SimpleSwapPanel launch={token} compact />
