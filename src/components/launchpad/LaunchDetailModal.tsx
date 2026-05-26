@@ -475,10 +475,14 @@ export function LaunchDetailModal({
           </div>
         ) : (
           <>
-            {/* Pinned area — the modal's top pinned strip. Multiple
-                items, scrollable (v1: overflow scroll; drag/parallax +
-                indicator next). Self-hides when nothing is pinned. */}
-            {pinnedItems.length > 0 && (
+            {/* Pinned area (NON-LIVE only) — the standalone top strip.
+                The LIVE Trading View has no top strip: its pinned items
+                live INSIDE the pinned-token drawer (the ticker card is
+                the first/default slide, pinned items scroll in to its
+                right), so we suppress this here to avoid a second area
+                above the title. Non-live has no drawer, so it keeps the
+                top strip. Self-hides when nothing is pinned. */}
+            {!launch.isLive && pinnedItems.length > 0 && (
               <div className="shrink-0 px-4 pt-2">
                 <PinnedItemsBar />
               </div>
@@ -1857,7 +1861,39 @@ function PinnedTokenDrawer({
               : "opacity-0 -translate-y-2 pointer-events-none"
           )}
         >
-          {pinned ? (
+          {/* Two drawer-body variants:
+                • LIVE TRADING VIEW (headerTitle set) — a pinned CAROUSEL:
+                  the token ticker card is the first/default slide and
+                  user-pinned items scroll in to its right (one slide at a
+                  time; swipe/drag + dot indicator).
+                • EVERY OTHER USAGE (Full Video, etc.) — the original
+                  single pinned ticker card. Those live modals will get
+                  their own pinned-area behavior later; for now only the
+                  live Trading View uses the carousel. */}
+          {headerTitle ? (
+            <PinnedItemsBar
+              leadingSlide={
+                pinned ? (
+                  <PinnedLaunchTickerCard
+                    launch={launch}
+                    compact={compact}
+                    overlayActive={overlay}
+                    onToggleOverlay={() => setOverlay((v) => !v)}
+                    onRemove={() => {
+                      setPinned(false);
+                      setOverlay(false);
+                    }}
+                  />
+                ) : null
+              }
+              emptyFallback={
+                <div className="rounded-2xl border border-ink-700 bg-black/80 backdrop-blur-md px-3 py-2.5 flex items-center gap-2 text-[11px] text-ink-400 italic">
+                  <Pin size={11} className="shrink-0" />
+                  No pinned tokens.
+                </div>
+              }
+            />
+          ) : pinned ? (
             <PinnedLaunchTickerCard
               launch={launch}
               compact={compact}

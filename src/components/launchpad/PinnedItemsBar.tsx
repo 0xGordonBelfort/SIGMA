@@ -1,21 +1,26 @@
 "use client";
 
-// PinnedItemsBar — the modal's top pinned area, rendered as a single-item
-// horizontal CAROUSEL: only one pinned bubble is visible at a time and the
-// user swipes / drags left-right to reach the others. A centered dot
-// indicator (below the strip) shows position + count and is tappable.
+// PinnedItemsBar — the modal's pinned area, rendered as a single-item
+// horizontal CAROUSEL: only one slide is visible at a time and the user
+// swipes / drags left-right to reach the others. A centered dot indicator
+// (below the strip) shows position + count and is tappable.
 //
-// Each bubble stays compact (≈ the live-room Super Chat card): PFP on the
-// left when relevant, kind + label + sublabel in the middle, a ⋯ menu on
-// the right (Unpin / Send via DM). Bubbles are kind-agnostic — the PFP is
-// derived from the item's data payload (token image/emoji, else a seeded
-// avatar from the handle/wallet).
+// In the live Trading View this lives INSIDE the pinned-token drawer: the
+// caller passes the token ticker card as `leadingSlide` so it stays the
+// first / default item and user-pinned items scroll in to its right.
+// Elsewhere (non-live) it renders standalone with no leading slide.
 //
-// Scrolling model: touch + trackpad use native CSS scroll-snap; mouse
-// adds click-drag (mouse can't natively drag a scroll container). On
-// release we snap to the nearest slide.
+// Each user-pinned slide is a compact bubble (≈ the live-room Super Chat
+// card): PFP on the left when relevant, kind + label + sublabel in the
+// middle, a ⋯ menu on the right (Unpin / Send via DM). The PFP is derived
+// from the item's data payload (token image/emoji, else a seeded avatar
+// from the handle/wallet).
+//
+// Scrolling model: touch + trackpad use native CSS scroll-snap; mouse adds
+// click-drag (mouse can't natively drag a scroll container). On release we
+// snap to the nearest slide.
 
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { PinOff, Send } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { pravatarFor } from "@/components/prediction-markets/MarketChatNewsPanel";
@@ -35,12 +40,26 @@ const KIND_LABEL: Record<PinnedItem["kind"], string> = {
   comment: "Comment",
 };
 
-export function PinnedItemsBar({ className }: { className?: string }) {
+export function PinnedItemsBar({
+  className,
+  leadingSlide,
+  emptyFallback,
+}: {
+  className?: string;
+  /** Optional first slide pinned to the LEFT, always shown before the
+   *  user-pinned items. The live Trading View passes its token ticker
+   *  card here so the ticker stays the default item and pinned items
+   *  scroll in to its right. */
+  leadingSlide?: ReactNode;
+  /** Rendered when there are no slides at all (no leading slide and no
+   *  pinned items) — lets the host show its own empty state. */
+  emptyFallback?: ReactNode;
+}) {
   const { items, unpin } = usePinnedItems();
   const scrollerRef = useRef<HTMLDivElement>(null);
   // Mouse-only drag bookkeeping. `active` here means "a real drag began"
-  // (past the threshold) — so a plain click on the ⋯ button never starts
-  // a drag.
+  // (past the threshold) — so a plain click on the ⋯ button or a card's
+  // own controls never starts a drag.
   const dragRef = useRef<{
     startX: number;
     startLeft: number;
@@ -50,8 +69,18 @@ export function PinnedItemsBar({ className }: { className?: string }) {
   const [dragging, setDragging] = useState(false);
   const [active, setActive] = useState(0);
 
-  if (items.length === 0) return null;
-  const activeIdx = Math.min(active, items.length - 1);
+  // Slide list: optional leading slide first, then one slide per pinned
+  // item. Each slide fills the viewport so exactly one shows at a time.
+  const slides: { key: string; node: ReactNode }[] = [
+    ...(leadingSlide ? [{ key: "__leading__", node: leadingSlide }] : []),
+    ...items.map((item) => ({
+      key: item.id,
+      node: <PinnedBubble item={item} onUnpin={() => unpin(item.id)} />,
+    })),
+  ];
+
+  if (slides.length === 0) return <>{emptyFallback ?? null}</>;
+  const activeIdx = Math.min(active, slides.length - 1);
 
   function snapIndex(): number {
     const el = scrollerRef.current;
@@ -124,7 +153,7 @@ export function PinnedItemsBar({ className }: { className?: string }) {
       <div
         ref={scrollerRef}
         className={cn(
-          "flex overflow-x-auto no-scrollbar",
+          "flex items-center overflow-x-auto no-scrollbar",
           dragging ? "cursor-grabbing select-none" : "cursor-grab"
         )}
         style={{
@@ -139,24 +168,27 @@ export function PinnedItemsBar({ className }: { className?: string }) {
         onPointerLeave={endDrag}
         aria-label="Pinned items"
       >
-        {items.map((item) => (
+        {slides.map((slide) => (
+          // Block wrapper so the child (ticker card / bubble) fills the
+          // slide width; the scroller's items-center handles vertical
+          // centering of shorter slides against a taller ticker card.
           <div
-            key={item.id}
+            key={slide.key}
             className="shrink-0 w-full"
             style={{ scrollSnapAlign: "center" }}
           >
-            <PinnedBubble item={item} onUnpin={() => unpin(item.id)} />
+            {slide.node}
           </div>
         ))}
       </div>
 
-      {items.length > 1 && (
+      {slides.length > 1 && (
         <div className="mt-1.5 flex items-center justify-center gap-1.5">
-          {items.map((it, i) => (
+          {slides.map((slide, i) => (
             <button
-              key={it.id}
+              key={slide.key}
               type="button"
-              aria-label={`Show pinned item ${i + 1} of ${items.length}`}
+              aria-label={`Show pinned item ${i + 1} of ${slides.length}`}
               aria-current={i === activeIdx}
               onClick={() => goTo(i)}
               className={cn(
@@ -195,10 +227,7 @@ function resolveFace(
     return { emoji: d.emoji ?? "🪙" };
   }
   const handle =
-    d.username ??
-    d.author?.username ??
-    d.wallet ??
-    label.replace(/^[@$]/, "");
+    d.username ?? d.author?.username ?? d.wallet ?? label.replace(/^[@$]/, "");
   return { img: pravatarFor(handle, 68) };
 }
 
@@ -213,7 +242,7 @@ function PinnedBubble({
   const face = resolveFace(item.kind, d, item.label);
 
   return (
-    <div className="flex items-center gap-2.5 rounded-xl bg-ink-900/80 backdrop-blur border border-ink-700 px-3 py-2">
+    <div className="w-full flex items-center gap-2.5 rounded-xl bg-ink-900/80 backdrop-blur border border-ink-700 px-3 py-2">
       {face.img ? (
         /* eslint-disable-next-line @next/next/no-img-element */
         <img
