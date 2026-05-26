@@ -11,9 +11,14 @@ import { createContext, useContext, type ReactNode } from "react";
 import type { PinnedItem } from "./pinnedItems";
 
 export interface OverlayItemsApi {
+  /** Small floating chips overlaid on the video. */
   items: PinnedItem[];
   overlay: (item: PinnedItem) => void;
   removeOverlay: (id: string) => void;
+  /** A single full-size chart overlaid on the video (the DEX detail's
+   *  "Overlay Chart" action). null when none. */
+  chartOverlay: PinnedItem | null;
+  setChartOverlay: (item: PinnedItem | null) => void;
 }
 
 // No-op default so consumers outside a provider safely no-op.
@@ -21,6 +26,8 @@ const NOOP: OverlayItemsApi = {
   items: [],
   overlay: () => {},
   removeOverlay: () => {},
+  chartOverlay: null,
+  setChartOverlay: () => {},
 };
 
 const Ctx = createContext<OverlayItemsApi>(NOOP);

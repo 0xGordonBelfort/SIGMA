@@ -9,11 +9,14 @@
 //     chart, the Sigma buy/sell, and a Pin / Overlay / Full-trade action
 //     row. Back returns to the list.
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
+  ChevronDown,
   ChevronRight,
+  Circle,
   Layers,
+  LineChart,
   Maximize2,
   Pin as PinIcon,
   Search as SearchIcon,
@@ -210,7 +213,7 @@ function DexTokenDetail({
   onBack: () => void;
 }) {
   const { pin } = usePinnedItems();
-  const { overlay } = useOverlayItems();
+  const { overlay, setChartOverlay } = useOverlayItems();
   const [pinned, setPinned] = useState(false);
   const [overlaid, setOverlaid] = useState(false);
   const [fullSwapOpen, setFullSwapOpen] = useState(false);
@@ -254,12 +257,14 @@ function DexTokenDetail({
                 setPinned(true);
               }}
             />
-            <ActionChip
-              icon={Layers}
-              label={overlaid ? "Overlaid" : "Overlay"}
+            <OverlayMenu
               active={overlaid}
-              onClick={() => {
+              onBubble={() => {
                 overlay(asItem);
+                setOverlaid(true);
+              }}
+              onChart={() => {
+                setChartOverlay(asItem);
                 setOverlaid(true);
               }}
             />
@@ -333,6 +338,84 @@ function DexTokenDetail({
 }
 
 /* ── Small pieces ───────────────────────────────────────────── */
+
+/** Overlay control — a chip-styled dropdown with two ways to overlay the
+ *  token on the video: a small floating "bubble" or the full "chart". */
+function OverlayMenu({
+  active,
+  onBubble,
+  onChart,
+}: {
+  active?: boolean;
+  onBubble: () => void;
+  onChart: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDoc = (e: PointerEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("pointerdown", onDoc);
+    return () => document.removeEventListener("pointerdown", onDoc);
+  }, [open]);
+  return (
+    <div ref={ref} className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        className={cn(
+          "inline-flex items-center gap-1.5 h-8 pl-3 pr-2 rounded-full border text-[11px] font-extrabold uppercase tracking-wider transition",
+          active
+            ? "border-green-400/50 bg-green-500/15 text-green-200"
+            : "border-ink-700 text-ink-200 hover:text-white hover:border-ink-500"
+        )}
+      >
+        <Layers size={13} />
+        Overlay
+        <ChevronDown
+          size={12}
+          className={cn("transition-transform", open && "rotate-180")}
+        />
+      </button>
+      {open && (
+        <div
+          role="menu"
+          aria-label="Overlay options"
+          className="absolute left-0 top-full mt-1 z-30 min-w-[170px] rounded-xl border border-ink-600 bg-black shadow-2xl py-1"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onBubble();
+              setOpen(false);
+            }}
+            className="w-full text-left px-3 py-2 text-[13px] text-white hover:bg-ink-800 transition inline-flex items-center gap-2"
+          >
+            <Circle size={13} />
+            Overlay bubble
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onChart();
+              setOpen(false);
+            }}
+            className="w-full text-left px-3 py-2 text-[13px] text-white hover:bg-ink-800 transition inline-flex items-center gap-2"
+          >
+            <LineChart size={13} />
+            Overlay chart
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
 
 function ActionChip({
   icon: Icon,

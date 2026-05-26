@@ -112,6 +112,16 @@ html, body {
   animation: sigma-fade-in 140ms ease-out forwards;
 }
 
+/* Plain opacity fade — used when the Stage Chat drawer swaps to its DEX
+   view so the content eases in instead of popping. */
+@keyframes dex-view-in {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+.animate-dex-view-in {
+  animation: dex-view-in 180ms ease-out;
+}
+
 /* Three-dot "thinking" pulse used by Max AI's reply indicator while
    the LLM is composing a response. Each dot fades from 0.25 → 1 →
    0.25 over 1.1s; the three dots are staggered by 150ms each so the

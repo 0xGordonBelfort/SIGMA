@@ -705,9 +705,11 @@ export function MaxStageChatDrawer({
           // reading as translucent — Tailwind was silently
           // applying no background.)
           "rounded-t-3xl border-t border-ink-600 shadow-2xl",
-          // Launchpad (altView): semi-transparent + blur so the video
-          // behind the drawer is faintly visible. Live rooms stay opaque.
-          altView ? "bg-black/80 backdrop-blur-xl" : "bg-black",
+          // Launchpad (altView): semi-transparent so the video behind the
+          // drawer is faintly visible. No backdrop-blur — blurring while
+          // the panel slides is very GPU-expensive and made the open feel
+          // rough/janky. Live rooms stay fully opaque.
+          altView ? "bg-black/85" : "bg-black",
           "flex flex-col"
         )}
         style={{
@@ -735,9 +737,12 @@ export function MaxStageChatDrawer({
                 transform: open
                   ? `translateY(${dragOffsetY}px)`
                   : "translateY(100%)",
+                // Promote to its own layer + a smooth ease-out so the
+                // slide-up reads cleanly instead of janking.
+                willChange: "transform",
                 transition: dragging
                   ? "none"
-                  : "transform 220ms ease-out, top 220ms ease-out",
+                  : "transform 280ms cubic-bezier(0.22, 1, 0.36, 1), top 280ms cubic-bezier(0.22, 1, 0.36, 1)",
               }
             : {
                 opacity: open ? 1 : 0,
@@ -1296,8 +1301,11 @@ export function MaxStageChatDrawer({
         {view === "alt" && altView ? (
           // No overflow here — the alt view (DEX list) owns its own single
           // scroll area + fixed header, so a wrapper scrollbar would double
-          // up and make scrolling janky.
-          <div className="flex-1 min-h-0">{altView.node}</div>
+          // up and make scrolling janky. Fades in on tab switch so it
+          // doesn't pop.
+          <div className="flex-1 min-h-0 animate-dex-view-in">
+            {altView.node}
+          </div>
         ) : (
           <>
         {/* Live transcript preview — shows what the engine is

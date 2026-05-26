@@ -244,6 +244,7 @@ export function LaunchDetailModal({
       setFloatingEmojis([]);
       setPinnedItems([]);
       setOverlaidItems([]);
+      setChartOverlay(null);
       return;
     }
     let cancelled = false;
@@ -283,6 +284,8 @@ export function LaunchDetailModal({
   // via context so PinnedTokenDrawer (which owns the video area) can
   // render the floating chips wherever the overlay is triggered from.
   const [overlaidItems, setOverlaidItems] = useState<PinnedItem[]>([]);
+  // A single full-size chart floated over the video (DEX "Overlay Chart").
+  const [chartOverlay, setChartOverlay] = useState<PinnedItem | null>(null);
   const overlayItem = useCallback((item: PinnedItem) => {
     setOverlaidItems((prev) =>
       prev.some((p) => p.id === item.id) ? prev : [...prev, item]
@@ -296,8 +299,10 @@ export function LaunchDetailModal({
       items: overlaidItems,
       overlay: overlayItem,
       removeOverlay: removeOverlayItem,
+      chartOverlay,
+      setChartOverlay,
     }),
-    [overlaidItems, overlayItem, removeOverlayItem]
+    [overlaidItems, overlayItem, removeOverlayItem, chartOverlay]
   );
 
   // Emoji reaction (+ menu) — flutters the picked emoji up across the
@@ -1733,6 +1738,8 @@ function PinnedTokenDrawer({
     items: overlaidItems,
     overlay: overlayItem,
     removeOverlay,
+    chartOverlay,
+    setChartOverlay,
   } = useOverlayItems();
   // Host Info panel — opened from the live title bar's 3-dot menu.
   // `transferPickerMode` drives the Transfer Host / Hand Off & Leave
@@ -2003,6 +2010,30 @@ function PinnedTokenDrawer({
             onClose={() => removeOverlay(it.id)}
           />
         ))}
+
+        {/* Full-size chart overlaid on the video (DEX "Overlay Chart").
+            Floats over the top of the video; dismissible. */}
+        {chartOverlay && (
+          <div className="absolute left-2 right-2 top-2 z-30 rounded-2xl border-2 border-green-500/45 bg-black/90 backdrop-blur-md shadow-2xl p-2">
+            <div className="flex items-center justify-between px-1 pb-1.5">
+              <span className="text-[12px] font-extrabold text-white truncate">
+                {chartOverlay.label}
+              </span>
+              <button
+                type="button"
+                onClick={() => setChartOverlay(null)}
+                aria-label="Remove chart overlay"
+                className="shrink-0 h-6 w-6 grid place-items-center rounded-full text-ink-300 hover:text-white hover:bg-white/10 transition"
+              >
+                <X size={12} />
+              </button>
+            </div>
+            <LaunchMiniChart
+              mint={(chartOverlay.data as FakeSigmaLaunch).mint}
+              height={160}
+            />
+          </div>
+        )}
 
         {children}
       </div>
