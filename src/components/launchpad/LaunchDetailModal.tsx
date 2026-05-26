@@ -64,13 +64,14 @@ import {
   ActionBar,
   ACTION_BAR_PX,
   ACTION_BAR_BOTTOM_INSET_PX,
-  ChatDrawer,
   FixedTitleRowMenu,
   TransferHostPicker,
   PresalePanel,
   ClipRecordingIndicator,
   CLIP_RECORDING_STUB_URL,
 } from "@/components/stream/MobileLiveLayout";
+import { MaxStageChatDrawer } from "@/components/max/MaxStageChatDrawer";
+import { LaunchDexDrawer } from "./LaunchDexDrawer";
 import { HostInfoPanel } from "@/components/stream/AudioSpaceLayout";
 import { SuperChatComposer } from "@/components/stream/SuperChatComposer";
 import { PortalRootProvider } from "@/components/nav/PortalRootContext";
@@ -205,8 +206,9 @@ export function LaunchDetailModal({
 
   // Bottom-nav (ActionBar) wiring for the Trading / Full Video views,
   // mirroring the live room: the mic button toggles a request-to-speak
-  // pending state, and the chat button opens the same ChatDrawer. The
-  // drawer needs the authenticated viewer, fetched from /api/me on open.
+  // pending state, and the left (chat) button opens a bottom sheet —
+  // Stage Chat for hosts, the Sigma DEX for viewers. The host's Stage
+  // Chat needs the authenticated viewer, fetched from /api/me on open.
   const [chatOpen, setChatOpen] = useState(false);
   const [liveRequestPending, setLiveRequestPending] = useState(false);
   // Presale + Predictions panel (chart-icon button), clip flow (+ menu),
@@ -669,8 +671,9 @@ export function LaunchDetailModal({
             <ActionBar
               // Mirrors the live room from the viewer's role: non-creators
               // (the common case) get the mic's request-to-speak flow, and
-              // chat opens the same ChatDrawer. Clip/emoji/presale stay
-              // stubbed pending the methodical wiring pass.
+              // the chat button opens the role-gated bottom sheet (Stage
+              // Chat for hosts, Sigma DEX for viewers). Clip/emoji/presale
+              // stay stubbed pending the methodical wiring pass.
               isHost={isCreator}
               micOn={false}
               toggleMic={() => {}}
@@ -694,23 +697,31 @@ export function LaunchDetailModal({
                 onClose={() => setSuperChatOpen(false)}
               />
             )}
-            {/* Chat drawer — the SAME ChatDrawer the live rooms use,
-                keyed to this token's stream. Mounted once the viewer is
-                resolved; the mic's request-to-speak state is shared. */}
-            {currentUser && (
-              <ChatDrawer
+            {/* Left bottom-nav button → a bottom-sheet drawer, role-gated:
+                  • Creators / hosts get the SHARED Stage Chat (the private
+                    multi-party Max AI chat, with the Max-on/off "Private
+                    chat" toggle) — the exact MaxStageChatDrawer the other
+                    live modals use, keyed to this token's stream.
+                  • Regular viewers / retail users get the Sigma DEX swap
+                    surface in a matching bottom sheet.
+                Both portal into the modal frame (PortalRootProvider above)
+                so they stay contained instead of breaking out. */}
+            {isCreator ? (
+              currentUser && (
+                <MaxStageChatDrawer
+                  open={chatOpen}
+                  onClose={() => setChatOpen(false)}
+                  streamId={
+                    launch.activeStreamId ?? `sigma-live-${launch.mint}`
+                  }
+                  currentUser={currentUser}
+                />
+              )
+            ) : (
+              <LaunchDexDrawer
                 open={chatOpen}
                 onClose={() => setChatOpen(false)}
-                streamId={launch.activeStreamId ?? `sigma-live-${launch.mint}`}
-                currentUser={currentUser}
-                isHost={isCreator}
-                myRequestPending={liveRequestPending}
-                onRequestToJoinVideo={() => setLiveRequestPending((v) => !v)}
-                viewMode={launch.liveMode === "audio" ? "AUDIO" : "STAGE"}
-                pinnedTickers={[]}
-                overlayTicker={null}
-                pinnedCollections={[]}
-                overlayCollection={null}
+                launch={launch}
               />
             )}
             {/* Clip flow — recording indicator → CreateClipModal editor,
