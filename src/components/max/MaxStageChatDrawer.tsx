@@ -717,7 +717,7 @@ export function MaxStageChatDrawer({
           // covering the video. Everywhere else it keeps the viewport-vh
           // height the live rooms use. Both shrink in the minimized state.
           ...(altView
-            ? { top: minimized ? "70%" : "56%" }
+            ? { top: minimized ? "68%" : "54%" }
             : {
                 height: minimized
                   ? `${MINIMIZED_HEIGHT_VH}vh`
@@ -807,19 +807,22 @@ export function MaxStageChatDrawer({
             onPointerCancel={onDragEnd}
           >
             {altView && view === "alt" ? (
-              // DEX tab — swap the Max orb for a glowing green Σ.
+              // DEX tab — the proper Sigma brand mark (rounded-square
+              // frame + centered Σ), green-accented to match SIGMA DEX.
               <span
-                className="inline-flex items-center justify-center shrink-0 text-green-300"
+                className="inline-flex items-center justify-center shrink-0"
                 aria-hidden
                 style={{
-                  fontSize: 30,
-                  fontWeight: 800,
-                  lineHeight: 1,
-                  textShadow:
-                    "0 0 8px rgba(74,222,128,0.7), 0 0 16px rgba(74,222,128,0.4)",
+                  filter: "drop-shadow(0 0 6px rgba(74,222,128,0.6))",
                 }}
               >
-                Σ
+                <SigmaMark
+                  size={32}
+                  fill="#000"
+                  stroke="rgba(74,222,128,0.85)"
+                  glyphFill="rgb(134,239,172)"
+                  title="Sigma DEX"
+                />
               </span>
             ) : (
               <span

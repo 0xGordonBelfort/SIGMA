@@ -23,7 +23,6 @@ import { cn } from "@/lib/utils";
 import type { ChartRange } from "@/lib/launchpad/useTokenChart";
 import { LaunchMiniChart, TIMEFRAME_TABS } from "./LaunchMiniChart";
 import { DataViewDropdown } from "./TradingDataPanel";
-import { SimpleSwapPanel } from "./SimpleSwapPanel";
 import { FullSwapModal } from "./FullSwapModal";
 import { usePinnedItems, type PinnedItem } from "./pinnedItems";
 import { useOverlayItems } from "./overlayItems";
@@ -230,107 +229,100 @@ function DexTokenDetail({
 
   return (
     <div className="h-full flex flex-col">
-      {/* Detail header — back + token identity + 24h. */}
-      <div className="shrink-0 flex items-center gap-2.5 px-3 h-12 border-b border-ink-800/70">
-        <button
-          type="button"
-          onClick={onBack}
-          aria-label="Back to DEX list"
-          className="shrink-0 h-8 w-8 grid place-items-center rounded-full text-ink-300 hover:text-white hover:bg-ink-800 transition"
-        >
-          <ArrowLeft size={16} />
-        </button>
-        {token.imageUrl ? (
-          /* eslint-disable-next-line @next/next/no-img-element */
-          <img
-            src={token.imageUrl}
-            alt=""
-            aria-hidden
-            className="shrink-0 rounded-md object-cover bg-ink-900"
-            style={{ width: 30, height: 30 }}
-          />
-        ) : (
-          <div
-            className="shrink-0 grid place-items-center rounded-md bg-ink-900 text-[16px]"
-            style={{ width: 30, height: 30 }}
-            aria-hidden
-          >
-            {token.emoji}
-          </div>
-        )}
-        <div className="min-w-0 flex-1 flex flex-col leading-tight">
-          <span className="text-[14px] font-extrabold text-white truncate">
-            ${token.ticker}
-          </span>
-          <span className="text-[11px] text-ink-400 truncate">
-            {token.name}
-          </span>
-        </div>
-        <div className="shrink-0 text-right leading-tight">
-          <div className="text-[13px] font-extrabold tabular-nums text-white">
-            ${formatMcap(token.marketCapUsd)}
-          </div>
-          <div
-            className={cn(
-              "text-[11px] font-extrabold tabular-nums mt-0.5",
-              up ? "text-green-300" : "text-rose-300"
-            )}
-          >
-            {up ? "+" : ""}
-            {token.change24h.toFixed(1)}%
-          </div>
-        </div>
-      </div>
-
-      {/* Body — actions + full chart + buy/sell. Scrolls if needed. */}
+      {/* No separate back row — it pushed the chart down. The back arrow
+          lives at the far left of the action row so the chart sits
+          higher. Scrolls if needed. */}
       <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3">
-        {/* Action row — Pin · Overlay (left), Full trade (right). */}
-        <div className="flex items-center gap-2">
-          <ActionChip
-            icon={PinIcon}
-            label={pinned ? "Pinned" : "Pin"}
-            active={pinned}
-            onClick={() => {
-              pin(asItem);
-              setPinned(true);
-            }}
-          />
-          <ActionChip
-            icon={Layers}
-            label={overlaid ? "Overlaid" : "Overlay"}
-            active={overlaid}
-            onClick={() => {
-              overlay(asItem);
-              setOverlaid(true);
-            }}
-          />
-          {/* Timeframe — small dropdown next to Overlay (default 15m). */}
-          <DataViewDropdown
-            options={TIMEFRAME_TABS}
-            value={tf}
-            onChange={setTf}
-          />
-          <button
-            type="button"
-            onClick={() => setFullSwapOpen(true)}
-            className="ml-auto inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-green-500 text-black text-[11px] font-extrabold uppercase tracking-wider hover:bg-green-400 transition"
-          >
-            <Maximize2 size={13} />
-            Full trade
-          </button>
+        {/* Actions — back · Pin · Overlay on the left; chart + trade
+            controls (timeframe · Full) on the right. */}
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onBack}
+              aria-label="Back to DEX list"
+              className="shrink-0 h-8 w-8 grid place-items-center rounded-full text-ink-300 hover:text-white hover:bg-ink-800 transition"
+            >
+              <ArrowLeft size={16} />
+            </button>
+            <ActionChip
+              icon={PinIcon}
+              label={pinned ? "Pinned" : "Pin"}
+              active={pinned}
+              onClick={() => {
+                pin(asItem);
+                setPinned(true);
+              }}
+            />
+            <ActionChip
+              icon={Layers}
+              label={overlaid ? "Overlaid" : "Overlay"}
+              active={overlaid}
+              onClick={() => {
+                overlay(asItem);
+                setOverlaid(true);
+              }}
+            />
+          </div>
+          <div className="flex items-center gap-2">
+            <DataViewDropdown
+              options={TIMEFRAME_TABS}
+              value={tf}
+              onChange={setTf}
+            />
+            <button
+              type="button"
+              onClick={() => setFullSwapOpen(true)}
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-green-500 text-black text-[11px] font-extrabold uppercase tracking-wider hover:bg-green-400 transition"
+            >
+              <Maximize2 size={13} />
+              Full Trade
+            </button>
+          </div>
         </div>
 
-        {/* Full-size chart — fixed 15m default, timeframe via the
-            dropdown above (no inline tab row). */}
-        <LaunchMiniChart
-          mint={token.mint}
-          height={190}
-          range={tf}
-          onRangeChange={setTf}
-        />
-
-        {/* Buy / sell. */}
-        <SimpleSwapPanel launch={token} compact />
+        {/* The detail view is focused on the chart; trading happens in
+            the Full Trade modal. Compact token pill sits top-right. */}
+        <div className="relative">
+          <LaunchMiniChart
+            mint={token.mint}
+            height={280}
+            range={tf}
+            onRangeChange={setTf}
+          />
+          <div className="absolute top-1.5 right-1.5 inline-flex items-center gap-1.5 rounded-full bg-black/70 backdrop-blur border border-ink-700 pl-1 pr-2.5 py-1">
+            {token.imageUrl ? (
+              /* eslint-disable-next-line @next/next/no-img-element */
+              <img
+                src={token.imageUrl}
+                alt=""
+                aria-hidden
+                className="shrink-0 rounded-full object-cover bg-ink-900"
+                style={{ width: 18, height: 18 }}
+              />
+            ) : (
+              <span
+                className="shrink-0 grid place-items-center rounded-full bg-ink-900 text-[11px]"
+                style={{ width: 18, height: 18 }}
+                aria-hidden
+              >
+                {token.emoji}
+              </span>
+            )}
+            <span className="text-[11px] font-extrabold text-white">
+              ${token.ticker}
+            </span>
+            <span
+              className={cn(
+                "text-[11px] font-extrabold tabular-nums",
+                up ? "text-green-300" : "text-rose-300"
+              )}
+            >
+              {up ? "+" : ""}
+              {token.change24h.toFixed(1)}%
+            </span>
+          </div>
+        </div>
       </div>
 
       {fullSwapOpen && (
