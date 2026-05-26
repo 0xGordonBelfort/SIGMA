@@ -1,30 +1,38 @@
 "use client";
 
-// DexTokenList — the Sigma DEX surface shown on the Stage Chat drawer's
-// "DEX" tab. A compact, functional mini-DEX:
-//   • Fixed header: a search bar + a segmented control toggling
-//     "Trending Sigma Creators" (creators live on Sigma now) vs
-//     "All Tokens" (the full DEX list).
-//   • A single scrollable column of Holders/Trending-style rounded
-//     boxes (rank · graphic · $ticker + name · market cap · 24h %),
-//     ranked by 24h volume, with the same hover treatment.
-//   • Clicking a row expands it inline to a mini price chart + the
-//     Sigma swap, so a user can chart-and-trade without leaving the
-//     list. One row open at a time.
+// DexTokenList — the Sigma DEX surface on the Stage Chat drawer's "DEX"
+// tab. Two modes:
+//   • LIST  — fixed header (search + small Sigma/All scope toggle) over a
+//     single scrollable column of Holders/Trending-style rounded boxes
+//     (rank · graphic · $ticker + name · MC · 24h %).
+//   • DETAIL — clicking a token TAKES OVER the whole drawer: a full-size
+//     chart, the Sigma buy/sell, and a Pin / Overlay / Full-trade action
+//     row. Back returns to the list.
 
 import { useMemo, useState } from "react";
-import { ChevronDown, Search as SearchIcon, X } from "lucide-react";
+import {
+  ArrowLeft,
+  ChevronRight,
+  Layers,
+  Maximize2,
+  Pin as PinIcon,
+  Search as SearchIcon,
+  X,
+} from "lucide-react";
 import { cn } from "@/lib/utils";
 import { LaunchMiniChart } from "./LaunchMiniChart";
 import { SimpleSwapPanel } from "./SimpleSwapPanel";
-import { FAKE_SIGMA_LAUNCHES } from "./fakeLaunches";
+import { FullSwapModal } from "./FullSwapModal";
+import { usePinnedItems, type PinnedItem } from "./pinnedItems";
+import { useOverlayItems } from "./overlayItems";
+import { FAKE_SIGMA_LAUNCHES, type FakeSigmaLaunch } from "./fakeLaunches";
 
 type DexScope = "creators" | "all";
 
 export function DexTokenList() {
   const [scope, setScope] = useState<DexScope>("creators");
   const [query, setQuery] = useState("");
-  const [openMint, setOpenMint] = useState<string | null>(null);
+  const [selectedMint, setSelectedMint] = useState<string | null>(null);
 
   const tokens = useMemo(() => {
     const base = [...FAKE_SIGMA_LAUNCHES].sort(
@@ -44,12 +52,27 @@ export function DexTokenList() {
     );
   }, [scope, query]);
 
+  const selectedToken = useMemo(
+    () => FAKE_SIGMA_LAUNCHES.find((t) => t.mint === selectedMint) ?? null,
+    [selectedMint]
+  );
+
+  // DETAIL takeover — replaces the entire list.
+  if (selectedToken) {
+    return (
+      <DexTokenDetail
+        key={selectedToken.mint}
+        token={selectedToken}
+        onBack={() => setSelectedMint(null)}
+      />
+    );
+  }
+
   return (
     <div className="h-full flex flex-col">
       {/* Fixed header — search + a very small scope toggle, one line. */}
       <div className="shrink-0 px-3 pt-3 pb-2 border-b border-ink-800/70">
         <div className="flex items-center gap-2">
-          {/* Search — fills the row. */}
           <div className="relative flex-1 min-w-0">
             <SearchIcon
               size={13}
@@ -73,7 +96,6 @@ export function DexTokenList() {
               </button>
             )}
           </div>
-          {/* Scope toggle — Sigma / All, very small, same line. */}
           <div
             role="tablist"
             aria-label="DEX scope"
@@ -105,93 +127,63 @@ export function DexTokenList() {
           ) : (
             tokens.map((t, i) => {
               const up = t.change24h >= 0;
-              const open = openMint === t.mint;
               return (
-                <div
+                <button
                   key={t.mint}
-                  className={cn(
-                    "rounded-xl border bg-white/[0.02] overflow-hidden transition-colors",
-                    open ? "border-ink-700" : "border-ink-800/70"
-                  )}
+                  type="button"
+                  onClick={() => setSelectedMint(t.mint)}
+                  className="w-full flex items-center gap-3 rounded-xl border border-ink-800/70 bg-white/[0.02] hover:bg-white/[0.05] hover:border-ink-700 transition-colors px-3.5 py-2.5 text-left"
                 >
-                  {/* Row — same look + hover as the Holders/Trending boxes. */}
-                  <button
-                    type="button"
-                    onClick={() => setOpenMint(open ? null : t.mint)}
-                    aria-expanded={open}
-                    className="w-full flex items-center gap-3 px-3.5 py-2.5 text-left hover:bg-white/[0.05] transition-colors"
-                  >
-                    <span className="text-[10px] font-extrabold tabular-nums text-ink-500 w-5 text-right shrink-0">
-                      {i + 1}
-                    </span>
-                    {t.imageUrl ? (
-                      /* eslint-disable-next-line @next/next/no-img-element */
-                      <img
-                        src={t.imageUrl}
-                        alt=""
-                        aria-hidden
-                        className="shrink-0 rounded-md object-cover bg-ink-900"
-                        style={{ width: 40, height: 40 }}
-                      />
-                    ) : (
-                      <div
-                        className="shrink-0 grid place-items-center rounded-md bg-ink-900 text-[20px]"
-                        style={{ width: 40, height: 40 }}
-                        aria-hidden
-                      >
-                        {t.emoji}
-                      </div>
-                    )}
-                    <div className="min-w-0 flex-1 flex flex-col leading-tight">
-                      <span className="text-[13px] font-extrabold text-white truncate">
-                        ${t.ticker}
-                      </span>
-                      <span className="text-[11px] text-ink-400 truncate mt-0.5">
-                        {t.name}
-                      </span>
-                    </div>
-                    <div className="shrink-0 text-right leading-tight">
-                      <div className="text-[13px] font-extrabold tabular-nums text-white">
-                        ${formatMcap(t.marketCapUsd)}
-                      </div>
-                      <div
-                        className={cn(
-                          "text-[11px] font-extrabold tabular-nums mt-0.5",
-                          up ? "text-green-300" : "text-rose-300"
-                        )}
-                        style={{
-                          textShadow: up
-                            ? "0 0 5px rgba(74,222,128,0.45)"
-                            : "0 0 5px rgba(251,113,133,0.45)",
-                        }}
-                      >
-                        {up ? "+" : ""}
-                        {t.change24h.toFixed(1)}%
-                      </div>
-                    </div>
-                    <ChevronDown
-                      size={16}
-                      className={cn(
-                        "shrink-0 text-ink-400 transition-transform",
-                        open && "rotate-180"
-                      )}
+                  <span className="text-[10px] font-extrabold tabular-nums text-ink-500 w-5 text-right shrink-0">
+                    {i + 1}
+                  </span>
+                  {t.imageUrl ? (
+                    /* eslint-disable-next-line @next/next/no-img-element */
+                    <img
+                      src={t.imageUrl}
+                      alt=""
+                      aria-hidden
+                      className="shrink-0 rounded-md object-cover bg-ink-900"
+                      style={{ width: 40, height: 40 }}
                     />
-                  </button>
-
-                  {/* Expanded — mini chart + buy/sell, cleanly stacked.
-                      Natural-height (the swap renders its full form) so
-                      nothing is cut off; the list scrolls to reveal it. */}
-                  {open && (
-                    <div className="border-t border-ink-800 bg-black/20 p-3 space-y-3">
-                      <LaunchMiniChart
-                        mint={t.mint}
-                        height={120}
-                        showTimeframeTabs
-                      />
-                      <SimpleSwapPanel launch={t} compact />
+                  ) : (
+                    <div
+                      className="shrink-0 grid place-items-center rounded-md bg-ink-900 text-[20px]"
+                      style={{ width: 40, height: 40 }}
+                      aria-hidden
+                    >
+                      {t.emoji}
                     </div>
                   )}
-                </div>
+                  <div className="min-w-0 flex-1 flex flex-col leading-tight">
+                    <span className="text-[13px] font-extrabold text-white truncate">
+                      ${t.ticker}
+                    </span>
+                    <span className="text-[11px] text-ink-400 truncate mt-0.5">
+                      {t.name}
+                    </span>
+                  </div>
+                  <div className="shrink-0 text-right leading-tight">
+                    <div className="text-[13px] font-extrabold tabular-nums text-white">
+                      ${formatMcap(t.marketCapUsd)}
+                    </div>
+                    <div
+                      className={cn(
+                        "text-[11px] font-extrabold tabular-nums mt-0.5",
+                        up ? "text-green-300" : "text-rose-300"
+                      )}
+                      style={{
+                        textShadow: up
+                          ? "0 0 5px rgba(74,222,128,0.45)"
+                          : "0 0 5px rgba(251,113,133,0.45)",
+                      }}
+                    >
+                      {up ? "+" : ""}
+                      {t.change24h.toFixed(1)}%
+                    </div>
+                  </div>
+                  <ChevronRight size={16} className="shrink-0 text-ink-500" />
+                </button>
               );
             })
           )}
@@ -207,7 +199,159 @@ export function DexTokenList() {
   );
 }
 
-/* ── Scope toggle tab ───────────────────────────────────────── */
+/* ── Detail takeover — full chart + buy/sell + actions ──────── */
+
+function DexTokenDetail({
+  token,
+  onBack,
+}: {
+  token: FakeSigmaLaunch;
+  onBack: () => void;
+}) {
+  const { pin } = usePinnedItems();
+  const { overlay } = useOverlayItems();
+  const [pinned, setPinned] = useState(false);
+  const [overlaid, setOverlaid] = useState(false);
+  const [fullSwapOpen, setFullSwapOpen] = useState(false);
+  const up = token.change24h >= 0;
+
+  const asItem: PinnedItem = {
+    id: `token:${token.mint}`,
+    kind: "token",
+    label: `$${token.ticker}`,
+    sublabel: token.name,
+    data: token,
+  };
+
+  return (
+    <div className="h-full flex flex-col">
+      {/* Detail header — back + token identity + 24h. */}
+      <div className="shrink-0 flex items-center gap-2.5 px-3 h-12 border-b border-ink-800/70">
+        <button
+          type="button"
+          onClick={onBack}
+          aria-label="Back to DEX list"
+          className="shrink-0 h-8 w-8 grid place-items-center rounded-full text-ink-300 hover:text-white hover:bg-ink-800 transition"
+        >
+          <ArrowLeft size={16} />
+        </button>
+        {token.imageUrl ? (
+          /* eslint-disable-next-line @next/next/no-img-element */
+          <img
+            src={token.imageUrl}
+            alt=""
+            aria-hidden
+            className="shrink-0 rounded-md object-cover bg-ink-900"
+            style={{ width: 30, height: 30 }}
+          />
+        ) : (
+          <div
+            className="shrink-0 grid place-items-center rounded-md bg-ink-900 text-[16px]"
+            style={{ width: 30, height: 30 }}
+            aria-hidden
+          >
+            {token.emoji}
+          </div>
+        )}
+        <div className="min-w-0 flex-1 flex flex-col leading-tight">
+          <span className="text-[14px] font-extrabold text-white truncate">
+            ${token.ticker}
+          </span>
+          <span className="text-[11px] text-ink-400 truncate">
+            {token.name}
+          </span>
+        </div>
+        <div className="shrink-0 text-right leading-tight">
+          <div className="text-[13px] font-extrabold tabular-nums text-white">
+            ${formatMcap(token.marketCapUsd)}
+          </div>
+          <div
+            className={cn(
+              "text-[11px] font-extrabold tabular-nums mt-0.5",
+              up ? "text-green-300" : "text-rose-300"
+            )}
+          >
+            {up ? "+" : ""}
+            {token.change24h.toFixed(1)}%
+          </div>
+        </div>
+      </div>
+
+      {/* Body — actions + full chart + buy/sell. Scrolls if needed. */}
+      <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3">
+        {/* Action row — Pin · Overlay (left), Full trade (right). */}
+        <div className="flex items-center gap-2">
+          <ActionChip
+            icon={PinIcon}
+            label={pinned ? "Pinned" : "Pin"}
+            active={pinned}
+            onClick={() => {
+              pin(asItem);
+              setPinned(true);
+            }}
+          />
+          <ActionChip
+            icon={Layers}
+            label={overlaid ? "Overlaid" : "Overlay"}
+            active={overlaid}
+            onClick={() => {
+              overlay(asItem);
+              setOverlaid(true);
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => setFullSwapOpen(true)}
+            className="ml-auto inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-green-500 text-black text-[11px] font-extrabold uppercase tracking-wider hover:bg-green-400 transition"
+          >
+            <Maximize2 size={13} />
+            Full trade
+          </button>
+        </div>
+
+        {/* Full-size chart. */}
+        <LaunchMiniChart mint={token.mint} height={190} showTimeframeTabs />
+
+        {/* Buy / sell. */}
+        <SimpleSwapPanel launch={token} compact />
+      </div>
+
+      {fullSwapOpen && (
+        <FullSwapModal launch={token} onClose={() => setFullSwapOpen(false)} />
+      )}
+    </div>
+  );
+}
+
+/* ── Small pieces ───────────────────────────────────────────── */
+
+function ActionChip({
+  icon: Icon,
+  label,
+  active,
+  onClick,
+}: {
+  icon: typeof PinIcon;
+  label: string;
+  active?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn(
+        "inline-flex items-center gap-1.5 h-8 px-3 rounded-full border text-[11px] font-extrabold uppercase tracking-wider transition",
+        active
+          ? "border-green-400/50 bg-green-500/15 text-green-200"
+          : "border-ink-700 text-ink-200 hover:text-white hover:border-ink-500"
+      )}
+    >
+      <Icon size={13} />
+      {label}
+    </button>
+  );
+}
 
 function ScopeTab({
   active,

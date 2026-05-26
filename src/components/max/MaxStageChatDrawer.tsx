@@ -1256,7 +1256,10 @@ export function MaxStageChatDrawer({
         </div>
 
         {view === "alt" && altView ? (
-          <div className="flex-1 min-h-0 overflow-y-auto">{altView.node}</div>
+          // No overflow here — the alt view (DEX list) owns its own single
+          // scroll area + fixed header, so a wrapper scrollbar would double
+          // up and make scrolling janky.
+          <div className="flex-1 min-h-0">{altView.node}</div>
         ) : (
           <>
         {/* Live transcript preview — shows what the engine is

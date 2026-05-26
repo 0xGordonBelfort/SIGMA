@@ -93,6 +93,7 @@ import {
 import { HoldersList } from "./HoldersList";
 import { CalloutsList } from "./CalloutsList";
 import { PinnedItemsProvider, type PinnedItem } from "./pinnedItems";
+import { OverlayItemsProvider, useOverlayItems } from "./overlayItems";
 import {
   PinnedItemsBar,
   PinnedOverlayBubble,
@@ -242,6 +243,7 @@ export function LaunchDetailModal({
       setRecordedVideoUrl(null);
       setFloatingEmojis([]);
       setPinnedItems([]);
+      setOverlaidItems([]);
       return;
     }
     let cancelled = false;
@@ -274,6 +276,28 @@ export function LaunchDetailModal({
   const pinnedApi = useMemo(
     () => ({ items: pinnedItems, pin: pinItem, unpin: unpinItem }),
     [pinnedItems, pinItem, unpinItem]
+  );
+
+  // Overlay items — tokens the user chose to float over the video (from
+  // the pinned carousel's Overlay action OR the DEX detail view). Shared
+  // via context so PinnedTokenDrawer (which owns the video area) can
+  // render the floating chips wherever the overlay is triggered from.
+  const [overlaidItems, setOverlaidItems] = useState<PinnedItem[]>([]);
+  const overlayItem = useCallback((item: PinnedItem) => {
+    setOverlaidItems((prev) =>
+      prev.some((p) => p.id === item.id) ? prev : [...prev, item]
+    );
+  }, []);
+  const removeOverlayItem = useCallback((id: string) => {
+    setOverlaidItems((prev) => prev.filter((p) => p.id !== id));
+  }, []);
+  const overlayApi = useMemo(
+    () => ({
+      items: overlaidItems,
+      overlay: overlayItem,
+      removeOverlay: removeOverlayItem,
+    }),
+    [overlaidItems, overlayItem, removeOverlayItem]
   );
 
   // Emoji reaction (+ menu) — flutters the picked emoji up across the
@@ -339,6 +363,7 @@ export function LaunchDetailModal({
           On screens below lg the companion is hidden and the
           main modal centers on its own. */}
       <PinnedItemsProvider value={pinnedApi}>
+      <OverlayItemsProvider value={overlayApi}>
       <div className="relative flex items-stretch justify-center gap-3 max-w-full">
 
       {/* Frame — matches the live audio space modal envelope:
@@ -802,6 +827,7 @@ export function LaunchDetailModal({
           per-mode layout details. */}
       <ModalRightColumn launch={launch} viewMode={viewMode} />
       </div>
+      </OverlayItemsProvider>
       </PinnedItemsProvider>
     </div>,
     document.body
@@ -1700,10 +1726,14 @@ function PinnedTokenDrawer({
   // swaps to a different launch.
   const [pinned, setPinned] = useState(true);
   const [overlay, setOverlay] = useState(false);
-  // User-pinned items the viewer chose to float over the video via a
-  // pinned bubble's "Overlay" action (live Trading View only). Each is
-  // dismissible and they stack from the bottom-right.
-  const [overlaidItems, setOverlaidItems] = useState<PinnedItem[]>([]);
+  // Items floated over the video (from the pinned carousel's Overlay
+  // action OR the DEX detail view). Shared via context — the modal owns
+  // the state; this drawer renders a chip per item over the video.
+  const {
+    items: overlaidItems,
+    overlay: overlayItem,
+    removeOverlay,
+  } = useOverlayItems();
   // Host Info panel — opened from the live title bar's 3-dot menu.
   // `transferPickerMode` drives the Transfer Host / Hand Off & Leave
   // picker the panel's HOST CONTROLS open, mirroring the live room.
@@ -1726,7 +1756,6 @@ function PinnedTokenDrawer({
     setExpanded(false);
     setPinned(true);
     setOverlay(false);
-    setOverlaidItems([]);
     setHostInfoOpen(false);
     setTransferPickerMode(null);
     setReadAloudEnabled(true);
@@ -1894,11 +1923,7 @@ function PinnedTokenDrawer({
                   live Trading View uses the carousel. */}
           {headerTitle ? (
             <PinnedItemsBar
-              onOverlayItem={(item) =>
-                setOverlaidItems((prev) =>
-                  prev.some((p) => p.id === item.id) ? prev : [...prev, item]
-                )
-              }
+              onOverlayItem={(item) => overlayItem(item)}
               anchorSlide={
                 pinned ? (
                   // The modal's own token — rendered with the SAME shared
@@ -1975,9 +2000,7 @@ function PinnedTokenDrawer({
             key={it.id}
             item={it}
             style={{ bottom: (overlay && pinned ? 72 : 12) + i * 60 }}
-            onClose={() =>
-              setOverlaidItems((prev) => prev.filter((p) => p.id !== it.id))
-            }
+            onClose={() => removeOverlay(it.id)}
           />
         ))}
 
