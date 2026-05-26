@@ -2011,27 +2011,33 @@ function PinnedTokenDrawer({
           />
         ))}
 
-        {/* Full-size chart overlaid on the video (DEX "Overlay Chart").
-            Floats over the top of the video; dismissible. */}
+        {/* Chart overlaid on the video (DEX "Overlay Chart"). Sits at the
+            bottom-right and blends into the video via a bottom-up gradient
+            (opaque at the base, fading to transparent toward the top) so
+            it reads as part of the feed rather than a hard card.
+            Dismissible. */}
         {chartOverlay && (
-          <div className="absolute left-2 right-2 top-2 z-30 rounded-2xl border-2 border-green-500/45 bg-black/90 backdrop-blur-md shadow-2xl p-2">
-            <div className="flex items-center justify-between px-1 pb-1.5">
-              <span className="text-[12px] font-extrabold text-white truncate">
+          <div className="absolute bottom-2 right-2 z-30 w-[62%] max-w-[300px] rounded-xl overflow-hidden">
+            <div className="relative bg-gradient-to-t from-black/90 via-black/65 to-transparent px-2 pb-2 pt-6">
+              <span
+                className="absolute top-1.5 left-2.5 text-[11px] font-extrabold text-white/90"
+                style={{ textShadow: "0 1px 4px rgba(0,0,0,0.8)" }}
+              >
                 {chartOverlay.label}
               </span>
               <button
                 type="button"
                 onClick={() => setChartOverlay(null)}
                 aria-label="Remove chart overlay"
-                className="shrink-0 h-6 w-6 grid place-items-center rounded-full text-ink-300 hover:text-white hover:bg-white/10 transition"
+                className="absolute top-1 right-1 h-6 w-6 grid place-items-center rounded-full text-white/70 hover:text-white hover:bg-white/10 transition"
               >
                 <X size={12} />
               </button>
+              <LaunchMiniChart
+                mint={(chartOverlay.data as FakeSigmaLaunch).mint}
+                height={110}
+              />
             </div>
-            <LaunchMiniChart
-              mint={(chartOverlay.data as FakeSigmaLaunch).mint}
-              height={160}
-            />
           </div>
         )}
 

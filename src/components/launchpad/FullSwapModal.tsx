@@ -13,6 +13,7 @@ import { cn } from "@/lib/utils";
 import { usePortalRoot } from "@/components/nav/PortalRootContext";
 import { LaunchMiniChart } from "./LaunchMiniChart";
 import { SimpleSwapPanel } from "./SimpleSwapPanel";
+import { TokenGraphic } from "./TokenGraphic";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
 export function FullSwapModal({
@@ -52,24 +53,11 @@ export function FullSwapModal({
       >
         {/* Header — token identity + 24h, close X. */}
         <div className="shrink-0 flex items-center gap-2.5 px-4 h-12 border-b border-ink-800">
-          {launch.imageUrl ? (
-            /* eslint-disable-next-line @next/next/no-img-element */
-            <img
-              src={launch.imageUrl}
-              alt=""
-              aria-hidden
-              className="shrink-0 rounded-md object-cover bg-ink-900"
-              style={{ width: 30, height: 30 }}
-            />
-          ) : (
-            <div
-              className="shrink-0 grid place-items-center rounded-md bg-ink-900 text-[16px]"
-              style={{ width: 30, height: 30 }}
-              aria-hidden
-            >
-              {launch.emoji}
-            </div>
-          )}
+          <TokenGraphic
+            logoUrl={launch.logoUrl}
+            emoji={launch.emoji}
+            size={30}
+          />
           <div className="min-w-0 flex-1 flex flex-col leading-tight">
             <span className="text-[14px] font-extrabold text-white truncate">
               ${launch.ticker}

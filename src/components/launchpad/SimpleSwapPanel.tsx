@@ -21,6 +21,7 @@ import { PublicKey } from "@solana/web3.js";
 import { ChevronsUpDown, Settings, Wallet } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { NoWalletError, TxError, useSigma } from "@/lib/solana/useSigma";
+import { TokenGraphic } from "./TokenGraphic";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
 // Mock conversion rate — display-only. 1 SOL ≈ $150 USD,
@@ -375,22 +376,12 @@ export function SimpleSwapPanel({
           className="inline-flex items-center gap-1.5 min-w-0"
           aria-label={`Token ${launch.ticker}`}
         >
-          {launch.imageUrl ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={launch.imageUrl}
-              alt=""
-              className="h-5 w-5 rounded-full object-cover shrink-0"
-              aria-hidden
-            />
-          ) : (
-            <span
-              className="inline-flex items-center justify-center h-5 w-5 rounded-full bg-ink-800 text-[12px] leading-none shrink-0"
-              aria-hidden
-            >
-              {launch.emoji}
-            </span>
-          )}
+          <TokenGraphic
+            logoUrl={launch.logoUrl}
+            emoji={launch.emoji}
+            size={20}
+            rounded="rounded-full"
+          />
           <span className="text-[12px] font-extrabold uppercase tracking-[0.1em] text-white truncate">
             ${launch.ticker}
           </span>

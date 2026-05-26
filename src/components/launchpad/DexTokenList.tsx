@@ -27,6 +27,7 @@ import type { ChartRange } from "@/lib/launchpad/useTokenChart";
 import { LaunchMiniChart, TIMEFRAME_TABS } from "./LaunchMiniChart";
 import { DataViewDropdown } from "./TradingDataPanel";
 import { FullSwapModal } from "./FullSwapModal";
+import { TokenGraphic } from "./TokenGraphic";
 import { usePinnedItems, type PinnedItem } from "./pinnedItems";
 import { useOverlayItems } from "./overlayItems";
 import { FAKE_SIGMA_LAUNCHES, type FakeSigmaLaunch } from "./fakeLaunches";
@@ -141,24 +142,11 @@ export function DexTokenList() {
                   <span className="text-[10px] font-extrabold tabular-nums text-ink-500 w-5 text-right shrink-0">
                     {i + 1}
                   </span>
-                  {t.imageUrl ? (
-                    /* eslint-disable-next-line @next/next/no-img-element */
-                    <img
-                      src={t.imageUrl}
-                      alt=""
-                      aria-hidden
-                      className="shrink-0 rounded-md object-cover bg-ink-900"
-                      style={{ width: 40, height: 40 }}
-                    />
-                  ) : (
-                    <div
-                      className="shrink-0 grid place-items-center rounded-md bg-ink-900 text-[20px]"
-                      style={{ width: 40, height: 40 }}
-                      aria-hidden
-                    >
-                      {t.emoji}
-                    </div>
-                  )}
+                  <TokenGraphic
+                    logoUrl={t.logoUrl}
+                    emoji={t.emoji}
+                    size={40}
+                  />
                   <div className="min-w-0 flex-1 flex flex-col leading-tight">
                     <span className="text-[13px] font-extrabold text-white truncate">
                       ${t.ticker}
@@ -295,25 +283,13 @@ function DexTokenDetail({
             range={tf}
             onRangeChange={setTf}
           />
-          <div className="absolute top-1.5 right-1.5 inline-flex items-center gap-1.5 rounded-full bg-black/70 backdrop-blur border border-ink-700 pl-1 pr-2.5 py-1">
-            {token.imageUrl ? (
-              /* eslint-disable-next-line @next/next/no-img-element */
-              <img
-                src={token.imageUrl}
-                alt=""
-                aria-hidden
-                className="shrink-0 rounded-full object-cover bg-ink-900"
-                style={{ width: 18, height: 18 }}
-              />
-            ) : (
-              <span
-                className="shrink-0 grid place-items-center rounded-full bg-ink-900 text-[11px]"
-                style={{ width: 18, height: 18 }}
-                aria-hidden
-              >
-                {token.emoji}
-              </span>
-            )}
+          <div className="absolute top-1.5 left-1.5 inline-flex items-center gap-1.5 rounded-full bg-black/70 backdrop-blur border border-ink-700 pl-1 pr-2.5 py-1">
+            <TokenGraphic
+              logoUrl={token.logoUrl}
+              emoji={token.emoji}
+              size={18}
+              rounded="rounded-full"
+            />
             <span className="text-[11px] font-extrabold text-white">
               ${token.ticker}
             </span>

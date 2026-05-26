@@ -37,8 +37,16 @@ export interface FakeSigmaLaunch {
    *  — keeps the bubble + card surfaces visually populated even
    *  when the creator never uploaded artwork. */
   emoji: string;
-  /** Uploaded artwork URL (S3 in prod). null = use emoji. */
+  /** Creator-facing photo — the host's face shown when the token is
+   *  LIVE (cue-card streamer overlay + live video frame). This is NOT
+   *  the token's logo; it represents the person broadcasting. null =
+   *  fall back to the token emoji on those surfaces. */
   imageUrl: string | null;
+  /** The token's OWN logo / artwork (distinct from the creator's face
+   *  above). Token-graphic surfaces (DEX list/detail, swap, pinned token
+   *  cards) render this. null → derive a themed graphic from `emoji`
+   *  (e.g. 🐕 → a dog) so the token never shows the creator's face. */
+  logoUrl?: string | null;
   /** One-liner description shown under the title on cue cards. */
   tagline: string;
   /** Creator handle (without the @). */
