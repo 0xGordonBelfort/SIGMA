@@ -86,7 +86,7 @@ import {
 import { HoldersList } from "./HoldersList";
 import { CalloutsList } from "./CalloutsList";
 import { PinnedItemsProvider, type PinnedItem } from "./pinnedItems";
-import { PinnedItemsBar } from "./PinnedItemsBar";
+import { PinnedItemsBar, PinnedOverlayBubble } from "./PinnedItemsBar";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
 // Clip editor — same lazy-loaded modal the live room uses (large
@@ -1683,6 +1683,10 @@ function PinnedTokenDrawer({
   // swaps to a different launch.
   const [pinned, setPinned] = useState(true);
   const [overlay, setOverlay] = useState(false);
+  // User-pinned items the viewer chose to float over the video via a
+  // pinned bubble's "Overlay" action (live Trading View only). Each is
+  // dismissible and they stack from the bottom-right.
+  const [overlaidItems, setOverlaidItems] = useState<PinnedItem[]>([]);
   // Host Info panel — opened from the live title bar's 3-dot menu.
   // `transferPickerMode` drives the Transfer Host / Hand Off & Leave
   // picker the panel's HOST CONTROLS open, mirroring the live room.
@@ -1705,6 +1709,7 @@ function PinnedTokenDrawer({
     setExpanded(false);
     setPinned(true);
     setOverlay(false);
+    setOverlaidItems([]);
     setHostInfoOpen(false);
     setTransferPickerMode(null);
     setReadAloudEnabled(true);
@@ -1872,6 +1877,11 @@ function PinnedTokenDrawer({
                   live Trading View uses the carousel. */}
           {headerTitle ? (
             <PinnedItemsBar
+              onOverlayItem={(item) =>
+                setOverlaidItems((prev) =>
+                  prev.some((p) => p.id === item.id) ? prev : [...prev, item]
+                )
+              }
               leadingSlide={
                 pinned ? (
                   <PinnedLaunchTickerCard
@@ -1918,6 +1928,20 @@ function PinnedTokenDrawer({
         {overlay && pinned && (
           <VideoOverlayBubble launch={launch} onClose={() => setOverlay(false)} />
         )}
+
+        {/* User-pinned items overlaid via a bubble's "Overlay" action
+            (live Trading View). They stack up from the bottom-right,
+            clearing the ticker overlay when it's also showing. */}
+        {overlaidItems.map((it, i) => (
+          <PinnedOverlayBubble
+            key={it.id}
+            item={it}
+            style={{ bottom: (overlay && pinned ? 72 : 12) + i * 60 }}
+            onClose={() =>
+              setOverlaidItems((prev) => prev.filter((p) => p.id !== it.id))
+            }
+          />
+        ))}
 
         {children}
       </div>
@@ -2068,6 +2092,26 @@ function PinnedLaunchTickerCard({
         // right (the % is the hero number people scan for). `pr-9`
         // clears the right-edge menu column.
         <div className="relative flex items-center gap-3 w-full pr-9">
+          {/* Token graphic — always shown so the pinned ticker reads as
+              the token at a glance (matches the Trending pinned bubbles). */}
+          {launch.imageUrl ? (
+            /* eslint-disable-next-line @next/next/no-img-element */
+            <img
+              src={launch.imageUrl}
+              alt=""
+              aria-hidden
+              className="shrink-0 rounded-lg object-cover bg-ink-900"
+              style={{ width: 34, height: 34 }}
+            />
+          ) : (
+            <div
+              className="shrink-0 grid place-items-center rounded-lg bg-ink-900 text-[18px]"
+              style={{ width: 34, height: 34 }}
+              aria-hidden
+            >
+              {launch.emoji}
+            </div>
+          )}
           <span className="shrink-0 text-xl font-extrabold text-white leading-none">
             ${launch.ticker}
           </span>

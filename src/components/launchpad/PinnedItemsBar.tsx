@@ -20,8 +20,8 @@
 // click-drag (mouse can't natively drag a scroll container). On release we
 // snap to the nearest slide.
 
-import { useRef, useState, type ReactNode } from "react";
-import { PinOff, Send } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Layers, PinOff, Send, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { pravatarFor } from "@/components/prediction-markets/MarketChatNewsPanel";
 import { ItemActionsMenu } from "./ItemActionsMenu";
@@ -44,6 +44,7 @@ export function PinnedItemsBar({
   className,
   leadingSlide,
   emptyFallback,
+  onOverlayItem,
 }: {
   className?: string;
   /** Optional first slide pinned to the LEFT, always shown before the
@@ -54,6 +55,10 @@ export function PinnedItemsBar({
   /** Rendered when there are no slides at all (no leading slide and no
    *  pinned items) — lets the host show its own empty state. */
   emptyFallback?: ReactNode;
+  /** When provided, each pinned bubble's ⋯ menu gets an "Overlay" action
+   *  that calls this with the item, so the host (the pinned-token drawer)
+   *  can float it over the video. */
+  onOverlayItem?: (item: PinnedItem) => void;
 }) {
   const { items, unpin } = usePinnedItems();
   const scrollerRef = useRef<HTMLDivElement>(null);
@@ -75,12 +80,59 @@ export function PinnedItemsBar({
     ...(leadingSlide ? [{ key: "__leading__", node: leadingSlide }] : []),
     ...items.map((item) => ({
       key: item.id,
-      node: <PinnedBubble item={item} onUnpin={() => unpin(item.id)} />,
+      node: (
+        <PinnedBubble
+          item={item}
+          onUnpin={() => unpin(item.id)}
+          onOverlay={onOverlayItem ? () => onOverlayItem(item) : undefined}
+        />
+      ),
     })),
   ];
 
+  const activeIdx = slides.length ? Math.min(active, slides.length - 1) : 0;
+
+  // Mouse-wheel / trackpad scrolling. A vertical wheel doesn't pan a
+  // horizontal overflow container on its own, and React's onWheel is
+  // passive (can't preventDefault), so we bind a native non-passive
+  // listener and translate each wheel tick into one-slide navigation
+  // (cooldown keeps a fast trackpad flick from skipping several). Refs
+  // carry the live index/count so we can bind cheaply; the slides.length
+  // dep re-binds once the scroller actually mounts.
+  const activeRef = useRef(0);
+  activeRef.current = activeIdx;
+  const countRef = useRef(0);
+  countRef.current = slides.length;
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    let cooldown = false;
+    function onWheel(e: WheelEvent) {
+      if (countRef.current <= 1) return;
+      const delta =
+        Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+      if (delta === 0) return;
+      e.preventDefault();
+      if (cooldown) return;
+      const cur = activeRef.current;
+      const next = Math.min(
+        countRef.current - 1,
+        Math.max(0, cur + (delta > 0 ? 1 : -1))
+      );
+      if (next === cur) return;
+      cooldown = true;
+      el!.scrollTo({ left: next * el!.clientWidth, behavior: "smooth" });
+      activeRef.current = next;
+      setActive(next);
+      window.setTimeout(() => {
+        cooldown = false;
+      }, 280);
+    }
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [slides.length]);
+
   if (slides.length === 0) return <>{emptyFallback ?? null}</>;
-  const activeIdx = Math.min(active, slides.length - 1);
 
   function snapIndex(): number {
     const el = scrollerRef.current;
@@ -215,7 +267,21 @@ type PinnedData = {
   username?: string | null;
   wallet?: string;
   author?: { username?: string | null };
+  // Token (FakeSigmaLaunch) fields — used to render a token's pinned
+  // bubble like the main ticker card (image · ticker+name · MC · 24h).
+  ticker?: string;
+  name?: string;
+  marketCapUsd?: number;
+  change24h?: number;
 };
+
+function formatCompactUsd(n: number): string {
+  if (!Number.isFinite(n)) return "—";
+  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1)}B`;
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
+  return n.toFixed(0);
+}
 
 function resolveFace(
   kind: PinnedItem["kind"],
@@ -234,33 +300,93 @@ function resolveFace(
 function PinnedBubble({
   item,
   onUnpin,
+  onOverlay,
 }: {
   item: PinnedItem;
   onUnpin: () => void;
+  /** When provided, adds an "Overlay" action that floats this item over
+   *  the video (host-supplied). */
+  onOverlay?: () => void;
 }) {
   const d = (item.data ?? {}) as PinnedData;
   const face = resolveFace(item.kind, d, item.label);
 
+  const avatar = face.img ? (
+    /* eslint-disable-next-line @next/next/no-img-element */
+    <img
+      src={face.img}
+      alt=""
+      aria-hidden
+      className="shrink-0 rounded-lg object-cover bg-ink-900"
+      style={{ width: 34, height: 34 }}
+    />
+  ) : (
+    <div
+      className="shrink-0 grid place-items-center rounded-lg bg-ink-900 text-[18px]"
+      style={{ width: 34, height: 34 }}
+      aria-hidden
+    >
+      {face.emoji ?? "📌"}
+    </div>
+  );
+
+  // data-no-drag keeps a click on the menu from starting a carousel drag
+  // (mouse-drag handler bails when the target is inside it).
+  const menu = (
+    <span data-no-drag className="shrink-0">
+      <ItemActionsMenu
+        label={item.label}
+        actions={[
+          ...(onOverlay
+            ? [{ label: "Overlay", icon: Layers, onClick: onOverlay }]
+            : []),
+          { label: "Unpin", icon: PinOff, onClick: onUnpin },
+          { label: "Send via DM", icon: Send, onClick: () => {} },
+        ]}
+      />
+    </span>
+  );
+
+  // Token bubble — mirrors the main pinned ticker card / Trending row:
+  // image · $ticker + name · market cap · 24h change. No volume clutter.
+  if (item.kind === "token") {
+    const up = (d.change24h ?? 0) >= 0;
+    return (
+      <div className="w-full flex items-center gap-2.5 rounded-xl bg-ink-900/80 backdrop-blur border border-ink-700 px-3 py-2">
+        {avatar}
+        <div className="min-w-0 flex-1 flex flex-col leading-tight">
+          <span className="min-w-0 truncate text-[13px] font-extrabold text-white">
+            {d.ticker ? `$${d.ticker}` : item.label}
+          </span>
+          <span className="min-w-0 truncate text-[11px] text-ink-400 mt-0.5">
+            {d.name ?? item.sublabel}
+          </span>
+        </div>
+        <div className="shrink-0 text-right leading-tight">
+          <div className="text-[13px] font-extrabold tabular-nums text-white">
+            ${formatCompactUsd(d.marketCapUsd ?? 0)}
+          </div>
+          {typeof d.change24h === "number" && (
+            <div
+              className={cn(
+                "text-[11px] font-extrabold tabular-nums mt-0.5",
+                up ? "text-green-300" : "text-rose-300"
+              )}
+            >
+              {up ? "+" : ""}
+              {d.change24h.toFixed(1)}%
+            </div>
+          )}
+        </div>
+        {menu}
+      </div>
+    );
+  }
+
+  // Generic bubble — kind tag + label + sublabel.
   return (
     <div className="w-full flex items-center gap-2.5 rounded-xl bg-ink-900/80 backdrop-blur border border-ink-700 px-3 py-2">
-      {face.img ? (
-        /* eslint-disable-next-line @next/next/no-img-element */
-        <img
-          src={face.img}
-          alt=""
-          aria-hidden
-          className="shrink-0 rounded-lg object-cover bg-ink-900"
-          style={{ width: 34, height: 34 }}
-        />
-      ) : (
-        <div
-          className="shrink-0 grid place-items-center rounded-lg bg-ink-900 text-[18px]"
-          style={{ width: 34, height: 34 }}
-          aria-hidden
-        >
-          {face.emoji ?? "📌"}
-        </div>
-      )}
+      {avatar}
       <div className="min-w-0 flex-1 flex flex-col leading-tight">
         <div className="flex items-center gap-1.5 min-w-0">
           <span className="shrink-0 text-[8px] uppercase font-extrabold tracking-wider text-ink-500 px-1.5 py-0.5 rounded bg-white/5 border border-ink-700">
@@ -276,17 +402,74 @@ function PinnedBubble({
           </span>
         )}
       </div>
-      {/* data-no-drag keeps a click on the menu from starting a carousel
-          drag (mouse-drag handler bails when the target is inside it). */}
-      <span data-no-drag className="shrink-0">
-        <ItemActionsMenu
-          label={item.label}
-          actions={[
-            { label: "Unpin", icon: PinOff, onClick: onUnpin },
-            { label: "Send via DM", icon: Send, onClick: () => {} },
-          ]}
+      {menu}
+    </div>
+  );
+}
+
+/* ── Overlay chip (floated over the video) ──────────────────── */
+
+/** A pinned item floated over the live video — the result of the
+ *  bubble's "Overlay" action. Compact + dismissible, mirroring the
+ *  token ticker's VideoOverlayBubble so any pinned item reads as a
+ *  glanceable chip over the feed. The host positions it (the `style`
+ *  bottom offset) so multiple overlays stack. */
+export function PinnedOverlayBubble({
+  item,
+  style,
+  onClose,
+}: {
+  item: PinnedItem;
+  style?: React.CSSProperties;
+  onClose: () => void;
+}) {
+  const d = (item.data ?? {}) as PinnedData;
+  const face = resolveFace(item.kind, d, item.label);
+  return (
+    <div
+      className="absolute right-3 z-20 max-w-[220px] rounded-2xl border-2 border-green-500/45 bg-black/85 backdrop-blur-md pl-2.5 pr-8 py-2 flex items-center gap-2"
+      style={{
+        boxShadow:
+          "0 0 14px rgba(74, 222, 128, 0.2), 0 8px 22px rgba(0,0,0,0.55)",
+        ...style,
+      }}
+    >
+      <button
+        type="button"
+        onClick={onClose}
+        aria-label="Remove overlay"
+        className="absolute top-1.5 right-1.5 h-6 w-6 inline-flex items-center justify-center rounded-full text-ink-300 hover:text-white hover:bg-white/10 transition"
+      >
+        <X size={12} />
+      </button>
+      {face.img ? (
+        /* eslint-disable-next-line @next/next/no-img-element */
+        <img
+          src={face.img}
+          alt=""
+          aria-hidden
+          className="shrink-0 rounded-lg object-cover bg-ink-900"
+          style={{ width: 28, height: 28 }}
         />
-      </span>
+      ) : (
+        <div
+          className="shrink-0 grid place-items-center rounded-lg bg-ink-900 text-[15px]"
+          style={{ width: 28, height: 28 }}
+          aria-hidden
+        >
+          {face.emoji ?? "📌"}
+        </div>
+      )}
+      <div className="min-w-0 flex flex-col leading-tight">
+        <span className="min-w-0 truncate text-[12px] font-extrabold text-white">
+          {item.label}
+        </span>
+        {item.sublabel && (
+          <span className="min-w-0 truncate text-[10px] text-ink-300 mt-0.5">
+            {item.sublabel}
+          </span>
+        )}
+      </div>
     </div>
   );
 }
