@@ -13,6 +13,8 @@ import { useMemo } from "react";
 import { cn } from "@/lib/utils";
 import { pravatarFor } from "@/components/prediction-markets/MarketChatNewsPanel";
 import { RepostEntryMenu } from "./RepostEntryMenu";
+import { ItemActionsMenu } from "./ItemActionsMenu";
+import { usePinnedItems } from "./pinnedItems";
 import { useTokenQuote } from "./useTokenQuote";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
@@ -32,6 +34,7 @@ export function CalloutsList({ launch }: { launch: FakeSigmaLaunch }) {
     [launch.mint, launch.marketCapUsd]
   );
   const { openQuote, repost, composer } = useTokenQuote();
+  const { pin } = usePinnedItems();
 
   return (
     <div className="h-full overflow-y-auto">
@@ -82,6 +85,21 @@ export function CalloutsList({ launch }: { launch: FakeSigmaLaunch }) {
                   label={handle}
                   onRepost={() => repost(launch)}
                   onQuote={() => openQuote(launch)}
+                />
+                <ItemActionsMenu
+                  label={handle}
+                  onPin={() =>
+                    pin({
+                      id: `callout:${c.id}`,
+                      kind: "callout",
+                      label: handle,
+                      sublabel: `${c.multiple.toFixed(
+                        c.multiple >= 10 ? 0 : 1
+                      )}× · called at $${formatCompact(c.calledAtMc)} MC`,
+                      data: c,
+                    })
+                  }
+                  onSendDM={() => {}}
                 />
               </div>
             </div>

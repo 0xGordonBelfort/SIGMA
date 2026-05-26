@@ -12,18 +12,36 @@
 
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { MoreVertical, Pin as PinIcon, Send } from "lucide-react";
+import { MoreVertical, Pin as PinIcon, Send, type LucideIcon } from "lucide-react";
+
+export interface ItemAction {
+  label: string;
+  icon: LucideIcon;
+  onClick: () => void;
+}
 
 export function ItemActionsMenu({
   label,
   onPin,
   onSendDM,
+  actions,
 }: {
   /** Describes the row for a11y, e.g. "$BONK" or "@nightshade". */
   label: string;
-  onPin: () => void;
-  onSendDM: () => void;
+  onPin?: () => void;
+  onSendDM?: () => void;
+  /** Custom action list. When provided it overrides the default
+   *  Pin + Send-via-DM pair — the pinned bar passes Unpin here. */
+  actions?: ItemAction[];
 }) {
+  const resolvedActions: ItemAction[] =
+    actions ??
+    [
+      ...(onPin ? [{ label: "Pin", icon: PinIcon, onClick: onPin }] : []),
+      ...(onSendDM
+        ? [{ label: "Send via DM", icon: Send, onClick: onSendDM }]
+        : []),
+    ];
   const [open, setOpen] = useState(false);
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
@@ -76,32 +94,25 @@ export function ItemActionsMenu({
               style={{ top: pos.top, right: pos.right }}
               onClick={(e) => e.stopPropagation()}
             >
-              <button
-                type="button"
-                role="menuitem"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onPin();
-                  setOpen(false);
-                }}
-                className="w-full text-left px-3 py-2 text-sm text-white hover:bg-ink-800 inline-flex items-center gap-2"
-              >
-                <PinIcon size={14} />
-                Pin
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onSendDM();
-                  setOpen(false);
-                }}
-                className="w-full text-left px-3 py-2 text-sm text-white hover:bg-ink-800 inline-flex items-center gap-2"
-              >
-                <Send size={14} />
-                Send via DM
-              </button>
+              {resolvedActions.map((action) => {
+                const Icon = action.icon;
+                return (
+                  <button
+                    key={action.label}
+                    type="button"
+                    role="menuitem"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      action.onClick();
+                      setOpen(false);
+                    }}
+                    className="w-full text-left px-3 py-2 text-sm text-white hover:bg-ink-800 inline-flex items-center gap-2"
+                  >
+                    <Icon size={14} />
+                    {action.label}
+                  </button>
+                );
+              })}
             </div>
           </>,
           document.body

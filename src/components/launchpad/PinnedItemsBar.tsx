@@ -1,15 +1,25 @@
 "use client";
 
-// PinnedItemsBar — the modal's top pinned area. v1: a horizontal,
-// overflow-scrollable row of removable chips, one per pinned item,
-// rendered by kind via a switch (generic chip fallback for kinds that
-// don't have a custom card yet). Multiple items supported.
+// PinnedItemsBar — the modal's top pinned area, rendered as a single-item
+// horizontal CAROUSEL: only one pinned bubble is visible at a time and the
+// user swipes / drags left-right to reach the others. A centered dot
+// indicator (below the strip) shows position + count and is tappable.
 //
-// NEXT (per spec): drag-to-scroll (desktop) + swipe (mobile) parallax,
-// a centered 3-dot "more items" indicator, and richer per-kind cards.
+// Each bubble stays compact (≈ the live-room Super Chat card): PFP on the
+// left when relevant, kind + label + sublabel in the middle, a ⋯ menu on
+// the right (Unpin / Send via DM). Bubbles are kind-agnostic — the PFP is
+// derived from the item's data payload (token image/emoji, else a seeded
+// avatar from the handle/wallet).
+//
+// Scrolling model: touch + trackpad use native CSS scroll-snap; mouse
+// adds click-drag (mouse can't natively drag a scroll container). On
+// release we snap to the nearest slide.
 
-import { X } from "lucide-react";
+import { useRef, useState } from "react";
+import { PinOff, Send } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { pravatarFor } from "@/components/prediction-markets/MarketChatNewsPanel";
+import { ItemActionsMenu } from "./ItemActionsMenu";
 import { usePinnedItems, type PinnedItem } from "./pinnedItems";
 
 const KIND_LABEL: Record<PinnedItem["kind"], string> = {
@@ -27,56 +37,227 @@ const KIND_LABEL: Record<PinnedItem["kind"], string> = {
 
 export function PinnedItemsBar({ className }: { className?: string }) {
   const { items, unpin } = usePinnedItems();
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  // Mouse-only drag bookkeeping. `active` here means "a real drag began"
+  // (past the threshold) — so a plain click on the ⋯ button never starts
+  // a drag.
+  const dragRef = useRef<{
+    startX: number;
+    startLeft: number;
+    active: boolean;
+    id: number;
+  } | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const [active, setActive] = useState(0);
+
   if (items.length === 0) return null;
+  const activeIdx = Math.min(active, items.length - 1);
+
+  function snapIndex(): number {
+    const el = scrollerRef.current;
+    if (!el || el.clientWidth === 0) return 0;
+    return Math.round(el.scrollLeft / el.clientWidth);
+  }
+
+  function onScroll() {
+    // While mouse-dragging we drive scrollLeft ourselves and snap on
+    // release, so skip the live update to avoid jitter.
+    if (dragging) return;
+    setActive(snapIndex());
+  }
+
+  function goTo(i: number) {
+    const el = scrollerRef.current;
+    if (!el) return;
+    el.scrollTo({ left: i * el.clientWidth, behavior: "smooth" });
+    setActive(i);
+  }
+
+  function onPointerDown(e: React.PointerEvent) {
+    // Touch / pen scroll natively (scroll-snap handles the swipe).
+    if (e.pointerType !== "mouse") return;
+    if ((e.target as HTMLElement).closest("[data-no-drag]")) return;
+    const el = scrollerRef.current;
+    if (!el) return;
+    dragRef.current = {
+      startX: e.clientX,
+      startLeft: el.scrollLeft,
+      active: false,
+      id: e.pointerId,
+    };
+  }
+
+  function onPointerMove(e: React.PointerEvent) {
+    const d = dragRef.current;
+    const el = scrollerRef.current;
+    if (!d || !el) return;
+    const dx = e.clientX - d.startX;
+    if (!d.active) {
+      if (Math.abs(dx) < 4) return; // threshold — preserves clicks
+      d.active = true;
+      setDragging(true);
+      try {
+        el.setPointerCapture(d.id);
+      } catch {
+        /* capture is best-effort */
+      }
+    }
+    el.scrollLeft = d.startLeft - dx;
+  }
+
+  function endDrag() {
+    const d = dragRef.current;
+    const el = scrollerRef.current;
+    dragRef.current = null;
+    if (!d?.active || !el) {
+      if (d?.active) setDragging(false);
+      return;
+    }
+    setDragging(false);
+    const idx = snapIndex();
+    el.scrollTo({ left: idx * el.clientWidth, behavior: "smooth" });
+    setActive(idx);
+  }
 
   return (
-    <div
-      className={cn(
-        // Horizontal scroll is the v1 affordance; drag/swipe parallax
-        // + indicator land in the next pass.
-        "flex items-center gap-2 overflow-x-auto",
-        className
+    <div className={cn("relative", className)}>
+      <div
+        ref={scrollerRef}
+        className={cn(
+          "flex overflow-x-auto no-scrollbar",
+          dragging ? "cursor-grabbing select-none" : "cursor-grab"
+        )}
+        style={{
+          scrollSnapType: dragging ? "none" : "x mandatory",
+          scrollbarWidth: "none",
+        }}
+        onScroll={onScroll}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+        onPointerLeave={endDrag}
+        aria-label="Pinned items"
+      >
+        {items.map((item) => (
+          <div
+            key={item.id}
+            className="shrink-0 w-full"
+            style={{ scrollSnapAlign: "center" }}
+          >
+            <PinnedBubble item={item} onUnpin={() => unpin(item.id)} />
+          </div>
+        ))}
+      </div>
+
+      {items.length > 1 && (
+        <div className="mt-1.5 flex items-center justify-center gap-1.5">
+          {items.map((it, i) => (
+            <button
+              key={it.id}
+              type="button"
+              aria-label={`Show pinned item ${i + 1} of ${items.length}`}
+              aria-current={i === activeIdx}
+              onClick={() => goTo(i)}
+              className={cn(
+                "h-1.5 rounded-full transition-all",
+                i === activeIdx
+                  ? "w-4 bg-green-400"
+                  : "w-1.5 bg-ink-600 hover:bg-ink-500"
+              )}
+            />
+          ))}
+        </div>
       )}
-      aria-label="Pinned items"
-    >
-      {items.map((item) => (
-        <PinnedChip key={item.id} item={item} onUnpin={() => unpin(item.id)} />
-      ))}
     </div>
   );
 }
 
-function PinnedChip({
+/* ── One pinned bubble (Super-Chat-sized) ───────────────────── */
+
+// Loose view of the per-kind data payloads so we can derive a face
+// without coupling to each source type.
+type PinnedData = {
+  imageUrl?: string | null;
+  emoji?: string;
+  username?: string | null;
+  wallet?: string;
+  author?: { username?: string | null };
+};
+
+function resolveFace(
+  kind: PinnedItem["kind"],
+  d: PinnedData,
+  label: string
+): { img?: string; emoji?: string } {
+  if (kind === "token") {
+    if (d.imageUrl) return { img: d.imageUrl };
+    return { emoji: d.emoji ?? "🪙" };
+  }
+  const handle =
+    d.username ??
+    d.author?.username ??
+    d.wallet ??
+    label.replace(/^[@$]/, "");
+  return { img: pravatarFor(handle, 68) };
+}
+
+function PinnedBubble({
   item,
   onUnpin,
 }: {
   item: PinnedItem;
   onUnpin: () => void;
 }) {
-  // Per-kind rendering switch — generic chip for now; each kind gets a
-  // richer card in the next pass.
+  const d = (item.data ?? {}) as PinnedData;
+  const face = resolveFace(item.kind, d, item.label);
+
   return (
-    <div className="shrink-0 inline-flex items-center gap-2 h-9 pl-3 pr-1.5 rounded-full bg-ink-900/80 backdrop-blur border border-ink-700">
-      <span className="text-[9px] uppercase font-extrabold tracking-wider text-ink-500 shrink-0">
-        {KIND_LABEL[item.kind]}
-      </span>
-      <span className="min-w-0 max-w-[140px] truncate text-[12px] font-bold text-white">
-        {item.label}
-      </span>
-      {item.sublabel && (
-        <span className="min-w-0 max-w-[100px] truncate text-[11px] text-ink-400">
-          {item.sublabel}
-        </span>
+    <div className="flex items-center gap-2.5 rounded-xl bg-ink-900/80 backdrop-blur border border-ink-700 px-3 py-2">
+      {face.img ? (
+        /* eslint-disable-next-line @next/next/no-img-element */
+        <img
+          src={face.img}
+          alt=""
+          aria-hidden
+          className="shrink-0 rounded-lg object-cover bg-ink-900"
+          style={{ width: 34, height: 34 }}
+        />
+      ) : (
+        <div
+          className="shrink-0 grid place-items-center rounded-lg bg-ink-900 text-[18px]"
+          style={{ width: 34, height: 34 }}
+          aria-hidden
+        >
+          {face.emoji ?? "📌"}
+        </div>
       )}
-      <button
-        type="button"
-        onClick={onUnpin}
-        aria-label="Unpin"
-        title="Unpin"
-        className="shrink-0 grid place-items-center h-5 w-5 rounded-full text-ink-400 hover:text-white hover:bg-ink-800 transition"
-      >
-        <X size={12} />
-      </button>
+      <div className="min-w-0 flex-1 flex flex-col leading-tight">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className="shrink-0 text-[8px] uppercase font-extrabold tracking-wider text-ink-500 px-1.5 py-0.5 rounded bg-white/5 border border-ink-700">
+            {KIND_LABEL[item.kind]}
+          </span>
+          <span className="min-w-0 truncate text-[12.5px] font-extrabold text-white">
+            {item.label}
+          </span>
+        </div>
+        {item.sublabel && (
+          <span className="truncate text-[11px] text-ink-400 mt-0.5">
+            {item.sublabel}
+          </span>
+        )}
+      </div>
+      {/* data-no-drag keeps a click on the menu from starting a carousel
+          drag (mouse-drag handler bails when the target is inside it). */}
+      <span data-no-drag className="shrink-0">
+        <ItemActionsMenu
+          label={item.label}
+          actions={[
+            { label: "Unpin", icon: PinOff, onClick: onUnpin },
+            { label: "Send via DM", icon: Send, onClick: () => {} },
+          ]}
+        />
+      </span>
     </div>
   );
 }

@@ -37,6 +37,12 @@ html, body {
    line className string. */
 .pump-max-feed::-webkit-scrollbar { display: none; }
 
+/* Generic scrollbar-hide — pair with inline scrollbarWidth:"none" for
+   Firefox/IE. Used by the pinned-items carousel (one bubble at a time,
+   swipe/drag to advance) so the snap strip reads as a carousel, not a
+   scroll box. */
+.no-scrollbar::-webkit-scrollbar { display: none; }
+
 /* Square avatar styling — rounded corners, not full circle */
 .avatar-square {
   border-radius: 12px;
