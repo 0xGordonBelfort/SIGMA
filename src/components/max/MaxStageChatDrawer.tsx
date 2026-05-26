@@ -49,6 +49,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -135,6 +136,14 @@ interface MaxStageChatDrawerProps {
    *  exactly the way they do everywhere else their identity is
    *  rendered (audience grid tiles, host info dropdown, chat rows). */
   hostBadgeLookup?: Map<string, UserBadge[]>;
+  /** Optional secondary view. When provided, the drawer shows a
+   *  "Stage Chat / {label}" segmented control directly under the header
+   *  and swaps the body to `node` when that tab is active (the chat-only
+   *  header controls — mic + the Max settings menu — hide on it). The
+   *  launchpad's live Trading View passes its Sigma DEX here. When
+   *  omitted (the live rooms) the drawer is unchanged: no segmented
+   *  control, chat-only. */
+  altView?: { label: string; node: ReactNode };
 }
 
 // Two height modes for the stage drawer. `DEFAULT` is what the
@@ -152,11 +161,15 @@ export function MaxStageChatDrawer({
   currentUser,
   hostAvatarLookup,
   hostBadgeLookup,
+  altView,
 }: MaxStageChatDrawerProps) {
   const [messages, setMessages] = useState<StageMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [minimized, setMinimized] = useState(false);
+  // Which view the drawer body shows. Only meaningful when `altView`
+  // is provided; defaults to (and resets to) the Stage Chat.
+  const [view, setView] = useState<"chat" | "alt">("chat");
   const [mounted, setMounted] = useState(false);
   // Voice toggle — when ON, Max's text replies are also spoken
   // aloud via the ElevenLabs `speakText` pipeline. Persisted to
@@ -329,6 +342,8 @@ export function MaxStageChatDrawer({
       setDragging(false);
       draggingRef.current = false;
       dragStartYRef.current = null;
+      // Reopen always lands on Stage Chat, not a stale alt (DEX) tab.
+      setView("chat");
     }
   }, [open]);
 
@@ -689,9 +704,18 @@ export function MaxStageChatDrawer({
           "flex flex-col"
         )}
         style={{
-          height: minimized
-            ? `${MINIMIZED_HEIGHT_VH}vh`
-            : `${DEFAULT_HEIGHT_VH}vh`,
+          // In the launchpad modal (altView) the drawer is anchored by a
+          // frame-relative TOP percent + bottom:0 so it stops below the
+          // video preview (covering the ATH line + chart) rather than
+          // covering the video. Everywhere else it keeps the viewport-vh
+          // height the live rooms use. Both shrink in the minimized state.
+          ...(altView
+            ? { top: minimized ? "62%" : "44%" }
+            : {
+                height: minimized
+                  ? `${MINIMIZED_HEIGHT_VH}vh`
+                  : `${DEFAULT_HEIGHT_VH}vh`,
+              }),
           paddingBottom: "env(safe-area-inset-bottom)",
           // Open animation is a slow opacity fade (2500ms) — the
           // previous instant translateY snap read as jarring. The
@@ -708,8 +732,8 @@ export function MaxStageChatDrawer({
           transition: dragging
             ? "none"
             : open
-              ? "opacity 2500ms ease-out, transform 300ms ease-out, height 300ms ease-out"
-              : "opacity 300ms ease-out, transform 300ms ease-out, height 300ms ease-out",
+              ? "opacity 2500ms ease-out, transform 300ms ease-out, height 300ms ease-out, top 300ms ease-out"
+              : "opacity 300ms ease-out, transform 300ms ease-out, height 300ms ease-out, top 300ms ease-out",
           boxShadow:
             "0 -12px 32px rgba(0, 0, 0, 0.55), 0 0 18px rgba(74, 222, 128, 0.22), inset 0 0 14px rgba(74, 222, 128, 0.06)",
           touchAction: "pan-y",
@@ -769,11 +793,12 @@ export function MaxStageChatDrawer({
                   "brightness(1.25) saturate(2.4) contrast(1.25)",
               }}
             >
-              <MaxOrb size={40} glow breathing />
+              <MaxOrb size={altView ? 34 : 40} glow breathing />
             </span>
-            <div className="flex-1 min-w-0">
-              <div className="text-[13px] font-extrabold text-white leading-none">
-                Stage chat with MAX{" "}
+            {altView ? (
+              // Compact, logo-like title — just "Max AI", roughly orb-height.
+              <div className="text-[26px] font-extrabold leading-none tracking-tight shrink-0">
+                <span className="text-white">Max </span>
                 <span
                   className="text-green-300"
                   style={{
@@ -784,12 +809,57 @@ export function MaxStageChatDrawer({
                   AI
                 </span>
               </div>
-              <div className="text-[10px] text-ink-400 leading-none mt-1">
-                Shared with every stage member.
+            ) : (
+              <div className="flex-1 min-w-0">
+                <div className="text-[13px] font-extrabold text-white leading-none">
+                  Stage chat with MAX{" "}
+                  <span
+                    className="text-green-300"
+                    style={{
+                      textShadow:
+                        "0 0 6px rgba(74, 222, 128, 0.85), 0 0 14px rgba(74, 222, 128, 0.45)",
+                    }}
+                  >
+                    AI
+                  </span>
+                </div>
+                <div className="text-[10px] text-ink-400 leading-none mt-1">
+                  Shared with every stage member.
+                </div>
               </div>
-            </div>
+            )}
           </div>
 
+          {/* View switch — Stage Chat / DEX. Lives in the header (placed
+              on the right via flex order); stays visible on BOTH tabs so
+              users can always switch back. Only when an altView exists. */}
+          {altView && (
+            <div
+              role="tablist"
+              aria-label="Drawer view"
+              className="order-2 shrink-0 flex p-0.5 rounded-full border border-ink-700 bg-ink-900/80"
+            >
+              <StageViewTab
+                active={view === "chat"}
+                onClick={() => setView("chat")}
+                label="Stage Chat"
+                compact
+              />
+              <StageViewTab
+                active={view === "alt"}
+                onClick={() => setView("alt")}
+                label={altView.label}
+                compact
+              />
+            </div>
+          )}
+
+          {/* Chat-only header controls — the Max settings menu (private
+              chat / MAX voice / pin / minimize), the pin quick-toggle,
+              and the mic. Hidden on the alt (DEX) tab since they only
+              apply to the Stage Chat. */}
+          {view === "chat" && (
+            <>
           {/* Dropdown menu — caret button on the LEFT of the action
               cluster (was previously on the right). Toggles a
               popover panel anchored below with three settings
@@ -800,7 +870,7 @@ export function MaxStageChatDrawer({
               `right-0 top-full` so the popover extends leftward
               from the trigger and can't collide with the larger
               mic button on its right. */}
-          <div ref={menuRef} className="relative">
+          <div ref={menuRef} className={cn("relative", altView && "order-3")}>
             <button
               type="button"
               onClick={() => setMenuOpen((v) => !v)}
@@ -1074,6 +1144,9 @@ export function MaxStageChatDrawer({
             }
             className={cn(
               "ml-2 h-8 w-8 shrink-0 rounded-full inline-flex items-center justify-center border-2 transition",
+              // The standalone pin quick-toggle is dropped from the compact
+              // launchpad header (pin still lives in the dropdown menu).
+              altView && "hidden",
               pinned
                 ? "bg-amber-500/25 border-amber-400 text-amber-300"
                 : "bg-white/5 border-white/15 text-white/70 hover:bg-white/10 hover:border-white/25 hover:text-white"
@@ -1124,7 +1197,12 @@ export function MaxStageChatDrawer({
                   : "Talk to Max"
               }
               className={cn(
-                "ml-3 h-11 w-11 shrink-0 rounded-full inline-flex items-center justify-center border-2 transition",
+                // Compact (order-1, smaller) in the launchpad header where
+                // the mic sits between "Max AI" and the view switch; the
+                // larger far-right anchor everywhere else.
+                altView
+                  ? "order-1 h-9 w-9 shrink-0 rounded-full inline-flex items-center justify-center border-2 transition"
+                  : "ml-3 h-11 w-11 shrink-0 rounded-full inline-flex items-center justify-center border-2 transition",
                 stageVoice.listening
                   ? "bg-green-500/25 border-green-400 text-green-300"
                   : "bg-white/5 border-white/20 text-white/85 hover:text-white hover:bg-white/10"
@@ -1142,13 +1220,19 @@ export function MaxStageChatDrawer({
               }
             >
               <Mic
-                size={20}
+                size={altView ? 16 : 20}
                 className={cn(stageVoice.listening && "animate-pulse")}
               />
             </button>
           )}
+            </>
+          )}
         </div>
 
+        {view === "alt" && altView ? (
+          <div className="flex-1 min-h-0 overflow-y-auto">{altView.node}</div>
+        ) : (
+          <>
         {/* Live transcript preview — shows what the engine is
             interpreting while the local user dictates. Cleared as
             soon as a final result fires. Subtle so it doesn't
@@ -1297,9 +1381,53 @@ export function MaxStageChatDrawer({
             <Send size={14} />
           </button>
         </form>
+          </>
+        )}
       </div>
     </>,
     portalRoot ?? document.body
+  );
+}
+
+/* ── Stage-view segmented control tab ──────────────────────────── */
+
+/** One tab in the "Stage Chat / {alt}" segmented control. Green-CTA
+ *  pill when active, ghost otherwise — matches the modal's other
+ *  segmented toggles. */
+function StageViewTab({
+  active,
+  onClick,
+  label,
+  compact = false,
+}: {
+  active: boolean;
+  onClick: () => void;
+  label: string;
+  /** Compact = the small pill used in the launchpad header (auto width,
+   *  shorter). Default = the wider full-width tab. */
+  compact?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={active}
+      onClick={onClick}
+      className={cn(
+        "rounded-full font-extrabold uppercase tracking-wider transition inline-flex items-center justify-center",
+        compact
+          ? "px-2.5 h-6 text-[9px]"
+          : "flex-1 h-8 rounded-xl text-[11px]",
+        active ? "bg-green-500 text-black" : "text-ink-300 hover:text-white"
+      )}
+      style={
+        active
+          ? { boxShadow: "0 6px 18px -8px rgba(74, 222, 128, 0.65)" }
+          : undefined
+      }
+    >
+      {label}
+    </button>
   );
 }
 

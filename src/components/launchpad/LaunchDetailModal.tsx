@@ -71,7 +71,11 @@ import {
   CLIP_RECORDING_STUB_URL,
 } from "@/components/stream/MobileLiveLayout";
 import { MaxStageChatDrawer } from "@/components/max/MaxStageChatDrawer";
-import { LaunchDexDrawer } from "./LaunchDexDrawer";
+import { SimpleSwapPanel } from "./SimpleSwapPanel";
+// LaunchDexDrawer (standalone Sigma DEX bottom sheet) is intentionally
+// retained for the deferred retail-viewer experience; not wired this
+// phase since the Stage Chat drawer now hosts the DEX via its altView
+// segmented control.
 import { HostInfoPanel } from "@/components/stream/AudioSpaceLayout";
 import { SuperChatComposer } from "@/components/stream/SuperChatComposer";
 import { PortalRootProvider } from "@/components/nav/PortalRootContext";
@@ -697,31 +701,26 @@ export function LaunchDetailModal({
                 onClose={() => setSuperChatOpen(false)}
               />
             )}
-            {/* Left bottom-nav button → a bottom-sheet drawer, role-gated:
-                  • Creators / hosts get the SHARED Stage Chat (the private
-                    multi-party Max AI chat, with the Max-on/off "Private
-                    chat" toggle) — the exact MaxStageChatDrawer the other
-                    live modals use, keyed to this token's stream.
-                  • Regular viewers / retail users get the Sigma DEX swap
-                    surface in a matching bottom sheet.
-                Both portal into the modal frame (PortalRootProvider above)
-                so they stay contained instead of breaking out. */}
-            {isCreator ? (
-              currentUser && (
-                <MaxStageChatDrawer
-                  open={chatOpen}
-                  onClose={() => setChatOpen(false)}
-                  streamId={
-                    launch.activeStreamId ?? `sigma-live-${launch.mint}`
-                  }
-                  currentUser={currentUser}
-                />
-              )
-            ) : (
-              <LaunchDexDrawer
+            {/* Left bottom-nav button → the SHARED Stage Chat bottom sheet
+                (the private multi-party Max AI chat, with the Max-on/off
+                "Private chat" toggle) — the exact MaxStageChatDrawer the
+                other live modals use, keyed to this token's stream. A
+                "Stage Chat / DEX" segmented control (altView) lets users
+                flip the body to the Sigma DEX swap without leaving the
+                drawer; the Max controls hide on the DEX tab. Everyone gets
+                this regardless of role for this phase. Portals into the
+                modal frame (PortalRootProvider above) so it stays
+                contained. */}
+            {currentUser && (
+              <MaxStageChatDrawer
                 open={chatOpen}
                 onClose={() => setChatOpen(false)}
-                launch={launch}
+                streamId={launch.activeStreamId ?? `sigma-live-${launch.mint}`}
+                currentUser={currentUser}
+                altView={{
+                  label: "DEX",
+                  node: <SimpleSwapPanel launch={launch} />,
+                }}
               />
             )}
             {/* Clip flow — recording indicator → CreateClipModal editor,
