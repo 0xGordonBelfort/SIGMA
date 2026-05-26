@@ -6,9 +6,10 @@
 // (below the strip) shows position + count and is tappable.
 //
 // In the live Trading View this lives INSIDE the pinned-token drawer: the
-// caller passes the token ticker card as `leadingSlide` so it stays the
-// first / default item and user-pinned items scroll in to its right.
-// Elsewhere (non-live) it renders standalone with no leading slide.
+// caller passes the token ticker card as `anchorSlide` so the creator's
+// token stays in the area as the trailing default, while the most
+// recently pinned item leads the carousel (newest pins first).
+// Elsewhere (non-live) it renders standalone with no anchor slide.
 //
 // Each user-pinned slide is a compact bubble (≈ the live-room Super Chat
 // card): PFP on the left when relevant, kind + label + sublabel in the
@@ -48,17 +49,18 @@ const KIND_LABEL: Record<PinnedItem["kind"], string> = {
 
 export function PinnedItemsBar({
   className,
-  leadingSlide,
+  anchorSlide,
   emptyFallback,
   onOverlayItem,
 }: {
   className?: string;
-  /** Optional first slide pinned to the LEFT, always shown before the
-   *  user-pinned items. The live Trading View passes its token ticker
-   *  card here so the ticker stays the default item and pinned items
-   *  scroll in to its right. */
-  leadingSlide?: ReactNode;
-  /** Rendered when there are no slides at all (no leading slide and no
+  /** Optional anchor slide shown at the END, AFTER the user-pinned
+   *  items. The live Trading View passes its token ticker card here: the
+   *  creator's token stays in the pinned area as the trailing default,
+   *  while the most recently pinned item sits at the FRONT (newest pins
+   *  lead the carousel). */
+  anchorSlide?: ReactNode;
+  /** Rendered when there are no slides at all (no anchor slide and no
    *  pinned items) — lets the host show its own empty state. */
   emptyFallback?: ReactNode;
   /** When provided, each pinned bubble's ⋯ menu gets an "Overlay" action
@@ -81,10 +83,11 @@ export function PinnedItemsBar({
   const [dragging, setDragging] = useState(false);
   const [active, setActive] = useState(0);
 
-  // Slide list: optional leading slide first, then one slide per pinned
-  // item. Each slide fills the viewport so exactly one shows at a time.
+  // Slide list: user-pinned items first (newest → oldest, since pin()
+  // prepends), then the optional anchor slide (the creator's token) at
+  // the END. So the most recently pinned item leads the carousel. Each
+  // slide fills the viewport so exactly one shows at a time.
   const slides: { key: string; node: ReactNode }[] = [
-    ...(leadingSlide ? [{ key: "__leading__", node: leadingSlide }] : []),
     ...items.map((item) => ({
       key: item.id,
       node: (
@@ -96,6 +99,7 @@ export function PinnedItemsBar({
         />
       ),
     })),
+    ...(anchorSlide ? [{ key: "__anchor__", node: anchorSlide }] : []),
   ];
 
   const activeIdx = slides.length ? Math.min(active, slides.length - 1) : 0;
@@ -139,6 +143,18 @@ export function PinnedItemsBar({
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
   }, [slides.length]);
+
+  // When a NEW item is pinned (count grows), jump to the front so the
+  // freshly pinned item — now slide 0 — is what's shown. (Unpins don't
+  // move the view.)
+  const prevItemCount = useRef(items.length);
+  useEffect(() => {
+    if (items.length > prevItemCount.current) {
+      scrollerRef.current?.scrollTo({ left: 0, behavior: "smooth" });
+      setActive(0);
+    }
+    prevItemCount.current = items.length;
+  }, [items.length]);
 
   if (slides.length === 0) return <>{emptyFallback ?? null}</>;
 

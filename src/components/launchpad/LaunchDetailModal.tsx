@@ -257,9 +257,10 @@ export function LaunchDetailModal({
   }, [open]);
 
   const pinItem = useCallback((item: PinnedItem) => {
-    setPinnedItems((prev) =>
-      prev.some((p) => p.id === item.id) ? prev : [...prev, item]
-    );
+    // Newest-first: a freshly pinned item jumps to the front of the
+    // carousel (re-pinning an existing one also moves it to the front),
+    // because pinning something signals "this is what I want seen now".
+    setPinnedItems((prev) => [item, ...prev.filter((p) => p.id !== item.id)]);
   }, []);
   const unpinItem = useCallback((id: string) => {
     setPinnedItems((prev) => prev.filter((p) => p.id !== id));
@@ -1888,13 +1889,14 @@ function PinnedTokenDrawer({
                   prev.some((p) => p.id === item.id) ? prev : [...prev, item]
                 )
               }
-              leadingSlide={
+              anchorSlide={
                 pinned ? (
                   // The modal's own token — rendered with the SAME shared
                   // rich card as pinned Trending tokens (so the default
                   // ticker and trending tokens look identical), but with
                   // the ticker's own ⋯ actions (overlay on video / remove
-                  // from drawer) and no "Trending" footnote.
+                  // from drawer) and no "Trending" footnote. It sits at
+                  // the END as the trailing anchor; newest pins lead.
                   <PinnedTokenCard
                     imageUrl={launch.imageUrl}
                     emoji={launch.emoji}
