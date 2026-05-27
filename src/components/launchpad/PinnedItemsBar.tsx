@@ -52,6 +52,7 @@ export function PinnedItemsBar({
   anchorSlide,
   emptyFallback,
   onOverlayItem,
+  onActivateItem,
 }: {
   className?: string;
   /** Optional anchor slide shown at the END, AFTER the user-pinned
@@ -67,6 +68,10 @@ export function PinnedItemsBar({
    *  that calls this with the item, so the host (the pinned-token drawer)
    *  can float it over the video. */
   onOverlayItem?: (item: PinnedItem) => void;
+  /** When provided, clicking a bubble's body (not its ⋯ menu) calls this
+   *  with the item — the modal routes tokens to the DEX swap and Max AI
+   *  answers to their threaded modal. */
+  onActivateItem?: (item: PinnedItem) => void;
 }) {
   const { items, unpin } = usePinnedItems();
   const { shareViaDM, dmModal } = useShareDM();
@@ -96,6 +101,7 @@ export function PinnedItemsBar({
           onUnpin={() => unpin(item.id)}
           onOverlay={onOverlayItem ? () => onOverlayItem(item) : undefined}
           onSendDM={() => shareViaDM(payloadForItem(item))}
+          onActivate={onActivateItem ? () => onActivateItem(item) : undefined}
         />
       ),
     })),
@@ -351,6 +357,7 @@ export function PinnedTokenCard({
   footnote,
   menuLabel,
   actions,
+  onActivate,
 }: {
   imageUrl?: string | null;
   emoji?: string;
@@ -362,6 +369,8 @@ export function PinnedTokenCard({
   footnote?: string;
   menuLabel: string;
   actions: ItemAction[];
+  /** Clicking the card body (not the ⋯ menu) routes to the DEX swap. */
+  onActivate?: () => void;
 }) {
   const up = change24h >= 0;
   const path = sparklinePath(chartSeries);
@@ -371,8 +380,13 @@ export function PinnedTokenCard({
       className={cn(
         "relative w-full overflow-hidden rounded-xl border-2 bg-black/80 backdrop-blur-md flex items-center gap-2.5 px-3",
         PINNED_SLIDE_H,
+        onActivate && "cursor-pointer",
         up ? "border-green-500/40" : "border-rose-500/40"
       )}
+      // The ⋯ menu trigger stops propagation, so this body click only
+      // fires for taps on the card itself (ticker / name / metrics).
+      onClick={onActivate}
+      role={onActivate ? "button" : undefined}
       style={{
         boxShadow: up
           ? "0 0 14px rgba(74, 222, 128, 0.18), inset 0 0 0 1px rgba(74, 222, 128, 0.08)"
@@ -515,6 +529,7 @@ function PinnedBubble({
   onUnpin,
   onOverlay,
   onSendDM,
+  onActivate,
 }: {
   item: PinnedItem;
   onUnpin: () => void;
@@ -523,6 +538,9 @@ function PinnedBubble({
   onOverlay?: () => void;
   /** Opens the Share-via-DM modal pre-loaded with this item. */
   onSendDM: () => void;
+  /** Clicking the bubble body (not its ⋯ menu) routes the item — tokens
+   *  to the DEX swap, Max AI answers to their threaded modal. */
+  onActivate?: () => void;
 }) {
   const d = (item.data ?? {}) as PinnedData;
   const face = resolveFace(item.kind, d, item.label);
@@ -551,6 +569,7 @@ function PinnedBubble({
         footnote={d.trendingRank ? `#${d.trendingRank} Trending` : "Trending"}
         menuLabel={item.label}
         actions={actions}
+        onActivate={onActivate}
       />
     );
   }
@@ -569,8 +588,13 @@ function PinnedBubble({
     <div
       className={cn(
         "w-full flex items-center gap-2.5 rounded-xl bg-ink-900/80 backdrop-blur border border-ink-700 px-3",
-        PINNED_SLIDE_H
+        PINNED_SLIDE_H,
+        onActivate && "cursor-pointer"
       )}
+      // The ⋯ menu trigger stops propagation, so this only fires on
+      // taps on the bubble body (e.g. a Max AI answer → open its thread).
+      onClick={onActivate}
+      role={onActivate ? "button" : undefined}
     >
       {face.img ? (
         /* eslint-disable-next-line @next/next/no-img-element */
@@ -621,16 +645,25 @@ export function PinnedOverlayBubble({
   item,
   style,
   onClose,
+  onActivate,
 }: {
   item: PinnedItem;
   style?: React.CSSProperties;
   onClose: () => void;
+  /** Clicking the chip body (not its X) routes the item — tokens to the
+   *  DEX swap, Max AI answers to their threaded modal. */
+  onActivate?: () => void;
 }) {
   const d = (item.data ?? {}) as PinnedData;
   const face = resolveFace(item.kind, d, item.label);
   return (
     <div
-      className="absolute right-3 z-20 max-w-[220px] rounded-2xl border-2 border-green-500/45 bg-black/85 backdrop-blur-md pl-2.5 pr-8 py-2 flex items-center gap-2"
+      className={cn(
+        "absolute right-3 z-20 max-w-[220px] rounded-2xl border-2 border-green-500/45 bg-black/85 backdrop-blur-md pl-2.5 pr-8 py-2 flex items-center gap-2",
+        onActivate && "cursor-pointer"
+      )}
+      onClick={onActivate}
+      role={onActivate ? "button" : undefined}
       style={{
         boxShadow:
           "0 0 14px rgba(74, 222, 128, 0.2), 0 8px 22px rgba(0,0,0,0.55)",
@@ -639,7 +672,11 @@ export function PinnedOverlayBubble({
     >
       <button
         type="button"
-        onClick={onClose}
+        onClick={(e) => {
+          // Don't let the dismiss bubble up into the body's activate.
+          e.stopPropagation();
+          onClose();
+        }}
         aria-label="Remove overlay"
         className="absolute top-1.5 right-1.5 h-6 w-6 inline-flex items-center justify-center rounded-full text-ink-300 hover:text-white hover:bg-white/10 transition"
       >

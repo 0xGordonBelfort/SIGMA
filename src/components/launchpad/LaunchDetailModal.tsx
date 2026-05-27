@@ -72,6 +72,7 @@ import {
   CLIP_RECORDING_STUB_URL,
 } from "@/components/stream/MobileLiveLayout";
 import { MaxStageChatDrawer } from "@/components/max/MaxStageChatDrawer";
+import { MaxOrb } from "@/components/max/MaxOrb";
 import { DexTokenList } from "./DexTokenList";
 import { BondingCurveBar, TokenBondingMetrics } from "./BondingCurveBar";
 import {
@@ -292,6 +293,7 @@ export function LaunchDetailModal({
     id: string;
     username: string;
     displayName?: string | null;
+    avatarUrl?: string | null;
   } | null>(null);
   // Pinned items — the modal's top pinned area. Typed via the
   // PinnedItem union so any panel can pin any content kind.
@@ -311,6 +313,8 @@ export function LaunchDetailModal({
       setOverlaidItems([]);
       setChartOverlay(null);
       setSwapToken(null);
+      setDrawerView("chat");
+      setAnswerThread(null);
       return;
     }
     let cancelled = false;
@@ -322,6 +326,7 @@ export function LaunchDetailModal({
             id: d.user.id,
             username: d.user.username,
             displayName: d.user.displayName ?? null,
+            avatarUrl: d.user.avatarUrl ?? null,
           });
         }
       })
@@ -356,6 +361,18 @@ export function LaunchDetailModal({
   // launch; the DEX drawer's "Full Trade" points it at a selected token
   // so the right rail becomes one live swap that follows the selection.
   const [swapToken, setSwapToken] = useState<FakeSigmaLaunch | null>(null);
+  // Controlled Max-drawer view so a pinned/overlaid token bubble click can
+  // open the drawer straight onto its DEX tab (vs. the user manually
+  // flipping the segmented control). "chat" = Stage Chat, "alt" = Sigma DEX.
+  const [drawerView, setDrawerView] = useState<"chat" | "alt">("chat");
+  // Max AI answer thread — the small {question, answer} modal opened when a
+  // pinned/overlaid Max AI answer bubble (or its ⋯ flow) is activated. null
+  // when closed.
+  const [answerThread, setAnswerThread] = useState<{
+    id: string;
+    question: string;
+    answer: string;
+  } | null>(null);
   const overlayItem = useCallback((item: PinnedItem) => {
     setOverlaidItems((prev) =>
       prev.some((p) => p.id === item.id) ? prev : [...prev, item]
@@ -373,6 +390,58 @@ export function LaunchDetailModal({
       setChartOverlay,
     }),
     [overlaidItems, overlayItem, removeOverlayItem, chartOverlay]
+  );
+
+  // ── Bubble activation routing ────────────────────────────────────
+  // Clicking a pinned / overlaid bubble (its ticker or body, not its ⋯
+  // menu or close X) is a "take me there" gesture:
+  //   • token / presale / market → open the Sigma DEX drawer on its DEX
+  //     tab and point the swap at that token, so the user lands ready to
+  //     trade it.
+  //   • Max AI answer → open the threaded {question, answer} modal.
+  const activateItem = useCallback((item: PinnedItem) => {
+    if (item.kind === "maxAi") {
+      const d = (item.data ?? {}) as { question?: string; answer?: string };
+      setAnswerThread({
+        id: item.id,
+        question: d.question ?? "",
+        answer: d.answer ?? item.sublabel ?? item.label,
+      });
+      return;
+    }
+    // Token-like kinds carry the full FakeSigmaLaunch in `data` (the
+    // pinned bubble spreads the launch). Point the swap at it (guarding
+    // on a mint so a malformed payload can't blank the swap) and open the
+    // DEX tab.
+    const token = item.data as FakeSigmaLaunch | undefined;
+    if (token?.mint) setSwapToken(token);
+    setDrawerView("alt");
+    setChatOpen(true);
+  }, []);
+
+  // Pin / Overlay a Max AI answer as a bubble. Both build a `maxAi`
+  // PinnedItem carrying the resolved {question, answer} so clicking the
+  // bubble later reopens the full thread (see activateItem above). The
+  // question becomes the bubble label; the answer is the sublabel/preview.
+  const maxAnswerItem = useCallback(
+    (a: { id: string; question: string; answer: string }): PinnedItem => ({
+      id: `maxAi:${a.id}`,
+      kind: "maxAi",
+      label: a.question.trim() ? a.question.trim() : "Max AI answer",
+      sublabel: a.answer,
+      data: { question: a.question, answer: a.answer },
+    }),
+    []
+  );
+  const pinMaxAnswer = useCallback(
+    (a: { id: string; question: string; answer: string }) =>
+      pinItem(maxAnswerItem(a)),
+    [pinItem, maxAnswerItem]
+  );
+  const overlayMaxAnswer = useCallback(
+    (a: { id: string; question: string; answer: string }) =>
+      overlayItem(maxAnswerItem(a)),
+    [overlayItem, maxAnswerItem]
   );
 
   // Emoji reaction (+ menu) — flutters the picked emoji up across the
@@ -716,7 +785,7 @@ export function LaunchDetailModal({
             {/* Pinned-token drawer wraps the video: its header bar is
                 a distinct row above the feed, and opening it floats
                 the pinned card over the top of the video. */}
-            <PinnedTokenDrawer launch={launch} fill>
+            <PinnedTokenDrawer launch={launch} fill onActivateItem={activateItem}>
               <LiveVideoPreview
                 imageUrl={launch.imageUrl}
                 ticker={launch.ticker}
@@ -768,6 +837,7 @@ export function LaunchDetailModal({
                   compact
                   headerTitle={launch.name}
                   onMilestoneAward={awardDiamonds}
+                  onActivateItem={activateItem}
                 >
                   <LiveVideoPreview
                     imageUrl={launch.imageUrl}
@@ -985,6 +1055,15 @@ export function LaunchDetailModal({
                 onClose={() => setChatOpen(false)}
                 streamId={launch.activeStreamId ?? `sigma-live-${launch.mint}`}
                 currentUser={currentUser}
+                // Render the signed-in user's own messages with their avatar
+                // (carried on currentUser.avatarUrl) + a mock gold check + Δ.
+                selfBadge
+                // Controlled view so a bubble click can open the DEX tab.
+                view={drawerView}
+                onViewChange={setDrawerView}
+                // ⋯ menu on each Max reply → pin / overlay that answer.
+                onPinAnswer={pinMaxAnswer}
+                onOverlayAnswer={overlayMaxAnswer}
                 altView={{
                   label: "DEX",
                   node: (
@@ -1085,6 +1164,17 @@ export function LaunchDetailModal({
             hearts={flyingHearts}
             diamonds={flyingDiamonds}
             rewards={floatingRewards}
+          />
+        )}
+
+        {/* Max AI answer thread — opened when a pinned / overlaid Max AI
+            answer bubble is clicked. Scoped to the modal frame (the
+            frame's transform/contain makes this fixed layer frame-local)
+            with z above the DEX drawer so it sits on top if both are up. */}
+        {answerThread && (
+          <AnswerThreadModal
+            thread={answerThread}
+            onClose={() => setAnswerThread(null)}
           />
         )}
       </div>
@@ -2006,6 +2096,7 @@ function PinnedTokenDrawer({
   compact = false,
   headerTitle,
   onMilestoneAward,
+  onActivateItem,
   children,
 }: {
   launch: FakeSigmaLaunch;
@@ -2024,6 +2115,10 @@ function PinnedTokenDrawer({
   /** Bonding-curve milestone reward — the bar reports the payout +
    *  its on-screen origin so the modal can fly diamonds to the counter. */
   onMilestoneAward?: (amount: number, originClient: { x: number; y: number }) => void;
+  /** Clicking a pinned / overlaid bubble's ticker or body routes here:
+   *  token → open the DEX + switch the swap; Max AI answer → open its
+   *  threaded modal. Supplied by the modal which owns that state. */
+  onActivateItem?: (item: PinnedItem) => void;
   children: ReactNode;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -2227,6 +2322,7 @@ function PinnedTokenDrawer({
           {headerTitle ? (
             <PinnedItemsBar
               onOverlayItem={(item) => overlayItem(item)}
+              onActivateItem={onActivateItem}
               anchorSlide={
                 pinned ? (
                   // The modal's own token — rendered with the SAME shared
@@ -2244,6 +2340,20 @@ function PinnedTokenDrawer({
                     change24h={launch.change24h}
                     chartSeries={launch.chartSeries}
                     menuLabel={`$${launch.ticker}`}
+                    // Tapping the anchor ticker routes to the DEX + points
+                    // the swap at the modal's own token.
+                    onActivate={
+                      onActivateItem
+                        ? () =>
+                            onActivateItem({
+                              id: `token:${launch.mint}`,
+                              kind: "token",
+                              label: `$${launch.ticker}`,
+                              sublabel: launch.name,
+                              data: launch,
+                            })
+                        : undefined
+                    }
                     actions={[
                       {
                         label: overlay ? "Remove from video" : "Overlay on video",
@@ -2292,7 +2402,22 @@ function PinnedTokenDrawer({
             dismissible. Independent of the drawer's expanded state so
             it stays put while the user collapses the drawer. */}
         {overlay && pinned && (
-          <VideoOverlayBubble launch={launch} onClose={() => setOverlay(false)} />
+          <VideoOverlayBubble
+            launch={launch}
+            onClose={() => setOverlay(false)}
+            onActivate={
+              onActivateItem
+                ? () =>
+                    onActivateItem({
+                      id: `token:${launch.mint}`,
+                      kind: "token",
+                      label: `$${launch.ticker}`,
+                      sublabel: launch.name,
+                      data: launch,
+                    })
+                : undefined
+            }
+          />
         )}
 
         {/* User-pinned items overlaid via a bubble's "Overlay" action
@@ -2304,6 +2429,7 @@ function PinnedTokenDrawer({
             item={it}
             style={{ bottom: (overlay && pinned ? 72 : 12) + i * 60 }}
             onClose={() => removeOverlay(it.id)}
+            onActivate={onActivateItem ? () => onActivateItem(it) : undefined}
           />
         ))}
 
@@ -2340,15 +2466,19 @@ function PinnedTokenDrawer({
                 }}
               />
             </div>
-            {/* Ticker tag + dismiss — only the X takes pointer events so
-                the rest stays click-through to the video. */}
+            {/* Ticker tag + dismiss — the ticker (tap → DEX + swap) and
+                the X both take pointer events; the rest stays click-
+                through to the video. */}
             <div className="absolute top-1 inset-x-0 z-20 flex items-center justify-between px-3">
-              <span
-                className="text-[11px] font-extrabold text-white/90"
+              <button
+                type="button"
+                onClick={() => onActivateItem?.(chartOverlay)}
+                className="pointer-events-auto text-[11px] font-extrabold text-white/90 hover:text-white transition"
                 style={{ textShadow: "0 1px 4px rgba(0,0,0,0.9)" }}
+                title={`Trade ${chartOverlay.label}`}
               >
                 {chartOverlay.label}
-              </span>
+              </button>
               <button
                 type="button"
                 onClick={() => setChartOverlay(null)}
@@ -2722,20 +2852,120 @@ function PinnedLaunchActionsMenu({
  *  and tinted to the 24h direction so it reads at a glance over the
  *  feed. Sits bottom-right to clear the LIVE badge (top-left), viewer
  *  chip (top-right) and creator handle (bottom-left). */
+/** Max AI answer thread modal — a small, centered overlay that shows the
+ *  full {question, answer} for a pinned / overlaid Max AI answer bubble.
+ *  Opened by clicking such a bubble (see activateItem). Mirrors the Max
+ *  identity treatment from the stage drawer (orb + two-tone "MAX AI") so
+ *  it reads as the same Max. Click-outside + Esc + X all dismiss. */
+function AnswerThreadModal({
+  thread,
+  onClose,
+}: {
+  thread: { id: string; question: string; answer: string };
+  onClose: () => void;
+}) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  return (
+    <div
+      className="absolute inset-0 z-[330] flex items-center justify-center px-4 bg-black/70 backdrop-blur-sm"
+      onClick={onClose}
+      role="presentation"
+    >
+      <div
+        className="relative w-full max-w-[420px] max-h-[80%] overflow-y-auto rounded-2xl border border-green-500/30 bg-black shadow-2xl"
+        style={{
+          boxShadow:
+            "0 24px 60px rgba(0,0,0,0.7), 0 0 0 1px rgba(74,222,128,0.15)",
+        }}
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Max AI answer"
+      >
+        {/* Header — Max identity + close. */}
+        <div className="sticky top-0 flex items-center gap-2 px-4 py-3 border-b border-green-500/20 bg-black/95 backdrop-blur">
+          <span
+            className="inline-flex items-center justify-center shrink-0"
+            aria-hidden
+            style={{ filter: "brightness(1.25) saturate(2.4) contrast(1.25)" }}
+          >
+            <MaxOrb size={28} glow breathing />
+          </span>
+          <div className="flex-1 min-w-0 text-[14px] font-extrabold leading-none">
+            <span className="text-white">MAX </span>
+            <span
+              className="text-green-300"
+              style={{
+                textShadow:
+                  "0 0 6px rgba(74, 222, 128, 0.85), 0 0 14px rgba(74, 222, 128, 0.45)",
+              }}
+            >
+              AI
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="shrink-0 h-7 w-7 inline-flex items-center justify-center rounded-full text-ink-300 hover:text-white hover:bg-white/10 transition"
+          >
+            <X size={15} />
+          </button>
+        </div>
+
+        {/* Thread — the question, then Max's answer below it. */}
+        <div className="px-4 py-4 space-y-3">
+          {thread.question.trim() && (
+            <div>
+              <div className="text-[10px] uppercase tracking-widest font-extrabold text-ink-500 mb-1">
+                Question
+              </div>
+              <div className="rounded-xl bg-white/5 border border-ink-700 px-3 py-2 text-[14px] text-ink-100 leading-snug whitespace-pre-wrap break-words">
+                {thread.question}
+              </div>
+            </div>
+          )}
+          <div>
+            <div className="text-[10px] uppercase tracking-widest font-extrabold text-green-300/80 mb-1">
+              Max&rsquo;s answer
+            </div>
+            <div className="rounded-xl bg-green-500/5 border border-green-500/25 px-3 py-2 text-[14px] text-ink-100 leading-snug whitespace-pre-wrap break-words">
+              {thread.answer}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function VideoOverlayBubble({
   launch,
   onClose,
+  onActivate,
 }: {
   launch: FakeSigmaLaunch;
   onClose: () => void;
+  /** Clicking the chip body (not its X) routes to the DEX swap. */
+  onActivate?: () => void;
 }) {
   const up = launch.change24h >= 0;
   return (
     <div
       className={cn(
         "absolute bottom-3 right-3 z-20 rounded-2xl border-2 bg-black/80 backdrop-blur-md pl-3 pr-9 py-2",
+        onActivate && "cursor-pointer",
         up ? "border-green-500/50" : "border-red-500/50"
       )}
+      onClick={onActivate}
+      role={onActivate ? "button" : undefined}
       style={{
         boxShadow: up
           ? "0 0 14px rgba(74, 222, 128, 0.22), 0 8px 22px rgba(0,0,0,0.55)"
@@ -2744,7 +2974,10 @@ function VideoOverlayBubble({
     >
       <button
         type="button"
-        onClick={onClose}
+        onClick={(e) => {
+          e.stopPropagation();
+          onClose();
+        }}
         aria-label="Remove overlay"
         className="absolute top-1.5 right-1.5 h-6 w-6 inline-flex items-center justify-center rounded-full text-ink-300 hover:text-white hover:bg-white/10 transition"
       >

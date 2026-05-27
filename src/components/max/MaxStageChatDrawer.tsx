@@ -55,6 +55,7 @@ import { createPortal } from "react-dom";
 import {
   ChevronDown,
   ChevronUp,
+  Layers,
   Maximize2,
   Mic,
   Minimize2,
@@ -63,6 +64,7 @@ import {
   Volume2,
   X,
 } from "lucide-react";
+import { ItemActionsMenu } from "@/components/launchpad/ItemActionsMenu";
 import { MaxOrb } from "@/components/max/MaxOrb";
 import { MaxIdentityName } from "@/components/max/MaxIdentityName";
 import { Input } from "@/components/ui/Input";
@@ -144,6 +146,25 @@ interface MaxStageChatDrawerProps {
    *  omitted (the live rooms) the drawer is unchanged: no segmented
    *  control, chat-only. */
   altView?: { label: string; node: ReactNode };
+  /** Launchpad only: render the current user's own messages with a mock
+   *  gold verified check + Σ Δ badge (their avatar comes from
+   *  hostAvatarLookup). Off in live rooms. */
+  selfBadge?: boolean;
+  /** Controlled segmented view ("chat" | the altView). When provided the
+   *  drawer reflects this + reports changes via onViewChange instead of
+   *  owning the tab internally — lets the modal open the drawer straight
+   *  onto the DEX tab when a bubble is clicked. */
+  view?: "chat" | "alt";
+  onViewChange?: (view: "chat" | "alt") => void;
+  /** Launchpad only: when set, each Max AI reply gets a ⋯ menu with
+   *  Pin / Overlay that hands the resolved {question, answer} back up so
+   *  the modal can pin/overlay it as a bubble. */
+  onPinAnswer?: (answer: { id: string; question: string; answer: string }) => void;
+  onOverlayAnswer?: (answer: {
+    id: string;
+    question: string;
+    answer: string;
+  }) => void;
 }
 
 // Two height modes for the stage drawer. `DEFAULT` is what the
@@ -162,14 +183,23 @@ export function MaxStageChatDrawer({
   hostAvatarLookup,
   hostBadgeLookup,
   altView,
+  selfBadge = false,
+  view: controlledView,
+  onViewChange,
+  onPinAnswer,
+  onOverlayAnswer,
 }: MaxStageChatDrawerProps) {
   const [messages, setMessages] = useState<StageMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [minimized, setMinimized] = useState(false);
   // Which view the drawer body shows. Only meaningful when `altView`
-  // is provided; defaults to (and resets to) the Stage Chat.
-  const [view, setView] = useState<"chat" | "alt">("chat");
+  // is provided; defaults to (and resets to) the Stage Chat. Controlled
+  // by the parent when `view`/`onViewChange` are passed (so the modal
+  // can open the drawer straight onto the DEX tab); otherwise internal.
+  const [internalView, setInternalView] = useState<"chat" | "alt">("chat");
+  const view = controlledView ?? internalView;
+  const setView = onViewChange ?? setInternalView;
   const [mounted, setMounted] = useState(false);
   // Voice toggle — when ON, Max's text replies are also spoken
   // aloud via the ElevenLabs `speakText` pipeline. Persisted to
@@ -1389,15 +1419,53 @@ export function MaxStageChatDrawer({
             </div>
           ) : (
             <>
-              {messages.map((m) => (
-                <MessageRow
-                  key={m.id}
-                  message={m}
-                  currentUserId={currentUser.id}
-                  hostAvatarLookup={hostAvatarLookup}
-                  hostBadgeLookup={hostBadgeLookup}
-                />
-              ))}
+              {messages.map((m) => {
+                // For a Max reply, resolve the user question it answered
+                // (by replyToMessageId) so a Pin/Overlay carries the full
+                // thread. Falls back to the most recent prior user message.
+                const answerActions =
+                  m.kind === "max" && (onPinAnswer || onOverlayAnswer)
+                    ? (() => {
+                        const q =
+                          messages.find(
+                            (x) => x.id === m.replyToMessageId
+                          )?.body ??
+                          [...messages]
+                            .filter(
+                              (x) =>
+                                x.kind === "user" && x.timestamp <= m.timestamp
+                            )
+                            .pop()?.body ??
+                          "";
+                        const payload = {
+                          id: m.id,
+                          question: q,
+                          answer: m.body,
+                        };
+                        return {
+                          onPin: onPinAnswer
+                            ? () => onPinAnswer(payload)
+                            : undefined,
+                          onOverlay: onOverlayAnswer
+                            ? () => onOverlayAnswer(payload)
+                            : undefined,
+                        };
+                      })()
+                    : undefined;
+                return (
+                  <MessageRow
+                    key={m.id}
+                    message={m}
+                    currentUserId={currentUser.id}
+                    hostAvatarLookup={hostAvatarLookup}
+                    hostBadgeLookup={hostBadgeLookup}
+                    showSelfBadges={selfBadge}
+                    selfAvatarUrl={currentUser.avatarUrl ?? null}
+                    onPinAnswer={answerActions?.onPin}
+                    onOverlayAnswer={answerActions?.onOverlay}
+                  />
+                );
+              })}
               {/* Composing indicators — sorted by timestamp so
                   the oldest pending Max reply lands first. In
                   practice there's usually only one at a time
@@ -1552,13 +1620,32 @@ function StageViewTab({
  * they're not strictly used for the retail styling pass. */
 function MessageRow({
   message,
+  currentUserId,
   hostAvatarLookup,
   hostBadgeLookup,
+  showSelfBadges = false,
+  selfAvatarUrl = null,
+  onPinAnswer,
+  onOverlayAnswer,
 }: {
   message: StageMessage;
   currentUserId: string;
   hostAvatarLookup?: Map<string, string | null>;
   hostBadgeLookup?: Map<string, UserBadge[]>;
+  /** Launchpad: when true AND this row is the current user's own
+   *  message, render a mock gold verified check + Σ Δ chip after
+   *  their name (the same identity treatment @bonkdao gets on the
+   *  video handle). Off in live rooms. */
+  showSelfBadges?: boolean;
+  /** Avatar for the current user's own messages — used when the host
+   *  roster lookup doesn't carry their id (the launchpad passes the
+   *  signed-in user's avatar here so their PFP shows on send). */
+  selfAvatarUrl?: string | null;
+  /** Launchpad (Max rows only): when set, render a ⋯ menu with these
+   *  Pin / Overlay actions, each already bound to this answer's full
+   *  {question, answer} thread by the caller. */
+  onPinAnswer?: () => void;
+  onOverlayAnswer?: () => void;
 }) {
   if (message.kind === "max") {
     return (
@@ -1608,14 +1695,38 @@ function MessageRow({
             {message.body}
           </div>
         </div>
+        {/* ⋯ menu — Pin / Overlay this specific Max answer. Only on the
+            launchpad (when the caller wires onPinAnswer/onOverlayAnswer);
+            the live rooms render Max rows without it. The actions are
+            pre-bound to the resolved {question, answer} thread upstream. */}
+        {(onPinAnswer || onOverlayAnswer) && (
+          <div className="shrink-0 -mr-1 mt-0.5">
+            <ItemActionsMenu
+              label="Max answer"
+              actions={[
+                ...(onPinAnswer
+                  ? [{ label: "Pin", icon: Pin, onClick: onPinAnswer }]
+                  : []),
+                ...(onOverlayAnswer
+                  ? [{ label: "Overlay", icon: Layers, onClick: onOverlayAnswer }]
+                  : []),
+              ]}
+            />
+          </div>
+        )}
       </div>
     );
   }
   // ── User message (host / cohost / speaker) ───────────────
   const displayName =
     message.senderDisplayName?.trim() || message.senderUsername || "?";
+  // Is this the signed-in user's own message? The launchpad doesn't
+  // hydrate a full host roster, so the current user's id won't be in
+  // hostAvatarLookup — fall back to the avatar the modal passes via
+  // selfAvatarUrl so the user's own PFP shows on the messages they send.
+  const isSelf = !!message.senderId && message.senderId === currentUserId;
   const avatarUrl = message.senderId
-    ? hostAvatarLookup?.get(message.senderId) ?? null
+    ? hostAvatarLookup?.get(message.senderId) ?? (isSelf ? selfAvatarUrl : null)
     : null;
   // Pull the sender's org-affiliate badges out of the host roster
   // lookup. Stage chat is stage-only, so every sender is in the
@@ -1659,6 +1770,34 @@ function MessageRow({
               goldCheck badge — the BadgeRow below renders the
               same gold shield and we don't want two side by
               side. */}
+          {showSelfBadges && isSelf ? (
+            // Launchpad self-identity — mock gold verified check + Σ Δ
+            // chip, the same treatment @bonkdao gets on the video handle,
+            // so the signed-in user reads as a verified Δ creator on the
+            // messages they send. Replaces the role-based badges below
+            // (which the launchpad doesn't hydrate) so there's no dupe.
+            <>
+              <VerifiedCheck size={16} title="Verified creator" />
+              <span
+                aria-label="Sigma Δ creator"
+                title="Sigma Δ creator"
+                className="shrink-0 inline-flex items-center justify-center text-black font-black leading-none"
+                style={{
+                  height: 13,
+                  minWidth: 13,
+                  paddingLeft: 2,
+                  paddingRight: 2,
+                  borderRadius: 3,
+                  fontSize: 9,
+                  background: "linear-gradient(135deg, #86efac, #22c55e)",
+                  boxShadow: "0 0 6px rgba(74, 222, 128, 0.5)",
+                }}
+              >
+                Δ
+              </span>
+            </>
+          ) : (
+            <>
           {isHostRole && !hasFounderGoldCheck && (
             <VerifiedCheck size={16} title="Host" />
           )}
@@ -1696,6 +1835,8 @@ function MessageRow({
               affiliations so we don't leave empty space. */}
           {senderBadges.length > 0 && (
             <BadgeRow badges={senderBadges} size={14} max={2} />
+          )}
+            </>
           )}
           {message.senderUsername && (
             <span className="text-[11px] font-normal text-white/55 ml-1.5 truncate">
