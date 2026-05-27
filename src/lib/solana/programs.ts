@@ -114,7 +114,8 @@ export const SIGMA_PREDICTIONS_PROGRAM_ID =
   PARSED_PREDICTIONS ?? SENTINEL_PUBKEY;
 
 /** Platform treasury — receives the 10% Sigma Presale graduation cut and
- *  the 1% fair-launch trade fee. The program checks this address
+ *  the platform's 0.75% half of the 1.5% fair-launch trade fee (the
+ *  other 0.75% goes to the creator). The program checks this address
  *  via constant comparison, so it must match the Rust constant. */
 export const PLATFORM_TREASURY = PARSED_TREASURY ?? SENTINEL_PUBKEY;
 

@@ -466,7 +466,11 @@ export function PredictionMarketsPageLayout({
               // click. All driven by 200ms transition-all so the
               // motion stays smooth, never jumpy.
               "w-full block rounded-2xl overflow-hidden transition-all duration-200",
-              cardLayout === "grid" ? "h-[280px]" : "h-[440px]",
+              // Grid mode uses the new image-top CreatorTokenCard-style
+              // compact card, which sizes to its own content (image +
+              // metrics) — no fixed height. Banner keeps the full-bleed
+              // card's fixed height.
+              cardLayout === "grid" ? "" : "h-[440px]",
               "active:scale-[0.99]",
               selected
                 ? "border border-white/45 -translate-y-0.5 shadow-[0_8px_28px_-10px_rgba(255,255,255,0.22)]"

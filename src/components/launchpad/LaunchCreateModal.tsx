@@ -199,7 +199,7 @@ export function LaunchCreateModal({
             <p className="text-[10px] text-ink-400 leading-tight">
               {isPresale
                 ? "3 SOL fee · 1000 SOL graduation · 10 / 21 / 69 split"
-                : "No creation fee · 2% trade fee · graduates at ~$100K MC"}
+                : "No creation fee · 1.5% trade fee · graduates at ~$69K MC"}
             </p>
           </div>
         </header>

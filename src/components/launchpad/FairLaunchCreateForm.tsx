@@ -533,7 +533,7 @@ export function FairLaunchCreateForm({ onSubmit }: FairLaunchCreateFormProps) {
         <p className="text-[10px] text-ink-500 text-center leading-snug">
           Mint reserved from the pre-grinded{" "}
           <code className="text-ink-300">sigma</code>-suffix pool before
-          submission. No creation fee — only the 2% trade fee post-launch.
+          submission. No creation fee — only the 1.5% trade fee post-launch.
         </p>
       </section>
     </form>

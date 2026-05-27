@@ -33,6 +33,7 @@ import {
   newspaperIconForSource,
 } from "./mockNews";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
+import { seededBondingPct } from "@/components/launchpad/CreatorTokenCard";
 
 export type LiveMarketType =
   | "BINARY"
@@ -259,6 +260,235 @@ export function LivePredictionCard({
       market.recentActivity,
     ]
   );
+
+  // ── Compact card (feed grid + timeline Q-card) ────────────────────
+  // CreatorTokenCard / Pump.fun / Polymarket-inspired layout: a dominant
+  // inset image on top, then a clean stack — a prominent, readable
+  // question, a category·# sub-line, two big tappable YES/NO bet buttons,
+  // and a tidy footer (volume · time left · hearts · diamonds). The
+  // banner layout (below) is intentionally unchanged.
+  if (compact) {
+    const diamonds = resolveDiamondReward(market.id, market.diamondReward);
+    const hearts =
+      market.heartCount && market.heartCount > 0
+        ? market.heartCount
+        : resolveHeartCount(market.id);
+    const isMulti = market.marketType === "MULTI_OUTCOME";
+    const canBet =
+      market.marketType === "BINARY" || market.marketType === "SPORTS";
+    const leader = [...effectiveOutcomes].sort(
+      (a, b) => pricePct(b.currentPrice) - pricePct(a.currentPrice)
+    )[0];
+    const spark = buildCompactSpark(
+      market.chartSeries?.[0]?.points?.map((p) => Number(p.price)) ?? []
+    );
+    // Bonding-curve progress toward the $69K graduation — the SAME
+    // seeded helper Creator Tokens use, so markets + tokens share one
+    // graduation system.
+    const bondingPct = seededBondingPct(market.id);
+    return (
+      <article
+        onClick={() => onPin?.(market.id)}
+        className={cn(
+          "group flex h-full w-full flex-col gap-2.5 overflow-hidden bg-ink-900 p-2.5 cursor-pointer select-none",
+          pinned && "ring-2 ring-blue-400/55"
+        )}
+        aria-label={`Prediction market: ${market.question}.`}
+      >
+        {/* IMAGE — inset rounded banner, stands on its own. Fixed
+            height (not aspect-square) so it stays reasonable in BOTH the
+            narrow feed grid and the wide timeline Q-card. */}
+        <div className="relative w-full shrink-0 h-[210px] overflow-hidden rounded-xl bg-ink-950 ring-1 ring-inset ring-white/5">
+          {market.imageUrl ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={market.imageUrl}
+              alt=""
+              aria-hidden
+              className="absolute inset-0 h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
+              draggable={false}
+            />
+          ) : (
+            <div
+              aria-hidden
+              className="absolute inset-0 flex items-center justify-center text-white/15 transition-transform duration-300 group-hover:scale-[1.04]"
+              style={{
+                background:
+                  "radial-gradient(circle at 50% 38%, rgba(74,222,128,0.16), rgba(0,0,0,0) 60%)",
+              }}
+            >
+              <TrendingUp size={88} />
+            </div>
+          )}
+          {/* Top scrim — anchors the category pill + live pulse. */}
+          <div
+            aria-hidden
+            className="absolute inset-x-0 top-0 h-12 pointer-events-none"
+            style={{
+              background:
+                "linear-gradient(180deg, rgba(0,0,0,0.6) 0%, rgba(0,0,0,0) 100%)",
+            }}
+          />
+          <span className="absolute top-1.5 left-1.5 inline-flex items-center px-1.5 py-0.5 rounded-md bg-black/65 backdrop-blur-sm text-ink-100 text-[8px] font-extrabold tracking-wider uppercase">
+            {formatCategory(market.category)}
+          </span>
+          <div className="absolute top-1.5 right-1.5">
+            <LivePulseDot closesAt={market.closesAt} />
+          </div>
+          {/* Sparkline blended into the image's lower edge. */}
+          {spark && (
+            <>
+              <div
+                aria-hidden
+                className="absolute inset-x-0 bottom-0 h-12 pointer-events-none"
+                style={{
+                  background:
+                    "linear-gradient(0deg, rgba(9,9,11,0.85) 0%, rgba(0,0,0,0) 100%)",
+                }}
+              />
+              <svg
+                aria-hidden
+                viewBox={`0 0 ${spark.w} ${spark.h}`}
+                preserveAspectRatio="none"
+                className="absolute inset-x-0 bottom-0 h-9 w-full pointer-events-none"
+              >
+                <defs>
+                  <linearGradient id={`pred-spark-${market.id}`} x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor={PRIMARY_LINE} stopOpacity="0.35" />
+                    <stop offset="100%" stopColor={PRIMARY_LINE} stopOpacity="0" />
+                  </linearGradient>
+                </defs>
+                <path d={spark.area} fill={`url(#pred-spark-${market.id})`} />
+                <path
+                  d={spark.line}
+                  fill="none"
+                  stroke={PRIMARY_LINE}
+                  strokeWidth={1.4}
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
+                />
+              </svg>
+            </>
+          )}
+        </div>
+
+        {/* CONTENT — Polymarket-style hierarchy: prominent question,
+            big tappable YES/NO buttons, then a clean footer. */}
+        <div className="flex flex-1 min-h-0 flex-col">
+          {/* Question — full width, prominent, with breathing room so it
+              reads cleanly across two lines. */}
+          <h3 className="text-[15px] font-bold text-white leading-snug line-clamp-2">
+            {market.question}
+          </h3>
+
+          {/* Category · market number — the dim sub-line. */}
+          <p className="mt-1.5 truncate text-[11px] font-semibold uppercase tracking-wider text-ink-500">
+            {formatCategory(market.category)} · #
+            {resolveDisplayNumber(market.id, market.displayNumber)}
+          </p>
+
+          {/* YES / NO — prominent, tappable bet buttons. */}
+          {!isMulti && yes && no ? (
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <OutcomeButton
+                label={yes.label}
+                pct={yesPct}
+                tone="yes"
+                onBet={canBet && yes.id ? () => setBetOutcomeId(yes.id) : undefined}
+              />
+              <OutcomeButton
+                label={no.label}
+                pct={noPct}
+                tone="no"
+                onBet={canBet && no.id ? () => setBetOutcomeId(no.id) : undefined}
+              />
+            </div>
+          ) : leader ? (
+            <div className="mt-3 flex h-11 items-center justify-between gap-2 rounded-xl border border-ink-700 bg-ink-950/60 px-3.5">
+              <span className="truncate text-[13px] font-bold text-white">
+                {leader.label}
+              </span>
+              <span className="shrink-0 text-[16px] font-extrabold tabular-nums text-blue-300">
+                {pricePct(leader.currentPrice)}%
+              </span>
+            </div>
+          ) : null}
+          {isMulti && effectiveOutcomes.length > 1 && (
+            <p className="mt-1.5 text-[10px] font-semibold text-ink-500">
+              +{effectiveOutcomes.length - 1} more outcomes
+            </p>
+          )}
+
+          {/* Footer — volume · time left (left) + hearts / diamonds
+              (right), all on one tidy line pinned to the bottom. */}
+          <div className="mt-auto pt-3 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0 text-[11px] tabular-nums text-ink-400">
+              <span className="font-bold text-ink-200">
+                {formatUsdc(market.volumeUsdc)}
+              </span>
+              <span>Vol</span>
+              <span className="text-ink-600">·</span>
+              <span className="truncate">{formatMarketTiming(market.closesAt)}</span>
+            </div>
+            <div className="shrink-0 flex items-center gap-3 text-[12px] font-bold tabular-nums">
+              <span
+                className="inline-flex items-center gap-1 text-rose-300"
+                title={`${hearts.toLocaleString()} hearts`}
+              >
+                <Heart size={12} className="shrink-0" fill="currentColor" strokeWidth={0} />
+                {formatCount(hearts)}
+              </span>
+              <span
+                className="inline-flex items-center gap-1 text-green-300"
+                title={`Earn ${diamonds.toLocaleString()} diamonds for betting`}
+              >
+                <DiamondGlyph size={12} className="shrink-0" />
+                +{formatCount(diamonds)}
+              </span>
+            </div>
+          </div>
+
+          {/* Bonding curve → $69K graduation (same system as tokens). */}
+          <div className="mt-2 flex items-center gap-2">
+            <span className="shrink-0 text-[9px] font-extrabold uppercase tracking-wider text-ink-500">
+              Bonding
+            </span>
+            <div className="h-1 flex-1 rounded-full bg-ink-800 overflow-hidden">
+              <div
+                className="h-full rounded-full transition-all duration-500"
+                style={{
+                  width: `${bondingPct}%`,
+                  background:
+                    "linear-gradient(90deg, rgba(34,197,94,0.9), rgba(134,239,172,0.7))",
+                }}
+              />
+            </div>
+            <span className="shrink-0 text-[10px] font-bold tabular-nums text-green-300">
+              {bondingPct >= 100 ? "100%" : `${Math.round(bondingPct)}%`}
+            </span>
+          </div>
+        </div>
+
+        {/* Bet modal — shared with the banner path; portals to body. */}
+        {openOutcome && (
+          <PredictionBetModal
+            open={!!betOutcomeId}
+            marketId={market.id}
+            question={market.question}
+            outcome={openOutcome}
+            onClose={() => setBetOutcomeId(null)}
+            onSuccess={(result) => {
+              applyBetSuccess(result.market.outcomes, {
+                stake: result.stakeUsdc,
+                shares: result.shares,
+                outcomeLabel: openOutcome.label,
+              });
+            }}
+          />
+        )}
+      </article>
+    );
+  }
 
   return (
     <article
@@ -767,6 +997,82 @@ export function LivePredictionCard({
 }
 
 /* ── Building blocks ─────────────────────────────────────────── */
+
+/** Prominent YES/NO bet button for the compact card (Polymarket-style):
+ *  a filled, tinted pill showing the outcome label + probability. Tappable
+ *  to open the bet sheet when `onBet` is set (stops propagation so the
+ *  card's select/pin click still fires on the rest of the surface);
+ *  display-only otherwise. YES = green, NO = rose. */
+function OutcomeButton({
+  label,
+  pct,
+  tone,
+  onBet,
+}: {
+  label: string;
+  pct: number;
+  tone: "yes" | "no";
+  onBet?: () => void;
+}) {
+  const Tag = onBet ? "button" : "div";
+  return (
+    <Tag
+      type={onBet ? "button" : undefined}
+      onClick={
+        onBet
+          ? (e: React.MouseEvent) => {
+              e.stopPropagation();
+              onBet();
+            }
+          : undefined
+      }
+      aria-label={onBet ? `Bet ${label} at ${pct}%` : `${label} ${pct}%`}
+      className={cn(
+        "flex h-11 items-center justify-center gap-1.5 rounded-xl border font-extrabold transition",
+        tone === "yes"
+          ? "border-green-400/45 bg-green-500/15 text-green-300"
+          : "border-rose-400/45 bg-rose-500/15 text-rose-300",
+        onBet &&
+          "cursor-pointer active:scale-[0.98] " +
+            (tone === "yes" ? "hover:bg-green-500/25" : "hover:bg-rose-500/25")
+      )}
+    >
+      <span className="truncate text-[12px] uppercase tracking-wide">
+        {label}
+      </span>
+      <span className="text-[15px] tabular-nums">{pct}%</span>
+    </Tag>
+  );
+}
+
+/** Tiny sparkline path builder for the compact card's image-edge
+ *  chart (prices are 0..1). Returns null when there aren't enough
+ *  points so the card simply omits the sparkline. */
+function buildCompactSpark(
+  pts: number[]
+): { line: string; area: string; w: number; h: number } | null {
+  const clean = pts.filter((p) => Number.isFinite(p));
+  if (clean.length < 2) return null;
+  const w = 100;
+  const h = 28;
+  const min = Math.min(...clean);
+  const max = Math.max(...clean);
+  const range = Math.max(0.0001, max - min);
+  const stepX = w / (clean.length - 1);
+  const coords = clean.map((p, i) => [i * stepX, h - ((p - min) / range) * h] as const);
+  const line = coords
+    .map(([x, y], i) => (i === 0 ? `M ${x} ${y}` : `L ${x} ${y}`))
+    .join(" ");
+  return { line, area: `${line} L ${w} ${h} L 0 ${h} Z`, w, h };
+}
+
+/** Compact count formatter for the card's hearts/diamonds. */
+function formatCount(n: number): string {
+  if (!Number.isFinite(n)) return "0";
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 10_000) return `${(n / 1_000).toFixed(1)}K`;
+  return Math.round(n).toLocaleString();
+}
 
 function OutcomeChip({
   label,

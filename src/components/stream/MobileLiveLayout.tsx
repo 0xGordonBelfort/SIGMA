@@ -2902,6 +2902,7 @@ export function ActionBar({
   onOpenCreateClip,
   onOpenPresale,
   onEmojiReact,
+  reactionEmojis,
   anyDrawerOpen,
 }: {
   isHost: boolean;
@@ -2928,6 +2929,9 @@ export function ActionBar({
   /** Called with the picked emoji from the Plus menu's emoji
    *  picker. Drives the existing flutter-across-screen reaction. */
   onEmojiReact: (emoji: string) => void;
+  /** Override the emoji picker's set (e.g. the launchpad modal adds a
+   *  ❤️ that routes to its heart counter). Defaults to the standard set. */
+  reactionEmojis?: readonly string[];
   /** True when any bottom-sheet drawer (chat + ticker, presale +
    *  predictions) is currently open. When true, the Σ Super-Chat
    *  button fades out so it doesn't visually peek through behind
@@ -3162,6 +3166,7 @@ export function ActionBar({
             onCreateClip={onOpenCreateClip}
             size="sm"
             showHandRaise={isHost}
+            emojis={reactionEmojis}
           />
         </span>
 
@@ -3311,7 +3316,7 @@ export function ClipRecordingIndicator({
 // 12 emoji reactions surfaced from the action bar's emoji button.
 // Two rows of 6 in the popover. ✋ is special-cased by the parent to
 // trigger raise-hand logic instead of a floating reaction.
-const ACTION_REACTION_EMOJIS = [
+export const ACTION_REACTION_EMOJIS = [
   "👏",
   "😂",
   "🔥",
@@ -3349,6 +3354,7 @@ function PlusMenuButton({
   onCreateClip,
   size = "md",
   showHandRaise = true,
+  emojis = ACTION_REACTION_EMOJIS,
 }: {
   onPickEmoji: (emoji: string) => void;
   onCreateClip: () => void;
@@ -3356,6 +3362,9 @@ function PlusMenuButton({
   /** When false, ✋ is filtered out of the emoji grid (listeners
    *  can't raise their hand from this picker). */
   showHandRaise?: boolean;
+  /** Override the emoji set (e.g. the launchpad modal adds a ❤️). When
+   *  omitted, the standard live-room reaction set is used. */
+  emojis?: readonly string[];
 }) {
   const [phase, setPhase] = useState<"closed" | "menu" | "emoji">("closed");
   // Spam mode — when ON, picking an emoji DOESN'T close the
@@ -3377,14 +3386,19 @@ function PlusMenuButton({
   // so we don't trigger re-renders during the drag motion.
   const dragRef = useRef<{ startY: number; startTop: number } | null>(null);
   const TOGGLE_BTN_HEIGHT = 40;
-  const GRID_HEIGHT_PX = 84; // 2 rows × h-10 (40px) + gap-1 (4px)
-  const TOGGLE_Y_MAX = GRID_HEIGHT_PX - TOGGLE_BTN_HEIGHT; // 44px
+  const visibleEmojis = showHandRaise
+    ? emojis
+    : emojis.filter((e) => e !== "✋");
+  // Grid is 7 columns of h-10 (40px) cells with gap-1 (4px). Height is
+  // derived from the row count so the SPAM toggle sidebar (and its drag
+  // bounds) always match the grid, regardless of how many emojis there
+  // are (the default 14 → 2 rows → 84px, unchanged).
+  const emojiRows = Math.max(1, Math.ceil(visibleEmojis.length / 7));
+  const GRID_HEIGHT_PX = emojiRows * 40 + (emojiRows - 1) * 4;
+  const TOGGLE_Y_MAX = GRID_HEIGHT_PX - TOGGLE_BTN_HEIGHT;
   const TAP_THRESHOLD_PX = 5;
   const dim = size === "sm" ? "h-9 w-9" : "h-11 w-11";
   const close = () => setPhase("closed");
-  const visibleEmojis = showHandRaise
-    ? ACTION_REACTION_EMOJIS
-    : ACTION_REACTION_EMOJIS.filter((e) => e !== "✋");
   return (
     <div className="relative">
       <button

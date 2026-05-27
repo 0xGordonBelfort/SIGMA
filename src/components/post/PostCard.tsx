@@ -444,19 +444,23 @@ export function PostCard({
           )}
 
           {/* Token / prediction-market Q-card. The quoter's text (if
-              any) sits above via the body block; here we render the
-              cue card in the same h-[280px] frame the launchpad
-              middle column uses, with MarketEngagementRow beneath it
-              so the 📣 Call button appears in the engagement bar. */}
+              any) sits above via the body block, then the cue card,
+              with MarketEngagementRow beneath it so the 📣 Call button
+              appears in the engagement bar. The token card keeps the
+              full-bleed h-[280px] frame; the prediction card now uses
+              the image-top CreatorTokenCard-style layout, which sizes
+              to its own content (no fixed height). */}
           {isQcard && (
             <div className="mt-3">
-              <div className="h-[280px] rounded-2xl overflow-hidden border border-ink-700">
-                {quotedLaunch ? (
+              {quotedLaunch ? (
+                <div className="h-[280px] rounded-2xl overflow-hidden border border-ink-700">
                   <LaunchCueCard launch={quotedLaunch} compact />
-                ) : quotedMarket ? (
+                </div>
+              ) : quotedMarket ? (
+                <div className="rounded-2xl overflow-hidden border border-ink-700">
                   <LivePredictionCard market={quotedMarket} compact />
-                ) : null}
-              </div>
+                </div>
+              ) : null}
               <div className="mt-1 max-w-md">
                 {quotedLaunch ? (
                   <MarketEngagementRow

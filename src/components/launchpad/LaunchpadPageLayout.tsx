@@ -34,7 +34,7 @@ import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext"
 import { useSigma } from "@/lib/solana/useSigma";
 import { cn } from "@/lib/utils";
 import { LaunchCreateModal } from "./LaunchCreateModal";
-import { LaunchCueCard } from "./LaunchCueCard";
+import { CreatorTokenCard } from "./CreatorTokenCard";
 import { SharedLaunchRightRail } from "./SharedLaunchRightRail";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
@@ -202,10 +202,10 @@ export function LaunchpadPageLayout({
         dashboardCount={ownedLaunches.length}
       />
 
-      {/* CUE CARD GRID — fair or presale depending on active tab.
-          LaunchCueCard already disambiguates kind visually (live
-          gets sparkline + 24h chip; presale gets curve-fill bar +
-          green PRESALE pill). */}
+      {/* TOKEN CARD GRID — fair or presale depending on active tab.
+          CreatorTokenCard (Pump.fun-style: image on top, metrics
+          below) disambiguates kind visually (live gets a sparkline +
+          green bonding bar; presale gets a blue presale-curve bar). */}
       <div className="py-3 grid grid-cols-2 gap-3">
         {visibleLaunches.length === 0 ? (
           <div className="col-span-2 py-16 text-center text-sm text-ink-400">
@@ -223,8 +223,8 @@ export function LaunchpadPageLayout({
             const handleSelect = () =>
               setSelectedByTab((prev) => ({ ...prev, [activeTab]: l.mint }));
             // Wrapper is a div with role=button (NOT an actual
-            // <button>) because LaunchCueCard contains a nested
-            // ★ favorite button. <button> can't nest <button>;
+            // <button>) because the card contains a nested ★ favorite
+            // button. <button> can't nest <button>;
             // the role=button + keyboard handlers preserve a11y
             // without breaking HTML validity.
             //
@@ -251,13 +251,15 @@ export function LaunchpadPageLayout({
                   }
                 }}
                 className={cn(
-                  "w-full block rounded-2xl overflow-hidden transition-all duration-200 h-[280px] active:scale-[0.99] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-green-400/70 border",
+                  "w-full block rounded-2xl overflow-hidden transition-all duration-200 active:scale-[0.99] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-green-400/70 border",
                   isSelected
                     ? "border-white/30 -translate-y-0.5 shadow-[0_8px_24px_-12px_rgba(255,255,255,0.18)]"
                     : "border-white/10 hover:border-white/30 hover:-translate-y-0.5 hover:shadow-[0_8px_24px_-12px_rgba(255,255,255,0.18)]"
                 )}
               >
-                <LaunchCueCard launch={l} compact />
+                {/* Pump.fun-style card — Creator Tokens feed only. The
+                    timeline quote-post path keeps LaunchCueCard. */}
+                <CreatorTokenCard launch={l} />
               </div>
             );
           })

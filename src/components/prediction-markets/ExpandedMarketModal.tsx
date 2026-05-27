@@ -29,6 +29,7 @@ import { Quote, Repeat2, Share2, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { LivePredictionCardData } from "./LivePredictionCard";
 import { PredictionPriceChart } from "./PredictionPriceChart";
+import { BondingCurveBar } from "@/components/launchpad/BondingCurveBar";
 import {
   BigLeadDisplay,
   InlineTrade,
@@ -282,6 +283,41 @@ export function ExpandedMarketModal({
               Owns its own scroll so chart movement / trade interaction
               don't drag the chat panel below out of view. */}
           <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 space-y-3 border-b border-ink-800">
+            {/* Bonding curve → $69K graduation — the SAME engine Creator
+                Tokens use, so the market climbs the curve, fires the
+                escalating $10K diamond milestones, and throws the big
+                $69K graduation finale. */}
+            <BondingCurveBar
+              seed={market.id}
+              metrics={
+                <>
+                  <span className="whitespace-nowrap leading-none">
+                    <span className="text-[10px] text-ink-500 uppercase tracking-wider mr-1.5">
+                      Vol
+                    </span>
+                    <span className="text-[14px] font-extrabold tabular-nums text-white">
+                      {formatUsdc(market.volumeUsdc)}
+                    </span>
+                  </span>
+                  <span className="whitespace-nowrap leading-none">
+                    <span className="text-[10px] text-ink-500 uppercase tracking-wider mr-1.5">
+                      Yes
+                    </span>
+                    <span className="text-[14px] font-extrabold tabular-nums text-blue-300">
+                      {yesPct}%
+                    </span>
+                  </span>
+                  <span className="whitespace-nowrap leading-none">
+                    <span className="text-[10px] text-ink-500 uppercase tracking-wider mr-1.5">
+                      No
+                    </span>
+                    <span className="text-[14px] font-extrabold tabular-nums text-rose-300">
+                      {noPct}%
+                    </span>
+                  </span>
+                </>
+              }
+            />
             <PredictionPriceChart
               slug={market.slug}
               fallbackOutcomes={localOutcomes}

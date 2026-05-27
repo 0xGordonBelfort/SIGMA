@@ -149,8 +149,10 @@ export function TokenChatHoldersPanel({
 
 // Compact leaderboard of the platform's tokens, ranked by 24h volume.
 // Reads the same FAKE_SIGMA_LAUNCHES dataset the rest of the launchpad
-// uses, so it stays in sync with whatever's live/listed.
-function TrendingTokensList() {
+// uses, so it stays in sync with whatever's live/listed. Exported so the
+// live Trading View can render it in its main-area "Trending" data view
+// (the dropdown), not just inside this chat panel's second tab.
+export function TrendingTokensList() {
   const trending = useMemo(
     () =>
       [...FAKE_SIGMA_LAUNCHES]

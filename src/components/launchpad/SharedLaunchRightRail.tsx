@@ -6,8 +6,9 @@
 //   • DETAIL — when `selectedLaunch` is non-null, stack:
 //       1. PinnedLaunchSection — emoji + name + ticker + price/
 //          curve-fill, plus an Expand (Maximize2) button + Unpin.
-//       2. LaunchMiniChart — sigma-green area chart fed by
-//          useTokenChart. Click expands into LaunchDetailModal.
+//       2. Chart region — bonding-curve bar, then the full
+//          TradingView LaunchCandleChart (candles + volume) with a
+//          24h chip + cycling timeframe pill overlaid, then the ATH bar.
 //       3. SimpleSwapPanel — Pump.fun-style swap (Buy/Sell
 //          pill, big $0 display with USD/USDC/SOL toggle,
 //          borderless preset chips, drag slider, green CTA).
@@ -29,10 +30,13 @@
 // as the active tab's own content. DETAIL is fully data-driven.
 
 import { useState, lazy, Suspense } from "react";
-import { Coins, Flame, Maximize2, Users, X } from "lucide-react";
+import { ChevronDown, Coins, Flame, Maximize2, Users, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { TokenChatHoldersPanel } from "./TokenChatHoldersPanel";
 import { SimpleSwapPanel } from "./SimpleSwapPanel";
+import { TIMEFRAME_TABS } from "./LaunchMiniChart";
+import { bondingCurvePct } from "./CreatorTokenCard";
+import type { ChartRange } from "@/lib/launchpad/useTokenChart";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
 // Code-split the two heaviest pieces of the rail out of the Creator
@@ -41,13 +45,14 @@ import type { FakeSigmaLaunch } from "./fakeLaunches";
 //   • LaunchDetailModal — transitively pulls in the entire live-room
 //     stack (MobileLiveLayout ~13k lines, AudioSpaceLayout, LiveKit,
 //     the post composer, etc.). Only mounted when the modal opens.
-//   • LaunchMiniChart — the CandlestickChart render. Streams in behind
-//     a skeleton so the rail's token info / swap / chat show first.
+//   • LaunchCandleChart — the TradingView candle+volume render
+//     (lightweight-charts). Streams in behind a skeleton so the rail's
+//     token info / swap / chat show first.
 const LaunchDetailModal = lazy(() =>
   import("./LaunchDetailModal").then((m) => ({ default: m.LaunchDetailModal }))
 );
-const LaunchMiniChart = lazy(() =>
-  import("./LaunchMiniChart").then((m) => ({ default: m.LaunchMiniChart }))
+const LaunchCandleChart = lazy(() =>
+  import("./LaunchCandleChart").then((m) => ({ default: m.LaunchCandleChart }))
 );
 
 export type SharedLaunchRailContext = "launchpad" | "presale";
@@ -70,8 +75,13 @@ export function SharedLaunchRightRail({
   // shows a bigger version of everything (chart + action panel +
   // chat) in the canonical DesktopLiveRoomModal frame.
   const [detailOpen, setDetailOpen] = useState(false);
+  // Single chart timeframe, cycled via the compact pill overlaid on the
+  // chart (replaces the old row of 1m/5m/…/1w tabs).
+  const [railRange, setRailRange] = useState<ChartRange>("24h");
 
   if (selectedLaunch) {
+    const isPresaleSel =
+      selectedLaunch.kind === "max" && selectedLaunch.phase === "presale";
     // Adapter — synthesize a LivePredictionCardData from the
     // TokenChatHoldersPanel handles its own launch →
     // prediction-shape adaptation internally now; no per-render
@@ -86,34 +96,48 @@ export function SharedLaunchRightRail({
               onExpand={() => setDetailOpen(true)}
             />
           </div>
-          {/* MINI CHART — sits directly under the token header.
-              The ChartMetaBar above it carries the % · holders ·
-              age line on the left and the ATH progress bar on the
-              right; both used to live in the header card but moved
-              here so the chart region reads as one cohesive band
-              (meta label → progress → chart). Live tokens only —
-              presales don't have ATH or a 24h delta yet. */}
-          <div className="shrink-0">
-            {selectedLaunch.kind === "max" &&
-            selectedLaunch.phase === "presale" ? null : (
-              <ChartMetaBar launch={selectedLaunch} />
-            )}
-            <Suspense
-              fallback={
-                <div
-                  className="w-full rounded-xl border border-ink-700 bg-ink-950 animate-pulse"
-                  style={{ height: 200 }}
-                  aria-label="Loading chart"
+          {/* CHART REGION — reorganized for a cleaner top:
+                • Bonding-curve progress ABOVE the chart
+                • Full TradingView candles + volume bars, with the 24h
+                  Δ% overlaid top-right and a single compact (cycling)
+                  timeframe pill overlaid top-left — no more tab row
+                • All-Time-High bar BELOW the chart
+              Live tokens get the bonding/ATH rows + 24h overlay;
+              presales show just the chart + timeframe pill. */}
+          <div className="shrink-0 space-y-2">
+            {!isPresaleSel && <BondingCurveRow launch={selectedLaunch} />}
+            <div className="relative">
+              <Suspense
+                fallback={
+                  <div
+                    className="w-full rounded-xl border border-ink-700 bg-ink-950 animate-pulse"
+                    style={{ height: 200 }}
+                    aria-label="Loading chart"
+                  />
+                }
+              >
+                <LaunchCandleChart
+                  mint={selectedLaunch.mint}
+                  height={200}
+                  range={railRange}
+                  onRangeChange={setRailRange}
                 />
-              }
-            >
-              <LaunchMiniChart
-                mint={selectedLaunch.mint}
-                height={200}
-                showTimeframeTabs
-                onExpand={() => setDetailOpen(true)}
+              </Suspense>
+              {/* Single compact timeframe selector — cycles on click. */}
+              <ChartTimeframeCycle
+                value={railRange}
+                onChange={setRailRange}
+                className="absolute top-2 left-2 z-10"
               />
-            </Suspense>
+              {/* 24h change — top-right of the chart. */}
+              {!isPresaleSel && (
+                <ChangeChip
+                  change24h={selectedLaunch.change24h}
+                  className="absolute top-2 right-2 z-10"
+                />
+              )}
+            </div>
+            {!isPresaleSel && <AthBar launch={selectedLaunch} />}
           </div>
           <div className="shrink-0 rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm overflow-hidden">
             {/* SimpleSwapPanel — same Pump.fun-style swap surface
@@ -269,24 +293,18 @@ function PinnedLaunchSection({
 /* ── Financial blocks — mirror Pump.fun reference screenshot ── */
 
 /** Live tokens: single-row header — BIG market cap on the LEFT
- *  + small "MC" suffix, ATH chip on the RIGHT on the same text
- *  baseline. The 24h delta + holders + age meta line and the
- *  ATH progress bar moved out to <ChartMetaBar> directly above
- *  the chart so the header reads as one clean MC | ATH eyeline. */
+ *  + small "MC" suffix, ATH numeric on the RIGHT on the same text
+ *  baseline. The 24h delta now overlays the chart's top-right, holders
+ *  + age sit on the ATH bar below the chart, and the ATH progress bar
+ *  moved below the chart — so the header stays a clean MC | ATH eyeline. */
 function LiveFinancialBlock({ launch }: { launch: FakeSigmaLaunch }) {
   const ath = resolveAth(launch);
-  // ATH ratio is no longer surfaced here — it lives on
-  // ChartMetaBar above the chart. resolveAth(...) is still
-  // needed below to compute the ATH market-cap chip.
+  // ATH ratio is surfaced below the chart now (see AthBar); resolveAth()
+  // is still needed here to compute the ATH market-cap numeric.
   return (
     // Single-row header — MC on the LEFT, ATH on the RIGHT, both
     // aligned on the same text baseline so the ATH numeric reads
-    // on the same eyeline as MC (instead of bottom-aligned which
-    // dropped it visually because the ATH text size is smaller).
-    // The prior meta row (% · holders · age) and ATH progress bar
-    // moved OUT to <ChartMetaBar> below — that band sits directly
-    // above the chart and ties the chart's price story to the
-    // header at a glance.
+    // on the same eyeline as MC.
     <div className="flex items-baseline justify-between gap-3">
       {/* LEFT — Big Market Cap + "MC" suffix (font + placement
           intentionally unchanged per spec). */}
@@ -317,70 +335,138 @@ function LiveFinancialBlock({ launch }: { launch: FakeSigmaLaunch }) {
   );
 }
 
-/** Thin label band that sits DIRECTLY ABOVE the mini chart in
- *  the right rail. Two halves on one eyeline:
- *    LEFT  — ↑ change% Today · holders · age (the meta line
- *            that used to live under the MC in the header)
- *    RIGHT — ATH progress bar (current price ÷ ATH) with a
- *            tiny % tag. Same sigma-green gradient as the
- *            chart's line so the visual story stays consistent.
- *  Presales don't get this row (no ATH progress to show and no
- *  24h delta to surface) — handled by the caller. */
-export function ChartMetaBar({ launch }: { launch: FakeSigmaLaunch }) {
-  const up = launch.change24h >= 0;
+/** Bonding-curve progress — sits DIRECTLY ABOVE the chart. A label +
+ *  thin green fill toward the $69K graduation + a % tag. Shares the
+ *  exact value the feed card shows for the token (bondingCurvePct). */
+function BondingCurveRow({ launch }: { launch: FakeSigmaLaunch }) {
+  const pct = bondingCurvePct(launch);
+  return (
+    <div className="flex items-center gap-2">
+      <span className="shrink-0 text-[10px] uppercase font-extrabold tracking-wider text-ink-500">
+        Bonding curve
+      </span>
+      <div className="h-1.5 flex-1 rounded-full bg-ink-800 overflow-hidden border border-ink-700/70">
+        <div
+          className="h-full rounded-full transition-all duration-500"
+          style={{
+            width: `${pct}%`,
+            background:
+              "linear-gradient(90deg, rgba(34,197,94,0.9), rgba(134,239,172,0.7))",
+            boxShadow: "0 0 6px rgba(74,222,128,0.45)",
+          }}
+        />
+      </div>
+      <span
+        className="shrink-0 text-[10px] font-extrabold tabular-nums text-green-300 leading-none"
+        style={{ textShadow: "0 0 5px rgba(74,222,128,0.55)" }}
+      >
+        {pct >= 100 ? "100%" : `${Math.round(pct)}%`}
+      </span>
+    </div>
+  );
+}
+
+/** All-Time-High bar — sits DIRECTLY BELOW the chart. Holders + age
+ *  meta on the left; the current-price ÷ ATH progress bar on the right. */
+function AthBar({ launch }: { launch: FakeSigmaLaunch }) {
   const ath = resolveAth(launch);
   const athPct =
     ath > 0 ? Math.min(100, Math.max(0, (launch.priceUsd / ath) * 100)) : 0;
   return (
-    <div className="flex items-center justify-between gap-2 pb-1.5">
-      {/* LEFT — meta line */}
-      <div className="flex items-center gap-1.5 text-[11px] tabular-nums min-w-0">
-        <span
-          className={cn(
-            "inline-flex items-center gap-0.5 font-extrabold shrink-0",
-            up ? "text-green-300" : "text-rose-300"
-          )}
-          style={{
-            textShadow: up
-              ? "0 0 5px rgba(74,222,128,0.55)"
-              : "0 0 5px rgba(251,113,133,0.55)",
-          }}
-        >
-          {up ? "↑" : "↓"} {up ? "+" : ""}
-          {launch.change24h.toFixed(1)}%
-        </span>
-        <span className="text-ink-500 shrink-0">Today</span>
+    <div className="flex items-center gap-2">
+      {/* LEFT — holders · age */}
+      <div className="flex items-center gap-1.5 text-[10px] tabular-nums text-ink-400 min-w-0">
+        <Users size={10} className="text-ink-500 shrink-0" />
+        {formatCompact(launch.holders)}
         <span className="text-ink-600 shrink-0">·</span>
-        <span className="inline-flex items-center gap-0.5 text-ink-300 shrink-0">
-          <span className="inline-block h-1 w-1 rounded-full bg-ink-400" />
-          {formatCompact(launch.holders)}
-        </span>
-        <span className="text-ink-600 shrink-0">·</span>
-        <span className="text-ink-300 shrink-0 truncate">
-          {formatRelativeShort(launch.launchedAt)}
-        </span>
+        <span className="truncate">{formatRelativeShort(launch.launchedAt)}</span>
       </div>
       {/* RIGHT — ATH progress bar */}
-      <div className="flex items-center gap-1.5 shrink-0">
-        <div className="w-[100px] h-1.5 rounded-full bg-ink-800 overflow-hidden border border-ink-700/80">
-          <div
-            className="h-full rounded-full transition-all duration-500"
-            style={{
-              width: `${athPct}%`,
-              background:
-                "linear-gradient(90deg, rgba(74,222,128,0.9), rgba(74,222,128,0.55))",
-              boxShadow: "0 0 6px rgba(74,222,128,0.55)",
-            }}
-          />
-        </div>
-        <span
-          className="text-[10px] font-extrabold tabular-nums text-green-300 leading-none"
-          style={{ textShadow: "0 0 5px rgba(74,222,128,0.55)" }}
-        >
-          {athPct.toFixed(0)}%
-        </span>
+      <span className="ml-auto shrink-0 text-[10px] uppercase font-extrabold tracking-wider text-ink-500">
+        ATH
+      </span>
+      <div className="w-[88px] h-1.5 rounded-full bg-ink-800 overflow-hidden border border-ink-700/70 shrink-0">
+        <div
+          className="h-full rounded-full transition-all duration-500"
+          style={{
+            width: `${athPct}%`,
+            background:
+              "linear-gradient(90deg, rgba(74,222,128,0.9), rgba(74,222,128,0.55))",
+            boxShadow: "0 0 6px rgba(74,222,128,0.55)",
+          }}
+        />
       </div>
+      <span
+        className="shrink-0 text-[10px] font-extrabold tabular-nums text-green-300 leading-none"
+        style={{ textShadow: "0 0 5px rgba(74,222,128,0.55)" }}
+      >
+        {athPct.toFixed(0)}%
+      </span>
     </div>
+  );
+}
+
+/** Compact single-pill timeframe selector — overlaid on the chart.
+ *  Tapping it CYCLES to the next timeframe (no dropdown / tab row). */
+function ChartTimeframeCycle({
+  value,
+  onChange,
+  className,
+}: {
+  value: ChartRange;
+  onChange: (range: ChartRange) => void;
+  className?: string;
+}) {
+  const idx = Math.max(
+    0,
+    TIMEFRAME_TABS.findIndex((t) => t.id === value)
+  );
+  const label = TIMEFRAME_TABS[idx]?.label ?? "1D";
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        onChange(TIMEFRAME_TABS[(idx + 1) % TIMEFRAME_TABS.length].id);
+      }}
+      aria-label={`Timeframe ${label} — tap to cycle`}
+      title="Cycle timeframe"
+      className={cn(
+        "inline-flex items-center gap-1 h-7 pl-2.5 pr-1.5 rounded-full bg-black/70 backdrop-blur border border-ink-600 text-[10px] font-extrabold uppercase tracking-wider tabular-nums text-ink-100 hover:border-green-400/50 hover:text-white transition",
+        className
+      )}
+    >
+      {label}
+      <ChevronDown size={12} className="text-ink-400" />
+    </button>
+  );
+}
+
+/** 24h change chip — overlaid on the top-right of the chart. */
+function ChangeChip({
+  change24h,
+  className,
+}: {
+  change24h: number;
+  className?: string;
+}) {
+  const up = change24h >= 0;
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center gap-0.5 h-7 px-2 rounded-full bg-black/70 backdrop-blur border text-[11px] font-extrabold tabular-nums",
+        up ? "border-green-400/45 text-green-300" : "border-rose-400/45 text-rose-300",
+        className
+      )}
+      style={{
+        textShadow: up
+          ? "0 0 6px rgba(74,222,128,0.5)"
+          : "0 0 6px rgba(251,113,133,0.5)",
+      }}
+    >
+      {up ? "↑" : "↓"} {up ? "+" : ""}
+      {change24h.toFixed(1)}%
+    </span>
   );
 }
 
@@ -546,7 +632,7 @@ function DefaultContent({ context }: { context: SharedLaunchRailContext }) {
         <ComparisonCard
           icon={<Coins size={14} className="text-green-300" />}
           title="Fair Launch"
-          chips={["No creation fee", "2% trade fee", "Grad: ~$100K MC"]}
+          chips={["No creation fee", "1.5% trade fee", "Grad: ~$69K MC"]}
           blurb="Anyone can launch. Atomic first buy lets the creator lock in their allocation in the same tx."
         />
         <ComparisonCard

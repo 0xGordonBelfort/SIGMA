@@ -64,6 +64,7 @@ import {
   ActionBar,
   ACTION_BAR_PX,
   ACTION_BAR_BOTTOM_INSET_PX,
+  ACTION_REACTION_EMOJIS,
   FixedTitleRowMenu,
   TransferHostPicker,
   PresalePanel,
@@ -72,7 +73,16 @@ import {
 } from "@/components/stream/MobileLiveLayout";
 import { MaxStageChatDrawer } from "@/components/max/MaxStageChatDrawer";
 import { DexTokenList } from "./DexTokenList";
-import { BondingCurveBar } from "./BondingCurveBar";
+import { BondingCurveBar, TokenBondingMetrics } from "./BondingCurveBar";
+import {
+  EngagementCounters,
+  EngagementFxLayer,
+  seedHearts,
+  seedDiamonds,
+  type FlyingHeart,
+  type FlyingDiamond,
+  type FloatingReward,
+} from "./EngagementCounters";
 // LaunchDexDrawer (standalone Sigma DEX bottom sheet) is intentionally
 // retained for the deferred retail-viewer experience; not wired this
 // phase since the Stage Chat drawer now hosts the DEX via its altView
@@ -89,7 +99,7 @@ import {
   RecentTradesBody,
 } from "./TradingDataPanel";
 import { HoldersList } from "./HoldersList";
-import { CalloutsList } from "./CalloutsList";
+import { TrendingTokensList } from "./TokenChatHoldersPanel";
 import { PinnedItemsProvider, type PinnedItem } from "./pinnedItems";
 import { OverlayItemsProvider, useOverlayItems } from "./overlayItems";
 import {
@@ -106,6 +116,26 @@ const CreateClipModal = lazy(() =>
     default: m.CreateClipModal,
   }))
 );
+
+// Engagement tuning — how diamonds travel to the counter, and the
+// hearts→diamonds conversion (every 25 hearts pays the creator 2).
+const DIAMOND_TRAVEL_MS = 850;
+const HEARTS_PER_DIAMOND_MILESTONE = 25;
+const DIAMONDS_PER_HEART_MILESTONE = 2;
+
+// The "❤️" the emoji picker uses to send a heart — kept as a named
+// const so the picker list + the tap interceptor can't drift apart.
+const HEART_EMOJI = "❤️";
+
+// The modal's emoji picker = the standard reaction set with a ❤️ added
+// right after the crying emoji (😭). Tapping it sends a heart (routes to
+// the heart counter) rather than fluttering like the other reactions.
+const MODAL_REACTION_EMOJIS: readonly string[] = (() => {
+  const list: string[] = [...ACTION_REACTION_EMOJIS];
+  const cryingIdx = list.indexOf("😭");
+  list.splice(cryingIdx >= 0 ? cryingIdx + 1 : list.length, 0, HEART_EMOJI);
+  return list;
+})();
 
 interface LaunchDetailModalProps {
   open: boolean;
@@ -171,7 +201,7 @@ export function LaunchDetailModal({
   // dropdown: the chart (default) or one of the data panels. The
   // timeframe dropdown only shows over the chart.
   const [liveDataView, setLiveDataView] = useState<
-    "chart" | "trades" | "holders" | "callouts"
+    "chart" | "trades" | "holders" | "trending"
   >("chart");
   const liveMainShowsChart = liveDataView === "chart";
 
@@ -224,6 +254,39 @@ export function LaunchDetailModal({
   const [floatingEmojis, setFloatingEmojis] = useState<
     { id: string; left: number; emoji: string }[]
   >([]);
+
+  // ── Engagement counters (hearts + diamonds) ──────────────────────
+  // Hearts climb on video taps / the heart chip; every 25 hearts pays
+  // the creator 2 diamonds. Diamonds also land from bonding-curve
+  // milestone rewards. The diamond chip's ref is the fly-to target for
+  // the diamond particles; flyingHearts / flyingDiamonds drive the FX
+  // layer. heartsRef mirrors the total so the 25-heart milestone math
+  // stays correct without depending on a possibly-stale closure.
+  const heartCounterRef = useRef<HTMLButtonElement>(null);
+  const diamondCounterRef = useRef<HTMLDivElement>(null);
+  const [hearts, setHearts] = useState(() => seedHearts(launch?.mint ?? ""));
+  const [diamonds, setDiamonds] = useState(() =>
+    seedDiamonds(launch?.mint ?? "")
+  );
+  const heartsRef = useRef(hearts);
+  const [flyingHearts, setFlyingHearts] = useState<FlyingHeart[]>([]);
+  const [flyingDiamonds, setFlyingDiamonds] = useState<FlyingDiamond[]>([]);
+  // Sender ("You") reward chips that pop at the tap point on each
+  // 25-heart milestone — the viewer's own +2, in parallel with the
+  // creator's +2 that streams to the counter.
+  const [floatingRewards, setFloatingRewards] = useState<FloatingReward[]>([]);
+  const fxIdRef = useRef(0);
+  // Re-seed when the modal swaps to a different launch.
+  const launchMint = launch?.mint ?? "";
+  useEffect(() => {
+    const h = seedHearts(launchMint);
+    setHearts(h);
+    heartsRef.current = h;
+    setDiamonds(seedDiamonds(launchMint));
+    setFlyingHearts([]);
+    setFlyingDiamonds([]);
+    setFloatingRewards([]);
+  }, [launchMint]);
   const [currentUser, setCurrentUser] = useState<{
     id: string;
     username: string;
@@ -240,6 +303,9 @@ export function LaunchDetailModal({
       setClipPhase("idle");
       setRecordedVideoUrl(null);
       setFloatingEmojis([]);
+      setFlyingHearts([]);
+      setFlyingDiamonds([]);
+      setFloatingRewards([]);
       setPinnedItems([]);
       setOverlaidItems([]);
       setChartOverlay(null);
@@ -319,6 +385,126 @@ export function LaunchDetailModal({
       setFloatingEmojis((prev) => prev.filter((e) => e.id !== id));
     }, 1500);
   };
+
+  // ── Engagement: hearts + diamond rewards ─────────────────────────
+  // Convert a viewport (client) point into frame-local coords so the FX
+  // layer (a child of the frame) positions correctly.
+  const frameToLocal = useCallback((clientX: number, clientY: number) => {
+    const f = modalFrameRef.current?.getBoundingClientRect();
+    if (!f) return { x: clientX, y: clientY };
+    return { x: clientX - f.left, y: clientY - f.top };
+  }, []);
+
+  // Fly a stream of diamonds from a source point toward the diamond
+  // counter, then roll the counter up as they land.
+  const awardDiamonds = useCallback(
+    (amount: number, originClient: { x: number; y: number }) => {
+      const f = modalFrameRef.current?.getBoundingClientRect();
+      const c = diamondCounterRef.current?.getBoundingClientRect();
+      const origin = frameToLocal(originClient.x, originClient.y);
+      // Target the counter centre; fall back to drifting upward if the
+      // counter isn't measurable (e.g. not mounted in this view).
+      const target =
+        f && c
+          ? { x: c.left + c.width / 2 - f.left, y: c.top + c.height / 2 - f.top }
+          : { x: origin.x, y: Math.max(8, origin.y - 90) };
+      // More diamonds for bigger payouts (visual only — capped).
+      const count =
+        amount >= 1000 ? 16 : amount >= 300 ? 12 : amount >= 50 ? 8 : 5;
+      const items: FlyingDiamond[] = [];
+      for (let i = 0; i < count; i++) {
+        const id = ++fxIdRef.current;
+        const jx = (Math.random() - 0.5) * 44;
+        const jy = (Math.random() - 0.5) * 30;
+        const x = origin.x + jx;
+        const y = origin.y + jy;
+        items.push({
+          id,
+          x,
+          y,
+          dx: target.x - x,
+          dy: target.y - y,
+          size: 12 + Math.round(Math.random() * 8),
+          delay: Math.round(Math.random() * 220),
+          duration: DIAMOND_TRAVEL_MS + Math.round(Math.random() * 260),
+        });
+      }
+      setFlyingDiamonds((prev) => [...prev, ...items]);
+      const ids = new Set(items.map((it) => it.id));
+      window.setTimeout(
+        () => setFlyingDiamonds((prev) => prev.filter((d) => !ids.has(d.id))),
+        DIAMOND_TRAVEL_MS + 260 + 220 + 120
+      );
+      // Roll the counter up as the diamonds arrive.
+      window.setTimeout(
+        () => setDiamonds((d) => d + amount),
+        DIAMOND_TRAVEL_MS
+      );
+    },
+    [frameToLocal]
+  );
+
+  // A heart tap (video surface OR the heart chip): fly a heart up toward
+  // the heart counter (top-right), roll the counter in real time, and on
+  // each 25-heart milestone pay BOTH parties 2 diamonds — the creator
+  // (streams to the diamond counter) AND the sender (a "+2 💎 You" chip
+  // at the tap point), so viewers are incentivised to send hearts.
+  const tapHeart = useCallback(
+    (clientX: number, clientY: number) => {
+      const f = modalFrameRef.current?.getBoundingClientRect();
+      const hc = heartCounterRef.current?.getBoundingClientRect();
+      const { x: ox, y: oy } = frameToLocal(clientX, clientY);
+      // Small spread at the origin so rapid taps don't perfectly stack.
+      const x = ox + (Math.random() - 0.5) * 26;
+      const y = oy + (Math.random() - 0.5) * 18;
+      // Fly toward the heart counter centre; fall back to upward drift if
+      // it isn't measurable.
+      const target =
+        f && hc
+          ? { x: hc.left + hc.width / 2 - f.left, y: hc.top + hc.height / 2 - f.top }
+          : { x, y: Math.max(8, y - 140) };
+      const id = ++fxIdRef.current;
+      const duration = 900 + Math.round(Math.random() * 220);
+      setFlyingHearts((prev) => [
+        ...prev,
+        {
+          id,
+          x,
+          y,
+          dx: target.x - x,
+          dy: target.y - y,
+          size: 22 + Math.round(Math.random() * 12),
+          delay: 0,
+          duration,
+        },
+      ]);
+      window.setTimeout(
+        () => setFlyingHearts((prev) => prev.filter((h) => h.id !== id)),
+        duration + 220
+      );
+      // Roll the counter in real time — one tap, one heart.
+      const next = heartsRef.current + 1;
+      heartsRef.current = next;
+      setHearts(next);
+      if (next % HEARTS_PER_DIAMOND_MILESTONE === 0) {
+        // Creator's +2 — flies to the diamond counter and rolls it up.
+        awardDiamonds(DIAMONDS_PER_HEART_MILESTONE, { x: clientX, y: clientY });
+        // Sender's matching +2 — pops at the tap point. (Their own
+        // balance isn't a displayed counter in the creator's modal; in a
+        // live backend this credits the viewer's diamond points too.)
+        const rid = ++fxIdRef.current;
+        setFloatingRewards((prev) => [
+          ...prev,
+          { id: rid, x, y: Math.max(20, y - 18), amount: DIAMONDS_PER_HEART_MILESTONE },
+        ]);
+        window.setTimeout(
+          () => setFloatingRewards((prev) => prev.filter((r) => r.id !== rid)),
+          2400
+        );
+      }
+    },
+    [frameToLocal, awardDiamonds]
+  );
 
   // Privy wallet check — am I the creator of this token? Drives
   // both the smart default view mode and which dropdown items
@@ -417,6 +603,19 @@ export function LaunchDetailModal({
             a radio-style view-mode group (Trading / Full Video /
             Voice Chat). Two clean affordances replace four. */}
         <div className="absolute top-3 right-3 z-[140] flex items-center gap-2">
+          {/* Engagement counters — hearts + diamonds, to the LEFT of the
+              layout dropdown. Trading / Full Video only (the views with
+              the modal's own video + bonding bar); Voice/Studio embed the
+              real live room, which carries its own engagement chrome. */}
+          {(viewMode === "trading" || viewMode === "video") && (
+            <EngagementCounters
+              hearts={hearts}
+              diamonds={diamonds}
+              onTapHeart={tapHeart}
+              heartRef={heartCounterRef}
+              diamondRef={diamondCounterRef}
+            />
+          )}
           <LayoutMenu
             open={layoutMenuOpen}
             onToggle={() => setLayoutMenuOpen((v) => !v)}
@@ -523,6 +722,7 @@ export function LaunchDetailModal({
                 creator={launch.creator}
                 isLive={!!launch.isLive}
                 liveMode={launch.liveMode ?? "video"}
+                onTap={tapHeart}
                 fill
               />
             </PinnedTokenDrawer>
@@ -562,7 +762,12 @@ export function LaunchDetailModal({
                     card over the top of the preview. `compact` halves
                     the card height since the Trading View preview is
                     short. */}
-                <PinnedTokenDrawer launch={launch} compact headerTitle={launch.name}>
+                <PinnedTokenDrawer
+                  launch={launch}
+                  compact
+                  headerTitle={launch.name}
+                  onMilestoneAward={awardDiamonds}
+                >
                   <LiveVideoPreview
                     imageUrl={launch.imageUrl}
                     ticker={launch.ticker}
@@ -572,6 +777,7 @@ export function LaunchDetailModal({
                     // the "LIVE VOICE" variant: this preview shows a
                     // video-style frame, so an audio label is misleading.
                     liveMode="video"
+                    onTap={tapHeart}
                   />
                 </PinnedTokenDrawer>
               </div>
@@ -605,7 +811,7 @@ export function LaunchDetailModal({
                           { id: "chart", label: "Chart" },
                           { id: "trades", label: "Recent Trades" },
                           { id: "holders", label: "Holders" },
-                          { id: "callouts", label: "Callouts" },
+                          { id: "trending", label: "Trending" },
                         ]}
                         value={liveDataView}
                         onChange={setLiveDataView}
@@ -670,7 +876,7 @@ export function LaunchDetailModal({
                       ) : liveDataView === "holders" ? (
                         <HoldersList launch={launch} />
                       ) : (
-                        <CalloutsList launch={launch} />
+                        <TrendingTokensList />
                       )}
                     </div>
                   </div>
@@ -729,7 +935,27 @@ export function LaunchDetailModal({
               onOpenSuperChat={() => setSuperChatOpen(true)}
               onOpenCreateClip={() => setClipPhase("recording")}
               onOpenPresale={() => setPresaleOpen(true)}
-              onEmojiReact={handleEmojiReact}
+              reactionEmojis={MODAL_REACTION_EMOJIS}
+              onEmojiReact={(emoji) => {
+                // ❤️ sends a heart (flies to the heart counter +
+                // increments it), same as tapping the video. It has no
+                // tap coordinates, so it launches from just above the
+                // action bar (where the picker sits). Every other emoji
+                // keeps the generic flutter.
+                if (emoji === HEART_EMOJI) {
+                  const f = modalFrameRef.current?.getBoundingClientRect();
+                  if (f) {
+                    tapHeart(f.left + f.width * 0.62, f.bottom - 90);
+                  } else {
+                    tapHeart(
+                      window.innerWidth / 2,
+                      window.innerHeight - 120
+                    );
+                  }
+                  return;
+                }
+                handleEmojiReact(emoji);
+              }}
               anyDrawerOpen={superChatOpen || chatOpen || presaleOpen}
             />
             {superChatOpen && (
@@ -840,6 +1066,17 @@ export function LaunchDetailModal({
               </div>
             )}
           </PortalRootProvider>
+        )}
+
+        {/* Engagement FX — hearts floating up from taps + diamonds
+            streaming to the diamond counter. Click-through overlay over
+            the whole frame; trading / video only. */}
+        {(viewMode === "trading" || viewMode === "video") && (
+          <EngagementFxLayer
+            hearts={flyingHearts}
+            diamonds={flyingDiamonds}
+            rewards={floatingRewards}
+          />
         )}
       </div>
 
@@ -1564,10 +1801,14 @@ function LiveVideoPreview({
   fill = false,
   isLive = true,
   liveMode = "video",
+  onTap,
 }: {
   imageUrl: string | null;
   ticker: string;
   creator: string;
+  /** Tap anywhere on the video → send a heart (floats up from the tap
+   *  point). Wired by the modal to its engagement counter. */
+  onTap?: (clientX: number, clientY: number) => void;
   /** Full-bleed mode — used by the Full Video view. The preview
    *  stretches to fill its parent (height: 100%) and drops the
    *  16:10 aspect-ratio lock so the video can dominate the modal. */
@@ -1591,8 +1832,10 @@ function LiveVideoPreview({
     <div
       className={cn(
         "relative w-full overflow-hidden rounded-xl border border-ink-700 bg-ink-900",
-        fill && "h-full"
+        fill && "h-full",
+        onTap && "cursor-pointer"
       )}
+      onClick={onTap ? (e) => onTap(e.clientX, e.clientY) : undefined}
     >
       <div
         className="relative w-full"
@@ -1729,6 +1972,7 @@ function PinnedTokenDrawer({
   fill = false,
   compact = false,
   headerTitle,
+  onMilestoneAward,
   children,
 }: {
   launch: FakeSigmaLaunch;
@@ -1744,6 +1988,9 @@ function PinnedTokenDrawer({
    *  default "Pinned · N" pill. Used by the live Trading View; the
    *  drawer body (floating pinned card) is unchanged. */
   headerTitle?: string;
+  /** Bonding-curve milestone reward — the bar reports the payout +
+   *  its on-screen origin so the modal can fly diamonds to the counter. */
+  onMilestoneAward?: (amount: number, originClient: { x: number; y: number }) => void;
   children: ReactNode;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -1883,11 +2130,24 @@ function PinnedTokenDrawer({
             </div>
             {/* Bottom bubble — MC / Holders / 24h, now backed by the
                 bonding-curve progress bar (low-opacity green fill →
-                100K, shimmer + glow, milestone diamond rewards). The
+                69K, shimmer + glow, milestone diamond rewards). The
                 readout text is unchanged and stays readable on top.
                 Paused while the room title (top bubble) is being edited
                 so the rising milestone diamonds never drift over it. */}
-            <BondingCurveBar launch={launch} paused={editingTitle} />
+            <BondingCurveBar
+              seed={launch.mint}
+              metrics={<TokenBondingMetrics launch={launch} />}
+              paused={editingTitle}
+              onMilestone={(_milestone, diamonds, originRect) => {
+                const origin = originRect
+                  ? {
+                      x: originRect.left + originRect.width / 2,
+                      y: originRect.top + originRect.height / 2,
+                    }
+                  : { x: 0, y: 0 };
+                onMilestoneAward?.(diamonds, origin);
+              }}
+            />
           </div>
         ) : (
           <button

@@ -51,6 +51,7 @@ import { CryptoMicroLiveChart } from "./CryptoMicroLiveChart";
 import { MarketChatNewsPanel } from "./MarketChatNewsPanel";
 import { MarketQuoteComposer } from "./MarketQuoteComposer";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
+import { seededBondingPct } from "@/components/launchpad/CreatorTokenCard";
 
 export interface PredictionPageRightRailProps {
   /** Currently focused market — drives DETAIL mode. Null = DEFAULT mode. */
@@ -257,6 +258,9 @@ function PinnedDetailSection({
   const [yes, no] = localOutcomes;
   const yesPct = pricePct(yes?.currentPrice);
   const noPct = pricePct(no?.currentPrice);
+  // Bonding-curve progress toward $69K graduation — same seeded helper
+  // Creator Tokens use, so markets + tokens share one graduation system.
+  const bondingPct = seededBondingPct(market.id);
 
   // Consolidated actions menu — replaces the three separate
   // header buttons (Expand, Repost, Clear) with a single
@@ -456,6 +460,31 @@ function PinnedDetailSection({
           {formatUsdc(market.volumeUsdc)} volume
         </div>
       </header>
+
+      {/* Bonding curve → $69K graduation, directly above the chart
+          (mirrors the Creator Tokens right rail). */}
+      <div className="flex items-center gap-2">
+        <span className="shrink-0 text-[10px] uppercase font-extrabold tracking-wider text-ink-500">
+          Bonding curve
+        </span>
+        <div className="h-1.5 flex-1 rounded-full bg-ink-800 overflow-hidden border border-ink-700/70">
+          <div
+            className="h-full rounded-full transition-all duration-500"
+            style={{
+              width: `${bondingPct}%`,
+              background:
+                "linear-gradient(90deg, rgba(34,197,94,0.9), rgba(134,239,172,0.7))",
+              boxShadow: "0 0 6px rgba(74,222,128,0.45)",
+            }}
+          />
+        </div>
+        <span
+          className="shrink-0 text-[10px] font-extrabold tabular-nums text-green-300"
+          style={{ textShadow: "0 0 5px rgba(74,222,128,0.55)" }}
+        >
+          {bondingPct >= 100 ? "100%" : `${Math.round(bondingPct)}%`}
+        </span>
+      </div>
 
       <PredictionPriceChart
         slug={market.slug}

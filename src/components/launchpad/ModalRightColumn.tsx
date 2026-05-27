@@ -137,15 +137,10 @@ export function ModalRightColumn({
           ratio (= 60% / 40%) so the gap between bubbles
           doesn't push either out of view. */}
       <ModalBubble className="flex-[3] min-h-0 flex flex-col">
-        {/* Live Trading View → the second tab is "Trending" (platform
-            tokens); Callouts moved to that view's main-area dropdown.
-            Every other surface keeps the "Calls" tab. */}
-        <TokenChatHoldersPanel
-          launch={launch}
-          secondTab={
-            viewMode === "trading" && launch.isLive ? "trending" : "calls"
-          }
-        />
+        {/* Second tab next to "Live Chat" is "Callouts" on every surface
+            (incl. the live Trading View). Trending lives in the Trading
+            View's main-area data dropdown instead. */}
+        <TokenChatHoldersPanel launch={launch} secondTab="calls" />
       </ModalBubble>
       {/* Swap — bottom 40%. Follows the DEX "Trade" selection. */}
       <ModalBubble className="flex-[2] min-h-0 overflow-y-auto">

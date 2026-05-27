@@ -4,76 +4,102 @@
 // upgraded into a bonding-curve progress bar. It keeps the existing
 // MC / Holders / 24h readout fully readable on top, and turns the
 // bubble's background into a low-opacity green fill that grows left→
-// right toward the 100K graduation target.
+// right toward the 69K graduation target.
 //
 // • The fill carries a soft shimmer sweep + a glowing leading edge so
 //   it reads as "live / filling".
-// • A small "100K" target marker sits at the right edge.
+// • A small "69K" target marker sits at the right edge.
 // • Progress auto-climbs over the session (simulated buys). Each time
-//   it crosses a 10K milestone, the creator is rewarded with an
-//   escalating diamond payout — celebrated with a burst of neon
-//   diamonds rising off the bar + a "+N 💎" chip.
+//   it crosses a milestone, the creator is rewarded with an escalating
+//   diamond payout — celebrated with a burst of neon diamonds rising
+//   off the bar + a "+N 💎" chip. The 69K graduation is a GRAND finale.
 //
 // Drop-in for the inline bubble that used to live in PinnedTokenDrawer:
 // same outer chrome (h-10, rounded-full, ink-900/80 + border) so the
 // surrounding header layout is unchanged.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
-const TARGET = 100_000;
-const MILESTONE_STEP = 10_000;
+const TARGET = 69_000;
 
-// Escalating diamond reward per 10K milestone (keyed by the milestone
-// value). 10K→50 … 100K→3,000.
-const MILESTONE_DIAMONDS: Record<number, number> = {
-  10_000: 50,
-  20_000: 100,
-  30_000: 200,
-  40_000: 300,
-  50_000: 500,
-  60_000: 750,
-  70_000: 1_000,
-  80_000: 1_500,
-  90_000: 2_000,
-  100_000: 3_000,
-};
+// Ordered bonding-curve milestones → escalating diamond rewards. The
+// final one is graduation at the 69K target: a GRAND finale with a much
+// bigger payout + a larger, more dramatic burst than the rest.
+interface Milestone {
+  at: number;
+  diamonds: number;
+  grand?: boolean;
+}
+const MILESTONES: readonly Milestone[] = [
+  { at: 10_000, diamonds: 50 },
+  { at: 20_000, diamonds: 100 },
+  { at: 30_000, diamonds: 200 },
+  { at: 40_000, diamonds: 400 },
+  { at: 50_000, diamonds: 800 },
+  { at: 60_000, diamonds: 1_500 },
+  { at: 69_000, diamonds: 6_900, grand: true },
+];
+
+/** Index of the highest milestone already reached at value `v` (so a
+ *  seeded start doesn't re-fire milestones it opens beyond). -1 = none. */
+function milestoneIndexAt(v: number): number {
+  let idx = -1;
+  for (let i = 0; i < MILESTONES.length; i++) {
+    if (v >= MILESTONES[i].at) idx = i;
+    else break;
+  }
+  return idx;
+}
 
 interface ActiveBurst {
   id: number;
   diamonds: number;
-  /** The 100K graduation milestone — a bigger, more dramatic burst. */
+  /** The 69K graduation milestone — a bigger, more dramatic burst. */
   grand: boolean;
 }
 
 export function BondingCurveBar({
-  launch,
+  seed,
+  metrics,
   paused = false,
   onMilestone,
 }: {
-  launch: FakeSigmaLaunch;
+  /** Deterministic seed (token mint or prediction-market id) for the
+   *  curve's starting climb point — so a given subject always opens at
+   *  the same place. */
+  seed: string;
+  /** The readout overlaid on the fill — token MC/Holders/24h
+   *  (TokenBondingMetrics), or a prediction market's volume/Yes/No. */
+  metrics: ReactNode;
   /** Hold the curve (no climb, no milestone bursts) — set while the
    *  room title directly above is being edited, so the rising diamonds
    *  never drift over the title input. */
   paused?: boolean;
-  /** Fired when the curve crosses a new 10K milestone, with the
-   *  milestone value and the diamond payout. Wire this up when the
-   *  creator's diamond balance lands in the header (future work);
-   *  unset today, the reward is purely the on-bar celebration. */
-  onMilestone?: (milestone: number, diamonds: number) => void;
+  /** Fired when the curve crosses a new milestone, with the milestone
+   *  value, the diamond payout, and the bar's on-screen rect (origin for
+   *  the diamonds-fly-to-counter animation). */
+  onMilestone?: (
+    milestone: number,
+    diamonds: number,
+    originRect: DOMRect | null
+  ) => void;
 }) {
-  // Deterministic per-mint start so a given token always opens at the
-  // same point — seeded a few K below a 10K line so the first reward
+  // Deterministic per-seed start so a given subject always opens at the
+  // same point — seeded a few K below a milestone so the first reward
   // fires within ~5-12s of viewing.
-  const start = useMemo(() => seedStart(launch.mint), [launch.mint]);
+  const start = useMemo(() => seedStart(seed), [seed]);
   const [value, setValue] = useState(start);
   const [bursts, setBursts] = useState<ActiveBurst[]>([]);
-  // Highest milestone already rewarded — initialised to whatever the
-  // seed start already sits past so we never burst for milestones the
-  // token "opened" beyond.
-  const lastMilestoneRef = useRef(Math.floor(start / MILESTONE_STEP));
+  // Index of the highest milestone already rewarded — initialised to
+  // whatever the seed start already sits past so we never burst for
+  // milestones the token "opened" beyond.
+  const lastMilestoneIdxRef = useRef(milestoneIndexAt(start));
   const burstIdRef = useRef(0);
+  // The bubble element — its rect is the origin point for the
+  // diamonds-fly-to-counter animation the modal runs on each reward.
+  const barRef = useRef<HTMLDivElement>(null);
   const onMilestoneRef = useRef(onMilestone);
   useEffect(() => {
     onMilestoneRef.current = onMilestone;
@@ -83,13 +109,13 @@ export function BondingCurveBar({
   useEffect(() => {
     setValue(start);
     setBursts([]);
-    lastMilestoneRef.current = Math.floor(start / MILESTONE_STEP);
+    lastMilestoneIdxRef.current = milestoneIndexAt(start);
   }, [start]);
 
   // Auto-climb — simulated buys nudge the curve up every 2s until it
-  // graduates at 100K, then stops. Held entirely while `paused` (the
-  // room title is being edited) so no milestone can fire over the
-  // title input; resumes when editing ends.
+  // graduates at the 69K target, then stops. Held entirely while
+  // `paused` (the room title is being edited) so no milestone can fire
+  // over the title input; resumes when editing ends.
   useEffect(() => {
     if (paused) return;
     const tick = window.setInterval(() => {
@@ -104,25 +130,27 @@ export function BondingCurveBar({
     return () => window.clearInterval(tick);
   }, [start, paused]);
 
-  // Milestone detection — runs whenever the value advances. Loops in
-  // case a single tick vaults more than one 10K line.
+  // Milestone detection — runs whenever the value advances. Walks the
+  // ordered milestone list in case a single tick vaults more than one.
   useEffect(() => {
-    const reached = Math.floor(value / MILESTONE_STEP);
-    if (reached <= lastMilestoneRef.current) return;
+    let idx = lastMilestoneIdxRef.current;
     const fresh: ActiveBurst[] = [];
-    for (let m = lastMilestoneRef.current + 1; m <= reached; m++) {
-      const milestone = m * MILESTONE_STEP;
-      const diamonds = MILESTONE_DIAMONDS[milestone];
-      if (!diamonds) continue;
+    while (idx + 1 < MILESTONES.length && value >= MILESTONES[idx + 1].at) {
+      idx++;
+      const m = MILESTONES[idx];
       fresh.push({
         id: ++burstIdRef.current,
-        diamonds,
-        grand: milestone >= TARGET,
+        diamonds: m.diamonds,
+        grand: !!m.grand,
       });
-      onMilestoneRef.current?.(milestone, diamonds);
+      onMilestoneRef.current?.(
+        m.at,
+        m.diamonds,
+        barRef.current?.getBoundingClientRect() ?? null
+      );
     }
-    lastMilestoneRef.current = reached;
-    if (fresh.length === 0) return;
+    if (idx === lastMilestoneIdxRef.current) return;
+    lastMilestoneIdxRef.current = idx;
     setBursts((prev) => [...prev, ...fresh]);
     // Clear each burst after its animation window so the DOM stays lean.
     // The grand finale runs longer, so it lingers a touch more.
@@ -134,8 +162,7 @@ export function BondingCurveBar({
   }, [value]);
 
   const pct = Math.min(100, Math.max(0, (value / TARGET) * 100));
-  const up = launch.change24h >= 0;
-  // Pulse cadence for the "100K" marker — 2200ms at the start, tightening
+  // Pulse cadence for the "69K" marker — 2200ms at the start, tightening
   // to 500ms as the curve approaches the target so it visibly quickens.
   const pulseDur = Math.round(2200 - 1700 * (pct / 100));
 
@@ -144,11 +171,13 @@ export function BondingCurveBar({
     // above the bar; the bubble itself clips the fill to its radius.
     <div className="relative w-full">
       <div className="flex items-center gap-2.5">
-        {/* Progress bubble — covers MC + Holders + 24h and fills the row
-            up to (but not past) the 100K marker, so the bar ends right
-            after the 24h%. flex-1 keeps the metrics in their spread
-            positions; the green fill grows L→R within it. */}
-        <div className="relative flex-1 min-w-0 h-10 rounded-full bg-ink-900/80 backdrop-blur border border-ink-700 overflow-hidden">
+        {/* Progress bubble — holds the `metrics` readout and fills the
+            row up to (but not past) the 69K marker. flex-1 keeps the
+            metrics in their spread positions; the green fill grows L→R. */}
+        <div
+          ref={barRef}
+          className="relative flex-1 min-w-0 h-10 rounded-full bg-ink-900/80 backdrop-blur border border-ink-700 overflow-hidden"
+        >
           {/* Progress fill — low-opacity green, grows L→R, with a shimmer
               sweep and a glowing leading edge. */}
           <div
@@ -181,50 +210,21 @@ export function BondingCurveBar({
             />
           </div>
 
-          {/* Existing readout — unchanged positions, on top of the fill. */}
+          {/* Readout — provided by the caller, sits on top of the fill. */}
           <div className="relative z-10 h-full w-full flex items-center justify-between gap-3 px-4">
-            <span className="whitespace-nowrap leading-none">
-              <span className="text-[10px] text-ink-500 uppercase tracking-wider mr-1.5">
-                MC
-              </span>
-              <span className="text-[14px] font-extrabold tabular-nums text-white">
-                ${formatCompact(launch.marketCapUsd)}
-              </span>
-            </span>
-            <span className="whitespace-nowrap leading-none">
-              <span className="text-[10px] text-ink-500 uppercase tracking-wider mr-1.5">
-                Holders
-              </span>
-              <span className="text-[14px] font-extrabold tabular-nums text-white">
-                {formatCompact(launch.holders)}
-              </span>
-            </span>
-            <span className="whitespace-nowrap leading-none">
-              <span className="text-[10px] text-ink-500 uppercase tracking-wider mr-1.5">
-                24h
-              </span>
-              <span
-                className={cn(
-                  "text-[14px] font-extrabold tabular-nums",
-                  up ? "text-green-300" : "text-rose-300"
-                )}
-              >
-                {up ? "+" : ""}
-                {launch.change24h.toFixed(1)}%
-              </span>
-            </span>
+            {metrics}
           </div>
         </div>
 
-        {/* 100K target — OUTSIDE the bubble, to the right of the 24h%.
-            Pulses green; the pulse quickens as the curve nears 100K. */}
+        {/* 69K target — OUTSIDE the bubble, to the right of the 24h%.
+            Pulses green; the pulse quickens as the curve nears 69K. */}
         <span
           className="shrink-0 text-[11px] font-extrabold tracking-wider tabular-nums text-green-300"
           style={{
             animation: `sigma-bond-target-pulse ${pulseDur}ms ease-in-out infinite`,
           }}
         >
-          100K
+          69K
         </span>
       </div>
 
@@ -243,6 +243,47 @@ export function BondingCurveBar({
   );
 }
 
+/** Token readout for the bonding bar — MC / Holders / 24h. Passed to
+ *  BondingCurveBar's `metrics` slot by the live Trading View modal so
+ *  the token bar renders exactly as before. */
+export function TokenBondingMetrics({ launch }: { launch: FakeSigmaLaunch }) {
+  const up = launch.change24h >= 0;
+  return (
+    <>
+      <span className="whitespace-nowrap leading-none">
+        <span className="text-[10px] text-ink-500 uppercase tracking-wider mr-1.5">
+          MC
+        </span>
+        <span className="text-[14px] font-extrabold tabular-nums text-white">
+          ${formatCompact(launch.marketCapUsd)}
+        </span>
+      </span>
+      <span className="whitespace-nowrap leading-none">
+        <span className="text-[10px] text-ink-500 uppercase tracking-wider mr-1.5">
+          Holders
+        </span>
+        <span className="text-[14px] font-extrabold tabular-nums text-white">
+          {formatCompact(launch.holders)}
+        </span>
+      </span>
+      <span className="whitespace-nowrap leading-none">
+        <span className="text-[10px] text-ink-500 uppercase tracking-wider mr-1.5">
+          24h
+        </span>
+        <span
+          className={cn(
+            "text-[14px] font-extrabold tabular-nums",
+            up ? "text-green-300" : "text-rose-300"
+          )}
+        >
+          {up ? "+" : ""}
+          {launch.change24h.toFixed(1)}%
+        </span>
+      </span>
+    </>
+  );
+}
+
 /* ── Milestone burst — neon diamonds + a "+N 💎" reward chip ─────── */
 
 function MilestoneBurst({
@@ -255,7 +296,7 @@ function MilestoneBurst({
   const particles = useMemo(() => buildParticles(grand), [grand]);
   return (
     <>
-      {/* Grand-finale radial flash — only on the 100K graduation. */}
+      {/* Grand-finale radial flash — only on the 69K graduation. */}
       {grand && (
         <div
           aria-hidden
@@ -321,8 +362,9 @@ function MilestoneBurst({
 }
 
 /** Small neon diamond glyph — green cut-gem look (not the 💎 emoji) so
- *  it matches the live room's celebration aesthetic. */
-function DiamondGlyph({ size = 14 }: { size?: number }) {
+ *  it matches the live room's celebration aesthetic. Shared with the
+ *  modal's engagement counters + fly-to-counter animation. */
+export function DiamondGlyph({ size = 14 }: { size?: number }) {
   return (
     <svg
       width={size}
@@ -360,8 +402,8 @@ interface Particle {
 }
 
 // Diamonds fan out + UP from the bar center (mostly upward so they rise
-// off the bar rather than fall behind the metrics below). The grand 100K
-// finale throws a much larger, wider, longer-lived field.
+// off the bar rather than fall behind the metrics below). The grand 69K
+// graduation finale throws a much larger, wider, longer-lived field.
 function buildParticles(grand: boolean): Particle[] {
   const n = grand ? 28 : 12;
   const spreadW = grand ? 150 : 78;
@@ -387,9 +429,10 @@ function buildParticles(grand: boolean): Particle[] {
   return out;
 }
 
-/** Deterministic seed-start for a mint: a value 3-7K below a 10K
- *  milestone line (between 10K and 80K) so the bar opens partway and
- *  the first reward fires soon after the modal is viewed. */
+/** Deterministic seed-start for a mint: a value 3-7K below one of the
+ *  early milestone lines (10K…50K, all under the 69K target) so the bar
+ *  opens partway and the first reward fires soon after the modal is
+ *  viewed, leaving room to climb to the 69K graduation. */
 function seedStart(mint: string): number {
   let h = 2166136261;
   for (let i = 0; i < mint.length; i++) {
@@ -397,9 +440,9 @@ function seedStart(mint: string): number {
     h = Math.imul(h, 16777619);
   }
   const u = (h >>> 0) / 0xffffffff;
-  const milestone = 1 + Math.floor(u * 7); // 1..7  → 10K..70K target
+  const line = (1 + Math.floor(u * 5)) * 10_000; // 10K..50K
   const below = 3000 + Math.floor(((h >>> 7) % 1000) / 1000 * 4000); // 3-7K below
-  return Math.max(2000, milestone * MILESTONE_STEP - below);
+  return Math.max(2000, line - below);
 }
 
 function formatCompact(n: number): string {
