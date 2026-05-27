@@ -670,11 +670,12 @@ export function MaxStageChatDrawer({
           covers everything in the room while the drawer is up. */}
       <div
         className={cn(
-          "fixed inset-0 z-[300] transition-opacity duration-300",
+          "fixed inset-0 z-[300] transition-opacity",
           // Launchpad (altView): a much lighter scrim so the video above
-          // the lower-anchored drawer stays clearly visible. Live rooms
-          // keep the standard dim.
-          altView ? "bg-black/25" : "bg-black/55",
+          // the lower-anchored drawer stays clearly visible, and a slower
+          // fade so the dim arrives in step with the slowed slide. Live
+          // rooms keep the standard dim + timing.
+          altView ? "bg-black/25 duration-700" : "bg-black/55 duration-300",
           open ? "opacity-100" : "opacity-0 pointer-events-none"
         )}
         // Pin gate — when pinned, backdrop taps are ignored. The
@@ -743,12 +744,14 @@ export function MaxStageChatDrawer({
                 // (no per-frame repaint of the heavy chat subtree).
                 willChange: "transform",
                 backfaceVisibility: "hidden",
-                // Longer + gentler than before: a soft easeOutQuint that
-                // glides to a stop instead of the old curve's hard late
-                // snap. The user explicitly prefers smooth over fast here.
+                // Deliberately slow (800ms) with an EVEN curve (Material
+                // standard) — not a front-loaded ease-out, which whips up
+                // fast then crawls and reads as "fast + choppy." Evenly
+                // paced motion is what makes it feel smooth. The user
+                // explicitly wants this slower (~6/10 vs the old ~2/10).
                 transition: dragging
                   ? "none"
-                  : "transform 500ms cubic-bezier(0.22, 1, 0.36, 1), top 500ms cubic-bezier(0.22, 1, 0.36, 1)",
+                  : "transform 800ms cubic-bezier(0.4, 0, 0.2, 1), top 800ms cubic-bezier(0.4, 0, 0.2, 1)",
               }
             : {
                 opacity: open ? 1 : 0,

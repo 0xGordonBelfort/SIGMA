@@ -72,6 +72,7 @@ import {
 } from "@/components/stream/MobileLiveLayout";
 import { MaxStageChatDrawer } from "@/components/max/MaxStageChatDrawer";
 import { DexTokenList } from "./DexTokenList";
+import { BondingCurveBar } from "./BondingCurveBar";
 // LaunchDexDrawer (standalone Sigma DEX bottom sheet) is intentionally
 // retained for the deferred retail-viewer experience; not wired this
 // phase since the Stage Chat drawer now hosts the DEX via its altView
@@ -1880,31 +1881,13 @@ function PinnedTokenDrawer({
                 <Pin size={15} />
               </button>
             </div>
-            {/* Bottom bubble — MC / Holders / 24h. Taller + larger text
-                so it reads as substantial as the ATH bar below it, with
-                more breathing room around the numbers. */}
-            <div className="w-full flex items-center justify-between gap-3 h-10 px-4 rounded-full bg-ink-900/80 backdrop-blur border border-ink-700">
-              <span className="whitespace-nowrap leading-none">
-                <span className="text-[10px] text-ink-500 uppercase tracking-wider mr-1.5">MC</span>
-                <span className="text-[14px] font-extrabold tabular-nums text-white">${formatCompact(launch.marketCapUsd)}</span>
-              </span>
-              <span className="whitespace-nowrap leading-none">
-                <span className="text-[10px] text-ink-500 uppercase tracking-wider mr-1.5">Holders</span>
-                <span className="text-[14px] font-extrabold tabular-nums text-white">{formatCompact(launch.holders)}</span>
-              </span>
-              <span className="whitespace-nowrap leading-none">
-                <span className="text-[10px] text-ink-500 uppercase tracking-wider mr-1.5">24h</span>
-                <span
-                  className={cn(
-                    "text-[14px] font-extrabold tabular-nums",
-                    launch.change24h >= 0 ? "text-green-300" : "text-rose-300"
-                  )}
-                >
-                  {launch.change24h >= 0 ? "+" : ""}
-                  {launch.change24h.toFixed(1)}%
-                </span>
-              </span>
-            </div>
+            {/* Bottom bubble — MC / Holders / 24h, now backed by the
+                bonding-curve progress bar (low-opacity green fill →
+                100K, shimmer + glow, milestone diamond rewards). The
+                readout text is unchanged and stays readable on top.
+                Paused while the room title (top bubble) is being edited
+                so the rising milestone diamonds never drift over it. */}
+            <BondingCurveBar launch={launch} paused={editingTitle} />
           </div>
         ) : (
           <button
@@ -2031,17 +2014,38 @@ function PinnedTokenDrawer({
           />
         ))}
 
-        {/* Chart overlaid on the video (DEX "Overlay Chart") — NOT a
-            card. The candles blend straight into the feed at the
-            bottom-right: the chart's own background is transparent, a
-            top-edge mask dissolves the upper candles into the video, and
-            a soft bottom scrim keeps them legible over bright frames. The
-            only solid chrome is the faint ticker tag + dismiss X. */}
+        {/* Chart overlaid on the video (DEX "Overlay Chart") — full-bleed
+            across the bottom of the feed. NOT a card: the chart's own
+            background is transparent so the candles float directly on the
+            video, backed by a Q-card-style gradient (green radial wash +
+            a bottom-heavy dark gradient, same recipe as LivePredictionCard)
+            that covers the full overlay area incl. the bottom and fades
+            into the video at the top. Only the ticker tag + dismiss X are
+            solid chrome. */}
         {chartOverlay && (
-          <div className="absolute bottom-0 right-0 z-30 w-[80%] max-w-[360px] pointer-events-none">
-            {/* Ticker tag + dismiss — floats above the blend. Only the
-                X takes pointer events so the rest stays click-through. */}
-            <div className="absolute top-0 inset-x-0 z-10 flex items-center justify-between px-2 pt-1">
+          <div className="absolute bottom-0 inset-x-0 z-30 pointer-events-none">
+            {/* Gradient backing — covers the whole overlay. Green wash
+                rising from the bottom + a dark gradient that's heaviest at
+                the bottom and dissolves to transparent at the top. */}
+            <div aria-hidden className="absolute inset-0">
+              <div
+                className="absolute inset-0"
+                style={{
+                  background:
+                    "radial-gradient(circle at 50% 100%, rgba(74,222,128,0.16), transparent 72%)",
+                }}
+              />
+              <div
+                className="absolute inset-0"
+                style={{
+                  background:
+                    "linear-gradient(to top, rgba(0,0,0,0.92) 0%, rgba(0,0,0,0.55) 45%, transparent 100%)",
+                }}
+              />
+            </div>
+            {/* Ticker tag + dismiss — only the X takes pointer events so
+                the rest stays click-through to the video. */}
+            <div className="absolute top-1 inset-x-0 z-20 flex items-center justify-between px-3">
               <span
                 className="text-[11px] font-extrabold text-white/90"
                 style={{ textShadow: "0 1px 4px rgba(0,0,0,0.9)" }}
@@ -2057,30 +2061,12 @@ function PinnedTokenDrawer({
                 <X size={12} />
               </button>
             </div>
-            {/* Blended chart — top fade mask + behind-candle scrim. */}
-            <div
-              className="relative"
-              style={{
-                WebkitMaskImage:
-                  "linear-gradient(to top, #000 0%, #000 28%, transparent 97%)",
-                maskImage:
-                  "linear-gradient(to top, #000 0%, #000 28%, transparent 97%)",
-              }}
-            >
-              <div
-                aria-hidden
-                className="absolute inset-0 z-0"
-                style={{
-                  background:
-                    "linear-gradient(to top, rgba(0,0,0,0.5) 0%, rgba(0,0,0,0.12) 45%, transparent 100%)",
-                }}
+            {/* The chart floats on top of the gradient, full width. */}
+            <div className="relative z-10">
+              <LaunchCandleChart
+                mint={(chartOverlay.data as FakeSigmaLaunch).mint}
+                height={190}
               />
-              <div className="relative z-10">
-                <LaunchCandleChart
-                  mint={(chartOverlay.data as FakeSigmaLaunch).mint}
-                  height={168}
-                />
-              </div>
             </div>
           </div>
         )}
