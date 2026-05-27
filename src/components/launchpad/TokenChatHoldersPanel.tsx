@@ -13,6 +13,7 @@
 // shared launch right rail.
 
 import { useMemo, useState } from "react";
+import { Mic, Pin as PinIcon, Send, UserPlus } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
   LiveChatBody,
@@ -27,6 +28,8 @@ import { usePinnedItems } from "./pinnedItems";
 import { useTokenQuote } from "./useTokenQuote";
 import { useShareDM } from "./useShareDM";
 import { FAKE_SIGMA_LAUNCHES, type FakeSigmaLaunch } from "./fakeLaunches";
+import type { StageInvitee } from "./ModalRightColumn";
+import type { StageRole } from "@/components/stream/MobileLiveLayout";
 
 interface TokenChatHoldersPanelProps {
   launch: FakeSigmaLaunch;
@@ -35,11 +38,17 @@ interface TokenChatHoldersPanelProps {
    *  Trading View uses "trending" (Callouts moved into its main-area
    *  data dropdown), while every other surface keeps "calls". */
   secondTab?: "calls" | "trending";
+  /** Host action — when set, each Live Chat author's ⋯ menu gains
+   *  "Invite to speak" / "Invite to co-host" (skipped on the current
+   *  user's own messages). This is the ONLY place audience members are
+   *  invited up — stage-chat members are already on stage. */
+  onInviteToStage?: (invitee: StageInvitee, role: StageRole) => void;
 }
 
 export function TokenChatHoldersPanel({
   launch,
   secondTab = "calls",
+  onInviteToStage,
 }: TokenChatHoldersPanelProps) {
   const [mode, setMode] = useState<"chat" | "second">("chat");
   // Reuse the launch → prediction shape adapter so the chat body +
@@ -101,28 +110,63 @@ export function TokenChatHoldersPanel({
         <LiveChatBody
           market={market}
           hideEngagement
-          renderItemMenu={(msg) => (
-            <ItemActionsMenu
-              label={`@${msg.username}`}
-              onPin={() =>
-                pin({
-                  id: `comment:${msg.id}`,
-                  kind: "comment",
-                  label: `@${msg.username}`,
-                  sublabel: msg.text,
-                  data: msg,
-                })
-              }
-              onSendDM={() =>
-                shareViaDM({
-                  title: `@${msg.username}`,
-                  subtitle: "Live chat message",
-                  avatarUrl: pravatarFor(msg.username, 80),
-                  message: `From $${launch.ticker} live chat — @${msg.username}: “${msg.text}”`,
-                })
-              }
-            />
-          )}
+          renderItemMenu={(msg) => {
+            // Host-only invite actions — appended to the row's existing
+            // Pin / Send-via-DM pair. Skipped on the current user's own
+            // ("you") messages. This Live Chat row menu is the only place
+            // audience members get invited up to the stage.
+            const canInvite = !!onInviteToStage && msg.kind !== "you";
+            const invitee: StageInvitee = {
+              userId: `livechat:${msg.username}`,
+              username: msg.username,
+              displayName: msg.username,
+              avatarUrl: msg.avatarUrl ?? pravatarFor(msg.username, 80),
+            };
+            return (
+              <ItemActionsMenu
+                label={`@${msg.username}`}
+                actions={[
+                  {
+                    label: "Pin",
+                    icon: PinIcon,
+                    onClick: () =>
+                      pin({
+                        id: `comment:${msg.id}`,
+                        kind: "comment",
+                        label: `@${msg.username}`,
+                        sublabel: msg.text,
+                        data: msg,
+                      }),
+                  },
+                  {
+                    label: "Send via DM",
+                    icon: Send,
+                    onClick: () =>
+                      shareViaDM({
+                        title: `@${msg.username}`,
+                        subtitle: "Live chat message",
+                        avatarUrl: pravatarFor(msg.username, 80),
+                        message: `From $${launch.ticker} live chat — @${msg.username}: “${msg.text}”`,
+                      }),
+                  },
+                  ...(canInvite
+                    ? [
+                        {
+                          label: "Invite to speak",
+                          icon: Mic,
+                          onClick: () => onInviteToStage!(invitee, "speaker"),
+                        },
+                        {
+                          label: "Invite to co-host",
+                          icon: UserPlus,
+                          onClick: () => onInviteToStage!(invitee, "cohost"),
+                        },
+                      ]
+                    : []),
+                ]}
+              />
+            );
+          }}
         />
       ) : (
         <div className="flex-1 min-h-0">

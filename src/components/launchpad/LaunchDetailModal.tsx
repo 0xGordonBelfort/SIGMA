@@ -36,6 +36,7 @@ import {
   useState,
   lazy,
   Suspense,
+  type CSSProperties,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
@@ -70,6 +71,9 @@ import {
   PresalePanel,
   ClipRecordingIndicator,
   CLIP_RECORDING_STUB_URL,
+  RequestsPanel,
+  type SpeakRequest,
+  type StageRole,
 } from "@/components/stream/MobileLiveLayout";
 import { MaxStageChatDrawer } from "@/components/max/MaxStageChatDrawer";
 import { MaxOrb } from "@/components/max/MaxOrb";
@@ -125,6 +129,16 @@ const DIAMOND_TRAVEL_MS = 850;
 const HEARTS_PER_DIAMOND_MILESTONE = 25;
 const DIAMONDS_PER_HEART_MILESTONE = 2;
 
+// On-screen heart density control (TikTok-style). EVERY tap still counts
+// toward the counter + the 25-heart diamond reward (see tapHeart); these
+// only govern what's actually RENDERED so a spam-tapper can't bury the
+// video. A hard ceiling caps concurrent hearts, and a min spawn interval
+// smooths the stream so they don't clump. Taps that don't spawn a heart
+// "merge" into the next one's size, so fast tapping still feels punchy.
+const MAX_VISIBLE_HEARTS = 32; // hard ceiling on hearts on screen at once
+const MIN_HEART_SPAWN_INTERVAL_MS = 45; // ≈22 rendered hearts/sec max
+const MAX_HEART_MERGE = 12; // cap accrued merges so a heart can't balloon
+
 // The "❤️" the emoji picker uses to send a heart — kept as a named
 // const so the picker list + the tap interceptor can't drift apart.
 const HEART_EMOJI = "❤️";
@@ -138,6 +152,56 @@ const MODAL_REACTION_EMOJIS: readonly string[] = (() => {
   list.splice(cryingIdx >= 0 ? cryingIdx + 1 : list.length, 0, HEART_EMOJI);
   return list;
 })();
+
+// Mock audience members used to seed the "request to join video" flow
+// in the Trading / Full Video views. Since the modal renders as the
+// host (the creator), these stand in for viewers tapping "Request to
+// Join Video" so the host can exercise Accept / Decline + the role
+// picker without a second client. Avatars are stable unsplash faces,
+// matching the mockHost avatar style used elsewhere in fakeLaunches.
+const MOCK_VIEWERS: {
+  userId: string;
+  username: string;
+  displayName: string;
+  avatarUrl: string;
+}[] = [
+  {
+    userId: "mock-viewer-nova",
+    username: "novachain",
+    displayName: "Nova",
+    avatarUrl:
+      "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=200&h=200&fit=crop&crop=faces&auto=format&q=80",
+  },
+  {
+    userId: "mock-viewer-degenduck",
+    username: "degenduck",
+    displayName: "Degen Duck",
+    avatarUrl:
+      "https://images.unsplash.com/photo-1438761681033-6461ffad8d80?w=200&h=200&fit=crop&crop=faces&auto=format&q=80",
+  },
+  {
+    userId: "mock-viewer-pixel",
+    username: "pixelpriest",
+    displayName: "Pixel",
+    avatarUrl:
+      "https://images.unsplash.com/photo-1463453091185-61582044d556?w=200&h=200&fit=crop&crop=faces&auto=format&q=80",
+  },
+];
+
+// Two pending requests, seeded per-launch so the host always has
+// something to Accept / Decline at the top of the Max AI Stage Chat
+// (and in the title-bar Requests panel).
+function seedJoinRequests(mint: string): SpeakRequest[] {
+  const now = Date.now();
+  return MOCK_VIEWERS.slice(0, 2).map((v, i) => ({
+    userId: v.userId,
+    username: v.username,
+    displayName: v.displayName,
+    avatarUrl: v.avatarUrl,
+    kind: "video" as const,
+    requestedAt: now - (i + 1) * 45_000,
+  }));
+}
 
 interface LaunchDetailModalProps {
   open: boolean;
@@ -278,6 +342,12 @@ export function LaunchDetailModal({
   // creator's +2 that streams to the counter.
   const [floatingRewards, setFloatingRewards] = useState<FloatingReward[]>([]);
   const fxIdRef = useRef(0);
+  // Heart density-control bookkeeping (see MAX_VISIBLE_HEARTS et al.):
+  // how many hearts are on screen right now, when the last one spawned,
+  // and how many taps have been dropped from the render awaiting a merge.
+  const flyingHeartCountRef = useRef(0);
+  const lastHeartSpawnAtRef = useRef(0);
+  const pendingHeartMergeRef = useRef(0);
   // Re-seed when the modal swaps to a different launch.
   const launchMint = launch?.mint ?? "";
   useEffect(() => {
@@ -286,6 +356,9 @@ export function LaunchDetailModal({
     heartsRef.current = h;
     setDiamonds(seedDiamonds(launchMint));
     setFlyingHearts([]);
+    flyingHeartCountRef.current = 0;
+    pendingHeartMergeRef.current = 0;
+    lastHeartSpawnAtRef.current = 0;
     setFlyingDiamonds([]);
     setFloatingRewards([]);
   }, [launchMint]);
@@ -295,6 +368,80 @@ export function LaunchDetailModal({
     displayName?: string | null;
     avatarUrl?: string | null;
   } | null>(null);
+
+  // ── Request-to-Join-Video flow (Trading / Full Video views) ──────
+  // Pending audience requests (seeded per-launch with mock viewers so
+  // the host can exercise Accept/Decline) + the guests already promoted
+  // onto the stage (drives the dynamic video split). The Requests modal
+  // is opened from the title-bar 3-dot menu.
+  const [joinRequests, setJoinRequests] = useState<SpeakRequest[]>(() =>
+    seedJoinRequests(launch?.mint ?? "")
+  );
+  const [stageGuests, setStageGuests] = useState<StageGuest[]>([]);
+  const [requestsModalOpen, setRequestsModalOpen] = useState(false);
+
+  // Promote a requester / invitee onto the stage, capped at 3 guests
+  // (host + 3 = the 4-tile max). Drops them from the pending list and
+  // skips anyone already on stage.
+  const promoteToStage = useCallback(
+    (
+      person: {
+        userId: string;
+        username: string;
+        displayName: string | null;
+        avatarUrl: string | null;
+      },
+      role: StageRole
+    ) => {
+      setJoinRequests((reqs) => reqs.filter((r) => r.userId !== person.userId));
+      setStageGuests((guests) => {
+        if (guests.some((g) => g.userId === person.userId)) {
+          // Already on stage — just update their role.
+          return guests.map((g) =>
+            g.userId === person.userId ? { ...g, role } : g
+          );
+        }
+        if (guests.length >= 3) return guests;
+        return [
+          ...guests,
+          {
+            userId: person.userId,
+            username: person.username,
+            displayName: person.displayName,
+            avatarUrl: person.avatarUrl,
+            role,
+          },
+        ];
+      });
+    },
+    []
+  );
+  const acceptJoinRequest = useCallback(
+    (userId: string, role: StageRole) => {
+      const req = joinRequests.find((r) => r.userId === userId);
+      if (!req) return;
+      promoteToStage(
+        {
+          userId: req.userId,
+          username: req.username,
+          displayName: req.displayName,
+          avatarUrl: req.avatarUrl,
+        },
+        role
+      );
+    },
+    [joinRequests, promoteToStage]
+  );
+  const declineJoinRequest = useCallback((userId: string) => {
+    setJoinRequests((reqs) => reqs.filter((r) => r.userId !== userId));
+  }, []);
+  // Re-seed the join-request flow + clear the stage when the modal
+  // swaps to a different token.
+  useEffect(() => {
+    setJoinRequests(seedJoinRequests(launchMint));
+    setStageGuests([]);
+    setRequestsModalOpen(false);
+  }, [launchMint]);
   // Pinned items — the modal's top pinned area. Typed via the
   // PinnedItem union so any panel can pin any content kind.
   const [pinnedItems, setPinnedItems] = useState<PinnedItem[]>([]);
@@ -302,11 +449,15 @@ export function LaunchDetailModal({
     if (!open) {
       setChatOpen(false);
       setLiveRequestPending(false);
+      setRequestsModalOpen(false);
       setPresaleOpen(false);
       setClipPhase("idle");
       setRecordedVideoUrl(null);
       setFloatingEmojis([]);
       setFlyingHearts([]);
+      flyingHeartCountRef.current = 0;
+      pendingHeartMergeRef.current = 0;
+      lastHeartSpawnAtRef.current = 0;
       setFlyingDiamonds([]);
       setFloatingRewards([]);
       setPinnedItems([]);
@@ -533,25 +684,58 @@ export function LaunchDetailModal({
         f && hc
           ? { x: hc.left + hc.width / 2 - f.left, y: hc.top + hc.height / 2 - f.top }
           : { x, y: Math.max(8, y - 140) };
-      const id = ++fxIdRef.current;
-      const duration = 900 + Math.round(Math.random() * 220);
-      setFlyingHearts((prev) => [
-        ...prev,
-        {
-          id,
-          x,
-          y,
-          dx: target.x - x,
-          dy: target.y - y,
-          size: 22 + Math.round(Math.random() * 12),
-          delay: 0,
-          duration,
-        },
-      ]);
-      window.setTimeout(
-        () => setFlyingHearts((prev) => prev.filter((h) => h.id !== id)),
-        duration + 220
-      );
+
+      // ── Visual spawn (density-controlled) ──────────────────────────
+      // Render a heart only while we're UNDER the on-screen cap AND the
+      // min spawn interval has elapsed. Otherwise this tap is dropped from
+      // the render — but it still counts toward the counter + reward below
+      // (one tap, one heart, always). Dropped taps accrue a "merge" so the
+      // next rendered heart comes out bigger, keeping spam punchy without
+      // flooding the video.
+      const now = performance.now();
+      const underCap = flyingHeartCountRef.current < MAX_VISIBLE_HEARTS;
+      const rateOk =
+        now - lastHeartSpawnAtRef.current >= MIN_HEART_SPAWN_INTERVAL_MS;
+      if (underCap && rateOk) {
+        const merged = pendingHeartMergeRef.current;
+        pendingHeartMergeRef.current = 0;
+        lastHeartSpawnAtRef.current = now;
+        flyingHeartCountRef.current += 1;
+        const id = ++fxIdRef.current;
+        const duration = 900 + Math.round(Math.random() * 220);
+        // Base 22–34px, plus up to +12.5px when several taps merged into
+        // this one — a fast tapper sees fewer, bolder hearts.
+        const size =
+          22 + Math.round(Math.random() * 12) + Math.min(merged, 5) * 2.5;
+        setFlyingHearts((prev) => [
+          ...prev,
+          {
+            id,
+            x,
+            y,
+            dx: target.x - x,
+            dy: target.y - y,
+            size,
+            delay: 0,
+            duration,
+          },
+        ]);
+        window.setTimeout(() => {
+          flyingHeartCountRef.current = Math.max(
+            0,
+            flyingHeartCountRef.current - 1
+          );
+          setFlyingHearts((prev) => prev.filter((h) => h.id !== id));
+        }, duration + 220);
+      } else {
+        // Tap not rendered — fold it into the next visible heart's size.
+        pendingHeartMergeRef.current = Math.min(
+          pendingHeartMergeRef.current + 1,
+          MAX_HEART_MERGE
+        );
+      }
+
+      // ── Counter + rewards (ALWAYS — every tap, regardless of render) ─
       // Roll the counter in real time — one tap, one heart.
       const next = heartsRef.current + 1;
       heartsRef.current = next;
@@ -785,7 +969,13 @@ export function LaunchDetailModal({
             {/* Pinned-token drawer wraps the video: its header bar is
                 a distinct row above the feed, and opening it floats
                 the pinned card over the top of the video. */}
-            <PinnedTokenDrawer launch={launch} fill onActivateItem={activateItem}>
+            <PinnedTokenDrawer
+              launch={launch}
+              fill
+              onActivateItem={activateItem}
+              pendingRequestsCount={joinRequests.length}
+              onOpenRequests={() => setRequestsModalOpen(true)}
+            >
               <LiveVideoPreview
                 imageUrl={launch.imageUrl}
                 ticker={launch.ticker}
@@ -794,6 +984,7 @@ export function LaunchDetailModal({
                 liveMode={launch.liveMode ?? "video"}
                 onTap={tapHeart}
                 fill
+                guests={stageGuests}
               />
             </PinnedTokenDrawer>
           </div>
@@ -838,6 +1029,8 @@ export function LaunchDetailModal({
                   headerTitle={launch.name}
                   onMilestoneAward={awardDiamonds}
                   onActivateItem={activateItem}
+                  pendingRequestsCount={joinRequests.length}
+                  onOpenRequests={() => setRequestsModalOpen(true)}
                 >
                   <LiveVideoPreview
                     imageUrl={launch.imageUrl}
@@ -849,6 +1042,7 @@ export function LaunchDetailModal({
                     // video-style frame, so an audio label is misleading.
                     liveMode="video"
                     onTap={tapHeart}
+                    guests={stageGuests}
                   />
                 </PinnedTokenDrawer>
               </div>
@@ -1052,12 +1246,35 @@ export function LaunchDetailModal({
             {currentUser && (
               <MaxStageChatDrawer
                 open={chatOpen}
-                onClose={() => setChatOpen(false)}
+                // Closing the drawer snaps the right-column swap back to the
+                // stream's main token (swapToken = null). A DEX "Trade"
+                // selection only lives for as long as the DEX drawer is open;
+                // exiting it without toggling the token off would otherwise
+                // strand the swap on the DEX token while the video/chart show
+                // the main one. (Only swapToken is reset here — not
+                // drawerView — so the DEX list doesn't flash to the chat tab
+                // behind the close animation.)
+                onClose={() => {
+                  setChatOpen(false);
+                  setSwapToken(null);
+                }}
                 streamId={launch.activeStreamId ?? `sigma-live-${launch.mint}`}
                 currentUser={currentUser}
                 // Render the signed-in user's own messages with their avatar
                 // (carried on currentUser.avatarUrl) + a mock gold check + Δ.
                 selfBadge
+                // Host-side request-to-join flow: the next pending request
+                // shows as a compact bubble at the top of the chat (Accept
+                // → Speaker / Co-host, or Decline). Forced host mode (like
+                // the title-bar menu + Host Info panel in this view) so the
+                // request affordances render in the preview regardless of
+                // the wallet-level creator check. (Inviting audience members
+                // to the stage happens from the Live Chat, not here — stage-
+                // chat members are already speakers / co-hosts.)
+                isHost
+                joinRequests={joinRequests}
+                onAcceptRequest={acceptJoinRequest}
+                onDeclineRequest={declineJoinRequest}
                 // Controlled view so a bubble click can open the DEX tab.
                 view={drawerView}
                 onViewChange={setDrawerView}
@@ -1177,6 +1394,24 @@ export function LaunchDetailModal({
             onClose={() => setAnswerThread(null)}
           />
         )}
+
+        {/* Requests management modal — opened from the title-bar 3-dot
+            menu's "Requests" item (forced host mode in this preview, same
+            as the title menu that opens it). The same RequestsPanel the
+            live rooms use, with the role picker on (Accept → Speaker /
+            Co-host). Scoped to the modal frame via its fixed layer. */}
+        {requestsModalOpen && (
+          <RequestsPanel
+            requests={joinRequests}
+            viewMode={launch.liveMode === "audio" ? "AUDIO" : "STAGE"}
+            withRolePicker
+            onAccept={(userId, role) =>
+              acceptJoinRequest(userId, role ?? "speaker")
+            }
+            onDecline={declineJoinRequest}
+            onClose={() => setRequestsModalOpen(false)}
+          />
+        )}
       </div>
 
       {/* Right column — chat / chart / swap stack with content
@@ -1187,6 +1422,11 @@ export function LaunchDetailModal({
         viewMode={viewMode}
         swapLaunch={swapToken ?? launch}
         swapHighlight={swapToken != null}
+        // Host invites audience members up to the stage from the LIVE
+        // chat (forced-host preview, like the other host affordances in
+        // this view). Stage-chat members are already speakers/co-hosts,
+        // so the invite lives here, not in the stage chat.
+        onInviteToStage={promoteToStage}
       />
       </div>
       </OverlayItemsProvider>
@@ -1886,13 +2126,155 @@ function formatCompact(n: number): string {
   return n.toFixed(0);
 }
 
+/** A guest promoted onto the video stage from the audience — either
+ *  a "speaker" or a higher-trust "cohost". Drives the dynamic split
+ *  tiles + the role chip shown on each. */
+export interface StageGuest {
+  userId: string;
+  username: string;
+  displayName: string | null;
+  avatarUrl: string | null;
+  role: StageRole;
+}
+
+/** Small uppercase role tag rendered on a guest tile's handle pill.
+ *  Co-host = green outline, Speaker = neutral. (The host's "Host"
+ *  label is plain text beside the handle bubble, not a chip.) */
+function StageRoleChip({ role }: { role: StageRole }) {
+  const label = role === "cohost" ? "Co-host" : "Speaker";
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center justify-center h-[15px] px-1.5 rounded-[4px] text-[8px] font-black uppercase tracking-wider leading-none shrink-0",
+        role === "cohost"
+          ? "bg-green-500/20 text-green-300 border border-green-400/50"
+          : "bg-white/15 text-white/85 border border-white/20"
+      )}
+      style={
+        role === "cohost"
+          ? { boxShadow: "0 0 6px rgba(74,222,128,0.4)" }
+          : undefined
+      }
+      title={label}
+    >
+      {label}
+    </span>
+  );
+}
+
+/** Host tile — the token graphic as the "feed" with the creator's
+ *  handle + Host badge anchored bottom-left. Always the top-left tile
+ *  in the split. */
+function StageHostTile({
+  imageUrl,
+  creator,
+  showHandle,
+}: {
+  imageUrl: string | null;
+  creator: string;
+  showHandle: boolean;
+}) {
+  return (
+    <div className="absolute inset-0 overflow-hidden">
+      {imageUrl ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={imageUrl}
+          alt=""
+          aria-hidden
+          className="absolute inset-0 w-full h-full object-cover"
+        />
+      ) : (
+        <div className="absolute inset-0 bg-gradient-to-br from-ink-900 to-ink-950" />
+      )}
+      {/* Bottom scrim — anchors the handle. */}
+      <div
+        aria-hidden
+        className="absolute inset-x-0 bottom-0 h-16 pointer-events-none"
+        style={{
+          background:
+            "linear-gradient(0deg, rgba(0,0,0,0.75) 0%, rgba(0,0,0,0) 100%)",
+        }}
+      />
+      {showHandle && (
+        <div className="absolute bottom-2 left-2.5 z-30 flex items-center gap-2 max-w-[calc(100%-1rem)]">
+          {/* Handle bubble — @username + affiliation badges ONLY. */}
+          <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-black/65 border border-white/10 backdrop-blur text-white text-[12px] font-bold min-w-0">
+            <span className="truncate">@{creator}</span>
+            {/* MOCK creator badges — gold verified check + Sigma Δ badge.
+                Hardcoded to @bonkdao for now just to preview the look in
+                the handle bubble; wire to real creator badge data later. */}
+            {creator === "bonkdao" && (
+              <>
+                <VerifiedCheck size={16} title="Verified creator" />
+                <span
+                  className="inline-flex items-center justify-center h-[13px] min-w-[13px] px-[2px] rounded-[3px] text-[9px] font-black leading-none text-black"
+                  style={{
+                    background: "linear-gradient(135deg, #86efac, #22c55e)",
+                    boxShadow: "0 0 6px rgba(74,222,128,0.5)",
+                  }}
+                  title="Sigma Δ creator"
+                  aria-label="Sigma creator badge"
+                >
+                  Δ
+                </span>
+              </>
+            )}
+          </span>
+          {/* "Host" — clean text to the RIGHT of the bubble (never inside
+              it), lower-opacity white so it reads as secondary to the
+              handle. Same eyeline via the row's items-center. */}
+          <span className="shrink-0 text-[12px] font-semibold text-white/65 leading-none">
+            Host
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Guest tile — a promoted speaker / co-host's PFP fills the tile,
+ *  with their handle + role chip bottom-left. */
+function StageGuestTile({ guest }: { guest: StageGuest }) {
+  const name = guest.username || guest.displayName || "guest";
+  return (
+    <div className="absolute inset-0 overflow-hidden bg-ink-900">
+      {guest.avatarUrl ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={guest.avatarUrl}
+          alt={name}
+          className="absolute inset-0 w-full h-full object-cover"
+        />
+      ) : (
+        <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-br from-ink-800 to-ink-950 text-2xl font-black text-white/70">
+          {name.slice(0, 1).toUpperCase()}
+        </div>
+      )}
+      <div
+        aria-hidden
+        className="absolute inset-x-0 bottom-0 h-14 pointer-events-none"
+        style={{
+          background:
+            "linear-gradient(0deg, rgba(0,0,0,0.75) 0%, rgba(0,0,0,0) 100%)",
+        }}
+      />
+      <span className="absolute bottom-2 left-2 z-30 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-black/65 border border-white/10 backdrop-blur text-white text-[11px] font-bold max-w-[calc(100%-0.75rem)]">
+        <span className="truncate">@{name}</span>
+        <StageRoleChip role={guest.role} />
+      </span>
+    </div>
+  );
+}
+
 /** Live video preview for the top of the modal when the token
  *  has an active Sigma space. Renders the imageUrl as a 16:10
  *  full-width frame with a top scrim, a pulsing rose LIVE badge
  *  in the top-left, a synthetic viewer-count chip in the top-
  *  right, and the creator handle anchored at the bottom-left so
  *  viewers know who they're watching. When no imageUrl is set,
- *  falls back to a dark gradient placeholder. */
+ *  falls back to a dark gradient placeholder. With on-stage guests
+ *  it splits into a dynamic 1–4 tile grid. */
 function LiveVideoPreview({
   imageUrl,
   ticker,
@@ -1901,6 +2283,7 @@ function LiveVideoPreview({
   isLive = true,
   liveMode = "video",
   onTap,
+  guests = [],
 }: {
   imageUrl: string | null;
   ticker: string;
@@ -1922,11 +2305,29 @@ function LiveVideoPreview({
    *  Headphones + "LIVE VOICE" pill since no video feed
    *  exists in audio-only sessions. */
   liveMode?: "video" | "audio";
+  /** On-stage guests promoted from the audience (speakers / co-hosts).
+   *  Drives the dynamic split: the host always takes the top-left tile,
+   *  guests fill the rest. Capped so host + guests ≤ 4 tiles. */
+  guests?: StageGuest[];
 }) {
   // Deterministic mock viewer count derived from the ticker so
   // the chip reads as a stable number per token rather than
   // jumping each render. Range ~120–4.2K, clustered low.
   const viewers = mockViewerCount(ticker);
+
+  // Dynamic split — host is tile 0, guests fill the rest (cap 4 total).
+  //   1 → full bleed   ·   2 → host left / guest right
+  //   3 → host left (full height) + 2 guests stacked right
+  //   4 → 2×2 grid
+  const stageGuests = guests.slice(0, 3);
+  const total = 1 + stageGuests.length;
+  const gridStyle: CSSProperties | undefined =
+    total === 1
+      ? undefined
+      : total === 2
+        ? { gridTemplateColumns: "1fr 1fr" }
+        : { gridTemplateColumns: "1fr 1fr", gridTemplateRows: "1fr 1fr" };
+
   return (
     <div
       className={cn(
@@ -1940,34 +2341,50 @@ function LiveVideoPreview({
         className="relative w-full"
         style={fill ? { height: "100%" } : { aspectRatio: "16 / 10" }}
       >
-        {imageUrl ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
-            src={imageUrl}
-            alt=""
-            aria-hidden
-            className="absolute inset-0 w-full h-full object-cover"
+        {/* Participant tiles. Single host = full bleed; with guests it
+            becomes a CSS-grid split (2px gutter). The host tile carries
+            the token graphic + Host handle; each guest tile shows their
+            PFP + role chip. */}
+        {total === 1 ? (
+          <StageHostTile
+            imageUrl={imageUrl}
+            creator={creator}
+            showHandle={isLive}
           />
         ) : (
-          <div className="absolute inset-0 bg-gradient-to-br from-ink-900 to-ink-950" />
+          <div className="absolute inset-0 grid gap-0.5" style={gridStyle}>
+            <div
+              className="relative overflow-hidden"
+              // 3-tile: host owns the full LEFT column (both rows); the
+              // two guests stack in the right column via auto-placement.
+              style={
+                total === 3
+                  ? { gridColumn: "1", gridRow: "1 / span 2" }
+                  : undefined
+              }
+            >
+              <StageHostTile
+                imageUrl={imageUrl}
+                creator={creator}
+                showHandle={isLive}
+              />
+            </div>
+            {stageGuests.map((g) => (
+              <div key={g.userId} className="relative overflow-hidden">
+                <StageGuestTile guest={g} />
+              </div>
+            ))}
+          </div>
         )}
 
-        {/* Top scrim — anchors the LIVE badge + viewer chip */}
+        {/* Top scrim — anchors the LIVE badge + viewer chip (sits over
+            the host tile, which is always top-left). */}
         <div
           aria-hidden
-          className="absolute inset-x-0 top-0 h-16 pointer-events-none"
+          className="absolute inset-x-0 top-0 h-16 pointer-events-none z-10"
           style={{
             background:
               "linear-gradient(180deg, rgba(0,0,0,0.65) 0%, rgba(0,0,0,0) 100%)",
-          }}
-        />
-        {/* Bottom scrim — anchors the creator handle */}
-        <div
-          aria-hidden
-          className="absolute inset-x-0 bottom-0 h-16 pointer-events-none"
-          style={{
-            background:
-              "linear-gradient(0deg, rgba(0,0,0,0.75) 0%, rgba(0,0,0,0) 100%)",
           }}
         />
 
@@ -1978,7 +2395,7 @@ function LiveVideoPreview({
             with no badges — see the conditional gate. */}
         {isLive && liveMode === "video" && (
           <span
-            className="absolute top-2.5 left-2.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-ink-600 text-white text-[11px] font-extrabold tracking-wider shrink-0"
+            className="absolute top-2.5 left-2.5 z-20 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-ink-600 text-white text-[11px] font-extrabold tracking-wider shrink-0"
             style={{
               boxShadow:
                 "0 0 8px rgba(74, 222, 128, 0.6), 0 0 14px rgba(74, 222, 128, 0.35)",
@@ -1996,7 +2413,7 @@ function LiveVideoPreview({
         )}
         {isLive && liveMode === "audio" && (
           <span
-            className="absolute top-2.5 left-2.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-ink-600 text-white text-[11px] font-extrabold tracking-wider shrink-0"
+            className="absolute top-2.5 left-2.5 z-20 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-ink-600 text-white text-[11px] font-extrabold tracking-wider shrink-0"
             style={{
               boxShadow:
                 "0 0 8px rgba(74, 222, 128, 0.6), 0 0 14px rgba(74, 222, 128, 0.35)",
@@ -2019,44 +2436,11 @@ function LiveVideoPreview({
             count is meaningless against a static placeholder graphic. */}
         {isLive && (
           <span
-            className="absolute top-2.5 right-2.5 inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-black/65 border border-white/10 text-white text-[11px] font-extrabold tabular-nums backdrop-blur"
+            className="absolute top-2.5 right-2.5 z-20 inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-black/65 border border-white/10 text-white text-[11px] font-extrabold tabular-nums backdrop-blur"
             title={`${viewers.toLocaleString()} watching`}
           >
             <Eye size={11} />
             {formatCompact(viewers)}
-          </span>
-        )}
-
-        {/* Creator handle — bottom-left, reads as "who's
-            broadcasting right now". Only shown while live so the
-            static graphic (non-live) doesn't imply a broadcast. */}
-        {isLive && (
-          // z-50 keeps the handle on the very top layer — above the chart
-          // overlay (z-10) and any pinned/overlay bubbles (z-20) that float
-          // over the video. None of the wrappers between here and the modal
-          // frame create a stacking context, so this z-index competes
-          // directly with those overlays.
-          <span className="absolute bottom-2 left-2.5 z-50 inline-flex items-center gap-1 px-2 py-1 rounded-md bg-black/65 border border-white/10 backdrop-blur text-white text-[12px] font-bold">
-            @{creator}
-            {/* MOCK creator badges — gold verified check + Sigma Δ badge.
-                Hardcoded to @bonkdao for now just to preview the look in
-                the handle bubble; wire to real creator badge data later. */}
-            {creator === "bonkdao" && (
-              <>
-                <VerifiedCheck size={16} title="Verified creator" />
-                <span
-                  className="inline-flex items-center justify-center h-[13px] min-w-[13px] px-[2px] rounded-[3px] text-[9px] font-black leading-none text-black"
-                  style={{
-                    background: "linear-gradient(135deg, #86efac, #22c55e)",
-                    boxShadow: "0 0 6px rgba(74,222,128,0.5)",
-                  }}
-                  title="Sigma Δ creator"
-                  aria-label="Sigma creator badge"
-                >
-                  Δ
-                </span>
-              </>
-            )}
           </span>
         )}
       </div>
@@ -2097,6 +2481,8 @@ function PinnedTokenDrawer({
   headerTitle,
   onMilestoneAward,
   onActivateItem,
+  pendingRequestsCount,
+  onOpenRequests,
   children,
 }: {
   launch: FakeSigmaLaunch;
@@ -2119,6 +2505,11 @@ function PinnedTokenDrawer({
    *  token → open the DEX + switch the swap; Max AI answer → open its
    *  threaded modal. Supplied by the modal which owns that state. */
   onActivateItem?: (item: PinnedItem) => void;
+  /** Pending join-request count — badges the title-menu "Requests"
+   *  item. */
+  pendingRequestsCount?: number;
+  /** Opens the parent's Requests management modal from the title menu. */
+  onOpenRequests?: () => void;
   children: ReactNode;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -2232,7 +2623,8 @@ function PinnedTokenDrawer({
                 toggleReadAloud={() => setReadAloudEnabled((v) => !v)}
                 coPilotEnabled={coPilotEnabled}
                 onToggleCoPilot={(next) => setCoPilotEnabled(next)}
-                onOpenRequests={() => {}}
+                pendingRequestsCount={pendingRequestsCount}
+                onOpenRequests={onOpenRequests}
                 onEditTitle={() => {
                   setTitleDraft(displayTitle ?? "");
                   setEditingTitle(true);

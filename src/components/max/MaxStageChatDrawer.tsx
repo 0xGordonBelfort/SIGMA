@@ -112,10 +112,42 @@ export interface StageMessage {
   replyToMessageId?: string;
 }
 
+/** Seat a host can grant — a guest "speaker" or a higher-trust
+ *  "cohost". Mirrors `StageRole` in MobileLiveLayout (kept as a local
+ *  literal union so this drawer doesn't import the huge live-room
+ *  module just for a type). */
+export type StageJoinRole = "speaker" | "cohost";
+
+/** A pending audience request to join the video stage. Surfaced as a
+ *  bubble at the top of the chat (host only) with Accept / Decline.
+ *  Structurally compatible with the live-room SpeakRequest so callers
+ *  can pass that straight through. */
+export interface StageJoinRequest {
+  userId: string;
+  username: string;
+  displayName: string | null;
+  avatarUrl: string | null;
+  /** Epoch ms the request was created — drives the FIFO ordering of
+   *  the single visible bubble. */
+  requestedAt: number;
+}
+
 interface MaxStageChatDrawerProps {
   open: boolean;
   onClose: () => void;
   streamId: string;
+  /** True when the signed-in viewer hosts this room. Gates the
+   *  host-only affordances: the request bubbles at the top of the
+   *  chat and the per-message "Invite to speak / co-host" menu. */
+  isHost?: boolean;
+  /** Pending join requests, newest first. Rendered as bubbles pinned
+   *  to the top of the message list (host only). Empty / omitted hides
+   *  the section. */
+  joinRequests?: StageJoinRequest[];
+  /** Accept a pending request with the chosen seat. */
+  onAcceptRequest?: (userId: string, role: StageJoinRole) => void;
+  /** Decline (drop) a pending request. */
+  onDeclineRequest?: (userId: string) => void;
   currentUser: {
     id: string;
     username: string;
@@ -179,6 +211,10 @@ export function MaxStageChatDrawer({
   open,
   onClose,
   streamId,
+  isHost = false,
+  joinRequests,
+  onAcceptRequest,
+  onDeclineRequest,
   currentUser,
   hostAvatarLookup,
   hostBadgeLookup,
@@ -200,6 +236,15 @@ export function MaxStageChatDrawer({
   const [internalView, setInternalView] = useState<"chat" | "alt">("chat");
   const view = controlledView ?? internalView;
   const setView = onViewChange ?? setInternalView;
+  // The single pending request shown at the top of the chat. We surface
+  // the oldest still-waiting request (FIFO) so the host works through the
+  // queue in order; the rest stay in the title-bar "Requests" panel.
+  const sortedRequests = useMemo(
+    () =>
+      [...(joinRequests ?? [])].sort((a, b) => a.requestedAt - b.requestedAt),
+    [joinRequests]
+  );
+  const nextJoinRequest = sortedRequests[0] ?? null;
   const [mounted, setMounted] = useState(false);
   // Voice toggle — when ON, Max's text replies are also spoken
   // aloud via the ElevenLabs `speakText` pipeline. Persisted to
@@ -1406,6 +1451,26 @@ export function MaxStageChatDrawer({
             members would push the indicator into the middle of
             the scroll. Tail placement matches every chat app the
             user already knows. */}
+        {/* Pending join request — ONE at a time, pinned ABOVE the
+            scrolling message list (host only) so it stays put while the
+            chat scrolls. Compact single-row bubble: PFP + name + "wants to
+            join video" + Accept (→ Speaker / Co-host) / Decline. Keyed on
+            the requester id so accepting/declining the current one remounts
+            the bubble → the next pending request slides in left-to-right.
+            The full queue lives in the title-bar 3-dot "Requests" panel. */}
+        {isHost && nextJoinRequest && (
+          <div className="shrink-0 px-3 pt-3">
+            <JoinRequestBubble
+              key={nextJoinRequest.userId}
+              request={nextJoinRequest}
+              pendingCount={joinRequests!.length}
+              onAccept={(role) =>
+                onAcceptRequest?.(nextJoinRequest.userId, role)
+              }
+              onDecline={() => onDeclineRequest?.(nextJoinRequest.userId)}
+            />
+          </div>
+        )}
         <div
           ref={scrollRef}
           className="flex-1 min-h-0 overflow-y-auto px-3 pt-4 pb-2 space-y-3"
@@ -1885,6 +1950,108 @@ function MessageRow({
           }
         >
           {message.body}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ── Join-request bubble ───────────────────────────────────────
+ * Host-only, compact single-row card pinned at the top of the stage
+ * chat for the next pending "request to join video". Matches the
+ * old live/audio-space request banner: PFP + name + "wants to join
+ * video" on the left, action buttons on the right. Tapping Accept
+ * flips the two buttons in place to a Speaker / Co-host choice;
+ * Decline drops the request. Only one shows at a time — the parent
+ * keys this on the requester id so the next request slides in. */
+function JoinRequestBubble({
+  request,
+  pendingCount,
+  onAccept,
+  onDecline,
+}: {
+  request: StageJoinRequest;
+  /** Total pending requests — drives the "+N more" hint. */
+  pendingCount: number;
+  onAccept: (role: StageJoinRole) => void;
+  onDecline: () => void;
+}) {
+  const [picking, setPicking] = useState(false);
+  const name = request.displayName?.trim() || request.username || "Someone";
+  const extra = Math.max(0, pendingCount - 1);
+  return (
+    <div
+      className="animate-request-bubble-in rounded-2xl border-2 border-white/25 bg-ink-950/95 backdrop-blur-md px-3 py-2"
+      style={{
+        boxShadow:
+          "0 12px 28px rgba(0, 0, 0, 0.55), inset 0 0 0 1px rgba(255, 255, 255, 0.05)",
+      }}
+      role="alert"
+    >
+      <div className="flex items-center gap-2.5">
+        <Avatar
+          src={request.avatarUrl ?? undefined}
+          alt={name}
+          size={32}
+          className="shrink-0 ring-1 ring-white/20"
+        />
+        <div className="flex-1 min-w-0">
+          <div className="text-[13px] font-bold text-white truncate">
+            {name}
+          </div>
+          <div className="text-[11px] text-ink-300 truncate">
+            wants to join video
+            {extra > 0 && (
+              <span className="text-green-300/80"> · +{extra} more</span>
+            )}
+          </div>
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {picking ? (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setPicking(false);
+                  onAccept("speaker");
+                }}
+                className="h-8 px-2.5 rounded-md border border-green-400/60 bg-green-500/15 text-green-200 text-[11px] font-extrabold uppercase tracking-wider hover:bg-green-500/25 transition"
+              >
+                Speaker
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPicking(false);
+                  onAccept("cohost");
+                }}
+                className="h-8 px-2.5 rounded-md bg-green-500 hover:bg-green-400 text-black text-[11px] font-extrabold uppercase tracking-wider transition"
+              >
+                Co-host
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={onDecline}
+                className="h-8 px-2.5 rounded-md border border-ink-600 text-ink-200 text-[11px] font-bold uppercase tracking-wider hover:bg-ink-800 transition"
+              >
+                Decline
+              </button>
+              <button
+                type="button"
+                onClick={() => setPicking(true)}
+                className="h-8 px-2.5 rounded-md bg-green-500 hover:bg-green-400 text-black text-[11px] font-extrabold uppercase tracking-wider transition"
+                style={{
+                  boxShadow:
+                    "0 0 10px rgba(74, 222, 128, 0.45), 0 0 20px rgba(74, 222, 128, 0.25)",
+                }}
+              >
+                Accept
+              </button>
+            </>
+          )}
         </div>
       </div>
     </div>

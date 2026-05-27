@@ -21,7 +21,17 @@ import { cn } from "@/lib/utils";
 import { LaunchCandleChart } from "./LaunchCandleChart";
 import { SimpleSwapPanel } from "./SimpleSwapPanel";
 import { TokenChatHoldersPanel } from "./TokenChatHoldersPanel";
+import type { StageRole } from "@/components/stream/MobileLiveLayout";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
+
+/** Identity passed up when the host invites a Live Chat author onto the
+ *  stage. */
+export interface StageInvitee {
+  userId: string;
+  username: string;
+  displayName: string | null;
+  avatarUrl: string | null;
+}
 
 export type ModalRightColumnViewMode =
   | "trading"
@@ -40,6 +50,9 @@ interface ModalRightColumnProps {
   /** When true (the swap is showing a DEX-selected token), the swap
    *  renders in the brighter "active" green. */
   swapHighlight?: boolean;
+  /** Host action — invite a Live Chat author onto the stage as a
+   *  speaker or co-host. Wired into the Live Chat rows' ⋯ menu. */
+  onInviteToStage?: (invitee: StageInvitee, role: StageRole) => void;
 }
 
 // Shared chrome for the modal's default bubble family (Trading /
@@ -81,6 +94,7 @@ export function ModalRightColumn({
   viewMode,
   swapLaunch,
   swapHighlight,
+  onInviteToStage,
 }: ModalRightColumnProps) {
   // The token the swap trades — follows the DEX selection when set.
   const swapTarget = swapLaunch ?? launch;
@@ -118,7 +132,10 @@ export function ModalRightColumn({
             expanded LaunchDetailModal uses. flex-1 absorbs the
             remaining vertical space. */}
         <div className="flex-1 min-h-0 rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm overflow-hidden flex flex-col">
-          <TokenChatHoldersPanel launch={launch} />
+          <TokenChatHoldersPanel
+            launch={launch}
+            onInviteToStage={onInviteToStage}
+          />
         </div>
       </div>
     );
@@ -140,7 +157,11 @@ export function ModalRightColumn({
         {/* Second tab next to "Live Chat" is "Callouts" on every surface
             (incl. the live Trading View). Trending lives in the Trading
             View's main-area data dropdown instead. */}
-        <TokenChatHoldersPanel launch={launch} secondTab="calls" />
+        <TokenChatHoldersPanel
+          launch={launch}
+          secondTab="calls"
+          onInviteToStage={onInviteToStage}
+        />
       </ModalBubble>
       {/* Swap — bottom 40%. Follows the DEX "Trade" selection. */}
       <ModalBubble className="flex-[2] min-h-0 overflow-y-auto">

@@ -190,6 +190,18 @@ html, body {
   animation: max-message-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
 }
 
+/* Stage-chat join-request bubble — slides in left-to-right (parallax)
+   when the next pending request takes the single visible slot after the
+   host accepts/declines the previous one. Mirrors the pinned-carousel
+   "advance to the next card" motion: enter from the left edge + fade. */
+@keyframes request-bubble-in {
+  0%   { opacity: 0; transform: translateX(-24px); }
+  100% { opacity: 1; transform: translateX(0); }
+}
+.animate-request-bubble-in {
+  animation: request-bubble-in 280ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+}
+
 /* Max AI · stage-chat "composing" dot pulse. Three of these
    render side-by-side with staggered animation-delay to read as a
    wave. Compositor-friendly properties (transform: scale + opacity)

@@ -189,6 +189,12 @@ export interface SpeakRequest {
   requestedAt: number;
 }
 
+/** Stage seat granted when a host accepts a join request (or invites
+ *  a user directly): a "speaker" (guest mic/cam) or a higher-trust
+ *  "cohost". Drives the role chip shown on the video tile + the
+ *  identity badge in stage chat. */
+export type StageRole = "speaker" | "cohost";
+
 export interface MobileHost {
   userId: string;
   username: string;
@@ -3010,11 +3016,11 @@ export function ActionBar({
 
   // Listener label varies by mode:
   //   • Audio → "Request to Speak"
-  //   • Video → "Request Video"
+  //   • Video → "Request to Join Video"
   const listenerRequestLabel =
-    viewMode === "STAGE" ? "Request Video" : "Request to Speak";
+    viewMode === "STAGE" ? "Request to Join Video" : "Request to Speak";
   const listenerCancelLabel =
-    viewMode === "STAGE" ? "Cancel request" : "Cancel request to speak";
+    viewMode === "STAGE" ? "Cancel join request" : "Cancel request to speak";
   const micLabel = isHost
     ? micOn
       ? "Mute"
@@ -3092,7 +3098,7 @@ export function ActionBar({
             onClick={micOnClick}
             disabled={busy}
             aria-label={micLabel}
-            aria-pressed={isHost ? micOn : undefined}
+            aria-pressed={isHost ? micOn : myRequestPending}
             title={micLabel}
             className={cn(
               "h-9 w-9 rounded-full inline-flex items-center justify-center transition border",
@@ -3100,11 +3106,26 @@ export function ActionBar({
                 ? micOn
                   ? "bg-white text-black border-white"
                   : "bg-red-500 text-white border-red-400 shadow-[0_0_10px_rgba(239,68,68,0.5)]"
-                : "bg-ink-800 text-ink-400 border-ink-700 hover:bg-ink-700",
+                : // Listeners "request to join" — never the muted-mic
+                  // slash. A pending request lights the button green
+                  // (request is live); resting is a neutral ink chip.
+                  myRequestPending
+                  ? "bg-green-500/20 text-green-300 border-green-400/60 shadow-[0_0_10px_rgba(74,222,128,0.4)]"
+                  : "bg-ink-800 text-ink-200 border-ink-700 hover:bg-ink-700",
               busy && "opacity-40 cursor-not-allowed"
             )}
           >
-            {isHost && micOn ? <Mic size={16} /> : <MicOff size={16} />}
+            {isHost ? (
+              micOn ? (
+                <Mic size={16} />
+              ) : (
+                <MicOff size={16} />
+              )
+            ) : viewMode === "STAGE" ? (
+              <VideoIcon size={16} />
+            ) : (
+              <Mic size={16} />
+            )}
           </button>
         </span>
 
@@ -9181,26 +9202,41 @@ export function TransferHostPicker({
 // the 3-dot menu's "Requests" item. Accepts and declines fire the
 // same parent callbacks as the inline banner; the panel auto-closes
 // when the list drains to empty.
-function RequestsPanel({
+export function RequestsPanel({
   requests,
   onAccept,
   onDecline,
   onClose,
   viewMode,
+  withRolePicker = false,
 }: {
   requests: SpeakRequest[];
-  onAccept: (userId: string) => Promise<void>;
-  onDecline: (userId: string) => Promise<void>;
+  /** Accept handler. When `withRolePicker` is on, the second arg
+   *  carries the chosen seat ("speaker" / "cohost"); otherwise it's
+   *  undefined and the caller grants the seat matching the request
+   *  kind (legacy live-room behavior). */
+  onAccept: (userId: string, role?: StageRole) => void | Promise<void>;
+  onDecline: (userId: string) => void | Promise<void>;
   onClose: () => void;
   /** Active room view mode — drives the per-row "wants to speak"
    *  vs "wants to join video" copy. Same rationale as the inline
    *  banner: hosts see what would actually be granted right now. */
   viewMode?: ViewMode;
+  /** When true, tapping Accept expands the row into a "Speaker" /
+   *  "Co-host" choice (launchpad). When false (live rooms) Accept is
+   *  a single button that grants the seat matching the request. */
+  withRolePicker?: boolean;
 }) {
   // Auto-close when the parent has drained the list.
   useEffect(() => {
     if (requests.length === 0) onClose();
   }, [requests.length, onClose]);
+
+  // Which row (if any) has its Accept expanded into the Speaker /
+  // Co-host choice. Only one row picks at a time. Reset when the
+  // underlying list changes so a drained/replaced row never keeps a
+  // stale picker open.
+  const [pickerFor, setPickerFor] = useState<string | null>(null);
 
   return (
     <div
@@ -9285,20 +9321,56 @@ function RequestsPanel({
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => void onDecline(r.userId)}
-                        className="h-8 px-2.5 rounded-md border border-ink-600 text-ink-200 text-[11px] font-bold uppercase tracking-wider hover:bg-ink-800 transition"
-                      >
-                        Decline
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void onAccept(r.userId)}
-                        className="h-8 px-2.5 rounded-md bg-green-500 hover:bg-green-400 text-black text-[11px] font-extrabold uppercase tracking-wider transition"
-                      >
-                        Accept
-                      </button>
+                      {withRolePicker && pickerFor === r.userId ? (
+                        // Role choice — replaces Decline/Accept once the
+                        // host taps Accept. Picking either seat grants it
+                        // and clears the picker.
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPickerFor(null);
+                              void onAccept(r.userId, "speaker");
+                            }}
+                            className="h-8 px-2.5 rounded-md border border-green-400/60 bg-green-500/15 text-green-200 text-[11px] font-extrabold uppercase tracking-wider hover:bg-green-500/25 transition"
+                          >
+                            Speaker
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPickerFor(null);
+                              void onAccept(r.userId, "cohost");
+                            }}
+                            className="h-8 px-2.5 rounded-md bg-green-500 hover:bg-green-400 text-black text-[11px] font-extrabold uppercase tracking-wider transition"
+                          >
+                            Co-host
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void onDecline(r.userId)}
+                            className="h-8 px-2.5 rounded-md border border-ink-600 text-ink-200 text-[11px] font-bold uppercase tracking-wider hover:bg-ink-800 transition"
+                          >
+                            Decline
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (withRolePicker) {
+                                setPickerFor(r.userId);
+                              } else {
+                                void onAccept(r.userId);
+                              }
+                            }}
+                            className="h-8 px-2.5 rounded-md bg-green-500 hover:bg-green-400 text-black text-[11px] font-extrabold uppercase tracking-wider transition"
+                          >
+                            Accept
+                          </button>
+                        </>
+                      )}
                     </div>
                   </li>
                 ))}
