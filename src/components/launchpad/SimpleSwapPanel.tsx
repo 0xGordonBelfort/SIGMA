@@ -37,7 +37,9 @@ const CURRENCY_CYCLE: Record<SwapCurrency, SwapCurrency> = {
 
 // Brighter "active" green used when the swap is following a DEX
 // selection (vs the standard green-500 for the resident token).
-const ACTIVE_GREEN = "#6EE7A0";
+// Exported so the DEX detail's "Trade" CTA can light up in the SAME
+// green when it points the panel here — action + result read cohesively.
+export const ACTIVE_GREEN = "#6EE7A0";
 
 export function SimpleSwapPanel({
   launch,

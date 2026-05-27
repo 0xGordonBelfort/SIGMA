@@ -12,12 +12,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
+  ArrowRight,
   ChevronDown,
   ChevronRight,
   Circle,
   Layers,
   LineChart,
-  Maximize2,
   Pin as PinIcon,
   Search as SearchIcon,
   X,
@@ -28,6 +28,7 @@ import { TIMEFRAME_TABS } from "./LaunchMiniChart";
 import { LaunchCandleChart } from "./LaunchCandleChart";
 import { DataViewDropdown } from "./TradingDataPanel";
 import { TokenGraphic } from "./TokenGraphic";
+import { ACTIVE_GREEN } from "./SimpleSwapPanel";
 import { usePinnedItems, type PinnedItem } from "./pinnedItems";
 import { useOverlayItems } from "./overlayItems";
 import { FAKE_SIGMA_LAUNCHES, type FakeSigmaLaunch } from "./fakeLaunches";
@@ -36,10 +37,15 @@ type DexScope = "creators" | "all";
 
 export function DexTokenList({
   onFullTrade,
+  activeTradeMint,
 }: {
   /** Point the main Trading View's right-column swap at this token
-   *  (the DEX detail's "Full Trade" action). */
+   *  (the DEX detail's "Trade" action). */
   onFullTrade?: (token: FakeSigmaLaunch) => void;
+  /** Mint currently loaded in the right-column swap. The detail's
+   *  "Trade" CTA lights up in the swap's active green when it matches,
+   *  so the button + the panel it drives read as one surface. */
+  activeTradeMint?: string | null;
 }) {
   const [scope, setScope] = useState<DexScope>("creators");
   const [query, setQuery] = useState("");
@@ -76,6 +82,7 @@ export function DexTokenList({
         token={selectedToken}
         onBack={() => setSelectedMint(null)}
         onFullTrade={onFullTrade}
+        isActiveTrade={activeTradeMint === selectedToken.mint}
       />
     );
   }
@@ -204,10 +211,14 @@ function DexTokenDetail({
   token,
   onBack,
   onFullTrade,
+  isActiveTrade,
 }: {
   token: FakeSigmaLaunch;
   onBack: () => void;
   onFullTrade?: (token: FakeSigmaLaunch) => void;
+  /** True when this token is the one currently loaded in the right
+   *  panel — drives the "Trade" CTA's active-green highlight. */
+  isActiveTrade?: boolean;
 }) {
   const { pin } = usePinnedItems();
   const { overlay, setChartOverlay } = useOverlayItems();
@@ -271,13 +282,29 @@ function DexTokenDetail({
               value={tf}
               onChange={setTf}
             />
+            {/* Trade — points the right-column swap at this token. The
+                trailing arrow signals "this affects the panel to the
+                right"; once active it glows in the swap's own bright
+                green so the button + the panel read as one surface. */}
             <button
               type="button"
               onClick={() => onFullTrade?.(token)}
-              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-green-500 text-black text-[11px] font-extrabold uppercase tracking-wider hover:bg-green-400 transition"
+              aria-pressed={isActiveTrade}
+              className={cn(
+                "inline-flex items-center gap-1.5 h-8 pl-3 pr-2.5 rounded-full text-black text-[11px] font-extrabold uppercase tracking-wider transition",
+                isActiveTrade ? "" : "bg-green-500 hover:bg-green-400"
+              )}
+              style={
+                isActiveTrade
+                  ? {
+                      backgroundColor: ACTIVE_GREEN,
+                      boxShadow: `0 0 14px ${ACTIVE_GREEN}99`,
+                    }
+                  : undefined
+              }
             >
-              <Maximize2 size={13} />
               Trade
+              <ArrowRight size={14} />
             </button>
           </div>
         </div>

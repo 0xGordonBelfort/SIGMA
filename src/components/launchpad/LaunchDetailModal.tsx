@@ -394,7 +394,15 @@ export function LaunchDetailModal({
           height: "min(920px, 96vh)",
           transition: "width 220ms ease-out",
           transform: "translateZ(0)",
-          contain: "layout style paint",
+          // `layout style` (NOT `paint`): paint containment forced the
+          // bottom-sheet drawer (Stage Chat / DEX) — which portals into
+          // this frame with `will-change: transform` — to repaint inside
+          // this frame's raster on every animation frame instead of
+          // compositing on its own GPU layer, which made the slide-up
+          // choppy. Clipping is still handled by `overflow-hidden`, and
+          // the drawer's fixed-position containing block is still
+          // established by `translateZ(0)` + `contain: layout`.
+          contain: "layout style",
           isolation: "isolate",
           boxShadow:
             "0 24px 60px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(74, 222, 128, 0.15)",
@@ -754,6 +762,7 @@ export function LaunchDetailModal({
                   node: (
                     <DexTokenList
                       onFullTrade={(t) => setSwapToken(t)}
+                      activeTradeMint={swapToken?.mint ?? null}
                     />
                   ),
                 }}
@@ -2022,34 +2031,57 @@ function PinnedTokenDrawer({
           />
         ))}
 
-        {/* Chart overlaid on the video (DEX "Overlay Chart") — a clean
-            dark card with a green border + glow, matching the live-studio
-            on-video overlays. Bottom-right, dismissible. */}
+        {/* Chart overlaid on the video (DEX "Overlay Chart") — NOT a
+            card. The candles blend straight into the feed at the
+            bottom-right: the chart's own background is transparent, a
+            top-edge mask dissolves the upper candles into the video, and
+            a soft bottom scrim keeps them legible over bright frames. The
+            only solid chrome is the faint ticker tag + dismiss X. */}
         {chartOverlay && (
-          <div
-            className="absolute bottom-2 right-2 z-30 w-[64%] max-w-[300px] rounded-2xl border-2 border-green-500/45 bg-black/85 backdrop-blur-md p-2"
-            style={{
-              boxShadow:
-                "0 0 16px rgba(74, 222, 128, 0.22), 0 8px 24px rgba(0, 0, 0, 0.6)",
-            }}
-          >
-            <div className="flex items-center justify-between px-1 pb-1.5">
-              <span className="text-[12px] font-extrabold text-white truncate">
+          <div className="absolute bottom-0 right-0 z-30 w-[80%] max-w-[360px] pointer-events-none">
+            {/* Ticker tag + dismiss — floats above the blend. Only the
+                X takes pointer events so the rest stays click-through. */}
+            <div className="absolute top-0 inset-x-0 z-10 flex items-center justify-between px-2 pt-1">
+              <span
+                className="text-[11px] font-extrabold text-white/90"
+                style={{ textShadow: "0 1px 4px rgba(0,0,0,0.9)" }}
+              >
                 {chartOverlay.label}
               </span>
               <button
                 type="button"
                 onClick={() => setChartOverlay(null)}
                 aria-label="Remove chart overlay"
-                className="shrink-0 h-6 w-6 grid place-items-center rounded-full text-ink-300 hover:text-white hover:bg-white/10 transition"
+                className="pointer-events-auto shrink-0 h-6 w-6 grid place-items-center rounded-full bg-black/40 text-white/75 hover:text-white hover:bg-black/70 transition"
               >
                 <X size={12} />
               </button>
             </div>
-            <LaunchCandleChart
-              mint={(chartOverlay.data as FakeSigmaLaunch).mint}
-              height={130}
-            />
+            {/* Blended chart — top fade mask + behind-candle scrim. */}
+            <div
+              className="relative"
+              style={{
+                WebkitMaskImage:
+                  "linear-gradient(to top, #000 0%, #000 28%, transparent 97%)",
+                maskImage:
+                  "linear-gradient(to top, #000 0%, #000 28%, transparent 97%)",
+              }}
+            >
+              <div
+                aria-hidden
+                className="absolute inset-0 z-0"
+                style={{
+                  background:
+                    "linear-gradient(to top, rgba(0,0,0,0.5) 0%, rgba(0,0,0,0.12) 45%, transparent 100%)",
+                }}
+              />
+              <div className="relative z-10">
+                <LaunchCandleChart
+                  mint={(chartOverlay.data as FakeSigmaLaunch).mint}
+                  height={168}
+                />
+              </div>
+            </div>
           </div>
         )}
 

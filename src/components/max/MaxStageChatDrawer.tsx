@@ -734,17 +734,21 @@ export function MaxStageChatDrawer({
             ? {
                 opacity: 1,
                 pointerEvents: open ? ("auto" as const) : ("none" as const),
+                // translate3d (not translateY) forces a dedicated GPU
+                // layer so the slide is composited, not repainted.
                 transform: open
-                  ? `translateY(${dragOffsetY}px)`
-                  : "translateY(100%)",
+                  ? `translate3d(0, ${dragOffsetY}px, 0)`
+                  : "translate3d(0, 100%, 0)",
                 // Promote to its own GPU layer so the slide is composited
-                // (no per-frame repaint of the heavy chat subtree), and a
-                // smooth iOS-sheet ease.
+                // (no per-frame repaint of the heavy chat subtree).
                 willChange: "transform",
                 backfaceVisibility: "hidden",
+                // Longer + gentler than before: a soft easeOutQuint that
+                // glides to a stop instead of the old curve's hard late
+                // snap. The user explicitly prefers smooth over fast here.
                 transition: dragging
                   ? "none"
-                  : "transform 340ms cubic-bezier(0.32, 0.72, 0, 1), top 340ms cubic-bezier(0.32, 0.72, 0, 1)",
+                  : "transform 500ms cubic-bezier(0.22, 1, 0.36, 1), top 500ms cubic-bezier(0.22, 1, 0.36, 1)",
               }
             : {
                 opacity: open ? 1 : 0,
