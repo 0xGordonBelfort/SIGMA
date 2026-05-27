@@ -35,9 +35,14 @@ const CURRENCY_CYCLE: Record<SwapCurrency, SwapCurrency> = {
   SOL: "USD",
 };
 
+// Brighter "active" green used when the swap is following a DEX
+// selection (vs the standard green-500 for the resident token).
+const ACTIVE_GREEN = "#6EE7A0";
+
 export function SimpleSwapPanel({
   launch,
   compact = false,
+  highlight = false,
 }: {
   launch: FakeSigmaLaunch;
   /** Compact mode tightens outer padding, vertical gap between
@@ -48,6 +53,9 @@ export function SimpleSwapPanel({
    *  compact=false (default) where there's no neighbor
    *  fighting for height. */
   compact?: boolean;
+  /** Brighter "active" green theme — used when this swap is following a
+   *  DEX selection (vs the modal's resident token). */
+  highlight?: boolean;
 }) {
   const sigma = useSigma();
   const isPresale = launch.kind === "max" && launch.phase === "presale";
@@ -170,8 +178,15 @@ export function SimpleSwapPanel({
     Math.min(100, ((numeric || 0) / max) * 100)
   );
   const fillColor =
-    side === "buy" ? "rgb(74,222,128)" : "rgb(251,113,133)";
+    side === "buy"
+      ? highlight
+        ? ACTIVE_GREEN
+        : "rgb(74,222,128)"
+      : "rgb(251,113,133)";
   const trackColor = "rgba(255,255,255,0.10)";
+  // The green CTA / Buy toggle adopt the brighter active green when the
+  // swap is following a DEX selection.
+  const ctaIsGreen = !ctaDisabled && (!sigma.ready || side === "buy");
 
   return (
     <div
@@ -197,6 +212,11 @@ export function SimpleSwapPanel({
               ? "bg-green-500 text-black shadow-[0_4px_16px_-6px_rgba(74,222,128,0.6)]"
               : "text-ink-400 hover:text-white"
           )}
+          style={
+            side === "buy" && highlight
+              ? { backgroundColor: ACTIVE_GREEN }
+              : undefined
+          }
         >
           Buy
         </button>
@@ -360,6 +380,9 @@ export function SimpleSwapPanel({
                 ? "bg-green-500 hover:bg-green-400 text-black shadow-[0_10px_28px_-10px_rgba(74,222,128,0.65)] hover:-translate-y-px"
                 : "bg-rose-500 hover:bg-rose-400 text-white shadow-[0_10px_28px_-10px_rgba(251,113,133,0.65)] hover:-translate-y-px"
         )}
+        style={
+          highlight && ctaIsGreen ? { backgroundColor: ACTIVE_GREEN } : undefined
+        }
       >
         {!sigma.ready && <Wallet size={14} />}
         {ctaLabel}
@@ -392,14 +415,22 @@ export function SimpleSwapPanel({
         >
           <span
             className="inline-flex items-center justify-center h-5 w-5 rounded-md border border-green-400 text-green-300 text-[12px] font-extrabold leading-none"
-            style={{ textShadow: "0 0 6px rgba(74,222,128,0.6)" }}
+            style={{
+              textShadow: "0 0 6px rgba(74,222,128,0.6)",
+              ...(highlight
+                ? { borderColor: ACTIVE_GREEN, color: ACTIVE_GREEN }
+                : null),
+            }}
             aria-hidden
           >
             Σ
           </span>
           <span
             className="text-[10px] uppercase font-extrabold tracking-[0.18em] text-green-300"
-            style={{ textShadow: "0 0 6px rgba(74,222,128,0.55)" }}
+            style={{
+              textShadow: "0 0 6px rgba(74,222,128,0.55)",
+              ...(highlight ? { color: ACTIVE_GREEN } : null),
+            }}
           >
             Sigma
           </span>

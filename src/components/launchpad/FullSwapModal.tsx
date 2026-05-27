@@ -11,7 +11,7 @@ import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { usePortalRoot } from "@/components/nav/PortalRootContext";
-import { LaunchMiniChart } from "./LaunchMiniChart";
+import { LaunchCandleChart } from "./LaunchCandleChart";
 import { SimpleSwapPanel } from "./SimpleSwapPanel";
 import { TokenGraphic } from "./TokenGraphic";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
@@ -87,7 +87,7 @@ export function FullSwapModal({
 
         {/* Body — chart + full swap, scrolls if it overflows. */}
         <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3">
-          <LaunchMiniChart mint={launch.mint} height={180} showTimeframeTabs />
+          <LaunchCandleChart mint={launch.mint} height={180} showTimeframeTabs />
           <SimpleSwapPanel launch={launch} />
         </div>
       </div>

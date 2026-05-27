@@ -737,14 +737,14 @@ export function MaxStageChatDrawer({
                 transform: open
                   ? `translateY(${dragOffsetY}px)`
                   : "translateY(100%)",
-                // Promote to its own layer + a smooth ease-out so the
-                // slide-up reads cleanly instead of janking.
+                // Promote to its own GPU layer so the slide is composited
+                // (no per-frame repaint of the heavy chat subtree), and a
+                // smooth iOS-sheet ease.
                 willChange: "transform",
-                // Smooth iOS-sheet easing (even accel + decel) over the
-                // earlier aggressive ease-out that snapped up then crawled.
+                backfaceVisibility: "hidden",
                 transition: dragging
                   ? "none"
-                  : "transform 360ms cubic-bezier(0.32, 0.72, 0, 1), top 360ms cubic-bezier(0.32, 0.72, 0, 1)",
+                  : "transform 340ms cubic-bezier(0.32, 0.72, 0, 1), top 340ms cubic-bezier(0.32, 0.72, 0, 1)",
               }
             : {
                 opacity: open ? 1 : 0,
@@ -756,8 +756,13 @@ export function MaxStageChatDrawer({
                     ? "opacity 2500ms ease-out, transform 300ms ease-out, height 300ms ease-out, top 300ms ease-out"
                     : "opacity 300ms ease-out, transform 300ms ease-out, height 300ms ease-out, top 300ms ease-out",
               }),
-          boxShadow:
-            "0 -12px 32px rgba(0, 0, 0, 0.55), 0 0 18px rgba(74, 222, 128, 0.22), inset 0 0 14px rgba(74, 222, 128, 0.06)",
+          // Launchpad (altView): a single lightweight shadow — the heavy
+          // multi-layer + inset glow was expensive to rasterize on the
+          // moving layer and contributed to the janky slide. Live rooms
+          // keep the full glow (they don't slide a launchpad-style panel).
+          boxShadow: altView
+            ? "0 -8px 24px rgba(0, 0, 0, 0.5)"
+            : "0 -12px 32px rgba(0, 0, 0, 0.55), 0 0 18px rgba(74, 222, 128, 0.22), inset 0 0 14px rgba(74, 222, 128, 0.06)",
           touchAction: "pan-y",
         }}
         role="dialog"

@@ -79,11 +79,8 @@ import { DexTokenList } from "./DexTokenList";
 import { HostInfoPanel } from "@/components/stream/AudioSpaceLayout";
 import { SuperChatComposer } from "@/components/stream/SuperChatComposer";
 import { PortalRootProvider } from "@/components/nav/PortalRootContext";
-import {
-  LaunchMiniChart,
-  TIMEFRAME_TABS,
-  ChartTimeframeTabs,
-} from "./LaunchMiniChart";
+import { TIMEFRAME_TABS, ChartTimeframeTabs } from "./LaunchMiniChart";
+import { LaunchCandleChart } from "./LaunchCandleChart";
 import { ModalRightColumn } from "./ModalRightColumn";
 import {
   TradingDataPanel,
@@ -620,7 +617,7 @@ export function LaunchDetailModal({
               // chart sits when live).
               <>
                 <div className="shrink-0 px-4 pt-1 pb-2">
-                  <LaunchMiniChart
+                  <LaunchCandleChart
                     mint={launch.mint}
                     height={300}
                     range={tradingChartRange}
@@ -648,7 +645,7 @@ export function LaunchDetailModal({
               // data panel.
               liveDataView === "chart" ? (
                 <div className="shrink-0 px-4 pt-1 pb-2">
-                  <LaunchMiniChart
+                  <LaunchCandleChart
                     mint={launch.mint}
                     height={280}
                     range={liveChartRange}
@@ -674,7 +671,7 @@ export function LaunchDetailModal({
               // ── PRESALE ──
               // Chart in its normal lower position, beneath the video.
               <div className="shrink-0 px-4 pt-1 pb-2">
-                <LaunchMiniChart
+                <LaunchCandleChart
                   mint={launch.mint}
                   height={280}
                   showTimeframeTabs
@@ -843,6 +840,7 @@ export function LaunchDetailModal({
         launch={launch}
         viewMode={viewMode}
         swapLaunch={swapToken ?? launch}
+        swapHighlight={swapToken != null}
       />
       </div>
       </OverlayItemsProvider>
@@ -2024,33 +2022,34 @@ function PinnedTokenDrawer({
           />
         ))}
 
-        {/* Chart overlaid on the video (DEX "Overlay Chart"). Sits at the
-            bottom-right and blends into the video via a bottom-up gradient
-            (opaque at the base, fading to transparent toward the top) so
-            it reads as part of the feed rather than a hard card.
-            Dismissible. */}
+        {/* Chart overlaid on the video (DEX "Overlay Chart") — a clean
+            dark card with a green border + glow, matching the live-studio
+            on-video overlays. Bottom-right, dismissible. */}
         {chartOverlay && (
-          <div className="absolute bottom-2 right-2 z-30 w-[62%] max-w-[300px] rounded-xl overflow-hidden">
-            <div className="relative bg-gradient-to-t from-black/90 via-black/65 to-transparent px-2 pb-2 pt-6">
-              <span
-                className="absolute top-1.5 left-2.5 text-[11px] font-extrabold text-white/90"
-                style={{ textShadow: "0 1px 4px rgba(0,0,0,0.8)" }}
-              >
+          <div
+            className="absolute bottom-2 right-2 z-30 w-[64%] max-w-[300px] rounded-2xl border-2 border-green-500/45 bg-black/85 backdrop-blur-md p-2"
+            style={{
+              boxShadow:
+                "0 0 16px rgba(74, 222, 128, 0.22), 0 8px 24px rgba(0, 0, 0, 0.6)",
+            }}
+          >
+            <div className="flex items-center justify-between px-1 pb-1.5">
+              <span className="text-[12px] font-extrabold text-white truncate">
                 {chartOverlay.label}
               </span>
               <button
                 type="button"
                 onClick={() => setChartOverlay(null)}
                 aria-label="Remove chart overlay"
-                className="absolute top-1 right-1 h-6 w-6 grid place-items-center rounded-full text-white/70 hover:text-white hover:bg-white/10 transition"
+                className="shrink-0 h-6 w-6 grid place-items-center rounded-full text-ink-300 hover:text-white hover:bg-white/10 transition"
               >
                 <X size={12} />
               </button>
-              <LaunchMiniChart
-                mint={(chartOverlay.data as FakeSigmaLaunch).mint}
-                height={110}
-              />
             </div>
+            <LaunchCandleChart
+              mint={(chartOverlay.data as FakeSigmaLaunch).mint}
+              height={130}
+            />
           </div>
         )}
 

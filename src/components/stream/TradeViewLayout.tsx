@@ -24,12 +24,9 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  createChart,
-  type IChartApi,
-  type ISeriesApi,
-  type CandlestickData,
-  type UTCTimestamp,
-} from "lightweight-charts";
+  TradingViewCandles,
+  generateCandles,
+} from "@/components/charts/TradingViewCandles";
 import { VideoTrack } from "@livekit/components-react";
 import {
   ArrowDown,
@@ -46,6 +43,11 @@ import {
   type FakePumpFunToken,
 } from "@/lib/fake-pumpfun-tokens";
 import { cn } from "@/lib/utils";
+
+// Re-exported for existing consumers (e.g. MobileLiveLayout's TA drawing
+// layer) that import it from this module. The candle engine itself now
+// lives in the shared TradingViewCandles module.
+export { generateCandles };
 
 interface TradeHost {
   userId: string;
@@ -583,27 +585,10 @@ function clamp(n: number, min: number, max: number) {
  * keep working without prop changes. Empty seed → "No chart data"
  * empty state, handled inside TradingViewChart.
  */
-// Timeframe-driven candle counts — kept in lockstep with the
-// TIMEFRAME_CANDLE_COUNT export from MobileLiveLayout.tsx. Inlined
-// here as a private constant to avoid a circular import (this file is
-// imported by MobileLiveLayout, so importing back from there would
-// create a cycle). If you change one map, change the other.
+// Timeframe labels the live-room chart wrapper accepts (a subset of the
+// launchpad's ChartRange). The candle-count + bar-interval maps now live
+// in the shared TradingViewCandles module.
 type ChartTimeframe = "1m" | "5m" | "15m" | "4h";
-const CHART_CANDLE_COUNT: Record<ChartTimeframe, number> = {
-  "1m": 120,
-  "5m": 60,
-  "15m": 28,
-  "4h": 12,
-};
-// Bar interval in seconds, matching each timeframe label. Used to
-// stamp synthetic UTC timestamps onto the fake candles so the
-// TradingView time axis reads as a believable recent window.
-const CHART_BAR_INTERVAL_SECS: Record<ChartTimeframe, number> = {
-  "1m": 60,
-  "5m": 5 * 60,
-  "15m": 15 * 60,
-  "4h": 4 * 60 * 60,
-};
 
 /**
  * CandlestickChart — public wrapper kept BYTE-FOR-BYTE compatible with
@@ -630,254 +615,18 @@ export function CandlestickChart({
    *  to "5m" for legacy callers that haven't migrated. */
   timeframe?: ChartTimeframe;
 }) {
+  // Passive (no volume, no crosshair, no scroll/scale) — preserves the
+  // live-room chart geometry the TA drawing layer is pixel-aligned to.
   return (
-    <TradingViewChart
+    <TradingViewCandles
       seed={seed}
       up={up}
       priceUsd={priceUsd}
-      timeframe={timeframe}
+      timeframe={timeframe ?? "5m"}
     />
   );
 }
 
-/* ── TradingViewChart ────────────────────────────────────────────────
- * Renders a real candlestick chart using TradingView's
- * `lightweight-charts` canvas library. OHLC data is still synthetic
- * (no live data feed) — the existing seeded `generateCandles` produces
- * the same deterministic { open, high, low, close } walk per token,
- * and we layer on synthetic UTC timestamps spaced by the timeframe's
- * bar interval so the chart's time axis reads as "recent N candles
- * ending now."
- *
- * Same prop signature as CandlestickChart:
- *   - seed       — token address (or any stable string), drives the PRNG
- *   - up         — directional bias for the synthetic walk
- *   - priceUsd   — (optional) anchor for the rightmost close, lets the
- *                  price-axis labels show realistic dollar values
- *   - timeframe  — (optional, default "5m") drives candle count + bar
- *                  interval for the time axis
- *
- * Styling notes:
- *   - Background is transparent — any gradient applied to the chart's
- *     container (e.g. the dark bottom-fade behind the in-video overlay)
- *     shows through.
- *   - Crosshair / scroll / scale are disabled — this chart is a passive
- *     visual indicator, not an interactive trader's chart. Tap targets
- *     in the surrounding overlay (info pill, etc.) own the interactions.
- *   - Up/down candle palette matches the previous SVG implementation
- *     (#22c55e / #ef4444) so swapping chart engines doesn't change the
- *     room's color identity.
- */
-export function TradingViewChart({
-  seed,
-  up,
-  priceUsd,
-  timeframe,
-}: {
-  seed: string;
-  up: boolean;
-  priceUsd?: number;
-  timeframe?: ChartTimeframe;
-}) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const chartRef = useRef<IChartApi | null>(null);
-  const seriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
-
-  const tf: ChartTimeframe = timeframe ?? "5m";
-  const candleCount = CHART_CANDLE_COUNT[tf];
-  const intervalSecs = CHART_BAR_INTERVAL_SECS[tf];
-
-  // Build the OHLC dataset deterministically from seed + up. Timestamps
-  // are anchored to "now" at the rightmost candle and walk backward
-  // by `intervalSecs` per bar so the time axis shows a believable
-  // recent window for whichever timeframe the user selected.
-  // Open/high/low/close get scaled to the token's real `priceUsd`
-  // (when provided) so the axis labels read as actual dollar values
-  // — same scaling trick the old SVG chart used internally.
-  const data = useMemo<CandlestickData[]>(() => {
-    if (!seed) return [];
-    const ohlc = generateCandles(seed, candleCount, up);
-    if (ohlc.length === 0) return [];
-    const lastClose = ohlc[ohlc.length - 1].close;
-    const scale =
-      priceUsd != null && priceUsd > 0 && lastClose > 0
-        ? priceUsd / lastClose
-        : 1;
-    // Round "now" down to the timeframe boundary so the right edge
-    // sits on a clean tick — purely cosmetic.
-    const nowSecs = Math.floor(Date.now() / 1000);
-    const anchor = Math.floor(nowSecs / intervalSecs) * intervalSecs;
-    const baseTime = anchor - (ohlc.length - 1) * intervalSecs;
-    return ohlc.map((c, i) => ({
-      time: (baseTime + i * intervalSecs) as UTCTimestamp,
-      open: c.open * scale,
-      high: c.high * scale,
-      low: c.low * scale,
-      close: c.close * scale,
-    }));
-  }, [seed, up, candleCount, intervalSecs, priceUsd]);
-
-  // One-time chart mount + cleanup. The instance is created against
-  // the containerRef the first time the div mounts, then the dataset
-  // effect below pushes new data on prop changes without remounting.
-  useEffect(() => {
-    const container = containerRef.current;
-    if (!container) return;
-    const chart = createChart(container, {
-      width: container.clientWidth || 1,
-      height: container.clientHeight || 1,
-      layout: {
-        background: { color: "transparent" },
-        textColor: "rgba(255,255,255,0.55)",
-        fontSize: 10,
-        // Temporarily hide the TradingView attribution logo while
-        // we finalize the design pass. The official Lightweight
-        // Charts license requires attribution before going live —
-        // restore this to `true` (or remove the override) plus the
-        // CSS-level hide in globals.css before shipping.
-        attributionLogo: false,
-      },
-      grid: {
-        vertLines: { color: "rgba(255,255,255,0.04)" },
-        horzLines: { color: "rgba(255,255,255,0.06)" },
-      },
-      timeScale: {
-        borderVisible: false,
-        timeVisible: true,
-        secondsVisible: false,
-      },
-      rightPriceScale: {
-        borderVisible: false,
-        scaleMargins: { top: 0.08, bottom: 0.08 },
-      },
-      crosshair: {
-        vertLine: { visible: false, labelVisible: false },
-        horzLine: { visible: false, labelVisible: false },
-      },
-      handleScroll: false,
-      handleScale: false,
-    });
-    const series = chart.addCandlestickSeries({
-      upColor: "#22c55e",
-      downColor: "#ef4444",
-      borderUpColor: "#22c55e",
-      borderDownColor: "#ef4444",
-      wickUpColor: "#22c55e",
-      wickDownColor: "#ef4444",
-    });
-    chartRef.current = chart;
-    seriesRef.current = series;
-
-    // Resize: the chart container is `absolute inset-0` of a parent
-    // whose size depends on the live-room layout (e.g. the gradient
-    // band in VideoTickerOverlay). ResizeObserver is the only reliable
-    // way to keep the canvas matched to the actual painted dimensions.
-    const ro = new ResizeObserver(() => {
-      const c = containerRef.current;
-      const ch = chartRef.current;
-      if (!c || !ch) return;
-      ch.applyOptions({
-        width: c.clientWidth,
-        height: c.clientHeight,
-      });
-    });
-    ro.observe(container);
-    return () => {
-      ro.disconnect();
-      chart.remove();
-      chartRef.current = null;
-      seriesRef.current = null;
-    };
-  }, []);
-
-  // Re-feed data whenever the dataset changes (seed / timeframe /
-  // priceUsd / direction). `fitContent` snaps the time-axis viewport
-  // to show all bars without horizontal padding gaps.
-  useEffect(() => {
-    const series = seriesRef.current;
-    const chart = chartRef.current;
-    if (!series || !chart) return;
-    series.setData(data);
-    if (data.length > 0) chart.timeScale().fitContent();
-  }, [data]);
-
-  if (!seed) {
-    return (
-      <div className="absolute inset-0 flex items-center justify-center text-ink-400 text-xs font-bold tracking-wide">
-        No chart data
-      </div>
-    );
-  }
-
-  return (
-    <div
-      ref={containerRef}
-      className="absolute inset-0 w-full h-full"
-      aria-hidden
-    />
-  );
-}
-
-export function generateCandles(
-  seed: string,
-  n: number,
-  up: boolean
-): { open: number; high: number; low: number; close: number }[] {
-  let h = 2166136261;
-  for (let i = 0; i < seed.length; i++) {
-    h ^= seed.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  const rand = () => {
-    h ^= h << 13;
-    h ^= h >>> 17;
-    h ^= h << 5;
-    return (h >>> 0) / 0xffffffff;
-  };
-
-  const candles: {
-    open: number;
-    high: number;
-    low: number;
-    close: number;
-  }[] = [];
-  let price = 100;
-  // Momentum walks within [-1, 1]. Each candle inherits ~70% of the
-  // previous momentum + a small random kick + a tiny overall trend
-  // bias. This produces visible runs (consecutive green/red candles)
-  // and natural reversals — way more realistic than a pure random
-  // walk that just looks like noise.
-  let momentum = 0;
-  const trendBias = up ? 0.012 : -0.012;
-  const baseVol = 1.3;
-
-  for (let i = 0; i < n; i++) {
-    const open = price;
-    momentum = clamp(momentum * 0.7 + (rand() - 0.5) * 0.55 + trendBias, -1, 1);
-
-    // Occasional volatility spikes — ~8% of candles get a 3× wider range.
-    const isSpike = rand() < 0.08;
-    const volMult = isSpike ? 3.2 : 0.55 + rand() * 1.1;
-    const volatility = baseVol * volMult;
-
-    const directional = momentum * volatility * 1.6;
-    const noise = (rand() - 0.5) * volatility * 1.1;
-    const close = Math.max(0.5, open + directional + noise);
-
-    // Wicks extend beyond the body. Bigger volatility → longer wicks.
-    const bodyRange = Math.abs(close - open);
-    const wickReach = bodyRange * 0.35 + volatility * (0.4 + rand() * 0.6);
-    const wickHi = Math.max(open, close) + rand() * wickReach;
-    const wickLo = Math.max(
-      0.5,
-      Math.min(open, close) - rand() * wickReach
-    );
-
-    candles.push({ open, high: wickHi, low: wickLo, close });
-    price = close;
-  }
-  return candles;
-}
 
 function formatCompact(n: number): string {
   if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)}B`;

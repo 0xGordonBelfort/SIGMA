@@ -24,7 +24,8 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { ChartRange } from "@/lib/launchpad/useTokenChart";
-import { LaunchMiniChart, TIMEFRAME_TABS } from "./LaunchMiniChart";
+import { TIMEFRAME_TABS } from "./LaunchMiniChart";
+import { LaunchCandleChart } from "./LaunchCandleChart";
 import { DataViewDropdown } from "./TradingDataPanel";
 import { TokenGraphic } from "./TokenGraphic";
 import { usePinnedItems, type PinnedItem } from "./pinnedItems";
@@ -276,7 +277,7 @@ function DexTokenDetail({
               className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-green-500 text-black text-[11px] font-extrabold uppercase tracking-wider hover:bg-green-400 transition"
             >
               <Maximize2 size={13} />
-              Full Trade
+              Trade
             </button>
           </div>
         </div>
@@ -284,7 +285,7 @@ function DexTokenDetail({
         {/* The detail view is focused on the chart; trading happens in
             the Full Trade modal. Compact token pill sits top-right. */}
         <div className="relative">
-          <LaunchMiniChart
+          <LaunchCandleChart
             mint={token.mint}
             height={280}
             range={tf}

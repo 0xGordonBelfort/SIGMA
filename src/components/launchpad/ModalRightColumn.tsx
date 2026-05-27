@@ -18,7 +18,7 @@
 //       break when the user expands a card into full-video view.
 
 import { cn } from "@/lib/utils";
-import { LaunchMiniChart } from "./LaunchMiniChart";
+import { LaunchCandleChart } from "./LaunchCandleChart";
 import { SimpleSwapPanel } from "./SimpleSwapPanel";
 import { TokenChatHoldersPanel } from "./TokenChatHoldersPanel";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
@@ -34,9 +34,12 @@ interface ModalRightColumnProps {
   viewMode: ModalRightColumnViewMode;
   /** Token the SWAP trades. Defaults to `launch`; the live Trading
    *  View points it at whatever token is selected in the DEX drawer
-   *  ("Full Trade"), so the right rail is one live swap that follows
-   *  the selection. The chart + chat stay on the modal's own launch. */
+   *  ("Trade"), so the right rail is one live swap that follows the
+   *  selection. The chart + chat stay on the modal's own launch. */
   swapLaunch?: FakeSigmaLaunch;
+  /** When true (the swap is showing a DEX-selected token), the swap
+   *  renders in the brighter "active" green. */
+  swapHighlight?: boolean;
 }
 
 // Shared chrome for the modal's default bubble family (Trading /
@@ -77,6 +80,7 @@ export function ModalRightColumn({
   launch,
   viewMode,
   swapLaunch,
+  swapHighlight,
 }: ModalRightColumnProps) {
   // The token the swap trades — follows the DEX selection when set.
   const swapTarget = swapLaunch ?? launch;
@@ -98,7 +102,7 @@ export function ModalRightColumn({
       >
         {/* MINI CHART — sits at the top of the column. */}
         <div className="shrink-0">
-          <LaunchMiniChart
+          <LaunchCandleChart
             mint={launch.mint}
             height={200}
             showTimeframeTabs
@@ -108,7 +112,7 @@ export function ModalRightColumn({
           {/* SimpleSwapPanel — same Pump.fun-style swap surface
               used in the expanded LaunchDetailModal's companion
               side panel. */}
-          <SimpleSwapPanel launch={swapTarget} compact />
+          <SimpleSwapPanel launch={swapTarget} compact highlight={swapHighlight} />
         </div>
         {/* SOCIAL PANEL — same TokenChatHoldersPanel the
             expanded LaunchDetailModal uses. flex-1 absorbs the
@@ -143,9 +147,9 @@ export function ModalRightColumn({
           }
         />
       </ModalBubble>
-      {/* Swap — bottom 40%. Follows the DEX "Full Trade" selection. */}
+      {/* Swap — bottom 40%. Follows the DEX "Trade" selection. */}
       <ModalBubble className="flex-[2] min-h-0 overflow-y-auto">
-        <SimpleSwapPanel launch={swapTarget} />
+        <SimpleSwapPanel launch={swapTarget} highlight={swapHighlight} />
       </ModalBubble>
     </div>
   );
