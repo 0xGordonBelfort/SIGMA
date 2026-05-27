@@ -58,6 +58,8 @@ export function TradingViewCandles({
   showVolume = false,
   interactive = false,
   compactPrice = false,
+  vivid = false,
+  minimal = false,
 }: {
   seed: string;
   up: boolean;
@@ -72,6 +74,14 @@ export function TradingViewCandles({
   /** Format the price axis compactly (e.g. 14.0M) — used when anchoring
    *  to market cap. */
   compactPrice?: boolean;
+  /** Brighter candles + higher-opacity volume so the chart pops when
+   *  it floats over a video (the DEX "Overlay chart"). Off elsewhere so
+   *  the dark-background charts keep their calmer palette. */
+  vivid?: boolean;
+  /** Strip all chrome — no time axis (the bottom label row), no price
+   *  axis, no grid lines. Just the candles + volume floating cleanly,
+   *  for the on-video Overlay chart. */
+  minimal?: boolean;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -112,11 +122,18 @@ export function TradingViewCandles({
       volumes.push({
         time,
         value,
-        color: close >= open ? "rgba(34,197,94,0.5)" : "rgba(239,68,68,0.5)",
+        color:
+          close >= open
+            ? vivid
+              ? "rgba(74,222,128,0.95)"
+              : "rgba(34,197,94,0.72)"
+            : vivid
+              ? "rgba(251,113,133,0.95)"
+              : "rgba(239,68,68,0.72)",
       });
     });
     return { candles, volumes };
-  }, [seed, up, candleCount, intervalSecs, priceUsd]);
+  }, [seed, up, candleCount, intervalSecs, priceUsd, vivid]);
 
   // Mount the chart once per config (showVolume / interactive / compact).
   useEffect(() => {
@@ -133,17 +150,26 @@ export function TradingViewCandles({
         // Lightweight Charts license requires the visible logo.
         attributionLogo: false,
       },
-      grid: {
-        vertLines: { color: "rgba(255,255,255,0.04)" },
-        horzLines: { color: "rgba(255,255,255,0.06)" },
-      },
+      grid: minimal
+        ? {
+            vertLines: { visible: false },
+            horzLines: { visible: false },
+          }
+        : {
+            vertLines: { color: "rgba(255,255,255,0.04)" },
+            horzLines: { color: "rgba(255,255,255,0.06)" },
+          },
       timeScale: {
         borderVisible: false,
         timeVisible: true,
         secondsVisible: false,
+        // Hide the whole bottom axis (the date/time label row) in minimal.
+        visible: !minimal,
       },
       rightPriceScale: {
         borderVisible: false,
+        // No price-axis labels in minimal — just the candles + volume.
+        visible: !minimal,
         // Leave room at the bottom for the volume band when shown.
         scaleMargins: showVolume
           ? { top: 0.08, bottom: 0.26 }
@@ -161,13 +187,18 @@ export function TradingViewCandles({
         ? { localization: { priceFormatter: formatCompactPrice } }
         : {}),
     });
+    // Vivid mode brightens the candles so they read clearly when the
+    // chart floats over a video; the default palette stays for the
+    // dark-background charts (rail / modal main / live room).
+    const upColor = vivid ? "#4ade80" : "#22c55e";
+    const downColor = vivid ? "#fb7185" : "#ef4444";
     const candle = chart.addCandlestickSeries({
-      upColor: "#22c55e",
-      downColor: "#ef4444",
-      borderUpColor: "#22c55e",
-      borderDownColor: "#ef4444",
-      wickUpColor: "#22c55e",
-      wickDownColor: "#ef4444",
+      upColor,
+      downColor,
+      borderUpColor: upColor,
+      borderDownColor: downColor,
+      wickUpColor: upColor,
+      wickDownColor: downColor,
     });
     chartRef.current = chart;
     candleRef.current = candle;
@@ -197,7 +228,7 @@ export function TradingViewCandles({
       candleRef.current = null;
       volRef.current = null;
     };
-  }, [showVolume, interactive, compactPrice]);
+  }, [showVolume, interactive, compactPrice, vivid, minimal]);
 
   // Re-feed data on change.
   useEffect(() => {

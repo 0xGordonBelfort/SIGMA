@@ -100,6 +100,7 @@ import {
 } from "./TradingDataPanel";
 import { HoldersList } from "./HoldersList";
 import { TrendingTokensList } from "./TokenChatHoldersPanel";
+import { VerifiedCheck } from "@/components/verification/VerifiedCheck";
 import { PinnedItemsProvider, type PinnedItem } from "./pinnedItems";
 import { OverlayItemsProvider, useOverlayItems } from "./overlayItems";
 import {
@@ -988,7 +989,15 @@ export function LaunchDetailModal({
                   label: "DEX",
                   node: (
                     <DexTokenList
-                      onFullTrade={(t) => setSwapToken(t)}
+                      // Toggle: tapping Trade on the already-active token
+                      // clears it — the right-column swap returns to the
+                      // modal's own token and the button drops back to its
+                      // resting green.
+                      onFullTrade={(t) =>
+                        setSwapToken((cur) =>
+                          cur?.mint === t.mint ? null : t
+                        )
+                      }
                       activeTradeMint={swapToken?.mint ?? null}
                     />
                   ),
@@ -1932,8 +1941,32 @@ function LiveVideoPreview({
             broadcasting right now". Only shown while live so the
             static graphic (non-live) doesn't imply a broadcast. */}
         {isLive && (
-          <span className="absolute bottom-2 left-2.5 inline-flex items-center text-white text-[12px] font-bold drop-shadow">
+          // z-50 keeps the handle on the very top layer — above the chart
+          // overlay (z-10) and any pinned/overlay bubbles (z-20) that float
+          // over the video. None of the wrappers between here and the modal
+          // frame create a stacking context, so this z-index competes
+          // directly with those overlays.
+          <span className="absolute bottom-2 left-2.5 z-50 inline-flex items-center gap-1 px-2 py-1 rounded-md bg-black/65 border border-white/10 backdrop-blur text-white text-[12px] font-bold">
             @{creator}
+            {/* MOCK creator badges — gold verified check + Sigma Δ badge.
+                Hardcoded to @bonkdao for now just to preview the look in
+                the handle bubble; wire to real creator badge data later. */}
+            {creator === "bonkdao" && (
+              <>
+                <VerifiedCheck size={16} title="Verified creator" />
+                <span
+                  className="inline-flex items-center justify-center h-[13px] min-w-[13px] px-[2px] rounded-[3px] text-[9px] font-black leading-none text-black"
+                  style={{
+                    background: "linear-gradient(135deg, #86efac, #22c55e)",
+                    boxShadow: "0 0 6px rgba(74,222,128,0.5)",
+                  }}
+                  title="Sigma Δ creator"
+                  aria-label="Sigma creator badge"
+                >
+                  Δ
+                </span>
+              </>
+            )}
           </span>
         )}
       </div>
@@ -2283,23 +2316,27 @@ function PinnedTokenDrawer({
             into the video at the top. Only the ticker tag + dismiss X are
             solid chrome. */}
         {chartOverlay && (
-          <div className="absolute bottom-0 inset-x-0 z-30 pointer-events-none">
-            {/* Gradient backing — covers the whole overlay. Green wash
-                rising from the bottom + a dark gradient that's heaviest at
-                the bottom and dissolves to transparent at the top. */}
+          // z-10: sits ABOVE the video but BELOW the overlaid bubbles
+          // (z-20), so the chart never covers a pinned/overlay bubble.
+          <div className="absolute bottom-0 inset-x-0 z-10 pointer-events-none">
+            {/* Backing — a defined dark gradient that sits behind the
+                candles + volume so they read against bright footage, but
+                still fades to fully transparent at the top so the video
+                shows through and the overlay never feels like a heavy
+                block. Faint green wash rising from the bottom. */}
             <div aria-hidden className="absolute inset-0">
               <div
                 className="absolute inset-0"
                 style={{
                   background:
-                    "radial-gradient(circle at 50% 100%, rgba(74,222,128,0.16), transparent 72%)",
+                    "radial-gradient(circle at 50% 100%, rgba(74,222,128,0.12), transparent 68%)",
                 }}
               />
               <div
                 className="absolute inset-0"
                 style={{
                   background:
-                    "linear-gradient(to top, rgba(0,0,0,0.92) 0%, rgba(0,0,0,0.55) 45%, transparent 100%)",
+                    "linear-gradient(to top, rgba(0,0,0,0.6) 0%, rgba(0,0,0,0.36) 50%, rgba(0,0,0,0.12) 82%, transparent 100%)",
                 }}
               />
             </div>
@@ -2321,11 +2358,18 @@ function PinnedTokenDrawer({
                 <X size={12} />
               </button>
             </div>
-            {/* The chart floats on top of the gradient, full width. */}
-            <div className="relative z-10">
+            {/* The chart floats on top, full width. Vivid palette +
+                a soft drop-shadow give the candles/volume readable edges
+                over the video without needing a heavy dark backing. */}
+            <div
+              className="relative z-10"
+              style={{ filter: "drop-shadow(0 1px 2px rgba(0,0,0,0.8))" }}
+            >
               <LaunchCandleChart
                 mint={(chartOverlay.data as FakeSigmaLaunch).mint}
                 height={190}
+                vivid
+                minimal
               />
             </div>
           </div>

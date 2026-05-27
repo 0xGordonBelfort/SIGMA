@@ -23,6 +23,8 @@ export function LaunchCandleChart({
   showTimeframeTabs = false,
   range: controlledRange,
   onRangeChange,
+  vivid = false,
+  minimal = false,
 }: {
   mint: string;
   height?: number;
@@ -32,6 +34,12 @@ export function LaunchCandleChart({
   showTimeframeTabs?: boolean;
   range?: ChartRange;
   onRangeChange?: (range: ChartRange) => void;
+  /** Brighter candles + bolder volume — used by the on-video DEX
+   *  Overlay chart so the lines pop against the footage. */
+  vivid?: boolean;
+  /** Strip the axes (bottom time labels + price labels) + grid — just
+   *  candles + volume. Used by the on-video Overlay chart. */
+  minimal?: boolean;
 }) {
   // Range is controlled when the parent passes `range` + `onRangeChange`
   // (e.g. the DEX detail's dropdown); otherwise owned internally.
@@ -54,6 +62,8 @@ export function LaunchCandleChart({
           showVolume
           interactive
           compactPrice
+          vivid={vivid}
+          minimal={minimal}
         />
       </div>
       {showTimeframeTabs && (

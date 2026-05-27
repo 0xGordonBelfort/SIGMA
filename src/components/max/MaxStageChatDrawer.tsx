@@ -325,9 +325,13 @@ export function MaxStageChatDrawer({
   // Focus the text input when the drawer opens — most stage
   // members will start typing within a beat of tapping the
   // MaxCoHostTile so we save them the tap on the field.
+  // `preventScroll: true` is important: a default focus() scrolls the
+  // input into view, and doing that while the panel is mid-slide yanks
+  // the layout (the "page jumps" on reopen). preventScroll keeps the
+  // slide clean.
   useEffect(() => {
     if (open) {
-      queueMicrotask(() => inputRef.current?.focus());
+      queueMicrotask(() => inputRef.current?.focus({ preventScroll: true }));
     }
   }, [open]);
 
@@ -706,11 +710,14 @@ export function MaxStageChatDrawer({
           // reading as translucent — Tailwind was silently
           // applying no background.)
           "rounded-t-3xl border-t border-ink-600 shadow-2xl",
-          // Launchpad (altView): semi-transparent so the video behind the
-          // drawer is faintly visible. No backdrop-blur — blurring while
-          // the panel slides is very GPU-expensive and made the open feel
-          // rough/janky. Live rooms stay fully opaque.
-          altView ? "bg-black/85" : "bg-black",
+          // Fully OPAQUE on every surface. The launchpad drawer used to be
+          // semi-transparent (bg-black/85) so the video showed faintly,
+          // but compositing a large translucent layer OVER the playing
+          // video every animation frame forced per-frame alpha blending —
+          // that was the real cause of the "jumpy / springy" slide. An
+          // opaque layer composites as a flat texture the GPU just
+          // translates, so the slide is smooth.
+          "bg-black",
           "flex flex-col"
         )}
         style={{
@@ -735,23 +742,28 @@ export function MaxStageChatDrawer({
             ? {
                 opacity: 1,
                 pointerEvents: open ? ("auto" as const) : ("none" as const),
-                // translate3d (not translateY) forces a dedicated GPU
-                // layer so the slide is composited, not repainted.
+                // translate3d (not translateY) promotes the panel to its
+                // own GPU layer for the slide — composited, not repainted.
                 transform: open
                   ? `translate3d(0, ${dragOffsetY}px, 0)`
                   : "translate3d(0, 100%, 0)",
-                // Promote to its own GPU layer so the slide is composited
-                // (no per-frame repaint of the heavy chat subtree).
-                willChange: "transform",
+                // NO permanent `will-change: transform`. Leaving it on a
+                // large, content-heavy element (the chat / DEX subtree)
+                // makes the browser keep re-uploading the layer texture,
+                // which is the classic cause of "smooth the first time,
+                // janky on every reopen." translate3d alone keeps the
+                // layer promoted during the slide; backface-visibility
+                // keeps it stable without the reuse penalty.
                 backfaceVisibility: "hidden",
-                // Deliberately slow (800ms) with an EVEN curve (Material
-                // standard) — not a front-loaded ease-out, which whips up
-                // fast then crawls and reads as "fast + choppy." Evenly
-                // paced motion is what makes it feel smooth. The user
-                // explicitly wants this slower (~6/10 vs the old ~2/10).
+                // Smooth, gently-eased glide (720ms). cubic-bezier
+                // (0.25, 0.8, 0.25, 1) is soft at BOTH ends — it eases in
+                // without an abrupt "spring," cruises, then settles softly,
+                // so the sheet reads as fluid rather than snapping into
+                // place. Paired with the opaque layer above, the slide
+                // composites cleanly with no frame drops.
                 transition: dragging
                   ? "none"
-                  : "transform 800ms cubic-bezier(0.4, 0, 0.2, 1), top 800ms cubic-bezier(0.4, 0, 0.2, 1)",
+                  : "transform 720ms cubic-bezier(0.25, 0.8, 0.25, 1), top 720ms cubic-bezier(0.25, 0.8, 0.25, 1)",
               }
             : {
                 opacity: open ? 1 : 0,
