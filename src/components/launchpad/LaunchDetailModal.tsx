@@ -1236,6 +1236,7 @@ export function LaunchDetailModal({
                     height={280}
                     range={liveChartRange}
                     onRangeChange={setLiveChartRange}
+                    showChartTypeSelector
                   />
                 </div>
               ) : (
@@ -2041,7 +2042,7 @@ function ChartTimeframeDropdown({
         <div
           role="listbox"
           aria-label="Chart timeframe"
-          className="absolute right-0 top-full mt-1 z-30 p-1 rounded-xl bg-ink-950 border border-ink-700 shadow-xl shadow-black/60 min-w-[72px]"
+          className="absolute right-0 top-full mt-1 z-30 p-1 rounded-xl bg-black/90 backdrop-blur-md border border-ink-700 shadow-xl shadow-black/60 min-w-[72px]"
         >
           {TIMEFRAME_TABS.map((t) => {
             const selected = t.id === value;

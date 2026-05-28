@@ -10,11 +10,41 @@
 // Candles are synthetic + deterministic per mint (anchored to the
 // token's market cap so the axis reads like Pump.fun's MCap view).
 
-import { useState } from "react";
-import { TradingViewCandles } from "@/components/charts/TradingViewCandles";
+import { useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
+import { ChevronDown } from "lucide-react";
+import type { ChartType } from "@/components/charts/TradingViewCandles";
 import { ChartTimeframeTabs } from "./LaunchMiniChart";
 import { FAKE_SIGMA_LAUNCHES } from "./fakeLaunches";
+import { cn } from "@/lib/utils";
 import type { ChartRange } from "@/lib/launchpad/useTokenChart";
+
+// Lazy-load the candlestick engine + its `lightweight-charts` (~3 MB
+// unminified) dep so the launchpad modal doesn't pay the chart cost
+// until a chart actually mounts. SSR off — the engine is client-only
+// (DOM measurement + canvas). The skeleton holds the slot's height so
+// there's no layout shift while the chunk streams in.
+const TradingViewCandles = dynamic(
+  () =>
+    import("@/components/charts/TradingViewCandles").then((m) => ({
+      default: m.TradingViewCandles,
+    })),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="absolute inset-0 flex items-center justify-center bg-ink-900/40">
+        <span className="text-ink-400 text-[10px] font-bold uppercase tracking-wider animate-pulse">
+          Loading chart…
+        </span>
+      </div>
+    ),
+  }
+);
+
+const CHART_TYPE_OPTIONS: Array<{ id: ChartType; label: string }> = [
+  { id: "candles", label: "Candles" },
+  { id: "line", label: "Line" },
+];
 
 export function LaunchCandleChart({
   mint,
@@ -25,6 +55,7 @@ export function LaunchCandleChart({
   onRangeChange,
   vivid = false,
   minimal = false,
+  showChartTypeSelector = false,
 }: {
   mint: string;
   height?: number;
@@ -40,12 +71,16 @@ export function LaunchCandleChart({
   /** Strip the axes (bottom time labels + price labels) + grid — just
    *  candles + volume. Used by the on-video Overlay chart. */
   minimal?: boolean;
+  /** Render a small Candles/Line selector pinned to the top-right of the
+   *  chart area. Opt-in so non-live surfaces keep their current chrome. */
+  showChartTypeSelector?: boolean;
 }) {
   // Range is controlled when the parent passes `range` + `onRangeChange`
   // (e.g. the DEX detail's dropdown); otherwise owned internally.
   const [internalRange, setInternalRange] = useState<ChartRange>(initialRange);
   const range = controlledRange ?? internalRange;
   const setRange = onRangeChange ?? setInternalRange;
+  const [chartType, setChartType] = useState<ChartType>("candles");
 
   // Look up the token to anchor candles to its market cap + direction.
   const launch = FAKE_SIGMA_LAUNCHES.find((l) => l.mint === mint);
@@ -59,15 +94,109 @@ export function LaunchCandleChart({
           up={up}
           priceUsd={launch?.marketCapUsd}
           timeframe={range}
-          showVolume
+          showVolume={chartType === "candles"}
           interactive
           compactPrice
           vivid={vivid}
           minimal={minimal}
+          chartType={chartType}
         />
+        {showChartTypeSelector && (
+          <ChartTypeSelector
+            value={chartType}
+            onChange={setChartType}
+            className="absolute top-2 left-2 z-10"
+          />
+        )}
       </div>
       {showTimeframeTabs && (
         <ChartTimeframeTabs value={range} onChange={setRange} />
+      )}
+    </div>
+  );
+}
+
+/** Compact Candles/Line dropdown pinned to the top-right of the chart
+ *  area. Mirrors the styling of the timeframe dropdown so the two
+ *  controls feel like siblings. */
+function ChartTypeSelector({
+  value,
+  onChange,
+  className,
+}: {
+  value: ChartType;
+  onChange: (t: ChartType) => void;
+  className?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    function onDocPointer(e: PointerEvent) {
+      if (ref.current && !ref.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    }
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") setOpen(false);
+    }
+    document.addEventListener("pointerdown", onDocPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDocPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  const activeLabel =
+    CHART_TYPE_OPTIONS.find((o) => o.id === value)?.label ?? "Candles";
+
+  return (
+    <div ref={ref} className={cn("relative", className)}>
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label="Chart type"
+        className="flex items-center gap-1 px-2 h-7 rounded-lg bg-black/70 backdrop-blur-md border border-ink-700 text-[10px] font-extrabold uppercase tracking-wider text-green-200 hover:border-green-400/50 transition"
+        style={{ textShadow: "0 0 4px rgba(74,222,128,0.4)" }}
+      >
+        {activeLabel}
+        <ChevronDown
+          className={cn("w-3 h-3 transition-transform", open && "rotate-180")}
+        />
+      </button>
+      {open && (
+        <div
+          role="listbox"
+          aria-label="Chart type"
+          className="absolute left-0 top-full mt-1 z-30 p-1 rounded-xl bg-black/90 backdrop-blur-md border border-ink-700 shadow-xl shadow-black/60 min-w-[96px]"
+        >
+          {CHART_TYPE_OPTIONS.map((opt) => {
+            const selected = opt.id === value;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                role="option"
+                aria-selected={selected}
+                onClick={() => {
+                  onChange(opt.id);
+                  setOpen(false);
+                }}
+                className={cn(
+                  "w-full text-left px-2.5 h-7 rounded-lg text-[10px] font-extrabold uppercase tracking-wider transition",
+                  selected
+                    ? "bg-green-500/20 text-green-200"
+                    : "text-ink-400 hover:text-white hover:bg-ink-800"
+                )}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
       )}
     </div>
   );

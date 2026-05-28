@@ -92,7 +92,8 @@ import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { ChatPanel } from "./ChatPanel";
 import { ViewModeSelector, type ViewMode } from "./ViewModeSelector";
-import { CandlestickChart, generateCandles } from "./TradeViewLayout";
+import { CandlestickChart } from "./TradeViewLayout";
+import { generateCandles } from "@/lib/charts/generateCandles";
 import { SuperChatComposer } from "./SuperChatComposer";
 import { PumpMaxCard } from "@/app/(app)/pump-max/PumpMaxCard";
 // Lazy-loaded modals — these are gated by state flags inside the

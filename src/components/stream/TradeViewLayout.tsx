@@ -23,10 +23,32 @@
 // when the production widget URL is finalized.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  TradingViewCandles,
-  generateCandles,
-} from "@/components/charts/TradingViewCandles";
+import dynamic from "next/dynamic";
+import { generateCandles } from "@/lib/charts/generateCandles";
+
+// Lazy-load the candlestick engine + its `lightweight-charts` (~3 MB
+// unminified) dep so consumers of this module that don't actually
+// render a chart (PostCard's ChartPlaceholder, AudioSpaceLayout's
+// TradeViewLayout shell) don't ship the charting library in their
+// initial bundle. Chunk is shared with the launchpad modal's
+// LaunchCandleChart, so a hot dive into either path warms it for the
+// other.
+const TradingViewCandles = dynamic(
+  () =>
+    import("@/components/charts/TradingViewCandles").then((m) => ({
+      default: m.TradingViewCandles,
+    })),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="absolute inset-0 flex items-center justify-center bg-ink-900/40">
+        <span className="text-ink-400 text-[10px] font-bold uppercase tracking-wider animate-pulse">
+          Loading chart…
+        </span>
+      </div>
+    ),
+  }
+);
 import { VideoTrack } from "@livekit/components-react";
 import {
   ArrowDown,
@@ -44,10 +66,11 @@ import {
 } from "@/lib/fake-pumpfun-tokens";
 import { cn } from "@/lib/utils";
 
-// Re-exported for existing consumers (e.g. MobileLiveLayout's TA drawing
-// layer) that import it from this module. The candle engine itself now
-// lives in the shared TradingViewCandles module.
-export { generateCandles };
+// `generateCandles` used to be re-exported here for MobileLiveLayout's
+// TA drawing layer; that consumer now imports it directly from
+// `@/lib/charts/generateCandles` (pure module, no lightweight-charts
+// dep) so importing `TradeViewLayout` for `ChartPlaceholder` no longer
+// drags the charting library into bundles that don't render candles.
 
 interface TradeHost {
   userId: string;
