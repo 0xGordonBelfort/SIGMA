@@ -2179,25 +2179,44 @@ function StageHandle({
   sigmaDelta,
   roleLabel,
   bottomPx = 8,
+  compact = false,
+  visible = true,
 }: {
   username: string;
   verified?: boolean;
   sigmaDelta?: boolean;
   roleLabel: string;
   bottomPx?: number;
+  /** Slightly smaller chrome for dense (3–4 tile) layouts. */
+  compact?: boolean;
+  /** Drives the auto-hide fade — false fades the handle out (and drops
+   *  pointer events) so the video reads clean between activity. */
+  visible?: boolean;
 }) {
   return (
     <div
-      className="absolute left-2.5 z-30 flex items-center gap-2 max-w-[calc(100%-1rem)] transition-[bottom] duration-200"
+      className={cn(
+        "absolute left-2.5 z-30 flex items-center max-w-[calc(100%-1rem)] transition-[bottom,opacity] duration-300",
+        compact ? "gap-1.5" : "gap-2",
+        visible ? "opacity-100" : "opacity-0 pointer-events-none"
+      )}
       style={{ bottom: bottomPx }}
     >
       {/* Handle bubble — @username + affiliation badges ONLY. */}
-      <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-black/65 border border-white/10 backdrop-blur text-white text-[12px] font-bold min-w-0">
+      <span
+        className={cn(
+          "inline-flex items-center gap-1 rounded-md bg-black/65 border border-white/10 backdrop-blur text-white font-bold min-w-0",
+          compact ? "px-1.5 py-0.5 text-[11px]" : "px-2 py-1 text-[12px]"
+        )}
+      >
         <span className="truncate">@{username}</span>
-        {verified && <VerifiedCheck size={16} title="Verified" />}
+        {verified && <VerifiedCheck size={compact ? 13 : 16} title="Verified" />}
         {sigmaDelta && (
           <span
-            className="inline-flex items-center justify-center h-[13px] min-w-[13px] px-[2px] rounded-[3px] text-[9px] font-black leading-none text-black"
+            className={cn(
+              "inline-flex items-center justify-center px-[2px] rounded-[3px] font-black leading-none text-black",
+              compact ? "h-[11px] min-w-[11px] text-[8px]" : "h-[13px] min-w-[13px] text-[9px]"
+            )}
             style={{
               background: "linear-gradient(135deg, #86efac, #22c55e)",
               boxShadow: "0 0 6px rgba(74,222,128,0.5)",
@@ -2211,10 +2230,31 @@ function StageHandle({
       </span>
       {/* Role — clean text to the RIGHT of the bubble, lower-opacity
           white so it reads as secondary to the handle. */}
-      <span className="shrink-0 text-[12px] font-semibold text-white/65 leading-none">
+      <span
+        className={cn(
+          "shrink-0 font-semibold text-white/65 leading-none",
+          compact ? "text-[11px]" : "text-[12px]"
+        )}
+      >
         {roleLabel}
       </span>
     </div>
+  );
+}
+
+/** Green "speaking" ring drawn inside a tile (voice-activity indicator).
+ *  Always mounted, fades via opacity so it pulses in/out smoothly. */
+function SpeakingRing({ active }: { active: boolean }) {
+  return (
+    <div
+      aria-hidden
+      className="absolute inset-0 pointer-events-none rounded-[inherit] transition-opacity duration-200"
+      style={{
+        opacity: active ? 1 : 0,
+        boxShadow:
+          "inset 0 0 0 2px rgba(74,222,128,0.95), inset 0 0 14px rgba(74,222,128,0.45)",
+      }}
+    />
   );
 }
 
@@ -2225,11 +2265,17 @@ function StageHostTile({
   creator,
   showHandle,
   handleBottomPx,
+  compact = false,
+  handleVisible = true,
+  speaking = false,
 }: {
   imageUrl: string | null;
   creator: string;
   showHandle: boolean;
   handleBottomPx?: number;
+  compact?: boolean;
+  handleVisible?: boolean;
+  speaking?: boolean;
 }) {
   return (
     <div className="absolute inset-0 overflow-hidden">
@@ -2253,6 +2299,7 @@ function StageHostTile({
             "linear-gradient(0deg, rgba(0,0,0,0.75) 0%, rgba(0,0,0,0) 100%)",
         }}
       />
+      <SpeakingRing active={speaking} />
       {showHandle && (
         // MOCK creator badges — gold verified check + Sigma Δ, hardcoded
         // to @bonkdao for the preview (wire to real creator badges later).
@@ -2262,6 +2309,8 @@ function StageHostTile({
           sigmaDelta={creator === "bonkdao"}
           roleLabel="Host"
           bottomPx={handleBottomPx}
+          compact={compact}
+          visible={handleVisible}
         />
       )}
     </div>
@@ -2273,9 +2322,15 @@ function StageHostTile({
 function StageGuestTile({
   guest,
   handleBottomPx,
+  compact = false,
+  handleVisible = true,
+  speaking = false,
 }: {
   guest: StageGuest;
   handleBottomPx?: number;
+  compact?: boolean;
+  handleVisible?: boolean;
+  speaking?: boolean;
 }) {
   const name = guest.username || guest.displayName || "guest";
   return (
@@ -2300,12 +2355,15 @@ function StageGuestTile({
             "linear-gradient(0deg, rgba(0,0,0,0.75) 0%, rgba(0,0,0,0) 100%)",
         }}
       />
+      <SpeakingRing active={speaking} />
       <StageHandle
         username={name}
         verified={guest.verified}
         sigmaDelta={guest.sigmaDelta}
         roleLabel={guest.role === "cohost" ? "Co-host" : "Speaker"}
         bottomPx={handleBottomPx}
+        compact={compact}
+        visible={handleVisible}
       />
     </div>
   );
@@ -2370,6 +2428,74 @@ function LiveVideoPreview({
   //   4 → 2×2 grid
   const stageGuests = guests.slice(0, 3);
   const total = 1 + stageGuests.length;
+
+  // ── Name-bubble auto-hide + mock voice-activity ────────────────────
+  // In multi-person layouts the bottom-left handles take up too much of
+  // the smaller tiles, so they fade out after ~4.5s (TikTok/Twitch-style)
+  // and fade back in on: a tap anywhere on the video, a new guest joining,
+  // or voice activity. Single-host stays always-on (unchanged). 3–4 tiles
+  // also use a slightly smaller handle.
+  const multi = total >= 2;
+  const compactHandle = total >= 3;
+  const [handlesShown, setHandlesShown] = useState(true);
+  const [speakingIndex, setSpeakingIndex] = useState<number | null>(null);
+  const hideTimerRef = useRef<number | null>(null);
+  const reveal = useCallback(() => {
+    setHandlesShown(true);
+    if (hideTimerRef.current !== null) {
+      window.clearTimeout(hideTimerRef.current);
+    }
+    hideTimerRef.current = window.setTimeout(
+      () => setHandlesShown(false),
+      4500
+    );
+  }, []);
+  // Reveal on mount + whenever the stage roster changes (a new join).
+  const rosterKey = stageGuests.map((g) => g.userId).join("|");
+  useEffect(() => {
+    if (!multi) return;
+    reveal();
+    return () => {
+      if (hideTimerRef.current !== null) {
+        window.clearTimeout(hideTimerRef.current);
+      }
+    };
+  }, [multi, rosterKey, reveal]);
+  // Mock voice-activity detection: rotate an active speaker on a
+  // randomized idle→speak cadence. While speaking, that tile rings green
+  // and the name handles reveal. Stand-in until real audio (LiveKit
+  // isSpeaking) is wired in the methodical pass.
+  useEffect(() => {
+    if (!multi) {
+      setSpeakingIndex(null);
+      return;
+    }
+    let idleT = 0;
+    let speakT = 0;
+    let cancelled = false;
+    const loop = () => {
+      const gap = 4000 + Math.random() * 4500; // 4–8.5s quiet
+      idleT = window.setTimeout(() => {
+        if (cancelled) return;
+        setSpeakingIndex(Math.floor(Math.random() * total));
+        reveal();
+        const dur = 1600 + Math.random() * 1300; // 1.6–2.9s talking
+        speakT = window.setTimeout(() => {
+          if (cancelled) return;
+          setSpeakingIndex(null);
+          loop();
+        }, dur);
+      }, gap);
+    };
+    loop();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(idleT);
+      window.clearTimeout(speakT);
+    };
+  }, [multi, total, reveal]);
+  const handleVisible = !multi || handlesShown;
+
   // Lift the handles above a bottom overlay (chart). Applied for the 1-
   // and 2-tile layouts, where every handle sits at the feed's bottom and
   // the full-width chart covers them. For 3–4 tiles only some handles are
@@ -2391,6 +2517,9 @@ function LiveVideoPreview({
         fill && "h-full",
         onTap && "cursor-pointer"
       )}
+      // Tapping anywhere on the video reveals the name handles (then they
+      // fade again). pointerdown so it also fires at the start of a tap.
+      onPointerDown={multi ? reveal : undefined}
       onClick={onTap ? (e) => onTap(e.clientX, e.clientY) : undefined}
     >
       <div
@@ -2407,6 +2536,9 @@ function LiveVideoPreview({
             creator={creator}
             showHandle={isLive}
             handleBottomPx={handleBottomPx}
+            compact={compactHandle}
+            handleVisible={handleVisible}
+            speaking={speakingIndex === 0}
           />
         ) : (
           <div className="absolute inset-0 grid gap-0.5" style={gridStyle}>
@@ -2425,11 +2557,20 @@ function LiveVideoPreview({
                 creator={creator}
                 showHandle={isLive}
                 handleBottomPx={handleBottomPx}
+                compact={compactHandle}
+                handleVisible={handleVisible}
+                speaking={speakingIndex === 0}
               />
             </div>
-            {stageGuests.map((g) => (
+            {stageGuests.map((g, i) => (
               <div key={g.userId} className="relative overflow-hidden">
-                <StageGuestTile guest={g} handleBottomPx={handleBottomPx} />
+                <StageGuestTile
+                  guest={g}
+                  handleBottomPx={handleBottomPx}
+                  compact={compactHandle}
+                  handleVisible={handleVisible}
+                  speaking={speakingIndex === i + 1}
+                />
               </div>
             ))}
           </div>
