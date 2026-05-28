@@ -81,34 +81,6 @@ export function LaunchpadPageLayout({
     }
   }, [activeTab, showDashboard]);
 
-  // Prefetch the modal + chart chunks during browser idle so the
-  // first launch-card click opens with chunks already cached.
-  // SharedLaunchRightRail lazy-loads LaunchDetailModal + the chart
-  // via the same module paths, so webpack shares chunks across the
-  // call sites — these idle imports warm the same chunks the
-  // lazy() proxies will eventually request, turning the first
-  // open from "fetch + parse on click" into "render on click."
-  // requestIdleCallback runs after the page is interactive so the
-  // prefetch doesn't compete with first paint; falls back to a
-  // 1.5s setTimeout on Safari where requestIdleCallback isn't
-  // implemented.
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-
-    const prefetch = () => {
-      void import("./LaunchDetailModal");
-      void import("./LaunchCandleChart");
-      void import("@/components/charts/TradingViewCandles");
-    };
-
-    if (typeof window.requestIdleCallback === "function") {
-      const handle = window.requestIdleCallback(prefetch, { timeout: 2500 });
-      return () => window.cancelIdleCallback(handle);
-    }
-    const handle = window.setTimeout(prefetch, 1500);
-    return () => window.clearTimeout(handle);
-  }, []);
-
   // Selected mint is per-tab so switching tabs doesn't try to pin a
   // mint that doesn't exist in the new tab's data. Map<tab, mint>.
   const [selectedByTab, setSelectedByTab] = useState<
