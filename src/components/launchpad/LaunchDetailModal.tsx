@@ -108,6 +108,7 @@ import { TrendingTokensList } from "./TokenChatHoldersPanel";
 import { VerifiedCheck } from "@/components/verification/VerifiedCheck";
 import { PinnedItemsProvider, type PinnedItem } from "./pinnedItems";
 import { OverlayItemsProvider, useOverlayItems } from "./overlayItems";
+import { useOverlayDrag, type OverlayPos } from "./useOverlayDrag";
 import {
   PinnedItemsBar,
   PinnedOverlayBubble,
@@ -122,6 +123,12 @@ const CreateClipModal = lazy(() =>
     default: m.CreateClipModal,
   }))
 );
+
+// Approximate rendered height (px) of the chart overlay floated across
+// the bottom of the feed (LaunchCandleChart height=190 in that overlay).
+// The bottom-left handles lift by this much so the chart never covers
+// them. See LiveVideoPreview's handleBottomPx + StageHandle.
+const CHART_OVERLAY_HEIGHT_PX = 190;
 
 // Engagement tuning — how diamonds travel to the counter, and the
 // hearts→diamonds conversion (every 25 hearts pays the creator 2).
@@ -164,6 +171,10 @@ const MOCK_VIEWERS: {
   username: string;
   displayName: string;
   avatarUrl: string;
+  /** Mock affiliation badges — one fully-badged viewer (gold check + Δ)
+   *  so we can preview how a badged guest tile reads. */
+  verified?: boolean;
+  sigmaDelta?: boolean;
 }[] = [
   {
     userId: "mock-viewer-nova",
@@ -171,6 +182,8 @@ const MOCK_VIEWERS: {
     displayName: "Nova",
     avatarUrl:
       "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=200&h=200&fit=crop&crop=faces&auto=format&q=80",
+    verified: true,
+    sigmaDelta: true,
   },
   {
     userId: "mock-viewer-degenduck",
@@ -390,6 +403,8 @@ export function LaunchDetailModal({
         username: string;
         displayName: string | null;
         avatarUrl: string | null;
+        verified?: boolean;
+        sigmaDelta?: boolean;
       },
       role: StageRole
     ) => {
@@ -410,6 +425,8 @@ export function LaunchDetailModal({
             displayName: person.displayName,
             avatarUrl: person.avatarUrl,
             role,
+            verified: person.verified,
+            sigmaDelta: person.sigmaDelta,
           },
         ];
       });
@@ -420,12 +437,17 @@ export function LaunchDetailModal({
     (userId: string, role: StageRole) => {
       const req = joinRequests.find((r) => r.userId === userId);
       if (!req) return;
+      // Carry the requester's mock affiliation badges (the seeded mock
+      // viewers know theirs) onto the stage guest.
+      const mock = MOCK_VIEWERS.find((v) => v.userId === userId);
       promoteToStage(
         {
           userId: req.userId,
           username: req.username,
           displayName: req.displayName,
           avatarUrl: req.avatarUrl,
+          verified: mock?.verified,
+          sigmaDelta: mock?.sigmaDelta,
         },
         role
       );
@@ -985,6 +1007,7 @@ export function LaunchDetailModal({
                 onTap={tapHeart}
                 fill
                 guests={stageGuests}
+                bottomOverlayPx={chartOverlay ? CHART_OVERLAY_HEIGHT_PX : 0}
               />
             </PinnedTokenDrawer>
           </div>
@@ -1043,6 +1066,7 @@ export function LaunchDetailModal({
                     liveMode="video"
                     onTap={tapHeart}
                     guests={stageGuests}
+                    bottomOverlayPx={chartOverlay ? CHART_OVERLAY_HEIGHT_PX : 0}
                   />
                 </PinnedTokenDrawer>
               </div>
@@ -2128,51 +2152,84 @@ function formatCompact(n: number): string {
 
 /** A guest promoted onto the video stage from the audience — either
  *  a "speaker" or a higher-trust "cohost". Drives the dynamic split
- *  tiles + the role chip shown on each. */
+ *  tiles + the role label shown on each. */
 export interface StageGuest {
   userId: string;
   username: string;
   displayName: string | null;
   avatarUrl: string | null;
   role: StageRole;
+  /** Affiliation badges shown inside the handle bubble (mock for now,
+   *  mirroring the host's @bonkdao preview badges). */
+  verified?: boolean;
+  sigmaDelta?: boolean;
 }
 
-/** Small uppercase role tag rendered on a guest tile's handle pill.
- *  Co-host = green outline, Speaker = neutral. (The host's "Host"
- *  label is plain text beside the handle bubble, not a chip.) */
-function StageRoleChip({ role }: { role: StageRole }) {
-  const label = role === "cohost" ? "Co-host" : "Speaker";
+/** Bottom-left identity handle shared by the host + guest tiles so
+ *  every participant reads identically: a dark bubble holding the
+ *  @username + affiliation badges (gold check + Σ Δ), with the role
+ *  ("Host" / "Co-host" / "Speaker") as plain lower-opacity white text
+ *  to the RIGHT of the bubble (never inside it).
+ *
+ *  `bottomPx` lets the caller lift the handle above a bottom overlay
+ *  (the chart) so it stays visible — see CHART_OVERLAY_HEIGHT_PX. */
+function StageHandle({
+  username,
+  verified,
+  sigmaDelta,
+  roleLabel,
+  bottomPx = 8,
+}: {
+  username: string;
+  verified?: boolean;
+  sigmaDelta?: boolean;
+  roleLabel: string;
+  bottomPx?: number;
+}) {
   return (
-    <span
-      className={cn(
-        "inline-flex items-center justify-center h-[15px] px-1.5 rounded-[4px] text-[8px] font-black uppercase tracking-wider leading-none shrink-0",
-        role === "cohost"
-          ? "bg-green-500/20 text-green-300 border border-green-400/50"
-          : "bg-white/15 text-white/85 border border-white/20"
-      )}
-      style={
-        role === "cohost"
-          ? { boxShadow: "0 0 6px rgba(74,222,128,0.4)" }
-          : undefined
-      }
-      title={label}
+    <div
+      className="absolute left-2.5 z-30 flex items-center gap-2 max-w-[calc(100%-1rem)] transition-[bottom] duration-200"
+      style={{ bottom: bottomPx }}
     >
-      {label}
-    </span>
+      {/* Handle bubble — @username + affiliation badges ONLY. */}
+      <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-black/65 border border-white/10 backdrop-blur text-white text-[12px] font-bold min-w-0">
+        <span className="truncate">@{username}</span>
+        {verified && <VerifiedCheck size={16} title="Verified" />}
+        {sigmaDelta && (
+          <span
+            className="inline-flex items-center justify-center h-[13px] min-w-[13px] px-[2px] rounded-[3px] text-[9px] font-black leading-none text-black"
+            style={{
+              background: "linear-gradient(135deg, #86efac, #22c55e)",
+              boxShadow: "0 0 6px rgba(74,222,128,0.5)",
+            }}
+            title="Sigma Δ"
+            aria-label="Sigma Δ badge"
+          >
+            Δ
+          </span>
+        )}
+      </span>
+      {/* Role — clean text to the RIGHT of the bubble, lower-opacity
+          white so it reads as secondary to the handle. */}
+      <span className="shrink-0 text-[12px] font-semibold text-white/65 leading-none">
+        {roleLabel}
+      </span>
+    </div>
   );
 }
 
 /** Host tile — the token graphic as the "feed" with the creator's
- *  handle + Host badge anchored bottom-left. Always the top-left tile
- *  in the split. */
+ *  handle anchored bottom-left. Always the top-left tile in the split. */
 function StageHostTile({
   imageUrl,
   creator,
   showHandle,
+  handleBottomPx,
 }: {
   imageUrl: string | null;
   creator: string;
   showHandle: boolean;
+  handleBottomPx?: number;
 }) {
   return (
     <div className="absolute inset-0 overflow-hidden">
@@ -2197,45 +2254,29 @@ function StageHostTile({
         }}
       />
       {showHandle && (
-        <div className="absolute bottom-2 left-2.5 z-30 flex items-center gap-2 max-w-[calc(100%-1rem)]">
-          {/* Handle bubble — @username + affiliation badges ONLY. */}
-          <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-black/65 border border-white/10 backdrop-blur text-white text-[12px] font-bold min-w-0">
-            <span className="truncate">@{creator}</span>
-            {/* MOCK creator badges — gold verified check + Sigma Δ badge.
-                Hardcoded to @bonkdao for now just to preview the look in
-                the handle bubble; wire to real creator badge data later. */}
-            {creator === "bonkdao" && (
-              <>
-                <VerifiedCheck size={16} title="Verified creator" />
-                <span
-                  className="inline-flex items-center justify-center h-[13px] min-w-[13px] px-[2px] rounded-[3px] text-[9px] font-black leading-none text-black"
-                  style={{
-                    background: "linear-gradient(135deg, #86efac, #22c55e)",
-                    boxShadow: "0 0 6px rgba(74,222,128,0.5)",
-                  }}
-                  title="Sigma Δ creator"
-                  aria-label="Sigma creator badge"
-                >
-                  Δ
-                </span>
-              </>
-            )}
-          </span>
-          {/* "Host" — clean text to the RIGHT of the bubble (never inside
-              it), lower-opacity white so it reads as secondary to the
-              handle. Same eyeline via the row's items-center. */}
-          <span className="shrink-0 text-[12px] font-semibold text-white/65 leading-none">
-            Host
-          </span>
-        </div>
+        // MOCK creator badges — gold verified check + Sigma Δ, hardcoded
+        // to @bonkdao for the preview (wire to real creator badges later).
+        <StageHandle
+          username={creator}
+          verified={creator === "bonkdao"}
+          sigmaDelta={creator === "bonkdao"}
+          roleLabel="Host"
+          bottomPx={handleBottomPx}
+        />
       )}
     </div>
   );
 }
 
 /** Guest tile — a promoted speaker / co-host's PFP fills the tile,
- *  with their handle + role chip bottom-left. */
-function StageGuestTile({ guest }: { guest: StageGuest }) {
+ *  with the same handle treatment as the host. */
+function StageGuestTile({
+  guest,
+  handleBottomPx,
+}: {
+  guest: StageGuest;
+  handleBottomPx?: number;
+}) {
   const name = guest.username || guest.displayName || "guest";
   return (
     <div className="absolute inset-0 overflow-hidden bg-ink-900">
@@ -2253,16 +2294,19 @@ function StageGuestTile({ guest }: { guest: StageGuest }) {
       )}
       <div
         aria-hidden
-        className="absolute inset-x-0 bottom-0 h-14 pointer-events-none"
+        className="absolute inset-x-0 bottom-0 h-16 pointer-events-none"
         style={{
           background:
             "linear-gradient(0deg, rgba(0,0,0,0.75) 0%, rgba(0,0,0,0) 100%)",
         }}
       />
-      <span className="absolute bottom-2 left-2 z-30 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-black/65 border border-white/10 backdrop-blur text-white text-[11px] font-bold max-w-[calc(100%-0.75rem)]">
-        <span className="truncate">@{name}</span>
-        <StageRoleChip role={guest.role} />
-      </span>
+      <StageHandle
+        username={name}
+        verified={guest.verified}
+        sigmaDelta={guest.sigmaDelta}
+        roleLabel={guest.role === "cohost" ? "Co-host" : "Speaker"}
+        bottomPx={handleBottomPx}
+      />
     </div>
   );
 }
@@ -2284,6 +2328,7 @@ function LiveVideoPreview({
   liveMode = "video",
   onTap,
   guests = [],
+  bottomOverlayPx = 0,
 }: {
   imageUrl: string | null;
   ticker: string;
@@ -2309,6 +2354,10 @@ function LiveVideoPreview({
    *  Drives the dynamic split: the host always takes the top-left tile,
    *  guests fill the rest. Capped so host + guests ≤ 4 tiles. */
   guests?: StageGuest[];
+  /** Height (px) of a bottom overlay covering the feed (the chart
+   *  overlay). The bottom-left handles lift above it so they stay
+   *  visible. 0 = no bottom overlay. */
+  bottomOverlayPx?: number;
 }) {
   // Deterministic mock viewer count derived from the ticker so
   // the chip reads as a stable number per token rather than
@@ -2321,6 +2370,13 @@ function LiveVideoPreview({
   //   4 → 2×2 grid
   const stageGuests = guests.slice(0, 3);
   const total = 1 + stageGuests.length;
+  // Lift the handles above a bottom overlay (chart). Applied for the 1-
+  // and 2-tile layouts, where every handle sits at the feed's bottom and
+  // the full-width chart covers them. For 3–4 tiles only some handles are
+  // at the bottom, so we leave them at rest rather than over-shift the
+  // top-row tiles (chart + a full split is a rare combo anyway).
+  const handleBottomPx =
+    bottomOverlayPx > 0 && total <= 2 ? 8 + bottomOverlayPx : 8;
   const gridStyle: CSSProperties | undefined =
     total === 1
       ? undefined
@@ -2350,6 +2406,7 @@ function LiveVideoPreview({
             imageUrl={imageUrl}
             creator={creator}
             showHandle={isLive}
+            handleBottomPx={handleBottomPx}
           />
         ) : (
           <div className="absolute inset-0 grid gap-0.5" style={gridStyle}>
@@ -2367,11 +2424,12 @@ function LiveVideoPreview({
                 imageUrl={imageUrl}
                 creator={creator}
                 showHandle={isLive}
+                handleBottomPx={handleBottomPx}
               />
             </div>
             {stageGuests.map((g) => (
               <div key={g.userId} className="relative overflow-hidden">
-                <StageGuestTile guest={g} />
+                <StageGuestTile guest={g} handleBottomPx={handleBottomPx} />
               </div>
             ))}
           </div>
@@ -2528,6 +2586,16 @@ function PinnedTokenDrawer({
     chartOverlay,
     setChartOverlay,
   } = useOverlayItems();
+  // Host-dragged positions for the overlaid bubbles (px from the video
+  // frame's top-left). Keyed by overlay-item id; the ticker overlay gets
+  // its own slot. Empty = use the smart default stacking. Reset on launch
+  // swap. The host drags these anywhere over the feed.
+  const [overlayPositions, setOverlayPositions] = useState<
+    Record<string, OverlayPos>
+  >({});
+  const [tickerOverlayPos, setTickerOverlayPos] = useState<OverlayPos | null>(
+    null
+  );
   // Host Info panel — opened from the live title bar's 3-dot menu.
   // `transferPickerMode` drives the Transfer Host / Hand Off & Leave
   // picker the panel's HOST CONTROLS open, mirroring the live room.
@@ -2556,6 +2624,8 @@ function PinnedTokenDrawer({
     setCoPilotEnabled(false);
     setEditingTitle(false);
     setTitleOverride(null);
+    setOverlayPositions({});
+    setTickerOverlayPos(null);
   }, [launch.mint]);
   const displayTitle = titleOverride ?? headerTitle;
   function commitTitle() {
@@ -2809,21 +2879,41 @@ function PinnedTokenDrawer({
                     })
                 : undefined
             }
+            draggable
+            position={tickerOverlayPos}
+            onDragMove={setTickerOverlayPos}
           />
         )}
 
         {/* User-pinned items overlaid via a bubble's "Overlay" action
-            (live Trading View). They stack up from the bottom-right,
-            clearing the ticker overlay when it's also showing. */}
-        {overlaidItems.map((it, i) => (
-          <PinnedOverlayBubble
-            key={it.id}
-            item={it}
-            style={{ bottom: (overlay && pinned ? 72 : 12) + i * 60 }}
-            onClose={() => removeOverlay(it.id)}
-            onActivate={onActivateItem ? () => onActivateItem(it) : undefined}
-          />
-        ))}
+            (live Trading View). Smart default: stack up from the bottom-
+            right, clearing the ticker overlay AND the chart overlay (so
+            they never sit on top of either) — then the host can drag any
+            of them anywhere over the feed. */}
+        {overlaidItems.map((it, i) => {
+          // Default bottom anchor: above the chart overlay when present,
+          // else above the ticker overlay, else the base inset — then
+          // 60px per stacked bubble so they don't overlap each other.
+          const baseInset = chartOverlay
+            ? CHART_OVERLAY_HEIGHT_PX + 12
+            : overlay && pinned
+              ? 72
+              : 12;
+          return (
+            <PinnedOverlayBubble
+              key={it.id}
+              item={it}
+              style={{ bottom: baseInset + i * 60 }}
+              onClose={() => removeOverlay(it.id)}
+              onActivate={onActivateItem ? () => onActivateItem(it) : undefined}
+              draggable
+              position={overlayPositions[it.id] ?? null}
+              onDragMove={(pos) =>
+                setOverlayPositions((prev) => ({ ...prev, [it.id]: pos }))
+              }
+            />
+          );
+        })}
 
         {/* Chart overlaid on the video (DEX "Overlay Chart") — full-bleed
             across the bottom of the feed. NOT a card: the chart's own
@@ -3342,30 +3432,53 @@ function VideoOverlayBubble({
   launch,
   onClose,
   onActivate,
+  draggable = false,
+  position = null,
+  onDragMove,
 }: {
   launch: FakeSigmaLaunch;
   onClose: () => void;
   /** Clicking the chip body (not its X) routes to the DEX swap. */
   onActivate?: () => void;
+  /** Host-only — enables pointer-drag repositioning. */
+  draggable?: boolean;
+  /** Explicit dragged position (px from the video frame's top-left), or
+   *  null to keep the default bottom-right anchor. */
+  position?: OverlayPos | null;
+  onDragMove?: (pos: OverlayPos) => void;
 }) {
   const up = launch.change24h >= 0;
+  const { handlers, dragStyle, consumeClick } = useOverlayDrag({
+    enabled: draggable,
+    position,
+    onDragMove: onDragMove ?? (() => {}),
+  });
   return (
     <div
       className={cn(
         "absolute bottom-3 right-3 z-20 rounded-2xl border-2 bg-black/80 backdrop-blur-md pl-3 pr-9 py-2",
-        onActivate && "cursor-pointer",
+        onActivate && !draggable && "cursor-pointer",
         up ? "border-green-500/50" : "border-red-500/50"
       )}
-      onClick={onActivate}
+      onClick={(e) => {
+        if (consumeClick()) {
+          e.preventDefault();
+          return;
+        }
+        onActivate?.();
+      }}
       role={onActivate ? "button" : undefined}
+      {...handlers}
       style={{
         boxShadow: up
           ? "0 0 14px rgba(74, 222, 128, 0.22), 0 8px 22px rgba(0,0,0,0.55)"
           : "0 0 14px rgba(248, 113, 113, 0.22), 0 8px 22px rgba(0,0,0,0.55)",
+        ...dragStyle,
       }}
     >
       <button
         type="button"
+        data-no-drag
         onClick={(e) => {
           e.stopPropagation();
           onClose();

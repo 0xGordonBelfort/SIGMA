@@ -28,6 +28,7 @@ import { pravatarFor } from "@/components/prediction-markets/MarketChatNewsPanel
 import { ItemActionsMenu, type ItemAction } from "./ItemActionsMenu";
 import { usePinnedItems, type PinnedItem } from "./pinnedItems";
 import { useShareDM, type ShareDMPayload } from "./useShareDM";
+import { useOverlayDrag, type OverlayPos } from "./useOverlayDrag";
 
 // Shared height for EVERY pinned slide (leading ticker, token bubbles,
 // and non-token bubbles) so the carousel reads as one consistent strip
@@ -646,6 +647,9 @@ export function PinnedOverlayBubble({
   style,
   onClose,
   onActivate,
+  draggable = false,
+  position = null,
+  onDragMove,
 }: {
   item: PinnedItem;
   style?: React.CSSProperties;
@@ -653,25 +657,47 @@ export function PinnedOverlayBubble({
   /** Clicking the chip body (not its X) routes the item — tokens to the
    *  DEX swap, Max AI answers to their threaded modal. */
   onActivate?: () => void;
+  /** Host-only — enables pointer-drag repositioning. */
+  draggable?: boolean;
+  /** Explicit dragged position (px from the video frame's top-left), or
+   *  null to use the default bottom-right stacking from `style`. */
+  position?: OverlayPos | null;
+  onDragMove?: (pos: OverlayPos) => void;
 }) {
   const d = (item.data ?? {}) as PinnedData;
   const face = resolveFace(item.kind, d, item.label);
+  const { handlers, dragStyle, consumeClick } = useOverlayDrag({
+    enabled: draggable,
+    position,
+    onDragMove: onDragMove ?? (() => {}),
+  });
   return (
     <div
       className={cn(
         "absolute right-3 z-20 max-w-[220px] rounded-2xl border-2 border-green-500/45 bg-black/85 backdrop-blur-md pl-2.5 pr-8 py-2 flex items-center gap-2",
-        onActivate && "cursor-pointer"
+        onActivate && !draggable && "cursor-pointer"
       )}
-      onClick={onActivate}
+      onClick={(e) => {
+        // A drag-release lands a click too — swallow it so dropping the
+        // bubble doesn't also route to the DEX/thread.
+        if (consumeClick()) {
+          e.preventDefault();
+          return;
+        }
+        onActivate?.();
+      }}
       role={onActivate ? "button" : undefined}
+      {...handlers}
       style={{
         boxShadow:
           "0 0 14px rgba(74, 222, 128, 0.2), 0 8px 22px rgba(0,0,0,0.55)",
         ...style,
+        ...dragStyle,
       }}
     >
       <button
         type="button"
+        data-no-drag
         onClick={(e) => {
           // Don't let the dismiss bubble up into the body's activate.
           e.stopPropagation();
