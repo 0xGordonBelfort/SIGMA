@@ -53,6 +53,7 @@ import {
   MoreVertical,
   Pin,
   PinOff,
+  Plus,
   Radio,
   Video,
   X,
@@ -392,6 +393,19 @@ export function LaunchDetailModal({
   );
   const [stageGuests, setStageGuests] = useState<StageGuest[]>([]);
   const [requestsModalOpen, setRequestsModalOpen] = useState(false);
+  // Live mirror of the on-stage guests so the (stable) tapHeart callback
+  // can credit every speaker / co-host on each heart milestone without
+  // being recreated whenever the roster changes.
+  const stageGuestsRef = useRef<StageGuest[]>(stageGuests);
+  useEffect(() => {
+    stageGuestsRef.current = stageGuests;
+  }, [stageGuests]);
+  // Behind-the-scenes diamond ledger for on-stage guests (co-hosts +
+  // speakers). They have no on-screen counter, but each earns the same
+  // 2 diamonds per 25 hearts the host does — this is the accounting seam
+  // a real backend would persist (POST a diamond credit per stage member).
+  // Keyed by userId; reset when the modal swaps tokens / closes.
+  const stageGuestDiamondsRef = useRef<Record<string, number>>({});
 
   // Promote a requester / invitee onto the stage, capped at 3 guests
   // (host + 3 = the 4-tile max). Drops them from the pending list and
@@ -463,6 +477,7 @@ export function LaunchDetailModal({
     setJoinRequests(seedJoinRequests(launchMint));
     setStageGuests([]);
     setRequestsModalOpen(false);
+    stageGuestDiamondsRef.current = {};
   }, [launchMint]);
   // Pinned items — the modal's top pinned area. Typed via the
   // PinnedItem union so any panel can pin any content kind.
@@ -564,6 +579,11 @@ export function LaunchDetailModal({
     }),
     [overlaidItems, overlayItem, removeOverlayItem, chartOverlay]
   );
+  // True when THIS launch's chart is the one currently overlaid on the
+  // video — drives the trading-view pin button's active/toggle state.
+  const liveChartOverlayActive =
+    !!chartOverlay &&
+    (chartOverlay.data as FakeSigmaLaunch | undefined)?.mint === launch?.mint;
 
   // ── Bubble activation routing ────────────────────────────────────
   // Clicking a pinned / overlaid bubble (its ticker or body, not its ⋯
@@ -763,8 +783,17 @@ export function LaunchDetailModal({
       heartsRef.current = next;
       setHearts(next);
       if (next % HEARTS_PER_DIAMOND_MILESTONE === 0) {
-        // Creator's +2 — flies to the diamond counter and rolls it up.
+        // Host's +2 — flies to the diamond counter and rolls it up.
         awardDiamonds(DIAMONDS_PER_HEART_MILESTONE, { x: clientX, y: clientY });
+        // Every other stage member (co-hosts + speakers) earns the same
+        // +2 each — no on-screen counter for them, so we just credit the
+        // behind-the-scenes ledger (the seam a real backend would persist
+        // as diamond points per stage participant).
+        for (const g of stageGuestsRef.current) {
+          stageGuestDiamondsRef.current[g.userId] =
+            (stageGuestDiamondsRef.current[g.userId] ?? 0) +
+            DIAMONDS_PER_HEART_MILESTONE;
+        }
         // Sender's matching +2 — pops at the tap point. (Their own
         // balance isn't a displayed counter in the creator's modal; in a
         // live backend this credits the viewer's diamond points too.)
@@ -1092,6 +1121,59 @@ export function LaunchDetailModal({
                           onChange={setLiveChartRange}
                         />
                       )}
+                      {/* Pin this view (the chart) on top of the video —
+                          a circle + plus toggle. Sits between the
+                          timeframe selector and the view dropdown; takes
+                          its room from the slack in the row (ml-auto on
+                          the cluster), so the ATH bar + both dropdowns
+                          keep their widths. Active = the overlay is on
+                          for this token; tap again to remove. */}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setChartOverlay(
+                            liveChartOverlayActive
+                              ? null
+                              : {
+                                  id: `chart:${launch.mint}`,
+                                  kind: "token",
+                                  label: `$${launch.ticker}`,
+                                  sublabel: launch.name,
+                                  data: launch,
+                                }
+                          )
+                        }
+                        aria-label={
+                          liveChartOverlayActive
+                            ? "Remove video overlay"
+                            : "Pin this view on the video"
+                        }
+                        aria-pressed={liveChartOverlayActive}
+                        title={
+                          liveChartOverlayActive
+                            ? "Remove from video"
+                            : "Pin on video"
+                        }
+                        className={cn(
+                          "shrink-0 h-8 w-8 rounded-full inline-flex items-center justify-center border transition",
+                          liveChartOverlayActive
+                            ? "bg-green-500 border-green-400 text-black shadow-[0_0_10px_rgba(74,222,128,0.5)]"
+                            : "bg-ink-950 border-ink-700 text-green-200 hover:border-green-400/50"
+                        )}
+                        style={
+                          liveChartOverlayActive
+                            ? undefined
+                            : { textShadow: "0 0 5px rgba(74,222,128,0.45)" }
+                        }
+                      >
+                        <Plus
+                          size={16}
+                          className={cn(
+                            "transition-transform",
+                            liveChartOverlayActive && "rotate-45"
+                          )}
+                        />
+                      </button>
                       {/* Main-area selector — Chart (default) + the data
                           panels. Picking Chart brings the chart + its
                           timeframe dropdown back. */}
@@ -2242,22 +2324,6 @@ function StageHandle({
   );
 }
 
-/** Green "speaking" ring drawn inside a tile (voice-activity indicator).
- *  Always mounted, fades via opacity so it pulses in/out smoothly. */
-function SpeakingRing({ active }: { active: boolean }) {
-  return (
-    <div
-      aria-hidden
-      className="absolute inset-0 pointer-events-none rounded-[inherit] transition-opacity duration-200"
-      style={{
-        opacity: active ? 1 : 0,
-        boxShadow:
-          "inset 0 0 0 2px rgba(74,222,128,0.95), inset 0 0 14px rgba(74,222,128,0.45)",
-      }}
-    />
-  );
-}
-
 /** Host tile — the token graphic as the "feed" with the creator's
  *  handle anchored bottom-left. Always the top-left tile in the split. */
 function StageHostTile({
@@ -2267,7 +2333,6 @@ function StageHostTile({
   handleBottomPx,
   compact = false,
   handleVisible = true,
-  speaking = false,
 }: {
   imageUrl: string | null;
   creator: string;
@@ -2275,7 +2340,6 @@ function StageHostTile({
   handleBottomPx?: number;
   compact?: boolean;
   handleVisible?: boolean;
-  speaking?: boolean;
 }) {
   return (
     <div className="absolute inset-0 overflow-hidden">
@@ -2299,7 +2363,6 @@ function StageHostTile({
             "linear-gradient(0deg, rgba(0,0,0,0.75) 0%, rgba(0,0,0,0) 100%)",
         }}
       />
-      <SpeakingRing active={speaking} />
       {showHandle && (
         // MOCK creator badges — gold verified check + Sigma Δ, hardcoded
         // to @bonkdao for the preview (wire to real creator badges later).
@@ -2324,13 +2387,11 @@ function StageGuestTile({
   handleBottomPx,
   compact = false,
   handleVisible = true,
-  speaking = false,
 }: {
   guest: StageGuest;
   handleBottomPx?: number;
   compact?: boolean;
   handleVisible?: boolean;
-  speaking?: boolean;
 }) {
   const name = guest.username || guest.displayName || "guest";
   return (
@@ -2355,7 +2416,6 @@ function StageGuestTile({
             "linear-gradient(0deg, rgba(0,0,0,0.75) 0%, rgba(0,0,0,0) 100%)",
         }}
       />
-      <SpeakingRing active={speaking} />
       <StageHandle
         username={name}
         verified={guest.verified}
@@ -2462,9 +2522,10 @@ function LiveVideoPreview({
     };
   }, [multi, rosterKey, reveal]);
   // Mock voice-activity detection: rotate an active speaker on a
-  // randomized idle→speak cadence. While speaking, that tile rings green
-  // and the name handles reveal. Stand-in until real audio (LiveKit
-  // isSpeaking) is wired in the methodical pass.
+  // randomized idle→speak cadence. While someone speaks, ONLY that
+  // person's name handle appears (no global reveal, no ring on the
+  // tile); it lingers ~2.5s after they stop, then fades. Stand-in until
+  // real audio (LiveKit isSpeaking) is wired in the methodical pass.
   useEffect(() => {
     if (!multi) {
       setSpeakingIndex(null);
@@ -2472,17 +2533,23 @@ function LiveVideoPreview({
     }
     let idleT = 0;
     let speakT = 0;
+    let lingerT = 0;
     let cancelled = false;
     const loop = () => {
       const gap = 4000 + Math.random() * 4500; // 4–8.5s quiet
       idleT = window.setTimeout(() => {
         if (cancelled) return;
-        setSpeakingIndex(Math.floor(Math.random() * total));
-        reveal();
+        const idx = Math.floor(Math.random() * total);
+        setSpeakingIndex(idx);
         const dur = 1600 + Math.random() * 1300; // 1.6–2.9s talking
         speakT = window.setTimeout(() => {
           if (cancelled) return;
-          setSpeakingIndex(null);
+          // Keep their name up ~2.5s after they stop, then hide it
+          // (unless someone else has since started).
+          lingerT = window.setTimeout(() => {
+            if (cancelled) return;
+            setSpeakingIndex((cur) => (cur === idx ? null : cur));
+          }, 2500);
           loop();
         }, dur);
       }, gap);
@@ -2492,9 +2559,14 @@ function LiveVideoPreview({
       cancelled = true;
       window.clearTimeout(idleT);
       window.clearTimeout(speakT);
+      window.clearTimeout(lingerT);
     };
-  }, [multi, total, reveal]);
-  const handleVisible = !multi || handlesShown;
+  }, [multi, total]);
+  // Per-tile name visibility: shown when the user revealed all (tap /
+  // join) OR this specific tile is the active/recent speaker. Single-host
+  // is always-on.
+  const nameVisible = (tileIndex: number) =>
+    !multi || handlesShown || speakingIndex === tileIndex;
 
   // Lift the handles above a bottom overlay (chart). Applied for the 1-
   // and 2-tile layouts, where every handle sits at the feed's bottom and
@@ -2537,8 +2609,7 @@ function LiveVideoPreview({
             showHandle={isLive}
             handleBottomPx={handleBottomPx}
             compact={compactHandle}
-            handleVisible={handleVisible}
-            speaking={speakingIndex === 0}
+            handleVisible={nameVisible(0)}
           />
         ) : (
           <div className="absolute inset-0 grid gap-0.5" style={gridStyle}>
@@ -2558,8 +2629,7 @@ function LiveVideoPreview({
                 showHandle={isLive}
                 handleBottomPx={handleBottomPx}
                 compact={compactHandle}
-                handleVisible={handleVisible}
-                speaking={speakingIndex === 0}
+                handleVisible={nameVisible(0)}
               />
             </div>
             {stageGuests.map((g, i) => (
@@ -2568,8 +2638,7 @@ function LiveVideoPreview({
                   guest={g}
                   handleBottomPx={handleBottomPx}
                   compact={compactHandle}
-                  handleVisible={handleVisible}
-                  speaking={speakingIndex === i + 1}
+                  handleVisible={nameVisible(i + 1)}
                 />
               </div>
             ))}
