@@ -22,8 +22,12 @@ import type { ChartRange } from "@/lib/launchpad/useTokenChart";
 // Lazy-load the candlestick engine + its `lightweight-charts` (~3 MB
 // unminified) dep so the launchpad modal doesn't pay the chart cost
 // until a chart actually mounts. SSR off — the engine is client-only
-// (DOM measurement + canvas). The skeleton holds the slot's height so
-// there's no layout shift while the chunk streams in.
+// (DOM measurement + canvas). While the chunk streams in, the slot
+// holds its height and shows the same three pulsing green orbs Max AI
+// uses as its "thinking" indicator (animate-max-think keyframe +
+// staggered delays + green drop-shadow glow), so the rest of the
+// modal — video, swap, chat — can paint immediately and the chart
+// area reads as "actively loading" rather than blank.
 const TradingViewCandles = dynamic(
   () =>
     import("@/components/charts/TradingViewCandles").then((m) => ({
@@ -32,10 +36,26 @@ const TradingViewCandles = dynamic(
   {
     ssr: false,
     loading: () => (
-      <div className="absolute inset-0 flex items-center justify-center bg-ink-900/40">
-        <span className="text-ink-400 text-[10px] font-bold uppercase tracking-wider animate-pulse">
-          Loading chart…
-        </span>
+      <div
+        className="absolute inset-0 flex items-center justify-center bg-ink-900/40"
+        aria-label="Loading chart"
+        role="status"
+      >
+        <div className="flex items-center gap-2">
+          {[0, 180, 360].map((delay) => (
+            <span
+              key={delay}
+              className="block rounded-full bg-green-400 animate-max-think"
+              style={{
+                width: 10,
+                height: 10,
+                animationDelay: `${delay}ms`,
+                filter:
+                  "drop-shadow(0 0 5px rgba(74, 222, 128, 0.75)) drop-shadow(0 0 10px rgba(74, 222, 128, 0.4))",
+              }}
+            />
+          ))}
+        </div>
       </div>
     ),
   }

@@ -32,7 +32,10 @@ import { generateCandles } from "@/lib/charts/generateCandles";
 // TradeViewLayout shell) don't ship the charting library in their
 // initial bundle. Chunk is shared with the launchpad modal's
 // LaunchCandleChart, so a hot dive into either path warms it for the
-// other.
+// other. Loading state matches Max AI's "thinking" indicator — three
+// staggered pulsing green orbs (animate-max-think) — so the chart
+// area reads as "actively loading" while the rest of the surface
+// (video, chat, swap) renders immediately.
 const TradingViewCandles = dynamic(
   () =>
     import("@/components/charts/TradingViewCandles").then((m) => ({
@@ -41,10 +44,26 @@ const TradingViewCandles = dynamic(
   {
     ssr: false,
     loading: () => (
-      <div className="absolute inset-0 flex items-center justify-center bg-ink-900/40">
-        <span className="text-ink-400 text-[10px] font-bold uppercase tracking-wider animate-pulse">
-          Loading chart…
-        </span>
+      <div
+        className="absolute inset-0 flex items-center justify-center bg-ink-900/40"
+        aria-label="Loading chart"
+        role="status"
+      >
+        <div className="flex items-center gap-2">
+          {[0, 180, 360].map((delay) => (
+            <span
+              key={delay}
+              className="block rounded-full bg-green-400 animate-max-think"
+              style={{
+                width: 10,
+                height: 10,
+                animationDelay: `${delay}ms`,
+                filter:
+                  "drop-shadow(0 0 5px rgba(74, 222, 128, 0.75)) drop-shadow(0 0 10px rgba(74, 222, 128, 0.4))",
+              }}
+            />
+          ))}
+        </div>
       </div>
     ),
   }
