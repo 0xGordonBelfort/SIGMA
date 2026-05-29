@@ -26,6 +26,12 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 import { generateCandles } from "@/lib/charts/generateCandles";
+import {
+  computeRSI,
+  computeEMA,
+  scaleRSIToPriceRange,
+  type TimedCandle,
+} from "@/lib/charts/indicators";
 
 // Re-export so existing consumers that imported it from this module
 // keep working. New code should import from "@/lib/charts/generateCandles"
@@ -33,6 +39,44 @@ import { generateCandles } from "@/lib/charts/generateCandles";
 export { generateCandles };
 
 export type ChartType = "candles" | "line";
+
+// Active-indicator flags wired to the Chart Tools dropdown above
+// the live Trading View chart. Volume toggles the bottom-band
+// histogram series the engine already supports; the rest are line
+// series overlaid on the price axis. RSI is an oscillator and is
+// visually scaled into a chosen band of the price range so its
+// shape (peaks/troughs/divergences) reads on-chart. EMAs sit
+// naturally on the price axis.
+export interface ChartIndicators {
+  volume: boolean;
+  rsi: boolean;
+  ema9: boolean;
+  ema21: boolean;
+  ema50: boolean;
+  ema200: boolean;
+}
+
+const DEFAULT_INDICATORS: ChartIndicators = {
+  volume: true,
+  rsi: false,
+  ema9: false,
+  ema21: false,
+  ema50: false,
+  ema200: false,
+};
+
+// Single source of truth for the indicator palette so it stays in
+// sync between the in-modal chart and the video overlay copy. Per
+// the user-supplied palette spec: neon yellow, neon purple, orange,
+// neon cyan — plus an additional bright pink for the 4th EMA. None
+// of these are red, by request.
+const INDICATOR_COLORS = {
+  rsi: "#22d3ee", // neon cyan
+  ema9: "#f472b6", // bright pink
+  ema21: "#fde047", // neon yellow
+  ema50: "#fb923c", // orange
+  ema200: "#c084fc", // neon purple
+} as const;
 
 // Candle count + bar interval per timeframe. Covers the launchpad's full
 // ChartRange set plus the live room's subset ("1m" | "5m" | "15m" | "4h").
@@ -70,6 +114,7 @@ export function TradingViewCandles({
   vivid = false,
   minimal = false,
   chartType = "candles",
+  indicators = DEFAULT_INDICATORS,
 }: {
   seed: string;
   up: boolean;
@@ -95,12 +140,23 @@ export function TradingViewCandles({
   /** Series type. "candles" (default) renders the candlestick view;
    *  "line" renders a thin green close-price line and skips volume. */
   chartType?: ChartType;
+  /** Toggled indicator overlays — driven by the Chart Tools dropdown.
+   *  Each flag adds a coloured line series on top of the price axis. */
+  indicators?: ChartIndicators;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
   const lineRef = useRef<ISeriesApi<"Area"> | null>(null);
   const volRef = useRef<ISeriesApi<"Histogram"> | null>(null);
+  // Indicator series refs — null when the indicator is off. Cleared
+  // alongside the rest of the chart in the mount-effect cleanup so a
+  // chartType flip rebuilds them cleanly against the new chart.
+  const rsiSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const ema9Ref = useRef<ISeriesApi<"Line"> | null>(null);
+  const ema21Ref = useRef<ISeriesApi<"Line"> | null>(null);
+  const ema50Ref = useRef<ISeriesApi<"Line"> | null>(null);
+  const ema200Ref = useRef<ISeriesApi<"Line"> | null>(null);
 
   const candleCount = CANDLE_COUNT[timeframe] ?? 60;
   const intervalSecs = BAR_INTERVAL_SECS[timeframe] ?? 300;
@@ -212,9 +268,14 @@ export function TradingViewCandles({
       // a thin sigma-green stroke with a soft gradient fill underneath.
       // Suppress the default last-value price-line + right-axis label so
       // we don't get the dotted horizontal indicator across the chart.
+      //
+      // In overlay (minimal) mode the chart floats over the video, so
+      // we drop the green area fill — the user wants just the line +
+      // the parent's subtle black gradient, with everything else
+      // transparent so the footage reads through cleanly.
       const line = chart.addAreaSeries({
         lineColor: "rgb(74,222,128)",
-        topColor: "rgba(74,222,128,0.28)",
+        topColor: minimal ? "rgba(74,222,128,0)" : "rgba(74,222,128,0.28)",
         bottomColor: "rgba(74,222,128,0.0)",
         lineWidth: 2,
         priceLineVisible: false,
@@ -259,6 +320,14 @@ export function TradingViewCandles({
       candleRef.current = null;
       lineRef.current = null;
       volRef.current = null;
+      // Indicator series die with the chart; null the refs so the
+      // indicator effect below treats the new chart as empty and
+      // re-adds whatever's still toggled on.
+      rsiSeriesRef.current = null;
+      ema9Ref.current = null;
+      ema21Ref.current = null;
+      ema50Ref.current = null;
+      ema200Ref.current = null;
     };
   }, [showVolume, interactive, compactPrice, vivid, minimal, chartType]);
 
@@ -281,6 +350,85 @@ export function TradingViewCandles({
     }
     if (candles.length > 0) chart.timeScale().fitContent();
   }, [candles, volumes, chartType]);
+
+  // Indicator series — add/remove based on toggles + (re)feed data
+  // whenever the candle set changes. Merged into one effect so the
+  // series's existence and its data stay in lockstep: a toggle flip
+  // adds the line + paints it in the same React commit.
+  //
+  // RSI is an oscillator scaled into the visible price range by
+  // `scaleRSIToPriceRange` so it reads as an on-chart trace.
+  // EMAs sit naturally on the price axis (they're moving averages
+  // of close), so they're fed raw. EMAs whose period exceeds the
+  // candle count silently emit no data — the line is added to the
+  // chart but draws nothing, which is the right behaviour on a
+  // short timeframe.
+  //
+  // Volume is handled separately via `showVolume` + the existing
+  // histogram-series block in the mount effect.
+  const {
+    rsi: showRsi,
+    ema9: showEma9,
+    ema21: showEma21,
+    ema50: showEma50,
+    ema200: showEma200,
+  } = indicators;
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+
+    // ── add/remove series ─────────────────────────────────────────
+    const toggleLine = (
+      show: boolean,
+      ref: React.MutableRefObject<ISeriesApi<"Line"> | null>,
+      color: string
+    ) => {
+      if (show && !ref.current) {
+        ref.current = chart.addLineSeries({
+          color,
+          lineWidth: 1,
+          priceLineVisible: false,
+          lastValueVisible: false,
+          crosshairMarkerVisible: false,
+        });
+      } else if (!show && ref.current) {
+        chart.removeSeries(ref.current);
+        ref.current = null;
+      }
+    };
+    toggleLine(showRsi, rsiSeriesRef, INDICATOR_COLORS.rsi);
+    toggleLine(showEma9, ema9Ref, INDICATOR_COLORS.ema9);
+    toggleLine(showEma21, ema21Ref, INDICATOR_COLORS.ema21);
+    toggleLine(showEma50, ema50Ref, INDICATOR_COLORS.ema50);
+    toggleLine(showEma200, ema200Ref, INDICATOR_COLORS.ema200);
+
+    // ── feed data ────────────────────────────────────────────────
+    if (candles.length === 0) return;
+    const timed: TimedCandle[] = candles.map((c) => ({
+      time: c.time as UTCTimestamp,
+      open: c.open,
+      high: c.high,
+      low: c.low,
+      close: c.close,
+    }));
+    let priceMin = Infinity;
+    let priceMax = -Infinity;
+    for (const c of timed) {
+      if (c.low < priceMin) priceMin = c.low;
+      if (c.high > priceMax) priceMax = c.high;
+    }
+
+    if (rsiSeriesRef.current) {
+      const rsi = computeRSI(timed, 14);
+      rsiSeriesRef.current.setData(
+        scaleRSIToPriceRange(rsi, priceMin, priceMax, 0.5, 0.5)
+      );
+    }
+    if (ema9Ref.current) ema9Ref.current.setData(computeEMA(timed, 9));
+    if (ema21Ref.current) ema21Ref.current.setData(computeEMA(timed, 21));
+    if (ema50Ref.current) ema50Ref.current.setData(computeEMA(timed, 50));
+    if (ema200Ref.current) ema200Ref.current.setData(computeEMA(timed, 200));
+  }, [candles, showRsi, showEma9, showEma21, showEma50, showEma200, chartType]);
 
   if (!seed) {
     return (

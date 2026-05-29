@@ -98,6 +98,10 @@ import { SuperChatComposer } from "@/components/stream/SuperChatComposer";
 import { PortalRootProvider } from "@/components/nav/PortalRootContext";
 import { TIMEFRAME_TABS, ChartTimeframeTabs } from "./LaunchMiniChart";
 import { LaunchCandleChart } from "./LaunchCandleChart";
+import type {
+  ChartType,
+  ChartIndicators,
+} from "@/components/charts/TradingViewCandles";
 import { ModalRightColumn } from "./ModalRightColumn";
 import {
   TradingDataPanel,
@@ -545,6 +549,23 @@ export function LaunchDetailModal({
   const [overlaidItems, setOverlaidItems] = useState<PinnedItem[]>([]);
   // A single full-size chart floated over the video (DEX "Overlay Chart").
   const [chartOverlay, setChartOverlay] = useState<PinnedItem | null>(null);
+  // Active chart type for the live Trading View. Lifted here so the
+  // in-modal chart and the video-overlay copy of the chart stay in
+  // sync — flipping to Line in the selector instantly switches both.
+  const [liveChartType, setLiveChartType] = useState<ChartType>("candles");
+  // Active indicator overlays — Volume + RSI + 9/21/50/200 EMA.
+  // Same lift-for-sync rationale as liveChartType: toggling one in
+  // the Chart Tools dropdown draws it on both the in-modal chart
+  // and the video-overlay chart together. Volume defaults ON so
+  // the candle histogram still appears like it always has.
+  const [liveIndicators, setLiveIndicators] = useState<ChartIndicators>({
+    volume: true,
+    rsi: false,
+    ema9: false,
+    ema21: false,
+    ema50: false,
+    ema200: false,
+  });
   // The token the right-column swap trades. null = the modal's own
   // launch; the DEX drawer's "Full Trade" points it at a selected token
   // so the right rail becomes one live swap that follows the selection.
@@ -576,8 +597,17 @@ export function LaunchDetailModal({
       removeOverlay: removeOverlayItem,
       chartOverlay,
       setChartOverlay,
+      chartOverlayType: liveChartType,
+      chartOverlayIndicators: liveIndicators,
     }),
-    [overlaidItems, overlayItem, removeOverlayItem, chartOverlay]
+    [
+      overlaidItems,
+      overlayItem,
+      removeOverlayItem,
+      chartOverlay,
+      liveChartType,
+      liveIndicators,
+    ]
   );
   // True when THIS launch's chart is the one currently overlaid on the
   // video — drives the trading-view pin button's active/toggle state.
@@ -1037,6 +1067,7 @@ export function LaunchDetailModal({
                 fill
                 guests={stageGuests}
                 bottomOverlayPx={chartOverlay ? CHART_OVERLAY_HEIGHT_PX : 0}
+                change24hUnderLive={chartOverlay ? launch.change24h : null}
               />
             </PinnedTokenDrawer>
           </div>
@@ -1096,6 +1127,7 @@ export function LaunchDetailModal({
                     onTap={tapHeart}
                     guests={stageGuests}
                     bottomOverlayPx={chartOverlay ? CHART_OVERLAY_HEIGHT_PX : 0}
+                    change24hUnderLive={chartOverlay ? launch.change24h : null}
                   />
                 </PinnedTokenDrawer>
               </div>
@@ -1127,7 +1159,11 @@ export function LaunchDetailModal({
                           its room from the slack in the row (ml-auto on
                           the cluster), so the ATH bar + both dropdowns
                           keep their widths. Active = the overlay is on
-                          for this token; tap again to remove. */}
+                          for this token; tap again to remove. Works for
+                          both Candles and Line views — the overlay
+                          mirrors whatever chart type the in-modal
+                          selector is on, via the lifted liveChartType
+                          state. */}
                       <button
                         type="button"
                         onClick={() =>
@@ -1237,6 +1273,10 @@ export function LaunchDetailModal({
                     range={liveChartRange}
                     onRangeChange={setLiveChartRange}
                     showChartTypeSelector
+                    chartType={liveChartType}
+                    onChartTypeChange={setLiveChartType}
+                    indicators={liveIndicators}
+                    onIndicatorsChange={setLiveIndicators}
                   />
                 </div>
               ) : (
@@ -2448,6 +2488,7 @@ function LiveVideoPreview({
   onTap,
   guests = [],
   bottomOverlayPx = 0,
+  change24hUnderLive = null,
 }: {
   imageUrl: string | null;
   ticker: string;
@@ -2477,6 +2518,11 @@ function LiveVideoPreview({
    *  overlay). The bottom-left handles lift above it so they stay
    *  visible. 0 = no bottom overlay. */
   bottomOverlayPx?: number;
+  /** 24h % change rendered as a small chip directly under the LIVE
+   *  pill. Set to a number when the chart is overlaid on the video
+   *  so the metric is baked into clips + recordings; null/undefined
+   *  hides the chip. */
+  change24hUnderLive?: number | null;
 }) {
   // Deterministic mock viewer count derived from the ticker so
   // the chip reads as a stable number per token rather than
@@ -2701,6 +2747,37 @@ function LiveVideoPreview({
           </span>
         )}
 
+        {/* 24h Δ% chip — appears under the LIVE pill ONLY when the
+            chart is overlaid on the video. Sits inside the video
+            preview's DOM so it gets baked into screen captures /
+            clip recordings alongside the rest of the in-video
+            chrome. Matches the LIVE pill's ink-600 background +
+            inner-glow recipe so the two read as a stack. Up = green,
+            down = rose. */}
+        {isLive && change24hUnderLive != null && (
+          <span
+            className={cn(
+              "absolute top-10 left-2.5 z-20 inline-flex items-center gap-1 px-2 py-1 rounded-md bg-ink-600 text-[11px] font-extrabold tabular-nums tracking-wider shrink-0",
+              change24hUnderLive >= 0 ? "text-green-300" : "text-rose-300"
+            )}
+            style={{
+              boxShadow:
+                change24hUnderLive >= 0
+                  ? "0 0 8px rgba(74, 222, 128, 0.55), 0 0 14px rgba(74, 222, 128, 0.3)"
+                  : "0 0 8px rgba(251, 113, 133, 0.55), 0 0 14px rgba(251, 113, 133, 0.3)",
+              textShadow:
+                change24hUnderLive >= 0
+                  ? "0 0 6px rgba(74, 222, 128, 0.55)"
+                  : "0 0 6px rgba(251, 113, 133, 0.55)",
+            }}
+            aria-label={`24-hour change ${change24hUnderLive >= 0 ? "up" : "down"} ${Math.abs(change24hUnderLive).toFixed(1)} percent`}
+          >
+            {change24hUnderLive >= 0 ? "↑" : "↓"}
+            {change24hUnderLive >= 0 ? "+" : ""}
+            {change24hUnderLive.toFixed(1)}%
+          </span>
+        )}
+
         {/* Viewer count — top-right. Only shown while live since the
             count is meaningless against a static placeholder graphic. */}
         {isLive && (
@@ -2796,6 +2873,8 @@ function PinnedTokenDrawer({
     removeOverlay,
     chartOverlay,
     setChartOverlay,
+    chartOverlayType,
+    chartOverlayIndicators,
   } = useOverlayItems();
   // Host-dragged positions for the overlaid bubbles (px from the video
   // frame's top-left). Keyed by overlay-item id; the ticker overlay gets
@@ -3138,24 +3217,31 @@ function PinnedTokenDrawer({
           // z-10: sits ABOVE the video but BELOW the overlaid bubbles
           // (z-20), so the chart never covers a pinned/overlay bubble.
           <div className="absolute bottom-0 inset-x-0 z-10 pointer-events-none">
-            {/* Backing — a defined dark gradient that sits behind the
-                candles + volume so they read against bright footage, but
-                still fades to fully transparent at the top so the video
-                shows through and the overlay never feels like a heavy
-                block. Faint green wash rising from the bottom. */}
+            {/* Backing — for candles, a defined dark gradient + faint
+                green wash so the candles + volume read against bright
+                footage. For the line view we drop the green wash and
+                halve the dark gradient — the line is a single thin
+                stroke, so it needs much less backing to read against
+                the video, and the user explicitly asked for "only the
+                green line and a very subtle black shadow/gradient
+                underneath" with everything else transparent. */}
             <div aria-hidden className="absolute inset-0">
+              {chartOverlayType === "candles" && (
+                <div
+                  className="absolute inset-0"
+                  style={{
+                    background:
+                      "radial-gradient(circle at 50% 100%, rgba(74,222,128,0.12), transparent 68%)",
+                  }}
+                />
+              )}
               <div
                 className="absolute inset-0"
                 style={{
                   background:
-                    "radial-gradient(circle at 50% 100%, rgba(74,222,128,0.12), transparent 68%)",
-                }}
-              />
-              <div
-                className="absolute inset-0"
-                style={{
-                  background:
-                    "linear-gradient(to top, rgba(0,0,0,0.6) 0%, rgba(0,0,0,0.36) 50%, rgba(0,0,0,0.12) 82%, transparent 100%)",
+                    chartOverlayType === "line"
+                      ? "linear-gradient(to top, rgba(0,0,0,0.32) 0%, rgba(0,0,0,0.16) 50%, rgba(0,0,0,0.05) 82%, transparent 100%)"
+                      : "linear-gradient(to top, rgba(0,0,0,0.6) 0%, rgba(0,0,0,0.36) 50%, rgba(0,0,0,0.12) 82%, transparent 100%)",
                 }}
               />
             </div>
@@ -3193,6 +3279,8 @@ function PinnedTokenDrawer({
                 height={190}
                 vivid
                 minimal
+                chartType={chartOverlayType}
+                indicators={chartOverlayIndicators}
               />
             </div>
           </div>

@@ -9,6 +9,10 @@
 
 import { createContext, useContext, type ReactNode } from "react";
 import type { PinnedItem } from "./pinnedItems";
+import type {
+  ChartType,
+  ChartIndicators,
+} from "@/components/charts/TradingViewCandles";
 
 export interface OverlayItemsApi {
   /** Small floating chips overlaid on the video. */
@@ -19,6 +23,14 @@ export interface OverlayItemsApi {
    *  "Overlay Chart" action). null when none. */
   chartOverlay: PinnedItem | null;
   setChartOverlay: (item: PinnedItem | null) => void;
+  /** Active chart type for the live Trading View. The overlay chart
+   *  mirrors it so flipping Candles ↔ Line in the in-modal selector
+   *  switches both views in sync. */
+  chartOverlayType: ChartType;
+  /** Active indicator toggles for the live Trading View. Mirrors
+   *  the in-modal Chart Tools dropdown so toggled RSI / MACD /
+   *  Bollinger / MA lines also draw on the video-overlay chart. */
+  chartOverlayIndicators: ChartIndicators;
 }
 
 // No-op default so consumers outside a provider safely no-op.
@@ -28,6 +40,15 @@ const NOOP: OverlayItemsApi = {
   removeOverlay: () => {},
   chartOverlay: null,
   setChartOverlay: () => {},
+  chartOverlayType: "candles",
+  chartOverlayIndicators: {
+    volume: true,
+    rsi: false,
+    ema9: false,
+    ema21: false,
+    ema50: false,
+    ema200: false,
+  },
 };
 
 const Ctx = createContext<OverlayItemsApi>(NOOP);

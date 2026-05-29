@@ -129,13 +129,10 @@ export function SharedLaunchRightRail({
                 onChange={setRailRange}
                 className="absolute top-2 left-2 z-10"
               />
-              {/* 24h change — top-right of the chart. */}
-              {!isPresaleSel && (
-                <ChangeChip
-                  change24h={selectedLaunch.change24h}
-                  className="absolute top-2 right-2 z-10"
-                />
-              )}
+              {/* 24h change pill moved out of the chart overlay and
+                  into the header's MC / ATH eyeline (see
+                  LiveFinancialBlock) so it stops covering the
+                  candles. */}
             </div>
             {!isPresaleSel && <AthBar launch={selectedLaunch} />}
           </div>
@@ -302,9 +299,11 @@ function LiveFinancialBlock({ launch }: { launch: FakeSigmaLaunch }) {
   // ATH ratio is surfaced below the chart now (see AthBar); resolveAth()
   // is still needed here to compute the ATH market-cap numeric.
   return (
-    // Single-row header — MC on the LEFT, ATH on the RIGHT, both
-    // aligned on the same text baseline so the ATH numeric reads
-    // on the same eyeline as MC.
+    // Single-row header — MC on the LEFT, 24h Δ% pill in the GAP,
+    // ATH on the RIGHT. All three share `items-baseline` so the
+    // pill sits on the same eyeline as the MC + ATH numerics.
+    // justify-between distributes the row: MC pins to the start,
+    // ATH to the end, the pill rides the slack between them.
     <div className="flex items-baseline justify-between gap-3">
       {/* LEFT — Big Market Cap + "MC" suffix (font + placement
           intentionally unchanged per spec). */}
@@ -319,6 +318,9 @@ function LiveFinancialBlock({ launch }: { launch: FakeSigmaLaunch }) {
           MC
         </span>
       </div>
+      {/* MIDDLE — 24h Δ% pill. Moved out of the chart's top-right
+          overlay so it no longer covers the candles. */}
+      <ChangeChip change24h={launch.change24h} className="shrink-0" />
       {/* RIGHT — ATH on the same eyeline as MC */}
       <div className="flex items-baseline justify-end gap-1.5 shrink-0">
         <span
