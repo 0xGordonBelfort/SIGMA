@@ -312,7 +312,7 @@ function SignupInner() {
   /* ── Render ────────────────────────────────────────────────────── */
 
   return (
-    <main className="min-h-screen flex items-center justify-center px-6 py-10 bg-black">
+    <main className="min-h-screen flex items-center justify-center px-6 py-10 bg-ink-900">
       <div className="w-full max-w-sm">
         {/* Big Sigma mark above the heading. The tight `mb-2` (and the
             `mt-0` on the heading inside AccountStep) makes the mark

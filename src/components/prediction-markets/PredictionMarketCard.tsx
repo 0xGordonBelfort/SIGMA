@@ -13,9 +13,10 @@
 // Decimal types into the client bundle.
 
 import { useEffect, useState } from "react";
-import { Clock, Droplets, TrendingUp } from "lucide-react";
+import { Clock, Droplets, Star, TrendingUp } from "lucide-react";
 import { Card } from "@/components/ui/Card";
 import { cn } from "@/lib/utils";
+import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
 
 export interface PredictionMarketOutcomeData {
   id: string;
@@ -49,10 +50,15 @@ export function PredictionMarketCard({
   const [yes, no] = market.outcomes;
   const yesPct = pricePct(yes?.currentPrice);
   const noPct = pricePct(no?.currentPrice);
+  const favorites = useLocalFavorites();
+  const starred = favorites.has(market.id);
 
   return (
     <article className="snap-start h-full w-full flex items-center justify-center px-3 py-3">
-      <Card className="w-full max-w-[480px] flex flex-col overflow-hidden border border-ink-600 bg-ink-900/60 backdrop-blur-md">
+      {/* Borderless, blends seamlessly with the page at rest; on hover the
+          whole card — image + every metric below — lifts dramatically and a
+          soft surface + deep shadow fade in for a premium feel. */}
+      <Card className="group w-full max-w-[480px] flex flex-col overflow-hidden border-0 bg-transparent transition-all duration-200 ease-out cursor-pointer hover:-translate-y-1.5 hover:bg-ink-800 hover:shadow-[0_22px_44px_-18px_rgba(0,0,0,0.72)]">
         {/* Image */}
         <div className="relative aspect-[16/10] w-full bg-ink-950 shrink-0">
           {market.imageUrl ? (
@@ -71,8 +77,42 @@ export function PredictionMarketCard({
               <TrendingUp size={56} aria-hidden />
             </div>
           )}
+
+          {/* Hover media wash — subtle bottom-up gradient that fades in on
+              hover for a premium, tactile feel. */}
+          <div
+            aria-hidden
+            className="absolute inset-0 pointer-events-none opacity-0 transition-opacity duration-300 group-hover:opacity-100"
+            style={{
+              background:
+                "linear-gradient(to top, rgba(0,0,0,0.55) 0%, rgba(0,0,0,0.14) 42%, rgba(0,0,0,0) 72%)",
+            }}
+          />
+
+          {/* Watchlist star — top-left, revealed on hover (persistent once
+              added), mirroring the creator / pre-sale cards. */}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              favorites.toggle(market.id);
+            }}
+            aria-label={starred ? "Remove from watchlist" : "Add to watchlist"}
+            title={starred ? "Remove from watchlist" : "Add to watchlist"}
+            className={cn(
+              "absolute top-3 left-3 h-7 w-7 inline-flex items-center justify-center rounded-full backdrop-blur-md border transition",
+              starred
+                ? "opacity-100 bg-yellow-500/20 border-yellow-400/55 text-yellow-300"
+                : "opacity-0 group-hover:opacity-100 bg-black/45 border-white/15 text-ink-100 hover:bg-black/65"
+            )}
+          >
+            <Star size={13} fill={starred ? "currentColor" : "none"} strokeWidth={1.8} />
+          </button>
+
+          {/* Category pill — moved to the top-right so the watchlist star
+              owns the top-left corner. */}
           <span
-            className="absolute top-3 left-3 inline-flex items-center text-[10px] uppercase font-bold tracking-widest px-2 py-0.5 rounded-full border border-green-400/70 text-green-300 bg-black/60 backdrop-blur-sm"
+            className="absolute top-3 right-3 inline-flex items-center text-[10px] uppercase font-bold tracking-widest px-2 py-0.5 rounded-full border border-green-400/70 text-green-300 bg-black/60 backdrop-blur-sm"
             style={{
               textShadow: "0 0 6px rgba(74, 222, 128, 0.55)",
             }}

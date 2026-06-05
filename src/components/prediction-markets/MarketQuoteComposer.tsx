@@ -106,7 +106,7 @@ export function MarketQuoteComposer({
         className="absolute inset-0 bg-black/85 backdrop-blur-sm cursor-default"
       />
       <div
-        className="relative w-full max-w-md rounded-2xl border border-ink-700 bg-ink-950 shadow-2xl"
+        className="relative w-full max-w-md rounded-2xl border border-ink-700 bg-ink-800 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -148,7 +148,7 @@ export function MarketQuoteComposer({
 
           {/* Inline preview of the market being quoted — mirrors
               what the timeline post will render once published. */}
-          <div className="rounded-xl border border-ink-700 bg-ink-900/60 p-3 space-y-2">
+          <div className="rounded-xl border border-ink-700 bg-ink-800 p-3 space-y-2">
             <div className="flex items-center gap-2">
               <span className="inline-block text-[9px] uppercase font-bold tracking-widest text-ink-300">
                 {formatCategory(market.category)}

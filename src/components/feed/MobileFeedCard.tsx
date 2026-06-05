@@ -103,7 +103,7 @@ export function MobileFeedCard({ post }: { post: PostCardData }) {
   }
 
   return (
-    <article className="relative w-full bg-black border-b border-ink-800">
+    <article className="relative w-full bg-ink-900 border-b border-ink-800">
       {hasMedia ? (
         <MediaBlock
           post={post}
@@ -295,7 +295,7 @@ function CaptionStrip({ post }: { post: PostCardData }) {
 function TextBlock({ post }: { post: PostCardData }) {
   return (
     <div
-      className="relative w-full flex flex-col bg-black"
+      className="relative w-full flex flex-col bg-ink-900"
       style={{ minHeight: "70vh" }}
     >
       {/* Author chip at top — same compact style as the media overlay. */}

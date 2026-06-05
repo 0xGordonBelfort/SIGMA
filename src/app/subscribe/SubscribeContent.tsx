@@ -83,7 +83,7 @@ export function SubscribeContent({
   }
 
   return (
-    <main className="min-h-screen flex items-start md:items-center justify-center px-4 py-10 bg-black">
+    <main className="min-h-screen flex items-start md:items-center justify-center px-4 py-10 bg-ink-900">
       <div className="w-full max-w-3xl space-y-8">
         {/* ── Header ──────────────────────────────────────────────
             Same SigmaMark + "Sigma" lockup as the signup screens

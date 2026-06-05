@@ -1,5 +1,6 @@
 import { headers } from "next/headers";
 import { AppShell } from "@/components/nav/AppShell";
+import { TerminalModeProvider } from "@/components/nav/TerminalModeContext";
 import { CalloutRewardToaster } from "@/components/launchpad/CalloutRewardToaster";
 import { getCurrentUser } from "@/lib/auth";
 import { isAdminUser, getFounderUser } from "@/lib/admin";
@@ -141,6 +142,7 @@ export default async function AppLayout({
   }
 
   return (
+    <TerminalModeProvider>
     <AppShell
       username={user.username}
       userId={user.id}
@@ -162,5 +164,6 @@ export default async function AppLayout({
           toasts (resolver cron broadcasts on callouts:<userId>). */}
       <CalloutRewardToaster userId={user.id} />
     </AppShell>
+    </TerminalModeProvider>
   );
 }

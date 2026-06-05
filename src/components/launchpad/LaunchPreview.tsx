@@ -1,210 +1,234 @@
 "use client";
 
-// LaunchPreview — mini "this is what your launched token will look
-// like" card that mirrors the actual LaunchCueCard
-// rendering but reads from the in-flight form values instead of an
-// indexed TokenLaunch row. Sits in the right rail of /launchpad
-// while the Fair Launch creation form is open.
+// LaunchPreview — the live "this is your token's card" preview that
+// rides the right rail while the Create flow is open. It is a
+// faithful re-creation of the production CreatorTokenCard chrome —
+// the Pump.fun-style card the launchpad grid currently renders —
+// reading from in-flight form values instead of an indexed launch
+// row.
 //
-// Reference image 1 (Pump.fun "Create new coin") shows the same
-// pattern: a "Preview" header on the right column with a small
-// canvas showing "A preview of how the coin will look like." We
-// improve on that by actually rendering the card live as the user
-// types — gives the launch creator immediate feedback on how the
-// branding lands before they commit 3 SOL.
+// Idiom (matches CreatorTokenCard exactly): an INSET rounded-square
+// media tile on the card surface, then a clean left-aligned text
+// block below — name + hearts/diamonds on one eyeline, $TICKER,
+// market-cap + Δ%, creator + age, and a thin bonding-curve bar.
 //
-// Empty / partial states:
-//   • No name yet → "Your token name" placeholder copy
-//   • No ticker → "$TICKER" placeholder
-//   • No image → emoji fallback (same as LaunchCueCard)
-//   • No description → blank space (the real card line-clamps
-//     anyway, so showing nothing matches the production rendering)
+// Why re-create rather than render the real CreatorTokenCard: the
+// create flow supports image / GIF / **video** media, and
+// CreatorTokenCard only renders an <img>. We mirror its exact
+// classes here and add a <video> branch so video previews work.
+//
+// Pre-launch metric values (market cap, Δ%, holders, engagement) are
+// zeroed rather than fabricated; the footer hint explains they
+// populate after the on-chain create lands.
 
 import { useMemo } from "react";
-import { Flame, TrendingUp } from "lucide-react";
+import { Heart } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 
 export interface LaunchPreviewProps {
   name: string;
   ticker: string;
-  tagline: string;
-  /** Data URL of the uploaded image. When null, we fall back to a
-   *  ticker-derived emoji placeholder so the canvas is never empty. */
+  /** Object URL of the uploaded media (image, GIF, or video). When
+   *  null we fall back to a ticker-derived emoji on a radial wash,
+   *  exactly like CreatorTokenCard's no-artwork branch. */
   imageDataUrl: string | null;
-  /** Drives the chrome — fair launches render the LaunchTokenCard
-   *  treatment (sparkline, price); presales render the
-   *  PresaleCueCard treatment (curve-fill bar, PRESALE pill). */
+  /** When true, `imageDataUrl` points at a video object URL and the
+   *  tile renders an autoplaying muted loop instead of an <img>. */
+  mediaIsVideo?: boolean;
+  /** Drives the kind-specific bonding-bar color — green (fair) vs
+   *  blue (presale). */
   kind: "FAIR_LAUNCH" | "PUMP_MAX";
 }
 
 export function LaunchPreview({
   name,
   ticker,
-  tagline,
   imageDataUrl,
+  mediaIsVideo = false,
   kind,
 }: LaunchPreviewProps) {
   const displayName = name.trim() || "Your token name";
-  const displayTicker = ticker.trim() || "TICKER";
-  const displayTagline =
-    tagline.trim() ||
-    (kind === "PUMP_MAX"
-      ? "Your one-line pitch for the presale."
-      : "Your one-line pitch for the launch.");
+  const displayTicker = ticker.trim().toUpperCase() || "TICKER";
+  const isPresale = kind === "PUMP_MAX";
 
-  // Stable placeholder emoji derived from the first character of
-  // the ticker (or a default rocket if the ticker is empty). Keeps
-  // the canvas visually identifiable even before the user types.
+  // Stable placeholder emoji derived from the ticker's first char —
+  // same idea as the production card's emoji fallback so an empty
+  // tile still reads as a real token.
   const placeholderEmoji = useMemo(() => {
-    const t = displayTicker.trim().toUpperCase();
+    const t = displayTicker.trim();
     if (!t) return "🚀";
-    // Cycle through a small palette of fun emojis based on the first
-    // char so different tickers get different placeholders. Pure
-    // visual flavor — once the user uploads an image this branch
-    // never fires.
     const palette = ["🪙", "💎", "🚀", "🔥", "⚡", "🐶", "🐸", "🌌"];
     const idx = (t.charCodeAt(0) ?? 65) % palette.length;
     return palette[idx];
   }, [displayTicker]);
 
-  const isPresale = kind === "PUMP_MAX";
+  const hasImageAvatar = !!imageDataUrl && !mediaIsVideo;
 
   return (
-    <div className="rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm overflow-hidden">
-      <header className="px-4 pt-3.5 pb-2 border-b border-ink-700/70">
-        <div className="text-[10px] uppercase font-extrabold tracking-wider text-ink-300">
+    <div className="space-y-2.5">
+      {/* Panel eyebrow — kept deliberately minimal. */}
+      <div className="flex items-center justify-between px-0.5">
+        <span className="text-[11px] uppercase font-extrabold tracking-wider text-ink-400">
           Preview
-        </div>
-        <h2 className="text-[13px] font-extrabold text-white tracking-tight leading-tight">
-          How your card will look
-        </h2>
-      </header>
+        </span>
+        <span className="inline-flex items-center gap-1 text-[10px] font-bold text-ink-500">
+          <span className="h-1.5 w-1.5 rounded-full bg-green-400 animate-pulse" />
+          Live
+        </span>
+      </div>
 
-      <div className="p-4 space-y-3">
-        {/* The card canvas — fixed 240px tall so it visually matches
-            the compact mode that the production cue cards render at
-            in the /launchpad grid. */}
-        <div
-          className={cn(
-            "relative h-[240px] w-full overflow-hidden rounded-2xl text-left border border-white/10",
-            "bg-gradient-to-br from-ink-900 to-ink-950"
-          )}
-        >
-          {/* Background — image when uploaded, emoji-on-radial wash
-              otherwise. Matches LaunchCueCard's two-branch render. */}
+      {/* The card — faithful clone of CreatorTokenCard, wrapped in the
+          same lift-on-hover treatment the live grid tiles use. */}
+      <article
+        className={cn(
+          "group flex h-full w-full flex-col bg-ink-800 gap-2.5 p-2.5 rounded-2xl border border-white/10",
+          "transition-all duration-200 ease-out will-change-transform",
+          "hover:-translate-y-0.5 hover:border-white/30 hover:shadow-[0_8px_24px_-12px_rgba(255,255,255,0.18)]"
+        )}
+      >
+        {/* MEDIA — inset rounded tile. Letterboxed (not square) in the
+            create preview so the right rail stays short enough to fit on
+            one screen alongside the feature cards. */}
+        <div className="relative w-full shrink-0 overflow-hidden rounded-xl bg-ink-950 ring-1 ring-inset ring-white/5 aspect-[16/10]">
           {imageDataUrl ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={imageDataUrl}
-              alt=""
-              aria-hidden
-              className="absolute inset-0 w-full h-full object-cover opacity-90"
-            />
+            mediaIsVideo ? (
+              <video
+                src={imageDataUrl}
+                aria-hidden
+                autoPlay
+                muted
+                loop
+                playsInline
+                className="absolute inset-0 h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
+              />
+            ) : (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={imageDataUrl}
+                alt=""
+                aria-hidden
+                className="absolute inset-0 h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
+              />
+            )
           ) : (
             <div
               aria-hidden
-              className="absolute inset-0 flex items-center justify-center"
+              className="absolute inset-0 flex items-center justify-center transition-transform duration-300 group-hover:scale-[1.04]"
               style={{
                 background: isPresale
-                  ? "radial-gradient(circle at 50% 36%, rgba(74,222,128,0.22) 0%, rgba(0,0,0,0) 62%)"
-                  : "radial-gradient(circle at 50% 38%, rgba(74,222,128,0.18) 0%, rgba(0,0,0,0) 60%)",
+                  ? "radial-gradient(circle at 50% 42%, rgba(59,130,246,0.20) 0%, rgba(0,0,0,0) 60%)"
+                  : "radial-gradient(circle at 50% 42%, rgba(255,255,255,0.10) 0%, rgba(0,0,0,0) 60%)",
               }}
             >
               <span
                 className="select-none leading-none"
                 style={{
-                  fontSize: 96,
+                  fontSize: 64,
                   filter: "drop-shadow(0 4px 24px rgba(0,0,0,0.55))",
-                  opacity: 0.92,
                 }}
               >
                 {placeholderEmoji}
               </span>
             </div>
           )}
+        </div>
 
-          {/* Scrims — same two-layer approach as the production
-              cards so the text block stays legible. */}
-          <div
-            aria-hidden
-            className="absolute inset-0"
-            style={{
-              background:
-                "linear-gradient(180deg, rgba(0,0,0,0.45) 0%, rgba(0,0,0,0) 30%, rgba(0,0,0,0) 60%, rgba(0,0,0,0.85) 100%)",
-            }}
-          />
-
-          {/* Top-left ticker chip */}
-          <div className="absolute top-2.5 left-2.5">
-            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-widest text-white bg-black/55 border border-white/15 backdrop-blur-md ring-1 ring-green-400/40">
-              <span className="text-[12px] leading-none">
-                {placeholderEmoji}
-              </span>
-              {displayTicker}
-            </span>
-          </div>
-
-          {/* Top-right pill — kind-specific. Presales get the green
-              PRESALE pill; fair launches get a placeholder "LIVE"
-              pulse (the real card shows 24h Δ% chip; we don't have
-              that signal pre-launch so LIVE is the honest substitute). */}
-          <div className="absolute top-2.5 right-2.5">
-            {isPresale ? (
-              <span
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider text-green-200 bg-green-500/15 border border-green-400/45 backdrop-blur-md"
-                style={{ textShadow: "0 0 6px rgba(74,222,128,0.55)" }}
-              >
-                <Flame size={10} />
-                Presale
-              </span>
-            ) : (
-              <span
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider text-green-200 bg-green-500/15 border border-green-400/45 backdrop-blur-md"
-                style={{ textShadow: "0 0 6px rgba(74,222,128,0.55)" }}
-              >
-                <TrendingUp size={10} />
-                Live
-              </span>
-            )}
-          </div>
-
-          {/* Bottom content block — name + tagline. The production
-              card also renders price + mcap + holders + CTA, but
-              those signals don't exist pre-launch so we'd be
-              fabricating numbers. Better to render the honest
-              "fields populated so far" view + a "metrics fill in
-              after launch" hint at the bottom. */}
-          <div className="absolute inset-x-0 bottom-0 p-3 space-y-1">
+        {/* CONTENT — clean left-aligned text, no chips. */}
+        <div className="flex flex-1 min-h-0 flex-col">
+          <div className="flex items-center justify-between gap-3">
             <h3
               className={cn(
-                "font-extrabold leading-tight",
-                name.trim() ? "text-white" : "text-ink-400 italic"
+                "min-w-0 flex-1 truncate text-[15px] font-extrabold leading-tight",
+                name.trim() ? "text-white" : "text-ink-500"
               )}
-              style={{ fontSize: 14 }}
             >
               {displayName}
             </h3>
-            <p
-              className={cn(
-                "text-[11px] leading-snug line-clamp-2",
-                tagline.trim() ? "text-ink-300" : "text-ink-500 italic"
-              )}
-            >
-              {displayTagline}
-            </p>
+            <div className="shrink-0 flex items-center gap-3 text-[15px] font-extrabold tabular-nums leading-none">
+              <span className="inline-flex items-center gap-1 text-rose-300">
+                <Heart
+                  size={14}
+                  className="shrink-0"
+                  fill="currentColor"
+                  strokeWidth={0}
+                />
+                0
+              </span>
+              <span className="inline-flex items-center gap-1 text-green-300">
+                <DiamondGlyph size={14} glow={false} className="shrink-0" />0
+              </span>
+            </div>
+          </div>
+          <p className="truncate text-[12px] font-medium text-ink-400 leading-tight">
+            ${displayTicker}
+          </p>
+
+          {/* Market cap + Δ% — zeroed pre-launch (Δ% neutral, not
+              colored, since there's no momentum yet). */}
+          <div className="mt-3 flex items-baseline gap-1.5">
+            <span className="text-[20px] font-extrabold tabular-nums text-white leading-none">
+              $0
+            </span>
+            <span className="text-[11px] font-bold uppercase tracking-wide text-ink-500">
+              MC
+            </span>
+            <span className="ml-auto text-[16px] font-bold tabular-nums leading-none text-ink-500">
+              0.0%
+            </span>
+          </div>
+
+          {/* Creator + age — tiny avatar + dim text. */}
+          <div className="mt-1.5 flex items-center gap-1.5 min-w-0 text-[11px] text-ink-400">
+            {hasImageAvatar ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={imageDataUrl as string}
+                alt=""
+                aria-hidden
+                className="h-8 w-8 shrink-0 rounded-md object-cover"
+              />
+            ) : (
+              <span
+                className="h-8 w-8 shrink-0 rounded-md bg-ink-700 inline-flex items-center justify-center text-[14px] leading-none"
+                aria-hidden
+              >
+                {placeholderEmoji}
+              </span>
+            )}
+            <span className="truncate">by you</span>
+            <span className="text-ink-600 shrink-0">•</span>
+            <span className="shrink-0 tabular-nums">now</span>
+          </div>
+
+          {/* Bonding curve — thin flat bar pinned to the bottom, at 0%
+              pre-launch. */}
+          <div className="mt-auto pt-2.5 flex items-center gap-2">
+            <div className="h-1 flex-1 rounded-full bg-ink-800 overflow-hidden">
+              <div
+                className="h-full rounded-full"
+                style={{
+                  width: "0%",
+                  background: isPresale
+                    ? "linear-gradient(90deg, rgba(59,130,246,0.9), rgba(96,165,250,0.7))"
+                    : "linear-gradient(90deg, rgba(34,197,94,0.9), rgba(134,239,172,0.7))",
+                }}
+              />
+            </div>
+            <span className="shrink-0 text-[10px] font-bold tabular-nums text-ink-500">
+              0%
+            </span>
           </div>
         </div>
+      </article>
 
-        {/* Footer hint — explains what fills in after launch. Mirrors
-            the "Choose carefully, these can't be changed" subhead
-            from the Pump.fun reference (image 1). */}
-        <p className="text-[10px] text-ink-400 leading-snug">
-          Price, market cap, holders, and chart fill in after the
-          on-chain create lands. Name, ticker, and image are{" "}
-          <span className="text-white font-bold">permanent</span> —
-          double-check before you sign.
-        </p>
-      </div>
+      {/* Footer hint — explains the zeroed metrics. */}
+      <p className="text-[10.5px] text-ink-500 leading-snug px-0.5">
+        Market cap, holders, and engagement fill in after the on-chain
+        create lands. Name, ticker, and image are{" "}
+        <span className="text-ink-300 font-bold">permanent</span> —
+        double-check before you sign.
+      </p>
     </div>
   );
 }

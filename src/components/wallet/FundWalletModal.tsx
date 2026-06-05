@@ -69,7 +69,7 @@ export function FundWalletModal({
           rim. Single continuous surface — no divider lines between
           header and body — so it reads as a modern, single-page panel
           rather than a stacked dialog. */}
-      <div className="w-full max-w-[440px] rounded-3xl border border-ink-700 bg-black shadow-[0_24px_70px_-20px_rgba(16,185,129,0.35),0_0_0_1px_rgba(16,185,129,0.08)] overflow-hidden">
+      <div className="w-full max-w-[440px] rounded-3xl border border-ink-700 bg-ink-800 shadow-[0_24px_70px_-20px_rgba(16,185,129,0.35),0_0_0_1px_rgba(16,185,129,0.08)] overflow-hidden">
         {/* ── Quiet brand band ────────────────────────────────── */}
         <div className="relative bg-gradient-to-b from-emerald-500/10 via-emerald-500/5 to-transparent px-7 pt-7 pb-5">
           <button
@@ -135,7 +135,7 @@ export function FundWalletModal({
               </p>
             </div>
 
-            <div className="rounded-2xl border border-ink-700 bg-black ring-1 ring-emerald-500/10 overflow-hidden">
+            <div className="rounded-2xl border border-ink-700 bg-ink-800 ring-1 ring-emerald-500/10 overflow-hidden">
               <div className="px-4 pt-4 pb-3">
                 <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-emerald-300/80 mb-1.5">
                   Solana wallet address

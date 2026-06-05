@@ -111,7 +111,7 @@ export function PredictionBetModal({
     >
       <div
         className={cn(
-          "w-full max-w-[420px] rounded-3xl bg-black overflow-hidden",
+          "w-full max-w-[420px] rounded-3xl bg-ink-800 overflow-hidden",
           "border",
           tone.border,
           "ring-1",

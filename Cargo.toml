@@ -1,0 +1,16 @@
+# Anchor workspace root (Rust). This is SEPARATE from the Next.js app — it only
+# governs the on-chain programs under programs/*. When the existing `sigma`
+# program source lands, add it as another member here so both build together.
+[workspace]
+resolver = "2"
+members = ["programs/*"]
+
+[profile.release]
+overflow-checks = true
+lto = "fat"
+codegen-units = 1
+
+[profile.release.build-override]
+opt-level = 3
+incremental = false
+codegen-units = 1

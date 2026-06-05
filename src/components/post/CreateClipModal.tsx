@@ -767,9 +767,9 @@ export function CreateClipModal({
           and below; the inner scroll handles the editor's
           vertical content while the body overflow lock keeps the
           page beneath frozen. */}
-      <div className="relative w-full sm:max-w-[560px] max-h-[88vh] overflow-y-auto sm:rounded-3xl rounded-t-3xl bg-ink-950 border border-ink-700 shadow-2xl">
+      <div className="relative w-full sm:max-w-[560px] max-h-[88vh] overflow-y-auto sm:rounded-3xl rounded-t-3xl bg-ink-800 border border-ink-700 shadow-2xl">
         {/* ─── Header ─────────────────────────────────────────────── */}
-        <div className="sticky top-0 z-10 flex items-center justify-between px-5 py-3 bg-ink-950/95 backdrop-blur border-b border-ink-700/60">
+        <div className="sticky top-0 z-10 flex items-center justify-between px-5 py-3 bg-ink-800/95 backdrop-blur border-b border-ink-700/60">
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
@@ -2615,7 +2615,7 @@ function MusicPicker({
         type="button"
         onClick={onToggle}
         aria-expanded={open}
-        className="w-full h-11 rounded-xl bg-ink-900 border border-ink-600 px-3 flex items-center gap-2 text-left hover:border-ink-400 transition"
+        className="w-full h-11 rounded-xl bg-ink-800 border border-ink-600 px-3 flex items-center gap-2 text-left hover:border-ink-400 transition"
       >
         <Music size={14} className="text-ink-300 shrink-0" />
         {selected ? (
@@ -2638,7 +2638,7 @@ function MusicPicker({
       </button>
 
       {open && (
-        <div className="absolute z-20 left-0 right-0 mt-1 max-h-72 overflow-y-auto rounded-xl border border-ink-600 bg-ink-950 shadow-2xl py-1.5">
+        <div className="absolute z-20 left-0 right-0 mt-1 max-h-72 overflow-y-auto rounded-xl border border-ink-600 bg-ink-800 shadow-2xl py-1.5">
           <button
             type="button"
             onClick={() => onSelect(null)}

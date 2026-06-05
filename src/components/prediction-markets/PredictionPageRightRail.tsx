@@ -23,7 +23,7 @@
 //   - News feed below trade (binary markets only)
 //   - Activity overlay (PFP markers on chart at bet timestamps)
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -46,6 +46,9 @@ import {
   PredictionBuyForm,
   type BuyFormSuccessPayload,
 } from "./PredictionBuyForm";
+import { ParimutuelBetSheet } from "./ParimutuelBetSheet";
+import { ParimutuelOddsStrip } from "./ParimutuelOdds";
+import { useEscrow } from "@/lib/escrow/useEscrow";
 import { PredictionPriceChart } from "./PredictionPriceChart";
 import { CryptoMicroLiveChart } from "./CryptoMicroLiveChart";
 import { MarketChatNewsPanel } from "./MarketChatNewsPanel";
@@ -79,9 +82,9 @@ export function PredictionPageRightRail({
   // top-traders surface, with the same crypto-micro panel below.
   if (selectedMarket) {
     return (
-      <div className="h-full flex flex-col gap-3">
+      <div className="h-full w-full flex flex-col gap-3">
         {/* Section 1 — pinned market detail (sized to content). */}
-        <div className="shrink-0 rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm overflow-hidden">
+        <div className="shrink-0 rounded-2xl border border-ink-700 bg-ink-800 backdrop-blur-sm overflow-hidden">
           <PinnedDetailSection
             market={selectedMarket}
             onClearSelection={onClearSelection}
@@ -89,22 +92,22 @@ export function PredictionPageRightRail({
           />
         </div>
         {/* Section 2 — chat / news toggle (fills remaining space). */}
-        <div className="flex-1 min-h-0 rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm overflow-hidden flex flex-col">
+        <div className="flex-1 min-h-0 rounded-2xl border border-ink-700 bg-ink-800 backdrop-blur-sm overflow-hidden flex flex-col">
           <MarketChatNewsPanel market={selectedMarket} />
         </div>
         {/* Section 3 — crypto micro mini cue card. */}
-        <div className="shrink-0 rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm">
+        <div className="shrink-0 rounded-2xl border border-ink-700 bg-ink-800 backdrop-blur-sm">
           <CryptoMicroPanel />
         </div>
       </div>
     );
   }
   return (
-    <div className="h-full flex flex-col gap-3">
-      <div className="flex-1 min-h-0 overflow-y-auto rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm">
+    <div className="h-full w-full flex flex-col gap-3">
+      <div className="flex-1 min-h-0 overflow-y-auto rounded-2xl border border-ink-700 bg-ink-800 backdrop-blur-sm">
         <DefaultModeContent />
       </div>
-      <div className="shrink-0 rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm">
+      <div className="shrink-0 rounded-2xl border border-ink-700 bg-ink-800 backdrop-blur-sm">
         <CryptoMicroPanel />
       </div>
     </div>
@@ -406,7 +409,7 @@ function PinnedDetailSection({
                 <div
                   role="menu"
                   aria-label="Pinned market actions"
-                  className="absolute z-50 top-full right-0 mt-1.5 w-48 rounded-2xl border border-ink-600 bg-black shadow-2xl py-1 animate-sigma-fade-in"
+                  className="absolute z-50 top-full right-0 mt-1.5 w-48 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1 animate-sigma-fade-in"
                 >
                   {onExpand && (
                     <button
@@ -494,6 +497,7 @@ function PinnedDetailSection({
 
       <InlineTrade
         marketId={market.id}
+        market={market}
         outcomes={localOutcomes}
         onSuccess={(result) => {
           setLocalOutcomes(
@@ -542,10 +546,14 @@ export function InlineTrade({
   marketId,
   outcomes,
   onSuccess,
+  market,
 }: {
   marketId: string;
   outcomes: LivePredictionCardData["outcomes"];
   onSuccess: (result: BuyFormSuccessPayload) => void;
+  /** Full market — when present and `engine === "PARIMUTUEL"`, Buy YES/NO
+   *  route to the wallet-signed ParimutuelBetSheet instead of the AMM form. */
+  market?: LivePredictionCardData;
 }) {
   const [activeOutcomeId, setActiveOutcomeId] = useState<string | null>(null);
   const activeOutcome = activeOutcomeId
@@ -556,6 +564,88 @@ export function InlineTrade({
     side: string;
     stake: number;
   } | null>(null);
+
+  // ── Parimutuel (V3) branch ──
+  const isParimutuel = market?.engine === "PARIMUTUEL";
+  const pmFeeBps =
+    (market?.platformFeeBps ?? 400) + (market?.creatorFeeBps ?? 100);
+  const pmResolved = isParimutuel && (!!market?.winningSide || !!market?.voided);
+  const [pmSide, setPmSide] = useState<"YES" | "NO" | null>(null);
+
+  const escrow = useEscrow();
+  const handlePlaceBet = useCallback(
+    async (intent: {
+      side: "YES" | "NO";
+      currency: "SOL" | "USDC";
+      stakeRaw: string;
+    }) => {
+      const escrowAddress = market?.escrowAddress;
+      if (!escrowAddress) throw new Error("This market isn't on-chain yet.");
+      const res = await escrow.placeBet({
+        marketPda: escrowAddress,
+        side: intent.side,
+        amount: BigInt(intent.stakeRaw),
+        currency: intent.currency,
+      });
+      await fetch("/api/predictions/escrow/bets", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          escrowAddress,
+          side: intent.side,
+          stakeRaw: intent.stakeRaw,
+          signature: res.signature,
+          userWallet: escrow.walletAddress,
+        }),
+      }).catch(() => {});
+    },
+    [market?.escrowAddress, escrow]
+  );
+
+  if (isParimutuel && market) {
+    return (
+      <div className="space-y-2.5">
+        <ParimutuelOddsStrip
+          currency={market.currency ?? "SOL"}
+          poolYesRaw={market.poolYesRaw}
+          poolNoRaw={market.poolNoRaw}
+          totalFeeBps={pmFeeBps}
+          winningSide={market.winningSide}
+          voided={market.voided ?? false}
+        />
+        {!pmResolved && (
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setPmSide("YES")}
+              className="h-11 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/45 hover:border-emerald-400/70 text-emerald-200 hover:text-emerald-100 text-[13px] font-extrabold uppercase tracking-wider transition-all duration-150 hover:-translate-y-px active:scale-[0.97]"
+            >
+              Bet YES
+            </button>
+            <button
+              type="button"
+              onClick={() => setPmSide("NO")}
+              className="h-11 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/45 hover:border-rose-400/70 text-rose-200 hover:text-rose-100 text-[13px] font-extrabold uppercase tracking-wider transition-all duration-150 hover:-translate-y-px active:scale-[0.97]"
+            >
+              Bet NO
+            </button>
+          </div>
+        )}
+        <ParimutuelBetSheet
+          open={pmSide !== null}
+          onClose={() => setPmSide(null)}
+          marketId={marketId}
+          question={market.question}
+          side={pmSide ?? "YES"}
+          currency={market.currency ?? "SOL"}
+          poolYesRaw={market.poolYesRaw}
+          poolNoRaw={market.poolNoRaw}
+          totalFeeBps={pmFeeBps}
+          onPlaced={handlePlaceBet}
+        />
+      </div>
+    );
+  }
 
   // Form open — render it in place of the buttons until cancel
   // or success.

@@ -20,7 +20,7 @@ export function MobileFeedSkeleton({ count = 2 }: SkeletonProps) {
       {Array.from({ length: count }).map((_, i) => (
         <article
           key={i}
-          className="relative w-full bg-black border-b border-ink-800 animate-pulse"
+          className="relative w-full bg-ink-900 border-b border-ink-800 animate-pulse"
         >
           {/* Media block placeholder — same 78vh as the real card */}
           <div

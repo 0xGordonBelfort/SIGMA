@@ -668,7 +668,7 @@ export function MaxAIModal({ open, onClose }: MaxAIModalProps) {
           state. Action buttons sit top-right, greeting + chat /
           chips + composer flow below the orb. */}
       <div
-        className="relative w-full max-w-[520px] rounded-3xl border border-ink-600 bg-black overflow-hidden"
+        className="relative w-full max-w-[520px] rounded-3xl border border-ink-600 bg-ink-800 overflow-hidden"
         style={{
           maxWidth: 520,
           height: "min(960px, 96vh)",
@@ -695,7 +695,7 @@ export function MaxAIModal({ open, onClose }: MaxAIModalProps) {
               className={`h-9 w-9 rounded-full inline-flex items-center justify-center border transition shrink-0 ${
                 voiceMode
                   ? "bg-green-500/15 border-green-400/70 text-green-300 hover:bg-green-500/25"
-                  : "bg-ink-900 border-ink-700 hover:bg-ink-800 hover:border-green-500/55 text-ink-300 hover:text-green-300"
+                  : "bg-ink-800 border-ink-700 hover:bg-ink-800 hover:border-green-500/55 text-ink-300 hover:text-green-300"
               }`}
               style={
                 voiceMode
@@ -714,7 +714,7 @@ export function MaxAIModal({ open, onClose }: MaxAIModalProps) {
             onClick={rebootMax}
             aria-label="Reboot Max"
             title="Reboot Max"
-            className="h-9 w-9 rounded-full inline-flex items-center justify-center bg-ink-900 border border-ink-700 hover:bg-ink-800 hover:border-green-500/55 text-ink-300 hover:text-green-300 transition shrink-0"
+            className="h-9 w-9 rounded-full inline-flex items-center justify-center bg-ink-800 border border-ink-700 hover:bg-ink-800 hover:border-green-500/55 text-ink-300 hover:text-green-300 transition shrink-0"
           >
             <RefreshCw size={14} />
           </button>
@@ -722,7 +722,7 @@ export function MaxAIModal({ open, onClose }: MaxAIModalProps) {
             type="button"
             aria-label="Close"
             onClick={onClose}
-            className="h-9 w-9 rounded-full inline-flex items-center justify-center bg-ink-900 border border-ink-700 hover:bg-ink-800 text-white transition shrink-0"
+            className="h-9 w-9 rounded-full inline-flex items-center justify-center bg-ink-800 border border-ink-700 hover:bg-ink-800 text-white transition shrink-0"
           >
             <span className="text-[16px] leading-none font-bold">×</span>
           </button>

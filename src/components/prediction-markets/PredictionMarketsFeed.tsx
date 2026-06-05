@@ -27,7 +27,7 @@ import {
   PredictionMarketCard,
   type PredictionMarketCardData,
 } from "./PredictionMarketCard";
-import { SuggestMarketDrawer } from "./SuggestMarketDrawer";
+import { CreatePredictionComposer } from "./CreatePredictionComposer";
 import { cn } from "@/lib/utils";
 
 type TabId =
@@ -138,7 +138,7 @@ export function PredictionMarketsFeed({
         )}
       </div>
 
-      <SuggestMarketDrawer
+      <CreatePredictionComposer
         open={suggestOpen}
         onClose={() => setSuggestOpen(false)}
       />
@@ -156,7 +156,7 @@ function EmptyState({
   return (
     <div className="h-full flex items-center justify-center px-8">
       <div className="max-w-sm text-center space-y-3">
-        <div className="inline-flex items-center justify-center h-12 w-12 rounded-2xl border border-ink-600 bg-ink-900 text-ink-300">
+        <div className="inline-flex items-center justify-center h-12 w-12 rounded-2xl border border-ink-600 bg-ink-800 text-ink-300">
           <TrendingUp size={20} aria-hidden />
         </div>
         <h3 className="text-lg font-bold text-white">

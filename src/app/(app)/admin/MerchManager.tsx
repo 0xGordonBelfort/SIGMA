@@ -286,7 +286,7 @@ function MerchEditor({
       className="fixed inset-0 z-[100] bg-black/80 backdrop-blur-sm flex items-start justify-center pt-10 px-4"
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >
-      <div className="w-full max-w-lg bg-black border border-ink-500 rounded-3xl overflow-hidden">
+      <div className="w-full max-w-lg bg-ink-800 border border-ink-500 rounded-3xl overflow-hidden">
         <div className="flex items-center justify-between px-5 pt-4 pb-3">
           <h2 className="text-lg font-extrabold tracking-tight">
             {initial ? "Edit item" : "Add item"}

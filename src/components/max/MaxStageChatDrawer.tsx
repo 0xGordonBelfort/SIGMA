@@ -779,20 +779,21 @@ export function MaxStageChatDrawer({
       <div
         className={cn(
           "fixed inset-x-0 bottom-0 z-[310]",
-          // `bg-black` is the solid opaque base for the whole
-          // drawer panel. (The original `bg-ink-950` didn't
-          // exist in the theme, which is why the panel had been
-          // reading as translucent — Tailwind was silently
-          // applying no background.)
           "rounded-t-3xl border-t border-ink-600 shadow-2xl",
-          // Fully OPAQUE on every surface. The launchpad drawer used to be
-          // semi-transparent (bg-black/85) so the video showed faintly,
-          // but compositing a large translucent layer OVER the playing
-          // video every animation frame forced per-frame alpha blending —
-          // that was the real cause of the "jumpy / springy" slide. An
-          // opaque layer composites as a flat texture the GPU just
-          // translates, so the slide is smooth.
-          "bg-black",
+          // Surface background splits by mount target:
+          //   • Launchpad modal (altView) — heavily transparent
+          //     `bg-black/40` + `backdrop-blur-md` so the video /
+          //     voice grid behind the modal reads through the
+          //     drawer's empty zones MUCH more strongly than the
+          //     previous 75% scrim. Header strip + every cue card
+          //     still carry their own opaque fill, so the
+          //     transparent layer here only ever shows through
+          //     gaps — content stays readable, video peeks
+          //     through the chrome.
+          //   • Live rooms (standalone) — fully opaque `bg-black`,
+          //     same as before. No video reads through there; the
+          //     opaque layer keeps the slide GPU-cheap.
+          altView ? "bg-black/40 backdrop-blur-md" : "bg-ink-800",
           "flex flex-col"
         )}
         style={{
@@ -897,8 +898,13 @@ export function MaxStageChatDrawer({
             is a continuation of the swipe zone (same pointer
             handlers) so users can grab the orb / title area to
             dismiss as well; the action buttons are siblings of
-            the swipe zone so taps on them never start a drag. */}
-        <div className="shrink-0 flex items-center gap-2 px-3 pt-1 pb-[9px] border-b border-green-500/25">
+            the swipe zone so taps on them never start a drag.
+            Explicit `bg-black` keeps the header opaque even when
+            the outer drawer shell goes semi-transparent in the
+            launchpad modal — the spec says header / cards /
+            dropdowns stay solid; only the background gaps fade
+            through to the video. */}
+        <div className="shrink-0 flex items-center gap-2 px-3 pt-1 pb-[9px] border-b border-green-500/25 bg-ink-800">
           <div
             className={cn(
               "min-w-0 flex items-center gap-2 select-none cursor-grab active:cursor-grabbing touch-none",
@@ -1000,28 +1006,41 @@ export function MaxStageChatDrawer({
               Outside the chat-only gate so it persists on the DEX tab. */}
           {altView && <div className="order-2 flex-1" aria-hidden />}
 
-          {/* View switch — Stage Chat / DEX. Top-right of the header
-              (rightmost via flex order-4); stays visible on BOTH tabs so
-              users can always switch back. Only when an altView exists. */}
+          {/* View switch — Stage Chat / DEX dropdown. Replaces the
+              prior two-pill tablist with the same dropdown chrome
+              the right drawer uses for Presale / Predictions, so
+              the two surfaces feel like one system. Stays visible
+              on BOTH options. Only renders when an altView exists.
+              `mr-2` gives the dropdown explicit clearance from the
+              X close button on its right — so the dropdown sits
+              slightly off the edge rather than hugging it. */}
           {altView && (
-            <div
-              role="tablist"
-              aria-label="Drawer view"
-              className="order-4 shrink-0 flex p-0.5 rounded-full border border-ink-700 bg-ink-900/80"
-            >
-              <StageViewTab
-                active={view === "chat"}
-                onClick={() => setView("chat")}
-                label="Stage Chat"
-                compact
-              />
-              <StageViewTab
-                active={view === "alt"}
-                onClick={() => setView("alt")}
-                label={altView.label}
-                compact
+            <div className="order-4 shrink-0 mr-2">
+              <DrawerViewDropdown
+                view={view}
+                altLabel={altView.label}
+                onChange={setView}
               />
             </div>
+          )}
+
+          {/* Drawer close — X button anchored to the far right of
+              the header, always present (every view of every mode).
+              Same h-8 round chrome the modal's own top-right
+              cluster uses so the affordance reads as system
+              furniture, not a one-off. Tapping it triggers the
+              drawer's `onClose` callback (matches Esc + the swipe-
+              dismiss gesture). */}
+          {altView && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close drawer"
+              title="Close"
+              className="order-5 shrink-0 h-8 w-8 rounded-full inline-flex items-center justify-center bg-white/5 border border-white/15 text-white/85 hover:bg-white/10 hover:text-white transition"
+            >
+              <X size={14} />
+            </button>
           )}
 
           {/* Chat-only header controls — the Max settings menu (private
@@ -1064,7 +1083,7 @@ export function MaxStageChatDrawer({
             {menuOpen && (
               <div
                 role="menu"
-                className="absolute right-0 top-full mt-1.5 w-52 rounded-xl bg-ink-900 border-2 border-green-500/40 shadow-2xl p-1 z-[20]"
+                className="absolute right-0 top-full mt-1.5 w-52 rounded-xl bg-ink-800 border-2 border-green-500/40 shadow-2xl p-1 z-[20]"
                 style={{
                   boxShadow:
                     "0 8px 24px rgba(0,0,0,0.55), 0 0 12px rgba(74, 222, 128, 0.18)",
@@ -1662,6 +1681,95 @@ function StageViewTab({
     >
       {label}
     </button>
+  );
+}
+
+/** Stage Chat / altView (DEX) dropdown — replaces the prior two-pill
+ *  tablist with a single dropdown that matches the right drawer's
+ *  section selector grammar (no border on the trigger, subtle bg
+ *  hover, green-tinted active row in the menu). Keeps the drawers
+ *  feeling like part of one system. */
+function DrawerViewDropdown({
+  view,
+  altLabel,
+  onChange,
+}: {
+  view: "chat" | "alt";
+  altLabel: string;
+  onChange: (next: "chat" | "alt") => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    function onDocPointer(e: PointerEvent) {
+      if (ref.current && !ref.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    }
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") setOpen(false);
+    }
+    document.addEventListener("pointerdown", onDocPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDocPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+  const opts: Array<{ id: "chat" | "alt"; label: string }> = [
+    { id: "chat", label: "Stage Chat" },
+    { id: "alt", label: altLabel },
+  ];
+  const activeLabel =
+    opts.find((o) => o.id === view)?.label ?? opts[0].label;
+  return (
+    <div ref={ref} className="relative shrink-0">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={`Drawer view — ${activeLabel}`}
+        className="flex items-center gap-1.5 h-8 px-3 rounded-full bg-transparent text-[12px] font-extrabold uppercase tracking-wider text-white hover:bg-white/5 transition"
+      >
+        {activeLabel}
+        <ChevronDown
+          className={cn("w-3 h-3 transition-transform", open && "rotate-180")}
+        />
+      </button>
+      {open && (
+        <div
+          role="listbox"
+          aria-label="Drawer view"
+          className="absolute right-0 top-full mt-1 z-30 p-1 rounded-xl bg-black/90 backdrop-blur-md border border-ink-700 shadow-xl shadow-black/60 min-w-[160px]"
+        >
+          {opts.map((opt) => {
+            const selected = opt.id === view;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                role="option"
+                aria-selected={selected}
+                onClick={() => {
+                  onChange(opt.id);
+                  setOpen(false);
+                }}
+                className={cn(
+                  "w-full text-left px-2.5 h-8 rounded-lg text-[11px] font-extrabold uppercase tracking-wider transition",
+                  selected
+                    ? "bg-green-500/20 text-green-200"
+                    : "text-ink-300 hover:text-white hover:bg-ink-800"
+                )}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
   );
 }
 

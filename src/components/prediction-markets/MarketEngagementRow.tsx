@@ -94,6 +94,15 @@ export interface MarketEngagementRowProps {
    *  Sigma-tokens right column) — the redundant comment button
    *  there reads as duplicate affordance. */
   hideReply?: boolean;
+  /** Layout of the button strip.
+   *   • "spread" (default) — `justify-between`, fills the full row.
+   *     Used under cue cards + in the expanded modal where the row
+   *     owns its own full-width band.
+   *   • "cluster" — a tight, content-width group (even `gap`, no
+   *     stretch). Used when the strip is dropped into a header bar
+   *     beside other controls (the Sigma-tokens chat header), so the
+   *     icons stay a compact cluster rather than spanning the bar. */
+  layout?: "spread" | "cluster";
 }
 
 export function MarketEngagementRow({
@@ -101,6 +110,7 @@ export function MarketEngagementRow({
   variant = "default",
   onReply,
   hideReply = false,
+  layout = "spread",
 }: MarketEngagementRowProps) {
   // Seed counts from the bundled market payload so cold render
   // has data immediately. GET /engagement hydrates active toggle
@@ -428,8 +438,13 @@ export function MarketEngagementRow({
     <>
       <div
         className={cn(
-          "flex items-center justify-between",
-          compact ? "pt-1.5" : "pt-2"
+          "flex items-center",
+          // "cluster" packs the icons into a tight, content-width group
+          // (for the chat header bar); "spread" fills the row evenly
+          // (the original cue-card / modal band).
+          layout === "cluster"
+            ? "gap-3.5"
+            : cn("justify-between", compact ? "pt-1.5" : "pt-2")
         )}
         onClick={stop}
       >
@@ -491,7 +506,7 @@ export function MarketEngagementRow({
             <div
               role="menu"
               aria-label="Repost options"
-              className="absolute z-50 bottom-full right-0 mb-1.5 w-44 rounded-2xl border border-ink-600 bg-black shadow-2xl py-1 animate-sigma-fade-in"
+              className="absolute z-50 bottom-full right-0 mb-1.5 w-44 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1 animate-sigma-fade-in"
             >
               <button
                 type="button"
@@ -583,7 +598,7 @@ export function MarketEngagementRow({
             <div
               role="menu"
               aria-label="More options"
-              className="absolute z-50 bottom-full right-0 mb-1.5 w-48 rounded-2xl border border-ink-600 bg-black shadow-2xl py-1 animate-sigma-fade-in"
+              className="absolute z-50 bottom-full right-0 mb-1.5 w-48 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1 animate-sigma-fade-in"
             >
               {/* Bookmark — moved here from the row (the row's 4th
                   slot is now the Call button). Toggles the bookmark

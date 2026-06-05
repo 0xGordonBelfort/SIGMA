@@ -141,7 +141,7 @@ export function WalletMenu({
       {open && (
         <div
           role="menu"
-          className="absolute z-50 right-0 top-9 w-64 rounded-2xl border border-ink-600 bg-black shadow-2xl py-1.5"
+          className="absolute z-50 right-0 top-9 w-64 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1.5"
         >
           <div className="px-3 py-2 text-[10px] uppercase tracking-widest text-ink-400 font-bold border-b border-ink-700/60 mb-1">
             Other wallets — tap to copy

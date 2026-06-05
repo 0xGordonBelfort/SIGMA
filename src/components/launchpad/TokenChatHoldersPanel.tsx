@@ -43,12 +43,22 @@ interface TokenChatHoldersPanelProps {
    *  user's own messages). This is the ONLY place audience members are
    *  invited up — stage-chat members are already on stage. */
   onInviteToStage?: (invitee: StageInvitee, role: StageRole) => void;
+  /** Where the social engagement strip (heart / repost / call / more)
+   *  lives:
+   *   • "footer" (default) — pinned full-width below the chat, the
+   *     original treatment the expanded LaunchDetailModal uses.
+   *   • "header" — folded into the tab header as a tight right-aligned
+   *     cluster, so the panel reads header → messages → composer with
+   *     no trailing band. Used by the Sigma-tokens right rail where the
+   *     swap panel sits directly beneath this one. */
+  engagementPlacement?: "footer" | "header";
 }
 
 export function TokenChatHoldersPanel({
   launch,
   secondTab = "calls",
   onInviteToStage,
+  engagementPlacement = "footer",
 }: TokenChatHoldersPanelProps) {
   const [mode, setMode] = useState<"chat" | "second">("chat");
   // Reuse the launch → prediction shape adapter so the chat body +
@@ -79,7 +89,11 @@ export function TokenChatHoldersPanel({
                 aria-selected={selected}
                 onClick={() => setMode(m)}
                 className={cn(
-                  "px-3 h-7 rounded-full text-[10px] uppercase font-extrabold tracking-wider transition-all duration-150 inline-flex items-center gap-1.5",
+                  // Fixed equal width + centered label so the active
+                  // tab never changes the tablist geometry — switching
+                  // "Live Chat" ↔ "Calls"/"Trending" must not nudge the
+                  // panel width (no jarring 2–4% resize on toggle).
+                  "w-[84px] h-7 rounded-full text-[10px] uppercase font-extrabold tracking-wider transition-all duration-150 inline-flex items-center justify-center gap-1.5",
                   selected
                     ? "bg-green-500 text-black"
                     : "text-ink-300 hover:text-white"
@@ -95,14 +109,35 @@ export function TokenChatHoldersPanel({
             );
           })}
         </div>
-        {mode === "chat" && (
-          <span className="inline-flex items-center gap-1 text-[9px] uppercase font-extrabold tracking-wider text-ink-300">
-            <span className="relative flex h-1.5 w-1.5">
-              <span className="absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75 animate-ping" />
-              <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-rose-400" />
+        {engagementPlacement === "header" ? (
+          // Engagement actions folded into the header as a tight,
+          // right-aligned cluster — heart / repost / call / more. A
+          // small live pulse sits just before it so the "live" signal
+          // survives the relocation. Replaces the old bottom footer.
+          <div className="flex items-center gap-3">
+            {mode === "chat" && (
+              <span className="relative flex h-1.5 w-1.5 shrink-0" aria-label="Live">
+                <span className="absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75 animate-ping" />
+                <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-rose-400" />
+              </span>
+            )}
+            <MarketEngagementRow
+              market={market}
+              variant="compact"
+              hideReply
+              layout="cluster"
+            />
+          </div>
+        ) : (
+          mode === "chat" && (
+            <span className="inline-flex items-center gap-1 text-[9px] uppercase font-extrabold tracking-wider text-ink-300">
+              <span className="relative flex h-1.5 w-1.5">
+                <span className="absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75 animate-ping" />
+                <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-rose-400" />
+              </span>
+              Live
             </span>
-            Live
-          </span>
+          )
         )}
       </div>
 
@@ -180,10 +215,14 @@ export function TokenChatHoldersPanel({
 
       {/* Engagement footer — pinned across both tabs. The internal
           LiveChatBody engagement row is suppressed via hideEngagement
-          so the strip doesn't render twice on the chat tab. */}
-      <div className="shrink-0 border-t border-ink-800 bg-ink-950/80 px-4 py-3">
-        <MarketEngagementRow market={market} hideReply />
-      </div>
+          so the strip doesn't render twice on the chat tab. Skipped
+          entirely when the strip has been folded into the header
+          (engagementPlacement === "header"). */}
+      {engagementPlacement === "footer" && (
+        <div className="shrink-0 border-t border-ink-800 bg-ink-950/80 px-4 py-3">
+          <MarketEngagementRow market={market} hideReply />
+        </div>
+      )}
       {dmModal}
     </>
   );

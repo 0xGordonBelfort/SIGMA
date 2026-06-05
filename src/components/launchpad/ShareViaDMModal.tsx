@@ -38,7 +38,9 @@ export function ShareViaDMModal({
   const [q, setQ] = useState("");
   const [results, setResults] = useState<SearchUser[]>([]);
   const [searching, setSearching] = useState(false);
-  const [recipient, setRecipient] = useState<SearchUser | null>(null);
+  const [recipient, setRecipient] = useState<SearchUser | null>(
+    payload.recipient ?? null
+  );
   const [body, setBody] = useState(payload.message);
   const [sending, setSending] = useState(false);
   const [sentConvId, setSentConvId] = useState<string | null>(null);
@@ -93,7 +95,10 @@ export function ShareViaDMModal({
       const mRes = await fetch(`/api/conversations/${convId}/messages`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ body: body.trim() }),
+        body: JSON.stringify({
+          body: body.trim(),
+          ...(payload.attachment ? { attachment: payload.attachment } : {}),
+        }),
       });
       if (!mRes.ok) throw new Error("message");
       setSentConvId(convId);

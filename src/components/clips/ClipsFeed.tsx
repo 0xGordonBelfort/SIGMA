@@ -405,7 +405,7 @@ function ClipFeedItem({
       <div
         className={cn(
           "absolute inset-x-0 bottom-0 z-50",
-          "h-[68%] rounded-t-2xl bg-ink-950 border-t border-ink-700",
+          "h-[68%] rounded-t-2xl bg-ink-800 border-t border-ink-700",
           "transition-transform duration-300 ease-out",
           commentsOpen ? "translate-y-0" : "translate-y-full"
         )}

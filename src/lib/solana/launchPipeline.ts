@@ -52,6 +52,48 @@ export interface LaunchPipelineInput {
    *  3 SOL creation fee). PUMP_MAX is the on-chain enum value
    *  preserved across the frontend rebrand. */
   kind: "FAIR_LAUNCH" | "PUMP_MAX";
+  /** Creator opted into Degen Mode. Persisted on the metadata row so
+   *  the Degen cron can run the +1B mint / 24h trade / burn lifecycle.
+   *  The on-chain create itself is unchanged until the program gains a
+   *  Degen-aware path. */
+  degenMode: boolean;
+  /** Creator feature toggles from the Create New Coin cue cards.
+   *  Persisted on the metadata row; each gates a mechanic we build
+   *  separately. On-chain create is unchanged. */
+  features: LaunchFeatureFlags;
+  /** Big Red trigger config — present only when features.bigRedButton
+   *  is true. Persisted so the buyback can fire later. */
+  bigRed?: BigRedConfig;
+  /** Whitelist-Only Bonding Curve config — present only when
+   *  features.whitelistBondingCurve is true (Presale/PUMP_MAX only).
+   *  Persisted so the buy gate + auto-graduate cron can read it. */
+  whitelist?: WhitelistConfig;
+}
+
+export interface LaunchFeatureFlags {
+  tokenizedAgent: boolean;
+  cashback: boolean;
+  pairUsdc: boolean;
+  bigRedButton: boolean;
+  goldenHour: boolean;
+  /** Presale-only: gate bonding-curve buys to a creator-set @handle
+   *  allowlist. */
+  whitelistBondingCurve: boolean;
+}
+
+export interface WhitelistConfig {
+  /** @handles (without leading @) allowed to buy on the curve. */
+  handles: string[];
+  /** Optional ISO date the creator wants the coin to graduate by, if
+   *  earlier than the 30-day hard cap. Null = use the cap alone. */
+  customGraduationAt: string | null;
+}
+
+export interface BigRedConfig {
+  mode: "TARGET_MCAP" | "MANUAL";
+  /** USD market cap that auto-fires the buyback (TARGET_MCAP mode).
+   *  Null in MANUAL mode. */
+  targetMcapUsd: number | null;
 }
 
 export interface LaunchPipelineResult {
@@ -123,6 +165,10 @@ export async function runFairLaunchPipeline(
     twitterUrl: input.socials.twitter,
     telegramUrl: input.socials.telegram,
     websiteUrl: input.socials.website,
+    degenMode: input.degenMode,
+    features: input.features,
+    bigRed: input.bigRed,
+    whitelist: input.whitelist,
   });
 
   // ── Step 4: sign + send on-chain create ───────────────────
@@ -248,6 +294,10 @@ interface MetadataPayload {
   twitterUrl?: string;
   telegramUrl?: string;
   websiteUrl?: string;
+  degenMode: boolean;
+  features: LaunchFeatureFlags;
+  bigRed?: BigRedConfig;
+  whitelist?: WhitelistConfig;
 }
 
 async function postMetadata(payload: MetadataPayload): Promise<void> {
@@ -267,6 +317,17 @@ async function postMetadata(payload: MetadataPayload): Promise<void> {
         twitterUrl: payload.twitterUrl,
         telegramUrl: payload.telegramUrl,
         websiteUrl: payload.websiteUrl,
+        degenMode: payload.degenMode,
+        tokenizedAgent: payload.features.tokenizedAgent,
+        cashback: payload.features.cashback,
+        pairUsdc: payload.features.pairUsdc,
+        bigRedButton: payload.features.bigRedButton,
+        goldenHour: payload.features.goldenHour,
+        bigRedMode: payload.bigRed?.mode,
+        bigRedTargetMcapUsd: payload.bigRed?.targetMcapUsd ?? undefined,
+        whitelistBondingCurve: payload.features.whitelistBondingCurve,
+        whitelistHandles: payload.whitelist?.handles,
+        customGraduationAt: payload.whitelist?.customGraduationAt ?? undefined,
       }),
     });
   } catch (e) {

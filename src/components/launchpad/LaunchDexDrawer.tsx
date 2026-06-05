@@ -67,7 +67,7 @@ export function LaunchDexDrawer({
       <div
         className={cn(
           "fixed inset-x-0 bottom-0 z-[310] flex flex-col",
-          "rounded-t-3xl border-t border-ink-600 bg-black shadow-2xl"
+          "rounded-t-3xl border-t border-ink-600 bg-ink-800 shadow-2xl"
         )}
         style={{
           maxHeight: "82%",

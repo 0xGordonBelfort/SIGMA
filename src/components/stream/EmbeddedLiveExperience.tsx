@@ -27,6 +27,7 @@ export function EmbeddedLiveExperience({
   streamId,
   pinToken,
   mode,
+  suppressInRoomActionBar,
 }: {
   /** Stream id to mount — a launch's `activeStreamId` or a derived
    *  `sigma-live-<mint>` id. The loader upserts a Stream row for
@@ -37,6 +38,11 @@ export function EmbeddedLiveExperience({
   /** Initial view: "video" → Live Studio (STAGE), "audio" → Voice
    *  Chat (AUDIO). */
   mode?: "audio" | "video";
+  /** Forwarded to StreamRoom — when true, the in-room ActionBar is
+   *  fully suppressed in the underlying MobileLiveLayout. Used by
+   *  the LaunchDetailModal so its own permanent 5-button ActionBar
+   *  doesn't double up with the room's bottom chrome. */
+  suppressInRoomActionBar?: boolean;
 }) {
   const [data, setData] = useState<StreamRoomProps | null>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "error">(
@@ -84,7 +90,10 @@ export function EmbeddedLiveExperience({
   }
   return (
     <>
-      <StreamRoom {...data} />
+      <StreamRoom
+        {...data}
+        suppressInRoomActionBar={suppressInRoomActionBar}
+      />
       {/* Hidden awakening-orb prewarm — same one LiveStreamShell runs
           on the standalone route so the MaxCoPilotDrawer opens without
           the first-paint stutter. */}

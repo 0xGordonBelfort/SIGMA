@@ -1,0 +1,1762 @@
+"use client";
+
+// TerminalTokenRow — the dense, Pump.fun/Padre-style rectangular card
+// used ONLY on the Sigma Terminal's Trending / DEX / Multi-DEX tabs. The
+// Sigma Creator + Sigma Pre-Sale tabs keep their existing Q-cards
+// (CreatorTokenCard) untouched.
+//
+// Short-and-WIDE, information-dense. A square token image on the left
+// (full card height) with the truncated contract overlaid along its
+// bottom edge; everything else lives in a four-row stack on the right
+// that sets the card's height, so enlarging the art never makes the
+// card taller:
+//
+//   ┌──────────────────────────────────────────────────────────────┐
+//   │ ┌──────┐ Name $TICKER                      V $12   MC $2.3K   │
+//   │ │ IMG  │ 11s · 👥1.2K 👁24K ❤1.2K 💎340  +45%  ⚡🎯           │
+//   │ │3c7…gm│ @creator · ⭐42 · 👥1.4K · 31 flwing            𝕏    │
+//   │ └──────┘ [T10 38%][Dev hold][🎯8][Ins6%][Bndl4%]   [Σ 0 SOL] │
+//   └──────────────────────────────────────────────────────────────┘
+//
+// Interactions:
+//   • Click Fast Buy → quick buy (stubbed for mock mints).
+//   • Click anywhere else → onOpen(entry) (existing LaunchDetailModal).
+//   • Hyperactive hovers: image (full art), @handle (dev profile +
+//     wallet + followers), 𝕏 (social/contract links), T10 pill (holder
+//     breakdown). Smaller stats expose a title tooltip.
+
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import Link from "next/link";
+import {
+  AlarmClock,
+  Bookmark,
+  Bot,
+  CircleDollarSign,
+  Copy,
+  Droplet,
+  ExternalLink,
+  Gauge,
+  Globe,
+  HandCoins,
+  Heart,
+  Lock,
+  Megaphone,
+  MessageCircle,
+  MoreVertical,
+  Quote,
+  Repeat2,
+  Send,
+  Shield,
+  Unlock,
+  Star,
+  Target,
+  Users,
+  UserX,
+} from "lucide-react";
+import { cn } from "@/lib/utils";
+import { SigmaMark } from "@/components/ui/SigmaMark";
+import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
+import { BadgeIcon, type UserBadge } from "@/components/org/BadgeIcon";
+import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
+import { terminalLinks } from "@/lib/terminal/source";
+import {
+  getTokenTradeFees,
+  feeLabel,
+  type TradeFeeBreakdown,
+} from "@/lib/launchpad/fees";
+import type { TerminalEntry } from "./terminalData";
+
+function fmtCompact(n: number): string {
+  if (!Number.isFinite(n)) return "—";
+  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1)}B`;
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
+  return Math.round(n).toString();
+}
+
+function fmtUsd(n: number): string {
+  return `$${fmtCompact(n)}`;
+}
+
+function fmtAge(iso: string): string {
+  const t = new Date(iso).getTime();
+  if (!Number.isFinite(t)) return "";
+  const s = Math.max(0, (Date.now() - t) / 1000);
+  if (s < 60) return `${Math.floor(s)}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h`;
+  return `${Math.floor(s / 86400)}d`;
+}
+
+function fmtAgeLong(iso: string): string {
+  const t = new Date(iso).getTime();
+  if (!Number.isFinite(t)) return "";
+  const s = Math.max(0, (Date.now() - t) / 1000);
+  if (s < 60) return `${Math.floor(s)} seconds ago`;
+  if (s < 3600) return `${Math.floor(s / 60)} minutes ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} hours ago`;
+  return `${Math.floor(s / 86400)} days ago`;
+}
+
+function fmtAgoMin(min: number): string {
+  if (min < 60) return `${min}m`;
+  if (min < 1440) return `${Math.floor(min / 60)}h`;
+  return `${Math.floor(min / 1440)}d`;
+}
+
+/** Short countdown for the heart cooldown — "59m", "12m", or "<1m". */
+function fmtCooldown(ms: number): string {
+  const m = Math.ceil(ms / 60000);
+  return m <= 1 ? "<1m" : `${m}m`;
+}
+
+/** Human duration WITHOUT a trailing "ago" — used for the dev hold time
+ *  ("Dev holding for 20 minutes"). */
+function fmtHeldFor(iso: string): string {
+  const t = new Date(iso).getTime();
+  if (!Number.isFinite(t)) return "a while";
+  const s = Math.max(0, (Date.now() - t) / 1000);
+  if (s < 60) return `${Math.floor(s)} seconds`;
+  if (s < 3600) return `${Math.floor(s / 60)} minutes`;
+  if (s < 86400) return `${Math.floor(s / 3600)} hours`;
+  return `${Math.floor(s / 86400)} days`;
+}
+
+// Base58 alphabet (Solana addresses, Bitcoin-style — no 0, O, I, l). The
+// five characters of "sigma" are all valid base58, so a generated address
+// can legitimately END with the Sigma brand suffix.
+const BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+
+/** Deterministically derive a realistic, Solana-style base58 contract
+ *  address that always ends with "sigma", seeded from the token's canonical
+ *  mint. The raw mock mints embed the ticker (e.g. "GRUMPY…"), which looks
+ *  fake when truncated; this maps each mint 1:1 to a believable 44-char
+ *  on-chain address while preserving the Sigma brand tail. Same mint →
+ *  identical address every render, so the displayed + copied value is
+ *  stable and consistent across the card and its hover popover. */
+function contractAddress(mint: string): string {
+  // FNV-1a hash → 32-bit seed for a small deterministic PRNG (mulberry32).
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < mint.length; i++) {
+    h ^= mint.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  const rand = () => {
+    h = (h + 0x6d2b79f5) | 0;
+    let t = Math.imul(h ^ (h >>> 15), 1 | h);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  let out = "";
+  for (let i = 0; i < 39; i++) out += BASE58[Math.floor(rand() * 58)];
+  return `${out}sigma`; // 44 chars total — realistic Solana mint length
+}
+
+/** Truncate a contract address for the card chip, always revealing the
+ *  trailing "sigma" suffix (e.g. "7kP9…sigma"). */
+function truncMint(addr: string): string {
+  if (addr.length <= 9) return addr;
+  return `${addr.slice(0, 4)}…${addr.slice(-5)}`;
+}
+
+/* ── Creator badges ──────────────────────────────────────────────────
+ * The SAME two fixtures the rest of the app uses next to @handles: the
+ * gold founder verification check and the "Delta Labs" org tile (rendered
+ * through the shared BadgeRow / BadgeIcon). */
+const CREATOR_FOUNDER_BADGE: UserBadge = {
+  kind: "FOUNDER",
+  orgSlug: "founder",
+  orgName: "Sigma Founder",
+  badgeUrl: null,
+  goldCheck: true,
+};
+const CREATOR_DELTA_BADGE: UserBadge = {
+  kind: "ORG",
+  orgSlug: "delta-labs",
+  orgName: "Delta Labs",
+  badgeUrl: null,
+  goldCheck: false,
+};
+
+/** Deterministic per-creator badge set so the Q-card grid shows a realistic
+ *  spread across cards — some handles get the gold founder check, some the
+ *  Delta badge, some both, some none. Same handle → same badges every time. */
+function creatorBadges(handle: string): UserBadge[] {
+  let h = 2166136261;
+  for (let i = 0; i < handle.length; i++) {
+    h ^= handle.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  switch ((h >>> 0) % 4) {
+    case 0:
+      return [CREATOR_FOUNDER_BADGE];
+    case 1:
+      return [CREATOR_DELTA_BADGE];
+    case 2:
+      return [CREATOR_FOUNDER_BADGE, CREATOR_DELTA_BADGE];
+    default:
+      return [];
+  }
+}
+
+/** Renders a creator's badges beside their @handle. Scoped to the Q cards
+ *  (doesn't touch the global BadgeRow) so we can balance the pair: a touch
+ *  more breathing room between them, and the gold check bumped up 2px so its
+ *  scalloped shield reads at the same visual height as the solid Delta tile
+ *  — they sit as a matched set, neither feeling taller or smaller. */
+function CreatorBadges({ handle, size = 13 }: { handle: string; size?: number }) {
+  const badges = creatorBadges(handle);
+  if (badges.length === 0) return null;
+  return (
+    <span className="ml-1 inline-flex items-center gap-1.5 align-middle">
+      {badges.map((b) => (
+        <BadgeIcon
+          key={`${b.kind ?? "ORG"}:${b.orgSlug}`}
+          badge={b}
+          // Gold check (a scalloped shield with negative space at the edges)
+          // looks ~2px smaller than the solid tile at the same box size, so
+          // nudge it up to visually match.
+          size={b.goldCheck && !b.badgeUrl ? size + 2 : size}
+        />
+      ))}
+    </span>
+  );
+}
+
+/** Deterministic creator profile picture — a seeded two-stop gradient
+ *  square stamped with the handle's initial. This stands in for the
+ *  creator's actual Sigma avatar (the mock specs carry no avatar field)
+ *  WITHOUT ever reusing the token graphic, so the @handle reads as a
+ *  person/account rather than the coin. Same handle → same colors. */
+/** Deterministic twin-hue derivation from a handle — same handle always
+ *  yields the same gradient. Shared by CreatorPfp AND the creator hover
+ *  card banner so the avatar + banner read as one cohesive identity. */
+function handleHues(handle: string): { h1: number; h2: number } {
+  let hash = 0;
+  for (let i = 0; i < handle.length; i++) {
+    hash = (hash * 31 + handle.charCodeAt(i)) >>> 0;
+  }
+  const h1 = hash % 360;
+  const h2 = (h1 + 40 + (hash % 80)) % 360;
+  return { h1, h2 };
+}
+
+function CreatorPfp({
+  handle,
+  size = 15,
+  className,
+  rounded = "rounded-[4px]",
+}: {
+  handle: string;
+  size?: number;
+  className?: string;
+  rounded?: string;
+}) {
+  const { h1, h2 } = handleHues(handle);
+  const initial = (handle.replace(/[^a-z0-9]/gi, "")[0] ?? "?").toUpperCase();
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        "shrink-0 inline-flex items-center justify-center font-black text-white/95 ring-1 ring-sky-400/40",
+        rounded,
+        className
+      )}
+      style={{
+        width: size,
+        height: size,
+        fontSize: Math.round(size * 0.56),
+        lineHeight: 1,
+        background: `linear-gradient(135deg, hsl(${h1} 70% 45%), hsl(${h2} 72% 38%))`,
+      }}
+    >
+      {initial}
+    </span>
+  );
+}
+
+/** Bonding-curve progress ring drawn AROUND the square token graphic.
+ *
+ *  A green line traces the perimeter and fills proportionally to the
+ *  token's bonding-curve percentage. The trace begins at the
+ *  bottom-right corner (where the Sigma mark sits) and runs:
+ *    • bottom edge, right→left   …  0–25%
+ *    • left edge,   bottom→top    … 25–50%
+ *    • top edge,    left→right    … 50–75%
+ *    • right edge,  top→bottom    … 75–100% → full circuit = ready to graduate
+ *
+ *  Implementation: a rounded <rect> rotated 180° so its native
+ *  clockwise-from-top-left stroke becomes the bottom-right-origin,
+ *  bottom→left→top→right path above. `pathLength="100"` normalizes the
+ *  perimeter to 100 units, so stroke-dashoffset maps 1:1 to percentage
+ *  and a CSS transition animates the fill smoothly as the value updates. */
+function BondingCurveFrame({ pct }: { pct: number }) {
+  const clamped = Math.max(0, Math.min(100, pct));
+  const complete = clamped >= 99.5;
+  return (
+    <>
+      <svg
+        viewBox="0 0 100 100"
+        fill="none"
+        aria-hidden
+        className="pointer-events-none absolute inset-0 h-full w-full"
+      >
+        {/* faint groove showing the full circuit still to fill */}
+        <rect
+          x="2"
+          y="2"
+          width="96"
+          height="96"
+          rx="8"
+          className="stroke-white/10"
+          strokeWidth="0.9"
+        />
+        {/* green progress trace — hairline ~1.2px stroke */}
+        <rect
+          x="2"
+          y="2"
+          width="96"
+          height="96"
+          rx="8"
+          pathLength={100}
+          transform="rotate(180 50 50)"
+          strokeLinecap="round"
+          strokeDasharray="100"
+          className={cn(
+            "drop-shadow-[0_0_1.5px_rgba(34,197,94,0.5)]",
+            complete ? "stroke-green-300" : "stroke-green-400"
+          )}
+          strokeWidth="1.3"
+          style={{
+            strokeDashoffset: 100 - clamped,
+            transition: "stroke-dashoffset 0.7s cubic-bezier(0.22,1,0.36,1)",
+          }}
+        />
+      </svg>
+      {/* Sigma mark anchored to the bottom-right corner — the trace's
+          start/finish point. Glows green once fully bonded. */}
+      <span
+        className="pointer-events-none absolute -bottom-1 -right-1 inline-flex rounded-md ring-1 ring-black/60"
+        title={`${clamped.toFixed(0)}% bonded`}
+      >
+        <SigmaMark
+          size={20}
+          fill="#0a0a0a"
+          stroke={complete ? "#86efac" : "#22c55e"}
+          glyphFill={complete ? "#86efac" : "#22c55e"}
+        />
+      </span>
+    </>
+  );
+}
+
+export function TerminalTokenRow({
+  entry,
+  onOpen,
+  onFastBuy,
+}: {
+  entry: TerminalEntry;
+  onOpen: (entry: TerminalEntry) => void;
+  onFastBuy: (entry: TerminalEntry) => void;
+}) {
+  const { launch, features } = entry;
+  const up = launch.change24h >= 0;
+
+  // ── Lifecycle-aware trading fee ─────────────────────────────────────
+  // The fee a trade pays depends on where the token is in its lifecycle,
+  // and switches AUTOMATICALLY as the token graduates:
+  //   • Bonding curve ("new"/"mid") → 1.30%  (0.45 creator · 0.15 ref ·
+  //     0.70 Sigma; with the coin's Cashback toggle on, the creator's
+  //     0.45% is redirected to traders instead).
+  //   • Graduated → on the DEX → 1.00%  (0.50 Sigma · 0.35 trader
+  //     cashback · 0.15 referrer).
+  // Detection keys off the same `bucket` the board already assigns, so a
+  // token flipping to "graduated" re-prices its quick-trade fee with no
+  // other change. `hasReferrer: true` shows the canonical split including
+  // the 0.15% referrer slice (referral payout wiring is a future task).
+  const tradeFee: TradeFeeBreakdown = getTokenTradeFees(
+    { bucket: entry.bucket },
+    { hasReferrer: true, cashbackEnabled: features.cashback }
+  );
+  // Realistic, Solana-style contract address (ends with "sigma"), derived
+  // 1:1 from the canonical mint. Used for the chip, copy action, and the
+  // hover popover so the displayed + copied value always match.
+  const contractAddr = contractAddress(launch.mint);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [isFollowing, setIsFollowing] = useState(false);
+  // The user's LP position in this token (USD). Seeded from the data layer;
+  // the "Add Liquidity" CTA in the badge hover card is a PRESENTATIONAL
+  // placeholder (like Fast Buy) — it simulates adding a position locally and
+  // never moves real funds. Real LP changes happen in the user's wallet.
+  const [liquidityUsd, setLiquidityUsd] = useState(entry.userLiquidityUsd);
+  const hasLiquidity = liquidityUsd > 0;
+
+  // ── Heart → Diamond reward interaction ──────────────────────────
+  // Tapping the heart "likes" the token and instantly earns the user a
+  // diamond: the card's own diamond bubble ticks up, a diamond flies from
+  // the heart into that bubble AND down to the footer PTS counter (via the
+  // shared DiamondRewards bus), and the footer balance pops "+1". Tapping
+  // again un-likes (heart count only) without minting another diamond, so
+  // the reward can't be farmed by spamming the button.
+  const rewards = useDiamondRewards();
+  const heartBtnRef = useRef<HTMLButtonElement>(null);
+  const diamondChipRef = useRef<HTMLSpanElement>(null);
+  const [hearted, setHearted] = useState(false);
+  const [heartCount, setHeartCount] = useState(entry.hearts);
+  const [diamondCount, setDiamondCount] = useState(entry.diamonds);
+  // Bumped on each heart tap to re-trigger the green "+1" pop over the
+  // card's diamond chip (keyed remount → replays the sigma-bond-reward fly).
+  const [rewardPulse, setRewardPulse] = useState(0);
+  // Coin-community "Join" toggle (Communities-icon hover card).
+  const [joinedCommunity, setJoinedCommunity] = useState(false);
+
+  // ── Heart rate limiting ─────────────────────────────────────────────
+  // A user may heart a given token at most ONCE PER HOUR. The timestamp of
+  // the last heart is persisted per-mint in localStorage so the cooldown
+  // survives reloads / navigation. After 1h the heart re-arms and another
+  // tap earns another diamond (for both the user AND the creator).
+  const HEART_COOLDOWN_MS = 60 * 60 * 1000;
+  const heartKey = `sigma:heart:${launch.mint}`;
+  const [lastHeartAt, setLastHeartAt] = useState<number | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+
+  // Hydrate the persisted last-heart time on mount (and show the heart as
+  // already filled if the user hearted this token within the cooldown).
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(heartKey);
+      const t = raw ? Number(raw) : NaN;
+      if (Number.isFinite(t)) {
+        setLastHeartAt(t);
+        if (Date.now() - t < HEART_COOLDOWN_MS) setHearted(true);
+      }
+    } catch {
+      /* localStorage unavailable — fall back to in-memory only */
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [heartKey]);
+
+  const cooldownLeft = lastHeartAt
+    ? Math.max(0, HEART_COOLDOWN_MS - (now - lastHeartAt))
+    : 0;
+  const onCooldown = cooldownLeft > 0;
+
+  // While a cooldown is active, tick the clock so the countdown label
+  // refreshes and the heart re-arms on its own the moment 1h elapses.
+  useEffect(() => {
+    if (!onCooldown) return;
+    const id = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, [onCooldown]);
+
+  const onHeartTap = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    // Rate limited: ignore taps inside the 1-hour window (no diamond farmed).
+    if (lastHeartAt && Date.now() - lastHeartAt < HEART_COOLDOWN_MS) return;
+
+    const t = Date.now();
+    setLastHeartAt(t);
+    setNow(t);
+    try {
+      window.localStorage.setItem(heartKey, String(t));
+    } catch {
+      /* ignore persistence failure */
+    }
+
+    setHearted(true);
+    setHeartCount((c) => c + 1);
+    // Both sides earn a diamond on a like:
+    //  • the CREATOR / token — its diamond bubble on the card ticks up.
+    //  • the USER — the footer PTS counter is credited via the rewards bus.
+    setDiamondCount((c) => c + 1);
+    setRewardPulse((n) => n + 1);
+    const heartRect = heartBtnRef.current?.getBoundingClientRect() ?? null;
+    const diamondRect = diamondChipRef.current?.getBoundingClientRect() ?? null;
+    if (heartRect) rewards?.rewardFromHeart(heartRect, diamondRect, 1);
+  };
+
+  const open = () => onOpen(entry);
+
+  const activeFeatures = [
+    features.cashback && { tone: "green" as const, label: "Cashback", icon: <HandCoins size={18} /> },
+    features.bigRed && { tone: "rose" as const, label: "Big Red", icon: <Target size={18} /> },
+    features.goldenHour && { tone: "yellow" as const, label: "Golden Hour", icon: <AlarmClock size={18} /> },
+    features.tokenizedAgent && { tone: "green" as const, label: "Tokenized Agent", icon: <Bot size={18} /> },
+    features.pairUsdc && { tone: "blue" as const, label: "USDC pair", icon: <CircleDollarSign size={18} /> },
+  ].filter(Boolean) as { tone: "green" | "rose" | "yellow" | "blue"; label: string; icon: React.ReactNode }[];
+
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={open}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          open();
+        }
+      }}
+      className="group/card relative w-full text-left rounded-2xl border border-white/[0.07] bg-ink-800 p-2 cursor-pointer transition-all duration-200 ease-out hover:-translate-y-0.5 hover:border-white/15 hover:bg-ink-700/70 hover:shadow-[0_16px_36px_-16px_rgba(0,0,0,0.78),0_0_0_1px_rgba(74,222,128,0.10)] hover:z-30 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-400/60"
+    >
+      {/* ── Body: square graphic + contract on the LEFT, a clean breathing
+          stack on the RIGHT. The card keeps its short-and-wide footprint;
+          a tidy gap + p-2.5 give every element room. ── */}
+      <div className="flex items-stretch gap-3">
+        {/* Left: prominent square graphic with the bonding ring, and the
+            truncated contract sitting BELOW it (hover reveals the full
+            address). Explicit h/w so the graphic box can never collapse. */}
+        <div className="shrink-0 self-start flex w-[90px] flex-col items-center gap-1">
+          <div className="group/img relative h-[90px] w-[90px]">
+            <div className="relative h-full w-full overflow-hidden rounded-xl bg-ink-900 ring-1 ring-inset ring-white/10">
+              {launch.imageUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={launch.imageUrl}
+                  alt=""
+                  aria-hidden
+                  className="absolute inset-0 h-full w-full object-cover"
+                />
+              ) : (
+                <span
+                  className="absolute inset-0 flex items-center justify-center text-[50px] leading-none"
+                  aria-hidden
+                >
+                  {launch.emoji}
+                </span>
+              )}
+            </div>
+
+            {/* Bonding-curve progress — a green line tracing the graphic's
+                perimeter with a Sigma mark pinned to the bottom-right.
+                GRADUATED cards have no curve, so they skip it. */}
+            {entry.bucket !== "graduated" && (
+              <BondingCurveFrame pct={entry.bondingPct} />
+            )}
+
+            {/* full-art popover */}
+            <Popover className="left-0 top-[calc(100%+6px)] w-44">
+              <div className="h-44 w-full overflow-hidden rounded-lg bg-ink-900 ring-1 ring-inset ring-white/10 relative">
+                {launch.imageUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={launch.imageUrl} alt="" aria-hidden className="absolute inset-0 h-full w-full object-cover" />
+                ) : (
+                  <span className="absolute inset-0 flex items-center justify-center text-[80px]" aria-hidden>
+                    {launch.emoji}
+                  </span>
+                )}
+              </div>
+              <div className="mt-2 text-[11px] font-extrabold text-white">{launch.name}</div>
+              <div className="text-[10px] text-ink-400">${launch.ticker}</div>
+            </Popover>
+          </div>
+
+          {/* truncated contract — Pump.fun style: legible mono + copy icon,
+              click to copy, hover reveals the full address. */}
+          <span className="group/mint relative">
+            <button
+              type="button"
+              title={`Copy ${contractAddr}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                navigator.clipboard?.writeText(contractAddr);
+              }}
+              className="inline-flex max-w-[90px] items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-mono font-extrabold tracking-tight text-ink-200 hover:text-white hover:bg-white/[0.08] transition"
+            >
+              <span className="truncate">{truncMint(contractAddr)}</span>
+              <Copy size={10} className="shrink-0 text-ink-400" />
+            </button>
+            <Popover className="left-0 top-[calc(100%+6px)] w-max max-w-[220px] p-2">
+              <div className="mb-1 text-[8px] font-bold uppercase tracking-wide text-ink-500">Contract address · click to copy</div>
+              <div className="break-all font-mono text-[10px] font-semibold text-white">{contractAddr}</div>
+            </Popover>
+          </span>
+        </div>
+
+        {/* Right: a clean four-tier stack — identity, creator, headline
+            stats, and an action footer. */}
+        <div className="min-w-0 flex-1 flex flex-col justify-between gap-1 py-0.5">
+          {/* Tier 1 — big bold name + ticker on the LEFT; a tight cluster
+              on the RIGHT holding the engagement stats (Diamonds then
+              Hearts) immediately followed by the vertical ⋮ menu. */}
+          <div className="flex items-center gap-2 min-w-0">
+            <h3 className="truncate text-[16px] font-black tracking-tight leading-tight text-white">
+              {launch.name}
+            </h3>
+            <span className="shrink-0 rounded-md bg-white/[0.06] px-1.5 py-[3px] text-[10px] font-bold tracking-wide text-ink-300 ring-1 ring-inset ring-white/10">
+              ${launch.ticker}
+            </span>
+
+            {/* right cluster — Liquidity, Communities, Diamonds, Hearts, menu */}
+            <div className="ml-auto flex shrink-0 items-center gap-1.5">
+              {/* Liquidity — a water-droplet badge styled like the Community
+                  badge (green rounded square, blue border). Hovering reveals
+                  the user's LP position, or an "Add Liquidity" CTA when they
+                  have none. The CTA is a presentational placeholder. */}
+              <span className="group/liquidity relative">
+                <span
+                  aria-label={`${launch.ticker} liquidity`}
+                  onClick={(e) => e.stopPropagation()}
+                  className="inline-flex cursor-default items-center justify-center rounded-md bg-green-500/15 px-1.5 py-1 text-sky-300 ring-1 ring-inset ring-sky-400/40 transition hover:bg-green-500/25 hover:text-sky-200"
+                >
+                  <Droplet size={13} fill="currentColor" strokeWidth={1.5} />
+                </span>
+                {/* hover bridge so the cursor can reach the card */}
+                <span
+                  aria-hidden
+                  className="pointer-events-none absolute right-0 top-full z-40 h-3 w-60 group-hover/liquidity:pointer-events-auto"
+                />
+                <Popover className="right-0 top-[calc(100%+8px)] w-60 p-4">
+                  <div className="flex items-center gap-2">
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sky-500/15 text-sky-300 ring-1 ring-inset ring-sky-400/30">
+                      <Droplet size={15} fill="currentColor" strokeWidth={1.5} />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-[12px] font-extrabold text-white leading-none">
+                        Your liquidity
+                      </div>
+                      <div className="mt-0.5 text-[10px] text-ink-400 leading-none">
+                        ${launch.ticker} pool
+                      </div>
+                    </div>
+                  </div>
+
+                  {hasLiquidity ? (
+                    <>
+                      {/* Existing LP position */}
+                      <div className="mt-3 rounded-lg border border-ink-800 bg-white/[0.03] px-3 py-2.5">
+                        <div className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
+                          Position
+                        </div>
+                        <div className="mt-0.5 text-[18px] font-extrabold tabular-nums text-sky-300 leading-none">
+                          {fmtUsd(liquidityUsd)}
+                        </div>
+                        <div className="mt-1 text-[10px] text-ink-400">
+                          Providing liquidity to the ${launch.ticker} pool.
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          // Presentational only — simulate adding to the position.
+                          setLiquidityUsd((v) => v + 250);
+                        }}
+                        className="relative z-10 mt-3 w-full rounded-lg bg-sky-500 px-3.5 py-1.5 text-[11px] font-bold text-black transition-all duration-150 hover:bg-sky-400 active:scale-[0.98] shadow-[0_4px_14px_-4px_rgba(56,189,248,0.7)]"
+                      >
+                        Add More Liquidity
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      {/* No position yet */}
+                      <div className="mt-3 text-[10.5px] leading-snug text-ink-300">
+                        You haven’t added any liquidity to ${launch.ticker} yet.
+                        Provide liquidity to earn a share of trading fees.
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          // Presentational only — simulate opening a position.
+                          setLiquidityUsd(250);
+                        }}
+                        className="relative z-10 mt-3 w-full rounded-lg bg-sky-500 px-3.5 py-2 text-[12px] font-extrabold text-black transition-all duration-150 hover:bg-sky-400 active:scale-[0.98] shadow-[0_4px_14px_-4px_rgba(56,189,248,0.7)]"
+                      >
+                        Add Liquidity
+                      </button>
+                    </>
+                  )}
+                </Popover>
+              </span>
+              {/* Communities — links to THIS token's community page, keyed
+                  by mint so it always resolves to the right token. Styled to
+                  match the diamond bubble (green rounded square). Hovering
+                  reveals a coin-community card (members + token gating). */}
+              <span className="group/community relative">
+                {entry.hasCommunity ? (
+                  <Link
+                    href={terminalLinks.community(launch.mint)}
+                    aria-label={`${launch.name} community`}
+                    onClick={(e) => e.stopPropagation()}
+                    className="inline-flex items-center justify-center rounded-md bg-green-500/15 px-1.5 py-1 text-green-300 ring-1 ring-inset ring-green-400/20 transition hover:bg-green-500/25 hover:text-green-200"
+                  >
+                    <Users size={13} />
+                  </Link>
+                ) : (
+                  // No community yet — still show the icon (muted), and the
+                  // hover card explains it. Not a link: nothing to open.
+                  <span
+                    aria-label={`${launch.name} — no community yet`}
+                    onClick={(e) => e.stopPropagation()}
+                    className="inline-flex items-center justify-center rounded-md bg-white/[0.04] px-1.5 py-1 text-ink-400 ring-1 ring-inset ring-white/10 transition hover:bg-white/[0.08] hover:text-ink-300"
+                  >
+                    <Users size={13} />
+                  </span>
+                )}
+                {/* Invisible hover bridge spanning the gap between the icon
+                    and the popover, so moving the cursor onto the card
+                    doesn't drop :hover and close it mid-reach. */}
+                <span
+                  aria-hidden
+                  className="pointer-events-none absolute right-0 top-full z-40 h-3 w-64 group-hover/community:pointer-events-auto"
+                />
+                <Popover className="right-0 top-[calc(100%+8px)] w-64 p-4">
+                 {entry.hasCommunity ? (
+                  <>
+                  {/* X-style banner — the token graphic blurred behind the
+                      community identity, with a gradient fallback. Links to
+                      the token's community page. */}
+                  <Link
+                    href={terminalLinks.community(launch.mint)}
+                    onClick={(e) => e.stopPropagation()}
+                    aria-label={`${launch.name} community`}
+                    className="relative z-0 block -mx-4 -mt-4 h-16 overflow-hidden"
+                  >
+                    {launch.imageUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={launch.imageUrl}
+                        alt=""
+                        aria-hidden
+                        className="h-full w-full scale-125 object-cover blur-md"
+                      />
+                    ) : (
+                      <div className="h-full w-full bg-gradient-to-br from-green-500/40 via-emerald-600/25 to-emerald-800/20" />
+                    )}
+                    <div className="absolute inset-0 bg-gradient-to-t from-ink-950/85 via-ink-950/20 to-transparent" />
+                  </Link>
+                  <div className="relative z-10 -mt-7 flex items-end gap-3">
+                    <Link
+                      href={terminalLinks.community(launch.mint)}
+                      onClick={(e) => e.stopPropagation()}
+                      aria-label={`${launch.name} community`}
+                      className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-ink-900 text-[24px] ring-2 ring-ink-950 transition hover:opacity-90"
+                    >
+                      {launch.imageUrl ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img src={launch.imageUrl} alt="" aria-hidden className="h-full w-full object-cover" />
+                      ) : (
+                        <span aria-hidden>{launch.emoji}</span>
+                      )}
+                    </Link>
+                    <div className="min-w-0 flex-1 pb-0.5">
+                      <div className="truncate text-[13px] font-extrabold text-white">${launch.ticker} Community</div>
+                      <div className="mt-0.5 flex items-center gap-1 text-[10px] text-ink-400">
+                        <Users size={11} className="text-green-300" />
+                        <span className="font-extrabold text-green-300">{fmtCompact(entry.communityMembers)}</span>
+                        members
+                      </div>
+                    </div>
+                  </div>
+                  {/* Token-gating — Pump.fun "Coin Communities" style */}
+                  <div className="relative z-10 mt-3 rounded-lg border border-ink-800 bg-white/[0.03] px-2.5 py-2">
+                    <div className="flex items-center gap-1.5 text-[10px] font-bold">
+                      {entry.communityMinHold > 0 ? (
+                        <>
+                          <Lock size={11} className="text-yellow-300" />
+                          <span className="text-yellow-300">Token-gated</span>
+                        </>
+                      ) : (
+                        <>
+                          <Unlock size={11} className="text-green-300" />
+                          <span className="text-green-300">Open to holders</span>
+                        </>
+                      )}
+                    </div>
+                    <div className="mt-0.5 text-[10px] leading-snug text-ink-300">
+                      {entry.communityMinHold > 0
+                        ? `Hold ≥ ${fmtCompact(entry.communityMinHold)} $${launch.ticker} to join the chat.`
+                        : `Hold any amount of $${launch.ticker} to join the chat.`}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    aria-pressed={joinedCommunity}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setJoinedCommunity((v) => !v);
+                    }}
+                    className={cn(
+                      "relative z-10 mt-3 w-full rounded-lg px-3.5 py-1.5 text-[11px] font-bold transition-all duration-150 active:scale-[0.98]",
+                      joinedCommunity
+                        ? "bg-white/10 text-white ring-1 ring-inset ring-white/20 hover:bg-white/[0.16]"
+                        : "bg-green-500 text-black hover:bg-green-400 shadow-[0_4px_14px_-4px_rgba(74,222,128,0.7)]"
+                    )}
+                  >
+                    {joinedCommunity ? "Joined" : "Join Community"}
+                  </button>
+                  </>
+                 ) : (
+                  <>
+                  {/* Empty state — blank banner + blank avatar area, with a
+                      clear "no community yet" message. */}
+                  <div className="relative z-0 -mx-4 -mt-4 h-16 overflow-hidden bg-ink-900">
+                    <div className="absolute inset-0 bg-gradient-to-t from-ink-950/85 via-ink-950/20 to-transparent" />
+                  </div>
+                  <div className="relative z-10 -mt-7 flex items-end gap-3">
+                    <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-ink-900 text-ink-600 ring-2 ring-ink-950">
+                      <Users size={20} />
+                    </div>
+                    <div className="min-w-0 flex-1 pb-0.5">
+                      <div className="truncate text-[13px] font-extrabold text-ink-300">${launch.ticker}</div>
+                      <div className="mt-0.5 text-[10px] text-ink-500">Community</div>
+                    </div>
+                  </div>
+                  <div className="relative z-10 mt-3 rounded-lg border border-ink-800 bg-white/[0.03] px-2.5 py-3 text-center">
+                    <div className="text-[11px] font-bold text-ink-300">
+                      No community page created yet
+                    </div>
+                    <div className="mt-0.5 text-[10px] leading-snug text-ink-500">
+                      This token’s creator hasn’t set up a community.
+                    </div>
+                  </div>
+                  </>
+                 )}
+                </Popover>
+              </span>
+              <span
+                ref={diamondChipRef}
+                className="relative inline-flex items-center gap-1 rounded-md bg-green-500/15 px-1.5 py-1 text-[11px] font-extrabold tabular-nums text-green-300 ring-1 ring-inset ring-green-400/20"
+                title={`${diamondCount.toLocaleString()} diamond reward points`}
+              >
+                <DiamondGlyph size={11} glow />
+                {/* Re-key on change so the value pops each time a diamond
+                    lands in the bubble (shared sigma-count-pop keyframe). */}
+                <span key={diamondCount} className="sigma-count-pop">
+                  {fmtCompact(diamondCount)}
+                </span>
+                {/* Green "+1" that floats up off the chip on each like —
+                    keyed on rewardPulse so it replays every tap. */}
+                {rewardPulse > 0 && (
+                  <span
+                    key={`pulse-${rewardPulse}`}
+                    aria-hidden
+                    className="sigma-bond-reward pointer-events-none absolute -top-3 left-1/2 -translate-x-1/2 text-[11px] font-extrabold text-green-300"
+                    style={{ textShadow: "0 0 6px rgba(74, 222, 128, 0.6)" }}
+                  >
+                    +1
+                  </span>
+                )}
+              </span>
+              {/* Heart — interactive. Tap to like + earn a diamond (see
+                  onHeartTap). Filled/glowing once liked; springs on press. */}
+              <button
+                type="button"
+                ref={heartBtnRef}
+                onClick={onHeartTap}
+                aria-pressed={hearted}
+                aria-label={
+                  onCooldown
+                    ? `Heart cooling down — earn another diamond in ${fmtCooldown(cooldownLeft)}`
+                    : "Heart this token to earn a diamond"
+                }
+                title={
+                  onCooldown
+                    ? `Hearted · come back in ${fmtCooldown(cooldownLeft)} to earn another diamond`
+                    : `${heartCount.toLocaleString()} hearts · tap to earn ${hearted ? "another " : "a "}diamond`
+                }
+                // The heart ALWAYS stays red — it never grays out or reads as
+                // disabled, even while the 1-hour cooldown is active. The
+                // rate-limit still applies (onHeartTap no-ops inside the
+                // window so a diamond can't be farmed), but visually the
+                // button keeps its red fill + press feedback (active:scale-90)
+                // at all times. Once tapped it shows the brighter "liked"
+                // red; before that it's the resting red.
+                className={cn(
+                  "inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-extrabold tabular-nums ring-1 ring-inset transition-all duration-150 active:scale-90",
+                  hearted
+                    ? "bg-rose-500/25 text-rose-200 ring-rose-400/40 shadow-[0_0_12px_-2px_rgba(244,63,94,0.75)]"
+                    : "bg-rose-500/15 text-rose-300 ring-rose-400/20 hover:bg-rose-500/25 hover:text-rose-200 hover:ring-rose-400/40"
+                )}
+              >
+                <Heart
+                  size={11}
+                  fill="currentColor"
+                  strokeWidth={0}
+                  className={cn(
+                    "transition-transform duration-150",
+                    hearted && "scale-110"
+                  )}
+                />
+                <span key={heartCount} className="sigma-count-pop">
+                  {fmtCompact(heartCount)}
+                </span>
+              </button>
+
+              {/* vertical three-dot token menu */}
+              <div className="relative">
+                <button
+                  type="button"
+                  aria-label="Token actions"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setMenuOpen((v) => !v);
+                  }}
+                  className="h-6 w-6 inline-flex items-center justify-center text-green-400 transition hover:text-green-300"
+                >
+                  <MoreVertical size={16} strokeWidth={2.75} />
+                </button>
+                {menuOpen && (
+                  <>
+                    <div
+                      className="fixed inset-0 z-40"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setMenuOpen(false);
+                      }}
+                    />
+                    <div
+                      className="absolute right-0 top-7 z-50 w-48 rounded-lg border border-ink-600 bg-ink-800 p-1 shadow-[0_18px_40px_-12px_rgba(0,0,0,0.8)]"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <MenuItem icon={<Megaphone size={13} />} label="Call Out" onClick={() => setMenuOpen(false)} />
+                      <MenuItem icon={<Repeat2 size={13} />} label="Repost" onClick={() => setMenuOpen(false)} />
+                      <MenuItem icon={<Quote size={13} />} label="Quote Post" onClick={() => setMenuOpen(false)} />
+                      <MenuItem icon={<Bookmark size={13} />} label="Bookmark" onClick={() => setMenuOpen(false)} />
+                      <MenuItem icon={<MessageCircle size={13} />} label="Message" onClick={() => setMenuOpen(false)} />
+                      <MenuItem icon={<Star size={13} />} label="Add to Watchlist" onClick={() => setMenuOpen(false)} />
+                      <MenuItem icon={<UserX size={13} />} label="Blacklist Creator" danger onClick={() => setMenuOpen(false)} />
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Tier 2 — creator + age + 24h move + feature glyphs */}
+          <div className="flex items-center gap-1.5 text-[11px] leading-none">
+            <span className="group/dev relative shrink-0 inline-flex items-center gap-1.5">
+              <CreatorPfp handle={launch.creator} size={16} />
+              <button
+                type="button"
+                onClick={(e) => e.stopPropagation()}
+                className="truncate text-[12px] font-bold tracking-tight text-sky-400 hover:text-sky-300 transition"
+              >
+                @{launch.creator}
+              </button>
+              {/* Creator badges — gold founder check / Delta org tile,
+                  balanced as a matched pair (see CreatorBadges). */}
+              <CreatorBadges handle={launch.creator} size={13} />
+              {/* Invisible hover bridge spanning the gap between the trigger
+                  and the popover, so moving the cursor onto the card doesn't
+                  drop :hover and close it mid-reach. */}
+              <span
+                aria-hidden
+                className="pointer-events-none absolute left-0 top-full z-40 h-3 w-64 group-hover/dev:pointer-events-auto"
+              />
+              <Popover className="left-0 top-[calc(100%+8px)] w-64 p-4">
+                {/* X-style banner — gradient derived from the SAME handle
+                    hues as the avatar so they read as one identity. Links to
+                    the creator's full profile page. */}
+                {(() => {
+                  const { h1, h2 } = handleHues(launch.creator);
+                  return (
+                    <Link
+                      href={terminalLinks.profile(launch.creator)}
+                      onClick={(e) => e.stopPropagation()}
+                      aria-label={`@${launch.creator} profile`}
+                      className="relative z-0 block -mx-4 -mt-4 h-16"
+                      style={{
+                        background: `linear-gradient(135deg, hsl(${h1} 70% 42%), hsl(${h2} 72% 26%))`,
+                      }}
+                    >
+                      <div className="absolute inset-0 bg-gradient-to-t from-ink-950/85 via-ink-950/10 to-transparent" />
+                    </Link>
+                  );
+                })()}
+                <div className="relative z-10 -mt-7 flex items-end gap-3">
+                  <Link
+                    href={terminalLinks.profile(launch.creator)}
+                    onClick={(e) => e.stopPropagation()}
+                    aria-label={`@${launch.creator} profile`}
+                    className="shrink-0 rounded-xl transition hover:opacity-90"
+                  >
+                    <CreatorPfp
+                      handle={launch.creator}
+                      size={48}
+                      rounded="rounded-xl"
+                      className="ring-2 ring-ink-950"
+                    />
+                  </Link>
+                  <div className="min-w-0 flex-1 space-y-1.5 pb-0.5">
+                    <div className="flex items-center text-[13px] font-extrabold text-sky-400 leading-none">
+                      <span className="truncate">@{launch.creator}</span>
+                      <CreatorBadges handle={launch.creator} size={14} />
+                    </div>
+                    <div className="flex items-center gap-3 text-[10px] leading-none text-ink-400">
+                      <span className="inline-flex items-baseline gap-1">
+                        <span className="font-extrabold text-sky-400">{fmtCompact(entry.creatorFollowers)}</span>
+                        followers
+                      </span>
+                      <span className="inline-flex items-baseline gap-1">
+                        <span className="font-extrabold text-sky-400">{fmtCompact(entry.creatorFollowing)}</span>
+                        following
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  aria-pressed={isFollowing}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setIsFollowing((v) => !v);
+                  }}
+                  className={cn(
+                    "relative z-10 mt-3 w-full rounded-lg px-3.5 py-1.5 text-[11px] font-bold transition-all duration-150 active:scale-[0.98]",
+                    isFollowing
+                      ? "bg-white/10 text-white ring-1 ring-inset ring-white/20 hover:bg-white/[0.16]"
+                      : "bg-green-500 text-black hover:bg-green-400 shadow-[0_4px_14px_-4px_rgba(74,222,128,0.7)]"
+                  )}
+                >
+                  {isFollowing ? "Following" : "Follow"}
+                </button>
+                <div className="relative z-10 mt-3.5 pt-3 border-t border-ink-800 space-y-2.5 text-[10.5px]">
+                  {/* Dev wallet — realistic truncated address + click-to-copy */}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-yellow-300">Dev wallet</span>
+                    <button
+                      type="button"
+                      title={`Copy ${entry.devWalletAddress}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        navigator.clipboard?.writeText(entry.devWalletAddress);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded px-1 py-0.5 font-mono text-[10px] font-bold text-yellow-300 transition hover:bg-yellow-300/10 hover:text-yellow-200"
+                    >
+                      <Copy size={11} className="shrink-0 text-yellow-300/80" />
+                      {entry.devWallet}
+                    </button>
+                  </div>
+                  {/* Dev status — time since creation/migration */}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-yellow-300">Dev status</span>
+                    <span className="font-bold tabular-nums text-yellow-300">
+                      <span className="text-yellow-300/70">{fmtAge(launch.launchedAt)} ago</span>
+                      <span className="mx-1 text-yellow-300/50">•</span>
+                      {entry.devMigrated ? "Migrated" : "Created"}
+                    </span>
+                  </div>
+                  {/* Dev position — time since last position action */}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-yellow-300">Dev position</span>
+                    <span className="font-bold tabular-nums text-yellow-300">
+                      <span className="text-yellow-300/70">{fmtAgoMin(entry.devPositionAgoMin)} ago</span>
+                      <span className="mx-1 text-yellow-300/50">•</span>
+                      {entry.devSoldAgoMin != null ? "Sold" : "Holding"}
+                    </span>
+                  </div>
+                </div>
+              </Popover>
+            </span>
+            <span className="text-ink-700">·</span>
+            <span
+              title={fmtAgeLong(launch.launchedAt)}
+              className="shrink-0 tabular-nums font-bold text-green-400"
+              style={{ textShadow: "0 0 8px rgba(74,222,128,0.55)" }}
+            >
+              {fmtAge(launch.launchedAt)}
+            </span>
+            <span className="text-ink-700">·</span>
+            <span
+              className={cn(
+                "shrink-0 tabular-nums font-bold",
+                up ? "text-green-400" : "text-rose-400"
+              )}
+            >
+              {up ? "+" : ""}
+              {launch.change24h.toFixed(0)}%
+            </span>
+          </div>
+
+          {/* Tier 3 — headline market stats; feature glyphs ride the right
+              edge so opted-in perks read at a glance without clutter. */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-4 min-w-0">
+              <Stat label="MC" value={fmtUsd(launch.marketCapUsd)} glow />
+              <Stat label="Vol" value={fmtUsd(launch.volumeUsd24h)} />
+              <Stat
+                label="Holders"
+                value={fmtCompact(launch.holders)}
+                title={`${launch.holders.toLocaleString()} holders`}
+              />
+            </div>
+            {activeFeatures.length > 0 && (
+              <span className="flex shrink-0 items-center gap-1">
+                {activeFeatures.map((f) => (
+                  <FeatureIcon key={f.label} tone={f.tone} label={f.label} icon={f.icon} />
+                ))}
+              </span>
+            )}
+          </div>
+
+          {/* Tier 4 — action footer: a slim safety cluster + clean social
+              icon row on the left, the prominent Buy button on the right.
+              The safety pill consolidates the old crowd of circular stats
+              (snipers, insider, bundle, dev-hold, pro traders, views) into
+              ONE hover popover so the surface stays light. */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span className="group/holders relative">
+                <Pill
+                  icon={<Shield size={11} />}
+                  value={`${entry.top10Pct}%`}
+                  tone={entry.top10Pct > 55 ? "amber" : entry.top10Pct < 35 ? "green" : "blue"}
+                  title={`Top 10 holders: ${entry.top10Pct}% — hover for the full breakdown`}
+                />
+                <Popover className="left-0 top-[calc(100%+6px)] w-60">
+                  <div className="mb-1.5 text-[9px] font-bold uppercase tracking-wide text-ink-500">
+                    Top 10 holders · {entry.top10Pct}%
+                  </div>
+                  <div className="space-y-1">
+                    {entry.topHolders.map((h) => (
+                      <div key={h.label} className="flex items-center gap-2">
+                        <span className="w-9 shrink-0 text-[10px] text-ink-400">{h.label}</span>
+                        <div className="h-1 flex-1 rounded-full bg-ink-800 overflow-hidden">
+                          <div
+                            className={cn("h-full rounded-full", h.label === "Dev" ? "bg-rose-400/80" : "bg-sky-400/80")}
+                            style={{ width: `${Math.min(100, (h.pct / Math.max(0.001, entry.topHolders[0].pct)) * 100)}%` }}
+                          />
+                        </div>
+                        <span className="w-9 shrink-0 text-right text-[10px] tabular-nums text-ink-300">{h.pct}%</span>
+                      </div>
+                    ))}
+                  </div>
+                  {/* Consolidated risk + liveness metrics — the small stats
+                      that used to crowd the card's bottom row now live here. */}
+                  <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 border-t border-ink-800 pt-2 text-[10.5px]">
+                    <KV k="Dev" v={entry.devMigrated ? "Migrated" : entry.devSoldAgoMin != null ? `Sold ${fmtAgoMin(entry.devSoldAgoMin)} ago` : `Holding ${fmtHeldFor(launch.launchedAt)}`} warn={entry.devSoldAgoMin != null} />
+                    <KV k="Snipers" v={`${entry.snipers}`} warn={entry.snipers > 12} />
+                    <KV k="Insiders" v={`${entry.insiderPct}%`} warn={entry.insiderPct > 10} />
+                    <KV k="Bundled" v={`${entry.bundlePct}%`} warn={entry.bundlePct > 12} />
+                    <KV k="Pro traders" v={fmtCompact(entry.proHolders)} />
+                    <KV k="Views" v={fmtCompact(entry.views)} />
+                  </div>
+                </Popover>
+              </span>
+              {entry.bucket !== "graduated" && (
+                <span className="group/curve relative">
+                  <Pill
+                    icon={<Gauge size={11} />}
+                    value={`${Math.round(entry.bondingPct)}%`}
+                    tone="green"
+                    title={`Bonding curve: ${Math.round(entry.bondingPct)}%`}
+                  />
+                  <Popover className="left-0 top-[calc(100%+8px)] w-56 p-3">
+                    <div className="mb-1.5 flex items-center justify-between">
+                      <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
+                        Price · 24h
+                      </span>
+                      <span
+                        className={cn(
+                          "text-[10px] font-extrabold tabular-nums",
+                          launch.change24h >= 0 ? "text-green-400" : "text-rose-400"
+                        )}
+                      >
+                        {launch.change24h >= 0 ? "+" : ""}
+                        {launch.change24h.toFixed(1)}%
+                      </span>
+                    </div>
+                    <Sparkline points={entry.priceSeries} up={launch.change24h >= 0} />
+                    <div className="mt-2 flex items-center justify-between border-t border-ink-800 pt-1.5 text-[9.5px] tabular-nums text-ink-400">
+                      <span>
+                        MC <span className="font-bold text-ink-200">${fmtCompact(launch.marketCapUsd)}</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <Gauge size={10} className="text-green-300" />
+                        <span className="font-bold text-green-300">{Math.round(entry.bondingPct)}%</span> to grad
+                      </span>
+                    </div>
+                  </Popover>
+                </span>
+              )}
+
+              {/* divider */}
+              <span className="mx-0.5 h-4 w-px shrink-0 bg-white/10" />
+
+              {/* Social icons — clean, Pump.fun-style row. */}
+              <SocialIcon
+                icon={<XLogo size={11} />}
+                label="X / Twitter"
+                href={terminalLinks.twitter(launch.creator, entry.twitterUrl)}
+              />
+              <SocialIcon
+                icon={<Globe size={12} />}
+                label="Website"
+                href={terminalLinks.pumpFun(launch.mint)}
+              />
+              <SocialIcon
+                icon={<Send size={12} />}
+                label="Telegram"
+                href={`https://t.me/${launch.creator}`}
+              />
+              <SocialIcon
+                icon={<ExternalLink size={12} />}
+                label="Solscan"
+                href={terminalLinks.solscanToken(launch.mint)}
+              />
+            </div>
+
+            {/* Fast Buy — the quick-trade action. Its hover popover shows
+                the LIFECYCLE-AWARE fee (auto-switches 1.30% bonding ↔ 1.00%
+                DEX on graduation). The buy itself is a presentational
+                placeholder and never moves funds. */}
+            <FastBuyButton
+              ticker={launch.ticker}
+              tradeFee={tradeFee}
+              onBuy={(e) => {
+                e.stopPropagation();
+                onFastBuy(entry);
+              }}
+            />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ── Reusable bits ───────────────────────────────────────────── */
+
+/** Fast Buy (Quick Trade) button + its lifecycle-aware fee hover modal.
+ *
+ *  The fee popover is rendered in a PORTAL to <body> with fixed positioning
+ *  and a very high z-index, so it ALWAYS stays on top — escaping the board
+ *  column's `overflow-hidden` / `overflow-y-auto` clipping (which used to cut
+ *  the upward-opening popover off on the top row) and every sibling stacking
+ *  context (sticky header, trending rails, hovered card). Position is measured
+ *  from the button on hover so the modal floats just above it, right-aligned.
+ *  A short close delay + shared hover handlers on the button AND the portal
+ *  let the cursor bridge the gap without the modal flickering shut. */
+function FastBuyButton({
+  ticker,
+  tradeFee,
+  onBuy,
+}: {
+  ticker: string;
+  tradeFee: TradeFeeBreakdown;
+  onBuy: (e: React.MouseEvent) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  // `placed` gates visibility: the modal renders hidden first so we can
+  // measure its real height, then we position it (flipping below the button
+  // when there isn't room above) and reveal it. This avoids the top row's
+  // upward-opening modal running off the top of the viewport.
+  const [pos, setPos] = useState<{
+    right: number;
+    top: number;
+    placed: boolean;
+  } | null>(null);
+  const wrapRef = useRef<HTMLSpanElement>(null);
+  const modalRef = useRef<HTMLDivElement>(null);
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const cancelClose = () => {
+    if (closeTimer.current) {
+      clearTimeout(closeTimer.current);
+      closeTimer.current = null;
+    }
+  };
+  const openNow = () => {
+    cancelClose();
+    const el = wrapRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    // Provisional: right-aligned to the button, not yet vertically placed.
+    setPos({
+      right: Math.max(8, window.innerWidth - r.right),
+      top: 0,
+      placed: false,
+    });
+    setOpen(true);
+  };
+  const scheduleClose = () => {
+    if (closeTimer.current) clearTimeout(closeTimer.current);
+    closeTimer.current = setTimeout(() => setOpen(false), 90);
+  };
+
+  // Measure the modal once it has rendered (hidden), then place it: prefer
+  // ABOVE the button; if there's not enough room (top row), flip BELOW; and
+  // finally clamp into the viewport so it can never be cut off — regardless
+  // of which row the card sits in.
+  useEffect(() => {
+    if (!open || !pos || pos.placed) return;
+    const btn = wrapRef.current;
+    const modal = modalRef.current;
+    if (!btn || !modal) return;
+    const r = btn.getBoundingClientRect();
+    const h = modal.offsetHeight;
+    const gap = 8;
+    const margin = 8;
+    let top = r.top - gap - h; // prefer above
+    if (top < margin) top = r.bottom + gap; // not enough room above → below
+    // Clamp within the viewport (handles both very top and very bottom rows).
+    top = Math.min(
+      Math.max(margin, top),
+      Math.max(margin, window.innerHeight - margin - h)
+    );
+    setPos((p) => (p ? { ...p, top, placed: true } : p));
+  }, [open, pos]);
+
+  useEffect(
+    () => () => {
+      if (closeTimer.current) clearTimeout(closeTimer.current);
+    },
+    []
+  );
+
+  return (
+    <span
+      ref={wrapRef}
+      className="relative shrink-0"
+      onMouseEnter={openNow}
+      onMouseLeave={scheduleClose}
+    >
+      <button
+        type="button"
+        aria-label={`Fast buy ${ticker} · ${feeLabel(tradeFee.totalBps)} ${
+          tradeFee.stage === "graduated" ? "DEX" : "bonding-curve"
+        } fee`}
+        title={`Fast buy ${ticker} · ${feeLabel(tradeFee.totalBps)} trading fee (${
+          tradeFee.stage === "graduated" ? "graduated · DEX" : "bonding curve"
+        })`}
+        onClick={onBuy}
+        className="h-8 pl-2.5 pr-3.5 inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-b from-green-400 to-green-500 text-black text-[14px] font-extrabold tabular-nums transition-all duration-150 ease-out hover:-translate-y-px hover:from-green-300 hover:to-green-400 active:scale-95 shadow-[0_8px_22px_-6px_rgba(74,222,128,0.9),inset_0_1px_0_0_rgba(255,255,255,0.45)]"
+      >
+        <SigmaMark size={18} fill="#000" stroke="#000" glyphFill="#22c55e" />
+        0 SOL
+      </button>
+
+      {open &&
+        pos &&
+        createPortal(
+          <div
+            ref={modalRef}
+            onMouseEnter={cancelClose}
+            onMouseLeave={scheduleClose}
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: "fixed",
+              top: pos.top,
+              right: pos.right,
+              // Max z-index so the modal is ALWAYS above every other element
+              // (sticky header, search bar, trending rails, cards, etc.).
+              zIndex: 2147483647,
+              // Hidden until measured + placed so it never flashes in the
+              // wrong spot or off-screen.
+              visibility: pos.placed ? "visible" : "hidden",
+            }}
+            className="w-56 rounded-xl border border-ink-700 bg-ink-800 p-3 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.85)] backdrop-blur-md"
+          >
+            {/* Invisible bridges (above + below) so the 8px gap between the
+                button and the modal — in either flip direction — doesn't
+                drop the hover. */}
+            <span
+              aria-hidden
+              className="absolute inset-x-0 top-full h-2"
+            />
+            <span
+              aria-hidden
+              className="absolute inset-x-0 bottom-full h-2"
+            />
+            <FeeBreakdown fee={tradeFee} ticker={ticker} />
+          </div>,
+          document.body
+        )}
+    </span>
+  );
+}
+
+/** Hover-revealed popover. The parent wrapper carries the named group
+ *  (group/img, group/dev, group/x, group/holders); the popover reacts to
+ *  whichever of those it's nested under (the others are inert). */
+function Popover({
+  className,
+  children,
+}: {
+  className?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div
+      onClick={(e) => e.stopPropagation()}
+      className={cn(
+        "pointer-events-none absolute z-50 origin-top scale-95 opacity-0 transition-all duration-150",
+        "overflow-hidden rounded-xl border border-ink-700 bg-ink-800 backdrop-blur-md p-3 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.85)]",
+        "group-hover/img:pointer-events-auto group-hover/img:scale-100 group-hover/img:opacity-100",
+        "group-hover/dev:pointer-events-auto group-hover/dev:scale-100 group-hover/dev:opacity-100",
+        "group-hover/x:pointer-events-auto group-hover/x:scale-100 group-hover/x:opacity-100",
+        "group-hover/holders:pointer-events-auto group-hover/holders:scale-100 group-hover/holders:opacity-100",
+        "group-hover/mint:pointer-events-auto group-hover/mint:scale-100 group-hover/mint:opacity-100",
+        "group-hover/community:pointer-events-auto group-hover/community:scale-100 group-hover/community:opacity-100",
+        "group-hover/liquidity:pointer-events-auto group-hover/liquidity:scale-100 group-hover/liquidity:opacity-100",
+        "group-hover/curve:pointer-events-auto group-hover/curve:scale-100 group-hover/curve:opacity-100",
+        "group-hover/feat:pointer-events-auto group-hover/feat:scale-100 group-hover/feat:opacity-100",
+        "group-hover/buy:pointer-events-auto group-hover/buy:scale-100 group-hover/buy:opacity-100",
+        className
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
+/** A headline market stat — a small uppercase label stacked over a bold
+ *  value. The MC variant glows green so it reads as the hero number. */
+function Stat({
+  label,
+  value,
+  glow = false,
+  title,
+}: {
+  label: string;
+  value: string;
+  glow?: boolean;
+  title?: string;
+}) {
+  return (
+    <span className="flex shrink-0 flex-col gap-0.5 leading-none" title={title}>
+      <span className="text-[8.5px] font-bold uppercase tracking-wider text-ink-500">
+        {label}
+      </span>
+      <span
+        className={cn(
+          "text-[16px] font-extrabold tabular-nums",
+          glow ? "text-green-300" : "text-white"
+        )}
+        style={glow ? { textShadow: "0 0 10px rgba(74,222,128,0.55)" } : undefined}
+      >
+        {value}
+      </span>
+    </span>
+  );
+}
+
+/** The X (formerly Twitter) brand logo. lucide ships the legacy bird, so
+ *  we draw the current X mark ourselves. Inherits color via currentColor. */
+function XLogo({ size = 12 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      aria-hidden
+      focusable="false"
+    >
+      <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24h-6.66l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
+    </svg>
+  );
+}
+
+/** Compact bonding-curve mini price chart for the hover popover. Takes
+ *  normalized 0–1 points (oldest→newest) and renders a glowing sparkline
+ *  with a soft gradient area fill + a pulsing endpoint dot. Green when the
+ *  24h move is up, rose when down — so it matches the % on the card. */
+function Sparkline({ points, up }: { points: number[]; up: boolean }) {
+  const W = 192;
+  const H = 56;
+  const n = points.length;
+  const stroke = up ? "#4ade80" : "#fb7185";
+  const gid = up ? "spk-up" : "spk-dn";
+  const coords = points.map((p, i) => {
+    const x = n > 1 ? (i / (n - 1)) * W : 0;
+    const y = (1 - p) * (H - 8) + 4;
+    return [x, y] as const;
+  });
+  const line = coords
+    .map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`)
+    .join(" ");
+  const area = `${line} L${W},${H} L0,${H} Z`;
+  const [lx, ly] = coords[coords.length - 1] ?? [0, 0];
+  return (
+    <svg
+      viewBox={`0 0 ${W} ${H}`}
+      preserveAspectRatio="none"
+      className="block h-14 w-full"
+      aria-hidden
+    >
+      <defs>
+        <linearGradient id={gid} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={stroke} stopOpacity="0.32" />
+          <stop offset="100%" stopColor={stroke} stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <path d={area} fill={`url(#${gid})`} />
+      <path
+        d={line}
+        fill="none"
+        stroke={stroke}
+        strokeWidth={2}
+        strokeLinejoin="round"
+        strokeLinecap="round"
+        vectorEffect="non-scaling-stroke"
+        style={{ filter: `drop-shadow(0 0 4px ${stroke}aa)` }}
+      />
+      <circle
+        cx={lx}
+        cy={ly}
+        r={2.8}
+        fill={stroke}
+        style={{ filter: `drop-shadow(0 0 5px ${stroke})` }}
+      />
+    </svg>
+  );
+}
+
+/** A single clean social-link icon button (X / website / Telegram /
+ *  explorer) — Pump.fun-style. Opens in a new tab; stops card click. */
+function SocialIcon({
+  icon,
+  label,
+  href,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  href: string;
+}) {
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      aria-label={label}
+      title={label}
+      onClick={(e) => e.stopPropagation()}
+      className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-white/[0.03] text-ink-400 ring-1 ring-inset ring-white/10 transition hover:bg-white/10 hover:text-white hover:ring-white/25"
+    >
+      {icon}
+    </a>
+  );
+}
+
+/** A compact metric pill for the bottom row. */
+function Pill({
+  label,
+  icon,
+  value,
+  tone = "neutral",
+  title,
+}: {
+  label?: string;
+  icon?: React.ReactNode;
+  value: string;
+  tone?: "green" | "amber" | "rose" | "blue" | "neutral";
+  title?: string;
+}) {
+  const map = {
+    green: "bg-green-500/15 text-green-300 ring-green-400/20",
+    amber: "bg-amber-500/15 text-amber-300 ring-amber-400/20",
+    rose: "bg-rose-500/15 text-rose-300 ring-rose-400/20",
+    blue: "bg-sky-500/15 text-sky-300 ring-sky-400/20",
+    neutral: "bg-white/[0.05] text-ink-300 ring-white/10",
+  }[tone];
+  return (
+    <span
+      title={title}
+      className={cn(
+        // h-6 matches the social-icon buttons so the holders / bonding
+        // bubbles sit on the same eyeline at the same height; px-1.5 keeps
+        // their width unchanged.
+        "inline-flex h-6 items-center gap-1 px-1.5 rounded-md text-[11px] font-extrabold leading-none tabular-nums ring-1 ring-inset",
+        map
+      )}
+    >
+      {icon}
+      {label && <span className="opacity-70">{label}</span>}
+      {value}
+    </span>
+  );
+}
+
+/** Lifecycle-aware trading-fee breakdown shown in the Fast Buy hover
+ *  popover. Reads the computed `TradeFeeBreakdown` and renders the total
+ *  plus a per-recipient split (zero shares hidden). The copy makes the
+ *  stage explicit so it's obvious the fee re-prices on graduation. */
+function FeeBreakdown({
+  fee,
+  ticker,
+}: {
+  fee: TradeFeeBreakdown;
+  ticker: string;
+}) {
+  const r = fee.recipients;
+  const stageLabel =
+    fee.stage === "graduated" ? "Graduated · DEX" : "Bonding curve";
+  const rows = (
+    [
+      { key: "sigma", label: "Sigma", bps: r.sigma, tone: "text-green-300" },
+      { key: "creator", label: "Creator", bps: r.creator, tone: "text-sky-300" },
+      {
+        key: "cashback",
+        label: "Cashback",
+        note: "→ you",
+        bps: r.cashback,
+        tone: "text-amber-300",
+      },
+      {
+        key: "referrer",
+        label: "Referrer",
+        bps: r.referrer,
+        tone: "text-fuchsia-300",
+      },
+    ] as { key: string; label: string; note?: string; bps: number; tone: string }[]
+  ).filter((row) => row.bps > 0);
+  return (
+    <div>
+      <div className="flex items-center justify-between">
+        <span className="text-[12px] font-extrabold text-white">Trading fee</span>
+        <span
+          className="text-[13px] font-extrabold tabular-nums text-green-300"
+          style={{ textShadow: "0 0 8px rgba(74,222,128,0.5)" }}
+        >
+          {feeLabel(fee.totalBps)}
+        </span>
+      </div>
+      <div className="mt-0.5 text-[9px] font-bold uppercase tracking-wide text-ink-500">
+        {stageLabel}
+      </div>
+      <div className="mt-2 space-y-1 border-t border-ink-700 pt-2">
+        {rows.map((row) => (
+          <div
+            key={row.key}
+            className="flex items-center justify-between gap-2 text-[11px]"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <span
+                className={cn("h-1.5 w-1.5 rounded-full bg-current", row.tone)}
+              />
+              <span className="text-ink-300">
+                {row.label}
+                {row.note && <span className="text-ink-500"> {row.note}</span>}
+              </span>
+            </span>
+            <span className={cn("font-extrabold tabular-nums", row.tone)}>
+              {feeLabel(row.bps)}
+            </span>
+          </div>
+        ))}
+      </div>
+      <p className="mt-2 text-[9.5px] leading-snug text-ink-500">
+        {fee.stage === "graduated"
+          ? `$${ticker} has graduated — trades route through the DEX at this split.`
+          : `On the bonding curve. Auto-switches to the 1.00% DEX fee when $${ticker} graduates.`}
+      </p>
+    </div>
+  );
+}
+
+/** Plain-language explanation for each contract / perk glyph, surfaced in
+ *  the hover popover so a trader always knows what an icon means. Keyed by
+ *  the same `label` the activeFeatures list emits. */
+const FEATURE_INFO: Record<string, string> = {
+  Cashback:
+    "A share of every trade's fees is streamed back to holders as on-chain cashback.",
+  "Big Red":
+    "Big Red buyback — a share of trading fees is diverted into a buyback fund. The creator can set a target market cap to auto-trigger it, or fire the buyback manually from their dashboard.",
+  "Golden Hour":
+    "A limited launch window with boosted rewards and reduced fees for the earliest traders.",
+  "Tokenized Agent":
+    "Backed by an autonomous AI agent whose actions and revenue are tied on-chain to this token.",
+  "USDC pair":
+    "Liquidity is paired against USDC instead of SOL, so the price is quoted directly in dollars.",
+};
+
+function FeatureIcon({
+  icon,
+  label,
+  tone,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  tone: "green" | "rose" | "yellow" | "blue";
+}) {
+  const map = {
+    green: { fg: "text-green-300", glow: "rgba(74,222,128,0.55)" },
+    rose: { fg: "text-rose-300", glow: "rgba(248,113,113,0.55)" },
+    yellow: { fg: "text-yellow-300", glow: "rgba(250,204,21,0.55)" },
+    blue: { fg: "text-sky-300", glow: "rgba(56,189,248,0.55)" },
+  }[tone];
+  const desc = FEATURE_INFO[label] ?? label;
+  // No bordered tile — the glyphs sit bare with just their colored glow.
+  // (The boxed ring/border was removed per design; size + color + glow
+  // are unchanged so the icons read exactly as before, minus the outline.)
+  // Wrapped in a group so each contract icon gets an informative popover.
+  return (
+    <span className="group/feat relative inline-flex">
+      <span
+        aria-label={label}
+        className={cn(
+          "inline-flex h-[28px] w-[28px] items-center justify-center",
+          map.fg
+        )}
+        style={{ filter: `drop-shadow(0 0 6px ${map.glow})` }}
+      >
+        {icon}
+      </span>
+      <Popover className="right-0 top-[calc(100%+8px)] w-52 p-3">
+        <div className="flex items-center gap-2">
+          <span className={map.fg} style={{ filter: `drop-shadow(0 0 6px ${map.glow})` }}>
+            {icon}
+          </span>
+          <span className="text-[12px] font-extrabold text-white">{label}</span>
+        </div>
+        <p className="mt-1.5 text-[10.5px] leading-snug text-ink-300">{desc}</p>
+      </Popover>
+    </span>
+  );
+}
+
+function KV({
+  k,
+  v,
+  mono = false,
+  warn = false,
+  accentKey = false,
+}: {
+  k: string;
+  v: string;
+  mono?: boolean;
+  warn?: boolean;
+  /** Renders the key (label) in prominent blue — used for the creator
+   *  popover's Dev wallet / status / position rows so they stand out. */
+  accentKey?: boolean;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-2">
+      <span className={cn(accentKey ? "font-bold text-sky-400" : "text-ink-500")}>{k}</span>
+      <span className={cn("font-bold tabular-nums", mono && "font-mono text-[10px]", warn ? "text-amber-300" : "text-ink-100")}>
+        {v}
+      </span>
+    </div>
+  );
+}
+
+function MenuItem({
+  icon,
+  label,
+  onClick,
+  danger = false,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  onClick: () => void;
+  danger?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn(
+        "w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-[11.5px] font-medium transition",
+        danger
+          ? "text-rose-300 hover:bg-rose-500/10"
+          : "text-ink-200 hover:bg-white/[0.06] hover:text-white"
+      )}
+    >
+      <span className="shrink-0">{icon}</span>
+      <span className="truncate">{label}</span>
+    </button>
+  );
+}

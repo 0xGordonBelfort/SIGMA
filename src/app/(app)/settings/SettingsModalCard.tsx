@@ -154,7 +154,7 @@ export function SettingsModalCard({
           }}
         >
           <div
-            className="w-full md:max-w-2xl bg-black md:rounded-3xl md:border md:border-ink-700 md:shadow-[0_24px_70px_-20px_rgba(0,0,0,0.8)] overflow-hidden flex flex-col max-h-screen md:max-h-[85vh]"
+            className="w-full md:max-w-2xl bg-ink-800 md:rounded-3xl md:border md:border-ink-700 md:shadow-[0_24px_70px_-20px_rgba(0,0,0,0.8)] overflow-hidden flex flex-col max-h-screen md:max-h-[85vh]"
             role="dialog"
             aria-modal="true"
             aria-labelledby={`${title}-modal-title`}

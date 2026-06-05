@@ -36,6 +36,7 @@ import { TokenChatHoldersPanel } from "./TokenChatHoldersPanel";
 import { SimpleSwapPanel } from "./SimpleSwapPanel";
 import { TIMEFRAME_TABS } from "./LaunchMiniChart";
 import { bondingCurvePct } from "./CreatorTokenCard";
+import { TRADE_FEE_LABEL } from "@/lib/launchpad/fees";
 import type { ChartRange } from "@/lib/launchpad/useTokenChart";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
@@ -88,7 +89,7 @@ export function SharedLaunchRightRail({
     // marshalling needed in the rail.
     return (
       <>
-        <div className="h-full flex flex-col gap-3">
+        <div className="h-full w-full flex flex-col gap-3">
           <div className="shrink-0 rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm overflow-hidden">
             <PinnedLaunchSection
               launch={selectedLaunch}
@@ -136,26 +137,28 @@ export function SharedLaunchRightRail({
             </div>
             {!isPresaleSel && <AthBar launch={selectedLaunch} />}
           </div>
-          <div className="shrink-0 rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm overflow-hidden">
-            {/* SimpleSwapPanel — same Pump.fun-style swap surface
-                used in the expanded LaunchDetailModal's companion
-                side panel. Buy/Sell pill, big $0 display with
-                USD/USDC/SOL toggle, borderless preset chips,
-                drag/purchase slider, big green CTA, Sigma brand
-                mark. Replaces the older LaunchActionPanel so the
-                rail's pinned trade UI matches the expanded
-                modal's swap pixel-for-pixel. */}
-            <SimpleSwapPanel launch={selectedLaunch} compact />
-          </div>
-          {/* SOCIAL PANEL — same TokenChatHoldersPanel the
-              expanded LaunchDetailModal uses, so the rail and
-              the modal share the exact same chat + holders
-              treatment (green-pill tab toggle, card-style
-              holder rows, comment icon removed, evenly-spaced
-              engagement footer). flex-1 absorbs the remaining
-              vertical space. */}
+          {/* SOCIAL PANEL (MIDDLE) — Live Chat / Calls sits between the
+              chart and the swap, absorbing the remaining vertical space
+              (flex-1). Same TokenChatHoldersPanel the expanded
+              LaunchDetailModal uses, but here the engagement strip is
+              folded into the header (engagementPlacement="header") so
+              the panel reads header → messages → composer with no
+              trailing band — cleaner now that the swap sits directly
+              below it. */}
           <div className="flex-1 min-h-0 rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm overflow-hidden flex flex-col">
-            <TokenChatHoldersPanel launch={selectedLaunch} />
+            <TokenChatHoldersPanel
+              launch={selectedLaunch}
+              engagementPlacement="header"
+            />
+          </div>
+          {/* SWAP (BOTTOM) — pinned to the very bottom of the rail.
+              Same Pump.fun-style SimpleSwapPanel used in the expanded
+              LaunchDetailModal's companion side panel (Buy/Sell pill,
+              big $0 display with USD/USDC/SOL toggle, borderless preset
+              chips, drag/purchase slider, big green CTA, Sigma brand
+              mark). */}
+          <div className="shrink-0 rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm overflow-hidden">
+            <SimpleSwapPanel launch={selectedLaunch} compact />
           </div>
         </div>
         {/* Detail modal — portaled via fixed positioning so it
@@ -177,7 +180,7 @@ export function SharedLaunchRightRail({
     );
   }
   return (
-    <div className="h-full flex flex-col gap-3">
+    <div className="h-full w-full flex flex-col gap-3">
       <div className="flex-1 min-h-0 overflow-y-auto rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm">
         <DefaultContent context={context} />
       </div>
@@ -340,7 +343,7 @@ function LiveFinancialBlock({ launch }: { launch: FakeSigmaLaunch }) {
 /** Bonding-curve progress — sits DIRECTLY ABOVE the chart. A label +
  *  thin green fill toward the $69K graduation + a % tag. Shares the
  *  exact value the feed card shows for the token (bondingCurvePct). */
-function BondingCurveRow({ launch }: { launch: FakeSigmaLaunch }) {
+export function BondingCurveRow({ launch }: { launch: FakeSigmaLaunch }) {
   const pct = bondingCurvePct(launch);
   return (
     <div className="flex items-center gap-2">
@@ -370,7 +373,7 @@ function BondingCurveRow({ launch }: { launch: FakeSigmaLaunch }) {
 
 /** All-Time-High bar — sits DIRECTLY BELOW the chart. Holders + age
  *  meta on the left; the current-price ÷ ATH progress bar on the right. */
-function AthBar({ launch }: { launch: FakeSigmaLaunch }) {
+export function AthBar({ launch }: { launch: FakeSigmaLaunch }) {
   const ath = resolveAth(launch);
   const athPct =
     ath > 0 ? Math.min(100, Math.max(0, (launch.priceUsd / ath) * 100)) : 0;
@@ -410,7 +413,7 @@ function AthBar({ launch }: { launch: FakeSigmaLaunch }) {
 
 /** Compact single-pill timeframe selector — overlaid on the chart.
  *  Tapping it CYCLES to the next timeframe (no dropdown / tab row). */
-function ChartTimeframeCycle({
+export function ChartTimeframeCycle({
   value,
   onChange,
   className,
@@ -634,7 +637,7 @@ function DefaultContent({ context }: { context: SharedLaunchRailContext }) {
         <ComparisonCard
           icon={<Coins size={14} className="text-green-300" />}
           title="Fair Launch"
-          chips={["No creation fee", "1.5% trade fee", "Grad: ~$69K MC"]}
+          chips={["No creation fee", `${TRADE_FEE_LABEL} trade fee`, "Grad: ~$69K MC"]}
           blurb="Anyone can launch. Atomic first buy lets the creator lock in their allocation in the same tx."
         />
         <ComparisonCard

@@ -33,10 +33,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         />
         <link
           rel="stylesheet"
-          href="https://fonts.googleapis.com/css2?family=Anton&family=Bebas+Neue&family=Montserrat:wght@900&family=Oswald:wght@700&display=swap"
+          href="https://fonts.googleapis.com/css2?family=Anton&family=Bebas+Neue&family=Montserrat:wght@900&family=Oswald:wght@700&family=Permanent+Marker&display=swap"
         />
       </head>
-      <body className="bg-black text-white min-h-screen">
+      <body className="bg-ink-900 text-white min-h-screen">
         {/* PrivyAppProvider wraps the whole app so any client component
             can call `useSigmaWallet()` to read the embedded wallet
             (Sigma Wallet) snapshot. It gracefully no-ops when the

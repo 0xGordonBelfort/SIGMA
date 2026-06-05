@@ -20,13 +20,17 @@
 // displayed prices from that response (no refetch needed) and
 // flashes a brief success banner.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Heart, Loader2, TrendingUp } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
   PredictionBetModal,
   type BetSuccessOutcome,
 } from "./PredictionBetModal";
+import { ParimutuelBetSheet } from "./ParimutuelBetSheet";
+import { ParimutuelOddsStrip } from "./ParimutuelOdds";
+import { computeOdds } from "@/lib/parimutuel";
+import { useEscrow } from "@/lib/escrow/useEscrow";
 import {
   firstNewsItem,
   formatNewsAge,
@@ -135,6 +139,21 @@ export interface LivePredictionCardData {
    *  in the chart component). When empty, the card falls back to
    *  its procedural sparkline so brand-new markets still render. */
   chartSeries?: CardChartSeries[];
+  /** ── Predictions V3 (parimutuel) — all additive/optional so AMM cards are
+   *  untouched. When `engine === "PARIMUTUEL"` the card shows live pool odds
+   *  + routes YES/NO to the wallet-signed ParimutuelBetSheet instead of the
+   *  AMM bet modal. Raw amounts are base units (lamports / 1e6). */
+  engine?: "AMM" | "PARIMUTUEL" | null;
+  currency?: "SOL" | "USDC" | null;
+  /** On-chain market PDA (escrow) — the bet sheet targets this directly. */
+  escrowAddress?: string | null;
+  poolYesRaw?: string | null;
+  poolNoRaw?: string | null;
+  platformFeeBps?: number | null;
+  creatorFeeBps?: number | null;
+  /** Set once resolved — drives the "Resolved YES · 1.8×" state. */
+  winningSide?: "YES" | "NO" | null;
+  voided?: boolean | null;
 }
 
 export interface LivePredictionCardProps {
@@ -154,6 +173,20 @@ export interface LivePredictionCardProps {
    *  buttons, modal hookup) stays identical so a click still does
    *  the same thing as in banner mode. */
   compact?: boolean;
+  /** Further-tightened compact for very small surfaces (the live
+   *  Trading modal's Presale/Predictions drawer). Shrinks the hero
+   *  image height + halves the internal gap so two cards fit
+   *  comfortably in a half-modal drawer. Only meaningful when
+   *  `compact` is true. */
+  dense?: boolean;
+  /** Override for the YES/NO bet flow. When provided, the card's
+   *  internal PredictionBetModal stays closed and this callback
+   *  fires with the picked outcome's id instead. Used by the live
+   *  Trading modal's right drawer so betting happens IN-DRAWER
+   *  (drawer turns green/red, fills with the buy form) rather than
+   *  popping a separate modal. Leave unset to keep the default
+   *  modal-opening behavior. */
+  onBetIntent?: (outcomeId: string) => void;
 }
 
 export function LivePredictionCard({
@@ -161,6 +194,8 @@ export function LivePredictionCard({
   pinned,
   onPin,
   compact = false,
+  dense = false,
+  onBetIntent,
 }: LivePredictionCardProps) {
   // Local outcome state — initialized from props, overridden by the
   // server's response after a successful bet. Reset whenever the
@@ -181,8 +216,75 @@ export function LivePredictionCard({
 
   const effectiveOutcomes = localOutcomes ?? market.outcomes;
   const [yes, no] = effectiveOutcomes;
-  const yesPct = pricePct(yes?.currentPrice);
-  const noPct = pricePct(no?.currentPrice);
+
+  // ── Predictions V3 (parimutuel) ──
+  // When the market runs on the escrow program, odds come from the live SOL/
+  // USDC pools (not AMM prices) and YES/NO route to the wallet-signed
+  // ParimutuelBetSheet. `pmSide` tracks which side's sheet is open.
+  const isParimutuel = market.engine === "PARIMUTUEL";
+  const pmFeeBps =
+    (market.platformFeeBps ?? 400) + (market.creatorFeeBps ?? 100);
+  const pmOdds = useMemo(
+    () =>
+      isParimutuel
+        ? computeOdds(market.poolYesRaw, market.poolNoRaw, pmFeeBps)
+        : null,
+    [isParimutuel, market.poolYesRaw, market.poolNoRaw, pmFeeBps]
+  );
+  const [pmSide, setPmSide] = useState<"YES" | "NO" | null>(null);
+  const pmResolved = isParimutuel && (!!market.winningSide || !!market.voided);
+
+  // Wallet-signed place_bet → record off-chain. Used by the bet sheet's
+  // onPlaced; throws (surfaced in the sheet) if the market isn't on-chain.
+  const escrow = useEscrow();
+  const handlePlaceBet = useCallback(
+    async (intent: {
+      side: "YES" | "NO";
+      currency: "SOL" | "USDC";
+      stakeRaw: string;
+    }) => {
+      if (!market.escrowAddress) {
+        throw new Error("This market isn't on-chain yet.");
+      }
+      const res = await escrow.placeBet({
+        marketPda: market.escrowAddress,
+        side: intent.side,
+        amount: BigInt(intent.stakeRaw),
+        currency: intent.currency,
+      });
+      await fetch("/api/predictions/escrow/bets", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          escrowAddress: market.escrowAddress,
+          side: intent.side,
+          stakeRaw: intent.stakeRaw,
+          signature: res.signature,
+          userWallet: escrow.walletAddress,
+        }),
+      }).catch(() => {});
+    },
+    [market.escrowAddress, escrow]
+  );
+
+  // For parimutuel markets the displayed % is the implied probability (this
+  // side's share of the pot); AMM markets keep their bonding-curve price.
+  const yesPct = pmOdds ? Math.round(pmOdds.yesProb * 100) : pricePct(yes?.currentPrice);
+  const noPct = pmOdds ? Math.round(pmOdds.noProb * 100) : pricePct(no?.currentPrice);
+
+  // Unified bet router: parimutuel → open the side sheet; AMM → existing
+  // onBetIntent / modal behavior. Returns true when it handled the click so
+  // the caller can skip the AMM fallback.
+  const routeBet = (side: "YES" | "NO", outcomeId: string | undefined): boolean => {
+    if (isParimutuel) {
+      if (!pmResolved) setPmSide(side);
+      return true;
+    }
+    if (!outcomeId) return true;
+    if (onBetIntent) onBetIntent(outcomeId);
+    else setBetOutcomeId(outcomeId);
+    return true;
+  };
 
   // Modal state — which outcome (if any) has its bet sheet open.
   // null = modal closed. We don't conditionally mount the modal
@@ -290,15 +392,24 @@ export function LivePredictionCard({
       <article
         onClick={() => onPin?.(market.id)}
         className={cn(
-          "group flex h-full w-full flex-col gap-2.5 overflow-hidden bg-ink-900 p-2.5 cursor-pointer select-none",
+          "group flex h-full w-full flex-col overflow-hidden bg-ink-800 cursor-pointer select-none",
+          dense ? "gap-1.5 p-2" : "gap-2.5 p-2.5",
           pinned && "ring-2 ring-blue-400/55"
         )}
         aria-label={`Prediction market: ${market.question}.`}
       >
         {/* IMAGE — inset rounded banner, stands on its own. Fixed
             height (not aspect-square) so it stays reasonable in BOTH the
-            narrow feed grid and the wide timeline Q-card. */}
-        <div className="relative w-full shrink-0 h-[210px] overflow-hidden rounded-xl bg-ink-950 ring-1 ring-inset ring-white/5">
+            narrow feed grid and the wide timeline Q-card. Dense
+            mode uses a 5:3 aspect ratio matching CreatorTokenCard
+            compact, so when the two render side by side in the
+            drawer they share the same hero image proportions. */}
+        <div
+          className={cn(
+            "relative w-full shrink-0 overflow-hidden rounded-xl bg-ink-950 ring-1 ring-inset ring-white/5",
+            dense ? "aspect-[5/3]" : "h-[210px]"
+          )}
+        >
           {market.imageUrl ? (
             // eslint-disable-next-line @next/next/no-img-element
             <img
@@ -387,22 +498,48 @@ export function LivePredictionCard({
             {resolveDisplayNumber(market.id, market.displayNumber)}
           </p>
 
-          {/* YES / NO — prominent, tappable bet buttons. */}
+          {/* YES / NO — prominent, tappable bet buttons. When
+              onBetIntent is wired by the caller (the live Trading
+              modal's drawer), it intercepts the click and the
+              internal bet modal stays dormant — the drawer
+              transforms itself into the bet UI instead. */}
           {!isMulti && yes && no ? (
-            <div className="mt-3 grid grid-cols-2 gap-2">
-              <OutcomeButton
-                label={yes.label}
-                pct={yesPct}
-                tone="yes"
-                onBet={canBet && yes.id ? () => setBetOutcomeId(yes.id) : undefined}
-              />
-              <OutcomeButton
-                label={no.label}
-                pct={noPct}
-                tone="no"
-                onBet={canBet && no.id ? () => setBetOutcomeId(no.id) : undefined}
-              />
-            </div>
+            <>
+              {isParimutuel && (
+                <ParimutuelOddsStrip
+                  className="mt-3"
+                  compact
+                  currency={market.currency ?? "SOL"}
+                  poolYesRaw={market.poolYesRaw}
+                  poolNoRaw={market.poolNoRaw}
+                  totalFeeBps={pmFeeBps}
+                  winningSide={market.winningSide}
+                  voided={market.voided ?? false}
+                />
+              )}
+              <div className="mt-3 grid grid-cols-2 gap-2">
+                <OutcomeButton
+                  label={yes.label}
+                  pct={yesPct}
+                  tone="yes"
+                  onBet={
+                    canBet && (isParimutuel ? !pmResolved : !!yes.id)
+                      ? () => routeBet("YES", yes.id)
+                      : undefined
+                  }
+                />
+                <OutcomeButton
+                  label={no.label}
+                  pct={noPct}
+                  tone="no"
+                  onBet={
+                    canBet && (isParimutuel ? !pmResolved : !!no.id)
+                      ? () => routeBet("NO", no.id)
+                      : undefined
+                  }
+                />
+              </div>
+            </>
           ) : leader ? (
             <div className="mt-3 flex h-11 items-center justify-between gap-2 rounded-xl border border-ink-700 bg-ink-950/60 px-3.5">
               <span className="truncate text-[13px] font-bold text-white">
@@ -484,6 +621,21 @@ export function LivePredictionCard({
                 outcomeLabel: openOutcome.label,
               });
             }}
+          />
+        )}
+        {/* Parimutuel bet sheet — V3 markets only. */}
+        {isParimutuel && (
+          <ParimutuelBetSheet
+            open={pmSide !== null}
+            onClose={() => setPmSide(null)}
+            marketId={market.id}
+            question={market.question}
+            side={pmSide ?? "YES"}
+            currency={market.currency ?? "SOL"}
+            poolYesRaw={market.poolYesRaw}
+            poolNoRaw={market.poolNoRaw}
+            totalFeeBps={pmFeeBps}
+            onPlaced={handlePlaceBet}
           />
         )}
       </article>
@@ -837,7 +989,9 @@ export function LivePredictionCard({
         ) : market.marketType === "SPORTS" ? (
           <SportsOutcomesBlock
             outcomes={effectiveOutcomes}
-            onBet={(o) => setBetOutcomeId(o.id)}
+            onBet={(o) =>
+              onBetIntent ? onBetIntent(o.id) : setBetOutcomeId(o.id)
+            }
           />
         ) : market.marketType === "CRYPTO_MICRO" ? (
           <CryptoMicroBlock outcomes={effectiveOutcomes} />
@@ -909,24 +1063,38 @@ export function LivePredictionCard({
             SportsOutcomesBlock above; CRYPTO_MICRO is disabled
             until slice 2F). */}
         {market.marketType === "BINARY" && (
-          <div className="grid grid-cols-2 gap-2">
-            <BetButton
-              tone="yes"
-              label={`Bet Yes ${yesPct}%`}
-              onClick={(e) => {
-                e.stopPropagation();
-                if (yes?.id) setBetOutcomeId(yes.id);
-              }}
-            />
-            <BetButton
-              tone="no"
-              label={`Bet No ${noPct}%`}
-              onClick={(e) => {
-                e.stopPropagation();
-                if (no?.id) setBetOutcomeId(no.id);
-              }}
-            />
-          </div>
+          <>
+            {isParimutuel && (
+              <ParimutuelOddsStrip
+                currency={market.currency ?? "SOL"}
+                poolYesRaw={market.poolYesRaw}
+                poolNoRaw={market.poolNoRaw}
+                totalFeeBps={pmFeeBps}
+                winningSide={market.winningSide}
+                voided={market.voided ?? false}
+              />
+            )}
+            {!pmResolved && (
+              <div className="grid grid-cols-2 gap-2">
+                <BetButton
+                  tone="yes"
+                  label={`Bet Yes ${yesPct}%`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    routeBet("YES", yes?.id);
+                  }}
+                />
+                <BetButton
+                  tone="no"
+                  label={`Bet No ${noPct}%`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    routeBet("NO", no?.id);
+                  }}
+                />
+              </div>
+            )}
+          </>
         )}
 
         {/* Full 6-button engagement row REMOVED from cue cards.
@@ -990,6 +1158,21 @@ export function LivePredictionCard({
               outcomeLabel: openOutcome.label,
             });
           }}
+        />
+      )}
+      {/* Parimutuel bet sheet — V3 markets only. */}
+      {isParimutuel && (
+        <ParimutuelBetSheet
+          open={pmSide !== null}
+          onClose={() => setPmSide(null)}
+          marketId={market.id}
+          question={market.question}
+          side={pmSide ?? "YES"}
+          currency={market.currency ?? "SOL"}
+          poolYesRaw={market.poolYesRaw}
+          poolNoRaw={market.poolNoRaw}
+          totalFeeBps={pmFeeBps}
+          onPlaced={handlePlaceBet}
         />
       )}
     </article>

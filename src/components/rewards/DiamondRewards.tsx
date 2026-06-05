@@ -1,0 +1,380 @@
+"use client";
+
+// ─────────────────────────────────────────────────────────────────────
+//  DIAMOND REWARDS — client-side "fly a diamond to the PTS counter" bus
+// ─────────────────────────────────────────────────────────────────────
+//
+// The problem this solves
+// -----------------------
+// Earning a diamond on a Quick-Trade Q card (heart tap in
+// TerminalTokenRow) needs to bump the green "PTS" counter that lives in
+// a COMPLETELY different component tree (AccountSwitcherFooter, inside
+// the LeftSidebar). The footer's `points` is a server-computed prop with
+// no client store behind it, so there's no shared state to increment.
+//
+// This provider is that shared state. It is mounted once high in the app
+// shell so BOTH the cards and the footer sit inside it. It exposes:
+//
+//   • `bonus`            — a client-side delta the footer ADDS on top of
+//                          its server `points`, so the counter reflects
+//                          diamonds earned this session.
+//   • `registerCounter`  — the footer registers its counter element so we
+//                          know the on-screen target to fly diamonds to.
+//   • `rewardFromHeart`  — the card calls this on a heart tap. It spawns
+//                          flying diamonds from the heart to (a) the
+//                          card's own diamond bubble and (b) the footer
+//                          counter, then bumps `bonus` + pops a "+N".
+//
+// The flying-diamond visual reuses the EXACT diamond design (DiamondGlyph)
+// and the same double-rAF CSS-transition fly-to technique already used by
+// EngagementCounters / the bonding-curve reward, plus the shared
+// `sigma-bond-reward` keyframe for the "+N" pop. No framer-motion.
+
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
+import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
+
+interface Pt {
+  x: number;
+  y: number;
+}
+
+interface FlyingDiamond {
+  id: string;
+  from: Pt;
+  to: Pt;
+  size: number;
+  delay: number;
+  duration: number;
+}
+
+interface CounterPop {
+  id: string;
+  x: number;
+  y: number;
+  amount: number;
+}
+
+/** A celebratory "burst" diamond that fans out from the heart on tap —
+ *  driven by the SAME `sigma-celebrate-diamond` keyframe the bonding-curve
+ *  graduation/milestone burst uses, so it reads big, slow, and prominent. */
+interface BurstDiamond {
+  id: string;
+  x: number;
+  y: number;
+  tx: number;
+  ty: number;
+  rot: number;
+  scale: number;
+  size: number;
+  delay: number;
+  duration: number;
+}
+
+interface DiamondRewardsValue {
+  /** Client-side diamonds earned this session — the footer adds this to
+   *  its server `points` so the PTS counter reflects live taps. */
+  bonus: number;
+  /** Footer calls this with its counter element so we can fly to it.
+   *  Returns an unregister function (call on unmount). The app mounts the
+   *  footer TWICE — desktop LeftSidebar + mobile MobileNavDrawer — so the
+   *  bus tracks ALL registered counters and flies to whichever is visible
+   *  at fire time (see pickVisibleCounter). */
+  registerCounter: (el: HTMLElement | null) => () => void;
+  /** Card heart tap → fly diamonds to the card bubble + footer counter,
+   *  then credit the balance and pop a "+N" over the counter.
+   *  `cardTargetRect` is the card's own diamond chip (the on-card
+   *  bubble that should also receive a diamond); pass null to skip it. */
+  rewardFromHeart: (
+    heartRect: DOMRect,
+    cardTargetRect: DOMRect | null,
+    amount: number
+  ) => void;
+}
+
+const DiamondRewardsCtx = createContext<DiamondRewardsValue | null>(null);
+
+/** Returns the rewards bus, or null when rendered outside the provider
+ *  (e.g. a card on a surface that doesn't mount it). Callers must handle
+ *  null by no-op'ing so they never crash. */
+export function useDiamondRewards(): DiamondRewardsValue | null {
+  return useContext(DiamondRewardsCtx);
+}
+
+const center = (r: DOMRect): Pt => ({
+  x: r.left + r.width / 2,
+  y: r.top + r.height / 2,
+});
+
+// Directed-flight timing. Tuned to feel SLOW + deliberate (matching the
+// graduation reward's leisurely arc) rather than a quick blip: a long
+// travel, a big glyph, and only a gentle shrink so the diamond stays
+// readable the whole way to the counter.
+const FLY_DURATION = 1500;
+const FLY_STAGGER = 150;
+const FLY_SIZE = 30;
+
+/** Build the celebratory burst that fans up + out from the heart on tap.
+ *  Mirrors the bonding-curve `MilestoneBurst` numbers (big sizes, long
+ *  durations, upward rise, slight scatter + spin) so it reads as the same
+ *  satisfying reward moment. */
+function buildBurst(from: Pt, nextId: () => string): BurstDiamond[] {
+  const n = 8;
+  const out: BurstDiamond[] = [];
+  for (let i = 0; i < n; i++) {
+    const spreadX = n > 1 ? (i / (n - 1) - 0.5) * 2 : 0; // -1 → 1
+    out.push({
+      id: nextId(),
+      x: from.x,
+      y: from.y,
+      tx: Math.round(spreadX * 84 + (Math.random() - 0.5) * 28),
+      ty: -Math.round(26 + Math.random() * 70), // upward
+      rot: Math.round((Math.random() - 0.5) * 240),
+      scale: 0.85 + Math.random() * 0.8,
+      size: 18 + Math.round(Math.random() * 14), // 18–32px
+      delay: Math.round(Math.random() * 180),
+      duration: 1800 + Math.round(Math.random() * 700), // 1.8–2.5s
+    });
+  }
+  return out;
+}
+
+export function DiamondRewardsProvider({
+  children,
+}: {
+  children: React.ReactNode;
+}) {
+  const [bonus, setBonus] = useState(0);
+  const [flying, setFlying] = useState<FlyingDiamond[]>([]);
+  const [burst, setBurst] = useState<BurstDiamond[]>([]);
+  const [pops, setPops] = useState<CounterPop[]>([]);
+  // ALL registered PTS counters (desktop + mobile footers can both be
+  // mounted). We fly to whichever is actually on screen — see
+  // pickVisibleCounter — rather than blindly trusting the last registrant,
+  // which could be a hidden (0×0 / off-screen) footer.
+  const countersRef = useRef<Set<HTMLElement>>(new Set());
+  const [mounted, setMounted] = useState(false);
+  const seq = useRef(0);
+  const nextId = useCallback(() => {
+    seq.current += 1;
+    return `x${seq.current}`;
+  }, []);
+
+  // Portals need document.body — only available after mount.
+  useEffect(() => setMounted(true), []);
+
+  const registerCounter = useCallback((el: HTMLElement | null) => {
+    if (!el) return () => {};
+    countersRef.current.add(el);
+    return () => {
+      countersRef.current.delete(el);
+    };
+  }, []);
+
+  // Pick the currently-visible PTS counter to fly diamonds to. The footer
+  // is mounted twice (desktop LeftSidebar `hidden lg:flex` + mobile
+  // MobileNavDrawer); the one hidden for the active breakpoint measures as
+  // a 0×0 / off-screen rect, so we skip it and choose the one actually on
+  // screen. This is what stops diamonds from flying to the top-left corner
+  // (0,0) when the hidden footer would otherwise be the target.
+  const pickVisibleCounter = useCallback((): HTMLElement | null => {
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    let best: HTMLElement | null = null;
+    countersRef.current.forEach((el) => {
+      const r = el.getBoundingClientRect();
+      const onScreen =
+        r.width > 0 &&
+        r.height > 0 &&
+        r.right > 0 &&
+        r.bottom > 0 &&
+        r.left < vw &&
+        r.top < vh;
+      if (onScreen) best = el;
+    });
+    return best;
+  }, []);
+
+  // Spawn `amount` diamonds flying from → to, auto-cleaning each after it
+  // lands. `baseDelay` lets the card flight and the footer flight overlap
+  // without colliding.
+  const spawn = useCallback(
+    (from: Pt, to: Pt, amount: number, baseDelay: number) => {
+      const items: FlyingDiamond[] = [];
+      for (let i = 0; i < amount; i++) {
+        seq.current += 1;
+        items.push({
+          id: `d${seq.current}`,
+          from,
+          // Tiny scatter on arrival so multiple diamonds don't stack
+          // pixel-perfect on top of each other.
+          to: {
+            x: to.x + (Math.random() * 10 - 5),
+            y: to.y + (Math.random() * 10 - 5),
+          },
+          size: FLY_SIZE,
+          delay: baseDelay + i * FLY_STAGGER,
+          duration: FLY_DURATION,
+        });
+      }
+      setFlying((f) => [...f, ...items]);
+      const ttl = baseDelay + amount * FLY_STAGGER + FLY_DURATION + 120;
+      const ids = new Set(items.map((it) => it.id));
+      window.setTimeout(
+        () => setFlying((f) => f.filter((x) => !ids.has(x.id))),
+        ttl
+      );
+    },
+    []
+  );
+
+  const rewardFromHeart = useCallback(
+    (heartRect: DOMRect, cardTargetRect: DOMRect | null, amount: number) => {
+      const from = center(heartRect);
+
+      // (0) Big celebratory burst that fans up + out from the heart —
+      //     reuses the bonding-curve graduation keyframe so the tap reads
+      //     as the same large, slow, prominent reward moment.
+      const burstItems = buildBurst(from, nextId);
+      setBurst((b) => [...b, ...burstItems]);
+      const burstIds = new Set(burstItems.map((it) => it.id));
+      const burstTtl =
+        Math.max(...burstItems.map((it) => it.delay + it.duration)) + 120;
+      window.setTimeout(
+        () => setBurst((b) => b.filter((x) => !burstIds.has(x.id))),
+        burstTtl
+      );
+
+      // (a) Fly a diamond into the card's own diamond bubble. Purely
+      //     visual — the card increments its own displayed count itself.
+      if (cardTargetRect) {
+        spawn(from, center(cardTargetRect), amount, 0);
+      }
+
+      // (b) Fly a diamond down to the footer PTS counter, then credit the
+      //     running balance + pop a "+N" once it lands there.
+      const counterEl = pickVisibleCounter();
+      if (counterEl) {
+        const cRect = counterEl.getBoundingClientRect();
+        const to = center(cRect);
+        spawn(from, to, amount, 60);
+        const arrive = 60 + amount * FLY_STAGGER + FLY_DURATION;
+        window.setTimeout(() => {
+          setBonus((b) => b + amount);
+          seq.current += 1;
+          const popId = `p${seq.current}`;
+          setPops((p) => [
+            ...p,
+            { id: popId, x: to.x, y: cRect.top - 4, amount },
+          ]);
+          window.setTimeout(
+            () => setPops((p) => p.filter((x) => x.id !== popId)),
+            2400
+          );
+        }, arrive);
+      } else {
+        // No registered counter (e.g. the footer isn't mounted on this
+        // surface) — still credit the balance so the tap isn't lost.
+        window.setTimeout(() => setBonus((b) => b + amount), 300);
+      }
+    },
+    [spawn, nextId, pickVisibleCounter]
+  );
+
+  return (
+    <DiamondRewardsCtx.Provider
+      value={{ bonus, registerCounter, rewardFromHeart }}
+    >
+      {children}
+      {mounted &&
+        createPortal(
+          <div className="pointer-events-none fixed inset-0 z-[300] overflow-hidden">
+            {flying.map((d) => (
+              <FlyingDiamondFx key={d.id} d={d} />
+            ))}
+            {burst.map((b) => (
+              <span
+                key={b.id}
+                className="sigma-celebrate-diamond absolute text-green-300"
+                style={{
+                  left: b.x,
+                  top: b.y,
+                  ["--tx" as string]: `${b.tx}px`,
+                  ["--ty" as string]: `${b.ty}px`,
+                  ["--rot" as string]: `${b.rot}deg`,
+                  ["--scale" as string]: `${b.scale}`,
+                  animationDelay: `${b.delay}ms`,
+                  animationDuration: `${b.duration}ms`,
+                  filter: "drop-shadow(0 0 8px rgba(74, 222, 128, 0.85))",
+                }}
+              >
+                <DiamondGlyph size={b.size} glow={false} />
+              </span>
+            ))}
+            {pops.map((p) => (
+              <div
+                key={p.id}
+                className="absolute -translate-x-1/2"
+                style={{ left: p.x, top: p.y }}
+              >
+                <span
+                  className="sigma-bond-reward inline-block text-[13px] font-extrabold tabular-nums text-green-300"
+                  style={{ textShadow: "0 0 6px rgba(74, 222, 128, 0.6)" }}
+                >
+                  +{p.amount}
+                </span>
+              </div>
+            ))}
+          </div>,
+          document.body
+        )}
+    </DiamondRewardsCtx.Provider>
+  );
+}
+
+// One flying diamond. Starts pinned at `from` (viewport-fixed), then on
+// the next frame transitions its transform toward `to` while shrinking +
+// fading — the same double-rAF "go" toggle used elsewhere so the browser
+// captures the start state before the transition kicks in.
+function FlyingDiamondFx({ d }: { d: FlyingDiamond }) {
+  const [go, setGo] = useState(false);
+  useEffect(() => {
+    let r1 = 0;
+    let r2 = 0;
+    r1 = requestAnimationFrame(() => {
+      r2 = requestAnimationFrame(() => setGo(true));
+    });
+    return () => {
+      cancelAnimationFrame(r1);
+      cancelAnimationFrame(r2);
+    };
+  }, []);
+  const dx = d.to.x - d.from.x;
+  const dy = d.to.y - d.from.y;
+  return (
+    <span
+      className="absolute text-green-300"
+      style={{
+        left: d.from.x,
+        top: d.from.y,
+        transform: go
+          ? `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px)) scale(0.85) rotate(220deg)`
+          : "translate(-50%, -50%) scale(1) rotate(0deg)",
+        opacity: go ? 0.35 : 1,
+        transition: `transform ${d.duration}ms cubic-bezier(0.45, 0, 0.2, 1) ${d.delay}ms, opacity ${d.duration}ms ease-in ${d.delay}ms`,
+        filter:
+          "drop-shadow(0 0 10px rgba(74, 222, 128, 0.95)) drop-shadow(0 0 18px rgba(74, 222, 128, 0.5))",
+        willChange: "transform, opacity",
+      }}
+    >
+      <DiamondGlyph size={d.size} glow />
+    </span>
+  );
+}

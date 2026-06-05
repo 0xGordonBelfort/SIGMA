@@ -3,6 +3,14 @@
     {
       "path": "/api/callouts/cron/resolve",
       "schedule": "*/10 * * * *"
+    },
+    {
+      "path": "/api/launchpad/cron/degen",
+      "schedule": "*/5 * * * *"
+    },
+    {
+      "path": "/api/launchpad/cron/graduate",
+      "schedule": "0 * * * *"
     }
   ]
 }

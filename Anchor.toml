@@ -1,0 +1,28 @@
+# NOTE: [toolchain] anchor_version is intentionally omitted. Setting it makes
+# anchor auto-install its default Solana (2.1.0, cargo 1.79) which can't parse
+# the edition2024 crates in the modern dep tree. We instead use the active
+# toolchain on PATH: avm's Anchor 0.31.1 + the installed Agave 4.0 (cargo ≥1.85).
+
+[features]
+resolution = true
+skip-lint = false
+
+[programs.localnet]
+prediction_escrow = "HFdqwhtv6f4wFqWVyjS6Vx933TCvz1y3MXCZPQrLeLq1"
+
+[programs.devnet]
+prediction_escrow = "HFdqwhtv6f4wFqWVyjS6Vx933TCvz1y3MXCZPQrLeLq1"
+
+[registry]
+url = "https://api.apr.dev"
+
+[provider]
+cluster = "devnet"
+wallet = "~/.config/solana/id.json"
+
+[scripts]
+test = "yarn run ts-mocha -p ./tsconfig.json -t 1000000 tests/**/*.ts"
+
+# NOTE: the program id above is a PLACEHOLDER. Generate the real keypair with
+#   anchor keys sync   (after `anchor build` creates target/deploy/*.json)
+# and replace it here + in `declare_id!` in programs/prediction-escrow/src/lib.rs.

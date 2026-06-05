@@ -13,6 +13,14 @@
 
 import { lazy, Suspense, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import type { DMAttachment } from "@/lib/dmAttachment";
+
+export interface ShareDMRecipient {
+  id: string;
+  username: string;
+  displayName: string | null;
+  avatarUrl: string | null;
+}
 
 export interface ShareDMPayload {
   /** Short title for the preview, e.g. "$BONK" or "@nightshade". */
@@ -25,6 +33,12 @@ export interface ShareDMPayload {
   emoji?: string;
   /** The pre-filled message body the composer seeds with. */
   message: string;
+  /** Optional pre-selected recipient — skips the search step (e.g. clicking a
+   *  "recent" person in the share sheet opens the composer already targeted). */
+  recipient?: ShareDMRecipient;
+  /** Optional structured attachment (e.g. a PnL card) sent alongside the text
+   *  and rendered as a rich bubble in the recipient's thread. */
+  attachment?: DMAttachment;
 }
 
 const ShareViaDMModal = lazy(() =>

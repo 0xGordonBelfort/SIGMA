@@ -74,7 +74,7 @@ export function PrimaryWalletCard({
   if (!address) {
     if (readOnly) return null;
     return (
-      <div className="rounded-2xl border border-ink-700 bg-ink-900/40 p-4 flex items-start gap-3">
+      <div className="rounded-2xl border border-ink-700 bg-ink-800 p-4 flex items-start gap-3">
         <span className="mt-0.5 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-ink-600 bg-ink-800">
           <Wallet size={15} className="text-white" />
         </span>
@@ -215,7 +215,7 @@ function BalanceTile({
   const display =
     value == null ? "—" : value.toFixed(precision).replace(/\.?0+$/, "") || "0";
   return (
-    <div className="rounded-xl border border-ink-700 bg-ink-800/70 px-3 py-2.5">
+    <div className="rounded-xl border border-ink-700 bg-ink-800 px-3 py-2.5">
       <div
         className={
           "text-[10px] uppercase tracking-widest font-bold " + accentClass

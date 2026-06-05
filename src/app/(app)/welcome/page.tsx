@@ -60,7 +60,7 @@ function WelcomeInner() {
     : null;
 
   return (
-    <main className="min-h-screen flex items-center justify-center px-6 py-10 bg-black">
+    <main className="min-h-screen flex items-center justify-center px-6 py-10 bg-ink-900">
       <div className="w-full max-w-md space-y-6">
         {/* Same logo lockup as the signup screens — `SigmaMark` already
             renders the rounded-square frame + black fill + bold Σ

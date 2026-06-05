@@ -142,7 +142,7 @@ export function MaxAILoreModal({
         className={cn(
           "fixed inset-x-0 bottom-0 z-[310] mx-auto",
           "max-w-[520px] max-h-[85vh]",
-          "rounded-t-3xl border-t-2 border-green-500/55 bg-ink-950 shadow-2xl",
+          "rounded-t-3xl border-t-2 border-green-500/55 bg-ink-800 shadow-2xl",
           "transition-transform duration-300 ease-out",
           "flex flex-col"
         )}
@@ -222,7 +222,7 @@ export function MaxAILoreModal({
             rows={6}
             maxLength={1000}
             placeholder="e.g. We're discussing the upcoming mainnet launch. Focus on technical questions and avoid speculative price talk."
-            className="bg-black border-green-500/40 focus:border-green-400 text-white placeholder:text-ink-500"
+            className="bg-ink-900 border-green-500/40 focus:border-green-400 text-white placeholder:text-ink-500"
           />
           <div className="mt-1.5 text-[10px] text-ink-400 text-right tabular-nums">
             {draft.length} / 1000

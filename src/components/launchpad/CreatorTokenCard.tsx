@@ -20,7 +20,7 @@
 // The interactive hover lift/border lives on the GRID WRAPPER (see
 // LaunchpadPageLayout); this card adds a subtle image zoom on hover.
 
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import { Headphones, Heart, Star } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
@@ -28,7 +28,31 @@ import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { seedDiamonds, seedHearts } from "./EngagementCounters";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
-export function CreatorTokenCard({ launch }: { launch: FakeSigmaLaunch }) {
+export function CreatorTokenCard({
+  launch,
+  footerCta,
+  compact = false,
+  dense = false,
+}: {
+  launch: FakeSigmaLaunch;
+  /** Optional CTA appended at the bottom of the card body — used
+   *  by the live Trading modal's Presale drawer to attach a blue
+   *  "Contribute" button to each presale card. Renders flush with
+   *  the card's bottom edge so the button reads as part of the
+   *  card surface. */
+  footerCta?: ReactNode;
+  /** Tighter variant used inside small surfaces (the live Trading
+   *  modal's Presale drawer). Shrinks the image's aspect to 4:3
+   *  instead of 1:1, halves the padding/gap, so two cards fit
+   *  side-by-side within the drawer's body height with a small
+   *  cushion. Everything else stays identical. */
+  compact?: boolean;
+  /** Shrunk variant for the Sigma Terminal's Creator / Pre-Sale Q-card
+   *  grid — same design, smaller type/padding/avatar/emoji so four
+   *  cards fit across the terminal's middle column. Independent of
+   *  `compact` (which keeps the drawer letterbox aspect). */
+  dense?: boolean;
+}) {
   const favorites = useLocalFavorites();
   const starred = favorites.has(launch.mint);
   const isPresale = launch.kind === "max" && launch.phase === "presale";
@@ -69,10 +93,31 @@ export function CreatorTokenCard({ launch }: { launch: FakeSigmaLaunch }) {
   const creatorAvatar = launch.mockHost?.avatarUrl ?? launch.imageUrl ?? null;
 
   return (
-    <article className="group flex h-full w-full flex-col gap-2.5 bg-ink-900 p-2.5">
-      {/* IMAGE — inset rounded square. Stands on its own, yet clearly
-          part of the card (sits on the card surface with even padding). */}
-      <div className="relative w-full shrink-0 aspect-square overflow-hidden rounded-xl bg-ink-950 ring-1 ring-inset ring-white/5">
+    <article
+      className={cn(
+        "group flex h-full w-full flex-col",
+        // Dense = the Sigma Terminal Q-card grid: render with NO surface so
+        // the card blends seamlessly into the page background (Pump.fun
+        // style); the grid wrapper fades a surface in on hover. Every other
+        // usage (e.g. the live Presale drawer) keeps the solid card surface.
+        dense ? "bg-transparent" : "bg-ink-800",
+        // Medium compact: keep the full padding for breathing room
+        // but shave the gap slightly so the card doesn't read as
+        // identical to the default — splits the difference between
+        // the page grid's full size and a true squeeze variant.
+        compact ? "gap-2 p-2.5" : "gap-2.5 p-2.5"
+      )}
+    >
+      {/* IMAGE — square at default sizing; 5:3 in compact (very
+          slightly wider letterbox than 3:2) so the row leaves a
+          small peek band at the bottom of the drawer body — the
+          user-facing hint that more cards are below the fold. */}
+      <div
+        className={cn(
+          "relative w-full shrink-0 overflow-hidden rounded-xl bg-ink-950 ring-1 ring-inset ring-white/5",
+          compact ? "aspect-[5/3]" : "aspect-square"
+        )}
+      >
         {launch.imageUrl ? (
           // eslint-disable-next-line @next/next/no-img-element
           <img
@@ -93,17 +138,33 @@ export function CreatorTokenCard({ launch }: { launch: FakeSigmaLaunch }) {
           >
             <span
               className="select-none leading-none"
-              style={{ fontSize: 96, filter: "drop-shadow(0 4px 24px rgba(0,0,0,0.55))" }}
+              style={{ fontSize: dense ? 56 : 96, filter: "drop-shadow(0 4px 24px rgba(0,0,0,0.55))" }}
             >
               {launch.emoji}
             </span>
           </div>
         )}
 
-        {/* LIVE pill — top-left, only when broadcasting. */}
+        {/* Hover media wash — a subtle bottom-up gradient that fades in on
+            hover for a premium, tactile feel. Sits above the image but
+            below the pills / star / sparkline. */}
+        <div
+          aria-hidden
+          className="absolute inset-0 pointer-events-none opacity-0 transition-opacity duration-300 group-hover:opacity-100"
+          style={{
+            background:
+              "linear-gradient(to top, rgba(0,0,0,0.55) 0%, rgba(0,0,0,0.14) 42%, rgba(0,0,0,0) 72%)",
+          }}
+        />
+
+        {/* LIVE pill — opposite corner from the watchlist star: top-right on
+            the dense Q-card grid (star takes top-left), top-left elsewhere. */}
         {launch.isLive && (
           <span
-            className="absolute top-1.5 left-1.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-black/65 backdrop-blur-sm text-white text-[8px] font-extrabold tracking-wider"
+            className={cn(
+              "absolute top-1.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-black/65 backdrop-blur-sm text-white text-[8px] font-extrabold tracking-wider",
+              dense ? "right-1.5" : "left-1.5"
+            )}
             style={{ boxShadow: "0 0 10px rgba(74, 222, 128, 0.4)" }}
           >
             {launch.liveMode === "audio" ? (
@@ -138,7 +199,11 @@ export function CreatorTokenCard({ launch }: { launch: FakeSigmaLaunch }) {
           }
           title={starred ? "Unfavorite" : "Favorite"}
           className={cn(
-            "absolute top-1.5 right-1.5 h-6 w-6 inline-flex items-center justify-center rounded-full backdrop-blur-md border transition",
+            "absolute top-1.5 h-6 w-6 inline-flex items-center justify-center rounded-full backdrop-blur-md border transition",
+            // Watchlist star sits TOP-LEFT on the dense Q-card grid (Pump.fun
+            // idiom), top-right elsewhere. Revealed on hover; persistent once
+            // starred.
+            dense ? "left-1.5" : "right-1.5",
             starred
               ? "opacity-100 bg-yellow-500/20 border-yellow-400/55 text-yellow-300"
               : "opacity-0 group-hover:opacity-100 bg-black/45 border-white/15 text-ink-100 hover:bg-black/65"
@@ -188,43 +253,69 @@ export function CreatorTokenCard({ launch }: { launch: FakeSigmaLaunch }) {
       <div className="flex flex-1 min-h-0 flex-col">
         {/* TOP ROW — name on the left, hearts + diamonds on the right,
             on the same eyeline (sized ~the name) with clean space between. */}
-        <div className="flex items-center justify-between gap-3">
-          <h3 className="min-w-0 flex-1 truncate text-[15px] font-extrabold text-white leading-tight">
+        <div className={cn("flex items-center justify-between", dense ? "gap-2" : "gap-3")}>
+          <h3
+            className={cn(
+              "min-w-0 flex-1 truncate font-extrabold text-white leading-tight",
+              dense ? "text-[13px]" : "text-[15px]"
+            )}
+          >
             {launch.name}
           </h3>
-          <div className="shrink-0 flex items-center gap-3 text-[15px] font-extrabold tabular-nums leading-none">
+          <div
+            className={cn(
+              "shrink-0 flex items-center font-extrabold tabular-nums leading-none",
+              dense ? "gap-2 text-[12px]" : "gap-3 text-[15px]"
+            )}
+          >
             <span
               className="inline-flex items-center gap-1 text-rose-300"
               title={`${hearts.toLocaleString()} hearts`}
             >
-              <Heart size={14} className="shrink-0" fill="currentColor" strokeWidth={0} />
+              <Heart size={dense ? 12 : 14} className="shrink-0" fill="currentColor" strokeWidth={0} />
               {formatCompact(hearts)}
             </span>
             <span
               className="inline-flex items-center gap-1 text-green-300"
               title={`${diamonds.toLocaleString()} diamonds`}
             >
-              <DiamondGlyph size={14} className="shrink-0" />
+              <DiamondGlyph size={dense ? 12 : 14} className="shrink-0" />
               {formatCompact(diamonds)}
             </span>
           </div>
         </div>
-        <p className="truncate text-[12px] font-medium text-ink-400 leading-tight">
+        <p
+          className={cn(
+            "truncate font-medium text-ink-400 leading-tight",
+            dense ? "text-[11px]" : "text-[12px]"
+          )}
+        >
           ${launch.ticker}
         </p>
 
         {/* Market cap + 24h change — bigger now that the engagement
             metrics moved up; extra top margin gives them room to breathe. */}
-        <div className="mt-3 flex items-baseline gap-1.5">
-          <span className="text-[20px] font-extrabold tabular-nums text-white leading-none">
+        <div className={cn("flex items-baseline gap-1.5", dense ? "mt-2" : "mt-3")}>
+          <span
+            className={cn(
+              "font-extrabold tabular-nums text-white leading-none",
+              dense ? "text-[16px]" : "text-[20px]"
+            )}
+          >
             ${formatCompact(launch.marketCapUsd)}
           </span>
-          <span className="text-[11px] font-bold uppercase tracking-wide text-ink-500">
+          <span
+            className={cn(
+              "font-bold uppercase tracking-wide text-ink-500",
+              dense ? "text-[10px]" : "text-[11px]"
+            )}
+          >
             MC
           </span>
           <span
             className={cn(
-              "ml-auto text-[16px] font-bold tabular-nums leading-none",
+              "ml-auto font-bold tabular-nums leading-none",
+              dense ? "text-[13px]" : "text-[16px]",
               up ? "text-green-400" : "text-rose-400"
             )}
           >
@@ -234,17 +325,22 @@ export function CreatorTokenCard({ launch }: { launch: FakeSigmaLaunch }) {
         </div>
 
         {/* Creator + age — bare text with a tiny avatar. */}
-        <div className="mt-1.5 flex items-center gap-1.5 min-w-0 text-[11px] text-ink-400">
+        <div
+          className={cn(
+            "flex items-center gap-1.5 min-w-0 text-ink-400",
+            dense ? "mt-1 text-[10px]" : "mt-1.5 text-[11px]"
+          )}
+        >
           {creatorAvatar ? (
             // eslint-disable-next-line @next/next/no-img-element
             <img
               src={creatorAvatar}
               alt=""
               aria-hidden
-              className="h-8 w-8 shrink-0 rounded-md object-cover"
+              className={cn("shrink-0 rounded-md object-cover", dense ? "h-6 w-6" : "h-8 w-8")}
             />
           ) : (
-            <span className="h-8 w-8 shrink-0 rounded-md bg-ink-700" aria-hidden />
+            <span className={cn("shrink-0 rounded-md bg-ink-700", dense ? "h-6 w-6" : "h-8 w-8")} aria-hidden />
           )}
           <span className="truncate">by @{launch.creator}</span>
           <span className="text-ink-600 shrink-0">•</span>
@@ -252,8 +348,8 @@ export function CreatorTokenCard({ launch }: { launch: FakeSigmaLaunch }) {
         </div>
 
         {/* Bonding curve — thin flat bar pinned to the bottom. */}
-        <div className="mt-auto pt-2.5 flex items-center gap-2">
-          <div className="h-1 flex-1 rounded-full bg-ink-800 overflow-hidden">
+        <div className={cn("mt-auto flex items-center gap-2", dense ? "pt-2" : "pt-2.5")}>
+          <div className="h-1 flex-1 rounded-full bg-ink-700 overflow-hidden">
             <div
               className="h-full rounded-full transition-all duration-500"
               style={{
@@ -269,6 +365,21 @@ export function CreatorTokenCard({ launch }: { launch: FakeSigmaLaunch }) {
           </span>
         </div>
       </div>
+      {/* Optional CTA — appended below the body, flush to the
+          article's bottom edge via negative margins so the button
+          spans the full width of the card surface rather than
+          floating inside the padding box. Negative margins track
+          whichever padding the variant applied above. */}
+      {footerCta && (
+        <div
+          className={cn(
+            "mt-auto",
+            compact ? "-mx-2 -mb-2" : "-mx-2.5 -mb-2.5"
+          )}
+        >
+          {footerCta}
+        </div>
+      )}
     </article>
   );
 }

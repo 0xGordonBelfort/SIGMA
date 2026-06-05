@@ -80,7 +80,7 @@ export function BottomMobileNav({ username, onCompose }: Props) {
       // z-[100] keeps the nav above any other floating chrome on
       // non-live pages. Total height: 56px tap row + 12px breathing
       // buffer + iOS safe-area inset.
-      className="lg:hidden fixed bottom-0 inset-x-0 z-[100] bg-black/95 backdrop-blur border-t border-ink-600 h-[calc(3.5rem_+_0.75rem_+_env(safe-area-inset-bottom))] pb-[calc(0.75rem_+_env(safe-area-inset-bottom))] flex items-stretch"
+      className="lg:hidden fixed bottom-0 inset-x-0 z-[100] bg-ink-800 backdrop-blur border-t border-ink-700 h-[calc(3.5rem_+_0.75rem_+_env(safe-area-inset-bottom))] pb-[calc(0.75rem_+_env(safe-area-inset-bottom))] flex items-stretch"
       aria-label="Mobile navigation"
     >
       {left.map((item) => (

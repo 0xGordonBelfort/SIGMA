@@ -201,7 +201,7 @@ function PageChrome({
   tokenCount: number;
 }) {
   return (
-    <div className="sticky top-0 z-20 -mx-4 px-4 pt-2 pb-2 bg-black border-b border-ink-700/60">
+    <div className="sticky top-0 z-20 -mx-4 px-4 pt-2 pb-2 bg-ink-800 border-b border-ink-700/60">
       {/* Row 1 — title + chain pill + view toggle. */}
       <div className="flex items-center justify-between mb-2 gap-2">
         <div className="min-w-0">
@@ -217,7 +217,7 @@ function PageChrome({
               has a dropdown; we render a fixed pill since the sigma
               program is Solana-native. Drop in a dropdown if we
               ever multi-chain. */}
-          <span className="hidden sm:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-ink-900 border border-ink-700 text-[10px] uppercase font-extrabold tracking-wider text-ink-200">
+          <span className="hidden sm:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-ink-800 border border-ink-700 text-[10px] uppercase font-extrabold tracking-wider text-ink-200">
             <span
               aria-hidden
               className="h-1.5 w-1.5 rounded-full bg-green-400"

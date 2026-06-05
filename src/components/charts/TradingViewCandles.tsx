@@ -41,14 +41,15 @@ export { generateCandles };
 export type ChartType = "candles" | "line";
 
 // Active-indicator flags wired to the Chart Tools dropdown above
-// the live Trading View chart. Volume toggles the bottom-band
-// histogram series the engine already supports; the rest are line
+// the live Trading View chart. Each flag toggles a coloured line
 // series overlaid on the price axis. RSI is an oscillator and is
 // visually scaled into a chosen band of the price range so its
 // shape (peaks/troughs/divergences) reads on-chart. EMAs sit
 // naturally on the price axis.
+//
+// Volume is NOT in this shape — the candle histogram is always on
+// for the candle view (gated by `chartType` in the engine below).
 export interface ChartIndicators {
-  volume: boolean;
   rsi: boolean;
   ema9: boolean;
   ema21: boolean;
@@ -57,7 +58,6 @@ export interface ChartIndicators {
 }
 
 const DEFAULT_INDICATORS: ChartIndicators = {
-  volume: true,
   rsi: false,
   ema9: false,
   ema21: false,
@@ -189,32 +189,43 @@ export function TradingViewCandles({
       // Derived purely from candle geometry — no extra RNG so the OHLC
       // walk stays identical for the TA-aligned live-room chart.
       const value = (c.high - c.low + Math.abs(c.close - c.open)) * 1000;
-      volumes.push({
-        time,
-        value,
-        color:
-          close >= open
-            ? vivid
-              ? "rgba(74,222,128,0.95)"
-              : "rgba(34,197,94,0.72)"
-            : vivid
-              ? "rgba(251,113,133,0.95)"
-              : "rgba(239,68,68,0.72)",
-      });
+      const isUpBar = close >= open;
+      // Per-bar color tracks the active palette:
+      //   • vivid    — saturated green/red (over-video overlay)
+      //   • default  — Pump.fun toxic green / red on near-black,
+      //                applied to every regular candles chart so
+      //                Candles mode matches the look spec'd by
+      //                the Pump.fun reference.
+      const barColor = vivid
+        ? isUpBar
+          ? "rgba(74,222,128,0.95)"
+          : "rgba(251,113,133,0.95)"
+        : isUpBar
+          ? "rgba(30,255,138,0.60)" // toxic green @60%
+          : "rgba(230,76,76,0.60)"; // Pump.fun red @60%
+      volumes.push({ time, value, color: barColor });
     });
     return { candles, volumes };
-  }, [seed, up, candleCount, intervalSecs, priceUsd, vivid]);
+  }, [seed, up, candleCount, intervalSecs, priceUsd, vivid, chartType]);
 
   // Mount the chart once per config (showVolume / interactive / compact).
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
+    // Palette selection. The Pump.fun look (near-black canvas +
+    // muted gray-blue text + tight blue grid) is now the DEFAULT
+    // for every standalone Candles chart. The over-video overlay
+    // still uses the transparent / minimal treatment via the
+    // `vivid` + `minimal` flags so the video reads through.
+    const usePumpFunPalette = chartType === "candles" && !vivid;
     const chart = createChart(container, {
       width: container.clientWidth || 1,
       height: container.clientHeight || 1,
       layout: {
-        background: { color: "transparent" },
-        textColor: "rgba(255,255,255,0.55)",
+        background: { color: usePumpFunPalette ? "#02060E" : "transparent" },
+        textColor: usePumpFunPalette
+          ? "#68738D"
+          : "rgba(255,255,255,0.55)",
         fontSize: 10,
         // TODO(licensing): restore attribution before production — the
         // Lightweight Charts license requires the visible logo.
@@ -225,10 +236,15 @@ export function TradingViewCandles({
             vertLines: { visible: false },
             horzLines: { visible: false },
           }
-        : {
-            vertLines: { color: "rgba(255,255,255,0.04)" },
-            horzLines: { color: "rgba(255,255,255,0.06)" },
-          },
+        : usePumpFunPalette
+          ? {
+              vertLines: { color: "#0d2035" },
+              horzLines: { color: "#0d2035" },
+            }
+          : {
+              vertLines: { color: "rgba(255,255,255,0.04)" },
+              horzLines: { color: "rgba(255,255,255,0.06)" },
+            },
       timeScale: {
         borderVisible: false,
         timeVisible: true,
@@ -257,11 +273,20 @@ export function TradingViewCandles({
         ? { localization: { priceFormatter: formatCompactPrice } }
         : {}),
     });
-    // Vivid mode brightens the candles so they read clearly when the
-    // chart floats over a video; the default palette stays for the
-    // dark-background charts (rail / modal main / live room).
-    const upColor = vivid ? "#4ade80" : "#22c55e";
-    const downColor = vivid ? "#fb7185" : "#ef4444";
+    // Vivid mode brightens the candles so they read clearly when
+    // the chart floats over a video; the default palette stays for
+    // the dark-background charts (rail / modal main / live room).
+    // Gray mode mirrors the EXACT Pump.fun palette — bright green
+    // bullish, red bearish, on top of the dark blue-black canvas
+    // configured above (#071321 background, #0d2035 grid, #68738D
+    // text). The mode name carried over from an earlier iteration;
+    // the look is now the Pump.fun green-and-red on dark blue.
+    // Candle body color follows the same split as the layout
+    // palette above: vivid (over-video overlay) keeps the bright
+    // saturated greens/pinks; everything else gets the Pump.fun
+    // toxic green / red on near-black.
+    const upColor = vivid ? "#4ade80" : "#1EFF8A";
+    const downColor = vivid ? "#fb7185" : "#E64C4C";
     chartRef.current = chart;
     if (chartType === "line") {
       // AreaSeries — matches the Sigma Creator Token cue-card sparkline:
@@ -295,7 +320,12 @@ export function TradingViewCandles({
       candleRef.current = candle;
     }
 
-    if (showVolume && chartType === "candles") {
+    // Volume rides with candles in BOTH the green/red ("candles")
+    // mode and the gray mode — only the line view drops it. The
+    // bar colors come from the per-bar `color` we wrote into
+    // `volumes` upstream (palette varies by chartType — see the
+    // memo above).
+    if (showVolume && chartType !== "line") {
       const vol = chart.addHistogramSeries({
         priceFormat: { type: "volume" },
         priceScaleId: "", // overlay scale (no visible axis)

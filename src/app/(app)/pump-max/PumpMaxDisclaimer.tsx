@@ -73,7 +73,7 @@ export function PumpMaxDisclaimer() {
         aria-describedby="pump-max-disclaimer-body"
         className="
           relative w-full max-w-md rounded-3xl
-          border border-red-500/30 bg-ink-900
+          border border-red-500/30 bg-ink-800
           p-6 lg:p-7 space-y-5
         "
         style={{

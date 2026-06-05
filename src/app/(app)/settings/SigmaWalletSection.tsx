@@ -332,7 +332,7 @@ function AddressModal({
       className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center px-4"
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >
-      <div className="w-full max-w-md rounded-2xl border border-ink-600 bg-black shadow-2xl">
+      <div className="w-full max-w-md rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl">
         <div className="flex items-center justify-between px-5 pt-4 pb-2">
           <h3 className="text-base font-bold inline-flex items-center gap-2">
             Sigma Wallet address
@@ -363,7 +363,7 @@ function AddressModal({
           <button
             type="button"
             onClick={copy}
-            className="w-full flex items-center justify-between gap-3 rounded-xl border border-ink-600 bg-ink-900 hover:border-white transition px-4 py-3 text-left"
+            className="w-full flex items-center justify-between gap-3 rounded-xl border border-ink-600 bg-ink-800 hover:border-white transition px-4 py-3 text-left"
             title="Copy address"
           >
             <span className="font-mono text-[13px] text-ink-100 break-all leading-relaxed">

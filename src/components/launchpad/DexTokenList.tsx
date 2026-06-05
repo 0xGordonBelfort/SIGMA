@@ -12,7 +12,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
-  ArrowRight,
   ChevronDown,
   ChevronRight,
   Circle,
@@ -28,10 +27,10 @@ import { TIMEFRAME_TABS } from "./LaunchMiniChart";
 import { LaunchCandleChart } from "./LaunchCandleChart";
 import { DataViewDropdown } from "./TradingDataPanel";
 import { TokenGraphic } from "./TokenGraphic";
-import { ACTIVE_GREEN } from "./SimpleSwapPanel";
 import { usePinnedItems, type PinnedItem } from "./pinnedItems";
 import { useOverlayItems } from "./overlayItems";
 import { FAKE_SIGMA_LAUNCHES, type FakeSigmaLaunch } from "./fakeLaunches";
+import { CreatorTokenCard } from "./CreatorTokenCard";
 
 type DexScope = "creators" | "all";
 
@@ -55,10 +54,16 @@ export function DexTokenList({
     const base = [...FAKE_SIGMA_LAUNCHES].sort(
       (a, b) => b.volumeUsd24h - a.volumeUsd24h
     );
-    // "Trending Sigma Creators" = creators broadcasting live on Sigma
-    // right now. "All Tokens" = the full DEX list.
+    // "Trending Sigma Creators" = LIVE Sigma fair-launch tokens
+    // only (NOT presales — those have their own surface in the
+    // right drawer's Presale section). Presale rows have kind=max
+    // + phase=presale, so filtering them out keeps the Sigma grid
+    // exclusively creator-token cue cards. "All Tokens" still
+    // shows the full DEX list including everything.
     const scoped =
-      scope === "creators" ? base.filter((t) => t.isLive) : base;
+      scope === "creators"
+        ? base.filter((t) => t.isLive && t.phase !== "presale")
+        : base;
     const q = query.trim().toLowerCase();
     if (!q) return scoped;
     return scoped.filter(
@@ -81,8 +86,6 @@ export function DexTokenList({
         key={selectedToken.mint}
         token={selectedToken}
         onBack={() => setSelectedMint(null)}
-        onFullTrade={onFullTrade}
-        isActiveTrade={activeTradeMint === selectedToken.mint}
       />
     );
   }
@@ -134,8 +137,38 @@ export function DexTokenList({
         </div>
       </div>
 
-      {/* Single scroll area. */}
+      {/* Body — Sigma tab renders the same CreatorTokenCard cue
+          cards the launchpad's Creator Tokens feed uses (2-col
+          snap grid, compact variant). The All tab keeps its
+          existing bar list — leaderboard-style rank + ticker +
+          MC + 24h% row, with chevron to open the detail
+          takeover. */}
       <div className="flex-1 min-h-0 overflow-y-auto">
+        {scope === "creators" ? (
+          <SigmaCreatorGrid
+            tokens={tokens}
+            emptyMessage={
+              query
+                ? `No tokens match "${query}".`
+                : "No live Sigma creators right now."
+            }
+            activeMint={activeTradeMint ?? null}
+            onSelect={(t) => {
+              // Tapping a cue card does TWO things at once:
+              //   1) Open the full DexTokenDetail takeover inside
+              //      the drawer (same chart + actions the All tab's
+              //      bar list reaches via setSelectedMint).
+              //   2) Populate the right-column swap with the picked
+              //      token via onFullTrade — saves the user a
+              //      second tap on the detail view's Trade button.
+              // The main chart of the live trading space stays on
+              // the creator's own token so attendees don't lose
+              // their seat.
+              setSelectedMint(t.mint);
+              onFullTrade?.(t);
+            }}
+          />
+        ) : (
         <div className="flex flex-col gap-1.5 px-3 py-3">
           {tokens.length === 0 ? (
             <div className="text-center text-[12px] text-ink-500 py-10">
@@ -150,8 +183,23 @@ export function DexTokenList({
                 <button
                   key={t.mint}
                   type="button"
-                  onClick={() => setSelectedMint(t.mint)}
-                  className="w-full flex items-center gap-3 rounded-xl border border-ink-800/70 bg-white/[0.02] hover:bg-white/[0.05] hover:border-ink-700 transition-colors px-3.5 py-2.5 text-left"
+                  // Mirrors the Sigma-tab cue-card behavior: tapping a
+                  // row opens the detail takeover AND retargets the
+                  // modal's main chart + right-column swap to this
+                  // token via `onFullTrade` — so picking from either
+                  // tab feels identical (no "second tap on Trade"
+                  // needed).
+                  onClick={() => {
+                    setSelectedMint(t.mint);
+                    onFullTrade?.(t);
+                  }}
+                  // Opaque card surface (`bg-ink-950`) — the drawer
+                  // shell behind it is now semi-transparent in the
+                  // launchpad modal, so a faint `bg-white/[0.02]`
+                  // would let the video bleed through the row. The
+                  // spec says cards stay solid; only background gaps
+                  // fade.
+                  className="w-full flex items-center gap-3 rounded-xl border border-ink-800/70 bg-ink-950 hover:bg-ink-900 hover:border-ink-700 transition-colors px-3.5 py-2.5 text-left"
                 >
                   <span className="text-[10px] font-extrabold tabular-nums text-ink-500 w-5 text-right shrink-0">
                     {i + 1}
@@ -194,13 +242,84 @@ export function DexTokenList({
             })
           )}
         </div>
-        {tokens.length > 0 && (
+        )}
+        {scope === "all" && tokens.length > 0 && (
           <div className="px-3 pb-3 text-center text-[9px] uppercase font-extrabold tracking-[0.12em] text-ink-600">
-            {scope === "creators" ? "Live Sigma creators" : "Sigma DEX"} ·{" "}
-            {tokens.length} tokens
+            Sigma DEX · {tokens.length} tokens
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+/** 2-col snap grid of CreatorTokenCard cue cards — the Sigma tab's
+ *  body. Mirrors the launchpad page's Creator Tokens feed exactly
+ *  (compact-card variant, parallax-by-row snap). Tapping a card
+ *  fires `onSelect` — the parent (DexTokenList consumer) wires that
+ *  to retarget the main chart + right-column swap at the picked
+ *  token without going through the in-drawer detail takeover. */
+function SigmaCreatorGrid({
+  tokens,
+  emptyMessage,
+  activeMint,
+  onSelect,
+}: {
+  tokens: FakeSigmaLaunch[];
+  emptyMessage: string;
+  /** Mint currently driving the modal's main chart + swap; the
+   *  matching card gets a subtle highlighted state. */
+  activeMint?: string | null;
+  onSelect: (t: FakeSigmaLaunch) => void;
+}) {
+  if (tokens.length === 0) {
+    return (
+      <div className="text-center text-[12px] text-ink-500 py-10 px-3">
+        {emptyMessage}
+      </div>
+    );
+  }
+  const rows: FakeSigmaLaunch[][] = [];
+  for (let i = 0; i < tokens.length; i += 2) {
+    rows.push(tokens.slice(i, i + 2));
+  }
+  return (
+    <div className="h-full overflow-y-auto snap-y snap-mandatory">
+      {rows.map((row, rowIdx) => (
+        // Snap-page: full viewport height so snap-mandatory lands
+        // one row at a time with no peek of the next row. Grid +
+        // padding live INSIDE the page so the snap math stays
+        // exact (no parent gap competing for height).
+        <div
+          key={rowIdx}
+          className="snap-start snap-always h-full px-3 pt-3"
+        >
+          <div className="grid grid-cols-2 gap-3">
+            {row.map((t) => {
+              const active = !!activeMint && t.mint === activeMint;
+              return (
+                <button
+                  key={t.mint}
+                  type="button"
+                  onClick={() => onSelect(t)}
+                  aria-label={`Load ${t.name} into chart and swap`}
+                  aria-pressed={active}
+                  className={cn(
+                    "rounded-2xl overflow-hidden text-left transition-all duration-200 ease-out hover:-translate-y-1 hover:shadow-xl hover:shadow-black/40 focus:outline-none focus:-translate-y-1 focus:shadow-xl focus:shadow-black/40",
+                    // Active selection — subtle ink-500 ring so
+                    // the user sees which token is currently loaded
+                    // into the right-column swap. Not green/glowing.
+                    active && "ring-1 ring-ink-500"
+                  )}
+                >
+                  <CreatorTokenCard launch={t} compact />
+                </button>
+              );
+            })}
+            {row.length === 1 && <div aria-hidden />}
+          </div>
+        </div>
+      ))}
     </div>
   );
 }
@@ -210,15 +329,9 @@ export function DexTokenList({
 function DexTokenDetail({
   token,
   onBack,
-  onFullTrade,
-  isActiveTrade,
 }: {
   token: FakeSigmaLaunch;
   onBack: () => void;
-  onFullTrade?: (token: FakeSigmaLaunch) => void;
-  /** True when this token is the one currently loaded in the right
-   *  panel — drives the "Trade" CTA's active-green highlight. */
-  isActiveTrade?: boolean;
 }) {
   const { pin } = usePinnedItems();
   const { overlay, setChartOverlay } = useOverlayItems();
@@ -282,30 +395,11 @@ function DexTokenDetail({
               value={tf}
               onChange={setTf}
             />
-            {/* Trade — points the right-column swap at this token. The
-                trailing arrow signals "this affects the panel to the
-                right"; once active it glows in the swap's own bright
-                green so the button + the panel read as one surface. */}
-            <button
-              type="button"
-              onClick={() => onFullTrade?.(token)}
-              aria-pressed={isActiveTrade}
-              className={cn(
-                "inline-flex items-center gap-1.5 h-8 pl-3 pr-2.5 rounded-full text-black text-[11px] font-extrabold uppercase tracking-wider transition",
-                isActiveTrade ? "" : "bg-green-500 hover:bg-green-400"
-              )}
-              style={
-                isActiveTrade
-                  ? {
-                      backgroundColor: ACTIVE_GREEN,
-                      boxShadow: `0 0 14px ${ACTIVE_GREEN}99`,
-                    }
-                  : undefined
-              }
-            >
-              Trade
-              <ArrowRight size={14} />
-            </button>
+            {/* No standalone "Trade" CTA here anymore — selecting a
+                cue card from the list above already retargets both
+                the modal's main chart AND the right-column swap, so
+                the button would be a duplicate gesture. The token
+                pill on the chart still shows which token is loaded. */}
           </div>
         </div>
 
@@ -392,7 +486,7 @@ function OverlayMenu({
         <div
           role="menu"
           aria-label="Overlay options"
-          className="absolute left-0 top-full mt-1 z-30 min-w-[170px] rounded-xl border border-ink-600 bg-black shadow-2xl py-1"
+          className="absolute left-0 top-full mt-1 z-30 min-w-[170px] rounded-xl border border-ink-600 bg-ink-800 shadow-2xl py-1"
         >
           <button
             type="button"

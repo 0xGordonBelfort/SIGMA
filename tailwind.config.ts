@@ -5,19 +5,35 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
-        // Minimalist B&W palette inspired by X
+        // ── Two-tone charcoal dark system (balanced mid-ground) ────────
+        // The app reads as a BALANCED dark theme — darker than the prior
+        // light pass, but well above the old near-black — by splitting two
+        // charcoals:
+        //   • BACKGROUND tone — #18181B (the page base / recessed wells AND
+        //     the left/mobile nav rail, so the nav blends seamlessly into
+        //     the page instead of standing out). Tokens: ink-950, ink-900,
+        //     ink-850 (nav rail).
+        //   • SURFACE tone — #242429, a step lighter for every floating
+        //     surface: cards, Q-cards, modals, drawers, popovers,
+        //     dropdowns, top bar, panels. Token: ink-800.
+        // Structural steps stay distinct (these are BORDERS / hover, not
+        // surface fills) and read cleanly on the mid-ground surface:
+        //   • ink-700 (#34343C) — hover / active surface + border on surface.
+        //   • ink-600 (#43434B) — brightest hairline border.
         ink: {
-          DEFAULT: "#000000",
+          DEFAULT: "#242429",
           50: "#FFFFFF",
           100: "#F7F9F9",
           200: "#EFF3F4",
           300: "#CFD9DE",
           400: "#8B98A5",
           500: "#536471",
-          600: "#2F3336",
-          700: "#16181C",
-          800: "#0A0A0A",
-          900: "#000000",
+          600: "#43434B", // brightest hairline border
+          700: "#34343C", // hover/active surface + border on surface
+          800: "#242429", // ★ SURFACE — cards / modals / top nav / panels / Q-cards
+          850: "#18181B", // ★ BACKGROUND — left/mobile nav rail (blends with page)
+          900: "#18181B", // ★ BACKGROUND — app background
+          950: "#18181B", // ★ BACKGROUND — recessed insets / wells
         },
       },
       borderRadius: {

@@ -262,7 +262,7 @@ export function SuperChatComposer({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-3xl border border-ink-500 bg-black overflow-hidden"
+        className="w-full max-w-md rounded-3xl border border-ink-500 bg-ink-800 overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between px-5 pt-4 pb-3">
@@ -584,7 +584,7 @@ function RecipientCard({
         (disabled
           ? "border-ink-800 opacity-50 cursor-not-allowed"
           : selected
-            ? `${borderSelected} bg-ink-900`
+            ? `${borderSelected} bg-ink-800`
             : "border-ink-700 hover:border-ink-500")
       }
     >

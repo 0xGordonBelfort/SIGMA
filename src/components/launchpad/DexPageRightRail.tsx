@@ -518,7 +518,7 @@ function SwapSection({ token }: { token: FakeSigmaLaunch }) {
             type="button"
             onClick={() => setSide(side === "buy" ? "sell" : "buy")}
             aria-label="Flip swap direction"
-            className="h-7 w-7 rounded-full inline-flex items-center justify-center bg-ink-900 border border-ink-700 text-ink-300 hover:text-white hover:border-white/30 transition -my-1 z-10"
+            className="h-7 w-7 rounded-full inline-flex items-center justify-center bg-ink-800 border border-ink-700 text-ink-300 hover:text-white hover:border-white/30 transition -my-1 z-10"
           >
             <ArrowDownUp size={12} />
           </button>
@@ -666,7 +666,7 @@ function SwapRow({
           className="w-full bg-transparent text-[18px] font-extrabold tabular-nums text-white focus:outline-none placeholder:text-ink-600"
         />
       </div>
-      <span className="inline-flex items-center gap-1.5 shrink-0 px-2 h-7 rounded-full bg-ink-900 border border-white/10 text-[11px] font-bold text-white">
+      <span className="inline-flex items-center gap-1.5 shrink-0 px-2 h-7 rounded-full bg-ink-800 border border-white/10 text-[11px] font-bold text-white">
         <span className="text-[13px] leading-none">{emoji}</span>
         {symbol}
       </span>

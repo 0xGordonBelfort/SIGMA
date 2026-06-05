@@ -111,7 +111,7 @@ export function ClipQuoteComposer({
       />
 
       <div
-        className="relative w-full max-w-md rounded-2xl border border-ink-700 bg-ink-950 shadow-2xl"
+        className="relative w-full max-w-md rounded-2xl border border-ink-700 bg-ink-800 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}

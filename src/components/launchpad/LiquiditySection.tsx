@@ -1,0 +1,1178 @@
+"use client";
+
+// LiquiditySection — the full-width "Liquidity Pools" view (Phase 1, mock
+// data). Opened by the water-droplet button in the DEX header; replaces the
+// board area while the left nav + terminal header stay put.
+//
+// Structure mirrors a Raydium-style pools page (summary stats, tabs/filters,
+// a clean table with Pool / Liquidity / 24h Volume / 24h Fees / APR /
+// Actions) but is fully re-skinned in Sigma's dark-ink + BLUE aesthetic
+// (this mode runs blue, not the terminal's green) with the same "alive"
+// hover language as the Q cards (lift + glow).
+//
+// Two tabs:
+//   • Explore Pools  — every graduated-token pool.
+//   • My Positions   — only pools the user has staked in, with personal stats.
+//
+// Add / Remove open a bottom-sheet drawer. Everything is preview-only for now.
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import type { ReactNode } from "react";
+import {
+  Activity,
+  ArrowDown,
+  ArrowLeft,
+  ArrowLeftRight,
+  ArrowUp,
+  BarChart3,
+  CircleDollarSign,
+  Coins,
+  Crosshair,
+  DollarSign,
+  Droplets,
+  Layers,
+  Layers3,
+  Minus,
+  Plus,
+  Search,
+  SlidersHorizontal,
+  Star,
+  TrendingUp,
+  Wallet,
+  X,
+} from "lucide-react";
+import { cn } from "@/lib/utils";
+import { SigmaCubeWatermark } from "./SigmaCubeWatermark";
+import {
+  formatFeeTier,
+  getLiquiditySummary,
+  getPositionsSummary,
+  getSigmaPools,
+  getSigmaPositions,
+  type SigmaPool,
+  type SigmaPosition,
+} from "./liquidityMock";
+import { useLiquidityWatchlist } from "./liquidityWatchlist";
+import { SwapPanel } from "./SwapPanel";
+
+/* ── Formatters ──────────────────────────────────────────────────── */
+
+function fmtUsd(n: number): string {
+  if (!Number.isFinite(n)) return "—";
+  return `$${Math.round(n).toLocaleString()}`;
+}
+function fmtUsdCompact(n: number): string {
+  if (!Number.isFinite(n)) return "—";
+  if (n >= 1e9) return `$${(n / 1e9).toFixed(2)}B`;
+  if (n >= 1e6) return `$${(n / 1e6).toFixed(2)}M`;
+  if (n >= 1e3) return `$${(n / 1e3).toFixed(1)}K`;
+  return `$${n.toFixed(0)}`;
+}
+function fmtPct(n: number): string {
+  return `${n.toFixed(2)}%`;
+}
+
+/* ── Tabs, chips & filters ───────────────────────────────────────── */
+
+// Main category tabs (Raydium-style): Swap + view/pool-type categories.
+type MainTab = "swap" | "all" | "positions" | "concentrated" | "standard";
+const MAIN_TABS: { key: MainTab; label: string; icon: ReactNode }[] = [
+  { key: "swap", label: "Swap", icon: <ArrowLeftRight size={13} /> },
+  { key: "all", label: "All", icon: <Droplets size={13} /> },
+  { key: "positions", label: "My Positions", icon: <Wallet size={13} /> },
+  { key: "concentrated", label: "Concentrated", icon: <Crosshair size={13} /> },
+  { key: "standard", label: "Standard", icon: <Layers size={13} /> },
+];
+
+// Secondary filter chips. Pair/asset chips FILTER the list; the two "Top …"
+// chips are quick SORT shortcuts.
+type ChipKey = "sol" | "usdc" | "lst" | "stable" | "apr" | "volume";
+const FILTER_CHIPS: { key: ChipKey; label: string }[] = [
+  { key: "sol", label: "SOL pairs" },
+  { key: "usdc", label: "USDC pairs" },
+  { key: "lst", label: "LSTs" },
+  { key: "stable", label: "Stables" },
+  { key: "apr", label: "Top APR" },
+  { key: "volume", label: "Top Volume" },
+];
+
+// Filter-menu controls.
+type TimeRange = "24h" | "7d" | "30d";
+type SortKey = "volume" | "liquidity" | "apr";
+type SortDir = "desc" | "asc";
+const TIME_RANGES: { key: TimeRange; label: string; mult: number }[] = [
+  { key: "24h", label: "24H", mult: 1 },
+  { key: "7d", label: "7D", mult: 7 },
+  { key: "30d", label: "30D", mult: 30 },
+];
+const SORT_OPTIONS: { key: SortKey; label: string }[] = [
+  { key: "volume", label: "Volume" },
+  { key: "liquidity", label: "Liquidity" },
+  { key: "apr", label: "Yield / APR" },
+];
+
+/* ── Section ─────────────────────────────────────────────────────── */
+
+export function LiquiditySection({
+  onClose,
+  initialTab = "all",
+}: {
+  onClose: () => void;
+  /** Tab to open on mount — the Swap top-nav tab opens straight to "swap";
+   *  the bottom-bar Liquidity P&L drawer opens to "positions". */
+  initialTab?: "all" | "positions" | "swap";
+}) {
+  // Main category tab (All / My Positions / Concentrated / Standard).
+  const [tab, setTab] = useState<MainTab>(initialTab);
+  // Secondary filter chip — one active at a time (null = none).
+  const [chip, setChip] = useState<ChipKey | null>(null);
+  const [query, setQuery] = useState("");
+  // Filter-menu controls.
+  const [timeRange, setTimeRange] = useState<TimeRange>("24h");
+  const [showFarms, setShowFarms] = useState(false);
+  const [sortKey, setSortKey] = useState<SortKey>("volume");
+  const [sortDir, setSortDir] = useState<SortDir>("desc");
+  const [action, setAction] = useState<{
+    mode: "add" | "remove";
+    pool: SigmaPool;
+  } | null>(null);
+
+  const showPositions = tab === "positions";
+  const showSwap = tab === "swap";
+  const range = TIME_RANGES.find((r) => r.key === timeRange) ?? TIME_RANGES[0];
+
+  const pools = useMemo(() => getSigmaPools(), []);
+  const positions = useMemo(() => getSigmaPositions(), []);
+  const summary = useMemo(() => getLiquiditySummary(pools), [pools]);
+  const posSummary = useMemo(() => getPositionsSummary(positions), [positions]);
+  const maxApr = useMemo(() => Math.max(1, ...pools.map((p) => p.apr)), [pools]);
+
+  const q = query.trim().toLowerCase();
+
+  const visiblePools = useMemo(() => {
+    let list = [...pools];
+    // Main tab → pool-type category.
+    if (tab === "concentrated") list = list.filter((p) => p.poolType === "CONCENTRATED");
+    else if (tab === "standard") list = list.filter((p) => p.poolType === "STANDARD");
+    // Chip → pair / asset-class filter.
+    if (chip === "sol") list = list.filter((p) => p.quote === "SOL");
+    else if (chip === "usdc") list = list.filter((p) => p.quote === "USDC");
+    else if (chip === "lst") list = list.filter((p) => p.assetClass === "lst");
+    else if (chip === "stable") list = list.filter((p) => p.assetClass === "stable");
+    // Search.
+    if (q)
+      list = list.filter(
+        (p) =>
+          p.ticker.toLowerCase().includes(q) || p.name.toLowerCase().includes(q)
+      );
+    // Sort: the "Top …" chips are quick-sort overrides; else the filter menu.
+    const effKey: SortKey = chip === "apr" ? "apr" : chip === "volume" ? "volume" : sortKey;
+    const effDir: SortDir = chip === "apr" || chip === "volume" ? "desc" : sortDir;
+    const val = (p: SigmaPool) =>
+      effKey === "volume" ? p.volume24hUsd : effKey === "liquidity" ? p.tvlUsd : p.apr;
+    return [...list].sort((a, b) =>
+      effDir === "desc" ? val(b) - val(a) : val(a) - val(b)
+    );
+  }, [pools, tab, chip, q, sortKey, sortDir]);
+
+  const visiblePositions = useMemo(() => {
+    if (!q) return positions;
+    return positions.filter(
+      (p) =>
+        p.pool.ticker.toLowerCase().includes(q) ||
+        p.pool.name.toLowerCase().includes(q)
+    );
+  }, [positions, q]);
+
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      {/* ── Mode header — branding matches the SIGMA TERMINAL header
+          (same container padding, cube scale, gap + wordmark tracking),
+          so the blue cube + "LIQUIDITY POOLS" sits in the exact spot the
+          SIGMA TΣRMINAL logo occupies on the board. Stat cards + back
+          button on the right. ───────────────────────────────────── */}
+      <div className="-mx-4 shrink-0 bg-ink-900 px-4 pt-2 pb-2">
+        <div className="flex items-center">
+          {/* Branding — flush left, identical layout to SIGMA TERMINAL. */}
+          <div className="flex shrink-0 items-center gap-2.5">
+            <SigmaCubeWatermark
+              scale={0.85}
+              color="#38bdf8"
+              glowRgb="56, 189, 248"
+              className="shrink-0"
+            />
+            <div className="leading-none">
+              <span className="block text-[22px] font-black leading-[1.05] tracking-[0.22em] text-sky-200">
+                LIQUIDITY
+              </span>
+              <span className="block text-[22px] font-black leading-[1.05] tracking-[0.22em] text-sky-300">
+                POOLS
+              </span>
+            </div>
+          </div>
+
+          {/* Right: prominent stat cards + back button. */}
+          <div className="ml-auto flex shrink-0 items-center gap-3">
+            <BigStat label="TVL" value={fmtUsd(summary.tvlUsd)} />
+            <BigStat
+              label={`${range.label} Volume`}
+              value={fmtUsd(summary.volume24hUsd * range.mult)}
+            />
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Back to board"
+              title="Back to DEX"
+              className="ml-1 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/[0.06] text-ink-300 transition hover:bg-white/10 hover:text-white"
+            >
+              <ArrowLeft size={18} />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* ── ONE clean tab bar + search (same eyeline) + filter menu.
+          The extra pair/sort filters live inside the FilterMenu so the bar
+          stays uncluttered. ─────────────────────────────────────── */}
+      <div className="flex shrink-0 items-center gap-5 px-1 pb-6 pt-5">
+        <div
+          role="tablist"
+          aria-label="Liquidity categories"
+          className="inline-flex flex-wrap gap-1 rounded-xl border border-ink-700 bg-ink-800 p-1"
+        >
+          {MAIN_TABS.map((t) => (
+            <ModeTab
+              key={t.key}
+              label={t.label}
+              icon={t.icon}
+              active={tab === t.key}
+              onClick={() => setTab(t.key)}
+            />
+          ))}
+        </div>
+        {/* Search + filters are pool-list controls — hidden on the Swap tab. */}
+        {!showSwap && (
+          <>
+            <div className="flex h-10 w-[300px] shrink-0 items-center gap-2 rounded-lg border border-ink-700 bg-ink-800 px-3 transition-colors focus-within:border-sky-400/55">
+              <Search size={14} className="shrink-0 text-ink-500" />
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search pools…"
+                aria-label="Search pools"
+                className="min-w-0 flex-1 bg-transparent text-[13px] text-white placeholder:text-ink-500 focus:outline-none"
+              />
+            </div>
+            <FilterMenu
+              chip={chip}
+              onChip={(k) => setChip((cur) => (cur === k ? null : k))}
+              timeRange={timeRange}
+              onTimeRange={setTimeRange}
+              showFarms={showFarms}
+              onToggleFarms={() => setShowFarms((v) => !v)}
+              sortKey={sortKey}
+              sortDir={sortDir}
+              onSort={(k) => {
+                if (k === sortKey) setSortDir((d) => (d === "desc" ? "asc" : "desc"));
+                else {
+                  setSortKey(k);
+                  setSortDir("desc");
+                }
+              }}
+            />
+          </>
+        )}
+      </div>
+
+      {/* ── Personal summary (My Positions only) ────────────────── */}
+      {showPositions && positions.length > 0 && (
+        <div className="mb-3 grid grid-cols-3 gap-2 px-1">
+          <MiniStat label="My Liquidity" value={fmtUsd(posSummary.valueUsd)} />
+          <MiniStat
+            label="Fees Earned"
+            value={fmtUsd(posSummary.feesEarnedUsd)}
+            tone="green"
+          />
+          <MiniStat label="Avg APR" value={fmtPct(posSummary.weightedApr)} tone="green" />
+        </div>
+      )}
+
+      {/* ── Content: Swap interface · My Positions · Pools table ── */}
+      <div className="min-h-0 flex-1 overflow-y-auto px-1 pb-2">
+        {showSwap ? (
+          <SwapPanel />
+        ) : showPositions ? (
+          <PositionsTable
+            positions={visiblePositions}
+            maxApr={maxApr}
+            onAdd={(pool) => setAction({ mode: "add", pool })}
+            onRemove={(pool) => setAction({ mode: "remove", pool })}
+            onExplore={() => setTab("all")}
+          />
+        ) : (
+          <PoolsTable
+            pools={visiblePools}
+            maxApr={maxApr}
+            rangeLabel={range.label}
+            volMult={range.mult}
+            onAdd={(pool) => setAction({ mode: "add", pool })}
+          />
+        )}
+      </div>
+
+      {action && (
+        <LiquidityActionDrawer
+          mode={action.mode}
+          pool={action.pool}
+          onClose={() => setAction(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+/* ── Building blocks ─────────────────────────────────────────────── */
+
+function BigStat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex h-[78px] flex-col justify-center gap-1 rounded-xl border border-sky-400/20 bg-sky-500/[0.06] px-5 py-2.5 shadow-[0_0_0_1px_rgba(56,189,248,0.05),0_10px_30px_-18px_rgba(56,189,248,0.5)] transition-colors hover:border-sky-400/40">
+      <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-sky-300/80">
+        <TrendingUp size={12} className="text-sky-300" />
+        {label}
+      </div>
+      <div className="text-[26px] font-black leading-none tabular-nums text-white">
+        {value}
+      </div>
+    </div>
+  );
+}
+
+function MiniStat({
+  label,
+  value,
+  tone,
+}: {
+  label: string;
+  value: string;
+  tone?: "green";
+}) {
+  return (
+    <div className="rounded-xl border border-white/[0.06] bg-ink-800 px-3 py-2">
+      <div className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
+        {label}
+      </div>
+      <div
+        className={cn(
+          "mt-0.5 text-[15px] font-extrabold tabular-nums",
+          tone === "green" ? "text-sky-300" : "text-white"
+        )}
+      >
+        {value}
+      </div>
+    </div>
+  );
+}
+
+// Mode tab — identical style to the Terminal's DEX tabs (TabButton), blue
+// tone, so Explore Pools / My Positions read as first-class section tabs.
+function ModeTab({
+  label,
+  icon,
+  active,
+  onClick,
+}: {
+  label: string;
+  icon: React.ReactNode;
+  active: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={active}
+      onClick={onClick}
+      className={cn(
+        "px-3 h-8 rounded-lg text-[11px] uppercase font-extrabold tracking-wider inline-flex items-center gap-1.5 border transition-all duration-150 ease-out active:scale-[0.96]",
+        active
+          ? "bg-blue-500 text-white border-blue-400/60 -translate-y-px"
+          : "border-transparent text-ink-300 hover:-translate-y-px hover:bg-blue-500/15 hover:text-white hover:border-blue-400/50 hover:shadow-[0_8px_22px_-12px_rgba(59,130,246,0.8)]"
+      )}
+      style={active ? { boxShadow: "0 10px 28px -12px rgba(59,130,246,0.7)" } : undefined}
+    >
+      {icon}
+      {label}
+    </button>
+  );
+}
+
+/** Secondary filter pill — rounded chip, Sigma-blue when active. */
+function FilterChip({
+  label,
+  active,
+  onClick,
+}: {
+  label: string;
+  active: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={active}
+      className={cn(
+        "rounded-full border px-3 py-1.5 text-[11px] font-bold transition-all duration-150 ease-out active:scale-[0.97]",
+        active
+          ? "border-sky-400/60 bg-sky-500/15 text-sky-200"
+          : "border-ink-700 bg-ink-800 text-ink-300 hover:border-sky-400/40 hover:text-white"
+      )}
+    >
+      {label}
+    </button>
+  );
+}
+
+/** Filter menu (the sliders icon) — time range, Show Farms toggle, and
+ *  sort-by controls with a per-key Desc/Asc direction. */
+function FilterMenu({
+  chip,
+  onChip,
+  timeRange,
+  onTimeRange,
+  showFarms,
+  onToggleFarms,
+  sortKey,
+  sortDir,
+  onSort,
+}: {
+  chip: ChipKey | null;
+  onChip: (k: ChipKey) => void;
+  timeRange: TimeRange;
+  onTimeRange: (t: TimeRange) => void;
+  showFarms: boolean;
+  onToggleFarms: () => void;
+  sortKey: SortKey;
+  sortDir: SortDir;
+  onSort: (k: SortKey) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onPointer = (e: PointerEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointer);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  return (
+    <div ref={ref} className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label="Filters"
+        title="Filters"
+        className={cn(
+          "inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border transition-colors",
+          open
+            ? "border-sky-400/55 bg-sky-500/15 text-sky-300"
+            : "border-ink-700 bg-ink-800 text-ink-300 hover:border-sky-400/45 hover:text-white"
+        )}
+      >
+        <SlidersHorizontal size={16} />
+        {chip && (
+          <span
+            aria-hidden
+            className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-sky-400 ring-2 ring-ink-800"
+          />
+        )}
+      </button>
+      {open && (
+        <div
+          role="menu"
+          className="absolute right-0 top-full z-30 mt-2 w-64 rounded-xl border border-ink-700 bg-ink-800 p-3 shadow-[0_20px_50px_-16px_rgba(0,0,0,0.85)]"
+        >
+          {/* Filter by — the pair / asset / quick-sort chips */}
+          <div className="mb-3">
+            <div className="mb-1.5 flex items-center justify-between">
+              <span className="text-[9.5px] font-bold uppercase tracking-wider text-ink-500">
+                Filter by
+              </span>
+              {chip && (
+                <button
+                  type="button"
+                  onClick={() => onChip(chip)}
+                  className="text-[10px] font-bold text-ink-400 transition hover:text-white"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {FILTER_CHIPS.map((c) => (
+                <FilterChip
+                  key={c.key}
+                  label={c.label}
+                  active={chip === c.key}
+                  onClick={() => onChip(c.key)}
+                />
+              ))}
+            </div>
+          </div>
+
+          {/* Time range */}
+          <div className="mb-3">
+            <div className="mb-1.5 text-[9.5px] font-bold uppercase tracking-wider text-ink-500">
+              Time range
+            </div>
+            <div className="inline-flex w-full rounded-lg border border-ink-700 bg-ink-900 p-0.5">
+              {TIME_RANGES.map((r) => (
+                <button
+                  key={r.key}
+                  type="button"
+                  onClick={() => onTimeRange(r.key)}
+                  className={cn(
+                    "flex-1 rounded-md px-2 py-1.5 text-[11px] font-bold transition",
+                    timeRange === r.key
+                      ? "bg-blue-500 text-white"
+                      : "text-ink-300 hover:text-white"
+                  )}
+                >
+                  {r.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Show Farms */}
+          <button
+            type="button"
+            onClick={onToggleFarms}
+            role="switch"
+            aria-checked={showFarms}
+            className="mb-3 flex w-full items-center justify-between gap-2 rounded-lg border border-ink-700 bg-ink-900 px-3 py-2 transition hover:border-sky-400/30"
+          >
+            <span className="text-[12px] font-bold text-white">Show Farms</span>
+            <span
+              className={cn(
+                "relative h-5 w-9 rounded-full transition-colors",
+                showFarms ? "bg-sky-500" : "bg-ink-600"
+              )}
+            >
+              <span
+                className={cn(
+                  "absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all",
+                  showFarms ? "left-[18px]" : "left-0.5"
+                )}
+              />
+            </span>
+          </button>
+
+          {/* Sort by */}
+          <div>
+            <div className="mb-1.5 text-[9.5px] font-bold uppercase tracking-wider text-ink-500">
+              Sort by
+            </div>
+            <div className="space-y-1">
+              {SORT_OPTIONS.map((o) => {
+                const active = sortKey === o.key;
+                return (
+                  <button
+                    key={o.key}
+                    type="button"
+                    onClick={() => onSort(o.key)}
+                    className={cn(
+                      "flex w-full items-center justify-between gap-2 rounded-lg border px-3 py-2 text-[12px] font-bold transition",
+                      active
+                        ? "border-sky-400/45 bg-sky-500/10 text-sky-200"
+                        : "border-ink-700 bg-ink-900 text-ink-200 hover:border-sky-400/30 hover:text-white"
+                    )}
+                  >
+                    <span>{o.label}</span>
+                    <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide text-ink-400">
+                      {active ? (
+                        <>
+                          {sortDir === "desc" ? "Desc" : "Asc"}
+                          {sortDir === "desc" ? (
+                            <ArrowDown size={12} className="text-sky-300" />
+                          ) : (
+                            <ArrowUp size={12} className="text-sky-300" />
+                          )}
+                        </>
+                      ) : (
+                        <ArrowDown size={12} className="text-ink-600" />
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PairAvatars({ pool, size = 8 }: { pool: SigmaPool; size?: 8 | 9 }) {
+  // 20% larger than the prior 32px / 36px footprints (no overlaid badge now —
+  // the fee/quote chip lives under the pool name in PoolCell instead).
+  // Identical footprint for every avatar — emoji and graphic alike. Emoji
+  // glyphs are sized to fill the same box so no avatar looks smaller.
+  const dim =
+    size === 9
+      ? "h-[43px] w-[43px] text-[26px]"
+      : "h-[38px] w-[38px] text-[23px]";
+  return (
+    <span
+      className={cn(
+        "flex shrink-0 items-center justify-center overflow-hidden rounded-lg bg-ink-900 ring-1 ring-inset ring-white/10 leading-none",
+        dim
+      )}
+    >
+      {pool.imageUrl ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={pool.imageUrl}
+          alt=""
+          aria-hidden
+          className="h-full w-full object-cover"
+        />
+      ) : (
+        <span aria-hidden className="leading-none">
+          {pool.emoji}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** Quote-token symbol shown to the right of the fee chip. SOL → the Solana
+ *  ◎ mark; USDC → the USDC $ mark. */
+function QuoteSymbol({ quote }: { quote: SigmaPool["quote"] }) {
+  return (
+    <span
+      className="inline-flex items-center gap-1 rounded-md border border-sky-400/40 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-bold leading-none text-sky-300"
+      title={quote}
+    >
+      {quote === "USDC" ? (
+        <DollarSign size={11} strokeWidth={2.75} />
+      ) : (
+        <span aria-hidden className="text-[11px] font-black">
+          ◎
+        </span>
+      )}
+      {quote}
+    </span>
+  );
+}
+
+/** Blue teardrop + fee-tier chip — 0.04% / 0.25% / 1% per pool. */
+function PoolFeeBadge({ pool }: { pool: SigmaPool }) {
+  return (
+    <span
+      className="inline-flex items-center gap-1 rounded-md border border-sky-400/40 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-bold leading-none text-sky-300"
+      title={`${formatFeeTier(pool.feeBps)} fee tier`}
+    >
+      <Droplets size={11} strokeWidth={2.5} />
+      {formatFeeTier(pool.feeBps)}
+    </span>
+  );
+}
+
+/** Pool-engine pill — Standard (full-range) vs Concentrated (CLMM). Keeps the
+ *  pool type legible at a glance, the way Raydium distinguishes its pools. */
+function PoolTypeBadge({ pool }: { pool: SigmaPool }) {
+  const concentrated = pool.poolType === "CONCENTRATED";
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-bold leading-none",
+        concentrated
+          ? "border-blue-400/50 bg-blue-500/15 text-blue-200"
+          : "border-ink-600 bg-ink-700/60 text-ink-300"
+      )}
+      title={
+        concentrated
+          ? "Concentrated liquidity (CLMM) — liquidity focused in a price range"
+          : "Standard pool — full-range constant-product liquidity"
+      }
+    >
+      {concentrated ? <Layers3 size={11} strokeWidth={2.5} /> : <Layers size={11} strokeWidth={2.5} />}
+      {concentrated ? "CLMM" : "Standard"}
+    </span>
+  );
+}
+
+/** Concentrated-position status: green "In range" (earning) or amber
+ *  "Out of range" (paused until price returns). The one CLMM concept we
+ *  surface to retail. */
+function RangeStatusPill({ inRange }: { inRange: boolean }) {
+  return (
+    <span
+      className={cn(
+        "mt-1 inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide leading-none",
+        inRange
+          ? "bg-emerald-500/15 text-emerald-300"
+          : "bg-amber-500/15 text-amber-300"
+      )}
+      title={
+        inRange
+          ? "In range — this position is actively earning fees"
+          : "Out of range — paused until the price returns to your range"
+      }
+    >
+      <span
+        className={cn(
+          "h-1.5 w-1.5 rounded-full",
+          inRange ? "bg-emerald-400" : "bg-amber-400"
+        )}
+        aria-hidden
+      />
+      {inRange ? "In range" : "Out of range"}
+    </span>
+  );
+}
+
+function PoolCell({ pool }: { pool: SigmaPool }) {
+  return (
+    <div className="flex min-w-0 items-center gap-2.5">
+      <PairAvatars pool={pool} />
+      <div className="min-w-0">
+        <div className="truncate text-[13.5px] font-extrabold text-white">
+          {pool.ticker}-{pool.quote}
+        </div>
+        <div className="mt-1 flex flex-wrap items-center gap-1">
+          <PoolFeeBadge pool={pool} />
+          <QuoteSymbol quote={pool.quote} />
+          <PoolTypeBadge pool={pool} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function AprCell({ apr, maxApr }: { apr: number; maxApr: number }) {
+  const w = Math.max(6, Math.min(100, (apr / maxApr) * 100));
+  return (
+    <div>
+      <div className="text-[14px] font-extrabold tabular-nums text-sky-300">
+        {fmtPct(apr)}
+      </div>
+      <div className="mt-1 h-1 w-full max-w-[120px] overflow-hidden rounded-full bg-ink-700">
+        <div
+          className="h-full rounded-full"
+          style={{
+            width: `${w}%`,
+            background: "linear-gradient(90deg, #38bdf8, #7dd3fc)",
+          }}
+        />
+      </div>
+    </div>
+  );
+}
+
+function IconTile({
+  icon,
+  label,
+  onClick,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  onClick?: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={label}
+      title={label}
+      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-ink-700 bg-ink-800 text-ink-300 transition hover:border-sky-400/45 hover:bg-ink-700 hover:text-white"
+    >
+      {icon}
+    </button>
+  );
+}
+
+/** Star toggle that adds/removes a pool from the user's Liquidity watchlist
+ *  (surfaced in the bottom-bar Watchlist drawer → "Liquidity Pools" tab). */
+function StarToggle({ poolId }: { poolId: string }) {
+  const { isStarred, toggle } = useLiquidityWatchlist();
+  const on = isStarred(poolId);
+  return (
+    <button
+      type="button"
+      onClick={() => toggle(poolId)}
+      aria-pressed={on}
+      aria-label={on ? "Remove from watchlist" : "Add to watchlist"}
+      title={on ? "In your Liquidity watchlist" : "Star this pool"}
+      className={cn(
+        "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition",
+        on
+          ? "border-sky-400/55 bg-sky-500/15 text-sky-300"
+          : "border-ink-700 bg-ink-800 text-ink-400 hover:border-sky-400/45 hover:text-sky-300"
+      )}
+    >
+      <Star size={13} fill={on ? "currentColor" : "none"} />
+    </button>
+  );
+}
+
+function GreenButton({
+  children,
+  onClick,
+}: {
+  children: React.ReactNode;
+  onClick?: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="inline-flex h-7 items-center gap-1 rounded-lg bg-blue-500 px-3 text-[12px] font-bold text-white transition hover:bg-blue-400 active:scale-95"
+    >
+      {children}
+    </button>
+  );
+}
+
+function RowShell({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="group/row rounded-xl border border-white/[0.06] bg-ink-800 px-3 py-2.5 transition-all duration-200 ease-out hover:-translate-y-0.5 hover:border-white/15 hover:bg-ink-700/70 hover:shadow-[0_14px_30px_-16px_rgba(0,0,0,0.75),0_0_0_1px_rgba(56,189,248,0.10)]">
+      {children}
+    </div>
+  );
+}
+
+/* ── Explore Pools table ─────────────────────────────────────────── */
+
+const EXPLORE_GRID =
+  "grid grid-cols-[minmax(150px,1.5fr)_1fr_1fr_0.8fr_1.1fr_auto] items-center gap-3";
+
+function PoolsTable({
+  pools,
+  maxApr,
+  rangeLabel,
+  volMult,
+  onAdd,
+}: {
+  pools: SigmaPool[];
+  maxApr: number;
+  /** "24h" / "7d" / "30d" — drives the volume + fees column headers. */
+  rangeLabel: string;
+  /** Multiplier applied to the 24h volume/fees figures for the chosen range. */
+  volMult: number;
+  onAdd: (pool: SigmaPool) => void;
+}) {
+  return (
+    <div className="space-y-1.5">
+      <div
+        className={cn(
+          EXPLORE_GRID,
+          "px-3 pb-1 text-[9.5px] font-bold uppercase tracking-wider text-ink-500"
+        )}
+      >
+        <span>Pool</span>
+        <span className="text-right">Liquidity</span>
+        <span className="text-right">{rangeLabel} Volume</span>
+        <span className="text-right">{rangeLabel} Fees</span>
+        <span>APR</span>
+        <span className="text-right">Actions</span>
+      </div>
+      {pools.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-white/10 py-10 text-center text-[12px] text-ink-500">
+          No pools match your filters.
+        </div>
+      ) : (
+        pools.map((p) => (
+          <RowShell key={p.id}>
+            <div className={EXPLORE_GRID}>
+              <PoolCell pool={p} />
+              <span className="text-right text-[13px] font-bold tabular-nums text-white">
+                {fmtUsd(p.tvlUsd)}
+              </span>
+              <span className="text-right text-[13px] font-bold tabular-nums text-ink-100">
+                {fmtUsd(p.volume24hUsd * volMult)}
+              </span>
+              <span className="text-right text-[13px] font-bold tabular-nums text-ink-100">
+                {fmtUsd(p.fees24hUsd * volMult)}
+              </span>
+              <AprCell apr={p.apr} maxApr={maxApr} />
+              <div className="flex items-center justify-end gap-1.5">
+                <StarToggle poolId={p.id} />
+                <IconTile icon={<Activity size={13} />} label="Chart" />
+                <IconTile icon={<ArrowLeftRight size={13} />} label="Trade" />
+                <GreenButton onClick={() => onAdd(p)}>
+                  <Plus size={13} /> Add
+                </GreenButton>
+              </div>
+            </div>
+          </RowShell>
+        ))
+      )}
+    </div>
+  );
+}
+
+/* ── My Positions table ──────────────────────────────────────────── */
+
+const POSITIONS_GRID =
+  "grid grid-cols-[minmax(150px,1.4fr)_1fr_1fr_0.9fr_0.8fr_auto] items-center gap-3";
+
+function PositionsTable({
+  positions,
+  maxApr,
+  onAdd,
+  onRemove,
+  onExplore,
+}: {
+  positions: SigmaPosition[];
+  maxApr: number;
+  onAdd: (pool: SigmaPool) => void;
+  onRemove: (pool: SigmaPool) => void;
+  onExplore: () => void;
+}) {
+  if (positions.length === 0) {
+    return (
+      <div className="rounded-2xl border border-dashed border-white/10 py-14 text-center">
+        <div className="text-[13px] font-bold text-white">No liquidity positions yet</div>
+        <div className="mt-1 text-[12px] text-ink-400">
+          Provide liquidity to a pool to start earning a share of trading fees.
+        </div>
+        <button
+          type="button"
+          onClick={onExplore}
+          className="mt-4 inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-500 px-4 text-[12.5px] font-bold text-white transition hover:bg-blue-400"
+        >
+          <Droplets size={14} /> Browse Pools
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="space-y-1.5">
+      <div
+        className={cn(
+          POSITIONS_GRID,
+          "px-3 pb-1 text-[9.5px] font-bold uppercase tracking-wider text-ink-500"
+        )}
+      >
+        <span>Pool</span>
+        <span className="text-right">My Liquidity</span>
+        <span className="text-right">Fees Earned</span>
+        <span className="text-right">P&amp;L</span>
+        <span>APR</span>
+        <span className="text-right">Actions</span>
+      </div>
+      {positions.map((pos) => {
+        const up = pos.pnlUsd >= 0;
+        return (
+          <RowShell key={pos.pool.id}>
+            <div className={POSITIONS_GRID}>
+              <PoolCell pool={pos.pool} />
+              <div className="flex flex-col items-end">
+                <div className="text-[13px] font-bold tabular-nums text-white">
+                  {fmtUsd(pos.myValueUsd)}
+                </div>
+                <div className="text-[10px] text-ink-500">
+                  {pos.sharePct.toFixed(2)}% share
+                </div>
+                {pos.pool.poolType === "CONCENTRATED" && (
+                  <RangeStatusPill inRange={pos.inRange ?? false} />
+                )}
+              </div>
+              <span className="text-right text-[13px] font-bold tabular-nums text-sky-300">
+                {fmtUsd(pos.feesEarnedUsd)}
+              </span>
+              <span
+                className={cn(
+                  "text-right text-[13px] font-bold tabular-nums",
+                  up ? "text-sky-400" : "text-rose-400"
+                )}
+              >
+                {up ? "+" : "−"}
+                {fmtUsd(Math.abs(pos.pnlUsd)).slice(1)}
+              </span>
+              <AprCell apr={pos.apr} maxApr={maxApr} />
+              <div className="flex items-center justify-end gap-1.5">
+                <IconTile
+                  icon={<Minus size={13} />}
+                  label="Remove liquidity"
+                  onClick={() => onRemove(pos.pool)}
+                />
+                <GreenButton onClick={() => onAdd(pos.pool)}>
+                  <Plus size={13} /> Add
+                </GreenButton>
+              </div>
+            </div>
+          </RowShell>
+        );
+      })}
+    </div>
+  );
+}
+
+/* ── Add / Remove drawer (bottom sheet, preview-only) ────────────── */
+
+function LiquidityActionDrawer({
+  mode,
+  pool,
+  onClose,
+}: {
+  mode: "add" | "remove";
+  pool: SigmaPool;
+  onClose: () => void;
+}) {
+  const [amount, setAmount] = useState(mode === "add" ? "" : "50");
+  const [done, setDone] = useState(false);
+  const isAdd = mode === "add";
+
+  return createPortal(
+    <div className="fixed inset-0 left-0 z-[200] lg:left-72">
+      {/* backdrop */}
+      <div
+        onClick={onClose}
+        className="absolute inset-0 bg-black/45 backdrop-blur-sm"
+      />
+      {/* sheet */}
+      <div className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[80vh] w-full max-w-[460px] flex-col rounded-t-2xl border border-b-0 border-white/10 bg-ink-900/95 p-4 shadow-[0_-24px_70px_-20px_rgba(0,0,0,0.95)] backdrop-blur-xl">
+        <div className="mx-auto mb-3 h-1 w-9 shrink-0 rounded-full bg-white/15" />
+        <div className="mb-3 flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <PairAvatars pool={pool} size={9} />
+            <div>
+              <div className="text-[15px] font-extrabold text-white">
+                {isAdd ? "Add" : "Remove"} Liquidity
+              </div>
+              <div className="text-[11px] text-ink-400">
+                {pool.ticker}-{pool.quote} · {formatFeeTier(pool.feeBps)} ·{" "}
+                {pool.poolType === "CONCENTRATED" ? "Concentrated" : "Standard"}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-white/[0.06] text-ink-300 transition hover:bg-white/10 hover:text-white"
+          >
+            <X size={16} />
+          </button>
+        </div>
+
+        {isAdd ? (
+          <>
+            <label className="mb-1.5 text-[10px] font-bold uppercase tracking-wide text-ink-500">
+              Deposit amount ({pool.quote})
+            </label>
+            <div className="flex items-center gap-2 rounded-xl border border-ink-700 bg-ink-800 px-3 py-2.5 focus-within:border-sky-400/55">
+              <input
+                inputMode="decimal"
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                placeholder="0.0"
+                className="min-w-0 flex-1 bg-transparent text-[18px] font-extrabold tabular-nums text-white placeholder:text-ink-600 focus:outline-none"
+              />
+              <span className="text-[13px] font-bold text-ink-300">{pool.quote}</span>
+            </div>
+            <PreviewRow label="Pool share" value="~0.04%" />
+            <PreviewRow label="Est. APR" value={fmtPct(pool.apr)} tone="green" />
+          </>
+        ) : (
+          <>
+            <label className="mb-1.5 text-[10px] font-bold uppercase tracking-wide text-ink-500">
+              Amount to remove ({amount}%)
+            </label>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              value={Number(amount) || 0}
+              onChange={(e) => setAmount(e.target.value)}
+              className="w-full accent-sky-500"
+            />
+            <div className="mt-2 flex gap-1.5">
+              {["25", "50", "75", "100"].map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => setAmount(p)}
+                  className={cn(
+                    "flex-1 rounded-md py-1 text-[11px] font-bold transition",
+                    amount === p
+                      ? "bg-blue-500 text-white"
+                      : "bg-white/[0.06] text-ink-200 hover:bg-white/[0.12]"
+                  )}
+                >
+                  {p === "100" ? "Max" : `${p}%`}
+                </button>
+              ))}
+            </div>
+            <PreviewRow label="You receive" value={`~ ${pool.ticker} + ${pool.quote}`} />
+            <PreviewRow label="Incl. fees earned" value="yes" tone="green" />
+          </>
+        )}
+
+        <button
+          type="button"
+          onClick={() => setDone(true)}
+          className={cn(
+            "mt-4 flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-[13px] font-extrabold transition active:scale-[0.99]",
+            done
+              ? "bg-blue-500/15 text-sky-300 ring-1 ring-inset ring-sky-400/40"
+              : "bg-blue-500 text-white hover:bg-blue-400"
+          )}
+        >
+          {done
+            ? isAdd
+              ? "Liquidity added (preview)"
+              : "Liquidity removed (preview)"
+            : isAdd
+              ? "Add Liquidity"
+              : "Remove Liquidity"}
+        </button>
+        <p className="mt-2 text-center text-[10px] text-ink-500">
+          Preview only — on-chain liquidity actions land in Phase 2.
+        </p>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+function PreviewRow({
+  label,
+  value,
+  tone,
+}: {
+  label: string;
+  value: string;
+  tone?: "green";
+}) {
+  return (
+    <div className="mt-2 flex items-center justify-between text-[12px]">
+      <span className="text-ink-400">{label}</span>
+      <span
+        className={cn(
+          "font-bold tabular-nums",
+          tone === "green" ? "text-sky-300" : "text-white"
+        )}
+      >
+        {value}
+      </span>
+    </div>
+  );
+}

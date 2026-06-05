@@ -132,7 +132,10 @@ export function MarketChatNewsPanel({ market }: MarketChatNewsPanelProps) {
                 aria-selected={selected}
                 onClick={() => setMode(m)}
                 className={cn(
-                  "px-3 py-1 rounded-md text-[10px] uppercase font-extrabold tracking-wider transition",
+                  // Fixed equal width + centered label so the active
+                  // tab never changes the tablist geometry — switching
+                  // "Live chat" ↔ "News" must not nudge the panel width.
+                  "w-[84px] py-1 inline-flex items-center justify-center rounded-md text-[10px] uppercase font-extrabold tracking-wider transition",
                   selected
                     ? "bg-white text-black"
                     : "text-ink-300 hover:text-white"

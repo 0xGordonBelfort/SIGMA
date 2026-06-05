@@ -84,7 +84,7 @@ export function MaxFeed() {
           lg:h-[calc(100dvh-100px)] lg:min-h-[500px]
           overflow-y-auto overscroll-contain
           snap-y snap-mandatory
-          bg-black
+          bg-ink-900
           lg:rounded-2xl
         "
         style={{

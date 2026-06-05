@@ -1,9 +1,11 @@
 // List + send DM messages in a conversation
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { supabaseAdmin } from "@/lib/supabase/server";
+import { DMAttachmentSchema, parseDMAttachment } from "@/lib/dmAttachment";
 
 async function assertParticipant(conversationId: string, userId: string) {
   const p = await prisma.conversationParticipant.findUnique({
@@ -50,13 +52,22 @@ export async function GET(
     messages: messages.reverse().map((m) => ({
       id: m.id,
       body: m.body,
+      attachment: parseDMAttachment(m.attachment),
       createdAt: m.createdAt.toISOString(),
       sender: m.sender,
     })),
   });
 }
 
-const PostSchema = z.object({ body: z.string().min(1).max(2000) });
+const PostSchema = z
+  .object({
+    body: z.string().max(2000).optional(),
+    attachment: DMAttachmentSchema.optional(),
+  })
+  // A message must carry text and/or an attachment.
+  .refine((d) => (d.body?.trim().length ?? 0) > 0 || !!d.attachment, {
+    message: "Empty message",
+  });
 
 export async function POST(
   req: Request,
@@ -73,11 +84,18 @@ export async function POST(
   const allowed = await assertParticipant(id, user.id);
   if (!allowed) return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
 
-  const { body } = PostSchema.parse(await req.json());
+  const parsed = PostSchema.parse(await req.json());
+  const body = parsed.body?.trim() ?? "";
+  const attachment = parsed.attachment ?? null;
 
   const [message] = await prisma.$transaction([
     prisma.directMessage.create({
-      data: { conversationId: id, senderId: user.id, body },
+      data: {
+        conversationId: id,
+        senderId: user.id,
+        body,
+        attachment: (attachment ?? undefined) as Prisma.InputJsonValue | undefined,
+      },
       include: {
         sender: {
           select: { id: true, username: true, displayName: true, avatarUrl: true },
@@ -90,20 +108,19 @@ export async function POST(
     }),
   ]);
 
+  const shaped = {
+    id: message.id,
+    body: message.body,
+    attachment,
+    createdAt: message.createdAt.toISOString(),
+    sender: message.sender,
+  };
+
   // Broadcast to dm:{id} channel for real-time delivery to recipients
   await supabaseAdmin
     .channel(`dm:${id}`)
-    .send({
-      type: "broadcast",
-      event: "message",
-      payload: {
-        id: message.id,
-        body: message.body,
-        createdAt: message.createdAt.toISOString(),
-        sender: message.sender,
-      },
-    })
+    .send({ type: "broadcast", event: "message", payload: shaped })
     .catch(() => {});
 
-  return NextResponse.json({ message });
+  return NextResponse.json({ message: shaped });
 }

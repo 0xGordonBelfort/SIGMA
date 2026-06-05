@@ -42,7 +42,7 @@ function LoginInner() {
   }
 
   return (
-    <main className="min-h-screen flex items-center justify-center px-6 bg-black">
+    <main className="min-h-screen flex items-center justify-center px-6 bg-ink-900">
       <div className="w-full max-w-sm">
         <Link href="/" className="block mb-8 mx-auto w-fit" aria-label="Sigma">
           <SigmaMark size={56} />

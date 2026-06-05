@@ -847,7 +847,7 @@ export function TestAudioSpaceRoom({ currentUser, currentUserBadges }: Props) {
           ref={frameRef}
           className={
             isDesktop
-              ? "relative w-full rounded-3xl border border-ink-600 bg-black overflow-hidden pointer-events-auto"
+              ? "relative w-full rounded-3xl border border-ink-600 bg-ink-800 overflow-hidden pointer-events-auto"
               : "contents"
           }
           style={

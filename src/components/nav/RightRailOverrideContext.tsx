@@ -31,11 +31,20 @@ interface RightRailOverrideContextValue {
   rightRail: ReactNode | null;
   /** Setter — pass null to clear. */
   setRightRail: (node: ReactNode | null) => void;
+  /** Whether the main column should expand to fill the available width
+   *  (dropping the X/Twitter-density max-w cap) and the floating compose
+   *  FAB should hide. Set true by full-width surfaces like the Create
+   *  New Coin flow, which is state-driven (not a route) so AppShell can't
+   *  detect it by pathname. */
+  wideMode: boolean;
+  setWideMode: (v: boolean) => void;
 }
 
 const Ctx = createContext<RightRailOverrideContextValue>({
   rightRail: null,
   setRightRail: () => {},
+  wideMode: false,
+  setWideMode: () => {},
 });
 
 export function RightRailOverrideProvider({
@@ -44,15 +53,19 @@ export function RightRailOverrideProvider({
   children: ReactNode;
 }) {
   const [rightRail, setRightRailState] = useState<ReactNode | null>(null);
+  const [wideMode, setWideModeState] = useState(false);
   const setRightRail = useCallback((node: ReactNode | null) => {
     setRightRailState(node);
   }, []);
+  const setWideMode = useCallback((v: boolean) => {
+    setWideModeState(v);
+  }, []);
   // Memoize so AppShell consumers don't re-render on every parent tick.
-  // The setter is already useCallback-stable; rightRail flips only when
-  // a page explicitly overrides.
+  // The setters are already useCallback-stable; values flip only when a
+  // page explicitly overrides.
   const value = useMemo(
-    () => ({ rightRail, setRightRail }),
-    [rightRail, setRightRail]
+    () => ({ rightRail, setRightRail, wideMode, setWideMode }),
+    [rightRail, setRightRail, wideMode, setWideMode]
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

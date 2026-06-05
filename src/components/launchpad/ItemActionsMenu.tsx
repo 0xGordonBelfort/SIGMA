@@ -90,7 +90,7 @@ export function ItemActionsMenu({
             <div
               role="menu"
               aria-label="Item options"
-              className="fixed z-[210] min-w-[180px] rounded-xl border border-ink-600 bg-black shadow-2xl py-1"
+              className="fixed z-[210] min-w-[180px] rounded-xl border border-ink-600 bg-ink-800 shadow-2xl py-1"
               style={{ top: pos.top, right: pos.right }}
               onClick={(e) => e.stopPropagation()}
             >

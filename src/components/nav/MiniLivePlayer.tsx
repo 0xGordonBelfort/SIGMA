@@ -63,7 +63,7 @@ export function MiniLivePlayer({
 
   return (
     <section
-      className="rounded-2xl border border-green-500/40 bg-ink-900 overflow-hidden flex flex-col"
+      className="rounded-2xl border border-green-500/40 bg-ink-800 overflow-hidden flex flex-col"
       style={{
         boxShadow:
           "0 0 8px rgba(74, 222, 128, 0.18), 0 8px 24px rgba(0, 0, 0, 0.45)",

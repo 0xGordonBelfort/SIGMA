@@ -89,7 +89,7 @@ export function UserSearch({ autoFocus = true }: { autoFocus?: boolean }) {
         {results.map((u) => (
           <div
             key={u.id}
-            className="flex items-center gap-3 px-4 py-3 hover:bg-ink-800/50 transition border-b border-ink-600"
+            className="flex items-center gap-3 px-4 py-3 hover:bg-ink-800 transition border-b border-ink-600"
           >
             <Link href={`/profile/${u.username}`} className="shrink-0">
               <Avatar src={u.avatarUrl} alt={u.username} size={44} />

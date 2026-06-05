@@ -84,7 +84,7 @@ export function DataViewDropdown<T extends string>({
         <div
           role="menu"
           aria-label="Select data view"
-          className="absolute z-20 top-full right-0 mt-1 min-w-[160px] rounded-xl border border-ink-600 bg-black shadow-2xl py-1"
+          className="absolute z-20 top-full right-0 mt-1 min-w-[160px] rounded-xl border border-ink-600 bg-ink-800 shadow-2xl py-1"
         >
           {options.map((o) => (
             <button

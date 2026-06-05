@@ -226,8 +226,8 @@ export function ConnectWalletButton({
         <div
           className={
             sidebar
-              ? "absolute left-0 right-0 bottom-full mb-2 rounded-2xl border border-ink-600 bg-black shadow-2xl z-50 overflow-hidden"
-              : "absolute right-0 mt-1 w-64 rounded-2xl border border-ink-600 bg-black shadow-2xl z-50 overflow-hidden"
+              ? "absolute left-0 right-0 bottom-full mb-2 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl z-50 overflow-hidden"
+              : "absolute right-0 mt-1 w-64 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl z-50 overflow-hidden"
           }
         >
           <div className="px-4 py-3 border-b border-ink-700">
@@ -241,7 +241,7 @@ export function ConnectWalletButton({
           <button
             type="button"
             onClick={copyAddress}
-            className="w-full px-4 py-2.5 text-left text-sm hover:bg-ink-800 inline-flex items-center gap-2"
+            className="w-full px-4 py-2.5 text-left text-sm hover:bg-ink-700 inline-flex items-center gap-2"
           >
             <Copy size={14} />
             {copied ? "Copied" : "Copy address"}
@@ -249,7 +249,7 @@ export function ConnectWalletButton({
           <button
             type="button"
             onClick={disconnect}
-            className="w-full px-4 py-2.5 text-left text-sm text-red-400 hover:bg-ink-800 inline-flex items-center gap-2"
+            className="w-full px-4 py-2.5 text-left text-sm text-red-400 hover:bg-ink-700 inline-flex items-center gap-2"
           >
             <LogOut size={14} />
             Disconnect
@@ -288,7 +288,7 @@ function WalletPickerModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-sm rounded-3xl border border-ink-500 bg-black overflow-hidden"
+        className="w-full max-w-sm rounded-3xl border border-ink-500 bg-ink-800 overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between px-5 pt-4 pb-3">
@@ -365,7 +365,7 @@ function WalletOption({
       type="button"
       onClick={onClick}
       disabled={disabled}
-      className="w-full flex items-center gap-3 px-3 py-3 rounded-2xl border border-ink-700 hover:border-white hover:bg-ink-900/60 transition text-left disabled:opacity-50 disabled:cursor-not-allowed"
+      className="w-full flex items-center gap-3 px-3 py-3 rounded-2xl border border-ink-700 hover:border-white hover:bg-ink-700 transition text-left disabled:opacity-50 disabled:cursor-not-allowed"
     >
       <div className="shrink-0">{logo}</div>
       <div className="flex-1 min-w-0">

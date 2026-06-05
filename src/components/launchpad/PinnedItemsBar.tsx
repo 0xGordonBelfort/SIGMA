@@ -22,7 +22,7 @@
 // snap to the nearest slide.
 
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { Layers, PinOff, Send, X } from "lucide-react";
+import { Bot, Layers, PinOff, Send, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { pravatarFor } from "@/components/prediction-markets/MarketChatNewsPanel";
 import { ItemActionsMenu, type ItemAction } from "./ItemActionsMenu";
@@ -46,16 +46,23 @@ const KIND_LABEL: Record<PinnedItem["kind"], string> = {
   presale: "Presale",
   predictionMarket: "Market",
   comment: "Comment",
+  agent: "Agent",
 };
 
 export function PinnedItemsBar({
   className,
+  leadingSlide,
   anchorSlide,
   emptyFallback,
   onOverlayItem,
   onActivateItem,
 }: {
   className?: string;
+  /** Optional slide pinned at the FRONT, before any user-pinned items.
+   *  The creator-only Tokenized Agent bubble rides here so it's always
+   *  the first thing the creator sees in the pinned area, without
+   *  polluting the user-controlled pinned-items state. */
+  leadingSlide?: ReactNode;
   /** Optional anchor slide shown at the END, AFTER the user-pinned
    *  items. The live Trading View passes its token ticker card here: the
    *  creator's token stays in the pinned area as the trailing default,
@@ -94,6 +101,7 @@ export function PinnedItemsBar({
   // the END. So the most recently pinned item leads the carousel. Each
   // slide fills the viewport so exactly one shows at a time.
   const slides: { key: string; node: ReactNode }[] = [
+    ...(leadingSlide ? [{ key: "__leading__", node: leadingSlide }] : []),
     ...items.map((item) => ({
       key: item.id,
       node: (
@@ -478,6 +486,85 @@ export function PinnedTokenCard({
         <ItemActionsMenu label={menuLabel} actions={actions} />
       </span>
     </div>
+  );
+}
+
+/* ── Tokenized Agent bubble (creator-only) ──────────────────── */
+
+/** The distinct, attention-grabbing pinned bubble for a launch's
+ *  Tokenized Agent. Rendered ONLY for the creator (gating lives in the
+ *  modal) and styled to stand apart from every other slide: a violet→
+ *  fuchsia gradient skin, animated bot glyph, "AGENT" tag, and a status
+ *  dot. Sits at the front of the carousel via PinnedItemsBar's
+ *  leadingSlide. Clicking it opens the agent dashboard. */
+export function AgentPinnedBubble({
+  ticker,
+  status = "active",
+  onClick,
+}: {
+  /** The token's ticker (no $) — shown as "$TICKER Agent". */
+  ticker: string;
+  /** Drives the status dot + label. */
+  status?: "active" | "paused";
+  onClick?: () => void;
+}) {
+  const active = status === "active";
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={`Open ${ticker} Tokenized Agent dashboard`}
+      className={cn(
+        "group relative w-full overflow-hidden rounded-xl border-2 border-fuchsia-400/60 flex items-center gap-2.5 px-3 text-left transition",
+        PINNED_SLIDE_H
+      )}
+      style={{
+        background:
+          "linear-gradient(110deg, rgba(192,38,211,0.22), rgba(124,58,237,0.22) 55%, rgba(0,0,0,0.65))",
+        boxShadow:
+          "0 0 16px rgba(217, 70, 239, 0.28), inset 0 0 0 1px rgba(217,70,239,0.12)",
+      }}
+    >
+      <span
+        className="relative shrink-0 grid place-items-center rounded-lg bg-black/50 text-fuchsia-200"
+        style={{ width: 36, height: 36 }}
+        aria-hidden
+      >
+        <Bot size={20} className="drop-shadow-[0_0_6px_rgba(217,70,239,0.8)]" />
+      </span>
+
+      <div className="relative min-w-0 flex-1 flex flex-col leading-tight">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className="shrink-0 text-[8px] uppercase font-extrabold tracking-[0.18em] text-fuchsia-200 px-1.5 py-0.5 rounded bg-fuchsia-500/20 border border-fuchsia-400/40">
+            Agent
+          </span>
+          <span className="min-w-0 truncate text-[12.5px] font-extrabold text-white">
+            ${ticker}
+          </span>
+        </div>
+        <span className="truncate text-[10.5px] text-fuchsia-100/70 mt-0.5">
+          Tokenized buyback &amp; burn agent
+        </span>
+      </div>
+
+      <span className="relative shrink-0 inline-flex items-center gap-1.5 pr-0.5">
+        <span
+          className={cn(
+            "h-1.5 w-1.5 rounded-full",
+            active ? "bg-green-400 animate-pulse" : "bg-amber-400"
+          )}
+          aria-hidden
+        />
+        <span
+          className={cn(
+            "text-[9px] uppercase font-extrabold tracking-wider",
+            active ? "text-green-300" : "text-amber-300"
+          )}
+        >
+          {active ? "Live" : "Paused"}
+        </span>
+      </span>
+    </button>
   );
 }
 

@@ -20,7 +20,10 @@ export type PinnedItemKind =
   | "maxAi"
   | "presale"
   | "predictionMarket"
-  | "comment";
+  | "comment"
+  // Creator-only Tokenized Agent control bubble (tokenizedAgent + the
+  // viewer is the creator). Distinct design; opens the agent dashboard.
+  | "agent";
 
 export interface PinnedItem {
   /** Stable unique id (e.g. `${kind}:${sourceId}`) so re-pinning the

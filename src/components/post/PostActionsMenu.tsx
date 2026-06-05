@@ -136,7 +136,7 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
       </button>
 
       {open && !submenu && !editing && (
-        <div className="absolute z-50 right-0 bottom-full mb-2 w-64 rounded-2xl border border-ink-600 bg-black shadow-2xl py-1 text-sm">
+        <div className="absolute z-50 right-0 bottom-full mb-2 w-64 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1 text-sm">
           {isAuthor && editAvailable && (
             <MenuItem
               icon={<Pencil size={14} />}
@@ -366,7 +366,7 @@ function SubmenuPanel({
   children: React.ReactNode;
 }) {
   return (
-    <div className="absolute z-50 right-0 bottom-full mb-2 w-64 rounded-2xl border border-ink-600 bg-black shadow-2xl py-1 text-sm">
+    <div className="absolute z-50 right-0 bottom-full mb-2 w-64 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1 text-sm">
       <div className="flex items-center gap-2 px-3 py-2 border-b border-ink-700">
         <button
           type="button"
@@ -405,7 +405,7 @@ function EditModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-3xl border border-ink-500 bg-black overflow-hidden"
+        className="w-full max-w-md rounded-3xl border border-ink-500 bg-ink-800 overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between px-5 pt-4 pb-3">

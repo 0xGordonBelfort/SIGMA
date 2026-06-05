@@ -4,6 +4,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { getBadgesForUsers } from "@/lib/badges";
+import { parseDMAttachment, attachmentPreviewText } from "@/lib/dmAttachment";
 
 function pairKey(a: string, b: string) {
   return [a, b].sort().join(":");
@@ -54,7 +55,13 @@ export async function GET() {
         : null,
       lastMessage: last
         ? {
-            body: last.body,
+            body:
+              last.body && last.body.trim()
+                ? last.body
+                : (() => {
+                    const att = parseDMAttachment(last.attachment);
+                    return att ? attachmentPreviewText(att) : last.body;
+                  })(),
             createdAt: last.createdAt.toISOString(),
             fromMe: last.senderId === user.id,
           }

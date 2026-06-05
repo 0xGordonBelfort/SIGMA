@@ -925,7 +925,7 @@ export default function NewStreamPage() {
           onClick={() => !sharingPost && submitShare(true)}
         >
           <div
-            className="w-full max-w-md rounded-3xl border border-ink-500 bg-black overflow-hidden"
+            className="w-full max-w-md rounded-3xl border border-ink-500 bg-ink-800 overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between px-5 pt-4 pb-3">
@@ -1161,7 +1161,7 @@ function CoPilotSection({
             rows={3}
             maxLength={1000}
             placeholder="e.g. We're discussing the upcoming mainnet launch. Focus on technical questions and avoid speculative price talk."
-            className="bg-black border-green-500/40 focus:border-green-400 text-white placeholder:text-ink-500"
+            className="bg-ink-900 border-green-500/40 focus:border-green-400 text-white placeholder:text-ink-500"
           />
           <div className="mt-1.5 text-[10px] text-ink-400 text-right tabular-nums">
             {context.length} / 1000

@@ -25,7 +25,7 @@ export function MobileTopBar({
   if (pathname === "/feed") return null;
 
   return (
-    <header className="lg:hidden fixed top-0 inset-x-0 z-30 bg-black/80 backdrop-blur border-b border-ink-600 h-14 flex items-center justify-between px-4">
+    <header className="lg:hidden fixed top-0 inset-x-0 z-30 bg-ink-800 backdrop-blur border-b border-ink-700 h-14 flex items-center justify-between px-4">
       <button
         type="button"
         onClick={onOpenDrawer}

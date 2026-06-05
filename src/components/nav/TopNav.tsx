@@ -23,7 +23,7 @@ export function TopNav({ username }: { username?: string }) {
   const pathname = usePathname();
 
   return (
-    <header className="sticky top-0 z-30 bg-black/80 backdrop-blur border-b border-ink-600">
+    <header className="sticky top-0 z-30 bg-ink-800 backdrop-blur border-b border-ink-700">
       <div className="max-w-6xl mx-auto px-4 h-14 flex items-center justify-between gap-6">
         <Link href="/feed" aria-label="Sigma — Home">
           <SigmaMark size={28} />

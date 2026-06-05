@@ -295,7 +295,7 @@ export function PredictionBuyForm({
                 compact ? "h-7" : "h-8",
                 selected
                   ? cn(tone.chipBg, tone.chipBorder, tone.chipText)
-                  : "bg-ink-900 text-ink-300 border-ink-700 hover:border-ink-500 hover:text-white"
+                  : "bg-ink-800 text-ink-300 border-ink-700 hover:border-ink-500 hover:text-white"
               )}
             >
               ${v}

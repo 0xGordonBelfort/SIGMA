@@ -41,8 +41,10 @@ export default async function ThreadPage({
     conv.participants.find((p) => p.userId !== me.id)?.user ?? null;
   const otherBadges = other ? await getBadgesForUser(other.id) : [];
 
+  // The 3-column shell (messages/layout.tsx) already provides the column box +
+  // height, so the thread just fills it.
   return (
-    <div className="-mx-4 -mt-4 -mb-20 lg:-mb-6 h-[calc(100vh-3.5rem)] lg:h-screen">
+    <div className="h-full">
       <ConversationThread
         conversationId={id}
         currentUserId={me.id}

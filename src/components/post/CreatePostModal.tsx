@@ -303,7 +303,7 @@ export function CreatePostModal({
       className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-start justify-center pt-10 px-4"
       onClick={(e) => e.target === e.currentTarget && attemptClose()}
     >
-      <div className="relative w-full max-w-xl bg-black border border-ink-600 rounded-2xl">
+      <div className="relative w-full max-w-xl bg-ink-800 border border-ink-600 rounded-2xl">
         <div className="flex items-center justify-between p-3 border-b border-ink-600">
           <div className="flex items-center gap-2 min-w-0">
             {/* Bare SigmaMark — the wrapping circle/border frame is
@@ -349,7 +349,7 @@ export function CreatePostModal({
               {audienceOpen && (
                 <div
                   role="listbox"
-                  className="absolute z-50 left-0 top-11 min-w-[240px] rounded-2xl border border-ink-600 bg-black shadow-2xl py-1.5"
+                  className="absolute z-50 left-0 top-11 min-w-[240px] rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1.5"
                 >
                   {AUDIENCE_OPTIONS.map((o) => {
                     const Icon = o.icon;
@@ -546,7 +546,7 @@ export function CreatePostModal({
               e.target === e.currentTarget && setConfirmOpen(false)
             }
           >
-            <div className="w-full max-w-sm rounded-2xl border border-ink-600 bg-black shadow-2xl overflow-hidden">
+            <div className="w-full max-w-sm rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl overflow-hidden">
               <div className="px-5 pt-5 pb-3">
                 <div className="text-base font-bold text-white">
                   Save your post?

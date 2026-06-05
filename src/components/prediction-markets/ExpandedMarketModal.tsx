@@ -170,7 +170,7 @@ export function ExpandedMarketModal({
         />
         <div
           className={cn(
-            "relative w-full max-w-[520px] rounded-3xl border border-ink-600 bg-black",
+            "relative w-full max-w-[520px] rounded-3xl border border-ink-600 bg-ink-800",
             "overflow-hidden flex flex-col"
           )}
           style={{
@@ -223,7 +223,7 @@ export function ExpandedMarketModal({
                 <div
                   role="menu"
                   aria-label="Repost options"
-                  className="absolute z-50 top-full right-0 mt-1.5 w-44 rounded-2xl border border-ink-600 bg-black shadow-2xl py-1 animate-sigma-fade-in"
+                  className="absolute z-50 top-full right-0 mt-1.5 w-44 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1 animate-sigma-fade-in"
                 >
                   <button
                     type="button"
@@ -380,7 +380,7 @@ export function ExpandedMarketModal({
               features (PFPs, mentions, likes, reposts, threading,
               Send icon) are identical across both surfaces. */}
           <div
-            className="shrink-0 flex flex-col bg-ink-950"
+            className="shrink-0 flex flex-col bg-ink-800"
             style={{ height: "38%" }}
           >
             <MarketChatNewsPanel market={market} />

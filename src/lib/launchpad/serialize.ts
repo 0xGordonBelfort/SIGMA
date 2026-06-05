@@ -30,6 +30,13 @@ export interface LaunchCardData {
   chartSeries: number[];
   launchedAt: string;
   socials?: { twitter?: string; telegram?: string; website?: string };
+  /** Creator enabled Degen Mode at launch. (DB column is `degenMode`;
+   *  exposed as `degen` on the wire to match the launch contract.) */
+  degen: boolean;
+  /** End of the 24h Degen window as an ISO string, or null when not a
+   *  Degen launch / not yet armed. The card shows the Degen badge while
+   *  `degen` is true and `now < degenUntil`. */
+  degenUntil: string | null;
 }
 
 /** Map a Prisma TokenLaunch row into the same shape FakeSigmaLaunch
@@ -64,6 +71,8 @@ export function serializeForCard(row: TokenLaunch): LaunchCardData {
     chartSeries: [],
     launchedAt: (row.liveAt ?? row.createdAt).toISOString(),
     socials: socialsObject(row),
+    degen: row.degenMode,
+    degenUntil: row.degenUntil ? row.degenUntil.toISOString() : null,
   };
 }
 

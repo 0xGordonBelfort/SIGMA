@@ -46,7 +46,6 @@ import {
   Rocket,
   Film,
   ChevronDown,
-  Diamond,
   MessageCircle,
   Bot,
   X,
@@ -263,15 +262,17 @@ export function MobileNavDrawer({
     { href: "/streams", label: "Live", icon: Mic },
     // Max AI conditionally rendered AFTER the /streams row in
     // the loop below (it's a modal, not a route).
-    // Crypto trio. DEX uses the signature DiamondGlyph via the
-    // render special-case below; lucide Diamond is just a type
-    // placeholder.
-    // "Sigma Tokens" — renders the signature SigmaMark in solid
+    // Crypto + commerce. DEX trading now lives inside the Sigma
+    // Terminal, so the standalone /dex row is gone. Marketplace
+    // (/merch) sits directly below Sigma Terminal and inherits the
+    // signature green DiamondGlyph via the render special-case
+    // below; lucide Store is just a type placeholder.
+    // "Sigma Terminal" — renders the signature SigmaMark in solid
     // brand green via the special-case in the render loop below
     // (mirrors the desktop LeftSidebar). Lucide Rocket is a
     // placeholder for the NavItem.icon type contract.
-    { href: "/launchpad", label: "Creator Tokens", icon: Rocket },
-    { href: "/dex", label: "DEX", icon: Diamond },
+    { href: "/launchpad", label: "Sigma Terminal", icon: Rocket },
+    { href: "/merch", label: "Marketplace", icon: Store },
     {
       href: "/prediction-markets",
       label: "Predictions",
@@ -280,7 +281,6 @@ export function MobileNavDrawer({
     // Content + community.
     { href: "/clips", label: "Clips", icon: Film },
     { href: "/communities", label: "Communities", icon: Users },
-    { href: "/merch", label: "Marketplace", icon: Store },
     { href: "/orgs", label: "Organizations", icon: Building2 },
     { href: "/settings", label: "Settings", icon: Settings },
   ];
@@ -330,7 +330,7 @@ export function MobileNavDrawer({
       <aside
         ref={asideRef}
         className={cn(
-          "fixed top-0 left-0 w-[78%] max-w-[300px] h-screen pb-24 bg-black border-r border-ink-600 flex flex-col transition-transform duration-200 overflow-hidden",
+          "fixed top-0 left-0 w-[78%] max-w-[300px] h-screen pb-24 bg-ink-900 border-r border-ink-700 flex flex-col transition-transform duration-200 overflow-hidden",
           open ? "translate-x-0" : "-translate-x-full"
         )}
         role="dialog"
@@ -440,11 +440,12 @@ export function MobileNavDrawer({
                     )}
                   >
                     <span className="relative inline-flex">
-                      {item.href === "/dex" ? (
-                        // DEX → DecksGlyph in solid brand green,
-                        // glow EXPLICITLY OFF (DecksGlyph
+                      {item.href === "/merch" ? (
+                        // Marketplace → DecksGlyph in solid brand
+                        // green, glow EXPLICITLY OFF (DecksGlyph
                         // defaults `glow` to true). Mirrors the
-                        // desktop LeftSidebar treatment.
+                        // desktop LeftSidebar treatment; inherited
+                        // from the retired standalone DEX row.
                         <DecksGlyph
                           size={20}
                           glow={false}

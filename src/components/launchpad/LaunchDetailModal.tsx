@@ -29,7 +29,10 @@
 //      scroll region so the compose input stays in reach.
 
 import {
+  createContext,
+  memo,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -49,6 +52,7 @@ import {
   Layers,
   LineChart,
   Maximize2,
+  Mic,
   Minimize2,
   MoreVertical,
   Pin,
@@ -61,7 +65,6 @@ import {
 import { cn } from "@/lib/utils";
 import { useSigma } from "@/lib/solana/useSigma";
 import type { ChartRange } from "@/lib/launchpad/useTokenChart";
-import { EmbeddedLiveExperience } from "@/components/stream/EmbeddedLiveExperience";
 import {
   ActionBar,
   ACTION_BAR_PX,
@@ -69,13 +72,13 @@ import {
   ACTION_REACTION_EMOJIS,
   FixedTitleRowMenu,
   TransferHostPicker,
-  PresalePanel,
   ClipRecordingIndicator,
   CLIP_RECORDING_STUB_URL,
   RequestsPanel,
   type SpeakRequest,
   type StageRole,
 } from "@/components/stream/MobileLiveLayout";
+import { LaunchModalPresaleDrawer } from "./LaunchModalPresaleDrawer";
 import { MaxStageChatDrawer } from "@/components/max/MaxStageChatDrawer";
 import { MaxOrb } from "@/components/max/MaxOrb";
 import { DexTokenList } from "./DexTokenList";
@@ -102,7 +105,11 @@ import type {
   ChartType,
   ChartIndicators,
 } from "@/components/charts/TradingViewCandles";
-import { ModalRightColumn } from "./ModalRightColumn";
+import {
+  ModalRightColumn,
+  ModalLeftColumn,
+  type ModalSwapMode,
+} from "./ModalRightColumn";
 import {
   TradingDataPanel,
   DataViewDropdown,
@@ -111,14 +118,18 @@ import {
 import { HoldersList } from "./HoldersList";
 import { TrendingTokensList } from "./TokenChatHoldersPanel";
 import { VerifiedCheck } from "@/components/verification/VerifiedCheck";
+import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
+import { SigmaMark } from "@/components/ui/SigmaMark";
 import { PinnedItemsProvider, type PinnedItem } from "./pinnedItems";
 import { OverlayItemsProvider, useOverlayItems } from "./overlayItems";
 import { useOverlayDrag, type OverlayPos } from "./useOverlayDrag";
 import {
+  AgentPinnedBubble,
   PinnedItemsBar,
   PinnedOverlayBubble,
   PinnedTokenCard,
 } from "./PinnedItemsBar";
+import { AgentDashboardModal } from "./AgentDashboardModal";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
 // Clip editor — same lazy-loaded modal the live room uses (large
@@ -267,11 +278,12 @@ export function LaunchDetailModal({
   // View-mode state — drives which body layout renders inside
   // the modal via simple conditional rendering.
   //   • "trading" — token chart + video preview + ATH bar
-  //   • "video"   — full-bleed video, modal chrome hidden
-  //   • "voice"   — REAL live room embedded inline w/ AUDIO view
-  //   • "studio"  — REAL live room embedded inline w/ STAGE view
-  // Voice/Studio mount EmbeddedLiveExperience, which renders the
-  // same StreamRoom stack as the standalone /streams/[id] route.
+  //   • "video"   — full-bleed video, ActionBar floats transparent
+  //   • "voice"   — Sigma voice chat center (pinned super chats,
+  //                 pinned posts, parallax speakers, audience).
+  //                 Self-contained; does NOT embed StreamRoom.
+  // All three modes share the modal's permanent chrome (header,
+  // top-right cluster, ActionBar at the bottom, right column).
   const [viewMode, setViewMode] = useState<DetailViewMode>("trading");
 
   // Chart timeframe for the LIVE trading view. Lifted out of
@@ -295,12 +307,22 @@ export function LaunchDetailModal({
   // instead of sitting on its own row under the chart.
   const [tradingChartRange, setTradingChartRange] =
     useState<ChartRange>("24h");
+  // Chart type + indicators for the NON-LIVE trading view. The chart
+  // now sits in the main center slot (where the video lives in LIVE)
+  // and gets its own Candles/Line dropdown in the top-right, plus
+  // indicator overlays, mirroring the LIVE Trading View wiring. Lifted
+  // here so the dropdown header stays controlled by the modal and the
+  // chart picks up changes immediately.
+  const [tradingChartType, setTradingChartType] =
+    useState<ChartType>("candles");
+  const [tradingIndicators, setTradingIndicators] = useState<ChartIndicators>({
+    rsi: false,
+    ema9: false,
+    ema21: false,
+    ema50: false,
+    ema200: false,
+  });
 
-  // Containing-block ref for PortalRootProvider so the embedded live
-  // room's portaled overlays (chat drawer, host info modal, profile
-  // sheet) mount inside this modal frame instead of escaping to
-  // document.body — same pattern LiveStreamShell uses on /streams/[id].
-  const liveFrameRef = useRef<HTMLDivElement>(null);
   // Containing-block ref for the OUTER modal frame — the Trading / Full
   // Video bottom-nav drawers (chat, super chat, presale) portal into
   // this via PortalRootProvider so they stay scoped to the modal
@@ -319,6 +341,13 @@ export function LaunchDetailModal({
   const [superChatOpen, setSuperChatOpen] = useState(false);
   useEffect(() => {
     if (!open) setSuperChatOpen(false);
+  }, [open]);
+
+  // Tokenized Agent dashboard — opened by the creator-only Agent bubble in
+  // the pinned area. Reset on close.
+  const [agentDashOpen, setAgentDashOpen] = useState(false);
+  useEffect(() => {
+    if (!open) setAgentDashOpen(false);
   }, [open]);
 
   // Bottom-nav (ActionBar) wiring for the Trading / Full Video views,
@@ -553,13 +582,12 @@ export function LaunchDetailModal({
   // in-modal chart and the video-overlay copy of the chart stay in
   // sync — flipping to Line in the selector instantly switches both.
   const [liveChartType, setLiveChartType] = useState<ChartType>("candles");
-  // Active indicator overlays — Volume + RSI + 9/21/50/200 EMA.
-  // Same lift-for-sync rationale as liveChartType: toggling one in
-  // the Chart Tools dropdown draws it on both the in-modal chart
-  // and the video-overlay chart together. Volume defaults ON so
-  // the candle histogram still appears like it always has.
+  // Active indicator overlays — RSI + 9/21/50/200 EMA. Same lift-
+  // for-sync rationale as liveChartType: toggling one in the Chart
+  // Tools dropdown draws it on both the in-modal chart and the
+  // video-overlay chart together. Volume isn't here — the candle
+  // histogram is always on for the candle view.
   const [liveIndicators, setLiveIndicators] = useState<ChartIndicators>({
-    volume: true,
     rsi: false,
     ema9: false,
     ema21: false,
@@ -570,6 +598,11 @@ export function LaunchDetailModal({
   // launch; the DEX drawer's "Full Trade" points it at a selected token
   // so the right rail becomes one live swap that follows the selection.
   const [swapToken, setSwapToken] = useState<FakeSigmaLaunch | null>(null);
+  // Active mode for the right-column swap bubble. Trade by default;
+  // flipped to Presale when the user picks a presale card in the
+  // bottom drawer. Predictions don't live in the swap anymore —
+  // those open the dedicated PredictionBetModal from the card.
+  const [swapMode, setSwapMode] = useState<ModalSwapMode>("trade");
   // Controlled Max-drawer view so a pinned/overlaid token bubble click can
   // open the drawer straight onto its DEX tab (vs. the user manually
   // flipping the segmented control). "chat" = Stage Chat, "alt" = Sigma DEX.
@@ -623,6 +656,10 @@ export function LaunchDetailModal({
   //     trade it.
   //   • Max AI answer → open the threaded {question, answer} modal.
   const activateItem = useCallback((item: PinnedItem) => {
+    if (item.kind === "agent") {
+      setAgentDashOpen(true);
+      return;
+    }
     if (item.kind === "maxAi") {
       const d = (item.data ?? {}) as { question?: string; answer?: string };
       setAnswerThread({
@@ -852,6 +889,21 @@ export function LaunchDetailModal({
       sigma.walletAddress === launch.creatorWallet
   );
 
+  // Tokenized Agent gate — the Agent bubble + dashboard are CREATOR-ONLY
+  // and only when the launch opted into the feature. This is the frontend
+  // half of the check; every agent API route re-verifies ownership
+  // server-side, so this gate is convenience, not the security boundary.
+  const showAgent = isCreator && Boolean(launch?.tokenizedAgent);
+  // The leading carousel slide carrying the Agent bubble. Built once here
+  // and threaded into the pinned area(s); clicking it opens the dashboard.
+  const agentSlide =
+    showAgent && launch ? (
+      <AgentPinnedBubble
+        ticker={launch.ticker}
+        onClick={() => setAgentDashOpen(true)}
+      />
+    ) : undefined;
+
   // Reset view mode each time the modal opens. Always defaults
   // to "trading" — that's the canonical entry view when the
   // modal is launched from a token cue card (the only entry
@@ -895,6 +947,14 @@ export function LaunchDetailModal({
       <OverlayItemsProvider value={overlayApi}>
       <div className="relative flex items-stretch justify-center gap-3 max-w-full">
 
+      {/* Left column — only mounted in Voice Chat mode. Carries the
+          full-height Live Chat with a chat-STYLE dropdown
+          (Standard / Fast Chat) + engagement footer. The Calls tab
+          is gone — Recent Calls now lives in the right column's
+          data-view dropdown. Trading and Full Video keep the
+          original 2-column layout (main + right). */}
+      {viewMode === "voice" && <ModalLeftColumn launch={launch} />}
+
       {/* Frame — matches the live audio space modal envelope:
           520px wide × 920px tall phone-shape. Keeps the
           expanded token view visually consistent with the
@@ -902,7 +962,7 @@ export function LaunchDetailModal({
           app reads as one system. */}
       <div
         ref={modalFrameRef}
-        className="relative shrink-0 rounded-3xl border border-ink-600 bg-black overflow-hidden flex flex-col"
+        className="relative shrink-0 rounded-3xl border border-ink-600 bg-ink-800 overflow-hidden flex flex-col"
         style={{
           // Explicit width so the flex parent can't squeeze it.
           // Default 520px matches the live audio-space modal
@@ -930,27 +990,42 @@ export function LaunchDetailModal({
             "0 24px 60px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(74, 222, 128, 0.15)",
         }}
       >
-        {/* Top-right controls — single layout dropdown on the
-            LEFT, X close on the RIGHT. The dropdown consolidates
-            what used to be three separate buttons (Studio video,
-            expand-width arrow, view toggles) into one labeled
-            menu with: Expand/Collapse Modal as an action item +
-            a radio-style view-mode group (Trading / Full Video /
-            Voice Chat). Two clean affordances replace four. */}
+        {/* Top-right controls — viewer count + engagement counters
+            on the LEFT, layout dropdown on the RIGHT. The dedicated
+            X close was removed: the only way to close the modal is
+            now through the three-dot title menu (Close Modal item).
+            The viewer count chip (which used to live INSIDE the
+            video frame) moved out here so it sits in the same
+            chrome family as the engagement counters — flush left of
+            the hearts/diamonds cluster. */}
         <div className="absolute top-3 right-3 z-[140] flex items-center gap-2">
-          {/* Engagement counters — hearts + diamonds, to the LEFT of the
-              layout dropdown. Trading / Full Video only (the views with
-              the modal's own video + bonding bar); Voice/Studio embed the
-              real live room, which carries its own engagement chrome. */}
-          {(viewMode === "trading" || viewMode === "video") && (
-            <EngagementCounters
-              hearts={hearts}
-              diamonds={diamonds}
-              onTapHeart={tapHeart}
-              heartRef={heartCounterRef}
-              diamondRef={diamondCounterRef}
-            />
+          {/* Viewer count chip — only when this launch is live, since
+              the count is meaningless against a static placeholder.
+              Same h-8 rounded-full chrome as the LayoutMenu button
+              so the cluster reads as one row. `tabular-nums` keeps
+              the digits stable. */}
+          {launch.isLive && (
+            <span
+              className="h-8 inline-flex items-center gap-1.5 px-2.5 rounded-full bg-black/65 backdrop-blur border border-white/30 text-white text-[11px] font-extrabold tabular-nums"
+              title={`${mockViewerCount(launch.ticker).toLocaleString()} watching`}
+              aria-label={`${mockViewerCount(launch.ticker)} viewers`}
+            >
+              <Eye size={12} />
+              {formatCompact(mockViewerCount(launch.ticker))}
+            </span>
           )}
+          {/* Engagement counters — hearts + diamonds, to the LEFT of the
+              layout dropdown. Present across ALL three modes now:
+              Trading View, Full Video, and Voice Chat all share the
+              modal's permanent chrome, and the counters are part of
+              that chrome (just like the ActionBar at the bottom). */}
+          <EngagementCounters
+            hearts={hearts}
+            diamonds={diamonds}
+            onTapHeart={tapHeart}
+            heartRef={heartCounterRef}
+            diamondRef={diamondCounterRef}
+          />
           <LayoutMenu
             open={layoutMenuOpen}
             onToggle={() => setLayoutMenuOpen((v) => !v)}
@@ -966,14 +1041,6 @@ export function LaunchDetailModal({
               setLayoutMenuOpen(false);
             }}
           />
-          <button
-            type="button"
-            aria-label="Close launch detail"
-            onClick={onClose}
-            className="h-8 w-8 rounded-full bg-black/65 backdrop-blur border border-white/30 inline-flex items-center justify-center text-white hover:bg-black/85 transition"
-          >
-            <X size={14} />
-          </button>
         </div>
 
         {/* Header — compact two-row, three-column layout:
@@ -988,53 +1055,31 @@ export function LaunchDetailModal({
             anything getting cut off. */}
         <CompactDetailHeader launch={launch} isPresale={isPresale} up={up} />
 
-        {/* Main content stack — four view modes via simple
-            conditional rendering. Right column (chat + swap)
-            stays mounted across every mode.
+        {/* Main content stack — three view modes via simple
+            conditional rendering. Right column (chart/swap/chat) and
+            the modal's permanent 5-button ActionBar at the bottom
+            stay mounted across every mode.
               • TRADING — metric strip · video · ATH bar · chart
-              • FULL VIDEO — live video fills the body
-              • VOICE CHAT — the REAL live room embedded inline
-                (StreamRoom → LiveKit), AUDIO view
-              • LIVE STUDIO — the REAL live room embedded inline,
-                STAGE view */}
-        {viewMode === "studio" || viewMode === "voice" ? (
-          // The REAL live room — the exact StreamRoom →
-          // AudioSpaceLayout → MobileLiveLayout stack the
-          // /streams/[id] route renders, so the in-modal Voice Chat /
-          // Live Studio is 1:1 with the standalone experience (title
-          // menu, host info, three-dot menu, chat, pinned strip — all
-          // identical). The contained frame + PortalRootProvider below
-          // stand in for LiveStreamShell so the room's portaled
-          // overlays mount inside this modal. streamId resolves to the
-          // launch's activeStreamId (or a derived sigma-live-<mint> id
-          // the loader upserts a Stream row for); pinToken seeds the
-          // launch as the room's overlay/pinned ticker; mode picks
-          // AUDIO (Voice Chat) vs STAGE (Live Studio).
-          <div
-            ref={liveFrameRef}
-            className="relative flex-1 min-h-0 bg-black overflow-hidden"
-            style={{
-              transform: "translateZ(0)",
-              contain: "layout style paint",
-              isolation: "isolate",
-            }}
-          >
-            <PortalRootProvider rootRef={liveFrameRef}>
-              <EmbeddedLiveExperience
-                streamId={
-                  launch.activeStreamId ?? `sigma-live-${launch.mint}`
-                }
-                pinToken={launch.mint}
-                mode={viewMode === "voice" ? "audio" : "video"}
-              />
-            </PortalRootProvider>
-          </div>
-        ) : viewMode === "video" ? (
+              • FULL VIDEO — live video fills the body; ActionBar
+                is rendered transparent so video reads through
+              • VOICE CHAT — IDENTICAL to Trading View except the
+                main chart block is replaced with SigmaVoiceCenter.
+                Top chrome (PinnedTokenDrawer + LiveVideoPreview,
+                ATH bar with dropdowns, three-dot menu) is the same
+                as Trading View — the user explicitly asked for the
+                modal to feel "like the same modal with only the
+                center content swapped out." */}
+        {viewMode === "video" ? (
           <div
             className="flex-1 min-h-0 px-4 pt-2 flex flex-col"
             style={{
-              // Reserve room for the persistent bottom ActionBar so
-              // the video doesn't sit behind it.
+              // Cushion equal to the ActionBar footprint so the
+              // visible video frame doesn't kiss the nav. In Full
+              // Video the ActionBar's background is forced
+              // `transparent` (see the gate below), so the video
+              // also reads BEHIND the bar through its translucent
+              // chrome — the cushion just keeps the live person /
+              // overlays from sitting directly under the button row.
               paddingBottom: `calc(${ACTION_BAR_PX + ACTION_BAR_BOTTOM_INSET_PX}px + env(safe-area-inset-bottom))`,
             }}
           >
@@ -1053,6 +1098,7 @@ export function LaunchDetailModal({
             <PinnedTokenDrawer
               launch={launch}
               fill
+              agentSlide={agentSlide}
               onActivateItem={activateItem}
               pendingRequestsCount={joinRequests.length}
               onOpenRequests={() => setRequestsModalOpen(true)}
@@ -1068,6 +1114,7 @@ export function LaunchDetailModal({
                 guests={stageGuests}
                 bottomOverlayPx={chartOverlay ? CHART_OVERLAY_HEIGHT_PX : 0}
                 change24hUnderLive={chartOverlay ? launch.change24h : null}
+                priceUsdUnderLive={chartOverlay ? launch.priceUsd : null}
               />
             </PinnedTokenDrawer>
           </div>
@@ -1080,9 +1127,12 @@ export function LaunchDetailModal({
                 right), so we suppress this here to avoid a second area
                 above the title. Non-live has no drawer, so it keeps the
                 top strip. Self-hides when nothing is pinned. */}
-            {!launch.isLive && pinnedItems.length > 0 && (
+            {!launch.isLive && (pinnedItems.length > 0 || agentSlide) && (
               <div className="shrink-0 px-4 pt-2">
-                <PinnedItemsBar />
+                <PinnedItemsBar
+                  leadingSlide={agentSlide}
+                  onActivateItem={activateItem}
+                />
               </div>
             )}
             {/* MC/Holders/24h strip — non-live (and presale) only. In
@@ -1094,41 +1144,74 @@ export function LaunchDetailModal({
                 <MetricStrip launch={launch} up={up} />
               </div>
             )}
-            {/* Media area — LIVE only. While the creator is
-                broadcasting, the video preview (+ pinned-token
-                drawer) sits at the top of the content. When the
-                creator is NOT live the main chart takes this spot
-                instead (see the not-live branch below). */}
+            {/* Main chart — NON-LIVE only. Lifted into the same DOM
+                slot where the LIVE PinnedTokenDrawer (with the video
+                preview) renders below, so the chart becomes the
+                main center element of the non-live Trading View —
+                "where the video sits in the live version." The
+                Candles/Line dropdown rides in the chart's top-right
+                via showChartTypeSelector (controlled by the modal's
+                tradingChartType state); the timeframe selector
+                continues to live in the TradingDataPanel header
+                below. The old shorter chart that used to sit under
+                the data panel is removed — the data panel keeps its
+                bottom position as the Recent Trades / Holders /
+                Calls dropdown box. */}
+            {!isPresale && !launch.isLive && (
+              <div className="shrink-0 px-4 pt-2 pb-1">
+                <LaunchCandleChart
+                  mint={launch.mint}
+                  height={340}
+                  range={tradingChartRange}
+                  onRangeChange={setTradingChartRange}
+                  showChartTypeSelector
+                  chartType={tradingChartType}
+                  onChartTypeChange={setTradingChartType}
+                  indicators={tradingIndicators}
+                  onIndicatorsChange={setTradingIndicators}
+                />
+              </div>
+            )}
+            {/* Media area — LIVE only. The pinned-token drawer wraps
+                the live video preview in Trading View; in Voice Chat
+                the drawer's HEADER (title bubble + 3-dot menu +
+                bonding-curve bar with MC / holders / 24h metrics)
+                still renders so the top section reads identical to
+                Trading View, but the video body itself is gone
+                (children = null) per the spec ("remove the video
+                completely from the center area"). The drawer's
+                video area collapses to 0 height when given null
+                children, since the inner content lives in absolute-
+                positioned overlays. */}
             {!isPresale && launch.isLive && (
               <div className="shrink-0 px-4 pt-2 pb-1">
-                {/* Pinned-token drawer — header bar sits as its own
-                    row above the video preview; opening floats the
-                    card over the top of the preview. `compact` halves
-                    the card height since the Trading View preview is
-                    short. */}
                 <PinnedTokenDrawer
                   launch={launch}
                   compact
                   headerTitle={launch.name}
+                  agentSlide={agentSlide}
                   onMilestoneAward={awardDiamonds}
                   onActivateItem={activateItem}
                   pendingRequestsCount={joinRequests.length}
                   onOpenRequests={() => setRequestsModalOpen(true)}
                 >
-                  <LiveVideoPreview
-                    imageUrl={launch.imageUrl}
-                    ticker={launch.ticker}
-                    creator={launch.creator}
-                    isLive={!!launch.isLive}
-                    // Force the standard green LIVE pill here rather than
-                    // the "LIVE VOICE" variant: this preview shows a
-                    // video-style frame, so an audio label is misleading.
-                    liveMode="video"
-                    onTap={tapHeart}
-                    guests={stageGuests}
-                    bottomOverlayPx={chartOverlay ? CHART_OVERLAY_HEIGHT_PX : 0}
-                    change24hUnderLive={chartOverlay ? launch.change24h : null}
-                  />
+                  {viewMode === "voice" ? null : (
+                    <LiveVideoPreview
+                      imageUrl={launch.imageUrl}
+                      ticker={launch.ticker}
+                      creator={launch.creator}
+                      isLive={!!launch.isLive}
+                      // Force the standard green LIVE pill here rather than
+                      // the "LIVE VOICE" variant: this preview shows a
+                      // video-style frame, so an audio label is misleading.
+                      liveMode="video"
+                      onTap={tapHeart}
+                      guests={stageGuests}
+                      bottomOverlayPx={chartOverlay ? CHART_OVERLAY_HEIGHT_PX : 0}
+                      change24hUnderLive={chartOverlay ? launch.change24h : null}
+                      priceUsdUnderLive={chartOverlay ? launch.priceUsd : null}
+                    />
+                  )}
                 </PinnedTokenDrawer>
               </div>
             )}
@@ -1136,8 +1219,11 @@ export function LaunchDetailModal({
                 the full-width bar untouched; the LIVE trading view
                 shortens it to ~70% and parks the chart-timeframe
                 selector + a second (placeholder) dropdown on the same
-                line to the right. */}
-            {!isPresale && (
+                line to the right. Voice Chat skips the entire row
+                (ATH bar + timeframe + plus + data-view dropdown) per
+                the spec — the voice grid starts directly under the
+                metrics row in the compact header. */}
+            {!isPresale && viewMode !== "voice" && (
               <div className="shrink-0 px-4 pt-1 pb-1">
                 {launch.isLive ? (
                   <div className="flex items-center gap-2">
@@ -1193,22 +1279,23 @@ export function LaunchDetailModal({
                         className={cn(
                           "shrink-0 h-8 w-8 rounded-full inline-flex items-center justify-center border transition",
                           liveChartOverlayActive
-                            ? "bg-green-500 border-green-400 text-black shadow-[0_0_10px_rgba(74,222,128,0.5)]"
-                            : "bg-ink-950 border-ink-700 text-green-200 hover:border-green-400/50"
+                            ? // Active = HOLLOW blue outline + constant
+                              // pulse so the affordance keeps signaling
+                              // "tap to remove this view from the
+                              // video." Transparent background lets the
+                              // dark chart row read through; blue ring
+                              // + blue glyph carry the signal.
+                              "bg-transparent border-blue-400 text-blue-300 animate-pulse"
+                            : // Inactive = neutral grayed-out chrome.
+                              // Hover lifts the border + text one tone
+                              // so the affordance feels interactive
+                              // without claiming brand-green attention.
+                              "bg-ink-950 border-ink-700 text-ink-400 hover:border-ink-500 hover:text-ink-200"
                         )}
-                        style={
-                          liveChartOverlayActive
-                            ? undefined
-                            : { textShadow: "0 0 5px rgba(74,222,128,0.45)" }
-                        }
                       >
-                        <Plus
-                          size={16}
-                          className={cn(
-                            "transition-transform",
-                            liveChartOverlayActive && "rotate-45"
-                          )}
-                        />
+                        {/* Always a Plus icon — no rotate-to-X. The
+                            color change is the active signal. */}
+                        <Plus size={16} />
                       </button>
                       {/* Main-area selector — Chart (default) + the data
                           panels. Picking Chart brings the chart + its
@@ -1231,33 +1318,38 @@ export function LaunchDetailModal({
               </div>
             )}
 
-            {!isPresale && !launch.isLive ? (
+            {viewMode === "voice" ? (
+              // ── VOICE CHAT ──
+              // The Voice Chat layout SWAPS the main chart block —
+              // everything above (PinnedTokenDrawer with video
+              // preview + three-dot menu, ATH bar, dropdowns) is
+              // identical to Trading View, so flipping between
+              // modes only changes the chart-area body. Voice
+              // center absorbs `flex-1 min-h-0` and scrolls inside
+              // itself; pinned Super Chats / Posts ride along with
+              // the speaker grid.
+              <SigmaVoiceCenter launch={launch} isHost={isCreator} />
+            ) : !isPresale && !launch.isLive ? (
               // ── NOT LIVE ──
-              // Main chart is pushed to the top of the content (where
-              // the video sits when live), rendered large; a scrollable
-              // Recent Trades box fills the space below it (where the
-              // chart sits when live).
-              <>
-                <div className="shrink-0 px-4 pt-1 pb-2">
-                  <LaunchCandleChart
-                    mint={launch.mint}
-                    height={300}
-                    range={tradingChartRange}
-                    onRangeChange={setTradingChartRange}
-                  />
-                </div>
-                <div className="flex-1 min-h-0 px-4 pb-2 flex flex-col">
-                  <TradingDataPanel
-                    launch={launch}
-                    headerLeading={
-                      <ChartTimeframeTabs
-                        value={tradingChartRange}
-                        onChange={setTradingChartRange}
-                      />
-                    }
-                  />
-                </div>
-              </>
+              // The chart now lives UP in the media-area slot above
+              // (the "where the video sits in the live version"
+              // position), so this branch only renders the bottom
+              // dropdown box — Recent Trades / Holders / Calls — in
+              // its existing flex-1 slot. The timeframe selector stays
+              // in the TradingDataPanel header alongside the data-view
+              // dropdown so the bottom box is the single home for both
+              // controls.
+              <div className="flex-1 min-h-0 px-4 pb-2 flex flex-col">
+                <TradingDataPanel
+                  launch={launch}
+                  headerLeading={
+                    <ChartTimeframeTabs
+                      value={tradingChartRange}
+                      onChange={setTradingChartRange}
+                    />
+                  }
+                />
+              </div>
             ) : !isPresale && launch.isLive ? (
               // ── LIVE ──
               // The second ATH-line dropdown picks the main-area view:
@@ -1268,7 +1360,13 @@ export function LaunchDetailModal({
               liveDataView === "chart" ? (
                 <div className="shrink-0 px-4 pt-1 pb-2">
                   <LaunchCandleChart
-                    mint={launch.mint}
+                    // Main chart follows the DEX selection: when the user
+                    // picks a token in the Sigma DEX drawer (sets
+                    // `swapToken`), the chart AND the right-column swap
+                    // both retarget to that token. Closing/clearing the
+                    // selection returns the chart to the modal's own
+                    // launch so attendees never lose their seat.
+                    mint={swapToken?.mint ?? launch.mint}
                     height={280}
                     range={liveChartRange}
                     onRangeChange={setLiveChartRange}
@@ -1281,7 +1379,7 @@ export function LaunchDetailModal({
                 </div>
               ) : (
                 <div className="flex-1 min-h-0 px-4 pt-1 pb-2 flex flex-col">
-                  <div className="h-full flex flex-col rounded-2xl border border-ink-700 bg-ink-900/50 overflow-hidden">
+                  <div className="h-full flex flex-col rounded-2xl border border-ink-700 bg-ink-800 overflow-hidden">
                     <div className="flex-1 min-h-0">
                       {liveDataView === "trades" ? (
                         <RecentTradesBody launch={launch} />
@@ -1318,14 +1416,19 @@ export function LaunchDetailModal({
 
         {/* Persistent bottom navigation bar — the SAME 5-button
             ActionBar (Chat · Mic · Σ · Plus · Presale) the live room
-            uses, pinned to the very bottom of the modal frame in the
-            Trading + Full Video views so the bar is present in all
-            four views. Voice Chat / Live Studio render their own
-            fully-wired ActionBar from the embedded live room, so we
-            don't double it there. The Σ Super Chat button opens the
-            real composer for this token; the live-only side buttons
-            have no session to act on in these two non-live views. */}
-        {(viewMode === "trading" || viewMode === "video") && (
+            uses, pinned to the very bottom of the modal frame across
+            ALL THREE views (Trading View / Full Video / Voice Chat).
+            This is the single source of truth for the modal's bottom
+            nav per the standardization rule: in Voice Chat, the
+            embedded StreamRoom suppresses its own in-room bar via
+            `suppressInRoomActionBar` so this one never doubles up.
+            The Σ Super Chat button opens the real composer for this
+            token; in Trading / Full Video the live-only side buttons
+            have no session to act on but are still rendered so the
+            bar's shape is consistent across modes. */}
+        {(viewMode === "trading" ||
+          viewMode === "video" ||
+          viewMode === "voice") && (
           // Scope the bottom-nav drawers (chat, super chat, presale) to
           // the modal frame so they portal INTO it instead of escaping
           // to document.body and breaking out full-screen. The frame's
@@ -1347,6 +1450,9 @@ export function LaunchDetailModal({
               onOpenSuperChat={() => setSuperChatOpen(true)}
               onOpenCreateClip={() => setClipPhase("recording")}
               onOpenPresale={() => setPresaleOpen(true)}
+              // Full Video → transparent floating bar so the video
+              // reads through; Trading / Voice → standard solid band.
+              transparent={viewMode === "video"}
               reactionEmojis={MODAL_REACTION_EMOJIS}
               onEmojiReact={(emoji) => {
                 // ❤️ sends a heart (flies to the heart counter +
@@ -1378,6 +1484,16 @@ export function LaunchDetailModal({
                 hostUsername={launch.creator}
                 hostWalletAddress={launch.creatorWallet ?? null}
                 onClose={() => setSuperChatOpen(false)}
+              />
+            )}
+            {/* Tokenized Agent dashboard — creator-only (gated by showAgent
+                on the bubble that opens it; the API re-checks ownership). */}
+            {showAgent && (
+              <AgentDashboardModal
+                open={agentDashOpen}
+                onClose={() => setAgentDashOpen(false)}
+                mint={launch.mint}
+                ticker={launch.ticker}
               />
             )}
             {/* Left bottom-nav button → the SHARED Stage Chat bottom sheet
@@ -1490,10 +1606,24 @@ export function LaunchDetailModal({
                 far right of the action bar. Same component the live room
                 opens. */}
             {presaleOpen && (
-              <PresalePanel
-                onClose={() => setPresaleOpen(false)}
-                isHost={isCreator}
-                viewMode={launch.liveMode === "audio" ? "AUDIO" : "STAGE"}
+              <LaunchModalPresaleDrawer
+                onClose={() => {
+                  // ✕ button or ESC — close the drawer AND reset the
+                  // right-column swap back to its defaults.
+                  setPresaleOpen(false);
+                  setSwapMode("trade");
+                  setSwapToken(null);
+                }}
+                onSelectPresale={(presale) => {
+                  // Tap on a presale → retarget the swap + flip mode
+                  // to Presale. Drawer stays open so the user can
+                  // keep browsing or pick a different one.
+                  setSwapToken(presale);
+                  setSwapMode("presale");
+                }}
+                // Predictions don't need a drawer-level callback —
+                // the LivePredictionCard's internal YES/NO buttons
+                // open the dedicated PredictionBetModal directly.
               />
             )}
             {/* Floating emoji reactions — same sigma-room-heart drift the
@@ -1559,6 +1689,11 @@ export function LaunchDetailModal({
             onClose={() => setRequestsModalOpen(false)}
           />
         )}
+
+        {/* (The Sigma 3D cube watermark renders inside the video
+            preview itself — see LiveVideoPreview — so it pins to
+            the video's bottom-right corner, not the modal frame's.
+            Frame-level mount removed.) */}
       </div>
 
       {/* Right column — chat / chart / swap stack with content
@@ -1574,6 +1709,8 @@ export function LaunchDetailModal({
         // this view). Stage-chat members are already speakers/co-hosts,
         // so the invite lives here, not in the stage chat.
         onInviteToStage={promoteToStage}
+        swapMode={swapMode}
+        onSwapModeChange={setSwapMode}
       />
       </div>
       </OverlayItemsProvider>
@@ -1863,7 +2000,7 @@ function MetricStrip({
   up: boolean;
 }) {
   return (
-    <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-xl bg-ink-950/60 border border-ink-700">
+    <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-xl bg-ink-800 border border-ink-700">
       {/* MC — left */}
       <div className="flex flex-col items-start leading-tight">
         <span className="text-[9px] uppercase font-extrabold tracking-[0.12em] text-ink-500">
@@ -1996,7 +2133,7 @@ function AthBar({ launch }: { launch: FakeSigmaLaunch }) {
       ? launch.marketCapUsd * (ath / launch.priceUsd)
       : launch.marketCapUsd;
   return (
-    <div className="flex items-center gap-3 px-3 py-2 rounded-xl bg-ink-950/60 border border-ink-700">
+    <div className="flex items-center gap-3 px-3 py-2 rounded-xl bg-ink-800 border border-ink-700">
       <span className="text-[11px] uppercase font-extrabold tracking-[0.12em] text-ink-400 shrink-0">
         ATH
       </span>
@@ -2489,6 +2626,7 @@ function LiveVideoPreview({
   guests = [],
   bottomOverlayPx = 0,
   change24hUnderLive = null,
+  priceUsdUnderLive = null,
 }: {
   imageUrl: string | null;
   ticker: string;
@@ -2518,16 +2656,24 @@ function LiveVideoPreview({
    *  overlay). The bottom-left handles lift above it so they stay
    *  visible. 0 = no bottom overlay. */
   bottomOverlayPx?: number;
-  /** 24h % change rendered as a small chip directly under the LIVE
-   *  pill. Set to a number when the chart is overlaid on the video
-   *  so the metric is baked into clips + recordings; null/undefined
-   *  hides the chip. */
+  /** 24h % change rendered as part of the pinned ticker bubble
+   *  shown under the LIVE pill. Set to a number when the chart is
+   *  overlaid on the video so the metric is baked into clips +
+   *  recordings; null/undefined hides the whole bubble. */
   change24hUnderLive?: number | null;
+  /** Current USD price for the pinned ticker bubble's subline.
+   *  Paired with `change24hUnderLive` — when both are set, the
+   *  bubble renders the price beneath the $TICKER + 24h row,
+   *  matching VideoOverlayBubble's two-line layout exactly. */
+  priceUsdUnderLive?: number | null;
 }) {
-  // Deterministic mock viewer count derived from the ticker so
-  // the chip reads as a stable number per token rather than
-  // jumping each render. Range ~120–4.2K, clustered low.
-  const viewers = mockViewerCount(ticker);
+  // When the surrounding PinnedTokenDrawer is open, the floating
+  // pinned panel takes the top of the video — so we hide EVERY
+  // top-chrome chip (LIVE pill, viewer count, pinned ticker
+  // bubble) until it closes. Prevents collisions / misalignment
+  // between the drawer and the chips. Context flips back to false
+  // on close and the chips reappear.
+  const pinnedDrawerOpen = useContext(PinnedDrawerOpenContext);
 
   // Dynamic split — host is tile 0, guests fill the rest (cap 4 total).
   //   1 → full bleed   ·   2 → host left / guest right
@@ -2615,13 +2761,13 @@ function LiveVideoPreview({
   const nameVisible = (tileIndex: number) =>
     !multi || handlesShown || speakingIndex === tileIndex;
 
-  // Lift the handles above a bottom overlay (chart). Applied for the 1-
-  // and 2-tile layouts, where every handle sits at the feed's bottom and
-  // the full-width chart covers them. For 3–4 tiles only some handles are
-  // at the bottom, so we leave them at rest rather than over-shift the
-  // top-row tiles (chart + a full split is a rare combo anyway).
-  const handleBottomPx =
-    bottomOverlayPx > 0 && total <= 2 ? 8 + bottomOverlayPx : 8;
+  // When the chart overlay is active, FADE OUT the bottom-left
+  // handle entirely instead of lifting it above the chart. Lifting
+  // it pushed the @handle pill up into the middle of the video
+  // awkwardly; hiding it keeps the chart's eyeline clean. Hidden
+  // handles drop pointer events (see StageHandle's `visible` prop).
+  const overlayActive = bottomOverlayPx > 0;
+  const handleBottomPx = 8;
   const gridStyle: CSSProperties | undefined =
     total === 1
       ? undefined
@@ -2656,7 +2802,7 @@ function LiveVideoPreview({
             showHandle={isLive}
             handleBottomPx={handleBottomPx}
             compact={compactHandle}
-            handleVisible={nameVisible(0)}
+            handleVisible={nameVisible(0) && !overlayActive}
           />
         ) : (
           <div className="absolute inset-0 grid gap-0.5" style={gridStyle}>
@@ -2676,7 +2822,7 @@ function LiveVideoPreview({
                 showHandle={isLive}
                 handleBottomPx={handleBottomPx}
                 compact={compactHandle}
-                handleVisible={nameVisible(0)}
+                handleVisible={nameVisible(0) && !overlayActive}
               />
             </div>
             {stageGuests.map((g, i) => (
@@ -2685,7 +2831,7 @@ function LiveVideoPreview({
                   guest={g}
                   handleBottomPx={handleBottomPx}
                   compact={compactHandle}
-                  handleVisible={nameVisible(i + 1)}
+                  handleVisible={nameVisible(i + 1) && !overlayActive}
                 />
               </div>
             ))}
@@ -2708,7 +2854,7 @@ function LiveVideoPreview({
               • liveMode="audio" → Headphones + "LIVE VOICE" pill
             When isLive=false the area renders as a plain static graphic
             with no badges — see the conditional gate. */}
-        {isLive && liveMode === "video" && (
+        {isLive && liveMode === "video" && !pinnedDrawerOpen && (
           <span
             className="absolute top-2.5 left-2.5 z-20 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-ink-600 text-white text-[11px] font-extrabold tracking-wider shrink-0"
             style={{
@@ -2726,7 +2872,7 @@ function LiveVideoPreview({
             LIVE
           </span>
         )}
-        {isLive && liveMode === "audio" && (
+        {isLive && liveMode === "audio" && !pinnedDrawerOpen && (
           <span
             className="absolute top-2.5 left-2.5 z-20 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-ink-600 text-white text-[11px] font-extrabold tracking-wider shrink-0"
             style={{
@@ -2747,47 +2893,80 @@ function LiveVideoPreview({
           </span>
         )}
 
-        {/* 24h Δ% chip — appears under the LIVE pill ONLY when the
-            chart is overlaid on the video. Sits inside the video
-            preview's DOM so it gets baked into screen captures /
-            clip recordings alongside the rest of the in-video
-            chrome. Matches the LIVE pill's ink-600 background +
-            inner-glow recipe so the two read as a stack. Up = green,
-            down = rose. */}
-        {isLive && change24hUnderLive != null && (
-          <span
-            className={cn(
-              "absolute top-10 left-2.5 z-20 inline-flex items-center gap-1 px-2 py-1 rounded-md bg-ink-600 text-[11px] font-extrabold tabular-nums tracking-wider shrink-0",
-              change24hUnderLive >= 0 ? "text-green-300" : "text-rose-300"
-            )}
-            style={{
-              boxShadow:
-                change24hUnderLive >= 0
-                  ? "0 0 8px rgba(74, 222, 128, 0.55), 0 0 14px rgba(74, 222, 128, 0.3)"
-                  : "0 0 8px rgba(251, 113, 133, 0.55), 0 0 14px rgba(251, 113, 133, 0.3)",
-              textShadow:
-                change24hUnderLive >= 0
-                  ? "0 0 6px rgba(74, 222, 128, 0.55)"
-                  : "0 0 6px rgba(251, 113, 133, 0.55)",
-            }}
-            aria-label={`24-hour change ${change24hUnderLive >= 0 ? "up" : "down"} ${Math.abs(change24hUnderLive).toFixed(1)} percent`}
-          >
-            {change24hUnderLive >= 0 ? "↑" : "↓"}
-            {change24hUnderLive >= 0 ? "+" : ""}
-            {change24hUnderLive.toFixed(1)}%
-          </span>
-        )}
+        {/* Pinned ticker bubble — appears in the TOP-RIGHT corner
+            ONLY when the chart is overlaid on the video. The
+            viewer-count chip drops to under the LIVE pill in this
+            mode so the ticker bubble owns the right corner with
+            its own clean space. Visually IDENTICAL to
+            VideoOverlayBubble (the floating "pinned ticker" chip
+            used elsewhere in the modal): same rounded-2xl border-2
+            chrome, same up/down border color, same green/red glow,
+            same $TICKER + 24h % header, same price subline. No
+            internal X — the chart overlay's own dismiss handles
+            removal. */}
+        {isLive && change24hUnderLive != null && !pinnedDrawerOpen && (() => {
+          const up = change24hUnderLive >= 0;
+          return (
+            <div
+              className={cn(
+                // Same shell as VideoOverlayBubble. No pr-9 here
+                // (no X close), just compact pr-3.
+                "absolute top-2.5 right-2.5 z-20 rounded-2xl border-2 bg-black/80 backdrop-blur-md pl-3 pr-3 py-2 shrink-0",
+                up ? "border-green-500/50" : "border-red-500/50"
+              )}
+              style={{
+                boxShadow: up
+                  ? "0 0 14px rgba(74, 222, 128, 0.22), 0 8px 22px rgba(0,0,0,0.55)"
+                  : "0 0 14px rgba(248, 113, 113, 0.22), 0 8px 22px rgba(0,0,0,0.55)",
+              }}
+              aria-label={`${ticker} 24-hour change ${up ? "up" : "down"} ${Math.abs(change24hUnderLive).toFixed(2)} percent`}
+            >
+              <div className="flex items-baseline gap-2">
+                <span className="text-[15px] font-extrabold text-white leading-none">
+                  ${ticker}
+                </span>
+                <span
+                  className={cn(
+                    "text-[12px] font-extrabold tabular-nums leading-none",
+                    up ? "text-green-300" : "text-red-300"
+                  )}
+                >
+                  {up ? "+" : ""}
+                  {change24hUnderLive.toFixed(2)}%
+                </span>
+              </div>
+              {priceUsdUnderLive != null && (
+                <div className="mt-1 text-[11px] text-ink-300 tabular-nums leading-none">
+                  ${formatLaunchPrice(priceUsdUnderLive)}
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
-        {/* Viewer count — top-right. Only shown while live since the
-            count is meaningless against a static placeholder graphic. */}
-        {isLive && (
-          <span
-            className="absolute top-2.5 right-2.5 z-20 inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-black/65 border border-white/10 text-white text-[11px] font-extrabold tabular-nums backdrop-blur"
-            title={`${viewers.toLocaleString()} watching`}
-          >
-            <Eye size={11} />
-            {formatCompact(viewers)}
-          </span>
+        {/* Viewer count moved OUT of the video into the modal's
+            top-right chrome cluster (see LaunchDetailModal) so it
+            sits in the same row as the engagement counters and
+            layout dropdown. The in-video chip is gone — the modal-
+            level chip is the single source of truth. */}
+
+        {/* Sigma 3D cube — broadcast-room style branding overlay
+            pinned to the bottom-right of the VIDEO FRAME (not the
+            modal frame), so it travels with whatever video the
+            user is viewing. Highest z-index inside the video so
+            it floats over the chart overlay, the bottom-overlay
+            ticker bubble, etc. `pointer-events-none` so it can't
+            intercept clicks. Hides while the pinned drawer is
+            open since the drawer covers the video anyway.
+            `scale` shrinks the cube as the video subdivides into
+            more tiles so it never overpowers a 2- or 3-person
+            split: 0.9^(total-1) → 1.00 / 0.90 / 0.81 / 0.73 for
+            1 / 2 / 3 / 4 stage members. */}
+        {!pinnedDrawerOpen && (
+          <SigmaCubeWatermark
+            className="absolute bottom-2 right-2 z-30 pointer-events-none"
+            scale={Math.pow(0.9, Math.max(0, total - 1))}
+          />
         )}
       </div>
     </div>
@@ -2820,11 +2999,21 @@ function mockViewerCount(seed: string): number {
  * drawer or overlay it on the video as a floating bubble. Wraps the
  * video (`children`) so the floating card + overlay bubble share the
  * same positioning context. */
+
+/** Context that broadcasts the PinnedTokenDrawer's expanded state to
+ *  its descendants. LiveVideoPreview reads this to hide its top-
+ *  chrome chips (LIVE pill, viewer count, pinned ticker bubble)
+ *  while the drawer is open — otherwise the floating pinned panel
+ *  collides with those chips in the same eyeline. Closed = chips
+ *  reappear with the normal fade transitions. */
+const PinnedDrawerOpenContext = createContext(false);
+
 function PinnedTokenDrawer({
   launch,
   fill = false,
   compact = false,
   headerTitle,
+  agentSlide,
   onMilestoneAward,
   onActivateItem,
   pendingRequestsCount,
@@ -2832,6 +3021,10 @@ function PinnedTokenDrawer({
   children,
 }: {
   launch: FakeSigmaLaunch;
+  /** Creator-only Tokenized Agent bubble, pinned at the FRONT of the
+   *  carousel. Supplied by the modal only when the viewer is the creator
+   *  and the launch opted into the agent. undefined → no agent slide. */
+  agentSlide?: ReactNode;
   /** Full-bleed mode (Full Video view) — flexes to fill the body so
    *  the video underneath keeps its full height. */
   fill?: boolean;
@@ -3053,10 +3246,17 @@ function PinnedTokenDrawer({
       <div className={cn("relative", fill && "flex-1 min-h-0")}>
         {/* Drawer content — floats over the top of the video when
             expanded; fades + slides in. Inset so it reads as a
-            floating panel rather than glued to the video edge. */}
+            floating panel rather than glued to the video edge.
+            `z-[50]` puts it above EVERY other in-video element so
+            the drawer's body is always clickable + fully visible:
+              • z-10 — chart overlay (candles + gradient backing)
+              • z-20 — LIVE pill, viewer count, pinned ticker
+                       bubble, overlaid token bubbles, chart-overlay
+                       dismiss X
+              • z-[50] — THIS drawer (wins over all of the above) */}
         <div
           className={cn(
-            "absolute top-2 left-2 right-2 z-20 transition-all duration-300 ease-out",
+            "absolute top-2 left-2 right-2 z-[50] transition-all duration-300 ease-out",
             expanded
               ? "opacity-100 translate-y-0 pointer-events-auto"
               : "opacity-0 -translate-y-2 pointer-events-none"
@@ -3073,6 +3273,7 @@ function PinnedTokenDrawer({
                   live Trading View uses the carousel. */}
           {headerTitle ? (
             <PinnedItemsBar
+              leadingSlide={agentSlide}
               onOverlayItem={(item) => overlayItem(item)}
               onActivateItem={onActivateItem}
               anchorSlide={
@@ -3176,24 +3377,26 @@ function PinnedTokenDrawer({
         )}
 
         {/* User-pinned items overlaid via a bubble's "Overlay" action
-            (live Trading View). Smart default: stack up from the bottom-
-            right, clearing the ticker overlay AND the chart overlay (so
-            they never sit on top of either) — then the host can drag any
-            of them anywhere over the feed. */}
+            (live Trading View). Smart top-anchored default — overlays
+            stack DOWNWARD from the top of the video:
+              • Chart overlay ON  — first overlay sits LEFT of the
+                pinned ticker bubble (which lives at top:10 right:10
+                and is ~180px wide). Same top:10 so the two read on
+                one horizontal line; right:200 clears the bubble.
+              • Chart overlay OFF — first overlay sits in the top-
+                right corner (right:10).
+            Subsequent overlays drop by 60px per stack so they don't
+            cover each other. Every bubble stays click-and-draggable
+            via `useOverlayDrag` — the user can reposition any of
+            them at any time; we just need a clean default. */}
         {overlaidItems.map((it, i) => {
-          // Default bottom anchor: above the chart overlay when present,
-          // else above the ticker overlay, else the base inset — then
-          // 60px per stacked bubble so they don't overlap each other.
-          const baseInset = chartOverlay
-            ? CHART_OVERLAY_HEIGHT_PX + 12
-            : overlay && pinned
-              ? 72
-              : 12;
+          const topPx = 10 + i * 60;
+          const rightPx = chartOverlay ? 200 : 10;
           return (
             <PinnedOverlayBubble
               key={it.id}
               item={it}
-              style={{ bottom: baseInset + i * 60 }}
+              style={{ top: topPx, right: rightPx }}
               onClose={() => removeOverlay(it.id)}
               onActivate={onActivateItem ? () => onActivateItem(it) : undefined}
               draggable
@@ -3216,6 +3419,9 @@ function PinnedTokenDrawer({
         {chartOverlay && (
           // z-10: sits ABOVE the video but BELOW the overlaid bubbles
           // (z-20), so the chart never covers a pinned/overlay bubble.
+          // Full-bleed across the bottom — the Sigma cube floats over
+          // the chart's bottom-right corner at higher z, so the chart
+          // itself doesn't need a right inset.
           <div className="absolute bottom-0 inset-x-0 z-10 pointer-events-none">
             {/* Backing — for candles, a defined dark gradient + faint
                 green wash so the candles + volume read against bright
@@ -3245,19 +3451,12 @@ function PinnedTokenDrawer({
                 }}
               />
             </div>
-            {/* Ticker tag + dismiss — the ticker (tap → DEX + swap) and
-                the X both take pointer events; the rest stays click-
-                through to the video. */}
-            <div className="absolute top-1 inset-x-0 z-20 flex items-center justify-between px-3">
-              <button
-                type="button"
-                onClick={() => onActivateItem?.(chartOverlay)}
-                className="pointer-events-auto text-[11px] font-extrabold text-white/90 hover:text-white transition"
-                style={{ textShadow: "0 1px 4px rgba(0,0,0,0.9)" }}
-                title={`Trade ${chartOverlay.label}`}
-              >
-                {chartOverlay.label}
-              </button>
+            {/* Dismiss X only — the ticker / 24h chip moved up
+                under the LIVE pill (see LiveVideoPreview's
+                pinned-token bubble above) so the chart overlay's
+                top edge stays clean. Just the X dismisses the
+                overlay. */}
+            <div className="absolute top-1 right-3 z-20 flex items-center">
               <button
                 type="button"
                 onClick={() => setChartOverlay(null)}
@@ -3286,7 +3485,12 @@ function PinnedTokenDrawer({
           </div>
         )}
 
-        {children}
+        {/* Broadcast the drawer's expanded state to descendants
+            (LiveVideoPreview reads it to hide its top-chrome chips
+            while the drawer is open). */}
+        <PinnedDrawerOpenContext.Provider value={expanded}>
+          {children}
+        </PinnedDrawerOpenContext.Provider>
       </div>
 
       {/* Host Info — opened from the title bar's 3-dot menu (live
@@ -3660,7 +3864,7 @@ function AnswerThreadModal({
       role="presentation"
     >
       <div
-        className="relative w-full max-w-[420px] max-h-[80%] overflow-y-auto rounded-2xl border border-green-500/30 bg-black shadow-2xl"
+        className="relative w-full max-w-[420px] max-h-[80%] overflow-y-auto rounded-2xl border border-green-500/30 bg-ink-800 shadow-2xl"
         style={{
           boxShadow:
             "0 24px 60px rgba(0,0,0,0.7), 0 0 0 1px rgba(74,222,128,0.15)",
@@ -3842,7 +4046,7 @@ function formatLaunchPrice(p: number): string {
  *    • trading — current default (metrics → video → ATH → chart)
  *    • video   — full-bleed live video, no other chrome
  *    • voice   — audio-space treatment (no video, Σ pulse) */
-type DetailViewMode = "trading" | "video" | "studio" | "voice";
+type DetailViewMode = "trading" | "video" | "voice";
 
 /** Single dropdown that consolidates the top-right cluster.
  *  One menu now covers:
@@ -3916,7 +4120,7 @@ function LayoutMenu({
         <div
           role="menu"
           aria-label="Layout options"
-          className="absolute top-full right-0 mt-1.5 z-50 w-52 rounded-xl border border-ink-600 bg-black shadow-2xl py-1 animate-sigma-fade-in"
+          className="absolute top-full right-0 mt-1.5 z-50 w-52 rounded-xl border border-ink-600 bg-ink-800 shadow-2xl py-1 animate-sigma-fade-in"
         >
           {/* Action item — Expand / Collapse modal width */}
           <button
@@ -3939,10 +4143,10 @@ function LayoutMenu({
             View
           </div>
 
-          {/* All four view modes — always present, in order:
-                Trading View · Full Video · Voice Chat · Live Studio
-              Trading View is the default. Voice Chat + Live Studio
-              embed the real live room (StreamRoom) inline. */}
+          {/* Three view modes — always present, in order:
+                Trading View · Full Video · Voice Chat
+              Trading View is the default. All three modes keep the
+              modal's permanent ActionBar + right column visible. */}
           <LayoutMenuItem
             icon={<LineChart size={14} className="text-green-300" />}
             label="Trading View"
@@ -3961,14 +4165,151 @@ function LayoutMenu({
             active={viewMode === "voice"}
             onClick={() => onSetViewMode("voice")}
           />
-          <LayoutMenuItem
-            icon={<Radio size={14} className="text-green-300" />}
-            label="Live Studio"
-            active={viewMode === "studio"}
-            onClick={() => onSetViewMode("studio")}
-          />
         </div>
       )}
+    </div>
+  );
+}
+
+/* ── Sigma 3D cube watermark ───────────────────────────────────
+ *
+ * Broadcast-room style branding overlay pinned to the bottom-right
+ * of the Live Trading modal. Six absolutely-positioned faces form
+ * the cube, each carrying the rounded-square `SigmaMark`. The cube
+ * rotates slowly on its Y axis with a fixed X tilt so the top +
+ * bottom faces peek through as it spins — gives the rotation real
+ * 3D depth instead of flat coin-flip.
+ *
+ * Sizing
+ * ------
+ * Cube faces are 56px square; each face is translated 28px (half
+ * the size) along the relevant axis to land on the cube wall.
+ * Scene wrapper is 80px so the diagonal of the spinning cube
+ * (~79px) stays inside the bounding box and never gets clipped by
+ * the modal frame's `overflow-hidden`.
+ *
+ * Visibility
+ * ----------
+ * 70% opacity reads as a clear brand mark without dominating the
+ * chart / video underneath. A soft green glow `drop-shadow` gives
+ * the cube the same broadcast-y glow the LIVE pill carries
+ * elsewhere in the modal so it feels like part of the same chrome
+ * family.
+ *
+ * Stacking
+ * --------
+ * The wrapper element accepts a `className` so the parent can pin
+ * z-index + position via Tailwind. Inside the wrapper everything
+ * is `pointer-events: none` already (via the parent), so the cube
+ * can't intercept clicks meant for whatever sits underneath. */
+function SigmaCubeWatermark({
+  className,
+  scale = 1,
+}: {
+  className?: string;
+  /** Multiplier applied to the cube's base size. Used by
+   *  LiveVideoPreview to shrink the watermark as more stage
+   *  members fill the video grid (1 person = 1.0, 2 = 0.9,
+   *  3 = 0.81, 4 = 0.729). Keeps the cube proportional but
+   *  out of the way as the video subdivides. */
+  scale?: number;
+}) {
+  // Base sizing (1-person video). `scale` shrinks proportionally
+  // when LiveVideoPreview splits into 2+ tiles.
+  const SIZE = Math.round(38 * scale); // px — cube face dimension
+  const HALF = SIZE / 2;
+  const SCENE = Math.round(54 * scale); // px — scene wrapper
+  // Sigma-green frame + Σ glyph, both pulled from the same
+  // `#4ade80` (Tailwind green-400) palette the Super-Chat Σ button
+  // uses, with the matching multi-layer glow so the cube reads as
+  // part of the same brand mark family.
+  const FACE_STYLE: CSSProperties = {
+    position: "absolute",
+    top: (SCENE - SIZE) / 2,
+    left: (SCENE - SIZE) / 2,
+    width: SIZE,
+    height: SIZE,
+    backfaceVisibility: "visible",
+    filter:
+      "drop-shadow(0 0 6px rgba(74, 222, 128, 0.55)) drop-shadow(0 0 12px rgba(74, 222, 128, 0.3))",
+  };
+  return (
+    <div
+      aria-hidden
+      className={className}
+      style={{
+        width: SCENE,
+        height: SCENE,
+        // Perspective scales with the scene so the 3D depth feels
+        // consistent across cube sizes.
+        perspective: `${Math.round(600 * scale)}px`,
+        opacity: 0.85,
+      }}
+    >
+      <div
+        className="animate-sigma-cube-spin"
+        style={{
+          position: "relative",
+          width: "100%",
+          height: "100%",
+          transformStyle: "preserve-3d",
+        }}
+      >
+        {/* Front */}
+        <div
+          style={{
+            ...FACE_STYLE,
+            transform: `rotateY(0deg) translateZ(${HALF}px)`,
+          }}
+        >
+          <SigmaMark size={SIZE} stroke="#4ade80" glyphFill="#4ade80" />
+        </div>
+        {/* Back */}
+        <div
+          style={{
+            ...FACE_STYLE,
+            transform: `rotateY(180deg) translateZ(${HALF}px)`,
+          }}
+        >
+          <SigmaMark size={SIZE} stroke="#4ade80" glyphFill="#4ade80" />
+        </div>
+        {/* Right */}
+        <div
+          style={{
+            ...FACE_STYLE,
+            transform: `rotateY(90deg) translateZ(${HALF}px)`,
+          }}
+        >
+          <SigmaMark size={SIZE} stroke="#4ade80" glyphFill="#4ade80" />
+        </div>
+        {/* Left */}
+        <div
+          style={{
+            ...FACE_STYLE,
+            transform: `rotateY(-90deg) translateZ(${HALF}px)`,
+          }}
+        >
+          <SigmaMark size={SIZE} stroke="#4ade80" glyphFill="#4ade80" />
+        </div>
+        {/* Top */}
+        <div
+          style={{
+            ...FACE_STYLE,
+            transform: `rotateX(90deg) translateZ(${HALF}px)`,
+          }}
+        >
+          <SigmaMark size={SIZE} stroke="#4ade80" glyphFill="#4ade80" />
+        </div>
+        {/* Bottom */}
+        <div
+          style={{
+            ...FACE_STYLE,
+            transform: `rotateX(-90deg) translateZ(${HALF}px)`,
+          }}
+        >
+          <SigmaMark size={SIZE} stroke="#4ade80" glyphFill="#4ade80" />
+        </div>
+      </div>
     </div>
   );
 }
@@ -4001,5 +4342,911 @@ function LayoutMenuItem({
       </span>
       {active && <Check size={13} className="text-green-300" />}
     </button>
+  );
+}
+
+/* ── Sigma Voice Chat center ───────────────────────────────────
+ *
+ * Self-contained voice-chat preview rendered in the modal's
+ * center area when viewMode === "voice". Doesn't depend on
+ * LiveKit / StreamRoom / AudioSpaceLayout — synthesizes its data
+ * from the launch's `mockHost` + a small static seed so the modal
+ * stays the single source of truth.
+ *
+ * Sections (top → bottom, all scrolling inside the center area):
+ *   1. Pinned Super Chats — Sigma-green chip strip, horizontal scroll
+ *   2. Pinned Posts — square cards with body + author, horizontal scroll
+ *   3. Speakers — host + co-hosts + speakers as PFP tiles in a
+ *      horizontal parallax scroll (the bigger you scroll the more
+ *      the tiles drift)
+ *   4. Audience — grid of smaller audience PFPs
+ *
+ * Padding-bottom reserves room for the modal's permanent ActionBar
+ * so nothing sits behind it. */
+function SigmaVoiceCenter({
+  launch,
+  isHost = true,
+}: {
+  launch: FakeSigmaLaunch;
+  /** Whether the viewer is the room's host/creator. Drives the
+   *  per-tile ⋯ menu on every co-host + speaker (only the host
+   *  can mute / demote / kick stage members). Defaults to true so
+   *  the design-preview surfaces all host affordances; production
+   *  passes the real `isCreator` check from LaunchDetailModal. */
+  isHost?: boolean;
+}) {
+  // ONE unified roster — host → co-hosts → speakers → listeners.
+  // No separated "Speakers" / "Audience" sections; role differs
+  // per-tile via the label + badge row below the avatar (per spec:
+  // "audience/speakers should not be separated into different
+  // stages — keep the original unified layout where differentiation
+  // is done through titles and badges below the names").
+  //
+  // Lifted from useMemo → useState so host-side actions (mute /
+  // demote co-host / remove from stage) can mutate the roster in
+  // place. Re-seeds whenever the launch changes (new token = new
+  // mock roster). Persists otherwise so mutations survive
+  // re-renders.
+  const initialRoster = useMemo(
+    () => buildSigmaVoiceRoster(launch),
+    [launch]
+  );
+  const [roster, setRoster] = useState<SigmaVoiceMember[]>(initialRoster);
+  useEffect(() => {
+    setRoster(initialRoster);
+  }, [initialRoster]);
+
+  const superChats = useMemo(
+    () => buildSigmaVoiceSuperChats(launch.mint),
+    [launch.mint]
+  );
+  const pinnedPosts = useMemo(
+    () => buildSigmaVoicePinnedPosts(launch.mint),
+    [launch.mint]
+  );
+
+  // Host-side mutation handlers. Stubs for now (no socket wired);
+  // they update local roster state so the UI feels live. Wire to
+  // the real moderation API when it lands.
+  const handleToggleMute = useCallback((id: string) => {
+    setRoster((prev) =>
+      prev.map((m) =>
+        m.id === id ? { ...m, micOn: !m.micOn, speaking: false } : m
+      )
+    );
+  }, []);
+  const handleDemoteCohost = useCallback((id: string) => {
+    setRoster((prev) =>
+      prev.map((m) =>
+        m.id === id && m.role === "cohost"
+          ? { ...m, role: "speaker" }
+          : m
+      )
+    );
+  }, []);
+  const handleRemoveFromStage = useCallback((id: string) => {
+    setRoster((prev) => prev.filter((m) => m.id !== id));
+  }, []);
+
+  return (
+    // `flex-1 min-h-0` absorbs the remaining vertical space the
+    // trading-view branch reserves between the metrics row and the
+    // bottom spacer (which clears the persistent ActionBar). No
+    // own paddingBottom — the parent's spacer already covers it.
+    // `pt-2` cushions the strip away from the metrics row above.
+    <div className="relative flex-1 min-h-0 overflow-y-auto px-4 pt-2 pb-2">
+      {/* Pinned strip — super chats first (highest-value signal),
+          then pinned posts. Each is a horizontal snap-carousel
+          mirroring the production live room verbatim, including the
+          Σ logo + ⋯ menu on every super-chat bubble and the ⋯ menu
+          on every pinned post — same actions surface the standalone
+          space carries. */}
+      <div className="space-y-2 mb-3">
+        {superChats.length > 0 && (
+          <SigmaVoiceSuperChatsStrip items={superChats} />
+        )}
+        {pinnedPosts.length > 0 && (
+          <SigmaVoicePinnedPostsStrip posts={pinnedPosts} />
+        )}
+      </div>
+
+      {/* Unified roster — every participant in one 4-column grid.
+          Order: host first, then co-hosts, then speakers, then
+          listeners. Role differentiation happens in the tile
+          itself (ring color + label + badges). */}
+      <SigmaVoiceUnifiedGrid
+        roster={roster}
+        isHost={isHost}
+        onToggleMute={handleToggleMute}
+        onDemoteCohost={handleDemoteCohost}
+        onRemoveFromStage={handleRemoveFromStage}
+      />
+    </div>
+  );
+}
+
+/** Truncate a name to ≤5 letters + ellipsis — same rule the
+ *  production `truncateHandle` applies to @handles in SpacesTile.
+ *  Keeps the in-tile name short enough to fit on iPhone SE width
+ *  alongside the badge row + mic glyph. */
+function truncateVoiceName(name: string): string {
+  if (name.length <= 5) return name;
+  return `${name.slice(0, 5)}…`;
+}
+
+/** A single roster entry — every participant (host through
+ *  listener) uses this shape. Role differs per-tile via the label
+ *  + badge row below the avatar; visual sizing is identical so
+ *  the grid reads as one unified layout, not separated stages. */
+interface SigmaVoiceMember {
+  id: string;
+  username: string;
+  displayName: string;
+  avatarUrl: string | null;
+  role: "host" | "cohost" | "speaker" | "listener";
+  micOn?: boolean;
+  /** Currently emitting audio — drives the green speaking ring
+   *  overlay on stage tiles. Listeners ignore this. */
+  speaking?: boolean;
+  /** Has raised a hand to request to speak. Adds an amber ✋ in
+   *  the tile's top-right corner. */
+  raisedHand?: boolean;
+  /** Affiliation badges shown directly under the role label
+   *  (alpha · affiliate · delta etc). Up to ~3 read cleanly at
+   *  the tile width; extras are clipped by BadgeRow's `max`. */
+  badges?: UserBadge[];
+}
+
+/** Pinned super chat row — sender + amount + message. */
+interface SigmaVoiceSuperChat {
+  id: string;
+  username: string;
+  avatarUrl: string | null;
+  amountUsd: number;
+  message: string;
+}
+
+/** Pinned post card — author + body. Badges appear inline next to
+ *  the display name, same placement the production PinnedPostCard
+ *  uses. */
+interface SigmaVoicePinnedPost {
+  id: string;
+  username: string;
+  displayName: string;
+  avatarUrl: string | null;
+  body: string;
+  createdAtRel: string;
+  badges?: UserBadge[];
+}
+
+// ── Shared badge presets ──
+// Mock affiliations the badge row pulls from. UserBadge is the
+// same shape the production live room uses (see
+// `components/org/BadgeIcon.tsx`), so the chips render with the
+// exact same visual treatment in the modal.
+const BADGE_ALPHA: UserBadge = {
+  kind: "ORG",
+  orgSlug: "alpha",
+  orgName: "Alpha",
+  badgeUrl: null,
+};
+const BADGE_AFFILIATE: UserBadge = {
+  kind: "ORG",
+  orgSlug: "sigma",
+  orgName: "Affiliate",
+  badgeUrl: null,
+  goldCheck: true,
+};
+const BADGE_DELTA: UserBadge = {
+  kind: "ORG",
+  orgSlug: "delta",
+  orgName: "Delta",
+  badgeUrl: null,
+};
+
+/** Build the FULL roster (host + co-hosts + speakers + listeners)
+ *  the unified grid renders. Host comes first, then co-hosts,
+ *  then speakers, then listeners — same order the production
+ *  SpacesView uses. Badges are seeded so users see a mix of
+ *  alpha / affiliate / delta affiliations per the spec. */
+function buildSigmaVoiceRoster(
+  launch: FakeSigmaLaunch
+): SigmaVoiceMember[] {
+  const hostName = launch.mockHost?.displayName ?? launch.creator;
+  const hostAvatar = launch.mockHost?.avatarUrl ?? launch.imageUrl ?? null;
+  const hostBadges = launch.mockHost?.badges ?? [
+    BADGE_AFFILIATE,
+    BADGE_ALPHA,
+  ];
+
+  const stage: SigmaVoiceMember[] = [
+    {
+      id: "host",
+      username: launch.creator,
+      displayName: hostName,
+      avatarUrl: hostAvatar,
+      role: "host",
+      micOn: true,
+      speaking: true,
+      badges: hostBadges,
+    },
+    {
+      id: "cohost-1",
+      username: "alphavega",
+      displayName: "Alpha Vega",
+      avatarUrl:
+        "https://images.unsplash.com/photo-1544005313-94ddf0286df2?w=160&h=160&fit=crop&crop=faces&auto=format&q=80",
+      role: "cohost",
+      micOn: true,
+      badges: [BADGE_ALPHA, BADGE_DELTA],
+    },
+    {
+      id: "cohost-2",
+      username: "degenpriest",
+      displayName: "Degen Priest",
+      avatarUrl:
+        "https://images.unsplash.com/photo-1531123897727-8f129e1688ce?w=160&h=160&fit=crop&crop=faces&auto=format&q=80",
+      role: "cohost",
+      micOn: false,
+      badges: [BADGE_AFFILIATE],
+    },
+    {
+      id: "speaker-1",
+      username: "chartwitch",
+      displayName: "Chart Witch",
+      avatarUrl:
+        "https://images.unsplash.com/photo-1554151228-14d9def656e4?w=160&h=160&fit=crop&crop=faces&auto=format&q=80",
+      role: "speaker",
+      micOn: true,
+      speaking: true,
+      badges: [BADGE_DELTA],
+    },
+    {
+      id: "speaker-2",
+      username: "mevmoth",
+      displayName: "MEV Moth",
+      avatarUrl:
+        "https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=160&h=160&fit=crop&crop=faces&auto=format&q=80",
+      role: "speaker",
+      micOn: false,
+      raisedHand: true,
+      badges: [BADGE_ALPHA],
+    },
+    {
+      id: "speaker-3",
+      username: "lurkerlord",
+      displayName: "Lurker Lord",
+      avatarUrl:
+        "https://images.unsplash.com/photo-1488161628813-04466f872be2?w=160&h=160&fit=crop&crop=faces&auto=format&q=80",
+      role: "speaker",
+      micOn: true,
+    },
+  ];
+
+  // Listener pool — deterministic per launch mint so the same
+  // token always shows the same audience.
+  const POOL: {
+    username: string;
+    displayName: string;
+    avatarUrl: string;
+    badges?: UserBadge[];
+  }[] = [
+    { username: "satoshigirl", displayName: "Satoshi Girl", avatarUrl: "https://i.pravatar.cc/120?img=12", badges: [BADGE_ALPHA] },
+    { username: "wagmiwizard", displayName: "WAGMI Wizard", avatarUrl: "https://i.pravatar.cc/120?img=24" },
+    { username: "ngmiking", displayName: "NGMI King", avatarUrl: "https://i.pravatar.cc/120?img=33", badges: [BADGE_DELTA] },
+    { username: "diamondhans", displayName: "Diamond Hans", avatarUrl: "https://i.pravatar.cc/120?img=15", badges: [BADGE_AFFILIATE] },
+    { username: "moonhonker", displayName: "Moon Honker", avatarUrl: "https://i.pravatar.cc/120?img=47" },
+    { username: "candleeater", displayName: "Candle Eater", avatarUrl: "https://i.pravatar.cc/120?img=8" },
+    { username: "jeetjuror", displayName: "Jeet Juror", avatarUrl: "https://i.pravatar.cc/120?img=58", badges: [BADGE_DELTA] },
+    { username: "rugpacker", displayName: "Rug Packer", avatarUrl: "https://i.pravatar.cc/120?img=29" },
+    { username: "ovendodger", displayName: "Oven Dodger", avatarUrl: "https://i.pravatar.cc/120?img=64" },
+    { username: "alphagandalf", displayName: "Alpha Gandalf", avatarUrl: "https://i.pravatar.cc/120?img=11", badges: [BADGE_ALPHA] },
+    { username: "anonape", displayName: "Anon Ape", avatarUrl: "https://i.pravatar.cc/120?img=68" },
+    { username: "fudfighter", displayName: "FUD Fighter", avatarUrl: "https://i.pravatar.cc/120?img=39" },
+    { username: "lowcapscout", displayName: "Lowcap Scout", avatarUrl: "https://i.pravatar.cc/120?img=51", badges: [BADGE_DELTA] },
+    { username: "valuepilled", displayName: "Value Pilled", avatarUrl: "https://i.pravatar.cc/120?img=20" },
+    { username: "memewizard", displayName: "Meme Wizard", avatarUrl: "https://i.pravatar.cc/120?img=4" },
+    { username: "scamspotter", displayName: "Scam Spotter", avatarUrl: "https://i.pravatar.cc/120?img=57", badges: [BADGE_AFFILIATE] },
+    { username: "candlerider", displayName: "Candle Rider", avatarUrl: "https://i.pravatar.cc/120?img=42" },
+    { username: "delegate", displayName: "Delegate", avatarUrl: "https://i.pravatar.cc/120?img=36" },
+    { username: "yieldknight", displayName: "Yield Knight", avatarUrl: "https://i.pravatar.cc/120?img=27", badges: [BADGE_ALPHA] },
+    { username: "depinviking", displayName: "DePIN Viking", avatarUrl: "https://i.pravatar.cc/120?img=18" },
+    { username: "boomerbot", displayName: "Boomer Bot", avatarUrl: "https://i.pravatar.cc/120?img=7" },
+    { username: "freshalpha", displayName: "Fresh Alpha", avatarUrl: "https://i.pravatar.cc/120?img=49", badges: [BADGE_ALPHA, BADGE_DELTA] },
+    { username: "tokenkid", displayName: "Token Kid", avatarUrl: "https://i.pravatar.cc/120?img=53" },
+    { username: "memewatch", displayName: "Meme Watch", avatarUrl: "https://i.pravatar.cc/120?img=22" },
+  ];
+  // Deterministic rotation by mint hash.
+  let h = 0;
+  for (let i = 0; i < launch.mint.length; i++) {
+    h = (h * 31 + launch.mint.charCodeAt(i)) | 0;
+  }
+  const offset = Math.abs(h) % POOL.length;
+  const listeners: SigmaVoiceMember[] = POOL.map((_, i) => {
+    const src = POOL[(i + offset) % POOL.length];
+    return {
+      id: `aud-${i}`,
+      username: src.username,
+      displayName: src.displayName,
+      avatarUrl: src.avatarUrl,
+      role: "listener",
+      badges: src.badges,
+    };
+  });
+
+  return [...stage, ...listeners];
+}
+
+/** Mock pinned super chats — top three by amount. */
+function buildSigmaVoiceSuperChats(seed: string): SigmaVoiceSuperChat[] {
+  void seed;
+  return [
+    {
+      id: "sc-1",
+      username: "candlewhale",
+      avatarUrl: "https://i.pravatar.cc/120?img=61",
+      amountUsd: 500,
+      message: "Massive conviction here — let's ride this to ATH 💎",
+    },
+    {
+      id: "sc-2",
+      username: "alphagator",
+      avatarUrl: "https://i.pravatar.cc/120?img=19",
+      amountUsd: 250,
+      message: "Charity ✅ Tokenomics ✅ Community ✅",
+    },
+    {
+      id: "sc-3",
+      username: "longtails",
+      avatarUrl: "https://i.pravatar.cc/120?img=44",
+      amountUsd: 100,
+      message: "GM from Tokyo — this is the one 🚀",
+    },
+    {
+      id: "sc-4",
+      username: "bagchaser",
+      avatarUrl: "https://i.pravatar.cc/120?img=31",
+      amountUsd: 75,
+      message: "Stop selling, look at the bonding curve",
+    },
+  ];
+}
+
+/** Mock pinned posts. */
+function buildSigmaVoicePinnedPosts(seed: string): SigmaVoicePinnedPost[] {
+  void seed;
+  return [
+    {
+      id: "pp-1",
+      username: "truthseeker",
+      displayName: "TruthSeeker",
+      avatarUrl:
+        "https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=80&h=80&fit=crop&crop=faces&auto=format&q=80",
+      body: "Welcome everyone! Today we're talking roadmap, partnerships, and the unlock schedule. Stay till the end for the surprise.",
+      createdAtRel: "12m",
+      badges: [BADGE_AFFILIATE, BADGE_ALPHA],
+    },
+    {
+      id: "pp-2",
+      username: "alphavega",
+      displayName: "Alpha Vega",
+      avatarUrl:
+        "https://images.unsplash.com/photo-1544005313-94ddf0286df2?w=80&h=80&fit=crop&crop=faces&auto=format&q=80",
+      body: "Quick TA recap: we just bounced from the 200d EMA on the 4h, with a confirmed RSI divergence. Next resistance is the prior high at $1.36.",
+      createdAtRel: "4m",
+      badges: [BADGE_ALPHA, BADGE_DELTA],
+    },
+  ];
+}
+
+/** Sigma-green chip strip of pinned super chats. Horizontal scroll
+ *  with snap-x so each card lands cleanly when the user swipes. */
+const SigmaVoiceSuperChatsStrip = memo(function SigmaVoiceSuperChatsStrip({
+  items,
+}: {
+  items: SigmaVoiceSuperChat[];
+}) {
+  // Mirrors the production PinnedSuperChats / SuperChatRow recipe
+  // from the live room verbatim — full-width snap-x carousel of
+  // border-2 green-400 bubbles on bg-black/85 backdrop-blur-md, 42px
+  // avatar with green halo, $amount + @handle header, two-line
+  // message body with `min-h-[72px]` so every card in the carousel
+  // is the same height regardless of body length. Σ glyph top-right
+  // + ⋯ menu bottom-right are the platform's standard pinned-bubble
+  // affordances — restored here so the modal preview reads identical
+  // to the live room.
+  return (
+    <div
+      className="flex gap-2 overflow-x-auto snap-x snap-mandatory"
+      style={{ overscrollBehaviorX: "contain", scrollbarWidth: "none" }}
+    >
+      {items.map((sc) => (
+        <article
+          key={sc.id}
+          className="shrink-0 w-full snap-start relative rounded-2xl overflow-hidden border-2 border-green-400 bg-black/85 backdrop-blur-md px-3 py-2.5 flex items-center gap-3 min-h-[72px]"
+        >
+          <div
+            style={{
+              boxShadow:
+                "0 0 8px rgba(74, 222, 128, 0.7), 0 0 16px rgba(74, 222, 128, 0.4)",
+            }}
+            className="shrink-0"
+          >
+            <span
+              className="inline-flex h-[42px] w-[42px] rounded-full overflow-hidden bg-ink-800 border-2 border-green-400"
+              aria-hidden
+            >
+              {sc.avatarUrl && (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={sc.avatarUrl}
+                  alt=""
+                  className="h-full w-full object-cover"
+                />
+              )}
+            </span>
+          </div>
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center gap-1 text-[12px] font-extrabold text-green-300 tabular-nums pr-7">
+              ${sc.amountUsd.toFixed(2)}
+              <span className="text-green-200/80 font-semibold ml-1.5 truncate">
+                · @{sc.username}
+              </span>
+            </div>
+            <div
+              className="text-[12px] text-green-100 mt-0.5 leading-snug line-clamp-2 pr-7"
+              style={{ minHeight: "2.5em" }}
+            >
+              {sc.message}
+            </div>
+          </div>
+          {/* Σ glyph — top-right corner, decorative in the modal
+              preview (no readout backend wired). Matches the live
+              room's exact recipe: 20px green-tinted square with the
+              brand mark, soft green halo. */}
+          <span
+            className="absolute top-2 right-2 h-5 w-5 rounded-md bg-transparent border border-green-400 inline-flex items-center justify-center text-green-400 font-black shrink-0 leading-none"
+            style={{
+              textShadow:
+                "0 0 4px rgba(74, 222, 128, 0.95), 0 0 8px rgba(74, 222, 128, 0.6)",
+              boxShadow:
+                "0 0 6px rgba(74, 222, 128, 0.55), 0 0 12px rgba(74, 222, 128, 0.3)",
+            }}
+            aria-hidden
+          >
+            <span
+              style={{
+                fontSize: 12,
+                lineHeight: 1,
+                display: "block",
+                transform: "translateY(0.5px)",
+              }}
+            >
+              Σ
+            </span>
+          </span>
+          {/* 3-dot menu — bottom-right corner, naked dots (same as
+              production). Stubbed for the modal preview (no
+              backend), but the affordance is present so the bubble
+              reads complete. */}
+          <button
+            type="button"
+            aria-label="Super chat options"
+            className="absolute bottom-1 right-1 h-7 w-7 inline-flex items-center justify-center text-white/85 hover:text-white transition"
+            onClick={(e) => e.preventDefault()}
+          >
+            <span className="text-[18px] leading-none font-bold">⋯</span>
+          </button>
+        </article>
+      ))}
+    </div>
+  );
+});
+
+/** Mirrors the production PinnedPostCard recipe from the live room:
+ *  border-2 border-ink-500 bg-black/75, "PINNED POST · tap to open"
+ *  label row, 42px avatar, author + inline badges + @handle + body
+ *  (3-line clamp), and a 3-dot menu in the top-right. Snap-x
+ *  carousel so the strip behaves like the production audio strip. */
+const SigmaVoicePinnedPostsStrip = memo(function SigmaVoicePinnedPostsStrip({
+  posts,
+}: {
+  posts: SigmaVoicePinnedPost[];
+}) {
+  return (
+    <div
+      className="flex gap-2 overflow-x-auto snap-x snap-mandatory"
+      style={{ overscrollBehaviorX: "contain", scrollbarWidth: "none" }}
+    >
+      {posts.map((p) => (
+        <article
+          key={p.id}
+          className="shrink-0 w-full snap-start relative rounded-2xl overflow-hidden border-2 border-ink-500 bg-black/75 backdrop-blur-md p-3"
+        >
+          <div className="flex items-center gap-1.5 text-[10px] mb-1.5 text-ink-400 uppercase tracking-widest font-bold">
+            <Pin size={10} className="text-ink-400" />
+            Pinned post
+            <span className="text-ink-600">·</span>
+            <span className="text-ink-400 normal-case tracking-normal font-semibold">
+              tap to open
+            </span>
+          </div>
+          <div className="flex items-start gap-2.5 pr-6">
+            <span
+              className="inline-flex h-[42px] w-[42px] rounded-full overflow-hidden bg-ink-800 border-2 border-ink-500 shrink-0"
+              aria-hidden
+            >
+              {p.avatarUrl && (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={p.avatarUrl}
+                  alt=""
+                  className="h-full w-full object-cover"
+                />
+              )}
+            </span>
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center gap-1 text-[12px] mb-0.5">
+                <span className="font-bold text-white truncate">
+                  {p.displayName}
+                </span>
+                {p.badges && p.badges.length > 0 && (
+                  <span className="inline-flex items-center">
+                    <BadgeRow badges={p.badges} size={12} max={2} />
+                  </span>
+                )}
+                <span className="text-ink-500 ml-0.5 truncate">
+                  @{p.username}
+                </span>
+                <span className="text-ink-500">·</span>
+                <span className="text-ink-500 shrink-0">{p.createdAtRel}</span>
+              </div>
+              <p className="text-[12.5px] text-ink-100 leading-snug line-clamp-3 whitespace-pre-wrap">
+                {p.body}
+              </p>
+            </div>
+          </div>
+          {/* 3-dot menu — top-right corner, naked dots. Stubbed in
+              the modal preview but the affordance is present so the
+              card reads complete. */}
+          <button
+            type="button"
+            aria-label="Pinned post options"
+            className="absolute top-2 right-2 h-7 w-7 inline-flex items-center justify-center text-white/85 hover:text-white transition z-10"
+            onClick={(e) => e.preventDefault()}
+          >
+            <span className="text-[18px] leading-none font-bold">⋯</span>
+          </button>
+        </article>
+      ))}
+    </div>
+  );
+});
+
+/** ONE unified 4-column grid for the entire roster — host,
+ *  co-hosts, speakers, and listeners all together. No separate
+ *  sections. Mirrors the production SpacesView's single 4-col
+ *  grid so the modal reads identical to the live room.
+ *  Differentiation comes from the per-tile name + role label +
+ *  badge row underneath the avatar (see SigmaVoiceMemberTile).
+ *  `gap-x-3 gap-y-4` matches the production SpacesView spacing
+ *  verbatim. */
+const SigmaVoiceUnifiedGrid = memo(function SigmaVoiceUnifiedGrid({
+  roster,
+  isHost,
+  onToggleMute,
+  onDemoteCohost,
+  onRemoveFromStage,
+}: {
+  roster: SigmaVoiceMember[];
+  /** When true, every co-host + speaker tile renders a ⋯ menu in
+   *  its top-right corner with Mute / Remove from Co-Host /
+   *  Remove from Stage actions. False hides the menu — listeners
+   *  + audience never see it regardless. */
+  isHost: boolean;
+  onToggleMute: (id: string) => void;
+  onDemoteCohost: (id: string) => void;
+  onRemoveFromStage: (id: string) => void;
+}) {
+  return (
+    <div className="grid grid-cols-4 gap-x-3 gap-y-4">
+      {roster.map((m) => (
+        <SigmaVoiceMemberTile
+          key={m.id}
+          member={m}
+          isHost={isHost}
+          onToggleMute={onToggleMute}
+          onDemoteCohost={onDemoteCohost}
+          onRemoveFromStage={onRemoveFromStage}
+        />
+      ))}
+    </div>
+  );
+});
+
+/** Per-member tile — square `aspect-square rounded-xl` with full-
+ *  bleed avatar, role-aware ring + glow, mic / raised-hand
+ *  indicators on the avatar, and a three-line text block underneath:
+ *      [displayName]
+ *      [role label] [mic glyph]
+ *      [badge row — alpha · affiliate · delta]
+ *  Tile shape + size is IDENTICAL across host / co-host / speaker /
+ *  listener so the grid reads as one unified roster, not separated
+ *  stages — exactly what the spec demands. */
+const SigmaVoiceMemberTile = memo(function SigmaVoiceMemberTile({
+  member,
+  isHost: viewerIsHost,
+  onToggleMute,
+  onDemoteCohost,
+  onRemoveFromStage,
+}: {
+  member: SigmaVoiceMember;
+  /** Viewer-side "is this the room's host" flag. Drives the ⋯
+   *  menu's visibility — only the host sees the moderation
+   *  affordance on co-hosts + speakers. */
+  isHost: boolean;
+  onToggleMute: (id: string) => void;
+  onDemoteCohost: (id: string) => void;
+  onRemoveFromStage: (id: string) => void;
+}) {
+  const isHostTile = member.role === "host";
+  const isCoHostTile = member.role === "cohost";
+  const isSpeakerTile = member.role === "speaker";
+  const isStage = isHostTile || isCoHostTile || isSpeakerTile;
+  const roleLabel = isHostTile
+    ? "Host"
+    : isCoHostTile
+      ? "Co-host"
+      : isSpeakerTile
+        ? "Speaker"
+        : "Listener";
+  const hasBadges = (member.badges?.length ?? 0) > 0;
+  // Host moderation surface: only the room's host can mute,
+  // demote co-hosts, or remove stage members. Never shown on the
+  // host's own tile or on listeners.
+  const canModerate =
+    viewerIsHost && (isCoHostTile || isSpeakerTile);
+  return (
+    <div
+      className="flex flex-col items-center gap-2 select-none relative min-w-0"
+      title={`@${member.username}`}
+    >
+      <div
+        className={cn(
+          "relative w-full aspect-square rounded-xl overflow-hidden bg-ink-900",
+          member.raisedHand
+            ? "ring-1 ring-amber-300/70"
+            : isStage
+              ? "ring-2 ring-green-500/70"
+              : "ring-1 ring-white/15"
+        )}
+        style={
+          member.raisedHand
+            ? { boxShadow: "0 0 6px rgba(252, 211, 77, 0.45)" }
+            : isStage
+              ? {
+                  boxShadow:
+                    "0 0 8px rgba(74, 222, 128, 0.45), 0 0 16px rgba(74, 222, 128, 0.22)",
+                }
+              : undefined
+        }
+      >
+        {member.avatarUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={member.avatarUrl}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            className="absolute inset-0 h-full w-full object-cover"
+          />
+        ) : (
+          <div className="absolute inset-0 flex items-center justify-center bg-ink-700 text-white font-bold text-xl">
+            {member.username.slice(0, 1).toUpperCase()}
+          </div>
+        )}
+        {/* Raised hand — top-right corner of the tile (matches
+            production SpacesTile). Suppressed when the host menu
+            would sit in the same corner so the two don't collide. */}
+        {member.raisedHand && !canModerate && (
+          <div
+            className="absolute top-1 right-1 leading-none pointer-events-none"
+            style={{
+              fontSize: 22,
+              filter: "drop-shadow(0 1px 2px rgba(0,0,0,0.55))",
+            }}
+            aria-label="Hand raised"
+          >
+            ✋
+          </div>
+        )}
+        {/* Speaking pulse — inset green halo for active speakers. */}
+        {member.speaking && (
+          <span
+            className="pointer-events-none absolute inset-0 rounded-xl"
+            style={{
+              boxShadow: "inset 0 0 0 2px rgba(74, 222, 128, 0.55)",
+            }}
+            aria-hidden
+          />
+        )}
+        {/* Host-only ⋯ menu — top-right corner of the tile. Only
+            renders on co-hosts + speakers (never on host's own
+            tile or on listeners). */}
+        {canModerate && (
+          <SigmaVoiceTileMenu
+            member={member}
+            isCoHost={isCoHostTile}
+            onToggleMute={onToggleMute}
+            onDemoteCohost={onDemoteCohost}
+            onRemoveFromStage={onRemoveFromStage}
+          />
+        )}
+      </div>
+      {/* Two-line text block — same recipe as the production
+          SpacesTile: name + badges share the FIRST line (same eye
+          line); role label + mic glyph drop to the second line.
+          Name truncates to 5 letters per spec; badges render
+          inline AFTER the name at the production size (14px) so
+          the gold check + delta glyphs are the same weight they
+          have everywhere else in the app. */}
+      <div className="min-w-0 w-full text-center leading-tight">
+        <div className="flex items-center justify-center gap-1 w-full">
+          <span className="text-[12px] font-extrabold text-white truncate min-w-0 leading-tight">
+            {truncateVoiceName(member.displayName)}
+          </span>
+          {hasBadges && (
+            <span className="shrink-0 inline-flex items-center">
+              <BadgeRow badges={member.badges!} size={14} max={2} />
+            </span>
+          )}
+        </div>
+        <div className="flex items-center justify-center gap-1 mt-1">
+          {isStage && member.micOn && (
+            <Mic
+              size={10}
+              className="shrink-0 text-green-400"
+              style={{
+                filter: "drop-shadow(0 0 2px rgba(74, 222, 128, 0.6))",
+              }}
+              aria-label="Mic on"
+            />
+          )}
+          <span
+            className={cn(
+              "text-[10px] font-extrabold uppercase tracking-widest leading-none",
+              isStage ? "text-green-400" : "text-white"
+            )}
+            style={
+              isStage
+                ? {
+                    textShadow:
+                      "0 0 4px rgba(74, 222, 128, 0.7), 0 0 8px rgba(74, 222, 128, 0.35)",
+                  }
+                : undefined
+            }
+          >
+            {roleLabel}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+});
+
+/** Host-only moderation menu rendered in the top-right corner of
+ *  every co-host + speaker tile. Three actions:
+ *    • Mute — toggle the member's `micOn` flag
+ *    • Remove from Co-Host — demote a co-host down to speaker
+ *      (hidden when the target is already a speaker)
+ *    • Remove from Stage — remove the member from the roster
+ *      entirely (kick from the space)
+ *  Self-managed open state + outside-click / Esc to close. Click
+ *  events stop-propagate so the parent tile doesn't react. */
+function SigmaVoiceTileMenu({
+  member,
+  isCoHost,
+  onToggleMute,
+  onDemoteCohost,
+  onRemoveFromStage,
+}: {
+  member: SigmaVoiceMember;
+  /** Whether the target is currently a co-host. When false the
+   *  "Remove from Co-Host" item is skipped (nothing to demote). */
+  isCoHost: boolean;
+  onToggleMute: (id: string) => void;
+  onDemoteCohost: (id: string) => void;
+  onRemoveFromStage: (id: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    function onDocPointer(e: PointerEvent) {
+      if (ref.current && !ref.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    }
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") setOpen(false);
+    }
+    document.addEventListener("pointerdown", onDocPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDocPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  return (
+    <div
+      ref={ref}
+      className="absolute top-1 right-1 z-30"
+      onPointerDown={(e) => e.stopPropagation()}
+    >
+      <button
+        type="button"
+        aria-label={`Moderate @${member.username}`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={(e) => {
+          e.stopPropagation();
+          setOpen((v) => !v);
+        }}
+        className={cn(
+          "h-6 w-6 rounded-full inline-flex items-center justify-center bg-black/65 backdrop-blur-md border border-white/15 text-white/90 hover:bg-black/85 hover:text-white transition",
+          open && "bg-black/85 text-white"
+        )}
+        title="Host controls"
+      >
+        <MoreVertical size={12} />
+      </button>
+      {open && (
+        <div
+          role="menu"
+          aria-label={`Host controls for @${member.username}`}
+          className="absolute right-0 top-full mt-1 z-40 min-w-[180px] rounded-xl border border-ink-700 bg-black/95 backdrop-blur-md shadow-xl shadow-black/60 py-1"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleMute(member.id);
+              setOpen(false);
+            }}
+            className="w-full text-left px-3 py-2 text-[11px] text-ink-100 hover:bg-ink-800 transition"
+          >
+            {member.micOn ? "Mute" : "Unmute"}
+          </button>
+          {isCoHost && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={(e) => {
+                e.stopPropagation();
+                onDemoteCohost(member.id);
+                setOpen(false);
+              }}
+              className="w-full text-left px-3 py-2 text-[11px] text-ink-100 hover:bg-ink-800 transition"
+            >
+              Remove from Co-Host
+            </button>
+          )}
+          <button
+            type="button"
+            role="menuitem"
+            onClick={(e) => {
+              e.stopPropagation();
+              onRemoveFromStage(member.id);
+              setOpen(false);
+            }}
+            className="w-full text-left px-3 py-2 text-[11px] text-rose-300 hover:bg-rose-500/10 hover:text-rose-200 transition"
+          >
+            Remove from Stage
+          </button>
+        </div>
+      )}
+    </div>
   );
 }

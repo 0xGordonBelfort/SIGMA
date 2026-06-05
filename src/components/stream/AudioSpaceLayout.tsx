@@ -181,6 +181,14 @@ interface AudioSpaceLayoutProps {
    *  Action-bar visibility is unaffected on purpose; the co-pilot
    *  drawer is designed to coexist with the action bar. */
   coPilotDrawerOpen?: boolean;
+  /** When true, the in-room ActionBar is fully suppressed in the
+   *  embedded MobileLiveLayout below. The LaunchDetailModal sets
+   *  this when it mounts the room inside its Voice Chat view —
+   *  the modal already renders its own permanent 5-button ActionBar
+   *  at the bottom of the frame, so the in-room bar would double up
+   *  visually. Default false (standalone /streams/[id] route keeps
+   *  the in-room bar). */
+  suppressInRoomActionBar?: boolean;
   /** Bridge for the MaxCoPilotDrawer's "Pin response" action.
    *  AudioSpaceLayout owns the pinned-state and broadcaster wires,
    *  but the drawer lives one level up at StreamRoom. On mount,
@@ -267,6 +275,7 @@ export function AudioSpaceLayout({
   onOpenMaxCoPilotChat,
   stageChatOpen,
   coPilotDrawerOpen,
+  suppressInRoomActionBar,
   registerPinMaxResponseHandler,
 }: AudioSpaceLayoutProps) {
   const room = useRoomContext();
@@ -1824,13 +1833,14 @@ export function AudioSpaceLayout({
             loreDrawerOpen={maxLoreModalOpen}
             stageChatOpen={stageChatOpen}
             coPilotDrawerOpen={coPilotDrawerOpen}
+            suppressInRoomActionBar={suppressInRoomActionBar}
             maxIsSpeaking={maxIsSpeaking}
             coPilotContext={coPilotContextState || null}
             onOpenMaxCoPilotChat={onOpenMaxCoPilotChat}
           />
         </div>
 
-      <div className="hidden lg:flex flex-col h-screen bg-black relative overflow-hidden">
+      <div className="hidden lg:flex flex-col h-screen bg-ink-900 relative overflow-hidden">
         <FloatingReactionsOverlay
           hearts={roomHearts}
           laughs={roomLaughs}
@@ -2044,13 +2054,14 @@ export function AudioSpaceLayout({
             loreDrawerOpen={maxLoreModalOpen}
             stageChatOpen={stageChatOpen}
             coPilotDrawerOpen={coPilotDrawerOpen}
+            suppressInRoomActionBar={suppressInRoomActionBar}
             maxIsSpeaking={maxIsSpeaking}
             coPilotContext={coPilotContextState || null}
             onOpenMaxCoPilotChat={onOpenMaxCoPilotChat}
           />
         </div>
 
-      <div className="hidden lg:flex flex-col h-screen bg-black relative overflow-hidden">
+      <div className="hidden lg:flex flex-col h-screen bg-ink-900 relative overflow-hidden">
         {/* Host info — centered at the very top, layered above the top bar
             so it reads as the canonical "this is the host" affordance.
             Small `top-5` offset gives the chip a bit of breathing room
@@ -2488,6 +2499,7 @@ export function AudioSpaceLayout({
           loreDrawerOpen={maxLoreModalOpen}
           stageChatOpen={stageChatOpen}
           coPilotDrawerOpen={coPilotDrawerOpen}
+          suppressInRoomActionBar={suppressInRoomActionBar}
           maxIsSpeaking={maxIsSpeaking}
           coPilotContext={coPilotContextState || null}
           onOpenMaxCoPilotChat={onOpenMaxCoPilotChat}
@@ -2510,7 +2522,7 @@ export function AudioSpaceLayout({
     {/* LEGACY DESKTOP TREE — replaced by the universal MobileLiveLayout
         above. Kept in source temporarily for diff context. Permanently
         hidden via `hidden` (no responsive override) so it never paints. */}
-    <div className="hidden grid-cols-[3fr_2fr] gap-3 p-3 min-h-screen bg-black relative overflow-hidden">
+    <div className="hidden grid-cols-[3fr_2fr] gap-3 p-3 min-h-screen bg-ink-900 relative overflow-hidden">
       {/* Host info panel — top-right, doesn't obstruct host/chat columns. */}
       <HostInfoPanel
         className="absolute top-3 right-3"
@@ -2751,7 +2763,7 @@ export function AudioSpaceLayout({
       </div>
 
       {/* RIGHT — chat aside spans the full page height */}
-        <aside className="flex flex-col rounded-3xl bg-ink-900/60 border border-ink-700 overflow-hidden min-h-0">
+        <aside className="flex flex-col rounded-3xl bg-ink-800 border border-ink-700 overflow-hidden min-h-0">
           {/* Chat header — green glow dot */}
           <div className="px-4 py-3 flex items-center gap-2 shrink-0">
             <span
@@ -2943,7 +2955,7 @@ export function AudioSpaceLayout({
             e.target === e.currentTarget && setShowRequestsPanel(false)
           }
         >
-          <div className="bg-black border border-ink-600 rounded-2xl p-5 max-w-md w-full">
+          <div className="bg-ink-800 border border-ink-600 rounded-2xl p-5 max-w-md w-full">
             <div className="flex items-center justify-between mb-3">
               <h3 className="text-lg font-bold">Pending requests</h3>
               <button
@@ -3017,7 +3029,7 @@ export function AudioSpaceLayout({
             e.target === e.currentTarget && setInviteTargetIdentity(null)
           }
         >
-          <div className="bg-black border border-ink-600 rounded-2xl p-6 max-w-sm w-full">
+          <div className="bg-ink-800 border border-ink-600 rounded-2xl p-6 max-w-sm w-full">
             <h3 className="text-lg font-bold mb-2">Invite as co-host?</h3>
             <p className="text-sm text-ink-400 mb-4">
               <span className="text-white font-semibold">
@@ -3925,7 +3937,7 @@ function Card({
   return (
     <section
       className={cn(
-        "rounded-3xl bg-ink-900/60 border border-ink-700 px-4 py-4",
+        "rounded-3xl bg-ink-800 border border-ink-700 px-4 py-4",
         className
       )}
     >

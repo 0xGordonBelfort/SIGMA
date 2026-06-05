@@ -229,7 +229,7 @@ export function ProfileHeader({
                         className="fixed inset-0 z-30"
                         onClick={() => setNotifMenuOpen(false)}
                       />
-                      <div className="absolute z-40 mt-1 right-0 w-56 rounded-2xl border border-ink-600 bg-black shadow-2xl py-1">
+                      <div className="absolute z-40 mt-1 right-0 w-56 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1">
                         <NotifChoice
                           active={notifyOn === "NONE"}
                           onClick={() => setNotificationPref("NONE")}
@@ -572,7 +572,7 @@ function InlineBellMenu({
             className="fixed inset-0 z-30"
             onClick={() => setOpen(false)}
           />
-          <div className="absolute z-40 mt-1 right-0 w-60 rounded-2xl border border-ink-600 bg-black shadow-2xl py-1">
+          <div className="absolute z-40 mt-1 right-0 w-60 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1">
             <NotifChoice
               active={notifyOn === "POSTS"}
               onClick={() => {

@@ -138,7 +138,7 @@ export function MerchCheckoutCard({ item }: { item: Item }) {
           className="fixed inset-0 z-[100] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
           onClick={(e) => e.target === e.currentTarget && setOpen(false)}
         >
-          <div className="w-full max-w-sm rounded-3xl border border-ink-500 bg-black overflow-hidden">
+          <div className="w-full max-w-sm rounded-3xl border border-ink-500 bg-ink-800 overflow-hidden">
             <div className="flex items-center justify-between px-5 pt-4 pb-3">
               <h2 className="text-lg font-extrabold tracking-tight">
                 Checkout

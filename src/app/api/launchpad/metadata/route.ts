@@ -27,6 +27,9 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
+import { degenWindowMs } from "@/lib/launchpad/degen";
+import { parseHandleList } from "@/lib/launchpad/whitelist";
+import { generateAgentDepositAddress } from "@/lib/launchpad/agent";
 import type { TokenLaunchKind } from "@prisma/client";
 
 const TICKER_REGEX = /^[A-Z0-9]{3,6}$/;
@@ -43,6 +46,31 @@ interface MetadataPostBody {
   twitterUrl?: string;
   telegramUrl?: string;
   websiteUrl?: string;
+  /** Creator opted into Degen Mode at creation. Arms the +1B mint /
+   *  24h agent-trade / post-window burn lifecycle (see
+   *  /api/launchpad/cron/degen). The 24h window itself is anchored to
+   *  the on-chain LIVE transition, not this write. */
+  degenMode?: boolean;
+  /** Creator feature toggles from the Create New Coin cue cards. Each
+   *  gates a downstream mechanic we build separately; stored as-is so
+   *  the choice is captured at creation. All default false. */
+  tokenizedAgent?: boolean;
+  cashback?: boolean;
+  pairUsdc?: boolean;
+  bigRedButton?: boolean;
+  goldenHour?: boolean;
+  /** Big Red trigger config — only meaningful when bigRedButton is on.
+   *  mode defaults to MANUAL; targetMcapUsd is set only in TARGET_MCAP
+   *  mode. */
+  bigRedMode?: "TARGET_MCAP" | "MANUAL";
+  bigRedTargetMcapUsd?: number;
+  /** Whitelist-Only Bonding Curve (Presale/PUMP_MAX only). When on, only
+   *  wallets linked to one of `whitelistHandles` may buy on the curve.
+   *  `customGraduationAt` is an optional earlier-than-30-day graduation
+   *  date (ISO string). */
+  whitelistBondingCurve?: boolean;
+  whitelistHandles?: string[];
+  customGraduationAt?: string;
 }
 
 export async function POST(req: Request) {
@@ -103,6 +131,39 @@ export async function POST(req: Request) {
       issues.push(`${field} must be a valid URL`);
     }
   }
+
+  // ── Whitelist-Only Bonding Curve validation ──
+  // Presale (PUMP_MAX) only; needs at least one valid @handle; the
+  // optional custom graduation date must parse to a future moment.
+  const wantsWhitelist = !!body.whitelistBondingCurve;
+  const parsedHandles = wantsWhitelist
+    ? parseHandleList(body.whitelistHandles ?? [])
+    : { valid: [], invalid: [] };
+  let customGraduationAt: Date | null = null;
+  if (wantsWhitelist) {
+    if (body.kind !== "PUMP_MAX") {
+      issues.push("whitelistBondingCurve is only available on Presale launches");
+    }
+    if (parsedHandles.valid.length === 0) {
+      issues.push("whitelist requires at least one valid @handle");
+    }
+    if (parsedHandles.invalid.length > 0) {
+      issues.push(
+        `invalid @handles: ${parsedHandles.invalid.join(", ")}`
+      );
+    }
+    if (body.customGraduationAt) {
+      const d = new Date(body.customGraduationAt);
+      if (Number.isNaN(d.getTime())) {
+        issues.push("customGraduationAt must be a valid date");
+      } else if (d.getTime() <= Date.now()) {
+        issues.push("customGraduationAt must be in the future");
+      } else {
+        customGraduationAt = d;
+      }
+    }
+  }
+
   if (issues.length > 0) {
     return NextResponse.json(
       { error: "VALIDATION_FAILED", issues },
@@ -144,6 +205,46 @@ export async function POST(req: Request) {
     );
   }
 
+  // Degen window is anchored to creation time per spec: degenUntil =
+  // now + 24h (overridable in non-prod via DEGEN_WINDOW_MS for tests).
+  const degenUntil = body.degenMode
+    ? new Date(Date.now() + degenWindowMs())
+    : null;
+
+  // Big Red config — only meaningful when the toggle is on. Default
+  // mode MANUAL; a target market cap is kept only in TARGET_MCAP mode
+  // and only when it's a positive number. Off → null both fields.
+  const bigRedOn = !!body.bigRedButton;
+  const bigRedMode = bigRedOn
+    ? body.bigRedMode === "TARGET_MCAP"
+      ? "TARGET_MCAP"
+      : "MANUAL"
+    : null;
+  const bigRedTargetMcapUsd =
+    bigRedOn &&
+    bigRedMode === "TARGET_MCAP" &&
+    typeof body.bigRedTargetMcapUsd === "number" &&
+    Number.isFinite(body.bigRedTargetMcapUsd) &&
+    body.bigRedTargetMcapUsd > 0
+      ? body.bigRedTargetMcapUsd
+      : null;
+
+  // Whitelist config — only when on AND Presale (validated above). The
+  // custom graduation date is kept only when it survived validation;
+  // bondingMaxDays stays at its schema default (30) so the cron's hard
+  // cap applies. Off → flag false, custom date cleared.
+  const whitelistOn = wantsWhitelist && body.kind === "PUMP_MAX";
+  const whitelistHandles = whitelistOn ? parsedHandles.valid : [];
+
+  // Tokenized Agent — when on, assign a unique deposit address. Reuse the
+  // existing one on a PENDING retry so funds already sent to it aren't
+  // orphaned; mint a fresh one on first opt-in. Off → null. The matching
+  // secret is intentionally not custodied here (see lib/launchpad/agent).
+  const agentOn = !!body.tokenizedAgent;
+  const agentDepositAddress = agentOn
+    ? existing?.agentDepositAddress ?? generateAgentDepositAddress()
+    : null;
+
   try {
     const row = await prisma.tokenLaunch.upsert({
       where: { mint: body.mint },
@@ -160,6 +261,21 @@ export async function POST(req: Request) {
         websiteUrl: body.websiteUrl || null,
         createdById: user.id,
         status: "PENDING",
+        degenMode: !!body.degenMode,
+        degenUntil,
+        // Arm the lifecycle now; the cron mints + opens the window once
+        // the launch goes LIVE. Non-Degen launches stay at NONE.
+        degenState: body.degenMode ? "PENDING_MINT" : "NONE",
+        tokenizedAgent: agentOn,
+        agentDepositAddress,
+        cashback: !!body.cashback,
+        pairUsdc: !!body.pairUsdc,
+        bigRedButton: bigRedOn,
+        bigRedMode,
+        bigRedTargetMcapUsd,
+        goldenHour: !!body.goldenHour,
+        whitelistBondingCurve: whitelistOn,
+        customGraduationAt: whitelistOn ? customGraduationAt : null,
       },
       update: {
         kind: body.kind as TokenLaunchKind,
@@ -170,8 +286,48 @@ export async function POST(req: Request) {
         imageUrl: body.imageUrl || null,
         twitterUrl: body.twitterUrl || null,
         telegramUrl: body.telegramUrl || null,
+        // Only re-arm while still PENDING (the SELECT above 409s past
+        // PENDING), so we never clobber an in-flight Degen lifecycle.
+        degenMode: !!body.degenMode,
+        degenUntil,
+        degenState: body.degenMode ? "PENDING_MINT" : "NONE",
+        tokenizedAgent: agentOn,
+        agentDepositAddress,
+        cashback: !!body.cashback,
+        pairUsdc: !!body.pairUsdc,
+        bigRedButton: bigRedOn,
+        bigRedMode,
+        bigRedTargetMcapUsd,
+        goldenHour: !!body.goldenHour,
+        whitelistBondingCurve: whitelistOn,
+        customGraduationAt: whitelistOn ? customGraduationAt : null,
       },
     });
+
+    // Sync the allowlist rows. Replace-all (delete + recreate) keeps the
+    // PENDING-retry path simple: re-submitting the form is authoritative
+    // for the handle set. Resolve each @handle → User.id eagerly when it
+    // already maps to a registered user (re-resolvable later by username
+    // if not). No-op when whitelisting is off (clears any stale rows).
+    await prisma.launchWhitelistEntry.deleteMany({ where: { mint: body.mint } });
+    if (whitelistOn && whitelistHandles.length > 0) {
+      const users = await prisma.user.findMany({
+        where: { username: { in: whitelistHandles } },
+        select: { id: true, username: true },
+      });
+      const idByName = new Map(
+        users.map((u) => [u.username.toLowerCase(), u.id] as const)
+      );
+      await prisma.launchWhitelistEntry.createMany({
+        data: whitelistHandles.map((username) => ({
+          mint: body.mint,
+          username,
+          userId: idByName.get(username) ?? null,
+        })),
+        skipDuplicates: true,
+      });
+    }
+
     return NextResponse.json({ ok: true, launch: serializeLaunch(row) });
   } catch (e) {
     console.error("[launchpad/metadata] write failed:", e);
@@ -219,6 +375,8 @@ function serializeLaunch(
     virtualTokenRaw: row.virtualTokenRaw.toString(),
     raisedLamports: row.raisedLamports.toString(),
     circulatingRaw: row.circulatingRaw.toString(),
+    agentReceivedLamports: row.agentReceivedLamports.toString(),
+    agentBurnedRaw: row.agentBurnedRaw.toString(),
     lastPriceUsd: row.lastPriceUsd?.toString() ?? null,
     volume24hUsd: row.volume24hUsd?.toString() ?? null,
     marketCapUsd: row.marketCapUsd?.toString() ?? null,

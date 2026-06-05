@@ -130,7 +130,7 @@ export function TradeViewLayout({
   currentUser,
 }: Props) {
   return (
-    <div className="flex flex-col h-full min-h-0 bg-black">
+    <div className="flex flex-col h-full min-h-0 bg-ink-900">
       {/* ─── Search bar ──────────────────────────────────────────── */}
       <div className="shrink-0 px-3 lg:px-4 py-3 border-b border-ink-700">
         <TokenSearch
@@ -258,7 +258,7 @@ function TokenSearch({
 
           {/* Dropdown — empty state, results, or zero-match copy */}
           {open && (
-            <div className="absolute z-30 mt-1 left-0 right-0 rounded-2xl border border-ink-600 bg-black shadow-2xl overflow-hidden">
+            <div className="absolute z-30 mt-1 left-0 right-0 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl overflow-hidden">
               {query.trim() === "" ? (
                 <div className="px-4 py-3 text-[12px] text-ink-400">
                   Type a ticker (BONK, WIF, SIGMA…) or paste a Solana
@@ -309,7 +309,7 @@ function TokenSearch({
 
 function SelectedTokenChip({ token }: { token: FakePumpFunToken }) {
   return (
-    <div className="flex items-center gap-2 px-3 h-11 rounded-2xl bg-ink-900 border border-blue-500/40 flex-1 min-w-0">
+    <div className="flex items-center gap-2 px-3 h-11 rounded-2xl bg-ink-800 border border-blue-500/40 flex-1 min-w-0">
       <TickerOrb ticker={token.ticker} />
       <div className="flex-1 min-w-0">
         <div className="text-sm font-bold text-white truncate">

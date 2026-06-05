@@ -64,7 +64,7 @@ export function CoHostInviteToast({ userId }: { userId: string }) {
   if (!invite) return null;
 
   return (
-    <div className="fixed bottom-20 lg:bottom-6 right-4 z-50 w-80 max-w-[90vw] bg-black border border-ink-400 rounded-2xl shadow-2xl overflow-hidden animate-in slide-in-from-bottom">
+    <div className="fixed bottom-20 lg:bottom-6 right-4 z-50 w-80 max-w-[90vw] bg-ink-800 border border-ink-400 rounded-2xl shadow-2xl overflow-hidden animate-in slide-in-from-bottom">
       <div className="px-4 pt-4 pb-3 border-b border-ink-600">
         <div className="flex items-center gap-2">
           <Mic size={14} className="text-white" />

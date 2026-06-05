@@ -153,7 +153,7 @@ export function LaunchActionPanel({ launch, compact = false }: LaunchActionPanel
                 placeholder="0.0"
                 className="w-full min-w-0 bg-transparent text-[22px] font-extrabold tabular-nums text-white focus:outline-none placeholder:text-ink-600"
               />
-              <span className="inline-flex items-center gap-1.5 shrink-0 px-2 h-7 rounded-md bg-ink-900 border border-white/10 text-[11px] font-bold text-white">
+              <span className="inline-flex items-center gap-1.5 shrink-0 px-2 h-7 rounded-md bg-ink-800 border border-white/10 text-[11px] font-bold text-white">
                 <span className="text-[13px] leading-none">◎</span>
                 SOL
               </span>

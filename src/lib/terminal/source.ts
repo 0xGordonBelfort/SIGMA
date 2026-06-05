@@ -1,0 +1,306 @@
+// ─────────────────────────────────────────────────────────────────────
+//  SIGMA TERMINAL — DATA SOURCE RESOLVER
+// ─────────────────────────────────────────────────────────────────────
+//
+// One switch decides where the board's data comes from:
+//
+//     NEXT_PUBLIC_TERMINAL_DATA_SOURCE = "mock" | "live"   (default "mock")
+//
+//   • "mock" → the deterministic dev dataset in terminalData.ts. Keeps the
+//     UI fully populated while we build, with zero network calls.
+//   • "live" → fetch the real board feed (TERMINAL_ENDPOINTS.board) and run
+//     each token through `mapApiTokenToEntry()`, which yields the SAME
+//     `TerminalEntry` shape the cards already render. Flipping the flag is
+//     therefore a config change, not a UI refactor.
+//
+// The board never calls these directly — it uses the `useTerminalColumns`
+// hook (useTerminalColumns.ts), which picks mock (sync) vs live (fetch)
+// based on the flag below.
+
+import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
+import {
+  terminalColumns as mockTerminalColumns,
+  type TerminalBucket,
+  type TerminalEntry,
+  type TerminalTab,
+} from "@/components/launchpad/terminalData";
+import { TERMINAL_ENDPOINTS } from "./fieldMap";
+
+export type TerminalDataSourceMode = "mock" | "live";
+
+/** The active data source. Reads the public env flag so it's available in
+ *  the browser bundle; defaults to "mock" so nothing breaks pre-launch. */
+export const TERMINAL_DATA_SOURCE: TerminalDataSourceMode =
+  (process.env.NEXT_PUBLIC_TERMINAL_DATA_SOURCE as TerminalDataSourceMode) ===
+  "live"
+    ? "live"
+    : "mock";
+
+export const isLiveTerminal = TERMINAL_DATA_SOURCE === "live";
+
+/** SOL/USD fallback used only when the price feed omits a SOL price. A
+ *  real deployment should source this from the same oracle as priceUsd. */
+const SOL_USD_FALLBACK = 152;
+
+/* ── Canonical link builders ─────────────────────────────────────────
+ * Every outbound link / copy action on a card MUST route through these so
+ * we always point at the correct on-chain identifiers — the token MINT for
+ * token pages, the WALLET for account pages. Do not hand-build these URLs
+ * inline in components. */
+export const terminalLinks = {
+  /** Solscan token page — keyed by the contract (mint) address. */
+  solscanToken: (mint: string) => `https://solscan.io/token/${mint}`,
+  /** Solscan account page — keyed by a wallet address (dev/creator). */
+  solscanAccount: (wallet: string) => `https://solscan.io/account/${wallet}`,
+  /** Pump.fun coin page — keyed by the contract (mint) address. */
+  pumpFun: (mint: string) => `https://pump.fun/${mint}`,
+  /** Creator X/Twitter — prefer the stored URL, else derive from handle. */
+  twitter: (handle: string, url?: string | null) =>
+    url ?? `https://x.com/${handle}`,
+  /** Sigma in-app community page for a token — an INTERNAL route keyed by
+   *  the contract (mint) address, the canonical token identifier used
+   *  across the app. Every token maps 1:1 to its community via its mint,
+   *  so this always resolves to the correct token's community. */
+  community: (mint: string) => `/communities/${mint}`,
+  /** Sigma in-app creator profile — an INTERNAL route keyed by the
+   *  creator's handle (username). Used by the Creator hover card so the
+   *  avatar / banner deep-link to the creator's full profile page. */
+  profile: (handle: string) => `/profile/${handle}`,
+} as const;
+
+/* ── Expected live API shape ─────────────────────────────────────────
+ * The `board` endpoint returns one of these per token. The backend is
+ * responsible for pre-joining the indexer / price / holder services into
+ * this object so the client makes ONE request per tab. Field paths here
+ * mirror `responsePath` in fieldMap.ts exactly. */
+export interface TerminalApiToken {
+  // identity / contract
+  mintAddress: string;
+  symbol: string;
+  name: string;
+  imageUrl: string | null;
+  emoji?: string | null;
+
+  // market
+  priceUsd: number;
+  priceSol?: number | null;
+  marketCapUsd: number;
+  volumeUsd24h: number;
+  volumeUsd5m?: number | null;
+  change24hPct: number;
+  tradeCount?: number | null;
+  holderCount: number;
+  createdAt: string; // ISO 8601
+
+  // lifecycle / bonding curve
+  lifecycle?: TerminalBucket | null;
+  bondingCurvePct: number; // 0-100
+  graduated: boolean;
+  graduationSol?: number | null;
+
+  // creator (Sigma social graph)
+  creator: {
+    handle: string;
+    wallet?: string | null;
+    followers: number;
+    following: number;
+    twitterUrl?: string | null;
+  };
+
+  // dev wallet status
+  dev: {
+    wallet: string;
+    migrated: boolean;
+    soldAgoMinutes: number | null;
+    /** Minutes since the dev's most recent position action (last buy while
+     *  holding). Falls back to soldAgoMinutes / 0 when absent. */
+    lastActionAgoMinutes?: number | null;
+  };
+
+  // holders / concentration
+  holders: {
+    top10Pct: number;
+    breakdown: { label: string; pct: number }[];
+    proTraders: number;
+  };
+
+  // risk / security
+  risk: {
+    insiderPct: number;
+    snipers: number;
+    bundlePct: number;
+  };
+
+  // engagement / social
+  engagement: {
+    hearts: number;
+    diamonds: number;
+    views: number;
+    retweets: number;
+    comments: number;
+  };
+
+  // product features (glowing icon row)
+  features: {
+    cashback: boolean;
+    bigRed: boolean;
+    goldenHour: boolean;
+    tokenizedAgent: boolean;
+    pairUsdc: boolean;
+  };
+
+  // coin community (Pump.fun "Coin Communities" style)
+  community?: {
+    members: number;
+    /** Minimum token balance to join/chat; 0 = open to any holder. */
+    minHold?: number | null;
+  } | null;
+
+  /** Normalized 0–1 price points (oldest→newest) for the bonding-curve
+   *  hover mini-chart. When absent, the mapper synthesizes a flat series. */
+  priceSeries?: number[] | null;
+
+  /** The viewing user's current LP position in this token, in USD. Absent
+   *  or 0 means no liquidity added yet. */
+  userLiquidityUsd?: number | null;
+}
+
+/** Shape of the `board` endpoint response. Pre-bucketed by the backend is
+ *  ideal; a flat `tokens` array is also accepted and bucketed client-side. */
+export interface TerminalBoardResponse {
+  columns?: Record<TerminalBucket, TerminalApiToken[]>;
+  tokens?: TerminalApiToken[];
+}
+
+/* ── API token → TerminalEntry mapper ────────────────────────────────
+ * The heart of the pipeline. Produces the EXACT object the cards render,
+ * including a fully-valid `launch: FakeSigmaLaunch` so a card click opens
+ * the existing LaunchDetailModal with real data and no shimming. */
+export function mapApiTokenToEntry(api: TerminalApiToken): TerminalEntry {
+  const graduated = api.graduated;
+  const bucket: TerminalBucket =
+    api.lifecycle ??
+    (graduated ? "graduated" : api.bondingCurvePct < 35 ? "new" : "mid");
+
+  const launch: FakeSigmaLaunch = {
+    mint: api.mintAddress,
+    ticker: api.symbol,
+    name: api.name,
+    emoji: api.emoji ?? "🪙",
+    imageUrl: api.imageUrl,
+    tagline: `${api.name} — Sigma launch.`,
+    creator: api.creator.handle,
+    kind: "fair",
+    phase: graduated ? "graduated" : "live",
+    priceUsd: api.priceUsd,
+    change24h: api.change24hPct,
+    marketCapUsd: api.marketCapUsd,
+    volumeUsd24h: api.volumeUsd24h,
+    holders: api.holderCount,
+    raisedSol: null,
+    graduationSol: api.graduationSol ?? 116,
+    chartSeries: [],
+    launchedAt: api.createdAt,
+    socials: { twitter: terminalLinks.twitter(api.creator.handle, api.creator.twitterUrl) },
+  };
+
+  const devWalletAddress = api.dev.wallet || api.creator.wallet || api.mintAddress;
+  const priceSol =
+    api.priceSol != null
+      ? api.priceSol
+      : Number((api.priceUsd / SOL_USD_FALLBACK).toFixed(6));
+
+  return {
+    launch,
+    bucket,
+    bondingPct: Math.max(0, Math.min(100, api.bondingCurvePct)),
+    vol5mUsd: api.volumeUsd5m ?? 0,
+    trades: api.tradeCount ?? 0,
+    diamonds: api.engagement.diamonds,
+    hearts: api.engagement.hearts,
+    insiderPct: api.risk.insiderPct,
+    devWallet: truncWallet(devWalletAddress),
+    devWalletAddress,
+    retweets: api.engagement.retweets,
+    comments: api.engagement.comments,
+    topHolders: api.holders.breakdown,
+    top10Pct: api.holders.top10Pct,
+    priceSol,
+    proHolders: api.holders.proTraders,
+    snipers: api.risk.snipers,
+    bundlePct: api.risk.bundlePct,
+    views: api.engagement.views,
+    creatorFollowers: api.creator.followers,
+    creatorFollowing: api.creator.following,
+    devMigrated: api.dev.migrated,
+    devSoldAgoMin: api.dev.soldAgoMinutes,
+    devPositionAgoMin: api.dev.soldAgoMinutes ?? api.dev.lastActionAgoMinutes ?? 0,
+    hasCommunity: api.community != null,
+    communityMembers: api.community?.members ?? api.holderCount,
+    communityMinHold: api.community?.minHold ?? 0,
+    priceSeries:
+      api.priceSeries && api.priceSeries.length > 1
+        ? api.priceSeries
+        : Array.from({ length: 24 }, () => 0.5),
+    userLiquidityUsd: api.userLiquidityUsd ?? 0,
+    features: { ...api.features },
+    twitterUrl: terminalLinks.twitter(api.creator.handle, api.creator.twitterUrl),
+  };
+}
+
+function truncWallet(addr: string): string {
+  if (addr.length <= 8) return addr;
+  return `${addr.slice(0, 4)}…${addr.slice(-4)}`;
+}
+
+const EMPTY_COLUMNS = (): Record<TerminalBucket, TerminalEntry[]> => ({
+  new: [],
+  mid: [],
+  graduated: [],
+});
+
+/* ── Live fetcher ────────────────────────────────────────────────────
+ * Hits the board endpoint, maps each token, and groups into the three
+ * lifecycle columns. The endpoint doesn't exist yet, so a failed fetch
+ * degrades to empty columns (with a console warning) rather than throwing
+ * — the UI stays mounted and simply shows "Nothing here yet." */
+export async function fetchLiveTerminalColumns(
+  tab: TerminalTab,
+  signal?: AbortSignal
+): Promise<Record<TerminalBucket, TerminalEntry[]>> {
+  try {
+    const res = await fetch(`${TERMINAL_ENDPOINTS.board}?tab=${tab}`, {
+      signal,
+      headers: { accept: "application/json" },
+    });
+    if (!res.ok) throw new Error(`board ${res.status}`);
+    const data = (await res.json()) as TerminalBoardResponse;
+
+    const cols = EMPTY_COLUMNS();
+    if (data.columns) {
+      (Object.keys(cols) as TerminalBucket[]).forEach((b) => {
+        cols[b] = (data.columns?.[b] ?? []).map(mapApiTokenToEntry);
+      });
+    } else if (data.tokens) {
+      for (const t of data.tokens) {
+        const e = mapApiTokenToEntry(t);
+        cols[e.bucket].push(e);
+      }
+    }
+    return cols;
+  } catch (err) {
+    if ((err as Error)?.name === "AbortError") throw err;
+    console.warn(
+      "[terminal] live board fetch failed; rendering empty columns:",
+      err instanceof Error ? err.message : err
+    );
+    return EMPTY_COLUMNS();
+  }
+}
+
+/** Mock columns passthrough — synchronous, used when the flag is "mock". */
+export function getMockTerminalColumns(
+  tab: TerminalTab
+): Record<TerminalBucket, TerminalEntry[]> {
+  return mockTerminalColumns(tab);
+}

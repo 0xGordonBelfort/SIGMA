@@ -214,7 +214,7 @@ function ShareComposer({
         className="absolute inset-0 bg-black/70 backdrop-blur-sm"
         onClick={onClose}
       />
-      <div className="relative w-full max-w-xl rounded-2xl border border-ink-600 bg-black shadow-2xl">
+      <div className="relative w-full max-w-xl rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl">
         <div className="flex items-center justify-between px-5 py-4 border-b border-ink-700">
           <h3 className="text-base font-bold">Share to Timeline</h3>
           <button

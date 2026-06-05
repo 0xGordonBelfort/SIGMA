@@ -153,7 +153,7 @@ export function ParlorModal({
       {/* Modal frame — same 520px × 96vh shell shared across the
           Live Room modal and other Sigma overlays. */}
       <div
-        className="relative w-full max-w-[520px] rounded-3xl border border-green-500/25 bg-black overflow-hidden flex flex-col"
+        className="relative w-full max-w-[520px] rounded-3xl border border-green-500/25 bg-ink-800 overflow-hidden flex flex-col"
         style={{
           maxWidth: 520,
           height: "min(960px, 96vh)",

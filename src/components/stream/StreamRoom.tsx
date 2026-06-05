@@ -116,6 +116,14 @@ export interface StreamRoomProps {
    *  Only honored on first render; subsequent realtime layout
    *  broadcasts can still change the mode. */
   initialViewMode?: "AUDIO" | "STAGE";
+  /** When true, the embedded MobileLiveLayout's in-room ActionBar
+   *  is fully suppressed. The LaunchDetailModal sets this when it
+   *  mounts StreamRoom inside its Voice Chat view — the modal owns
+   *  its own permanent 5-button ActionBar across all view modes, so
+   *  the in-room bar would otherwise double up at the bottom edge.
+   *  Default false (the standalone /streams/[id] route never sets
+   *  this and keeps the in-room bar). */
+  suppressInRoomActionBar?: boolean;
 }
 
 export function StreamRoom({
@@ -141,6 +149,7 @@ export function StreamRoom({
   coPilotEnabled = false,
   coPilotContext = null,
   initialViewMode,
+  suppressInRoomActionBar,
 }: StreamRoomProps) {
   const [token, setToken] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -243,6 +252,11 @@ export function StreamRoom({
           // ChatDrawer subtree while this is true so the co-pilot
           // (z-30) isn't obscured by the live chat (z-200).
           coPilotDrawerOpen={!isHost && maxChatOpen}
+          // Modal embed flag — when the LaunchDetailModal mounts this
+          // room inline (Voice Chat view), the modal already owns its
+          // own permanent ActionBar; suppress the in-room one so we
+          // don't double the chrome at the bottom edge.
+          suppressInRoomActionBar={suppressInRoomActionBar}
           // AudioSpaceLayout registers its pin handler here on
           // mount. Receives null on unmount so a stale handler
           // can't be invoked by the drawer.

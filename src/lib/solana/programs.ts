@@ -114,9 +114,12 @@ export const SIGMA_PREDICTIONS_PROGRAM_ID =
   PARSED_PREDICTIONS ?? SENTINEL_PUBKEY;
 
 /** Platform treasury — receives the 10% Sigma Presale graduation cut and
- *  the platform's 0.75% half of the 1.5% fair-launch trade fee (the
- *  other 0.75% goes to the creator). The program checks this address
- *  via constant comparison, so it must match the Rust constant. */
+ *  the platform's 0.85% share of the 1.30% fair-launch trade fee (the
+ *  creator gets 0.45%). The affiliate/referrer 0.15% is carved out of
+ *  the platform's 0.85% share, not added on top — see
+ *  src/lib/launchpad/fees.ts for the canonical split. The program checks
+ *  this address via constant comparison, so it must match the Rust
+ *  constant. */
 export const PLATFORM_TREASURY = PARSED_TREASURY ?? SENTINEL_PUBKEY;
 
 /** Admin-only creator address for `sigma-predictions.create_market`.

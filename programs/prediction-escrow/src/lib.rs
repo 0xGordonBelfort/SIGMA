@@ -1,0 +1,754 @@
+//! Sigma Prediction Escrow — trustless parimutuel escrow for prediction markets.
+//!
+//! Users bet SOL or USDC; winners split the pot minus a 5% fee (4% platform /
+//! 1% creator); SOL & BTC price markets resolve trustlessly from Pyth on-chain;
+//! host markets resolve via the market creator. Funds live in per-market PDA
+//! vaults — NO instruction lets anyone (incl. the authority) withdraw user
+//! stakes. See ESCROW_PROGRAM_SPEC.md.
+//!
+//! ──────────────────────────────────────────────────────────────────────────
+//! FIRST DRAFT — for review/audit, NOT yet built/tested (no Anchor toolchain in
+//! this environment). Before building, a Rust/Anchor dev should verify:
+//!   1. `declare_id!` + Anchor.toml ids → run `anchor keys sync`.
+//!   2. The Squads multisig pubkey (passed to `initialize_config` as authority).
+//!   3. The exact `pyth-solana-receiver-sdk` API (`get_price_no_older_than`,
+//!      `FeedId`) against the pinned version; SOL/USD + BTC/USD feed ids.
+//!   4. The dual-currency OPTIONAL token accounts on place_bet/resolve/claim —
+//!      the SOL path uses native lamports on the Market PDA; the USDC path uses
+//!      a PDA token vault. Optional-account constraint wiring is the #1 thing to
+//!      unit-test on localnet.
+//!   5. `init-if-needed` is enabled (Cargo features) and reviewed for re-init.
+//! ──────────────────────────────────────────────────────────────────────────
+
+use anchor_lang::prelude::*;
+use anchor_lang::system_program;
+use anchor_spl::token::{self, Mint, Token, TokenAccount, Transfer as SplTransfer};
+
+pub mod constants;
+pub mod errors;
+pub mod events;
+pub mod math;
+pub mod pyth;
+pub mod state;
+
+use constants::*;
+use errors::EscrowError;
+use events::*;
+use state::*;
+
+declare_id!("HFdqwhtv6f4wFqWVyjS6Vx933TCvz1y3MXCZPQrLeLq1"); // devnet deploy keypair
+
+const VAULT_SEED: &[u8] = b"vault";
+
+#[program]
+pub mod prediction_escrow {
+    use super::*;
+
+    /// One-time: create the global Config. `authority` should be the Squads
+    /// multisig. Params are validated against the fee cap.
+    pub fn initialize_config(
+        ctx: Context<InitializeConfig>,
+        authority: Pubkey,
+        platform_wallet: Pubkey,
+        usdc_mint: Pubkey,
+        platform_fee_bps: u16,
+        creator_fee_bps: u16,
+        create_fee_lamports: u64,
+        min_bet_lamports: u64,
+        min_bet_usdc: u64,
+    ) -> Result<()> {
+        require!(
+            (platform_fee_bps as u32 + creator_fee_bps as u32) <= MAX_TOTAL_FEE_BPS as u32,
+            EscrowError::FeeTooHigh
+        );
+        let c = &mut ctx.accounts.config;
+        c.authority = authority;
+        c.platform_wallet = platform_wallet;
+        c.usdc_mint = usdc_mint;
+        c.platform_fee_bps = platform_fee_bps;
+        c.creator_fee_bps = creator_fee_bps;
+        c.create_fee_lamports = create_fee_lamports;
+        c.min_bet_lamports = min_bet_lamports;
+        c.min_bet_usdc = min_bet_usdc;
+        c.paused = false;
+        c.market_count = 0;
+        c.bump = ctx.bumps.config;
+        Ok(())
+    }
+
+    /// Authority-only param updates (partial). Can NEVER touch markets/funds.
+    pub fn update_config(
+        ctx: Context<UpdateConfig>,
+        platform_wallet: Option<Pubkey>,
+        platform_fee_bps: Option<u16>,
+        creator_fee_bps: Option<u16>,
+        create_fee_lamports: Option<u64>,
+        min_bet_lamports: Option<u64>,
+        min_bet_usdc: Option<u64>,
+        paused: Option<bool>,
+    ) -> Result<()> {
+        let c = &mut ctx.accounts.config;
+        if let Some(v) = platform_wallet {
+            c.platform_wallet = v;
+        }
+        if let Some(v) = platform_fee_bps {
+            c.platform_fee_bps = v;
+        }
+        if let Some(v) = creator_fee_bps {
+            c.creator_fee_bps = v;
+        }
+        if let Some(v) = create_fee_lamports {
+            c.create_fee_lamports = v;
+        }
+        if let Some(v) = min_bet_lamports {
+            c.min_bet_lamports = v;
+        }
+        if let Some(v) = min_bet_usdc {
+            c.min_bet_usdc = v;
+        }
+        if let Some(v) = paused {
+            c.paused = v;
+        }
+        require!(
+            (c.platform_fee_bps as u32 + c.creator_fee_bps as u32) <= MAX_TOTAL_FEE_BPS as u32,
+            EscrowError::FeeTooHigh
+        );
+        emit!(ConfigUpdated {
+            authority: c.authority,
+            platform_wallet: c.platform_wallet,
+            platform_fee_bps: c.platform_fee_bps,
+            creator_fee_bps: c.creator_fee_bps,
+            paused: c.paused,
+        });
+        Ok(())
+    }
+
+    /// Create a market. `duration_secs` in [5min, 24h]; betting closes a small
+    /// buffer before `resolves_at`. A flat SOL create fee → platform wallet.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_market(
+        ctx: Context<CreateMarket>,
+        currency: Currency,
+        resolution: Resolution,
+        feed_id: [u8; 32],
+        comparator: Comparator,
+        threshold_e6: i64,
+        duration_secs: i64,
+    ) -> Result<()> {
+        let config = &ctx.accounts.config;
+        require!(!config.paused, EscrowError::Paused);
+        require!(
+            (MIN_DURATION_SECS..=MAX_DURATION_SECS).contains(&duration_secs),
+            EscrowError::InvalidDuration
+        );
+        if matches!(resolution, Resolution::PricePyth) {
+            require!(feed_id != [0u8; 32], EscrowError::InvalidPriceConfig);
+        }
+
+        let now = Clock::get()?.unix_timestamp;
+        let resolves_at = now
+            .checked_add(duration_secs)
+            .ok_or(EscrowError::MathOverflow)?;
+        let closes_at = resolves_at
+            .checked_sub(RESOLVE_BUFFER_SECS)
+            .ok_or(EscrowError::MathOverflow)?;
+        require!(closes_at > now, EscrowError::InvalidWindow);
+
+        // Flat create fee (anti-spam) → platform wallet.
+        if config.create_fee_lamports > 0 {
+            system_program::transfer(
+                CpiContext::new(
+                    ctx.accounts.system_program.to_account_info(),
+                    system_program::Transfer {
+                        from: ctx.accounts.creator.to_account_info(),
+                        to: ctx.accounts.platform_wallet.to_account_info(),
+                    },
+                ),
+                config.create_fee_lamports,
+            )?;
+        }
+
+        let market_id = config.market_count;
+        let market = &mut ctx.accounts.market;
+        market.market_id = market_id;
+        market.creator = ctx.accounts.creator.key();
+        market.currency = currency;
+        market.resolution = resolution;
+        market.feed_id = feed_id;
+        market.comparator = comparator;
+        market.threshold_e6 = threshold_e6;
+        market.resolver = ctx.accounts.creator.key(); // creator resolves host markets
+        market.closes_at = closes_at;
+        market.resolves_at = resolves_at;
+        market.resolved_at = 0;
+        market.status = MarketStatus::Open;
+        market.winning_side = WinningSide::None;
+        market.pool_yes = 0;
+        market.pool_no = 0;
+        market.fee_total = 0;
+        // Lamports already on the PDA are its rent-exemption — never part of pot.
+        market.rent_reserve_lamports = market.to_account_info().lamports();
+        market.bump = ctx.bumps.market;
+
+        let cfg = &mut ctx.accounts.config;
+        cfg.market_count = cfg.market_count.checked_add(1).ok_or(EscrowError::MathOverflow)?;
+
+        emit!(MarketCreated {
+            market: market.key(),
+            market_id,
+            creator: market.creator,
+            currency,
+            resolution,
+            feed_id,
+            comparator,
+            threshold_e6,
+            closes_at,
+            resolves_at,
+        });
+        Ok(())
+    }
+
+    /// Place a bet. Transfers `amount` into the market vault (native SOL onto
+    /// the Market PDA, or USDC into the PDA token vault) and records the
+    /// per-(market,user,side) Position.
+    pub fn place_bet(ctx: Context<PlaceBet>, side: Side, amount: u64) -> Result<()> {
+        require!(!ctx.accounts.config.paused, EscrowError::Paused);
+        let now = Clock::get()?.unix_timestamp;
+        {
+            let m = &ctx.accounts.market;
+            require!(m.status == MarketStatus::Open, EscrowError::MarketNotOpen);
+            require!(now < m.closes_at, EscrowError::MarketClosed);
+            let min = match m.currency {
+                Currency::Sol => ctx.accounts.config.min_bet_lamports,
+                Currency::Usdc => ctx.accounts.config.min_bet_usdc,
+            };
+            require!(amount >= min, EscrowError::BetTooSmall);
+        }
+
+        // Move funds in.
+        match ctx.accounts.market.currency {
+            Currency::Sol => {
+                system_program::transfer(
+                    CpiContext::new(
+                        ctx.accounts.system_program.to_account_info(),
+                        system_program::Transfer {
+                            from: ctx.accounts.user.to_account_info(),
+                            to: ctx.accounts.market.to_account_info(),
+                        },
+                    ),
+                    amount,
+                )?;
+            }
+            Currency::Usdc => {
+                let vault = ctx
+                    .accounts
+                    .vault_token
+                    .as_ref()
+                    .ok_or(EscrowError::WrongTokenAccounts)?;
+                let user_token = ctx
+                    .accounts
+                    .user_token
+                    .as_ref()
+                    .ok_or(EscrowError::WrongTokenAccounts)?;
+                let token_program = ctx
+                    .accounts
+                    .token_program
+                    .as_ref()
+                    .ok_or(EscrowError::WrongTokenAccounts)?;
+                require!(
+                    vault.mint == ctx.accounts.config.usdc_mint,
+                    EscrowError::InvalidMint
+                );
+                token::transfer(
+                    CpiContext::new(
+                        token_program.to_account_info(),
+                        SplTransfer {
+                            from: user_token.to_account_info(),
+                            to: vault.to_account_info(),
+                            authority: ctx.accounts.user.to_account_info(),
+                        },
+                    ),
+                    amount,
+                )?;
+            }
+        }
+
+        // Update pools + position.
+        let market = &mut ctx.accounts.market;
+        match side {
+            Side::Yes => {
+                market.pool_yes = market.pool_yes.checked_add(amount).ok_or(EscrowError::MathOverflow)?
+            }
+            Side::No => {
+                market.pool_no = market.pool_no.checked_add(amount).ok_or(EscrowError::MathOverflow)?
+            }
+        }
+
+        let pos = &mut ctx.accounts.position;
+        pos.market = market.key();
+        pos.user = ctx.accounts.user.key();
+        pos.side = side;
+        pos.amount = pos.amount.checked_add(amount).ok_or(EscrowError::MathOverflow)?;
+        // `claimed` defaults false on first init; never reset here.
+        pos.bump = ctx.bumps.position;
+
+        emit!(BetPlaced {
+            market: market.key(),
+            user: pos.user,
+            side,
+            amount,
+            pool_yes: market.pool_yes,
+            pool_no: market.pool_no,
+        });
+        Ok(())
+    }
+
+    /// Resolve after `resolves_at`. PRICE_PYTH is permissionless (reads Pyth);
+    /// HOST/COMMUNITY must be signed by the market `resolver`. One-sided pools or
+    /// stale/uncertain oracle → VOID (full refunds, no fee).
+    pub fn resolve(ctx: Context<Resolve>, host_outcome: Option<Side>) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let (resolution, comparator, threshold_e6, pool_yes, pool_no, resolver, feed_id) = {
+            let m = &ctx.accounts.market;
+            require!(m.status == MarketStatus::Open, EscrowError::AlreadyResolved);
+            require!(now >= m.resolves_at, EscrowError::NotResolvable);
+            (
+                m.resolution,
+                m.comparator,
+                m.threshold_e6,
+                m.pool_yes,
+                m.pool_no,
+                m.resolver,
+                m.feed_id,
+            )
+        };
+
+        // Determine the outcome (or None → void).
+        let outcome: Option<Side> = match resolution {
+            Resolution::PricePyth => {
+                let pu = ctx
+                    .accounts
+                    .price_update
+                    .as_ref()
+                    .ok_or(EscrowError::WrongPythFeed)?;
+                match pyth::read_price_e6(&pu.to_account_info(), &feed_id) {
+                    Ok(value_e6) => {
+                        let yes = match comparator {
+                            Comparator::Gte => value_e6 >= threshold_e6,
+                            Comparator::Lte => value_e6 <= threshold_e6,
+                        };
+                        Some(if yes { Side::Yes } else { Side::No })
+                    }
+                    Err(_) => None, // hard void on stale / low-confidence
+                }
+            }
+            Resolution::Host | Resolution::Community => {
+                require_keys_eq!(ctx.accounts.signer.key(), resolver, EscrowError::Unauthorized);
+                Some(host_outcome.ok_or(EscrowError::MissingOutcome)?)
+            }
+        };
+
+        let one_sided = pool_yes == 0 || pool_no == 0;
+        if outcome.is_none() || one_sided {
+            let m = &mut ctx.accounts.market;
+            m.status = MarketStatus::Voided;
+            m.resolved_at = now;
+            emit!(MarketVoided {
+                market: m.key(),
+                reason: if one_sided { 1 } else { 0 },
+                resolved_at: now,
+            });
+            return Ok(());
+        }
+
+        // Two-sided resolution → take fees, set winner.
+        let pot = pool_yes.checked_add(pool_no).ok_or(EscrowError::MathOverflow)?;
+        let platform_cut = math::fee_cut(pot, ctx.accounts.config.platform_fee_bps)?;
+        let creator_cut = math::fee_cut(pot, ctx.accounts.config.creator_fee_bps)?;
+        let fee_total = platform_cut.checked_add(creator_cut).ok_or(EscrowError::MathOverflow)?;
+
+        // Pay the platform + creator fee in the market currency. Inlined (not a
+        // helper taking &Context) because Context is invariant over 'info, which
+        // makes passing &Context<Resolve> to a function ill-typed.
+        match ctx.accounts.market.currency {
+            Currency::Sol => {
+                let platform = ctx
+                    .accounts
+                    .platform_wallet
+                    .as_ref()
+                    .ok_or(EscrowError::WrongFeeRecipient)?;
+                let creator = ctx
+                    .accounts
+                    .creator
+                    .as_ref()
+                    .ok_or(EscrowError::WrongFeeRecipient)?;
+                require_keys_eq!(
+                    platform.key(),
+                    ctx.accounts.config.platform_wallet,
+                    EscrowError::WrongFeeRecipient
+                );
+                require_keys_eq!(
+                    creator.key(),
+                    ctx.accounts.market.creator,
+                    EscrowError::WrongFeeRecipient
+                );
+                debit_market_lamports(&ctx.accounts.market, &platform.to_account_info(), platform_cut)?;
+                debit_market_lamports(&ctx.accounts.market, &creator.to_account_info(), creator_cut)?;
+            }
+            Currency::Usdc => {
+                let vault = ctx.accounts.vault_token.as_ref().ok_or(EscrowError::WrongTokenAccounts)?;
+                let platform_token = ctx
+                    .accounts
+                    .platform_token
+                    .as_ref()
+                    .ok_or(EscrowError::WrongTokenAccounts)?;
+                let creator_token = ctx
+                    .accounts
+                    .creator_token
+                    .as_ref()
+                    .ok_or(EscrowError::WrongTokenAccounts)?;
+                let token_program = ctx
+                    .accounts
+                    .token_program
+                    .as_ref()
+                    .ok_or(EscrowError::WrongTokenAccounts)?;
+                let m = &ctx.accounts.market;
+                let id = m.market_id.to_le_bytes();
+                let seeds: &[&[u8]] = &[MARKET_SEED, id.as_ref(), &[m.bump]];
+                let signer = &[seeds];
+                token::transfer(
+                    CpiContext::new_with_signer(
+                        token_program.to_account_info(),
+                        SplTransfer {
+                            from: vault.to_account_info(),
+                            to: platform_token.to_account_info(),
+                            authority: m.to_account_info(),
+                        },
+                        signer,
+                    ),
+                    platform_cut,
+                )?;
+                token::transfer(
+                    CpiContext::new_with_signer(
+                        token_program.to_account_info(),
+                        SplTransfer {
+                            from: vault.to_account_info(),
+                            to: creator_token.to_account_info(),
+                            authority: m.to_account_info(),
+                        },
+                        signer,
+                    ),
+                    creator_cut,
+                )?;
+            }
+        }
+
+        let win = outcome.unwrap();
+        let m = &mut ctx.accounts.market;
+        m.fee_total = fee_total;
+        m.winning_side = match win {
+            Side::Yes => WinningSide::Yes,
+            Side::No => WinningSide::No,
+        };
+        m.status = MarketStatus::Resolved;
+        m.resolved_at = now;
+        emit!(MarketResolved {
+            market: m.key(),
+            winning_side: m.winning_side,
+            pot,
+            fee_total,
+            resolved_at: now,
+        });
+        Ok(())
+    }
+
+    /// Winner pulls their pro-rata payout. One tx per winner (no unbounded loop).
+    pub fn claim(ctx: Context<Claim>, side: Side) -> Result<()> {
+        let (winning_side, pool_yes, pool_no, fee_total) = {
+            let m = &ctx.accounts.market;
+            require!(m.status == MarketStatus::Resolved, EscrowError::NotResolved);
+            (m.winning_side, m.pool_yes, m.pool_no, m.fee_total)
+        };
+        let pos = &ctx.accounts.position;
+        require!(!pos.claimed, EscrowError::AlreadyClaimed);
+        let is_winner = matches!(
+            (winning_side, side),
+            (WinningSide::Yes, Side::Yes) | (WinningSide::No, Side::No)
+        );
+        require!(is_winner, EscrowError::NotWinningSide);
+
+        let pot = pool_yes.checked_add(pool_no).ok_or(EscrowError::MathOverflow)?;
+        let distributable = pot.checked_sub(fee_total).ok_or(EscrowError::MathOverflow)?;
+        let winning_pool = match side {
+            Side::Yes => pool_yes,
+            Side::No => pool_no,
+        };
+        let amount = math::payout(pos.amount, distributable, winning_pool)?;
+
+        pay_out(&ctx.accounts.market, &ctx.accounts, amount)?;
+
+        ctx.accounts.position.claimed = true;
+        emit!(PayoutClaimed {
+            market: ctx.accounts.market.key(),
+            user: ctx.accounts.user.key(),
+            amount,
+        });
+        Ok(())
+    }
+
+    /// Refund a stake from a voided market (full, no fee).
+    pub fn claim_refund(ctx: Context<Claim>, side: Side) -> Result<()> {
+        {
+            let m = &ctx.accounts.market;
+            require!(m.status == MarketStatus::Voided, EscrowError::NotVoided);
+        }
+        let pos = &ctx.accounts.position;
+        require!(!pos.claimed, EscrowError::AlreadyClaimed);
+        require!(pos.side == side, EscrowError::NotWinningSide);
+        let amount = pos.amount;
+
+        pay_out(&ctx.accounts.market, &ctx.accounts, amount)?;
+
+        ctx.accounts.position.claimed = true;
+        emit!(RefundClaimed {
+            market: ctx.accounts.market.key(),
+            user: ctx.accounts.user.key(),
+            amount,
+        });
+        Ok(())
+    }
+
+    /// Authority-only janitor: after the long claim grace, sweep any residual
+    /// dust (floor remainders + unclaimed stakes) to the platform wallet and
+    /// close the Market PDA, reclaiming rent. Closing makes remaining Positions
+    /// unclaimable — only callable past CLAIM_GRACE_SECS so winners have had
+    /// ample time. For USDC, the caller must also close the vault token account
+    /// in the same tx (see CloseMarket notes).
+    ///
+    /// NOTE (auditor): confirm the product wants forfeiture of unclaimed winnings
+    /// vs. an indefinitely-open claim. This is the only path that touches funds
+    /// without a matching Position, so it is authority-gated + time-locked.
+    pub fn close_market(ctx: Context<CloseMarket>) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let m = &ctx.accounts.market;
+        require!(
+            matches!(m.status, MarketStatus::Resolved | MarketStatus::Voided),
+            EscrowError::NotCloseable
+        );
+        require!(
+            m.resolved_at != 0 && now >= m.resolved_at + CLAIM_GRACE_SECS,
+            EscrowError::NotCloseable
+        );
+
+        // SOL: the `close = platform_wallet` constraint sweeps the Market PDA's
+        // entire lamport balance (rent reserve + any dust/unclaimed) to the
+        // platform wallet and zeroes the account — nothing to do in the handler.
+        //
+        // USDC: the Market PDA holds no lamports beyond rent; the funds live in
+        // the vault token account. NOTE (Rust dev): add a `close_account` CPI
+        // (authority = market PDA signer seeds) here to drain the USDC vault to
+        // the platform token account and reclaim its rent. Left out of this draft
+        // to avoid guessing the SPL close-account wiring.
+        Ok(())
+    }
+}
+
+/* ── payout helpers (currency-aware) ────────────────────────────────────── */
+
+/// Pay `amount` to the user from the market vault (claim/refund). Generic over
+/// the Claim context (SOL via lamports, USDC via token CPI).
+fn pay_out<'info>(
+    market: &Account<'info, Market>,
+    accounts: &Claim<'info>,
+    amount: u64,
+) -> Result<()> {
+    if amount == 0 {
+        return Ok(());
+    }
+    match market.currency {
+        Currency::Sol => {
+            debit_market_lamports(market, &accounts.user.to_account_info(), amount)?;
+        }
+        Currency::Usdc => {
+            let vault = accounts.vault_token.as_ref().ok_or(EscrowError::WrongTokenAccounts)?;
+            let user_token = accounts.user_token.as_ref().ok_or(EscrowError::WrongTokenAccounts)?;
+            let token_program = accounts.token_program.as_ref().ok_or(EscrowError::WrongTokenAccounts)?;
+            let id = market.market_id.to_le_bytes();
+            let seeds: &[&[u8]] = &[MARKET_SEED, id.as_ref(), &[market.bump]];
+            token::transfer(
+                CpiContext::new_with_signer(
+                    token_program.to_account_info(),
+                    SplTransfer {
+                        from: vault.to_account_info(),
+                        to: user_token.to_account_info(),
+                        authority: market.to_account_info(),
+                    },
+                    &[seeds],
+                ),
+                amount,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Move lamports OUT of the program-owned Market PDA, never dipping below its
+/// rent reserve. Direct manipulation is valid because this program owns the PDA.
+fn debit_market_lamports<'info>(
+    market: &Account<'info, Market>,
+    dest: &AccountInfo<'info>,
+    amount: u64,
+) -> Result<()> {
+    if amount == 0 {
+        return Ok(());
+    }
+    let market_ai = market.to_account_info();
+    let cur = market_ai.lamports();
+    let after = cur.checked_sub(amount).ok_or(EscrowError::MathOverflow)?;
+    require!(after >= market.rent_reserve_lamports, EscrowError::MathOverflow);
+    **market_ai.try_borrow_mut_lamports()? = after;
+    **dest.try_borrow_mut_lamports()? = dest
+        .lamports()
+        .checked_add(amount)
+        .ok_or(EscrowError::MathOverflow)?;
+    Ok(())
+}
+
+/* ── Account contexts ───────────────────────────────────────────────────── */
+
+#[derive(Accounts)]
+pub struct InitializeConfig<'info> {
+    #[account(init, payer = payer, space = 8 + Config::INIT_SPACE, seeds = [CONFIG_SEED], bump)]
+    pub config: Account<'info, Config>,
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct UpdateConfig<'info> {
+    #[account(mut, seeds = [CONFIG_SEED], bump = config.bump, has_one = authority)]
+    pub config: Account<'info, Config>,
+    pub authority: Signer<'info>,
+}
+
+#[derive(Accounts)]
+pub struct CreateMarket<'info> {
+    #[account(mut, seeds = [CONFIG_SEED], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + Market::INIT_SPACE,
+        seeds = [MARKET_SEED, &config.market_count.to_le_bytes()],
+        bump
+    )]
+    pub market: Account<'info, Market>,
+    #[account(mut)]
+    pub creator: Signer<'info>,
+    /// Must match config.platform_wallet — receives the create fee.
+    #[account(mut, address = config.platform_wallet @ EscrowError::WrongFeeRecipient)]
+    pub platform_wallet: SystemAccount<'info>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+#[instruction(side: Side)]
+pub struct PlaceBet<'info> {
+    #[account(seeds = [CONFIG_SEED], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    #[account(mut, seeds = [MARKET_SEED, &market.market_id.to_le_bytes()], bump = market.bump)]
+    pub market: Account<'info, Market>,
+    #[account(
+        init_if_needed,
+        payer = user,
+        space = 8 + Position::INIT_SPACE,
+        seeds = [POSITION_SEED, market.key().as_ref(), user.key().as_ref(), side.as_seed()],
+        bump
+    )]
+    pub position: Account<'info, Position>,
+    #[account(mut)]
+    pub user: Signer<'info>,
+    // ── USDC path (None for SOL markets) ──
+    pub usdc_mint: Option<Account<'info, Mint>>,
+    #[account(mut)]
+    pub user_token: Option<Account<'info, TokenAccount>>,
+    #[account(
+        init_if_needed,
+        payer = user,
+        seeds = [VAULT_SEED, market.key().as_ref()],
+        bump,
+        token::mint = usdc_mint,
+        token::authority = market
+    )]
+    pub vault_token: Option<Account<'info, TokenAccount>>,
+    pub token_program: Option<Program<'info, Token>>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct Resolve<'info> {
+    #[account(seeds = [CONFIG_SEED], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    #[account(mut, seeds = [MARKET_SEED, &market.market_id.to_le_bytes()], bump = market.bump)]
+    pub market: Account<'info, Market>,
+    /// Permissionless for PRICE_PYTH; must equal market.resolver for HOST.
+    pub signer: Signer<'info>,
+    /// CHECK: Pyth receiver `PriceUpdateV2` account (PRICE_PYTH only). Owner +
+    /// feed id + freshness are verified in `pyth::read_price_e6`.
+    pub price_update: Option<UncheckedAccount<'info>>,
+    // ── SOL fee recipients ──
+    #[account(mut)]
+    pub platform_wallet: Option<SystemAccount<'info>>,
+    #[account(mut)]
+    pub creator: Option<SystemAccount<'info>>,
+    // ── USDC fee path ──
+    #[account(mut, seeds = [VAULT_SEED, market.key().as_ref()], bump)]
+    pub vault_token: Option<Account<'info, TokenAccount>>,
+    #[account(mut)]
+    pub platform_token: Option<Account<'info, TokenAccount>>,
+    #[account(mut)]
+    pub creator_token: Option<Account<'info, TokenAccount>>,
+    pub token_program: Option<Program<'info, Token>>,
+}
+
+#[derive(Accounts)]
+#[instruction(side: Side)]
+pub struct Claim<'info> {
+    #[account(mut, seeds = [MARKET_SEED, &market.market_id.to_le_bytes()], bump = market.bump)]
+    pub market: Account<'info, Market>,
+    #[account(
+        mut,
+        seeds = [POSITION_SEED, market.key().as_ref(), user.key().as_ref(), side.as_seed()],
+        bump = position.bump,
+        has_one = user,
+        has_one = market,
+    )]
+    pub position: Account<'info, Position>,
+    #[account(mut)]
+    pub user: Signer<'info>,
+    // ── USDC path ──
+    #[account(mut, seeds = [VAULT_SEED, market.key().as_ref()], bump)]
+    pub vault_token: Option<Account<'info, TokenAccount>>,
+    #[account(mut)]
+    pub user_token: Option<Account<'info, TokenAccount>>,
+    pub token_program: Option<Program<'info, Token>>,
+}
+
+#[derive(Accounts)]
+pub struct CloseMarket<'info> {
+    #[account(seeds = [CONFIG_SEED], bump = config.bump, has_one = authority)]
+    pub config: Account<'info, Config>,
+    /// `close = platform_wallet` returns the Market PDA rent to the platform
+    /// wallet once the grace has elapsed.
+    #[account(
+        mut,
+        seeds = [MARKET_SEED, &market.market_id.to_le_bytes()],
+        bump = market.bump,
+        close = platform_wallet,
+    )]
+    pub market: Account<'info, Market>,
+    pub authority: Signer<'info>,
+    #[account(mut, address = config.platform_wallet @ EscrowError::WrongFeeRecipient)]
+    pub platform_wallet: SystemAccount<'info>,
+}

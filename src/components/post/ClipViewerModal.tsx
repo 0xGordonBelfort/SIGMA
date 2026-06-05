@@ -496,7 +496,7 @@ function ClipViewerItem({ clip }: { clip: MockClip }) {
         />
       )}
       <div
-        className="absolute inset-x-0 bottom-0 z-50 h-[68%] rounded-t-2xl bg-ink-950 border-t border-ink-700"
+        className="absolute inset-x-0 bottom-0 z-50 h-[68%] rounded-t-2xl bg-ink-800 border-t border-ink-700"
         style={{
           transform: commentsOpen
             ? "translateY(0)"

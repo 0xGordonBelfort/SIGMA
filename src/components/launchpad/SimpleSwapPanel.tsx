@@ -138,6 +138,21 @@ export function SimpleSwapPanel({
     setSuccess(null);
     try {
       const mintPubkey = new PublicKey(launch.mint);
+
+      // Whitelist-Only Bonding Curve gate — refuse a buy when the
+      // connected wallet's @handle isn't on this coin's allowlist. The
+      // check is a no-op for non-gated launches (returns allowed:true).
+      // Note: a product-layer gate only; see /api/launchpad/whitelist/
+      // check for the on-chain enforcement caveat.
+      if (side === "buy" && sigma.walletAddress) {
+        const gate = await checkWhitelist(launch.mint, sigma.walletAddress);
+        if (!gate.allowed) {
+          setError(gate.reason || "This coin's bonding curve is whitelist-only.");
+          setSubmitting(false);
+          return;
+        }
+      }
+
       const result = await sigma.buy(mintPubkey, toSol(numeric));
       setSuccess(result.signature);
       setAmount("");
@@ -405,7 +420,7 @@ export function SimpleSwapPanel({
             logoUrl={launch.logoUrl}
             emoji={launch.emoji}
             size={20}
-            rounded="rounded-full"
+            rounded="rounded-md"
           />
           <span className="text-[12px] font-extrabold uppercase tracking-[0.1em] text-white truncate">
             ${launch.ticker}
@@ -440,4 +455,26 @@ export function SimpleSwapPanel({
       </div>
     </div>
   );
+}
+
+/** Ask the server whether `wallet` may buy on `mint`'s bonding curve.
+ *  Fails open (allowed) on any network/parse error so a transient
+ *  whitelist-check outage never blocks normal (non-gated) trading — the
+ *  on-chain program remains the final arbiter either way. */
+async function checkWhitelist(
+  mint: string,
+  wallet: string
+): Promise<{ allowed: boolean; reason: string }> {
+  try {
+    const res = await fetch(
+      `/api/launchpad/whitelist/check?mint=${encodeURIComponent(
+        mint
+      )}&wallet=${encodeURIComponent(wallet)}`
+    );
+    if (!res.ok) return { allowed: true, reason: "" };
+    const body = (await res.json()) as { allowed?: boolean; reason?: string };
+    return { allowed: body.allowed !== false, reason: body.reason ?? "" };
+  } catch {
+    return { allowed: true, reason: "" };
+  }
 }

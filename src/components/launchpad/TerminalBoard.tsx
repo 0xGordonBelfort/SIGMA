@@ -1,0 +1,521 @@
+"use client";
+
+// TerminalBoard — the dense 3-column board (New / Rising / Graduated)
+// for the Sigma Terminal's DEX / Multi-DEX tabs. Each column is its own
+// bordered box that scrolls INTERNALLY (the page itself never parallax-
+// scrolls), with its own search field + a toolbar of trade controls
+// (quick-buy amount, presets, filters, sound alerts, exit strategy).
+//
+// The toolbar controls are interactive UI stubs: real popovers with
+// working inputs/toggles whose state is held client-side, but nothing
+// executes a trade or fires a live alert (the terminal runs on mock data
+// with a stubbed Fast Buy). The trending cue rail is owned by the parent
+// (pinned above the board), not rendered here.
+
+import { useState, useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
+import {
+  Coins,
+  GraduationCap,
+  Search,
+  Zap,
+  SlidersHorizontal,
+  Bell,
+  BellOff,
+  LogOut,
+  ListChecks,
+  X,
+} from "lucide-react";
+import { cn } from "@/lib/utils";
+import { TerminalTokenRow } from "./TerminalTokenRow";
+import {
+  TERMINAL_BUCKET_LABELS,
+  type TerminalBucket,
+  type TerminalEntry,
+  type TerminalTab,
+} from "./terminalData";
+import { useTerminalColumns } from "@/lib/terminal/useTerminalColumns";
+
+const COLUMN_META: Record<
+  TerminalBucket,
+  { icon: React.ReactNode; iconRight?: React.ReactNode; tint: string; dot: string }
+> = {
+  new: {
+    icon: <Coins size={13} />,
+    tint: "text-green-300",
+    dot: "bg-green-400",
+  },
+  mid: {
+    // "Rising" — green label + token symbol to match "New" (icon + text
+    // green only; the header background stays neutral).
+    icon: <Coins size={13} />,
+    tint: "text-green-300",
+    dot: "bg-green-400",
+  },
+  graduated: {
+    // Token symbol on the LEFT of the label, graduation cap on the RIGHT.
+    icon: <Coins size={13} />,
+    iconRight: <GraduationCap size={13} />,
+    tint: "text-amber-300",
+    dot: "bg-amber-400",
+  },
+};
+
+const ORDER: TerminalBucket[] = ["new", "mid", "graduated"];
+
+const QUICK_BUY_PRESETS = [0.5, 1, 2, 5];
+
+export function TerminalBoard({
+  tab,
+  searchQuery,
+  onOpen,
+  onFastBuy,
+}: {
+  tab: TerminalTab;
+  searchQuery: string;
+  onOpen: (entry: TerminalEntry) => void;
+  onFastBuy: (entry: TerminalEntry) => void;
+}) {
+  // Data source is resolved here via the env-flag-aware hook: "mock"
+  // returns the dev dataset synchronously, "live" fetches the real board
+  // feed. Both yield the identical column shape, so this component never
+  // changes when we flip NEXT_PUBLIC_TERMINAL_DATA_SOURCE to "live".
+  const { columns: cols, loading } = useTerminalColumns(tab);
+  const globalQ = searchQuery.trim().toLowerCase();
+
+  return (
+    <div className="grid h-full min-h-0 grid-cols-1 gap-3 lg:grid-cols-3">
+      {ORDER.map((bucket) => (
+        <BoardColumn
+          key={bucket}
+          bucket={bucket}
+          entries={cols[bucket]}
+          loading={loading}
+          globalQ={globalQ}
+          onOpen={onOpen}
+          onFastBuy={onFastBuy}
+        />
+      ))}
+    </div>
+  );
+}
+
+function BoardColumn({
+  bucket,
+  entries,
+  loading,
+  globalQ,
+  onOpen,
+  onFastBuy,
+}: {
+  bucket: TerminalBucket;
+  entries: TerminalEntry[];
+  loading: boolean;
+  globalQ: string;
+  onOpen: (entry: TerminalEntry) => void;
+  onFastBuy: (entry: TerminalEntry) => void;
+}) {
+  const meta = COLUMN_META[bucket];
+  const [colQ, setColQ] = useState("");
+
+  const q = `${globalQ} ${colQ.trim().toLowerCase()}`.trim();
+  const terms = q.split(/\s+/).filter(Boolean);
+  const items = terms.length
+    ? entries.filter((e) => {
+        const hay =
+          `${e.launch.ticker} ${e.launch.name} ${e.launch.creator}`.toLowerCase();
+        return terms.every((t) => hay.includes(t));
+      })
+    : entries;
+
+  return (
+    <div className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border border-white/10 bg-ink-900/40">
+      {/* Header — fixed; the list below scrolls. */}
+      <div className="shrink-0 border-b border-white/10 bg-ink-900/80 px-2.5 py-2 backdrop-blur-sm">
+        <div className="flex items-center justify-between gap-2">
+          <div
+            className={cn(
+              "flex items-center gap-1.5 text-[12px] font-extrabold uppercase tracking-wider",
+              meta.tint
+            )}
+          >
+            <span className={cn("h-1.5 w-1.5 rounded-full", meta.dot)} />
+            {meta.icon}
+            {TERMINAL_BUCKET_LABELS[bucket]}
+            {meta.iconRight}
+          </div>
+          <span className="rounded bg-ink-800 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-ink-500">
+            {items.length}
+          </span>
+        </div>
+
+        {/* Search + trade controls toolbar. */}
+        <div className="mt-1.5 flex items-center gap-1.5">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-ink-700 bg-ink-800 px-2 py-1 transition-colors focus-within:border-green-400/55">
+            <Search size={12} className="shrink-0 text-ink-500" />
+            <input
+              type="search"
+              value={colQ}
+              onChange={(e) => setColQ(e.target.value)}
+              placeholder="Search"
+              aria-label={`Search ${TERMINAL_BUCKET_LABELS[bucket]}`}
+              className="min-w-0 flex-1 bg-transparent text-[11px] text-white placeholder:text-ink-500 focus:outline-none"
+            />
+            {colQ && (
+              <button
+                type="button"
+                onClick={() => setColQ("")}
+                aria-label="Clear column search"
+                className="shrink-0 text-ink-500 transition hover:text-white"
+              >
+                <X size={11} />
+              </button>
+            )}
+          </div>
+          <ColumnToolbar bucket={bucket} />
+        </div>
+      </div>
+
+      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2">
+        {items.length === 0 ? (
+          <div className="py-10 text-center text-[12px] text-ink-500">
+            {loading ? "Loading live tokens…" : q ? "No matches." : "Nothing here yet."}
+          </div>
+        ) : (
+          items.map((entry) => (
+            <TerminalTokenRow
+              key={entry.launch.mint}
+              entry={entry}
+              onOpen={onOpen}
+              onFastBuy={onFastBuy}
+            />
+          ))
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ── Per-column trade controls (interactive UI stubs) ───────────────── */
+
+function ColumnToolbar({ bucket }: { bucket: TerminalBucket }) {
+  // Each control's state is held here and persists for the session.
+  const [open, setOpen] = useState<null | "buy" | "presets" | "filters" | "exit">(
+    null
+  );
+  const [quickBuy, setQuickBuy] = useState(1);
+  const [preset, setPreset] = useState("P1");
+  const [soundOn, setSoundOn] = useState(false);
+  const [filters, setFilters] = useState({
+    hideBundled: false,
+    hideDevSold: false,
+    proOnly: false,
+  });
+  const [exit, setExit] = useState({ takeProfit: 100, stopLoss: 30 });
+
+  const toggle = (k: typeof open) => setOpen((cur) => (cur === k ? null : k));
+
+  // Popover positioning. The panel is rendered in a body PORTAL and opens
+  // UPWARD (anchored above the toolbar), so it's never clipped by the
+  // column's overflow and never sits behind the Q cards below it. Position
+  // is recomputed whenever a panel opens.
+  const barRef = useRef<HTMLDivElement>(null);
+  const [menuPos, setMenuPos] = useState<{ right: number; bottom: number } | null>(
+    null
+  );
+  useEffect(() => {
+    if (!open) {
+      setMenuPos(null);
+      return;
+    }
+    const el = barRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    setMenuPos({
+      right: Math.max(8, window.innerWidth - r.right),
+      bottom: window.innerHeight - r.top + 8,
+    });
+  }, [open]);
+
+  return (
+    <div ref={barRef} className="relative flex shrink-0 items-center gap-1">
+      {/* Quick buy amount */}
+      <ToolButton
+        label={`Quick buy ${quickBuy} SOL`}
+        active={open === "buy"}
+        onClick={() => toggle("buy")}
+      >
+        <Zap size={12} />
+        <span className="text-[9.5px] font-bold tabular-nums">{quickBuy}</span>
+      </ToolButton>
+
+      {/* Trade presets */}
+      <ToolButton
+        label="Trade presets"
+        active={open === "presets"}
+        onClick={() => toggle("presets")}
+      >
+        <ListChecks size={12} />
+        <span className="text-[9px] font-bold">{preset}</span>
+      </ToolButton>
+
+      {/* Filters */}
+      <ToolButton
+        label="Filters"
+        active={open === "filters"}
+        onClick={() => toggle("filters")}
+      >
+        <SlidersHorizontal size={12} />
+      </ToolButton>
+
+      {/* Sound alerts (toggle) */}
+      <ToolButton
+        label={soundOn ? "Sound alerts on" : "Sound alerts off"}
+        active={soundOn}
+        onClick={() => setSoundOn((v) => !v)}
+      >
+        {soundOn ? (
+          <Bell size={12} className="text-green-300" />
+        ) : (
+          <BellOff size={12} />
+        )}
+      </ToolButton>
+
+      {/* Exit strategy */}
+      <ToolButton
+        label="Exit strategy"
+        active={open === "exit"}
+        onClick={() => toggle("exit")}
+      >
+        <LogOut size={12} />
+      </ToolButton>
+
+      {open &&
+        menuPos &&
+        createPortal(
+          <>
+            <button
+              type="button"
+              aria-label="Close"
+              className="fixed inset-0 cursor-default"
+              style={{ zIndex: 2147483646 }}
+              onClick={() => setOpen(null)}
+            />
+            {/* Opens UPWARD via fixed positioning in a body portal — always
+                above every element (header, search, cards), never clipped. */}
+            <div
+              style={{
+                position: "fixed",
+                right: menuPos.right,
+                bottom: menuPos.bottom,
+                zIndex: 2147483647,
+              }}
+              className="w-56 rounded-xl border border-ink-700 bg-ink-800 p-2.5 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.85)] backdrop-blur-md"
+            >
+            {open === "buy" && (
+              <ToolPanel title="Quick buy amount">
+                <div className="grid grid-cols-4 gap-1">
+                  {QUICK_BUY_PRESETS.map((amt) => (
+                    <button
+                      key={amt}
+                      type="button"
+                      onClick={() => setQuickBuy(amt)}
+                      className={cn(
+                        "rounded-md py-1 text-[11px] font-bold tabular-nums transition",
+                        quickBuy === amt
+                          ? "bg-green-500 text-black"
+                          : "bg-white/[0.06] text-ink-200 hover:bg-white/[0.12]"
+                      )}
+                    >
+                      {amt}
+                    </button>
+                  ))}
+                </div>
+                <label className="mt-2 flex items-center gap-2">
+                  <span className="text-[10px] text-ink-400">Custom</span>
+                  <input
+                    type="number"
+                    min={0}
+                    step={0.1}
+                    value={quickBuy}
+                    onChange={(e) => setQuickBuy(Number(e.target.value) || 0)}
+                    className="w-full rounded-md border border-ink-700 bg-ink-800 px-2 py-1 text-[11px] tabular-nums text-white focus:border-green-400/55 focus:outline-none"
+                  />
+                  <span className="text-[10px] font-bold text-ink-300">SOL</span>
+                </label>
+              </ToolPanel>
+            )}
+
+            {open === "presets" && (
+              <ToolPanel title="Trade presets">
+                <div className="space-y-1">
+                  {["P1", "P2", "P3"].map((p) => (
+                    <button
+                      key={p}
+                      type="button"
+                      onClick={() => setPreset(p)}
+                      className={cn(
+                        "flex w-full items-center justify-between rounded-md px-2 py-1.5 text-[11px] font-semibold transition",
+                        preset === p
+                          ? "bg-green-500/15 text-green-300"
+                          : "text-ink-200 hover:bg-white/[0.06]"
+                      )}
+                    >
+                      <span>{p}</span>
+                      <span className="text-[9px] tabular-nums text-ink-500">
+                        {p === "P1" ? "1 SOL · 20% slip" : p === "P2" ? "2 SOL · 15% slip" : "5 SOL · 10% slip"}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </ToolPanel>
+            )}
+
+            {open === "filters" && (
+              <ToolPanel title="Filters">
+                <CheckRow
+                  label="Hide bundled launches"
+                  checked={filters.hideBundled}
+                  onChange={(v) => setFilters((f) => ({ ...f, hideBundled: v }))}
+                />
+                <CheckRow
+                  label="Hide dev-sold"
+                  checked={filters.hideDevSold}
+                  onChange={(v) => setFilters((f) => ({ ...f, hideDevSold: v }))}
+                />
+                <CheckRow
+                  label="Pro holders only"
+                  checked={filters.proOnly}
+                  onChange={(v) => setFilters((f) => ({ ...f, proOnly: v }))}
+                />
+              </ToolPanel>
+            )}
+
+            {open === "exit" && (
+              <ToolPanel title="Exit strategy">
+                <NumRow
+                  label="Take profit"
+                  value={exit.takeProfit}
+                  suffix="%"
+                  onChange={(v) => setExit((e) => ({ ...e, takeProfit: v }))}
+                />
+                <NumRow
+                  label="Stop loss"
+                  value={exit.stopLoss}
+                  suffix="%"
+                  onChange={(v) => setExit((e) => ({ ...e, stopLoss: v }))}
+                />
+              </ToolPanel>
+            )}
+            </div>
+          </>,
+          document.body
+        )}
+    </div>
+  );
+}
+
+function ToolButton({
+  label,
+  active,
+  onClick,
+  children,
+}: {
+  label: string;
+  active?: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      title={label}
+      aria-label={label}
+      onClick={onClick}
+      className={cn(
+        // Real, tactile button: a defined bordered surface at rest (no more
+        // washed-out gray icon), a strong green-accented hover with a subtle
+        // lift + shadow, and a green-filled active state — matching the app's
+        // premium interactive language.
+        "inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-bold transition-all duration-150 ease-out active:scale-95",
+        active
+          ? "border-green-400/60 bg-green-400/15 text-green-200 shadow-[0_0_0_1px_rgba(74,222,128,0.12),0_6px_16px_-8px_rgba(74,222,128,0.55)]"
+          : "border-ink-700 bg-ink-800 text-ink-200 hover:-translate-y-px hover:border-green-400/45 hover:bg-ink-700 hover:text-white hover:shadow-[0_8px_18px_-10px_rgba(0,0,0,0.85)]"
+      )}
+    >
+      {children}
+    </button>
+  );
+}
+
+function ToolPanel({
+  title,
+  children,
+}: {
+  title: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div>
+      <div className="mb-1.5 text-[9px] font-bold uppercase tracking-wide text-ink-500">
+        {title}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function CheckRow({
+  label,
+  checked,
+  onChange,
+}: {
+  label: string;
+  checked: boolean;
+  onChange: (v: boolean) => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={() => onChange(!checked)}
+      className="flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-[11px] text-ink-200 transition hover:bg-white/[0.06]"
+    >
+      <span
+        className={cn(
+          "flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border",
+          checked ? "border-green-400 bg-green-500 text-black" : "border-ink-600"
+        )}
+      >
+        {checked && <span className="text-[9px] font-black leading-none">✓</span>}
+      </span>
+      <span className="text-left">{label}</span>
+    </button>
+  );
+}
+
+function NumRow({
+  label,
+  value,
+  suffix,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  suffix: string;
+  onChange: (v: number) => void;
+}) {
+  return (
+    <label className="mb-1 flex items-center justify-between gap-2">
+      <span className="text-[11px] text-ink-300">{label}</span>
+      <span className="flex items-center gap-1">
+        <input
+          type="number"
+          value={value}
+          onChange={(e) => onChange(Number(e.target.value) || 0)}
+          className="w-16 rounded-md border border-ink-700 bg-ink-800 px-2 py-1 text-right text-[11px] tabular-nums text-white focus:border-green-400/55 focus:outline-none"
+        />
+        <span className="text-[10px] font-bold text-ink-400">{suffix}</span>
+      </span>
+    </label>
+  );
+}

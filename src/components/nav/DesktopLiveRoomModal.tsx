@@ -212,7 +212,7 @@ function ModalShell({
           frame and don't escape to document.body. */}
       <div
         ref={frameRef}
-        className="relative w-full max-w-[520px] rounded-3xl border border-ink-600 bg-black overflow-hidden"
+        className="relative w-full max-w-[520px] rounded-3xl border border-ink-600 bg-ink-800 overflow-hidden"
         style={{
           // Inline maxWidth as a safety net in case Tailwind's
           // arbitrary-value class `max-w-[520px]` didn't get compiled
@@ -484,7 +484,7 @@ function LiveRoomInModal({
 // this paints on the very first frame of the modal.
 function LiveRoomSkeleton({ title }: { title: string }) {
   return (
-    <div className="h-full w-full flex flex-col bg-black animate-pulse">
+    <div className="h-full w-full flex flex-col bg-ink-900 animate-pulse">
       {/* Title row stub */}
       <div className="px-4 pt-12 pb-3 border-b border-ink-800">
         <div className="h-5 w-2/3 rounded bg-ink-800" />

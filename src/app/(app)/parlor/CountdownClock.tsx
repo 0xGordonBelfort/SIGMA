@@ -139,8 +139,8 @@ function Cell({
     <div
       className={
         (isBitcoin
-          ? "rounded-xl border border-green-500/70 bg-black text-center"
-          : "rounded-xl border border-ink-400 bg-black text-center") +
+          ? "rounded-xl border border-green-500/70 bg-ink-800 text-center"
+          : "rounded-xl border border-ink-400 bg-ink-800 text-center") +
         (isSm ? " px-1.5 py-2" : " p-3 rounded-2xl")
       }
       style={

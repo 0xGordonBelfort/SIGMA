@@ -15,12 +15,12 @@
 
 export default function StreamLoading() {
   return (
-    <div className="flex items-center justify-center w-full h-[100dvh] bg-black">
+    <div className="flex items-center justify-center w-full h-[100dvh] bg-ink-900">
       {/* Phone-frame shell — mirrors the LiveStreamShell envelope
           (520×min(960px,96vh), rounded-3xl, sigma-green ring) so
           the eventual room paints in-place without a layout shift. */}
       <div
-        className="relative w-full max-w-[520px] rounded-3xl border border-ink-600 bg-black overflow-hidden flex items-center justify-center"
+        className="relative w-full max-w-[520px] rounded-3xl border border-ink-600 bg-ink-800 overflow-hidden flex items-center justify-center"
         style={{
           height: "min(960px, 96vh)",
           boxShadow:

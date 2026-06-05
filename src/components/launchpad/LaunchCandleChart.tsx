@@ -12,7 +12,19 @@
 
 import { useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
-import { ChevronDown } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  Crosshair,
+  Eraser,
+  Magnet,
+  Minus,
+  Palette,
+  Square,
+  Triangle,
+  TrendingUp,
+  Type,
+} from "lucide-react";
 import type {
   ChartType,
   ChartIndicators,
@@ -69,13 +81,11 @@ const CHART_TYPE_OPTIONS: Array<{ id: ChartType; label: string }> = [
   { id: "line", label: "Line" },
 ];
 
-// Volume defaults to ON because the candle view has always shown
-// the histogram in this app — toggling it off is the new affordance,
-// not toggling it on. The five line-indicators (RSI + 4 EMAs)
-// default to OFF so the chart stays uncluttered until the user opts
-// in. Order here drives the dropdown row order.
+// All line-indicators default to OFF so the chart stays uncluttered
+// until the user opts in. Volume is intentionally absent — the
+// candle histogram is always on for the candle view, not user-
+// toggleable; see the showVolume derivation in the JSX below.
 const DEFAULT_INDICATORS_STATE: ChartIndicators = {
-  volume: true,
   rsi: false,
   ema21: false,
   ema50: false,
@@ -84,17 +94,15 @@ const DEFAULT_INDICATORS_STATE: ChartIndicators = {
 };
 
 // Ordered for the Chart Tools dropdown so the menu reads
-// predictably (matches the spec the user gave: Volume, RSI, then
-// EMAs 21 → 50 → 200 → 9). Swatches map 1:1 to the per-indicator
-// line colour in TradingViewCandles (INDICATOR_COLORS) so the
-// dropdown's swatch matches the chart line. Volume has no swatch
-// (it's a histogram, not a line) — null = render a neutral marker.
+// predictably (RSI, then EMAs 21 → 50 → 200 → 9). Swatches map 1:1
+// to the per-indicator line colour in TradingViewCandles
+// (INDICATOR_COLORS) so the dropdown's swatch matches the chart
+// line.
 const CHART_TOOLS_OPTIONS: Array<{
   id: keyof ChartIndicators;
   label: string;
-  swatch: string | null;
+  swatch: string;
 }> = [
-  { id: "volume", label: "Volume", swatch: null },
   { id: "rsi", label: "RSI", swatch: "#22d3ee" },
   { id: "ema21", label: "21 EMA", swatch: "#fde047" },
   { id: "ema50", label: "50 EMA", swatch: "#fb923c" },
@@ -168,17 +176,51 @@ export function LaunchCandleChart({
   const launch = FAKE_SIGMA_LAUNCHES.find((l) => l.mint === mint);
   const up = (launch?.change24h ?? 0) >= 0;
 
+  // ── Drawing tools (Candles mode) ──
+  // Lifted here so the dropdown trigger and the overlay layer (on
+  // top of the chart canvas) share one source of truth. State is
+  // local to this chart instance — each chart keeps its own
+  // drawings. Reset whenever the mint changes so a fresh chart
+  // paints clean.
+  const [drawingTool, setDrawingTool] = useState<DrawingTool>("crosshair");
+  const [drawings, setDrawings] = useState<Drawing[]>([]);
+  const [magnet, setMagnet] = useState(false);
+  const [drawingColor, setDrawingColor] =
+    useState<string>(DEFAULT_DRAWING_COLOR);
+  useEffect(() => {
+    setDrawings([]);
+    setDrawingTool("crosshair");
+  }, [mint]);
+  // The drawing dropdown mounts only on Candlestick mode; Line
+  // mode skips it (drawing on a smooth area series doesn't map to
+  // anything meaningful).
+  const showDrawingTools =
+    showChartTypeSelector && chartType === "candles";
+
   return (
     <div className="space-y-2">
-      <div className="relative w-full" style={{ height }}>
+      <div
+        className="relative w-full"
+        style={{
+          height,
+          // Create a new stacking context so the drawing layer
+          // (z-[100] below) reliably wins hit-testing over any
+          // canvases lightweight-charts injects with internal
+          // z-index values. Without isolation, the chart's
+          // canvas siblings can compete in the parent's
+          // stacking context and intermittently swallow pointer
+          // events meant for the overlay.
+          isolation: "isolate",
+        }}
+      >
         <TradingViewCandles
           seed={mint}
           up={up}
           priceUsd={launch?.marketCapUsd}
           timeframe={range}
-          // Volume is now a user-toggleable indicator. Still gated
-          // on chartType — the line view never renders the histogram.
-          showVolume={indicators.volume && chartType === "candles"}
+          // Volume histogram rides with the candles view; the
+          // line view never renders it.
+          showVolume={chartType !== "line"}
           interactive
           compactPrice
           vivid={vivid}
@@ -186,8 +228,39 @@ export function LaunchCandleChart({
           chartType={chartType}
           indicators={indicators}
         />
+        {/* Drawing surface — mounts on Candles mode only (Line
+            skips it). The drawing layer is a full-bleed SVG
+            overlay at z-[100] so it reliably wins hit-testing for
+            shape tools; the selectors above it sit at z-[110] so
+            the dropdown never gets blocked by the layer. */}
+        {showDrawingTools && (
+          <ChartDrawingLayer
+            activeTool={drawingTool}
+            drawingColor={drawingColor}
+            magnet={magnet}
+            drawings={drawings}
+            onDrawingsChange={setDrawings}
+            className="absolute inset-0 z-[100]"
+          />
+        )}
         {showChartTypeSelector && (
-          <div className="absolute top-2 left-2 z-10 flex items-center gap-1.5">
+          <div className="absolute top-2 left-2 z-[110] flex items-center gap-1.5">
+            {/* Drawing-tools menu — leftmost in the cluster so it
+                anchors the chart-control row. Same dropdown chrome
+                as the two selectors to its right so the cluster
+                reads as a single control group. Skipped on Line
+                mode (no shape tools to surface there). */}
+            {showDrawingTools && (
+              <ChartDrawingToolsDropdown
+                activeTool={drawingTool}
+                onSelectTool={setDrawingTool}
+                magnet={magnet}
+                onToggleMagnet={() => setMagnet((v) => !v)}
+                drawingColor={drawingColor}
+                onChangeColor={setDrawingColor}
+                onClearDrawings={() => setDrawings([])}
+              />
+            )}
             <ChartTypeSelector value={chartType} onChange={setChartType} />
             <ChartToolsSelector
               value={indicators}
@@ -246,8 +319,7 @@ function ChartTypeSelector({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={`Chart type — ${activeLabel}`}
-        className="flex items-center gap-1 px-2 h-7 rounded-lg bg-black/70 backdrop-blur-md border border-ink-700 text-[10px] font-extrabold uppercase tracking-wider text-green-200 hover:border-green-400/50 transition"
-        style={{ textShadow: "0 0 4px rgba(74,222,128,0.4)" }}
+        className="flex items-center gap-1 px-2 h-7 rounded-lg bg-black/70 backdrop-blur-md border border-ink-700 text-[10px] font-extrabold uppercase tracking-wider text-ink-100 hover:border-white/30 transition"
       >
         {value === "candles" ? <CandlestickIcon /> : activeLabel}
         <ChevronDown
@@ -289,28 +361,694 @@ function ChartTypeSelector({
   );
 }
 
-/** Two-candle pictogram used in the chart-type dropdown trigger when
- *  Candles is the active selection. Uses currentColor so it inherits
- *  the trigger's text-green-200 palette + glow. Sized to sit on the
- *  trigger's text baseline alongside the chevron. */
+/** Two-candle pictogram tinted to the Pump.fun palette (toxic
+ *  green up + red down) — matches the actual candle colors the
+ *  Candles chart now renders. Sits on the trigger's ink-100 text
+ *  color, no inherited color (each candle uses its own hex). */
 function CandlestickIcon() {
   return (
-    <svg
-      width="14"
-      height="10"
-      viewBox="0 0 14 10"
-      fill="currentColor"
-      stroke="currentColor"
-      aria-hidden="true"
-    >
-      {/* Left candle — taller wick + body */}
-      <line x1="3.5" y1="0.5" x2="3.5" y2="9.5" strokeWidth="1" />
-      <rect x="2" y="2" width="3" height="5.5" />
-      {/* Right candle — shorter wick + body */}
-      <line x1="10.5" y1="1.5" x2="10.5" y2="8.5" strokeWidth="1" />
-      <rect x="9" y="3" width="3" height="4.5" />
+    <svg width="14" height="10" viewBox="0 0 14 10" aria-hidden="true">
+      {/* Up candle — toxic green */}
+      <line
+        x1="3.5"
+        y1="0.5"
+        x2="3.5"
+        y2="9.5"
+        stroke="#1EFF8A"
+        strokeWidth="1"
+      />
+      <rect x="2" y="2" width="3" height="5.5" fill="#1EFF8A" />
+      {/* Down candle — Pump.fun red */}
+      <line
+        x1="10.5"
+        y1="1.5"
+        x2="10.5"
+        y2="8.5"
+        stroke="#E64C4C"
+        strokeWidth="1"
+      />
+      <rect x="9" y="3" width="3" height="4.5" fill="#E64C4C" />
     </svg>
   );
+}
+
+/* ── Drawing tools (Candles mode) ─────────────────────────────── */
+
+/** Drawing-tool union — every value is a tool that can be set as
+ *  the layer's ACTIVE tool (the one whose gesture the overlay
+ *  captures):
+ *    • crosshair — default no-op (chart owns pointer events)
+ *    • trend / horizontal / vertical / fib / rectangle / text —
+ *      shape tools that paint via the SVG overlay
+ *  Magnet, Color, and Clear All live inside the drawing-tools
+ *  dropdown as inline toggles / pickers / actions — they're never
+ *  the "active" tool, so they're not in the union. */
+export type DrawingTool =
+  | "crosshair"
+  | "trend"
+  | "horizontal"
+  | "vertical"
+  | "fib"
+  | "rectangle"
+  | "text";
+
+/** Single drawing — stored in chart-pixel coords (relative to the
+ *  drawing layer's bounding rect). `color` is baked in at create
+ *  time so changing the active annotation color later doesn't
+ *  retroactively repaint existing shapes. */
+export interface Drawing {
+  id: string;
+  type:
+    | "trend"
+    | "horizontal"
+    | "vertical"
+    | "fib"
+    | "rectangle"
+    | "text";
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  text?: string;
+  color: string;
+}
+
+const DEFAULT_DRAWING_COLOR = "#fde047"; // neon yellow
+
+/** Five-swatch annotation palette surfaced in the Color popover.
+ *  Chosen so each swatch reads against a dark chart canvas without
+ *  collision with Pump.fun's green/red candle palette. */
+const DRAWING_COLORS = [
+  "#fde047", // yellow
+  "#67e8f9", // cyan
+  "#f0abfc", // pink
+  "#4ade80", // green
+  "#f9fafb", // white
+] as const;
+
+/** Snap pointer coords to a 10px grid when magnet is on. Mirrors
+ *  the spirit of TradingView's magnet feature without needing the
+ *  chart's time/price coord API: a coarse fixed grid still gives a
+ *  visible "click-to-snap" feel for the user. */
+function snapCoord(value: number, magnet: boolean, grid = 10): number {
+  if (!magnet) return value;
+  return Math.round(value / grid) * grid;
+}
+
+/** Shape-tool catalog — every entry in this array is a tool that
+ *  can be set as the "active" drawing tool (the one whose gesture
+ *  the overlay layer captures). Magnet / Color / Clear are NOT
+ *  here; they live inline in the dropdown menu as toggles /
+ *  pickers / actions, not radio-selectable modes. */
+const DRAWING_TOOLS: Array<{
+  id: DrawingTool;
+  label: string;
+  Icon: typeof Crosshair;
+}> = [
+  { id: "crosshair", label: "Crosshair", Icon: Crosshair },
+  { id: "trend", label: "Trend line", Icon: TrendingUp },
+  { id: "horizontal", label: "Horizontal line", Icon: Minus },
+  { id: "vertical", label: "Vertical line", Icon: Minus },
+  { id: "fib", label: "Fib retracement", Icon: Triangle },
+  { id: "rectangle", label: "Rectangle", Icon: Square },
+  { id: "text", label: "Text", Icon: Type },
+];
+
+/** Drawing-tools dropdown — sits in the chart's top-left selector
+ *  cluster next to the Chart Type + Chart Tools selectors. Same
+ *  pill chrome as those two so the cluster reads as one control
+ *  group. The button shows the active tool's icon (or the current
+ *  annotation color when the user picks Color); the popover lists
+ *  all shape tools + a Magnet toggle + a 5-swatch color row + a
+ *  destructive "Clear all drawings" action. */
+function ChartDrawingToolsDropdown({
+  activeTool,
+  onSelectTool,
+  magnet,
+  onToggleMagnet,
+  drawingColor,
+  onChangeColor,
+  onClearDrawings,
+}: {
+  activeTool: DrawingTool;
+  onSelectTool: (tool: DrawingTool) => void;
+  magnet: boolean;
+  onToggleMagnet: () => void;
+  drawingColor: string;
+  onChangeColor: (color: string) => void;
+  onClearDrawings: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement | null>(null);
+  // Outside-click + Esc dismiss.
+  useEffect(() => {
+    if (!open) return;
+    function onPointer(e: PointerEvent) {
+      if (ref.current && !ref.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    }
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") setOpen(false);
+    }
+    document.addEventListener("pointerdown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  // Trigger glyph follows the active tool so the user can see at
+  // a glance which mode they're in.
+  const activeMeta = DRAWING_TOOLS.find((t) => t.id === activeTool);
+  const TriggerIcon = activeMeta?.Icon ?? Crosshair;
+  const triggerLabel = activeMeta?.label ?? "Crosshair";
+
+  return (
+    <div ref={ref} className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={`Drawing tool — ${triggerLabel}`}
+        title="Drawing tools"
+        className="flex items-center gap-1 px-2 h-7 rounded-lg bg-black/70 backdrop-blur-md border border-ink-700 text-[10px] font-extrabold uppercase tracking-wider text-ink-100 hover:border-white/30 transition"
+      >
+        <TriggerIcon
+          size={12}
+          strokeWidth={1.8}
+          style={
+            activeTool === "vertical"
+              ? { transform: "rotate(90deg)" }
+              : undefined
+          }
+        />
+        <ChevronDown
+          className={cn("w-3 h-3 transition-transform", open && "rotate-180")}
+        />
+      </button>
+      {open && (
+        <div
+          role="menu"
+          aria-label="Drawing tools"
+          className="absolute left-0 top-full mt-1 z-30 p-0.5 rounded-xl bg-black/95 backdrop-blur-md border border-ink-700 shadow-xl shadow-black/60 min-w-[190px] max-h-[130px] overflow-y-auto"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          {/* Shape tools — radio-style: clicking selects + closes. */}
+          {DRAWING_TOOLS.map(({ id, label, Icon }) => {
+            const selected = id === activeTool;
+            return (
+              <button
+                key={id}
+                type="button"
+                role="menuitemradio"
+                aria-checked={selected}
+                onClick={() => {
+                  onSelectTool(id);
+                  setOpen(false);
+                }}
+                className={cn(
+                  "w-full flex items-center gap-2 px-2.5 h-7 rounded-lg text-[10px] font-extrabold uppercase tracking-wider transition text-left",
+                  selected
+                    ? "bg-white/15 text-white"
+                    : "text-ink-300 hover:text-white hover:bg-ink-800"
+                )}
+              >
+                <Icon
+                  size={12}
+                  strokeWidth={1.8}
+                  style={
+                    id === "vertical"
+                      ? { transform: "rotate(90deg)" }
+                      : undefined
+                  }
+                />
+                <span className="flex-1">{label}</span>
+                {selected && <Check size={12} className="text-green-300" />}
+              </button>
+            );
+          })}
+
+          {/* Divider */}
+          <div className="my-0.5 mx-2 h-px bg-ink-800" aria-hidden />
+
+          {/* Magnet snap — toggle. Stays open so the user can flip
+              it without re-opening the menu. */}
+          <button
+            type="button"
+            role="menuitemcheckbox"
+            aria-checked={magnet}
+            onClick={onToggleMagnet}
+            className={cn(
+              "w-full flex items-center gap-2 px-2.5 h-7 rounded-lg text-[10px] font-extrabold uppercase tracking-wider transition text-left",
+              magnet
+                ? "bg-white/15 text-white"
+                : "text-ink-300 hover:text-white hover:bg-ink-800"
+            )}
+          >
+            <Magnet size={12} strokeWidth={1.8} />
+            <span className="flex-1">Magnet snap</span>
+            <span
+              className={cn(
+                "h-3.5 w-7 rounded-full inline-flex items-center transition px-0.5",
+                magnet ? "bg-green-500/40" : "bg-ink-800"
+              )}
+              aria-hidden
+            >
+              <span
+                className={cn(
+                  "h-2.5 w-2.5 rounded-full bg-white transition-transform",
+                  magnet && "translate-x-3"
+                )}
+              />
+            </span>
+          </button>
+
+          {/* Annotation color — 5 swatches inline. Click sets the
+              color and closes the menu. */}
+          <div className="px-2.5 py-1 flex items-center gap-2">
+            <Palette size={12} strokeWidth={1.8} className="text-ink-300" />
+            <span className="text-[10px] font-extrabold uppercase tracking-wider text-ink-300">
+              Color
+            </span>
+            <div className="ml-auto flex items-center gap-1">
+              {DRAWING_COLORS.map((c) => {
+                const isActive = c === drawingColor;
+                return (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => {
+                      onChangeColor(c);
+                      setOpen(false);
+                    }}
+                    aria-label={`Use color ${c}`}
+                    aria-pressed={isActive}
+                    className={cn(
+                      "h-3.5 w-3.5 rounded-sm ring-1 transition hover:scale-110",
+                      isActive
+                        ? "ring-white"
+                        : "ring-white/20 hover:ring-white/60"
+                    )}
+                    style={{ backgroundColor: c }}
+                  />
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Divider */}
+          <div className="my-0.5 mx-2 h-px bg-ink-800" aria-hidden />
+
+          {/* Clear all — destructive action. Snaps the active
+              tool back to crosshair so the chart stays usable. */}
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onClearDrawings();
+              onSelectTool("crosshair");
+              setOpen(false);
+            }}
+            className="w-full flex items-center gap-2 px-2.5 h-8 rounded-lg text-[11px] font-extrabold uppercase tracking-wider text-rose-300 hover:text-rose-200 hover:bg-rose-500/10 transition text-left"
+          >
+            <Eraser size={12} strokeWidth={1.8} />
+            Clear all drawings
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Drawing overlay — an SVG layer parked over the chart canvas.
+ *  Pointer-events-auto only when a shape tool is active; otherwise
+ *  pointer-events-none so the chart's own crosshair + scroll/zoom
+ *  pass straight through. Each tool has its own gesture:
+ *    • trend / fib / rectangle — drag from anchor to release
+ *    • horizontal / vertical    — click to drop a single line
+ *    • text                     — click + prompt for content
+ *  Uses native DOM event listeners (not React handlers) on the
+ *  layer ref so the listeners aren't subject to React's synthetic
+ *  event batching or capture/bubbling quirks that can swallow
+ *  events when a sibling sets pointer-events on the same frame as
+ *  the click. The handler closes over an `activeToolRef` mirror
+ *  of the prop so it always sees the LATEST tool without
+ *  re-binding. */
+function ChartDrawingLayer({
+  activeTool,
+  drawingColor,
+  magnet,
+  drawings,
+  onDrawingsChange,
+  className,
+}: {
+  activeTool: DrawingTool;
+  drawingColor: string;
+  magnet: boolean;
+  drawings: Drawing[];
+  onDrawingsChange: (next: Drawing[]) => void;
+  className?: string;
+}) {
+  const layerRef = useRef<HTMLDivElement | null>(null);
+  const draftRef = useRef<Drawing | null>(null);
+  const [draft, setDraft] = useState<Drawing | null>(null);
+
+  // Stable refs to the latest active tool + drawings + callback so
+  // the native pointer handlers don't need to re-bind every render
+  // (re-binding mid-drag would drop pointer capture).
+  const activeToolRef = useRef(activeTool);
+  const drawingsRef = useRef(drawings);
+  const onDrawingsChangeRef = useRef(onDrawingsChange);
+  const drawingColorRef = useRef(drawingColor);
+  const magnetRef = useRef(magnet);
+  useEffect(() => {
+    activeToolRef.current = activeTool;
+  }, [activeTool]);
+  useEffect(() => {
+    drawingsRef.current = drawings;
+  }, [drawings]);
+  useEffect(() => {
+    onDrawingsChangeRef.current = onDrawingsChange;
+  }, [onDrawingsChange]);
+  useEffect(() => {
+    drawingColorRef.current = drawingColor;
+  }, [drawingColor]);
+  useEffect(() => {
+    magnetRef.current = magnet;
+  }, [magnet]);
+
+  // Tools that need pointer input on the overlay. Crosshair (and
+  // the toggle/no-op tools) leave the layer transparent so chart
+  // interactions pass through.
+  const isShapeTool =
+    activeTool === "trend" ||
+    activeTool === "horizontal" ||
+    activeTool === "vertical" ||
+    activeTool === "fib" ||
+    activeTool === "rectangle" ||
+    activeTool === "text";
+
+  // Native pointer-event wiring. Bound once on mount; the
+  // handlers read the LATEST tool / drawings / callback via the
+  // refs above so we never need to re-bind. setPointerCapture on
+  // pointerdown keeps the gesture flowing even if the cursor
+  // leaves the layer.
+  useEffect(() => {
+    const layer = layerRef.current;
+    if (!layer) return;
+
+    function coords(e: PointerEvent) {
+      const rect = layer!.getBoundingClientRect();
+      const m = magnetRef.current;
+      return {
+        x: snapCoord(e.clientX - rect.left, m),
+        y: snapCoord(e.clientY - rect.top, m),
+      };
+    }
+
+    function down(e: PointerEvent) {
+      const tool = activeToolRef.current;
+      const shape =
+        tool === "trend" ||
+        tool === "horizontal" ||
+        tool === "vertical" ||
+        tool === "fib" ||
+        tool === "rectangle" ||
+        tool === "text";
+      if (!shape) return;
+      e.preventDefault();
+      try {
+        layer!.setPointerCapture(e.pointerId);
+      } catch {
+        /* setPointerCapture can throw on some browsers if the
+           pointer isn't active yet — safe to ignore. */
+      }
+      const { x, y } = coords(e);
+      const list = drawingsRef.current;
+      const cb = onDrawingsChangeRef.current;
+      const color = drawingColorRef.current;
+
+      // Single-click tools — append immediately.
+      if (tool === "horizontal") {
+        cb([
+          ...list,
+          {
+            id: `d-${Date.now()}`,
+            type: "horizontal",
+            x1: 0,
+            y1: y,
+            x2: 0,
+            y2: y,
+            color,
+          },
+        ]);
+        return;
+      }
+      if (tool === "vertical") {
+        cb([
+          ...list,
+          {
+            id: `d-${Date.now()}`,
+            type: "vertical",
+            x1: x,
+            y1: 0,
+            x2: x,
+            y2: 0,
+            color,
+          },
+        ]);
+        return;
+      }
+      if (tool === "text") {
+        const text = window.prompt("Annotation text:");
+        if (!text) return;
+        cb([
+          ...list,
+          {
+            id: `d-${Date.now()}`,
+            type: "text",
+            x1: x,
+            y1: y,
+            x2: x,
+            y2: y,
+            text,
+            color,
+          },
+        ]);
+        return;
+      }
+
+      // Two-step (drag) tools — open a draft, finalize on
+      // pointer-up. Keep the draft in BOTH a ref (so the move /
+      // up handlers can read it without a re-render) and React
+      // state (so the SVG paints the in-progress shape).
+      const next: Drawing = {
+        id: `d-${Date.now()}`,
+        type: tool as Drawing["type"],
+        x1: x,
+        y1: y,
+        x2: x,
+        y2: y,
+        color,
+      };
+      draftRef.current = next;
+      setDraft(next);
+    }
+
+    function move(e: PointerEvent) {
+      if (!draftRef.current) return;
+      const { x, y } = coords(e);
+      const updated: Drawing = { ...draftRef.current, x2: x, y2: y };
+      draftRef.current = updated;
+      setDraft(updated);
+    }
+
+    function up(e: PointerEvent) {
+      if (!draftRef.current) return;
+      try {
+        layer!.releasePointerCapture(e.pointerId);
+      } catch {
+        /* releasePointerCapture is safe to ignore on error. */
+      }
+      const final = draftRef.current;
+      draftRef.current = null;
+      setDraft(null);
+      const dx = Math.abs(final.x2 - final.x1);
+      const dy = Math.abs(final.y2 - final.y1);
+      // Discard zero-length drags (treat as a click).
+      if (dx + dy > 4) {
+        onDrawingsChangeRef.current([...drawingsRef.current, final]);
+      }
+    }
+
+    layer.addEventListener("pointerdown", down);
+    layer.addEventListener("pointermove", move);
+    layer.addEventListener("pointerup", up);
+    layer.addEventListener("pointercancel", up);
+    return () => {
+      layer.removeEventListener("pointerdown", down);
+      layer.removeEventListener("pointermove", move);
+      layer.removeEventListener("pointerup", up);
+      layer.removeEventListener("pointercancel", up);
+    };
+  }, []);
+
+  return (
+    <div
+      ref={layerRef}
+      // touch-none disables the browser's default touch gestures
+      // (scroll/zoom) while a shape tool is active so a finger
+      // drag draws instead of panning.
+      className={cn(
+        "touch-none",
+        isShapeTool ? "pointer-events-auto" : "pointer-events-none",
+        className
+      )}
+      data-active-tool={activeTool}
+      style={{
+        cursor: isShapeTool ? "crosshair" : "default",
+      }}
+    >
+      <svg
+        className="absolute inset-0 w-full h-full"
+        style={{ overflow: "visible" }}
+        pointerEvents="none"
+      >
+        {drawings.map((d) => (
+          <DrawingShape key={d.id} drawing={d} />
+        ))}
+        {draft && <DrawingShape drawing={draft} preview />}
+      </svg>
+    </div>
+  );
+}
+
+function DrawingShape({
+  drawing,
+  preview,
+}: {
+  drawing: Drawing;
+  preview?: boolean;
+}) {
+  // Each drawing carries its own color (baked in at create time)
+  // so historical shapes don't repaint when the user picks a new
+  // color for future ones. Default-fallback for legacy entries.
+  const stroke = drawing.color ?? DEFAULT_DRAWING_COLOR;
+  const strokeOpacity = preview ? 0.65 : 1;
+  switch (drawing.type) {
+    case "trend":
+      return (
+        <line
+          x1={drawing.x1}
+          y1={drawing.y1}
+          x2={drawing.x2}
+          y2={drawing.y2}
+          stroke={stroke}
+          strokeWidth={1.5}
+          strokeOpacity={strokeOpacity}
+        />
+      );
+    case "horizontal":
+      return (
+        <line
+          x1="0"
+          y1={drawing.y1}
+          x2="100%"
+          y2={drawing.y1}
+          stroke={stroke}
+          strokeWidth={1}
+          strokeDasharray="4,4"
+          strokeOpacity={strokeOpacity}
+        />
+      );
+    case "vertical":
+      return (
+        <line
+          x1={drawing.x1}
+          y1="0"
+          x2={drawing.x1}
+          y2="100%"
+          stroke={stroke}
+          strokeWidth={1}
+          strokeDasharray="4,4"
+          strokeOpacity={strokeOpacity}
+        />
+      );
+    case "rectangle": {
+      const x = Math.min(drawing.x1, drawing.x2);
+      const y = Math.min(drawing.y1, drawing.y2);
+      const width = Math.abs(drawing.x2 - drawing.x1);
+      const height = Math.abs(drawing.y2 - drawing.y1);
+      return (
+        <rect
+          x={x}
+          y={y}
+          width={width}
+          height={height}
+          stroke={stroke}
+          strokeWidth={1.5}
+          strokeOpacity={strokeOpacity}
+          fill={stroke}
+          fillOpacity={preview ? 0.08 : 0.12}
+        />
+      );
+    }
+    case "fib": {
+      const yMin = Math.min(drawing.y1, drawing.y2);
+      const yMax = Math.max(drawing.y1, drawing.y2);
+      const range = yMax - yMin;
+      const xMin = Math.min(drawing.x1, drawing.x2);
+      const xMax = Math.max(drawing.x1, drawing.x2);
+      const levels = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
+      return (
+        <g strokeOpacity={strokeOpacity}>
+          {levels.map((level, i) => {
+            const y = yMin + range * level;
+            return (
+              <g key={i}>
+                <line
+                  x1={xMin}
+                  y1={y}
+                  x2={xMax}
+                  y2={y}
+                  stroke={stroke}
+                  strokeWidth={0.75}
+                  strokeDasharray="3,3"
+                />
+                <text
+                  x={xMin + 4}
+                  y={y - 2}
+                  fontSize="9"
+                  fill={stroke}
+                  fontWeight="bold"
+                >
+                  {(level * 100).toFixed(1)}%
+                </text>
+              </g>
+            );
+          })}
+        </g>
+      );
+    }
+    case "text":
+      return (
+        <text
+          x={drawing.x1}
+          y={drawing.y1}
+          fontSize="11"
+          fill={stroke}
+          fillOpacity={strokeOpacity}
+          fontWeight="bold"
+        >
+          {drawing.text}
+        </text>
+      );
+    default:
+      return null;
+  }
 }
 
 /** Sliders-style pictogram for the Chart Tools trigger. Three rows
@@ -410,18 +1148,13 @@ function ChartToolsSelector({
                 )}
               >
                 {/* Color swatch — matches the indicator's line color
-                    so the user can map menu rows to chart lines.
-                    Volume has no swatch (it's a histogram, not a
-                    line) — falls back to a neutral grey dot. */}
+                    so the user can map menu rows to chart lines. */}
                 <span
                   aria-hidden
                   className="inline-block h-2 w-2 rounded-full shrink-0"
                   style={{
-                    backgroundColor: opt.swatch ?? "#64748b",
-                    boxShadow:
-                      on && opt.swatch
-                        ? `0 0 6px ${opt.swatch}cc`
-                        : undefined,
+                    backgroundColor: opt.swatch,
+                    boxShadow: on ? `0 0 6px ${opt.swatch}cc` : undefined,
                   }}
                 />
                 <span className="flex-1 text-left">{opt.label}</span>

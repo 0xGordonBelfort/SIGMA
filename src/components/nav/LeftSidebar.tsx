@@ -22,8 +22,8 @@
 //   └──────────────────────┘
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { Fragment, useEffect, useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { MaxAIModal } from "@/components/max/MaxAIModal";
 import {
   Home,
@@ -37,27 +37,28 @@ import {
   BarChart3,
   Bell,
   Store,
-  TrendingUp,
   Rocket,
   Film,
-  ChevronDown,
-  Diamond,
   MessageCircle,
   Bot,
+  Plus,
+  Coins,
+  Flame,
+  TrendingUp,
+  Megaphone,
+  Wallet,
 } from "lucide-react";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
-import {
-  UnreadBadge,
-  useUnreadNotifications,
-} from "@/components/notifications/UnreadBadge";
+import { useUnreadNotifications } from "@/components/notifications/UnreadBadge";
 import {
   AccountSwitcherFooter,
   type LinkedAccountRow,
 } from "@/components/nav/AccountSwitcherFooter";
 import { cn } from "@/lib/utils";
+import { useTerminalMode } from "./TerminalModeContext";
 
 interface LeftSidebarProps {
   username: string;
@@ -112,42 +113,27 @@ export function LeftSidebar({
 }: LeftSidebarProps) {
   const pathname = usePathname();
   const unread = useUnreadNotifications();
+  // Liquidity mode flips brand-green accents → blue. The Sigma-Terminal Σ
+  // glyph is painted via an inline SVG fill (CSS class overrides can't reach
+  // it), so swap its color here.
+  const { liquidityMode } = useTerminalMode();
   // Max AI modal — opened from the dedicated "Max AI" nav row
   // below Clips. Behaves like a route in the user's mental model
   // (item in the sidebar, active glow when open) but renders as
   // an overlay rather than navigating.
   const [maxOpen, setMaxOpen] = useState(false);
-  // Settings dropdown — collapsed by default. Auto-expands when
-  // the user navigates to /studio or /admin so the active sub-
-  // item is visible without an extra click.
-  const [settingsExpanded, setSettingsExpanded] = useState(
-    () =>
-      pathname.startsWith("/studio") ||
-      pathname.startsWith("/admin") ||
-      pathname.startsWith("/bookmarks") ||
-      pathname.startsWith("/messages") ||
-      pathname.startsWith("/settings")
-  );
-  useEffect(() => {
-    if (
-      pathname.startsWith("/studio") ||
-      pathname.startsWith("/admin") ||
-      pathname.startsWith("/bookmarks") ||
-      pathname.startsWith("/messages") ||
-      pathname.startsWith("/settings")
-    ) {
-      setSettingsExpanded(true);
-    }
-  }, [pathname]);
 
-  // Nav order intentionally curated — identity surfaces (For
-  // You / Notifications / Profile) at the top, then the social
-  // surface (Live + Max AI), then the crypto trio (Create / DEX /
-  // Predictions), then content & community (Clips / Communities /
-  // Marketplace / Organizations), with Settings pinned to the
-  // bottom. Max AI is rendered conditionally after the `/streams`
-  // (Live) item because it opens a modal rather than navigating
-  // — see the render loop below.
+  // Nav order intentionally curated for scalability — identity
+  // surfaces (For You / Notifications / Profile) at the top, then the
+  // social surface (Live + Max AI), then the crypto/wallet block
+  // (Sigma Terminal → Portfolio), then communication (Direct
+  // Messages), then content & community (Marketplace / Communities /
+  // Clips), with Support pinned at the bottom of the
+  // scrolling list. Settings was pulled OUT of this list entirely —
+  // it now lives as a small green gear in the bottom-right of the
+  // footer (see SettingsGearMenu). Max AI is rendered conditionally
+  // after the `/streams` (Live) item because it opens a modal rather
+  // than navigating — see the render loop below.
   const items: NavItem[] = [
     { href: "/feed", label: "For You", icon: Home },
     {
@@ -163,32 +149,38 @@ export function LeftSidebar({
     { href: "/streams", label: "Live", icon: Mic },
     // Max AI conditionally rendered AFTER the /streams row in
     // the loop below (it's a modal, not a route).
-    // Crypto trio.
+    // Crypto + wallet.
     //   • /launchpad hosts both Fair Launch and Sigma Presale.
-    //   • /dex is the trading surface (DiamondGlyph treatment).
-    //   • /prediction-markets is the prediction surface.
-    // "Sigma Tokens" — the unified token creation + discovery
+    //     DEX trading now lives INSIDE the Sigma Terminal.
+    //   • /portfolio is the new dedicated wallet/portfolio page,
+    //     slotted directly below the Terminal so the trading +
+    //     wallet surfaces read as a paired block.
+    // "Sigma Terminal" — the unified token creation + discovery
     // destination. Renders the signature SigmaMark in solid
     // brand green via the special-case below; lucide Rocket is
     // just a placeholder to satisfy NavItem.icon's type contract.
-    { href: "/launchpad", label: "Creator Tokens", icon: Rocket },
-    { href: "/dex", label: "DEX", icon: Diamond },
-    {
-      href: "/prediction-markets",
-      label: "Predictions",
-      icon: TrendingUp,
-    },
+    { href: "/launchpad", label: "Sigma Terminal", icon: Rocket },
+    { href: "/portfolio", label: "Portfolio", icon: Wallet },
+    // Direct Messages — promoted to a top-level nav item (was
+    // previously tucked inside the Settings dropdown).
+    { href: "/messages", label: "Direct Messages", icon: MessageCircle },
+    { href: "/merch", label: "Marketplace", icon: Store },
+    // Communities inherits the same green-icon + bordered-tile
+    // treatment Marketplace uses (special-cased in the render loop),
+    // so the two read as a paired green-accent destination block.
+    { href: "/communities", label: "Communities", icon: Users },
     // Content + community.
     { href: "/clips", label: "Clips", icon: Film },
-    { href: "/communities", label: "Communities", icon: Users },
-    { href: "/merch", label: "Marketplace", icon: Store },
-    { href: "/orgs", label: "Organizations", icon: Building2 },
-    { href: "/settings", label: "Settings", icon: Settings },
+    // Organizations was pulled OUT of this list — it now lives as a small
+    // square green tile in the bottom-left utility group, paired beside the
+    // Settings gear (see OrganizationsIconButton + SettingsGearMenu).
+    // Support page removed — Max AI now handles support functions, so
+    // the dedicated Support nav item is no longer needed.
   ];
 
   return (
     <aside
-      className="hidden lg:flex flex-col w-72 shrink-0 sticky top-0 h-screen border-r border-ink-600 overflow-hidden"
+      className="hidden lg:flex flex-col w-72 shrink-0 sticky top-0 h-screen bg-ink-900 overflow-hidden"
       aria-label="Primary navigation"
     >
       {/* ── FIXED HEADER — identity tile ──────────────────────────── */}
@@ -242,23 +234,8 @@ export function LeftSidebar({
               item.href === "/feed"
                 ? pathname === "/feed"
                 : pathname.startsWith(item.href.split("#")[0]);
-            // Settings is special — it's a toggle for a small
-            // dropdown that holds Creator Studio + Dashboard.
-            // Clicking the row both navigates to /settings AND
-            // flips the dropdown (Twitter-style dual behavior).
-            const isSettings = item.href === "/settings";
             return (
               <Fragment key={item.href}>
-                {isSettings ? (
-                  <SettingsExpandable
-                    icon={<Icon size={22} strokeWidth={active ? 2.5 : 2} />}
-                    active={active}
-                    expanded={settingsExpanded}
-                    onToggle={() => setSettingsExpanded((v) => !v)}
-                    isAdmin={!!isAdmin}
-                    pathname={pathname}
-                  />
-                ) : (
                 <Link
                   href={item.href}
                   // Premium hover idiom shared across every nav row:
@@ -272,60 +249,69 @@ export function LeftSidebar({
                   // - `active:scale-[0.98]` press feedback so the
                   //   row reads as tactile, not flat
                   className={cn(
-                    "flex items-center gap-4 px-4 py-2.5 rounded-full text-base transition-all duration-150 ease-out active:scale-[0.98]",
+                    // Snappy, premium nav-row idiom shared across every
+                    // item. The bubble is a clean rounded RECTANGLE (not a
+                    // pill), revealed on hover with a subtle upward lift +
+                    // soft drop shadow so the row "raises" toward the
+                    // cursor. `will-change-transform` keeps the translate
+                    // buttery; the short ease-out makes it snap to
+                    // attention rather than drift.
+                    "flex items-center gap-4 px-4 py-2.5 rounded-xl text-base transition-all duration-150 ease-out will-change-transform hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.97]",
                     active
-                      ? "font-extrabold text-white bg-ink-800/60"
-                      : "text-ink-200 hover:bg-white/[0.08] hover:text-white"
+                      ? // Active row: NO standing background bubble — just
+                        // bold white text. It still picks up the same
+                        // hover lift + bubble so the gesture stays alive.
+                        "font-extrabold text-white hover:bg-white/[0.08] hover:shadow-[0_10px_24px_-10px_rgba(0,0,0,0.7)]"
+                      : "text-ink-200 hover:bg-white/[0.10] hover:text-white hover:shadow-[0_10px_24px_-10px_rgba(0,0,0,0.7)]"
                   )}
                 >
-                  <span className="relative inline-flex">
-                    {item.href === "/dex" ? (
-                      // DEX → DiamondGlyph in solid brand green,
-                      // glow EXPLICITLY OFF. DiamondGlyph
-                      // defaults `glow` to true; omitting the
-                      // prop wasn't enough on its own — needs an
-                      // explicit `glow={false}` to drop the
-                      // drop-shadow filter. Sized 26 so the entry
-                      // reads as a flagship destination.
+                  {/* Every nav icon sits inside the uniform green
+                      NavIconTile so the rail reads as one consistent
+                      green icon set. Plain lucide icons inherit the
+                      tile's green via currentColor; the two custom
+                      marks (Marketplace diamond, Sigma Terminal Σ) take
+                      their green explicitly. */}
+                  <NavIconTile>
+                    {item.href === "/merch" ? (
+                      // Marketplace → DiamondGlyph in solid brand
+                      // green, glow EXPLICITLY OFF. DiamondGlyph
+                      // defaults `glow` to true; omitting the prop
+                      // wasn't enough on its own — needs an explicit
+                      // `glow={false}` to drop the drop-shadow filter.
                       <DiamondGlyph
-                        size={26}
+                        size={20}
                         glow={false}
                         className="text-green-400"
                       />
                     ) : item.href === "/launchpad" ? (
-                      // Sigma Tokens → just the Σ glyph, painted
-                      // brand green. SigmaMark's hardcoded inner
-                      // colors (black square frame + white border
-                      // + white Σ) ignored the parent's
-                      // text-green-400, so we render the frame
-                      // transparent and override the glyph's fill
-                      // directly. Result is a clean green Σ at
-                      // the same visual weight as the other
-                      // green-family icons (Bot, DiamondGlyph,
-                      // TrendingUp).
+                      // Sigma Terminal → just the green Σ glyph, with
+                      // NO frame of its own. Rendering the rect both
+                      // `fill` AND `stroke` transparent removes the
+                      // mark's built-in square border, so the glyph
+                      // sits cleanly inside the single green tile
+                      // border (no double-border).
                       <SigmaMark
-                        size={22}
+                        size={20}
                         fill="transparent"
-                        stroke="#4ade80"
-                        glyphFill="#4ade80"
+                        stroke="transparent"
+                        glyphFill={liquidityMode ? "#38bdf8" : "#4ade80"}
                       />
-                    ) : item.href === "/prediction-markets" ? (
-                      // Predictions → lucide TrendingUp painted
-                      // solid brand green so it lives in the same
-                      // green-icon family as Sigma Tokens, DEX,
-                      // and Max AI below. Wrapped in a span with
-                      // `text-green-400` because lucide picks up
-                      // `currentColor`; this avoids changing the
-                      // NavItem.icon type signature.
-                      <span className="text-green-400">
-                        <Icon size={22} strokeWidth={active ? 2.5 : 2} />
-                      </span>
                     ) : (
-                      <Icon size={22} strokeWidth={active ? 2.5 : 2} />
+                      <Icon size={20} strokeWidth={active ? 2.5 : 2} />
                     )}
-                    {item.showUnread && <UnreadBadge count={unread} />}
-                  </span>
+                  </NavIconTile>
                   <span className="flex-1">{item.label}</span>
+                  {/* Notification count — moved OUT of the icon (it used
+                      to overlay the bell, which read awkwardly) to a
+                      pill at the end of the row, right of the label. */}
+                  {item.showUnread && unread > 0 && (
+                    <span
+                      className="ml-2 shrink-0 min-w-[18px] h-[18px] px-1 rounded-full bg-white text-black text-[10px] font-extrabold inline-flex items-center justify-center tabular-nums shadow"
+                      aria-label={`${unread} unread`}
+                    >
+                      {unread > 99 ? "99+" : unread}
+                    </span>
+                  )}
                   {item.badge === "coming-soon" && (
                     <span
                       className="text-[8px] uppercase font-bold tracking-wide px-1 py-px rounded-full border border-green-400 text-green-400 bg-transparent leading-none"
@@ -338,7 +324,6 @@ export function LeftSidebar({
                     </span>
                   )}
                 </Link>
-                )}
                 {/* Max AI — slotted directly under "Live" (per
                     the curated nav order). Lives outside the
                     items array because tapping it opens a modal
@@ -351,20 +336,22 @@ export function LeftSidebar({
                     onClick={() => setMaxOpen(true)}
                     aria-label="Open MAX AI"
                     className={cn(
-                      "flex items-center gap-4 px-4 py-2.5 rounded-full text-base transition-all duration-150 ease-out w-full text-left active:scale-[0.98]",
+                      // Identical premium idiom to the nav rows above —
+                      // rounded-rectangle hover bubble + upward lift.
+                      "flex items-center gap-4 px-4 py-2.5 rounded-xl text-base transition-all duration-150 ease-out w-full text-left will-change-transform hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.97]",
                       maxOpen
-                        ? "font-extrabold text-white bg-ink-800/60"
-                        : "text-ink-200 hover:bg-white/[0.08] hover:text-white"
+                        ? "font-extrabold text-white hover:bg-white/[0.08] hover:shadow-[0_10px_24px_-10px_rgba(0,0,0,0.7)]"
+                        : "text-ink-200 hover:bg-white/[0.10] hover:text-white hover:shadow-[0_10px_24px_-10px_rgba(0,0,0,0.7)]"
                     )}
                   >
-                    {/* Bot — clean geometric robot-head icon
-                        from lucide. Painted solid brand green,
-                        no drop-shadow glow, so it lives in the
-                        same green-icon family as Sigma Tokens,
-                        DEX, and Predictions above. */}
-                    <span className="relative inline-flex shrink-0 text-green-400">
-                      <Bot size={22} strokeWidth={2} />
-                    </span>
+                    {/* Bot — clean geometric robot-head icon from
+                        lucide, painted solid brand green and wrapped in
+                        the same green bordered tile Marketplace +
+                        Communities use, so it stays in the green-icon
+                        family while matching the uniform tile footprint. */}
+                    <NavIconTile>
+                      <Bot size={20} strokeWidth={2} />
+                    </NavIconTile>
                     <span className="flex-1 inline-flex items-baseline gap-1.5 font-extrabold tracking-tight">
                       <span>MAX</span>
                       <span
@@ -410,6 +397,11 @@ export function LeftSidebar({
           surface does after a linked-account switch — server
           components re-fetch with the new session cookies. */}
       <div className="shrink-0 px-3 pt-3 pb-4 border-t border-ink-700/60">
+        {/* Universal Create button — pinned at the bottom of the rail,
+            directly above the footer search bar. Visible on every page.
+            Opens a dropdown of the four creation flows (opens UPWARD
+            since it sits at the bottom of the sidebar). */}
+        <CreateMenu />
         <AccountSwitcherFooter
           linkedAccounts={linkedAccounts}
           points={points}
@@ -421,88 +413,250 @@ export function LeftSidebar({
             if (typeof window !== "undefined") window.location.reload();
           }}
         />
+
+        {/* Bottom-right utility icons — a neat little group of small square
+            controls that sit apart from the main scrolling nav list, right-
+            aligned directly under the diamond-points (PTS) pill. Two tiles:
+            Organizations (links to /orgs) and the green Settings gear (opens
+            the Settings / Bookmarks / Creator Studio / Dashboard dropdown).
+            Both share the exact 36×36 green-tile treatment so they read as a
+            matched pair beneath the points bubble. */}
+        <div className="mt-2 flex items-center justify-end gap-2">
+          <OrganizationsIconButton pathname={pathname} />
+          <SettingsGearMenu isAdmin={!!isAdmin} pathname={pathname} />
+        </div>
       </div>
     </aside>
   );
 }
 
-/** Expandable Settings row — split into two click regions:
- *    • The Link half (icon + label) navigates to /settings only.
- *    • The chevron button on the right toggles the dropdown only.
- *  This way users can open the sub-menu without leaving their
- *  current page, and clicking the Settings label still goes to
- *  the Settings page like every other nav row.
- *  Chevron rotates 180° when expanded. */
-function SettingsExpandable({
-  icon,
-  active,
-  expanded,
-  onToggle,
+/* ── Universal Create menu ─────────────────────────────────────────
+ * A single always-visible green CTA in the left rail that replaces the
+ * per-page Create buttons that used to live in the top-right of the
+ * Sigma Terminal / Sigma Predictions chrome. Clicking it opens a small
+ * dropdown of the four creation flows; each routes to /launchpad with a
+ * ?create=<kind> deep-link that the Sigma Terminal reads to open the
+ * matching composer. Closes on selection or an outside click. */
+/* ── NavIconTile ─────────────────────────────────────────────────
+ * Uniform rounded-square bordered frame wrapped around every left-rail
+ * nav icon so the icon set reads as a consistent, deliberate row of
+ * tiles. All tiles share the exact same 36×36 footprint regardless of
+ * the glyph inside, so e.g. the Marketplace diamond and the Settings
+ * cog line up identically.
+ *
+ * Every tile uses the single green treatment — green rounded-square
+ * border + faint green fill + green glyph (via `text-green-400`, which
+ * plain lucide icons inherit through `currentColor`). There is no
+ * per-variant styling: the whole rail is one consistent green icon set.
+ */
+function NavIconTile({ children }: { children: React.ReactNode }) {
+  return (
+    <span className="relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-green-400/50 bg-green-400/10 text-green-400 transition-colors">
+      {children}
+    </span>
+  );
+}
+
+const CREATE_OPTIONS = [
+  { key: "coin", label: "Create Coin", icon: Coins },
+  { key: "presale", label: "Create Pre-sale", icon: Flame },
+  { key: "prediction", label: "Create Prediction Market", icon: TrendingUp },
+  { key: "callout", label: "Create Callout", icon: Megaphone },
+] as const;
+
+function CreateMenu() {
+  const router = useRouter();
+  const [open, setOpen] = useState(false);
+  // Liquidity mode flips the Create button's green drop-shadow glow → blue.
+  // (The green bg/hover classes are re-skinned by the .liquidity-theme CSS;
+  // these arbitrary-value shadows can't be reached by class overrides, so we
+  // swap them here.)
+  const { liquidityMode } = useTerminalMode();
+  return (
+    <div className="relative px-2 py-1">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        className={cn(
+          "w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-green-500 hover:bg-green-400 text-black font-extrabold text-[15px] tracking-tight transition-all duration-150 ease-out will-change-transform active:translate-y-0 active:scale-[0.97] hover:-translate-y-0.5",
+          liquidityMode
+            ? "shadow-[0_10px_28px_-12px_rgba(56,189,248,0.7)] hover:shadow-[0_18px_40px_-12px_rgba(56,189,248,0.9)]"
+            : "shadow-[0_10px_28px_-12px_rgba(74,222,128,0.7)] hover:shadow-[0_18px_40px_-12px_rgba(74,222,128,0.9)]"
+        )}
+      >
+        <Plus size={18} strokeWidth={2.75} />
+        <span>Create</span>
+      </button>
+
+      {open && (
+        <>
+          {/* Outside-click backdrop. */}
+          <button
+            type="button"
+            aria-hidden
+            tabIndex={-1}
+            onClick={() => setOpen(false)}
+            className="fixed inset-0 z-40 cursor-default"
+          />
+          <div
+            role="menu"
+            aria-label="Create"
+            className="absolute left-2 right-2 bottom-[calc(100%+2px)] z-50 p-1 rounded-2xl bg-ink-700 border border-ink-600 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]"
+          >
+            {CREATE_OPTIONS.map((opt) => {
+              const Icon = opt.icon;
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setOpen(false);
+                    // Route into the Sigma Terminal's universal create
+                    // deep-link. LaunchpadPageLayout reads ?create=<kind>
+                    // and takes over the full width with the original
+                    // composer (LaunchCreateInline — Big Red, Golden Hour
+                    // and every contract option) / the prediction
+                    // suggest drawer. This is the exact surface the old
+                    // top-right Create button opened.
+                    router.push(`/launchpad?create=${opt.key}`);
+                  }}
+                  className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[14px] font-semibold text-ink-100 hover:bg-white/[0.08] hover:text-white transition-colors text-left"
+                >
+                  <span className="shrink-0 text-green-400">
+                    <Icon size={18} strokeWidth={2} />
+                  </span>
+                  <span className="flex-1">{opt.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Bottom-left Organizations tile — a small, square green icon button that
+ *  links to /orgs. Pulled out of the main scrolling nav list and paired
+ *  beside the Settings gear so the two form a tidy row of square controls
+ *  directly under the diamond-points (PTS) pill. Shares the gear's exact
+ *  36×36 green-tile treatment + active-route highlight for a consistent
+ *  matched pair. */
+function OrganizationsIconButton({ pathname }: { pathname: string }) {
+  const active = pathname.startsWith("/orgs");
+  return (
+    <Link
+      href="/orgs"
+      aria-label="Organizations"
+      title="Organizations"
+      aria-current={active ? "page" : undefined}
+      className={cn(
+        // Same small square rounded green tile as the Settings gear so the
+        // two icons read as a matched pair.
+        "h-9 w-9 inline-flex items-center justify-center rounded-lg border transition-all duration-150 ease-out active:scale-95",
+        active
+          ? "border-green-300 bg-green-400/20 text-green-300"
+          : "border-green-400/50 bg-green-400/10 text-green-400 hover:border-green-300 hover:bg-green-400/20"
+      )}
+    >
+      <Building2 size={18} strokeWidth={active ? 2.5 : 2} />
+    </Link>
+  );
+}
+
+/** Bottom-right Settings gear — a small, square green icon button that
+ *  opens the same dropdown the old inline Settings row used to host
+ *  (Settings / Bookmarks / Creator Studio / Dashboard). Sits apart from
+ *  the main scrolling nav list so Settings stays one click away without
+ *  taking a full row. The menu opens UPWARD + right-aligned because the
+ *  gear lives at the very bottom-right of the rail. Closes on selection,
+ *  outside-click, or Escape. */
+function SettingsGearMenu({
   isAdmin,
   pathname,
 }: {
-  icon: React.ReactNode;
-  active: boolean;
-  expanded: boolean;
-  onToggle: () => void;
   isAdmin: boolean;
   pathname: string;
 }) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  // Highlight the gear when the user is on any settings-family route.
+  const active =
+    pathname.startsWith("/settings") ||
+    pathname.startsWith("/bookmarks") ||
+    pathname.startsWith("/studio") ||
+    pathname.startsWith("/admin");
+
+  useEffect(() => {
+    if (!open) return;
+    function onPointer(e: PointerEvent) {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    }
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") setOpen(false);
+    }
+    document.addEventListener("pointerdown", onPointer);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
   return (
-    <>
-      <div
+    <div ref={rootRef} className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label="Settings"
+        title="Settings"
         className={cn(
-          "flex items-center gap-1 rounded-full text-base pr-1 transition-all duration-150 ease-out",
-          active
-            ? "font-extrabold text-white bg-ink-800/60"
-            : "text-ink-200 hover:bg-white/[0.08] hover:text-white"
+          // Small square rounded green tile — matches the NavIconTile
+          // treatment used across the rail's icon set.
+          "h-9 w-9 inline-flex items-center justify-center rounded-lg border transition-all duration-150 ease-out active:scale-95",
+          open || active
+            ? "border-green-300 bg-green-400/20 text-green-300"
+            : "border-green-400/50 bg-green-400/10 text-green-400 hover:border-green-300 hover:bg-green-400/20"
         )}
       >
-        <Link
-          href="/settings"
-          className="flex-1 inline-flex items-center gap-4 px-4 py-2.5 min-w-0"
+        <Settings size={18} strokeWidth={active ? 2.5 : 2} />
+      </button>
+
+      {open && (
+        <div
+          role="menu"
+          aria-label="Settings"
+          // Opens upward (bottom-full) and right-aligned (right-0) since
+          // the gear sits at the bottom-right corner of the rail.
+          className="absolute right-0 bottom-[calc(100%+6px)] z-50 w-56 p-1 rounded-2xl bg-ink-700 border border-ink-600 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]"
         >
-          <span className="relative inline-flex">{icon}</span>
-          <span className="flex-1">Settings</span>
-        </Link>
-        <button
-          type="button"
-          onClick={onToggle}
-          aria-expanded={expanded}
-          aria-label={
-            expanded ? "Collapse Settings menu" : "Expand Settings menu"
-          }
-          className="shrink-0 h-8 w-8 inline-flex items-center justify-center rounded-full transition-all duration-150 ease-out hover:bg-white/[0.12] active:scale-95"
-        >
-          <ChevronDown
-            size={16}
-            className={cn(
-              "transition-transform duration-200",
-              active ? "text-white" : "text-ink-400",
-              expanded && "rotate-180"
-            )}
+          <SettingsSubItem
+            href="/settings"
+            label="Settings"
+            icon={<Settings size={18} strokeWidth={2} />}
+            active={pathname.startsWith("/settings")}
+            onSelect={() => setOpen(false)}
           />
-        </button>
-      </div>
-      {expanded && (
-        <div className="ml-7 mt-0.5 mb-1 flex flex-col gap-0.5 border-l border-ink-700/60 pl-2">
           <SettingsSubItem
             href="/bookmarks"
             label="Bookmarks"
             icon={<Bookmark size={18} strokeWidth={2} />}
             active={pathname.startsWith("/bookmarks")}
-          />
-          <SettingsSubItem
-            href="/messages"
-            label="Direct Messages"
-            icon={<MessageCircle size={18} strokeWidth={2} />}
-            active={pathname.startsWith("/messages")}
+            onSelect={() => setOpen(false)}
           />
           <SettingsSubItem
             href="/studio"
             label="Creator Studio"
             icon={<PenSquare size={18} strokeWidth={2} />}
             active={pathname.startsWith("/studio")}
+            onSelect={() => setOpen(false)}
           />
           {isAdmin && (
             <SettingsSubItem
@@ -510,11 +664,12 @@ function SettingsExpandable({
               label="Dashboard"
               icon={<BarChart3 size={18} strokeWidth={2} />}
               active={pathname.startsWith("/admin")}
+              onSelect={() => setOpen(false)}
             />
           )}
         </div>
       )}
-    </>
+    </div>
   );
 }
 
@@ -523,23 +678,27 @@ function SettingsSubItem({
   label,
   icon,
   active,
+  onSelect,
 }: {
   href: string;
   label: string;
   icon: React.ReactNode;
   active: boolean;
+  onSelect?: () => void;
 }) {
   return (
     <Link
       href={href}
+      role="menuitem"
+      onClick={onSelect}
       className={cn(
-        "flex items-center gap-3 px-3 py-2 rounded-full text-[14px] transition-all duration-150 ease-out active:scale-[0.98]",
+        "flex items-center gap-3 px-3 py-2 rounded-xl text-[14px] transition-all duration-150 ease-out active:scale-[0.98]",
         active
           ? "font-extrabold text-white bg-ink-800/60"
           : "text-ink-300 hover:bg-white/[0.08] hover:text-white"
       )}
     >
-      <span className="shrink-0">{icon}</span>
+      <span className="shrink-0 text-green-400">{icon}</span>
       <span className="flex-1">{label}</span>
     </Link>
   );

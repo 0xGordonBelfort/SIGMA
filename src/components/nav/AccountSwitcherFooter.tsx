@@ -40,19 +40,23 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
+  Copy,
   LogOut,
   Loader2,
-  MoreHorizontal,
   Search,
   UserPlus,
   Wallet,
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { PortfolioPanel } from "@/components/launchpad/PortfolioPanel";
 import { Avatar } from "@/components/ui/Avatar";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
+import { useTerminalMode } from "./TerminalModeContext";
+import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { PhantomLogo, MetaMaskLogo } from "@/components/wallet/WalletLogos";
 import { formatPoints } from "@/lib/points";
 import { ParlorModal } from "./ParlorModal";
@@ -116,8 +120,34 @@ export function AccountSwitcherFooter({
   onSwitched,
 }: AccountSwitcherFooterProps) {
   const router = useRouter();
+  // Diamond rewards bus — heart taps on Quick-Trade Q cards fly a diamond
+  // down to the PTS counter below and bump `bonus`, which we ADD to the
+  // server `points` so the pill reflects diamonds earned this session.
+  // The `pointsRef` element is registered as the fly-to target.
+  const rewards = useDiamondRewards();
+  // Register the PTS PILL (the stable <button>) as the diamond fly-to
+  // target — NOT the inner value <span>. The span is re-keyed on every
+  // value change (to replay the count-pop), which remounts it and would
+  // leave the bus holding a detached element whose getBoundingClientRect()
+  // reads 0,0 — sending later diamonds to the top-left corner instead of
+  // the counter. The button never remounts, so it stays a valid target.
+  const pointsPillRef = useRef<HTMLButtonElement>(null);
+  // In Liquidity mode the shell runs blue, so the inline green glows + the
+  // wallet Σ glyph (not class-based, so the CSS theme can't reach them) flip
+  // to blue here.
+  const { liquidityMode } = useTerminalMode();
+  const accentGlyph = liquidityMode ? "#38bdf8" : "#4ade80";
+  const accentGlowRgba = liquidityMode ? "56, 189, 248" : "74, 222, 128";
+  useEffect(() => {
+    // Register THIS footer's pill. The bus tracks every registered counter
+    // (desktop + mobile footers can both be mounted) and flies to whichever
+    // is visible, so the hidden one for the current breakpoint is ignored.
+    const el = pointsPillRef.current;
+    if (!rewards || !el) return;
+    return rewards.registerCounter(el);
+  }, [rewards]);
+  const livePoints = points + (rewards?.bonus ?? 0);
   const [searchQuery, setSearchQuery] = useState("");
-  const [menuOpen, setMenuOpen] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [walletPickerOpen, setWalletPickerOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
@@ -132,7 +162,69 @@ export function AccountSwitcherFooter({
   // explicitly connected.
   const [connectedWallet, setConnectedWallet] =
     useState<WalletConnection | null>(null);
-  const menuRootRef = useRef<HTMLDivElement>(null);
+  // Portfolio dropdown — the same balance/quick-actions panel used by
+  // the Sigma Terminal top-right. Triggered from the wallet address +
+  // clipboard control below. Opens on BOTH hover and click; a short
+  // close delay on mouse-leave gives hover-intent so the panel doesn't
+  // vanish while the pointer travels from the trigger into the panel.
+  const [portfolioOpen, setPortfolioOpen] = useState(false);
+  const portfolioRootRef = useRef<HTMLDivElement>(null);
+  // The trigger button (for measuring where to anchor the panel) and
+  // the portaled panel itself (so outside-click detection can exclude
+  // it — the panel renders in document.body, outside portfolioRootRef).
+  const portfolioTriggerRef = useRef<HTMLButtonElement>(null);
+  const portfolioPanelRef = useRef<HTMLDivElement>(null);
+  // Fixed viewport coords for the portaled panel. The left-nav <aside>
+  // sets `overflow-hidden`, which would CLIP a normally-positioned
+  // dropdown (and stack it under the Sigma Terminal content). Rendering
+  // the panel in a body portal with fixed coords escapes both the clip
+  // and the stacking context so it always paints on top.
+  const [portfolioCoords, setPortfolioCoords] = useState<{
+    left: number;
+    bottom: number;
+  } | null>(null);
+  const portfolioCloseTimer = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
+  const cancelPortfolioClose = () => {
+    if (portfolioCloseTimer.current) {
+      clearTimeout(portfolioCloseTimer.current);
+      portfolioCloseTimer.current = null;
+    }
+  };
+  // Measure the trigger and anchor the panel just ABOVE it (the footer
+  // sits at the bottom of the viewport, so the panel opens upward).
+  const positionPortfolio = () => {
+    const el = portfolioTriggerRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    // Align the panel's left edge with the green-bordered Σ tile below
+    // the wallet row (its left edge is the cleanest visual gutter line).
+    // Fall back to a fixed ~38px nudge off the trigger if the tile isn't
+    // found, which lands at the same spot for the current footer layout.
+    const sigmaTile = portfolioRootRef.current
+      ?.closest(".space-y-2")
+      ?.querySelector<HTMLElement>('a[aria-label="Sigma Wallet — Connected"]');
+    const left = sigmaTile
+      ? sigmaTile.getBoundingClientRect().left
+      : r.left - 38;
+    setPortfolioCoords({
+      left,
+      bottom: window.innerHeight - r.top + 8,
+    });
+  };
+  const openPortfolio = () => {
+    cancelPortfolioClose();
+    positionPortfolio();
+    setPortfolioOpen(true);
+  };
+  const schedulePortfolioClose = () => {
+    cancelPortfolioClose();
+    portfolioCloseTimer.current = setTimeout(
+      () => setPortfolioOpen(false),
+      160
+    );
+  };
 
   const atAccountCap = linkedAccounts.length >= MAX_LINKED_EXTRAS;
 
@@ -150,27 +242,42 @@ export function AccountSwitcherFooter({
     return () => window.removeEventListener("storage", onStorage);
   }, []);
 
-  // Click-outside / Esc closes the ⋯ menu.
+  // Click-outside / Esc closes the Portfolio panel. The panel is
+  // portaled to document.body (outside portfolioRootRef), so we exclude
+  // BOTH the trigger wrapper and the panel itself from "outside."
   useEffect(() => {
-    if (!menuOpen) return;
+    if (!portfolioOpen) return;
     function onPointer(e: PointerEvent) {
+      const t = e.target as Node;
       if (
-        menuRootRef.current &&
-        !menuRootRef.current.contains(e.target as Node)
+        portfolioRootRef.current?.contains(t) ||
+        portfolioPanelRef.current?.contains(t)
       ) {
-        setMenuOpen(false);
+        return;
       }
+      setPortfolioOpen(false);
     }
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") setMenuOpen(false);
+      if (e.key === "Escape") setPortfolioOpen(false);
+    }
+    // Keep the portaled panel glued to the trigger if the layout shifts.
+    function reposition() {
+      positionPortfolio();
     }
     document.addEventListener("pointerdown", onPointer);
     window.addEventListener("keydown", onKey);
+    window.addEventListener("resize", reposition);
+    window.addEventListener("scroll", reposition, true);
     return () => {
       document.removeEventListener("pointerdown", onPointer);
       window.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", reposition);
+      window.removeEventListener("scroll", reposition, true);
     };
-  }, [menuOpen]);
+  }, [portfolioOpen]);
+
+  // Clear any pending hover-close timer on unmount.
+  useEffect(() => () => cancelPortfolioClose(), []);
 
   async function switchTo(linkId: string) {
     try {
@@ -234,6 +341,72 @@ export function AccountSwitcherFooter({
   const displayedChain: WalletChain | null = connectedWallet
     ? connectedWallet.chain
     : null;
+
+  // Account-action menu — rendered INSIDE the wallet dropdown
+  // (PortfolioPanel `accountMenu`). Replaces the old standalone ⋯ menu.
+  // Each action first closes the Portfolio panel, then runs (so the
+  // opened modal isn't stacked behind a lingering popover).
+  const closePortfolioThen = (fn: () => void) => {
+    setPortfolioOpen(false);
+    fn();
+  };
+  const accountMenu = (
+    // Compact horizontal row of icon-only session controls, pinned at
+    // the very bottom of the wallet panel: Add another account · Connect
+    // wallet · Sign out. Each is a square tile with a tooltip (title +
+    // aria-label) so the row stays tidy without text labels. Sized at
+    // 44px with gap-3.5 + a touch of vertical padding so the controls
+    // feel comfortably tappable rather than cramped.
+    <div className="flex items-center justify-center gap-3.5 py-1">
+      <button
+        type="button"
+        onClick={() => {
+          if (atAccountCap) return;
+          closePortfolioThen(() => setAddOpen(true));
+        }}
+        disabled={atAccountCap}
+        aria-disabled={atAccountCap}
+        aria-label="Add another account"
+        title={
+          atAccountCap
+            ? `Maximum ${MAX_LINKED_EXTRAS + 1} accounts. Sign out of one to add another.`
+            : "Add another account"
+        }
+        className="h-11 w-11 inline-flex items-center justify-center rounded-xl border border-ink-700 text-green-400 hover:bg-white/[0.06] hover:border-green-400/40 transition-all duration-150 ease-out active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:border-ink-700"
+      >
+        <UserPlus size={18} className="shrink-0" />
+      </button>
+
+      <button
+        type="button"
+        onClick={() => closePortfolioThen(() => setWalletPickerOpen(true))}
+        aria-label={connectedWallet ? "Change wallet" : "Connect wallet"}
+        title={
+          connectedWallet
+            ? `Change wallet · ${connectedWallet.chain === "solana" ? "Phantom" : "MetaMask"} ${shortenWalletAddress(connectedWallet.address)}`
+            : "Connect wallet — Phantom or MetaMask"
+        }
+        className="h-11 w-11 inline-flex items-center justify-center rounded-xl border border-ink-700 text-green-400 hover:bg-white/[0.06] hover:border-green-400/40 transition-all duration-150 ease-out active:scale-95"
+      >
+        <Wallet size={18} className="shrink-0" />
+      </button>
+
+      <button
+        type="button"
+        onClick={() => closePortfolioThen(() => signOut())}
+        disabled={signingOut}
+        aria-label="Sign out"
+        title="Sign out"
+        className="h-11 w-11 inline-flex items-center justify-center rounded-xl border border-ink-700 text-red-300 hover:bg-red-500/10 hover:border-red-400/40 transition-all duration-150 ease-out active:scale-95 disabled:opacity-60"
+      >
+        {signingOut ? (
+          <Loader2 size={18} className="animate-spin shrink-0" />
+        ) : (
+          <LogOut size={18} className="shrink-0" />
+        )}
+      </button>
+    </div>
+  );
 
   return (
     <>
@@ -314,7 +487,7 @@ export function AccountSwitcherFooter({
                 "bg-green-500/20 border-green-400 hover:bg-green-500/30 hover:border-green-300"
               )}
               style={{
-                boxShadow: "0 0 12px rgba(74, 222, 128, 0.35)",
+                boxShadow: `0 0 12px rgba(${accentGlowRgba}, 0.35)`,
               }}
             >
               {/* Clean Σ glyph only — no internal rounded-square
@@ -334,132 +507,15 @@ export function AccountSwitcherFooter({
                 size={26}
                 fill="transparent"
                 stroke="transparent"
-                glyphFill="#4ade80"
+                glyphFill={accentGlyph}
               />
             </Link>
 
-            {/* ⋯ menu — circle (not pill), directly below the
-                Sigma tile. Same vertical column as the tile;
-                items-center on the parent flex keeps it centered
-                horizontally under the Sigma tile. */}
-            <div ref={menuRootRef} className="relative">
-              <button
-                type="button"
-                onClick={() => setMenuOpen((v) => !v)}
-                aria-label="Account menu"
-                aria-expanded={menuOpen}
-                className={cn(
-                  // Sized down 32 → 28 to stay proportional to
-                  // the 36px Sigma tile above it (≈ 78% of tile
-                  // width). Visually balanced as a paired stack.
-                  "h-7 w-7 rounded-full border inline-flex items-center justify-center transition-all duration-150 ease-out active:scale-95",
-                  menuOpen
-                    ? "border-white text-white bg-ink-800"
-                    : "border-ink-600 text-ink-200 hover:border-white hover:text-white hover:bg-white/[0.06]"
-                )}
-              >
-                <MoreHorizontal size={13} />
-              </button>
-              {menuOpen && (
-                <div
-                  role="menu"
-                  // bottom-full positions the dropdown ABOVE this
-                  // button (button sits near the bottom of the
-                  // viewport, so opening up keeps the menu in
-                  // frame).
-                  className="absolute z-50 bottom-full left-0 mb-1.5 w-60 rounded-2xl border border-ink-600 bg-black shadow-2xl py-1.5"
-                >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (atAccountCap) return;
-                      setMenuOpen(false);
-                      setAddOpen(true);
-                    }}
-                    disabled={atAccountCap}
-                    aria-disabled={atAccountCap}
-                    title={
-                      atAccountCap
-                        ? `Maximum ${MAX_LINKED_EXTRAS + 1} accounts. Sign out of one to add another.`
-                        : undefined
-                    }
-                    className="w-full text-left px-3 py-2.5 hover:bg-ink-800 transition flex items-start gap-2 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent"
-                  >
-                    <UserPlus size={14} className="text-ink-300 mt-0.5 shrink-0" />
-                    <span className="min-w-0">
-                      <span className="block text-sm font-bold text-white">
-                        Add another account
-                      </span>
-                      {atAccountCap && (
-                        <span className="block text-[11px] text-ink-400 leading-snug mt-0.5">
-                          Max {MAX_LINKED_EXTRAS + 1} accounts. Sign out to add
-                          another.
-                        </span>
-                      )}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      setWalletPickerOpen(true);
-                    }}
-                    className="w-full text-left px-3 py-2.5 hover:bg-ink-800 transition flex items-start gap-2"
-                  >
-                    <Wallet size={14} className="text-ink-300 mt-0.5 shrink-0" />
-                    <span className="min-w-0">
-                      <span className="block text-sm font-bold text-white">
-                        {connectedWallet ? "Change wallet" : "Connect wallet"}
-                      </span>
-                      <span className="block text-[11px] text-ink-400 leading-snug mt-0.5">
-                        {connectedWallet
-                          ? `${connectedWallet.chain === "solana" ? "Phantom" : "MetaMask"} · ${shortenWalletAddress(connectedWallet.address)}`
-                          : "Phantom or MetaMask"}
-                      </span>
-                    </span>
-                  </button>
-
-                  {connectedWallet && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        saveStoredWallet(null);
-                        setConnectedWallet(null);
-                        setMenuOpen(false);
-                      }}
-                      className="w-full text-left px-3 py-2.5 hover:bg-ink-800 transition flex items-center gap-2"
-                    >
-                      <LogOut size={14} className="text-ink-300" />
-                      <span className="text-sm font-bold text-white">
-                        Disconnect wallet
-                      </span>
-                    </button>
-                  )}
-
-                  <div className="my-1 border-t border-ink-700/60" />
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      signOut();
-                    }}
-                    disabled={signingOut}
-                    className="w-full text-left px-3 py-2.5 hover:bg-red-500/10 transition flex items-center gap-2 disabled:opacity-60"
-                  >
-                    {signingOut ? (
-                      <Loader2 size={14} className="animate-spin text-red-300" />
-                    ) : (
-                      <LogOut size={14} className="text-red-300" />
-                    )}
-                    <span className="text-sm font-bold text-red-300">
-                      {signingOut ? "Signing out…" : "Sign out"}
-                    </span>
-                  </button>
-                </div>
-              )}
-            </div>
+            {/* The ⋯ account menu used to live here, beneath the Sigma
+                tile. Its actions (Add another account, Connect / change
+                wallet, Sign out) now live INSIDE the wallet dropdown
+                (PortfolioPanel `accountMenu`), so this column is just the
+                Sigma tile. */}
           </div>
 
           {/* Sigma Wallet label + PTS pill — both vertically
@@ -469,54 +525,107 @@ export function AccountSwitcherFooter({
               the points bubble shares the wallet section's eye
               line, which the user called out. */}
           <div className="min-w-0 flex-1 flex items-center justify-between gap-2 h-8">
-            <button
-              type="button"
-              onClick={() => {
-                navigator.clipboard
-                  ?.writeText(displayedAddress)
-                  .catch(() => {});
-              }}
-              title={`Copy ${displayedAddress}`}
-              aria-label={`Wallet connected (${displayedAddress}) — tap to copy`}
-              className="min-w-0 text-left group"
+            {/* Wallet address + clipboard — the trigger for the full
+                Portfolio panel (balance + deposit/withdraw/buy/history),
+                the SAME panel used by the Sigma Terminal top-right.
+                Opens on BOTH hover and click; it opens UPWARD
+                (bottom-full) since this footer sits at the bottom of
+                the viewport. The "Sigma Wallet" label was dropped so
+                the truncated address sits cleanly on the PTS eye line,
+                just to the right of the green Sigma tile. When the user
+                attaches an EXTERNAL wallet via the ⋯ menu the chain
+                logo (Phantom/MetaMask) renders next to the address. */}
+            <div
+              ref={portfolioRootRef}
+              className="relative min-w-0"
+              onMouseEnter={openPortfolio}
+              onMouseLeave={schedulePortfolioClose}
             >
-              <span className="block text-[12px] font-extrabold text-white leading-tight">
-                Sigma Wallet
-              </span>
-              {/* Second line: abbreviated wallet address. Replaces
-                  the old "Connect / Connected" status copy since
-                  Privy provisions an embedded wallet on signup —
-                  the default state is always connected. When the
-                  user attaches an EXTERNAL wallet via the ⋯ menu,
-                  the chain logo (Phantom/MetaMask) renders next to
-                  the address so users can tell which wallet is
-                  active. */}
-              <span className="block inline-flex items-center gap-1.5 mt-0.5">
+              <button
+                ref={portfolioTriggerRef}
+                type="button"
+                onClick={() => {
+                  if (!portfolioOpen) positionPortfolio();
+                  setPortfolioOpen((v) => !v);
+                }}
+                aria-haspopup="dialog"
+                aria-expanded={portfolioOpen}
+                aria-label={`Portfolio — wallet ${displayedAddress}`}
+                title="Open portfolio"
+                className={cn(
+                  "min-w-0 -ml-1.5 inline-flex items-center gap-1.5 px-1.5 h-7 rounded-md transition-all duration-150 ease-out active:scale-95",
+                  portfolioOpen
+                    ? "bg-green-400/10 text-green-200"
+                    : "text-green-300 hover:bg-white/[0.06] hover:text-green-200"
+                )}
+              >
                 {displayedChain === "solana" ? (
                   <PhantomLogo size={11} />
                 ) : displayedChain === "ethereum" ? (
                   <MetaMaskLogo size={11} />
                 ) : null}
-                <span className="text-[11px] font-mono tabular-nums text-green-300 leading-none">
+                <span className="truncate text-[12px] font-mono font-semibold tabular-nums leading-none">
                   {shortenWalletAddress(displayedAddress)}
                 </span>
-              </span>
-            </button>
+                <Copy size={12} className="shrink-0 opacity-70" />
+              </button>
+
+              {portfolioOpen &&
+                portfolioCoords &&
+                createPortal(
+                  <div
+                    ref={portfolioPanelRef}
+                    style={{
+                      position: "fixed",
+                      left: portfolioCoords.left,
+                      bottom: portfolioCoords.bottom,
+                      zIndex: 120,
+                    }}
+                    onMouseEnter={cancelPortfolioClose}
+                    onMouseLeave={schedulePortfolioClose}
+                  >
+                    {/* +5px top padding (pt-4 16px → 21px) grows the
+                        bottom-anchored panel's height by 5px, raising its
+                        top edge to fully cover the element peeking through
+                        above it. Footer dropdown only. */}
+                    <PortfolioPanel
+                      address={displayedAddress}
+                      className="pt-[21px]"
+                      showDashboard
+                      accountMenu={accountMenu}
+                    />
+                  </div>,
+                  document.body
+                )}
+            </div>
 
             {/* PTS pill — opens the Points Parlor modal in place. */}
             <button
+              ref={pointsPillRef}
               type="button"
               onClick={() => setParlorOpen(true)}
-              aria-label={`${points.toLocaleString()} PTS — open Points Parlor`}
-              title={`${points.toLocaleString()} PTS`}
-              className="shrink-0 inline-flex items-center gap-1 px-2.5 h-8 rounded-full border border-green-400/60 bg-green-400/5 text-green-300 hover:bg-green-400/10 hover:border-green-300 transition-all duration-150 ease-out active:scale-95 tabular-nums"
+              aria-label={`${livePoints.toLocaleString()} PTS — open Points Parlor`}
+              title={`${livePoints.toLocaleString()} PTS`}
+              // Fixed width = the two square utility buttons below combined
+              // (2 × 36px tiles + 8px gap = 80px → w-20), so the points
+              // bubble reads as one clean wide rectangle sitting directly on
+              // top of the Organizations + Settings squares. Content centered
+              // since the label is now just the diamond + number (no "PTS").
+              className="shrink-0 inline-flex items-center justify-center gap-1 w-20 h-8 rounded-lg border border-green-400/60 bg-green-400/5 text-green-300 hover:bg-green-400/10 hover:border-green-300 transition-all duration-150 ease-out active:scale-95 tabular-nums"
               style={{
-                textShadow: "0 0 4px rgba(74, 222, 128, 0.45)",
+                textShadow: `0 0 4px rgba(${accentGlowRgba}, 0.45)`,
               }}
             >
               <DiamondGlyph size={13} className="text-green-300 shrink-0" />
-              <span className="text-[12px] font-extrabold">
-                {formatPoints(points)} PTS
+              {/* Re-key the value span on every change so the shared
+                  sigma-count-pop replays each time a diamond lands. The
+                  fly-to target is the parent <button> (stable ref), not
+                  this span — see pointsPillRef above. */}
+              <span
+                key={livePoints}
+                className="text-[12px] font-extrabold sigma-count-pop"
+              >
+                {formatPoints(livePoints)}
               </span>
             </button>
           </div>
@@ -621,7 +730,7 @@ function FooterWalletPickerModal({
       className="fixed inset-0 z-[100] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >
-      <div className="w-full max-w-sm rounded-3xl border border-ink-500 bg-black overflow-hidden">
+      <div className="w-full max-w-sm rounded-3xl border border-ink-700 bg-ink-800 overflow-hidden">
         <div className="flex items-center justify-between px-5 pt-4 pb-3">
           <h2 className="text-lg font-extrabold tracking-tight">
             Connect a wallet
@@ -782,7 +891,7 @@ function AddAccountModal({
     >
       <form
         onSubmit={submit}
-        className="w-full max-w-sm rounded-2xl border border-ink-600 bg-black shadow-2xl"
+        className="w-full max-w-sm rounded-2xl border border-ink-700 bg-ink-800 shadow-2xl"
       >
         <div className="px-5 pt-4 pb-2 flex items-center justify-between">
           <h3 className="text-base font-bold">Add another account</h3>

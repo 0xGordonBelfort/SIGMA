@@ -113,7 +113,7 @@ export function GiftPointsModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-[420px] rounded-3xl border border-emerald-500/30 bg-black ring-1 ring-emerald-500/15 shadow-[0_24px_70px_-20px_rgba(16,185,129,0.5),0_0_0_1px_rgba(16,185,129,0.08)] overflow-hidden">
+      <div className="w-full max-w-[420px] rounded-3xl border border-emerald-500/30 bg-ink-800 ring-1 ring-emerald-500/15 shadow-[0_24px_70px_-20px_rgba(16,185,129,0.5),0_0_0_1px_rgba(16,185,129,0.08)] overflow-hidden">
         {/* ── Header ──────────────────────────────────────────── */}
         <div className="relative bg-gradient-to-b from-emerald-500/10 via-emerald-500/5 to-transparent px-6 pt-6 pb-4">
           <button
@@ -190,7 +190,7 @@ export function GiftPointsModal({
                   "h-8 px-3 rounded-full text-[11px] font-extrabold uppercase tracking-wider transition disabled:opacity-50 " +
                   (amount === v
                     ? "bg-emerald-500/30 text-emerald-200 border border-emerald-400/50"
-                    : "bg-ink-900 text-ink-300 border border-ink-700 hover:border-ink-500 hover:text-white")
+                    : "bg-ink-800 text-ink-300 border border-ink-700 hover:border-ink-500 hover:text-white")
                 }
               >
                 {v >= 1000 ? "1K" : v}

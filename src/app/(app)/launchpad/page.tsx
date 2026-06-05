@@ -18,6 +18,10 @@
 
 import { prisma } from "@/lib/prisma";
 import { serializeForCard } from "@/lib/launchpad/serialize";
+import { getOpenPredictionMarkets } from "@/lib/predictions/getOpenMarkets";
+import { getCurrentUser } from "@/lib/auth";
+import { getBadgesForUser } from "@/lib/badges";
+import type { TerminalViewer } from "@/components/launchpad/TerminalBottomBar";
 import {
   LaunchpadPageLayout,
   type LaunchpadTab,
@@ -39,14 +43,27 @@ export default async function LaunchpadPage({
   searchParams: Promise<{ tab?: string }>;
 }) {
   const sp = await searchParams;
-  // Coerce the URL param to our tab union. Anything other than
-  // "presale" lands on the fair-launch tab — same convention the
-  // existing /pump-max page uses for its "feed"/"create" toggle.
-  const initialTab: LaunchpadTab =
-    sp?.tab === "presale" ? "presale" : "fair";
+  // Coerce the URL param to our tab union. The Sigma Terminal defaults
+  // to the Trending board; recognised tabs deep-link straight in.
+  const TABS: LaunchpadTab[] = [
+    "trending",
+    "dex",
+    "multidex",
+    "creator",
+    "presale",
+    "predictions",
+  ];
+  const initialTab: LaunchpadTab = TABS.includes(sp?.tab as LaunchpadTab)
+    ? (sp!.tab as LaunchpadTab)
+    : "trending";
 
   let fairLaunches: ReturnType<typeof liveFairLaunches> = [];
   let presales: ReturnType<typeof activePresales> = [];
+
+  // Prediction-market feed for the in-Terminal "Sigma Predictions"
+  // tab. Shares the exact fetch path as the standalone /prediction-
+  // markets page; failures degrade to an empty board, never a throw.
+  const predictionMarkets = await getOpenPredictionMarkets();
 
   try {
     const [fairRows, presaleRows] = await Promise.all([
@@ -90,11 +107,44 @@ export default async function LaunchpadPage({
     presales = activePresales();
   }
 
+  // Signed-in viewer — feeds the bottom bar's PnL share card (real avatar,
+  // username, wallet, follower/following counts). Degrades gracefully.
+  let viewer: TerminalViewer | null = null;
+  try {
+    const user = await getCurrentUser();
+    if (user) {
+      const [followers, following, badges] = await Promise.all([
+        prisma.follow.count({ where: { followingId: user.id } }),
+        prisma.follow.count({ where: { followerId: user.id } }),
+        // Real badges for THIS account (founder gold check + org
+        // affiliations like Delta) — same source profile pages / Q cards use.
+        getBadgesForUser(user.id),
+      ]);
+      viewer = {
+        username: user.username,
+        displayName: user.displayName ?? null,
+        avatarUrl: user.avatarUrl ?? null,
+        walletAddress:
+          (user as { embeddedWalletAddress?: string | null })
+            .embeddedWalletAddress ??
+          (user as { walletAddress?: string | null }).walletAddress ??
+          null,
+        followers,
+        following,
+        badges,
+      };
+    }
+  } catch {
+    /* ignore — falls back to placeholder profile in the card */
+  }
+
   return (
     <LaunchpadPageLayout
       fairLaunches={fairLaunches}
       presales={presales}
+      predictionMarkets={predictionMarkets}
       initialTab={initialTab}
+      viewer={viewer}
     />
   );
 }

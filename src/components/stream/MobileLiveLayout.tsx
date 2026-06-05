@@ -341,6 +341,12 @@ export interface MobileLiveLayoutProps {
    *  host path. Action-bar visibility is unaffected — the co-pilot
    *  drawer is designed to coexist with the action bar. */
   coPilotDrawerOpen?: boolean;
+  /** When true, the in-room ActionBar is fully suppressed. Used when
+   *  this layout is embedded inside the LaunchDetailModal: the modal
+   *  owns its own permanent 5-button ActionBar across all view modes
+   *  (Trading View / Full Video / Voice Chat), so the in-room bar
+   *  would double up at the bottom. Default false. */
+  suppressInRoomActionBar?: boolean;
   /** Tap handler for the Max co-host tile — opens the in-room Max AI
    *  chat overlay. Owned by the parent (DesktopLiveRoomModal /
    *  /streams/[id] page) so the same callback can flip whatever
@@ -1548,8 +1554,15 @@ export function MobileLiveLayout(props: MobileLiveLayoutProps) {
   // drawer is open — each drawer brings its own footer chrome
   // (Save/Cancel for lore, mic+composer for stage chat) and the
   // action bar would compete with them visually.
+  // Finally, the LaunchDetailModal embed forces the bar off via
+  // `suppressInRoomActionBar` — the modal owns its own permanent
+  // 5-button ActionBar across all view modes and would otherwise
+  // double it.
   const hideActionBar =
-    isOverlay || !!props.loreDrawerOpen || !!props.stageChatOpen;
+    isOverlay ||
+    !!props.loreDrawerOpen ||
+    !!props.stageChatOpen ||
+    !!props.suppressInRoomActionBar;
 
   return (
     <div
@@ -2637,7 +2650,7 @@ function TopBarMenuButton({
           />
           <div
             role="menu"
-            className="absolute right-0 top-full mt-1 z-50 min-w-[180px] rounded-xl border border-ink-700 bg-ink-950/95 backdrop-blur-md shadow-2xl py-1"
+            className="absolute right-0 top-full mt-1 z-50 min-w-[180px] rounded-xl border border-ink-700 bg-ink-800 backdrop-blur-md shadow-2xl py-1"
           >
             <button
               type="button"
@@ -2911,6 +2924,7 @@ export function ActionBar({
   onEmojiReact,
   reactionEmojis,
   anyDrawerOpen,
+  transparent,
 }: {
   isHost: boolean;
   micOn: boolean;
@@ -2945,6 +2959,13 @@ export function ActionBar({
    *  the drawer's translucent backdrop. The 4 side buttons keep
    *  their own auto-hide logic independent of this flag. */
   anyDrawerOpen?: boolean;
+  /** When true, the bar's solid black background + top border are
+   *  replaced with `bg-transparent` so the video / stage behind it
+   *  reads through. Used by the LaunchDetailModal in Full Video
+   *  mode (and any other view that wants the bar to behave as a
+   *  floating hover-state overlay instead of a hard footer band).
+   *  Default false — the standard solid band the live room uses. */
+  transparent?: boolean;
 }) {
   const micOnClick = isHost ? toggleMic : toggleSpeakRequest;
 
@@ -3041,7 +3062,17 @@ export function ActionBar({
     // same height + chrome as before so room layout above doesn't
     // need any adjustment.
     <div
-      className="absolute inset-x-0 z-30 bg-black/95 backdrop-blur border-t border-ink-800"
+      className={cn(
+        "absolute inset-x-0 z-30",
+        transparent
+          ? // Transparent floating overlay — used by the
+            // LaunchDetailModal's Full Video mode. The video reads
+            // straight through. No top border, no solid band; the
+            // buttons themselves carry the visual weight.
+            "bg-transparent"
+          : // Default solid band the live room uses.
+            "bg-black/95 backdrop-blur border-t border-ink-800"
+      )}
       style={{
         height: ACTION_BAR_PX,
         bottom: `calc(env(safe-area-inset-bottom) + ${ACTION_BAR_BOTTOM_INSET_PX}px)`,
@@ -8388,7 +8419,7 @@ export function FixedTitleRowMenu({
             // Stronger border so the panel reads clearly against any
             // background — 2px ring at white/25 plus a subtle inset
             // highlight to lift it off the page.
-            className="absolute right-0 top-full mt-1 z-50 min-w-[200px] rounded-xl border-2 border-white/25 bg-ink-950/95 backdrop-blur-md shadow-2xl py-1"
+            className="absolute right-0 top-full mt-1 z-50 min-w-[200px] rounded-xl border-2 border-white/25 bg-ink-800 backdrop-blur-md shadow-2xl py-1"
             style={{
               boxShadow:
                 "0 12px 28px rgba(0, 0, 0, 0.55), inset 0 0 0 1px rgba(255, 255, 255, 0.05)",
@@ -9051,7 +9082,7 @@ export function TransferHostPicker({
         className="absolute inset-0 bg-black/70 backdrop-blur-sm cursor-default pointer-events-auto"
       />
       <div
-        className="relative w-full max-w-[400px] pointer-events-auto rounded-2xl border-2 border-white/15 bg-zinc-950 px-5 py-5 max-h-[80vh] flex flex-col"
+        className="relative w-full max-w-[400px] pointer-events-auto rounded-2xl border-2 border-white/15 bg-ink-800 px-5 py-5 max-h-[80vh] flex flex-col"
         style={{
           boxShadow:
             "0 24px 60px rgba(0, 0, 0, 0.7), inset 0 0 0 1px rgba(255, 255, 255, 0.05)",
@@ -9247,7 +9278,7 @@ export function RequestsPanel({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-sm rounded-2xl border-2 border-white/25 bg-ink-950/95 backdrop-blur-md shadow-2xl overflow-hidden"
+        className="w-full max-w-sm rounded-2xl border-2 border-white/25 bg-ink-800 backdrop-blur-md shadow-2xl overflow-hidden"
         style={{
           boxShadow:
             "0 12px 28px rgba(0, 0, 0, 0.55), inset 0 0 0 1px rgba(255, 255, 255, 0.05)",
@@ -9565,7 +9596,7 @@ function UserProfileSheet({
         //     visible. Same top-rounded chrome on both surfaces —
         //     no centered-modal variant.
         className={cn(
-          "relative w-full max-w-md rounded-t-3xl border-t-2 border-white/15 bg-zinc-950 shadow-2xl overflow-hidden pointer-events-auto",
+          "relative w-full max-w-md rounded-t-3xl border-t-2 border-white/15 bg-ink-800 shadow-2xl overflow-hidden pointer-events-auto",
           // Mobile: tall bottom-sheet — clamp(420px, 50vh, 560px).
           "h-[min(50vh,560px)] min-h-[420px]",
           // Desktop: ~40% of the modal frame height, capped at
@@ -9862,7 +9893,7 @@ function UserProfileSheet({
                   {[0, 1, 2].map((i) => (
                     <div
                       key={i}
-                      className="rounded-xl border border-ink-800 bg-ink-900/40 px-3 py-2.5"
+                      className="rounded-xl border border-ink-700 bg-ink-800 px-3 py-2.5"
                     >
                       <div className="h-3 w-24 rounded bg-ink-800 animate-pulse" />
                       <div className="mt-2 h-3 w-3/4 rounded bg-ink-800 animate-pulse" />
@@ -10053,7 +10084,7 @@ function SheetPostCard({
           onTap();
         }
       }}
-      className="block w-full text-left rounded-xl border border-ink-800 bg-ink-900/40 px-3 py-2.5 hover:bg-ink-900/70 transition focus:outline-none focus-visible:ring-1 focus-visible:ring-green-400/40 cursor-pointer"
+      className="block w-full text-left rounded-xl border border-ink-700 bg-ink-800 px-3 py-2.5 hover:bg-ink-700 transition focus:outline-none focus-visible:ring-1 focus-visible:ring-green-400/40 cursor-pointer"
     >
       {/* Header row — avatar + name + handle + relative time. */}
       <div className="flex items-center gap-2 min-w-0">
@@ -10249,7 +10280,7 @@ function InviteToSpeakToast({
         className="absolute inset-0 bg-black/70 backdrop-blur-sm cursor-default pointer-events-auto"
       />
       <div
-        className="relative w-full max-w-[360px] pointer-events-auto rounded-2xl border-2 border-green-500/50 bg-zinc-950 px-5 py-5"
+        className="relative w-full max-w-[360px] pointer-events-auto rounded-2xl border-2 border-green-500/50 bg-ink-800 px-5 py-5"
         style={{
           boxShadow:
             "0 24px 60px rgba(0, 0, 0, 0.7), 0 0 24px rgba(74, 222, 128, 0.3), inset 0 0 0 1px rgba(74, 222, 128, 0.1)",
@@ -10283,7 +10314,7 @@ function InviteToSpeakToast({
             invited you to {verb}
           </div>
           {notice.spaceTitle && (
-            <div className="mt-2 px-3 py-1 rounded-full bg-ink-900 border border-ink-700 text-[11px] text-ink-200 max-w-full truncate">
+            <div className="mt-2 px-3 py-1 rounded-full bg-ink-800 border border-ink-700 text-[11px] text-ink-200 max-w-full truncate">
               {notice.spaceTitle}
             </div>
           )}
@@ -10349,7 +10380,7 @@ function CameraPromotionPrompt({
       aria-live="polite"
     >
       <div
-        className="w-full max-w-md pointer-events-auto rounded-2xl border-2 border-green-500/40 bg-zinc-950 px-3 py-2.5"
+        className="w-full max-w-md pointer-events-auto rounded-2xl border-2 border-green-500/40 bg-ink-800 px-3 py-2.5"
         style={{
           boxShadow:
             "0 14px 32px rgba(0, 0, 0, 0.6), 0 0 18px rgba(74, 222, 128, 0.22), inset 0 0 0 1px rgba(74, 222, 128, 0.08)",
@@ -11259,7 +11290,7 @@ function ExpandedSuperChatModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md rounded-2xl border-2 border-green-500/40 bg-ink-950 p-5 shadow-2xl"
+        className="w-full max-w-md rounded-2xl border-2 border-green-500/40 bg-ink-800 p-5 shadow-2xl"
         style={{
           boxShadow:
             "0 24px 60px rgba(0, 0, 0, 0.65), 0 0 24px rgba(74, 222, 128, 0.18), inset 0 0 0 1px rgba(74, 222, 128, 0.08)",
@@ -11463,7 +11494,7 @@ function PinnedPosts({
   ) {
     return (
       <div className="px-3 pt-1 pb-2 shrink-0">
-        <div className="rounded-2xl border border-ink-700 bg-ink-900/50 px-3 py-2.5 flex items-center gap-2 text-[11px] text-ink-400 italic">
+        <div className="rounded-2xl border border-ink-700 bg-ink-800 px-3 py-2.5 flex items-center gap-2 text-[11px] text-ink-400 italic">
           <Pin size={11} className="shrink-0" />
           Pinned posts and tickers from the room appear here
         </div>
@@ -12074,7 +12105,7 @@ function PinnedMaxResponseExpandModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md rounded-2xl border-2 border-green-500/40 bg-ink-950 p-5 shadow-2xl"
+        className="w-full max-w-md rounded-2xl border-2 border-green-500/40 bg-ink-800 p-5 shadow-2xl"
         style={{
           boxShadow:
             "0 24px 60px rgba(0, 0, 0, 0.65), 0 0 24px rgba(74, 222, 128, 0.18), inset 0 0 0 1px rgba(74, 222, 128, 0.08)",
@@ -13326,7 +13357,7 @@ function TokenSearch({
         className="h-11 w-full rounded-2xl bg-ink-900 border border-ink-600 px-4 text-white text-sm placeholder:text-ink-500 focus:outline-none focus:border-blue-400/70 transition font-mono"
       />
       {query.trim() !== "" && results.length > 0 && (
-        <ul className="mt-2 rounded-2xl border border-ink-700 bg-black overflow-hidden">
+        <ul className="mt-2 rounded-2xl border border-ink-700 bg-ink-800 overflow-hidden">
           {results.map((t) => (
             <li key={t.address}>
               <button
@@ -13799,7 +13830,7 @@ export function ChatDrawer({
         />
       )}
       <div
-        className="fixed inset-x-0 bottom-0 z-[200] rounded-t-3xl border-t border-ink-700 bg-ink-950 shadow-2xl transition-transform duration-300 ease-out flex flex-col lg:bottom-0"
+        className="fixed inset-x-0 bottom-0 z-[200] rounded-t-3xl border-t border-ink-700 bg-ink-800 shadow-2xl transition-transform duration-300 ease-out flex flex-col lg:bottom-0"
         style={{
           // Drawer's TOP is anchored just below the main view's
           // pinned area (top bar + title + pinned super chats +
@@ -13974,7 +14005,7 @@ export function ChatDrawer({
                 obvious. The X cancels the reply (composer reverts to
                 a top-level send); Esc inside the input does the same. */}
             {replyTarget && (
-              <div className="shrink-0 mx-3 mb-2 flex items-start gap-2 rounded-2xl border border-zinc-700 bg-zinc-900/80 px-3 py-2">
+              <div className="shrink-0 mx-3 mb-2 flex items-start gap-2 rounded-2xl border border-zinc-700 bg-ink-800 px-3 py-2">
                 <div className="flex-1 min-w-0">
                   <div className="text-[10px] uppercase tracking-widest font-bold text-zinc-400">
                     Replying to @{replyTarget.username}
@@ -14003,7 +14034,7 @@ export function ChatDrawer({
             <div
               role="form"
               aria-label="Send a chat message"
-              className="shrink-0 flex items-center gap-2 px-3 py-3 min-h-[68px] border-t border-zinc-800 bg-zinc-950"
+              className="shrink-0 flex items-center gap-2 px-3 py-3 min-h-[68px] border-t border-zinc-800 bg-ink-800"
             >
               <input
                 type="text"
@@ -15217,7 +15248,7 @@ function ChatUserActionSheet({
         aria-hidden
       />
       <div
-        className="fixed inset-x-3 bottom-3 z-[119] rounded-3xl border border-white/15 bg-ink-950 p-3 shadow-2xl"
+        className="fixed inset-x-3 bottom-3 z-[119] rounded-3xl border border-white/15 bg-ink-800 p-3 shadow-2xl"
         role="dialog"
         aria-modal="true"
         aria-label={`Actions for @${target.username}`}
@@ -15279,7 +15310,7 @@ function ChatUserActionSheet({
             onClick={onViewProfile}
             className="
               w-full h-12 rounded-2xl
-              bg-ink-900 border-2 border-white/30 text-white
+              bg-ink-800 border-2 border-white/30 text-white
               font-bold text-sm tracking-wide
               inline-flex items-center justify-center gap-2
               hover:bg-ink-800 hover:border-white transition

@@ -158,7 +158,7 @@ export function ReactionButton({
         <div
           role="menu"
           aria-label="Pick a reaction"
-          className="absolute z-30 -top-12 left-1/2 -translate-x-1/2 px-2 py-1.5 rounded-full border border-ink-500 bg-black shadow-2xl flex items-center gap-1 animate-sigma-fade-in"
+          className="absolute z-30 -top-12 left-1/2 -translate-x-1/2 px-2 py-1.5 rounded-full border border-ink-500 bg-ink-800 shadow-2xl flex items-center gap-1 animate-sigma-fade-in"
         >
           {REACTION_EMOJIS.map((e) => (
             <button

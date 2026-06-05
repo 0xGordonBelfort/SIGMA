@@ -789,7 +789,7 @@ function LiveTabRailSplit() {
             relative flex-1 min-h-0
             overflow-y-auto scroll-smooth
             pr-1 -mr-1
-            rounded-2xl border border-ink-600 bg-ink-800/40
+            rounded-2xl border border-ink-700 bg-ink-800
           "
           style={
             {
@@ -1167,7 +1167,7 @@ function CardShell({
   children: React.ReactNode;
 }) {
   return (
-    <section className="rounded-2xl border border-ink-600 bg-ink-800/40 backdrop-blur-sm">
+    <section className="rounded-2xl border border-ink-700 bg-ink-800">
       <div className="px-4 py-3 flex items-center gap-2 border-b border-ink-700/60">
         {icon && (
           <span className="text-ink-200 inline-flex items-center">{icon}</span>

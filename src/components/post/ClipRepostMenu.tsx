@@ -93,7 +93,7 @@ export function ClipRepostMenu({
         <div
           role="menu"
           aria-label="Repost options"
-          className="absolute z-40 -top-[88px] right-0 w-44 rounded-2xl border border-ink-600 bg-black shadow-2xl py-1 animate-sigma-fade-in"
+          className="absolute z-40 -top-[88px] right-0 w-44 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1 animate-sigma-fade-in"
         >
           <button
             type="button"

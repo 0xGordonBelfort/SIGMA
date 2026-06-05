@@ -102,6 +102,11 @@ export interface FakeSigmaLaunch {
    *  rows leave this undefined; a handful set it to a known test
    *  address so the Dashboard tab surfaces during design review. */
   creatorWallet?: string;
+  /** Whether this launch opted into the Tokenized Agent feature at
+   *  creation. When true AND the connected wallet is the creator, the
+   *  modal surfaces the creator-only Agent bubble + dashboard. Optional —
+   *  most fake rows leave it undefined (off). */
+  tokenizedAgent?: boolean;
   /** Stream ID of the live room broadcasting THIS token. Each
    *  live launch gets its OWN dedicated stream ID (e.g.
    *  "sigma-live-goat", "sigma-live-bonk") so the

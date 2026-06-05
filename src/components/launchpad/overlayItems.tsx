@@ -42,7 +42,6 @@ const NOOP: OverlayItemsApi = {
   setChartOverlay: () => {},
   chartOverlayType: "candles",
   chartOverlayIndicators: {
-    volume: true,
     rsi: false,
     ema9: false,
     ema21: false,

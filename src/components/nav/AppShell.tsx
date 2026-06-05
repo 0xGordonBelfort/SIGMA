@@ -7,7 +7,6 @@
 import { useState } from "react";
 import { usePathname } from "next/navigation";
 import { LeftSidebar } from "./LeftSidebar";
-import { RightSidebar } from "./RightSidebar";
 import { BottomMobileNav } from "./BottomMobileNav";
 import { MobileTopBar } from "./MobileTopBar";
 import { MobileNavDrawer } from "./MobileNavDrawer";
@@ -26,6 +25,9 @@ import {
   QuoteComposeProvider,
   type QuoteCompose,
 } from "@/components/post/QuoteComposeContext";
+import { DiamondRewardsProvider } from "@/components/rewards/DiamondRewards";
+import { useTerminalMode } from "./TerminalModeContext";
+import { cn } from "@/lib/utils";
 import type { PostCardData } from "@/components/post/PostCard";
 
 export function AppShell({
@@ -109,12 +111,22 @@ export function AppShell({
     },
   };
 
+  // Liquidity mode re-skins the whole shell (nav + bottom bar + Create
+  // button + accents) from green → blue via the `liquidity-theme` class.
+  const { liquidityMode } = useTerminalMode();
+
   return (
     <QuoteComposeProvider value={quoteCtx}>
+      <DiamondRewardsProvider>
       <NavDrawerProvider value={{ openDrawer: () => setDrawerOpen(true) }}>
       <MiniLiveProvider>
       <RightRailOverrideProvider>
-      <div className="min-h-screen flex justify-center">
+      <div
+        className={cn(
+          "min-h-screen flex justify-center",
+          liquidityMode && "liquidity-theme"
+        )}
+      >
         {/* ── LEFT SIDEBAR — desktop only (lg+) ─────────────────────
             Mirrors the mobile drawer's three-section structure:
             identity header (PFP + name + @handle + badges +
@@ -135,20 +147,20 @@ export function AppShell({
           embeddedWalletAddress={embeddedWalletAddress ?? null}
         />
 
-        {/* ── MAIN CONTENT — center column ──────────────────────────
-            Caps the reading column at max-w-[640px] (X/Twitter
-            density). Mobile keeps `pt-[64px]` for the fixed top
-            bar; on desktop the left + right sidebars own the
-            chrome so the main column starts flush at the top. */}
-        <main
-          className={`flex-1 min-w-0 max-w-[640px] w-full px-4 pb-[calc(5rem_+_env(safe-area-inset-bottom))] lg:pb-6 lg:pt-4 lg:border-x lg:border-ink-700/60 ${
-            suppressMobileTopBar ? "" : "pt-[64px]"
-          }`}
+        {/* ── MAIN CONTENT — single full-width column ───────────────
+            The app-wide standard layout: one full-width column to the
+            right of the left nav (the Sigma Terminal layout). The width
+            is fixed at SSR time — it no longer depends on any post-mount
+            client state — so the layout paints correctly on first frame
+            with no scrunch / reflow flash. Mobile keeps `pt-[64px]` for
+            the fixed top bar. */}
+        <MainColumn
+          suppressMobileTopBar={suppressMobileTopBar}
+          showFollowFounderPrompt={showFollowFounderPrompt}
+          onOpenDrawer={() => setDrawerOpen(true)}
         >
-          <MobileTopBar onOpenDrawer={() => setDrawerOpen(true)} />
-          {showFollowFounderPrompt && <FollowFounderBanner />}
           {children}
-        </main>
+        </MainColumn>
 
         {/* ── RIGHT SIDEBAR — xl+ only ──────────────────────────────
             Contextual surface (trending / suggested accounts / live
@@ -160,7 +172,7 @@ export function AppShell({
             (e.g. /prediction-markets's dynamic trade + stats rail).
             When no override is registered, falls back to the standard
             <RightSidebar />. */}
-        <RightRailSlot username={username} />
+        <RightRailSlot />
 
         <BottomMobileNav username={username} onCompose={openCompose} />
 
@@ -194,10 +206,9 @@ export function AppShell({
 
         {/* Floating compose button — fixed bottom-right on DESKTOP only.
             On mobile the bottom nav's center button (Σ) handles posting,
-            so the FAB is redundant there. */}
-        <div className="hidden lg:block">
-          <ComposeFab onCompose={openCompose} />
-        </div>
+            so the FAB is redundant there. Hidden in wideMode (e.g. the
+            Create New Coin view) so it doesn't float over the form. */}
+        <ComposeFabSlot onCompose={openCompose} />
 
         {/* Desktop centered live-room modal — shows whenever a Live
             Space card on the Profile rail (or any other surface)
@@ -208,31 +219,59 @@ export function AppShell({
       </RightRailOverrideProvider>
       </MiniLiveProvider>
       </NavDrawerProvider>
+      </DiamondRewardsProvider>
     </QuoteComposeProvider>
   );
 }
 
-/** Reads the optional right-rail override from context and renders it
- *  in place of the default <RightSidebar />. Kept as a thin inner
- *  component so the hook call sits inside RightRailOverrideProvider. */
-function RightRailSlot({ username }: { username?: string }) {
+/** Main content column. The new app-wide standard: a single FULL-WIDTH
+ *  column to the right of the left nav (the Sigma Terminal layout), applied
+ *  to every page. The old X-style max-w-[640px] reading cap + right sidebar
+ *  are gone, so content always uses the full available width. */
+function MainColumn({
+  suppressMobileTopBar,
+  showFollowFounderPrompt,
+  onOpenDrawer,
+  children,
+}: {
+  suppressMobileTopBar: boolean;
+  showFollowFounderPrompt?: boolean;
+  onOpenDrawer: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <main
+      className={`flex-1 min-w-0 w-full px-4 pb-[calc(5rem_+_env(safe-area-inset-bottom))] lg:pb-6 lg:pt-4 lg:border-l lg:border-ink-700/60 ${
+        suppressMobileTopBar ? "" : "pt-[64px]"
+      }`}
+    >
+      <MobileTopBar onOpenDrawer={onOpenDrawer} />
+      {showFollowFounderPrompt && <FollowFounderBanner />}
+      {children}
+    </main>
+  );
+}
+
+/** Desktop-only floating compose FAB, hidden when wideMode is active. */
+function ComposeFabSlot({ onCompose }: { onCompose: () => void }) {
+  const { wideMode } = useRightRailOverride();
+  if (wideMode) return null;
+  return (
+    <div className="hidden lg:block">
+      <ComposeFab onCompose={onCompose} />
+    </div>
+  );
+}
+
+/** Right-rail slot. The default X-style right sidebar (Trending /
+ *  Who-to-follow / Live Spaces) has been REMOVED app-wide — the new
+ *  standard layout is the left nav + a single full-width main column
+ *  (the Sigma Terminal layout). Pages can still mount a purpose-built
+ *  rail via useRightRailOverride() (e.g. the Sigma Terminal create
+ *  preview / the Predictions trade rail); when none is registered the
+ *  slot renders nothing. */
+function RightRailSlot() {
   const { rightRail } = useRightRailOverride();
-  const pathname = usePathname();
   if (rightRail) return <>{rightRail}</>;
-  // Pages that ALWAYS register their own rail (via
-  // useRightRailOverride) get a blank slot during the brief window
-  // between first paint and useEffect-fired override registration.
-  // Without this, the default RightSidebar (Trending / Who-to-follow
-  // / Live Spaces) flashes for a frame on /launchpad, /dex, and
-  // /prediction-markets — readable as "stale data" by users. The
-  // path list mirrors the consumer set of useRightRailOverride.
-  const isOverrideRoute =
-    pathname === "/launchpad" ||
-    pathname.startsWith("/launchpad/") ||
-    pathname === "/dex" ||
-    pathname.startsWith("/dex/") ||
-    pathname === "/prediction-markets" ||
-    pathname.startsWith("/prediction-markets/");
-  if (isOverrideRoute) return null;
-  return <RightSidebar currentUsername={username} />;
+  return null;
 }
