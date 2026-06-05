@@ -48,6 +48,10 @@ import {
 } from "./PredictionBuyForm";
 import { ParimutuelBetSheet } from "./ParimutuelBetSheet";
 import { ParimutuelOddsStrip } from "./ParimutuelOdds";
+import {
+  ParimutuelClaimButton,
+  ParimutuelResolveControl,
+} from "./ParimutuelActions";
 import { useEscrow } from "@/lib/escrow/useEscrow";
 import { PredictionPriceChart } from "./PredictionPriceChart";
 import { CryptoMicroLiveChart } from "./CryptoMicroLiveChart";
@@ -613,6 +617,12 @@ export function InlineTrade({
           winningSide={market.winningSide}
           voided={market.voided ?? false}
         />
+        {!pmResolved && market.escrowAddress && (
+          <ParimutuelResolveControl
+            escrowAddress={market.escrowAddress}
+            currency={market.currency ?? "SOL"}
+          />
+        )}
         {!pmResolved && (
           <div className="grid grid-cols-2 gap-2">
             <button
@@ -630,6 +640,17 @@ export function InlineTrade({
               Bet NO
             </button>
           </div>
+        )}
+        {pmResolved && market.escrowAddress && (
+          <ParimutuelClaimButton
+            escrowAddress={market.escrowAddress}
+            currency={market.currency ?? "SOL"}
+            winningSide={market.winningSide}
+            voided={market.voided ?? false}
+            poolYesRaw={market.poolYesRaw}
+            poolNoRaw={market.poolNoRaw}
+            totalFeeBps={pmFeeBps}
+          />
         )}
         <ParimutuelBetSheet
           open={pmSide !== null}

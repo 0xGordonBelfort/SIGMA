@@ -20,11 +20,14 @@ import {
   ESCROW_USDC_MINT,
   fetchConfig,
   fetchMarket,
+  fetchPositionByMarketPda,
   isEscrowConfigured,
   ixClaim,
   ixCreateMarket,
   ixPlaceBet,
+  ixResolve,
   type CurrencyStr,
+  type PositionAccount,
   type SideStr,
 } from "./programs";
 
@@ -263,13 +266,78 @@ export function useEscrow() {
     [sendInstructions, wallet.address]
   );
 
+  /** resolve — HOST/LIVE_SOCIAL markets only (declare the winning side). The
+   *  signer must be the market's resolver (its creator). Reads config + market
+   *  for the fee-recipient accounts. */
+  const resolve = useCallback(
+    async (args: {
+      marketPda: string;
+      hostOutcome: SideStr;
+      currency: CurrencyStr;
+    }): Promise<string> => {
+      const signer = requireReady();
+      const marketPda = new PublicKey(args.marketPda);
+      const config = await fetchConfig(connection);
+      const acc = await connection.getAccountInfo(marketPda, "confirmed");
+      if (!config || !acc) {
+        throw new EscrowTxError({
+          message: "Could not load market/config from chain.",
+          code: "NO_STATE",
+        });
+      }
+      const { decodeMarket } = await import("./programs");
+      const market = decodeMarket(acc.data);
+      if (!market) {
+        throw new EscrowTxError({ message: "Market decode failed.", code: "DECODE" });
+      }
+      const ix = ixResolve({
+        signer,
+        market: marketPda,
+        currency: args.currency,
+        hostOutcome: args.hostOutcome,
+        platformWallet: config.platformWallet,
+        creator: market.creator,
+      });
+      return sendInstructions([ix], signer.toBase58());
+    },
+    [connection, sendInstructions, wallet.address]
+  );
+
+  /** Fetch the connected user's YES/NO positions for a market PDA. */
+  const fetchPositions = useCallback(
+    async (
+      marketPda: string
+    ): Promise<{ yes: PositionAccount | null; no: PositionAccount | null }> => {
+      if (!wallet.address) return { yes: null, no: null };
+      const user = new PublicKey(wallet.address);
+      const pda = new PublicKey(marketPda);
+      const [yes, no] = await Promise.all([
+        fetchPositionByMarketPda(connection, pda, user, "YES"),
+        fetchPositionByMarketPda(connection, pda, user, "NO"),
+      ]);
+      return { yes, no };
+    },
+    [connection, wallet.address]
+  );
+
   return {
     configured: isEscrowConfigured(),
     walletAddress: wallet.address,
     createMarket,
     placeBet,
     claim,
+    resolve,
+    fetchPositions,
     fetchConfig: () => fetchConfig(connection),
     fetchMarket: (id: number | bigint) => fetchMarket(connection, id),
+    fetchMarketByPda: async (marketPda: string) => {
+      const acc = await connection.getAccountInfo(
+        new PublicKey(marketPda),
+        "confirmed"
+      );
+      if (!acc) return null;
+      const { decodeMarket } = await import("./programs");
+      return decodeMarket(acc.data);
+    },
   };
 }

@@ -322,7 +322,8 @@ export function ixClaim(a: ClaimArgs): TransactionInstruction {
 
 export interface ResolveArgs {
   signer: PublicKey;
-  marketId: number | bigint;
+  marketId?: number | bigint;
+  market?: PublicKey;
   currency: CurrencyStr;
   /** HOST markets only: the winning side the resolver declares. */
   hostOutcome?: SideStr;
@@ -338,7 +339,7 @@ export interface ResolveArgs {
 
 export function ixResolve(a: ResolveArgs): TransactionInstruction {
   const [config] = deriveConfig();
-  const [market] = deriveMarket(a.marketId);
+  const market = a.market ?? deriveMarket(a.marketId!)[0];
   const [vault] = deriveVault(market);
   const isUsdc = a.currency === "USDC";
 
@@ -539,4 +540,48 @@ export async function fetchMarket(
   const [market] = deriveMarket(marketId);
   const acc = await connection.getAccountInfo(market, "confirmed");
   return acc ? decodeMarket(acc.data) : null;
+}
+
+/* ── Position decode ────────────────────────────────────────────────────── */
+
+export interface PositionAccount {
+  market: PublicKey;
+  user: PublicKey;
+  side: number; // 0=YES, 1=NO
+  amount: bigint;
+  claimed: boolean;
+  bump: number;
+}
+
+export function decodePosition(
+  data: Buffer | Uint8Array
+): PositionAccount | null {
+  const b = Buffer.from(data);
+  if (!discMatches(b, ACCOUNT_DISC.Position)) return null;
+  let o = 8;
+  const market = new PublicKey(b.subarray(o, o + 32));
+  o += 32;
+  const user = new PublicKey(b.subarray(o, o + 32));
+  o += 32;
+  const side = b[o]!;
+  o += 1;
+  const amount = b.readBigUInt64LE(o);
+  o += 8;
+  const claimed = b[o] === 1;
+  o += 1;
+  const bump = b[o]!;
+  return { market, user, side, amount, claimed, bump };
+}
+
+/** Fetch the user's position for one side of a market (null if they didn't bet
+ *  that side). Pass the market PDA directly. */
+export async function fetchPositionByMarketPda(
+  connection: Connection,
+  marketPda: PublicKey,
+  user: PublicKey,
+  side: SideStr
+): Promise<PositionAccount | null> {
+  const [position] = derivePosition(marketPda, user, side);
+  const acc = await connection.getAccountInfo(position, "confirmed");
+  return acc ? decodePosition(acc.data) : null;
 }

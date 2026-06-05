@@ -1,0 +1,104 @@
+// POST /api/predictions/escrow/resolve
+//
+// Records an on-chain resolve. The host signs `resolve` in their wallet, then
+// calls this with { escrowAddress, winningSide, signature }. We re-read the
+// Market PDA (source of truth) and mirror status/winner/fees into the DB so the
+// card reflects the resolved (or voided) state.
+
+import { NextResponse } from "next/server";
+import { Connection, PublicKey } from "@solana/web3.js";
+import { requireUser } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { decodeMarket, MarketStatus, WinningSide } from "@/lib/escrow/programs";
+
+const RPC = process.env.SOLANA_RPC_URL ?? "https://api.devnet.solana.com";
+
+export async function POST(req: Request) {
+  try {
+    await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+
+  let body: Record<string, unknown>;
+  try {
+    body = ((await req.json()) ?? {}) as Record<string, unknown>;
+  } catch {
+    return NextResponse.json({ error: "INVALID_JSON" }, { status: 400 });
+  }
+
+  const escrowAddress =
+    typeof body.escrowAddress === "string" ? body.escrowAddress : "";
+  const signature = typeof body.signature === "string" ? body.signature : null;
+  let marketPda: PublicKey;
+  try {
+    marketPda = new PublicKey(escrowAddress);
+  } catch {
+    return NextResponse.json({ error: "BAD_ESCROW_ADDRESS" }, { status: 400 });
+  }
+
+  const market = await prisma.predictionMarket.findUnique({
+    where: { escrowAddress },
+    select: { id: true },
+  });
+  if (!market) {
+    return NextResponse.json({ error: "MARKET_NOT_FOUND" }, { status: 404 });
+  }
+
+  // Re-read on-chain (authoritative) — only mirror once the program says so.
+  const connection = new Connection(RPC, "confirmed");
+  const acc = await connection.getAccountInfo(marketPda, "confirmed");
+  const m = acc ? decodeMarket(acc.data) : null;
+  if (!m) {
+    return NextResponse.json({ error: "MARKET_DECODE_FAILED" }, { status: 502 });
+  }
+  if (m.status === MarketStatus.OPEN) {
+    return NextResponse.json(
+      { error: "NOT_RESOLVED_ONCHAIN", message: "Market still open on-chain." },
+      { status: 409 }
+    );
+  }
+
+  const voided = m.status === MarketStatus.VOIDED;
+  const winningSide =
+    m.winningSide === WinningSide.YES
+      ? "YES"
+      : m.winningSide === WinningSide.NO
+        ? "NO"
+        : null;
+
+  const pot = m.poolYes + m.poolNo;
+  // On-chain stores the combined fee_total; split it back out by the configured
+  // bps (4% platform / 1% creator) for the cached columns. Voided → no fee.
+  const feePlatformRaw = voided ? 0n : (pot * 400n) / 10_000n;
+  const feeCreatorRaw = voided ? 0n : (pot * 100n) / 10_000n;
+
+  try {
+    await prisma.predictionMarket.update({
+      where: { id: market.id },
+      data: {
+        // No VOIDED status enum — voided markets use CANCELLED (refunds) +
+        // the `voided` boolean column.
+        status: voided ? "CANCELLED" : "RESOLVED",
+        voided,
+        winningSide: winningSide ?? undefined,
+        poolYesRaw: m.poolYes,
+        poolNoRaw: m.poolNo,
+        totalPotRaw: pot,
+        feePlatformRaw,
+        feeCreatorRaw,
+        resolveTxHash: signature ?? undefined,
+      },
+    });
+  } catch (err) {
+    return NextResponse.json(
+      {
+        error: "PERSIST_FAILED",
+        message: err instanceof Error ? err.message : "unknown",
+      },
+      { status: 500 }
+    );
+  }
+
+  return NextResponse.json({ ok: true, voided, winningSide });
+}
