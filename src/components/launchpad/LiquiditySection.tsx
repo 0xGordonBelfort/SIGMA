@@ -55,6 +55,11 @@ import {
 } from "./liquidityMock";
 import { useLiquidityWatchlist } from "./liquidityWatchlist";
 import { SwapPanel } from "./SwapPanel";
+import { LaunchCandleChart } from "./LaunchCandleChart";
+
+// Seed for the SOL/USDC chart on the Swap tab — the canonical wrapped-SOL mint.
+// LaunchCandleChart paints deterministic candles from this string.
+const SOL_USDC_CHART_SEED = "So11111111111111111111111111111111111111112";
 
 /* ── Formatters ──────────────────────────────────────────────────── */
 
@@ -374,11 +379,34 @@ export function LiquiditySection({
       {/* ── Content: Swap interface · My Positions · Pools table ── */}
       <div className="min-h-0 flex-1 overflow-y-auto px-1 pb-2">
         {showSwap ? (
-          // Center the swap box in the remaining space (the middle of the
-          // screen, below the search + stats row). Scrolls if it ever exceeds
-          // the viewport height.
-          <div className="flex min-h-full items-center justify-center py-6">
-            <SwapPanel />
+          // Raydium-style trade view: the Swap box on the LEFT and a SOL/USDC
+          // chart directly to its RIGHT, top-aligned on the same eyeline. Both
+          // wear the Sigma dark + green look. The chart hides on narrow screens
+          // so the swap box re-centers on its own.
+          <div className="flex min-h-full items-start justify-center gap-4 py-6">
+            <div className="w-full max-w-[440px] shrink-0">
+              <SwapPanel />
+            </div>
+            <div className="hidden min-w-0 max-w-[880px] flex-1 lg:block">
+              <div className="rounded-2xl border border-white/[0.06] bg-ink-800 p-3 shadow-[0_16px_40px_-22px_rgba(0,0,0,0.8)]">
+                {/* Pair header */}
+                <div className="mb-2 flex items-center justify-between px-1">
+                  <span className="text-[15px] font-extrabold tracking-tight text-white">
+                    SOL <span className="text-ink-500">/</span> USDC
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 rounded-md bg-green-500/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-green-300">
+                    <span className="h-1.5 w-1.5 rounded-full bg-green-400 shadow-[0_0_6px_rgba(74,222,128,0.9)]" />
+                    Live
+                  </span>
+                </div>
+                <LaunchCandleChart
+                  mint={SOL_USDC_CHART_SEED}
+                  height={440}
+                  initialRange="15m"
+                  showTimeframeTabs
+                />
+              </div>
+            </div>
           </div>
         ) : showPositions ? (
           <PositionsTable
