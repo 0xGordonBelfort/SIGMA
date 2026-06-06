@@ -187,8 +187,8 @@ export function SwapPanel({
               className={cn(
                 "inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-[11px] font-bold transition-all active:scale-95",
                 slipOpen
-                  ? "border-sky-400/55 bg-sky-500/15 text-sky-200"
-                  : "border-ink-700 bg-ink-800 text-ink-300 hover:border-sky-400/45 hover:text-white"
+                  ? "border-green-400/55 bg-green-500/15 text-green-200"
+                  : "border-ink-700 bg-ink-800 text-ink-300 hover:border-green-400/45 hover:text-white"
               )}
             >
               <Settings2 size={13} />
@@ -208,7 +208,7 @@ export function SwapPanel({
                       className={cn(
                         "flex-1 rounded-lg px-2 py-1.5 text-[12px] font-bold transition",
                         slippage === s
-                          ? "bg-sky-500 text-white"
+                          ? "bg-green-500 text-white"
                           : "bg-ink-900 text-ink-300 hover:text-white"
                       )}
                     >
@@ -260,7 +260,7 @@ export function SwapPanel({
               onClick={flip}
               aria-label="Flip direction"
               style={{ transform: `rotate(${flipSpin}deg)` }}
-              className="inline-flex h-10 w-10 items-center justify-center rounded-xl border-4 border-ink-900 bg-sky-500 text-white shadow-[0_10px_24px_-8px_rgba(56,189,248,0.7)] transition-transform duration-300 ease-out hover:bg-sky-400 active:scale-90"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-xl border-4 border-ink-900 bg-green-500 text-white shadow-[0_10px_24px_-8px_rgba(74,222,128,0.7)] transition-transform duration-300 ease-out hover:bg-green-400 active:scale-90"
             >
               <ArrowDown size={16} />
             </button>
@@ -309,9 +309,9 @@ export function SwapPanel({
             status === "done"
               ? "bg-emerald-500 text-white"
               : status === "swapping"
-                ? "bg-sky-500/80 text-white"
+                ? "bg-green-500/80 text-white"
                 : canSwap
-                  ? "bg-sky-500 text-white shadow-[0_14px_34px_-12px_rgba(56,189,248,0.8)] hover:-translate-y-0.5 hover:bg-sky-400 active:translate-y-0 active:scale-[0.98]"
+                  ? "bg-green-500 text-white shadow-[0_14px_34px_-12px_rgba(74,222,128,0.8)] hover:-translate-y-0.5 hover:bg-green-400 active:translate-y-0 active:scale-[0.98]"
                   : "cursor-not-allowed bg-ink-700 text-ink-500"
           )}
         >
@@ -369,7 +369,7 @@ function TokenField({
   onPick: (key: string) => void;
 }) {
   return (
-    <div className="rounded-2xl border border-white/[0.06] bg-ink-800 p-3.5 transition-colors focus-within:border-sky-400/40 hover:border-white/12">
+    <div className="rounded-2xl border border-white/[0.06] bg-ink-800 p-3.5 transition-colors focus-within:border-green-400/40 hover:border-white/12">
       <div className="mb-2 flex items-center justify-between text-[11px] font-bold text-ink-500">
         <span className="uppercase tracking-wide">{label}</span>
         <span className={cn(insufficient && "text-rose-400")}>
@@ -378,7 +378,7 @@ function TokenField({
             <button
               type="button"
               onClick={onMax}
-              className="ml-1.5 rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-extrabold text-sky-300 transition hover:bg-sky-500/25"
+              className="ml-1.5 rounded bg-green-500/15 px-1.5 py-0.5 text-[10px] font-extrabold text-green-300 transition hover:bg-green-500/25"
             >
               MAX
             </button>
@@ -449,7 +449,7 @@ function TokenSelect({
           setOpen((o) => !o);
           setQ("");
         }}
-        className="inline-flex h-10 items-center gap-2 rounded-full border border-ink-700 bg-ink-900 pl-1.5 pr-2.5 transition-all hover:-translate-y-px hover:border-sky-400/45 active:scale-95"
+        className="inline-flex h-10 items-center gap-2 rounded-full border border-ink-700 bg-ink-900 pl-1.5 pr-2.5 transition-all hover:-translate-y-px hover:border-green-400/45 active:scale-95"
       >
         <TokenAvatar token={token} />
         <span className="text-[14px] font-extrabold text-white">{token.ticker}</span>
@@ -458,7 +458,7 @@ function TokenSelect({
       {open && (
         <div className="absolute left-0 top-full z-40 mt-2 w-64 overflow-hidden rounded-xl border border-ink-700 bg-ink-800 shadow-[0_20px_50px_-16px_rgba(0,0,0,0.85)]">
           <div className="border-b border-ink-700 p-2">
-            <div className="flex h-9 items-center gap-2 rounded-lg border border-ink-700 bg-ink-900 px-2.5 focus-within:border-sky-400/45">
+            <div className="flex h-9 items-center gap-2 rounded-lg border border-ink-700 bg-ink-900 px-2.5 focus-within:border-green-400/45">
               <Search size={13} className="shrink-0 text-ink-500" />
               <input
                 autoFocus
@@ -483,7 +483,7 @@ function TokenSelect({
                   }}
                   className={cn(
                     "flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-left transition hover:bg-white/[0.05]",
-                    t.key === token.key && "bg-sky-500/10"
+                    t.key === token.key && "bg-green-500/10"
                   )}
                 >
                   <TokenAvatar token={t} />

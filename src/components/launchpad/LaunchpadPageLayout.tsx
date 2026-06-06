@@ -246,7 +246,9 @@ export function LaunchpadPageLayout({
   // while the Liquidity view is open; revert to green when it closes.
   const { setLiquidityMode } = useTerminalMode();
   useEffect(() => {
-    setLiquidityMode(liquidityOpen);
+    // The app stays Sigma green everywhere — never flip the shell (nav, bottom
+    // bar, Create button, left sidebar) to the blue liquidity theme.
+    setLiquidityMode(false);
     return () => setLiquidityMode(false);
   }, [liquidityOpen, setLiquidityMode]);
 
@@ -479,7 +481,7 @@ export function LaunchpadPageLayout({
       {/* Search flexes to fill the cluster (≈ both stat bubbles wide minus the
           Filter button), stretching to the LEFT since the cluster is pinned
           right by ml-auto. */}
-      <div className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-lg bg-ink-800 border border-ink-700 px-3 transition-colors focus-within:border-sky-400/55">
+      <div className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-lg bg-ink-800 border border-ink-700 px-3 transition-colors focus-within:border-green-400/55">
         <Search size={14} className="shrink-0 text-ink-500" />
         <input
           type="search"
@@ -750,22 +752,16 @@ function TerminalHeader({
             directly under the "S" of SIGMA. The "E" in TERMINAL is
             swapped for the green Sigma Σ glyph. */}
         <div className="flex items-center gap-2.5 shrink-0">
-          {/* In Swap (liquidity) mode the cube + the Σ glyph turn blue to match
-              the liquidity theme; everywhere else they stay green. */}
-          <SigmaCubeWatermark
-            scale={0.85}
-            className="shrink-0"
-            {...(liquidityMode
-              ? { color: "#38bdf8", glowRgb: "56, 189, 248" }
-              : {})}
-          />
+          {/* SIGMA TERMINAL logo — the cube + Σ glyph stay Sigma green on every
+              page (including Swap). */}
+          <SigmaCubeWatermark scale={0.85} className="shrink-0" />
           <div className="leading-none">
             <span className="block text-[22px] font-black text-white tracking-[0.22em] leading-[1.05]">
               SIGMA
             </span>
             <span className="block text-[22px] font-black text-white tracking-[0.22em] leading-[1.05]">
               T
-              <span className={liquidityMode ? "text-sky-400" : "text-green-400"}>
+              <span className="text-green-400">
                 Σ
               </span>
               RMINAL
@@ -785,14 +781,13 @@ function TerminalHeader({
         >
           {liquidityMode ? (
             // Swap mode — the nav adapts: keep DEX (returns to the board) +
-            // Swap, then replace the rest with the liquidity sub-tabs. All
-            // blue to match the liquidity theme.
+            // Swap, then replace the rest with the liquidity sub-tabs. Green
+            // like the rest of the app.
             <>
               <TabButton
                 label="DEX"
                 icon={<Layers size={13} />}
                 active={false}
-                tone="blue"
                 onClick={onExitLiquidity}
               />
               <span
@@ -805,7 +800,6 @@ function TerminalHeader({
                   label={t.label}
                   icon={t.icon}
                   active={liquidityTab === t.key}
-                  tone="blue"
                   onClick={() => onLiquidityTabChange(t.key)}
                 />
               ))}
@@ -1458,9 +1452,9 @@ function TerminalLiquidityButton({ onClick }: { onClick: () => void }) {
       onClick={onClick}
       aria-label="Liquidity"
       title="Liquidity pools"
-      className="ml-1.5 translate-y-[12px] shrink-0 inline-flex items-center justify-center px-3 h-[42px] rounded-lg border border-sky-400/40 bg-sky-500/10 text-sky-200 transition-all duration-200 ease-out hover:-translate-y-px hover:border-sky-400/60 hover:bg-sky-500/15 hover:text-white"
+      className="ml-1.5 translate-y-[12px] shrink-0 inline-flex items-center justify-center px-3 h-[42px] rounded-lg border border-green-400/40 bg-green-500/10 text-green-200 transition-all duration-200 ease-out hover:-translate-y-px hover:border-green-400/60 hover:bg-green-500/15 hover:text-white"
     >
-      <Droplets size={16} className="text-sky-300" />
+      <Droplets size={16} className="text-green-300" />
     </button>
   );
 }
@@ -1556,11 +1550,11 @@ function TabButton({
 }) {
   const activeCls =
     tone === "blue"
-      ? "bg-blue-500 text-white -translate-y-[3px] scale-[1.04]"
+      ? "bg-green-500 text-white -translate-y-[3px] scale-[1.04]"
       : "bg-green-500 text-black -translate-y-[3px] scale-[1.04]";
   const idleCls =
     tone === "blue"
-      ? "text-ink-300 hover:-translate-y-0.5 hover:text-white hover:bg-blue-500/10"
+      ? "text-ink-300 hover:-translate-y-0.5 hover:text-white hover:bg-green-500/10"
       : "text-ink-300 hover:-translate-y-0.5 hover:text-white hover:bg-green-500/10";
   return (
     <button

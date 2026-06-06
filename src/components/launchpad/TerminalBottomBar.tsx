@@ -167,7 +167,7 @@ export function TerminalBottomBar({
   // glow is an inline boxShadow (CSS class overrides can't reach it), so flip
   // it explicitly here.
   const { liquidityMode } = useTerminalMode();
-  const statusGlow = liquidityMode ? "56,189,248" : "74,222,128";
+  const statusGlow = liquidityMode ? "74,222,128" : "74,222,128";
   const [hovered, setHovered] = useState<DrawerKey | null>(null);
   const [pinned, setPinned] = useState<DrawerKey | null>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -491,7 +491,7 @@ function BottomDrawer({
             className={cn(
               "flex h-6 w-6 shrink-0 items-center justify-center rounded-md ring-1 ring-inset",
               accent === "blue"
-                ? "bg-sky-500/15 text-sky-300 ring-sky-400/30"
+                ? "bg-green-500/15 text-green-300 ring-green-400/30"
                 : "bg-green-500/15 text-green-300 ring-green-400/30"
             )}
           >
@@ -697,7 +697,7 @@ function PoolsWatchlist() {
   if (pools.length === 0) {
     return (
       <div className="rounded-lg border border-dashed border-white/10 px-3 py-8 text-center">
-        <Droplets className="mx-auto mb-2 text-sky-400/70" size={20} />
+        <Droplets className="mx-auto mb-2 text-green-400/70" size={20} />
         <div className="text-[12px] font-bold text-ink-300">No pools starred yet</div>
         <div className="mt-1 text-[11px] text-ink-500">
           Tap the ☆ on a pool in the Liquidity table to add it here.
@@ -709,20 +709,20 @@ function PoolsWatchlist() {
   return (
     <div className="space-y-1">
       {pools.map((p) => (
-        <div key={p.id} className="flex items-center gap-2.5 rounded-lg border border-white/[0.05] bg-white/[0.02] px-2.5 py-2 transition hover:border-sky-400/25 hover:bg-white/[0.05]">
+        <div key={p.id} className="flex items-center gap-2.5 rounded-lg border border-white/[0.05] bg-white/[0.02] px-2.5 py-2 transition hover:border-green-400/25 hover:bg-white/[0.05]">
           <PoolMiniAvatar pool={p} />
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1">
               <span className="truncate text-[13px] font-extrabold text-white">
                 {p.ticker}-{p.quote}
               </span>
-              <span className="shrink-0 rounded border border-sky-400/40 bg-sky-500/10 px-1 py-px text-[8.5px] font-bold text-sky-300">
+              <span className="shrink-0 rounded border border-green-400/40 bg-green-500/10 px-1 py-px text-[8.5px] font-bold text-green-300">
                 {formatFeeTier(p.feeBps)}
               </span>
             </div>
             <div className="text-[10px] text-ink-500">TVL {fmtCompactUsd(p.tvlUsd)}</div>
           </div>
-          <span className="shrink-0 text-[12px] font-extrabold tabular-nums text-sky-300">
+          <span className="shrink-0 text-[12px] font-extrabold tabular-nums text-green-300">
             {p.apr.toFixed(0)}%
           </span>
           <button
@@ -730,7 +730,7 @@ function PoolsWatchlist() {
             onClick={() => toggle(p.id)}
             aria-label="Remove from watchlist"
             title="Remove from watchlist"
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-sky-300 transition hover:bg-white/10"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-green-300 transition hover:bg-white/10"
           >
             <Star size={13} fill="currentColor" />
           </button>
@@ -780,7 +780,7 @@ function WalletsDrawer() {
             <div className="flex items-center gap-1">
               <span className="truncate text-[13px] font-extrabold text-white">{w.name}</span>
               {w.kol && (
-                <span className="shrink-0 rounded bg-sky-500/15 px-1 py-px text-[8px] font-bold uppercase tracking-wide text-sky-300 ring-1 ring-inset ring-sky-400/30">
+                <span className="shrink-0 rounded bg-green-500/15 px-1 py-px text-[8px] font-bold uppercase tracking-wide text-green-300 ring-1 ring-inset ring-green-400/30">
                   KOL
                 </span>
               )}
@@ -827,7 +827,7 @@ function ShareMenu({
   const [open, setOpen] = useState(false);
   const tone =
     accent === "blue"
-      ? "bg-sky-500/15 text-sky-300 hover:bg-sky-500/25"
+      ? "bg-green-500/15 text-green-300 hover:bg-green-500/25"
       : "bg-green-500/15 text-green-300 hover:bg-green-500/25";
 
   return (
@@ -1225,7 +1225,7 @@ function PnlModeToggle({
         className={cn(
           "inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition",
           tab === "liquidity"
-            ? "bg-sky-500/20 text-sky-300"
+            ? "bg-green-500/20 text-green-300"
             : "text-ink-400 hover:text-white"
         )}
       >
@@ -1702,7 +1702,7 @@ function LiquidityPnlDrawer({
           className="pointer-events-none absolute inset-0"
           style={{
             background:
-              "radial-gradient(120% 95% at 82% 8%, rgba(56,189,248,0.22), rgba(56,189,248,0.05) 45%, transparent 65%)",
+              "radial-gradient(120% 95% at 82% 8%, rgba(74,222,128,0.22), rgba(74,222,128,0.05) 45%, transparent 65%)",
           }}
         />
         <div className="relative">
@@ -1743,8 +1743,8 @@ function LiquidityPnlDrawer({
                 {posSel === null ? "Total Value" : "Position Value"}
               </div>
               <div
-                className="text-[26px] font-black leading-none tabular-nums text-sky-300"
-                style={{ textShadow: "0 0 24px rgba(56,189,248,0.5)" }}
+                className="text-[26px] font-black leading-none tabular-nums text-green-300"
+                style={{ textShadow: "0 0 24px rgba(74,222,128,0.5)" }}
               >
                 {fmtCompactUsd(cardValue)}
               </div>
@@ -1784,8 +1784,8 @@ function LiquidityPnlDrawer({
           {/* Footer — blue Sigma mark + context label (Liquidity or the pair) */}
           <div className="mt-3 flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
-              <SigmaMark size={22} stroke="#38bdf8" glyphFill="#38bdf8" title="Sigma" />
-              <span className="text-[15px] font-black text-sky-300">Sigma</span>
+              <SigmaMark size={22} stroke="#4ade80" glyphFill="#4ade80" title="Sigma" />
+              <span className="text-[15px] font-black text-green-300">Sigma</span>
             </div>
             <span className="text-[15px] font-black tabular-nums text-white">{footerLabel}</span>
           </div>
@@ -1800,10 +1800,10 @@ function LiquidityPnlDrawer({
           onClick={() => setPosOpen((o) => !o)}
           aria-haspopup="listbox"
           aria-expanded={posOpen}
-          className="flex w-full items-center justify-between gap-2 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2 transition hover:border-sky-400/30 hover:bg-white/[0.06]"
+          className="flex w-full items-center justify-between gap-2 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2 transition hover:border-green-400/30 hover:bg-white/[0.06]"
         >
           <span className="flex items-center gap-2 text-[12px] font-extrabold text-white">
-            <PieChart size={14} className="text-sky-300" /> View Positions
+            <PieChart size={14} className="text-green-300" /> View Positions
           </span>
           <span className="flex items-center gap-1.5">
             <span className="text-[11px] font-bold text-ink-400">
@@ -1838,18 +1838,18 @@ function LiquidityPnlDrawer({
                   className={cn(
                     "flex w-full items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left transition",
                     lsel === null
-                      ? "border-sky-400/45 bg-sky-500/10"
+                      ? "border-green-400/45 bg-green-500/10"
                       : "border-white/[0.05] bg-white/[0.02] hover:border-white/12 hover:bg-white/[0.05]"
                   )}
                 >
-                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sky-500/15 text-[15px] ring-1 ring-inset ring-sky-400/25">
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-green-500/15 text-[15px] ring-1 ring-inset ring-green-400/25">
                     📊
                   </span>
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-[12.5px] font-extrabold text-white">Portfolio (Total)</div>
                     <div className="text-[10px] text-ink-500">{positions.length} positions</div>
                   </div>
-                  <span className="shrink-0 text-[12.5px] font-bold tabular-nums text-sky-300">
+                  <span className="shrink-0 text-[12.5px] font-bold tabular-nums text-green-300">
                     {fmtCompactUsd(summary.valueUsd)}
                   </span>
                 </button>
@@ -1866,7 +1866,7 @@ function LiquidityPnlDrawer({
                     className={cn(
                       "flex w-full items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left transition",
                       lsel === i
-                        ? "border-sky-400/45 bg-sky-500/10"
+                        ? "border-green-400/45 bg-green-500/10"
                         : "border-white/[0.05] bg-white/[0.02] hover:border-white/12 hover:bg-white/[0.05]"
                     )}
                   >
@@ -1876,7 +1876,7 @@ function LiquidityPnlDrawer({
                         <span className="truncate text-[12.5px] font-extrabold text-white">
                           {pos.pool.ticker}-{pos.pool.quote}
                         </span>
-                        <span className="shrink-0 rounded border border-sky-400/40 bg-sky-500/10 px-1 py-px text-[8.5px] font-bold text-sky-300">
+                        <span className="shrink-0 rounded border border-green-400/40 bg-green-500/10 px-1 py-px text-[8.5px] font-bold text-green-300">
                           {formatFeeTier(pos.pool.feeBps)}
                         </span>
                       </div>
@@ -1888,7 +1888,7 @@ function LiquidityPnlDrawer({
                       <div className="text-[12.5px] font-bold tabular-nums text-white">
                         {fmtCompactUsd(pos.myValueUsd)}
                       </div>
-                      <div className="text-[10px] font-bold tabular-nums text-sky-300">
+                      <div className="text-[10px] font-bold tabular-nums text-green-300">
                         {pos.apr.toFixed(0)}% APR
                       </div>
                     </div>
@@ -1900,7 +1900,7 @@ function LiquidityPnlDrawer({
                     setPosOpen(false);
                     onOpenPositions();
                   }}
-                  className="mt-0.5 flex w-full items-center justify-center gap-1 rounded-md px-2 py-1.5 text-[11px] font-bold text-sky-300 transition hover:bg-white/[0.06]"
+                  className="mt-0.5 flex w-full items-center justify-center gap-1 rounded-md px-2 py-1.5 text-[11px] font-bold text-green-300 transition hover:bg-white/[0.06]"
                 >
                   Open in Liquidity
                   <ChevronDown size={12} className="-rotate-90" />
@@ -1925,7 +1925,7 @@ function LiquidityPnlDrawer({
           <button
             type="button"
             onClick={() => setPostMenu((o) => !o)}
-            className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-sky-500 px-2 py-2 text-[12px] font-bold text-white transition hover:bg-sky-400 active:scale-[0.98]"
+            className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-green-500 px-2 py-2 text-[12px] font-bold text-white transition hover:bg-green-400 active:scale-[0.98]"
           >
             {posted ? (
               <>
@@ -1980,7 +1980,7 @@ function PnlStat({
         "rounded-lg border px-2 py-1.5",
         accent === "green"
           ? "border-green-400/15 bg-green-500/[0.06]"
-          : "border-sky-400/15 bg-sky-500/[0.06]"
+          : "border-green-400/15 bg-green-500/[0.06]"
       )}
     >
       <div className="text-[8.5px] font-bold uppercase tracking-wide text-ink-500">{label}</div>

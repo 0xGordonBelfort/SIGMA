@@ -23,8 +23,8 @@ function fmtUsd(n: number): string {
 
 function Stat({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-xl border border-sky-400/15 bg-sky-500/[0.06] px-3 py-2">
-      <div className="text-[9px] font-bold uppercase tracking-wide text-sky-300/80">
+    <div className="rounded-xl border border-green-400/15 bg-green-500/[0.06] px-3 py-2">
+      <div className="text-[9px] font-bold uppercase tracking-wide text-green-300/80">
         {label}
       </div>
       <div className="mt-0.5 text-[15px] font-extrabold tabular-nums text-white">
@@ -54,7 +54,7 @@ export function LiquidityRepostCard({ repost }: { repost: LiquidityRepost }) {
           className="pointer-events-none absolute inset-0"
           style={{
             background:
-              "radial-gradient(120% 95% at 82% 8%, rgba(56,189,248,0.22), rgba(56,189,248,0.05) 45%, transparent 65%)",
+              "radial-gradient(120% 95% at 82% 8%, rgba(74,222,128,0.22), rgba(74,222,128,0.05) 45%, transparent 65%)",
           }}
         />
         <div className="relative">
@@ -102,8 +102,8 @@ export function LiquidityRepostCard({ repost }: { repost: LiquidityRepost }) {
           {/* Footer: Sigma mark + Add Liquidity CTA */}
           <div className="mt-3 flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
-              <SigmaMark size={20} stroke="#38bdf8" glyphFill="#38bdf8" />
-              <span className="text-[11px] font-bold uppercase tracking-wide text-sky-300/80">
+              <SigmaMark size={20} stroke="#4ade80" glyphFill="#4ade80" />
+              <span className="text-[11px] font-bold uppercase tracking-wide text-green-300/80">
                 Sigma Liquidity
               </span>
             </div>
@@ -112,7 +112,7 @@ export function LiquidityRepostCard({ repost }: { repost: LiquidityRepost }) {
               onClick={() =>
                 router.push(`/launchpad?liquidityPool=${repost.poolId}`)
               }
-              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-blue-500 px-4 text-[13px] font-extrabold text-white transition hover:bg-blue-400 active:scale-95"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-green-500 px-4 text-[13px] font-extrabold text-white transition hover:bg-green-400 active:scale-95"
             >
               <Droplets size={15} /> Add Liquidity
             </button>
