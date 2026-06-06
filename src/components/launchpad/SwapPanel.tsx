@@ -17,6 +17,10 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { getSigmaPools } from "./liquidityMock";
+import {
+  getPriorityFee,
+  getComputeUnitPriceMicroLamports,
+} from "@/lib/priorityFee";
 
 interface SwapToken {
   key: string;
@@ -163,6 +167,15 @@ export function SwapPanel({
   }
   function doSwap() {
     if (!canSwap) return;
+    // Apply the user's saved Transaction Priority Fee to the swap. The real
+    // on-chain swap (when it lands) prepends a ComputeBudget setComputeUnitPrice
+    // instruction using this value; for now the preview swap reads it so the
+    // setting is wired through the swap flow.
+    const pf = getPriorityFee();
+    // eslint-disable-next-line no-console
+    console.info(
+      `[Swap] priority fee: ${pf.level} · ${getComputeUnitPriceMicroLamports()} µLamports/CU (${pf.mode})`
+    );
     setStatus("swapping");
     window.setTimeout(() => {
       setStatus("done");

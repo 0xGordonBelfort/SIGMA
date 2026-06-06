@@ -9,12 +9,14 @@
 
 import { useCallback, useMemo } from "react";
 import {
+  ComputeBudgetProgram,
   Connection,
   PublicKey,
   Transaction,
   TransactionInstruction,
 } from "@solana/web3.js";
 import { getAssociatedTokenAddressSync } from "@solana/spl-token";
+import { getComputeUnitPriceMicroLamports } from "@/lib/priorityFee";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import {
   ESCROW_USDC_MINT,
@@ -107,7 +109,14 @@ export function useEscrow() {
         feePayer: new PublicKey(payerAddress),
         recentBlockhash: bh.blockhash,
       });
-      tx.add(...instructions);
+      // Prepend the user's Transaction Priority Fee (ComputeBudget) so it's
+      // applied to every escrow/prediction transaction.
+      tx.add(
+        ComputeBudgetProgram.setComputeUnitPrice({
+          microLamports: getComputeUnitPriceMicroLamports(),
+        }),
+        ...instructions
+      );
 
       const wsigner = readWindowSigner();
       if (!wsigner) throw new EscrowNoWalletError("Wallet not ready to sign");

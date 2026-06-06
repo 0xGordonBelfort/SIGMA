@@ -1,0 +1,186 @@
+"use client";
+
+// PriorityFeeModal — Transaction Priority Fee settings (Fast/Turbo/Ultra level,
+// Max Cap vs Exact Fee mode, the SOL input, Save). The saved config is stored in
+// the shared priorityFee store and applied to Sigma's on-chain transactions
+// (Swap, Liquidity, launchpad, escrow) via a ComputeBudget instruction.
+
+import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import { HelpCircle, X } from "lucide-react";
+import { cn } from "@/lib/utils";
+import {
+  getPriorityFee,
+  setPriorityFee,
+  type PriorityFeeConfig,
+  type PriorityLevel,
+  type PriorityMode,
+} from "@/lib/priorityFee";
+
+// Rough SOL price for the ~$ estimate (matches SwapPanel's mock price).
+const SOL_USD = 171.41;
+
+const LEVELS: { id: PriorityLevel; label: string }[] = [
+  { id: "fast", label: "Fast" },
+  { id: "turbo", label: "Turbo" },
+  { id: "ultra", label: "Ultra" },
+];
+
+export function PriorityFeeModal({
+  open,
+  onClose,
+}: {
+  open: boolean;
+  onClose: () => void;
+}) {
+  // Draft state — initialised from the saved config each time the modal opens,
+  // committed only on Save.
+  const [cfg, setCfg] = useState<PriorityFeeConfig>(getPriorityFee());
+  useEffect(() => {
+    if (open) setCfg(getPriorityFee());
+  }, [open]);
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  const isMaxCap = cfg.mode === "maxCap";
+  const amount = isMaxCap ? cfg.maxCapSol : cfg.exactFeeSol;
+  const usd = (Number.isFinite(amount) ? amount : 0) * SOL_USD;
+
+  const setAmount = (v: number) =>
+    setCfg((c) =>
+      c.mode === "maxCap" ? { ...c, maxCapSol: v } : { ...c, exactFeeSol: v }
+    );
+
+  const save = () => {
+    setPriorityFee(cfg);
+    onClose();
+  };
+
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[140] flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-[480px] max-w-[94vw] rounded-2xl border border-ink-700 bg-ink-800 p-5 shadow-[0_30px_80px_-20px_rgba(0,0,0,0.85)]"
+      >
+        {/* Header */}
+        <div className="mb-1.5 flex items-center justify-between">
+          <div className="flex items-center gap-1.5">
+            <h2 className="text-[18px] font-extrabold tracking-tight text-white">
+              Transaction Priority Fee
+            </h2>
+            <HelpCircle size={15} className="text-ink-500" />
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-400 transition-colors hover:bg-white/[0.06] hover:text-white"
+          >
+            <X size={18} />
+          </button>
+        </div>
+        <p className="mb-4 text-[13px] leading-snug text-ink-400">
+          Fee settings are applied across all Sigma features, including Swap and
+          Liquidity.
+        </p>
+
+        {/* Priority Level */}
+        <div className="mb-1.5 text-[12px] font-bold text-[#86efac]">
+          Priority Level
+        </div>
+        <div className="mb-4 grid grid-cols-3 gap-0 rounded-xl border border-ink-700 bg-ink-900 p-1">
+          {LEVELS.map((l) => (
+            <button
+              key={l.id}
+              type="button"
+              onClick={() => setCfg((c) => ({ ...c, level: l.id }))}
+              className={cn(
+                "h-9 rounded-lg text-[13px] font-bold transition-colors",
+                cfg.level === l.id
+                  ? "bg-[#22c55e]/20 text-[#86efac] shadow-[inset_0_0_0_1px_rgba(74,222,128,0.35)]"
+                  : "text-ink-400 hover:text-white"
+              )}
+            >
+              {l.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Priority Mode */}
+        <div className="mb-1.5 flex items-center justify-between">
+          <span className="text-[12px] font-bold text-[#86efac]">
+            Priority Mode
+          </span>
+          <div className="inline-flex rounded-lg border border-ink-700 bg-ink-900 p-0.5">
+            {(["maxCap", "exactFee"] as PriorityMode[]).map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setCfg((c) => ({ ...c, mode: m }))}
+                className={cn(
+                  "rounded-md px-3 py-1 text-[12px] font-bold transition-colors",
+                  cfg.mode === m
+                    ? "bg-[#22c55e]/20 text-[#86efac]"
+                    : "text-ink-400 hover:text-white"
+                )}
+              >
+                {m === "maxCap" ? "Max Cap" : "Exact Fee"}
+              </button>
+            ))}
+          </div>
+        </div>
+        <p className="mb-4 text-[13px] leading-snug text-ink-400">
+          {isMaxCap
+            ? "Sigma auto-optimizes priority fees for your transaction. Set a max cap to prevent overpaying."
+            : "Pay an exact priority fee on every transaction, regardless of network conditions."}
+        </p>
+
+        {/* Amount input */}
+        <div className="mb-2 flex items-center justify-between">
+          <span className="text-[12px] font-bold text-[#86efac]">
+            {isMaxCap ? "Set Max Cap" : "Exact Fee"}
+          </span>
+          <span className="text-[12px] font-semibold text-ink-500">
+            ~${usd.toFixed(2)}
+          </span>
+        </div>
+        <div className="mb-5 flex items-center gap-2 rounded-xl border border-ink-700 bg-ink-900 px-3.5 py-3 focus-within:border-[#4ade80]/55">
+          <input
+            type="number"
+            inputMode="decimal"
+            min={0}
+            step={0.001}
+            value={Number.isFinite(amount) ? amount : ""}
+            onChange={(e) => setAmount(parseFloat(e.target.value) || 0)}
+            className="min-w-0 flex-1 bg-transparent text-[15px] font-bold text-white focus:outline-none"
+            placeholder="0.00"
+          />
+          <span className="shrink-0 text-[12px] font-bold uppercase tracking-wide text-ink-500">
+            SOL
+          </span>
+        </div>
+
+        {/* Save */}
+        <button
+          type="button"
+          onClick={save}
+          className="h-11 w-full rounded-xl bg-gradient-to-r from-[#4ade80] to-[#22c55e] text-[15px] font-extrabold text-black transition hover:from-[#86efac] hover:to-[#4ade80] active:scale-[0.99]"
+        >
+          Save
+        </button>
+      </div>
+    </div>,
+    document.body
+  );
+}

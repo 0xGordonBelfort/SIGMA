@@ -36,6 +36,7 @@ import {
   ChevronDown,
   Droplets,
   Flame,
+  Gauge,
   Layers,
   LayoutGrid,
   List,
@@ -91,6 +92,7 @@ import {
   CreateCalloutComposer,
   type CalloutSubject,
 } from "./CreateCalloutComposer";
+import { PriorityFeeModal } from "./PriorityFeeModal";
 
 // Padre-style full-page trading view — replaces the board (keeping the
 // left nav) when a board card or trending cue card is opened. URL-driven
@@ -231,6 +233,8 @@ export function LaunchpadPageLayout({
   const [poolSortKey, setPoolSortKey] = useState<SortKey>("volume");
   // Pool list layout — list (default) or grid (cue cards).
   const [poolLayout, setPoolLayout] = useState<"list" | "grid">("list");
+  // Transaction Priority Fee settings modal.
+  const [priorityFeeOpen, setPriorityFeeOpen] = useState(false);
   const [poolSortDir, setPoolSortDir] = useState<SortDir>("desc");
   // Deep-link from the feed's "Add Liquidity" repost card: ?liquidityPool=<id>
   // opens the Liquidity view and auto-pops the Add modal for that pool.
@@ -516,9 +520,19 @@ export function LaunchpadPageLayout({
         // No pool list to filter on the pure Swap tab — show it greyed out.
         disabled={liquidityTab === "swap"}
       />
-      {/* Search flexes to fill the cluster (≈ both stat bubbles wide minus the
-          Filter button), stretching to the LEFT since the cluster is pinned
-          right by ml-auto. */}
+      {/* Transaction Priority Fee — same square style as the Filter button. */}
+      <button
+        type="button"
+        onClick={() => setPriorityFeeOpen(true)}
+        aria-label="Transaction priority fee"
+        title="Transaction priority fee"
+        className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-ink-700 bg-ink-800 text-ink-300 transition-colors hover:border-[#4ade80]/45 hover:text-white"
+      >
+        <Gauge size={16} />
+      </button>
+      {/* Search flexes to fill the rest of the cluster (it shortens to make room
+          for the priority-fee button), stretching LEFT since the cluster is
+          pinned right by ml-auto. */}
       <div className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-lg bg-ink-800 border border-ink-700 px-3 transition-colors focus-within:border-green-400/55">
         <Search size={14} className="shrink-0 text-ink-500" />
         <input
@@ -560,6 +574,10 @@ export function LaunchpadPageLayout({
         open={calloutOpen}
         onClose={() => setCalloutOpen(false)}
         subjects={calloutSubjects}
+      />
+      <PriorityFeeModal
+        open={priorityFeeOpen}
+        onClose={() => setPriorityFeeOpen(false)}
       />
       {liquidityOpen ? (
         // Liquidity = Swap mode. It now shares the SAME Sigma Terminal top nav

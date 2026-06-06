@@ -29,6 +29,7 @@
 
 import { useCallback, useMemo } from "react";
 import {
+  ComputeBudgetProgram,
   Connection,
   PublicKey,
   SystemProgram,
@@ -38,6 +39,7 @@ import {
 } from "@solana/web3.js";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
+import { getComputeUnitPriceMicroLamports } from "@/lib/priorityFee";
 import {
   PLATFORM_TREASURY,
   SIGMA_PROGRAM_ID,
@@ -232,7 +234,14 @@ export function useSigma(): UseSigmaApi {
         feePayer: new PublicKey(payerAddress),
         recentBlockhash: blockhash.blockhash,
       });
-      tx.add(...instructions);
+      // Apply the user's Transaction Priority Fee (ComputeBudget) to every
+      // Sigma launchpad transaction (create / buy / sell / graduate).
+      tx.add(
+        ComputeBudgetProgram.setComputeUnitPrice({
+          microLamports: getComputeUnitPriceMicroLamports(),
+        }),
+        ...instructions
+      );
 
       // Hand the unsigned tx to whatever wallet object is currently
       // mounted. We use `window.__sigmaWalletSigner__` as a tiny
