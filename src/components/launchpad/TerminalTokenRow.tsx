@@ -53,6 +53,7 @@ import {
   Target,
   Users,
   UserX,
+  Zap,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { SigmaMark } from "@/components/ui/SigmaMark";
@@ -1324,7 +1325,7 @@ function FastBuyButton({
         onClick={onBuy}
         className="h-8 pl-2.5 pr-3.5 inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-b from-green-400 to-green-500 text-black text-[14px] font-extrabold tabular-nums transition-all duration-150 ease-out hover:-translate-y-px hover:from-green-300 hover:to-green-400 active:scale-95"
       >
-        <SigmaMark size={18} fill="#000" stroke="#000" glyphFill="#22c55e" />
+        <Zap size={16} className="text-black" fill="currentColor" />
         0 SOL
       </button>
 
@@ -1378,9 +1379,38 @@ function Popover({
   className?: string;
   children: React.ReactNode;
 }) {
+  const ref = useRef<HTMLDivElement>(null);
+  // Smart vertical placement: popovers open DOWNWARD by default (the caller's
+  // `top-[calc(100%+…)]` class). On the lower rows that would run off the
+  // bottom of the viewport, so on hover we measure the trigger and, when
+  // there isn't room below (and there's more room above), flip the popover
+  // UPWARD. The flip is applied via inline style so it overrides the caller's
+  // `top` class while leaving the horizontal (left-0 / right-0) alignment
+  // untouched.
+  const [flip, setFlip] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    const trigger = el?.parentElement;
+    if (!el || !trigger) return;
+    const evaluate = () => {
+      const r = trigger.getBoundingClientRect();
+      const h = el.offsetHeight || 0;
+      const spaceBelow = window.innerHeight - r.bottom;
+      const spaceAbove = r.top;
+      setFlip(spaceBelow < h + 14 && spaceAbove > spaceBelow);
+    };
+    trigger.addEventListener("mouseenter", evaluate);
+    return () => trigger.removeEventListener("mouseenter", evaluate);
+  }, []);
   return (
     <div
+      ref={ref}
       onClick={(e) => e.stopPropagation()}
+      style={
+        flip
+          ? { top: "auto", bottom: "calc(100% + 8px)", transformOrigin: "bottom" }
+          : undefined
+      }
       className={cn(
         "pointer-events-none absolute z-50 origin-top scale-95 opacity-0 transition-all duration-150",
         "overflow-hidden rounded-xl border border-ink-700 bg-ink-800 backdrop-blur-md p-3 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.85)]",
