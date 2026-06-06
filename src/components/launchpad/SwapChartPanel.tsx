@@ -23,11 +23,6 @@ import type { ChartRange } from "@/lib/launchpad/useTokenChart";
 import { LaunchCandleChart } from "./LaunchCandleChart";
 import { cn } from "@/lib/utils";
 
-// Muted charcoal that sits a touch below the card surface (ink-800 #242429)
-// so the plot reads as a recessed well rather than a black box.
-const CHART_BG = "#1d1d22";
-const CHART_GRID = "#2c2c33";
-
 // Tradeable pairs for the picker. The seed just drives the deterministic
 // candle walk + the displayed pair label.
 const PAIRS: { label: string; base: string; quote: string; seed: string }[] = [
@@ -380,8 +375,6 @@ export function SwapChartPanel({
           onChartTypeChange={setChartType}
           indicators={indicators}
           onIndicatorsChange={setIndicators}
-          bgColor={CHART_BG}
-          gridColor={CHART_GRID}
         />
       </div>
     </div>

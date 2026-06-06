@@ -231,8 +231,12 @@ export function TradingViewCandles({
       height: container.clientHeight || 1,
       layout: {
         background: {
+          // Platform-wide chart background: a muted charcoal that blends with
+          // the app surface instead of reading as a pitch-black box. Callers
+          // can still override via `bgColor`. (vivid/overlay charts stay
+          // transparent so they float over video.)
           color:
-            bgColor ?? (usePumpFunPalette ? "#02060E" : "transparent"),
+            bgColor ?? (usePumpFunPalette ? "#1d1d22" : "transparent"),
         },
         textColor: usePumpFunPalette
           ? "#68738D"
@@ -249,8 +253,8 @@ export function TradingViewCandles({
           }
         : usePumpFunPalette
           ? {
-              vertLines: { color: gridColor ?? "#0d2035" },
-              horzLines: { color: gridColor ?? "#0d2035" },
+              vertLines: { color: gridColor ?? "#2c2c33" },
+              horzLines: { color: gridColor ?? "#2c2c33" },
             }
           : {
               vertLines: { color: "rgba(255,255,255,0.04)" },
