@@ -675,7 +675,7 @@ function TerminalHeader({
             icon={<Repeat size={13} />}
             active={false}
             solid
-            tone="blue"
+            tone="green"
             onClick={onOpenSwap}
           />
           <TabButton
@@ -701,7 +701,7 @@ function TerminalHeader({
             label="Pre-Sales"
             icon={<Flame size={13} />}
             active={activeTab === "presale"}
-            tone="blue"
+            tone="green"
             onClick={() => onTabChange("presale")}
           />
           {/* Predictions — fully functional, but dressed with a hand-drawn
@@ -715,7 +715,7 @@ function TerminalHeader({
               label="Predictions"
               icon={<TrendingUp size={13} />}
               active={activeTab === "predictions"}
-              tone="blue"
+              tone="green"
               onClick={() => onTabChange("predictions")}
             />
             <PredictionsComingSoonDoodle />
@@ -735,7 +735,12 @@ function TerminalHeader({
             "ml-2 translate-y-[12px] flex items-center gap-2 px-2.5 h-[42px] rounded-lg bg-ink-800 border border-ink-700 focus-within:border-green-400/55 transition-all duration-200 ease-out",
             isBoardTab(activeTab)
               ? "flex-1 min-w-[64px] max-w-[360px]"
-              : "w-[312px] shrink-0"
+              : // Creators / Pre-Sales / Predictions carry the 432px right
+                // panel, which narrows the main column. Stay flexible (NOT a
+                // fixed shrink-0 width) so the search reflows within the
+                // narrowed column instead of overflowing under that panel —
+                // mirroring how the trending carousels make room for the rail.
+                "flex-1 min-w-[120px] max-w-[312px]"
           )}
         >
           <Search size={13} className="text-ink-500 shrink-0" />
@@ -1407,9 +1412,9 @@ function TabButton({
       aria-selected={active}
       onClick={onClick}
       className={cn(
-        "px-3 h-8 rounded-lg text-[11px] uppercase font-extrabold tracking-wider inline-flex items-center gap-1.5 border transition-all duration-150 ease-out active:scale-[0.96]",
+        "px-3 h-8 rounded-lg text-[11px] uppercase font-extrabold tracking-wider inline-flex items-center gap-1.5 border transition-all duration-200 ease-out active:scale-[0.96]",
         filled
-          ? cn(activeBg, "-translate-y-px")
+          ? cn(activeBg, "-translate-y-[3px] scale-[1.04]")
           : cn(
               "border-transparent text-ink-300 hover:-translate-y-px",
               hover
@@ -1417,7 +1422,7 @@ function TabButton({
       )}
       style={
         filled
-          ? { boxShadow: `0 10px 28px -12px rgba(${rgba},0.7)` }
+          ? { boxShadow: `0 14px 30px -10px rgba(${rgba},0.85), 0 0 0 1px rgba(${rgba},0.25)` }
           : undefined
       }
     >
