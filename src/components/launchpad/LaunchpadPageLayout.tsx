@@ -860,7 +860,9 @@ function TerminalHeader({
             row). The TVL / Volume bubbles render just below this, in the
             section body. */}
         {liquidityMode && (
-          <div className="ml-auto flex w-[360px] shrink-0 items-center gap-2 translate-y-[12px]">
+          // Width matches the TVL + 24h Volume bubbles below (2 × 220px + 12px
+          // gap = 452px) so the Filter + Search cluster lines up with them.
+          <div className="ml-auto flex w-[452px] shrink-0 items-center gap-2 translate-y-[12px]">
             {liquidityControls}
           </div>
         )}

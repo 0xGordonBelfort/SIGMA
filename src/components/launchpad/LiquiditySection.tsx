@@ -288,11 +288,19 @@ export function LiquiditySection({
            control cluster. They stack vertically when the row is tight
            (< ~1200px) and sit side-by-side when there's room. */
         <div className="flex shrink-0 justify-end px-1 pb-4 pt-2">
+          {/* Fixed-width bubbles (220px each, 12px gap = 452px combined) so the
+              Filter + Search cluster on the nav row above can match this width
+              exactly. */}
           <div className="flex flex-col gap-2 min-[1200px]:flex-row min-[1200px]:gap-3">
-            <BigStat label="TVL" value={fmtUsd(summary.tvlUsd)} />
+            <BigStat
+              label="TVL"
+              value={fmtUsd(summary.tvlUsd)}
+              className="w-[220px]"
+            />
             <BigStat
               label={`${range.label} Volume`}
               value={fmtUsd(summary.volume24hUsd * range.mult)}
+              className="w-[220px]"
             />
           </div>
         </div>
@@ -404,9 +412,22 @@ export function LiquiditySection({
 
 /* ── Building blocks ─────────────────────────────────────────────── */
 
-function BigStat({ label, value }: { label: string; value: string }) {
+function BigStat({
+  label,
+  value,
+  className,
+}: {
+  label: string;
+  value: string;
+  className?: string;
+}) {
   return (
-    <div className="flex h-[78px] flex-col justify-center gap-1 rounded-xl border border-sky-400/20 bg-sky-500/[0.06] px-5 py-2.5 shadow-[0_0_0_1px_rgba(56,189,248,0.05),0_10px_30px_-18px_rgba(56,189,248,0.5)] transition-colors hover:border-sky-400/40">
+    <div
+      className={cn(
+        "flex h-[78px] flex-col justify-center gap-1 rounded-xl border border-sky-400/20 bg-sky-500/[0.06] px-5 py-2.5 shadow-[0_0_0_1px_rgba(56,189,248,0.05),0_10px_30px_-18px_rgba(56,189,248,0.5)] transition-colors hover:border-sky-400/40",
+        className
+      )}
+    >
       <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-sky-300/80">
         <TrendingUp size={12} className="text-sky-300" />
         {label}
