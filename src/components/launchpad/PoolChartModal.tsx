@@ -213,27 +213,26 @@ export function PoolChartModal({
               ))}
             </div>
 
-            {/* bars */}
+            {/* bars — each slot is a full-height flex column so the bar's
+                percentage height resolves against the plot height and aligns
+                to the baseline. */}
             <div className="absolute inset-x-0 bottom-6 top-10 flex items-end gap-[2px]">
               {series.map((b, i) => (
                 <div
                   key={i}
-                  className="group relative flex-1"
-                  style={{ height: "100%" }}
+                  className="group flex h-full flex-1 items-end"
                   onMouseEnter={() => setHover(i)}
                   onMouseLeave={() => setHover((h) => (h === i ? null : h))}
                 >
-                  <div className="absolute inset-x-0 bottom-0 flex items-end justify-center">
-                    <div
-                      className={cn(
-                        "w-full rounded-t-[2px] bg-gradient-to-b transition-colors",
-                        hover === i
-                          ? "from-sky-300 to-sky-400"
-                          : "from-sky-400/90 to-sky-500/80"
-                      )}
-                      style={{ height: `${(b.value / max) * 100}%` }}
-                    />
-                  </div>
+                  <div
+                    className={cn(
+                      "w-full rounded-t-[2px] bg-gradient-to-b transition-colors",
+                      hover === i
+                        ? "from-sky-300 to-sky-400"
+                        : "from-sky-400 to-sky-500"
+                    )}
+                    style={{ height: `${Math.max(2, (b.value / max) * 100)}%` }}
+                  />
                 </div>
               ))}
             </div>
@@ -271,7 +270,7 @@ export function PoolChartModal({
           <button
             type="button"
             onClick={onClose}
-            className="h-10 w-44 rounded-xl bg-cyan-400 text-[14px] font-extrabold text-black transition-colors hover:bg-cyan-300"
+            className="h-10 w-44 rounded-xl bg-sky-500 text-[14px] font-extrabold text-black transition-colors hover:bg-sky-400"
           >
             Close
           </button>
