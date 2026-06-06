@@ -974,7 +974,7 @@ function GreenButton({
     <button
       type="button"
       onClick={onClick}
-      className="inline-flex h-7 items-center gap-1 rounded-lg bg-sky-500 px-3 text-[12px] font-bold text-white transition hover:bg-sky-400 active:scale-95"
+      className="inline-flex h-7 items-center gap-1 rounded-lg bg-blue-500 px-3 text-[12px] font-bold text-white transition hover:bg-blue-400 active:scale-95"
     >
       {children}
     </button>
@@ -1109,7 +1109,7 @@ function PositionsTable({
         <button
           type="button"
           onClick={onExplore}
-          className="mt-4 inline-flex h-9 items-center gap-1.5 rounded-lg bg-sky-500 px-4 text-[12.5px] font-bold text-white transition hover:bg-sky-400"
+          className="mt-4 inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-500 px-4 text-[12.5px] font-bold text-white transition hover:bg-blue-400"
         >
           <Droplets size={14} /> Browse Pools
         </button>

@@ -228,8 +228,8 @@ export function PoolChartModal({
                     className={cn(
                       "w-full rounded-t-[2px] bg-gradient-to-b transition-colors",
                       hover === i
-                        ? "from-sky-300 to-sky-400"
-                        : "from-sky-400 to-sky-500"
+                        ? "from-blue-300 to-blue-400"
+                        : "from-blue-400 to-blue-500"
                     )}
                     style={{ height: `${Math.max(2, (b.value / max) * 100)}%` }}
                   />
@@ -270,7 +270,7 @@ export function PoolChartModal({
           <button
             type="button"
             onClick={onClose}
-            className="h-10 w-44 rounded-xl bg-sky-500 text-[14px] font-extrabold text-black transition-colors hover:bg-sky-400"
+            className="h-10 w-44 rounded-xl bg-blue-500 text-[14px] font-extrabold text-white transition-colors hover:bg-blue-400"
           >
             Close
           </button>
