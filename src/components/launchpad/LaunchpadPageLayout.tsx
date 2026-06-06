@@ -667,15 +667,12 @@ function TerminalHeader({
             label="DEX"
             icon={<Layers size={13} />}
             active={activeTab === "dex"}
-            tone="green"
             onClick={() => onTabChange("dex")}
           />
           <TabButton
             label="Swap"
             icon={<Repeat size={13} />}
             active={false}
-            solid
-            tone="green"
             onClick={onOpenSwap}
           />
           <TabButton
@@ -686,7 +683,6 @@ function TerminalHeader({
               </span>
             }
             active={activeTab === "multidex"}
-            tone="green"
             onClick={() => onTabChange("multidex")}
           />
           <span className="mx-1 self-center h-4 w-px bg-ink-600" aria-hidden />
@@ -694,14 +690,12 @@ function TerminalHeader({
             label="Creators"
             icon={<Users size={13} />}
             active={activeTab === "creator"}
-            tone="green"
             onClick={() => onTabChange("creator")}
           />
           <TabButton
             label="Pre-Sales"
             icon={<Flame size={13} />}
             active={activeTab === "presale"}
-            tone="green"
             onClick={() => onTabChange("presale")}
           />
           {/* Predictions — fully functional, but dressed with a hand-drawn
@@ -715,7 +709,6 @@ function TerminalHeader({
               label="Predictions"
               icon={<TrendingUp size={13} />}
               active={activeTab === "predictions"}
-              tone="green"
               onClick={() => onTabChange("predictions")}
             />
             <PredictionsComingSoonDoodle />
@@ -1380,31 +1373,13 @@ function TabButton({
   label,
   icon,
   active,
-  tone,
-  solid = false,
   onClick,
 }: {
   label: string;
   icon: React.ReactNode;
   active: boolean;
-  tone: "green" | "blue";
-  /** Render the filled (active-look) style even when not selected — used for
-   *  the Swap tab so it reads as a standing blue CTA. */
-  solid?: boolean;
   onClick: () => void;
 }) {
-  const filled = active || solid;
-  const activeBg =
-    tone === "blue"
-      ? "bg-blue-500 text-white border-blue-400/60"
-      : "bg-green-500 text-black border-green-400/60";
-  // Idle → hover ramp: tinted fill, brightening text, a colored
-  // border, a slight lift + scale so the tabs feel "hyperactive".
-  const hover =
-    tone === "blue"
-      ? "hover:bg-blue-500/15 hover:text-white hover:border-blue-400/50 hover:shadow-[0_8px_22px_-12px_rgba(59,130,246,0.8)]"
-      : "hover:bg-green-500/15 hover:text-white hover:border-green-400/50 hover:shadow-[0_8px_22px_-12px_rgba(74,222,128,0.8)]";
-  const rgba = tone === "blue" ? "59,130,246" : "74,222,128";
   return (
     <button
       type="button"
@@ -1412,19 +1387,15 @@ function TabButton({
       aria-selected={active}
       onClick={onClick}
       className={cn(
-        "px-3 h-8 rounded-lg text-[11px] uppercase font-extrabold tracking-wider inline-flex items-center gap-1.5 border transition-all duration-200 ease-out active:scale-[0.96]",
-        filled
-          ? cn(activeBg, "-translate-y-[3px] scale-[1.04]")
-          : cn(
-              "border-transparent text-ink-300 hover:-translate-y-px",
-              hover
-            )
+        // Fully borderless pill. Hover + active read like the liquidity-pool
+        // bubbles: a smooth raise/lift with a soft green glow — never an
+        // outline. ONLY the current tab is solid green; the rest stay flat
+        // until hovered.
+        "px-3 h-8 rounded-lg text-[11px] uppercase font-extrabold tracking-wider inline-flex items-center gap-1.5 transition-all duration-200 ease-out active:scale-[0.96]",
+        active
+          ? "bg-green-500 text-black -translate-y-[3px] scale-[1.04] shadow-[0_14px_30px_-10px_rgba(74,222,128,0.85)]"
+          : "text-ink-300 hover:-translate-y-0.5 hover:text-white hover:bg-green-500/10 hover:shadow-[0_14px_30px_-16px_rgba(74,222,128,0.5)]"
       )}
-      style={
-        filled
-          ? { boxShadow: `0 14px 30px -10px rgba(${rgba},0.85), 0 0 0 1px rgba(${rgba},0.25)` }
-          : undefined
-      }
     >
       {icon}
       {label}
