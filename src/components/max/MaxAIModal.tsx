@@ -648,17 +648,18 @@ export function MaxAIModal({ open, onClose }: MaxAIModalProps) {
 
   const modal = (
     <div
-      className="fixed inset-0 z-[200] flex items-center justify-center px-4 py-6"
+      className="fixed inset-0 z-[200] flex items-end justify-end p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Max AI"
     >
-      {/* Backdrop */}
+      {/* Backdrop — a light click-catcher (no blur, no heavy dim) so the modal
+          reads as a bottom-right popover rather than a full-screen takeover. */}
       <button
         type="button"
         aria-label="Close Max AI"
         onClick={onClose}
-        className="absolute inset-0 bg-black/75 backdrop-blur-sm cursor-default"
+        className="absolute inset-0 bg-black/25 cursor-default"
       />
 
       {/* Modal frame. Layout is fully absolute-positioned around the
@@ -668,10 +669,10 @@ export function MaxAIModal({ open, onClose }: MaxAIModalProps) {
           state. Action buttons sit top-right, greeting + chat /
           chips + composer flow below the orb. */}
       <div
-        className="relative w-full max-w-[520px] rounded-3xl border border-ink-600 bg-ink-800 overflow-hidden"
+        className="relative w-full max-w-[380px] rounded-3xl border border-ink-600 bg-ink-800 overflow-hidden"
         style={{
-          maxWidth: 520,
-          height: "min(960px, 96vh)",
+          maxWidth: 380,
+          height: "min(480px, 54vh)",
           boxShadow:
             "0 24px 60px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(74, 222, 128, 0.22), 0 0 60px rgba(74, 222, 128, 0.08)",
         }}

@@ -334,7 +334,7 @@ export function LeftSidebar({
                   <button
                     type="button"
                     onClick={() => setMaxOpen(true)}
-                    aria-label="Open MAX AI"
+                    aria-label="Open Max AI Support"
                     className={cn(
                       // Identical premium idiom to the nav rows above —
                       // rounded-rectangle hover bubble + upward lift.
@@ -352,25 +352,22 @@ export function LeftSidebar({
                     <NavIconTile>
                       <Bot size={20} strokeWidth={2} />
                     </NavIconTile>
-                    <span className="flex-1 inline-flex items-baseline gap-1.5 font-extrabold tracking-tight">
-                      <span>MAX</span>
-                      <span
-                        className="text-green-400"
-                        style={{
-                          textShadow: "0 0 6px rgba(74, 222, 128, 0.55)",
-                        }}
-                      >
-                        AI
+                    <span className="flex-1 flex flex-col leading-tight">
+                      <span className="inline-flex items-baseline gap-1.5 font-extrabold tracking-tight">
+                        <span>Max</span>
+                        <span
+                          className="text-green-400"
+                          style={{
+                            textShadow: "0 0 6px rgba(74, 222, 128, 0.55)",
+                          }}
+                        >
+                          AI
+                        </span>
                       </span>
-                    </span>
-                    <span
-                      className="text-[8px] uppercase font-bold tracking-wide px-1 py-px rounded-full border border-green-400 text-green-300 bg-transparent leading-none"
-                      style={{
-                        textShadow: "0 0 4px rgba(74, 222, 128, 0.7)",
-                        boxShadow: "0 0 4px rgba(74, 222, 128, 0.3)",
-                      }}
-                    >
-                      Beta
+                      {/* Faint "Support" subtitle under "Max AI". */}
+                      <span className="text-[11px] font-semibold text-ink-400 opacity-50">
+                        Support
+                      </span>
                     </span>
                   </button>
                 )}
