@@ -115,6 +115,8 @@ export function TradingViewCandles({
   minimal = false,
   chartType = "candles",
   indicators = DEFAULT_INDICATORS,
+  bgColor,
+  gridColor,
 }: {
   seed: string;
   up: boolean;
@@ -143,6 +145,12 @@ export function TradingViewCandles({
   /** Toggled indicator overlays — driven by the Chart Tools dropdown.
    *  Each flag adds a coloured line series on top of the price axis. */
   indicators?: ChartIndicators;
+  /** Override the canvas background (default is the near-black Pump.fun
+   *  `#02060E`). The Swap-page chart passes a muted charcoal so it blends
+   *  with the page surface instead of reading as a black box. */
+  bgColor?: string;
+  /** Override the grid line color to match a custom background. */
+  gridColor?: string;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -222,7 +230,10 @@ export function TradingViewCandles({
       width: container.clientWidth || 1,
       height: container.clientHeight || 1,
       layout: {
-        background: { color: usePumpFunPalette ? "#02060E" : "transparent" },
+        background: {
+          color:
+            bgColor ?? (usePumpFunPalette ? "#02060E" : "transparent"),
+        },
         textColor: usePumpFunPalette
           ? "#68738D"
           : "rgba(255,255,255,0.55)",
@@ -238,8 +249,8 @@ export function TradingViewCandles({
           }
         : usePumpFunPalette
           ? {
-              vertLines: { color: "#0d2035" },
-              horzLines: { color: "#0d2035" },
+              vertLines: { color: gridColor ?? "#0d2035" },
+              horzLines: { color: gridColor ?? "#0d2035" },
             }
           : {
               vertLines: { color: "rgba(255,255,255,0.04)" },
@@ -359,7 +370,7 @@ export function TradingViewCandles({
       ema50Ref.current = null;
       ema200Ref.current = null;
     };
-  }, [showVolume, interactive, compactPrice, vivid, minimal, chartType]);
+  }, [showVolume, interactive, compactPrice, vivid, minimal, chartType, bgColor, gridColor]);
 
   // Re-feed data on change. chartType is in the deps because flipping
   // between candles/line rebuilds the chart in the mount effect above,

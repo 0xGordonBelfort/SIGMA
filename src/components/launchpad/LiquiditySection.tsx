@@ -55,11 +55,7 @@ import {
 } from "./liquidityMock";
 import { useLiquidityWatchlist } from "./liquidityWatchlist";
 import { SwapPanel } from "./SwapPanel";
-import { LaunchCandleChart } from "./LaunchCandleChart";
-
-// Seed for the SOL/USDC chart on the Swap tab — the canonical wrapped-SOL mint.
-// LaunchCandleChart paints deterministic candles from this string.
-const SOL_USDC_CHART_SEED = "So11111111111111111111111111111111111111112";
+import { SwapChartPanel } from "./SwapChartPanel";
 
 /* ── Formatters ──────────────────────────────────────────────────── */
 
@@ -388,24 +384,7 @@ export function LiquiditySection({
               <SwapPanel />
             </div>
             <div className="hidden min-w-0 max-w-[880px] flex-1 lg:block">
-              <div className="rounded-2xl border border-white/[0.06] bg-ink-800 p-3 shadow-[0_16px_40px_-22px_rgba(0,0,0,0.8)]">
-                {/* Pair header */}
-                <div className="mb-2 flex items-center justify-between px-1">
-                  <span className="text-[15px] font-extrabold tracking-tight text-white">
-                    SOL <span className="text-ink-500">/</span> USDC
-                  </span>
-                  <span className="inline-flex items-center gap-1.5 rounded-md bg-green-500/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-green-300">
-                    <span className="h-1.5 w-1.5 rounded-full bg-green-400 shadow-[0_0_6px_rgba(74,222,128,0.9)]" />
-                    Live
-                  </span>
-                </div>
-                <LaunchCandleChart
-                  mint={SOL_USDC_CHART_SEED}
-                  height={440}
-                  initialRange="15m"
-                  showTimeframeTabs
-                />
-              </div>
+              <SwapChartPanel height={440} />
             </div>
           </div>
         ) : showPositions ? (

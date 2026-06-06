@@ -124,6 +124,8 @@ export function LaunchCandleChart({
   onChartTypeChange,
   indicators: controlledIndicators,
   onIndicatorsChange,
+  bgColor,
+  gridColor,
 }: {
   mint: string;
   height?: number;
@@ -153,6 +155,10 @@ export function LaunchCandleChart({
    *  overlay together. Internal state used when omitted. */
   indicators?: ChartIndicators;
   onIndicatorsChange?: (next: ChartIndicators) => void;
+  /** Override the chart canvas background + grid colors (e.g. a muted
+   *  charcoal on the Swap page so the chart blends with the page surface). */
+  bgColor?: string;
+  gridColor?: string;
 }) {
   // Range is controlled when the parent passes `range` + `onRangeChange`
   // (e.g. the DEX detail's dropdown); otherwise owned internally.
@@ -218,6 +224,8 @@ export function LaunchCandleChart({
           up={up}
           priceUsd={launch?.marketCapUsd}
           timeframe={range}
+          bgColor={bgColor}
+          gridColor={gridColor}
           // Volume histogram rides with the candles view; the
           // line view never renders it.
           showVolume={chartType !== "line"}
