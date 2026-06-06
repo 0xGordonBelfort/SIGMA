@@ -352,7 +352,7 @@ export function LeftSidebar({
                     <NavIconTile>
                       <Bot size={20} strokeWidth={2} />
                     </NavIconTile>
-                    <span className="flex-1 flex flex-col leading-tight">
+                    <span className="flex-1 flex items-baseline gap-2">
                       <span className="inline-flex items-baseline gap-1.5 font-extrabold tracking-tight">
                         <span>Max</span>
                         <span
@@ -364,8 +364,8 @@ export function LeftSidebar({
                           AI
                         </span>
                       </span>
-                      {/* Faint "Support" subtitle under "Max AI". */}
-                      <span className="text-[11px] font-semibold text-ink-400 opacity-50">
+                      {/* Faint "Support" on the right of the same eyeline. */}
+                      <span className="ml-auto text-[11px] font-semibold text-ink-400 opacity-50">
                         Support
                       </span>
                     </span>
