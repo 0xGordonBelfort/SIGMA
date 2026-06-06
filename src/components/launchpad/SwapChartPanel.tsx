@@ -84,14 +84,31 @@ function useDropdown() {
 const ICON_BTN =
   "inline-flex h-8 w-8 items-center justify-center rounded-lg border border-ink-700 bg-ink-900/60 text-ink-300 transition-colors hover:border-green-400/45 hover:text-white";
 
-export function SwapChartPanel({ height = 440 }: { height?: number }) {
-  const [pairIdx, setPairIdx] = useState(0);
+type PairInfo = { base: string; quote: string; seed: string };
+
+export function SwapChartPanel({
+  height = 440,
+  pair: pairProp,
+}: {
+  height?: number;
+  /** Externally-selected pair (e.g. from a pool's Swap button). Overrides the
+   *  internal dropdown selection and re-syncs whenever it changes. */
+  pair?: PairInfo;
+}) {
+  const [activePair, setActivePair] = useState<PairInfo>(pairProp ?? PAIRS[0]);
   const [range, setRange] = useState<ChartRange>("15m");
   const [chartType, setChartType] = useState<ChartType>("candles");
   const [indicators, setIndicators] = useState<ChartIndicators>(DEFAULT_INDICATORS);
   const [fullscreen, setFullscreen] = useState(false);
 
-  const pair = PAIRS[pairIdx];
+  // Re-point the chart when the caller selects a new pair (e.g. clicking Swap
+  // on a different pool).
+  useEffect(() => {
+    if (pairProp) setActivePair(pairProp);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pairProp?.base, pairProp?.quote, pairProp?.seed]);
+
+  const pair = activePair;
   const pairMenu = useDropdown();
   const indMenu = useDropdown();
   const gearMenu = useDropdown();
@@ -165,26 +182,30 @@ export function SwapChartPanel({ height = 440 }: { height?: number }) {
               role="listbox"
               className="absolute left-0 top-full z-30 mt-1 w-44 overflow-hidden rounded-xl border border-ink-700 bg-ink-800 p-1 shadow-[0_20px_50px_-16px_rgba(0,0,0,0.85)]"
             >
-              {PAIRS.map((p, i) => (
-                <button
-                  key={p.label}
-                  type="button"
-                  role="option"
-                  aria-selected={i === pairIdx}
-                  onClick={() => {
-                    setPairIdx(i);
-                    pairMenu.setOpen(false);
-                  }}
-                  className={cn(
-                    "flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px] font-semibold transition-colors",
-                    i === pairIdx
-                      ? "bg-green-500/15 text-green-200"
-                      : "text-ink-200 hover:bg-white/[0.06] hover:text-white"
-                  )}
-                >
-                  {p.label}
-                </button>
-              ))}
+              {PAIRS.map((p) => {
+                const selected =
+                  p.base === pair.base && p.quote === pair.quote;
+                return (
+                  <button
+                    key={p.label}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    onClick={() => {
+                      setActivePair(p);
+                      pairMenu.setOpen(false);
+                    }}
+                    className={cn(
+                      "flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px] font-semibold transition-colors",
+                      selected
+                        ? "bg-green-500/15 text-green-200"
+                        : "text-ink-200 hover:bg-white/[0.06] hover:text-white"
+                    )}
+                  >
+                    {p.label}
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>

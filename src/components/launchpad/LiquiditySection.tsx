@@ -184,6 +184,23 @@ export function LiquiditySection({
     pool: SigmaPool;
   } | null>(null);
 
+  // Pool → Swap hand-off: clicking a pool's Swap button jumps to the Swap tab
+  // pre-filled with that pair (From = the token, To = its quote) and re-points
+  // the chart to it (seeded by the pool's mint).
+  const [swapSel, setSwapSel] = useState<{
+    from: string;
+    to: string;
+    chart: { base: string; quote: string; seed: string };
+  } | null>(null);
+  const handleTradePool = (p: SigmaPool) => {
+    setSwapSel({
+      from: p.ticker,
+      to: p.quote,
+      chart: { base: p.ticker, quote: p.quote, seed: p.mint },
+    });
+    setTab("swap");
+  };
+
   const showPositions = tab === "positions";
   const showSwap = tab === "swap";
   const range = TIME_RANGES.find((r) => r.key === timeRange) ?? TIME_RANGES[0];
@@ -381,10 +398,10 @@ export function LiquiditySection({
           // so the swap box re-centers on its own.
           <div className="flex min-h-full items-start justify-center gap-4 py-6">
             <div className="w-full max-w-[440px] shrink-0">
-              <SwapPanel />
+              <SwapPanel initialFrom={swapSel?.from} initialTo={swapSel?.to} />
             </div>
             <div className="hidden min-w-0 max-w-[880px] flex-1 lg:block">
-              <SwapChartPanel height={440} />
+              <SwapChartPanel height={440} pair={swapSel?.chart} />
             </div>
           </div>
         ) : showPositions ? (
@@ -402,6 +419,7 @@ export function LiquiditySection({
             rangeLabel={range.label}
             volMult={range.mult}
             onAdd={(pool) => setAction({ mode: "add", pool })}
+            onTrade={handleTradePool}
           />
         )}
       </div>
@@ -974,6 +992,7 @@ function PoolsTable({
   rangeLabel,
   volMult,
   onAdd,
+  onTrade,
 }: {
   pools: SigmaPool[];
   maxApr: number;
@@ -982,6 +1001,8 @@ function PoolsTable({
   /** Multiplier applied to the 24h volume/fees figures for the chosen range. */
   volMult: number;
   onAdd: (pool: SigmaPool) => void;
+  /** Jump to the Swap tab pre-filled with this pool's pair. */
+  onTrade: (pool: SigmaPool) => void;
 }) {
   return (
     <div className="space-y-1.5">
@@ -1020,7 +1041,11 @@ function PoolsTable({
               <div className="flex items-center justify-end gap-1.5">
                 <StarToggle poolId={p.id} />
                 <IconTile icon={<Activity size={13} />} label="Chart" />
-                <IconTile icon={<ArrowLeftRight size={13} />} label="Trade" />
+                <IconTile
+                  icon={<ArrowLeftRight size={13} />}
+                  label="Swap"
+                  onClick={() => onTrade(p)}
+                />
                 <GreenButton onClick={() => onAdd(p)}>
                   <Plus size={13} /> Add
                 </GreenButton>

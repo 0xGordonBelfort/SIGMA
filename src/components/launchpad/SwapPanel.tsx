@@ -93,13 +93,31 @@ function useSwapTokens(): SwapToken[] {
 }
 
 /* ── Component ───────────────────────────────────────────────────── */
-export function SwapPanel() {
+export function SwapPanel({
+  initialFrom,
+  initialTo,
+}: {
+  /** Pre-fill the From / To tokens (by token key/ticker) — e.g. when arriving
+   *  from a pool's Swap button. Re-syncs whenever these change. Defaults to
+   *  SOL → USDC. */
+  initialFrom?: string;
+  initialTo?: string;
+} = {}) {
   const tokens = useSwapTokens();
   const byKey = useMemo(() => new Map(tokens.map((t) => [t.key, t])), [tokens]);
 
-  const [fromKey, setFromKey] = useState("SOL");
-  const [toKey, setToKey] = useState("USDC");
+  const [fromKey, setFromKey] = useState(initialFrom ?? "SOL");
+  const [toKey, setToKey] = useState(initialTo ?? "USDC");
   const [amount, setAmount] = useState("");
+
+  // Re-fill the pair when the caller hands us a new one (clicking Swap on a
+  // different pool). Only runs when the incoming tokens actually change, so it
+  // never clobbers a manual token swap the user made while sitting here.
+  useEffect(() => {
+    if (initialFrom) setFromKey(initialFrom);
+    if (initialTo) setToKey(initialTo);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialFrom, initialTo]);
   const [slippage, setSlippage] = useState(0.5);
   const [slipOpen, setSlipOpen] = useState(false);
   const [flipSpin, setFlipSpin] = useState(0);
