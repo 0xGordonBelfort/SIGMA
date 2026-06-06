@@ -37,6 +37,8 @@ import {
   Droplets,
   Flame,
   Layers,
+  LayoutGrid,
+  List,
   Repeat,
   Search,
   SlidersHorizontal,
@@ -226,8 +228,9 @@ export function LaunchpadPageLayout({
   const [poolQuery, setPoolQuery] = useState("");
   const [poolChip, setPoolChip] = useState<ChipKey | null>(null);
   const [poolTimeRange, setPoolTimeRange] = useState<TimeRange>("24h");
-  const [poolShowFarms, setPoolShowFarms] = useState(false);
   const [poolSortKey, setPoolSortKey] = useState<SortKey>("volume");
+  // Pool list layout — list (default) or grid (cue cards).
+  const [poolLayout, setPoolLayout] = useState<"list" | "grid">("list");
   const [poolSortDir, setPoolSortDir] = useState<SortDir>("desc");
   // Deep-link from the feed's "Add Liquidity" repost card: ?liquidityPool=<id>
   // opens the Liquidity view and auto-pops the Add modal for that pool.
@@ -458,13 +461,48 @@ export function LaunchpadPageLayout({
   // pool list to filter there); Search stays visible on every tab.
   const liquidityControls = (
     <>
+      {/* List / Grid layout toggle — pool-list tabs only. */}
+      {(liquidityTab === "all" ||
+        liquidityTab === "concentrated" ||
+        liquidityTab === "standard") && (
+        <div className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-ink-700 bg-ink-800 p-0.5">
+          <button
+            type="button"
+            onClick={() => setPoolLayout("list")}
+            aria-pressed={poolLayout === "list"}
+            aria-label="List view"
+            title="List view"
+            className={cn(
+              "inline-flex h-8 w-8 items-center justify-center rounded-md transition-colors",
+              poolLayout === "list"
+                ? "bg-[#22c55e]/20 text-[#86efac]"
+                : "text-ink-400 hover:text-white"
+            )}
+          >
+            <List size={15} />
+          </button>
+          <button
+            type="button"
+            onClick={() => setPoolLayout("grid")}
+            aria-pressed={poolLayout === "grid"}
+            aria-label="Grid view"
+            title="Grid view"
+            className={cn(
+              "inline-flex h-8 w-8 items-center justify-center rounded-md transition-colors",
+              poolLayout === "grid"
+                ? "bg-[#22c55e]/20 text-[#86efac]"
+                : "text-ink-400 hover:text-white"
+            )}
+          >
+            <LayoutGrid size={15} />
+          </button>
+        </div>
+      )}
       <FilterMenu
         chip={poolChip}
         onChip={(k) => setPoolChip((cur) => (cur === k ? null : k))}
         timeRange={poolTimeRange}
         onTimeRange={setPoolTimeRange}
-        showFarms={poolShowFarms}
-        onToggleFarms={() => setPoolShowFarms((v) => !v)}
         sortKey={poolSortKey}
         sortDir={poolSortDir}
         onSort={(k) => {
@@ -546,6 +584,7 @@ export function LaunchpadPageLayout({
               }}
               addPoolId={pendingAddPoolId}
               onAddPoolConsumed={() => setPendingAddPoolId(null)}
+              layout={poolLayout}
             />
           </div>
         </div>

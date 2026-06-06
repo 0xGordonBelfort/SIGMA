@@ -141,6 +141,7 @@ export function LiquiditySection({
   controls,
   addPoolId,
   onAddPoolConsumed,
+  layout = "list",
 }: {
   onClose: () => void;
   /** Tab to open on mount — the Swap top-nav tab opens straight to "swap";
@@ -167,6 +168,8 @@ export function LiquiditySection({
    *  feed's "Add Liquidity" repost card). Consumed once on arrival. */
   addPoolId?: string | null;
   onAddPoolConsumed?: () => void;
+  /** Pool list layout — "list" (default table) or "grid" (cue cards). */
+  layout?: "list" | "grid";
 }) {
   // Main category tab (Swap / My Positions / Concentrated / Standard).
   const [internalTab, setInternalTab] = useState<MainTab>(
@@ -182,7 +185,6 @@ export function LiquiditySection({
   const [internalChip, setInternalChip] = useState<ChipKey | null>(null);
   const [internalQuery, setInternalQuery] = useState("");
   const [internalTimeRange, setInternalTimeRange] = useState<TimeRange>("24h");
-  const [showFarms, setShowFarms] = useState(false);
   const [internalSortKey, setInternalSortKey] = useState<SortKey>("volume");
   const [internalSortDir, setInternalSortDir] = useState<SortDir>("desc");
   const query = controls?.query ?? internalQuery;
@@ -401,8 +403,6 @@ export function LiquiditySection({
                 onChip={(k) => setInternalChip((cur) => (cur === k ? null : k))}
                 timeRange={timeRange}
                 onTimeRange={setInternalTimeRange}
-                showFarms={showFarms}
-                onToggleFarms={() => setShowFarms((v) => !v)}
                 sortKey={sortKey}
                 sortDir={sortDir}
                 onSort={(k) => {
@@ -455,6 +455,17 @@ export function LiquiditySection({
             onRemove={(pool) => setAction({ mode: "remove", pool })}
             onExplore={() => setTab("standard")}
             onChart={setChartPool}
+          />
+        ) : layout === "grid" ? (
+          <PoolsGrid
+            pools={visiblePools}
+            maxApr={maxApr}
+            rangeLabel={range.label}
+            volMult={range.mult}
+            onAdd={(pool) => setAction({ mode: "add", pool })}
+            onTrade={handleTradePool}
+            onChart={setChartPool}
+            onRepost={handleRepost}
           />
         ) : (
           <PoolsTable
@@ -598,17 +609,15 @@ function FilterChip({
   );
 }
 
-/** Filter menu (the sliders icon) — time range, Show Farms toggle, and
- *  sort-by controls with a per-key Desc/Asc direction. Exported so the shared
- *  Sigma Terminal top nav can render it on the right of the nav row in Swap
- *  mode (the section itself stays chromeless). */
+/** Filter menu (the sliders icon) — time range + sort-by controls with a
+ *  per-key Desc/Asc direction. Exported so the shared Sigma Terminal top nav
+ *  can render it on the right of the nav row in Swap mode (the section itself
+ *  stays chromeless). */
 export function FilterMenu({
   chip,
   onChip,
   timeRange,
   onTimeRange,
-  showFarms,
-  onToggleFarms,
   sortKey,
   sortDir,
   onSort,
@@ -618,8 +627,6 @@ export function FilterMenu({
   onChip: (k: ChipKey) => void;
   timeRange: TimeRange;
   onTimeRange: (t: TimeRange) => void;
-  showFarms: boolean;
-  onToggleFarms: () => void;
   sortKey: SortKey;
   sortDir: SortDir;
   onSort: (k: SortKey) => void;
@@ -728,30 +735,6 @@ export function FilterMenu({
               ))}
             </div>
           </div>
-
-          {/* Show Farms */}
-          <button
-            type="button"
-            onClick={onToggleFarms}
-            role="switch"
-            aria-checked={showFarms}
-            className="mb-3 flex w-full items-center justify-between gap-2 rounded-lg border border-ink-700 bg-ink-900 px-3 py-2 transition hover:border-[#4ade80]/30"
-          >
-            <span className="text-[12px] font-bold text-white">Show Farms</span>
-            <span
-              className={cn(
-                "relative h-5 w-9 rounded-full transition-colors",
-                showFarms ? "bg-[#22c55e]" : "bg-ink-600"
-              )}
-            >
-              <span
-                className={cn(
-                  "absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all",
-                  showFarms ? "left-[18px]" : "left-0.5"
-                )}
-              />
-            </span>
-          </button>
 
           {/* Sort by */}
           <div>
@@ -1086,15 +1069,20 @@ function StarToggle({ poolId }: { poolId: string }) {
 function GreenButton({
   children,
   onClick,
+  className,
 }: {
   children: React.ReactNode;
   onClick?: () => void;
+  className?: string;
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
-      className="inline-flex h-7 items-center gap-1 rounded-lg bg-[#22c55e] px-3 text-[12px] font-bold text-white transition hover:bg-[#4ade80] active:scale-95"
+      className={cn(
+        "inline-flex h-7 items-center gap-1 rounded-lg bg-[#22c55e] px-3 text-[12px] font-bold text-white transition hover:bg-[#4ade80] active:scale-95",
+        className
+      )}
     >
       {children}
     </button>
@@ -1197,6 +1185,151 @@ function PoolsTable({
           </RowShell>
         ))
       )}
+    </div>
+  );
+}
+
+/* ── Explore Pools grid (cue cards) ──────────────────────────────── */
+
+/** Small stat box inside a pool cue card. */
+function GridStat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-xl border border-white/[0.05] bg-ink-900/60 px-2.5 py-1.5">
+      <div className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
+        {label}
+      </div>
+      <div className="mt-0.5 text-[13px] font-extrabold tabular-nums text-white">
+        {value}
+      </div>
+    </div>
+  );
+}
+
+/** A single pool rendered as a cue card (grid view) — same dark surface +
+ *  hover-lift aesthetic as the Q-cards elsewhere. */
+function PoolCueCard({
+  pool,
+  maxApr,
+  rangeLabel,
+  volMult,
+  onAdd,
+  onTrade,
+  onChart,
+  onRepost,
+}: {
+  pool: SigmaPool;
+  maxApr: number;
+  rangeLabel: string;
+  volMult: number;
+  onAdd: (pool: SigmaPool) => void;
+  onTrade: (pool: SigmaPool) => void;
+  onChart: (pool: SigmaPool) => void;
+  onRepost: (pool: SigmaPool, mode: "repost" | "quote") => void;
+}) {
+  return (
+    <div className="rounded-2xl border border-white/[0.06] bg-ink-800 p-3.5 transition-all duration-200 ease-out hover:-translate-y-1 hover:border-white/15 hover:bg-ink-700/70 hover:shadow-[0_22px_44px_-18px_rgba(0,0,0,0.72),0_0_0_1px_rgba(74,222,128,0.10)]">
+      {/* Header: avatars + name + badges, star on the right */}
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <PairAvatars pool={pool} size={9} />
+          <div className="min-w-0">
+            <div className="truncate text-[14px] font-extrabold text-white">
+              {pool.ticker}-{pool.quote}
+            </div>
+            <div className="mt-1 flex flex-wrap items-center gap-1">
+              <PoolFeeBadge pool={pool} />
+              <QuoteSymbol quote={pool.quote} />
+              <PoolTypeBadge pool={pool} />
+            </div>
+          </div>
+        </div>
+        <StarToggle poolId={pool.id} />
+      </div>
+
+      {/* Stats: TVL · Volume · Fees · APR */}
+      <div className="mt-3 grid grid-cols-2 gap-2">
+        <GridStat label="TVL" value={fmtUsd(pool.tvlUsd)} />
+        <GridStat
+          label={`${rangeLabel} Volume`}
+          value={fmtUsd(pool.volume24hUsd * volMult)}
+        />
+        <GridStat
+          label={`${rangeLabel} Fees`}
+          value={fmtUsd(pool.fees24hUsd * volMult)}
+        />
+        <div className="rounded-xl border border-white/[0.05] bg-ink-900/60 px-2.5 py-1.5">
+          <div className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
+            APR
+          </div>
+          <AprCell apr={pool.apr} maxApr={maxApr} />
+        </div>
+      </div>
+
+      {/* Actions */}
+      <div className="mt-3 flex items-center gap-1.5">
+        <RepostMenu onRepost={(mode) => onRepost(pool, mode)} />
+        <IconTile
+          icon={<Activity size={13} />}
+          label="Chart"
+          onClick={() => onChart(pool)}
+        />
+        <IconTile
+          icon={<ArrowLeftRight size={13} />}
+          label="Swap"
+          onClick={() => onTrade(pool)}
+        />
+        <GreenButton
+          onClick={() => onAdd(pool)}
+          className="flex-1 justify-center"
+        >
+          <Plus size={13} /> Add
+        </GreenButton>
+      </div>
+    </div>
+  );
+}
+
+function PoolsGrid({
+  pools,
+  maxApr,
+  rangeLabel,
+  volMult,
+  onAdd,
+  onTrade,
+  onChart,
+  onRepost,
+}: {
+  pools: SigmaPool[];
+  maxApr: number;
+  rangeLabel: string;
+  volMult: number;
+  onAdd: (pool: SigmaPool) => void;
+  onTrade: (pool: SigmaPool) => void;
+  onChart: (pool: SigmaPool) => void;
+  onRepost: (pool: SigmaPool, mode: "repost" | "quote") => void;
+}) {
+  if (pools.length === 0) {
+    return (
+      <div className="rounded-xl border border-dashed border-white/10 py-10 text-center text-[12px] text-ink-500">
+        No pools match your filters.
+      </div>
+    );
+  }
+  return (
+    <div className="grid grid-cols-1 gap-3 pb-2 sm:grid-cols-2 xl:grid-cols-3">
+      {pools.map((p) => (
+        <PoolCueCard
+          key={p.id}
+          pool={p}
+          maxApr={maxApr}
+          rangeLabel={rangeLabel}
+          volMult={volMult}
+          onAdd={onAdd}
+          onTrade={onTrade}
+          onChart={onChart}
+          onRepost={onRepost}
+        />
+      ))}
     </div>
   );
 }
