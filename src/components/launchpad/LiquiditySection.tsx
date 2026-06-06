@@ -77,7 +77,12 @@ function fmtPct(n: number): string {
 
 // Liquidity sub-tabs surfaced in the Sigma Terminal top nav when Swap is open.
 // "Swap" leads, then the pool views (My Positions / Concentrated / Standard).
-export type LiquidityTab = "swap" | "positions" | "concentrated" | "standard";
+export type LiquidityTab =
+  | "swap"
+  | "all"
+  | "positions"
+  | "concentrated"
+  | "standard";
 type MainTab = LiquidityTab;
 export const LIQUIDITY_NAV_TABS: {
   key: LiquidityTab;
@@ -85,6 +90,7 @@ export const LIQUIDITY_NAV_TABS: {
   icon: ReactNode;
 }[] = [
   { key: "swap", label: "Swap", icon: <ArrowLeftRight size={13} /> },
+  { key: "all", label: "All Pools", icon: <Droplets size={13} /> },
   { key: "positions", label: "My Positions", icon: <Wallet size={13} /> },
   { key: "concentrated", label: "Concentrated", icon: <Crosshair size={13} /> },
   { key: "standard", label: "Standard", icon: <Layers size={13} /> },
@@ -259,14 +265,16 @@ export function LiquiditySection({
       </div>
       )}
 
-      {/* ── Controls row: liquidity tabs (only when NOT chromeless — the
-          shared Sigma Terminal top nav owns them otherwise) + pool search /
-          filter menu. The whole row is skipped on the Swap tab in chromeless
-          mode so the swap panel sits flush under the top nav. ─────────── */}
-      {(!chromeless || !showSwap) && (
+      {/* ── Controls row — top eyeline. Left: liquidity tabs (legacy header
+          only; the shared Sigma Terminal top nav owns them in chromeless
+          mode) + search. Right: the TVL / 24h Volume bubbles, pushed to the
+          edge and stacked VERTICALLY when the row runs out of horizontal room
+          (< ~1200px), side-by-side otherwise. The search bar stays visible on
+          every tab — including Swap. `items-start` keeps it pinned at the top
+          even when the stat bubbles stack tall beside it. ──────────────── */}
       <div
         className={cn(
-          "flex shrink-0 items-center gap-5 px-1",
+          "flex shrink-0 items-start gap-3 px-1",
           chromeless ? "pb-4 pt-3" : "pb-6 pt-5"
         )}
       >
@@ -287,41 +295,58 @@ export function LiquiditySection({
             ))}
           </div>
         )}
-        {/* Search + filters are pool-list controls — hidden on the Swap tab. */}
-        {!showSwap && (
-          <>
-            <div className="flex h-10 w-[300px] shrink-0 items-center gap-2 rounded-lg border border-ink-700 bg-ink-800 px-3 transition-colors focus-within:border-sky-400/55">
-              <Search size={14} className="shrink-0 text-ink-500" />
-              <input
-                type="search"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search pools…"
-                aria-label="Search pools"
-                className="min-w-0 flex-1 bg-transparent text-[13px] text-white placeholder:text-ink-500 focus:outline-none"
-              />
-            </div>
-            <FilterMenu
-              chip={chip}
-              onChip={(k) => setChip((cur) => (cur === k ? null : k))}
-              timeRange={timeRange}
-              onTimeRange={setTimeRange}
-              showFarms={showFarms}
-              onToggleFarms={() => setShowFarms((v) => !v)}
-              sortKey={sortKey}
-              sortDir={sortDir}
-              onSort={(k) => {
-                if (k === sortKey) setSortDir((d) => (d === "desc" ? "asc" : "desc"));
-                else {
-                  setSortKey(k);
-                  setSortDir("desc");
-                }
-              }}
+        {/* Search — always visible in chromeless mode (Swap included); a
+            pool-list control in the legacy header (hidden on Swap there). */}
+        {(chromeless || !showSwap) && (
+          <div
+            className={cn(
+              "flex h-10 items-center gap-2 rounded-lg border border-ink-700 bg-ink-800 px-3 transition-colors focus-within:border-sky-400/55",
+              chromeless ? "min-w-[180px] max-w-[440px] flex-1" : "w-[300px] shrink-0"
+            )}
+          >
+            <Search size={14} className="shrink-0 text-ink-500" />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={showSwap ? "Search tokens…" : "Search pools…"}
+              aria-label={showSwap ? "Search tokens" : "Search pools"}
+              className="min-w-0 flex-1 bg-transparent text-[13px] text-white placeholder:text-ink-500 focus:outline-none"
             />
-          </>
+          </div>
+        )}
+        {/* Filters are pool-list controls — hidden on the Swap tab. */}
+        {!showSwap && (
+          <FilterMenu
+            chip={chip}
+            onChip={(k) => setChip((cur) => (cur === k ? null : k))}
+            timeRange={timeRange}
+            onTimeRange={setTimeRange}
+            showFarms={showFarms}
+            onToggleFarms={() => setShowFarms((v) => !v)}
+            sortKey={sortKey}
+            sortDir={sortDir}
+            onSort={(k) => {
+              if (k === sortKey) setSortDir((d) => (d === "desc" ? "asc" : "desc"));
+              else {
+                setSortKey(k);
+                setSortDir("desc");
+              }
+            }}
+          />
+        )}
+        {/* TVL + 24h Volume bubbles — right edge; stack vertically when the
+            row is tight, horizontal when there's room. */}
+        {chromeless && (
+          <div className="ml-auto flex shrink-0 flex-col gap-2 min-[1200px]:flex-row min-[1200px]:gap-3">
+            <BigStat label="TVL" value={fmtUsd(summary.tvlUsd)} />
+            <BigStat
+              label={`${range.label} Volume`}
+              value={fmtUsd(summary.volume24hUsd * range.mult)}
+            />
+          </div>
         )}
       </div>
-      )}
 
       {/* ── Personal summary (My Positions only) ────────────────── */}
       {showPositions && positions.length > 0 && (
@@ -339,7 +364,12 @@ export function LiquiditySection({
       {/* ── Content: Swap interface · My Positions · Pools table ── */}
       <div className="min-h-0 flex-1 overflow-y-auto px-1 pb-2">
         {showSwap ? (
-          <SwapPanel />
+          // Center the swap box in the remaining space (the middle of the
+          // screen, below the search + stats row). Scrolls if it ever exceeds
+          // the viewport height.
+          <div className="flex min-h-full items-center justify-center py-6">
+            <SwapPanel />
+          </div>
         ) : showPositions ? (
           <PositionsTable
             positions={visiblePositions}

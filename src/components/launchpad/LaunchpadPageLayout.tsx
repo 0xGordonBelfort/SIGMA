@@ -433,7 +433,7 @@ export function LaunchpadPageLayout({
       isPredictionsTab={isPredictionsTab}
       topRailCategory={topRailCategory}
       onTopRailCategoryChange={setTopRailCategory}
-      onOpenLiquidity={() => openLiquidity("standard")}
+      onOpenLiquidity={() => openLiquidity("all")}
       onOpenSwap={() => openLiquidity("swap")}
       liquidityMode={liquidityOpen}
       liquidityTab={liquidityTab}
