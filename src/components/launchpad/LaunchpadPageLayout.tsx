@@ -229,6 +229,18 @@ export function LaunchpadPageLayout({
   const [poolShowFarms, setPoolShowFarms] = useState(false);
   const [poolSortKey, setPoolSortKey] = useState<SortKey>("volume");
   const [poolSortDir, setPoolSortDir] = useState<SortDir>("desc");
+  // Deep-link from the feed's "Add Liquidity" repost card: ?liquidityPool=<id>
+  // opens the Liquidity view and auto-pops the Add modal for that pool.
+  const [pendingAddPoolId, setPendingAddPoolId] = useState<string | null>(null);
+  useEffect(() => {
+    const pid = searchParams.get("liquidityPool");
+    if (!pid) return;
+    setPendingAddPoolId(pid);
+    setLiquidityTab("all");
+    setLiquidityOpen(true);
+    router.replace(`/launchpad?tab=${activeTab}`, { scroll: false });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams]);
 
   // Flip the whole shell (nav, bottom bar, Create button, accents) blue
   // while the Liquidity view is open; revert to green when it closes.
@@ -530,6 +542,8 @@ export function LaunchpadPageLayout({
                 sortKey: poolSortKey,
                 sortDir: poolSortDir,
               }}
+              addPoolId={pendingAddPoolId}
+              onAddPoolConsumed={() => setPendingAddPoolId(null)}
             />
           </div>
         </div>

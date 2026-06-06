@@ -33,8 +33,11 @@ import {
   Droplets,
   Layers,
   Layers3,
+  Check,
   Minus,
   Plus,
+  Quote,
+  Repeat2,
   Search,
   SlidersHorizontal,
   Star,
@@ -43,6 +46,7 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { addLiquidityRepost } from "@/lib/liquidityReposts";
 import { SigmaCubeWatermark } from "./SigmaCubeWatermark";
 import {
   formatFeeTier,
@@ -135,6 +139,8 @@ export function LiquiditySection({
   onTabChange,
   chromeless = false,
   controls,
+  addPoolId,
+  onAddPoolConsumed,
 }: {
   onClose: () => void;
   /** Tab to open on mount — the Swap top-nav tab opens straight to "swap";
@@ -157,6 +163,10 @@ export function LiquiditySection({
     sortKey: SortKey;
     sortDir: SortDir;
   };
+  /** Deep-link: pool id to auto-open the Add Liquidity modal for (from the
+   *  feed's "Add Liquidity" repost card). Consumed once on arrival. */
+  addPoolId?: string | null;
+  onAddPoolConsumed?: () => void;
 }) {
   // Main category tab (Swap / My Positions / Concentrated / Standard).
   const [internalTab, setInternalTab] = useState<MainTab>(
@@ -205,12 +215,41 @@ export function LiquiditySection({
   // Pool chart modal (Volume / Liquidity) opened by the per-row chart icon.
   const [chartPool, setChartPool] = useState<SigmaPool | null>(null);
 
+  // Repost / quote-post a pool → drops a PNL-style Q-card on the For You feed.
+  const handleRepost = (p: SigmaPool, mode: "repost" | "quote") => {
+    addLiquidityRepost({
+      poolId: p.id,
+      ticker: p.ticker,
+      quote: p.quote,
+      emoji: p.emoji,
+      imageUrl: p.imageUrl,
+      feeBps: p.feeBps,
+      tvlUsd: p.tvlUsd,
+      apr: p.apr,
+      volume24hUsd: p.volume24hUsd,
+      kind: mode === "quote" ? "quote" : "repost",
+      note:
+        mode === "quote"
+          ? `Providing liquidity on ${p.ticker}-${p.quote} 💧`
+          : undefined,
+    });
+  };
+
   const showPositions = tab === "positions";
   const showSwap = tab === "swap";
   const range = TIME_RANGES.find((r) => r.key === timeRange) ?? TIME_RANGES[0];
 
   const pools = useMemo(() => getSigmaPools(), []);
   const positions = useMemo(() => getSigmaPositions(), []);
+
+  // Deep-link arrival: open the Add Liquidity modal for the requested pool.
+  useEffect(() => {
+    if (!addPoolId) return;
+    const pool = pools.find((p) => p.id === addPoolId);
+    if (pool) setAction({ mode: "add", pool });
+    onAddPoolConsumed?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [addPoolId]);
   const summary = useMemo(() => getLiquiditySummary(pools), [pools]);
   const posSummary = useMemo(() => getPositionsSummary(positions), [positions]);
   const maxApr = useMemo(() => Math.max(1, ...pools.map((p) => p.apr)), [pools]);
@@ -426,6 +465,7 @@ export function LiquiditySection({
             onAdd={(pool) => setAction({ mode: "add", pool })}
             onTrade={handleTradePool}
             onChart={setChartPool}
+            onRepost={handleRepost}
           />
         )}
       </div>
@@ -882,6 +922,8 @@ function RangeStatusPill({ inRange }: { inRange: boolean }) {
 function PoolCell({ pool }: { pool: SigmaPool }) {
   return (
     <div className="flex min-w-0 items-center gap-2.5">
+      {/* Favorite star — pinned to the far left, beside the pool avatars. */}
+      <StarToggle poolId={pool.id} />
       <PairAvatars pool={pool} />
       <div className="min-w-0">
         <div className="truncate text-[13.5px] font-extrabold text-white">
@@ -936,6 +978,84 @@ function IconTile({
     >
       {icon}
     </button>
+  );
+}
+
+/** Repost button — opens a small menu (Repost · Quote Post). Both create a
+ *  liquidity Q-card on the For You feed; Quote adds a default note. Shows a
+ *  brief check after firing. */
+function RepostMenu({
+  onRepost,
+}: {
+  onRepost: (mode: "repost" | "quote") => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [done, setDone] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onPointer = (e: PointerEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    document.addEventListener("pointerdown", onPointer);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+  useEffect(() => () => {
+    if (timer.current) clearTimeout(timer.current);
+  }, []);
+  const fire = (mode: "repost" | "quote") => {
+    onRepost(mode);
+    setOpen(false);
+    setDone(true);
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(() => setDone(false), 1600);
+  };
+  return (
+    <div ref={ref} className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label="Repost"
+        title="Repost"
+        className={cn(
+          "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition",
+          done
+            ? "border-sky-400/55 bg-sky-500/15 text-sky-300"
+            : "border-ink-700 bg-ink-800 text-ink-300 hover:border-sky-400/45 hover:bg-ink-700 hover:text-white"
+        )}
+      >
+        {done ? <Check size={13} /> : <Repeat2 size={13} />}
+      </button>
+      {open && (
+        <div
+          role="menu"
+          className="absolute right-0 top-full z-30 mt-1 w-40 rounded-xl border border-ink-700 bg-ink-800 p-1 shadow-[0_20px_50px_-16px_rgba(0,0,0,0.85)]"
+        >
+          <button
+            type="button"
+            onClick={() => fire("repost")}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] font-semibold text-ink-200 transition-colors hover:bg-white/[0.06] hover:text-white"
+          >
+            <Repeat2 size={14} /> Repost
+          </button>
+          <button
+            type="button"
+            onClick={() => fire("quote")}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] font-semibold text-ink-200 transition-colors hover:bg-white/[0.06] hover:text-white"
+          >
+            <Quote size={14} /> Quote Post
+          </button>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -1007,6 +1127,7 @@ function PoolsTable({
   onAdd,
   onTrade,
   onChart,
+  onRepost,
 }: {
   pools: SigmaPool[];
   maxApr: number;
@@ -1019,6 +1140,8 @@ function PoolsTable({
   onTrade: (pool: SigmaPool) => void;
   /** Open the Volume / Liquidity chart modal for this pool. */
   onChart: (pool: SigmaPool) => void;
+  /** Repost / quote-post this pool to the feed. */
+  onRepost: (pool: SigmaPool, mode: "repost" | "quote") => void;
 }) {
   return (
     <div className="space-y-1.5">
@@ -1055,7 +1178,7 @@ function PoolsTable({
               </span>
               <AprCell apr={p.apr} maxApr={maxApr} />
               <div className="flex items-center justify-end gap-1.5">
-                <StarToggle poolId={p.id} />
+                <RepostMenu onRepost={(mode) => onRepost(p, mode)} />
                 <IconTile
                   icon={<Activity size={13} />}
                   label="Chart"
@@ -1200,15 +1323,16 @@ function LiquidityActionDrawer({
   const isAdd = mode === "add";
 
   return createPortal(
-    <div className="fixed inset-0 left-0 z-[200] lg:left-72">
+    // Centered modal (was a bottom sheet). The left offset keeps it centered in
+    // the content area rather than under the left nav.
+    <div className="fixed inset-0 left-0 z-[200] flex items-center justify-center p-4 lg:left-72">
       {/* backdrop */}
       <div
         onClick={onClose}
         className="absolute inset-0 bg-black/45 backdrop-blur-sm"
       />
-      {/* sheet */}
-      <div className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[80vh] w-full max-w-[460px] flex-col rounded-t-2xl border border-b-0 border-white/10 bg-ink-900/95 p-4 shadow-[0_-24px_70px_-20px_rgba(0,0,0,0.95)] backdrop-blur-xl">
-        <div className="mx-auto mb-3 h-1 w-9 shrink-0 rounded-full bg-white/15" />
+      {/* card */}
+      <div className="relative flex max-h-[85vh] w-full max-w-[460px] flex-col overflow-y-auto rounded-2xl border border-white/10 bg-ink-900/95 p-4 shadow-[0_30px_80px_-20px_rgba(0,0,0,0.9)] backdrop-blur-xl">
         <div className="mb-3 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <PairAvatars pool={pool} size={9} />

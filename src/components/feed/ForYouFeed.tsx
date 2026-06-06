@@ -5,6 +5,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { PostCard, PostCardData } from "@/components/post/PostCard";
+import { LiquidityRepostCard } from "@/components/launchpad/LiquidityRepostCard";
+import { useLiquidityReposts } from "@/lib/liquidityReposts";
 
 const PAGE_SIZE = 20;
 
@@ -24,6 +26,9 @@ export function ForYouFeed({
   const [loading, setLoading] = useState(false);
   const [done, setDone] = useState(initialPosts.length < PAGE_SIZE);
   const sentinelRef = useRef<HTMLDivElement>(null);
+  // Pool reposts from the Liquidity page surface as PNL-style Q-cards at the
+  // top of the feed (client-side, newest first).
+  const liquidityReposts = useLiquidityReposts();
 
   const loadMore = useCallback(async () => {
     if (!cursor || loading || done) return;
@@ -62,7 +67,11 @@ export function ForYouFeed({
 
   return (
     <div className="-mx-4">
-      {posts.length === 0 && (
+      {liquidityReposts.map((r) => (
+        <LiquidityRepostCard key={r.id} repost={r} />
+      ))}
+
+      {posts.length === 0 && liquidityReposts.length === 0 && (
         <div className="px-6 py-16 text-center text-ink-400">
           Quiet on Sigma. Start the conversation.
         </div>
