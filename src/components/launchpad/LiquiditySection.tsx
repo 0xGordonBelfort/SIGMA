@@ -307,15 +307,15 @@ export function LiquiditySection({
           <div className="flex shrink-0 items-center gap-2.5">
             <SigmaCubeWatermark
               scale={0.85}
-              color="#38bdf8"
-              glowRgb="56, 189, 248"
+              color="#4ade80"
+              glowRgb="74, 222, 128"
               className="shrink-0"
             />
             <div className="leading-none">
-              <span className="block text-[22px] font-black leading-[1.05] tracking-[0.22em] text-sky-200">
+              <span className="block text-[22px] font-black leading-[1.05] tracking-[0.22em] text-[#bbf7d0]">
                 LIQUIDITY
               </span>
-              <span className="block text-[22px] font-black leading-[1.05] tracking-[0.22em] text-sky-300">
+              <span className="block text-[22px] font-black leading-[1.05] tracking-[0.22em] text-[#86efac]">
                 POOLS
               </span>
             </div>
@@ -385,7 +385,7 @@ export function LiquiditySection({
           </div>
           {!showSwap && (
             <>
-              <div className="flex h-10 w-[300px] shrink-0 items-center gap-2 rounded-lg border border-ink-700 bg-ink-800 px-3 transition-colors focus-within:border-sky-400/55">
+              <div className="flex h-10 w-[300px] shrink-0 items-center gap-2 rounded-lg border border-ink-700 bg-ink-800 px-3 transition-colors focus-within:border-[#4ade80]/55">
                 <Search size={14} className="shrink-0 text-ink-500" />
                 <input
                   type="search"
@@ -497,12 +497,12 @@ function BigStat({
   return (
     <div
       className={cn(
-        "flex h-[78px] flex-col justify-center gap-1 rounded-xl border border-sky-400/20 bg-sky-500/[0.06] px-5 py-2.5 shadow-[0_0_0_1px_rgba(56,189,248,0.05),0_10px_30px_-18px_rgba(56,189,248,0.5)] transition-colors hover:border-sky-400/40",
+        "flex h-[78px] flex-col justify-center gap-1 rounded-xl border border-[#4ade80]/20 bg-[#22c55e]/[0.06] px-5 py-2.5 shadow-[0_0_0_1px_rgba(74,222,128,0.05),0_10px_30px_-18px_rgba(74,222,128,0.5)] transition-colors hover:border-[#4ade80]/40",
         className
       )}
     >
-      <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-sky-300/80">
-        <TrendingUp size={12} className="text-sky-300" />
+      <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-[#86efac]/80">
+        <TrendingUp size={12} className="text-[#86efac]" />
         {label}
       </div>
       <div className="whitespace-nowrap text-[26px] font-black leading-none tabular-nums text-white">
@@ -529,7 +529,7 @@ function MiniStat({
       <div
         className={cn(
           "mt-0.5 text-[15px] font-extrabold tabular-nums",
-          tone === "green" ? "text-sky-300" : "text-white"
+          tone === "green" ? "text-[#86efac]" : "text-white"
         )}
       >
         {value}
@@ -560,10 +560,10 @@ function ModeTab({
       className={cn(
         "px-3 h-8 rounded-lg text-[11px] uppercase font-extrabold tracking-wider inline-flex items-center gap-1.5 border transition-all duration-150 ease-out active:scale-[0.96]",
         active
-          ? "bg-blue-500 text-white border-blue-400/60 -translate-y-px"
-          : "border-transparent text-ink-300 hover:-translate-y-px hover:bg-blue-500/15 hover:text-white hover:border-blue-400/50 hover:shadow-[0_8px_22px_-12px_rgba(59,130,246,0.8)]"
+          ? "bg-[#22c55e] text-white border-[#4ade80]/60 -translate-y-px"
+          : "border-transparent text-ink-300 hover:-translate-y-px hover:bg-[#22c55e]/15 hover:text-white hover:border-[#4ade80]/50 hover:shadow-[0_8px_22px_-12px_rgba(74,222,128,0.8)]"
       )}
-      style={active ? { boxShadow: "0 10px 28px -12px rgba(59,130,246,0.7)" } : undefined}
+      style={active ? { boxShadow: "0 10px 28px -12px rgba(74,222,128,0.7)" } : undefined}
     >
       {icon}
       {label}
@@ -589,8 +589,8 @@ function FilterChip({
       className={cn(
         "rounded-full border px-3 py-1.5 text-[11px] font-bold transition-all duration-150 ease-out active:scale-[0.97]",
         active
-          ? "border-sky-400/60 bg-sky-500/15 text-sky-200"
-          : "border-ink-700 bg-ink-800 text-ink-300 hover:border-sky-400/40 hover:text-white"
+          ? "border-[#4ade80]/60 bg-[#22c55e]/15 text-[#bbf7d0]"
+          : "border-ink-700 bg-ink-800 text-ink-300 hover:border-[#4ade80]/40 hover:text-white"
       )}
     >
       {label}
@@ -660,15 +660,15 @@ export function FilterMenu({
           disabled
             ? "cursor-not-allowed border-ink-800 bg-ink-800/60 text-ink-600"
             : open
-              ? "border-sky-400/55 bg-sky-500/15 text-sky-300"
-              : "border-ink-700 bg-ink-800 text-ink-300 hover:border-sky-400/45 hover:text-white"
+              ? "border-[#4ade80]/55 bg-[#22c55e]/15 text-[#86efac]"
+              : "border-ink-700 bg-ink-800 text-ink-300 hover:border-[#4ade80]/45 hover:text-white"
         )}
       >
         <SlidersHorizontal size={16} />
         {chip && !disabled && (
           <span
             aria-hidden
-            className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-sky-400 ring-2 ring-ink-800"
+            className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-[#4ade80] ring-2 ring-ink-800"
           />
         )}
       </button>
@@ -719,7 +719,7 @@ export function FilterMenu({
                   className={cn(
                     "flex-1 rounded-md px-2 py-1.5 text-[11px] font-bold transition",
                     timeRange === r.key
-                      ? "bg-blue-500 text-white"
+                      ? "bg-[#22c55e] text-white"
                       : "text-ink-300 hover:text-white"
                   )}
                 >
@@ -735,13 +735,13 @@ export function FilterMenu({
             onClick={onToggleFarms}
             role="switch"
             aria-checked={showFarms}
-            className="mb-3 flex w-full items-center justify-between gap-2 rounded-lg border border-ink-700 bg-ink-900 px-3 py-2 transition hover:border-sky-400/30"
+            className="mb-3 flex w-full items-center justify-between gap-2 rounded-lg border border-ink-700 bg-ink-900 px-3 py-2 transition hover:border-[#4ade80]/30"
           >
             <span className="text-[12px] font-bold text-white">Show Farms</span>
             <span
               className={cn(
                 "relative h-5 w-9 rounded-full transition-colors",
-                showFarms ? "bg-sky-500" : "bg-ink-600"
+                showFarms ? "bg-[#22c55e]" : "bg-ink-600"
               )}
             >
               <span
@@ -769,8 +769,8 @@ export function FilterMenu({
                     className={cn(
                       "flex w-full items-center justify-between gap-2 rounded-lg border px-3 py-2 text-[12px] font-bold transition",
                       active
-                        ? "border-sky-400/45 bg-sky-500/10 text-sky-200"
-                        : "border-ink-700 bg-ink-900 text-ink-200 hover:border-sky-400/30 hover:text-white"
+                        ? "border-[#4ade80]/45 bg-[#22c55e]/10 text-[#bbf7d0]"
+                        : "border-ink-700 bg-ink-900 text-ink-200 hover:border-[#4ade80]/30 hover:text-white"
                     )}
                   >
                     <span>{o.label}</span>
@@ -779,9 +779,9 @@ export function FilterMenu({
                         <>
                           {sortDir === "desc" ? "Desc" : "Asc"}
                           {sortDir === "desc" ? (
-                            <ArrowDown size={12} className="text-sky-300" />
+                            <ArrowDown size={12} className="text-[#86efac]" />
                           ) : (
-                            <ArrowUp size={12} className="text-sky-300" />
+                            <ArrowUp size={12} className="text-[#86efac]" />
                           )}
                         </>
                       ) : (
@@ -837,7 +837,7 @@ function PairAvatars({ pool, size = 8 }: { pool: SigmaPool; size?: 8 | 9 }) {
 function QuoteSymbol({ quote }: { quote: SigmaPool["quote"] }) {
   return (
     <span
-      className="inline-flex items-center gap-1 rounded-md border border-sky-400/40 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-bold leading-none text-sky-300"
+      className="inline-flex items-center gap-1 rounded-md border border-[#4ade80]/40 bg-[#22c55e]/10 px-1.5 py-0.5 text-[10px] font-bold leading-none text-[#86efac]"
       title={quote}
     >
       {quote === "USDC" ? (
@@ -856,7 +856,7 @@ function QuoteSymbol({ quote }: { quote: SigmaPool["quote"] }) {
 function PoolFeeBadge({ pool }: { pool: SigmaPool }) {
   return (
     <span
-      className="inline-flex items-center gap-1 rounded-md border border-sky-400/40 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-bold leading-none text-sky-300"
+      className="inline-flex items-center gap-1 rounded-md border border-[#4ade80]/40 bg-[#22c55e]/10 px-1.5 py-0.5 text-[10px] font-bold leading-none text-[#86efac]"
       title={`${formatFeeTier(pool.feeBps)} fee tier`}
     >
       <Droplets size={11} strokeWidth={2.5} />
@@ -874,7 +874,7 @@ function PoolTypeBadge({ pool }: { pool: SigmaPool }) {
       className={cn(
         "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-bold leading-none",
         concentrated
-          ? "border-blue-400/50 bg-blue-500/15 text-blue-200"
+          ? "border-[#4ade80]/50 bg-[#22c55e]/15 text-[#bbf7d0]"
           : "border-ink-600 bg-ink-700/60 text-ink-300"
       )}
       title={
@@ -943,7 +943,7 @@ function AprCell({ apr, maxApr }: { apr: number; maxApr: number }) {
   const w = Math.max(6, Math.min(100, (apr / maxApr) * 100));
   return (
     <div>
-      <div className="text-[14px] font-extrabold tabular-nums text-sky-300">
+      <div className="text-[14px] font-extrabold tabular-nums text-[#86efac]">
         {fmtPct(apr)}
       </div>
       <div className="mt-1 h-1 w-full max-w-[120px] overflow-hidden rounded-full bg-ink-700">
@@ -951,7 +951,7 @@ function AprCell({ apr, maxApr }: { apr: number; maxApr: number }) {
           className="h-full rounded-full"
           style={{
             width: `${w}%`,
-            background: "linear-gradient(90deg, #38bdf8, #7dd3fc)",
+            background: "linear-gradient(90deg, #4ade80, #86efac)",
           }}
         />
       </div>
@@ -974,7 +974,7 @@ function IconTile({
       onClick={onClick}
       aria-label={label}
       title={label}
-      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-ink-700 bg-ink-800 text-ink-300 transition hover:border-sky-400/45 hover:bg-ink-700 hover:text-white"
+      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-ink-700 bg-ink-800 text-ink-300 transition hover:border-[#4ade80]/45 hover:bg-ink-700 hover:text-white"
     >
       {icon}
     </button>
@@ -1028,8 +1028,8 @@ function RepostMenu({
         className={cn(
           "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition",
           done
-            ? "border-sky-400/55 bg-sky-500/15 text-sky-300"
-            : "border-ink-700 bg-ink-800 text-ink-300 hover:border-sky-400/45 hover:bg-ink-700 hover:text-white"
+            ? "border-[#4ade80]/55 bg-[#22c55e]/15 text-[#86efac]"
+            : "border-ink-700 bg-ink-800 text-ink-300 hover:border-[#4ade80]/45 hover:bg-ink-700 hover:text-white"
         )}
       >
         {done ? <Check size={13} /> : <Repeat2 size={13} />}
@@ -1074,8 +1074,8 @@ function StarToggle({ poolId }: { poolId: string }) {
       className={cn(
         "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition",
         on
-          ? "border-sky-400/55 bg-sky-500/15 text-sky-300"
-          : "border-ink-700 bg-ink-800 text-ink-400 hover:border-sky-400/45 hover:text-sky-300"
+          ? "border-[#4ade80]/55 bg-[#22c55e]/15 text-[#86efac]"
+          : "border-ink-700 bg-ink-800 text-ink-400 hover:border-[#4ade80]/45 hover:text-[#86efac]"
       )}
     >
       <Star size={13} fill={on ? "currentColor" : "none"} />
@@ -1094,7 +1094,7 @@ function GreenButton({
     <button
       type="button"
       onClick={onClick}
-      className="inline-flex h-7 items-center gap-1 rounded-lg bg-blue-500 px-3 text-[12px] font-bold text-white transition hover:bg-blue-400 active:scale-95"
+      className="inline-flex h-7 items-center gap-1 rounded-lg bg-[#22c55e] px-3 text-[12px] font-bold text-white transition hover:bg-[#4ade80] active:scale-95"
     >
       {children}
     </button>
@@ -1103,7 +1103,7 @@ function GreenButton({
 
 function RowShell({ children }: { children: React.ReactNode }) {
   return (
-    <div className="group/row rounded-xl border border-white/[0.06] bg-ink-800 px-3 py-2.5 transition-all duration-200 ease-out hover:-translate-y-0.5 hover:border-white/15 hover:bg-ink-700/70 hover:shadow-[0_14px_30px_-16px_rgba(0,0,0,0.75),0_0_0_1px_rgba(56,189,248,0.10)]">
+    <div className="group/row rounded-xl border border-white/[0.06] bg-ink-800 px-3 py-2.5 transition-all duration-200 ease-out hover:-translate-y-0.5 hover:border-white/15 hover:bg-ink-700/70 hover:shadow-[0_14px_30px_-16px_rgba(0,0,0,0.75),0_0_0_1px_rgba(74,222,128,0.10)]">
       {children}
     </div>
   );
@@ -1232,7 +1232,7 @@ function PositionsTable({
         <button
           type="button"
           onClick={onExplore}
-          className="mt-4 inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-500 px-4 text-[12.5px] font-bold text-white transition hover:bg-blue-400"
+          className="mt-4 inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#22c55e] px-4 text-[12.5px] font-bold text-white transition hover:bg-[#4ade80]"
         >
           <Droplets size={14} /> Browse Pools
         </button>
@@ -1271,13 +1271,13 @@ function PositionsTable({
                   <RangeStatusPill inRange={pos.inRange ?? false} />
                 )}
               </div>
-              <span className="text-right text-[13px] font-bold tabular-nums text-sky-300">
+              <span className="text-right text-[13px] font-bold tabular-nums text-[#86efac]">
                 {fmtUsd(pos.feesEarnedUsd)}
               </span>
               <span
                 className={cn(
                   "text-right text-[13px] font-bold tabular-nums",
-                  up ? "text-sky-400" : "text-rose-400"
+                  up ? "text-[#4ade80]" : "text-rose-400"
                 )}
               >
                 {up ? "+" : "−"}
@@ -1361,7 +1361,7 @@ function LiquidityActionDrawer({
             <label className="mb-1.5 text-[10px] font-bold uppercase tracking-wide text-ink-500">
               Deposit amount ({pool.quote})
             </label>
-            <div className="flex items-center gap-2 rounded-xl border border-ink-700 bg-ink-800 px-3 py-2.5 focus-within:border-sky-400/55">
+            <div className="flex items-center gap-2 rounded-xl border border-ink-700 bg-ink-800 px-3 py-2.5 focus-within:border-[#4ade80]/55">
               <input
                 inputMode="decimal"
                 value={amount}
@@ -1385,7 +1385,7 @@ function LiquidityActionDrawer({
               max={100}
               value={Number(amount) || 0}
               onChange={(e) => setAmount(e.target.value)}
-              className="w-full accent-sky-500"
+              className="w-full accent-[#22c55e]"
             />
             <div className="mt-2 flex gap-1.5">
               {["25", "50", "75", "100"].map((p) => (
@@ -1396,7 +1396,7 @@ function LiquidityActionDrawer({
                   className={cn(
                     "flex-1 rounded-md py-1 text-[11px] font-bold transition",
                     amount === p
-                      ? "bg-blue-500 text-white"
+                      ? "bg-[#22c55e] text-white"
                       : "bg-white/[0.06] text-ink-200 hover:bg-white/[0.12]"
                   )}
                 >
@@ -1415,8 +1415,8 @@ function LiquidityActionDrawer({
           className={cn(
             "mt-4 flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-[13px] font-extrabold transition active:scale-[0.99]",
             done
-              ? "bg-blue-500/15 text-sky-300 ring-1 ring-inset ring-sky-400/40"
-              : "bg-blue-500 text-white hover:bg-blue-400"
+              ? "bg-[#22c55e]/15 text-[#86efac] ring-1 ring-inset ring-[#4ade80]/40"
+              : "bg-[#22c55e] text-white hover:bg-[#4ade80]"
           )}
         >
           {done
@@ -1451,7 +1451,7 @@ function PreviewRow({
       <span
         className={cn(
           "font-bold tabular-nums",
-          tone === "green" ? "text-sky-300" : "text-white"
+          tone === "green" ? "text-[#86efac]" : "text-white"
         )}
       >
         {value}
