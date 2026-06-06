@@ -76,6 +76,10 @@ import {
 import type { TerminalEntry, TerminalTab } from "./terminalData";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 import type { LivePredictionCardData } from "@/components/prediction-markets/LivePredictionCard";
+import {
+  CreateCalloutComposer,
+  type CalloutSubject,
+} from "./CreateCalloutComposer";
 
 // Padre-style full-page trading view — replaces the board (keeping the
 // left nav) when a board card or trending cue card is opened. URL-driven
@@ -151,6 +155,9 @@ export function LaunchpadPageLayout({
   // on when the universal left-nav Create menu routes here with
   // ?create=prediction. Reset by the child once consumed.
   const [suggestPrediction, setSuggestPrediction] = useState(false);
+  // Create Callout composer — opened by ?create=callout (a callout needs a
+  // token/market subject, so this is a search-and-pick picker).
+  const [calloutOpen, setCalloutOpen] = useState(false);
 
   // Full-page token trading view — URL-driven via ?token=<mint>. Opening
   // a board/trending card pushes the mint into the URL (so it's a real,
@@ -232,6 +239,29 @@ export function LaunchpadPageLayout({
     [presales]
   );
 
+  // Callout subjects: every token (fair launches + presales, deduped by mint)
+  // and every open prediction market, normalized for the picker.
+  const calloutSubjects = useMemo<CalloutSubject[]>(() => {
+    const byMint = new Map<string, FakeSigmaLaunch>();
+    for (const l of [...fairLaunches, ...presales]) byMint.set(l.mint, l);
+    const tokens: CalloutSubject[] = [...byMint.values()].map((l) => ({
+      kind: "TOKEN",
+      id: l.mint,
+      name: l.name,
+      sublabel: `$${l.ticker}`,
+      imageUrl: l.imageUrl,
+      emoji: l.emoji,
+    }));
+    const markets: CalloutSubject[] = predictionMarkets.map((m) => ({
+      kind: "MARKET",
+      id: m.id,
+      name: m.question,
+      sublabel: m.category,
+      imageUrl: m.imageUrl,
+    }));
+    return [...tokens, ...markets];
+  }, [fairLaunches, presales, predictionMarkets]);
+
   // Open the full-page trading view for a card. Cache the entry for an
   // instant first paint, then push the mint into the URL (push — not
   // replace — so browser-back returns to the board).
@@ -275,6 +305,7 @@ export function LaunchpadPageLayout({
       setSuggestPrediction(true);
     } else if (createParam === "callout") {
       targetTab = "dex";
+      setCalloutOpen(true);
     }
     setActiveTab(targetTab);
     router.replace(`/launchpad?tab=${targetTab}`, { scroll: false });
@@ -405,6 +436,13 @@ export function LaunchpadPageLayout({
 
   return (
     <>
+      {/* Create Callout composer — opened via ?create=callout. Portal, so its
+          placement here doesn't affect layout. */}
+      <CreateCalloutComposer
+        open={calloutOpen}
+        onClose={() => setCalloutOpen(false)}
+        subjects={calloutSubjects}
+      />
       {liquidityOpen ? (
         // Liquidity = its own distinct mode. It renders its OWN header
         // (blue cube + "Liquidity Pools" + its tabs) in place of the Sigma
