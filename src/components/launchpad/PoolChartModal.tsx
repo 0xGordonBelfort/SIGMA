@@ -228,8 +228,8 @@ export function PoolChartModal({
                       className={cn(
                         "w-full rounded-t-[2px] bg-gradient-to-b transition-colors",
                         hover === i
-                          ? "from-violet-300 to-violet-400"
-                          : "from-violet-400/90 to-violet-500/80"
+                          ? "from-sky-300 to-sky-400"
+                          : "from-sky-400/90 to-sky-500/80"
                       )}
                       style={{ height: `${(b.value / max) * 100}%` }}
                     />

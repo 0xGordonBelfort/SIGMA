@@ -415,6 +415,7 @@ export function LiquiditySection({
             onAdd={(pool) => setAction({ mode: "add", pool })}
             onRemove={(pool) => setAction({ mode: "remove", pool })}
             onExplore={() => setTab("standard")}
+            onChart={setChartPool}
           />
         ) : (
           <PoolsTable
@@ -990,8 +991,13 @@ function RowShell({ children }: { children: React.ReactNode }) {
 
 /* ── Explore Pools table ─────────────────────────────────────────── */
 
+// The trailing actions column is a FIXED width (not `auto`) so the header row
+// and each data row — which are separate grids — resolve identical column
+// widths. With `auto`, the header's short "Actions" label and the rows' wide
+// button cluster produced different column sizes, knocking the numeric headers
+// out of alignment over their data.
 const EXPLORE_GRID =
-  "grid grid-cols-[minmax(150px,1.5fr)_1fr_1fr_0.8fr_1.1fr_auto] items-center gap-3";
+  "grid grid-cols-[minmax(150px,1.5fr)_1fr_1fr_0.8fr_1.1fr_188px] items-center gap-3";
 
 function PoolsTable({
   pools,
@@ -1075,7 +1081,7 @@ function PoolsTable({
 /* ── My Positions table ──────────────────────────────────────────── */
 
 const POSITIONS_GRID =
-  "grid grid-cols-[minmax(150px,1.4fr)_1fr_1fr_0.9fr_0.8fr_auto] items-center gap-3";
+  "grid grid-cols-[minmax(150px,1.4fr)_1fr_1fr_0.9fr_0.8fr_156px] items-center gap-3";
 
 function PositionsTable({
   positions,
@@ -1083,12 +1089,15 @@ function PositionsTable({
   onAdd,
   onRemove,
   onExplore,
+  onChart,
 }: {
   positions: SigmaPosition[];
   maxApr: number;
   onAdd: (pool: SigmaPool) => void;
   onRemove: (pool: SigmaPool) => void;
   onExplore: () => void;
+  /** Open the Volume / Liquidity chart modal for this position's pool. */
+  onChart: (pool: SigmaPool) => void;
 }) {
   if (positions.length === 0) {
     return (
@@ -1153,6 +1162,11 @@ function PositionsTable({
               </span>
               <AprCell apr={pos.apr} maxApr={maxApr} />
               <div className="flex items-center justify-end gap-1.5">
+                <IconTile
+                  icon={<Activity size={13} />}
+                  label="Chart"
+                  onClick={() => onChart(pos.pool)}
+                />
                 <IconTile
                   icon={<Minus size={13} />}
                   label="Remove liquidity"
