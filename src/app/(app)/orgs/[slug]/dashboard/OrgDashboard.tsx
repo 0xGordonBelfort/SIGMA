@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
 import { useRouter } from "next/navigation";
 import {
   Loader2,
@@ -264,10 +265,7 @@ export function OrgDashboard({
         const sender = new PublicKey(connect.publicKey.toString());
         const recipient = new PublicKey(initData.destination);
         const mint = new PublicKey(initData.mint);
-        const conn = new Connection(
-          process.env.NEXT_PUBLIC_SOLANA_RPC_URL ??
-            "https://api.mainnet-beta.solana.com"
-        );
+        const conn = new Connection(SOLANA_RPC_URL);
         const senderAta = await splToken.getAssociatedTokenAddress(
           mint,
           sender

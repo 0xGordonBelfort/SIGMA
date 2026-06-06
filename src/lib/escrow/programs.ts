@@ -14,6 +14,7 @@ import {
   TransactionInstruction,
 } from "@solana/web3.js";
 import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
+import { USDC_MINT } from "@/lib/solanaConfig";
 
 /* ── Program id + well-known accounts ───────────────────────────────────── */
 
@@ -23,11 +24,9 @@ export const PREDICTION_ESCROW_PROGRAM_ID = new PublicKey(
     "HFdqwhtv6f4wFqWVyjS6Vx933TCvz1y3MXCZPQrLeLq1"
 );
 
-/** Devnet USDC mint (only used for USDC markets; SOL markets ignore it). */
-export const ESCROW_USDC_MINT = new PublicKey(
-  process.env.NEXT_PUBLIC_USDC_MINT ??
-    "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU"
-);
+/** USDC mint (USDC markets only) — sourced from the centralized solanaConfig
+ *  so app payments + escrow always agree on the active cluster's USDC. */
+export const ESCROW_USDC_MINT = USDC_MINT;
 
 export function isEscrowConfigured(): boolean {
   return !PREDICTION_ESCROW_PROGRAM_ID.equals(PublicKey.default);

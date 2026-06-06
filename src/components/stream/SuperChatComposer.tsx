@@ -21,6 +21,7 @@
 // amount from it. Mobile *web* (Safari/Chrome on a phone) keeps the
 // web pricing — only the native wrapper bumps the price.
 import { useEffect, useState } from "react";
+import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
 import { X, Loader2, Wallet, CreditCard, Heart, User } from "lucide-react";
 import { PhantomLogo, MetaMaskLogo } from "@/components/wallet/WalletLogos";
 import { SigmaMark } from "@/components/ui/SigmaMark";
@@ -177,10 +178,7 @@ export function SuperChatComposer({
       const connect = await phantom.connect();
       const sender = new PublicKey(connect.publicKey.toString());
       const mint = new PublicKey(initData.usdc.mint);
-      const conn = new Connection(
-        process.env.NEXT_PUBLIC_SOLANA_RPC_URL ??
-          "https://api.mainnet-beta.solana.com"
-      );
+      const conn = new Connection(SOLANA_RPC_URL);
       const senderAta = await splToken.getAssociatedTokenAddress(mint, sender);
 
       // Build BOTH transfers (creator share + platform share) into one tx

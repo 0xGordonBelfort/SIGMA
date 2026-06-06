@@ -1,19 +1,17 @@
-// Solana helpers — wallet auth + USDC payment verification
-import { Connection, PublicKey, ParsedTransactionWithMeta } from "@solana/web3.js";
+// Solana helpers — wallet auth + USDC payment verification.
+// RPC / USDC come from the centralized, devnet-defaulting solanaConfig — no
+// local mainnet fallbacks. Re-exported here for back-compat with existing
+// `@/lib/solana` importers.
+import { PublicKey, ParsedTransactionWithMeta } from "@solana/web3.js";
+import { SOLANA_RPC_URL, USDC_MINT, getConnection } from "@/lib/solanaConfig";
 
-export const SOLANA_RPC_URL =
-  process.env.NEXT_PUBLIC_SOLANA_RPC_URL ?? "https://api.mainnet-beta.solana.com";
-
-export const USDC_MINT = new PublicKey(
-  process.env.NEXT_PUBLIC_USDC_MINT ??
-    "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
-);
+export { SOLANA_RPC_URL, USDC_MINT };
 
 export const TREASURY_ADDRESS = process.env.SOLANA_TREASURY_ADDRESS
   ? new PublicKey(process.env.SOLANA_TREASURY_ADDRESS)
   : null;
 
-export const connection = new Connection(SOLANA_RPC_URL, "confirmed");
+export const connection = getConnection();
 
 /**
  * Verify a USDC transfer to the treasury.

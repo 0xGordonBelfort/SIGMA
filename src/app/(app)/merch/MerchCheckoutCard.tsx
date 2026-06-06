@@ -4,6 +4,7 @@
 // button → opens a small payment-method modal with USDC (Phantom) and
 // Stripe (card) options. Mirrors the org checkout + super chat patterns.
 import { useState } from "react";
+import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
 import { Loader2, Wallet, CreditCard, X } from "lucide-react";
 import { PhantomLogo, MetaMaskLogo } from "@/components/wallet/WalletLogos";
 
@@ -70,10 +71,7 @@ export function MerchCheckoutCard({ item }: { item: Item }) {
       const sender = new PublicKey(connect.publicKey.toString());
       const recipient = new PublicKey(initData.usdc.destination);
       const mint = new PublicKey(initData.usdc.mint);
-      const conn = new Connection(
-        process.env.NEXT_PUBLIC_SOLANA_RPC_URL ??
-          "https://api.mainnet-beta.solana.com"
-      );
+      const conn = new Connection(SOLANA_RPC_URL);
       const senderAta = await splToken.getAssociatedTokenAddress(mint, sender);
       const recipientAta = await splToken.getAssociatedTokenAddress(
         mint,

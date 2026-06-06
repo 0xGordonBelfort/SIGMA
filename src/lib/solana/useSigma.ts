@@ -37,6 +37,7 @@ import {
   LAMPORTS_PER_SOL,
 } from "@solana/web3.js";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
 import {
   PLATFORM_TREASURY,
   SIGMA_PROGRAM_ID,
@@ -167,16 +168,11 @@ export interface UseSigmaApi {
 export function useSigma(): UseSigmaApi {
   const wallet = useSigmaWallet();
 
-  // One connection per hook instance, memoized. RPC URL falls back
-  // to mainnet-beta — env-driven so dev / devnet / mainnet swap
-  // cleanly. `confirmed` matches the rest of the codebase.
+  // One connection per hook instance, memoized. RPC comes from the centralized
+  // solanaConfig (devnet-defaulting, env-overridable). `confirmed` matches the
+  // rest of the codebase.
   const connection = useMemo(
-    () =>
-      new Connection(
-        process.env.NEXT_PUBLIC_SOLANA_RPC_URL ??
-          "https://api.mainnet-beta.solana.com",
-        "confirmed"
-      ),
+    () => new Connection(SOLANA_RPC_URL, "confirmed"),
     []
   );
 

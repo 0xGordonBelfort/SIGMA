@@ -14,23 +14,13 @@
 // queue them) and return null on failure rather than throwing — the
 // UI shows "—" for missing data instead of breaking.
 
-import { Connection, PublicKey, LAMPORTS_PER_SOL } from "@solana/web3.js";
+import { PublicKey, LAMPORTS_PER_SOL } from "@solana/web3.js";
 import { getAssociatedTokenAddress } from "@solana/spl-token";
+import { USDC_MINT_ADDRESS, getConnection } from "@/lib/solanaConfig";
 
-const SOLANA_RPC_URL =
-  process.env.NEXT_PUBLIC_SOLANA_RPC_URL ??
-  "https://api.mainnet-beta.solana.com";
-
-const USDC_MINT_RAW =
-  process.env.NEXT_PUBLIC_USDC_MINT ??
-  "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
-
-/** Lazily-built Connection so we don't open an RPC socket during SSR. */
-let _conn: Connection | null = null;
-function conn() {
-  if (!_conn) _conn = new Connection(SOLANA_RPC_URL, "confirmed");
-  return _conn;
-}
+// RPC + USDC mint come from the centralized, devnet-defaulting solanaConfig.
+const USDC_MINT_RAW = USDC_MINT_ADDRESS;
+const conn = getConnection;
 
 /** Read the user's SOL balance in whole SOL units (e.g. 1.234). */
 export async function fetchSolBalance(
