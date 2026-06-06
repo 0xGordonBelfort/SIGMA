@@ -1388,13 +1388,12 @@ function TabButton({
       onClick={onClick}
       className={cn(
         // Fully borderless pill. Hover + active read like the liquidity-pool
-        // bubbles: a smooth raise/lift with a soft green glow — never an
-        // outline. ONLY the current tab is solid green; the rest stay flat
-        // until hovered.
+        // bubbles: a clean raise/lift — no border, no glow. ONLY the current
+        // tab is solid green; the rest stay flat until hovered.
         "px-3 h-8 rounded-lg text-[11px] uppercase font-extrabold tracking-wider inline-flex items-center gap-1.5 transition-all duration-200 ease-out active:scale-[0.96]",
         active
-          ? "bg-green-500 text-black -translate-y-[3px] scale-[1.04] shadow-[0_14px_30px_-10px_rgba(74,222,128,0.85)]"
-          : "text-ink-300 hover:-translate-y-0.5 hover:text-white hover:bg-green-500/10 hover:shadow-[0_14px_30px_-16px_rgba(74,222,128,0.5)]"
+          ? "bg-green-500 text-black -translate-y-[3px] scale-[1.04]"
+          : "text-ink-300 hover:-translate-y-0.5 hover:text-white hover:bg-green-500/10"
       )}
     >
       {icon}

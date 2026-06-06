@@ -1322,7 +1322,7 @@ function FastBuyButton({
           tradeFee.stage === "graduated" ? "graduated · DEX" : "bonding curve"
         })`}
         onClick={onBuy}
-        className="h-8 pl-2.5 pr-3.5 inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-b from-green-400 to-green-500 text-black text-[14px] font-extrabold tabular-nums transition-all duration-150 ease-out hover:-translate-y-px hover:from-green-300 hover:to-green-400 active:scale-95 shadow-[0_8px_22px_-6px_rgba(74,222,128,0.9),inset_0_1px_0_0_rgba(255,255,255,0.45)]"
+        className="h-8 pl-2.5 pr-3.5 inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-b from-green-400 to-green-500 text-black text-[14px] font-extrabold tabular-nums transition-all duration-150 ease-out hover:-translate-y-px hover:from-green-300 hover:to-green-400 active:scale-95"
       >
         <SigmaMark size={18} fill="#000" stroke="#000" glyphFill="#22c55e" />
         0 SOL
