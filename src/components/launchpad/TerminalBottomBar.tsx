@@ -155,7 +155,7 @@ export function TerminalBottomBar({
   viewer?: TerminalViewer | null;
   /** Opens the full Liquidity Pools view, optionally on a specific tab. Used
    *  by the Liquidity P&L drawer's "View all positions" CTA. */
-  onOpenLiquidity?: (tab?: "all" | "positions") => void;
+  onOpenLiquidity?: (tab?: "positions") => void;
 }) {
   // Two layers of "open":
   //   • hovered — a transient PREVIEW shown while the cursor is over an icon

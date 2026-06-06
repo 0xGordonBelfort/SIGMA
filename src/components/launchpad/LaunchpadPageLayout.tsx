@@ -61,7 +61,11 @@ import { CreatorTokenCard } from "./CreatorTokenCard";
 import { SharedLaunchRightRail } from "./SharedLaunchRightRail";
 import { TerminalBoard } from "./TerminalBoard";
 import { TerminalBottomBar, type TerminalViewer } from "./TerminalBottomBar";
-import { LiquiditySection } from "./LiquiditySection";
+import {
+  LiquiditySection,
+  LIQUIDITY_NAV_TABS,
+  type LiquidityTab,
+} from "./LiquiditySection";
 import {
   TrendingCueRail,
   TRENDING_CATEGORIES,
@@ -199,14 +203,14 @@ export function LaunchpadPageLayout({
   // Full-width Liquidity section (DEX-tab water-droplet). Replaces the board
   // area while the left nav + terminal header stay put.
   const [liquidityOpen, setLiquidityOpen] = useState(false);
-  // Which tab the Liquidity view opens on — the bottom-bar Liquidity P&L
-  // drawer opens it straight to "positions" (My Positions).
-  const [liquidityInitialTab, setLiquidityInitialTab] = useState<
-    "all" | "positions" | "swap"
-  >("all");
+  // The live Liquidity sub-tab — surfaced in the shared Sigma Terminal top nav
+  // (Swap / My Positions / Concentrated / Standard) while the Swap view is open.
+  // The Swap top-nav tab opens to "swap"; the bottom-bar P&L drawer to
+  // "positions"; the DEX water-droplet to "standard".
+  const [liquidityTab, setLiquidityTab] = useState<LiquidityTab>("swap");
   const openLiquidity = useCallback(
-    (tab: "all" | "positions" | "swap" = "all") => {
-      setLiquidityInitialTab(tab);
+    (tab: LiquidityTab = "swap") => {
+      setLiquidityTab(tab);
       setLiquidityOpen(true);
     },
     []
@@ -429,8 +433,12 @@ export function LaunchpadPageLayout({
       isPredictionsTab={isPredictionsTab}
       topRailCategory={topRailCategory}
       onTopRailCategoryChange={setTopRailCategory}
-      onOpenLiquidity={() => openLiquidity("all")}
+      onOpenLiquidity={() => openLiquidity("standard")}
       onOpenSwap={() => openLiquidity("swap")}
+      liquidityMode={liquidityOpen}
+      liquidityTab={liquidityTab}
+      onLiquidityTabChange={setLiquidityTab}
+      onExitLiquidity={() => setLiquidityOpen(false)}
     />
   );
 
@@ -444,15 +452,21 @@ export function LaunchpadPageLayout({
         subjects={calloutSubjects}
       />
       {liquidityOpen ? (
-        // Liquidity = its own distinct mode. It renders its OWN header
-        // (blue cube + "Liquidity Pools" + its tabs) in place of the Sigma
-        // Terminal header. The left nav (AppShell) stays put. Back returns
-        // to the board.
+        // Liquidity = Swap mode. It now shares the SAME Sigma Terminal top nav
+        // (the header just turns blue and swaps its tabs for the liquidity
+        // sub-tabs), then renders the section CHROMELESS below it — no second
+        // header / tab bar. The left nav (AppShell) stays put; the DEX tab
+        // returns to the board.
         <div className="flex h-[calc(100vh-5.5rem)] flex-col lg:h-[calc(100vh-2.5rem)]">
-          <LiquiditySection
-            onClose={() => setLiquidityOpen(false)}
-            initialTab={liquidityInitialTab}
-          />
+          {header}
+          <div className="min-h-0 flex-1">
+            <LiquiditySection
+              chromeless
+              tab={liquidityTab}
+              onTabChange={setLiquidityTab}
+              onClose={() => setLiquidityOpen(false)}
+            />
+          </div>
         </div>
       ) : onBoardTab ? (
         // Board tabs fill the viewport as a fixed-height flex column so the
@@ -596,6 +610,10 @@ function TerminalHeader({
   onTopRailCategoryChange,
   onOpenLiquidity,
   onOpenSwap,
+  liquidityMode,
+  liquidityTab,
+  onLiquidityTabChange,
+  onExitLiquidity,
 }: {
   activeTab: LaunchpadTab;
   onTabChange: (next: LaunchpadTab) => void;
@@ -610,6 +628,13 @@ function TerminalHeader({
   onOpenLiquidity: () => void;
   /** Opens the Liquidity section defaulted to the Swap interface. */
   onOpenSwap: () => void;
+  /** Liquidity (Swap) mode: the header turns blue and swaps its main tabs for
+   *  the liquidity sub-tabs (Swap / My Positions / Concentrated / Standard). */
+  liquidityMode: boolean;
+  liquidityTab: LiquidityTab;
+  onLiquidityTabChange: (t: LiquidityTab) => void;
+  /** Leave Swap mode and return to the board (the DEX tab). */
+  onExitLiquidity: () => void;
 }) {
   return (
     <div
@@ -642,13 +667,25 @@ function TerminalHeader({
             directly under the "S" of SIGMA. The "E" in TERMINAL is
             swapped for the green Sigma Σ glyph. */}
         <div className="flex items-center gap-2.5 shrink-0">
-          <SigmaCubeWatermark scale={0.85} className="shrink-0" />
+          {/* In Swap (liquidity) mode the cube + the Σ glyph turn blue to match
+              the liquidity theme; everywhere else they stay green. */}
+          <SigmaCubeWatermark
+            scale={0.85}
+            className="shrink-0"
+            {...(liquidityMode
+              ? { color: "#38bdf8", glowRgb: "56, 189, 248" }
+              : {})}
+          />
           <div className="leading-none">
             <span className="block text-[22px] font-black text-white tracking-[0.22em] leading-[1.05]">
               SIGMA
             </span>
             <span className="block text-[22px] font-black text-white tracking-[0.22em] leading-[1.05]">
-              T<span className="text-green-400">Σ</span>RMINAL
+              T
+              <span className={liquidityMode ? "text-sky-400" : "text-green-400"}>
+                Σ
+              </span>
+              RMINAL
             </span>
           </div>
         </div>
@@ -663,56 +700,90 @@ function TerminalHeader({
           aria-label="Sigma Terminal sections"
           className="inline-flex p-1 ml-3 translate-y-[12px] rounded-xl bg-ink-800 border border-ink-700 gap-1 shrink-0"
         >
-          <TabButton
-            label="DEX"
-            icon={<Layers size={13} />}
-            active={activeTab === "dex"}
-            onClick={() => onTabChange("dex")}
-          />
-          <TabButton
-            label="Swap"
-            icon={<Repeat size={13} />}
-            active={false}
-            onClick={onOpenSwap}
-          />
-          <TabButton
-            label="Quick Trade"
-            icon={
-              <span className="text-[12px] leading-none" aria-hidden>
-                ⚡
+          {liquidityMode ? (
+            // Swap mode — the nav adapts: keep DEX (returns to the board) +
+            // Swap, then replace the rest with the liquidity sub-tabs. All
+            // blue to match the liquidity theme.
+            <>
+              <TabButton
+                label="DEX"
+                icon={<Layers size={13} />}
+                active={false}
+                tone="blue"
+                onClick={onExitLiquidity}
+              />
+              <span
+                className="mx-1 self-center h-4 w-px bg-ink-600"
+                aria-hidden
+              />
+              {LIQUIDITY_NAV_TABS.map((t) => (
+                <TabButton
+                  key={t.key}
+                  label={t.label}
+                  icon={t.icon}
+                  active={liquidityTab === t.key}
+                  tone="blue"
+                  onClick={() => onLiquidityTabChange(t.key)}
+                />
+              ))}
+            </>
+          ) : (
+            <>
+              <TabButton
+                label="DEX"
+                icon={<Layers size={13} />}
+                active={activeTab === "dex"}
+                onClick={() => onTabChange("dex")}
+              />
+              <TabButton
+                label="Swap"
+                icon={<Repeat size={13} />}
+                active={false}
+                onClick={onOpenSwap}
+              />
+              <TabButton
+                label="Quick Trade"
+                icon={
+                  <span className="text-[12px] leading-none" aria-hidden>
+                    ⚡
+                  </span>
+                }
+                active={activeTab === "multidex"}
+                onClick={() => onTabChange("multidex")}
+              />
+              <span
+                className="mx-1 self-center h-4 w-px bg-ink-600"
+                aria-hidden
+              />
+              <TabButton
+                label="Creators"
+                icon={<Users size={13} />}
+                active={activeTab === "creator"}
+                onClick={() => onTabChange("creator")}
+              />
+              <TabButton
+                label="Pre-Sales"
+                icon={<Flame size={13} />}
+                active={activeTab === "presale"}
+                onClick={() => onTabChange("presale")}
+              />
+              {/* Predictions — fully functional, but dressed with a hand-drawn
+                  "Coming Soon" doodle treatment: a yellow scribbled cross-out
+                  through the label, a curved dashed arrow rising from the
+                  top-left, and "Coming Soon" scrawled above in a marker font.
+                  Every doodle layer is pointer-events-none + aria-hidden so the
+                  underlying tab stays clickable and accessible. */}
+              <span className="relative inline-flex">
+                <TabButton
+                  label="Predictions"
+                  icon={<TrendingUp size={13} />}
+                  active={activeTab === "predictions"}
+                  onClick={() => onTabChange("predictions")}
+                />
+                <PredictionsComingSoonDoodle />
               </span>
-            }
-            active={activeTab === "multidex"}
-            onClick={() => onTabChange("multidex")}
-          />
-          <span className="mx-1 self-center h-4 w-px bg-ink-600" aria-hidden />
-          <TabButton
-            label="Creators"
-            icon={<Users size={13} />}
-            active={activeTab === "creator"}
-            onClick={() => onTabChange("creator")}
-          />
-          <TabButton
-            label="Pre-Sales"
-            icon={<Flame size={13} />}
-            active={activeTab === "presale"}
-            onClick={() => onTabChange("presale")}
-          />
-          {/* Predictions — fully functional, but dressed with a hand-drawn
-              "Coming Soon" doodle treatment: a yellow scribbled cross-out
-              through the label, a curved dashed arrow rising from the
-              top-left, and "Coming Soon" scrawled above in a marker font.
-              Every doodle layer is pointer-events-none + aria-hidden so the
-              underlying tab stays clickable and accessible. */}
-          <span className="relative inline-flex">
-            <TabButton
-              label="Predictions"
-              icon={<TrendingUp size={13} />}
-              active={activeTab === "predictions"}
-              onClick={() => onTabChange("predictions")}
-            />
-            <PredictionsComingSoonDoodle />
-          </span>
+            </>
+          )}
         </div>
 
         {/* Search — sits just to the right of the tabs (small ml-3 gap)
@@ -722,7 +793,9 @@ function TerminalHeader({
             control cluster (Trending dropdown → Filter → Portfolio),
             capped so it never gets absurdly wide; on the Q-card / Predictions
             tabs (which carry the wider right panel and no trailing cluster)
-            it keeps a fixed 312px. `transition-all` animates the change. */}
+            it keeps a fixed 312px. `transition-all` animates the change.
+            Hidden in Swap mode — the liquidity view owns its own pool search. */}
+        {!liquidityMode && (
         <div
           className={cn(
             "ml-2 translate-y-[12px] flex items-center gap-2 px-2.5 h-[42px] rounded-lg bg-ink-800 border border-ink-700 focus-within:border-green-400/55 transition-all duration-200 ease-out",
@@ -756,6 +829,7 @@ function TerminalHeader({
             </button>
           )}
         </div>
+        )}
 
         {/* Trailing control cluster — tab-aware. It only appears on the
             board tabs (alongside the Trending carousel) and tailors which
@@ -764,8 +838,9 @@ function TerminalHeader({
               • Quick Trade  → Trending → Portfolio  (no Filter / Liquidity)
               • Creators / Pre-Sales / Predictions → nothing (cluster hidden)
             The flexible search bar absorbs the freed space so the buttons
-            appear / disappear cleanly when switching tabs. */}
-        {isBoardTab(activeTab) && (
+            appear / disappear cleanly when switching tabs. Hidden in Swap
+            mode (the liquidity view has no board controls). */}
+        {!liquidityMode && isBoardTab(activeTab) && (
           <>
             <TopRailCategoryDropdown
               value={topRailCategory}
@@ -1374,12 +1449,24 @@ function TabButton({
   icon,
   active,
   onClick,
+  tone = "green",
 }: {
   label: string;
   icon: React.ReactNode;
   active: boolean;
   onClick: () => void;
+  /** Accent color — green for the main Sigma Terminal nav, blue for the
+   *  liquidity (Swap) sub-tabs. */
+  tone?: "green" | "blue";
 }) {
+  const activeCls =
+    tone === "blue"
+      ? "bg-blue-500 text-white -translate-y-[3px] scale-[1.04]"
+      : "bg-green-500 text-black -translate-y-[3px] scale-[1.04]";
+  const idleCls =
+    tone === "blue"
+      ? "text-ink-300 hover:-translate-y-0.5 hover:text-white hover:bg-blue-500/10"
+      : "text-ink-300 hover:-translate-y-0.5 hover:text-white hover:bg-green-500/10";
   return (
     <button
       type="button"
@@ -1389,11 +1476,9 @@ function TabButton({
       className={cn(
         // Fully borderless pill. Hover + active read like the liquidity-pool
         // bubbles: a clean raise/lift — no border, no glow. ONLY the current
-        // tab is solid green; the rest stay flat until hovered.
+        // tab is solid; the rest stay flat until hovered.
         "px-3 h-8 rounded-lg text-[11px] uppercase font-extrabold tracking-wider inline-flex items-center gap-1.5 transition-all duration-200 ease-out active:scale-[0.96]",
-        active
-          ? "bg-green-500 text-black -translate-y-[3px] scale-[1.04]"
-          : "text-ink-300 hover:-translate-y-0.5 hover:text-white hover:bg-green-500/10"
+        active ? activeCls : idleCls
       )}
     >
       {icon}

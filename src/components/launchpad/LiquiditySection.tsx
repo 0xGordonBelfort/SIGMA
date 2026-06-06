@@ -75,15 +75,21 @@ function fmtPct(n: number): string {
 
 /* ── Tabs, chips & filters ───────────────────────────────────────── */
 
-// Main category tabs (Raydium-style): Swap + view/pool-type categories.
-type MainTab = "swap" | "all" | "positions" | "concentrated" | "standard";
-const MAIN_TABS: { key: MainTab; label: string; icon: ReactNode }[] = [
+// Liquidity sub-tabs surfaced in the Sigma Terminal top nav when Swap is open.
+// "Swap" leads, then the pool views (My Positions / Concentrated / Standard).
+export type LiquidityTab = "swap" | "positions" | "concentrated" | "standard";
+type MainTab = LiquidityTab;
+export const LIQUIDITY_NAV_TABS: {
+  key: LiquidityTab;
+  label: string;
+  icon: ReactNode;
+}[] = [
   { key: "swap", label: "Swap", icon: <ArrowLeftRight size={13} /> },
-  { key: "all", label: "All", icon: <Droplets size={13} /> },
   { key: "positions", label: "My Positions", icon: <Wallet size={13} /> },
   { key: "concentrated", label: "Concentrated", icon: <Crosshair size={13} /> },
   { key: "standard", label: "Standard", icon: <Layers size={13} /> },
 ];
+const MAIN_TABS = LIQUIDITY_NAV_TABS;
 
 // Secondary filter chips. Pair/asset chips FILTER the list; the two "Top …"
 // chips are quick SORT shortcuts.
@@ -116,15 +122,32 @@ const SORT_OPTIONS: { key: SortKey; label: string }[] = [
 
 export function LiquiditySection({
   onClose,
-  initialTab = "all",
+  initialTab = "swap",
+  tab: controlledTab,
+  onTabChange,
+  chromeless = false,
 }: {
   onClose: () => void;
   /** Tab to open on mount — the Swap top-nav tab opens straight to "swap";
    *  the bottom-bar Liquidity P&L drawer opens to "positions". */
-  initialTab?: "all" | "positions" | "swap";
+  initialTab?: LiquidityTab;
+  /** Controlled tab — when provided, the parent's top nav owns the tab state
+   *  (the liquidity sub-tabs live in the shared Sigma Terminal header). */
+  tab?: LiquidityTab;
+  onTabChange?: (t: LiquidityTab) => void;
+  /** Hide the in-section branding header + primary tab bar (the Sigma Terminal
+   *  top nav provides them); render only the pool controls + content. */
+  chromeless?: boolean;
 }) {
-  // Main category tab (All / My Positions / Concentrated / Standard).
-  const [tab, setTab] = useState<MainTab>(initialTab);
+  // Main category tab (Swap / My Positions / Concentrated / Standard).
+  const [internalTab, setInternalTab] = useState<MainTab>(
+    controlledTab ?? initialTab
+  );
+  const tab = controlledTab ?? internalTab;
+  const setTab = (t: MainTab) => {
+    if (onTabChange) onTabChange(t);
+    else setInternalTab(t);
+  };
   // Secondary filter chip — one active at a time (null = none).
   const [chip, setChip] = useState<ChipKey | null>(null);
   const [query, setQuery] = useState("");
@@ -191,7 +214,10 @@ export function LiquiditySection({
           (same container padding, cube scale, gap + wordmark tracking),
           so the blue cube + "LIQUIDITY POOLS" sits in the exact spot the
           SIGMA TΣRMINAL logo occupies on the board. Stat cards + back
-          button on the right. ───────────────────────────────────── */}
+          button on the right.
+          In `chromeless` mode the shared Sigma Terminal top nav provides the
+          branding + tabs, so this whole block is skipped. ──────────── */}
+      {!chromeless && (
       <div className="-mx-4 shrink-0 bg-ink-900 px-4 pt-2 pb-2">
         <div className="flex items-center">
           {/* Branding — flush left, identical layout to SIGMA TERMINAL. */}
@@ -231,26 +257,36 @@ export function LiquiditySection({
           </div>
         </div>
       </div>
+      )}
 
-      {/* ── ONE clean tab bar + search (same eyeline) + filter menu.
-          The extra pair/sort filters live inside the FilterMenu so the bar
-          stays uncluttered. ─────────────────────────────────────── */}
-      <div className="flex shrink-0 items-center gap-5 px-1 pb-6 pt-5">
-        <div
-          role="tablist"
-          aria-label="Liquidity categories"
-          className="inline-flex flex-wrap gap-1 rounded-xl border border-ink-700 bg-ink-800 p-1"
-        >
-          {MAIN_TABS.map((t) => (
-            <ModeTab
-              key={t.key}
-              label={t.label}
-              icon={t.icon}
-              active={tab === t.key}
-              onClick={() => setTab(t.key)}
-            />
-          ))}
-        </div>
+      {/* ── Controls row: liquidity tabs (only when NOT chromeless — the
+          shared Sigma Terminal top nav owns them otherwise) + pool search /
+          filter menu. The whole row is skipped on the Swap tab in chromeless
+          mode so the swap panel sits flush under the top nav. ─────────── */}
+      {(!chromeless || !showSwap) && (
+      <div
+        className={cn(
+          "flex shrink-0 items-center gap-5 px-1",
+          chromeless ? "pb-4 pt-3" : "pb-6 pt-5"
+        )}
+      >
+        {!chromeless && (
+          <div
+            role="tablist"
+            aria-label="Liquidity categories"
+            className="inline-flex flex-wrap gap-1 rounded-xl border border-ink-700 bg-ink-800 p-1"
+          >
+            {MAIN_TABS.map((t) => (
+              <ModeTab
+                key={t.key}
+                label={t.label}
+                icon={t.icon}
+                active={tab === t.key}
+                onClick={() => setTab(t.key)}
+              />
+            ))}
+          </div>
+        )}
         {/* Search + filters are pool-list controls — hidden on the Swap tab. */}
         {!showSwap && (
           <>
@@ -285,6 +321,7 @@ export function LiquiditySection({
           </>
         )}
       </div>
+      )}
 
       {/* ── Personal summary (My Positions only) ────────────────── */}
       {showPositions && positions.length > 0 && (
@@ -309,7 +346,7 @@ export function LiquiditySection({
             maxApr={maxApr}
             onAdd={(pool) => setAction({ mode: "add", pool })}
             onRemove={(pool) => setAction({ mode: "remove", pool })}
-            onExplore={() => setTab("all")}
+            onExplore={() => setTab("standard")}
           />
         ) : (
           <PoolsTable
