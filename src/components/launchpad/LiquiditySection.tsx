@@ -288,19 +288,19 @@ export function LiquiditySection({
            control cluster. They stack vertically when the row is tight
            (< ~1200px) and sit side-by-side when there's room. */
         <div className="flex shrink-0 justify-end px-1 pb-4 pt-2">
-          {/* Fixed-width bubbles (220px each, 12px gap = 452px combined) so the
+          {/* Fixed-width bubbles (280px each, 12px gap = 572px combined) so the
               Filter + Search cluster on the nav row above can match this width
-              exactly. */}
+              exactly — wide enough that the full-number values never break out. */}
           <div className="flex flex-col gap-2 min-[1200px]:flex-row min-[1200px]:gap-3">
             <BigStat
               label="TVL"
               value={fmtUsd(summary.tvlUsd)}
-              className="w-[220px]"
+              className="w-[280px]"
             />
             <BigStat
               label={`${range.label} Volume`}
               value={fmtUsd(summary.volume24hUsd * range.mult)}
-              className="w-[220px]"
+              className="w-[280px]"
             />
           </div>
         </div>
@@ -432,7 +432,7 @@ function BigStat({
         <TrendingUp size={12} className="text-sky-300" />
         {label}
       </div>
-      <div className="text-[26px] font-black leading-none tabular-nums text-white">
+      <div className="whitespace-nowrap text-[26px] font-black leading-none tabular-nums text-white">
         {value}
       </div>
     </div>
