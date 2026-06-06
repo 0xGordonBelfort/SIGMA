@@ -99,7 +99,7 @@ const MAIN_TABS = LIQUIDITY_NAV_TABS;
 
 // Secondary filter chips. Pair/asset chips FILTER the list; the two "Top …"
 // chips are quick SORT shortcuts.
-type ChipKey = "sol" | "usdc" | "lst" | "stable" | "apr" | "volume";
+export type ChipKey = "sol" | "usdc" | "lst" | "stable" | "apr" | "volume";
 const FILTER_CHIPS: { key: ChipKey; label: string }[] = [
   { key: "sol", label: "SOL pairs" },
   { key: "usdc", label: "USDC pairs" },
@@ -110,9 +110,9 @@ const FILTER_CHIPS: { key: ChipKey; label: string }[] = [
 ];
 
 // Filter-menu controls.
-type TimeRange = "24h" | "7d" | "30d";
-type SortKey = "volume" | "liquidity" | "apr";
-type SortDir = "desc" | "asc";
+export type TimeRange = "24h" | "7d" | "30d";
+export type SortKey = "volume" | "liquidity" | "apr";
+export type SortDir = "desc" | "asc";
 const TIME_RANGES: { key: TimeRange; label: string; mult: number }[] = [
   { key: "24h", label: "24H", mult: 1 },
   { key: "7d", label: "7D", mult: 7 },
@@ -132,6 +132,7 @@ export function LiquiditySection({
   tab: controlledTab,
   onTabChange,
   chromeless = false,
+  controls,
 }: {
   onClose: () => void;
   /** Tab to open on mount — the Swap top-nav tab opens straight to "swap";
@@ -142,8 +143,18 @@ export function LiquiditySection({
   tab?: LiquidityTab;
   onTabChange?: (t: LiquidityTab) => void;
   /** Hide the in-section branding header + primary tab bar (the Sigma Terminal
-   *  top nav provides them); render only the pool controls + content. */
+   *  top nav provides them); render only the stats + content. */
   chromeless?: boolean;
+  /** Controlled search / filter / sort state — when provided (chromeless), the
+   *  search + Filter button live in the shared top nav (parent-owned) and this
+   *  section just consumes the values to filter the pool list. */
+  controls?: {
+    query: string;
+    chip: ChipKey | null;
+    timeRange: TimeRange;
+    sortKey: SortKey;
+    sortDir: SortDir;
+  };
 }) {
   // Main category tab (Swap / My Positions / Concentrated / Standard).
   const [internalTab, setInternalTab] = useState<MainTab>(
@@ -154,14 +165,19 @@ export function LiquiditySection({
     if (onTabChange) onTabChange(t);
     else setInternalTab(t);
   };
-  // Secondary filter chip — one active at a time (null = none).
-  const [chip, setChip] = useState<ChipKey | null>(null);
-  const [query, setQuery] = useState("");
-  // Filter-menu controls.
-  const [timeRange, setTimeRange] = useState<TimeRange>("24h");
+  // Search / filter / sort — controlled by the parent in chromeless mode,
+  // otherwise owned here (the legacy in-section header still renders them).
+  const [internalChip, setInternalChip] = useState<ChipKey | null>(null);
+  const [internalQuery, setInternalQuery] = useState("");
+  const [internalTimeRange, setInternalTimeRange] = useState<TimeRange>("24h");
   const [showFarms, setShowFarms] = useState(false);
-  const [sortKey, setSortKey] = useState<SortKey>("volume");
-  const [sortDir, setSortDir] = useState<SortDir>("desc");
+  const [internalSortKey, setInternalSortKey] = useState<SortKey>("volume");
+  const [internalSortDir, setInternalSortDir] = useState<SortDir>("desc");
+  const query = controls?.query ?? internalQuery;
+  const chip = controls?.chip ?? internalChip;
+  const timeRange = controls?.timeRange ?? internalTimeRange;
+  const sortKey = controls?.sortKey ?? internalSortKey;
+  const sortDir = controls?.sortDir ?? internalSortDir;
   const [action, setAction] = useState<{
     mode: "add" | "remove";
     pool: SigmaPool;
@@ -265,20 +281,24 @@ export function LiquiditySection({
       </div>
       )}
 
-      {/* ── Controls row — top eyeline. Left: liquidity tabs (legacy header
-          only; the shared Sigma Terminal top nav owns them in chromeless
-          mode) + search. Right: the TVL / 24h Volume bubbles, pushed to the
-          edge and stacked VERTICALLY when the row runs out of horizontal room
-          (< ~1200px), side-by-side otherwise. The search bar stays visible on
-          every tab — including Swap. `items-start` keeps it pinned at the top
-          even when the stat bubbles stack tall beside it. ──────────────── */}
-      <div
-        className={cn(
-          "flex shrink-0 items-start gap-3 px-1",
-          chromeless ? "pb-4 pt-3" : "pb-6 pt-5"
-        )}
-      >
-        {!chromeless && (
+      {chromeless ? (
+        /* Chromeless: the Filter + Search live in the shared top nav (parent-
+           owned, far right of the nav row). Here we only render the TVL / 24h
+           Volume bubbles, pinned to the right DIRECTLY BELOW that nav-row
+           control cluster. They stack vertically when the row is tight
+           (< ~1200px) and sit side-by-side when there's room. */
+        <div className="flex shrink-0 justify-end px-1 pb-4 pt-2">
+          <div className="flex flex-col gap-2 min-[1200px]:flex-row min-[1200px]:gap-3">
+            <BigStat label="TVL" value={fmtUsd(summary.tvlUsd)} />
+            <BigStat
+              label={`${range.label} Volume`}
+              value={fmtUsd(summary.volume24hUsd * range.mult)}
+            />
+          </div>
+        </div>
+      ) : (
+        /* Legacy in-section header: tabs + search + filter on one eyeline. */
+        <div className="flex shrink-0 items-center gap-5 px-1 pb-6 pt-5">
           <div
             role="tablist"
             aria-label="Liquidity categories"
@@ -294,59 +314,41 @@ export function LiquiditySection({
               />
             ))}
           </div>
-        )}
-        {/* Search — always visible in chromeless mode (Swap included); a
-            pool-list control in the legacy header (hidden on Swap there). */}
-        {(chromeless || !showSwap) && (
-          <div
-            className={cn(
-              "flex h-10 items-center gap-2 rounded-lg border border-ink-700 bg-ink-800 px-3 transition-colors focus-within:border-sky-400/55",
-              chromeless ? "min-w-[180px] max-w-[440px] flex-1" : "w-[300px] shrink-0"
-            )}
-          >
-            <Search size={14} className="shrink-0 text-ink-500" />
-            <input
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={showSwap ? "Search tokens…" : "Search pools…"}
-              aria-label={showSwap ? "Search tokens" : "Search pools"}
-              className="min-w-0 flex-1 bg-transparent text-[13px] text-white placeholder:text-ink-500 focus:outline-none"
-            />
-          </div>
-        )}
-        {/* Filters are pool-list controls — hidden on the Swap tab. */}
-        {!showSwap && (
-          <FilterMenu
-            chip={chip}
-            onChip={(k) => setChip((cur) => (cur === k ? null : k))}
-            timeRange={timeRange}
-            onTimeRange={setTimeRange}
-            showFarms={showFarms}
-            onToggleFarms={() => setShowFarms((v) => !v)}
-            sortKey={sortKey}
-            sortDir={sortDir}
-            onSort={(k) => {
-              if (k === sortKey) setSortDir((d) => (d === "desc" ? "asc" : "desc"));
-              else {
-                setSortKey(k);
-                setSortDir("desc");
-              }
-            }}
-          />
-        )}
-        {/* TVL + 24h Volume bubbles — right edge; stack vertically when the
-            row is tight, horizontal when there's room. */}
-        {chromeless && (
-          <div className="ml-auto flex shrink-0 flex-col gap-2 min-[1200px]:flex-row min-[1200px]:gap-3">
-            <BigStat label="TVL" value={fmtUsd(summary.tvlUsd)} />
-            <BigStat
-              label={`${range.label} Volume`}
-              value={fmtUsd(summary.volume24hUsd * range.mult)}
-            />
-          </div>
-        )}
-      </div>
+          {!showSwap && (
+            <>
+              <div className="flex h-10 w-[300px] shrink-0 items-center gap-2 rounded-lg border border-ink-700 bg-ink-800 px-3 transition-colors focus-within:border-sky-400/55">
+                <Search size={14} className="shrink-0 text-ink-500" />
+                <input
+                  type="search"
+                  value={query}
+                  onChange={(e) => setInternalQuery(e.target.value)}
+                  placeholder="Search pools…"
+                  aria-label="Search pools"
+                  className="min-w-0 flex-1 bg-transparent text-[13px] text-white placeholder:text-ink-500 focus:outline-none"
+                />
+              </div>
+              <FilterMenu
+                chip={chip}
+                onChip={(k) => setInternalChip((cur) => (cur === k ? null : k))}
+                timeRange={timeRange}
+                onTimeRange={setInternalTimeRange}
+                showFarms={showFarms}
+                onToggleFarms={() => setShowFarms((v) => !v)}
+                sortKey={sortKey}
+                sortDir={sortDir}
+                onSort={(k) => {
+                  if (k === sortKey)
+                    setInternalSortDir((d) => (d === "desc" ? "asc" : "desc"));
+                  else {
+                    setInternalSortKey(k);
+                    setInternalSortDir("desc");
+                  }
+                }}
+              />
+            </>
+          )}
+        </div>
+      )}
 
       {/* ── Personal summary (My Positions only) ────────────────── */}
       {showPositions && positions.length > 0 && (
@@ -503,8 +505,10 @@ function FilterChip({
 }
 
 /** Filter menu (the sliders icon) — time range, Show Farms toggle, and
- *  sort-by controls with a per-key Desc/Asc direction. */
-function FilterMenu({
+ *  sort-by controls with a per-key Desc/Asc direction. Exported so the shared
+ *  Sigma Terminal top nav can render it on the right of the nav row in Swap
+ *  mode (the section itself stays chromeless). */
+export function FilterMenu({
   chip,
   onChip,
   timeRange,

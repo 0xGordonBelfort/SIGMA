@@ -64,7 +64,12 @@ import { TerminalBottomBar, type TerminalViewer } from "./TerminalBottomBar";
 import {
   LiquiditySection,
   LIQUIDITY_NAV_TABS,
+  FilterMenu,
   type LiquidityTab,
+  type ChipKey,
+  type TimeRange,
+  type SortKey,
+  type SortDir,
 } from "./LiquiditySection";
 import {
   TrendingCueRail,
@@ -215,6 +220,15 @@ export function LaunchpadPageLayout({
     },
     []
   );
+  // Pool search / filter / sort — lifted here so the Filter button + Search bar
+  // can live on the shared top-nav row (far right) while LiquiditySection stays
+  // chromeless and just consumes these values to filter the pool list.
+  const [poolQuery, setPoolQuery] = useState("");
+  const [poolChip, setPoolChip] = useState<ChipKey | null>(null);
+  const [poolTimeRange, setPoolTimeRange] = useState<TimeRange>("24h");
+  const [poolShowFarms, setPoolShowFarms] = useState(false);
+  const [poolSortKey, setPoolSortKey] = useState<SortKey>("volume");
+  const [poolSortDir, setPoolSortDir] = useState<SortDir>("desc");
 
   // Flip the whole shell (nav, bottom bar, Create button, accents) blue
   // while the Liquidity view is open; revert to green when it closes.
@@ -424,6 +438,46 @@ export function LaunchpadPageLayout({
       )
     : qCards;
 
+  // Pool Filter + Search, rendered on the far right of the shared top-nav row
+  // in Swap mode. Built here (state lives here) and handed to TerminalHeader as
+  // a node — Filter first, then Search. Filter is hidden on the Swap tab (no
+  // pool list to filter there); Search stays visible on every tab.
+  const liquidityControls = (
+    <>
+      {liquidityTab !== "swap" && (
+        <FilterMenu
+          chip={poolChip}
+          onChip={(k) => setPoolChip((cur) => (cur === k ? null : k))}
+          timeRange={poolTimeRange}
+          onTimeRange={setPoolTimeRange}
+          showFarms={poolShowFarms}
+          onToggleFarms={() => setPoolShowFarms((v) => !v)}
+          sortKey={poolSortKey}
+          sortDir={poolSortDir}
+          onSort={(k) => {
+            if (k === poolSortKey)
+              setPoolSortDir((d) => (d === "desc" ? "asc" : "desc"));
+            else {
+              setPoolSortKey(k);
+              setPoolSortDir("desc");
+            }
+          }}
+        />
+      )}
+      <div className="flex h-9 w-[240px] items-center gap-2 rounded-lg bg-ink-800 border border-ink-700 px-3 transition-colors focus-within:border-sky-400/55">
+        <Search size={13} className="shrink-0 text-ink-500" />
+        <input
+          type="search"
+          value={poolQuery}
+          onChange={(e) => setPoolQuery(e.target.value)}
+          placeholder={liquidityTab === "swap" ? "Search tokens..." : "Search pools..."}
+          aria-label="Search"
+          className="min-w-0 flex-1 bg-transparent text-[12px] text-white placeholder:text-ink-500 focus:outline-none"
+        />
+      </div>
+    </>
+  );
+
   const header = (
     <TerminalHeader
       activeTab={activeTab}
@@ -439,6 +493,7 @@ export function LaunchpadPageLayout({
       liquidityTab={liquidityTab}
       onLiquidityTabChange={setLiquidityTab}
       onExitLiquidity={() => setLiquidityOpen(false)}
+      liquidityControls={liquidityControls}
     />
   );
 
@@ -465,6 +520,13 @@ export function LaunchpadPageLayout({
               tab={liquidityTab}
               onTabChange={setLiquidityTab}
               onClose={() => setLiquidityOpen(false)}
+              controls={{
+                query: poolQuery,
+                chip: poolChip,
+                timeRange: poolTimeRange,
+                sortKey: poolSortKey,
+                sortDir: poolSortDir,
+              }}
             />
           </div>
         </div>
@@ -614,6 +676,7 @@ function TerminalHeader({
   liquidityTab,
   onLiquidityTabChange,
   onExitLiquidity,
+  liquidityControls,
 }: {
   activeTab: LaunchpadTab;
   onTabChange: (next: LaunchpadTab) => void;
@@ -635,6 +698,9 @@ function TerminalHeader({
   onLiquidityTabChange: (t: LiquidityTab) => void;
   /** Leave Swap mode and return to the board (the DEX tab). */
   onExitLiquidity: () => void;
+  /** Filter + Search controls, rendered on the far right of the nav row in
+   *  Swap mode (parent owns the state). */
+  liquidityControls?: React.ReactNode;
 }) {
   return (
     <div
@@ -785,6 +851,16 @@ function TerminalHeader({
             </>
           )}
         </div>
+
+        {/* Swap mode: Filter + Search pushed to the far right of the nav row,
+            on the same eyeline as the tabs (translate-y matches the tab pill
+            row). The TVL / Volume bubbles render just below this, in the
+            section body. */}
+        {liquidityMode && (
+          <div className="ml-auto flex shrink-0 items-center gap-2 translate-y-[12px]">
+            {liquidityControls}
+          </div>
+        )}
 
         {/* Search — sits just to the right of the tabs (small ml-3 gap)
             on the same eyeline. Its LEFT edge stays pinned next to the
