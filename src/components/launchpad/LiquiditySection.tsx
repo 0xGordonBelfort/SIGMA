@@ -56,6 +56,7 @@ import {
 import { useLiquidityWatchlist } from "./liquidityWatchlist";
 import { SwapPanel } from "./SwapPanel";
 import { SwapChartPanel } from "./SwapChartPanel";
+import { PoolChartModal } from "./PoolChartModal";
 
 /* ── Formatters ──────────────────────────────────────────────────── */
 
@@ -200,6 +201,9 @@ export function LiquiditySection({
     });
     setTab("swap");
   };
+
+  // Pool chart modal (Volume / Liquidity) opened by the per-row chart icon.
+  const [chartPool, setChartPool] = useState<SigmaPool | null>(null);
 
   const showPositions = tab === "positions";
   const showSwap = tab === "swap";
@@ -420,6 +424,7 @@ export function LiquiditySection({
             volMult={range.mult}
             onAdd={(pool) => setAction({ mode: "add", pool })}
             onTrade={handleTradePool}
+            onChart={setChartPool}
           />
         )}
       </div>
@@ -431,6 +436,8 @@ export function LiquiditySection({
           onClose={() => setAction(null)}
         />
       )}
+
+      <PoolChartModal pool={chartPool} onClose={() => setChartPool(null)} />
     </div>
   );
 }
@@ -993,6 +1000,7 @@ function PoolsTable({
   volMult,
   onAdd,
   onTrade,
+  onChart,
 }: {
   pools: SigmaPool[];
   maxApr: number;
@@ -1003,6 +1011,8 @@ function PoolsTable({
   onAdd: (pool: SigmaPool) => void;
   /** Jump to the Swap tab pre-filled with this pool's pair. */
   onTrade: (pool: SigmaPool) => void;
+  /** Open the Volume / Liquidity chart modal for this pool. */
+  onChart: (pool: SigmaPool) => void;
 }) {
   return (
     <div className="space-y-1.5">
@@ -1040,7 +1050,11 @@ function PoolsTable({
               <AprCell apr={p.apr} maxApr={maxApr} />
               <div className="flex items-center justify-end gap-1.5">
                 <StarToggle poolId={p.id} />
-                <IconTile icon={<Activity size={13} />} label="Chart" />
+                <IconTile
+                  icon={<Activity size={13} />}
+                  label="Chart"
+                  onClick={() => onChart(p)}
+                />
                 <IconTile
                   icon={<ArrowLeftRight size={13} />}
                   label="Swap"
