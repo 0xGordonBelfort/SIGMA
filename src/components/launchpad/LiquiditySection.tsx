@@ -1205,8 +1205,10 @@ function GridStat({ label, value }: { label: string; value: string }) {
   );
 }
 
-/** A single pool rendered as a cue card (grid view) — same dark surface +
- *  hover-lift aesthetic as the Q-cards elsewhere. */
+/** A single pool rendered as a Q-card (grid view) — mirrors the launchpad
+ *  CreatorTokenCard layout: the pool graphic is the hero up top, with all the
+ *  info (name, badges, metrics) below it and the actions pinned to the bottom.
+ *  Same dark surface + hover-lift aesthetic + sigma-green accents. */
 function PoolCueCard({
   pool,
   maxApr,
@@ -1227,46 +1229,84 @@ function PoolCueCard({
   onRepost: (pool: SigmaPool, mode: "repost" | "quote") => void;
 }) {
   return (
-    <div className="rounded-2xl border border-white/[0.06] bg-ink-800 p-3.5 transition-all duration-200 ease-out hover:-translate-y-1 hover:border-white/15 hover:bg-ink-700/70 hover:shadow-[0_22px_44px_-18px_rgba(0,0,0,0.72),0_0_0_1px_rgba(74,222,128,0.10)]">
-      {/* Header: avatars + name + badges, star on the right */}
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <PairAvatars pool={pool} size={9} />
-          <div className="min-w-0">
-            <div className="truncate text-[14px] font-extrabold text-white">
-              {pool.ticker}-{pool.quote}
-            </div>
-            <div className="mt-1 flex flex-wrap items-center gap-1">
-              <PoolFeeBadge pool={pool} />
-              <QuoteSymbol quote={pool.quote} />
-              <PoolTypeBadge pool={pool} />
-            </div>
-          </div>
+    <div className="group/card flex h-full flex-col gap-2.5 rounded-2xl border border-white/[0.06] bg-ink-800 p-2.5 transition-all duration-200 ease-out hover:-translate-y-1.5 hover:border-white/15 hover:bg-ink-700/70 hover:shadow-[0_22px_44px_-18px_rgba(0,0,0,0.72),0_0_0_1px_rgba(74,222,128,0.10)]">
+      {/* ── Graphic (hero, top) ── */}
+      <div className="relative w-full shrink-0 overflow-hidden rounded-xl bg-ink-950 ring-1 ring-inset ring-white/5 aspect-square">
+        {pool.imageUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={pool.imageUrl}
+            alt=""
+            aria-hidden
+            className="absolute inset-0 h-full w-full object-cover transition-transform duration-300 group-hover/card:scale-[1.04]"
+          />
+        ) : (
+          <span
+            className="absolute inset-0 flex items-center justify-center leading-none"
+            style={{ fontSize: 64 }}
+            aria-hidden
+          >
+            {pool.emoji}
+          </span>
+        )}
+        {/* hover wash */}
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/35 to-transparent opacity-0 transition-opacity duration-300 group-hover/card:opacity-100"
+        />
+        {/* fee-tier pill (top-left) */}
+        <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-1 rounded-md bg-black/55 px-1.5 py-0.5 text-[10px] font-bold text-[#86efac] backdrop-blur-sm">
+          <Droplets size={10} strokeWidth={2.5} />
+          {formatFeeTier(pool.feeBps)}
+        </span>
+        {/* star (top-right) */}
+        <div className="absolute right-1.5 top-1.5">
+          <StarToggle poolId={pool.id} />
         </div>
-        <StarToggle poolId={pool.id} />
+        {/* quote-token chip (bottom-right) — conveys the pair */}
+        <span className="absolute bottom-1.5 right-1.5 inline-flex items-center gap-1 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-bold text-white backdrop-blur-sm">
+          {pool.quote === "USDC" ? (
+            <DollarSign size={10} strokeWidth={2.75} />
+          ) : (
+            <span aria-hidden className="text-[11px] font-black">
+              ◎
+            </span>
+          )}
+          {pool.quote}
+        </span>
       </div>
 
-      {/* Stats: TVL · Volume · Fees · APR */}
-      <div className="mt-3 grid grid-cols-2 gap-2">
-        <GridStat label="TVL" value={fmtUsd(pool.tvlUsd)} />
-        <GridStat
-          label={`${rangeLabel} Volume`}
-          value={fmtUsd(pool.volume24hUsd * volMult)}
-        />
-        <GridStat
-          label={`${rangeLabel} Fees`}
-          value={fmtUsd(pool.fees24hUsd * volMult)}
-        />
-        <div className="rounded-xl border border-white/[0.05] bg-ink-900/60 px-2.5 py-1.5">
-          <div className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
-            APR
+      {/* ── Info (below graphic) ── */}
+      <div className="flex min-h-0 flex-1 flex-col gap-1.5">
+        <div className="flex items-center gap-1.5">
+          <h3 className="min-w-0 flex-1 truncate text-[14px] font-extrabold leading-tight text-white">
+            {pool.ticker}-{pool.quote}
+          </h3>
+          <PoolTypeBadge pool={pool} />
+        </div>
+
+        {/* metrics: TVL · Volume · Fees · APR */}
+        <div className="grid grid-cols-2 gap-1.5">
+          <GridStat label="TVL" value={fmtUsd(pool.tvlUsd)} />
+          <GridStat
+            label={`${rangeLabel} Vol`}
+            value={fmtUsd(pool.volume24hUsd * volMult)}
+          />
+          <GridStat
+            label={`${rangeLabel} Fees`}
+            value={fmtUsd(pool.fees24hUsd * volMult)}
+          />
+          <div className="rounded-xl border border-white/[0.05] bg-ink-900/60 px-2.5 py-1.5">
+            <div className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
+              APR
+            </div>
+            <AprCell apr={pool.apr} maxApr={maxApr} />
           </div>
-          <AprCell apr={pool.apr} maxApr={maxApr} />
         </div>
       </div>
 
-      {/* Actions */}
-      <div className="mt-3 flex items-center gap-1.5">
+      {/* ── Actions (bottom) ── */}
+      <div className="flex items-center gap-1.5">
         <RepostMenu onRepost={(mode) => onRepost(pool, mode)} />
         <IconTile
           icon={<Activity size={13} />}
@@ -1316,7 +1356,7 @@ function PoolsGrid({
     );
   }
   return (
-    <div className="grid grid-cols-1 gap-3 pb-2 sm:grid-cols-2 xl:grid-cols-3">
+    <div className="grid grid-cols-2 gap-3 pb-2 md:grid-cols-3 xl:grid-cols-4">
       {pools.map((p) => (
         <PoolCueCard
           key={p.id}
