@@ -518,6 +518,7 @@ export function FilterMenu({
   sortKey,
   sortDir,
   onSort,
+  disabled = false,
 }: {
   chip: ChipKey | null;
   onChip: (k: ChipKey) => void;
@@ -528,6 +529,9 @@ export function FilterMenu({
   sortKey: SortKey;
   sortDir: SortDir;
   onSort: (k: SortKey) => void;
+  /** Greyed-out, non-interactive (e.g. on the Swap tab where there's no pool
+   *  list to filter). */
+  disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -551,27 +555,30 @@ export function FilterMenu({
     <div ref={ref} className="relative">
       <button
         type="button"
-        onClick={() => setOpen((o) => !o)}
+        onClick={() => !disabled && setOpen((o) => !o)}
+        disabled={disabled}
         aria-haspopup="menu"
-        aria-expanded={open}
+        aria-expanded={open && !disabled}
         aria-label="Filters"
-        title="Filters"
+        title={disabled ? "Filters (not available on Swap)" : "Filters"}
         className={cn(
           "inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border transition-colors",
-          open
-            ? "border-sky-400/55 bg-sky-500/15 text-sky-300"
-            : "border-ink-700 bg-ink-800 text-ink-300 hover:border-sky-400/45 hover:text-white"
+          disabled
+            ? "cursor-not-allowed border-ink-800 bg-ink-800/60 text-ink-600"
+            : open
+              ? "border-sky-400/55 bg-sky-500/15 text-sky-300"
+              : "border-ink-700 bg-ink-800 text-ink-300 hover:border-sky-400/45 hover:text-white"
         )}
       >
         <SlidersHorizontal size={16} />
-        {chip && (
+        {chip && !disabled && (
           <span
             aria-hidden
             className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-sky-400 ring-2 ring-ink-800"
           />
         )}
       </button>
-      {open && (
+      {open && !disabled && (
         <div
           role="menu"
           className="absolute right-0 top-full z-30 mt-2 w-64 rounded-xl border border-ink-700 bg-ink-800 p-3 shadow-[0_20px_50px_-16px_rgba(0,0,0,0.85)]"

@@ -444,35 +444,38 @@ export function LaunchpadPageLayout({
   // pool list to filter there); Search stays visible on every tab.
   const liquidityControls = (
     <>
-      {liquidityTab !== "swap" && (
-        <FilterMenu
-          chip={poolChip}
-          onChip={(k) => setPoolChip((cur) => (cur === k ? null : k))}
-          timeRange={poolTimeRange}
-          onTimeRange={setPoolTimeRange}
-          showFarms={poolShowFarms}
-          onToggleFarms={() => setPoolShowFarms((v) => !v)}
-          sortKey={poolSortKey}
-          sortDir={poolSortDir}
-          onSort={(k) => {
-            if (k === poolSortKey)
-              setPoolSortDir((d) => (d === "desc" ? "asc" : "desc"));
-            else {
-              setPoolSortKey(k);
-              setPoolSortDir("desc");
-            }
-          }}
-        />
-      )}
-      <div className="flex h-9 w-[240px] items-center gap-2 rounded-lg bg-ink-800 border border-ink-700 px-3 transition-colors focus-within:border-sky-400/55">
-        <Search size={13} className="shrink-0 text-ink-500" />
+      <FilterMenu
+        chip={poolChip}
+        onChip={(k) => setPoolChip((cur) => (cur === k ? null : k))}
+        timeRange={poolTimeRange}
+        onTimeRange={setPoolTimeRange}
+        showFarms={poolShowFarms}
+        onToggleFarms={() => setPoolShowFarms((v) => !v)}
+        sortKey={poolSortKey}
+        sortDir={poolSortDir}
+        onSort={(k) => {
+          if (k === poolSortKey)
+            setPoolSortDir((d) => (d === "desc" ? "asc" : "desc"));
+          else {
+            setPoolSortKey(k);
+            setPoolSortDir("desc");
+          }
+        }}
+        // No pool list to filter on the pure Swap tab — show it greyed out.
+        disabled={liquidityTab === "swap"}
+      />
+      {/* Search flexes to fill the cluster (≈ both stat bubbles wide minus the
+          Filter button), stretching to the LEFT since the cluster is pinned
+          right by ml-auto. */}
+      <div className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-lg bg-ink-800 border border-ink-700 px-3 transition-colors focus-within:border-sky-400/55">
+        <Search size={14} className="shrink-0 text-ink-500" />
         <input
           type="search"
           value={poolQuery}
           onChange={(e) => setPoolQuery(e.target.value)}
           placeholder={liquidityTab === "swap" ? "Search tokens..." : "Search pools..."}
           aria-label="Search"
-          className="min-w-0 flex-1 bg-transparent text-[12px] text-white placeholder:text-ink-500 focus:outline-none"
+          className="min-w-0 flex-1 bg-transparent text-[13px] text-white placeholder:text-ink-500 focus:outline-none"
         />
       </div>
     </>
@@ -857,7 +860,7 @@ function TerminalHeader({
             row). The TVL / Volume bubbles render just below this, in the
             section body. */}
         {liquidityMode && (
-          <div className="ml-auto flex shrink-0 items-center gap-2 translate-y-[12px]">
+          <div className="ml-auto flex w-[360px] shrink-0 items-center gap-2 translate-y-[12px]">
             {liquidityControls}
           </div>
         )}
