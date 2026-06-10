@@ -34,7 +34,6 @@ import { useRouter, useSearchParams } from "next/navigation";
 import {
   Check,
   ChevronDown,
-  Droplets,
   Flame,
   Gauge,
   Layers,
@@ -570,7 +569,6 @@ export function LaunchpadPageLayout({
       isPredictionsTab={isPredictionsTab}
       topRailCategory={topRailCategory}
       onTopRailCategoryChange={setTopRailCategory}
-      onOpenLiquidity={() => openLiquidity("all")}
       onOpenSwap={() => openLiquidity("swap")}
       liquidityMode={liquidityOpen}
       liquidityTab={liquidityTab}
@@ -639,6 +637,7 @@ export function LaunchpadPageLayout({
             <DexScreener
               searchQuery={searchQuery}
               onOpen={openToken}
+              onOpenLiquidity={() => openLiquidity("all")}
               onAddLiquidity={(mint) => {
                 // Same deep-link the token-view Add Liquidity uses: opens the
                 // liquidity view + auto-pops the Add modal for this token's pool.
@@ -783,7 +782,6 @@ function TerminalHeader({
   isPredictionsTab,
   topRailCategory,
   onTopRailCategoryChange,
-  onOpenLiquidity,
   onOpenSwap,
   liquidityMode,
   liquidityTab,
@@ -800,8 +798,6 @@ function TerminalHeader({
    *  these renders only on the board tabs (where Trending Now shows). */
   topRailCategory: TrendingCategory;
   onTopRailCategoryChange: (c: TrendingCategory) => void;
-  /** Opens the full-width Liquidity section (DEX tab water-droplet). */
-  onOpenLiquidity: () => void;
   /** Opens the Liquidity section defaulted to the Swap interface. */
   onOpenSwap: () => void;
   /** Liquidity (Swap) mode: the header turns blue and swaps its main tabs for
@@ -1035,9 +1031,8 @@ function TerminalHeader({
             />
             {activeTab === "dex" && <TerminalFilterDropdown />}
             <TerminalPortfolioDropdown />
-            {activeTab === "dex" && (
-              <TerminalLiquidityButton onClick={onOpenLiquidity} />
-            )}
+            {/* The top-right liquidity button was removed — Swap is now the
+                entry point, and the DEX second-nav has its own water-drop. */}
           </>
         )}
       </div>
@@ -1537,23 +1532,6 @@ function TerminalPortfolioDropdown() {
         <PortfolioPanel className="absolute right-0 top-[calc(100%+6px)]" />
       )}
     </div>
-  );
-}
-
-/* ── Liquidity button (DEX only) ─────────────────────────────────
- * Water-droplet button to the right of Portfolio. Clicking it opens the
- * full-width Liquidity section (Explore Pools / My Positions). */
-function TerminalLiquidityButton({ onClick }: { onClick: () => void }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-label="Liquidity"
-      title="Liquidity pools"
-      className="ml-1.5 translate-y-[12px] shrink-0 inline-flex items-center justify-center px-3 h-[42px] rounded-lg border border-green-400/40 bg-green-500/10 text-green-200 transition-all duration-200 ease-out hover:-translate-y-px hover:border-green-400/60 hover:bg-green-500/15 hover:text-white"
-    >
-      <Droplets size={16} className="text-green-300" />
-    </button>
   );
 }
 

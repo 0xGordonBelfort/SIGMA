@@ -24,6 +24,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlarmClock,
+  BadgeCheck,
   Bot,
   ChevronDown,
   CircleDollarSign,
@@ -33,12 +34,14 @@ import {
   HandCoins,
   Heart,
   List,
+  Lock,
   Quote,
   Repeat2,
   Send,
   Sparkles,
   Star,
   TrendingUp,
+  Users,
   Zap,
   type LucideIcon,
 } from "lucide-react";
@@ -82,7 +85,7 @@ const VOL_FACTOR: Record<VolWindow, number> = {
    LiqIcon | Liquidity | Social. LiqIcon + Social are FIXED px widths so the
    teardrop and every action icon sit on identical vertical lines. ── */
 const DEX_GRID =
-  "grid grid-cols-[minmax(196px,1.3fr)_66px_minmax(88px,0.6fr)_minmax(92px,0.7fr)_64px_56px_56px_56px_60px_minmax(92px,0.7fr)_48px_minmax(92px,0.7fr)_252px] items-center gap-2";
+  "grid grid-cols-[minmax(196px,1.3fr)_90px_minmax(88px,0.6fr)_minmax(92px,0.7fr)_64px_56px_56px_56px_60px_minmax(92px,0.7fr)_88px_minmax(92px,0.7fr)_252px] items-center gap-2";
 // The far-right action cluster — a fixed sub-grid so heart/diamond/buy/menu
 // line up column-for-column on every row. Right-aligned within the 252px cell.
 const ACTION_GRID =
@@ -196,99 +199,359 @@ function RankStar({
   );
 }
 
+/* ── tiny deterministic number (for fake follower / member counts) ── */
+function seedNum(seed: string, min: number, max: number): number {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i++) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  const u = (h >>> 0) / 0xffffffff;
+  return Math.floor(min + u * (max - min));
+}
+
+/** Deterministic ~20-point price series biased toward the 24h change. */
+function sparkSeries(seed: string, change: number): number[] {
+  const n = 22;
+  const out: number[] = [];
+  let v = 100;
+  const driftPerStep = change / n;
+  for (let i = 0; i < n; i++) {
+    const noise = (seedNum(`${seed}:s${i}`, 0, 1000) / 1000 - 0.5) * 6;
+    v = v + driftPerStep + noise;
+    out.push(v);
+  }
+  return out;
+}
+
+/** Green sparkline matching the Quick Trade cue-card style (rgb(74,222,128)
+ *  stroke + soft glow, optional area gradient). */
+function Sparkline({
+  series,
+  w,
+  h,
+  gid,
+  withFill = false,
+}: {
+  series: number[];
+  w: number;
+  h: number;
+  gid: string;
+  withFill?: boolean;
+}) {
+  const min = Math.min(...series);
+  const max = Math.max(...series);
+  const range = Math.max(0.0001, max - min);
+  const stepX = w / (series.length - 1);
+  const coords = series.map(
+    (p, i) => [i * stepX, h - ((p - min) / range) * h] as const
+  );
+  const line = coords
+    .map(([x, y], i) =>
+      i === 0 ? `M ${x.toFixed(1)} ${y.toFixed(1)}` : `L ${x.toFixed(1)} ${y.toFixed(1)}`
+    )
+    .join(" ");
+  const area = `${line} L ${w} ${h} L 0 ${h} Z`;
+  return (
+    <svg
+      viewBox={`0 0 ${w} ${h}`}
+      preserveAspectRatio="none"
+      width={w}
+      height={h}
+      className="block"
+      aria-hidden
+    >
+      {withFill && (
+        <defs>
+          <linearGradient id={gid} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="rgb(74,222,128)" stopOpacity="0.42" />
+            <stop offset="100%" stopColor="rgb(74,222,128)" stopOpacity="0" />
+          </linearGradient>
+        </defs>
+      )}
+      {withFill && <path d={area} fill={`url(#${gid})`} />}
+      <path
+        d={line}
+        fill="none"
+        stroke="rgb(74,222,128)"
+        strokeWidth={withFill ? 1.6 : 1.4}
+        strokeLinejoin="round"
+        strokeLinecap="round"
+        style={
+          withFill
+            ? { filter: "drop-shadow(0 0 4px rgba(74,222,128,0.6))" }
+            : undefined
+        }
+      />
+    </svg>
+  );
+}
+
+/* ── hover popover (adapted from TerminalTokenRow.Popover): opens downward
+   by default, flips upward on the lower rows when there's no room below.
+   Revealed by any of the DEX tag groups it's nested under. ── */
+function DexPopover({
+  className,
+  children,
+}: {
+  className?: string;
+  children: React.ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [flip, setFlip] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    const trigger = el?.parentElement;
+    if (!el || !trigger) return;
+    const evaluate = () => {
+      const r = trigger.getBoundingClientRect();
+      const h = el.offsetHeight || 0;
+      const spaceBelow = window.innerHeight - r.bottom;
+      const spaceAbove = r.top;
+      setFlip(spaceBelow < h + 16 && spaceAbove > spaceBelow);
+    };
+    trigger.addEventListener("mouseenter", evaluate);
+    return () => trigger.removeEventListener("mouseenter", evaluate);
+  }, []);
+  return (
+    <div
+      ref={ref}
+      onClick={(e) => e.stopPropagation()}
+      style={
+        flip
+          ? { top: "auto", bottom: "calc(100% + 8px)", transformOrigin: "bottom" }
+          : undefined
+      }
+      className={cn(
+        "pointer-events-none absolute z-50 origin-top scale-95 opacity-0 transition-all duration-150 ease-out",
+        // Fully opaque, strong surface so nothing from the rows behind shows
+        // through. (The hovered row is also lifted in z so the popover paints
+        // above the neighbouring rows.)
+        "overflow-hidden rounded-xl border border-ink-600 bg-ink-900 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.9)]",
+        "group-hover/grad:pointer-events-auto group-hover/grad:scale-100 group-hover/grad:opacity-100",
+        "group-hover/contract:pointer-events-auto group-hover/contract:scale-100 group-hover/contract:opacity-100",
+        "group-hover/pair:pointer-events-auto group-hover/pair:scale-100 group-hover/pair:opacity-100",
+        "group-hover/chart:pointer-events-auto group-hover/chart:scale-100 group-hover/chart:opacity-100",
+        "group-hover/teardrop:pointer-events-auto group-hover/teardrop:scale-100 group-hover/teardrop:opacity-100",
+        "group-hover/xsocial:pointer-events-auto group-hover/xsocial:scale-100 group-hover/xsocial:opacity-100",
+        "group-hover/tg:pointer-events-auto group-hover/tg:scale-100 group-hover/tg:opacity-100",
+        "group-hover/web:pointer-events-auto group-hover/web:scale-100 group-hover/web:opacity-100",
+        className
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
+/** Simple title + subtitle tooltip body. */
+function TipText({
+  title,
+  sub,
+  width = "w-48",
+}: {
+  title: string;
+  sub?: string;
+  width?: string;
+}) {
+  return (
+    <div className={cn("px-2.5 py-2 text-left", width)}>
+      <div className="text-[11.5px] font-extrabold text-white">{title}</div>
+      {sub && (
+        <div className="mt-0.5 text-[10.5px] leading-snug text-ink-400">{sub}</div>
+      )}
+    </div>
+  );
+}
+
+/** Fake X (Twitter) profile preview. */
+function XPreview({ launch }: { launch: FakeSigmaLaunch }) {
+  const handle = launch.creator || launch.ticker.toLowerCase();
+  const followers = seedNum(launch.mint + "xf", 1_800, 540_000);
+  const following = seedNum(launch.mint + "xg", 40, 1_400);
+  return (
+    <div className="w-60 p-3 text-left">
+      <div className="flex items-center gap-2.5">
+        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-ink-800 text-[20px] leading-none ring-1 ring-inset ring-white/10">
+          {launch.emoji}
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1">
+            <span className="truncate text-[13px] font-extrabold text-white">
+              {launch.name}
+            </span>
+            <BadgeCheck size={13} className="shrink-0 text-sky-400" />
+          </div>
+          <div className="truncate text-[11px] text-ink-400">@{handle}</div>
+        </div>
+        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-white px-2 py-0.5 text-[10px] font-extrabold text-black">
+          <XGlyph size={9} />
+          Follow
+        </span>
+      </div>
+      <p className="mt-2 line-clamp-2 text-[11px] leading-snug text-ink-300">
+        {launch.tagline}
+      </p>
+      <div className="mt-2 flex items-center gap-3 text-[11px]">
+        <span>
+          <b className="text-white">{fmtCompact(following)}</b>{" "}
+          <span className="text-ink-500">Following</span>
+        </span>
+        <span>
+          <b className="text-white">{fmtCompact(followers)}</b>{" "}
+          <span className="text-ink-500">Followers</span>
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/** Fake Telegram group preview. */
+function TgPreview({ launch }: { launch: FakeSigmaLaunch }) {
+  const members = seedNum(launch.mint + "tg", 800, 96_000);
+  const online = Math.max(8, Math.floor(members * 0.03));
+  return (
+    <div className="w-56 p-3 text-left">
+      <div className="flex items-center gap-2.5">
+        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-sky-500/20 text-[20px] leading-none ring-1 ring-inset ring-sky-400/30">
+          {launch.emoji}
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-[13px] font-extrabold text-white">
+            {launch.name}
+          </div>
+          <div className="inline-flex items-center gap-1 text-[11px] font-bold text-sky-300">
+            <Send size={10} />
+            Telegram group
+          </div>
+        </div>
+      </div>
+      <div className="mt-2 flex items-center gap-3 text-[11px]">
+        <span className="inline-flex items-center gap-1 text-ink-300">
+          <Users size={11} className="text-ink-400" />
+          <b className="text-white">{fmtCompact(members)}</b> members
+        </span>
+        <span className="inline-flex items-center gap-1 text-green-400">
+          <span className="h-1.5 w-1.5 rounded-full bg-green-400" />
+          {fmtCompact(online)} online
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/** Fake website preview (browser-chrome card). */
+function WebPreview({ launch }: { launch: FakeSigmaLaunch }) {
+  const domain = `${launch.ticker.toLowerCase()}.fun`;
+  return (
+    <div className="w-60 text-left">
+      <div className="flex items-center gap-1.5 border-b border-ink-700 bg-ink-800/80 px-2.5 py-1.5">
+        <span className="flex gap-1">
+          <span className="h-2 w-2 rounded-full bg-rose-400/70" />
+          <span className="h-2 w-2 rounded-full bg-amber-400/70" />
+          <span className="h-2 w-2 rounded-full bg-green-400/70" />
+        </span>
+        <span className="ml-1 inline-flex flex-1 items-center gap-1 truncate rounded-md bg-ink-900 px-2 py-0.5 text-[10px] text-ink-300">
+          <Lock size={9} className="shrink-0 text-green-400" />
+          {domain}
+        </span>
+      </div>
+      <div className="flex items-center gap-2.5 p-3">
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-ink-800 text-[18px] leading-none ring-1 ring-inset ring-white/10">
+          {launch.emoji}
+        </span>
+        <div className="min-w-0">
+          <div className="truncate text-[12px] font-extrabold text-white">
+            {launch.name} — Official Site
+          </div>
+          <p className="mt-0.5 line-clamp-2 text-[10.5px] leading-snug text-ink-400">
+            {launch.tagline}
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /* ── 3×2 icon grid (reuses the Create Token modal icon vocabulary) ──
    top: graduation status · contract perk · pair type
-   bottom: X · Telegram · Website                                       */
+   bottom: X · Telegram · Website — each with a rich hover preview         */
 const CONTRACT_META: Record<
   NonNullable<DexRow["features"]["contract"]>,
-  { icon: LucideIcon; title: string; cls: string }
+  { icon: LucideIcon; title: string; desc: string; cls: string }
 > = {
   goldenHour: {
     icon: AlarmClock,
     title: "Golden Hour",
+    desc: "One hour each day with creator rewards set to zero.",
     cls: "bg-yellow-400/15 text-yellow-300 ring-yellow-400/40",
   },
   cashback: {
     icon: HandCoins,
     title: "Cash back",
+    desc: "The creator fee is routed back to traders.",
     cls: "bg-green-500/15 text-green-300 ring-green-400/40",
   },
   agent: {
     icon: Bot,
     title: "Tokenized agent",
+    desc: "Automated on-chain buybacks and burns.",
     cls: "bg-green-500/15 text-green-300 ring-green-400/40",
   },
 };
 
-function GridBadge({
-  children,
-  title,
-  className,
-}: {
-  children: React.ReactNode;
-  title: string;
-  className: string;
-}) {
-  return (
-    <span
-      title={title}
-      className={cn(
-        "inline-flex h-[18px] w-[18px] items-center justify-center rounded-[5px] ring-1 ring-inset",
-        className
-      )}
-    >
-      {children}
-    </span>
-  );
-}
-
-function GridLink({
-  children,
-  title,
-}: {
-  children: React.ReactNode;
-  title: string;
-}) {
-  return (
-    <button
-      type="button"
-      title={title}
-      aria-label={title}
-      onClick={(e) => e.stopPropagation()}
-      className="inline-flex h-[18px] w-[18px] items-center justify-center rounded-[5px] bg-white/[0.03] text-ink-400 ring-1 ring-inset ring-white/10 transition hover:bg-white/10 hover:text-white hover:ring-white/25"
-    >
-      {children}
-    </button>
-  );
-}
+const GRID_BADGE =
+  "inline-flex h-[18px] w-[18px] items-center justify-center rounded-[5px] ring-1 ring-inset";
+const GRID_LINK =
+  "group relative inline-flex h-[18px] w-[18px] items-center justify-center rounded-[5px] bg-white/[0.03] text-ink-400 ring-1 ring-inset ring-white/10 transition hover:bg-white/10 hover:text-white hover:ring-white/25";
 
 function RowIconGrid({ row }: { row: DexRow }) {
+  const { launch } = row;
   const graduated = row.bucket === "graduated";
   const { contract, pairUsdc } = row.features;
   const c = contract ? CONTRACT_META[contract] : null;
   const ContractIcon = c?.icon;
+  const up = row.change24h >= 0;
+  const series = sparkSeries(launch.mint, row.change24h);
   return (
     <div
-      className="grid grid-cols-3 grid-rows-2 justify-items-center gap-1"
+      className="grid grid-cols-4 grid-rows-2 justify-items-center gap-1"
       onClick={(e) => e.stopPropagation()}
     >
       {/* ── top row ── */}
       {/* graduation status (bright when graduated, dim otherwise) */}
-      <GridBadge
-        title={graduated ? "Graduated" : "Not graduated yet"}
-        className={
-          graduated
-            ? "bg-yellow-400/20 text-amber-300 ring-yellow-400/40"
-            : "bg-white/[0.05] text-ink-300 ring-white/15"
-        }
-      >
-        <GraduationCap size={11} />
-      </GridBadge>
+      <span className="group/grad relative inline-flex">
+        <span
+          className={cn(
+            GRID_BADGE,
+            graduated
+              ? "bg-yellow-400/20 text-amber-300 ring-yellow-400/40"
+              : "bg-white/[0.05] text-ink-300 ring-white/15"
+          )}
+        >
+          <GraduationCap size={11} />
+        </span>
+        <DexPopover className="left-0 top-[calc(100%+6px)]">
+          <TipText
+            title={graduated ? "Graduated" : "Not graduated yet"}
+            sub={
+              graduated
+                ? "Bonded and trading on the open market."
+                : "Still filling its bonding curve."
+            }
+          />
+        </DexPopover>
+      </span>
       {/* smart-contract perk (light-gray placeholder square when none) */}
       {c && ContractIcon ? (
-        <GridBadge title={c.title} className={c.cls}>
-          <ContractIcon size={11} />
-        </GridBadge>
+        <span className="group/contract relative inline-flex">
+          <span className={cn(GRID_BADGE, c.cls)}>
+            <ContractIcon size={11} />
+          </span>
+          <DexPopover className="left-0 top-[calc(100%+6px)]">
+            <TipText title={c.title} sub={c.desc} width="w-52" />
+          </DexPopover>
+        </span>
       ) : (
         <span
           className="h-[18px] w-[18px] rounded-[5px] bg-white/[0.05] ring-1 ring-inset ring-white/10"
@@ -296,31 +559,123 @@ function RowIconGrid({ row }: { row: DexRow }) {
         />
       )}
       {/* pair type — USDC ($) or SOL (◎) */}
-      <GridBadge
-        title={pairUsdc ? "Pairs with USDC" : "Pairs with SOL"}
-        className={
-          pairUsdc
-            ? "bg-blue-500/15 text-blue-300 ring-blue-400/40"
-            : "bg-violet-500/15 text-violet-200 ring-violet-400/30"
-        }
-      >
-        {pairUsdc ? (
-          <CircleDollarSign size={11} />
-        ) : (
-          <span className="text-[10px] font-extrabold leading-none">◎</span>
-        )}
-      </GridBadge>
+      <span className="group/pair relative inline-flex">
+        <span
+          className={cn(
+            GRID_BADGE,
+            pairUsdc
+              ? "bg-blue-500/15 text-blue-300 ring-blue-400/40"
+              : "bg-violet-500/15 text-violet-200 ring-violet-400/30"
+          )}
+        >
+          {pairUsdc ? (
+            <CircleDollarSign size={11} />
+          ) : (
+            <span className="text-[10px] font-extrabold leading-none">◎</span>
+          )}
+        </span>
+        <DexPopover className="right-0 top-[calc(100%+6px)]">
+          <TipText
+            title={pairUsdc ? "Pairs with USDC" : "Pairs with SOL"}
+            sub={
+              pairUsdc
+                ? "Liquidity is quoted in USDC."
+                : "Liquidity is quoted in SOL (◎)."
+            }
+          />
+        </DexPopover>
+      </span>
+      {/* mini price chart — green sparkline icon + a hover popover with the
+          token's chart and 24h % change (same style as the cue cards). */}
+      <span className="group/chart relative inline-flex">
+        <span className="inline-flex h-[18px] w-[18px] items-center justify-center overflow-hidden rounded-[5px] bg-green-500/15 ring-1 ring-inset ring-green-400/40">
+          <Sparkline series={series} w={12} h={8} gid={`mini-${launch.mint}`} />
+        </span>
+        <span
+          aria-hidden
+          className="pointer-events-none absolute right-0 top-full z-40 h-3 w-56 group-hover/chart:pointer-events-auto"
+        />
+        <DexPopover className="right-0 top-[calc(100%+8px)] w-56">
+          <div className="p-3">
+            <div className="flex items-center justify-between">
+              <div className="text-[11px] font-extrabold text-white">
+                ${launch.ticker}{" "}
+                <span className="font-bold text-ink-400">· 24h</span>
+              </div>
+              <span
+                className={cn(
+                  "text-[12px] font-extrabold tabular-nums",
+                  up ? "text-green-400" : "text-rose-400"
+                )}
+              >
+                {up ? "+" : ""}
+                {row.change24h.toFixed(1)}%
+              </span>
+            </div>
+            <div className="mt-2 h-14 w-full">
+              <Sparkline
+                series={series}
+                w={200}
+                h={56}
+                gid={`pop-${launch.mint}`}
+                withFill
+              />
+            </div>
+          </div>
+        </DexPopover>
+      </span>
 
-      {/* ── bottom row: social / external links ── */}
-      <GridLink title="X (Twitter)">
+      {/* ── bottom row: social / external links with rich previews ── */}
+      <button
+        type="button"
+        onClick={(e) => e.stopPropagation()}
+        aria-label={`${launch.ticker} on X`}
+        className={cn(GRID_LINK, "group/xsocial")}
+      >
         <XGlyph size={9} />
-      </GridLink>
-      <GridLink title="Telegram">
+        <span
+          aria-hidden
+          className="pointer-events-none absolute left-0 top-full z-40 h-3 w-60 group-hover/xsocial:pointer-events-auto"
+        />
+        <DexPopover className="left-0 top-[calc(100%+8px)]">
+          <XPreview launch={launch} />
+        </DexPopover>
+      </button>
+      <button
+        type="button"
+        onClick={(e) => e.stopPropagation()}
+        aria-label={`${launch.ticker} on Telegram`}
+        className={cn(GRID_LINK, "group/tg")}
+      >
         <Send size={10} />
-      </GridLink>
-      <GridLink title="Website">
+        <span
+          aria-hidden
+          className="pointer-events-none absolute left-1/2 top-full z-40 h-3 w-56 -translate-x-1/2 group-hover/tg:pointer-events-auto"
+        />
+        <DexPopover className="left-1/2 top-[calc(100%+8px)] -translate-x-1/2">
+          <TgPreview launch={launch} />
+        </DexPopover>
+      </button>
+      <button
+        type="button"
+        onClick={(e) => e.stopPropagation()}
+        aria-label={`${launch.ticker} website`}
+        className={cn(GRID_LINK, "group/web")}
+      >
         <Globe size={10} />
-      </GridLink>
+        <span
+          aria-hidden
+          className="pointer-events-none absolute right-0 top-full z-40 h-3 w-60 group-hover/web:pointer-events-auto"
+        />
+        <DexPopover className="right-0 top-[calc(100%+8px)]">
+          <WebPreview launch={launch} />
+        </DexPopover>
+      </button>
+      {/* blank placeholder — keeps the grid a consistent rectangle. */}
+      <span
+        className="h-[18px] w-[18px] rounded-[5px] bg-white/[0.05] ring-1 ring-inset ring-white/10"
+        aria-hidden
+      />
     </div>
   );
 }
@@ -599,9 +954,17 @@ function TokenAvatar({ row }: { row: DexRow }) {
     <span className="flex h-[46px] w-[46px] shrink-0 items-center justify-center overflow-hidden rounded-lg bg-ink-900 text-[26px] leading-none ring-1 ring-inset ring-white/10">
       {src ? (
         // eslint-disable-next-line @next/next/no-img-element
-        <img src={src} alt="" aria-hidden className="h-full w-full object-cover" />
+        <img
+          src={src}
+          alt=""
+          aria-hidden
+          className="h-full w-full object-cover transition-transform duration-300 ease-out group-hover/row:scale-[1.12]"
+        />
       ) : (
-        <span aria-hidden className="leading-none">
+        <span
+          aria-hidden
+          className="leading-none transition-transform duration-300 ease-out group-hover/row:scale-[1.12]"
+        >
           {row.launch.emoji}
         </span>
       )}
@@ -681,7 +1044,7 @@ function DexRowItem({
       role="button"
       tabIndex={0}
       onClick={() => h.onOpen(terminalEntryFromLaunch(launch, row.bucket))}
-      className="group/row cursor-pointer rounded-xl border border-white/[0.06] bg-ink-800 px-3 py-2 transition-all duration-200 ease-out hover:-translate-y-0.5 hover:border-white/15 hover:bg-ink-700/70 hover:shadow-[0_14px_30px_-16px_rgba(0,0,0,0.75),0_0_0_1px_rgba(74,222,128,0.10)]"
+      className="group/row relative cursor-pointer rounded-xl border border-white/[0.06] bg-ink-800 px-3 py-1.5 transition-all duration-200 ease-out hover:z-30 hover:-translate-y-0.5 hover:border-white/15 hover:bg-ink-700/70 hover:shadow-[0_16px_34px_-16px_rgba(0,0,0,0.8),0_0_0_1px_rgba(74,222,128,0.12)]"
     >
       <div className={DEX_GRID}>
         {/* Token — rank Star (first) + square avatar + ticker / name */}
@@ -745,18 +1108,57 @@ function DexRowItem({
             forms a clean vertical line; reserved blank slot on external rows. */}
         {isSigma ? (
           <div className="flex justify-center">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                h.onAddLiquidity?.(launch.mint);
-              }}
-              aria-label="Add Liquidity"
-              title="Add Liquidity"
-              className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-sky-500/15 text-sky-300 ring-1 ring-inset ring-sky-400/40 transition hover:bg-sky-500/25 hover:text-sky-200 active:scale-95"
-            >
-              <Droplet size={13} fill="currentColor" strokeWidth={1.5} />
-            </button>
+            <span className="group/teardrop relative inline-flex">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  h.onAddLiquidity?.(launch.mint);
+                }}
+                aria-label="Add Liquidity"
+                className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-sky-500/15 text-sky-300 ring-1 ring-inset ring-sky-400/40 transition hover:bg-sky-500/25 hover:text-sky-200 hover:ring-sky-400/70 active:scale-95"
+              >
+                <Droplet size={13} fill="currentColor" strokeWidth={1.5} />
+              </button>
+              {/* hover bridge — lets the cursor cross the gap to the popover so
+                  it stays open while hovering the icon OR the card itself. */}
+              <span
+                aria-hidden
+                className="pointer-events-none absolute left-1/2 top-full z-40 h-3 w-56 -translate-x-1/2 group-hover/teardrop:pointer-events-auto"
+              />
+              <DexPopover className="left-1/2 top-[calc(100%+8px)] w-56 -translate-x-1/2">
+                <div className="p-3.5">
+                  <div className="flex items-center gap-2">
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sky-500/15 text-sky-300 ring-1 ring-inset ring-sky-400/30">
+                      <Droplet size={15} fill="currentColor" strokeWidth={1.5} />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-[12px] font-extrabold leading-none text-white">
+                        Add Liquidity
+                      </div>
+                      <div className="mt-0.5 text-[10px] leading-none text-ink-400">
+                        ${launch.ticker} pool
+                      </div>
+                    </div>
+                  </div>
+                  <p className="mt-2.5 text-[10.5px] leading-snug text-ink-300">
+                    Provide liquidity to the ${launch.ticker} pool and earn a
+                    share of every trade.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      h.onAddLiquidity?.(launch.mint);
+                    }}
+                    className="relative z-10 mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-sky-500 px-3.5 py-2 text-[12px] font-extrabold text-black shadow-[0_4px_14px_-4px_rgba(56,189,248,0.7)] transition-all duration-150 hover:bg-sky-400 active:scale-[0.98]"
+                  >
+                    <Droplet size={13} fill="currentColor" strokeWidth={1.5} />
+                    Add Liquidity
+                  </button>
+                </div>
+              </DexPopover>
+            </span>
           </div>
         ) : (
           <span aria-hidden />
@@ -861,10 +1263,13 @@ function DexRowItem({
 export function DexScreener({
   onOpen,
   onAddLiquidity,
+  onOpenLiquidity,
   searchQuery = "",
 }: {
   onOpen: (entry: TerminalEntry) => void;
   onAddLiquidity?: (mint: string) => void;
+  /** Opens the Liquidity Pools view (the second-nav water-drop quick link). */
+  onOpenLiquidity?: () => void;
   /** Live query from the context-aware top search bar — filters this table. */
   searchQuery?: string;
 }) {
@@ -924,10 +1329,12 @@ export function DexScreener({
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col pt-14">
+    <div className="flex min-h-0 flex-1 flex-col pt-16">
       {/* Second nav row — ONE continuous bar: sub-tab navigation on the left,
-          Instant Buy controls on the far right. The pt-14 gives a clear gap
-          from the Top Communities rail. The tab pill is left-offset so its
+          Instant Buy controls on the far right. The pt-16 gives a comfortable
+          gap from the Top Communities rail — in the band between the 56px that
+          read too tight and the 80px that read too big. The tab pill is
+          left-offset so its
           first tab ("All Pairs") lines up directly under the top-nav "DEX"
           tab — the top-nav tab pill starts ~221px in (logo width + ml-3),
           and both bars share the same content-left edge. */}
@@ -951,6 +1358,18 @@ export function DexScreener({
             );
           })}
         </div>
+
+        {/* Liquidity Pools quick-link — the blue water drop sits next to the
+            Watchlist tab so users can jump to pools straight from the DEX. */}
+        <button
+          type="button"
+          onClick={() => onOpenLiquidity?.()}
+          aria-label="Liquidity pools"
+          title="Liquidity pools"
+          className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-ink-700 bg-ink-800 text-sky-300 transition hover:-translate-y-0.5 hover:border-sky-400/50 hover:bg-sky-500/15 hover:text-sky-200 active:scale-[0.96]"
+        >
+          <Droplet size={17} fill="currentColor" strokeWidth={1.5} />
+        </button>
 
         {/* RIGHT: Instant Buy controls — lightning toggle + an expanding
             buy-amount selector, pushed to the same right edge as the top nav. */}
@@ -991,7 +1410,7 @@ export function DexScreener({
 
       {/* Full-width screener table — sticky header, vertical scroll. */}
       <div className="min-h-0 flex-1 overflow-y-auto overflow-x-auto">
-        <div className="min-w-[1340px]">
+        <div className="min-w-[1400px]">
           {/* Sticky header — Price / Age / Volume carry dropdowns. */}
           <div
             className={cn(
