@@ -36,6 +36,7 @@
 
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { listLiveKitParticipants } from "@/lib/livekit";
 
 export const dynamic = "force-dynamic";
 
@@ -56,6 +57,7 @@ const EMPTY = (mint: string) => ({
   count: 0,
   featuredCount: 0,
   othersCount: 0,
+  totalListeners: 0,
   byRole: { trade: 0, overlay: 0, pinned: 0 } as Record<RoleKey, number>,
   creatorLive: false,
   creatorStreamId: null as string | null,
@@ -101,6 +103,8 @@ export async function GET(
           id: string;
           title: string;
           startedAt: Date | null;
+          roomName: string;
+          mode: string;
           creatorId: string;
           creator: {
             id: string;
@@ -127,6 +131,8 @@ export async function GET(
               id: true,
               title: true,
               startedAt: true,
+              roomName: true,
+              mode: true,
               creatorId: true,
               creator: {
                 select: {
@@ -170,11 +176,26 @@ export async function GET(
     const count = tradeN + overlayN + pinnedN;
     const featuredCount = tradeN + overlayN;
 
-    const rooms = rows.map((r) => ({
+    // Live listener/viewer counts per room — pulled from LiveKit in parallel.
+    // `listLiveKitParticipants` is resilient (returns [] when LiveKit is
+    // unreachable/unconfigured), so this degrades to 0 instead of failing.
+    const liveCounts = await Promise.all(
+      rows.map((r) =>
+        listLiveKitParticipants(r.stream.roomName)
+          .then((p) => p.length)
+          .catch(() => 0)
+      )
+    );
+
+    const rooms = rows.map((r, i) => ({
       streamId: r.stream.id,
       title: r.stream.title,
       role: r.role.toLowerCase() as RoleKey,
       startedAt: r.stream.startedAt,
+      // "audio" | "video" — drives the bubble's mic/camera icon + label.
+      media: r.stream.mode === "VIDEO" ? "video" : "audio",
+      // Live headcount in the room right now.
+      listeners: liveCounts[i],
       host: {
         id: r.stream.creator?.id ?? r.stream.creatorId,
         username: r.stream.creator?.username ?? null,
@@ -182,6 +203,8 @@ export async function GET(
         avatarUrl: r.stream.creator?.avatarUrl ?? null,
       },
     }));
+    // Total live listeners across the featured rooms (the badge number).
+    const totalListeners = liveCounts.reduce((a, b) => a + b, 0);
 
     // creatorLive comes from the targeted query — correct regardless of how
     // many other rooms outrank the creator's in the display slice.
@@ -198,6 +221,7 @@ export async function GET(
       count,
       featuredCount,
       othersCount,
+      totalListeners,
       byRole,
       creatorLive,
       creatorStreamId,

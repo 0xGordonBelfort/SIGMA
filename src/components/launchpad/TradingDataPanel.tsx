@@ -14,6 +14,12 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { pravatarFor } from "@/components/prediction-markets/MarketChatNewsPanel";
+import {
+  TRADE_DIAMONDS_PER_USD,
+  SELL_DIAMONDS_PER_USD,
+  formatPoints,
+} from "@/lib/points";
+import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { HoldersList } from "./HoldersList";
 import { CalloutsList } from "./CalloutsList";
 import { RepostEntryMenu } from "./RepostEntryMenu";
@@ -181,19 +187,34 @@ const TRADER_NAMES = [
   "earlybird",
 ];
 
-export function RecentTradesBody({ launch }: { launch: FakeSigmaLaunch }) {
+export function RecentTradesBody({
+  launch,
+  variant = "flat",
+}: {
+  launch: FakeSigmaLaunch;
+  /** "flat" = bordered rows (the live-room default used in the modal +
+   *  data dropdown). "cards" = each row wrapped in the same rounded
+   *  bubble/card chrome CalloutsList uses — for the token-view Trades tab. */
+  variant?: "flat" | "cards";
+}) {
   const trades = useMemo(() => seededRecentTrades(launch.mint, 30), [launch.mint]);
   const { openQuote, repost, composer } = useTokenQuote();
   const { pin } = usePinnedItems();
   const { shareViaDM, dmModal } = useShareDM();
+  const cards = variant === "cards";
   return (
-    <div className="h-full overflow-y-auto">
+    <div className={cn("h-full overflow-y-auto", cards && "px-3 py-3")}>
       {trades.map((t) => {
         const buy = t.side === "buy";
         return (
           <div
             key={t.id}
-            className="flex items-center gap-2.5 px-3 py-2 border-b border-ink-800/60 hover:bg-white/[0.03] transition-colors"
+            className={cn(
+              "flex items-center gap-2.5 transition-colors",
+              cards
+                ? "mb-2 rounded-xl border border-ink-800/70 bg-white/[0.02] px-3.5 py-3 last:mb-0 hover:border-ink-700 hover:bg-white/[0.05]"
+                : "border-b border-ink-800/60 px-3 py-2 hover:bg-white/[0.03]"
+            )}
           >
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
@@ -201,20 +222,16 @@ export function RecentTradesBody({ launch }: { launch: FakeSigmaLaunch }) {
               alt=""
               aria-hidden
               className="shrink-0 rounded-md object-cover bg-ink-900"
-              style={{ width: 36, height: 36 }}
+              style={{ width: 30, height: 30 }}
             />
-            {/* Identity + trade details. Line 1: @handle + age.
-                Line 2: Buy/Sell · amount (SOL) · value (USD). */}
+            {/* Identity + trade details. Line 1: @handle. Line 2 (one line):
+                Buy/Sell · amount SOL · (USD) · age — the age trails the value
+                and is tinted green for buys / red for sells. */}
             <div className="min-w-0 flex-1 flex flex-col leading-tight">
-              <div className="flex items-baseline justify-between gap-2">
-                <span className="text-[13px] font-extrabold text-white truncate">
-                  @{t.username}
-                </span>
-                <span className="text-[10px] text-ink-500 tabular-nums shrink-0">
-                  {formatTradeAge(t.ageSec)}
-                </span>
-              </div>
-              <div className="mt-0.5 flex items-baseline gap-1.5 text-[12px] tabular-nums">
+              <span className="truncate text-[13px] font-extrabold text-white">
+                @{t.username}
+              </span>
+              <div className="mt-0.5 flex items-baseline gap-1.5 whitespace-nowrap text-[12px] tabular-nums">
                 <span
                   className={cn(
                     "font-extrabold uppercase",
@@ -223,15 +240,40 @@ export function RecentTradesBody({ launch }: { launch: FakeSigmaLaunch }) {
                 >
                   {buy ? "Buy" : "Sell"}
                 </span>
-                <span className="text-white font-bold">
-                  ◎{t.sol.toFixed(2)}
+                <span className="font-bold text-white">
+                  {t.sol.toFixed(2)} SOL
                 </span>
-                <span className="text-ink-600">·</span>
                 <span className="text-ink-400">
-                  ${t.usd.toLocaleString()}
+                  (${t.usd.toLocaleString()})
+                </span>
+                <span
+                  className={cn(
+                    "font-semibold",
+                    buy ? "text-green-400" : "text-rose-400"
+                  )}
+                >
+                  {formatTradeAge(t.ageSec)}
                 </span>
               </div>
             </div>
+            {/* Diamond reward earned on this trade — 4 diamonds per $1 on
+                buys, 1 per $1 on sells (25% of buys). Shown on both sides.
+                Sits just before the repost/actions. */}
+            <span
+              title={
+                buy
+                  ? "Diamonds earned on this buy"
+                  : "Diamonds earned on this sell (25% of buys)"
+              }
+              className="inline-flex shrink-0 items-center gap-1 text-[12px] font-bold tabular-nums text-green-300/90"
+            >
+              <DiamondGlyph size={13} />
+              {formatPoints(
+                Math.floor(
+                  t.usd * (buy ? TRADE_DIAMONDS_PER_USD : SELL_DIAMONDS_PER_USD)
+                )
+              )}
+            </span>
             <RepostEntryMenu
               label={`${buy ? "buy" : "sell"} by @${t.username}`}
               onRepost={() => repost(launch)}
