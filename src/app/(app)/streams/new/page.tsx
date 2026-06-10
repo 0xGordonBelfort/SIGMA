@@ -339,6 +339,15 @@ export default function NewStreamPage() {
         coPilotContext: coPilotEnabled ? coPilotContext.trim() || null : null,
         goLive: mode === "NOW",
         ...(scheduledForIso ? { scheduledFor: scheduledForIso } : {}),
+        // Live Spaces tagging — surface this room under the token's Live
+        // Spaces. The server re-validates CREATOR against the connected wallet.
+        ...(taggedToken
+          ? {
+              spaceType,
+              tagMint: taggedToken.mint,
+              tagTicker: taggedToken.ticker,
+            }
+          : {}),
       }),
     });
     setLoading(false);

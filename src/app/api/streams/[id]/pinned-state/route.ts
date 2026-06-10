@@ -36,6 +36,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { parsePinnedState } from "@/lib/pinned-state";
+import { syncStreamTokens } from "@/lib/stream/streamTokens";
 
 // FakePumpFunToken's serialized shape — kept loose because the
 // client's source of truth is the FAKE_PUMPFUN_TOKENS directory and
@@ -117,72 +118,8 @@ const PutSchema = z
  *  + the client can share the parser below without re-deriving it. */
 export type PinnedStateSnapshot = z.infer<typeof PutSchema>;
 
-/* ── StreamToken index maintenance ─────────────────────────────────────
- *  pinnedState is the source of truth for "which tokens is this room
- *  surfacing". We mirror it into the StreamToken join table so the
- *  launchpad can count LIVE rooms per mint with an indexed query instead
- *  of scanning JSON. Strongest role wins (trade > overlay > pinned).      */
-type StreamTokenRole = "TRADE" | "OVERLAY" | "PINNED";
-const ROLE_RANK: Record<StreamTokenRole, number> = {
-  TRADE: 3,
-  OVERLAY: 2,
-  PINNED: 1,
-};
-
-/** Collapse a full pinnedState snapshot into the set of mints it surfaces,
- *  each tagged with its strongest role. */
-function collectStreamTokenMints(
-  snap: ReturnType<typeof parsePinnedState>
-): Map<string, StreamTokenRole> {
-  const out = new Map<string, StreamTokenRole>();
-  const add = (mint: string | null | undefined, role: StreamTokenRole) => {
-    if (!mint) return;
-    const cur = out.get(mint);
-    if (!cur || ROLE_RANK[role] > ROLE_RANK[cur]) out.set(mint, role);
-  };
-  for (const t of snap.pinnedTickers) add(t?.address, "PINNED");
-  for (const a of snap.pinnedTickerAddresses) add(a, "PINNED");
-  add(snap.overlayTicker?.address, "OVERLAY");
-  add(snap.tradeToken?.address, "TRADE");
-  return out;
-}
-
-/** Reconcile a stream's StreamToken rows to exactly match its current
- *  pinnedState — delete the mints it no longer surfaces, upsert the rest.
- *  Runs inside the same transaction as the pinnedState write so the index
- *  never diverges from the column. `tx` is typed `any` because the
- *  generated Prisma client lacks `streamToken` until `prisma generate`
- *  runs against the new schema (same boundary cast the pinnedState write
- *  already uses for `data: { pinnedState }`). */
-async function syncStreamTokens(
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  tx: any,
-  streamId: string,
-  snap: ReturnType<typeof parsePinnedState>
-) {
-  const desired = collectStreamTokenMints(snap);
-  const existing: Array<{ mint: string }> = await tx.streamToken.findMany({
-    where: { streamId },
-    select: { mint: true },
-  });
-  const toDelete = existing.map((r) => r.mint).filter((m) => !desired.has(m));
-  if (toDelete.length) {
-    await tx.streamToken.deleteMany({
-      where: { streamId, mint: { in: toDelete } },
-    });
-  }
-  // Upsert in a deterministic (mint-sorted) order so two concurrent
-  // transactions touching the same stream acquire row locks in the same
-  // order and can't deadlock.
-  const entries = [...desired.entries()].sort(([a], [b]) => a.localeCompare(b));
-  for (const [mint, role] of entries) {
-    await tx.streamToken.upsert({
-      where: { streamId_mint: { streamId, mint } },
-      create: { streamId, mint, role },
-      update: { role },
-    });
-  }
-}
+// StreamToken index maintenance (collectStreamTokenMints / syncStreamTokens)
+// lives in @/lib/stream/streamTokens so the create-stream POST can reuse it.
 
 export async function PUT(
   req: Request,
