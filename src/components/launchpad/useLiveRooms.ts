@@ -11,6 +11,23 @@
 
 import { useEffect, useState } from "react";
 
+/** A single LIVE room featuring this token, as returned by the endpoint. */
+export interface LiveRoom {
+  streamId: string;
+  title: string;
+  role: "trade" | "overlay" | "pinned";
+  /** Broadcast medium — drives the bubble's mic/camera icon + label. */
+  media: "audio" | "video";
+  /** Live headcount in the room right now (from LiveKit). */
+  listeners: number;
+  host: {
+    id: string;
+    username: string | null;
+    displayName: string | null;
+    avatarUrl: string | null;
+  };
+}
+
 export interface LiveRoomsInfo {
   /** Is the token's creator hosting a LIVE room featuring this token? */
   creatorLive: boolean;
@@ -19,9 +36,12 @@ export interface LiveRoomsInfo {
   /** Other LIVE rooms featuring this token (trade/overlay), excl. the creator's. */
   othersCount: number;
   /** Combined count of LIVE rooms featuring this token as their trade/overlay
-   *  token — the creator's own room + every community room. This is the number
-   *  the "Voice chat" badge shows (`othersCount` + 1 when the creator is live). */
+   *  token — the creator's own room + every community room. */
   featuredCount: number;
+  /** Total live listeners across the featured rooms (the badge number). */
+  totalListeners: number;
+  /** The featured rooms themselves (host + media + listeners), for the drawer. */
+  rooms: LiveRoom[];
   /** All LIVE rooms attached to this token (any role) — for completeness. */
   count: number;
 }
@@ -31,6 +51,8 @@ const EMPTY: LiveRoomsInfo = {
   creatorStreamId: null,
   othersCount: 0,
   featuredCount: 0,
+  totalListeners: 0,
+  rooms: [],
   count: 0,
 };
 
@@ -63,6 +85,8 @@ export function useLiveRooms(
           creatorStreamId: d.creatorStreamId ?? null,
           othersCount: Number(d.othersCount ?? 0),
           featuredCount: Number(d.featuredCount ?? 0),
+          totalListeners: Number(d.totalListeners ?? 0),
+          rooms: Array.isArray(d.rooms) ? (d.rooms as LiveRoom[]) : [],
           count: Number(d.count ?? 0),
         });
       } catch {
