@@ -63,6 +63,7 @@ const LaunchCreateInline = lazy(() =>
 import { CreatorTokenCard } from "./CreatorTokenCard";
 import { SharedLaunchRightRail } from "./SharedLaunchRightRail";
 import { TerminalBoard } from "./TerminalBoard";
+import { DexScreener } from "./DexScreener";
 import { TerminalBottomBar, type TerminalViewer } from "./TerminalBottomBar";
 import {
   LiquiditySection,
@@ -631,18 +632,35 @@ export function LaunchpadPageLayout({
             presaleEntries={presaleEntries}
           />
           <TrendingCommunitiesRail onOpen={openToken} />
-          <div className="min-h-0 flex-1 pt-2">
-            <TerminalBoard
-              tab={activeTab as TerminalTab}
+          {activeTab === "dex" ? (
+            // Redesigned DEX tab: second nav bar + full-width screener table.
+            // The top search bar is context-aware: on the DEX tab its query
+            // filters this table (threaded via searchQuery).
+            <DexScreener
               searchQuery={searchQuery}
               onOpen={openToken}
-              onFastBuy={(entry) => {
-                // Quick buy — stubbed for mock mints (no server buy path).
-                // eslint-disable-next-line no-console
-                console.info("[Sigma Terminal] Fast buy:", entry.launch.ticker);
+              onAddLiquidity={(mint) => {
+                // Same deep-link the token-view Add Liquidity uses: opens the
+                // liquidity view + auto-pops the Add modal for this token's pool.
+                router.push(`/launchpad?tab=${activeTab}&liquidityPool=${mint}`, {
+                  scroll: false,
+                });
               }}
             />
-          </div>
+          ) : (
+            <div className="min-h-0 flex-1 pt-2">
+              <TerminalBoard
+                tab={activeTab as TerminalTab}
+                searchQuery={searchQuery}
+                onOpen={openToken}
+                onFastBuy={(entry) => {
+                  // Quick buy — stubbed for mock mints (no server buy path).
+                  // eslint-disable-next-line no-console
+                  console.info("[Sigma Terminal] Fast buy:", entry.launch.ticker);
+                }}
+              />
+            </div>
+          )}
         </div>
       ) : isPredictionsTab ? (
         // Sigma Predictions — the FULL standalone prediction experience,
@@ -979,7 +997,11 @@ function TerminalHeader({
             type="search"
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Search name, ticker, @creator..."
+            placeholder={
+              activeTab === "dex"
+                ? "Search DEX tokens..."
+                : "Search name, ticker, @creator..."
+            }
             className="flex-1 min-w-0 bg-transparent text-[12px] text-white placeholder:text-ink-500 focus:outline-none"
             aria-label="Search tokens"
           />

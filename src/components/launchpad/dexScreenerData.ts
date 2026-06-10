@@ -1,0 +1,234 @@
+// dexScreenerData — deterministic 50-row dataset for the DEX screener table.
+//
+// Every metric is seeded purely off the ticker hash, so a given ticker always
+// produces the same row (stable across renders). Each row carries a synthesized
+// FakeSigmaLaunch (so it flows through the existing social hooks — repost /
+// quote / DM — and the token-view opener), plus screener metrics + an `isSigma`
+// flag (no such flag exists in the real data, so we invent it ~60/40 here).
+
+import type { FakeSigmaLaunch } from "./fakeLaunches";
+
+export type DexSubTab =
+  | "watchlist"
+  | "newpairs"
+  | "gainers"
+  | "movers"
+  | "allpairs";
+
+export const DEX_SUBTABS: { key: DexSubTab; label: string }[] = [
+  { key: "allpairs", label: "All Pairs" },
+  { key: "newpairs", label: "New Pairs" },
+  { key: "gainers", label: "Top Gainers" },
+  { key: "movers", label: "Top Movers" },
+  { key: "watchlist", label: "Watchlist" },
+];
+
+export interface DexRow {
+  /** Synthesized launch — drives the social hooks + the token-view opener. */
+  launch: FakeSigmaLaunch;
+  isSigma: boolean;
+  bucket: "new" | "mid" | "graduated";
+  priceUsd: number;
+  /** Performance windows (percent), DexScreener-style. */
+  change5m: number;
+  change1h: number;
+  change6h: number;
+  change24h: number;
+  marketCapUsd: number;
+  volumeUsd24h: number;
+  liquidityUsd: number;
+  holders: number;
+  ageHours: number;
+  diamonds: number;
+  hearts: number;
+  /** Reuses the Create Token vocabulary: one headline smart-contract perk
+   *  (mutually exclusive, so the row's icon grid keeps a clean fixed shape)
+   *  plus the pairing currency. */
+  features: {
+    contract: "goldenHour" | "cashback" | "agent" | null;
+    pairUsdc: boolean;
+  };
+}
+
+/** 50 unique tickers. Uniqueness is mandatory — the mint derives from the
+ *  ticker, and duplicate mints would collide. */
+const TICKERS: { ticker: string; name: string; emoji: string }[] = [
+  { ticker: "GOAT", name: "Goatseus Maximus", emoji: "🐐" },
+  { ticker: "WIF", name: "dogwifhat", emoji: "🐶" },
+  { ticker: "BONK", name: "Bonk", emoji: "🔨" },
+  { ticker: "MOODENG", name: "Moo Deng", emoji: "🦛" },
+  { ticker: "FWOG", name: "Fwog", emoji: "🐸" },
+  { ticker: "MICHI", name: "Michi", emoji: "🐱" },
+  { ticker: "PNUT", name: "Peanut the Squirrel", emoji: "🐿️" },
+  { ticker: "POPCAT", name: "Popcat", emoji: "😼" },
+  { ticker: "GIGA", name: "Gigachad", emoji: "💪" },
+  { ticker: "ZEREBRO", name: "Zerebro", emoji: "🧠" },
+  { ticker: "AI16Z", name: "ai16z", emoji: "🤖" },
+  { ticker: "GRIFFAIN", name: "Griffain", emoji: "🦅" },
+  { ticker: "ACT", name: "Act I", emoji: "🎭" },
+  { ticker: "LUCE", name: "Luce", emoji: "🕯️" },
+  { ticker: "CHILLGUY", name: "Just a chill guy", emoji: "🐕" },
+  { ticker: "RETARDIO", name: "Retardio", emoji: "🤪" },
+  { ticker: "SIGMA", name: "Sigma Coin", emoji: "Σ" },
+  { ticker: "PEPE", name: "Pepe on Sol", emoji: "🐸" },
+  { ticker: "MEW", name: "cat in a dogs world", emoji: "🐈" },
+  { ticker: "BODEN", name: "jeo boden", emoji: "🇺🇸" },
+  { ticker: "SLERF", name: "Slerf", emoji: "🦥" },
+  { ticker: "BOME", name: "Book of Meme", emoji: "📖" },
+  { ticker: "WEN", name: "Wen", emoji: "❓" },
+  { ticker: "MYRO", name: "Myro", emoji: "🐕‍🦺" },
+  { ticker: "SAMO", name: "Samoyedcoin", emoji: "🐶" },
+  { ticker: "FOXY", name: "Foxy", emoji: "🦊" },
+  { ticker: "HARAM", name: "Harambe", emoji: "🦍" },
+  { ticker: "DUKO", name: "Duko", emoji: "🐕" },
+  { ticker: "PONKE", name: "Ponke", emoji: "🐵" },
+  { ticker: "BILLY", name: "Billy", emoji: "🐐" },
+  { ticker: "MANEKI", name: "Maneki", emoji: "🐱" },
+  { ticker: "SPX", name: "SPX6900", emoji: "📈" },
+  { ticker: "TREMP", name: "doland tremp", emoji: "🦅" },
+  { ticker: "HABIBI", name: "Habibi", emoji: "🕌" },
+  { ticker: "SC", name: "Shadow Council", emoji: "🌑" },
+  { ticker: "NEIRO", name: "Neiro", emoji: "🐕" },
+  { ticker: "GME", name: "GameStop on Sol", emoji: "🎮" },
+  { ticker: "FARTCOIN", name: "Fartcoin", emoji: "💨" },
+  { ticker: "ZACK", name: "Zack Morris", emoji: "📞" },
+  { ticker: "VINE", name: "Vine", emoji: "📹" },
+  { ticker: "TRUMP", name: "OFFICIAL TRUMP", emoji: "🇺🇸" },
+  { ticker: "MELANIA", name: "Melania Meme", emoji: "💎" },
+  { ticker: "ARC", name: "AI Rig Complex", emoji: "🛰️" },
+  { ticker: "SWARMS", name: "Swarms", emoji: "🐝" },
+  { ticker: "PIPPIN", name: "Pippin", emoji: "🦄" },
+  { ticker: "DEGENAI", name: "Degen Spartan AI", emoji: "⚔️" },
+  { ticker: "ELIZA", name: "Eliza", emoji: "👩‍💻" },
+  { ticker: "ALCH", name: "Alchemist AI", emoji: "⚗️" },
+  { ticker: "TANK", name: "AgentTank", emoji: "🛡️" },
+  { ticker: "KWANT", name: "Kwant", emoji: "📊" },
+];
+
+const HANDLES = [
+  "degenmike", "moonfarmer", "chartwizard", "gigabrain", "solsniper",
+  "frogfather", "vibesonly", "earlybird", "tapeworm", "wagmiqueen",
+  "papa_solana", "nightshade", "alphahunter", "exitliquidity", "pumpdetector",
+];
+
+/** Deterministic 32-bit hash. */
+function hash(s: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return Math.abs(h | 0);
+}
+
+/** Deterministic 0..1 from ticker + salt. */
+function rnd(ticker: string, salt: string): number {
+  return (hash(ticker + ":" + salt) % 1_000_000) / 1_000_000;
+}
+
+function makeRow(spec: { ticker: string; name: string; emoji: string }): DexRow {
+  const t = spec.ticker;
+  // Price: log-spread from ~$0.00002 to ~$45.
+  const priceUsd = +(0.00002 * Math.pow(10, rnd(t, "price") * 6.35)).toPrecision(3);
+  // Market cap: $60k → ~$2.1B (log-spread).
+  const marketCapUsd = Math.round(60_000 * Math.pow(10, rnd(t, "mc") * 4.55));
+  const volumeUsd24h = Math.round(marketCapUsd * (0.05 + rnd(t, "vol") * 0.85));
+  const liquidityUsd = Math.round(marketCapUsd * (0.02 + rnd(t, "liq") * 0.11));
+  const change24h = +(-50 + rnd(t, "chg") * 300).toFixed(1); // -50% .. +250%
+  // Shorter windows trend smaller in magnitude than 24h.
+  const change5m = +(-4 + rnd(t, "5m") * 9).toFixed(1); // -4% .. +5%
+  const change1h = +(-11 + rnd(t, "1h") * 24).toFixed(1); // -11% .. +13%
+  const change6h = +(-26 + rnd(t, "6h") * 58).toFixed(1); // -26% .. +32%
+  const holders = Math.floor(120 + rnd(t, "hold") * 240_000);
+  const ageHours = Math.floor(rnd(t, "age") * 900); // 0 .. ~37d
+  const diamonds = Math.floor(1_000 + rnd(t, "dia") * 920_000);
+  const hearts = Math.floor(40 + rnd(t, "hrt") * 42_000);
+  const bucket: DexRow["bucket"] =
+    ageHours < 24 ? "new" : marketCapUsd > 450_000_000 ? "graduated" : "mid";
+  // ~60% Sigma-launched, deterministic.
+  const isSigma = hash(t + ":sig") % 5 < 3;
+  // One headline contract perk per token (~50% of Sigma pools carry one);
+  // pairing currency is independent (~25% pair with USDC).
+  const cRoll = hash(t + ":contract") % 6;
+  const contract: DexRow["features"]["contract"] = !isSigma
+    ? null
+    : cRoll === 0
+      ? "goldenHour"
+      : cRoll === 1
+        ? "cashback"
+        : cRoll === 2
+          ? "agent"
+          : null;
+  const features: DexRow["features"] = {
+    contract,
+    pairUsdc: hash(t + ":usdc") % 4 === 0,
+  };
+
+  const launch: FakeSigmaLaunch = {
+    mint: `${t.toLowerCase()}sigmadex`,
+    ticker: t,
+    name: spec.name,
+    emoji: spec.emoji,
+    imageUrl: null,
+    logoUrl: null,
+    tagline: `${spec.name} — trading on Sigma DEX`,
+    creator: HANDLES[hash(t + ":h") % HANDLES.length],
+    kind: "fair",
+    phase: bucket === "new" ? "live" : "graduated",
+    priceUsd,
+    change24h,
+    marketCapUsd,
+    volumeUsd24h,
+    holders,
+    raisedSol: null,
+    graduationSol: 116,
+    chartSeries: [],
+    launchedAt: new Date(Date.now() - ageHours * 3_600_000).toISOString(),
+  };
+
+  return {
+    launch,
+    isSigma,
+    bucket,
+    priceUsd,
+    change5m,
+    change1h,
+    change6h,
+    change24h,
+    marketCapUsd,
+    volumeUsd24h,
+    liquidityUsd,
+    holders,
+    ageHours,
+    diamonds,
+    hearts,
+    features,
+  };
+}
+
+/** Build all 50 rows. Deterministic — safe to memoize once. */
+export function buildDexRows(): DexRow[] {
+  return TICKERS.map(makeRow);
+}
+
+/** Filter + sort the rows for a given sub-tab. */
+export function rowsForSubTab(rows: DexRow[], tab: DexSubTab): DexRow[] {
+  const r = [...rows];
+  switch (tab) {
+    case "watchlist":
+      // Watchlist is filtered by the favorites store in the component (it
+      // needs client state); keep the full market-cap order here.
+      return r.sort((a, b) => b.marketCapUsd - a.marketCapUsd);
+    case "newpairs":
+      return r
+        .filter((x) => x.bucket === "new" || x.ageHours < 72)
+        .sort((a, b) => a.ageHours - b.ageHours);
+    case "gainers":
+      return r.sort((a, b) => b.change24h - a.change24h);
+    case "movers":
+      return r.sort((a, b) => b.volumeUsd24h - a.volumeUsd24h);
+    case "allpairs":
+    default:
+      return r.sort((a, b) => b.marketCapUsd - a.marketCapUsd);
+  }
+}
