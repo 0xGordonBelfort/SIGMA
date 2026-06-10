@@ -2,9 +2,11 @@
 
 // useLiveRooms — fetches the per-token live-room signal from
 // GET /api/launchpad/{mint}/live-rooms?creator=<handle> and keeps it fresh on
-// a light poll. Drives the two header bubbles on the expanded token view:
-//   • creatorLive / creatorStreamId → the pulsating "Creator is Live" pill
-//   • othersCount                   → the "N live now" secondary count
+// a light poll. Drives the "Voice chat" button on the expanded token view:
+//   • featuredCount                 → the green pulsing count badge (creator
+//                                      room + community rooms talking about it)
+//   • creatorLive / creatorStreamId → the hover's "Creator is live" row + deep link
+//   • othersCount                   → the hover's "N community rooms" row
 //     (other LIVE rooms featuring this token as their trade/overlay token)
 
 import { useEffect, useState } from "react";
@@ -16,6 +18,10 @@ export interface LiveRoomsInfo {
   creatorStreamId: string | null;
   /** Other LIVE rooms featuring this token (trade/overlay), excl. the creator's. */
   othersCount: number;
+  /** Combined count of LIVE rooms featuring this token as their trade/overlay
+   *  token — the creator's own room + every community room. This is the number
+   *  the "Voice chat" badge shows (`othersCount` + 1 when the creator is live). */
+  featuredCount: number;
   /** All LIVE rooms attached to this token (any role) — for completeness. */
   count: number;
 }
@@ -24,6 +30,7 @@ const EMPTY: LiveRoomsInfo = {
   creatorLive: false,
   creatorStreamId: null,
   othersCount: 0,
+  featuredCount: 0,
   count: 0,
 };
 
@@ -55,6 +62,7 @@ export function useLiveRooms(
           creatorLive: !!d.creatorLive,
           creatorStreamId: d.creatorStreamId ?? null,
           othersCount: Number(d.othersCount ?? 0),
+          featuredCount: Number(d.featuredCount ?? 0),
           count: Number(d.count ?? 0),
         });
       } catch {

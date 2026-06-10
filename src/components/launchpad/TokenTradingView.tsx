@@ -38,6 +38,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import { useRouter } from "next/navigation";
 import {
   AlarmClock,
   ArrowLeft,
@@ -57,7 +58,7 @@ import {
   Heart,
   Maximize2,
   Megaphone,
-  Radio,
+  Mic,
   Repeat2,
   Search,
   Send,
@@ -114,6 +115,8 @@ import { KickStyleChatBody } from "./KickStyleChat";
 // Per-token live-room signal (backend: StreamToken index) → the two header
 // bubbles: the pulsating "Creator is Live" pill + the "N live now" count.
 import { useLiveRooms } from "./useLiveRooms";
+import { buildLiveSpaces } from "./liveSpaces";
+import { LiveSpacesDrawer } from "./LiveSpacesDrawer";
 // Canonical revenue model — the single source of truth for every fee tier
 // (1.30% bonding / 1.25% DEX <$15M / 0.30% DEX ≥$15M) and how it splits.
 import {
@@ -434,11 +437,29 @@ function TopBar({
   const { launch } = entry;
   const up = launch.change24h >= 0;
   const [watched, setWatched] = useState(false);
-  // Live-room signal for the two top-middle bubbles. `creatorLive` falls back
-  // to the launch's own mock `isLive` flag so demo/mock tokens (which have no
-  // real Stream rows) still surface the pill; the count is purely backend.
+  // Live-room signal for the top-middle "Live Spaces" button. The list
+  // (creator room + community rooms, each with a listener count) backs both
+  // the button's pulsing badge and the bottom drawer it opens. The badge
+  // shows TOTAL listeners across all rooms (not the number of rooms).
   const live = useLiveRooms(launch.mint, launch.creator);
-  const creatorLive = live.creatorLive || launch.isLive;
+  const spaces = useMemo(() => buildLiveSpaces(launch, live), [launch, live]);
+  const [spacesOpen, setSpacesOpen] = useState(false);
+  const liveSpacesBtnRef = useRef<HTMLButtonElement>(null);
+  const totalListeners = spaces.totalListeners;
+  const hasLiveSpaces = !!spaces.creator || spaces.community.length > 0;
+  const router = useRouter();
+  // The drawer's "+" → open the Create Live Space form pre-filled for this
+  // token: tag its @handle/ticker and carry the creator wallet so the form
+  // can pre-select Creator vs Community against the connected wallet.
+  const startLiveSpace = () => {
+    const params = new URLSearchParams({
+      tagMint: launch.mint,
+      tagHandle: launch.creator,
+      tagTicker: launch.ticker,
+    });
+    if (launch.creatorWallet) params.set("creatorWallet", launch.creatorWallet);
+    router.push(`/streams/new?${params.toString()}`);
+  };
   // Heart → diamond reward bus (burst + fly to the footer PTS counter),
   // same as the Q-card hearts. Null when rendered outside the provider.
   const rewards = useDiamondRewards();
@@ -568,47 +589,55 @@ function TopBar({
   return (
     <>
     <div className="relative flex shrink-0 items-stretch gap-3 border-b border-ink-800 bg-ink-900 px-3 py-2.5 @[1480px]:gap-4">
-      {/* Top-middle live cluster — horizontally centered over the header.
-          The pulsating "Creator is Live" pill is the gateway into the Live
-          Trading View; the secondary "N live now" bubble shows other live
-          rooms currently trading this token (pump.fun-style count). */}
-      {(creatorLive || live.othersCount > 0) && (
-        <div className="pointer-events-none absolute inset-x-0 top-1.5 z-20 flex justify-center">
-          <div className="pointer-events-auto flex items-center gap-1.5">
-            {creatorLive && (
-              <button
-                type="button"
-                onClick={onOpenLive}
-                aria-label={`${launch.creator} is live — open the Live Trading View`}
-                title={`@${launch.creator} is live — tap to join`}
-                className="sigma-live-pulse inline-flex items-center gap-1.5 rounded-full bg-rose-500/20 px-3 py-1 text-[11px] font-extrabold uppercase tracking-wide text-rose-200 ring-1 ring-inset ring-rose-400/60 transition hover:bg-rose-500/30 hover:text-white active:scale-95"
-              >
-                <span className="relative flex h-2 w-2">
-                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-400 opacity-75" />
-                  <span className="relative inline-flex h-2 w-2 rounded-full bg-rose-500" />
+      {/* Top-middle "Live Spaces" button — horizontally centered over the
+          header. A charcoal rounded rectangle (the chart surface color) with
+          a white mic + a green pulsing badge showing TOTAL listeners across
+          every live room for this token. Tapping opens the Live Spaces
+          dropdown that slides down from the button (creator room up top in
+          green, community rooms below in blue). */}
+      {hasLiveSpaces && (
+        <div className="pointer-events-none absolute inset-x-0 top-2.5 z-20 flex justify-center">
+          <div className="pointer-events-auto relative">
+            <button
+              ref={liveSpacesBtnRef}
+              type="button"
+              onClick={() => setSpacesOpen((v) => !v)}
+              aria-label={`Live Spaces — ${totalListeners} listening for $${launch.ticker}`}
+              title={`${totalListeners} listening in live spaces for $${launch.ticker}`}
+              className="relative inline-flex items-center gap-2.5 rounded-2xl bg-ink-800 px-6 py-2 text-[15px] font-bold text-white ring-1 ring-inset ring-white/5 transition hover:bg-ink-700 active:scale-[0.98]"
+            >
+              <Mic size={18} className="text-white" />
+              <span>Live Spaces</span>
+            </button>
+            {totalListeners > 0 && (
+              <span className="pointer-events-none absolute -right-1.5 -top-1.5 inline-flex h-[22px] min-w-[22px] items-center justify-center">
+                <span
+                  className="absolute inline-flex h-full w-full rounded-full bg-green-400 opacity-60 animate-ping"
+                  aria-hidden
+                />
+                <span className="relative inline-flex h-[22px] min-w-[22px] items-center justify-center rounded-full bg-green-400 px-1.5 text-[11px] font-extrabold tabular-nums text-black ring-2 ring-ink-900">
+                  {totalListeners > 999 ? "999+" : totalListeners}
                 </span>
-                Creator is Live
-              </button>
-            )}
-            {live.othersCount > 0 && (
-              <button
-                type="button"
-                onClick={onOpenLive}
-                aria-label={`${live.othersCount} other live ${
-                  live.othersCount === 1 ? "room is" : "rooms are"
-                } trading this token`}
-                title={`${live.othersCount} other live ${
-                  live.othersCount === 1 ? "room" : "rooms"
-                } trading $${launch.ticker} right now`}
-                className="inline-flex items-center gap-1 rounded-full bg-ink-800 px-2.5 py-1 text-[11px] font-bold tabular-nums text-ink-200 ring-1 ring-inset ring-ink-600 transition hover:bg-ink-700 hover:text-white active:scale-95"
-              >
-                <Radio size={12} className="text-green-400" />
-                {live.othersCount} live now
-              </button>
+              </span>
             )}
           </div>
         </div>
       )}
+      <LiveSpacesDrawer
+        open={spacesOpen}
+        onClose={() => setSpacesOpen(false)}
+        ticker={launch.ticker}
+        spaces={spaces}
+        anchorRef={liveSpacesBtnRef}
+        onJoin={() => {
+          setSpacesOpen(false);
+          onOpenLive();
+        }}
+        onCreate={() => {
+          setSpacesOpen(false);
+          startLiveSpace();
+        }}
+      />
 
       {/* Back — small circular arrow, very top-left. */}
       <button
