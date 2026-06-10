@@ -13,10 +13,9 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Headphones, Mic, Video, X } from "lucide-react";
+import { Headphones, Mic, Plus, Video, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { pravatarFor } from "@/components/prediction-markets/MarketChatNewsPanel";
-import { MicPlusIcon } from "./MicPlusIcon";
 import type { LiveSpaces, LiveSpaceRoom } from "./liveSpaces";
 
 export interface LiveSpacesDrawerProps {
@@ -222,9 +221,9 @@ export function LiveSpacesDrawer({
             onClick={() => onCreate?.()}
             aria-label="Start a Live Space for this token"
             title="Start a Live Space for this token"
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-white/85 transition hover:bg-white/5 hover:text-white"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-ink-700/60 bg-ink-900/60 text-white transition hover:border-ink-600 hover:bg-ink-700"
           >
-            <MicPlusIcon size={21} />
+            <Plus size={16} />
           </button>
         </div>
         <p className="mt-2 text-center text-[12px] leading-snug text-ink-300">

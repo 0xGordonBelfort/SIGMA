@@ -59,6 +59,7 @@ import {
   Maximize2,
   Megaphone,
   Mic,
+  Plus,
   Repeat2,
   Search,
   Send,
@@ -117,7 +118,6 @@ import { KickStyleChatBody } from "./KickStyleChat";
 import { useLiveRooms } from "./useLiveRooms";
 import { buildLiveSpaces } from "./liveSpaces";
 import { LiveSpacesDrawer } from "./LiveSpacesDrawer";
-import { MicPlusIcon } from "./MicPlusIcon";
 // Canonical revenue model — the single source of truth for every fee tier
 // (1.30% bonding / 1.25% DEX <$15M / 0.30% DEX ≥$15M) and how it splits.
 import {
@@ -606,10 +606,10 @@ function TopBar({
                 onClick={() => setSpacesOpen((v) => !v)}
                 aria-label={`Live Spaces — ${totalListeners} listening for $${launch.ticker}`}
                 title={`${totalListeners} listening in live spaces for $${launch.ticker}`}
-                className="relative inline-flex h-full items-center gap-2.5 rounded-2xl bg-ink-800 px-6 py-2 text-[15px] font-bold text-white ring-1 ring-inset ring-white/5 transition hover:bg-ink-700 active:scale-[0.98]"
+                className="relative inline-flex h-full items-center gap-2.5 whitespace-nowrap rounded-2xl bg-ink-800 px-6 py-2 text-[15px] font-bold text-white ring-1 ring-inset ring-white/5 transition hover:bg-ink-700 active:scale-[0.98]"
               >
-                <Mic size={18} className="text-white" />
-                <span>Live Spaces</span>
+                <Mic size={18} className="shrink-0 text-white" />
+                <span className="whitespace-nowrap">Live Spaces</span>
               </button>
               {totalListeners > 0 && (
                 <span className="pointer-events-none absolute -right-1.5 -top-1.5 inline-flex h-[22px] min-w-[22px] items-center justify-center">
@@ -630,9 +630,9 @@ function TopBar({
               onClick={startLiveSpace}
               aria-label={`Start a Live Space for $${launch.ticker}`}
               title={`Start a Live Space for $${launch.ticker}`}
-              className="inline-flex aspect-square h-full items-center justify-center rounded-2xl bg-ink-800 text-white ring-1 ring-inset ring-white/5 transition hover:bg-ink-700 active:scale-[0.98]"
+              className="inline-flex aspect-square h-full shrink-0 items-center justify-center rounded-2xl bg-ink-800 text-white ring-1 ring-inset ring-white/5 transition hover:bg-ink-700 active:scale-[0.98]"
             >
-              <MicPlusIcon size={22} />
+              <Plus size={20} />
             </button>
           </div>
         </div>
