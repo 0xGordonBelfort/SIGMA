@@ -442,7 +442,20 @@ export function LaunchpadPageLayout({
   if (activeTokenEntry) {
     return (
       <Suspense fallback={null}>
-        <TokenTradingView entry={activeTokenEntry} onBack={closeToken} />
+        <TokenTradingView
+          entry={activeTokenEntry}
+          onBack={closeToken}
+          onAddLiquidity={(mint) => {
+            // The token view is a full-page early return, so we NAVIGATE rather
+            // than just toggle state: dropping ?token closes the token view, and
+            // ?liquidityPool=<mint> triggers the existing deep-link effect, which
+            // opens the swap-side liquidity area + auto-opens the Add Liquidity
+            // modal for this token's pool (LiquiditySection matches by mint).
+            router.push(`/launchpad?tab=${activeTab}&liquidityPool=${mint}`, {
+              scroll: false,
+            });
+          }}
+        />
       </Suspense>
     );
   }
@@ -677,7 +690,7 @@ export function LaunchpadPageLayout({
               (Trending Now is hidden here — it's board-tab-only). */}
           <TrendingCommunitiesRail onOpen={openToken} />
           <div className="min-h-0 flex-1 overflow-y-auto">
-          <div className="py-3 grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3">
+          <div className="py-3 grid grid-cols-2 gap-3 @[820px]:grid-cols-3 @[1180px]:grid-cols-4">
             {visibleQ.length === 0 ? (
               <div className="col-span-full py-16 text-center text-sm text-ink-400">
                 {searchQuery
@@ -689,18 +702,24 @@ export function LaunchpadPageLayout({
             ) : (
               visibleQ.map((l) => {
               const isSelected = l.mint === selectedMint;
-              const handleSelect = () =>
+              // New rule: clicking a Q-card opens the large expanded token
+              // view (TokenTradingView) — the same destination as the board
+              // rows — never the live room directly. (It also keeps the
+              // right-rail selection in sync for the rail's own preview.)
+              const openLaunch = () => {
                 setSelectedByTab((prev) => ({ ...prev, [railKey]: l.mint }));
+                openToken(terminalEntryFromLaunch(l));
+              };
               return (
                 <div
                   key={l.mint}
                   role="button"
                   tabIndex={0}
-                  onClick={handleSelect}
+                  onClick={openLaunch}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();
-                      handleSelect();
+                      openLaunch();
                     }
                   }}
                   className={cn(
