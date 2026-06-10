@@ -394,11 +394,19 @@ export function LaunchpadPageLayout({
   //   • Create mode owns its own rail.
   useEffect(() => {
     if (createOpen) return;
-    if (isPredictionsTab && !tokenMint) {
+    // The Liquidity view spans the full column and must NEVER have the Q-card
+    // / Predictions right rail beside it. It can be opened from ANY tab — the
+    // token-view "Add Liquidity" deep-link lands here with `activeTab` still
+    // on whichever tab the token was opened from (often Creators / Pre-Sales,
+    // a non-board tab). So force wide + no-rail whenever liquidity is open,
+    // regardless of `activeTab`. Without this, a non-board `activeTab` mounts
+    // the 432px rail under the liquidity view and squeezes the shared header
+    // (overlapping search, mis-sized tabs).
+    if (isPredictionsTab && !tokenMint && !liquidityOpen) {
       setWideMode(true);
       return;
     }
-    if (onBoardTab || tokenMint) {
+    if (onBoardTab || tokenMint || liquidityOpen) {
       setWideMode(true);
       setRightRail(null);
     } else {
@@ -414,6 +422,7 @@ export function LaunchpadPageLayout({
     onBoardTab,
     tokenMint,
     isPredictionsTab,
+    liquidityOpen,
     railContent,
     setRightRail,
     setWideMode,
