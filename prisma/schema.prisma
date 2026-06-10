@@ -614,9 +614,47 @@ model Stream {
   // the market side (a market can be created from the standalone
   // /prediction-markets page with no stream context).
   predictionMarkets PredictionMarket[]
+  // Tokens this stream is currently surfacing (host-pinned / trade-mode /
+  // overlay) — a denormalized index off `pinnedState` so "how many LIVE
+  // rooms discuss mint X?" is a cheap indexed query, not a JSON scan.
+  streamTokens      StreamToken[]
 
   @@index([status, startedAt])
   @@index([creatorId])
+}
+
+/// How a stream surfaced a token. Strongest role wins when a mint appears
+/// in multiple pinnedState slots (trade > overlay > pinned).
+enum StreamTokenRole {
+  TRADE
+  OVERLAY
+  PINNED
+}
+
+/// Denormalized join of which token mints a Stream is currently surfacing.
+/// Maintained transactionally whenever the host updates pinnedState
+/// (PUT /api/streams/{id}/pinned-state): the trade-mode token, the in-video
+/// overlay token, and the pinned-bar tickers each upsert a row here; tokens
+/// removed from pinnedState are deleted. This lets the launchpad answer
+/// "how many LIVE rooms are talking about mint X?" via an indexed lookup
+/// joined to Stream.status = LIVE — never by parsing room titles or chat.
+/// (Ended streams' rows simply stop counting via the status filter; the
+/// onDelete: Cascade cleans them up if the Stream row is ever deleted.)
+model StreamToken {
+  id         String          @id @default(cuid())
+  streamId   String
+  stream     Stream          @relation(fields: [streamId], references: [id], onDelete: Cascade)
+  /// Base58 token mint the stream surfaced.
+  mint       String
+  /// Strongest surfacing role for this (stream, mint) pair.
+  role       StreamTokenRole @default(PINNED)
+  attachedAt DateTime        @default(now())
+  updatedAt  DateTime        @updatedAt
+
+  // One row per (stream, mint) — upserted on pinnedState writes.
+  @@unique([streamId, mint])
+  // Count lookup filters by mint, then joins Stream on status = LIVE.
+  @@index([mint])
 }
 
 model StreamHost {

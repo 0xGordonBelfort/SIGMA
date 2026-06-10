@@ -29,25 +29,101 @@
 // NON-EXECUTING stubs: the Buy/Sell panel is display-only and never
 // builds or sends a transaction.
 
-import { useMemo, useState } from "react";
 import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { createPortal } from "react-dom";
+import {
+  AlarmClock,
   ArrowLeft,
   BadgeCheck,
+  Bell,
+  Bot,
+  Camera,
+  ChevronDown,
+  CircleDollarSign,
   Copy,
+  Crosshair,
+  Droplet,
   ExternalLink,
   Flame,
   Globe,
+  HandCoins,
+  Heart,
+  Maximize2,
+  Megaphone,
+  Radio,
+  Repeat2,
+  Search,
+  Send,
   Settings2,
+  Star,
+  Target,
   Users,
   Wallet,
+  X,
+  Zap,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { terminalLinks } from "@/lib/terminal/source";
+import { BondingCurveBar, DiamondGlyph as BondDiamondGlyph } from "./BondingCurveBar";
 import { LaunchCandleChart } from "./LaunchCandleChart";
-import { TokenGraphic } from "./TokenGraphic";
+import { LaunchDetailModal } from "./LaunchDetailModal";
+import {
+  CreatorBadges,
+  CreatorPfp,
+  FEATURE_INFO,
+  Popover,
+  XLogo,
+} from "./TerminalTokenRow";
+import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
+import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
+import { RepostEntryMenu } from "./RepostEntryMenu";
+import {
+  CreateCalloutComposer,
+  type CalloutSubject,
+} from "./CreateCalloutComposer";
+import { generateChartCallouts } from "@/lib/launchpad/chartCallouts";
+import {
+  PRESET_IDS,
+  setActivePreset,
+  setInstantBuy,
+  toggleSniper,
+  updatePreset,
+  useTradePresets,
+  type PresetId,
+} from "@/lib/launchpad/tradePresets";
+import {
+  CalloutPopover,
+  type SelectedCallout,
+} from "./CalloutDetailModal";
+// Live Trading View feeds — reused verbatim so the bottom-panel tabs match
+// the live room exactly (RecentTradesBody = live trade rows, CalloutsList =
+// live callout cards). RecentTradesBody's "cards" variant wraps each row in
+// the same bubble/card chrome CalloutsList uses.
+import { RecentTradesBody } from "./TradingDataPanel";
+import { CalloutsList } from "./CalloutsList";
+// Per-token "Live Chat" — the SAME Kick-style fast chat the live room uses,
+// seeded per mint so every token has its own dedicated room.
+import { KickStyleChatBody } from "./KickStyleChat";
+// Per-token live-room signal (backend: StreamToken index) → the two header
+// bubbles: the pulsating "Creator is Live" pill + the "N live now" count.
+import { useLiveRooms } from "./useLiveRooms";
+// Canonical revenue model — the single source of truth for every fee tier
+// (1.30% bonding / 1.25% DEX <$15M / 0.30% DEX ≥$15M) and how it splits.
+import {
+  resolveFeeTier,
+  computeTradeFeesForTier,
+  computeTradeFeeAmounts,
+  feeLabel,
+} from "@/lib/launchpad/fees";
 import type { TerminalEntry } from "./terminalData";
 
-const SOL_USD_RATE = 152;
 
 /* ── number formatting ───────────────────────────────────────────── */
 
@@ -83,15 +159,6 @@ function pct(n: number): string {
   return `${n >= 0 ? "+" : ""}${n.toFixed(1)}%`;
 }
 
-/** Deterministic age string for the trade rows — seeded off an index so
- *  the table reads as a descending stream of recent fills. */
-function ageLabel(i: number): string {
-  const mins = i * 3 + (i % 2 === 0 ? 1 : 2);
-  if (mins < 60) return `${mins}m`;
-  const h = Math.floor(mins / 60);
-  return `${h}h`;
-}
-
 function truncMid(addr: string, head = 5, tail = 4): string {
   if (addr.length <= head + tail + 1) return addr;
   return `${addr.slice(0, head)}…${addr.slice(-tail)}`;
@@ -99,26 +166,85 @@ function truncMid(addr: string, head = 5, tail = 4): string {
 
 /* ── view ────────────────────────────────────────────────────────── */
 
-type BottomTab = "trades" | "positions" | "orders" | "holders" | "top" | "dev";
+type BottomTab =
+  | "trades"
+  | "callouts"
+  | "positions"
+  | "orders"
+  | "holders"
+  | "top"
+  | "dev"
+  | "fees"
+  | "chat";
 
 const BOTTOM_TABS: Array<{ id: BottomTab; label: string }> = [
   { id: "trades", label: "Trades" },
+  { id: "callouts", label: "Recent Callouts" },
   { id: "positions", label: "Positions" },
   { id: "orders", label: "Orders" },
   { id: "holders", label: "Holders" },
   { id: "top", label: "Top Traders" },
   { id: "dev", label: "Dev Tokens" },
+  { id: "fees", label: "Fees" },
+  { id: "chat", label: "Live Chat" },
 ];
 
 export function TokenTradingView({
   entry,
   onBack,
+  onAddLiquidity,
 }: {
   entry: TerminalEntry;
   onBack: () => void;
+  /** Open the Add Liquidity modal for this token's pool (swap-side liquidity
+   *  area). Wired by the launchpad page to the existing pool deep-link flow. */
+  onAddLiquidity?: (mint: string) => void;
 }) {
   const { launch } = entry;
   const [bottomTab, setBottomTab] = useState<BottomTab>("trades");
+
+  // Chart callouts (PFP bubbles) + the detail popover they open.
+  const callouts = useMemo(
+    () => generateChartCallouts(launch.mint),
+    [launch.mint]
+  );
+  const calloutMarkers = useMemo(
+    () =>
+      callouts.map((c) => ({
+        id: c.id,
+        avatarUrl: c.avatarUrl,
+        at: c.at,
+        name: c.name,
+      })),
+    [callouts]
+  );
+  const [selectedCallout, setSelectedCallout] = useState<SelectedCallout | null>(
+    null
+  );
+  const onCalloutClick = (
+    id: string,
+    info: {
+      mcFraction: number;
+      calledAtMc: number | null;
+      atSec: number;
+      anchorX: number;
+      anchorY: number;
+    }
+  ) => {
+    const co = callouts.find((c) => c.id === id);
+    if (co)
+      setSelectedCallout({
+        ...co,
+        calledAtMc: info.calledAtMc ?? launch.marketCapUsd * info.mcFraction,
+        atSec: info.atSec,
+        anchorX: info.anchorX,
+        anchorY: info.anchorY,
+      });
+  };
+
+  // LIVE → open the existing live experience (LaunchDetailModal, which enters
+  // its live video/voice view automatically for a streaming token).
+  const [liveOpen, setLiveOpen] = useState(false);
 
   /* Derived display values. Several have no first-class field yet — they
      are clearly-derived placeholders so the layout reads as fully
@@ -127,7 +253,6 @@ export function TokenTradingView({
   const supply = launch.priceUsd > 0 ? launch.marketCapUsd / launch.priceUsd : 0;
   // Liquidity estimate pending a real `liquidityUsd` field on the API.
   const liquidityUsd = launch.marketCapUsd * 0.6;
-  const feesSol = (launch.volumeUsd24h * 0.01) / SOL_USD_RATE;
 
   // Timeframe deltas derived from the 24h move so the 5M/1H/6H/24H row
   // reads as a coherent momentum ladder (24H is the real value).
@@ -144,19 +269,21 @@ export function TokenTradingView({
   const up = launch.change24h >= 0;
 
   return (
-    <div className="flex h-[calc(100vh-5.5rem)] flex-col overflow-hidden rounded-2xl border border-ink-800 bg-[#0a0b0d] lg:h-[calc(100vh-2.5rem)]">
+    <>
+    <div className="@container flex h-[calc(100vh-5.5rem)] flex-col overflow-hidden rounded-2xl border border-ink-800 bg-ink-900 lg:h-[calc(100vh-2.5rem)]">
       <TopBar
         entry={entry}
         supply={supply}
         liquidityUsd={liquidityUsd}
-        feesSol={feesSol}
         onBack={onBack}
+        onOpenLive={() => setLiveOpen(true)}
+        onAddLiquidity={onAddLiquidity}
       />
 
       {/* Body — chart + tables on the left, trade rail on the right */}
       <div className="flex min-h-0 flex-1">
         {/* LEFT: chart (top) + data tables (bottom) */}
-        <div className="flex min-w-0 flex-1 flex-col border-r border-ink-800">
+        <div className="@container flex min-w-0 flex-1 flex-col border-r border-ink-800">
           <div className="shrink-0 p-2">
             <div className="flex items-center gap-2 px-1 pb-1.5">
               <span className="text-[12px] font-extrabold text-white">
@@ -171,6 +298,23 @@ export function TokenTradingView({
               >
                 {pct(launch.change24h)}
               </span>
+
+              {/* Standard chart toolbar tools (timeframe + indicators + type
+                  + drawing live on the chart itself; these surface the rest). */}
+              <div className="ml-auto flex items-center gap-1">
+                <ChartToolBtn label="Indicators" desc="Add RSI, EMAs & more overlays.">
+                  <span className="text-[11px] font-bold italic">f(x)</span>
+                </ChartToolBtn>
+                <ChartToolBtn label="Chart settings" desc="Timeframe, chart type & display options.">
+                  <Settings2 size={13} />
+                </ChartToolBtn>
+                <ChartToolBtn label="Screenshot chart" desc="Capture the current chart view.">
+                  <Camera size={13} />
+                </ChartToolBtn>
+                <ChartToolBtn label="Fullscreen" desc="Expand the chart to fill the screen.">
+                  <Maximize2 size={13} />
+                </ChartToolBtn>
+              </div>
             </div>
             <div className="rounded-xl border border-ink-800 bg-ink-800 p-1.5">
               <LaunchCandleChart
@@ -179,6 +323,9 @@ export function TokenTradingView({
                 initialRange="24h"
                 showTimeframeTabs
                 showChartTypeSelector
+                callouts={calloutMarkers}
+                calloutMarketCapUsd={launch.marketCapUsd}
+                onCalloutClick={onCalloutClick}
               />
             </div>
           </div>
@@ -194,6 +341,76 @@ export function TokenTradingView({
         <TradeRail entry={entry} tf={tf} />
       </div>
     </div>
+
+      {/* Chart-callout floating popover */}
+      <CalloutPopover
+        callout={selectedCallout}
+        token={{
+          ticker: launch.ticker,
+          priceUsd: launch.priceUsd,
+          marketCapUsd: launch.marketCapUsd,
+        }}
+        onClose={() => setSelectedCallout(null)}
+      />
+
+      {/* LIVE → existing live experience (auto-enters live for this token) */}
+      <LaunchDetailModal
+        open={liveOpen}
+        onClose={() => setLiveOpen(false)}
+        launch={liveOpen ? launch : null}
+      />
+    </>
+  );
+}
+
+/* ── bonding-curve milestone diamonds — fly-to-counter ───────────────
+ * A diamond that flies from the bonding-curve bar to the header diamond
+ * balance (top-right). Same neon gem glyph + travel motion the Live Room
+ * uses (EngagementCounters / LaunchDetailModal), so the explosion reads
+ * identically everywhere. */
+interface FlyD {
+  id: number;
+  x: number;
+  y: number;
+  dx: number;
+  dy: number;
+  size: number;
+  delay: number;
+  duration: number;
+}
+// Matches the heart→diamond reward fly (FLY_DURATION=1500 in DiamondRewards),
+// so the bonding-curve explosion travels at the same calmer speed everywhere.
+const FLY_MS = 1500;
+function FlyDiamondFx({ d }: { d: FlyD }) {
+  const [go, setGo] = useState(false);
+  useEffect(() => {
+    let r2 = 0;
+    const r1 = requestAnimationFrame(() => {
+      r2 = requestAnimationFrame(() => setGo(true));
+    });
+    return () => {
+      cancelAnimationFrame(r1);
+      cancelAnimationFrame(r2);
+    };
+  }, []);
+  return (
+    <span
+      className="absolute text-green-300"
+      style={{
+        left: d.x,
+        top: d.y,
+        transform: go
+          ? `translate(calc(-50% + ${d.dx}px), calc(-50% + ${d.dy}px)) scale(0.5) rotate(220deg)`
+          : "translate(-50%, -50%) scale(1) rotate(0deg)",
+        opacity: go ? 0.12 : 1,
+        transition: `transform ${d.duration}ms cubic-bezier(0.45, 0, 0.2, 1) ${d.delay}ms, opacity ${d.duration}ms ease-in ${d.delay}ms`,
+        willChange: "transform, opacity",
+        filter: "drop-shadow(0 0 8px rgba(74,222,128,0.9))",
+      }}
+      aria-hidden
+    >
+      <BondDiamondGlyph size={d.size} />
+    </span>
   );
 }
 
@@ -203,103 +420,563 @@ function TopBar({
   entry,
   supply,
   liquidityUsd,
-  feesSol,
   onBack,
+  onOpenLive,
+  onAddLiquidity,
 }: {
   entry: TerminalEntry;
   supply: number;
   liquidityUsd: number;
-  feesSol: number;
   onBack: () => void;
+  onOpenLive: () => void;
+  onAddLiquidity?: (mint: string) => void;
 }) {
   const { launch } = entry;
   const up = launch.change24h >= 0;
+  const [watched, setWatched] = useState(false);
+  // Live-room signal for the two top-middle bubbles. `creatorLive` falls back
+  // to the launch's own mock `isLive` flag so demo/mock tokens (which have no
+  // real Stream rows) still surface the pill; the count is purely backend.
+  const live = useLiveRooms(launch.mint, launch.creator);
+  const creatorLive = live.creatorLive || launch.isLive;
+  // Heart → diamond reward bus (burst + fly to the footer PTS counter),
+  // same as the Q-card hearts. Null when rendered outside the provider.
+  const rewards = useDiamondRewards();
+  const [hearted, setHearted] = useState(false);
+  const creatorBubbleRef = useRef<HTMLDivElement>(null);
+
+  // Engagement counts (placeholder, deterministic per token) shown beside the
+  // Heart & Diamond tiles.
+  const seed = (launch.ticker + launch.creator)
+    .split("")
+    .reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7);
+  const likeCount = 200 + (seed % 9_800);
+  // Diamond balance is state so the bonding-curve milestone rewards can fly
+  // into it and bump it up as the curve climbs (matches the Live Room).
+  const [diamondCount, setDiamondCount] = useState(
+    () => 50 + ((seed >>> 5) % 4_950)
+  );
+  // Bonding-curve milestone diamonds in flight toward the diamond balance.
+  const [flyDiamonds, setFlyDiamonds] = useState<FlyD[]>([]);
+  const flyIdRef = useRef(0);
+  // Spawn a burst of diamonds at the bonding bar that fly RIGHT toward the
+  // header diamond balance, then credit the balance on arrival. `originRect`
+  // is the bonding bar's on-screen rect (from BondingCurveBar.onMilestone).
+  const flyMilestoneToBalance = (amount: number, originRect: DOMRect | null) => {
+    if (!originRect) return;
+    const counter = document
+      .querySelector('button[aria-label="Diamond rewards"]')
+      ?.getBoundingClientRect();
+    const ox = originRect.left + originRect.width / 2;
+    const oy = originRect.top + originRect.height / 2;
+    // Target the diamond balance (top-right); fall back to drifting right.
+    const tx = counter ? counter.left + counter.width / 2 : ox + 220;
+    const ty = counter ? counter.top + counter.height / 2 : oy - 40;
+    const count = amount >= 1000 ? 16 : amount >= 300 ? 12 : amount >= 50 ? 8 : 6;
+    const items: FlyD[] = [];
+    for (let i = 0; i < count; i++) {
+      const x = ox + (Math.random() - 0.5) * 40;
+      const y = oy + (Math.random() - 0.5) * 22;
+      items.push({
+        id: ++flyIdRef.current,
+        x,
+        y,
+        dx: tx - x,
+        dy: ty - y,
+        size: 12 + Math.round(Math.random() * 8),
+        delay: Math.round(Math.random() * 200),
+        duration: FLY_MS + Math.round(Math.random() * 260),
+      });
+    }
+    setFlyDiamonds((prev) => [...prev, ...items]);
+    const ids = new Set(items.map((it) => it.id));
+    // Credit the balance once the diamonds arrive, then clear the spent fx.
+    window.setTimeout(() => setDiamondCount((c) => c + amount), FLY_MS + 200);
+    window.setTimeout(
+      () => setFlyDiamonds((prev) => prev.filter((d) => !ids.has(d.id))),
+      FLY_MS + 600
+    );
+  };
+  // ATH proximity (0..100 = how close the price is to its all-time high).
+  // Deterministic from a fresh slice of `seed`; capped at 100 (an ATH can
+  // never be exceeded). Drives the header's ATH meter + its sparkler.
+  const athPct = Math.min(100, 40 + ((seed >>> 13) % 61));
+  // The actual all-time-high market cap = current ÷ proximity (so the bar's
+  // "ATH $X" label reads like Pump.fun's). athPct is 40..100, never 0.
+  const athUsd = (launch.marketCapUsd * 100) / athPct;
+  // Repost — UI-only for now: one repost (with undo), reflected in the count.
+  const [reposted, setReposted] = useState(false);
+  const repostCount = 50 + ((seed >>> 9) % 1_950) + (reposted ? 1 : 0);
+
+  // Call — quick callout on this token via the standard composer (pre-scoped).
+  // `called` flips the Call icon green once a callout is recorded.
+  const [callOpen, setCallOpen] = useState(false);
+  const [called, setCalled] = useState(false);
+  const callSubject: CalloutSubject = {
+    kind: "TOKEN",
+    id: launch.mint,
+    name: launch.name,
+    sublabel: launch.ticker,
+    imageUrl: launch.imageUrl,
+    emoji: launch.emoji,
+  };
+
+  // Feature glyphs — mirror the Quick-Buy Q-cards (same single-teardrop
+  // liquidity glyph + the shared FEATURE_INFO descriptions on hover).
+  //
+  // Cashback / Big Red / Golden Hour are mutually exclusive promos, so only
+  // the ONE that's active shows (priority: Creator Rewards → Big Red → Golden
+  // Hour). Liquidity is always shown; USDC pair + Tokenized Agent are token
+  // properties shown whenever the token has them.
+  const boost = entry.features.cashback
+    ? { tone: "green" as const, label: "Creator Rewards", desc: FEATURE_INFO["Cashback"], icon: <HandCoins size={16} /> }
+    : entry.features.bigRed
+    ? { tone: "rose" as const, label: "Big Red Button", desc: FEATURE_INFO["Big Red"], icon: <Target size={16} /> }
+    : entry.features.goldenHour
+    ? { tone: "yellow" as const, label: "Golden Hour", desc: FEATURE_INFO["Golden Hour"], icon: <AlarmClock size={16} /> }
+    : null;
+  const featureGlyphs = [
+    entry.features.pairUsdc && {
+      tone: "blue" as const,
+      label: "USDC pair",
+      desc: FEATURE_INFO["USDC pair"],
+      icon: <CircleDollarSign size={16} />,
+    },
+    entry.features.tokenizedAgent && {
+      tone: "green" as const,
+      label: "Tokenized Agent",
+      desc: FEATURE_INFO["Tokenized Agent"],
+      icon: <Bot size={16} />,
+    },
+    boost,
+  ].filter(Boolean) as {
+    tone: "green" | "rose" | "yellow" | "blue";
+    label: string;
+    desc: string;
+    icon: React.ReactNode;
+  }[];
+
+  // Social links — hover shows the actual URL. Fall back to a handle-derived
+  // URL when a channel isn't set so the hover still reads as a real link.
+  const xUrl = launch.socials?.twitter ?? `https://x.com/${launch.creator}`;
+  const webUrl =
+    launch.socials?.website ?? `https://${launch.ticker.toLowerCase()}.fun`;
+  const tgUrl = launch.socials?.telegram ?? `https://t.me/${launch.creator}`;
+  const cleanUrl = (u: string) =>
+    u.replace(/^https?:\/\//, "").replace(/\/$/, "");
+
   return (
-    <div className="flex shrink-0 items-center gap-4 border-b border-ink-800 px-3 py-2.5">
-      {/* Back to board */}
+    <>
+    <div className="relative flex shrink-0 items-stretch gap-3 border-b border-ink-800 bg-ink-900 px-3 py-2.5 @[1480px]:gap-4">
+      {/* Top-middle live cluster — horizontally centered over the header.
+          The pulsating "Creator is Live" pill is the gateway into the Live
+          Trading View; the secondary "N live now" bubble shows other live
+          rooms currently trading this token (pump.fun-style count). */}
+      {(creatorLive || live.othersCount > 0) && (
+        <div className="pointer-events-none absolute inset-x-0 top-1.5 z-20 flex justify-center">
+          <div className="pointer-events-auto flex items-center gap-1.5">
+            {creatorLive && (
+              <button
+                type="button"
+                onClick={onOpenLive}
+                aria-label={`${launch.creator} is live — open the Live Trading View`}
+                title={`@${launch.creator} is live — tap to join`}
+                className="sigma-live-pulse inline-flex items-center gap-1.5 rounded-full bg-rose-500/20 px-3 py-1 text-[11px] font-extrabold uppercase tracking-wide text-rose-200 ring-1 ring-inset ring-rose-400/60 transition hover:bg-rose-500/30 hover:text-white active:scale-95"
+              >
+                <span className="relative flex h-2 w-2">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-400 opacity-75" />
+                  <span className="relative inline-flex h-2 w-2 rounded-full bg-rose-500" />
+                </span>
+                Creator is Live
+              </button>
+            )}
+            {live.othersCount > 0 && (
+              <button
+                type="button"
+                onClick={onOpenLive}
+                aria-label={`${live.othersCount} other live ${
+                  live.othersCount === 1 ? "room is" : "rooms are"
+                } trading this token`}
+                title={`${live.othersCount} other live ${
+                  live.othersCount === 1 ? "room" : "rooms"
+                } trading $${launch.ticker} right now`}
+                className="inline-flex items-center gap-1 rounded-full bg-ink-800 px-2.5 py-1 text-[11px] font-bold tabular-nums text-ink-200 ring-1 ring-inset ring-ink-600 transition hover:bg-ink-700 hover:text-white active:scale-95"
+              >
+                <Radio size={12} className="text-green-400" />
+                {live.othersCount} live now
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Back — small circular arrow, very top-left. */}
       <button
         type="button"
         onClick={onBack}
-        className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-ink-700 bg-ink-800 px-2.5 text-[12px] font-bold text-ink-200 transition hover:border-white/30 hover:text-white"
+        aria-label="Back to board"
+        title="Back"
+        className="inline-flex h-9 w-9 shrink-0 items-center justify-center self-start rounded-full border border-ink-700 bg-ink-800 text-ink-200 transition hover:border-white/30 hover:text-white active:scale-90"
       >
-        <ArrowLeft size={14} />
-        Board
+        <ArrowLeft size={16} />
       </button>
 
-      <span className="h-7 w-px bg-ink-800" aria-hidden />
-
-      {/* Identity */}
-      <div className="flex min-w-0 items-center gap-2.5">
-        <span className="h-10 w-10 shrink-0 overflow-hidden rounded-lg ring-1 ring-inset ring-white/10">
+      {/* Token graphic — large, on the left, with the Q-card hover full-art
+          expansion (group/img → Popover). */}
+      <div className="group/img relative h-[92px] w-[92px] shrink-0 @[1480px]:h-[116px] @[1480px]:w-[116px]">
+        <div className="relative h-full w-full overflow-hidden rounded-2xl bg-ink-800 ring-1 ring-inset ring-white/10">
           {launch.imageUrl ? (
             // eslint-disable-next-line @next/next/no-img-element
             <img
               src={launch.imageUrl}
               alt=""
               aria-hidden
-              className="h-full w-full object-cover"
+              className="absolute inset-0 h-full w-full object-cover"
             />
           ) : (
-            <TokenGraphic
-              logoUrl={launch.logoUrl}
-              emoji={launch.emoji}
-              size={40}
-              rounded="rounded-lg"
-            />
+            <span
+              className="absolute inset-0 flex items-center justify-center text-[64px] leading-none"
+              aria-hidden
+            >
+              {launch.emoji}
+            </span>
           )}
-        </span>
+        </div>
+        <Popover className="left-0 top-[calc(100%+6px)] w-48">
+          <div className="relative h-48 w-full overflow-hidden rounded-lg bg-ink-900 ring-1 ring-inset ring-white/10">
+            {launch.imageUrl ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={launch.imageUrl}
+                alt=""
+                aria-hidden
+                className="absolute inset-0 h-full w-full object-cover"
+              />
+            ) : (
+              <span className="absolute inset-0 flex items-center justify-center text-[88px]" aria-hidden>
+                {launch.emoji}
+              </span>
+            )}
+          </div>
+          <div className="mt-2 text-[12px] font-extrabold text-white">{launch.name}</div>
+          <div className="text-[10px] text-ink-400">${launch.ticker}</div>
+        </Popover>
+      </div>
+
+      {/* Left column — name + big market cap on top (mcap directly under the
+          name), core stats on the bottom (creator-row) eyeline. */}
+      <div className="flex min-w-0 flex-col justify-between gap-3 self-stretch py-0.5">
+        {/* Identity + big market cap. */}
         <div className="min-w-0">
-          <div className="flex items-center gap-1.5">
+          <div className="flex min-w-0 items-center gap-1.5">
             <span className="truncate text-[15px] font-extrabold leading-none text-white">
               {launch.ticker}
             </span>
-            <BadgeCheck size={13} className="shrink-0 text-sky-400" />
-            <Globe size={12} className="shrink-0 text-ink-500" />
+            <BadgeCheck size={14} className="shrink-0 text-sky-400" />
+            <span className="truncate text-[12px] text-ink-400">{launch.name}</span>
           </div>
-          <div className="mt-1 truncate text-[11px] text-ink-400">
-            {launch.name}
+          <div className="mt-1.5 flex items-baseline gap-2">
+            <span className="text-[28px] font-extrabold leading-none tabular-nums text-white @[1480px]:text-[36px]">
+              ${fmtCompact(launch.marketCapUsd)}
+            </span>
+            <span
+              className={cn(
+                "rounded-md px-1.5 py-0.5 text-[12px] font-bold tabular-nums",
+                up ? "bg-green-500/15 text-green-400" : "bg-rose-500/15 text-rose-400"
+              )}
+            >
+              {pct(launch.change24h)}
+            </span>
           </div>
+        </div>
+
+        {/* Core stats — labels align on one clean top line. The bonding-curve
+            cell's progress bubble is a few px taller than the plain stats, so
+            we top-align (items-start) and let the whole row grow to fit it,
+            rather than letting that taller cell shove its own label upward.
+            Lower-priority stats progressively reveal as the window widens so
+            the header never overlaps on smaller desktops. */}
+        <div className="flex items-start gap-4 @[1480px]:gap-6">
+          <TopStat label="Price">
+            <TinyPrice value={launch.priceUsd} />
+          </TopStat>
+          <TopStat label="Liquidity">${fmtCompact(liquidityUsd)}</TopStat>
+          <TopStat label="Supply" className="hidden @[1120px]:flex">
+            {fmtCompact(supply)}
+          </TopStat>
+          <TopStat label="Holders" className="hidden @[1480px]:flex">
+            {fmtCompact(launch.holders)}
+          </TopStat>
+          {/* Bonding curve — FAR RIGHT of the stats row, sitting between Holders
+              and the ATH bar (which begins the creator row to its right).
+              While the token is still ON the curve (<100% and not graduated)
+              it shows the live-room bonding visualization: a low-opacity green
+              progress bubble that fills as it bonds, 10K diamond bursts, and a
+              graduation finale at 100%. Once fully bonded the whole green
+              treatment is gone and it's the plain stat — exactly as before. */}
+          {entry.bondingPct < 100 && entry.bucket !== "graduated" ? (
+            <BondingCurveBar
+              variant="stat"
+              seed={launch.mint}
+              startValue={(entry.bondingPct / 100) * 69_000}
+              label="B. Curve"
+              className="hidden @[900px]:flex"
+              onMilestone={(_milestone, diamonds, originRect) =>
+                flyMilestoneToBalance(diamonds, originRect)
+              }
+            />
+          ) : (
+            <TopStat label="B. Curve" accent="green" className="hidden @[900px]:flex">
+              {Math.round(entry.bondingPct)}%
+            </TopStat>
+          )}
         </div>
       </div>
 
-      {/* Big market cap + 24h */}
-      <div className="ml-1 flex items-baseline gap-2">
-        <span className="text-[22px] font-extrabold leading-none tabular-nums text-white">
-          ${fmtCompact(launch.marketCapUsd)}
-        </span>
-        <span
-          className={cn(
-            "rounded-md px-1.5 py-0.5 text-[11px] font-bold tabular-nums",
-            up
-              ? "bg-green-500/15 text-green-400"
-              : "bg-rose-500/15 text-rose-400"
-          )}
-        >
-          {pct(launch.change24h)}
-        </span>
-      </div>
+      {/* Right column. Top eyeline: every icon in one clean horizontal line.
+          Bottom eyeline: the creator row, dropped via justify-between to align
+          with the stats on the left. */}
+      <div className="ml-auto flex shrink-0 flex-col items-end justify-between self-stretch">
+        {/* All remaining icons — one horizontal line above the creator row. */}
+        <div className="flex items-center justify-end gap-1.5">
+          {/* Liquidity — the EXACT Quick-Buy Q-card hover bubble (group/liquidity
+              trigger + invisible hover bridge so the bubble stays open while the
+              cursor crosses onto it) with a FUNCTIONAL "Add Liquidity" button
+              that opens the swap-side liquidity area + the Add Liquidity modal
+              for this token's pool. */}
+          <span className="group/liquidity relative inline-flex">
+            <button
+              type="button"
+              aria-label="Add Liquidity"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg ring-1 ring-inset transition bg-sky-500/15 ring-sky-400/40 text-sky-300 hover:bg-sky-500/25"
+            >
+              <Droplet size={16} fill="currentColor" strokeWidth={1.5} />
+            </button>
+            {/* hover bridge so the cursor can reach the card */}
+            <span
+              aria-hidden
+              className="pointer-events-none absolute right-0 top-full z-40 h-3 w-60 group-hover/liquidity:pointer-events-auto"
+            />
+            <Popover className="right-0 top-[calc(100%+8px)] w-60 p-4">
+              <div className="flex items-center gap-2">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sky-500/15 text-sky-300 ring-1 ring-inset ring-sky-400/30">
+                  <Droplet size={15} fill="currentColor" strokeWidth={1.5} />
+                </span>
+                <div className="min-w-0">
+                  <div className="text-[12px] font-extrabold text-white leading-none">
+                    Your liquidity
+                  </div>
+                  <div className="mt-0.5 text-[10px] text-ink-400 leading-none">
+                    ${launch.ticker} pool
+                  </div>
+                </div>
+              </div>
+              <div className="mt-3 text-[10.5px] leading-snug text-ink-300">
+                Add liquidity to the ${launch.ticker} pool and earn a share of
+                trading fees.
+              </div>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onAddLiquidity?.(launch.mint);
+                }}
+                className="relative z-10 mt-3 w-full rounded-lg bg-sky-500 px-3.5 py-2 text-[12px] font-extrabold text-black transition-all duration-150 hover:bg-sky-400 active:scale-[0.98] shadow-[0_4px_14px_-4px_rgba(56,189,248,0.7)]"
+              >
+                Add Liquidity
+              </button>
+            </Popover>
+          </span>
+          {featureGlyphs.map((f) => (
+            <HeaderGridIcon
+              key={f.label}
+              tone={f.tone}
+              label={f.label}
+              desc={f.desc}
+              icon={f.icon}
+            />
+          ))}
+          <HeaderGridIcon
+            tone="neutral"
+            label="X / Twitter"
+            desc={cleanUrl(xUrl)}
+            href={xUrl}
+            icon={<XLogo size={14} />}
+          />
+          <HeaderGridIcon
+            tone="neutral"
+            label="Website"
+            desc={cleanUrl(webUrl)}
+            href={webUrl}
+            icon={<Globe size={15} />}
+          />
+          <HeaderGridIcon
+            tone="neutral"
+            label="Telegram"
+            desc={cleanUrl(tgUrl)}
+            href={tgUrl}
+            icon={<Send size={15} />}
+          />
+          <HeaderGridIcon
+            tone="neutral"
+            label="Search on Sigma"
+            desc="Find any token, market, or creator across Sigma."
+            icon={<Search size={15} />}
+          />
+          <HeaderGridIcon
+            tone="neutral"
+            label="Alerts"
+            desc="Get price & activity alerts for this token."
+            icon={<Bell size={15} />}
+          />
+          {/* Heart + Diamond — same height as the small icons, wider to fit
+              their counts. */}
+          <HeaderGridIcon
+            wide
+            tone="rose"
+            label="Likes"
+            desc="Like this token — sends a Diamond to you and the creator."
+            count={fmtCompact(likeCount + (hearted ? 1 : 0))}
+            icon={<Heart size={14} fill="currentColor" />}
+            onClick={(e) => {
+              if (hearted) return;
+              setHearted(true);
+              // Standard reward: heart floats up here; the Diamond pill
+              // explodes; one diamond flies to the footer counter (user) and
+              // one to the creator bubble (the recipient).
+              const diamondRect =
+                document
+                  .querySelector('button[aria-label="Diamond rewards"]')
+                  ?.getBoundingClientRect() ?? null;
+              rewards?.rewardFromHeart({
+                heartRect: e.currentTarget.getBoundingClientRect(),
+                diamondRect,
+                creatorRect:
+                  creatorBubbleRef.current?.getBoundingClientRect() ?? null,
+                amount: 1,
+              });
+            }}
+          />
+          <HeaderGridIcon
+            wide
+            tone="green"
+            label="Diamond rewards"
+            desc="Diamond reward points earned from engagement on this token."
+            count={fmtCompact(diamondCount)}
+            icon={<DiamondGlyph size={14} />}
+          />
+        </div>
 
-      {/* Stat cluster */}
-      <div className="ml-auto flex items-center gap-5">
-        <TopStat label="Price">
-          <TinyPrice value={launch.priceUsd} />
-        </TopStat>
-        <TopStat label="Liquidity">${fmtCompact(liquidityUsd)}</TopStat>
-        <TopStat label="Supply">{fmtCompact(supply)}</TopStat>
-        <TopStat label="Total Fees">◎{feesSol.toFixed(2)}</TopStat>
-        <TopStat label="B. Curve" accent="green">
-          {Math.round(entry.bondingPct)}%
-        </TopStat>
+        {/* Creator row — ATH meter → Call → Watchlist star → Repost →
+            Creator bubble. The creator bubble is the widest element on the
+            far right (full Buy-column width). items-stretch → all share its
+            height. */}
+        <div className="flex items-stretch gap-1.5">
+          {/* All-Time-High meter — green progress bar + sparkler tip + value. */}
+          <AthMeter pct={athPct} athUsd={athUsd} />
 
-        <span className="h-8 w-px bg-ink-800" aria-hidden />
+          {/* Call — icon only; opens the same Create Callout modal as the
+              left-nav Create button, and turns green once you've called. */}
+          <button
+            type="button"
+            onClick={() => setCallOpen(true)}
+            aria-label="Create a callout on this token"
+            aria-pressed={called}
+            title={called ? "Called" : "Make a callout"}
+            className={cn(
+              "flex items-center justify-center rounded-xl border px-3 transition active:scale-95",
+              called
+                ? "border-green-400/50 bg-ink-800 text-green-300"
+                : "border-ink-700 bg-ink-800 text-white hover:border-white/30"
+            )}
+          >
+            <Megaphone size={17} />
+          </button>
 
-        {/* Portfolio (no position → dashes, matches Padre) */}
-        <TopStat label="Invested">—</TopStat>
-        <TopStat label="Sold">—</TopStat>
-        <TopStat label="Remaining">—</TopStat>
-        <TopStat label="Total PNL">—</TopStat>
+          {/* Watchlist star. */}
+          <button
+            type="button"
+            onClick={() => setWatched((w) => !w)}
+            aria-label={watched ? "Remove from watchlist" : "Add to watchlist"}
+            aria-pressed={watched}
+            title={watched ? "Remove from watchlist" : "Add to watchlist"}
+            className={cn(
+              "flex items-center justify-center rounded-xl border px-3 transition active:scale-95",
+              watched
+                ? "border-amber-400/50 bg-amber-500/15 text-amber-300"
+                : "border-ink-700 bg-ink-800 text-ink-200 hover:border-white/30 hover:text-white"
+            )}
+          >
+            <Star size={17} fill={watched ? "currentColor" : "none"} />
+          </button>
+
+          {/* Repost — opens the standard Repost / Quote post menu, with count. */}
+          <RepostEntryMenu
+            label={`@${launch.creator}`}
+            onRepost={() => setReposted((r) => !r)}
+            onQuote={() => setReposted(true)}
+            triggerTitle={reposted ? "Undo repost" : "Repost"}
+            triggerClassName={cn(
+              "flex items-center gap-1.5 rounded-xl border px-3 transition active:scale-95",
+              reposted
+                ? "border-emerald-400/50 bg-emerald-500/15 text-emerald-300"
+                : "border-ink-700 bg-ink-800 text-ink-300 hover:border-white/30 hover:text-white"
+            )}
+            triggerContent={
+              <>
+                <Repeat2 size={16} />
+                <span className="text-[13px] font-extrabold tabular-nums">
+                  {fmtCompact(repostCount)}
+                </span>
+              </>
+            }
+          />
+
+          {/* Creator bubble — far right, full Buy-column width (320px). */}
+          <div
+            ref={creatorBubbleRef}
+            className="flex w-56 items-center gap-2.5 rounded-xl border border-ink-700 bg-ink-800 px-3 py-2 @[1120px]:w-64 @[1480px]:w-80"
+          >
+            <CreatorPfp handle={launch.creator} size={34} rounded="rounded-lg" />
+            <div className="flex min-w-0 flex-1 items-center gap-1.5">
+              <span className="min-w-0 truncate text-[13px] font-extrabold text-white">
+                @{launch.creator}
+              </span>
+              <CreatorBadges handle={launch.creator} size={13} />
+              {/* Hidden on smaller desktops so the @handle keeps full room. */}
+              <span className="ml-auto hidden shrink-0 text-[10px] font-semibold uppercase tracking-wide text-ink-500 @[1480px]:block">
+                Token creator
+              </span>
+            </div>
+            {/* The "Creator is Live" pill now lives top-middle (see the live
+                cluster at the top of the header) — removed from here to avoid
+                a duplicate. */}
+          </div>
+        </div>
       </div>
     </div>
+
+      <CreateCalloutComposer
+        open={callOpen}
+        onClose={() => setCallOpen(false)}
+        subjects={[callSubject]}
+        initialSubject={callSubject}
+        onCalled={() => setCalled(true)}
+      />
+
+      {/* Bonding-curve milestone diamonds flying toward the balance. Portaled
+          to <body> so they aren't clipped by the token-view's overflow-hidden
+          root, and positioned in viewport coords. */}
+      {flyDiamonds.length > 0 &&
+        createPortal(
+          <div className="pointer-events-none fixed inset-0 z-[300]">
+            {flyDiamonds.map((d) => (
+              <FlyDiamondFx key={d.id} d={d} />
+            ))}
+          </div>,
+          document.body
+        )}
+    </>
   );
 }
 
@@ -307,25 +984,301 @@ function TopStat({
   label,
   children,
   accent,
+  className,
 }: {
   label: string;
   children: React.ReactNode;
   accent?: "green";
+  className?: string;
 }) {
   return (
-    <div className="flex flex-col gap-0.5 whitespace-nowrap">
-      <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
+    <div className={cn("flex flex-col gap-1 whitespace-nowrap", className)}>
+      <span className="text-[11px] font-bold uppercase tracking-wide text-ink-500">
         {label}
       </span>
       <span
         className={cn(
-          "text-[13px] font-extrabold tabular-nums leading-none",
+          "text-[16px] font-extrabold tabular-nums leading-none",
           accent === "green" ? "text-green-400" : "text-white"
         )}
       >
         {children}
       </span>
     </div>
+  );
+}
+
+// Per-particle sparkler config: angle (--a), distance (--d), size (--s),
+// stagger (--delay) + loop (--dur). A radial fan off the bar's leading tip.
+const ATH_SPARKS = [
+  { a: "-90deg", d: "12px", s: "2.5px", delay: "0ms", dur: "820ms" },
+  { a: "-52deg", d: "14px", s: "2px", delay: "120ms", dur: "1000ms" },
+  { a: "-18deg", d: "13px", s: "3px", delay: "300ms", dur: "760ms" },
+  { a: "22deg", d: "11px", s: "2px", delay: "60ms", dur: "920ms" },
+  { a: "58deg", d: "9px", s: "2.5px", delay: "440ms", dur: "700ms" },
+  { a: "-126deg", d: "10px", s: "2px", delay: "560ms", dur: "880ms" },
+  { a: "-68deg", d: "8px", s: "3px", delay: "240ms", dur: "1060ms" },
+] as const;
+
+/** All-Time-High meter — Pump.fun style: a thin GREEN progress bar that fills
+ *  as the price nears its ATH, a glowing leading tip with an always-on green
+ *  sparkler, and the ATH value ("ATH $16.6M") to the right. Lives in the
+ *  items-stretch creator row; `items-center` keeps the thin bar on the eyeline.
+ *  The spark layer is absolute + pointer-events-none so its spill is purely
+ *  visual and never shifts the row. */
+function AthMeter({ pct, athUsd }: { pct: number; athUsd: number }) {
+  const clamped = Math.max(0, Math.min(100, pct)); // ATH can't be exceeded
+  return (
+    <div
+      // mr-1 (4px) on top of the row's 6px gap → ~10px between the ATH bar
+      // and the Call button. Hidden on smaller desktops (where the header
+      // would otherwise crowd) and full-length on wide screens.
+      className="mr-1 hidden shrink-0 items-center gap-2 @[1120px]:flex"
+      title={`Trading at ${clamped.toFixed(0)}% of all-time high`}
+    >
+      {/* Track + green fill */}
+      <div className="relative h-2 w-[120px] rounded-full bg-ink-700 @[1480px]:w-[182px]">
+        <div
+          className="absolute inset-y-0 left-0 rounded-full bg-gradient-to-r from-green-500 to-green-400"
+          style={{ width: `${clamped}%`, boxShadow: "0 0 8px rgba(74,222,128,0.45)" }}
+        >
+          {/* Glowing leading tip — always pulsing. */}
+          <span className="sigma-ath-tip absolute right-0 top-1/2 h-2 w-2 -translate-y-1/2 translate-x-1/2 rounded-full bg-green-200" />
+          {/* Sparkler — always on, anchored to the tip. */}
+          <span
+            aria-hidden
+            className="pointer-events-none absolute right-0 top-1/2 z-10 -translate-y-1/2 translate-x-1/2"
+          >
+            {ATH_SPARKS.map((sp, i) => (
+              <span
+                key={i}
+                className="sigma-ath-spark"
+                style={
+                  {
+                    ["--a"]: sp.a,
+                    ["--d"]: sp.d,
+                    ["--s"]: sp.s,
+                    ["--delay"]: sp.delay,
+                    ["--dur"]: sp.dur,
+                  } as React.CSSProperties
+                }
+              />
+            ))}
+          </span>
+        </div>
+      </div>
+      {/* ATH value to the right — the number is the prominent element. */}
+      <span className="flex items-baseline gap-1 whitespace-nowrap leading-none">
+        <span className="text-[10px] font-extrabold uppercase tracking-wide text-ink-500">
+          ATH
+        </span>
+        <span className="text-[19px] font-extrabold tabular-nums text-white">
+          ${fmtCompact(athUsd)}
+        </span>
+      </span>
+    </div>
+  );
+}
+
+/** Hover tooltip — a title + optional description that appears on hover.
+ *  The card renders in a body PORTAL (fixed positioned) so it escapes any
+ *  ancestor `overflow` clipping (e.g. the trade rail's scroll container) and
+ *  is clamped to the viewport so it never gets cut off at a screen edge. */
+function Tip({
+  label,
+  desc,
+  children,
+  className,
+}: {
+  label: string;
+  desc?: string;
+  children: React.ReactNode;
+  className?: string;
+}) {
+  const wrapRef = useRef<HTMLSpanElement>(null);
+  const [anchor, setAnchor] = useState<{ cx: number; top: number } | null>(
+    null
+  );
+  const open = () => {
+    const r = wrapRef.current?.getBoundingClientRect();
+    if (r) setAnchor({ cx: r.left + r.width / 2, top: r.bottom + 7 });
+  };
+  const close = () => setAnchor(null);
+  return (
+    <span
+      ref={wrapRef}
+      className={cn("relative inline-flex", className)}
+      onMouseEnter={open}
+      onMouseLeave={close}
+      onFocus={open}
+      onBlur={close}
+    >
+      {children}
+      {anchor && <TipCard cx={anchor.cx} top={anchor.top} label={label} desc={desc} />}
+    </span>
+  );
+}
+
+/** The floating tooltip card — fixed-positioned in a body portal, horizontally
+ *  clamped so it stays fully on-screen regardless of the trigger's position. */
+function TipCard({
+  cx,
+  top,
+  label,
+  desc,
+}: {
+  cx: number;
+  top: number;
+  label: string;
+  desc?: string;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [left, setLeft] = useState(cx);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const w = el.offsetWidth;
+    const pad = 12;
+    setLeft(
+      Math.max(pad, Math.min(cx - w / 2, window.innerWidth - pad - w))
+    );
+  }, [cx]);
+  return createPortal(
+    <div
+      ref={ref}
+      style={{ position: "fixed", left, top }}
+      className="animate-sigma-pop-in pointer-events-none z-[300] w-max max-w-[210px] rounded-lg border border-ink-700 bg-ink-900 px-2.5 py-1.5 text-left shadow-[0_12px_30px_-12px_rgba(0,0,0,0.9)]"
+    >
+      <span className="block text-[11px] font-bold text-white">{label}</span>
+      {desc && (
+        <span className="mt-0.5 block text-[10px] leading-snug text-ink-400">
+          {desc}
+        </span>
+      )}
+    </div>,
+    document.body
+  );
+}
+
+/** A uniform header icon tile — every header icon (feature glyphs, socials,
+ *  search/alerts, heart, diamond) renders through this so they are all the
+ *  exact same size & shape. Mirrors the Quick Trade Q-card badge style: a
+ *  colored rounded tile with an inset ring. Renders as a link when `href` is
+ *  given, otherwise a button. */
+function HeaderGridIcon({
+  icon,
+  label,
+  desc,
+  tone = "neutral",
+  href,
+  onClick,
+  wide,
+  count,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  /** Descriptive hover line (what the icon does / its URL), Q-card style. */
+  desc?: string;
+  tone?: "green" | "rose" | "yellow" | "blue" | "neutral";
+  href?: string;
+  onClick?: (e: React.MouseEvent<HTMLButtonElement>) => void;
+  /** Twice-as-wide tile that shows a count next to the glyph. */
+  wide?: boolean;
+  count?: string;
+}) {
+  const toneCls = {
+    green: "bg-green-500/15 ring-green-400/40 text-green-300",
+    rose: "bg-rose-500/15 ring-rose-400/40 text-rose-300",
+    yellow: "bg-amber-500/15 ring-amber-400/40 text-amber-300",
+    blue: "bg-sky-500/15 ring-sky-400/40 text-sky-300",
+    neutral:
+      "bg-ink-800 ring-ink-700 text-ink-300 hover:text-white hover:ring-white/30",
+  }[tone];
+  const cls = cn(
+    "inline-flex h-8 items-center justify-center rounded-lg ring-1 ring-inset transition",
+    wide ? "w-16 gap-1" : "w-8",
+    toneCls
+  );
+  const inner = (
+    <>
+      {icon}
+      {wide && count != null && (
+        <span className="text-[11px] font-extrabold tabular-nums">{count}</span>
+      )}
+    </>
+  );
+  // Hover uses the EXACT Quick-Buy Q-card design: a `group/feat` trigger + the
+  // shared <Popover> card (colored icon + bold white label + description
+  // paragraph), identical to FeatureIcon on the cards. The icon's popover
+  // color/glow mirrors FeatureIcon's tone map.
+  const pop = {
+    green: { fg: "text-green-300", glow: "rgba(74,222,128,0.55)" },
+    rose: { fg: "text-rose-300", glow: "rgba(248,113,113,0.55)" },
+    yellow: { fg: "text-yellow-300", glow: "rgba(250,204,21,0.55)" },
+    blue: { fg: "text-sky-300", glow: "rgba(56,189,248,0.55)" },
+    neutral: { fg: "text-ink-200", glow: "rgba(255,255,255,0.22)" },
+  }[tone];
+  return (
+    <span className="group/feat relative inline-flex">
+      {href ? (
+        <a
+          href={href}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label={label}
+          className={cls}
+        >
+          {inner}
+        </a>
+      ) : (
+        <button type="button" onClick={onClick} aria-label={label} className={cls}>
+          {inner}
+        </button>
+      )}
+      {/* hover bridge so the cursor can cross the gap onto the card without it
+          closing — matches the Quick-Buy Q-card hover behavior. */}
+      <span
+        aria-hidden
+        className="pointer-events-none absolute right-0 top-full z-40 h-3 w-52 group-hover/feat:pointer-events-auto"
+      />
+      <Popover className="right-0 top-[calc(100%+8px)] w-52 p-3">
+        <div className="flex items-center gap-2">
+          <span
+            className={pop.fg}
+            style={{ filter: `drop-shadow(0 0 6px ${pop.glow})` }}
+          >
+            {icon}
+          </span>
+          <span className="text-[12px] font-extrabold text-white">{label}</span>
+        </div>
+        {desc && (
+          <p className="mt-1.5 text-[10.5px] leading-snug text-ink-300">{desc}</p>
+        )}
+      </Popover>
+    </span>
+  );
+}
+
+/** Compact chart-toolbar icon button. */
+function ChartToolBtn({
+  children,
+  label,
+  desc,
+}: {
+  children: React.ReactNode;
+  label: string;
+  desc?: string;
+}) {
+  return (
+    <Tip label={label} desc={desc}>
+      <button
+        type="button"
+        aria-label={label}
+        className="inline-flex h-7 min-w-7 items-center justify-center rounded-md border border-ink-700 bg-ink-900 px-1.5 text-ink-300 transition hover:border-white/30 hover:text-white"
+      >
+        {children}
+      </button>
+    </Tip>
   );
 }
 
@@ -340,26 +1293,68 @@ function BottomPanel({
   activeTab: BottomTab;
   onTabChange: (t: BottomTab) => void;
 }) {
-  const holdersCount = entry.launch.holders;
+  // Expand modal — opens a large, centered overlay with the same tabs + data
+  // for a roomier read. Shares activeTab so the two stay in sync.
+  const [expanded, setExpanded] = useState(false);
   return (
     <div className="flex min-h-0 flex-1 flex-col border-t border-ink-800">
-      {/* Tab row */}
-      <div className="flex shrink-0 items-center gap-1 border-b border-ink-800 px-2">
+      <BottomTabBar
+        activeTab={activeTab}
+        onTabChange={onTabChange}
+        holdersCount={entry.launch.holders}
+        trailing={
+          <button
+            type="button"
+            onClick={() => setExpanded(true)}
+            title="Expand data panel"
+            aria-label="Expand data panel"
+            className="ml-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-400 transition hover:bg-white/[0.06] hover:text-white"
+          >
+            <Maximize2 size={14} />
+          </button>
+        }
+      />
+      <BottomTabBody entry={entry} activeTab={activeTab} />
+      {expanded && (
+        <BottomTabsModal
+          entry={entry}
+          activeTab={activeTab}
+          onTabChange={onTabChange}
+          onClose={() => setExpanded(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+/** The bottom-panel tab row — shared by the inline panel and the expand
+ *  modal. `trailing` renders pinned on the far right (the expand button when
+ *  inline). The tab strip scrolls horizontally if it can't fit. */
+function BottomTabBar({
+  activeTab,
+  onTabChange,
+  holdersCount,
+  trailing,
+}: {
+  activeTab: BottomTab;
+  onTabChange: (t: BottomTab) => void;
+  holdersCount: number;
+  trailing?: ReactNode;
+}) {
+  return (
+    <div className="flex shrink-0 items-center border-b border-ink-800 px-2">
+      <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
         {BOTTOM_TABS.map((t) => {
           const active = t.id === activeTab;
           const count =
-            t.id === "holders"
-              ? holdersCount
-              : t.id === "dev"
-                ? 5
-                : undefined;
+            t.id === "holders" ? holdersCount : t.id === "dev" ? 5 : undefined;
           return (
             <button
               key={t.id}
               type="button"
               onClick={() => onTabChange(t.id)}
               className={cn(
-                "relative h-9 px-3 text-[12px] font-bold transition",
+                "relative h-9 shrink-0 whitespace-nowrap px-3 text-[12px] font-bold transition",
                 active ? "text-white" : "text-ink-400 hover:text-ink-200"
               )}
             >
@@ -374,18 +1369,137 @@ function BottomPanel({
           );
         })}
       </div>
+      {trailing}
+    </div>
+  );
+}
 
-      {/* Table body */}
-      <div className="min-h-0 flex-1 overflow-auto">
+/** The bottom-panel content for the active tab — holders sub-filters + the
+ *  table/feed body. Shared by the inline panel and the expand modal. */
+function BottomTabBody({
+  entry,
+  activeTab,
+}: {
+  entry: TerminalEntry;
+  activeTab: BottomTab;
+}) {
+  const [holderFilter, setHolderFilter] = useState<string>("all");
+  const HOLDER_FILTERS = ["All", "Mine", "Dev", "KOL", "Tracked"];
+  return (
+    <>
+      {/* Holders sub-filters */}
+      {activeTab === "holders" && (
+        <div className="flex shrink-0 items-center gap-1.5 border-b border-ink-900 px-3 py-1.5">
+          {HOLDER_FILTERS.map((f) => {
+            const on = holderFilter === f.toLowerCase();
+            return (
+              <button
+                key={f}
+                type="button"
+                onClick={() => setHolderFilter(f.toLowerCase())}
+                className={cn(
+                  "rounded-md px-2.5 py-1 text-[11px] font-bold transition",
+                  on
+                    ? "bg-green-500/15 text-green-300 ring-1 ring-inset ring-green-400/40"
+                    : "text-ink-400 hover:bg-white/[0.05] hover:text-white"
+                )}
+              >
+                {f}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Body. The Live Chat manages its own scroll + pinned composer, so it
+          gets a flex-col wrapper rather than the shared overflow-auto one. */}
+      <div
+        className={cn(
+          "min-h-0 flex-1",
+          activeTab === "chat" ? "flex flex-col" : "overflow-auto"
+        )}
+      >
         {activeTab === "trades" ? (
-          <TradesTable entry={entry} />
+          <RecentTradesBody launch={entry.launch} variant="cards" />
+        ) : activeTab === "callouts" ? (
+          <CalloutsList launch={entry.launch} />
         ) : activeTab === "holders" ? (
           <HoldersTable entry={entry} />
+        ) : activeTab === "fees" ? (
+          <FeesPanel entry={entry} />
+        ) : activeTab === "chat" ? (
+          <KickStyleChatBody
+            launchMint={entry.launch.mint}
+            hostUsername={entry.launch.creator}
+            hostAvatarUrl={
+              entry.launch.mockHost?.avatarUrl ??
+              entry.launch.imageUrl ??
+              null
+            }
+          />
         ) : (
           <EmptyTab label={BOTTOM_TABS.find((t) => t.id === activeTab)!.label} />
         )}
       </div>
-    </div>
+    </>
+  );
+}
+
+/** Expand modal — a large, centered overlay holding the full tab bar + body
+ *  for a more comfortable read. Backdrop click / X / Esc all close it. */
+function BottomTabsModal({
+  entry,
+  activeTab,
+  onTabChange,
+  onClose,
+}: {
+  entry: TerminalEntry;
+  activeTab: BottomTab;
+  onTabChange: (t: BottomTab) => void;
+  onClose: () => void;
+}) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[200] flex items-center justify-center p-4 sm:p-8"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`${entry.launch.ticker} data`}
+    >
+      <div
+        className="absolute inset-0 bg-black/70 backdrop-blur-sm"
+        onClick={onClose}
+      />
+      <div className="@container relative flex h-[80vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-ink-700 bg-ink-900 shadow-[0_30px_80px_-20px_rgba(0,0,0,0.9)]">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-ink-800 px-4 py-2.5">
+          <span className="flex items-center gap-1.5 text-[13px] font-extrabold text-white">
+            {entry.launch.ticker}
+            <span className="font-bold text-ink-500">· Data</span>
+          </span>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-400 transition hover:bg-white/[0.06] hover:text-white"
+          >
+            <X size={16} />
+          </button>
+        </div>
+        <BottomTabBar
+          activeTab={activeTab}
+          onTabChange={onTabChange}
+          holdersCount={entry.launch.holders}
+        />
+        <BottomTabBody entry={entry} activeTab={activeTab} />
+      </div>
+    </div>,
+    document.body
   );
 }
 
@@ -397,82 +1511,11 @@ function EmptyTab({ label }: { label: string }) {
   );
 }
 
-function TradesTable({ entry }: { entry: TerminalEntry }) {
-  const { launch } = entry;
-  // Deterministic recent-fills derived from the token's own metrics so
-  // the stream reads plausibly. Replaced by /api/terminal/trades on live.
-  const rows = useMemo(() => {
-    const out: Array<{
-      age: string;
-      side: "buy" | "sell";
-      mcUsd: number;
-      amount: number;
-      usd: number;
-      sol: number;
-      maker: string;
-    }> = [];
-    for (let i = 0; i < 24; i++) {
-      const seed = (i * 2654435761) % 100;
-      const side: "buy" | "sell" = seed % 5 === 0 ? "sell" : "buy";
-      const usd = 1 + ((seed * 37) % 340);
-      out.push({
-        age: ageLabel(i),
-        side,
-        mcUsd: launch.marketCapUsd * (1 - i * 0.004),
-        amount: (usd / launch.priceUsd) * (0.6 + (seed % 40) / 100),
-        usd,
-        sol: usd / SOL_USD_RATE,
-        maker: truncMid(`${launch.mint.slice(0, 4)}${seed}xWaS`),
-      });
-    }
-    return out;
-  }, [launch]);
-
-  return (
-    <table className="w-full text-[11px]">
-      <thead className="sticky top-0 z-10 bg-[#0a0b0d] text-ink-500">
-        <tr className="[&>th]:px-3 [&>th]:py-1.5 [&>th]:text-left [&>th]:font-bold">
-          <th>Age</th>
-          <th>Side</th>
-          <th className="!text-right">MCap</th>
-          <th className="!text-right">Amount</th>
-          <th className="!text-right">Total USD</th>
-          <th className="!text-right">Total SOL</th>
-          <th className="!text-right">Maker</th>
-        </tr>
-      </thead>
-      <tbody className="tabular-nums">
-        {rows.map((r, i) => (
-          <tr
-            key={i}
-            className="border-t border-ink-900 [&>td]:px-3 [&>td]:py-1.5"
-          >
-            <td className="text-ink-400">{r.age}</td>
-            <td
-              className={cn(
-                "font-bold uppercase",
-                r.side === "buy" ? "text-green-400" : "text-rose-400"
-              )}
-            >
-              {r.side}
-            </td>
-            <td className="text-right text-ink-300">${fmtCompact(r.mcUsd)}</td>
-            <td className="text-right text-ink-300">{fmtCompact(r.amount)}</td>
-            <td className="text-right text-white">${r.usd.toFixed(2)}</td>
-            <td className="text-right text-ink-300">{r.sol.toFixed(4)}</td>
-            <td className="text-right font-mono text-ink-400">{r.maker}</td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  );
-}
-
 function HoldersTable({ entry }: { entry: TerminalEntry }) {
   const rows = entry.topHolders;
   return (
     <table className="w-full text-[11px]">
-      <thead className="sticky top-0 z-10 bg-[#0a0b0d] text-ink-500">
+      <thead className="sticky top-0 z-10 bg-ink-900 text-ink-500">
         <tr className="[&>th]:px-3 [&>th]:py-1.5 [&>th]:text-left [&>th]:font-bold">
           <th>#</th>
           <th>Holder</th>
@@ -500,7 +1543,368 @@ function HoldersTable({ entry }: { entry: TerminalEntry }) {
   );
 }
 
+/** Fees tab — the fee a swap pays at this token's CURRENT tier plus the
+ *  per-recipient breakdown. Every rate comes from the canonical revenue model
+ *  (@/lib/launchpad/fees — the single source of truth), resolved live from the
+ *  token's lifecycle stage + market cap:
+ *    • Bonding curve            → 1.30% (130 bps)
+ *    • DEX · $69K–$15M mcap     → 1.25% (125 bps)
+ *    • DEX · $15M+ mcap         → 0.30% ( 30 bps)
+ *  Protocol-fee amounts apply the resolved rate to the token's 24h volume so
+ *  the figures are always consistent with the tier the token is actually in. */
+function FeesPanel({ entry }: { entry: TerminalEntry }) {
+  const { launch } = entry;
+  const SOL_USD = 152;
+
+  // Resolve the correct tier from status + market cap, then its canonical
+  // split. hasReferrer:false folds the referral share into the House (the
+  // published Platform gross) so the recipient rows sum exactly to the total.
+  const tier = resolveFeeTier({
+    bucket: entry.bucket,
+    marketCapUsd: launch.marketCapUsd,
+  });
+  const breakdown = computeTradeFeesForTier(tier, { hasReferrer: false });
+  const volumeUsd = launch.volumeUsd24h;
+  const amounts = computeTradeFeeAmounts(volumeUsd, breakdown);
+  const toSol = (usd: number) => usd / SOL_USD;
+
+  // Protocol-fee recipients — these three sum to the tier total.
+  const rows: Array<{ label: string; note: string; bps: number; usd: number }> = [
+    {
+      label: "Trading Fees",
+      note:
+        tier.stage === "bonding"
+          ? "Liquidity pool · begins after graduation"
+          : "Liquidity pool",
+      bps: breakdown.recipients.lp,
+      usd: amounts.recipients.lp,
+    },
+    {
+      label: "Platform Fees",
+      note: "Sigma",
+      bps: breakdown.recipients.house,
+      usd: amounts.recipients.house,
+    },
+    {
+      label: "Creator Royalties",
+      note: `@${launch.creator}`,
+      bps: breakdown.recipients.creator,
+      usd: amounts.recipients.creator,
+    },
+  ];
+
+  // Priority fees are a NETWORK cost (a validator tip paid per transaction),
+  // separate from the protocol % tiers — estimated from the lifetime trades.
+  const NETWORK_FEE_PER_SWAP_SOL = 0.00005;
+  const prioritySol = entry.trades * NETWORK_FEE_PER_SWAP_SOL;
+
+  return (
+    <div className="h-full overflow-y-auto px-3 py-3">
+      {/* Headline — total protocol fees on 24h volume + the live tier rate. */}
+      <div className="rounded-xl border border-ink-800/70 bg-white/[0.02] px-4 py-3.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-ink-500">
+            <CircleDollarSign size={13} className="text-green-400" />
+            Total fees paid
+          </span>
+          <span className="inline-flex items-center gap-1 rounded-md border border-green-400/30 bg-green-500/10 px-2 py-0.5 text-[11px] font-extrabold tabular-nums text-green-300">
+            {feeLabel(tier.totalBps)}
+            <span className="font-bold text-green-400/70">/ swap</span>
+          </span>
+        </div>
+        <div className="mt-1.5 flex items-baseline gap-2">
+          <span className="text-[28px] font-black leading-none tabular-nums text-white">
+            ◎{toSol(amounts.total).toFixed(2)}
+          </span>
+          <span className="text-[13px] font-bold tabular-nums text-ink-400">
+            ≈ ${fmtCompact(amounts.total)}
+          </span>
+        </div>
+        <div className="mt-1 text-[10.5px] text-ink-500">
+          {tier.label} · on ${fmtCompact(volumeUsd)} 24h volume
+        </div>
+      </div>
+
+      {/* Per-recipient split — sums to the tier total. */}
+      <div className="mt-3 space-y-1.5">
+        {rows.map((r) => (
+          <FeeBreakdownRow
+            key={r.label}
+            label={r.label}
+            note={r.note}
+            bps={r.bps}
+            sol={toSol(r.usd)}
+            usd={r.usd}
+          />
+        ))}
+        {/* Priority / network fee — outside the protocol % tiers. */}
+        <FeeBreakdownRow
+          label="Priority Fees"
+          note={`Network validator tip · ~◎${NETWORK_FEE_PER_SWAP_SOL.toFixed(
+            5
+          )} per swap`}
+          chip="NETWORK"
+          sol={prioritySol}
+          usd={prioritySol * SOL_USD}
+          muted
+        />
+      </div>
+
+      <div className="px-1 py-3 text-center text-[9px] font-extrabold uppercase tracking-[0.12em] text-ink-600">
+        {tier.label} · {feeLabel(tier.totalBps)} per swap · ${launch.ticker}
+      </div>
+    </div>
+  );
+}
+
+/** A single row in the Fees breakdown — label + optional bps/network chip on
+ *  the left, ◎ + $ amount on the right. A zero-bps fee (e.g. the liquidity
+ *  fee while still on the bonding curve) renders an em-dash, not a fake 0. */
+function FeeBreakdownRow({
+  label,
+  note,
+  bps,
+  chip,
+  sol,
+  usd,
+  muted,
+}: {
+  label: string;
+  note: string;
+  bps?: number;
+  chip?: string;
+  sol: number;
+  usd: number;
+  muted?: boolean;
+}) {
+  const zero = bps === 0;
+  return (
+    <div
+      className={cn(
+        "flex items-center justify-between gap-3 rounded-lg border border-ink-800/60 px-3 py-2.5",
+        muted ? "bg-ink-950/60" : "bg-ink-950"
+      )}
+    >
+      <div className="min-w-0">
+        <div className="flex items-center gap-1.5 text-[12.5px] font-bold text-white">
+          {label}
+          {bps !== undefined && (
+            <span className="rounded bg-white/[0.06] px-1 py-0.5 text-[10px] font-extrabold tabular-nums text-ink-300">
+              {feeLabel(bps)}
+            </span>
+          )}
+          {chip && (
+            <span className="rounded bg-white/[0.06] px-1 py-0.5 text-[10px] font-extrabold uppercase tracking-wide text-ink-400">
+              {chip}
+            </span>
+          )}
+        </div>
+        <div className="truncate text-[10.5px] text-ink-500">{note}</div>
+      </div>
+      <div className="shrink-0 text-right tabular-nums">
+        <div
+          className={cn(
+            "text-[13px] font-extrabold",
+            zero ? "text-ink-500" : "text-white"
+          )}
+        >
+          {zero ? "—" : `◎${sol.toFixed(3)}`}
+        </div>
+        <div className="text-[10.5px] text-ink-500">
+          {zero ? "" : `$${fmtCompact(usd)}`}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /* ── trade rail (right) ──────────────────────────────────────────── */
+
+/** Settings wheel — configure + save the three trade presets (P1/P2/P3):
+ *  amount, slippage, priority fee, and the Sniper Mode toggle. Edits persist
+ *  live to the shared tradePresets store (localStorage) so the quick-trade
+ *  controls and the tx builder read the same values. */
+function TradeSettingsMenu({
+  open,
+  onOpenChange,
+  editId,
+  onEditId,
+}: {
+  open: boolean;
+  onOpenChange: (o: boolean) => void;
+  editId: PresetId;
+  onEditId: (id: PresetId) => void;
+}) {
+  const presetsState = useTradePresets();
+  const [rpc, setRpc] = useState("");
+  const ref = useRef<HTMLDivElement>(null);
+  const preset = presetsState.presets[editId];
+  useEffect(() => {
+    if (!open) return;
+    const onPointer = (e: PointerEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node))
+        onOpenChange(false);
+    };
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onOpenChange(false);
+    document.addEventListener("pointerdown", onPointer);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open, onOpenChange]);
+  return (
+    <div ref={ref} className="relative">
+      <Tip label="Trade presets & settings" desc="Configure & save P1/P2/P3 — amount, slippage, priority fee, Sniper Mode.">
+        <button
+          type="button"
+          onClick={() => onOpenChange(!open)}
+          aria-label="Trade presets & settings"
+          aria-expanded={open}
+          className={cn(
+            "inline-flex h-7 w-7 items-center justify-center rounded-md border transition",
+            open
+              ? "border-green-400/50 bg-green-500/15 text-green-300"
+              : "border-ink-700 bg-ink-900 text-ink-300 hover:border-white/30 hover:text-white"
+          )}
+        >
+          <Settings2 size={14} />
+        </button>
+      </Tip>
+      {open && (
+          <div className="absolute right-0 top-full z-40 mt-1.5 w-[240px] rounded-xl border border-ink-700 bg-ink-800 p-3 shadow-[0_20px_50px_-16px_rgba(0,0,0,0.85)]">
+            <div className="mb-2 text-[12px] font-extrabold text-white">
+              Trade presets
+            </div>
+            {/* Preset selector — also sets the active preset. */}
+            <div className="mb-3 grid grid-cols-3 gap-1 rounded-lg bg-ink-950 p-0.5">
+              {PRESET_IDS.map((id) => {
+                const on = editId === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => {
+                      onEditId(id);
+                      setActivePreset(id);
+                    }}
+                    className={cn(
+                      "relative h-8 rounded-md text-[12px] font-bold transition",
+                      on
+                        ? "bg-green-500/15 text-green-300 ring-1 ring-inset ring-green-400/40"
+                        : "text-ink-400 hover:text-white"
+                    )}
+                  >
+                    {id}
+                    {presetsState.presets[id].sniper && (
+                      <Crosshair
+                        size={10}
+                        className="absolute right-1 top-1 text-green-400"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            <PresetField
+              label="Buy amount (SOL)"
+              value={preset.amountSol}
+              onCommit={(v) => updatePreset(editId, { amountSol: v })}
+            />
+            <PresetField
+              label="Slippage (%)"
+              value={preset.slippagePct}
+              onCommit={(v) => updatePreset(editId, { slippagePct: v })}
+            />
+            <PresetField
+              label="Priority fee (SOL)"
+              value={preset.priorityFeeSol}
+              onCommit={(v) => updatePreset(editId, { priorityFeeSol: v })}
+            />
+
+            {/* Sniper Mode toggle */}
+            <button
+              type="button"
+              onClick={() => updatePreset(editId, { sniper: !preset.sniper })}
+              aria-pressed={preset.sniper}
+              className="mb-1 flex w-full items-center justify-between rounded-lg border border-ink-700 bg-ink-950 px-2.5 py-2 text-[12px] font-bold text-ink-200"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Crosshair
+                  size={13}
+                  className={preset.sniper ? "text-green-400" : "text-ink-500"}
+                />
+                Sniper Mode
+              </span>
+              <span
+                className={cn(
+                  "relative h-4 w-7 rounded-full transition",
+                  preset.sniper ? "bg-green-500" : "bg-ink-700"
+                )}
+              >
+                <span
+                  className={cn(
+                    "absolute top-0.5 h-3 w-3 rounded-full bg-white transition-all",
+                    preset.sniper ? "left-3.5" : "left-0.5"
+                  )}
+                />
+              </span>
+            </button>
+            <p className="mb-3 text-[9.5px] leading-snug text-ink-500">
+              Aggressive execution — higher priority fee + a builder tip, routed
+              across Jito &amp; bloXroute so it lands fast. Saved to {editId}.
+            </p>
+
+            <label className="mb-1 block text-[10px] font-bold uppercase tracking-wide text-ink-500">
+              Custom RPC
+            </label>
+            <input
+              value={rpc}
+              onChange={(e) => setRpc(e.target.value)}
+              placeholder="https://your-rpc…"
+              className="w-full rounded-lg border border-ink-700 bg-ink-950 px-2.5 py-1.5 text-[12px] text-white placeholder:text-ink-600 focus:border-[#4ade80]/55 focus:outline-none"
+            />
+          </div>
+        )}
+    </div>
+  );
+}
+
+/** A labelled numeric preset field. Keeps a local string while typing (so
+ *  decimals/partial input work), commits the parsed number on change. */
+function PresetField({
+  label,
+  value,
+  onCommit,
+}: {
+  label: string;
+  value: number;
+  onCommit: (v: number) => void;
+}) {
+  const [text, setText] = useState(String(value));
+  // Re-sync when the underlying preset changes (e.g. switching P1→P2).
+  useEffect(() => {
+    setText(String(value));
+  }, [value]);
+  return (
+    <div className="mb-2.5">
+      <label className="mb-1 block text-[10px] font-bold uppercase tracking-wide text-ink-500">
+        {label}
+      </label>
+      <input
+        inputMode="decimal"
+        value={text}
+        onChange={(e) => {
+          setText(e.target.value);
+          const n = Number(e.target.value);
+          if (Number.isFinite(n)) onCommit(n);
+        }}
+        className="w-full rounded-lg border border-ink-700 bg-ink-950 px-2.5 py-1.5 text-[13px] font-bold tabular-nums text-white focus:border-[#4ade80]/55 focus:outline-none"
+      />
+    </div>
+  );
+}
 
 function TradeRail({
   entry,
@@ -510,63 +1914,172 @@ function TradeRail({
   tf: Array<{ label: string; value: number }>;
 }) {
   const { launch } = entry;
+  const presetsState = useTradePresets();
+  const active = presetsState.active;
+  const activePreset = presetsState.presets[active];
   const [side, setSide] = useState<"buy" | "sell">("buy");
+  // Starts empty so the Total box shows a semi-grayed "0" until the user picks
+  // an amount (quick-amount buttons, typing, or switching preset).
   const [amount, setAmount] = useState("");
+  // The settings popover is controlled here so the P1/P2/P3 buttons can open
+  // it focused on the preset that was clicked.
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsEditId, setSettingsEditId] = useState<PresetId>(active);
   const presets = [0.1, 0.2, 0.5, 1];
+  // Prefill the amount when the user SWITCHES preset (P1/P2/P3). A ref tracks
+  // the previous active id so the initial mount (and React StrictMode's
+  // double-invoke) never fills it — the Total box stays empty / "0" on load.
+  const prevActiveRef = useRef(active);
+  useEffect(() => {
+    if (prevActiveRef.current !== active) {
+      setAmount(String(presetsState.presets[active].amountSol));
+    }
+    prevActiveRef.current = active;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active]);
 
   return (
-    <div className="flex w-[320px] shrink-0 flex-col overflow-y-auto bg-[#0c0d10]">
-      {/* Wallet row */}
+    <div className="flex w-[280px] shrink-0 flex-col overflow-y-auto bg-ink-900 @[1000px]:w-[300px] @[1300px]:w-[320px]">
+      {/* Trade profiles + tools */}
       <div className="flex items-center justify-between border-b border-ink-800 px-3 py-2">
-        <div className="flex items-center gap-1.5 text-[11px] text-ink-300">
-          <Wallet size={12} className="text-ink-500" />
-          Starting Solana Wallet
+        <div className="flex items-center gap-1">
+          {PRESET_IDS.map((p) => {
+            const pr = presetsState.presets[p];
+            return (
+              <Tip
+                key={p}
+                label={`Preset ${p}`}
+                desc={`${pr.amountSol} SOL · ${pr.slippagePct}% slippage${
+                  pr.sniper ? " · Sniper" : ""
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    // Clicking a preset only selects it; the settings wheel
+                    // is the only thing that opens the editor.
+                    setActivePreset(p);
+                    setSettingsEditId(p);
+                  }}
+                  aria-pressed={active === p}
+                  className={cn(
+                    "inline-flex h-7 min-w-[28px] items-center justify-center rounded-md px-2 text-[11px] font-bold transition",
+                    active === p
+                      ? "bg-green-500/15 text-green-300 ring-1 ring-inset ring-green-400/40"
+                      : "text-ink-400 hover:bg-white/[0.05] hover:text-white"
+                  )}
+                >
+                  {p}
+                </button>
+              </Tip>
+            );
+          })}
+          {/* Sniper crosshair — toggles Sniper Mode on the active preset. */}
+          <Tip
+            label="Sniper Mode"
+            desc="Aggressive execution for the active preset: higher priority fee + builder tip, routed across Jito & bloXroute."
+          >
+            <button
+              type="button"
+              onClick={() => toggleSniper()}
+              aria-label="Toggle Sniper Mode"
+              aria-pressed={activePreset.sniper}
+              className={cn(
+                "ml-1 inline-flex h-7 w-7 items-center justify-center rounded-md transition active:scale-90",
+                activePreset.sniper
+                  ? "text-green-400"
+                  : "text-ink-500 hover:text-green-300"
+              )}
+            >
+              <Crosshair
+                size={16}
+                strokeWidth={2.5}
+                style={
+                  activePreset.sniper
+                    ? { filter: "drop-shadow(0 0 6px rgba(74,222,128,0.75))" }
+                    : undefined
+                }
+              />
+            </button>
+          </Tip>
         </div>
-        <span className="text-[12px] font-bold tabular-nums text-white">
-          ◎0.00
-        </span>
+        <TradeSettingsMenu
+          open={settingsOpen}
+          onOpenChange={setSettingsOpen}
+          editId={settingsEditId}
+          onEditId={setSettingsEditId}
+        />
       </div>
 
-      {/* Buy / Sell + market */}
+      {/* Wallet — Privy keeps a wallet connected, so this is always populated. */}
+      <button
+        type="button"
+        title="Connected wallet (Privy)"
+        className="flex items-center justify-between border-b border-ink-800 px-3 py-2.5 text-left transition hover:bg-white/[0.03]"
+      >
+        <span className="flex items-center gap-1.5 text-[12px] font-bold text-ink-200">
+          <Wallet size={13} className="text-green-400" />
+          Main Wallet
+        </span>
+        <span className="flex items-center gap-1 text-[12px] font-bold tabular-nums text-white">
+          ◎12.40
+          <ChevronDown size={13} className="text-ink-500" />
+        </span>
+      </button>
+
+      {/* Buy / Sell */}
       <div className="space-y-2.5 p-3">
-        <div className="grid grid-cols-2 gap-1 rounded-lg bg-ink-950 p-0.5">
-          <button
-            type="button"
-            onClick={() => setSide("buy")}
-            className={cn(
-              "h-8 rounded-md text-[12px] font-extrabold uppercase tracking-wide transition",
-              side === "buy"
-                ? "bg-green-500 text-black"
-                : "text-ink-400 hover:text-white"
-            )}
-          >
-            Buy
-          </button>
-          <button
-            type="button"
-            onClick={() => setSide("sell")}
-            className={cn(
-              "h-8 rounded-md text-[12px] font-extrabold uppercase tracking-wide transition",
-              side === "sell"
-                ? "bg-rose-500 text-white"
-                : "text-ink-400 hover:text-white"
-            )}
-          >
-            Sell
-          </button>
+        <div className="flex items-center gap-1.5">
+          <div className="grid flex-1 grid-cols-2 gap-1 rounded-lg bg-ink-950 p-0.5">
+            <button
+              type="button"
+              onClick={() => setSide("buy")}
+              title="Buy this token"
+              className={cn(
+                "h-8 rounded-md text-[12px] font-extrabold uppercase tracking-wide transition",
+                side === "buy"
+                  ? "bg-green-500 text-black"
+                  : "text-ink-400 hover:text-white"
+              )}
+            >
+              Buy
+            </button>
+            <button
+              type="button"
+              onClick={() => setSide("sell")}
+              title="Sell this token"
+              className={cn(
+                "h-8 rounded-md text-[12px] font-extrabold uppercase tracking-wide transition",
+                side === "sell"
+                  ? "bg-rose-500 text-white"
+                  : "text-ink-400 hover:text-white"
+              )}
+            >
+              Sell
+            </button>
+          </div>
         </div>
 
-        {/* Amount field */}
-        <div className="flex items-center justify-between rounded-lg border border-ink-700 bg-ink-950 px-3 py-2">
-          <input
-            inputMode="decimal"
-            value={amount}
-            onChange={(e) => setAmount(e.target.value)}
-            placeholder="0"
-            aria-label="Amount in SOL"
-            className="w-full bg-transparent text-[18px] font-extrabold tabular-nums text-white placeholder:text-ink-600 focus:outline-none"
-          />
-          <span className="ml-2 text-[12px] font-bold text-ink-400">SOL</span>
+        {/* Total — the big SOL amount is the hero of the box (large + heavy,
+            a semi-grayed "0" when empty), with a small, secondary "TOTAL"
+            label tucked into the bottom-left corner. Box height unchanged. */}
+        <div className="relative flex h-20 flex-col justify-center rounded-lg border border-ink-700 bg-ink-950 px-3">
+          <div className="flex items-baseline gap-1.5">
+            <input
+              inputMode="decimal"
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
+              placeholder="0"
+              aria-label="Amount in SOL"
+              className="min-w-0 flex-1 bg-transparent text-right text-[44px] font-black leading-none tracking-tight tabular-nums text-white placeholder:text-ink-600 focus:outline-none"
+            />
+            <span className="shrink-0 text-[13px] font-extrabold uppercase tracking-wide text-ink-400">
+              SOL
+            </span>
+          </div>
+          <span className="pointer-events-none absolute bottom-1.5 left-3 text-[10px] font-bold uppercase tracking-wide text-ink-500">
+            Total
+          </span>
         </div>
 
         {/* Presets */}
@@ -576,6 +2089,7 @@ function TradeRail({
               key={p}
               type="button"
               onClick={() => setAmount(String(p))}
+              title={`Set amount to ${p} SOL`}
               className={cn(
                 "h-8 rounded-md border text-[12px] font-bold tabular-nums transition",
                 amount === String(p)
@@ -588,6 +2102,38 @@ function TradeRail({
           ))}
         </div>
 
+        {/* Instant Buy — default-on quick-buy mode (distinct from the
+            advanced Sniper Mode, which lives in the settings wheel). */}
+        <button
+          type="button"
+          onClick={() => setInstantBuy(!presetsState.instantBuy)}
+          aria-pressed={presetsState.instantBuy}
+          title="One-tap buying at the active preset amount. Sniper Mode (advanced fast execution) is in the settings wheel."
+          className="flex w-full items-center justify-between rounded-lg border border-ink-700 bg-ink-950 px-3 py-2 text-[12px] font-bold text-ink-200 transition hover:border-white/20"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <Zap
+              size={13}
+              className={presetsState.instantBuy ? "text-green-400" : "text-ink-500"}
+              fill={presetsState.instantBuy ? "currentColor" : "none"}
+            />
+            Instant Buy
+          </span>
+          <span
+            className={cn(
+              "relative h-4 w-7 rounded-full transition",
+              presetsState.instantBuy ? "bg-green-500" : "bg-ink-700"
+            )}
+          >
+            <span
+              className={cn(
+                "absolute top-0.5 h-3 w-3 rounded-full bg-white transition-all",
+                presetsState.instantBuy ? "left-3.5" : "left-0.5"
+              )}
+            />
+          </span>
+        </button>
+
         {/* Exit strategy / gas (display-only) */}
         <div className="flex items-center justify-between rounded-lg border border-ink-800 bg-ink-950 px-3 py-2 text-[11px] text-ink-400">
           <span className="flex items-center gap-1.5">
@@ -597,17 +2143,28 @@ function TradeRail({
         </div>
         <div className="flex items-center justify-between px-1 text-[11px] text-ink-400">
           <span>Gas</span>
-          <span className="tabular-nums text-ink-300">◎0.003 · 20%</span>
+          {activePreset.sniper ? (
+            <span className="inline-flex items-center gap-1 font-bold text-green-400">
+              <Crosshair size={11} /> Sniper mode active
+            </span>
+          ) : (
+            <span className="tabular-nums text-ink-300">
+              ◎{activePreset.priorityFeeSol} · {activePreset.slippagePct}% slip
+            </span>
+          )}
         </div>
 
-        {/* Big CTA — NON-EXECUTING stub */}
+        {/* Big CTA — always active (Privy keeps a wallet connected). */}
         <button
           type="button"
+          title={`${side === "buy" ? "Buy" : "Sell"} ${launch.ticker}${
+            activePreset.sniper ? " · Sniper execution" : ""
+          }`}
           className={cn(
-            "h-12 w-full rounded-xl text-[14px] font-extrabold tracking-wide transition-all active:scale-[0.98]",
+            "inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl text-[14px] font-extrabold tracking-wide transition-all active:scale-[0.98]",
             side === "buy"
-              ? "bg-green-500 text-black shadow-[0_12px_30px_-12px_rgba(74,222,128,0.7)] hover:bg-green-400"
-              : "bg-rose-500 text-white shadow-[0_12px_30px_-12px_rgba(251,113,133,0.7)] hover:bg-rose-400"
+              ? "bg-green-500 text-black hover:bg-green-400"
+              : "bg-rose-500 text-white hover:bg-rose-400"
           )}
         >
           {side === "buy" ? `Buy ${launch.ticker}` : `Sell ${launch.ticker}`}
@@ -619,7 +2176,7 @@ function TradeRail({
         {tf.map((t) => (
           <div
             key={t.label}
-            className="flex flex-col items-center gap-0.5 bg-[#0c0d10] py-2"
+            className="flex flex-col items-center gap-0.5 bg-ink-900 py-2"
           >
             <span className="text-[9px] font-bold uppercase text-ink-500">
               {t.label}

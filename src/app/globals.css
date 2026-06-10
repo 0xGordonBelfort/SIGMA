@@ -112,6 +112,17 @@ html, body {
   animation: sigma-fade-in 140ms ease-out forwards;
 }
 
+/* Scale + fade in WITHOUT any translate, so it can sit inside a
+   flex-centered container (the centered callout popup) without the
+   keyframe's transform fighting the centering. */
+@keyframes sigma-pop-in {
+  0%   { transform: scale(0.92); opacity: 0; }
+  100% { transform: scale(1);    opacity: 1; }
+}
+.animate-sigma-pop-in {
+  animation: sigma-pop-in 140ms ease-out forwards;
+}
+
 /* Plain opacity fade — used when the Stage Chat drawer swaps to its DEX
    view so the content eases in instead of popping. */
 @keyframes dex-view-in {
@@ -688,3 +699,83 @@ html, body {
 /* rings */
 .liquidity-theme .ring-green-400\/25 { --tw-ring-color: rgb(56 189 248 / 0.25); }
 .liquidity-theme .ring-green-400\/30 { --tw-ring-color: rgb(56 189 248 / 0.30); }
+
+/* ===== ATH meter — green sparkler + glowing tip (token header) =====
+   CSS-only. Each spark bursts from the bar's leading tip and fans out
+   along a per-particle angle (--a) + distance (--d), twinkling while it
+   fades; looped so it reads as a live sparkler. Greens are hardcoded so
+   they stay green even under the blue .liquidity-theme remap. The spark
+   layer is absolutely positioned + pointer-events:none in the markup, so
+   any visual spill never shifts the eyeline row. */
+@keyframes sigma-ath-spark {
+  0% {
+    opacity: 0;
+    transform: rotate(var(--a)) translateX(0) scale(0.2);
+  }
+  15% {
+    opacity: 1;
+    transform: rotate(var(--a)) translateX(calc(var(--d) * 0.35)) scale(1.15);
+  }
+  55% {
+    opacity: 0.9;
+    transform: rotate(var(--a)) translateX(calc(var(--d) * 0.75)) scale(0.7);
+  }
+  80% {
+    opacity: 0.55;
+    transform: rotate(var(--a)) translateX(var(--d)) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: rotate(var(--a)) translateX(calc(var(--d) * 1.15)) scale(0.15);
+  }
+}
+.sigma-ath-spark {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: var(--s);
+  height: var(--s);
+  margin-left: calc(var(--s) / -2);
+  margin-top: calc(var(--s) / -2);
+  border-radius: 9999px;
+  background: #86efac; /* green-300 */
+  box-shadow: 0 0 4px 1px rgba(74, 222, 128, 0.95); /* green-400 glow */
+  transform-origin: center;
+  animation: sigma-ath-spark var(--dur, 1000ms) ease-out var(--delay, 0ms) infinite;
+  will-change: transform, opacity;
+}
+
+/* Glowing bar tip — soft green halo that breathes when near ATH. */
+@keyframes sigma-ath-tip {
+  0%, 100% {
+    box-shadow: 0 0 6px 1px rgba(74, 222, 128, 0.65);
+    transform: translateY(-50%) translateX(50%) scale(1);
+  }
+  50% {
+    box-shadow: 0 0 12px 4px rgba(74, 222, 128, 1);
+    transform: translateY(-50%) translateX(50%) scale(1.25);
+  }
+}
+.sigma-ath-tip {
+  animation: sigma-ath-tip 1300ms ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sigma-ath-spark { animation: none; opacity: 0.85; }
+  .sigma-ath-tip { animation: none; }
+}
+
+/* "Creator is Live" pill — an expanding red ring that radiates outward on a
+   loop so the gateway-to-the-live-room button reads as actively broadcasting.
+   Box-shadow only (no layout/paint thrash); pairs with the inner ping dot. */
+@keyframes sigma-live-pulse {
+  0%   { box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.55); }
+  70%  { box-shadow: 0 0 0 9px rgba(244, 63, 94, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(244, 63, 94, 0); }
+}
+.sigma-live-pulse {
+  animation: sigma-live-pulse 1.8s ease-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sigma-live-pulse { animation: none; }
+}
