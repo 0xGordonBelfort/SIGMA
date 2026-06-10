@@ -34,7 +34,6 @@ import { useRouter, useSearchParams } from "next/navigation";
 import {
   Check,
   ChevronDown,
-  Droplets,
   Flame,
   Gauge,
   Layers,
@@ -63,6 +62,7 @@ const LaunchCreateInline = lazy(() =>
 import { CreatorTokenCard } from "./CreatorTokenCard";
 import { SharedLaunchRightRail } from "./SharedLaunchRightRail";
 import { TerminalBoard } from "./TerminalBoard";
+import { DexScreener } from "./DexScreener";
 import { TerminalBottomBar, type TerminalViewer } from "./TerminalBottomBar";
 import {
   LiquiditySection,
@@ -569,7 +569,6 @@ export function LaunchpadPageLayout({
       isPredictionsTab={isPredictionsTab}
       topRailCategory={topRailCategory}
       onTopRailCategoryChange={setTopRailCategory}
-      onOpenLiquidity={() => openLiquidity("all")}
       onOpenSwap={() => openLiquidity("swap")}
       liquidityMode={liquidityOpen}
       liquidityTab={liquidityTab}
@@ -631,18 +630,36 @@ export function LaunchpadPageLayout({
             presaleEntries={presaleEntries}
           />
           <TrendingCommunitiesRail onOpen={openToken} />
-          <div className="min-h-0 flex-1 pt-2">
-            <TerminalBoard
-              tab={activeTab as TerminalTab}
+          {activeTab === "dex" ? (
+            // Redesigned DEX tab: second nav bar + full-width screener table.
+            // The top search bar is context-aware: on the DEX tab its query
+            // filters this table (threaded via searchQuery).
+            <DexScreener
               searchQuery={searchQuery}
               onOpen={openToken}
-              onFastBuy={(entry) => {
-                // Quick buy — stubbed for mock mints (no server buy path).
-                // eslint-disable-next-line no-console
-                console.info("[Sigma Terminal] Fast buy:", entry.launch.ticker);
+              onOpenLiquidity={() => openLiquidity("all")}
+              onAddLiquidity={(mint) => {
+                // Same deep-link the token-view Add Liquidity uses: opens the
+                // liquidity view + auto-pops the Add modal for this token's pool.
+                router.push(`/launchpad?tab=${activeTab}&liquidityPool=${mint}`, {
+                  scroll: false,
+                });
               }}
             />
-          </div>
+          ) : (
+            <div className="min-h-0 flex-1 pt-2">
+              <TerminalBoard
+                tab={activeTab as TerminalTab}
+                searchQuery={searchQuery}
+                onOpen={openToken}
+                onFastBuy={(entry) => {
+                  // Quick buy — stubbed for mock mints (no server buy path).
+                  // eslint-disable-next-line no-console
+                  console.info("[Sigma Terminal] Fast buy:", entry.launch.ticker);
+                }}
+              />
+            </div>
+          )}
         </div>
       ) : isPredictionsTab ? (
         // Sigma Predictions — the FULL standalone prediction experience,
@@ -765,7 +782,6 @@ function TerminalHeader({
   isPredictionsTab,
   topRailCategory,
   onTopRailCategoryChange,
-  onOpenLiquidity,
   onOpenSwap,
   liquidityMode,
   liquidityTab,
@@ -782,8 +798,6 @@ function TerminalHeader({
    *  these renders only on the board tabs (where Trending Now shows). */
   topRailCategory: TrendingCategory;
   onTopRailCategoryChange: (c: TrendingCategory) => void;
-  /** Opens the full-width Liquidity section (DEX tab water-droplet). */
-  onOpenLiquidity: () => void;
   /** Opens the Liquidity section defaulted to the Swap interface. */
   onOpenSwap: () => void;
   /** Liquidity (Swap) mode: the header turns blue and swaps its main tabs for
@@ -979,7 +993,11 @@ function TerminalHeader({
             type="search"
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Search name, ticker, @creator..."
+            placeholder={
+              activeTab === "dex"
+                ? "Search DEX tokens..."
+                : "Search name, ticker, @creator..."
+            }
             className="flex-1 min-w-0 bg-transparent text-[12px] text-white placeholder:text-ink-500 focus:outline-none"
             aria-label="Search tokens"
           />
@@ -1013,9 +1031,8 @@ function TerminalHeader({
             />
             {activeTab === "dex" && <TerminalFilterDropdown />}
             <TerminalPortfolioDropdown />
-            {activeTab === "dex" && (
-              <TerminalLiquidityButton onClick={onOpenLiquidity} />
-            )}
+            {/* The top-right liquidity button was removed — Swap is now the
+                entry point, and the DEX second-nav has its own water-drop. */}
           </>
         )}
       </div>
@@ -1515,23 +1532,6 @@ function TerminalPortfolioDropdown() {
         <PortfolioPanel className="absolute right-0 top-[calc(100%+6px)]" />
       )}
     </div>
-  );
-}
-
-/* ── Liquidity button (DEX only) ─────────────────────────────────
- * Water-droplet button to the right of Portfolio. Clicking it opens the
- * full-width Liquidity section (Explore Pools / My Positions). */
-function TerminalLiquidityButton({ onClick }: { onClick: () => void }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-label="Liquidity"
-      title="Liquidity pools"
-      className="ml-1.5 translate-y-[12px] shrink-0 inline-flex items-center justify-center px-3 h-[42px] rounded-lg border border-green-400/40 bg-green-500/10 text-green-200 transition-all duration-200 ease-out hover:-translate-y-px hover:border-green-400/60 hover:bg-green-500/15 hover:text-white"
-    >
-      <Droplets size={16} className="text-green-300" />
-    </button>
   );
 }
 
