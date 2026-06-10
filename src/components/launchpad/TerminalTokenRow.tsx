@@ -20,7 +20,11 @@
 //
 // Interactions:
 //   • Click Fast Buy → quick buy (stubbed for mock mints).
-//   • Click anywhere else → onOpen(entry) (existing LaunchDetailModal).
+//   • Click anywhere else → onOpen(entry), which always opens the expanded
+//     token view (TokenTradingView) — never the live room directly, even when
+//     the creator is broadcasting. The live room is reached from inside that
+//     view via the pulsating "Creator is Live" pill. Every token-open surface
+//     (board rows, Q-cards, trending rails) routes through the same handler.
 //   • Hyperactive hovers: image (full art), @handle (dev profile +
 //     wallet + followers), 𝕏 (social/contract links), T10 pill (holder
 //     breakdown). Smaller stats expose a title tooltip.
@@ -206,7 +210,7 @@ function creatorBadges(handle: string): UserBadge[] {
  *  more breathing room between them, and the gold check bumped up 2px so its
  *  scalloped shield reads at the same visual height as the solid Delta tile
  *  — they sit as a matched set, neither feeling taller or smaller. */
-function CreatorBadges({ handle, size = 13 }: { handle: string; size?: number }) {
+export function CreatorBadges({ handle, size = 13 }: { handle: string; size?: number }) {
   const badges = creatorBadges(handle);
   if (badges.length === 0) return null;
   return (
@@ -243,7 +247,7 @@ function handleHues(handle: string): { h1: number; h2: number } {
   return { h1, h2 };
 }
 
-function CreatorPfp({
+export function CreatorPfp({
   handle,
   size = 15,
   className,
@@ -365,19 +369,23 @@ export function TerminalTokenRow({
   const up = launch.change24h >= 0;
 
   // ── Lifecycle-aware trading fee ─────────────────────────────────────
-  // The fee a trade pays depends on where the token is in its lifecycle,
-  // and switches AUTOMATICALLY as the token graduates:
-  //   • Bonding curve ("new"/"mid") → 1.30%  (0.45 creator · 0.15 ref ·
-  //     0.70 Sigma; with the coin's Cashback toggle on, the creator's
-  //     0.45% is redirected to traders instead).
-  //   • Graduated → on the DEX → 1.00%  (0.50 Sigma · 0.35 trader
-  //     cashback · 0.15 referrer).
-  // Detection keys off the same `bucket` the board already assigns, so a
-  // token flipping to "graduated" re-prices its quick-trade fee with no
-  // other change. `hasReferrer: true` shows the canonical split including
-  // the 0.15% referrer slice (referral payout wiring is a future task).
+  // The fee a trade pays depends on where the token is in its lifecycle, and
+  // switches AUTOMATICALLY as the token graduates / grows (see the master
+  // revenue model in src/lib/launchpad/fees.ts):
+  //   • Bonding curve ("new"/"mid") → 1.30%  (0.45 creator · 0.15 referral ·
+  //     0.70 house; with the coin's Cashback toggle on, the creator's 0.45%
+  //     is redirected to traders instead).
+  //   • Graduated, $69K–$15M MC → DEX 1.25%  (0.35 creator · 0.15 referral ·
+  //     0.50 house · 0.25 LP).
+  //   • Graduated, $15M+ MC → DEX 0.30%  (0.05 creator · 0.05 house ·
+  //     0.20 LP).
+  // Detection keys off the same `bucket` + market cap the board already
+  // assigns, so a token flipping to "graduated" (or crossing $15M) re-prices
+  // its quick-trade fee with no other change. `hasReferrer: true` shows the
+  // canonical split including the referral slice (payout wiring is a future
+  // task).
   const tradeFee: TradeFeeBreakdown = getTokenTradeFees(
-    { bucket: entry.bucket },
+    { bucket: entry.bucket, marketCapUsd: launch.marketCapUsd },
     { hasReferrer: true, cashbackEnabled: features.cashback }
   );
   // Realistic, Solana-style contract address (ends with "sigma"), derived
@@ -403,6 +411,7 @@ export function TerminalTokenRow({
   const rewards = useDiamondRewards();
   const heartBtnRef = useRef<HTMLButtonElement>(null);
   const diamondChipRef = useRef<HTMLSpanElement>(null);
+  const creatorRef = useRef<HTMLSpanElement>(null);
   const [hearted, setHearted] = useState(false);
   const [heartCount, setHeartCount] = useState(entry.hearts);
   const [diamondCount, setDiamondCount] = useState(entry.diamonds);
@@ -474,7 +483,9 @@ export function TerminalTokenRow({
     setRewardPulse((n) => n + 1);
     const heartRect = heartBtnRef.current?.getBoundingClientRect() ?? null;
     const diamondRect = diamondChipRef.current?.getBoundingClientRect() ?? null;
-    if (heartRect) rewards?.rewardFromHeart(heartRect, diamondRect, 1);
+    const creatorRect = creatorRef.current?.getBoundingClientRect() ?? null;
+    if (heartRect)
+      rewards?.rewardFromHeart({ heartRect, diamondRect, creatorRect, amount: 1 });
   };
 
   const open = () => onOpen(entry);
@@ -581,7 +592,7 @@ export function TerminalTokenRow({
               on the RIGHT holding the engagement stats (Diamonds then
               Hearts) immediately followed by the vertical ⋮ menu. */}
           <div className="flex items-center gap-2 min-w-0">
-            <h3 className="truncate text-[16px] font-black tracking-tight leading-tight text-white">
+            <h3 className="min-w-0 truncate text-[16px] font-black tracking-tight leading-tight text-white">
               {launch.name}
             </h3>
             <span className="shrink-0 rounded-md bg-white/[0.06] px-1.5 py-[3px] text-[10px] font-bold tracking-wide text-ink-300 ring-1 ring-inset ring-white/10">
@@ -928,7 +939,9 @@ export function TerminalTokenRow({
           {/* Tier 2 — creator + age + 24h move + feature glyphs */}
           <div className="flex items-center gap-1.5 text-[11px] leading-none">
             <span className="group/dev relative shrink-0 inline-flex items-center gap-1.5">
-              <CreatorPfp handle={launch.creator} size={16} />
+              <span ref={creatorRef} className="inline-flex">
+                <CreatorPfp handle={launch.creator} size={16} />
+              </span>
               <button
                 type="button"
                 onClick={(e) => e.stopPropagation()}
@@ -1200,9 +1213,10 @@ export function TerminalTokenRow({
             </div>
 
             {/* Fast Buy — the quick-trade action. Its hover popover shows
-                the LIFECYCLE-AWARE fee (auto-switches 1.30% bonding ↔ 1.00%
-                DEX on graduation). The buy itself is a presentational
-                placeholder and never moves funds. */}
+                the LIFECYCLE-AWARE fee (auto-switches 1.30% bonding ↔ the
+                market-cap-tiered DEX fee on graduation: 1.25% under $15M,
+                0.30% above). The buy itself is a presentational placeholder
+                and never moves funds. */}
             <FastBuyButton
               ticker={launch.ticker}
               tradeFee={tradeFee}
@@ -1317,10 +1331,10 @@ function FastBuyButton({
       <button
         type="button"
         aria-label={`Fast buy ${ticker} · ${feeLabel(tradeFee.totalBps)} ${
-          tradeFee.stage === "graduated" ? "DEX" : "bonding-curve"
+          tradeFee.stage === "dex" ? "DEX" : "bonding-curve"
         } fee`}
         title={`Fast buy ${ticker} · ${feeLabel(tradeFee.totalBps)} trading fee (${
-          tradeFee.stage === "graduated" ? "graduated · DEX" : "bonding curve"
+          tradeFee.tier.label
         })`}
         onClick={onBuy}
         className="h-8 pl-2.5 pr-3.5 inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-b from-green-400 to-green-500 text-black text-[14px] font-extrabold tabular-nums transition-all duration-150 ease-out hover:-translate-y-px hover:from-green-300 hover:to-green-400 active:scale-95"
@@ -1372,7 +1386,7 @@ function FastBuyButton({
 /** Hover-revealed popover. The parent wrapper carries the named group
  *  (group/img, group/dev, group/x, group/holders); the popover reacts to
  *  whichever of those it's nested under (the others are inert). */
-function Popover({
+export function Popover({
   className,
   children,
 }: {
@@ -1465,7 +1479,7 @@ function Stat({
 
 /** The X (formerly Twitter) brand logo. lucide ships the legacy bird, so
  *  we draw the current X mark ourselves. Inherits color via currentColor. */
-function XLogo({ size = 12 }: { size?: number }) {
+export function XLogo({ size = 12 }: { size?: number }) {
   return (
     <svg
       width={size}
@@ -1537,7 +1551,7 @@ function Sparkline({ points, up }: { points: number[]; up: boolean }) {
 
 /** A single clean social-link icon button (X / website / Telegram /
  *  explorer) — Pump.fun-style. Opens in a new tab; stops card click. */
-function SocialIcon({
+export function SocialIcon({
   icon,
   label,
   href,
@@ -1612,12 +1626,17 @@ function FeeBreakdown({
   ticker: string;
 }) {
   const r = fee.recipients;
-  const stageLabel =
-    fee.stage === "graduated" ? "Graduated · DEX" : "Bonding curve";
+  const stageLabel = fee.tier.label;
   const rows = (
     [
-      { key: "sigma", label: "Sigma", bps: r.sigma, tone: "text-green-300" },
+      { key: "house", label: "Sigma", bps: r.house, tone: "text-green-300" },
       { key: "creator", label: "Creator", bps: r.creator, tone: "text-sky-300" },
+      {
+        key: "lp",
+        label: "Liquidity",
+        bps: r.lp,
+        tone: "text-emerald-300",
+      },
       {
         key: "cashback",
         label: "Cashback",
@@ -1626,9 +1645,9 @@ function FeeBreakdown({
         tone: "text-amber-300",
       },
       {
-        key: "referrer",
-        label: "Referrer",
-        bps: r.referrer,
+        key: "referral",
+        label: "Referral",
+        bps: r.referral,
         tone: "text-fuchsia-300",
       },
     ] as { key: string; label: string; note?: string; bps: number; tone: string }[]
@@ -1669,9 +1688,9 @@ function FeeBreakdown({
         ))}
       </div>
       <p className="mt-2 text-[9.5px] leading-snug text-ink-500">
-        {fee.stage === "graduated"
+        {fee.stage === "dex"
           ? `$${ticker} has graduated — trades route through the DEX at this split.`
-          : `On the bonding curve. Auto-switches to the 1.00% DEX fee when $${ticker} graduates.`}
+          : `On the bonding curve. Auto-switches to the DEX fee when $${ticker} graduates.`}
       </p>
     </div>
   );
@@ -1680,7 +1699,7 @@ function FeeBreakdown({
 /** Plain-language explanation for each contract / perk glyph, surfaced in
  *  the hover popover so a trader always knows what an icon means. Keyed by
  *  the same `label` the activeFeatures list emits. */
-const FEATURE_INFO: Record<string, string> = {
+export const FEATURE_INFO: Record<string, string> = {
   Cashback:
     "A share of every trade's fees is streamed back to holders as on-chain cashback.",
   "Big Red":
@@ -1693,7 +1712,7 @@ const FEATURE_INFO: Record<string, string> = {
     "Liquidity is paired against USDC instead of SOL, so the price is quoted directly in dollars.",
 };
 
-function FeatureIcon({
+export function FeatureIcon({
   icon,
   label,
   tone,
