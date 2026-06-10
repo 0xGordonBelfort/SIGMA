@@ -505,6 +505,14 @@ enum StreamStatus {
   ENDED
 }
 
+/// Creator vs Community live space. Set from the Start Space form and
+/// VALIDATED server-side at create time: only the actual creator of the
+/// tagged token can claim CREATOR; everyone else is COMMUNITY.
+enum StreamSpaceType {
+  CREATOR
+  COMMUNITY
+}
+
 model Stream {
   id                      String       @id @default(cuid())
   title                   String
@@ -555,6 +563,12 @@ model Stream {
   // scoping the creator set at start, no replay needed.
   coPilotEnabled Boolean @default(false)
   coPilotContext String?
+
+  // Creator vs Community space. Defaults to COMMUNITY; the create endpoint
+  // only upgrades it to CREATOR after verifying the host is the actual
+  // creator of the tagged token (isAgentCreator). Drives the launchpad Live
+  // Spaces creator/community split alongside the derived creator-is-live check.
+  spaceType StreamSpaceType @default(COMMUNITY)
 
   // Synced layout state for late-joiner hydration. Holds the host's
   // current pinned-ticker bar, the actually-pinned subset, the

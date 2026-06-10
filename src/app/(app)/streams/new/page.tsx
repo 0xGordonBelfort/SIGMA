@@ -113,6 +113,24 @@ export default function NewStreamPage() {
   const [coPilotEnabled, setCoPilotEnabled] = useState(false);
   const [coPilotContext, setCoPilotContext] = useState("");
 
+  // ── Live Space tagging (pre-fill from a token's Live Spaces "+") ──
+  // When opened from the launchpad, the URL carries the token to tag +
+  // that token's creator wallet, so we pre-select Creator vs Community
+  // against the viewer's connected wallet (only the real creator gets
+  // "Creator"). The token's @handle is tagged so the room surfaces under
+  // that token's Live Spaces.
+  const [taggedToken, setTaggedToken] = useState<{
+    mint: string;
+    handle: string;
+    ticker: string;
+  } | null>(null);
+  const [creatorWalletParam, setCreatorWalletParam] = useState<string | null>(
+    null
+  );
+  const [spaceType, setSpaceType] = useState<"CREATOR" | "COMMUNITY">(
+    "COMMUNITY"
+  );
+
   // Post-go-live share modal — when the user has "Share to timeline"
   // checked AND is going live now, suppress the auto-post on the
   // create call and pop a Quote modal so they can pair the share
@@ -137,6 +155,33 @@ export default function NewStreamPage() {
       })
       .catch(() => {});
   }, []);
+
+  // Pre-fill from the launchpad "+" (?tagMint/tagHandle/tagTicker/creatorWallet).
+  // Read from the URL on mount (client-only, so no Suspense boundary needed).
+  useEffect(() => {
+    const sp = new URLSearchParams(window.location.search);
+    const mint = sp.get("tagMint");
+    const handle = sp.get("tagHandle");
+    const ticker = sp.get("tagTicker");
+    if (mint && handle && ticker) {
+      setTaggedToken({ mint, handle, ticker });
+      setTitle((t) => t || `$${ticker} Live Space`);
+    }
+    setCreatorWalletParam(sp.get("creatorWallet"));
+  }, []);
+
+  // Pre-select Creator vs Community once both wallets are known — only the
+  // token's actual creator gets "Creator".
+  useEffect(() => {
+    if (!creatorWalletParam) return;
+    setSpaceType(
+      myWallet && myWallet === creatorWalletParam ? "CREATOR" : "COMMUNITY"
+    );
+  }, [creatorWalletParam, myWallet]);
+
+  // The viewer can pick "Creator Live" only if their wallet IS the token's creator.
+  const isCreatorViewer =
+    !!myWallet && !!creatorWalletParam && myWallet === creatorWalletParam;
 
   // Upload state
   const [uploading, setUploading] = useState(false);
@@ -294,6 +339,15 @@ export default function NewStreamPage() {
         coPilotContext: coPilotEnabled ? coPilotContext.trim() || null : null,
         goLive: mode === "NOW",
         ...(scheduledForIso ? { scheduledFor: scheduledForIso } : {}),
+        // Live Spaces tagging — surface this room under the token's Live
+        // Spaces. The server re-validates CREATOR against the connected wallet.
+        ...(taggedToken
+          ? {
+              spaceType,
+              tagMint: taggedToken.mint,
+              tagTicker: taggedToken.ticker,
+            }
+          : {}),
       }),
     });
     setLoading(false);
@@ -440,6 +494,85 @@ export default function NewStreamPage() {
             onChange={handleBackground}
           />
         </div>
+
+        {/* ── Tagged token + Creator/Community (pre-filled from launchpad) ── */}
+        {taggedToken && (
+          <div className="rounded-2xl border border-ink-600 bg-ink-800/50 p-3.5">
+            <div className="flex items-center gap-2">
+              <Sparkles size={15} className="shrink-0 text-green-300" />
+              <div className="min-w-0">
+                <div className="truncate text-[14px] font-extrabold text-white">
+                  Live Space for ${taggedToken.ticker}
+                </div>
+                <div className="truncate text-[12px] text-ink-400">
+                  Tagged @{taggedToken.handle} · shows under this token&apos;s
+                  Live Spaces
+                </div>
+              </div>
+            </div>
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  if (isCreatorViewer) setSpaceType("CREATOR");
+                }}
+                disabled={!isCreatorViewer}
+                className={cn(
+                  "rounded-xl border px-3 py-2.5 text-left transition",
+                  spaceType === "CREATOR"
+                    ? "border-green-400/60 bg-green-500/15"
+                    : "border-ink-600 bg-ink-900/40 hover:border-ink-500",
+                  !isCreatorViewer && "cursor-not-allowed opacity-50"
+                )}
+              >
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className={cn(
+                      "text-[13px] font-bold",
+                      spaceType === "CREATOR" ? "text-green-200" : "text-white"
+                    )}
+                  >
+                    Creator Live
+                  </span>
+                  {!isCreatorViewer && (
+                    <Lock size={12} className="text-ink-500" />
+                  )}
+                </div>
+                <div className="mt-0.5 text-[11px] text-ink-400">
+                  You&apos;re the token creator
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSpaceType("COMMUNITY")}
+                className={cn(
+                  "rounded-xl border px-3 py-2.5 text-left transition",
+                  spaceType === "COMMUNITY"
+                    ? "border-blue-400/60 bg-blue-500/15"
+                    : "border-ink-600 bg-ink-900/40 hover:border-ink-500"
+                )}
+              >
+                <div
+                  className={cn(
+                    "text-[13px] font-bold",
+                    spaceType === "COMMUNITY" ? "text-blue-200" : "text-white"
+                  )}
+                >
+                  Community
+                </div>
+                <div className="mt-0.5 text-[11px] text-ink-400">
+                  Anyone can host
+                </div>
+              </button>
+            </div>
+            {!isCreatorViewer && (
+              <p className="mt-2 text-[11px] text-ink-500">
+                Only ${taggedToken.ticker}&apos;s creator can start a Creator
+                Live — you&apos;re starting a Community space.
+              </p>
+            )}
+          </div>
+        )}
 
         {/* ── Title (required) ───────────────────────────────────── */}
         <div>

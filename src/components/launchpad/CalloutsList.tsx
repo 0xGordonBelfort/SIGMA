@@ -17,6 +17,9 @@ import { ItemActionsMenu } from "./ItemActionsMenu";
 import { usePinnedItems } from "./pinnedItems";
 import { useTokenQuote } from "./useTokenQuote";
 import { useShareDM } from "./useShareDM";
+import { calculateCalloutReward } from "@/lib/launchpad/callouts";
+import { formatPoints } from "@/lib/points";
+import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
 interface MockCallout {
@@ -82,6 +85,15 @@ export function CalloutsList({ launch }: { launch: FakeSigmaLaunch }) {
                   }}
                 >
                   {c.multiple.toFixed(c.multiple >= 10 ? 0 : 1)}×
+                </span>
+                {/* Diamond reward earned on this callout — same chip + spot as
+                    the Trades tab (right side, before the repost/actions). */}
+                <span
+                  title="Diamonds earned on this callout"
+                  className="inline-flex shrink-0 items-center gap-1 text-[12px] font-bold tabular-nums text-green-300/90"
+                >
+                  <DiamondGlyph size={13} />
+                  {formatPoints(calculateCalloutReward(c.multiple))}
                 </span>
                 <RepostEntryMenu
                   label={handle}

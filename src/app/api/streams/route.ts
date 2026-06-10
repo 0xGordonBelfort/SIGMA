@@ -6,6 +6,14 @@ import { requireUser } from "@/lib/auth";
 import { generateRoomName } from "@/lib/utils";
 import { fanoutGoLive } from "@/lib/notifications";
 import { onStreamLive } from "@/lib/max/bot-lifecycle";
+import { isAgentCreator } from "@/lib/launchpad/agent";
+import { parsePinnedState } from "@/lib/pinned-state";
+import { syncStreamTokens } from "@/lib/stream/streamTokens";
+
+// Solana mints are base58, 32–44 chars. Guard before we index a tag.
+function looksLikeMint(s: string): boolean {
+  return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(s);
+}
 
 export async function GET() {
   const streams = await prisma.stream.findMany({
@@ -72,6 +80,15 @@ const CreateSchema = z.object({
   // so the row stays clean.
   coPilotEnabled: z.boolean().default(false),
   coPilotContext: z.string().max(1000).nullable().optional(),
+  // Live Spaces tagging (from the launchpad token drawer's "+"). When tagMint
+  // is present we surface this room under that token's Live Spaces (via the
+  // StreamToken index) and record whether it's a Creator or Community space.
+  // spaceType is a CLAIM — the handler only honors CREATOR after verifying the
+  // host is the tagged token's actual creator.
+  spaceType: z.enum(["CREATOR", "COMMUNITY"]).default("COMMUNITY"),
+  tagMint: z.string().min(32).max(64).nullable().optional(),
+  tagTicker: z.string().max(20).nullable().optional(),
+  tagName: z.string().max(120).nullable().optional(),
 });
 
 export async function POST(req: Request) {
@@ -106,11 +123,49 @@ export async function POST(req: Request) {
   // client knows about `coPilotEnabled` / `coPilotContext` as real
   // scalar fields and the bridge can be removed. Context is only
   // persisted when the toggle is on; whitespace normalizes to null.
+  // ── Live Spaces tagging + Creator/Community validation ──
+  // CREATOR is only a claim from the form — honor it ONLY when the host is
+  // verifiably the tagged token's creator (isAgentCreator). Untagged spaces,
+  // non-creators, and bad mints all fall back to COMMUNITY.
+  const tagMint =
+    data.tagMint && looksLikeMint(data.tagMint.trim())
+      ? data.tagMint.trim()
+      : null;
+  let spaceType: "CREATOR" | "COMMUNITY" = "COMMUNITY";
+  if (data.spaceType === "CREATOR" && tagMint) {
+    const launch = await prisma.tokenLaunch
+      .findUnique({
+        where: { mint: tagMint },
+        select: { createdById: true, creatorAddress: true },
+      })
+      .catch(() => null);
+    if (launch && isAgentCreator(launch, user)) spaceType = "CREATOR";
+  }
+
+  // Seed pinnedState with the tagged token as the room's trade token so it
+  // hydrates in-room AND indexes into StreamToken (→ counts under the token's
+  // Live Spaces). Minimal object — live prices refresh in-room from the mint.
+  const taggedPinnedState = tagMint
+    ? {
+        tradeToken: {
+          ticker: (data.tagTicker?.trim() || tagMint.slice(0, 4)).toUpperCase(),
+          name: data.tagName?.trim() || data.tagTicker?.trim() || "Token",
+          address: tagMint,
+          priceUsd: 0,
+          change24h: 0,
+          marketCapUsd: 0,
+          athUsd: 0,
+        },
+      }
+    : null;
+
   const coPilotExtras = {
     coPilotEnabled: data.coPilotEnabled,
     coPilotContext: data.coPilotEnabled
       ? data.coPilotContext?.trim() || null
       : null,
+    spaceType,
+    ...(taggedPinnedState ? { pinnedState: taggedPinnedState } : {}),
   } as Record<string, unknown>;
 
   const stream = await prisma.stream.create({
@@ -149,6 +204,18 @@ export async function POST(req: Request) {
     },
     include: { hosts: true },
   });
+
+  // Index the tagged token into StreamToken so the launchpad counts this room
+  // under the token's Live Spaces the moment it's LIVE (the count endpoint
+  // filters StreamToken by status=LIVE). Fire-and-forget: a failed index just
+  // means the host re-tags in-room; it must not block stream creation.
+  if (taggedPinnedState) {
+    syncStreamTokens(
+      prisma,
+      stream.id,
+      parsePinnedState(taggedPinnedState)
+    ).catch((e) => console.error("[create-stream] streamToken tag failed", e));
+  }
 
   // Auto-share to timeline as a Post when requested OR whenever the stream
   // is actually starting LIVE — going live is a real event followers want

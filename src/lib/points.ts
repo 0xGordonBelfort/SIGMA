@@ -10,25 +10,34 @@ import { prisma } from "@/lib/prisma";
 
 export const POINTS = {
   CREATE_POST: 3,
-  LIKE: 3,
-  COMMENT: 5,
-  REPOST: 10,
-  QUOTE_POST: 12,
-  REFERRAL: 100,
+  LIKE: 1,
+  COMMENT: 2,
+  REPOST: 3,
+  QUOTE_POST: 3,
+  REFERRAL: 50,
   // Hearts in live spaces — awarded in 25-heart milestones.
-  HEARTS_SENT_PER_25: 2,
-  HEARTS_RECEIVED_PER_25: 5,
-  // Prediction-market engagement (slice "Social Issue 1"). Mirrors
-  // the timeline values so a heart on a market is worth roughly
-  // the same as a like on a post, with bookmark slightly lower
-  // (low effort) and quote slightly higher (most effort).
-  PREDICTION_HEART: 2,
-  PREDICTION_REPLY: 4,
-  PREDICTION_REPOST: 8,
-  PREDICTION_QUOTE: 10,
+  HEARTS_SENT_PER_25: 1,
+  HEARTS_RECEIVED_PER_25: 1,
+  // Prediction-market engagement — mirrors the timeline values
+  // (heart≈like, reply≈comment, repost, quote highest, bookmark/share low).
+  PREDICTION_HEART: 1,
+  PREDICTION_REPLY: 2,
+  PREDICTION_REPOST: 3,
+  PREDICTION_QUOTE: 4,
   PREDICTION_BOOKMARK: 1,
-  PREDICTION_SHARE: 5,
+  PREDICTION_SHARE: 2,
 } as const;
+
+/** Trading rewards — 4 diamonds per $1 of BUY volume. Sells earn a reduced
+ *  rate (see SELL_DIAMONDS_PER_USD). Intentionally kept OUT of the Parlor
+ *  playbook (surfaced only on the trade surfaces), but it still flows into
+ *  the unified diamonds = points balance via the compute functions below. */
+export const TRADE_DIAMONDS_PER_USD = 4;
+/** Sells earn 25% of the buy rate — 1 diamond per $1 of SELL volume. */
+export const SELL_DIAMONDS_PER_USD = TRADE_DIAMONDS_PER_USD * 0.25;
+// SOL→USD rate for converting raw lamport trade volume to dollars. Mirrors the
+// terminal source fallback; swap for a live oracle when one is wired in.
+const SOL_USD_RATE = 152;
 
 // Listed in the order requested by product — "originate → amplify → react →
 // recruit". The compact playbook on /parlor renders these as-is.
@@ -134,6 +143,18 @@ export async function computePointsForUser(userId: string): Promise<number> {
     predictionEngagements,
     // Sum of Diamond Points earned from callouts.
     calloutRewardsAgg,
+    // ── Reward splitting (creator side) — interactions RECEIVED on this
+    // user's posts. The creator earns the SAME value as the actor when
+    // someone likes / reposts / quotes / comments on their content. Self-
+    // interactions are excluded (userId/authorId `not` the creator) so a
+    // user can't farm points by liking or replying to their own posts. ──
+    likesReceived,
+    repostsReceived,
+    quotesReceived,
+    commentsReceived,
+    // The user's Solana wallets — used to match their on-chain trades for the
+    // trading-rewards term below.
+    userWallets,
   ] = await Promise.all([
     // Original top-level posts (not replies, not quote posts)
     prisma.post.count({
@@ -192,7 +213,61 @@ export async function computePointsForUser(userId: string): Promise<number> {
           .aggregate({ where: { userId }, _sum: { amount: true } })
           .catch(() => ({ _sum: { amount: 0 } }))
       : Promise.resolve({ _sum: { amount: 0 } }),
+    // Likes received on the user's posts (excluding self-likes).
+    prisma.like.count({
+      where: { post: { authorId: userId }, userId: { not: userId } },
+    }),
+    // Reposts received on the user's posts (excluding self-reposts).
+    prisma.repost.count({
+      where: { post: { authorId: userId }, userId: { not: userId } },
+    }),
+    // Quote posts of the user's posts (excluding self-quotes).
+    prisma.post.count({
+      where: { quotedPost: { authorId: userId }, authorId: { not: userId } },
+    }),
+    // Replies (comments) received on the user's posts (excluding self-replies).
+    prisma.post.count({
+      where: { parentPost: { authorId: userId }, authorId: { not: userId } },
+    }),
+    // The user's wallets (embedded Sigma wallet + legacy external).
+    prisma.user.findUnique({
+      where: { id: userId },
+      select: { embeddedWalletAddress: true, walletAddress: true },
+    }),
   ]);
+
+  // ── Trading rewards — 4 diamonds per $1 of BUY volume + 1 diamond per $1
+  // of SELL volume (sells earn 25% of buys), matched to the user's wallet(s).
+  // solLamports is a positive magnitude on both sides, so we sum each side
+  // separately and weight it. `.catch` keeps points working if TokenTrade
+  // isn't migrated yet. ──
+  const tradeWallets = [
+    userWallets?.embeddedWalletAddress,
+    userWallets?.walletAddress,
+  ].filter(Boolean) as string[];
+  let tradingDiamonds = 0;
+  if (tradeWallets.length) {
+    const [buyAgg, sellAgg] = await Promise.all([
+      prisma.tokenTrade
+        .aggregate({
+          where: { traderAddress: { in: tradeWallets }, side: "BUY" },
+          _sum: { solLamports: true },
+        })
+        .catch(() => ({ _sum: { solLamports: null as bigint | null } })),
+      prisma.tokenTrade
+        .aggregate({
+          where: { traderAddress: { in: tradeWallets }, side: "SELL" },
+          _sum: { solLamports: true },
+        })
+        .catch(() => ({ _sum: { solLamports: null as bigint | null } })),
+    ]);
+    const buyUsd = (Number(buyAgg._sum.solLamports ?? 0n) / 1e9) * SOL_USD_RATE;
+    const sellUsd =
+      (Number(sellAgg._sum.solLamports ?? 0n) / 1e9) * SOL_USD_RATE;
+    tradingDiamonds = Math.floor(
+      buyUsd * TRADE_DIAMONDS_PER_USD + sellUsd * SELL_DIAMONDS_PER_USD
+    );
+  }
 
   const heartsSent = heartsSentAgg._sum.count ?? 0;
   const heartsReceived = heartsReceivedAgg._sum.count ?? 0;
@@ -226,7 +301,15 @@ export async function computePointsForUser(userId: string): Promise<number> {
     ec("REPOST") * POINTS.PREDICTION_REPOST +
     ec("QUOTE") * POINTS.PREDICTION_QUOTE +
     ec("BOOKMARK") * POINTS.PREDICTION_BOOKMARK +
-    ec("SHARE") * POINTS.PREDICTION_SHARE
+    ec("SHARE") * POINTS.PREDICTION_SHARE +
+    // ── Reward splitting (creator side): same value as the actor for each
+    // interaction received on this user's content. ──
+    likesReceived * POINTS.LIKE +
+    repostsReceived * POINTS.REPOST +
+    quotesReceived * POINTS.QUOTE_POST +
+    commentsReceived * POINTS.COMMENT +
+    // Trading rewards — 4 diamonds per $1 of trade volume.
+    tradingDiamonds
   );
 }
 
@@ -253,6 +336,15 @@ export async function computePointsForUsers(
     streamsByCreator,
     giftsByRecipientRaw,
     predictionEngagementsRaw,
+    // Reward splitting (creator side) — raw interaction rows received on
+    // these users' posts, reduced per-creator below (self-interactions
+    // excluded). Mirrors computePointsForUser so profile + leaderboard agree.
+    likesReceivedRaw,
+    repostsReceivedRaw,
+    quotesReceivedRaw,
+    repliesReceivedRaw,
+    // Wallets per user — to match on-chain trades for the trading-rewards term.
+    usersWithWallets,
   ] = await Promise.all([
     prisma.post.groupBy({
       by: ["authorId"],
@@ -324,6 +416,32 @@ export async function computePointsForUsers(
       : Promise.resolve(
           [] as Array<{ userId: string; kind: string; _count: { _all: number } }>
         ),
+    // Likes received on these users' posts — actor + creator returned so we
+    // can credit the creator and skip self-likes in the reduce below.
+    prisma.like.findMany({
+      where: { post: { authorId: { in: userIds } } },
+      select: { userId: true, post: { select: { authorId: true } } },
+    }),
+    // Reposts received on these users' posts.
+    prisma.repost.findMany({
+      where: { post: { authorId: { in: userIds } } },
+      select: { userId: true, post: { select: { authorId: true } } },
+    }),
+    // Quote posts of these users' posts.
+    prisma.post.findMany({
+      where: { quotedPost: { authorId: { in: userIds } } },
+      select: { authorId: true, quotedPost: { select: { authorId: true } } },
+    }),
+    // Replies (comments) received on these users' posts.
+    prisma.post.findMany({
+      where: { parentPost: { authorId: { in: userIds } } },
+      select: { authorId: true, parentPost: { select: { authorId: true } } },
+    }),
+    // Each user's Solana wallets (embedded + legacy) for trade matching.
+    prisma.user.findMany({
+      where: { id: { in: userIds } },
+      select: { id: true, embeddedWalletAddress: true, walletAddress: true },
+    }),
   ]);
   const giftsByRecipient = giftsByRecipientRaw as Array<{
     recipientId: string;
@@ -388,6 +506,69 @@ export async function computePointsForUsers(
     const pts = PREDICTION_PTS_BY_KIND[r.kind] ?? 0;
     if (pts === 0) continue;
     add(r.userId, r._count._all * pts);
+  }
+
+  // ── Reward splitting (creator side) — credit the content creator the
+  // same value as the actor for every interaction received on their posts,
+  // skipping self-interactions (creator === actor). ──
+  for (const r of likesReceivedRaw) {
+    const creator = r.post?.authorId;
+    if (creator && creator !== r.userId) add(creator, POINTS.LIKE);
+  }
+  for (const r of repostsReceivedRaw) {
+    const creator = r.post?.authorId;
+    if (creator && creator !== r.userId) add(creator, POINTS.REPOST);
+  }
+  for (const r of quotesReceivedRaw) {
+    const creator = r.quotedPost?.authorId;
+    if (creator && creator !== r.authorId) add(creator, POINTS.QUOTE_POST);
+  }
+  for (const r of repliesReceivedRaw) {
+    const creator = r.parentPost?.authorId;
+    if (creator && creator !== r.authorId) add(creator, POINTS.COMMENT);
+  }
+
+  // ── Trading rewards — 4 diamonds per $1 of each user's GROSS trade volume
+  // (buys + sells), matched by wallet. We accumulate each user's total lamports
+  // across all their wallets first, then floor×rate ONCE, so the leaderboard
+  // matches computePointsForUser exactly (avoids floor-of-sum vs sum-of-floors
+  // drift for users with two wallets). ──
+  const walletToUser = new Map<string, string>();
+  for (const u of usersWithWallets) {
+    if (u.embeddedWalletAddress) walletToUser.set(u.embeddedWalletAddress, u.id);
+    if (u.walletAddress) walletToUser.set(u.walletAddress, u.id);
+  }
+  if (walletToUser.size > 0) {
+    // Group by (trader, side) so buys earn the full rate and sells 25%.
+    const tradeVol = await prisma.tokenTrade
+      .groupBy({
+        by: ["traderAddress", "side"],
+        _sum: { solLamports: true },
+        where: { traderAddress: { in: [...walletToUser.keys()] } },
+      })
+      .catch(
+        () =>
+          [] as Array<{
+            traderAddress: string;
+            side: "BUY" | "SELL";
+            _sum: { solLamports: bigint | null };
+          }>
+      );
+    // Accumulate the weighted (unfloored) diamond total per user across both
+    // sides + both wallets, then floor once — matches computePointsForUser
+    // (avoids floor-of-sum vs sum-of-floors drift for two-wallet users).
+    const diamondsByUser = new Map<string, number>();
+    for (const t of tradeVol) {
+      const uid = walletToUser.get(t.traderAddress);
+      if (!uid) continue;
+      const usd = (Number(t._sum.solLamports ?? 0n) / 1e9) * SOL_USD_RATE;
+      const rate =
+        t.side === "BUY" ? TRADE_DIAMONDS_PER_USD : SELL_DIAMONDS_PER_USD;
+      diamondsByUser.set(uid, (diamondsByUser.get(uid) ?? 0) + usd * rate);
+    }
+    for (const [uid, raw] of diamondsByUser) {
+      add(uid, Math.floor(raw));
+    }
   }
 
   return map;
