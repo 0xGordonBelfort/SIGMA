@@ -1203,9 +1203,33 @@ function DexAvatar({
 }) {
   const { launch } = row;
   const src = launch.logoUrl ?? launch.imageUrl ?? null;
+  const banner = launch.bannerUrl ?? null;
+  // An MP4 banner needs a <video>; image + GIF ride the <img> path (GIFs
+  // animate on their own). Trust the stored media type, fall back to the URL
+  // extension so a raw .mp4 URL still resolves to video.
+  const bannerIsVideo =
+    launch.bannerMediaType === "video" || /\.(mp4|webm|mov)$/i.test(banner ?? "");
+  const { h1, h2 } = handleHues(launch.creator);
+  // Lazy-mount the (potentially heavy, autoplaying) banner media only while the
+  // row is hovered, so the table never eagerly loads/decodes ~50 banners
+  // off-screen. The CSS group-hover reveal and this state share the same
+  // trigger, so they stay in lock-step.
+  const [hovered, setHovered] = useState(false);
+  const [bannerFailed, setBannerFailed] = useState(false);
+  // Open the (tall) preview upward when the row sits near the bottom of the
+  // viewport, so it never clips below the fold. Measured once on hover-in.
+  const [flipUp, setFlipUp] = useState(false);
+  const showBanner = !!banner && !bannerFailed;
+  const onEnter = () => {
+    setHovered(true);
+    const r = avatarRef.current?.getBoundingClientRect();
+    if (r) setFlipUp(window.innerHeight - r.bottom < 200);
+  };
   return (
     <span
       ref={avatarRef}
+      onMouseEnter={onEnter}
+      onMouseLeave={() => setHovered(false)}
       className={cn(
         "group/pfp relative shrink-0",
         compact ? "h-[28px] w-[28px]" : "h-[46px] w-[46px]"
@@ -1228,32 +1252,91 @@ function DexAvatar({
         )}
       </span>
 
-      {/* Hover preview — a larger, raised card with the bigger graphic + the
-          token's name and description. No action buttons. */}
+      {/* Hover preview — DexScreener-style: the enlarged profile picture on the
+          LEFT with the token banner attached directly to its RIGHT, and the
+          name + description below. No action buttons. */}
       <span
         aria-hidden
-        className="pointer-events-none absolute left-0 top-[calc(100%+8px)] z-50 w-64 origin-top scale-95 opacity-0 transition-all duration-150 ease-out rounded-xl border border-ink-600 bg-ink-900 p-3 shadow-[0_28px_70px_-18px_rgba(0,0,0,0.95)] group-hover/pfp:scale-100 group-hover/pfp:opacity-100"
+        className={cn(
+          "pointer-events-none absolute left-0 z-50 w-80 scale-95 opacity-0 transition-all duration-150 ease-out rounded-xl border border-ink-600 bg-ink-900 p-2.5 shadow-[0_28px_70px_-18px_rgba(0,0,0,0.95)] group-hover/pfp:scale-100 group-hover/pfp:opacity-100",
+          flipUp
+            ? "bottom-[calc(100%+8px)] origin-bottom"
+            : "top-[calc(100%+8px)] origin-top"
+        )}
       >
-        <span className="flex items-center gap-3">
-          <span className="h-16 w-16 shrink-0 inline-flex items-center justify-center overflow-hidden rounded-xl bg-ink-950 text-[40px] leading-none ring-1 ring-inset ring-white/10">
+        {/* Media pair — enlarged pfp + banner, flush side-by-side. */}
+        <span className="flex h-24 gap-2">
+          {/* Enlarged profile picture (left). */}
+          <span className="relative h-24 w-24 shrink-0 overflow-hidden rounded-lg bg-ink-950 ring-1 ring-inset ring-white/10">
             {src ? (
               // eslint-disable-next-line @next/next/no-img-element
-              <img src={src} alt="" aria-hidden className="h-full w-full object-cover" />
+              <img
+                src={src}
+                alt=""
+                aria-hidden
+                className="absolute inset-0 h-full w-full object-cover"
+              />
             ) : (
-              launch.emoji
+              <span
+                aria-hidden
+                className="absolute inset-0 flex items-center justify-center text-[44px] leading-none"
+              >
+                {launch.emoji}
+              </span>
             )}
           </span>
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-[14px] font-extrabold text-white">
+
+          {/* Banner (right) — attached directly to the pfp. A handle-keyed
+              gradient is the always-present base; the real media (MP4 →
+              autoplaying muted loop <video>, image/GIF → <img>) mounts on top
+              only while hovered and falls back to the gradient on load error. */}
+          <span className="relative h-24 min-w-0 flex-1 overflow-hidden rounded-lg bg-ink-950 ring-1 ring-inset ring-white/10">
+            <span
+              aria-hidden
+              className="absolute inset-0"
+              style={{
+                background: `linear-gradient(135deg, hsl(${h1} 70% 42%), hsl(${h2} 72% 26%))`,
+              }}
+            />
+            {hovered && showBanner ? (
+              bannerIsVideo ? (
+                <video
+                  src={banner ?? undefined}
+                  aria-hidden
+                  autoPlay
+                  muted
+                  loop
+                  playsInline
+                  onError={() => setBannerFailed(true)}
+                  className="absolute inset-0 h-full w-full object-cover"
+                />
+              ) : (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={banner ?? undefined}
+                  alt=""
+                  aria-hidden
+                  onError={() => setBannerFailed(true)}
+                  className="absolute inset-0 h-full w-full object-cover"
+                />
+              )
+            ) : null}
+          </span>
+        </span>
+
+        {/* Identity — name + ticker + description below the media pair. */}
+        <span className="mt-2 block">
+          <span className="flex items-baseline gap-1.5">
+            <span className="truncate text-[14px] font-extrabold text-white">
               {launch.name}
             </span>
-            <span className="block truncate text-[11px] font-semibold text-ink-400">
+            <span className="shrink-0 text-[11px] font-semibold text-ink-400">
               ${launch.ticker}
             </span>
           </span>
-        </span>
-        <span className="mt-2.5 block text-[11.5px] leading-snug text-ink-300">
-          {launch.tagline}
+          <span className="mt-1 block text-[11.5px] leading-snug text-ink-300 line-clamp-2">
+            {launch.tagline}
+          </span>
         </span>
       </span>
     </span>

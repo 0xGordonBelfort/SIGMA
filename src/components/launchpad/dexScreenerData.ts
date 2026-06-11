@@ -127,6 +127,31 @@ const TAGLINES = [
   "Trending across the timeline right now",
 ];
 
+/** Sample banner media for the DEX profile-hover card. A deliberate mix of a
+ *  still image, an animated GIF, and a short looping MP4 so the hover card
+ *  demonstrates every media kind the launch-metadata backend now supports
+ *  (image · gif · video). Seeded deterministically per row in makeRow(); rows
+ *  that draw no banner exercise the handle-keyed gradient fallback instead.
+ *  These are demo CDNs only — real launches carry creator-uploaded S3 URLs. */
+const BANNER_SAMPLES: { url: string; type: "image" | "gif" | "video" }[] = [
+  {
+    url: "https://picsum.photos/seed/sigmadex/640/240",
+    type: "image",
+  },
+  {
+    url: "https://picsum.photos/seed/sigmabanner/640/240",
+    type: "image",
+  },
+  {
+    url: "https://upload.wikimedia.org/wikipedia/commons/2/2c/Rotating_earth_%28large%29.gif",
+    type: "gif",
+  },
+  {
+    url: "https://www.w3schools.com/html/mov_bbb.mp4",
+    type: "video",
+  },
+];
+
 /** Deterministic 32-bit hash. */
 function hash(s: string): number {
   let h = 2166136261;
@@ -183,6 +208,12 @@ function makeRow(spec: { ticker: string; name: string; emoji: string }): DexRow 
     pairUsdc: hash(t + ":usdc") % 4 === 0,
   };
 
+  // Banner media for the profile-hover card (image · gif · mp4), seeded so the
+  // hover demonstrates all three kinds; ~1 in 4 rows draws no banner and falls
+  // back to the handle-keyed gradient.
+  const bannerPick = BANNER_SAMPLES[hash(t + ":banner") % BANNER_SAMPLES.length];
+  const hasBanner = hash(t + ":hasbanner") % 4 !== 0;
+
   const launch: FakeSigmaLaunch = {
     mint: `${t.toLowerCase()}sigmadex`,
     ticker: t,
@@ -190,6 +221,8 @@ function makeRow(spec: { ticker: string; name: string; emoji: string }): DexRow 
     emoji: spec.emoji,
     imageUrl: null,
     logoUrl: null,
+    bannerUrl: hasBanner ? bannerPick.url : null,
+    bannerMediaType: bannerPick.type,
     tagline: TAGLINES[hash(t + ":tag") % TAGLINES.length],
     creator: HANDLES[hash(t + ":h") % HANDLES.length],
     kind: "fair",
