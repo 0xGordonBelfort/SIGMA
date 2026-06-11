@@ -53,9 +53,14 @@ function writeStorage(set: Set<string>): void {
   try {
     const arr = [...set].slice(0, MAX_FAVORITES);
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(arr));
-    // Fire the in-tab sync event AFTER the write so listeners read
-    // the fresh value.
-    window.dispatchEvent(new CustomEvent(SYNC_EVENT));
+    // Fire the in-tab sync event on a microtask (NOT synchronously) so other
+    // mounted hook instances re-render on the next tick rather than in the
+    // middle of the caller's click handler. Firing it synchronously made every
+    // other favorite-toggling card (DEX rows, carousel hover bubbles, …)
+    // setState mid-handler, which surfaced a React "Cannot update a component
+    // while rendering a different component" warning. The fresh value is
+    // already written above, so listeners still read the latest state.
+    queueMicrotask(() => window.dispatchEvent(new CustomEvent(SYNC_EVENT)));
   } catch {
     /* ignore quota / private-mode errors — the UI degrades to
        "favorites don't persist" rather than crashing */
