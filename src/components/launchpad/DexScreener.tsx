@@ -53,6 +53,7 @@ import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { SigmaBadge } from "@/components/ui/SigmaBadge";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { useLocalFavorites, type FavoritesApi } from "@/lib/launchpad/useLocalFavorites";
+import { useDexBoosts, type DexBoostsApi } from "@/lib/launchpad/useDexBoosts";
 import { setInstantBuy, useTradePresets } from "@/lib/launchpad/tradePresets";
 import { ItemActionsMenu } from "./ItemActionsMenu";
 import { onCooldown, stamp } from "./CueCardAvatar";
@@ -1336,6 +1337,7 @@ interface RowHandlers {
   pin: (item: PinnedItem) => void;
   shareViaDM: (payload: ShareDMPayload) => void;
   favorites: FavoritesApi;
+  boosts: DexBoostsApi;
   rewards: ReturnType<typeof useDiamondRewards>;
   instantBuy: boolean;
   buyAmount: string;
@@ -1363,6 +1365,9 @@ function DexRowItem({
   const [pulse, setPulse] = useState(0);
   const starred = h.favorites.has(launch.mint);
   const starKey = `sigma:star:${launch.mint}`;
+  // Dex Boost — a boosted project gets a golden glow around its whole row and
+  // a gold token name. Keyed by ticker (boosts line up across DEX + rails).
+  const boosted = h.boosts.isBoosted(launch.ticker);
 
   // Lifecycle-aware trading fee — identical model to the Quick-Trade row so the
   // shared fee popover (FeeHoverPopover) shows the exact same breakdown. Keys
@@ -1433,7 +1438,11 @@ function DexRowItem({
       tabIndex={0}
       onClick={() => h.onOpen(terminalEntryFromLaunch(launch, row.bucket))}
       className={cn(
-        "group/row relative cursor-pointer rounded-xl border border-white/[0.06] bg-ink-800 px-3 transition-all duration-200 ease-out hover:z-30 hover:-translate-y-0.5 hover:border-white/15 hover:bg-ink-700/70 hover:shadow-[0_16px_34px_-16px_rgba(0,0,0,0.8),0_0_0_1px_rgba(74,222,128,0.12)]",
+        "group/row relative cursor-pointer rounded-xl border px-3 transition-all duration-200 ease-out hover:z-30 hover:-translate-y-0.5",
+        boosted
+          ? // Dex Boost — subtle golden glowing border (persists on hover).
+            "border-yellow-400/50 bg-ink-800 shadow-[0_0_0_1px_rgba(250,204,21,0.4),0_0_18px_-5px_rgba(250,204,21,0.5)] hover:border-yellow-300/70 hover:bg-ink-700/70 hover:shadow-[0_16px_34px_-16px_rgba(0,0,0,0.85),0_0_0_1px_rgba(250,204,21,0.65),0_0_24px_-4px_rgba(250,204,21,0.6)]"
+          : "border-white/[0.06] bg-ink-800 hover:border-white/15 hover:bg-ink-700/70 hover:shadow-[0_16px_34px_-16px_rgba(0,0,0,0.8),0_0_0_1px_rgba(74,222,128,0.12)]",
         h.compact ? "py-1" : "py-1.5"
       )}
     >
@@ -1481,8 +1490,13 @@ function DexRowItem({
                   aria-label="External / aggregated token"
                 />
               )}
-              {/* NAME — never truncated */}
-              <span className="shrink-0 whitespace-nowrap text-[12px] font-semibold leading-none text-ink-200">
+              {/* NAME — never truncated; gold when boosted. */}
+              <span
+                className={cn(
+                  "shrink-0 whitespace-nowrap text-[12px] font-semibold leading-none",
+                  boosted ? "text-amber-300" : "text-ink-200"
+                )}
+              >
                 {launch.name}
               </span>
               {/* tagline — truncates instead */}
@@ -1511,7 +1525,12 @@ function DexRowItem({
               </div>
               {/* NAME (never truncated) + tagline (truncates) */}
               <div className="mt-0.5 flex items-baseline gap-1.5 leading-tight">
-                <span className="shrink-0 whitespace-nowrap text-[12px] font-semibold text-ink-200">
+                <span
+                  className={cn(
+                    "shrink-0 whitespace-nowrap text-[12px] font-semibold",
+                    boosted ? "text-amber-300" : "text-ink-200"
+                  )}
+                >
                   {launch.name}
                 </span>
                 <span className="min-w-0 truncate text-[11px] text-ink-500">
@@ -2110,6 +2129,7 @@ export function DexScreener({
   const sorted = useMemo(() => rowsForSubTab(allRows, sub), [allRows, sub]);
 
   const favorites = useLocalFavorites();
+  const boosts = useDexBoosts();
   const rewards = useDiamondRewards();
   const presetsState = useTradePresets();
   const { openQuote, repost, composer } = useTokenQuote();
@@ -2167,6 +2187,7 @@ export function DexScreener({
     pin,
     shareViaDM,
     favorites,
+    boosts,
     rewards,
     instantBuy: presetsState.instantBuy,
     buyAmount,
