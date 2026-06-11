@@ -133,6 +133,17 @@ html, body {
   animation: dex-view-in 180ms ease-out;
 }
 
+/* Boosted token name — a gentle gold pulse (opacity + soft glow) so a boosted
+   project's name subtly breathes in the DEX table. Kept low-amplitude so a
+   table full of boosted rows never feels noisy. */
+@keyframes sigma-boost-name-pulse {
+  0%, 100% { opacity: 0.8; text-shadow: 0 0 0 rgba(251, 191, 36, 0); }
+  50%      { opacity: 1;   text-shadow: 0 0 9px rgba(251, 191, 36, 0.55); }
+}
+.animate-boost-name {
+  animation: sigma-boost-name-pulse 2.4s ease-in-out infinite;
+}
+
 /* 3D Sigma cube — breaking-news-room style branding overlay
    pinned to the bottom-right of the Live Trading modal. Six
    faces, each carrying the Sigma rounded-square mark; the cube

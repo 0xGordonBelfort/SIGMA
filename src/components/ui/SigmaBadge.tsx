@@ -9,15 +9,22 @@ export function SigmaBadge({
   size = 16,
   className,
   title = "Sigma",
+  gold = false,
 }: {
   size?: number;
   className?: string;
   title?: string;
+  /** Gold variant — the "boosted" Sigma marker. Swaps the green ring/tint/glyph
+   *  for gold; still a SINGLE ring (never wrap this in another bordered box). */
+  gold?: boolean;
 }) {
   return (
     <span
       className={cn(
-        "inline-flex shrink-0 items-center justify-center rounded-[5px] bg-green-500/10 font-black leading-none text-green-300 ring-1 ring-inset ring-green-400/50",
+        "inline-flex shrink-0 items-center justify-center rounded-[5px] font-black leading-none ring-1 ring-inset",
+        gold
+          ? "bg-amber-400/10 text-amber-300 ring-amber-400/60"
+          : "bg-green-500/10 text-green-300 ring-green-400/50",
         className
       )}
       style={{ width: size, height: size, fontSize: Math.round(size * 0.6) }}

@@ -13,8 +13,9 @@
 // tokens rail so the two strips read as a distinct pair.
 
 import { useMemo } from "react";
-import { Zap, TrendingUp } from "lucide-react";
+import { TrendingUp } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { SigmaBadge } from "@/components/ui/SigmaBadge";
 import { CueCardAvatar, CueHoverBubble } from "./CueCardAvatar";
 import { terminalEntryFromLaunch, type TerminalEntry } from "./terminalData";
 import { buildDexRows } from "./dexScreenerData";
@@ -72,10 +73,8 @@ export function DexBoostRail({
       `}</style>
 
       <div className="flex items-center gap-2 mb-1.5 px-1 text-[13px] font-black uppercase tracking-wider text-amber-300">
-        {/* Lightning glyph in a gold bordered tile — the Dex Boost mark. */}
-        <span className="inline-flex h-5 w-5 items-center justify-center rounded-md border border-amber-400/50 bg-amber-400/10 text-amber-300">
-          <Zap size={12} fill="currentColor" strokeWidth={0} />
-        </span>
+        {/* Gold Sigma-E logo — single ring, never a wrapping bordered tile. */}
+        <SigmaBadge gold size={20} title="Dex Boost" />
         Dex Boost
       </div>
 
@@ -119,12 +118,12 @@ export function DexBoostRail({
                     ${launch.ticker}
                   </span>
                   <span className="flex items-center gap-1 text-[11px] text-ink-400 leading-tight">
-                    <Zap
-                      size={10}
-                      fill="currentColor"
-                      strokeWidth={0}
-                      className="shrink-0 text-amber-400"
-                    />
+                    <span
+                      aria-hidden
+                      className="shrink-0 text-[11px] font-black leading-none text-amber-400"
+                    >
+                      Σ
+                    </span>
                     <span className="truncate tabular-nums">
                       {fmtCompact(boostScore)} boosts
                     </span>
@@ -159,7 +158,11 @@ export function DexBoostRail({
                         label="Boosts"
                         value={fmtCompact(boostScore)}
                         tone="amber"
-                        icon={<Zap size={9} fill="currentColor" strokeWidth={0} />}
+                        icon={
+                          <span aria-hidden className="font-black leading-none">
+                            Σ
+                          </span>
+                        }
                       />
                       <Stat label="Holders" value={fmtCompact(launch.holders)} />
                       <Stat
