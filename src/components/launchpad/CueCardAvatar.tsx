@@ -68,9 +68,9 @@ export function CueCardAvatar({ entry }: { entry: TerminalEntry }) {
   );
 }
 
-const HEART_COOLDOWN_MS = 60 * 60 * 1000;
+export const HEART_COOLDOWN_MS = 60 * 60 * 1000;
 
-function onCooldown(key: string): boolean {
+export function onCooldown(key: string): boolean {
   try {
     const raw = window.localStorage.getItem(key);
     const t = raw ? Number(raw) : NaN;
@@ -79,7 +79,7 @@ function onCooldown(key: string): boolean {
     return false;
   }
 }
-function stamp(key: string) {
+export function stamp(key: string) {
   try {
     window.localStorage.setItem(key, String(Date.now()));
   } catch {

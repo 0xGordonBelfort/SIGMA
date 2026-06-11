@@ -55,6 +55,7 @@ import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { useLocalFavorites, type FavoritesApi } from "@/lib/launchpad/useLocalFavorites";
 import { setInstantBuy, useTradePresets } from "@/lib/launchpad/tradePresets";
 import { ItemActionsMenu } from "./ItemActionsMenu";
+import { onCooldown, stamp } from "./CueCardAvatar";
 import {
   CreatorPfp,
   CreatorBadges,
@@ -167,19 +168,17 @@ function XGlyph({ size = 11 }: { size?: number }) {
 function RankStar({
   rank,
   starred,
-  onToggle,
+  onActivate,
 }: {
   rank: number;
   starred: boolean;
-  onToggle: () => void;
+  onActivate: (e: React.MouseEvent) => void;
 }) {
   return (
     <button
       type="button"
-      onClick={(e) => {
-        e.stopPropagation();
-        onToggle();
-      }}
+      onClick={onActivate}
+      onMouseDown={(e) => e.stopPropagation()}
       aria-pressed={starred}
       aria-label={
         starred
@@ -673,7 +672,6 @@ function RowIconGrid({ row, compact }: { row: DexRow; compact?: boolean }) {
   const { contract, pairUsdc } = row.features;
   const c = contract ? CONTRACT_META[contract] : null;
   const ContractIcon = c?.icon;
-  const up = row.change24h >= 0;
   const series = sparkSeries(launch.mint, row.change24h);
   return (
     <div
@@ -759,44 +757,10 @@ function RowIconGrid({ row, compact }: { row: DexRow; compact?: boolean }) {
           />
         </DexPopover>
       </span>
-      {/* mini price chart — green sparkline icon + a hover popover with the
-          token's chart and 24h % change (same style as the cue cards). */}
-      <span className="group/chart relative inline-flex">
-        <span className="inline-flex h-[18px] w-[18px] items-center justify-center overflow-hidden rounded-[5px] bg-green-500/15 ring-1 ring-inset ring-green-400/40">
-          <Sparkline series={series} w={12} h={8} gid={`mini-${launch.mint}`} />
-        </span>
-        <span
-          aria-hidden
-          className="pointer-events-none absolute right-0 top-full z-40 h-3 w-56 group-hover/chart:pointer-events-auto"
-        />
-        <DexPopover className="right-0 top-[calc(100%+8px)] w-56">
-          <div className="p-3">
-            <div className="flex items-center justify-between">
-              <div className="text-[11px] font-extrabold text-white">
-                ${launch.ticker}{" "}
-                <span className="font-bold text-ink-400">· 24h</span>
-              </div>
-              <span
-                className={cn(
-                  "text-[12px] font-extrabold tabular-nums",
-                  up ? "text-green-400" : "text-rose-400"
-                )}
-              >
-                {up ? "+" : ""}
-                {row.change24h.toFixed(1)}%
-              </span>
-            </div>
-            <div className="mt-2 h-14 w-full">
-              <Sparkline
-                series={series}
-                w={200}
-                h={56}
-                gid={`pop-${launch.mint}`}
-                withFill
-              />
-            </div>
-          </div>
-        </DexPopover>
+      {/* mini price chart — green sparkline icon. The full chart now drops in
+          on hover of ANY part of the row (see the row-level chart preview). */}
+      <span className="inline-flex h-[18px] w-[18px] items-center justify-center overflow-hidden rounded-[5px] bg-green-500/15 ring-1 ring-inset ring-green-400/40">
+        <Sparkline series={series} w={12} h={8} gid={`mini-${launch.mint}`} />
       </span>
 
       {/* ── bottom row: social / external links with rich previews ── */}
@@ -1148,33 +1112,121 @@ function BuyAmountSelector({
 }
 
 /* ── square-rounded token image (adapted from LiquiditySection PairAvatars) ── */
-function TokenAvatar({ row, compact }: { row: DexRow; compact?: boolean }) {
-  const src = row.launch.logoUrl ?? row.launch.imageUrl ?? null;
+/** DEX-row profile graphic with hover overlays — mirrors the carousel cards:
+ *  the image expands on hover and reveals a diamond count (bottom-left), a
+ *  watchlist star (top-right) and a heart (bottom-right) around it. */
+function DexAvatar({
+  row,
+  compact,
+  avatarRef,
+  diamondCount,
+  hearted,
+  starred,
+  pulse,
+  onHeart,
+  onStar,
+}: {
+  row: DexRow;
+  compact?: boolean;
+  avatarRef: React.RefObject<HTMLSpanElement | null>;
+  diamondCount: number;
+  hearted: boolean;
+  starred: boolean;
+  pulse: number;
+  onHeart: (e: React.MouseEvent) => void;
+  onStar: (e: React.MouseEvent) => void;
+}) {
+  const { launch } = row;
+  const src = launch.logoUrl ?? launch.imageUrl ?? null;
+  const iconSize = compact ? 11 : 13;
+  // Clean icon controls — revealed + interactive only on hover of the graphic.
+  const ICON =
+    "absolute z-20 inline-flex items-center justify-center cursor-pointer p-0.5 opacity-0 transition-all duration-150 active:scale-90 pointer-events-none group-hover/pfp:opacity-100 group-hover/pfp:pointer-events-auto [filter:drop-shadow(0_1px_2px_rgba(0,0,0,0.95))]";
   return (
     <span
+      ref={avatarRef}
       className={cn(
-        "flex shrink-0 items-center justify-center overflow-hidden bg-ink-900 leading-none ring-1 ring-inset ring-white/10",
-        compact
-          ? "h-[28px] w-[28px] rounded-md text-[16px]"
-          : "h-[46px] w-[46px] rounded-lg text-[26px]"
+        "group/pfp relative shrink-0",
+        compact ? "h-[28px] w-[28px]" : "h-[46px] w-[46px]"
       )}
     >
-      {src ? (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img
-          src={src}
-          alt=""
-          aria-hidden
-          className="h-full w-full object-cover transition-transform duration-300 ease-out group-hover/row:scale-[1.12]"
-        />
-      ) : (
+      <span
+        className={cn(
+          "flex h-full w-full items-center justify-center overflow-hidden bg-ink-900 leading-none ring-1 ring-inset ring-white/10 transition-transform duration-200 ease-out group-hover/pfp:scale-110",
+          compact ? "rounded-md text-[16px]" : "rounded-lg text-[26px]"
+        )}
+      >
+        {src ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={src} alt="" aria-hidden className="h-full w-full object-cover" />
+        ) : (
+          <span aria-hidden className="leading-none">
+            {launch.emoji}
+          </span>
+        )}
+      </span>
+
+      {/* Bottom-left — diamond count */}
+      <span
+        aria-hidden
+        className="absolute -bottom-1.5 -left-1.5 z-20 inline-flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover/pfp:opacity-100 [filter:drop-shadow(0_1px_2px_rgba(0,0,0,0.95))]"
+      >
+        <DiamondGlyph size={compact ? 9 : 11} glow />
         <span
-          aria-hidden
-          className="leading-none transition-transform duration-300 ease-out group-hover/row:scale-[1.12]"
+          key={diamondCount}
+          className={cn(
+            "sigma-count-pop font-extrabold tabular-nums text-green-300",
+            compact ? "text-[9px]" : "text-[10px]"
+          )}
         >
-          {row.launch.emoji}
+          {fmtCompact(diamondCount)}
         </span>
-      )}
+        {pulse > 0 && (
+          <span
+            key={`pulse-${pulse}`}
+            className="sigma-bond-reward pointer-events-none absolute -top-3 left-1/2 -translate-x-1/2 text-[10px] font-extrabold text-green-300"
+            style={{ textShadow: "0 0 6px rgba(74, 222, 128, 0.6)" }}
+          >
+            +1
+          </span>
+        )}
+      </span>
+
+      {/* Top-right — watchlist star */}
+      <span
+        role="button"
+        tabIndex={0}
+        aria-pressed={starred}
+        aria-label={starred ? "Remove from watchlist" : "Add to watchlist — earns a diamond"}
+        title={starred ? "On your watchlist" : "Watchlist + earn a diamond"}
+        onClick={onStar}
+        onMouseDown={(e) => e.stopPropagation()}
+        className={cn(
+          ICON,
+          "-top-1.5 -right-1.5",
+          starred ? "text-yellow-300" : "text-white hover:text-yellow-200"
+        )}
+      >
+        <Star size={iconSize} fill={starred ? "currentColor" : "none"} strokeWidth={2} />
+      </span>
+
+      {/* Bottom-right — heart */}
+      <span
+        role="button"
+        tabIndex={0}
+        aria-pressed={hearted}
+        aria-label="Heart — earns a diamond"
+        title="Heart + earn a diamond"
+        onClick={onHeart}
+        onMouseDown={(e) => e.stopPropagation()}
+        className={cn(
+          ICON,
+          "-bottom-1.5 -right-1.5",
+          hearted ? "text-rose-400" : "text-rose-300 hover:text-rose-200"
+        )}
+      >
+        <Heart size={iconSize} fill="currentColor" strokeWidth={0} />
+      </span>
     </span>
   );
 }
@@ -1207,30 +1259,52 @@ function DexRowItem({
   const { launch, isSigma } = row;
   const heartBtnRef = useRef<HTMLButtonElement>(null);
   const diamondChipRef = useRef<HTMLSpanElement>(null);
+  const avatarRef = useRef<HTMLSpanElement>(null);
   const [hearted, setHearted] = useState(false);
   const [heartCount, setHeartCount] = useState(row.hearts);
   const [diamondCount, setDiamondCount] = useState(row.diamonds);
   const [pulse, setPulse] = useState(0);
   const starred = h.favorites.has(launch.mint);
+  const starKey = `sigma:star:${launch.mint}`;
 
-  const onHeart = (e: React.MouseEvent) => {
-    e.stopPropagation();
+  // Heart → reward (flutters a heart, bursts diamonds, flies +1 to the footer
+  // counter). Fired from the Social heart OR the avatar-hover heart; the float
+  // originates from whichever element was clicked.
+  const fireHeart = (originEl: HTMLElement | null) => {
     if (hearted) return; // one diamond per token (heart stays lit)
     setHearted(true);
     setHeartCount((c) => c + 1);
     setDiamondCount((c) => c + 1);
     setPulse((p) => p + 1);
-    // Fire the global rewards bus: flutters a heart up, bursts diamonds, and
-    // flies a +1 to the diamond counter(s) (top nav + bottom-left).
-    const heartRect = heartBtnRef.current?.getBoundingClientRect() ?? null;
+    const heartRect =
+      (originEl ?? heartBtnRef.current)?.getBoundingClientRect() ?? null;
     const diamondRect = diamondChipRef.current?.getBoundingClientRect() ?? null;
+    const creatorRect = avatarRef.current?.getBoundingClientRect() ?? null;
     if (heartRect)
-      h.rewards?.rewardFromHeart({
-        heartRect,
-        diamondRect,
-        creatorRect: null,
-        amount: 1,
-      });
+      h.rewards?.rewardFromHeart({ heartRect, diamondRect, creatorRect, amount: 1, glyph: "heart" });
+  };
+  const onHeart = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    fireHeart(e.currentTarget as HTMLElement);
+  };
+
+  // Star → toggles the watchlist (always) AND, rate-limited to 1h/token,
+  // flutters a star up + fires the same diamond reward.
+  const fireStar = (originEl: HTMLElement | null) => {
+    h.favorites.toggle(launch.mint);
+    if (onCooldown(starKey)) return;
+    stamp(starKey);
+    setDiamondCount((c) => c + 1);
+    setPulse((p) => p + 1);
+    const heartRect = originEl?.getBoundingClientRect() ?? null;
+    const diamondRect = diamondChipRef.current?.getBoundingClientRect() ?? null;
+    const creatorRect = avatarRef.current?.getBoundingClientRect() ?? null;
+    if (heartRect)
+      h.rewards?.rewardFromHeart({ heartRect, diamondRect, creatorRect, amount: 1, glyph: "star" });
+  };
+  const onStar = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    fireStar(e.currentTarget as HTMLElement);
   };
 
   const onBuy = (e: React.MouseEvent) => {
@@ -1267,13 +1341,11 @@ function DexRowItem({
             </span>
             <button
               type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                h.favorites.toggle(launch.mint);
-              }}
+              onClick={onStar}
+              onMouseDown={(e) => e.stopPropagation()}
               aria-pressed={starred}
-              aria-label={starred ? "Remove from watchlist" : "Add to watchlist"}
-              title={starred ? "In your watchlist" : "Star this token"}
+              aria-label={starred ? "Remove from watchlist" : "Add to watchlist — earns a diamond"}
+              title={starred ? "In your watchlist" : "Star + earn a diamond"}
               className="shrink-0 transition active:scale-90"
             >
               <Star
@@ -1288,7 +1360,17 @@ function DexRowItem({
                 )}
               />
             </button>
-            <TokenAvatar row={row} compact />
+            <DexAvatar
+              row={row}
+              compact
+              avatarRef={avatarRef}
+              diamondCount={diamondCount}
+              hearted={hearted}
+              starred={starred}
+              pulse={pulse}
+              onHeart={onHeart}
+              onStar={onStar}
+            />
             <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
               <span className="shrink-0 text-[13px] font-extrabold leading-none text-white">
                 {launch.ticker}
@@ -1315,12 +1397,17 @@ function DexRowItem({
           </div>
         ) : (
           <div className="flex min-w-0 items-center gap-2">
-            <RankStar
-              rank={rank}
+            <RankStar rank={rank} starred={starred} onActivate={onStar} />
+            <DexAvatar
+              row={row}
+              avatarRef={avatarRef}
+              diamondCount={diamondCount}
+              hearted={hearted}
               starred={starred}
-              onToggle={() => h.favorites.toggle(launch.mint)}
+              pulse={pulse}
+              onHeart={onHeart}
+              onStar={onStar}
             />
-            <TokenAvatar row={row} />
             <div className="min-w-0 overflow-hidden">
               <div className="flex items-center gap-1.5 text-[15px] font-extrabold leading-tight text-white">
                 <span className="shrink-0">{launch.ticker}</span>
@@ -1447,14 +1534,12 @@ function DexRowItem({
             aria-pressed={hearted}
             aria-label={`Heart $${launch.ticker}`}
             className={cn(
-              "inline-flex w-full items-center justify-center gap-1 rounded-md px-1 py-1 text-[11px] font-extrabold tabular-nums ring-1 ring-inset transition-all duration-150 active:scale-90",
-              hearted
-                ? "bg-rose-500/25 text-rose-200 ring-rose-400/40 shadow-[0_0_12px_-2px_rgba(244,63,94,0.7)]"
-                : "bg-rose-500/15 text-rose-300 ring-rose-400/20 hover:bg-rose-500/25 hover:text-rose-200 hover:ring-rose-400/40"
+              "inline-flex w-full items-center justify-center gap-1 text-[13px] font-extrabold tabular-nums transition-all duration-150 active:scale-90",
+              hearted ? "text-rose-300" : "text-rose-400 hover:text-rose-300"
             )}
           >
             <Heart
-              size={11}
+              size={15}
               fill="currentColor"
               strokeWidth={0}
               className={cn("transition-transform", hearted && "scale-110")}
@@ -1464,13 +1549,13 @@ function DexRowItem({
             </span>
           </button>
 
-          {/* Diamond count */}
+          {/* Diamond count — clean icon + green number (no chip). */}
           <span
             ref={diamondChipRef}
-            className="relative flex w-full items-center justify-center gap-1 rounded-md bg-green-500/15 px-1 py-1 text-[11px] font-extrabold tabular-nums text-green-300 ring-1 ring-inset ring-green-400/20"
+            className="relative flex w-full items-center justify-center gap-1 text-[13px] font-extrabold tabular-nums text-green-300"
             title={`${diamondCount.toLocaleString()} diamond reward points`}
           >
-            <DiamondGlyph size={11} glow />
+            <DiamondGlyph size={14} glow />
             <span key={diamondCount} className="sigma-count-pop">
               {fmtCompact(diamondCount)}
             </span>
@@ -1520,6 +1605,39 @@ function DexRowItem({
               },
             ]}
           />
+        </div>
+      </div>
+
+      {/* Chart preview — drops in on hover of ANY part of the row; each row
+          renders its own token's chart, so moving row-to-row updates it. */}
+      <div
+        aria-hidden
+        className="pointer-events-none absolute left-3 top-[calc(100%-4px)] z-40 w-60 origin-top scale-95 opacity-0 overflow-hidden rounded-xl border border-ink-600 bg-ink-900 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.9)] transition-all duration-150 ease-out group-hover/row:scale-100 group-hover/row:opacity-100"
+      >
+        <div className="p-3">
+          <div className="flex items-center justify-between">
+            <div className="text-[11px] font-extrabold text-white">
+              ${launch.ticker} <span className="font-bold text-ink-400">· 24h</span>
+            </div>
+            <span
+              className={cn(
+                "text-[12px] font-extrabold tabular-nums",
+                row.change24h >= 0 ? "text-green-400" : "text-rose-400"
+              )}
+            >
+              {row.change24h >= 0 ? "+" : ""}
+              {row.change24h.toFixed(1)}%
+            </span>
+          </div>
+          <div className="mt-2 h-14 w-full">
+            <Sparkline
+              series={sparkSeries(launch.mint, row.change24h)}
+              w={216}
+              h={56}
+              gid={`row-${launch.mint}`}
+              withFill
+            />
+          </div>
         </div>
       </div>
     </div>
