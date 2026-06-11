@@ -1252,22 +1252,22 @@ function DexAvatar({
         )}
       </span>
 
-      {/* Hover preview — DexScreener-style: the enlarged profile picture on the
-          LEFT with the token banner attached directly to its RIGHT, and the
-          name + description below. No action buttons. */}
+      {/* Hover preview — DexScreener-style: ONLY the enlarged profile picture
+          on the LEFT with the token banner attached flush to its RIGHT. No
+          text, no borders — just the two graphics side-by-side. */}
       <span
         aria-hidden
         className={cn(
-          "pointer-events-none absolute left-0 z-50 w-80 scale-95 opacity-0 transition-all duration-150 ease-out rounded-xl border border-ink-600 bg-ink-900 p-2.5 shadow-[0_28px_70px_-18px_rgba(0,0,0,0.95)] group-hover/pfp:scale-100 group-hover/pfp:opacity-100",
+          "pointer-events-none absolute left-0 z-50 w-[512px] scale-95 opacity-0 overflow-hidden rounded-xl bg-ink-950 shadow-[0_28px_70px_-18px_rgba(0,0,0,0.95)] transition-all duration-150 ease-out group-hover/pfp:scale-100 group-hover/pfp:opacity-100",
           flipUp
             ? "bottom-[calc(100%+8px)] origin-bottom"
             : "top-[calc(100%+8px)] origin-top"
         )}
       >
-        {/* Media pair — enlarged pfp + banner, flush side-by-side. */}
-        <span className="flex h-24 gap-2">
+        {/* Media pair — enlarged pfp + banner, flush against each other. */}
+        <span className="flex h-32">
           {/* Enlarged profile picture (left). */}
-          <span className="relative h-24 w-24 shrink-0 overflow-hidden rounded-lg bg-ink-950 ring-1 ring-inset ring-white/10">
+          <span className="relative h-32 w-32 shrink-0 overflow-hidden bg-ink-900">
             {src ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
@@ -1279,18 +1279,18 @@ function DexAvatar({
             ) : (
               <span
                 aria-hidden
-                className="absolute inset-0 flex items-center justify-center text-[44px] leading-none"
+                className="absolute inset-0 flex items-center justify-center text-[56px] leading-none"
               >
                 {launch.emoji}
               </span>
             )}
           </span>
 
-          {/* Banner (right) — attached directly to the pfp. A handle-keyed
+          {/* Banner (right) — attached flush to the pfp. A handle-keyed
               gradient is the always-present base; the real media (MP4 →
               autoplaying muted loop <video>, image/GIF → <img>) mounts on top
               only while hovered and falls back to the gradient on load error. */}
-          <span className="relative h-24 min-w-0 flex-1 overflow-hidden rounded-lg bg-ink-950 ring-1 ring-inset ring-white/10">
+          <span className="relative h-32 min-w-0 flex-1 overflow-hidden bg-ink-900">
             <span
               aria-hidden
               className="absolute inset-0"
@@ -1321,21 +1321,6 @@ function DexAvatar({
                 />
               )
             ) : null}
-          </span>
-        </span>
-
-        {/* Identity — name + ticker + description below the media pair. */}
-        <span className="mt-2 block">
-          <span className="flex items-baseline gap-1.5">
-            <span className="truncate text-[14px] font-extrabold text-white">
-              {launch.name}
-            </span>
-            <span className="shrink-0 text-[11px] font-semibold text-ink-400">
-              ${launch.ticker}
-            </span>
-          </span>
-          <span className="mt-1 block text-[11.5px] leading-snug text-ink-300 line-clamp-2">
-            {launch.tagline}
           </span>
         </span>
       </span>
