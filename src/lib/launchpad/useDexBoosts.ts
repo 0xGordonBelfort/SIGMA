@@ -4,33 +4,42 @@
 //
 // A project buys Dex Boosts to climb the board: the more boosts it has, the
 // higher its Boost Score. The Top 10 by score fill the permanent "Dex Boost"
-// carousel, and every boosted token gets a golden glow + gold name in the main
-// DEX table.
+// carousel, and every boosted token gets a gold Sigma-E marker + a gold,
+// gently-pulsing name in the main DEX table.
+//
+// Buying boosts ALSO arms a temporary "2× Diamonds on buys" window for that
+// token, scaled by the purchased quantity (10→1h, 50→2h, 100→3h, 500→4h).
 //
 // KEYING: boosts are keyed by NORMALIZED TICKER, not mint. The same token
-// carries three different mint schemes across surfaces — the DEX table uses
-// `${ticker}sigmadex`, the trending rails use `${TICKER}${hash}sigma`, and the
-// canonical fixtures use hand-written base58 mints — so a mint key would NOT
-// line up between the gold rows and the Dex Boost carousel. The ticker is the
-// one stable identifier shared by every surface.
+// carries three different mint schemes across surfaces, so a mint key wouldn't
+// line up between the gold rows, the carousel, and the purchase modal.
 //
-// SCORE: scoreOf(ticker) = seededBase(ticker) + purchased(ticker). The seeded
-// base is a deterministic per-ticker value so the carousel + glow are populated
-// out of the box (a realistic launchpad always has paid boosts); purchases add
-// on top via the Purchase Dex Boosts modal. Only the PURCHASED delta persists
-// to localStorage — the base is derived, never stored.
-//
-// Mirrors useLocalFavorites: lazy SSR-safe init, an in-tab SYNC_EVENT fired on
-// a microtask (never synchronously, to avoid React "update while rendering"
-// warnings), and a cross-tab `storage` listener.
+// SCORE: scoreOf(ticker) = seededBase(ticker) + purchased(ticker). Only the
+// PURCHASED delta + the window expiry persist to localStorage — the base is
+// derived. Mirrors useLocalFavorites (lazy SSR-safe init, microtask SYNC_EVENT,
+// cross-tab storage listener).
 
 import { useCallback, useEffect, useState } from "react";
 
 const STORAGE_KEY = "sigma:dex-boosts";
 const SYNC_EVENT = "sigma:dex-boosts:sync";
-// Generous cap — far past any realistic number of boosted tickers — so a
-// tampered localStorage value can't blow up memory.
 const MAX_ENTRIES = 2000;
+
+/** Headline price of a single Dex Boost, in SOL. Shared by the purchase modal
+ *  and the "total SOL spent" readout in the boost popover. */
+export const SOL_PER_BOOST = 0.02;
+
+const HOUR_MS = 60 * 60 * 1000;
+
+/** The "2× Diamonds on buys" window (ms) granted by a SINGLE boost purchase,
+ *  scaled by quantity. 0 below the smallest tier. */
+export function boostMultiplierMs(qty: number): number {
+  if (qty >= 500) return 4 * HOUR_MS;
+  if (qty >= 100) return 3 * HOUR_MS;
+  if (qty >= 50) return 2 * HOUR_MS;
+  if (qty >= 10) return 1 * HOUR_MS;
+  return 0;
+}
 
 /** Normalize a ticker into the canonical boost key (shared across surfaces). */
 function keyFor(ticker: string): string {
@@ -38,11 +47,9 @@ function keyFor(ticker: string): string {
 }
 
 /**
- * Deterministic seeded BASE boost count per ticker (FNV-1a). ~45% of tickers
- * start pre-boosted with a log-spread count (≈25 … ≈5,000) so the Dex Boost
- * Top-10 + the golden rows are populated before any purchase; the rest start
- * at 0 (no glow) until boosted. Pure over the ticker, so every surface that
- * shares a ticker agrees on the base.
+ * Deterministic seeded BASE boost count per ticker (FNV-1a). ~⅓ of tickers
+ * start pre-boosted with a log-spread count so the carousel + golden rows are
+ * populated before any purchase; the rest start at 0 (no glow) until boosted.
  */
 export function seededBoostBase(ticker: string): number {
   const k = keyFor(ticker);
@@ -53,71 +60,89 @@ export function seededBoostBase(ticker: string): number {
     h = Math.imul(h, 16777619);
   }
   const n = Math.abs(h | 0);
-  if (n % 100 >= 34) return 0; // ~1/3 of tokens carry paid boosts
+  if (n % 100 >= 34) return 0; // ~⅓ of tokens carry paid boosts
   return Math.round(25 * Math.pow(10, ((n % 1000) / 1000) * 2.3));
 }
 
-/** Map of normalized-ticker → PURCHASED boost count (excludes the seeded base). */
-type BoostMap = Record<string, number>;
+interface BoostState {
+  /** normalized-ticker → PURCHASED boost count (excludes the seeded base). */
+  purchased: Record<string, number>;
+  /** normalized-ticker → epoch ms when the 2× Diamonds window expires. */
+  multiplierUntil: Record<string, number>;
+}
 
-function readStorage(): BoostMap {
-  if (typeof window === "undefined") return {};
+const EMPTY: BoostState = { purchased: {}, multiplierUntil: {} };
+
+function sanitizeRecord(v: unknown): Record<string, number> {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return {};
+  const out: Record<string, number> = {};
+  let count = 0;
+  for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+    if (count >= MAX_ENTRIES) break;
+    if (typeof val === "number" && Number.isFinite(val) && val > 0) {
+      out[keyFor(k)] = Math.floor(val);
+      count++;
+    }
+  }
+  return out;
+}
+
+function readStorage(): BoostState {
+  if (typeof window === "undefined") return EMPTY;
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return {};
+    if (!raw) return EMPTY;
     const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    const out: BoostMap = {};
-    let count = 0;
-    for (const [k, v] of Object.entries(parsed)) {
-      if (count >= MAX_ENTRIES) break;
-      if (typeof v === "number" && Number.isFinite(v) && v > 0) {
-        out[keyFor(k)] = Math.floor(v);
-        count++;
-      }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return EMPTY;
+    // New shape { purchased, multiplierUntil }, or legacy flat { TICKER: n }.
+    if ("purchased" in parsed || "multiplierUntil" in parsed) {
+      return {
+        purchased: sanitizeRecord((parsed as BoostState).purchased),
+        multiplierUntil: sanitizeRecord((parsed as BoostState).multiplierUntil),
+      };
     }
-    return out;
+    return { purchased: sanitizeRecord(parsed), multiplierUntil: {} };
   } catch {
-    return {};
+    return EMPTY;
   }
 }
 
-function writeStorage(map: BoostMap): void {
+function writeStorage(state: BoostState): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(map));
-    // Fire the in-tab sync on a microtask (NOT synchronously) so other mounted
-    // hook instances re-render on the next tick rather than mid-handler — the
-    // same React-safety dance useLocalFavorites uses.
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    // Microtask (NOT synchronous) so other mounted instances re-render on the
+    // next tick rather than mid-handler — the React-safety dance.
     queueMicrotask(() => window.dispatchEvent(new CustomEvent(SYNC_EVENT)));
   } catch {
-    /* ignore quota / private-mode errors — boosts just won't persist */
+    /* ignore quota / private-mode errors */
   }
 }
 
 export interface DexBoostsApi {
-  /** Purchased boosts per normalized ticker (excludes the seeded base). */
-  purchased: BoostMap;
   /** Total Boost Score = seeded base + purchased, keyed by ticker. */
   scoreOf: (ticker: string) => number;
   /** Purchased-only boost count for a ticker. */
   purchasedOf: (ticker: string) => number;
   /** True when a token has any boost at all (score > 0). */
   isBoosted: (ticker: string) => boolean;
-  /** Add `n` purchased boosts to a ticker (the modal's "purchase"). Returns the
-   *  new total Boost Score. Presentational — moves no real funds. */
+  /** Total SOL spent on this token's boosts (= scoreOf × SOL_PER_BOOST). */
+  solSpentOf: (ticker: string) => number;
+  /** True while the token's 2× Diamonds-on-buy window is live. */
+  multiplierActive: (ticker: string) => boolean;
+  /** Remaining ms on the 2× window (0 when inactive). */
+  multiplierRemainingMs: (ticker: string) => number;
+  /** Add `n` purchased boosts (the modal's "purchase") + arm the 2× window.
+   *  Returns the new total Boost Score. Presentational — moves no real funds. */
   addBoosts: (ticker: string, n: number) => number;
 }
 
 export function useDexBoosts(): DexBoostsApi {
-  // Lazy initializer so we never read storage during SSR.
-  const [purchased, setPurchased] = useState<BoostMap>(() => readStorage());
+  const [state, setState] = useState<BoostState>(() => readStorage());
 
-  // Cross-tab (`storage`) + in-tab (SYNC_EVENT) sync, so every mounted instance
-  // — the DEX table, the Dex Boost carousel, the purchase modal — agrees.
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const refresh = () => setPurchased(readStorage());
+    const refresh = () => setState(readStorage());
     window.addEventListener("storage", refresh);
     window.addEventListener(SYNC_EVENT, refresh);
     return () => {
@@ -127,29 +152,62 @@ export function useDexBoosts(): DexBoostsApi {
   }, []);
 
   const purchasedOf = useCallback(
-    (ticker: string) => purchased[keyFor(ticker)] ?? 0,
-    [purchased]
+    (ticker: string) => state.purchased[keyFor(ticker)] ?? 0,
+    [state]
   );
   const scoreOf = useCallback(
-    (ticker: string) => seededBoostBase(ticker) + (purchased[keyFor(ticker)] ?? 0),
-    [purchased]
+    (ticker: string) => seededBoostBase(ticker) + (state.purchased[keyFor(ticker)] ?? 0),
+    [state]
   );
   const isBoosted = useCallback((ticker: string) => scoreOf(ticker) > 0, [scoreOf]);
+  const solSpentOf = useCallback(
+    (ticker: string) => scoreOf(ticker) * SOL_PER_BOOST,
+    [scoreOf]
+  );
+  const multiplierRemainingMs = useCallback(
+    (ticker: string) =>
+      Math.max(0, (state.multiplierUntil[keyFor(ticker)] ?? 0) - Date.now()),
+    [state]
+  );
+  const multiplierActive = useCallback(
+    (ticker: string) => multiplierRemainingMs(ticker) > 0,
+    [multiplierRemainingMs]
+  );
 
   const addBoosts = useCallback(
     (ticker: string, n: number) => {
       const k = keyFor(ticker);
       const add = Math.max(0, Math.floor(n));
       if (k.length === 0 || add === 0) return scoreOf(ticker);
-      setPurchased((prev) => {
-        const next = { ...prev, [k]: (prev[k] ?? 0) + add };
+      const windowMs = boostMultiplierMs(add);
+      setState((prev) => {
+        const purchased = {
+          ...prev.purchased,
+          [k]: (prev.purchased[k] ?? 0) + add,
+        };
+        const multiplierUntil = { ...prev.multiplierUntil };
+        if (windowMs > 0) {
+          // Extend from the later of "now" or any live window, so repeat
+          // purchases stack the 2× time rather than truncating it.
+          const base = Math.max(prev.multiplierUntil[k] ?? 0, Date.now());
+          multiplierUntil[k] = base + windowMs;
+        }
+        const next = { purchased, multiplierUntil };
         writeStorage(next);
         return next;
       });
-      return seededBoostBase(ticker) + (purchased[k] ?? 0) + add;
+      return seededBoostBase(ticker) + (state.purchased[k] ?? 0) + add;
     },
-    [purchased, scoreOf]
+    [state, scoreOf]
   );
 
-  return { purchased, scoreOf, purchasedOf, isBoosted, addBoosts };
+  return {
+    scoreOf,
+    purchasedOf,
+    isBoosted,
+    solSpentOf,
+    multiplierActive,
+    multiplierRemainingMs,
+    addBoosts,
+  };
 }

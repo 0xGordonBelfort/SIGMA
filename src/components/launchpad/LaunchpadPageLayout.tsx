@@ -46,7 +46,6 @@ import {
   Users,
   Wallet,
   X,
-  Zap,
 } from "lucide-react";
 import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext";
 import { useTerminalMode } from "@/components/nav/TerminalModeContext";
@@ -1035,16 +1034,22 @@ function TerminalHeader({
             {/* The DEX Filter moved into the DexScreener second nav (where it's
                 actually wired to filter the table). */}
             <TerminalPortfolioDropdown />
-            {/* Dex Boost — glowing-yellow lightning bolt, to the RIGHT of the
-                wallet. Opens the Purchase Dex Boosts modal. */}
+            {/* Dex Boost — glowing-gold Sigma-E, to the RIGHT of the wallet.
+                Opens the Purchase Dex Boosts modal. The badge's own ring is the
+                only border (the button itself is borderless — no double ring). */}
             <button
               type="button"
               onClick={() => setBoostsOpen(true)}
               aria-label="Purchase Dex Boosts"
               title="Purchase Dex Boosts"
-              className="ml-1.5 inline-flex h-[42px] w-[42px] shrink-0 translate-y-[12px] items-center justify-center rounded-lg border border-amber-400/40 bg-amber-400/10 text-amber-300 shadow-[0_0_16px_-2px_rgba(250,204,21,0.65)] transition-all hover:border-amber-300/70 hover:bg-amber-400/20 hover:text-amber-200 hover:shadow-[0_0_22px_-1px_rgba(250,204,21,0.85)] active:scale-95"
+              className="ml-1.5 inline-flex h-[42px] w-[42px] shrink-0 translate-y-[12px] items-center justify-center rounded-lg transition-transform hover:scale-105 active:scale-95"
             >
-              <Zap size={18} fill="currentColor" strokeWidth={0} />
+              <SigmaBadge
+                gold
+                size={26}
+                title="Purchase Dex Boosts"
+                className="shadow-[0_0_16px_-1px_rgba(250,204,21,0.75)]"
+              />
             </button>
             <PurchaseDexBoostsModal
               open={boostsOpen}

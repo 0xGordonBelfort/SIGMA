@@ -14,13 +14,15 @@ import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { Zap, X } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { useDexBoosts } from "@/lib/launchpad/useDexBoosts";
+import {
+  useDexBoosts,
+  SOL_PER_BOOST,
+  boostMultiplierMs,
+} from "@/lib/launchpad/useDexBoosts";
 import { buildDexRows } from "./dexScreenerData";
 
 // Rough SOL price for the ~$ estimate (matches the other launchpad modals).
 const SOL_USD = 171.41;
-// Headline price per Dex Boost.
-const SOL_PER_BOOST = 0.02;
 const QTY_PRESETS = [10, 50, 100, 500];
 
 export function PurchaseDexBoostsModal({
@@ -69,6 +71,8 @@ export function PurchaseDexBoostsModal({
   const currentScore = boosts.scoreOf(ticker);
   const safeQty = Math.max(0, Math.floor(qty) || 0);
   const costSol = safeQty * SOL_PER_BOOST;
+  // 2× Diamonds-on-buys window this quantity unlocks (10→1h … 500→4h).
+  const windowH = Math.round(boostMultiplierMs(safeQty) / 3_600_000);
 
   const purchase = () => {
     if (!ticker || safeQty <= 0) return;
@@ -197,10 +201,20 @@ export function PurchaseDexBoostsModal({
           </span>
         </div>
 
+        {/* Reward perk this quantity unlocks. */}
+        {windowH > 0 && (
+          <div className="mb-3 flex items-center justify-center gap-1.5 rounded-lg bg-amber-400/10 px-2 py-1.5 text-[12px] font-bold text-amber-200">
+            <span aria-hidden className="font-black text-amber-300">
+              Σ
+            </span>
+            Grants 2× Diamonds on buys for {windowH}h
+          </div>
+        )}
+
         {done ? (
           <div className="rounded-xl border border-amber-400/40 bg-amber-400/10 px-3.5 py-3 text-center">
             <div className="text-[13px] font-bold text-amber-200">
-              ⚡ Boosted ${done.ticker} with {done.qty.toLocaleString()} boosts
+              Boosted ${done.ticker} with {done.qty.toLocaleString()} boosts
             </div>
             <div className="mt-0.5 text-[12px] text-ink-300">
               New Boost Score:{" "}
@@ -208,6 +222,12 @@ export function PurchaseDexBoostsModal({
                 {done.score.toLocaleString()}
               </span>
             </div>
+            {boostMultiplierMs(done.qty) > 0 && (
+              <div className="mt-1 text-[12px] font-bold text-amber-300">
+                2× Diamonds on buys active for{" "}
+                {Math.round(boostMultiplierMs(done.qty) / 3_600_000)}h
+              </div>
+            )}
           </div>
         ) : (
           <button

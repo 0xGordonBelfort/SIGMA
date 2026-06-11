@@ -381,6 +381,7 @@ function DexPopover({
         "group-hover/pair:pointer-events-auto group-hover/pair:scale-100 group-hover/pair:opacity-100",
         "group-hover/chart:pointer-events-auto group-hover/chart:scale-100 group-hover/chart:opacity-100",
         "group-hover/sigma:pointer-events-auto group-hover/sigma:scale-100 group-hover/sigma:opacity-100",
+        "group-hover/boost:pointer-events-auto group-hover/boost:scale-100 group-hover/boost:opacity-100",
         "group-hover/teardrop:pointer-events-auto group-hover/teardrop:scale-100 group-hover/teardrop:opacity-100",
         "group-hover/xsocial:pointer-events-auto group-hover/xsocial:scale-100 group-hover/xsocial:opacity-100",
         "group-hover/tg:pointer-events-auto group-hover/tg:scale-100 group-hover/tg:opacity-100",
@@ -1329,6 +1330,90 @@ function DexAvatar({
   );
 }
 
+/** The gold "boosted" Sigma-E marker for a DEX row. Hovering it reveals a
+ *  popover with the token's Boost Score, total SOL spent on boosts, and (while
+ *  live) its 2× Diamonds-on-buys window. SINGLE ring — never wrapped in another
+ *  bordered box, so the Sigma marker is never double-bordered. */
+function BoostBadge({
+  ticker,
+  size,
+  boosts,
+}: {
+  ticker: string;
+  size: number;
+  boosts: DexBoostsApi;
+}) {
+  const score = boosts.scoreOf(ticker);
+  const sol = boosts.solSpentOf(ticker);
+  const active = boosts.multiplierActive(ticker);
+  return (
+    <span className="group/boost relative inline-flex shrink-0">
+      <SigmaBadge gold size={size} title="Boosted on Sigma" />
+      <DexPopover className="left-0 top-[calc(100%+8px)] w-52">
+        <div className="p-2.5">
+          <div className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wide text-amber-300">
+            <SigmaBadge gold size={13} title="Dex Boost" />
+            Dex Boost
+          </div>
+          <div className="mt-2 flex items-center justify-between text-[12px]">
+            <span className="text-ink-400">Boost Score</span>
+            <span className="font-extrabold tabular-nums text-amber-300">
+              {score.toLocaleString()}
+            </span>
+          </div>
+          <div className="mt-1 flex items-center justify-between text-[12px]">
+            <span className="text-ink-400">SOL spent</span>
+            <span className="font-extrabold tabular-nums text-white">
+              {sol.toFixed(2)} SOL
+            </span>
+          </div>
+          {active && (
+            <div className="mt-2 rounded-md bg-amber-400/10 px-2 py-1 text-center text-[11px] font-bold text-amber-200">
+              2× Diamonds on buys active
+            </div>
+          )}
+        </div>
+      </DexPopover>
+    </span>
+  );
+}
+
+/** The token's origin marker in a DEX row: a Sigma-launched token shows the Σ
+ *  badge (GOLD when boosted); an external / multi-DEX token shows the blue
+ *  globe, with a gold Σ marker APPENDED beside it when boosted — so the gold
+ *  Sigma-E always means "currently boosted", whatever the launch origin. */
+function TokenOriginMarker({
+  isSigma,
+  ticker,
+  size,
+  boosts,
+}: {
+  isSigma: boolean;
+  ticker: string;
+  size: number;
+  boosts: DexBoostsApi;
+}) {
+  const boosted = boosts.isBoosted(ticker);
+  if (isSigma) {
+    return boosted ? (
+      <BoostBadge ticker={ticker} size={size} boosts={boosts} />
+    ) : (
+      <SigmaBadge size={size} />
+    );
+  }
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1">
+      <Globe
+        size={size}
+        strokeWidth={2.5}
+        className="shrink-0 text-blue-400"
+        aria-label="External / aggregated token"
+      />
+      {boosted && <BoostBadge ticker={ticker} size={size} boosts={boosts} />}
+    </span>
+  );
+}
+
 interface RowHandlers {
   onOpen: (entry: TerminalEntry) => void;
   onAddLiquidity?: (mint: string) => void;
@@ -1421,9 +1506,27 @@ function DexRowItem({
   const onBuy = (e: React.MouseEvent) => {
     e.stopPropagation();
     if (h.instantBuy) {
-      // Instant Buy ON → quick buy at the selected preset size.
+      // Instant Buy ON → quick buy at the selected preset size. The buy earns
+      // Diamonds, DOUBLED while this token's Dex Boost 2× window is live; the
+      // reward flies from the Buy button to the diamond chip + footer counter.
+      const amount = h.boosts.multiplierActive(launch.ticker) ? 2 : 1;
+      const heartRect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+      const diamondRect = diamondChipRef.current?.getBoundingClientRect() ?? null;
+      const creatorRect = avatarRef.current?.getBoundingClientRect() ?? null;
+      h.rewards?.rewardFromHeart({
+        heartRect,
+        diamondRect,
+        creatorRect,
+        amount,
+        glyph: "star",
+      });
       // eslint-disable-next-line no-console
-      console.info("[Sigma DEX] Quick buy:", launch.ticker, h.buyAmount || "—");
+      console.info(
+        "[Sigma DEX] Quick buy:",
+        launch.ticker,
+        h.buyAmount || "—",
+        `+${amount} diamonds`
+      );
     } else {
       // OFF → open the expanded token modal to trade from there.
       h.onOpen(terminalEntryFromLaunch(launch, row.bucket));
@@ -1480,21 +1583,17 @@ function DexRowItem({
               <span className="shrink-0 text-[13px] font-extrabold leading-none text-white">
                 {launch.ticker}
               </span>
-              {isSigma ? (
-                <SigmaBadge size={13} />
-              ) : (
-                <Globe
-                  size={13}
-                  strokeWidth={2.5}
-                  className="shrink-0 text-blue-400"
-                  aria-label="External / aggregated token"
-                />
-              )}
-              {/* NAME — never truncated; gold when boosted. */}
+              <TokenOriginMarker
+                isSigma={isSigma}
+                ticker={launch.ticker}
+                size={13}
+                boosts={h.boosts}
+              />
+              {/* NAME — never truncated; gold + gently pulsing when boosted. */}
               <span
                 className={cn(
                   "shrink-0 whitespace-nowrap text-[12px] font-semibold leading-none",
-                  boosted ? "text-amber-300" : "text-ink-200"
+                  boosted ? "text-amber-300 animate-boost-name" : "text-ink-200"
                 )}
               >
                 {launch.name}
@@ -1512,23 +1611,19 @@ function DexRowItem({
             <div className="min-w-0 overflow-hidden">
               <div className="flex items-center gap-1.5 text-[15px] font-extrabold leading-tight text-white">
                 <span className="shrink-0">{launch.ticker}</span>
-                {isSigma ? (
-                  <SigmaBadge size={16} />
-                ) : (
-                  <Globe
-                    size={16}
-                    strokeWidth={2.5}
-                    className="shrink-0 text-blue-400"
-                    aria-label="External / aggregated token"
-                  />
-                )}
+                <TokenOriginMarker
+                  isSigma={isSigma}
+                  ticker={launch.ticker}
+                  size={16}
+                  boosts={h.boosts}
+                />
               </div>
               {/* NAME (never truncated) + tagline (truncates) */}
               <div className="mt-0.5 flex items-baseline gap-1.5 leading-tight">
                 <span
                   className={cn(
                     "shrink-0 whitespace-nowrap text-[12px] font-semibold",
-                    boosted ? "text-amber-300" : "text-ink-200"
+                    boosted ? "text-amber-300 animate-boost-name" : "text-ink-200"
                   )}
                 >
                   {launch.name}
