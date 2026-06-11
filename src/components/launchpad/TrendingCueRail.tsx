@@ -19,6 +19,7 @@ import {
   Flame,
   Globe,
   Rocket,
+  Sparkles,
   Target,
   TrendingUp,
   Users,
@@ -56,7 +57,9 @@ export type TrendingCategory =
   | "golden"
   | "bigred"
   | "agent"
-  | "presale";
+  | "presale"
+  | "predictions"
+  | "communities";
 
 interface TrendingCategoryMeta {
   id: TrendingCategory;
@@ -165,6 +168,32 @@ export const TRENDING_CATEGORIES: TrendingCategoryMeta[] = [
       badge: "bg-blue-400",
     },
   },
+  {
+    // Predictions — a separate (non-token) surface; selecting it jumps to the
+    // Predictions tab (handled by the dropdown's onChange in the parent).
+    id: "predictions",
+    label: "Predictions",
+    icon: Sparkles,
+    accent: {
+      text: "text-violet-300",
+      border: "border-violet-400/50",
+      bg: "bg-violet-400/10",
+      badge: "bg-violet-400",
+    },
+  },
+  {
+    // Top Communities — biggest communities by holders + creator followers.
+    // Now lives here in the dropdown (the bottom rail became Dex Boost).
+    id: "communities",
+    label: "Top Communities",
+    icon: Users,
+    accent: {
+      text: "text-emerald-300",
+      border: "border-emerald-400/50",
+      bg: "bg-emerald-400/10",
+      badge: "bg-emerald-400",
+    },
+  },
 ];
 
 const CATEGORY_BY_ID: Record<TrendingCategory, TrendingCategoryMeta> =
@@ -242,6 +271,23 @@ function computeRail(
       return [...presaleEntries]
         .sort((a, b) => momentum(b) - momentum(a))
         .slice(0, 10);
+    case "communities":
+      // Biggest communities — holders + creator followers (the old Top
+      // Communities ranking, now surfaced here since the bottom rail became
+      // the Dex Boost leaderboard).
+      return [...all]
+        .sort(
+          (a, b) =>
+            b.launch.holders +
+            b.creatorFollowers * 1.5 -
+            (a.launch.holders + a.creatorFollowers * 1.5)
+        )
+        .slice(0, 10);
+    case "predictions":
+      // Predictions aren't token cue cards — selecting this in the dropdown
+      // jumps to the Predictions tab (handled by the parent's onChange), so
+      // the rail itself renders nothing for this signal.
+      return [];
     case "trending":
     default:
       // "Trending Now" uses the dedicated Pump.fun-style Trending Score

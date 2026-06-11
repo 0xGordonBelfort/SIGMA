@@ -46,6 +46,7 @@ import {
   Users,
   Wallet,
   X,
+  Zap,
 } from "lucide-react";
 import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext";
 import { useTerminalMode } from "@/components/nav/TerminalModeContext";
@@ -79,7 +80,7 @@ import {
   TRENDING_CATEGORIES,
   type TrendingCategory,
 } from "./TrendingCueRail";
-import { TrendingCommunitiesRail } from "./TrendingCommunitiesRail";
+import { DexBoostRail } from "./DexBoostRail";
 import { SigmaBadge } from "@/components/ui/SigmaBadge";
 import { PortfolioPanel } from "./PortfolioPanel";
 import {
@@ -94,6 +95,7 @@ import {
   type CalloutSubject,
 } from "./CreateCalloutComposer";
 import { PriorityFeeModal } from "./PriorityFeeModal";
+import { PurchaseDexBoostsModal } from "./PurchaseDexBoostsModal";
 
 // Padre-style full-page trading view — replaces the board (keeping the
 // left nav) when a board card or trending cue card is opened. URL-driven
@@ -569,7 +571,15 @@ export function LaunchpadPageLayout({
       onSearchChange={setSearchQuery}
       isPredictionsTab={isPredictionsTab}
       topRailCategory={topRailCategory}
-      onTopRailCategoryChange={setTopRailCategory}
+      onTopRailCategoryChange={(c) => {
+        // Predictions isn't a token-carousel signal — jump to the Predictions
+        // tab (its proper rich view) instead of re-theming the rail.
+        if (c === "predictions") {
+          handleTabChange("predictions");
+          return;
+        }
+        setTopRailCategory(c);
+      }}
       onOpenSwap={() => openLiquidity("swap")}
       liquidityMode={liquidityOpen}
       liquidityTab={liquidityTab}
@@ -630,7 +640,7 @@ export function LaunchpadPageLayout({
             category={topRailCategory}
             presaleEntries={presaleEntries}
           />
-          <TrendingCommunitiesRail onOpen={openToken} />
+          <DexBoostRail onOpen={openToken} />
           {activeTab === "dex" ? (
             // Redesigned DEX tab: second nav bar + full-width screener table.
             // The top search bar is context-aware: on the DEX tab its query
@@ -686,7 +696,7 @@ export function LaunchpadPageLayout({
           {header}
           {/* Top Communities stays visible on Predictions (Trending Now is
               hidden here — it's board-tab-only). */}
-          <TrendingCommunitiesRail onOpen={openToken} />
+          <DexBoostRail onOpen={openToken} />
           <div className="min-h-0 flex-1 -mx-4 px-4 overflow-y-auto">
             <Suspense fallback={null}>
               <PredictionMarketsPageLayout
@@ -706,7 +716,7 @@ export function LaunchpadPageLayout({
           {header}
           {/* Top Communities stays visible on Sigma Creators / Pre-Sale
               (Trending Now is hidden here — it's board-tab-only). */}
-          <TrendingCommunitiesRail onOpen={openToken} />
+          <DexBoostRail onOpen={openToken} />
           <div className="min-h-0 flex-1 overflow-y-auto">
           <div className="py-3 grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3">
             {visibleQ.length === 0 ? (
@@ -812,6 +822,7 @@ function TerminalHeader({
    *  Swap mode (parent owns the state). */
   liquidityControls?: React.ReactNode;
 }) {
+  const [boostsOpen, setBoostsOpen] = useState(false);
   return (
     <div
       className={cn(
@@ -1024,8 +1035,21 @@ function TerminalHeader({
             {/* The DEX Filter moved into the DexScreener second nav (where it's
                 actually wired to filter the table). */}
             <TerminalPortfolioDropdown />
-            {/* The top-right liquidity button was removed — Swap is now the
-                entry point, and the DEX second-nav has its own water-drop. */}
+            {/* Dex Boost — glowing-yellow lightning bolt, to the RIGHT of the
+                wallet. Opens the Purchase Dex Boosts modal. */}
+            <button
+              type="button"
+              onClick={() => setBoostsOpen(true)}
+              aria-label="Purchase Dex Boosts"
+              title="Purchase Dex Boosts"
+              className="ml-1.5 inline-flex h-[42px] w-[42px] shrink-0 translate-y-[12px] items-center justify-center rounded-lg border border-amber-400/40 bg-amber-400/10 text-amber-300 shadow-[0_0_16px_-2px_rgba(250,204,21,0.65)] transition-all hover:border-amber-300/70 hover:bg-amber-400/20 hover:text-amber-200 hover:shadow-[0_0_22px_-1px_rgba(250,204,21,0.85)] active:scale-95"
+            >
+              <Zap size={18} fill="currentColor" strokeWidth={0} />
+            </button>
+            <PurchaseDexBoostsModal
+              open={boostsOpen}
+              onClose={() => setBoostsOpen(false)}
+            />
           </>
         )}
       </div>
