@@ -36,6 +36,9 @@ export interface DexRow {
   change24h: number;
   marketCapUsd: number;
   volumeUsd24h: number;
+  /** Deterministic 24h transaction count — drives the second-nav TXNS total
+   *  (scaled per the selected time range). */
+  txns24h: number;
   liquidityUsd: number;
   holders: number;
   ageHours: number;
@@ -111,6 +114,19 @@ const HANDLES = [
   "papa_solana", "nightshade", "alphahunter", "exitliquidity", "pumpdetector",
 ];
 
+/** Short marketing taglines — deliberately NOT name-derived so the name can be
+ *  shown in full while the tagline truncates. */
+const TAGLINES = [
+  "Community-run meme, fair launched on Sigma",
+  "No presale, no team allocation — pure momentum",
+  "Backed by a cult following on Crypto Twitter",
+  "Bonded fast and straight to the open market",
+  "Degen-approved with locked liquidity",
+  "Built different. Holders eating good.",
+  "The people's coin — 100% community owned",
+  "Trending across the timeline right now",
+];
+
 /** Deterministic 32-bit hash. */
 function hash(s: string): number {
   let h = 2166136261;
@@ -133,6 +149,9 @@ function makeRow(spec: { ticker: string; name: string; emoji: string }): DexRow 
   // Market cap: $60k → ~$2.1B (log-spread).
   const marketCapUsd = Math.round(60_000 * Math.pow(10, rnd(t, "mc") * 4.55));
   const volumeUsd24h = Math.round(marketCapUsd * (0.05 + rnd(t, "vol") * 0.85));
+  // 24h transaction count ≈ volume / average trade size ($180–$3.2k, seeded).
+  const avgTradeUsd = 180 + rnd(t, "avgtrade") * 3_000;
+  const txns24h = Math.max(1, Math.round(volumeUsd24h / avgTradeUsd));
   const liquidityUsd = Math.round(marketCapUsd * (0.02 + rnd(t, "liq") * 0.11));
   const change24h = +(-50 + rnd(t, "chg") * 300).toFixed(1); // -50% .. +250%
   // Shorter windows trend smaller in magnitude than 24h.
@@ -171,7 +190,7 @@ function makeRow(spec: { ticker: string; name: string; emoji: string }): DexRow 
     emoji: spec.emoji,
     imageUrl: null,
     logoUrl: null,
-    tagline: `${spec.name} — trading on Sigma DEX`,
+    tagline: TAGLINES[hash(t + ":tag") % TAGLINES.length],
     creator: HANDLES[hash(t + ":h") % HANDLES.length],
     kind: "fair",
     phase: bucket === "new" ? "live" : "graduated",
@@ -197,6 +216,7 @@ function makeRow(spec: { ticker: string; name: string; emoji: string }): DexRow 
     change24h,
     marketCapUsd,
     volumeUsd24h,
+    txns24h,
     liquidityUsd,
     holders,
     ageHours,

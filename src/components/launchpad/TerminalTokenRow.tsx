@@ -237,7 +237,7 @@ export function CreatorBadges({ handle, size = 13 }: { handle: string; size?: nu
 /** Deterministic twin-hue derivation from a handle — same handle always
  *  yields the same gradient. Shared by CreatorPfp AND the creator hover
  *  card banner so the avatar + banner read as one cohesive identity. */
-function handleHues(handle: string): { h1: number; h2: number } {
+export function handleHues(handle: string): { h1: number; h2: number } {
   let hash = 0;
   for (let i = 0; i < handle.length; i++) {
     hash = (hash * 31 + handle.charCodeAt(i)) >>> 0;

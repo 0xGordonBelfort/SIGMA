@@ -26,6 +26,7 @@ import {
   AlarmClock,
   BadgeCheck,
   Bot,
+  Check,
   ChevronDown,
   CircleDollarSign,
   Droplet,
@@ -37,7 +38,9 @@ import {
   Lock,
   Quote,
   Repeat2,
+  Save,
   Send,
+  SlidersHorizontal,
   Sparkles,
   Star,
   TrendingUp,
@@ -47,11 +50,16 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
-import { SigmaMark } from "@/components/ui/SigmaMark";
+import { SigmaBadge } from "@/components/ui/SigmaBadge";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { useLocalFavorites, type FavoritesApi } from "@/lib/launchpad/useLocalFavorites";
 import { setInstantBuy, useTradePresets } from "@/lib/launchpad/tradePresets";
 import { ItemActionsMenu } from "./ItemActionsMenu";
+import {
+  CreatorPfp,
+  CreatorBadges,
+  handleHues,
+} from "./TerminalTokenRow";
 import { useShareDM, type ShareDMPayload } from "./useShareDM";
 import { useTokenQuote } from "./useTokenQuote";
 import { usePinnedItems, type PinnedItem } from "./pinnedItems";
@@ -67,25 +75,33 @@ import {
 
 /* ── view state types ── */
 type PriceUnit = "usdc" | "sol";
-type VolWindow = "5m" | "1h" | "6h" | "24h";
+/** Global time range driving the Volume column + the second-nav Volume/TXNS
+ *  totals. Selected from the second-nav Time Range control. */
+type VolWindow = "4h" | "6h" | "12h" | "24h";
 type AgeSort = "default" | "newest" | "oldest";
 
 /** Display rate used to convert the USD price into a SOL-denominated price. */
 const SOL_USD = 152;
-/** Fraction of 24h volume attributable to each shorter window. */
+/** Fraction of 24h volume (and txns) attributable to each shorter window. */
 const VOL_FACTOR: Record<VolWindow, number> = {
-  "5m": 0.0035,
-  "1h": 0.045,
+  "4h": 0.17,
   "6h": 0.26,
+  "12h": 0.55,
   "24h": 1,
 };
+/** Ordered Time Range options for the second-nav selector. */
+const VOL_WINDOWS: VolWindow[] = ["4h", "6h", "12h", "24h"];
 
 /* ── shared grid: header + every row use the SAME template so columns align.
-   Token | IconGrid | Price | MCap | Age | 5m | 1h | 6h | 24h | Volume |
+   Token | IconGrid | MCap | Price | Age | 5m | 1h | 6h | 24h | Volume |
    LiqIcon | Liquidity | Social. LiqIcon + Social are FIXED px widths so the
    teardrop and every action icon sit on identical vertical lines. ── */
 const DEX_GRID =
-  "grid grid-cols-[minmax(196px,1.3fr)_90px_minmax(88px,0.6fr)_minmax(92px,0.7fr)_64px_56px_56px_56px_60px_minmax(92px,0.7fr)_88px_minmax(92px,0.7fr)_252px] items-center gap-2";
+  "grid grid-cols-[minmax(232px,1.4fr)_90px_minmax(92px,0.7fr)_minmax(88px,0.6fr)_64px_56px_56px_56px_60px_minmax(92px,0.7fr)_88px_minmax(92px,0.7fr)_252px] items-center gap-2";
+// Compact variant: single-line Token (with the full name) + a wider Tags column
+// (the icon grid flattens to a single row of 8).
+const DEX_GRID_COMPACT =
+  "grid grid-cols-[minmax(244px,1.3fr)_172px_minmax(92px,0.7fr)_minmax(88px,0.6fr)_64px_56px_56px_56px_60px_minmax(92px,0.7fr)_88px_minmax(92px,0.7fr)_252px] items-center gap-2";
 // The far-right action cluster — a fixed sub-grid so heart/diamond/buy/menu
 // line up column-for-column on every row. Right-aligned within the 252px cell.
 const ACTION_GRID =
@@ -332,6 +348,7 @@ function DexPopover({
         "group-hover/contract:pointer-events-auto group-hover/contract:scale-100 group-hover/contract:opacity-100",
         "group-hover/pair:pointer-events-auto group-hover/pair:scale-100 group-hover/pair:opacity-100",
         "group-hover/chart:pointer-events-auto group-hover/chart:scale-100 group-hover/chart:opacity-100",
+        "group-hover/sigma:pointer-events-auto group-hover/sigma:scale-100 group-hover/sigma:opacity-100",
         "group-hover/teardrop:pointer-events-auto group-hover/teardrop:scale-100 group-hover/teardrop:opacity-100",
         "group-hover/xsocial:pointer-events-auto group-hover/xsocial:scale-100 group-hover/xsocial:opacity-100",
         "group-hover/tg:pointer-events-auto group-hover/tg:scale-100 group-hover/tg:opacity-100",
@@ -473,6 +490,151 @@ function WebPreview({ launch }: { launch: FakeSigmaLaunch }) {
   );
 }
 
+/** Deterministic display name + bio per creator handle — the Sigma profile
+ *  popover represents the creator behind the token, not the platform. */
+const CREATOR_PROFILES: Record<string, { name: string; bio: string }> = {
+  degenmike: { name: "Degen Mike", bio: "Full-time degen, zero chill. Aping since the genesis block." },
+  moonfarmer: { name: "Moon Farmer", bio: "Planting seeds, harvesting moons. Community over everything." },
+  chartwizard: { name: "Chart Wizard", bio: "Reading candles like tea leaves — TA is my love language." },
+  gigabrain: { name: "Giga Brain", bio: "200-IQ plays only. If you know, you know." },
+  solsniper: { name: "Sol Sniper", bio: "First in, never last out. Speed is the only alpha." },
+  frogfather: { name: "Frog Father", bio: "Ribbit. Building the pondiest community on Solana." },
+  vibesonly: { name: "Vibes Only", bio: "Good vibes, green candles, zero FUD allowed." },
+  earlybird: { name: "Early Bird", bio: "Catching the worm before it's even a ticker." },
+  tapeworm: { name: "Tape Worm", bio: "Living in the order book. The tape never lies." },
+  wagmiqueen: { name: "WAGMI Queen", bio: "We're all gonna make it, bestie. Manifesting gains." },
+  papa_solana: { name: "Papa Solana", bio: "Raising the next gen of degens. Diamond hands only." },
+  nightshade: { name: "Nightshade", bio: "Trading while you sleep — the night is where alpha lives." },
+  alphahunter: { name: "Alpha Hunter", bio: "Hunting alpha across the timeline, first to every narrative." },
+  exitliquidity: { name: "Exit Liquidity", bio: "Ironically your exit liquidity. Unironically, up only." },
+  pumpdetector: { name: "Pump Detector", bio: "Beep beep — detecting the next 100x before it pumps." },
+};
+function creatorProfile(handle: string): { name: string; bio: string } {
+  return (
+    CREATOR_PROFILES[handle] ?? {
+      name: handle
+        .replace(/[_-]+/g, " ")
+        .replace(/\b\w/g, (c) => c.toUpperCase()),
+      bio: "Building and shipping on Sigma.",
+    }
+  );
+}
+
+/** Sigma Profile card — the creator-profile popover used on the Quick Trade
+ *  cue cards (gradient banner keyed to the handle, avatar, name + @handle +
+ *  badges, bio, followers/following, Follow), adapted for the DEX tags. It is
+ *  the TOKEN CREATOR's profile, not the platform. */
+function SigmaProfileCard({
+  launch,
+  holders,
+  graduated,
+}: {
+  launch: FakeSigmaLaunch;
+  holders: number;
+  graduated: boolean;
+}) {
+  const [following, setFollowing] = useState(false);
+  const { h1, h2 } = handleHues(launch.creator);
+  const profile = creatorProfile(launch.creator);
+  const followers = seedNum(launch.mint + "cf", 2_400, 540_000);
+  const followingCount = seedNum(launch.mint + "cg", 40, 1_400);
+  return (
+    <div className="w-64 text-left">
+      {/* gradient banner keyed to the creator handle (matches the avatar) */}
+      <div
+        className="relative h-16"
+        style={{
+          background: `linear-gradient(135deg, hsl(${h1} 70% 42%), hsl(${h2} 72% 26%))`,
+        }}
+      >
+        <div className="absolute inset-0 bg-gradient-to-t from-ink-950/85 via-ink-950/10 to-transparent" />
+      </div>
+      <div className="px-3.5 pb-3.5">
+        {/* avatar + identity (creator name + @handle) */}
+        <div className="relative -mt-7 flex items-end gap-2.5">
+          <CreatorPfp
+            handle={launch.creator}
+            size={48}
+            rounded="rounded-xl"
+            className="ring-2 ring-ink-950"
+          />
+          <div className="min-w-0 flex-1 pb-0.5">
+            <div className="truncate text-[13px] font-extrabold leading-tight text-white">
+              {profile.name}
+            </div>
+            <div className="flex items-center text-[11px] font-bold leading-tight text-sky-400">
+              <span className="truncate">@{launch.creator}</span>
+              <CreatorBadges handle={launch.creator} size={12} />
+            </div>
+          </div>
+        </div>
+        {/* followers / following */}
+        <div className="mt-2 flex items-center gap-3 text-[10.5px] leading-none text-ink-400">
+          <span className="inline-flex items-baseline gap-1">
+            <span className="font-extrabold text-sky-400">
+              {fmtCompact(followers)}
+            </span>
+            followers
+          </span>
+          <span className="inline-flex items-baseline gap-1">
+            <span className="font-extrabold text-sky-400">
+              {fmtCompact(followingCount)}
+            </span>
+            following
+          </span>
+        </div>
+        {/* bio */}
+        <p className="mt-1.5 line-clamp-2 text-[10.5px] leading-snug text-ink-300">
+          {profile.bio}
+        </p>
+        {/* the token this creator launched */}
+        <div className="mt-2 flex items-center gap-1.5 text-[11px]">
+          <span className="text-[14px] leading-none">{launch.emoji}</span>
+          <span className="truncate font-bold text-ink-200">{launch.name}</span>
+          <span className="shrink-0 font-bold text-ink-500">${launch.ticker}</span>
+        </div>
+        {/* Follow */}
+        <button
+          type="button"
+          aria-pressed={following}
+          onClick={(e) => {
+            e.stopPropagation();
+            setFollowing((v) => !v);
+          }}
+          className={cn(
+            "mt-2.5 w-full rounded-lg px-3.5 py-1.5 text-[11px] font-bold transition-all duration-150 active:scale-[0.98]",
+            following
+              ? "bg-white/10 text-white ring-1 ring-inset ring-white/20 hover:bg-white/[0.16]"
+              : "bg-green-500 text-black shadow-[0_4px_14px_-4px_rgba(74,222,128,0.7)] hover:bg-green-400"
+          )}
+        >
+          {following ? "Following" : "Follow"}
+        </button>
+        {/* stats */}
+        <div className="mt-3 grid grid-cols-2 gap-2 border-t border-ink-800 pt-3 text-[10.5px]">
+          <div>
+            <div className="text-ink-500">Holders</div>
+            <div className="font-bold tabular-nums text-white">
+              {fmtCompact(holders)}
+            </div>
+          </div>
+          <div>
+            <div className="text-ink-500">Status</div>
+            <div
+              className={cn(
+                "font-bold",
+                graduated ? "text-amber-300" : "text-green-300"
+              )}
+            >
+              {graduated ? "Graduated" : "On bonding curve"}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /* ── 3×2 icon grid (reuses the Create Token modal icon vocabulary) ──
    top: graduation status · contract perk · pair type
    bottom: X · Telegram · Website — each with a rich hover preview         */
@@ -505,7 +667,7 @@ const GRID_BADGE =
 const GRID_LINK =
   "group relative inline-flex h-[18px] w-[18px] items-center justify-center rounded-[5px] bg-white/[0.03] text-ink-400 ring-1 ring-inset ring-white/10 transition hover:bg-white/10 hover:text-white hover:ring-white/25";
 
-function RowIconGrid({ row }: { row: DexRow }) {
+function RowIconGrid({ row, compact }: { row: DexRow; compact?: boolean }) {
   const { launch } = row;
   const graduated = row.bucket === "graduated";
   const { contract, pairUsdc } = row.features;
@@ -515,33 +677,45 @@ function RowIconGrid({ row }: { row: DexRow }) {
   const series = sparkSeries(launch.mint, row.change24h);
   return (
     <div
-      className="grid grid-cols-4 grid-rows-2 justify-items-center gap-1"
+      className={cn(
+        "grid justify-items-center gap-1",
+        // Compact: a single row of 8. Comfortable: 4×2.
+        compact ? "grid-cols-8" : "grid-cols-4 grid-rows-2"
+      )}
       onClick={(e) => e.stopPropagation()}
     >
       {/* ── top row ── */}
-      {/* graduation status (bright when graduated, dim otherwise) */}
-      <span className="group/grad relative inline-flex">
-        <span
-          className={cn(
-            GRID_BADGE,
-            graduated
-              ? "bg-yellow-400/20 text-amber-300 ring-yellow-400/40"
-              : "bg-white/[0.05] text-ink-300 ring-white/15"
-          )}
-        >
-          <GraduationCap size={11} />
-        </span>
-        <DexPopover className="left-0 top-[calc(100%+6px)]">
-          <TipText
-            title={graduated ? "Graduated" : "Not graduated yet"}
-            sub={
+      {/* graduation status — ONLY Sigma-launched tokens show it; external
+          (other-DEX, blue-globe) tokens keep a blank placeholder square. */}
+      {row.isSigma ? (
+        <span className="group/grad relative inline-flex">
+          <span
+            className={cn(
+              GRID_BADGE,
               graduated
-                ? "Bonded and trading on the open market."
-                : "Still filling its bonding curve."
-            }
-          />
-        </DexPopover>
-      </span>
+                ? "bg-yellow-400/20 text-amber-300 ring-yellow-400/40"
+                : "bg-white/[0.05] text-ink-300 ring-white/15"
+            )}
+          >
+            <GraduationCap size={11} />
+          </span>
+          <DexPopover className="left-0 top-[calc(100%+6px)]">
+            <TipText
+              title={graduated ? "Graduated" : "Not graduated yet"}
+              sub={
+                graduated
+                  ? "Bonded and trading on the open market."
+                  : "Still filling its bonding curve."
+              }
+            />
+          </DexPopover>
+        </span>
+      ) : (
+        <span
+          className="h-[18px] w-[18px] rounded-[5px] bg-white/[0.05] ring-1 ring-inset ring-white/10"
+          aria-hidden
+        />
+      )}
       {/* smart-contract perk (light-gray placeholder square when none) */}
       {c && ContractIcon ? (
         <span className="group/contract relative inline-flex">
@@ -671,11 +845,37 @@ function RowIconGrid({ row }: { row: DexRow }) {
           <WebPreview launch={launch} />
         </DexPopover>
       </button>
-      {/* blank placeholder — keeps the grid a consistent rectangle. */}
-      <span
-        className="h-[18px] w-[18px] rounded-[5px] bg-white/[0.05] ring-1 ring-inset ring-white/10"
-        aria-hidden
-      />
+      {/* Creator profile — for tokens created on Sigma this shows the CREATOR's
+          avatar + a hover card with their Sigma profile (name, bio, stats),
+          like the Quick Trade cue cards. External tokens keep a placeholder. */}
+      {row.isSigma ? (
+        <span
+          className="group/sigma relative inline-flex cursor-pointer"
+          aria-label={`@${launch.creator} — token creator`}
+        >
+          <CreatorPfp
+            handle={launch.creator}
+            size={18}
+            rounded="rounded-[5px]"
+          />
+          <span
+            aria-hidden
+            className="pointer-events-none absolute right-0 top-full z-40 h-3 w-64 group-hover/sigma:pointer-events-auto"
+          />
+          <DexPopover className="right-0 top-[calc(100%+8px)]">
+            <SigmaProfileCard
+              launch={launch}
+              holders={row.holders}
+              graduated={row.bucket === "graduated"}
+            />
+          </DexPopover>
+        </span>
+      ) : (
+        <span
+          className="h-[18px] w-[18px] rounded-[5px] bg-white/[0.05] ring-1 ring-inset ring-white/10"
+          aria-hidden
+        />
+      )}
     </div>
   );
 }
@@ -948,10 +1148,17 @@ function BuyAmountSelector({
 }
 
 /* ── square-rounded token image (adapted from LiquiditySection PairAvatars) ── */
-function TokenAvatar({ row }: { row: DexRow }) {
+function TokenAvatar({ row, compact }: { row: DexRow; compact?: boolean }) {
   const src = row.launch.logoUrl ?? row.launch.imageUrl ?? null;
   return (
-    <span className="flex h-[46px] w-[46px] shrink-0 items-center justify-center overflow-hidden rounded-lg bg-ink-900 text-[26px] leading-none ring-1 ring-inset ring-white/10">
+    <span
+      className={cn(
+        "flex shrink-0 items-center justify-center overflow-hidden bg-ink-900 leading-none ring-1 ring-inset ring-white/10",
+        compact
+          ? "h-[28px] w-[28px] rounded-md text-[16px]"
+          : "h-[46px] w-[46px] rounded-lg text-[26px]"
+      )}
+    >
       {src ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img
@@ -985,6 +1192,7 @@ interface RowHandlers {
   buyAmount: string;
   priceUnit: PriceUnit;
   volWindow: VolWindow;
+  compact: boolean;
 }
 
 function DexRowItem({
@@ -1044,54 +1252,112 @@ function DexRowItem({
       role="button"
       tabIndex={0}
       onClick={() => h.onOpen(terminalEntryFromLaunch(launch, row.bucket))}
-      className="group/row relative cursor-pointer rounded-xl border border-white/[0.06] bg-ink-800 px-3 py-1.5 transition-all duration-200 ease-out hover:z-30 hover:-translate-y-0.5 hover:border-white/15 hover:bg-ink-700/70 hover:shadow-[0_16px_34px_-16px_rgba(0,0,0,0.8),0_0_0_1px_rgba(74,222,128,0.12)]"
+      className={cn(
+        "group/row relative cursor-pointer rounded-xl border border-white/[0.06] bg-ink-800 px-3 transition-all duration-200 ease-out hover:z-30 hover:-translate-y-0.5 hover:border-white/15 hover:bg-ink-700/70 hover:shadow-[0_16px_34px_-16px_rgba(0,0,0,0.8),0_0_0_1px_rgba(74,222,128,0.12)]",
+        h.compact ? "py-1" : "py-1.5"
+      )}
     >
-      <div className={DEX_GRID}>
-        {/* Token — rank Star (first) + square avatar + ticker / name */}
-        <div className="flex min-w-0 items-center gap-2">
-          <RankStar
-            rank={rank}
-            starred={starred}
-            onToggle={() => h.favorites.toggle(launch.mint)}
-          />
-          <TokenAvatar row={row} />
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5 text-[15px] font-extrabold leading-tight text-white">
-              <span className="truncate">{launch.ticker}</span>
+      <div className={h.compact ? DEX_GRID_COMPACT : DEX_GRID}>
+        {/* Token cell — comfortable: big rank-star + 2 lines; compact: rank
+            number OUTSIDE a small star + small logo + a single line. */}
+        {h.compact ? (
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="w-3.5 shrink-0 text-right text-[10px] font-black leading-none tabular-nums text-ink-500">
+              {rank}
+            </span>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                h.favorites.toggle(launch.mint);
+              }}
+              aria-pressed={starred}
+              aria-label={starred ? "Remove from watchlist" : "Add to watchlist"}
+              title={starred ? "In your watchlist" : "Star this token"}
+              className="shrink-0 transition active:scale-90"
+            >
+              <Star
+                size={15}
+                strokeWidth={1.75}
+                fill={starred ? "currentColor" : "none"}
+                className={cn(
+                  "transition-colors",
+                  starred
+                    ? "text-yellow-300"
+                    : "text-ink-600 hover:text-yellow-300/70"
+                )}
+              />
+            </button>
+            <TokenAvatar row={row} compact />
+            <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
+              <span className="shrink-0 text-[13px] font-extrabold leading-none text-white">
+                {launch.ticker}
+              </span>
               {isSigma ? (
-                <SigmaMark
-                  size={16}
-                  title="Sigma launch"
-                  fill="#0c2f1a"
-                  stroke="#22c55e"
-                  glyphFill="#86efac"
-                  className="shrink-0"
-                />
+                <SigmaBadge size={13} />
               ) : (
                 <Globe
-                  size={16}
+                  size={13}
                   strokeWidth={2.5}
                   className="shrink-0 text-blue-400"
                   aria-label="External / aggregated token"
                 />
               )}
-            </div>
-            <div className="mt-0.5 truncate text-[11.5px] leading-tight text-ink-400">
-              {launch.name}
+              {/* NAME — never truncated */}
+              <span className="shrink-0 whitespace-nowrap text-[12px] font-semibold leading-none text-ink-200">
+                {launch.name}
+              </span>
+              {/* tagline — truncates instead */}
+              <span className="min-w-0 truncate text-[11px] leading-none text-ink-500">
+                {launch.tagline}
+              </span>
             </div>
           </div>
-        </div>
+        ) : (
+          <div className="flex min-w-0 items-center gap-2">
+            <RankStar
+              rank={rank}
+              starred={starred}
+              onToggle={() => h.favorites.toggle(launch.mint)}
+            />
+            <TokenAvatar row={row} />
+            <div className="min-w-0 overflow-hidden">
+              <div className="flex items-center gap-1.5 text-[15px] font-extrabold leading-tight text-white">
+                <span className="shrink-0">{launch.ticker}</span>
+                {isSigma ? (
+                  <SigmaBadge size={16} />
+                ) : (
+                  <Globe
+                    size={16}
+                    strokeWidth={2.5}
+                    className="shrink-0 text-blue-400"
+                    aria-label="External / aggregated token"
+                  />
+                )}
+              </div>
+              {/* NAME (never truncated) + tagline (truncates) */}
+              <div className="mt-0.5 flex items-baseline gap-1.5 leading-tight">
+                <span className="shrink-0 whitespace-nowrap text-[12px] font-semibold text-ink-200">
+                  {launch.name}
+                </span>
+                <span className="min-w-0 truncate text-[11px] text-ink-500">
+                  {launch.tagline}
+                </span>
+              </div>
+            </div>
+          </div>
+        )}
 
-        {/* 3×2 icon grid — contract vocabulary + social links */}
-        <RowIconGrid row={row} />
+        {/* contract + social icon grid (4×2 comfortable / 1 row compact) */}
+        <RowIconGrid row={row} compact={h.compact} />
 
+        {/* Market Cap — blue, DexScreener-style headline metric (now leads) */}
+        <span className="text-right text-[15px] font-bold tabular-nums text-sky-300">
+          {fmtUsd(row.marketCapUsd)}
+        </span>
         {/* Price — USDC or SOL per the header dropdown */}
         <span className="text-right text-[15px] font-bold tabular-nums text-white">
           {fmtPriceUnit(row.priceUsd, h.priceUnit)}
-        </span>
-        {/* Market Cap — blue, DexScreener-style headline metric */}
-        <span className="text-right text-[15px] font-bold tabular-nums text-sky-300">
-          {fmtUsd(row.marketCapUsd)}
         </span>
         {/* Age (hover → progress bar) */}
         <AgeCell hours={row.ageHours} />
@@ -1100,9 +1366,10 @@ function DexRowItem({
         <PctCell value={row.change1h} />
         <PctCell value={row.change6h} />
         <PctCell value={row.change24h} />
-        {/* Volume — for the selected window */}
+        {/* Liquidity — leads the pair, RIGHT-aligned so the B/M/K line up in a
+            clean vertical column. */}
         <span className="text-right text-[15px] font-bold tabular-nums text-ink-100">
-          {fmtUsd(volForWindow)}
+          {fmtUsd(row.liquidityUsd)}
         </span>
         {/* Liquidity teardrop — its OWN fixed column (Sigma pools only) so it
             forms a clean vertical line; reserved blank slot on external rows. */}
@@ -1163,11 +1430,10 @@ function DexRowItem({
         ) : (
           <span aria-hidden />
         )}
-        {/* Liquidity figure — LEFT-aligned so the teardrop column above sits
-            perfectly centered between the (right-aligned) Volume number and
-            this (left-aligned) Liquidity number. */}
+        {/* Volume (selected window) — LEFT-aligned so the teardrop column sits
+            centered between the right-aligned Liquidity number and this one. */}
         <span className="text-left text-[15px] font-bold tabular-nums text-ink-100">
-          {fmtUsd(row.liquidityUsd)}
+          {fmtUsd(volForWindow)}
         </span>
 
         {/* Social / Actions — fixed sub-grid, column-aligned across rows.
@@ -1260,6 +1526,376 @@ function DexRowItem({
   );
 }
 
+/* ── table filters (Market Cap / Volume / Liquidity ranges + Sigma-only) ── */
+type DexFilters = {
+  mcapMin: string;
+  mcapMax: string;
+  volMin: string;
+  volMax: string;
+  liqMin: string;
+  liqMax: string;
+  sigmaOnly: boolean;
+};
+const EMPTY_FILTERS: DexFilters = {
+  mcapMin: "",
+  mcapMax: "",
+  volMin: "",
+  volMax: "",
+  liqMin: "",
+  liqMax: "",
+  sigmaOnly: false,
+};
+
+/* ── saved-filters persistence (localStorage) ── */
+const SAVED_FILTERS_KEY = "sigma:dex:savedFilters";
+/** Read persisted filters; returns EMPTY_FILTERS when none / unavailable. */
+function loadSavedFilters(): DexFilters {
+  if (typeof window === "undefined") return EMPTY_FILTERS;
+  try {
+    const raw = window.localStorage.getItem(SAVED_FILTERS_KEY);
+    if (!raw) return EMPTY_FILTERS;
+    return { ...EMPTY_FILTERS, ...(JSON.parse(raw) as Partial<DexFilters>) };
+  } catch {
+    return EMPTY_FILTERS;
+  }
+}
+/** Persist the given filters (no-op on the server / when storage is blocked). */
+function persistFilters(f: DexFilters): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(SAVED_FILTERS_KEY, JSON.stringify(f));
+  } catch {
+    /* storage full / disabled — saving is best-effort */
+  }
+}
+
+/** Parse "1.5m" / "500k" / "2b" / "1000" / "$1,000,000" → number (null if blank/invalid). */
+function parseAbbrev(s: string): number | null {
+  const t = s.trim().toLowerCase().replace(/[$,\s]/g, "");
+  if (!t) return null;
+  const m = t.match(/^(\d*\.?\d+)([kmb])?$/);
+  if (!m) return null;
+  let v = parseFloat(m[1]);
+  if (m[2] === "k") v *= 1e3;
+  else if (m[2] === "m") v *= 1e6;
+  else if (m[2] === "b") v *= 1e9;
+  return Number.isFinite(v) ? v : null;
+}
+function filtersActive(f: DexFilters): boolean {
+  return (
+    !!f.mcapMin ||
+    !!f.mcapMax ||
+    !!f.volMin ||
+    !!f.volMax ||
+    !!f.liqMin ||
+    !!f.liqMax ||
+    f.sigmaOnly
+  );
+}
+/** Apply the active filters to a row list (the actual filtering logic). */
+function applyFilters(rows: DexRow[], f: DexFilters): DexRow[] {
+  const mcMin = parseAbbrev(f.mcapMin);
+  const mcMax = parseAbbrev(f.mcapMax);
+  const vMin = parseAbbrev(f.volMin);
+  const vMax = parseAbbrev(f.volMax);
+  const lMin = parseAbbrev(f.liqMin);
+  const lMax = parseAbbrev(f.liqMax);
+  return rows.filter((r) => {
+    if (mcMin != null && r.marketCapUsd < mcMin) return false;
+    if (mcMax != null && r.marketCapUsd > mcMax) return false;
+    if (vMin != null && r.volumeUsd24h < vMin) return false;
+    if (vMax != null && r.volumeUsd24h > vMax) return false;
+    if (lMin != null && r.liquidityUsd < lMin) return false;
+    if (lMax != null && r.liquidityUsd > lMax) return false;
+    if (f.sigmaOnly && !r.isSigma) return false;
+    return true;
+  });
+}
+
+/* ── Time Range selector — a segmented control (4h / 6h / 12h / 24h) that
+   drives the Volume column + the second-nav Volume/TXNS totals. ── */
+function TimeRangeSelector({
+  value,
+  onChange,
+}: {
+  value: VolWindow;
+  onChange: (v: VolWindow) => void;
+}) {
+  return (
+    <div
+      role="group"
+      aria-label="Time range"
+      title="Time range — drives the Volume column and the 24h Volume / TXNS totals"
+      className="inline-flex h-10 shrink-0 items-center gap-0.5 rounded-xl border border-ink-700 bg-ink-800 p-1"
+    >
+      {VOL_WINDOWS.map((w) => {
+        const active = value === w;
+        return (
+          <button
+            key={w}
+            type="button"
+            onClick={() => onChange(w)}
+            aria-pressed={active}
+            className={cn(
+              "h-8 rounded-lg px-2.5 text-[12px] font-bold tabular-nums transition",
+              active
+                ? "bg-green-500 text-black"
+                : "text-ink-300 hover:bg-white/5 hover:text-white"
+            )}
+          >
+            {w}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/* ── second-nav stat bubble (e.g. "6h Volume" / "6h TXNS") — a compact
+   rounded pill sized to match the Liquidity / Instant Buy controls (h-10). ── */
+function NavStat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="inline-flex h-10 w-[150px] shrink-0 flex-col items-center justify-center rounded-xl border border-ink-700 bg-ink-800 leading-none">
+      <span className="text-[9px] font-bold uppercase tracking-wider text-ink-500">
+        {label}
+      </span>
+      <span className="mt-0.5 text-[15px] font-extrabold tabular-nums text-white">
+        {value}
+      </span>
+    </div>
+  );
+}
+
+/* ── comfortable ⇄ compact layout toggle ── */
+function LayoutToggle({
+  compact,
+  onToggle,
+}: {
+  compact: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-pressed={compact}
+      aria-label={compact ? "Comfortable rows" : "Compact rows"}
+      title={compact ? "Switch to comfortable rows" : "Switch to compact rows"}
+      className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-ink-700 bg-ink-800 text-ink-200 transition hover:-translate-y-0.5 hover:border-white/25 hover:text-white active:scale-[0.96]"
+    >
+      {/* simple two-line (comfortable) vs one-line (compact) glyph that
+          mirrors the current row style and flips on toggle. */}
+      <svg width={18} height={18} viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+        {compact ? (
+          <rect x="3" y="10.5" width="18" height="3" rx="1.5" />
+        ) : (
+          <>
+            <rect x="3" y="7" width="18" height="3" rx="1.5" />
+            <rect x="3" y="14" width="18" height="3" rx="1.5" />
+          </>
+        )}
+      </svg>
+    </button>
+  );
+}
+
+/* ── filter menu — Market Cap / Volume / Liquidity ranges + Sigma-only ── */
+function FilterRangeRow({
+  label,
+  hint,
+  minVal,
+  maxVal,
+  onMin,
+  onMax,
+}: {
+  label: string;
+  hint: string;
+  minVal: string;
+  maxVal: string;
+  onMin: (v: string) => void;
+  onMax: (v: string) => void;
+}) {
+  const inputCls =
+    "h-8 w-full min-w-0 rounded-lg border border-ink-700 bg-ink-800 px-2.5 text-[12px] tabular-nums text-white placeholder:text-ink-500 transition focus:border-green-400/50 focus:outline-none";
+  return (
+    <div className="mb-2.5">
+      <div className="mb-1 flex items-baseline justify-between">
+        <span className="text-[11px] font-bold uppercase tracking-wide text-ink-300">
+          {label}
+        </span>
+        <span className="text-[9.5px] text-ink-600">{hint}</span>
+      </div>
+      <div className="flex items-center gap-1.5">
+        <input
+          value={minVal}
+          onChange={(e) => onMin(e.target.value)}
+          placeholder="Min"
+          inputMode="decimal"
+          className={inputCls}
+        />
+        <span className="text-ink-600">–</span>
+        <input
+          value={maxVal}
+          onChange={(e) => onMax(e.target.value)}
+          placeholder="Max"
+          inputMode="decimal"
+          className={inputCls}
+        />
+      </div>
+    </div>
+  );
+}
+
+function DexFilterMenu({
+  filters,
+  onChange,
+}: {
+  filters: DexFilters;
+  onChange: (f: DexFilters) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: PointerEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("pointerdown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+  const [saved, setSaved] = useState(false);
+  const active = filtersActive(filters);
+  const set = (patch: Partial<DexFilters>) => {
+    setSaved(false);
+    onChange({ ...filters, ...patch });
+  };
+  return (
+    <div ref={ref} className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        className={cn(
+          "inline-flex h-10 items-center gap-1.5 rounded-xl border px-3 text-[12px] font-bold transition active:scale-[0.97]",
+          open || active
+            ? "border-green-400/55 bg-ink-800 text-white"
+            : "border-ink-700 bg-ink-800 text-ink-200 hover:border-white/25 hover:text-white"
+        )}
+      >
+        <span className="relative inline-flex">
+          <SlidersHorizontal size={14} />
+          {active && (
+            <span className="absolute -right-1 -top-1 h-1.5 w-1.5 rounded-full bg-green-400" />
+          )}
+        </span>
+        Filter
+      </button>
+      {open && (
+        <div
+          role="dialog"
+          aria-label="Filter tokens"
+          className="absolute left-0 top-[calc(100%+8px)] z-50 w-[300px] rounded-2xl border border-ink-700 bg-ink-900 p-3.5 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.9)]"
+        >
+          <div className="mb-2.5 flex items-center justify-between">
+            <span className="text-[12.5px] font-extrabold text-white">Filters</span>
+            {active && (
+              <button
+                type="button"
+                onClick={() => onChange(EMPTY_FILTERS)}
+                className="text-[11px] font-bold text-ink-400 transition hover:text-white"
+              >
+                Clear all
+              </button>
+            )}
+          </div>
+          <FilterRangeRow
+            label="Market Cap"
+            hint="e.g. 1M – 500M"
+            minVal={filters.mcapMin}
+            maxVal={filters.mcapMax}
+            onMin={(v) => set({ mcapMin: v })}
+            onMax={(v) => set({ mcapMax: v })}
+          />
+          <FilterRangeRow
+            label="Volume (24h)"
+            hint="e.g. 100K – 50M"
+            minVal={filters.volMin}
+            maxVal={filters.volMax}
+            onMin={(v) => set({ volMin: v })}
+            onMax={(v) => set({ volMax: v })}
+          />
+          <FilterRangeRow
+            label="Liquidity"
+            hint="e.g. 50K – 10M"
+            minVal={filters.liqMin}
+            maxVal={filters.liqMax}
+            onMin={(v) => set({ liqMin: v })}
+            onMax={(v) => set({ liqMax: v })}
+          />
+          <button
+            type="button"
+            onClick={() => set({ sigmaOnly: !filters.sigmaOnly })}
+            className="mt-1 flex w-full items-center justify-between rounded-lg px-1 py-1.5 text-left transition hover:bg-white/[0.03]"
+          >
+            <span className="inline-flex items-center gap-1.5 text-[12px] font-bold text-ink-100">
+              <SigmaBadge size={13} />
+              Sigma launches only
+            </span>
+            <span
+              className={cn(
+                "relative h-4 w-7 rounded-full transition",
+                filters.sigmaOnly ? "bg-green-500" : "bg-ink-700"
+              )}
+            >
+              <span
+                className={cn(
+                  "absolute top-0.5 h-3 w-3 rounded-full bg-white transition-all",
+                  filters.sigmaOnly ? "left-3.5" : "left-0.5"
+                )}
+              />
+            </span>
+          </button>
+          {/* Save Filters — persists the current filter set to localStorage so
+              it survives reloads + restores on the next visit. */}
+          <button
+            type="button"
+            onClick={() => {
+              persistFilters(filters);
+              setSaved(true);
+            }}
+            className={cn(
+              "mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-[12px] font-bold transition active:scale-[0.98]",
+              saved
+                ? "border-green-400/55 bg-green-500/15 text-green-300"
+                : "border-green-400/40 bg-green-500/10 text-green-300 hover:border-green-400/70 hover:bg-green-500/20"
+            )}
+          >
+            {saved ? (
+              <>
+                <Check size={14} />
+                Filters saved
+              </>
+            ) : (
+              <>
+                <Save size={14} />
+                Save Filters
+              </>
+            )}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function DexScreener({
   onOpen,
   onAddLiquidity,
@@ -1278,6 +1914,16 @@ export function DexScreener({
   const [priceUnit, setPriceUnit] = useState<PriceUnit>("usdc");
   const [volWindow, setVolWindow] = useState<VolWindow>("24h");
   const [ageSort, setAgeSort] = useState<AgeSort>("default");
+  // Compact (one-line) is the default view when the DEX tab loads; users can
+  // switch to the comfortable two-line layout via the toggle.
+  const [compact, setCompact] = useState(true);
+  const [filters, setFilters] = useState<DexFilters>(EMPTY_FILTERS);
+  // Restore persisted filters after mount (kept out of the initial state to
+  // avoid an SSR/client hydration mismatch).
+  useEffect(() => {
+    const saved = loadSavedFilters();
+    if (filtersActive(saved)) setFilters(saved);
+  }, []);
   const allRows = useMemo(() => buildDexRows(), []);
   const sorted = useMemo(() => rowsForSubTab(allRows, sub), [allRows, sub]);
 
@@ -1306,12 +1952,30 @@ export function DexScreener({
         );
       });
     }
+    // Metric filters (Market Cap / Volume / Liquidity ranges + Sigma-only).
+    if (filtersActive(filters)) base = applyFilters(base, filters);
     if (ageSort === "newest")
       return [...base].sort((a, b) => a.ageHours - b.ageHours);
     if (ageSort === "oldest")
       return [...base].sort((a, b) => b.ageHours - a.ageHours);
     return base;
-  }, [sub, sorted, favorites, ageSort, query]);
+  }, [sub, sorted, favorites, ageSort, query, filters]);
+
+  // Aggregate Volume + TXNS across the currently-shown rows, scaled to the
+  // selected Time Range. Drives the second-nav summary stats. Base sums are
+  // window-independent (memoized on the row set); the factor applies live.
+  const { baseVolume, baseTxns } = useMemo(() => {
+    let v = 0;
+    let t = 0;
+    for (const r of rows) {
+      v += r.volumeUsd24h;
+      t += r.txns24h;
+    }
+    return { baseVolume: v, baseTxns: t };
+  }, [rows]);
+  const rangeFactor = VOL_FACTOR[volWindow];
+  const totalVolume = baseVolume * rangeFactor;
+  const totalTxns = baseTxns * rangeFactor;
 
   const handlers: RowHandlers = {
     onOpen,
@@ -1326,24 +1990,36 @@ export function DexScreener({
     buyAmount,
     priceUnit,
     volWindow,
+    compact,
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col pt-16">
-      {/* Second nav row — ONE continuous bar: sub-tab navigation on the left,
-          Instant Buy controls on the far right. The pt-16 gives a comfortable
-          gap from the Top Communities rail — in the band between the 56px that
-          read too tight and the 80px that read too big. The tab pill is
-          left-offset so its
-          first tab ("All Pairs") lines up directly under the top-nav "DEX"
-          tab — the top-nav tab pill starts ~221px in (logo width + ml-3),
-          and both bars share the same content-left edge. */}
-      <div className="flex shrink-0 items-center gap-3 pb-3">
-        {/* LEFT: sub-tab pill, aligned under the top-nav DEX tab */}
+    <div className="flex min-h-0 flex-1 flex-col pt-8">
+      {/* Second nav row — layout toggle + Filter pinned to the FAR LEFT
+          (absolutely positioned so they don't shift the rest); the Time Range
+          selector sits under the top-nav DEX tab and the sub-tabs flow right
+          from it; the Liquidity quick-link follows; the right cluster holds the
+          Instant Buy controls + the Volume / TXNS totals (which track the
+          selected Time Range and sit at the table's right edge). */}
+      <div className="relative flex shrink-0 items-center gap-3 pb-3">
+        {/* FAR LEFT — layout toggle → Filter. Absolute so the Time Range lines
+            up under the top-nav "DEX" tab (the ~221px logo + gap offset). */}
+        <div className="absolute left-0 top-0 inline-flex h-10 items-center gap-1.5">
+          <LayoutToggle compact={compact} onToggle={() => setCompact((c) => !c)} />
+          <DexFilterMenu filters={filters} onChange={setFilters} />
+        </div>
+
+        {/* Time Range — sits directly under the top-nav "DEX" tab (where the
+            sub-tabs used to start) and controls the whole table. */}
+        <div className="ml-[221px] shrink-0">
+          <TimeRangeSelector value={volWindow} onChange={setVolWindow} />
+        </div>
+
+        {/* sub-tab pill — flows right from the Time Range selector. */}
         <div
           role="tablist"
           aria-label="DEX views"
-          className="ml-[221px] inline-flex gap-1 rounded-xl border border-ink-700 bg-ink-800 p-1"
+          className="inline-flex gap-1 rounded-xl border border-ink-700 bg-ink-800 p-1"
         >
           {DEX_SUBTABS.map((t) => {
             const Icon = SUBTAB_ICON[t.key];
@@ -1359,62 +2035,71 @@ export function DexScreener({
           })}
         </div>
 
-        {/* Liquidity Pools quick-link — the blue water drop sits next to the
-            Watchlist tab so users can jump to pools straight from the DEX. */}
-        <button
-          type="button"
-          onClick={() => onOpenLiquidity?.()}
-          aria-label="Liquidity pools"
-          title="Liquidity pools"
-          className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-ink-700 bg-ink-800 text-sky-300 transition hover:-translate-y-0.5 hover:border-sky-400/50 hover:bg-sky-500/15 hover:text-sky-200 active:scale-[0.96]"
-        >
-          <Droplet size={17} fill="currentColor" strokeWidth={1.5} />
-        </button>
-
-        {/* RIGHT: Instant Buy controls — lightning toggle + an expanding
-            buy-amount selector, pushed to the same right edge as the top nav. */}
-        <div className="ml-auto inline-flex items-center gap-1 rounded-xl border border-ink-700 bg-ink-800 p-1">
+        {/* RIGHT cluster — evenly spaced (gap-3): Liquidity → Volume → TXNS →
+            Instant Buy. The Volume / TXNS bubbles update with the selected Time
+            Range; Instant Buy sits at the far right where it originally was. */}
+        <div className="ml-auto inline-flex items-center gap-3">
+          {/* Liquidity Pools quick-link — jump straight to pools from the DEX. */}
           <button
             type="button"
-            onClick={() => setInstantBuy(!presetsState.instantBuy)}
-            aria-pressed={presetsState.instantBuy}
-            aria-label="Instant Buy"
-            title="Instant Buy — when on, Buy does a one-tap quick buy at the amount on the right; when off, Buy opens the token."
-            className="inline-flex h-8 items-center gap-2 rounded-lg px-2.5 transition hover:bg-white/5"
+            onClick={() => onOpenLiquidity?.()}
+            aria-label="Liquidity pools"
+            title="Liquidity pools"
+            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-ink-700 bg-ink-800 text-sky-300 transition hover:-translate-y-0.5 hover:border-sky-400/50 hover:bg-sky-500/15 hover:text-sky-200 active:scale-[0.96]"
           >
-            <Zap
-              size={15}
-              className={presetsState.instantBuy ? "text-green-400" : "text-ink-500"}
-              fill={presetsState.instantBuy ? "currentColor" : "none"}
-            />
-            <span
-              className={cn(
-                "relative h-4 w-7 rounded-full transition",
-                presetsState.instantBuy ? "bg-green-500" : "bg-ink-700"
-              )}
-            >
-              <span
-                className={cn(
-                  "absolute top-0.5 h-3 w-3 rounded-full bg-white transition-all",
-                  presetsState.instantBuy ? "left-3.5" : "left-0.5"
-                )}
-              />
-            </span>
+            <Droplet size={17} fill="currentColor" strokeWidth={1.5} />
           </button>
 
-          <span className="mx-0.5 h-5 w-px bg-ink-700" aria-hidden />
+          {/* Volume + TXNS bubbles — aggregate across the shown rows, scaled to
+              the selected Time Range. */}
+          <NavStat label={`${volWindow} Volume`} value={fmtUsd(totalVolume)} />
+          <NavStat label={`${volWindow} TXNS`} value={fmtCompact(totalTxns)} />
 
-          <BuyAmountSelector amount={buyAmount} onChange={setBuyAmount} />
+          {/* Instant Buy controls — far right. */}
+          <div className="inline-flex h-10 items-center gap-1 rounded-xl border border-ink-700 bg-ink-800 p-1">
+            <button
+              type="button"
+              onClick={() => setInstantBuy(!presetsState.instantBuy)}
+              aria-pressed={presetsState.instantBuy}
+              aria-label="Instant Buy"
+              title="Instant Buy — when on, Buy does a one-tap quick buy at the amount on the right; when off, Buy opens the token."
+              className="inline-flex h-8 items-center gap-2 rounded-lg px-2.5 transition hover:bg-white/5"
+            >
+              <Zap
+                size={15}
+                className={presetsState.instantBuy ? "text-green-400" : "text-ink-500"}
+                fill={presetsState.instantBuy ? "currentColor" : "none"}
+              />
+              <span
+                className={cn(
+                  "relative h-4 w-7 rounded-full transition",
+                  presetsState.instantBuy ? "bg-green-500" : "bg-ink-700"
+                )}
+              >
+                <span
+                  className={cn(
+                    "absolute top-0.5 h-3 w-3 rounded-full bg-white transition-all",
+                    presetsState.instantBuy ? "left-3.5" : "left-0.5"
+                  )}
+                />
+              </span>
+            </button>
+
+            <span className="mx-0.5 h-5 w-px bg-ink-700" aria-hidden />
+
+            <BuyAmountSelector amount={buyAmount} onChange={setBuyAmount} />
+          </div>
         </div>
       </div>
 
       {/* Full-width screener table — sticky header, vertical scroll. */}
       <div className="min-h-0 flex-1 overflow-y-auto overflow-x-auto">
-        <div className="min-w-[1400px]">
-          {/* Sticky header — Price / Age / Volume carry dropdowns. */}
+        <div className={compact ? "min-w-[1520px]" : "min-w-[1440px]"}>
+          {/* Sticky header — Price + Age carry dropdowns; Volume reflects the
+              second-nav Time Range. */}
           <div
             className={cn(
-              DEX_GRID,
+              compact ? DEX_GRID_COMPACT : DEX_GRID,
               "sticky top-0 z-10 bg-ink-900/95 px-3 pb-2 pt-1 text-[9.5px] font-bold uppercase tracking-wider text-ink-500 backdrop-blur"
             )}
           >
@@ -1422,6 +2107,7 @@ export function DexScreener({
             <span className="text-center text-[8.5px] tracking-normal text-ink-600">
               Tags
             </span>
+            <span className="text-right text-sky-300/90">MCap</span>
             <HeaderDropdown
               trigger={`Price ${priceUnit === "sol" ? "SOL" : "USDC"}`}
               value={priceUnit}
@@ -1431,7 +2117,6 @@ export function DexScreener({
               ]}
               onSelect={setPriceUnit}
             />
-            <span className="text-right">MCap</span>
             <HeaderDropdown
               trigger="Age"
               value={ageSort}
@@ -1446,19 +2131,11 @@ export function DexScreener({
             <span className="text-right">1h</span>
             <span className="text-right">6h</span>
             <span className="text-right">24h</span>
-            <HeaderDropdown
-              trigger={`Vol ${volWindow}`}
-              value={volWindow}
-              options={[
-                { value: "5m", label: "5m" },
-                { value: "1h", label: "1h" },
-                { value: "6h", label: "6h" },
-                { value: "24h", label: "24h" },
-              ]}
-              onSelect={setVolWindow}
-            />
+            {/* Liquidity leads the pair (right-aligned so B/M/K line up). */}
+            <span className="text-right">Liquidity</span>
             <span aria-hidden />
-            <span className="text-left">Liquidity</span>
+            {/* Volume reflects the Time Range selected in the second nav. */}
+            <span className="text-left">{`Vol ${volWindow}`}</span>
             <span className="text-right">Social / Actions</span>
           </div>
 
@@ -1466,9 +2143,11 @@ export function DexScreener({
             <div className="mt-6 rounded-xl border border-dashed border-white/10 py-12 text-center text-[13px] text-ink-500">
               {query
                 ? `No tokens match “${searchQuery.trim()}”.`
-                : sub === "watchlist"
-                  ? "Star tokens (☆) to add them to your watchlist."
-                  : "No tokens match."}
+                : filtersActive(filters)
+                  ? "No tokens match your filters — try widening the ranges."
+                  : sub === "watchlist"
+                    ? "Star tokens (☆) to add them to your watchlist."
+                    : "No tokens match."}
             </div>
           ) : (
             <div className="space-y-1.5 pb-4">

@@ -14,6 +14,7 @@
 
 import { Users, TrendingUp } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { CueCardAvatar, CueHoverBubble } from "./CueCardAvatar";
 import { type TerminalEntry } from "./terminalData";
 import {
   useTerminalColumns,
@@ -93,7 +94,7 @@ export function TrendingCommunitiesRail({
                 key={`${launch.mint}-c-${i}`}
                 type="button"
                 onClick={() => onOpen(entry)}
-                className="group/ccue relative shrink-0 w-[256px] flex items-center gap-2.5 rounded-xl border border-white/10 bg-ink-800 px-2.5 py-2 text-left transition-colors duration-150 hover:border-green-400/40 hover:bg-ink-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-400/70"
+                className="group/cue relative shrink-0 w-[256px] flex items-center gap-2.5 rounded-xl border border-white/10 bg-ink-800 px-2.5 py-1 text-left transition-colors duration-150 hover:border-green-400/40 hover:bg-ink-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-400/70"
               >
                 {/* Rank — clean plain numeral in its own left gutter (no
                     colored badge), matching the reference card design. */}
@@ -101,27 +102,8 @@ export function TrendingCommunitiesRail({
                   {rank}
                 </span>
 
-                {/* Avatar — square with rounded corners. */}
-                <span className="relative shrink-0">
-                  <span className="h-11 w-11 inline-flex items-center justify-center overflow-hidden rounded-lg bg-ink-950 ring-1 ring-inset ring-white/10">
-                    {launch.imageUrl ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={launch.imageUrl}
-                        alt=""
-                        aria-hidden
-                        className="h-full w-full object-cover"
-                      />
-                    ) : (
-                      <span
-                        className="flex h-full w-full items-center justify-center text-[30px] leading-none"
-                        aria-hidden
-                      >
-                        {launch.emoji}
-                      </span>
-                    )}
-                  </span>
-                </span>
+                {/* Avatar + hover overlays (diamond count · star · heart). */}
+                <CueCardAvatar entry={entry} />
 
                 {/* Identity — $TICKER bold on top, member count muted below. */}
                 <span className="min-w-0 flex-1">
@@ -155,49 +137,21 @@ export function TrendingCommunitiesRail({
                   </span>
                 </span>
 
-                {/* Hover-expand mini-modal — bigger art + full stats. */}
-                <span className="pointer-events-none absolute left-1/2 top-[calc(100%+8px)] z-50 w-[208px] -translate-x-1/2 scale-95 opacity-0 transition-all duration-150 origin-top group-hover/ccue:scale-100 group-hover/ccue:opacity-100">
-                  <span className="block rounded-2xl border border-ink-700 bg-ink-950/95 backdrop-blur-md p-2.5 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.85)]">
-                    <span className="block h-28 w-full overflow-hidden rounded-xl bg-ink-900 ring-1 ring-inset ring-white/10 relative">
-                      {launch.imageUrl ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
-                          src={launch.imageUrl}
-                          alt=""
-                          aria-hidden
-                          className="absolute inset-0 h-full w-full object-cover"
-                        />
-                      ) : (
-                        <span
-                          className="absolute inset-0 flex items-center justify-center text-[56px]"
-                          aria-hidden
-                        >
-                          {launch.emoji}
-                        </span>
-                      )}
-                      <span className="absolute top-1.5 left-1.5 h-4 min-w-4 px-1 inline-flex items-center justify-center rounded-full bg-green-400 text-black text-[9px] font-black tabular-nums">
-                        #{rank}
-                      </span>
-                    </span>
-                    <span className="mt-2 flex items-center gap-1.5">
-                      <span className="truncate text-[12px] font-extrabold text-white">
-                        {launch.name}
-                      </span>
-                      <span className="shrink-0 text-[9px] font-bold text-ink-500">
-                        @{launch.creator}
-                      </span>
-                    </span>
-                    <span className="mt-1.5 grid grid-cols-2 gap-1.5">
+                {/* Hover-expand bubble — bigger art + action overlays + stats. */}
+                <CueHoverBubble
+                  entry={entry}
+                  rank={rank}
+                  badgeClass="bg-green-400"
+                  subline={`@${launch.creator}`}
+                  stats={
+                    <>
                       <Stat
                         label="Members"
                         value={fmtCompact(members)}
                         tone="green"
                         icon={<Users size={9} />}
                       />
-                      <Stat
-                        label="Holders"
-                        value={fmtCompact(launch.holders)}
-                      />
+                      <Stat label="Holders" value={fmtCompact(launch.holders)} />
                       <Stat
                         label="Market cap"
                         value={`$${fmtCompact(launch.marketCapUsd)}`}
@@ -208,9 +162,9 @@ export function TrendingCommunitiesRail({
                         tone={up ? "green" : "rose"}
                         icon={<TrendingUp size={9} />}
                       />
-                    </span>
-                  </span>
-                </span>
+                    </>
+                  }
+                />
               </button>
             );
           })}
