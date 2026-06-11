@@ -225,18 +225,48 @@ function seedNum(seed: string, min: number, max: number): number {
   return Math.floor(min + u * (max - min));
 }
 
-/** Deterministic ~20-point price series biased toward the 24h change. */
+/** Deterministic, realistic-looking price series biased toward `change`.
+ *  Uses correlated shocks (a little momentum carries between steps) so the
+ *  line forms real runs + pullbacks instead of flat jitter, with the odd
+ *  larger candle for an organic feel. */
 function sparkSeries(seed: string, change: number): number[] {
-  const n = 22;
+  const n = 28;
   const out: number[] = [];
-  let v = 100;
-  const driftPerStep = change / n;
+  // Trend (linear) + two seeded sine waves (a slow swing + a faster candle
+  // wiggle) + noise. Guarantees an organic, oscillating line — not a smooth
+  // arc or near-straight diagonal — while still ending in the `change`
+  // direction. Amplitude scales with the move so big runners stay wiggly.
+  const amp = Math.max(8, Math.abs(change) * 0.4);
+  const f1 = 1.5 + (seedNum(`${seed}:f1`, 0, 1000) / 1000) * 2; // 1.5–3.5 swings
+  const f2 = 4 + (seedNum(`${seed}:f2`, 0, 1000) / 1000) * 4; //   4–8 wiggles
+  const ph1 = (seedNum(`${seed}:p1`, 0, 628) / 100);
+  const ph2 = (seedNum(`${seed}:p2`, 0, 628) / 100);
+  const TAU = Math.PI * 2;
   for (let i = 0; i < n; i++) {
-    const noise = (seedNum(`${seed}:s${i}`, 0, 1000) / 1000 - 0.5) * 6;
-    v = v + driftPerStep + noise;
-    out.push(v);
+    const t = i / (n - 1);
+    const trend = change * t;
+    const wave =
+      amp * (0.62 * Math.sin(t * TAU * f1 + ph1) + 0.38 * Math.sin(t * TAU * f2 + ph2));
+    const noise = (seedNum(`${seed}:n${i}`, 0, 1000) / 1000 - 0.5) * amp * 0.45;
+    out.push(100 + trend + wave + noise);
   }
   return out;
+}
+
+/** Percent change appropriate to the selected time range — interpolates the
+ *  4h / 12h windows from the row's 1h / 6h / 24h figures. */
+function changeForWindow(row: DexRow, window: VolWindow): number {
+  switch (window) {
+    case "4h":
+      return row.change1h + (row.change6h - row.change1h) * 0.6;
+    case "6h":
+      return row.change6h;
+    case "12h":
+      return row.change6h + (row.change24h - row.change6h) * 0.6;
+    case "24h":
+    default:
+      return row.change24h;
+  }
 }
 
 /** Green sparkline matching the Quick Trade cue-card style (rgb(74,222,128)
@@ -666,13 +696,23 @@ const GRID_BADGE =
 const GRID_LINK =
   "group relative inline-flex h-[18px] w-[18px] items-center justify-center rounded-[5px] bg-white/[0.03] text-ink-400 ring-1 ring-inset ring-white/10 transition hover:bg-white/10 hover:text-white hover:ring-white/25";
 
-function RowIconGrid({ row, compact }: { row: DexRow; compact?: boolean }) {
+function RowIconGrid({
+  row,
+  compact,
+  volWindow,
+}: {
+  row: DexRow;
+  compact?: boolean;
+  volWindow: VolWindow;
+}) {
   const { launch } = row;
   const graduated = row.bucket === "graduated";
   const { contract, pairUsdc } = row.features;
   const c = contract ? CONTRACT_META[contract] : null;
   const ContractIcon = c?.icon;
-  const series = sparkSeries(launch.mint, row.change24h);
+  // Chart reflects the selected time range — distinct seed + change per window.
+  const winChange = changeForWindow(row, volWindow);
+  const series = sparkSeries(`${launch.mint}:${volWindow}`, winChange);
   return (
     <div
       className={cn(
@@ -683,6 +723,47 @@ function RowIconGrid({ row, compact }: { row: DexRow; compact?: boolean }) {
       onClick={(e) => e.stopPropagation()}
     >
       {/* ── top row ── */}
+      {/* mini price chart — the FIRST tag. The full chart drops in ONLY when
+          the icon itself is hovered (not the whole row) and below the icon, so
+          it never covers the Market Cap / Price columns. Reflects the selected
+          time range. */}
+      <span className="group/chart relative inline-flex">
+        <span className="inline-flex h-[18px] w-[18px] items-center justify-center overflow-hidden rounded-[5px] bg-green-500/15 ring-1 ring-inset ring-green-400/40">
+          <Sparkline series={series} w={12} h={8} gid={`mini-${launch.mint}-${volWindow}`} />
+        </span>
+        <span
+          aria-hidden
+          className="pointer-events-none absolute left-0 top-full z-40 h-3 w-56 group-hover/chart:pointer-events-auto"
+        />
+        <DexPopover className="left-0 top-[calc(100%+8px)] w-56">
+          <div className="p-3">
+            <div className="flex items-center justify-between">
+              <div className="text-[11px] font-extrabold text-white">
+                ${launch.ticker}{" "}
+                <span className="font-bold text-ink-400">· {volWindow}</span>
+              </div>
+              <span
+                className={cn(
+                  "text-[12px] font-extrabold tabular-nums",
+                  winChange >= 0 ? "text-green-400" : "text-rose-400"
+                )}
+              >
+                {winChange >= 0 ? "+" : ""}
+                {winChange.toFixed(1)}%
+              </span>
+            </div>
+            <div className="mt-2 h-14 w-full">
+              <Sparkline
+                series={series}
+                w={200}
+                h={56}
+                gid={`chart-${launch.mint}-${volWindow}`}
+                withFill
+              />
+            </div>
+          </div>
+        </DexPopover>
+      </span>
       {/* graduation status — ONLY Sigma-launched tokens show it; external
           (other-DEX, blue-globe) tokens keep a blank placeholder square. */}
       {row.isSigma ? (
@@ -757,40 +838,6 @@ function RowIconGrid({ row, compact }: { row: DexRow; compact?: boolean }) {
           />
         </DexPopover>
       </span>
-      {/* mini price chart — green sparkline icon. The full chart drops in to
-          the RIGHT of this tag on hover of ANY part of the row (so it never
-          covers the token name or other left-side content). */}
-      <span className="relative inline-flex">
-        <span className="inline-flex h-[18px] w-[18px] items-center justify-center overflow-hidden rounded-[5px] bg-green-500/15 ring-1 ring-inset ring-green-400/40">
-          <Sparkline series={series} w={12} h={8} gid={`mini-${launch.mint}`} />
-        </span>
-        <span
-          aria-hidden
-          className="pointer-events-none absolute left-[calc(100%+8px)] top-1/2 z-50 w-56 -translate-y-1/2 origin-left scale-95 opacity-0 overflow-hidden rounded-xl border border-ink-600 bg-ink-900 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.9)] transition-all duration-150 ease-out group-hover/row:scale-100 group-hover/row:opacity-100"
-        >
-          <span className="block p-3">
-            <span className="flex items-center justify-between">
-              <span className="text-[11px] font-extrabold text-white">
-                ${launch.ticker}{" "}
-                <span className="font-bold text-ink-400">· 24h</span>
-              </span>
-              <span
-                className={cn(
-                  "text-[12px] font-extrabold tabular-nums",
-                  row.change24h >= 0 ? "text-green-400" : "text-rose-400"
-                )}
-              >
-                {row.change24h >= 0 ? "+" : ""}
-                {row.change24h.toFixed(1)}%
-              </span>
-            </span>
-            <span className="mt-2 block h-14 w-full">
-              <Sparkline series={series} w={200} h={56} gid={`row-${launch.mint}`} withFill />
-            </span>
-          </span>
-        </span>
-      </span>
-
       {/* ── bottom row: social / external links with rich previews ── */}
       <button
         type="button"
@@ -1464,7 +1511,7 @@ function DexRowItem({
         )}
 
         {/* contract + social icon grid (4×2 comfortable / 1 row compact) */}
-        <RowIconGrid row={row} compact={h.compact} />
+        <RowIconGrid row={row} compact={h.compact} volWindow={h.volWindow} />
 
         {/* Market Cap — blue, DexScreener-style headline metric (now leads) */}
         <span className="text-right text-[15px] font-bold tabular-nums text-sky-300">
