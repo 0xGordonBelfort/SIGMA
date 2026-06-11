@@ -60,7 +60,9 @@ import {
   CreatorPfp,
   CreatorBadges,
   handleHues,
+  FeeHoverPopover,
 } from "./TerminalTokenRow";
+import { getTokenTradeFees } from "@/lib/launchpad/fees";
 import { useShareDM, type ShareDMPayload } from "./useShareDM";
 import { useTokenQuote } from "./useTokenQuote";
 import { usePinnedItems, type PinnedItem } from "./pinnedItems";
@@ -1194,29 +1196,13 @@ function DexAvatar({
   row,
   compact,
   avatarRef,
-  diamondCount,
-  hearted,
-  starred,
-  pulse,
-  onHeart,
-  onStar,
 }: {
   row: DexRow;
   compact?: boolean;
   avatarRef: React.RefObject<HTMLSpanElement | null>;
-  diamondCount: number;
-  hearted: boolean;
-  starred: boolean;
-  pulse: number;
-  onHeart: (e: React.MouseEvent) => void;
-  onStar: (e: React.MouseEvent) => void;
 }) {
   const { launch } = row;
   const src = launch.logoUrl ?? launch.imageUrl ?? null;
-  const iconSize = compact ? 11 : 13;
-  // Clean icon controls — revealed + interactive only on hover of the graphic.
-  const ICON =
-    "absolute z-20 inline-flex items-center justify-center cursor-pointer p-0.5 opacity-0 transition-all duration-150 active:scale-90 pointer-events-none group-hover/pfp:opacity-100 group-hover/pfp:pointer-events-auto [filter:drop-shadow(0_1px_2px_rgba(0,0,0,0.95))]";
   return (
     <span
       ref={avatarRef}
@@ -1225,6 +1211,7 @@ function DexAvatar({
         compact ? "h-[28px] w-[28px]" : "h-[46px] w-[46px]"
       )}
     >
+      {/* Row avatar — lifts subtly on hover. */}
       <span
         className={cn(
           "flex h-full w-full items-center justify-center overflow-hidden bg-ink-900 leading-none ring-1 ring-inset ring-white/10 transition-transform duration-200 ease-out group-hover/pfp:scale-110",
@@ -1241,66 +1228,33 @@ function DexAvatar({
         )}
       </span>
 
-      {/* Bottom-left — diamond count */}
+      {/* Hover preview — a larger, raised card with the bigger graphic + the
+          token's name and description. No action buttons. */}
       <span
         aria-hidden
-        className="absolute -bottom-1.5 -left-1.5 z-20 inline-flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover/pfp:opacity-100 [filter:drop-shadow(0_1px_2px_rgba(0,0,0,0.95))]"
+        className="pointer-events-none absolute left-0 top-[calc(100%+8px)] z-50 w-64 origin-top scale-95 opacity-0 transition-all duration-150 ease-out rounded-xl border border-ink-600 bg-ink-900 p-3 shadow-[0_28px_70px_-18px_rgba(0,0,0,0.95)] group-hover/pfp:scale-100 group-hover/pfp:opacity-100"
       >
-        <DiamondGlyph size={compact ? 9 : 11} glow />
-        <span
-          key={diamondCount}
-          className={cn(
-            "sigma-count-pop font-extrabold tabular-nums text-green-300",
-            compact ? "text-[9px]" : "text-[10px]"
-          )}
-        >
-          {fmtCompact(diamondCount)}
-        </span>
-        {pulse > 0 && (
-          <span
-            key={`pulse-${pulse}`}
-            className="sigma-bond-reward pointer-events-none absolute -top-3 left-1/2 -translate-x-1/2 text-[10px] font-extrabold text-green-300"
-            style={{ textShadow: "0 0 6px rgba(74, 222, 128, 0.6)" }}
-          >
-            +1
+        <span className="flex items-center gap-3">
+          <span className="h-16 w-16 shrink-0 inline-flex items-center justify-center overflow-hidden rounded-xl bg-ink-950 text-[40px] leading-none ring-1 ring-inset ring-white/10">
+            {src ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={src} alt="" aria-hidden className="h-full w-full object-cover" />
+            ) : (
+              launch.emoji
+            )}
           </span>
-        )}
-      </span>
-
-      {/* Top-right — watchlist star */}
-      <span
-        role="button"
-        tabIndex={0}
-        aria-pressed={starred}
-        aria-label={starred ? "Remove from watchlist" : "Add to watchlist — earns a diamond"}
-        title={starred ? "On your watchlist" : "Watchlist + earn a diamond"}
-        onClick={onStar}
-        onMouseDown={(e) => e.stopPropagation()}
-        className={cn(
-          ICON,
-          "-top-1.5 -right-1.5",
-          starred ? "text-yellow-300" : "text-white hover:text-yellow-200"
-        )}
-      >
-        <Star size={iconSize} fill={starred ? "currentColor" : "none"} strokeWidth={2} />
-      </span>
-
-      {/* Bottom-right — heart */}
-      <span
-        role="button"
-        tabIndex={0}
-        aria-pressed={hearted}
-        aria-label="Heart — earns a diamond"
-        title="Heart + earn a diamond"
-        onClick={onHeart}
-        onMouseDown={(e) => e.stopPropagation()}
-        className={cn(
-          ICON,
-          "-bottom-1.5 -right-1.5",
-          hearted ? "text-rose-400" : "text-rose-300 hover:text-rose-200"
-        )}
-      >
-        <Heart size={iconSize} fill="currentColor" strokeWidth={0} />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-[14px] font-extrabold text-white">
+              {launch.name}
+            </span>
+            <span className="block truncate text-[11px] font-semibold text-ink-400">
+              ${launch.ticker}
+            </span>
+          </span>
+        </span>
+        <span className="mt-2.5 block text-[11.5px] leading-snug text-ink-300">
+          {launch.tagline}
+        </span>
       </span>
     </span>
   );
@@ -1341,6 +1295,15 @@ function DexRowItem({
   const [pulse, setPulse] = useState(0);
   const starred = h.favorites.has(launch.mint);
   const starKey = `sigma:star:${launch.mint}`;
+
+  // Lifecycle-aware trading fee — identical model to the Quick-Trade row so the
+  // shared fee popover (FeeHoverPopover) shows the exact same breakdown. Keys
+  // off the row's own bucket + market cap; the "cashback" contract perk
+  // redirects the creator slice to traders on the bonding curve.
+  const tradeFee = getTokenTradeFees(
+    { bucket: row.bucket, marketCapUsd: row.marketCapUsd },
+    { hasReferrer: true, cashbackEnabled: row.features.contract === "cashback" }
+  );
 
   // Heart → reward (flutters a heart, bursts diamonds, flies +1 to the footer
   // counter). Fired from the Social heart OR the avatar-hover heart; the float
@@ -1435,17 +1398,7 @@ function DexRowItem({
                 )}
               />
             </button>
-            <DexAvatar
-              row={row}
-              compact
-              avatarRef={avatarRef}
-              diamondCount={diamondCount}
-              hearted={hearted}
-              starred={starred}
-              pulse={pulse}
-              onHeart={onHeart}
-              onStar={onStar}
-            />
+            <DexAvatar row={row} compact avatarRef={avatarRef} />
             <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
               <span className="shrink-0 text-[13px] font-extrabold leading-none text-white">
                 {launch.ticker}
@@ -1473,16 +1426,7 @@ function DexRowItem({
         ) : (
           <div className="flex min-w-0 items-center gap-2">
             <RankStar rank={rank} starred={starred} onActivate={onStar} />
-            <DexAvatar
-              row={row}
-              avatarRef={avatarRef}
-              diamondCount={diamondCount}
-              hearted={hearted}
-              starred={starred}
-              pulse={pulse}
-              onHeart={onHeart}
-              onStar={onStar}
-            />
+            <DexAvatar row={row} avatarRef={avatarRef} />
             <div className="min-w-0 overflow-hidden">
               <div className="flex items-center gap-1.5 text-[15px] font-extrabold leading-tight text-white">
                 <span className="shrink-0">{launch.ticker}</span>
@@ -1646,20 +1590,30 @@ function DexRowItem({
             )}
           </span>
 
-          {/* Buy ⚡ — Instant Buy ON = quick buy; OFF = open token modal. */}
-          <button
-            type="button"
-            onClick={onBuy}
-            title={
-              h.instantBuy
-                ? `Quick buy ${h.buyAmount || ""} $${launch.ticker}`.trim()
-                : `Open $${launch.ticker}`
-            }
-            className="inline-flex w-full items-center justify-center gap-1 rounded-md bg-green-500 px-1 py-1 text-[11px] font-extrabold text-black transition hover:bg-green-400 active:scale-95"
+          {/* Buy ⚡ — Instant Buy ON = quick buy; OFF = open token modal.
+              Wrapped in the shared FeeHoverPopover so hovering the button
+              reveals the exact same lifecycle-aware fee breakdown the
+              Quick-Trade Fast-Buy button shows. The wrapper fills the grid
+              cell so the button keeps its full width. */}
+          <FeeHoverPopover
+            ticker={launch.ticker}
+            tradeFee={tradeFee}
+            className="block w-full"
           >
-            <Zap size={12} fill="currentColor" strokeWidth={0} />
-            Buy
-          </button>
+            <button
+              type="button"
+              onClick={onBuy}
+              title={
+                h.instantBuy
+                  ? `Quick buy ${h.buyAmount || ""} $${launch.ticker}`.trim()
+                  : `Open $${launch.ticker}`
+              }
+              className="inline-flex w-full items-center justify-center gap-1 rounded-md bg-green-500 px-1 py-1 text-[11px] font-extrabold text-black transition hover:bg-green-400 active:scale-95"
+            >
+              <Zap size={12} fill="currentColor" strokeWidth={0} />
+              Buy
+            </button>
+          </FeeHoverPopover>
 
           {/* Three-dot menu: Repost / Quote Post / DM */}
           <ItemActionsMenu
