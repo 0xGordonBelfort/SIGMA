@@ -35,6 +35,17 @@ import type { TokenLaunchKind } from "@prisma/client";
 const TICKER_REGEX = /^[A-Z0-9]{3,6}$/;
 const MINT_BASE58_REGEX = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
+// Allowed media-type discriminators for the token image + banner. Server-set
+// by the upload route from the file's MIME type; validated here defensively.
+const MEDIA_TYPES = ["image", "gif", "video"] as const;
+type MediaType = (typeof MEDIA_TYPES)[number];
+/** Narrow an untrusted value to a MediaType, or null if it isn't one. */
+function normalizeMediaType(v: unknown): MediaType | null {
+  return typeof v === "string" && (MEDIA_TYPES as readonly string[]).includes(v)
+    ? (v as MediaType)
+    : null;
+}
+
 interface MetadataPostBody {
   mint: string;
   kind: "FAIR_LAUNCH" | "PUMP_MAX";
@@ -43,6 +54,12 @@ interface MetadataPostBody {
   tagline: string;
   description?: string;
   imageUrl?: string;
+  /** Renderer hint for imageUrl: "image" | "gif" | "video" (server-detected). */
+  imageMediaType?: string;
+  /** S3 URL of the wide banner graphic (DexScreener-style profile hover). */
+  bannerUrl?: string;
+  /** Renderer hint for bannerUrl: "image" | "gif" | "video". */
+  bannerMediaType?: string;
   twitterUrl?: string;
   telegramUrl?: string;
   websiteUrl?: string;
@@ -126,9 +143,21 @@ export async function POST(req: Request) {
     ["twitterUrl", body.twitterUrl],
     ["telegramUrl", body.telegramUrl],
     ["websiteUrl", body.websiteUrl],
+    // bannerUrl is server-produced (like imageUrl) but, unlike imageUrl, we
+    // validate its shape since it's a newer field and cheap to guard.
+    ["bannerUrl", body.bannerUrl],
   ] as const) {
     if (url && !isValidUrl(url)) {
       issues.push(`${field} must be a valid URL`);
+    }
+  }
+  // Media-type discriminators, when present, must be one of the known kinds.
+  for (const [field, v] of [
+    ["imageMediaType", body.imageMediaType],
+    ["bannerMediaType", body.bannerMediaType],
+  ] as const) {
+    if (v != null && normalizeMediaType(v) === null) {
+      issues.push(`${field} must be one of ${MEDIA_TYPES.join(", ")}`);
     }
   }
 
@@ -256,6 +285,9 @@ export async function POST(req: Request) {
         tagline: body.tagline.trim(),
         description: body.description?.trim() || null,
         imageUrl: body.imageUrl || null,
+        imageMediaType: normalizeMediaType(body.imageMediaType),
+        bannerUrl: body.bannerUrl || null,
+        bannerMediaType: normalizeMediaType(body.bannerMediaType),
         twitterUrl: body.twitterUrl || null,
         telegramUrl: body.telegramUrl || null,
         websiteUrl: body.websiteUrl || null,
@@ -284,6 +316,9 @@ export async function POST(req: Request) {
         tagline: body.tagline.trim(),
         description: body.description?.trim() || null,
         imageUrl: body.imageUrl || null,
+        imageMediaType: normalizeMediaType(body.imageMediaType),
+        bannerUrl: body.bannerUrl || null,
+        bannerMediaType: normalizeMediaType(body.bannerMediaType),
         twitterUrl: body.twitterUrl || null,
         telegramUrl: body.telegramUrl || null,
         // Only re-arm while still PENDING (the SELECT above 409s past

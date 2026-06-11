@@ -193,6 +193,7 @@ export function LaunchCreateInline({
   const [bannerOpen, setBannerOpen] = useState(false);
   const [bannerUrl, setBannerUrl] = useState<string | null>(null);
   const [bannerFile, setBannerFile] = useState<File | null>(null);
+  const [bannerIsVideo, setBannerIsVideo] = useState(false);
 
   // ── Feature toggles ──────────────────────────────────────────
   // Degen Mode is currently "Coming soon" — the card renders disabled
@@ -264,11 +265,12 @@ export function LaunchCreateInline({
     setMediaIsVideo(isVideo);
   }
   const bannerUrlRef = useRef<string | null>(null);
-  function setBanner(url: string | null, file: File | null) {
+  function setBanner(url: string | null, file: File | null, isVideo = false) {
     if (bannerUrlRef.current) URL.revokeObjectURL(bannerUrlRef.current);
     bannerUrlRef.current = url;
     setBannerUrl(url);
     setBannerFile(file);
+    setBannerIsVideo(isVideo);
   }
   useEffect(
     () => () => {
@@ -310,15 +312,21 @@ export function LaunchCreateInline({
   }
 
   function handleBannerFile(file: File) {
-    if (!file.type.startsWith("image/")) {
-      setError("Banner must be an image (.jpg, .png, .gif).");
+    const isImage = file.type.startsWith("image/");
+    const isVideo = file.type.startsWith("video/");
+    if (!isImage && !isVideo) {
+      setError("Banner must be an image (.jpg, .png, .gif) or a video (.mp4).");
       return;
     }
-    if (file.size > IMAGE_MAX_BYTES) {
-      setError("Banner must be under 15MB.");
+    if (isImage && file.size > IMAGE_MAX_BYTES) {
+      setError("Banner image must be under 15MB.");
       return;
     }
-    setBanner(URL.createObjectURL(file), file);
+    if (isVideo && file.size > VIDEO_MAX_BYTES) {
+      setError("Banner video must be under 30MB.");
+      return;
+    }
+    setBanner(URL.createObjectURL(file), file, isVideo);
     setError(null);
   }
 
@@ -486,6 +494,7 @@ export function LaunchCreateInline({
           tagline: tagline.trim(),
           description: description.trim(),
           image: mediaFile,
+          banner: bannerFile,
           socials: {
             twitter: twitter.trim() || undefined,
             telegram: telegram.trim() || undefined,
@@ -1239,13 +1248,25 @@ export function LaunchCreateInline({
             >
               {bannerUrl ? (
                 <>
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={bannerUrl}
-                    alt=""
-                    aria-hidden
-                    className="absolute inset-0 h-full w-full object-cover"
-                  />
+                  {bannerIsVideo ? (
+                    <video
+                      src={bannerUrl}
+                      aria-hidden
+                      autoPlay
+                      muted
+                      loop
+                      playsInline
+                      className="absolute inset-0 h-full w-full object-cover"
+                    />
+                  ) : (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={bannerUrl}
+                      alt=""
+                      aria-hidden
+                      className="absolute inset-0 h-full w-full object-cover"
+                    />
+                  )}
                   <span
                     role="button"
                     tabIndex={0}
@@ -1276,7 +1297,7 @@ export function LaunchCreateInline({
               <input
                 ref={bannerInputRef}
                 type="file"
-                accept="image/*"
+                accept="image/*,video/mp4,video/*"
                 className="hidden"
                 onChange={(e) => {
                   const f = e.target.files?.[0];
