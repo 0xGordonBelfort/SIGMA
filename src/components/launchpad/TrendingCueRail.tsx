@@ -17,6 +17,7 @@ import {
   BarChart3,
   Bot,
   Flame,
+  Globe,
   Rocket,
   Target,
   TrendingUp,
@@ -24,6 +25,8 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { SigmaBadge } from "@/components/ui/SigmaBadge";
+import { CueCardAvatar, CueHoverBubble } from "./CueCardAvatar";
 import { type TerminalEntry } from "./terminalData";
 import { rankEntriesByTrending } from "@/lib/terminal/trendingScore";
 import {
@@ -47,6 +50,7 @@ function fmtCompact(n: number): string {
  * "Top Communities" rail is unaffected. */
 export type TrendingCategory =
   | "trending"
+  | "sigma"
   | "gainers"
   | "volume"
   | "golden"
@@ -66,14 +70,29 @@ interface TrendingCategoryMeta {
 
 export const TRENDING_CATEGORIES: TrendingCategoryMeta[] = [
   {
+    // "Trending Now" — tokens trending across ALL DEXs. Blue world/multi-DEX
+    // identity (same blue globe the DEX table uses for external tokens).
     id: "trending",
     label: "Trending Now",
-    icon: Flame,
+    icon: Globe,
     accent: {
-      text: "text-orange-300",
-      border: "border-orange-400/50",
-      bg: "bg-orange-400/10",
-      badge: "bg-orange-400",
+      text: "text-sky-300",
+      border: "border-sky-400/50",
+      bg: "bg-sky-400/10",
+      badge: "bg-sky-400",
+    },
+  },
+  {
+    // "Trending Sigma" — tokens trending on Sigma via our own algorithm. The
+    // rail header special-cases this id to render the clean Σ badge.
+    id: "sigma",
+    label: "Trending Sigma",
+    icon: Flame, // not rendered — sigma uses the Σ badge in the header
+    accent: {
+      text: "text-green-300",
+      border: "border-green-400/50",
+      bg: "bg-green-400/10",
+      badge: "bg-green-400",
     },
   },
   {
@@ -166,6 +185,17 @@ function momentum(e: TerminalEntry): number {
   );
 }
 
+/** Sigma's native trending signal — distinct from raw multi-DEX volume.
+ *  Weights community traction (the holder base) alongside momentum (log-scaled
+ *  so neither dominates) so platform-loved tokens lead, with a small fresh-
+ *  launch boost. This is where a real on-platform algorithm (engagement /
+ *  diamonds / buy-pressure) would plug in. */
+function sigmaScore(e: TerminalEntry): number {
+  const community = Math.log10((e.launch.holders ?? 0) + 10) * 2;
+  const mo = Math.log10(momentum(e) + 1);
+  return community + mo + (e.bucket === "new" ? 0.4 : 0);
+}
+
 /** Resolve the top-rail entry list for a category. Pure over the columns
  *  it's given, so it works identically on mock or live data. */
 function computeRail(
@@ -175,6 +205,11 @@ function computeRail(
 ): TerminalEntry[] {
   const all = [...cols.new, ...cols.mid, ...cols.graduated];
   switch (category) {
+    case "sigma":
+      // Trending on Sigma — our own community-weighted algorithm.
+      return [...all]
+        .sort((a, b) => sigmaScore(b) - sigmaScore(a))
+        .slice(0, 10);
     case "gainers":
       return all
         .filter((e) => e.launch.change24h > 0)
@@ -259,17 +294,21 @@ export function TrendingCueRail({
         {/* Icon sits inside a rounded-square bordered tile so the
             section header reads as a deliberate, branded label. It
             re-themes per category (colour + glyph) to read as that
-            signal. */}
-        <span
-          className={cn(
-            "inline-flex h-5 w-5 items-center justify-center rounded-md border",
-            meta.accent.border,
-            meta.accent.bg,
-            meta.accent.text
-          )}
-        >
-          <meta.icon size={12} />
-        </span>
+            signal. "Trending Sigma" uses the clean Σ badge instead. */}
+        {category === "sigma" ? (
+          <SigmaBadge size={20} title="Trending Sigma" />
+        ) : (
+          <span
+            className={cn(
+              "inline-flex h-5 w-5 items-center justify-center rounded-md border",
+              meta.accent.border,
+              meta.accent.bg,
+              meta.accent.text
+            )}
+          >
+            <meta.icon size={12} />
+          </span>
+        )}
         {meta.label}
       </div>
 
@@ -289,7 +328,7 @@ export function TrendingCueRail({
                 key={`${launch.mint}-${i}`}
                 type="button"
                 onClick={() => onOpen(entry)}
-                className="group/cue relative shrink-0 w-[256px] flex items-center gap-2.5 rounded-xl border border-white/10 bg-ink-800 px-2.5 py-2 text-left transition-colors duration-150 hover:border-white/30 hover:bg-ink-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-400/70"
+                className="group/cue relative shrink-0 w-[256px] flex items-center gap-2.5 rounded-xl border border-white/10 bg-ink-800 px-2.5 py-1 text-left transition-colors duration-150 hover:border-white/30 hover:bg-ink-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-400/70"
               >
                 {/* Rank — clean plain numeral in its own left gutter (no
                     colored badge), matching the reference card design. */}
@@ -297,27 +336,8 @@ export function TrendingCueRail({
                   {rank}
                 </span>
 
-                {/* Avatar — square with rounded corners. */}
-                <span className="relative shrink-0">
-                  <span className="h-11 w-11 inline-flex items-center justify-center overflow-hidden rounded-lg bg-ink-950 ring-1 ring-inset ring-white/10">
-                    {launch.imageUrl ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={launch.imageUrl}
-                        alt=""
-                        aria-hidden
-                        className="h-full w-full object-cover"
-                      />
-                    ) : (
-                      <span
-                        className="flex h-full w-full items-center justify-center text-[30px] leading-none"
-                        aria-hidden
-                      >
-                        {launch.emoji}
-                      </span>
-                    )}
-                  </span>
-                </span>
+                {/* Avatar + hover overlays (diamond count · star · heart). */}
+                <CueCardAvatar entry={entry} />
 
                 {/* Identity — $TICKER bold on top, token name muted below. */}
                 <span className="min-w-0 flex-1">
@@ -348,43 +368,14 @@ export function TrendingCueRail({
                   </span>
                 </span>
 
-                {/* Hover-expand mini-modal — bigger art + full stats. */}
-                <span
-                  className="pointer-events-none absolute left-1/2 top-[calc(100%+8px)] z-50 w-[208px] -translate-x-1/2 scale-95 opacity-0 transition-all duration-150 origin-top group-hover/cue:scale-100 group-hover/cue:opacity-100"
-                >
-                  <span className="block rounded-2xl border border-ink-700 bg-ink-950/95 backdrop-blur-md p-2.5 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.85)]">
-                    <span className="block h-28 w-full overflow-hidden rounded-xl bg-ink-900 ring-1 ring-inset ring-white/10 relative">
-                      {launch.imageUrl ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
-                          src={launch.imageUrl}
-                          alt=""
-                          aria-hidden
-                          className="absolute inset-0 h-full w-full object-cover"
-                        />
-                      ) : (
-                        <span className="absolute inset-0 flex items-center justify-center text-[56px]" aria-hidden>
-                          {launch.emoji}
-                        </span>
-                      )}
-                      <span
-                        className={cn(
-                          "absolute top-1.5 left-1.5 h-4 min-w-4 px-1 inline-flex items-center justify-center rounded-full text-black text-[9px] font-black tabular-nums",
-                          meta.accent.badge
-                        )}
-                      >
-                        #{rank}
-                      </span>
-                    </span>
-                    <span className="mt-2 flex items-center gap-1.5">
-                      <span className="truncate text-[12px] font-extrabold text-white">
-                        {launch.name}
-                      </span>
-                      <span className="shrink-0 text-[9px] font-bold text-ink-500">
-                        ${launch.ticker}
-                      </span>
-                    </span>
-                    <span className="mt-1.5 grid grid-cols-2 gap-1.5">
+                {/* Hover-expand bubble — bigger art + action overlays + stats. */}
+                <CueHoverBubble
+                  entry={entry}
+                  rank={rank}
+                  badgeClass={meta.accent.badge}
+                  subline={`$${launch.ticker}`}
+                  stats={
+                    <>
                       <Stat label="Market cap" value={`$${fmtCompact(launch.marketCapUsd)}`} />
                       <Stat
                         label="24h"
@@ -397,9 +388,9 @@ export function TrendingCueRail({
                         value={fmtCompact(launch.holders)}
                         icon={<Users size={9} />}
                       />
-                    </span>
-                  </span>
-                </span>
+                    </>
+                  }
+                />
               </button>
             );
           })}

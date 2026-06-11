@@ -80,6 +80,7 @@ import {
   type TrendingCategory,
 } from "./TrendingCueRail";
 import { TrendingCommunitiesRail } from "./TrendingCommunitiesRail";
+import { SigmaBadge } from "@/components/ui/SigmaBadge";
 import { PortfolioPanel } from "./PortfolioPanel";
 import {
   getTerminalEntryByMint,
@@ -707,7 +708,7 @@ export function LaunchpadPageLayout({
               (Trending Now is hidden here — it's board-tab-only). */}
           <TrendingCommunitiesRail onOpen={openToken} />
           <div className="min-h-0 flex-1 overflow-y-auto">
-          <div className="py-3 grid grid-cols-2 gap-3 @[820px]:grid-cols-3 @[1180px]:grid-cols-4">
+          <div className="py-3 grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3">
             {visibleQ.length === 0 ? (
               <div className="col-span-full py-16 text-center text-sm text-ink-400">
                 {searchQuery
@@ -909,7 +910,7 @@ function TerminalHeader({
                 onClick={onOpenSwap}
               />
               <TabButton
-                label="Quick Trade"
+                label="Trenches"
                 icon={
                   <span className="text-[12px] leading-none" aria-hidden>
                     ⚡
@@ -934,21 +935,12 @@ function TerminalHeader({
                 active={activeTab === "presale"}
                 onClick={() => onTabChange("presale")}
               />
-              {/* Predictions — fully functional, but dressed with a hand-drawn
-                  "Coming Soon" doodle treatment: a yellow scribbled cross-out
-                  through the label, a curved dashed arrow rising from the
-                  top-left, and "Coming Soon" scrawled above in a marker font.
-                  Every doodle layer is pointer-events-none + aria-hidden so the
-                  underlying tab stays clickable and accessible. */}
-              <span className="relative inline-flex">
-                <TabButton
-                  label="Predictions"
-                  icon={<TrendingUp size={13} />}
-                  active={activeTab === "predictions"}
-                  onClick={() => onTabChange("predictions")}
-                />
-                <PredictionsComingSoonDoodle />
-              </span>
+              <TabButton
+                label="Predictions"
+                icon={<TrendingUp size={13} />}
+                active={activeTab === "predictions"}
+                onClick={() => onTabChange("predictions")}
+              />
             </>
           )}
         </div>
@@ -1029,7 +1021,8 @@ function TerminalHeader({
               value={topRailCategory}
               onChange={onTopRailCategoryChange}
             />
-            {activeTab === "dex" && <TerminalFilterDropdown />}
+            {/* The DEX Filter moved into the DexScreener second nav (where it's
+                actually wired to filter the table). */}
             <TerminalPortfolioDropdown />
             {/* The top-right liquidity button was removed — Swap is now the
                 entry point, and the DEX second-nav has its own water-drop. */}
@@ -1040,10 +1033,13 @@ function TerminalHeader({
   );
 }
 
+
 /* ── Top-rail category dropdown ──────────────────────────────────
- * A compact "Trending Now ▾" button next to the search bar. Opening it
- * lists every TRENDING_CATEGORIES signal; picking one re-themes + re-
- * ranks the top carousel only. Closes on outside-click or Escape. */
+ * The "Trending ▾" button next to the search bar. Opening it lists every
+ * TRENDING_CATEGORIES signal — including "Trending Now" (blue world / multi-
+ * DEX, blue label) and "Trending Sigma" (clean Σ badge) — alongside Top
+ * Gainers, Top Volume, Golden Hour, etc. Picking one re-themes + re-ranks
+ * the top carousel only. Closes on outside-click or Escape. */
 function TopRailCategoryDropdown({
   value,
   onChange,
@@ -1075,6 +1071,9 @@ function TopRailCategoryDropdown({
   }, [open]);
 
   const CurrentIcon = current.icon;
+  // The two "Trending" signals carry a colored label (blue / green); the rest
+  // keep the neutral label + accent icon tile, exactly as before.
+  const tintCurrent = current.id === "trending" || current.id === "sigma";
 
   return (
     <div ref={wrapRef} className="relative ml-1.5 translate-y-[12px] shrink-0">
@@ -1087,19 +1086,26 @@ function TopRailCategoryDropdown({
           "flex items-center gap-1.5 px-3 h-[42px] rounded-lg bg-ink-800 border text-[12px] font-bold transition-all duration-200 ease-out",
           open
             ? cn(current.accent.border, current.accent.text)
-            : "border-ink-700 text-ink-200 hover:border-ink-600 hover:text-white"
+            : cn(
+                "border-ink-700 hover:border-ink-600",
+                tintCurrent ? current.accent.text : "text-ink-200 hover:text-white"
+              )
         )}
       >
-        <span
-          className={cn(
-            "inline-flex h-5 w-5 items-center justify-center rounded-md border",
-            current.accent.border,
-            current.accent.bg,
-            current.accent.text
-          )}
-        >
-          <CurrentIcon size={12} />
-        </span>
+        {current.id === "sigma" ? (
+          <SigmaBadge size={20} title={current.label} />
+        ) : (
+          <span
+            className={cn(
+              "inline-flex h-5 w-5 items-center justify-center rounded-md border",
+              current.accent.border,
+              current.accent.bg,
+              current.accent.text
+            )}
+          >
+            <CurrentIcon size={12} />
+          </span>
+        )}
         <span className="whitespace-nowrap">{current.label}</span>
         <ChevronDown
           size={14}
@@ -1118,6 +1124,7 @@ function TopRailCategoryDropdown({
           {TRENDING_CATEGORIES.map((c) => {
             const Icon = c.icon;
             const selected = c.id === value;
+            const tint = c.id === "trending" || c.id === "sigma";
             return (
               <button
                 key={c.id}
@@ -1130,25 +1137,32 @@ function TopRailCategoryDropdown({
                 }}
                 className={cn(
                   "flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-left text-[12.5px] font-semibold transition-colors",
-                  selected
-                    ? "bg-white/[0.06] text-white"
-                    : "text-ink-200 hover:bg-white/[0.04] hover:text-white"
+                  selected ? "bg-white/[0.06]" : "hover:bg-white/[0.04]"
                 )}
               >
+                {c.id === "sigma" ? (
+                  <SigmaBadge size={22} title={c.label} />
+                ) : (
+                  <span
+                    className={cn(
+                      "inline-flex h-6 w-6 items-center justify-center rounded-md border",
+                      c.accent.border,
+                      c.accent.bg,
+                      c.accent.text
+                    )}
+                  >
+                    <Icon size={13} />
+                  </span>
+                )}
                 <span
                   className={cn(
-                    "inline-flex h-6 w-6 items-center justify-center rounded-md border",
-                    c.accent.border,
-                    c.accent.bg,
-                    c.accent.text
+                    "flex-1",
+                    tint ? c.accent.text : selected ? "text-white" : "text-ink-200"
                   )}
                 >
-                  <Icon size={13} />
+                  {c.label}
                 </span>
-                <span className="flex-1">{c.label}</span>
-                {selected && (
-                  <Check size={14} className={current.accent.text} />
-                )}
+                {selected && <Check size={14} className={c.accent.text} />}
               </button>
             );
           })}
@@ -1532,80 +1546,6 @@ function TerminalPortfolioDropdown() {
         <PortfolioPanel className="absolute right-0 top-[calc(100%+6px)]" />
       )}
     </div>
-  );
-}
-
-/* ── "Coming Soon" doodle overlay ───────────────────────────────────
- * A purely decorative hand-drawn treatment layered over the Predictions
- * tab. Three pieces, all absolutely positioned, pointer-events-none and
- * aria-hidden so they never intercept clicks or pollute the a11y tree:
- *   1. A yellow two-pass scribble struck through the label (cross-out).
- *   2. "Coming Soon" scrawled just above the button in a marker font.
- *   3. A curved dashed arrow rising from the top-left of the button and
- *      curving up-and-right to point at the "Coming Soon" text.
- * Yellow (#fde047) throughout to read like a felt-pen scribble on the UI.
- */
-const DOODLE_YELLOW = "#fde047";
-
-function PredictionsComingSoonDoodle() {
-  return (
-    <span
-      aria-hidden
-      className="pointer-events-none absolute inset-0 z-10 select-none"
-    >
-      {/* 1 — cross-out: a single thin, light-yellow line with only a
-            very slight squiggle, spanning the button width and centered
-            over the label so "Predictions" stays readable underneath. */}
-      <svg
-        className="absolute inset-0 h-full w-full overflow-visible"
-        viewBox="0 0 138 32"
-        preserveAspectRatio="none"
-        fill="none"
-      >
-        <path
-          d="M6 17 C 40 14, 70 19, 100 15 S 128 17, 132 16"
-          stroke={DOODLE_YELLOW}
-          strokeWidth="1.3"
-          strokeLinecap="round"
-          opacity="0.85"
-        />
-      </svg>
-
-      {/* 2 — "Coming Soon" scrawl, centered just above the button with a
-            small gap, tilted slightly for a hand-written feel. A small,
-            simple dashed arrow (→) sits directly to its left, pointing at
-            the text. */}
-      <span
-        className="absolute bottom-full left-1/2 mb-1.5 flex -translate-x-1/2 -rotate-[7deg] items-center gap-1 whitespace-nowrap text-[15px] leading-none text-yellow-300 drop-shadow-[0_1px_0_rgba(0,0,0,0.4)]"
-        style={{ fontFamily: "'Permanent Marker', cursive" }}
-      >
-        {/* small dashed arrow pointing right at the text */}
-        <svg
-          aria-hidden
-          width="16"
-          height="9"
-          viewBox="0 0 16 9"
-          fill="none"
-          className="shrink-0"
-        >
-          <path
-            d="M1 4.5 H 12"
-            stroke={DOODLE_YELLOW}
-            strokeWidth="1.4"
-            strokeLinecap="round"
-            strokeDasharray="2.5 2.5"
-          />
-          <path
-            d="M11 1.5 L 14.5 4.5 L 11 7.5"
-            stroke={DOODLE_YELLOW}
-            strokeWidth="1.4"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
-        Coming Soon
-      </span>
-    </span>
   );
 }
 
