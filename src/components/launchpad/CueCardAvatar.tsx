@@ -31,7 +31,7 @@ import { cn } from "@/lib/utils";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
-import { seedDiamonds } from "./EngagementCounters";
+import { seedDiamonds, seedHearts } from "./EngagementCounters";
 import type { TerminalEntry } from "./terminalData";
 
 function fmtCount(n: number): string {
@@ -118,6 +118,7 @@ export function CueHoverBubble({
   const starRef = useRef<HTMLSpanElement>(null);
 
   const [hearted, setHearted] = useState(false);
+  const [heartCount, setHeartCount] = useState(() => seedHearts(launch.mint));
   const [diamondCount, setDiamondCount] = useState(() => seedDiamonds(launch.mint));
   const [pulse, setPulse] = useState(0);
 
@@ -149,6 +150,7 @@ export function CueHoverBubble({
     // Rate-limited: ignore taps inside the 1-hour window (no diamond farmed).
     if (onCooldown(heartKey)) return;
     setHearted(true);
+    setHeartCount((c) => c + 1);
     stamp(heartKey);
     award("heart", heartRef.current);
   };
@@ -185,8 +187,10 @@ export function CueHoverBubble({
     }
   };
 
-  const ACTION =
-    "absolute z-10 h-7 w-7 inline-flex items-center justify-center rounded-full bg-black/65 backdrop-blur-sm ring-1 ring-inset cursor-pointer transition-transform active:scale-90";
+  // Clean icon controls — no border/bubble, just a drop-shadow for legibility
+  // on the artwork; p-1 gives an easy hit area without a visible chip.
+  const ICON_BTN =
+    "absolute z-10 inline-flex items-center cursor-pointer p-1 transition-transform active:scale-90 [filter:drop-shadow(0_1px_3px_rgba(0,0,0,0.9))]";
 
   return (
     <>
@@ -232,16 +236,16 @@ export function CueHoverBubble({
               #{rank}
             </span>
 
-            {/* Bottom-left — diamond count. */}
+            {/* Bottom-left — diamond count (clean: icon + green number). */}
             <span
               ref={diamondChipRef}
               aria-hidden
-              className="absolute bottom-1.5 left-1.5 z-10 inline-flex items-center gap-1 rounded-md bg-black/70 backdrop-blur-sm px-1.5 py-0.5 ring-1 ring-inset ring-green-400/40"
+              className="absolute bottom-1 left-1.5 z-10 inline-flex items-center gap-1 [filter:drop-shadow(0_1px_3px_rgba(0,0,0,0.95))]"
             >
-              <DiamondGlyph size={11} glow />
+              <DiamondGlyph size={13} glow />
               <span
                 key={diamondCount}
-                className="sigma-count-pop text-[11px] font-extrabold tabular-nums text-green-300"
+                className="sigma-count-pop text-[12px] font-extrabold tabular-nums text-green-300"
               >
                 {fmtCount(diamondCount)}
               </span>
@@ -256,28 +260,7 @@ export function CueHoverBubble({
               )}
             </span>
 
-            {/* Top-right — heart. */}
-            <span
-              ref={heartRef}
-              role="button"
-              tabIndex={0}
-              aria-pressed={hearted}
-              aria-label="Heart — earns a diamond"
-              title="Heart + earn a diamond"
-              onClick={onHeartClick}
-              onKeyDown={onHeartKey}
-              className={cn(
-                ACTION,
-                "top-1.5 right-1.5",
-                hearted
-                  ? "bg-rose-500/35 text-rose-100 ring-rose-400/60"
-                  : "text-rose-300 ring-rose-400/50 hover:bg-rose-500/30 hover:text-rose-200"
-              )}
-            >
-              <Heart size={14} fill="currentColor" strokeWidth={0} />
-            </span>
-
-            {/* Bottom-right — watchlist star. */}
+            {/* Top-right — watchlist star (clean icon; highlights when active). */}
             <span
               ref={starRef}
               role="button"
@@ -288,16 +271,42 @@ export function CueHoverBubble({
               }
               title={starred ? "On your watchlist" : "Watchlist + earn a diamond"}
               onClick={onStarClick}
+              onMouseDown={(e) => e.stopPropagation()}
               onKeyDown={onStarKey}
               className={cn(
-                ACTION,
-                "bottom-1.5 right-1.5",
-                starred
-                  ? "bg-yellow-500/35 text-yellow-200 ring-yellow-400/60"
-                  : "text-yellow-300 ring-yellow-400/50 hover:bg-yellow-500/30"
+                ICON_BTN,
+                "top-1 right-1",
+                starred ? "text-yellow-300" : "text-white hover:text-yellow-200"
               )}
             >
-              <Star size={14} fill={starred ? "currentColor" : "none"} strokeWidth={2} />
+              <Star size={16} fill={starred ? "currentColor" : "none"} strokeWidth={2} />
+            </span>
+
+            {/* Bottom-right — heart + small counter (clean icon). */}
+            <span
+              ref={heartRef}
+              role="button"
+              tabIndex={0}
+              aria-pressed={hearted}
+              aria-label="Heart — earns a diamond"
+              title="Heart + earn a diamond"
+              onClick={onHeartClick}
+              onMouseDown={(e) => e.stopPropagation()}
+              onKeyDown={onHeartKey}
+              className={cn(
+                ICON_BTN,
+                "bottom-1 right-1.5 gap-1",
+                hearted ? "text-rose-400" : "text-rose-300 hover:text-rose-200"
+              )}
+            >
+              <Heart size={15} fill="currentColor" strokeWidth={0} />
+              <span
+                key={heartCount}
+                className="sigma-count-pop text-[12px] font-extrabold tabular-nums text-white"
+                style={{ textShadow: "0 1px 3px rgba(0,0,0,0.95)" }}
+              >
+                {fmtCount(heartCount)}
+              </span>
             </span>
           </span>
 
