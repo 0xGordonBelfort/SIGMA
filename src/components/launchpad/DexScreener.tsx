@@ -757,10 +757,38 @@ function RowIconGrid({ row, compact }: { row: DexRow; compact?: boolean }) {
           />
         </DexPopover>
       </span>
-      {/* mini price chart — green sparkline icon. The full chart now drops in
-          on hover of ANY part of the row (see the row-level chart preview). */}
-      <span className="inline-flex h-[18px] w-[18px] items-center justify-center overflow-hidden rounded-[5px] bg-green-500/15 ring-1 ring-inset ring-green-400/40">
-        <Sparkline series={series} w={12} h={8} gid={`mini-${launch.mint}`} />
+      {/* mini price chart — green sparkline icon. The full chart drops in to
+          the RIGHT of this tag on hover of ANY part of the row (so it never
+          covers the token name or other left-side content). */}
+      <span className="relative inline-flex">
+        <span className="inline-flex h-[18px] w-[18px] items-center justify-center overflow-hidden rounded-[5px] bg-green-500/15 ring-1 ring-inset ring-green-400/40">
+          <Sparkline series={series} w={12} h={8} gid={`mini-${launch.mint}`} />
+        </span>
+        <span
+          aria-hidden
+          className="pointer-events-none absolute left-[calc(100%+8px)] top-1/2 z-50 w-56 -translate-y-1/2 origin-left scale-95 opacity-0 overflow-hidden rounded-xl border border-ink-600 bg-ink-900 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.9)] transition-all duration-150 ease-out group-hover/row:scale-100 group-hover/row:opacity-100"
+        >
+          <span className="block p-3">
+            <span className="flex items-center justify-between">
+              <span className="text-[11px] font-extrabold text-white">
+                ${launch.ticker}{" "}
+                <span className="font-bold text-ink-400">· 24h</span>
+              </span>
+              <span
+                className={cn(
+                  "text-[12px] font-extrabold tabular-nums",
+                  row.change24h >= 0 ? "text-green-400" : "text-rose-400"
+                )}
+              >
+                {row.change24h >= 0 ? "+" : ""}
+                {row.change24h.toFixed(1)}%
+              </span>
+            </span>
+            <span className="mt-2 block h-14 w-full">
+              <Sparkline series={series} w={200} h={56} gid={`row-${launch.mint}`} withFill />
+            </span>
+          </span>
+        </span>
       </span>
 
       {/* ── bottom row: social / external links with rich previews ── */}
@@ -1605,39 +1633,6 @@ function DexRowItem({
               },
             ]}
           />
-        </div>
-      </div>
-
-      {/* Chart preview — drops in on hover of ANY part of the row; each row
-          renders its own token's chart, so moving row-to-row updates it. */}
-      <div
-        aria-hidden
-        className="pointer-events-none absolute left-3 top-[calc(100%-4px)] z-40 w-60 origin-top scale-95 opacity-0 overflow-hidden rounded-xl border border-ink-600 bg-ink-900 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.9)] transition-all duration-150 ease-out group-hover/row:scale-100 group-hover/row:opacity-100"
-      >
-        <div className="p-3">
-          <div className="flex items-center justify-between">
-            <div className="text-[11px] font-extrabold text-white">
-              ${launch.ticker} <span className="font-bold text-ink-400">· 24h</span>
-            </div>
-            <span
-              className={cn(
-                "text-[12px] font-extrabold tabular-nums",
-                row.change24h >= 0 ? "text-green-400" : "text-rose-400"
-              )}
-            >
-              {row.change24h >= 0 ? "+" : ""}
-              {row.change24h.toFixed(1)}%
-            </span>
-          </div>
-          <div className="mt-2 h-14 w-full">
-            <Sparkline
-              series={sparkSeries(launch.mint, row.change24h)}
-              w={216}
-              h={56}
-              gid={`row-${launch.mint}`}
-              withFill
-            />
-          </div>
         </div>
       </div>
     </div>

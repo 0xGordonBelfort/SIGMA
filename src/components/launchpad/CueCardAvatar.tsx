@@ -190,7 +190,7 @@ export function CueHoverBubble({
   // Clean icon controls — no border/bubble, just a drop-shadow for legibility
   // on the artwork; p-1 gives an easy hit area without a visible chip.
   const ICON_BTN =
-    "absolute z-10 inline-flex items-center cursor-pointer p-1 transition-transform active:scale-90 [filter:drop-shadow(0_1px_3px_rgba(0,0,0,0.9))]";
+    "absolute z-20 inline-flex items-center cursor-pointer p-1.5 transition-transform active:scale-90 [filter:drop-shadow(0_1px_3px_rgba(0,0,0,0.9))]";
 
   return (
     <>
@@ -236,11 +236,13 @@ export function CueHoverBubble({
               #{rank}
             </span>
 
-            {/* Bottom-left — diamond count (clean: icon + green number). */}
+            {/* Bottom-left — diamond count. Swallows its own clicks so the
+                metric area never opens the expanded modal. */}
             <span
               ref={diamondChipRef}
-              aria-hidden
-              className="absolute bottom-1 left-1.5 z-10 inline-flex items-center gap-1 [filter:drop-shadow(0_1px_3px_rgba(0,0,0,0.95))]"
+              onClick={(e) => e.stopPropagation()}
+              onMouseDown={(e) => e.stopPropagation()}
+              className="absolute bottom-1 left-1.5 z-20 inline-flex items-center gap-1 [filter:drop-shadow(0_1px_3px_rgba(0,0,0,0.95))]"
             >
               <DiamondGlyph size={13} glow />
               <span
