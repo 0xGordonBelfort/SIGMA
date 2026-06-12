@@ -1234,14 +1234,14 @@ function DexAvatar({
       onMouseLeave={() => setHovered(false)}
       className={cn(
         "group/pfp relative shrink-0",
-        compact ? "h-[28px] w-[28px]" : "h-[46px] w-[46px]"
+        compact ? "h-[32px] w-[32px]" : "h-[46px] w-[46px]"
       )}
     >
       {/* Row avatar — lifts subtly on hover. */}
       <span
         className={cn(
           "flex h-full w-full items-center justify-center overflow-hidden bg-ink-900 leading-none ring-1 ring-inset ring-white/10 transition-transform duration-200 ease-out group-hover/pfp:scale-110",
-          compact ? "rounded-md text-[16px]" : "rounded-lg text-[26px]"
+          compact ? "rounded-md text-[18px]" : "rounded-lg text-[26px]"
         )}
       >
         {src ? (
@@ -1403,12 +1403,20 @@ function TokenOriginMarker({
   }
   return (
     <span className="inline-flex shrink-0 items-center gap-1">
-      <Globe
-        size={size}
-        strokeWidth={2.5}
-        className="shrink-0 text-blue-400"
+      {/* Blue multi-DEX globe in a bordered tile (matches the Sigma-E marker +
+          the tag chips — single ring, no double border). */}
+      <span
+        className="inline-flex shrink-0 items-center justify-center rounded-[5px] bg-blue-500/10 ring-1 ring-inset ring-blue-400/50"
+        style={{ width: size, height: size }}
         aria-label="External / aggregated token"
-      />
+        title="External / multi-DEX token"
+      >
+        <Globe
+          size={Math.round(size * 0.62)}
+          strokeWidth={2.5}
+          className="text-blue-400"
+        />
+      </span>
       {boosted && <BoostBadge ticker={ticker} size={size} boosts={boosts} />}
     </span>
   );
@@ -1591,7 +1599,7 @@ function DexRowItem({
               <TokenOriginMarker
                 isSigma={isSigma}
                 ticker={launch.ticker}
-                size={13}
+                size={18}
                 boosts={h.boosts}
               />
               {/* NAME — never truncated */}
@@ -1631,7 +1639,7 @@ function DexRowItem({
                 <TokenOriginMarker
                   isSigma={isSigma}
                   ticker={launch.ticker}
-                  size={16}
+                  size={18}
                   boosts={h.boosts}
                 />
               </div>
