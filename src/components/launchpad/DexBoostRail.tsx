@@ -152,14 +152,14 @@ export function DexBoostRail({
                   topLeft={
                     // Boost Score replaces the rank pill, on a dark backing so
                     // it stays legible over bright artwork.
-                    <span className="inline-flex items-center gap-1 rounded-md bg-black/70 px-1.5 py-0.5 [filter:drop-shadow(0_1px_4px_rgba(0,0,0,0.95))]">
+                    <span className="inline-flex items-baseline gap-1 rounded-md bg-black/70 px-1.5 py-1 leading-none [filter:drop-shadow(0_1px_4px_rgba(0,0,0,0.95))]">
                       <span
                         aria-hidden
-                        className="text-[10px] font-black leading-none text-amber-300"
+                        className="text-[12px] font-black leading-none text-amber-300"
                       >
                         Σ
                       </span>
-                      <span className="text-[11px] font-extrabold leading-none tabular-nums text-amber-300">
+                      <span className="text-[13px] font-extrabold leading-none tabular-nums text-amber-300">
                         {fmtCompact(boostScore)}
                       </span>
                     </span>
