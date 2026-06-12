@@ -46,7 +46,7 @@ export function CueCardAvatar({ entry }: { entry: TerminalEntry }) {
   const { launch } = entry;
   return (
     <span className="relative shrink-0">
-      <span className="h-8 w-8 inline-flex items-center justify-center overflow-hidden rounded-lg bg-ink-950 ring-1 ring-inset ring-white/10">
+      <span className="h-10 w-10 inline-flex items-center justify-center overflow-hidden rounded-lg bg-ink-950 ring-1 ring-inset ring-white/10">
         {launch.imageUrl ? (
           // eslint-disable-next-line @next/next/no-img-element
           <img
@@ -57,7 +57,7 @@ export function CueCardAvatar({ entry }: { entry: TerminalEntry }) {
           />
         ) : (
           <span
-            className="flex h-full w-full items-center justify-center text-[20px] leading-none"
+            className="flex h-full w-full items-center justify-center text-[24px] leading-none"
             aria-hidden
           >
             {launch.emoji}
