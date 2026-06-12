@@ -21,6 +21,7 @@
 // Heart taps flutter a heart + fly a diamond to the global counters.
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Activity,
   AlarmClock,
@@ -1330,10 +1331,115 @@ function DexAvatar({
   );
 }
 
-/** The gold "boosted" Sigma-E marker for a DEX row. Hovering it reveals a
- *  popover with the token's Boost Score, total SOL spent on boosts, and (while
- *  live) its 2× Diamonds-on-buys window. SINGLE ring — never wrapped in another
- *  bordered box, so the Sigma marker is never double-bordered. */
+/** A small hover popover for the DEX-row origin-marker icons. Rendered through a
+ *  PORTAL to document.body so the token cell's `overflow-hidden` (used for name
+ *  truncation) can't clip it; opens below the icon, flips up near the viewport
+ *  bottom, and stays open while the cursor travels onto it. */
+function IconHoverPopover({
+  children,
+  content,
+  width = 224,
+}: {
+  children: React.ReactNode;
+  content: React.ReactNode;
+  width?: number;
+}) {
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{
+    left: number;
+    top: number;
+    placed: boolean;
+  } | null>(null);
+  const wrapRef = useRef<HTMLSpanElement>(null);
+  const popRef = useRef<HTMLDivElement>(null);
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const cancelClose = () => {
+    if (closeTimer.current) {
+      clearTimeout(closeTimer.current);
+      closeTimer.current = null;
+    }
+  };
+  const openNow = () => {
+    cancelClose();
+    const r = wrapRef.current?.getBoundingClientRect();
+    if (!r) return;
+    setPos({ left: r.left, top: r.bottom + 8, placed: false });
+    setOpen(true);
+  };
+  const scheduleClose = () => {
+    if (closeTimer.current) clearTimeout(closeTimer.current);
+    closeTimer.current = setTimeout(() => setOpen(false), 90);
+  };
+
+  // Measure the popover (rendered hidden), then place it: below by default,
+  // flipped above when there's no room, clamped into the viewport.
+  useEffect(() => {
+    if (!open || !pos || pos.placed) return;
+    const wrap = wrapRef.current;
+    const pop = popRef.current;
+    if (!wrap || !pop) return;
+    const r = wrap.getBoundingClientRect();
+    const h = pop.offsetHeight;
+    const w = pop.offsetWidth;
+    const margin = 8;
+    let top = r.bottom + 8;
+    if (top + h > window.innerHeight - margin) top = r.top - 8 - h;
+    top = Math.min(
+      Math.max(margin, top),
+      Math.max(margin, window.innerHeight - margin - h)
+    );
+    const left = Math.max(
+      margin,
+      Math.min(r.left, window.innerWidth - margin - w)
+    );
+    setPos((p) => (p ? { ...p, left, top, placed: true } : p));
+  }, [open, pos]);
+
+  useEffect(
+    () => () => {
+      if (closeTimer.current) clearTimeout(closeTimer.current);
+    },
+    []
+  );
+
+  return (
+    <span
+      ref={wrapRef}
+      className="relative inline-flex shrink-0"
+      onMouseEnter={openNow}
+      onMouseLeave={scheduleClose}
+    >
+      {children}
+      {open &&
+        pos &&
+        createPortal(
+          <div
+            ref={popRef}
+            onMouseEnter={cancelClose}
+            onMouseLeave={scheduleClose}
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: "fixed",
+              left: pos.left,
+              top: pos.top,
+              width,
+              zIndex: 2147483647,
+              visibility: pos.placed ? "visible" : "hidden",
+            }}
+            className="rounded-xl border border-ink-700 bg-ink-800 p-2.5 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.85)] backdrop-blur-md"
+          >
+            {content}
+          </div>,
+          document.body
+        )}
+    </span>
+  );
+}
+
+/** Gold "boosted" Sigma-E marker for a DEX row + its hover popover (explains the
+ *  token is Dex Boosted and shows the boost level / SOL spent + live 2× window).
+ *  SINGLE ring — never wrapped in another bordered box. */
 function BoostBadge({
   ticker,
   size,
@@ -1347,13 +1453,16 @@ function BoostBadge({
   const sol = boosts.solSpentOf(ticker);
   const active = boosts.multiplierActive(ticker);
   return (
-    <span className="group/boost relative inline-flex shrink-0">
-      <SigmaBadge gold size={size} title="Boosted on Sigma" />
-      <DexPopover className="left-0 top-[calc(100%+8px)] w-52">
-        <div className="p-2.5">
+    <IconHoverPopover
+      width={208}
+      content={
+        <div>
           <div className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wide text-amber-300">
-            <SigmaBadge gold size={13} title="Dex Boost" />
-            Dex Boost
+            <SigmaBadge gold size={14} title="Dex Boost" />
+            Dex Boosted
+          </div>
+          <div className="mt-1.5 text-[11.5px] leading-snug text-ink-300">
+            Promoted up the Dex Boost leaderboard via paid boosts.
           </div>
           <div className="mt-2 flex items-center justify-between text-[12px]">
             <span className="text-ink-400">Boost Score</span>
@@ -1373,15 +1482,72 @@ function BoostBadge({
             </div>
           )}
         </div>
-      </DexPopover>
-    </span>
+      }
+    >
+      <SigmaBadge gold size={size} title="Dex Boosted" />
+    </IconHoverPopover>
+  );
+}
+
+/** Green Sigma-E marker for a Sigma-launched token + its hover popover. */
+function SigmaOriginBadge({ size }: { size: number }) {
+  return (
+    <IconHoverPopover
+      width={232}
+      content={
+        <div>
+          <div className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wide text-green-300">
+            <SigmaBadge size={14} title="Sigma Launchpad" />
+            Sigma Launchpad
+          </div>
+          <div className="mt-1.5 text-[11.5px] leading-snug text-ink-300">
+            Launched on Sigma Launchpad. Liquidity is locked and burned.
+          </div>
+        </div>
+      }
+    >
+      <SigmaBadge size={size} title="Launched on Sigma" />
+    </IconHoverPopover>
+  );
+}
+
+/** Blue multi-DEX globe marker (bordered blue tile) + its hover popover. */
+function GlobeBadge({ size }: { size: number }) {
+  return (
+    <IconHoverPopover
+      width={224}
+      content={
+        <div>
+          <div className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wide text-blue-300">
+            <Globe size={13} strokeWidth={2.5} />
+            Multi-DEX Aggregator
+          </div>
+          <div className="mt-1.5 text-[11.5px] leading-snug text-ink-300">
+            Not launched on Sigma — aggregated from across other DEXs.
+          </div>
+        </div>
+      }
+    >
+      <span
+        className="inline-flex shrink-0 items-center justify-center rounded-[5px] bg-blue-500/10 ring-1 ring-inset ring-blue-400/50"
+        style={{ width: size, height: size }}
+        aria-label="External / aggregated token"
+      >
+        <Globe
+          size={Math.round(size * 0.62)}
+          strokeWidth={2.5}
+          className="text-blue-400"
+        />
+      </span>
+    </IconHoverPopover>
   );
 }
 
 /** The token's origin marker in a DEX row: a Sigma-launched token shows the Σ
- *  badge (GOLD when boosted); an external / multi-DEX token shows the blue
- *  globe, with a gold Σ marker APPENDED beside it when boosted — so the gold
- *  Sigma-E always means "currently boosted", whatever the launch origin. */
+ *  badge (GOLD when boosted, green otherwise); an external / multi-DEX token
+ *  shows the bordered blue globe, with a gold Σ marker APPENDED when boosted —
+ *  so the gold Sigma-E always means "currently boosted", whatever the origin.
+ *  Each marker carries its own hover popover. */
 function TokenOriginMarker({
   isSigma,
   ticker,
@@ -1398,25 +1564,12 @@ function TokenOriginMarker({
     return boosted ? (
       <BoostBadge ticker={ticker} size={size} boosts={boosts} />
     ) : (
-      <SigmaBadge size={size} />
+      <SigmaOriginBadge size={size} />
     );
   }
   return (
     <span className="inline-flex shrink-0 items-center gap-1">
-      {/* Blue multi-DEX globe in a bordered tile (matches the Sigma-E marker +
-          the tag chips — single ring, no double border). */}
-      <span
-        className="inline-flex shrink-0 items-center justify-center rounded-[5px] bg-blue-500/10 ring-1 ring-inset ring-blue-400/50"
-        style={{ width: size, height: size }}
-        aria-label="External / aggregated token"
-        title="External / multi-DEX token"
-      >
-        <Globe
-          size={Math.round(size * 0.62)}
-          strokeWidth={2.5}
-          className="text-blue-400"
-        />
-      </span>
+      <GlobeBadge size={size} />
       {boosted && <BoostBadge ticker={ticker} size={size} boosts={boosts} />}
     </span>
   );

@@ -117,11 +117,8 @@ export function DexBoostRail({
                   <span className="block truncate text-[13px] font-extrabold text-white leading-tight">
                     ${launch.ticker}
                   </span>
-                  <span className="flex items-center gap-1 text-[11px] text-ink-400 leading-tight">
-                    <span
-                      aria-hidden
-                      className="shrink-0 text-[11px] font-black leading-none text-amber-400"
-                    >
+                  <span className="mt-0.5 flex items-center gap-1 text-[11px] font-bold leading-none text-amber-300">
+                    <span aria-hidden className="shrink-0 font-black leading-none">
                       Σ
                     </span>
                     <span className="truncate tabular-nums">
