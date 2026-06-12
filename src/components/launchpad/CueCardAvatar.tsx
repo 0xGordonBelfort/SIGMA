@@ -226,6 +226,18 @@ export function CueHoverBubble({
               </span>
             )}
 
+            {/* Subtle corner vignette so the action icons (star / heart /
+                diamond) stay legible on bright or white profile pictures —
+                sits ABOVE the image but BEHIND the icons. */}
+            <span
+              aria-hidden
+              className="pointer-events-none absolute inset-0"
+              style={{
+                background:
+                  "radial-gradient(ellipse 82% 82% at 50% 50%, transparent 50%, rgba(0,0,0,0.5) 100%)",
+              }}
+            />
+
             {/* Top-left — rank pill (unchanged). */}
             <span
               className={cn(
@@ -297,7 +309,9 @@ export function CueHoverBubble({
               onKeyDown={onHeartKey}
               className={cn(
                 ICON_BTN,
-                "bottom-1 right-1.5 gap-1",
+                // pb-0 drops the heart's content to the diamond-count eyeline
+                // (the shared p-1.5 hit-area padding otherwise lifts it ~6px).
+                "bottom-1 right-1.5 gap-1 pb-0",
                 hearted ? "text-rose-400" : "text-rose-300 hover:text-rose-200"
               )}
             >

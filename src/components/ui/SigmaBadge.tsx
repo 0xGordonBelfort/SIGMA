@@ -35,8 +35,9 @@ export function SigmaBadge({
         fontSize: Math.round(size * 0.64),
         lineHeight: `${size}px`,
       }}
+      // aria-label only — NO native `title` attribute, which would surface a
+      // browser tooltip (~1.5s delay) on top of any custom hover popover.
       aria-label={title}
-      title={title}
     >
       Σ
     </span>
