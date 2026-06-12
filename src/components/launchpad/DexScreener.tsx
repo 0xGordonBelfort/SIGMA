@@ -1541,11 +1541,9 @@ function DexRowItem({
       tabIndex={0}
       onClick={() => h.onOpen(terminalEntryFromLaunch(launch, row.bucket))}
       className={cn(
-        "group/row relative cursor-pointer rounded-xl border px-3 transition-all duration-200 ease-out hover:z-30 hover:-translate-y-0.5",
-        boosted
-          ? // Dex Boost — subtle golden glowing border (persists on hover).
-            "border-yellow-400/50 bg-ink-800 shadow-[0_0_0_1px_rgba(250,204,21,0.4),0_0_18px_-5px_rgba(250,204,21,0.5)] hover:border-yellow-300/70 hover:bg-ink-700/70 hover:shadow-[0_16px_34px_-16px_rgba(0,0,0,0.85),0_0_0_1px_rgba(250,204,21,0.65),0_0_24px_-4px_rgba(250,204,21,0.6)]"
-          : "border-white/[0.06] bg-ink-800 hover:border-white/15 hover:bg-ink-700/70 hover:shadow-[0_16px_34px_-16px_rgba(0,0,0,0.8),0_0_0_1px_rgba(74,222,128,0.12)]",
+        // Boosted rows are NOT outlined — the boost is signalled by the gold
+        // Sigma-E marker + the gold, gently-pulsing token name, not a border.
+        "group/row relative cursor-pointer rounded-xl border border-white/[0.06] bg-ink-800 px-3 transition-all duration-200 ease-out hover:z-30 hover:-translate-y-0.5 hover:border-white/15 hover:bg-ink-700/70 hover:shadow-[0_16px_34px_-16px_rgba(0,0,0,0.8),0_0_0_1px_rgba(74,222,128,0.12)]",
         h.compact ? "py-1" : "py-1.5"
       )}
     >
