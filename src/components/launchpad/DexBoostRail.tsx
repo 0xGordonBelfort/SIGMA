@@ -13,7 +13,7 @@
 // tokens rail so the two strips read as a distinct pair.
 
 import { useMemo } from "react";
-import { TrendingUp } from "lucide-react";
+import { TrendingUp, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { SigmaBadge } from "@/components/ui/SigmaBadge";
 import { CueCardAvatar, CueHoverBubble } from "./CueCardAvatar";
@@ -149,19 +149,23 @@ export function DexBoostRail({
                   rank={rank}
                   badgeClass="bg-amber-400"
                   subline={`#${rank} · Dex Boost`}
+                  topLeft={
+                    // Boost Score replaces the rank pill, on a dark backing so
+                    // it stays legible over bright artwork.
+                    <span className="inline-flex items-center gap-1 rounded-md bg-black/70 px-1.5 py-0.5 [filter:drop-shadow(0_1px_4px_rgba(0,0,0,0.95))]">
+                      <span
+                        aria-hidden
+                        className="text-[10px] font-black leading-none text-amber-300"
+                      >
+                        Σ
+                      </span>
+                      <span className="text-[11px] font-extrabold leading-none tabular-nums text-amber-300">
+                        {fmtCompact(boostScore)}
+                      </span>
+                    </span>
+                  }
                   stats={
                     <>
-                      <Stat
-                        label="Boosts"
-                        value={fmtCompact(boostScore)}
-                        tone="amber"
-                        icon={
-                          <span aria-hidden className="font-black leading-none">
-                            Σ
-                          </span>
-                        }
-                      />
-                      <Stat label="Holders" value={fmtCompact(launch.holders)} />
                       <Stat
                         label="Market cap"
                         value={`$${fmtCompact(launch.marketCapUsd)}`}
@@ -171,6 +175,15 @@ export function DexBoostRail({
                         value={`${up ? "+" : ""}${launch.change24h.toFixed(1)}%`}
                         tone={up ? "green" : "rose"}
                         icon={<TrendingUp size={9} />}
+                      />
+                      <Stat
+                        label="Volume 24h"
+                        value={`$${fmtCompact(launch.volumeUsd24h)}`}
+                      />
+                      <Stat
+                        label="Holders"
+                        value={fmtCompact(launch.holders)}
+                        icon={<Users size={9} />}
                       />
                     </>
                   }
