@@ -2,15 +2,33 @@ import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { getBadgesForUser } from "@/lib/badges";
-import { shapePosts } from "@/lib/posts";
+import { shapePosts, type ShapedPost } from "@/lib/posts";
 import { computePointsForUser } from "@/lib/points";
 import { ProfileHeader } from "./ProfileHeader";
 import { ProfileTabs, type ProfileTab } from "./ProfileTabs";
-import { PostCard } from "@/components/post/PostCard";
-// DEV-ONLY: shared placeholder data for ENDED + recorded spaces.
+import {
+  PostCard,
+  type LinkedStream,
+  type PostCardData,
+} from "@/components/post/PostCard";
+import { DEMO_MODE } from "@/lib/demoMode";
+// DEMO_MODE-ONLY: shared placeholder data for ENDED + recorded spaces.
 // See src/lib/fake-ended-spaces.ts — remove the import + the
 // `mockEndedPosts` block in the render before shipping.
 import { buildFakeEndedPosts } from "@/lib/fake-ended-spaces";
+
+// ShapedPost types stream.status as plain string (Prisma serialization);
+// PostCard's LinkedStream needs the literal union. Narrow at the boundary
+// — recursing into quotedPost, which carries the same shape.
+function toPostCardData(p: ShapedPost): PostCardData {
+  return {
+    ...p,
+    stream: p.stream
+      ? { ...p.stream, status: p.stream.status as LinkedStream["status"] }
+      : null,
+    quotedPost: p.quotedPost ? toPostCardData(p.quotedPost) : null,
+  };
+}
 
 export const dynamic = "force-dynamic";
 
@@ -21,6 +39,8 @@ const VALID_TABS: ProfileTab[] = [
   "videos",
   "photos",
 ];
+
+const POSTS_PAGE_SIZE = 30;
 
 export default async function ProfilePage({
   params,
@@ -49,8 +69,9 @@ export default async function ProfilePage({
   const isOwner = me?.id === user.id;
 
   // Build the tab-specific Prisma where clause. The "posts" tab pins the
-  // author's pinned post to the top — fetched separately below — and excludes
-  // it from the chronological list to avoid duplication.
+  // author's pinned post to the top — fetched in the Promise.all below and
+  // dropped from the chronological list in JS to avoid duplication (the
+  // list query over-fetches by one row to keep the page size identical).
   let where: any = { authorId: user.id };
   let orderBy: any = { createdAt: "desc" };
   switch (tab) {
@@ -87,45 +108,10 @@ export default async function ProfilePage({
       break;
   }
 
-  // Pinned post lookup — only relevant for the Posts tab.
-  const pinnedRow =
-    tab === "posts"
-      ? await prisma.post.findFirst({
-          where: {
-            authorId: user.id,
-            parentPostId: null,
-            pinnedAt: { not: null },
-          },
-          orderBy: { pinnedAt: "desc" },
-          include: {
-            author: {
-              select: {
-                id: true,
-                username: true,
-                displayName: true,
-                avatarUrl: true,
-              },
-            },
-            media: { orderBy: { position: "asc" } },
-            bookmarks: me ? { where: { userId: me.id }, take: 1 } : false,
-            likes: me ? { where: { userId: me.id }, take: 1 } : false,
-            reposts: me ? { where: { userId: me.id }, take: 1 } : false,
-            _count: {
-              select: {
-                likes: true,
-                bookmarks: true,
-                reposts: true,
-                replies: true,
-              },
-            },
-          },
-        })
-      : null;
-  if (pinnedRow && tab === "posts") {
-    where = { ...where, NOT: { id: pinnedRow.id } };
-  }
-
-  // Run the parallel queries we need for the page
+  // Run the parallel queries we need for the page — every lookup that
+  // only depends on `user`/`me`/`tab` (pinned post, mutual count,
+  // points, post count) rides the same Promise.all instead of awaiting
+  // sequentially.
   const [
     followersCount,
     followingCount,
@@ -133,6 +119,10 @@ export default async function ProfilePage({
     postsRows,
     ownerBadges,
     mutualFollowers,
+    pinnedRow,
+    mutualCount,
+    points,
+    postCount,
   ] = await Promise.all([
     prisma.follow.count({ where: { followingId: user.id } }),
     prisma.follow.count({ where: { followerId: user.id } }),
@@ -146,7 +136,9 @@ export default async function ProfilePage({
     prisma.post.findMany({
       where,
       orderBy,
-      take: 30,
+      // +1 row of headroom so the pinned post (rendered separately on
+      // the Posts tab) can be dropped in JS without shrinking the page.
+      take: POSTS_PAGE_SIZE + 1,
       include: {
         author: {
           select: { id: true, username: true, displayName: true, avatarUrl: true },
@@ -184,28 +176,70 @@ export default async function ProfilePage({
           take: 10,
         })
       : Promise.resolve([]),
-  ]);
-
-  const posts = await shapePosts(postsRows, me);
-
-  // Mutual followers count (separate to avoid re-fetching)
-  const mutualCount =
+    // Pinned post lookup — only relevant for the Posts tab.
+    tab === "posts"
+      ? prisma.post.findFirst({
+          where: {
+            authorId: user.id,
+            parentPostId: null,
+            pinnedAt: { not: null },
+          },
+          orderBy: { pinnedAt: "desc" },
+          include: {
+            author: {
+              select: {
+                id: true,
+                username: true,
+                displayName: true,
+                avatarUrl: true,
+              },
+            },
+            media: { orderBy: { position: "asc" } },
+            bookmarks: me ? { where: { userId: me.id }, take: 1 } : false,
+            likes: me ? { where: { userId: me.id }, take: 1 } : false,
+            reposts: me ? { where: { userId: me.id }, take: 1 } : false,
+            _count: {
+              select: {
+                likes: true,
+                bookmarks: true,
+                reposts: true,
+                replies: true,
+              },
+            },
+          },
+        })
+      : Promise.resolve(null),
+    // Mutual followers count (separate to avoid re-fetching)
     me && !isOwner
-      ? await prisma.user.count({
+      ? prisma.user.count({
           where: {
             following: { some: { followingId: user.id } },
             followers: { some: { followerId: me.id } },
           },
         })
-      : 0;
+      : Promise.resolve(0),
+    // Engagement points — driving the small glowing green badge over Referrals.
+    computePointsForUser(user.id),
+    // Counts shown in the metric row reflect total non-reply posts.
+    prisma.post.count({
+      where: { authorId: user.id, parentPostId: null },
+    }),
+  ]);
 
-  // Engagement points — driving the small glowing green badge over Referrals.
-  const points = await computePointsForUser(user.id);
+  // Drop the pinned post from the chronological list (it renders
+  // separately at the top) and trim back down to the page size.
+  const chronologicalRows = (
+    pinnedRow ? postsRows.filter((p) => p.id !== pinnedRow.id) : postsRows
+  ).slice(0, POSTS_PAGE_SIZE);
 
-  // Shape the pinned post (if any) the same way the rest of the timeline is.
-  const shapedPinned = pinnedRow
-    ? (await shapePosts([pinnedRow], me))[0]
-    : null;
+  // One shapePosts pass covers the pinned post + the timeline, so the
+  // batched stream/badge/reaction lookups inside run once, not twice.
+  const shapedAll = await shapePosts(
+    pinnedRow ? [pinnedRow, ...chronologicalRows] : chronologicalRows,
+    me
+  );
+  const shapedPinned = pinnedRow ? shapedAll[0] ?? null : null;
+  const posts = pinnedRow ? shapedAll.slice(1) : shapedAll;
 
   return (
     <div className="-mx-4">
@@ -225,10 +259,7 @@ export default async function ProfilePage({
           createdAt: user.createdAt.toISOString(),
           referralCount: user.referrals.length,
           streamCount: user.ownedStreams.length,
-          // Counts shown in the metric row reflect total non-reply posts
-          postCount: await prisma.post.count({
-            where: { authorId: user.id, parentPostId: null },
-          }),
+          postCount,
           badges: ownerBadges,
           followersCount,
           followingCount,
@@ -256,19 +287,19 @@ export default async function ProfilePage({
         {tab === "posts" && shapedPinned && (
           <PostCard
             key={`pinned-${shapedPinned.id}`}
-            post={shapedPinned}
+            post={toPostCardData(shapedPinned)}
             viewerUserId={me?.id}
             pinnedHeader
           />
         )}
         {(() => {
-          // DEV-ONLY: prepend mock ENDED + recorded space posts on
-          // the profile's main "posts" tab so design review can
+          // DEMO_MODE-ONLY: prepend mock ENDED + recorded space posts
+          // on the profile's main "posts" tab so design review can
           // exercise the green "Clip" button on ended cards.
           // Removed in production once real recordings populate
           // the DB. See src/lib/fake-ended-spaces.ts.
           const mockEndedPosts =
-            tab === "posts"
+            tab === "posts" && DEMO_MODE
               ? buildFakeEndedPosts({
                   id: user.id,
                   username: user.username,
@@ -276,7 +307,7 @@ export default async function ProfilePage({
                   avatarUrl: user.avatarUrl,
                 })
               : [];
-          const renderable = [...mockEndedPosts, ...posts];
+          const renderable = [...mockEndedPosts, ...posts.map(toPostCardData)];
           if (renderable.length === 0 && !shapedPinned) {
             return (
               <div className="px-6 py-16 text-center text-ink-400">

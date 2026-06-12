@@ -420,6 +420,8 @@ export function LivePredictionCard({
               src={market.imageUrl}
               alt=""
               aria-hidden
+              loading="lazy"
+              decoding="async"
               className="absolute inset-0 h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
               draggable={false}
             />
@@ -671,6 +673,8 @@ export function LivePredictionCard({
           src={market.imageUrl}
           alt=""
           aria-hidden
+          loading="lazy"
+          decoding="async"
           // Reduced opacity (~45%) so the image reads as a subtle
           // backdrop rather than a hero — keeps the question,
           // chart, outcomes, and density block fully legible
@@ -1664,6 +1668,8 @@ function MiniAvatar({
         src={avatarUrl}
         alt=""
         aria-hidden
+        loading="lazy"
+        decoding="async"
         className="h-[21px] w-[21px] shrink-0 rounded-md object-cover bg-ink-900 ring-1 ring-blue-400/70"
       />
     );

@@ -19,7 +19,7 @@
 // can render an actionable message ("S3 upload failed", "RPC
 // rejected the tx", etc.).
 
-import { Keypair, PublicKey } from "@solana/web3.js";
+import { Keypair } from "@solana/web3.js";
 import type { UseSigmaApi } from "./useSigma";
 import { TxError } from "./useSigma";
 
@@ -196,13 +196,20 @@ export async function runFairLaunchPipeline(
   });
 
   // ── Step 4: sign + send on-chain create ───────────────────
+  // The FULL mint Keypair goes through (not just the pubkey): the
+  // program's create_launch initializes the mint account, so the mint
+  // must PARTIAL-SIGN the transaction (same as the e2e script's
+  // `.signers([mintKp])`). useSigma maps the kind to the on-chain
+  // LaunchMode byte (FAIR_LAUNCH → FairLaunch, PUMP_MAX →
+  // PresaleFixed) with a zeroed whitelist_root — wiring a real merkle
+  // root for PresaleWhitelist launches is a follow-up.
   onStep?.("signing-tx");
   let result;
   try {
     if (input.kind === "FAIR_LAUNCH") {
-      result = await sigma.createFairLaunch(mintPubkey, input.firstBuySol);
+      result = await sigma.createFairLaunch(mintKeypair, input.firstBuySol);
     } else {
-      result = await sigma.createPumpMax(mintPubkey);
+      result = await sigma.createPumpMax(mintKeypair);
     }
   } catch (e) {
     if (e instanceof TxError) {

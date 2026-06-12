@@ -6,7 +6,8 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
-// DEV-ONLY: shared placeholder data — see src/lib/fake-live-spaces.ts.
+import { DEMO_MODE } from "@/lib/demoMode";
+// DEMO_MODE-ONLY: shared placeholder data — see src/lib/fake-live-spaces.ts.
 import { FAKE_LIVE_SPACES } from "@/lib/fake-live-spaces";
 
 export async function GET() {
@@ -52,9 +53,9 @@ export async function GET() {
     }
   }
 
-  // DEV-ONLY: prepend shared placeholder spaces so the /feed Live tab
-  // matches /streams. Remove with the fake-live-spaces module.
-  const fakeStreams = FAKE_LIVE_SPACES.map((f) => ({
+  // DEMO_MODE-ONLY: prepend shared placeholder spaces so the /feed Live
+  // tab matches /streams. Remove with the fake-live-spaces module.
+  const fakeStreams = (DEMO_MODE ? FAKE_LIVE_SPACES : []).map((f) => ({
     id: f.id,
     title: f.title,
     mode: f.mode,

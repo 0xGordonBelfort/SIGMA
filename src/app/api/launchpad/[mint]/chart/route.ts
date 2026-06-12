@@ -21,6 +21,11 @@ import { prisma } from "@/lib/prisma";
 export const dynamic = "force-dynamic";
 
 const MAX_POINTS = 200;
+// Hard row cap on the per-mint trade scan. An active mint over a 7d
+// window can hold 100K+ rows; we keep the NEWEST rows (most relevant
+// to the chart's right edge) and forward-fill handles the rest. The
+// real fix is SQL-side bucketing (time_bucket / width_bucket).
+const MAX_TRADE_ROWS = 20_000;
 const VALID_RANGES: Record<string, number> = {
   "1m": 60_000,
   "5m": 5 * 60_000,
@@ -59,10 +64,11 @@ export async function GET(
   );
 
   // Single index hit: `[mint, createdAt]` (declared on TokenTrade).
-  // We fetch the full range then bucket in JS — fine for a 7d
-  // window unless one mint has >100K trades, at which point we'd
-  // push the bucketing into a Postgres GROUP BY with time_bucket
-  // (TimescaleDB) or a width_bucket fallback.
+  // We fetch the range capped at MAX_TRADE_ROWS — newest-first so a
+  // truncated window keeps the chart's right edge — then re-sort
+  // ascending for the bucketing pass below. Long-term we'd push the
+  // bucketing into a Postgres GROUP BY with time_bucket (TimescaleDB)
+  // or a width_bucket fallback.
   const windowStart = new Date(Date.now() - VALID_RANGES[range]!);
   const trades = await prisma.tokenTrade.findMany({
     where: {
@@ -76,8 +82,15 @@ export async function GET(
       solLamports: true,
       tokensRaw: true,
     },
-    orderBy: { createdAt: "asc" },
+    orderBy: { createdAt: "desc" },
+    take: MAX_TRADE_ROWS,
   });
+  if (trades.length === MAX_TRADE_ROWS) {
+    console.warn(
+      `[/api/launchpad/${mint}/chart] trade scan truncated at ${MAX_TRADE_ROWS} rows (range=${range}) — oldest trades in window dropped`
+    );
+  }
+  trades.reverse();
 
   // No trades → empty series. The UI's procedural sparkline takes
   // over in this branch (cheaper than serving zeros).

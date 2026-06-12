@@ -17,16 +17,15 @@
 //   • Sigma brand mark (Σ + SIGMA) bottom-right, full opacity
 
 import { useEffect, useState } from "react";
-import { PublicKey } from "@solana/web3.js";
+import { LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
 import { ChevronsUpDown, Settings, Wallet } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { NoWalletError, TxError, useSigma } from "@/lib/solana/useSigma";
+import { applySlippage } from "@/lib/solana/marketDecode";
+import { getActivePreset } from "@/lib/launchpad/tradePresets";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { TokenGraphic } from "./TokenGraphic";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
-
-// Mock conversion rate — display-only. 1 SOL ≈ $150 USD,
-// 1 USDC ≈ $1. Real swaps would pull a live oracle quote.
-const SOL_USD_RATE = 150;
 
 type SwapCurrency = "USD" | "USDC" | "SOL";
 const CURRENCY_CYCLE: Record<SwapCurrency, SwapCurrency> = {
@@ -60,6 +59,9 @@ export function SimpleSwapPanel({
   highlight?: boolean;
 }) {
   const sigma = useSigma();
+  // Live SOL/USD from the shared oracle hook — null until first load.
+  // USD/USDC-denominated submits fail closed (inline error) while null.
+  const { price: solUsd } = useSolUsd();
   const isPresale = launch.kind === "max" && launch.phase === "presale";
   const [side, setSide] = useState<"buy" | "sell">("buy");
   // Currency defaults to USD per the reference design — the
@@ -82,10 +84,12 @@ export function SimpleSwapPanel({
   }, [launch.mint]);
 
   // Convert the current-currency value to SOL for the on-chain
-  // buy call. USD/USDC both divide by the SOL→USD rate.
-  function toSol(value: number): number {
+  // calls. USD/USDC both divide by the live SOL→USD rate; null when
+  // the oracle hasn't loaded (callers surface an inline error).
+  function toSol(value: number): number | null {
     if (currency === "SOL") return value;
-    return value / SOL_USD_RATE;
+    if (solUsd === null || solUsd <= 0) return null;
+    return value / solUsd;
   }
 
   // Slider max + preset chips swap by currency. Presale caps
@@ -153,7 +157,50 @@ export function SimpleSwapPanel({
         }
       }
 
-      const result = await sigma.buy(mintPubkey, toSol(numeric));
+      // Both sides need the typed currency amount as SOL. Fails closed
+      // when USD/USDC is selected and the oracle hasn't loaded.
+      const solValue = toSol(numeric);
+      if (solValue === null) {
+        setError(
+          "SOL/USD price unavailable — try again in a moment or switch the input to SOL."
+        );
+        return;
+      }
+      const slippagePct = getActivePreset().slippagePct;
+
+      let result;
+      if (side === "buy") {
+        // Slippage guard from the active trade preset — quoted at
+        // current reserves, passed on-chain as min_tokens_out. A
+        // presale contribution has no tokens-out leg, so no quote.
+        let minTokensOut = 0n;
+        if (!isPresale) {
+          const quote = await sigma.quoteBuy(mintPubkey, solValue);
+          minTokensOut = applySlippage(quote, slippagePct);
+        }
+        result = await sigma.buy(mintPubkey, solValue, { minTokensOut });
+      } else {
+        // The typed amount is CURRENCY-denominated (USD/USDC/SOL), not
+        // tokens. Convert value → raw token amount at the live curve
+        // spot price (virtual reserves ratio): tokens = lamports × vt/vs.
+        const market = await sigma.fetchMarket(mintPubkey);
+        if (!market || market.virtualSol <= 0n) {
+          setError("No live on-chain market for this token yet.");
+          return;
+        }
+        const lamportsTarget = BigInt(
+          Math.round(solValue * LAMPORTS_PER_SOL)
+        );
+        const tokensRaw =
+          (lamportsTarget * market.virtualToken) / market.virtualSol;
+        if (tokensRaw <= 0n) {
+          setError("Amount too small to sell.");
+          return;
+        }
+        const quote = await sigma.quoteSell(mintPubkey, tokensRaw);
+        const minSolOut = applySlippage(quote, slippagePct);
+        result = await sigma.sell(mintPubkey, tokensRaw, { minSolOut });
+      }
       setSuccess(result.signature);
       setAmount("");
     } catch (e) {

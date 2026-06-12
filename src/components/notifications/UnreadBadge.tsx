@@ -3,16 +3,17 @@
 // Polls the unread-count endpoint and renders a small badge over a bell icon.
 // Used by both the desktop sidebar item and the mobile bottom nav.
 import { useEffect, useState } from "react";
+import { DEMO_MODE } from "@/lib/demoMode";
 
-// Design-review fallback count — surfaces a realistic-looking unread
-// pill on the bell icon when the real API returns 0. Bumped to 12
-// so we can see the two-digit pill width without being a "99+"
-// stress case. Production always wins: the moment the real API
-// returns ≥1 unread, the badge reflects that.
-const MOCK_UNREAD_FALLBACK = 12;
+// Demo mode keeps the historical "12" placeholder so the left-nav badge
+// looks exactly as it always has during demos; with demo mode off the
+// badge reflects only the real unread count (a true zero hides it).
+const DEMO_UNREAD_FALLBACK = 12;
 
 export function useUnreadNotifications(): number {
-  const [count, setCount] = useState<number>(MOCK_UNREAD_FALLBACK);
+  const [count, setCount] = useState<number>(
+    DEMO_MODE ? DEMO_UNREAD_FALLBACK : 0
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -24,10 +25,9 @@ export function useUnreadNotifications(): number {
         if (!res.ok) return;
         const data = await res.json();
         if (!cancelled && typeof data.count === "number") {
-          // Real API wins when it reports ≥1; otherwise keep the
-          // design-review fallback so the badge looks alive while
-          // the database is empty.
-          setCount(data.count > 0 ? data.count : MOCK_UNREAD_FALLBACK);
+          setCount(
+            data.count === 0 && DEMO_MODE ? DEMO_UNREAD_FALLBACK : data.count
+          );
         }
       } catch {
         /* swallow — next tick will retry */

@@ -25,8 +25,11 @@
 //   └─────────────────────────────────────────────┴──────────────┘
 //
 // Every region is populated from the real `TerminalEntry` passed in (so
-// when we flip mock→live the numbers already flow). Trade controls are
-// NON-EXECUTING stubs: the Buy/Sell panel is display-only and never
+// when we flip mock→live the numbers already flow). The Buy/Sell ticket
+// EXECUTES real on-chain swaps — with the active preset's slippage passed
+// through as the on-chain min-out guard — for real DB-backed launches once
+// NEXT_PUBLIC_SIGMA_PROGRAM_ID is configured. For mock entries or an
+// unconfigured env it keeps the historical display-only behavior and never
 // builds or sends a transaction.
 
 import {
@@ -71,8 +74,12 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import { LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
 import { cn } from "@/lib/utils";
-import { terminalLinks } from "@/lib/terminal/source";
+import { useSigma } from "@/lib/solana/useSigma";
+import { applySlippage } from "@/lib/solana/marketDecode";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import { isLiveTerminal, terminalLinks } from "@/lib/terminal/source";
 import { BondingCurveBar, DiamondGlyph as BondDiamondGlyph } from "./BondingCurveBar";
 import { LaunchCandleChart } from "./LaunchCandleChart";
 import { LaunchDetailModal } from "./LaunchDetailModal";
@@ -1597,7 +1604,10 @@ function HoldersTable({ entry }: { entry: TerminalEntry }) {
  *  the figures are always consistent with the tier the token is actually in. */
 function FeesPanel({ entry }: { entry: TerminalEntry }) {
   const { launch } = entry;
-  const SOL_USD = 152;
+  // Live SOL/USD from the shared oracle hook; the old hardcoded 152 stays
+  // as the fallback until the first oracle read lands.
+  const { price: liveSolUsd } = useSolUsd();
+  const SOL_USD = liveSolUsd ?? 152;
 
   // Resolve the correct tier from status + market cap, then its canonical
   // split. hasReferrer:false folds the referral share into the House (the
@@ -1981,6 +1991,73 @@ function TradeRail({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active]);
 
+  // Real swap path. The ticket only executes for a REAL DB-backed launch
+  // (live data source + a mint that parses as a pubkey) when the program
+  // env is configured — mock entries / unconfigured envs keep the
+  // historical non-executing ticket (the CTA click is a no-op).
+  const sigma = useSigma();
+  const mintPubkey = useMemo(() => {
+    if (!isLiveTerminal) return null;
+    try {
+      return new PublicKey(launch.mint);
+    } catch {
+      return null;
+    }
+  }, [launch.mint]);
+  const executable = sigma.configured && mintPubkey !== null;
+  const [submitting, setSubmitting] = useState(false);
+
+  async function handleTrade() {
+    if (!executable || !mintPubkey || submitting) return;
+    // The ticket's amount input is SOL-denominated on BOTH sides (the
+    // "SOL" suffix + the quick-amount buttons are SOL figures).
+    const sol = Number(amount);
+    if (!Number.isFinite(sol) || sol <= 0) return;
+    if (!sigma.ready) {
+      try {
+        await sigma.connect();
+      } catch (e) {
+        console.error("[TokenTradingView] wallet connect failed:", e);
+      }
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const slippagePct = activePreset.slippagePct;
+      if (side === "buy") {
+        // Quote at current reserves, scale by the active preset's
+        // slippage, and pass it on-chain as min_tokens_out.
+        const quote = await sigma.quoteBuy(mintPubkey, sol);
+        await sigma.buy(mintPubkey, sol, {
+          minTokensOut: applySlippage(quote, slippagePct),
+        });
+      } else {
+        // Convert the SOL-denominated input into raw tokens at the live
+        // curve spot price (virtual reserve ratio), then guard with
+        // min_sol_out from the quote.
+        const market = await sigma.fetchMarket(mintPubkey);
+        if (!market || market.virtualSol <= 0n) {
+          console.error(
+            "[TokenTradingView] no live on-chain market for",
+            launch.mint
+          );
+          return;
+        }
+        const lamports = BigInt(Math.round(sol * LAMPORTS_PER_SOL));
+        const tokensIn = (lamports * market.virtualToken) / market.virtualSol;
+        if (tokensIn <= 0n) return;
+        const quote = await sigma.quoteSell(mintPubkey, tokensIn);
+        await sigma.sell(mintPubkey, tokensIn, {
+          minSolOut: applySlippage(quote, slippagePct),
+        });
+      }
+    } catch (e) {
+      console.error(`[TokenTradingView] ${side} failed:`, e);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   return (
     <div className="flex w-[280px] shrink-0 flex-col overflow-y-auto bg-ink-900 @[1000px]:w-[300px] @[1300px]:w-[320px]">
       {/* Trade profiles + tools */}
@@ -2197,9 +2274,14 @@ function TradeRail({
           )}
         </div>
 
-        {/* Big CTA — always active (Privy keeps a wallet connected). */}
+        {/* Big CTA — executes the real on-chain swap for DB-backed launches
+            once the program is configured; mock entries keep the no-op
+            ticket. Disabled (attribute only — the button has no distinct
+            disabled styling) while a send is in flight. */}
         <button
           type="button"
+          onClick={handleTrade}
+          disabled={submitting}
           title={`${side === "buy" ? "Buy" : "Sell"} ${launch.ticker}${
             activePreset.sniper ? " · Sniper execution" : ""
           }`}

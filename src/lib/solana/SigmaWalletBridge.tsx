@@ -6,39 +6,19 @@
 // to call hooks (which is illegal inside an async callback).
 //
 // Mount once at the app root (inside <PrivyAppProvider>); zero DOM
-// output. When Privy isn't installed, the SDK lazy-load fails
-// silently and the bridge stays dormant — the useSigma actions then
-// throw NoWalletError, which the UI surfaces as "connect wallet".
+// output. The wallets come from the snapshot context that the lazily
+// loaded PrivySdkHost publishes — no Privy SDK import here. When
+// Privy isn't configured, the snapshot stays empty and the bridge
+// stays dormant — the useSigma actions then throw NoWalletError,
+// which the UI surfaces as "connect wallet".
 
 import { useEffect } from "react";
-import type { Transaction } from "@solana/web3.js";
-import { usePrivyMounted } from "@/lib/privy/PrivyAppProvider";
+import { usePrivyMounted, usePrivySnapshot } from "@/lib/privy/PrivyAppProvider";
 import { publishWindowSigner } from "./useSigma";
-
-// Lazy SDK load — same pattern usePrivyWallet uses.
-type PrivySdk = {
-  useWallets?: () => {
-    wallets: Array<{
-      address: string;
-      walletClientType?: string;
-      type?: string;
-      signTransaction?: (tx: Transaction) => Promise<Transaction>;
-    }>;
-  };
-};
-
-let privySdk: PrivySdk = {};
-try {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  privySdk = require("@privy-io/react-auth") as PrivySdk;
-} catch {
-  privySdk = {};
-}
 
 export function SigmaWalletBridge() {
   const mounted = usePrivyMounted();
-  const useWallets = privySdk.useWallets ?? (() => ({ wallets: [] }));
-  const { wallets } = useWallets();
+  const { wallets } = usePrivySnapshot();
 
   useEffect(() => {
     if (!mounted) {

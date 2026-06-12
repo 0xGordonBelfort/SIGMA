@@ -23,7 +23,7 @@ import type { Connection } from "@solana/web3.js";
 import { Prisma } from "@prisma/client";
 import { PublicKey } from "@solana/web3.js";
 import { deriveSigmaMarket } from "@/lib/solana/programs";
-import { decodeMarketAccount } from "@/lib/solana/useSigma";
+import { decodeMarketAccount } from "@/lib/solana/marketDecode";
 import { fetchSolUsd, SolOracleError } from "./solUsdOracle";
 
 const LAMPORTS_PER_SOL = 1_000_000_000n;

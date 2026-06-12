@@ -1,0 +1,161 @@
+// /api/terminal/board — the Sigma Terminal live board feed.
+//
+// GET ?tab=trending|dex|multidex  (see useTerminalColumns / source.ts)
+// → 200 { solUsd: number | null, tokens: TerminalApiToken[] }
+//
+// One row per token, pre-joined server-side (TokenLaunch + creator User +
+// indexer aggregate columns) so the client makes a single request per tab.
+// Every item satisfies the TerminalApiToken contract in
+// src/lib/terminal/source.ts; fields with no real backing source yet are
+// null/0 per the fieldMap transforms — never fabricated.
+
+import { NextResponse } from "next/server";
+import { prisma } from "@/lib/prisma";
+import { fetchSolUsd } from "@/lib/launchpad/solUsdOracle";
+import type { TerminalApiToken } from "@/lib/terminal/source";
+import type { TerminalBucket } from "@/components/launchpad/terminalData";
+import type { Prisma } from "@prisma/client";
+
+export const dynamic = "force-dynamic";
+
+const LAMPORTS_PER_SOL = 1_000_000_000;
+// MIRRORS programs/sigma-launchpad/src/constants.rs —
+// GRADUATION_SOL_THRESHOLD (85 SOL) for bonding curves and
+// PRESALE_FIXED_TARGET_LAMPORTS (1,000 SOL) for fixed-raise presales.
+// Do NOT use the stale 116 figure that lingers elsewhere.
+const FAIR_GRADUATION_SOL = 85;
+const PRESALE_TARGET_SOL = 1000;
+
+const BOARD_INCLUDE = {
+  createdBy: {
+    select: {
+      username: true,
+      _count: { select: { followers: true, following: true } },
+    },
+  },
+  _count: { select: { trades: true } },
+} satisfies Prisma.TokenLaunchInclude;
+
+type BoardRow = Prisma.TokenLaunchGetPayload<{ include: typeof BOARD_INCLUDE }>;
+
+// Per-tab ordering, where derivable from the indexer aggregates:
+// trending → hottest 24h flow; dex → newest listings; multidex → biggest caps.
+const ORDER_BY_TAB: Record<
+  string,
+  Prisma.TokenLaunchOrderByWithRelationInput[]
+> = {
+  trending: [
+    { volume24hUsd: { sort: "desc", nulls: "last" } },
+    { createdAt: "desc" },
+  ],
+  dex: [{ createdAt: "desc" }],
+  multidex: [
+    { marketCapUsd: { sort: "desc", nulls: "last" } },
+    { createdAt: "desc" },
+  ],
+};
+
+export async function GET(req: Request) {
+  const { searchParams } = new URL(req.url);
+  const tab = searchParams.get("tab") ?? "trending";
+  const orderBy = ORDER_BY_TAB[tab] ?? ORDER_BY_TAB.trending;
+
+  // SOL/USD is best-effort — a dead oracle degrades to null, never a 5xx.
+  let solUsd: number | null = null;
+  try {
+    solUsd = await fetchSolUsd();
+  } catch {
+    solUsd = null;
+  }
+
+  try {
+    const rows = await prisma.tokenLaunch.findMany({
+      where: { status: { in: ["LIVE", "GRADUATED"] } },
+      orderBy,
+      take: 100,
+      include: BOARD_INCLUDE,
+    });
+    return NextResponse.json({
+      solUsd,
+      tokens: rows.map((row) => serializeBoardToken(row, solUsd)),
+    });
+  } catch (e) {
+    console.error("[terminal/board] query failed:", e);
+    return NextResponse.json({ error: "QUERY_FAILED" }, { status: 500 });
+  }
+}
+
+function serializeBoardToken(
+  row: BoardRow,
+  solUsd: number | null
+): TerminalApiToken {
+  const graduated = row.status === "GRADUATED";
+  const graduationSol =
+    row.kind === "PUMP_MAX" ? PRESALE_TARGET_SOL : FAIR_GRADUATION_SOL;
+  const raisedSol = Number(row.raisedLamports) / LAMPORTS_PER_SOL;
+  const bondingCurvePct = graduated
+    ? 100
+    : Math.max(0, Math.min(100, (raisedSol / graduationSol) * 100));
+  const lifecycle: TerminalBucket = graduated
+    ? "graduated"
+    : bondingCurvePct < 35
+      ? "new"
+      : "mid";
+  const priceUsd = row.lastPriceUsd ? Number(row.lastPriceUsd) : 0;
+
+  return {
+    mintAddress: row.mint,
+    symbol: row.ticker,
+    name: row.name,
+    imageUrl: row.imageUrl,
+    emoji: row.ticker.slice(0, 1) || null,
+
+    priceUsd,
+    priceSol: solUsd && priceUsd > 0 ? priceUsd / solUsd : null,
+    marketCapUsd: row.marketCapUsd ? Number(row.marketCapUsd) : 0,
+    volumeUsd24h: row.volume24hUsd ? Number(row.volume24hUsd) : 0,
+    volumeUsd5m: null, // no 5m rolling window in the indexer aggregates yet
+    change24hPct: row.change24hPct ? Number(row.change24hPct) : 0,
+    tradeCount: row._count.trades,
+    holderCount: row.holderCount,
+    createdAt: (row.liveAt ?? row.createdAt).toISOString(),
+
+    lifecycle,
+    bondingCurvePct,
+    graduated,
+    graduationSol,
+
+    creator: {
+      handle: row.createdBy?.username ?? row.creatorAddress ?? "unknown",
+      wallet: row.creatorAddress,
+      followers: row.createdBy?._count.followers ?? 0,
+      following: row.createdBy?._count.following ?? 0,
+      twitterUrl: row.twitterUrl,
+    },
+
+    dev: {
+      wallet: row.creatorAddress ?? "",
+      migrated: false, // Market.migrated isn't DB-mirrored yet
+      soldAgoMinutes: null, // dev-wallet trade tracking not indexed yet
+      lastActionAgoMinutes: null,
+    },
+
+    // Concentration is fetched lazily via /api/terminal/holders.
+    holders: { top10Pct: 0, breakdown: [], proTraders: 0 },
+    // No risk indexer yet — zeros, never fabricated.
+    risk: { insiderPct: 0, snipers: 0, bundlePct: 0 },
+    engagement: { hearts: 0, diamonds: 0, views: 0, retweets: 0, comments: 0 },
+
+    features: {
+      cashback: row.cashback,
+      bigRed: row.bigRedButton,
+      goldenHour: row.goldenHour,
+      tokenizedAgent: row.tokenizedAgent,
+      pairUsdc: row.pairUsdc,
+    },
+
+    community: null,
+    priceSeries: null,
+    userLiquidityUsd: null,
+  };
+}

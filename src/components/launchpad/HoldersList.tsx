@@ -61,6 +61,8 @@ export function HoldersList({ launch }: { launch: FakeSigmaLaunch }) {
                 src={pravatarFor(h.username ?? h.wallet, 80)}
                 alt=""
                 aria-hidden
+                loading="lazy"
+                decoding="async"
                 className="shrink-0 rounded-md object-cover bg-ink-900"
                 style={{ width: 40, height: 40 }}
               />

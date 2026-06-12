@@ -6,7 +6,9 @@
  *   SOLANA_RPC_URL=http://127.0.0.1:8899 tsx scripts/launchpad-e2e.ts
  *
  * Uses the generated IDLs (target/idl/*.json) via @coral-xyz/anchor.
- * Requires the LOCALNET build of the launchpad (3-SOL graduation threshold).
+ * Exercises the REAL graduation threshold (GRADUATION_SOL_THRESHOLD = 85 SOL
+ * in programs/sigma-launchpad/src/constants.rs) — localnet SOL is free, so no
+ * special low-threshold build is needed.
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -61,6 +63,16 @@ async function main() {
   anchor.setProvider(provider);
   const launchpad = new anchor.Program(launchpadIdl, provider);
   const dex = new anchor.Program(dexIdl, provider);
+  // The IDLs are loaded from JSON at runtime, so Program<Idl> exposes no
+  // named account accessors — widen once for the fetch helpers below.
+  const lpAccounts = launchpad.account as Record<
+    string,
+    { fetch: (pk: PublicKey) => Promise<any> }
+  >;
+  const dexAccounts = dex.account as Record<
+    string,
+    { fetch: (pk: PublicKey) => Promise<any> }
+  >;
 
   // ── PDAs ──
   const [lpConfig] = PublicKey.findProgramAddressSync([Buffer.from("config")], LAUNCHPAD_ID);
@@ -107,15 +119,16 @@ async function main() {
     })
     .signers([mintKp])
     .rpc();
-  let m: any = await launchpad.account.market.fetch(market);
+  let m: any = await lpAccounts.market.fetch(market);
   ok("market created", true, `mint ${mint.toBase58().slice(0, 8)}…`);
   ok("curve seeded", Number(m.realTokenReserves) > 0, `curveTokens=${m.realTokenReserves}`);
   ok("supply minted to vault", Number((await getAccount(connection, vaultToken)).amount) > 0);
 
-  // ── 3. buy up the curve (cross the 3-SOL graduation threshold) ──
-  console.log("\n[3] buy up the curve (3.5 SOL)…");
+  // ── 3. buy up the curve (cross the 85-SOL graduation threshold; fee on
+  // input means ~86.2 SOL gross lands ≥85 net) ──
+  console.log("\n[3] buy up the curve (87 SOL)…");
   const buyer = Keypair.generate();
-  await fund(buyer.publicKey, sol(10));
+  await fund(buyer.publicKey, sol(95));
   const buyerToken = getAssociatedTokenAddressSync(mint, buyer.publicKey);
   const [contribution] = PublicKey.findProgramAddressSync(
     [Buffer.from("contribution"), market.toBuffer(), buyer.publicKey.toBuffer()],
@@ -128,7 +141,7 @@ async function main() {
     await provider.sendAndConfirm(tx, [buyer]);
   }
   await launchpad.methods
-    .buy(new anchor.BN(sol(3.5)), new anchor.BN(0), [])
+    .buy(new anchor.BN(sol(87)), new anchor.BN(0), [])
     .accounts({
       config: lpConfig,
       market,
@@ -143,10 +156,10 @@ async function main() {
     })
     .signers([buyer])
     .rpc();
-  m = await launchpad.account.market.fetch(market);
+  m = await lpAccounts.market.fetch(market);
   const tokensBought = Number((await getAccount(connection, buyerToken)).amount);
   ok("buyer received curve tokens", tokensBought > 0, `${(tokensBought / 1e6).toLocaleString()} tokens`);
-  ok("real SOL reserves ≥ 3 SOL", Number(m.realSolReserves) >= sol(3), `${Number(m.realSolReserves) / LAMPORTS_PER_SOL} SOL`);
+  ok("real SOL reserves ≥ 85 SOL", Number(m.realSolReserves) >= sol(85), `${Number(m.realSolReserves) / LAMPORTS_PER_SOL} SOL`);
 
   // ── 4. graduate ──
   console.log("\n[4] graduate…");
@@ -154,7 +167,7 @@ async function main() {
     .graduate()
     .accounts({ config: lpConfig, market, treasury: payer.publicKey, signer: payer.publicKey })
     .rpc();
-  m = await launchpad.account.market.fetch(market);
+  m = await lpAccounts.market.fetch(market);
   ok("market graduated", !!m.status.graduated, `lpSol=${Number(m.lpReservedSol) / LAMPORTS_PER_SOL} lpTokens=${m.lpReservedTokens}`);
 
   // ── 5. init DEX pool ──
@@ -196,12 +209,12 @@ async function main() {
       tokenProgram: TOKEN_PROGRAM_ID,
     })
     .rpc();
-  const p: any = await dex.account.pool.fetch(pool);
+  const p: any = await dexAccounts.pool.fetch(pool);
   const poolTokBal = Number((await getAccount(connection, poolToken)).amount);
   ok("pool seeded with SOL", Number(p.solReserves) > 0, `${Number(p.solReserves) / LAMPORTS_PER_SOL} SOL`);
   ok("pool seeded with tokens", Number(p.tokenReserves) > 0 && poolTokBal >= Number(p.tokenReserves), `${(Number(p.tokenReserves) / 1e6).toLocaleString()} tokens`);
   ok("liquidity locked (lp_supply set, graduated)", p.graduated && Number(p.lpSupply) > 0);
-  m = await launchpad.account.market.fetch(market);
+  m = await lpAccounts.market.fetch(market);
   ok("market marked migrated", !!m.migrated);
 
   // ── 7. swap on the DEX (validate the pool trades) ──

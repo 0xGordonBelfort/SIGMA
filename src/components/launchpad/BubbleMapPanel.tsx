@@ -124,10 +124,7 @@ export function BubbleMapPanel({
 
   return (
     <div className="rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm overflow-hidden">
-      {/* Header — title + condensed live stats. Matches the cadence
-          of ElectionMapPanel's chrome so the two surfaces read as
-          siblings even though one is geographic and the other is
-          financial. */}
+      {/* Header — title + condensed live stats. */}
       <header className="px-3.5 py-2.5 flex items-center justify-between gap-3 border-b border-ink-700/70">
         <div className="flex items-center gap-2 min-w-0">
           <span

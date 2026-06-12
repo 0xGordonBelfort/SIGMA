@@ -25,6 +25,7 @@ import { CalloutsList } from "./CalloutsList";
 import { RepostEntryMenu } from "./RepostEntryMenu";
 import { ItemActionsMenu } from "./ItemActionsMenu";
 import { usePinnedItems } from "./pinnedItems";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { useTokenQuote } from "./useTokenQuote";
 import { useShareDM } from "./useShareDM";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
@@ -166,6 +167,7 @@ interface MockTrade {
   ageSec: number;
 }
 
+// Fallback SOL price for the per-trade USD readout while the oracle loads.
 const TRADE_SOL_USD = 150;
 
 const TRADER_NAMES = [
@@ -197,7 +199,12 @@ export function RecentTradesBody({
    *  bubble/card chrome CalloutsList uses — for the token-view Trades tab. */
   variant?: "flat" | "cards";
 }) {
-  const trades = useMemo(() => seededRecentTrades(launch.mint, 30), [launch.mint]);
+  const { price: liveSolUsd } = useSolUsd();
+  const solUsd = liveSolUsd ?? TRADE_SOL_USD;
+  const trades = useMemo(
+    () => seededRecentTrades(launch.mint, 30, solUsd),
+    [launch.mint, solUsd]
+  );
   const { openQuote, repost, composer } = useTokenQuote();
   const { pin } = usePinnedItems();
   const { shareViaDM, dmModal } = useShareDM();
@@ -221,6 +228,8 @@ export function RecentTradesBody({
               src={pravatarFor(t.username, 72)}
               alt=""
               aria-hidden
+              loading="lazy"
+              decoding="async"
               className="shrink-0 rounded-md object-cover bg-ink-900"
               style={{ width: 30, height: 30 }}
             />
@@ -308,7 +317,11 @@ export function RecentTradesBody({
   );
 }
 
-function seededRecentTrades(seed: string, count: number): MockTrade[] {
+function seededRecentTrades(
+  seed: string,
+  count: number,
+  solUsd: number
+): MockTrade[] {
   let h = 2166136261;
   for (let i = 0; i < seed.length; i++) {
     h ^= seed.charCodeAt(i);
@@ -328,7 +341,7 @@ function seededRecentTrades(seed: string, count: number): MockTrade[] {
       id: `${seed}-trade-${i}`,
       side: rand() > 0.46 ? "buy" : "sell",
       sol,
-      usd: Math.round(sol * TRADE_SOL_USD),
+      usd: Math.round(sol * solUsd),
       username: TRADER_NAMES[Math.floor(rand() * TRADER_NAMES.length)],
       ageSec: age,
     };

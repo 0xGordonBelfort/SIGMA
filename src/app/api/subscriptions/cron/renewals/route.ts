@@ -18,9 +18,10 @@
 //
 // Recommended schedule: every 5–15 minutes.
 //
-// Auth: same dual-mode pattern as the other internal endpoints —
-// SIGMA_INTERNAL_TOKEN bearer token preferred, admin-user fallback for
+// Auth: bearer token matching SIGMA_INTERNAL_TOKEN or CRON_SECRET
+// (Vercel Cron invokes GET with the latter), admin-user fallback for
 // manual runs.
+import { timingSafeEqual } from "crypto";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
@@ -28,20 +29,26 @@ import { isAdminUser } from "@/lib/admin";
 
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 
-export async function POST(req: Request) {
-  // Auth.
-  const authHeader = req.headers.get("authorization") ?? "";
-  const internalToken = process.env.SIGMA_INTERNAL_TOKEN;
-  const internalAuthed =
-    !!internalToken &&
-    authHeader.toLowerCase() === `bearer ${internalToken.toLowerCase()}`;
-  if (!internalAuthed) {
-    const me = await getCurrentUser();
-    if (!me || !isAdminUser(me)) {
-      return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
-    }
-  }
+function bearerTokenMatches(authHeader: string, token: string): boolean {
+  const provided = Buffer.from(authHeader);
+  const expected = Buffer.from(`Bearer ${token}`);
+  return (
+    provided.length === expected.length && timingSafeEqual(provided, expected)
+  );
+}
 
+async function isCronAuthorized(req: Request): Promise<boolean> {
+  const authHeader = req.headers.get("authorization") ?? "";
+  const tokens = [
+    process.env.SIGMA_INTERNAL_TOKEN,
+    process.env.CRON_SECRET,
+  ].filter((t): t is string => !!t);
+  if (tokens.some((t) => bearerTokenMatches(authHeader, t))) return true;
+  const me = await getCurrentUser();
+  return !!me && isAdminUser(me);
+}
+
+async function runRenewals() {
   const now = new Date();
   const tPlus24h = new Date(now.getTime() + ONE_DAY_MS);
 
@@ -140,4 +147,19 @@ export async function POST(req: Request) {
     overdueScanned: overdue.length,
     frozen,
   });
+}
+
+// Vercel Cron (GET) + external scheduler / manual admin (POST).
+export async function GET(req: Request) {
+  if (!(await isCronAuthorized(req))) {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+  return runRenewals();
+}
+
+export async function POST(req: Request) {
+  if (!(await isCronAuthorized(req))) {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+  return runRenewals();
 }

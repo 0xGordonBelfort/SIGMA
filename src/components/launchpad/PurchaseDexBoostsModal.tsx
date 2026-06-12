@@ -20,9 +20,10 @@ import {
   SOL_PER_BOOST,
   boostMultiplierMs,
 } from "@/lib/launchpad/useDexBoosts";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { buildDexRows } from "./dexScreenerData";
 
-// Rough SOL price for the ~$ estimate (matches the other launchpad modals).
+// Fallback SOL price for the ~$ estimate while the live oracle loads.
 const SOL_USD = 171.41;
 const QTY_PRESETS = [10, 50, 100, 500];
 
@@ -34,6 +35,7 @@ export function PurchaseDexBoostsModal({
   onClose: () => void;
 }) {
   const boosts = useDexBoosts();
+  const { price: liveSolUsd } = useSolUsd();
   // The boostable token universe — same set the DEX table shows.
   const tokens = useMemo(
     () =>
@@ -198,7 +200,7 @@ export function PurchaseDexBoostsModal({
           <span className="font-extrabold tabular-nums text-white">
             {costSol.toFixed(2)} SOL{" "}
             <span className="font-semibold text-ink-500">
-              (~${(costSol * SOL_USD).toFixed(2)})
+              (~${(costSol * (liveSolUsd ?? SOL_USD)).toFixed(2)})
             </span>
           </span>
         </div>

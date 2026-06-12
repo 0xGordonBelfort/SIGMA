@@ -58,6 +58,8 @@ export function CalloutsList({ launch }: { launch: FakeSigmaLaunch }) {
                   src={pravatarFor(c.username, 72)}
                   alt=""
                   aria-hidden
+                  loading="lazy"
+                  decoding="async"
                   className="shrink-0 rounded-md object-cover bg-ink-900"
                   style={{ width: 36, height: 36 }}
                 />

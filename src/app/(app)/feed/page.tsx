@@ -16,6 +16,7 @@ export default async function FeedPage() {
   const me = await getCurrentUser();
 
   const posts = await prisma.post.findMany({
+    where: { parentPostId: null },
     orderBy: { createdAt: "desc" },
     take: PAGE_SIZE,
     include: {
