@@ -21,13 +21,20 @@ export function SigmaBadge({
   return (
     <span
       className={cn(
-        "inline-flex shrink-0 items-center justify-center rounded-[5px] font-black leading-none ring-1 ring-inset",
+        "inline-flex shrink-0 items-center justify-center rounded-[5px] font-black ring-1 ring-inset",
         gold
           ? "bg-amber-400/10 text-amber-300 ring-amber-400/60"
           : "bg-green-500/10 text-green-300 ring-green-400/50",
         className
       )}
-      style={{ width: size, height: size, fontSize: Math.round(size * 0.6) }}
+      // Explicit line-height == box height + flex centering keeps the capital
+      // Σ optically centered (leading-none leaves it sitting slightly high).
+      style={{
+        width: size,
+        height: size,
+        fontSize: Math.round(size * 0.64),
+        lineHeight: `${size}px`,
+      }}
       aria-label={title}
       title={title}
     >
