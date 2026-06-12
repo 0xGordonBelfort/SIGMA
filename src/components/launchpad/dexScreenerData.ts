@@ -36,6 +36,9 @@ export interface DexRow {
   change24h: number;
   marketCapUsd: number;
   volumeUsd24h: number;
+  /** Deterministic 24h transaction count — drives the second-nav TXNS total
+   *  (scaled per the selected time range). */
+  txns24h: number;
   liquidityUsd: number;
   holders: number;
   ageHours: number;
@@ -111,6 +114,44 @@ const HANDLES = [
   "papa_solana", "nightshade", "alphahunter", "exitliquidity", "pumpdetector",
 ];
 
+/** Short marketing taglines — deliberately NOT name-derived so the name can be
+ *  shown in full while the tagline truncates. */
+const TAGLINES = [
+  "Community-run meme, fair launched on Sigma",
+  "No presale, no team allocation — pure momentum",
+  "Backed by a cult following on Crypto Twitter",
+  "Bonded fast and straight to the open market",
+  "Degen-approved with locked liquidity",
+  "Built different. Holders eating good.",
+  "The people's coin — 100% community owned",
+  "Trending across the timeline right now",
+];
+
+/** Sample banner media for the DEX profile-hover card. A deliberate mix of a
+ *  still image, an animated GIF, and a short looping MP4 so the hover card
+ *  demonstrates every media kind the launch-metadata backend now supports
+ *  (image · gif · video). Seeded deterministically per row in makeRow(); rows
+ *  that draw no banner exercise the handle-keyed gradient fallback instead.
+ *  These are demo CDNs only — real launches carry creator-uploaded S3 URLs. */
+const BANNER_SAMPLES: { url: string; type: "image" | "gif" | "video" }[] = [
+  {
+    url: "https://picsum.photos/seed/sigmadex/640/240",
+    type: "image",
+  },
+  {
+    url: "https://picsum.photos/seed/sigmabanner/640/240",
+    type: "image",
+  },
+  {
+    url: "https://upload.wikimedia.org/wikipedia/commons/2/2c/Rotating_earth_%28large%29.gif",
+    type: "gif",
+  },
+  {
+    url: "https://www.w3schools.com/html/mov_bbb.mp4",
+    type: "video",
+  },
+];
+
 /** Deterministic 32-bit hash. */
 function hash(s: string): number {
   let h = 2166136261;
@@ -133,6 +174,9 @@ function makeRow(spec: { ticker: string; name: string; emoji: string }): DexRow 
   // Market cap: $60k → ~$2.1B (log-spread).
   const marketCapUsd = Math.round(60_000 * Math.pow(10, rnd(t, "mc") * 4.55));
   const volumeUsd24h = Math.round(marketCapUsd * (0.05 + rnd(t, "vol") * 0.85));
+  // 24h transaction count ≈ volume / average trade size ($180–$3.2k, seeded).
+  const avgTradeUsd = 180 + rnd(t, "avgtrade") * 3_000;
+  const txns24h = Math.max(1, Math.round(volumeUsd24h / avgTradeUsd));
   const liquidityUsd = Math.round(marketCapUsd * (0.02 + rnd(t, "liq") * 0.11));
   const change24h = +(-50 + rnd(t, "chg") * 300).toFixed(1); // -50% .. +250%
   // Shorter windows trend smaller in magnitude than 24h.
@@ -164,6 +208,12 @@ function makeRow(spec: { ticker: string; name: string; emoji: string }): DexRow 
     pairUsdc: hash(t + ":usdc") % 4 === 0,
   };
 
+  // Banner media for the profile-hover card (image · gif · mp4), seeded so the
+  // hover demonstrates all three kinds; ~1 in 4 rows draws no banner and falls
+  // back to the handle-keyed gradient.
+  const bannerPick = BANNER_SAMPLES[hash(t + ":banner") % BANNER_SAMPLES.length];
+  const hasBanner = hash(t + ":hasbanner") % 4 !== 0;
+
   const launch: FakeSigmaLaunch = {
     mint: `${t.toLowerCase()}sigmadex`,
     ticker: t,
@@ -171,7 +221,9 @@ function makeRow(spec: { ticker: string; name: string; emoji: string }): DexRow 
     emoji: spec.emoji,
     imageUrl: null,
     logoUrl: null,
-    tagline: `${spec.name} — trading on Sigma DEX`,
+    bannerUrl: hasBanner ? bannerPick.url : null,
+    bannerMediaType: bannerPick.type,
+    tagline: TAGLINES[hash(t + ":tag") % TAGLINES.length],
     creator: HANDLES[hash(t + ":h") % HANDLES.length],
     kind: "fair",
     phase: bucket === "new" ? "live" : "graduated",
@@ -197,6 +249,7 @@ function makeRow(spec: { ticker: string; name: string; emoji: string }): DexRow 
     change24h,
     marketCapUsd,
     volumeUsd24h,
+    txns24h,
     liquidityUsd,
     holders,
     ageHours,

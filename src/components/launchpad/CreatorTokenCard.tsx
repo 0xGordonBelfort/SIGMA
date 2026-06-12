@@ -20,10 +20,18 @@
 // The interactive hover lift/border lives on the GRID WRAPPER (see
 // LaunchpadPageLayout); this card adds a subtle image zoom on hover.
 
-import { useMemo, type ReactNode } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from "react";
 import { Headphones, Heart, Star } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
+import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { seedDiamonds, seedHearts } from "./EngagementCounters";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
@@ -62,6 +70,65 @@ export function CreatorTokenCard({
   // use, so a token's feed card and its trading modal agree.
   const diamonds = useMemo(() => seedDiamonds(launch.mint), [launch.mint]);
   const hearts = useMemo(() => seedHearts(launch.mint), [launch.mint]);
+
+  // ── Heart → Diamond reward (shared bus; consistent with the Terminal
+  //     rows). Tapping the heart likes the token AND mints a diamond: a heart
+  //     floats up, the card's diamond chip explodes "+1", one diamond flies to
+  //     the creator avatar, and one flies down to the footer PTS counter (which
+  //     credits the top-nav + bottom-left balances). Rate-limited to once per
+  //     hour per token (persisted) so the reward can't be farmed. ──
+  const rewards = useDiamondRewards();
+  const heartBtnRef = useRef<HTMLButtonElement>(null);
+  const diamondChipRef = useRef<HTMLSpanElement>(null);
+  const creatorRef = useRef<HTMLSpanElement>(null);
+  const [hearted, setHearted] = useState(false);
+  const [heartCount, setHeartCount] = useState(hearts);
+  const [diamondCount, setDiamondCount] = useState(diamonds);
+  // Bumped on each heart tap to replay the green "+1" pop over the diamond chip.
+  const [rewardPulse, setRewardPulse] = useState(0);
+  const HEART_COOLDOWN_MS = 60 * 60 * 1000;
+  const heartKey = `sigma:heart:${launch.mint}`;
+  const [lastHeartAt, setLastHeartAt] = useState<number | null>(null);
+
+  // Hydrate the persisted last-heart time on mount (filled heart if hearted
+  // within the cooldown window).
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(heartKey);
+      const t = raw ? Number(raw) : NaN;
+      if (Number.isFinite(t)) {
+        setLastHeartAt(t);
+        if (Date.now() - t < HEART_COOLDOWN_MS) setHearted(true);
+      }
+    } catch {
+      /* localStorage unavailable — in-memory only */
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [heartKey]);
+
+  const onHeartTap = (e: ReactMouseEvent) => {
+    e.stopPropagation();
+    // Rate limited: ignore taps inside the 1-hour window (no diamond farmed).
+    if (lastHeartAt && Date.now() - lastHeartAt < HEART_COOLDOWN_MS) return;
+    const t = Date.now();
+    setLastHeartAt(t);
+    try {
+      window.localStorage.setItem(heartKey, String(t));
+    } catch {
+      /* ignore persistence failure */
+    }
+    setHearted(true);
+    setHeartCount((c) => c + 1);
+    // Both sides earn a diamond on a like: the token/creator's bubble ticks up
+    // AND the user's footer PTS counter is credited via the rewards bus.
+    setDiamondCount((c) => c + 1);
+    setRewardPulse((n) => n + 1);
+    const heartRect = heartBtnRef.current?.getBoundingClientRect() ?? null;
+    const diamondRect = diamondChipRef.current?.getBoundingClientRect() ?? null;
+    const creatorRect = creatorRef.current?.getBoundingClientRect() ?? null;
+    if (heartRect)
+      rewards?.rewardFromHeart({ heartRect, diamondRect, creatorRect, amount: 1 });
+  };
 
   // Bonding-curve progress toward the $69K graduation (shared with the
   // page right rail via the exported helper so a token reads the same
@@ -268,19 +335,50 @@ export function CreatorTokenCard({
               dense ? "gap-2 text-[12px]" : "gap-3 text-[15px]"
             )}
           >
-            <span
-              className="inline-flex items-center gap-1 text-rose-300"
-              title={`${hearts.toLocaleString()} hearts`}
+            <button
+              type="button"
+              ref={heartBtnRef}
+              onClick={onHeartTap}
+              aria-pressed={hearted}
+              aria-label="Heart this token to earn a diamond"
+              title={`${heartCount.toLocaleString()} hearts · tap to earn ${hearted ? "another " : "a "}diamond`}
+              className={cn(
+                "inline-flex items-center gap-1 transition-transform duration-150 active:scale-90",
+                hearted ? "text-rose-200" : "text-rose-300 hover:text-rose-200"
+              )}
             >
-              <Heart size={dense ? 12 : 14} className="shrink-0" fill="currentColor" strokeWidth={0} />
-              {formatCompact(hearts)}
-            </span>
+              <Heart
+                size={dense ? 12 : 14}
+                className={cn(
+                  "shrink-0 transition-transform duration-150",
+                  hearted && "scale-110"
+                )}
+                fill="currentColor"
+                strokeWidth={0}
+              />
+              <span key={heartCount} className="sigma-count-pop">
+                {formatCompact(heartCount)}
+              </span>
+            </button>
             <span
-              className="inline-flex items-center gap-1 text-green-300"
-              title={`${diamonds.toLocaleString()} diamonds`}
+              ref={diamondChipRef}
+              className="relative inline-flex items-center gap-1 text-green-300"
+              title={`${diamondCount.toLocaleString()} diamonds`}
             >
               <DiamondGlyph size={dense ? 12 : 14} className="shrink-0" />
-              {formatCompact(diamonds)}
+              <span key={diamondCount} className="sigma-count-pop">
+                {formatCompact(diamondCount)}
+              </span>
+              {rewardPulse > 0 && (
+                <span
+                  key={`pulse-${rewardPulse}`}
+                  aria-hidden
+                  className="sigma-bond-reward pointer-events-none absolute -top-3 left-1/2 -translate-x-1/2 text-[11px] font-extrabold text-green-300"
+                  style={{ textShadow: "0 0 6px rgba(74, 222, 128, 0.6)" }}
+                >
+                  +1
+                </span>
+              )}
             </span>
           </div>
         </div>
@@ -331,17 +429,22 @@ export function CreatorTokenCard({
             dense ? "mt-1 text-[10px]" : "mt-1.5 text-[11px]"
           )}
         >
-          {creatorAvatar ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={creatorAvatar}
-              alt=""
-              aria-hidden
-              className={cn("shrink-0 rounded-md object-cover", dense ? "h-6 w-6" : "h-8 w-8")}
-            />
-          ) : (
-            <span className={cn("shrink-0 rounded-md bg-ink-700", dense ? "h-6 w-6" : "h-8 w-8")} aria-hidden />
-          )}
+          <span ref={creatorRef} className="inline-flex shrink-0">
+            {creatorAvatar ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={creatorAvatar}
+                alt=""
+                aria-hidden
+                className={cn("rounded-md object-cover", dense ? "h-6 w-6" : "h-8 w-8")}
+              />
+            ) : (
+              <span
+                className={cn("rounded-md bg-ink-700", dense ? "h-6 w-6" : "h-8 w-8")}
+                aria-hidden
+              />
+            )}
+          </span>
           <span className="truncate">by @{launch.creator}</span>
           <span className="text-ink-600 shrink-0">•</span>
           <span className="shrink-0 tabular-nums">{formatAge(launch.launchedAt)}</span>
