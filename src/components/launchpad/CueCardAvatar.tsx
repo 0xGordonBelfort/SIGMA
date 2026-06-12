@@ -262,19 +262,21 @@ export function CueHoverBubble({
               ref={diamondChipRef}
               onClick={(e) => e.stopPropagation()}
               onMouseDown={(e) => e.stopPropagation()}
-              className="absolute bottom-1 left-1.5 z-20 inline-flex items-center gap-1 [filter:drop-shadow(0_1px_3px_rgba(0,0,0,0.95))]"
+              // text-green-400 drives the DiamondGlyph's currentColor stroke +
+              // the count — the canonical vibrant Sigma diamond green.
+              className="absolute bottom-1 left-1.5 z-20 inline-flex items-center gap-1 text-green-400 [filter:drop-shadow(0_1px_3px_rgba(0,0,0,0.95))]"
             >
               <DiamondGlyph size={13} glow />
               <span
                 key={diamondCount}
-                className="sigma-count-pop text-[12px] font-extrabold tabular-nums text-green-300"
+                className="sigma-count-pop text-[12px] font-extrabold tabular-nums text-green-400"
               >
                 {fmtCount(diamondCount)}
               </span>
               {pulse > 0 && (
                 <span
                   key={`pulse-${pulse}`}
-                  className="sigma-bond-reward pointer-events-none absolute -top-3.5 left-1/2 -translate-x-1/2 text-[12px] font-extrabold text-green-300"
+                  className="sigma-bond-reward pointer-events-none absolute -top-3.5 left-1/2 -translate-x-1/2 text-[12px] font-extrabold text-green-400"
                   style={{ textShadow: "0 0 6px rgba(74, 222, 128, 0.6)" }}
                 >
                   +1
@@ -320,13 +322,15 @@ export function CueHoverBubble({
                 // pb-0 drops the heart's content to the diamond-count eyeline
                 // (the shared p-1.5 hit-area padding otherwise lifts it ~6px).
                 "bottom-1 right-1.5 gap-1 pb-0",
-                hearted ? "text-rose-400" : "text-rose-300 hover:text-rose-200"
+                // Vibrant rose-400 — the canonical Sigma heart red (matches the
+                // DEX-row heart); the count rides the same color, not white.
+                hearted ? "text-rose-400" : "text-rose-400 hover:text-rose-300"
               )}
             >
               <Heart size={15} fill="currentColor" strokeWidth={0} />
               <span
                 key={heartCount}
-                className="sigma-count-pop text-[12px] font-extrabold tabular-nums text-white"
+                className="sigma-count-pop text-[12px] font-extrabold tabular-nums text-rose-400"
                 style={{ textShadow: "0 1px 3px rgba(0,0,0,0.95)" }}
               >
                 {fmtCount(heartCount)}
