@@ -237,7 +237,7 @@ export function CreatorBadges({ handle, size = 13 }: { handle: string; size?: nu
 /** Deterministic twin-hue derivation from a handle — same handle always
  *  yields the same gradient. Shared by CreatorPfp AND the creator hover
  *  card banner so the avatar + banner read as one cohesive identity. */
-function handleHues(handle: string): { h1: number; h2: number } {
+export function handleHues(handle: string): { h1: number; h2: number } {
   let hash = 0;
   for (let i = 0; i < handle.length; i++) {
     hash = (hash * 31 + handle.charCodeAt(i)) >>> 0;
@@ -1244,14 +1244,28 @@ export function TerminalTokenRow({
  *  from the button on hover so the modal floats just above it, right-aligned.
  *  A short close delay + shared hover handlers on the button AND the portal
  *  let the cursor bridge the gap without the modal flickering shut. */
-function FastBuyButton({
+/**
+ * FeeHoverPopover — wraps an arbitrary trigger (a Buy button, etc.) and shows
+ * the canonical, lifecycle-aware fee breakdown in a portal on hover. This is
+ * the single source of truth for the "high-quality" Quick-Trade fee popover:
+ * it carries the open/close timing, the measure-then-flip placement (prefer
+ * above, flip below on the top row, clamp into the viewport), the max-z portal,
+ * and the invisible hover bridges. Both the Quick-Trade Fast-Buy button and the
+ * DEX-table Buy button render through it so the two stay pixel-identical.
+ *
+ * `className` is merged onto the wrapper span so a caller can make it fill a
+ * grid cell (e.g. the DEX Buy column) without forking the component.
+ */
+export function FeeHoverPopover({
   ticker,
   tradeFee,
-  onBuy,
+  className,
+  children,
 }: {
   ticker: string;
   tradeFee: TradeFeeBreakdown;
-  onBuy: (e: React.MouseEvent) => void;
+  className?: string;
+  children: React.ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   // `placed` gates visibility: the modal renders hidden first so we can
@@ -1324,24 +1338,11 @@ function FastBuyButton({
   return (
     <span
       ref={wrapRef}
-      className="relative shrink-0"
+      className={cn("relative shrink-0", className)}
       onMouseEnter={openNow}
       onMouseLeave={scheduleClose}
     >
-      <button
-        type="button"
-        aria-label={`Fast buy ${ticker} · ${feeLabel(tradeFee.totalBps)} ${
-          tradeFee.stage === "dex" ? "DEX" : "bonding-curve"
-        } fee`}
-        title={`Fast buy ${ticker} · ${feeLabel(tradeFee.totalBps)} trading fee (${
-          tradeFee.tier.label
-        })`}
-        onClick={onBuy}
-        className="h-8 pl-2.5 pr-3.5 inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-b from-green-400 to-green-500 text-black text-[14px] font-extrabold tabular-nums transition-all duration-150 ease-out hover:-translate-y-px hover:from-green-300 hover:to-green-400 active:scale-95"
-      >
-        <Zap size={16} className="text-black" fill="currentColor" />
-        0 SOL
-      </button>
+      {children}
 
       {open &&
         pos &&
@@ -1380,6 +1381,35 @@ function FastBuyButton({
           document.body
         )}
     </span>
+  );
+}
+
+function FastBuyButton({
+  ticker,
+  tradeFee,
+  onBuy,
+}: {
+  ticker: string;
+  tradeFee: TradeFeeBreakdown;
+  onBuy: (e: React.MouseEvent) => void;
+}) {
+  return (
+    <FeeHoverPopover ticker={ticker} tradeFee={tradeFee}>
+      <button
+        type="button"
+        aria-label={`Fast buy ${ticker} · ${feeLabel(tradeFee.totalBps)} ${
+          tradeFee.stage === "dex" ? "DEX" : "bonding-curve"
+        } fee`}
+        title={`Fast buy ${ticker} · ${feeLabel(tradeFee.totalBps)} trading fee (${
+          tradeFee.tier.label
+        })`}
+        onClick={onBuy}
+        className="h-8 pl-2.5 pr-3.5 inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-b from-green-400 to-green-500 text-black text-[14px] font-extrabold tabular-nums transition-all duration-150 ease-out hover:-translate-y-px hover:from-green-300 hover:to-green-400 active:scale-95"
+      >
+        <Zap size={16} className="text-black" fill="currentColor" />
+        0 SOL
+      </button>
+    </FeeHoverPopover>
   );
 }
 

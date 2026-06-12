@@ -39,6 +39,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { Heart, Star } from "lucide-react";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 
 interface Pt {
@@ -60,6 +61,14 @@ interface CounterPop {
   x: number;
   y: number;
   amount: number;
+}
+
+/** A heart (or star) that floats up + fades from the trigger on a like/star. */
+interface HeartFloat {
+  id: string;
+  x: number;
+  y: number;
+  glyph: "heart" | "star";
 }
 
 /** A celebratory "burst" diamond that fans out from the heart on tap —
@@ -88,15 +97,31 @@ interface DiamondRewardsValue {
    *  bus tracks ALL registered counters and flies to whichever is visible
    *  at fire time (see pickVisibleCounter). */
   registerCounter: (el: HTMLElement | null) => () => void;
-  /** Card heart tap → fly diamonds to the card bubble + footer counter,
-   *  then credit the balance and pop a "+N" over the counter.
-   *  `cardTargetRect` is the card's own diamond chip (the on-card
-   *  bubble that should also receive a diamond); pass null to skip it. */
-  rewardFromHeart: (
-    heartRect: DOMRect,
-    cardTargetRect: DOMRect | null,
-    amount: number
-  ) => void;
+  /** Heart tap → the app-wide standard reward animation (see HeartReward). */
+  rewardFromHeart: (reward: HeartReward) => void;
+}
+
+/** The standard heart-reward animation, consistent across every surface
+ *  (Q-card, callout popup, header, …):
+ *   • a heart icon floats up from the Heart pill,
+ *   • the Diamond pill explodes,
+ *   • one diamond flies down to the user's footer PTS counter,
+ *   • one diamond flies to the token/call creator. */
+export interface HeartReward {
+  /** Heart pill/button — the heart icon floats up from here. */
+  heartRect: DOMRect;
+  /** Diamond pill — the explosion + the flying diamonds originate here.
+   *  Falls back to the heart pill when omitted. */
+  diamondRect?: DOMRect | null;
+  /** The token/call creator's avatar — one diamond flies here (the person
+   *  receiving the diamond). Skipped when omitted. */
+  creatorRect?: DOMRect | null;
+  /** Diamonds sent to each destination (default 1). */
+  amount?: number;
+  /** Which cue floats up from the trigger — a heart (default) or a star.
+   *  Lets a "star" action (e.g. watchlist) flutter a star instead of a heart
+   *  while still firing the identical diamond reward. */
+  glyph?: "heart" | "star";
 }
 
 const DiamondRewardsCtx = createContext<DiamondRewardsValue | null>(null);
@@ -120,6 +145,9 @@ const center = (r: DOMRect): Pt => ({
 const FLY_DURATION = 1500;
 const FLY_STAGGER = 150;
 const FLY_SIZE = 30;
+// Heart float-up (the "like" cue that rises off the Heart pill).
+const HEART_FLOAT_MS = 1100;
+const HEART_FLOAT_RISE = 58;
 
 /** Build the celebratory burst that fans up + out from the heart on tap.
  *  Mirrors the bonding-curve `MilestoneBurst` numbers (big sizes, long
@@ -155,6 +183,7 @@ export function DiamondRewardsProvider({
   const [flying, setFlying] = useState<FlyingDiamond[]>([]);
   const [burst, setBurst] = useState<BurstDiamond[]>([]);
   const [pops, setPops] = useState<CounterPop[]>([]);
+  const [hearts, setHearts] = useState<HeartFloat[]>([]);
   // ALL registered PTS counters (desktop + mobile footers can both be
   // mounted). We fly to whichever is actually on screen — see
   // pickVisibleCounter — rather than blindly trusting the last registrant,
@@ -236,13 +265,29 @@ export function DiamondRewardsProvider({
   );
 
   const rewardFromHeart = useCallback(
-    (heartRect: DOMRect, cardTargetRect: DOMRect | null, amount: number) => {
-      const from = center(heartRect);
+    (reward: HeartReward) => {
+      const amount = reward.amount ?? 1;
+      const heartFrom = center(reward.heartRect);
+      // The diamond explosion + the flying diamonds originate from the
+      // Diamond pill (falling back to the heart when none is given).
+      const diamondFrom = reward.diamondRect
+        ? center(reward.diamondRect)
+        : heartFrom;
 
-      // (0) Big celebratory burst that fans up + out from the heart —
-      //     reuses the bonding-curve graduation keyframe so the tap reads
-      //     as the same large, slow, prominent reward moment.
-      const burstItems = buildBurst(from, nextId);
+      // (0) A heart (or star) icon floats up + fades from the trigger.
+      seq.current += 1;
+      const heartId = `h${seq.current}`;
+      setHearts((h) => [
+        ...h,
+        { id: heartId, x: heartFrom.x, y: heartFrom.y, glyph: reward.glyph ?? "heart" },
+      ]);
+      window.setTimeout(
+        () => setHearts((h) => h.filter((x) => x.id !== heartId)),
+        HEART_FLOAT_MS + 120
+      );
+
+      // (1) Diamond explosion fanning up + out from the Diamond pill.
+      const burstItems = buildBurst(diamondFrom, nextId);
       setBurst((b) => [...b, ...burstItems]);
       const burstIds = new Set(burstItems.map((it) => it.id));
       const burstTtl =
@@ -252,19 +297,18 @@ export function DiamondRewardsProvider({
         burstTtl
       );
 
-      // (a) Fly a diamond into the card's own diamond bubble. Purely
-      //     visual — the card increments its own displayed count itself.
-      if (cardTargetRect) {
-        spawn(from, center(cardTargetRect), amount, 0);
+      // (2) One diamond flies to the token/call creator (the recipient).
+      if (reward.creatorRect) {
+        spawn(diamondFrom, center(reward.creatorRect), amount, 0);
       }
 
-      // (b) Fly a diamond down to the footer PTS counter, then credit the
-      //     running balance + pop a "+N" once it lands there.
+      // (3) One diamond flies down to the user's footer PTS counter, then
+      //     credits the running balance + pops a "+N" once it lands.
       const counterEl = pickVisibleCounter();
       if (counterEl) {
         const cRect = counterEl.getBoundingClientRect();
         const to = center(cRect);
-        spawn(from, to, amount, 60);
+        spawn(diamondFrom, to, amount, 60);
         const arrive = 60 + amount * FLY_STAGGER + FLY_DURATION;
         window.setTimeout(() => {
           setBonus((b) => b + amount);
@@ -296,6 +340,9 @@ export function DiamondRewardsProvider({
       {mounted &&
         createPortal(
           <div className="pointer-events-none fixed inset-0 z-[300] overflow-hidden">
+            {hearts.map((h) => (
+              <HeartFloatFx key={h.id} h={h} />
+            ))}
             {flying.map((d) => (
               <FlyingDiamondFx key={d.id} d={d} />
             ))}
@@ -375,6 +422,49 @@ function FlyingDiamondFx({ d }: { d: FlyingDiamond }) {
       }}
     >
       <DiamondGlyph size={d.size} glow />
+    </span>
+  );
+}
+
+// A heart that rises off the Heart pill and fades — the "like" cue that
+// precedes the diamond explosion. Same double-rAF "go" toggle as the
+// flying diamonds so the start frame is captured before it animates.
+function HeartFloatFx({ h }: { h: HeartFloat }) {
+  const [go, setGo] = useState(false);
+  useEffect(() => {
+    let r1 = 0;
+    let r2 = 0;
+    r1 = requestAnimationFrame(() => {
+      r2 = requestAnimationFrame(() => setGo(true));
+    });
+    return () => {
+      cancelAnimationFrame(r1);
+      cancelAnimationFrame(r2);
+    };
+  }, []);
+  const isStar = h.glyph === "star";
+  return (
+    <span
+      className={"absolute " + (isStar ? "text-yellow-300" : "text-rose-400")}
+      style={{
+        left: h.x,
+        top: h.y,
+        transform: go
+          ? `translate(-50%, calc(-50% - ${HEART_FLOAT_RISE}px)) scale(1.25)`
+          : "translate(-50%, -50%) scale(0.7)",
+        opacity: go ? 0 : 1,
+        transition: `transform ${HEART_FLOAT_MS}ms cubic-bezier(0.22, 1, 0.36, 1), opacity ${HEART_FLOAT_MS}ms ease-in`,
+        filter: isStar
+          ? "drop-shadow(0 0 8px rgba(250, 204, 21, 0.85))"
+          : "drop-shadow(0 0 8px rgba(251, 113, 133, 0.85))",
+        willChange: "transform, opacity",
+      }}
+    >
+      {isStar ? (
+        <Star size={22} fill="currentColor" />
+      ) : (
+        <Heart size={22} fill="currentColor" />
+      )}
     </span>
   );
 }

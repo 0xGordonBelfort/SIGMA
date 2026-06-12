@@ -1711,6 +1711,17 @@ model TokenLaunch {
   // pre-uploaded metadata-only writes don't fail (the form enforces
   // presence on submit, this is the schema's lower bound).
   imageUrl    String?
+  // S3 public URL of the token's wide BANNER graphic (DexScreener-style
+  // profile hover). Optional; uploaded via the same /api/launchpad/upload
+  // route. null → surfaces render a handle-keyed gradient instead.
+  bannerUrl   String?
+  // Renderer hint for `imageUrl` / `bannerUrl`: "image" | "gif" | "video".
+  // Server-detected from the uploaded file's MIME type (tamper-proof) so
+  // readers can pick <img> (image/gif) vs <video> (mp4). NULL is treated as
+  // "image" by readers (legacy rows backfill to NULL). A plain String mirrors
+  // the existing PostMedia.kind discriminator (no enum ceremony).
+  imageMediaType  String?
+  bannerMediaType String?
 
   // Socials — three optional links. We could move these to a separate
   // Social row if we ever support N-many socials, but three is the

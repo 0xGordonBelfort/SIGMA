@@ -47,6 +47,19 @@ export interface FakeSigmaLaunch {
    *  cards) render this. null → derive a themed graphic from `emoji`
    *  (e.g. 🐕 → a dog) so the token never shows the creator's face. */
   logoUrl?: string | null;
+  /** The token's wide BANNER artwork — shown in the DexScreener-style profile
+   *  hover card, attached directly to the right of the enlarged logo. May be a
+   *  still image, an animated GIF, or a short looping MP4 (see
+   *  `bannerMediaType`). null → fall back to a handle-keyed gradient. */
+  bannerUrl?: string | null;
+  /** Renderer hint for `imageUrl` / `logoUrl`. "image" and "gif" both render
+   *  in an <img> (GIFs animate automatically); kept for symmetry with the
+   *  banner + so the backend can round-trip an animated logo's kind. */
+  imageMediaType?: "image" | "gif" | "video";
+  /** Renderer hint for `bannerUrl`: "image"/"gif" render in an <img> (GIFs
+   *  animate automatically); "video" renders an autoplaying, muted, looping
+   *  <video> (MP4). Defaults to "image" when omitted. */
+  bannerMediaType?: "image" | "gif" | "video";
   /** One-liner description shown under the title on cue cards. */
   tagline: string;
   /** Creator handle (without the @). */

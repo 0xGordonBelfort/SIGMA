@@ -16,6 +16,13 @@ export interface LaunchCardData {
   name: string;
   emoji: string;
   imageUrl: string | null;
+  /** S3 URL of the wide banner graphic shown in the DexScreener-style profile
+   *  hover. null → readers render a handle-keyed gradient fallback. */
+  bannerUrl: string | null;
+  /** Renderer hints — "image"/"gif" → <img>, "video" → <video>. Omitted
+   *  (undefined) when not set; readers treat that as "image". */
+  imageMediaType?: "image" | "gif" | "video";
+  bannerMediaType?: "image" | "gif" | "video";
   tagline: string;
   creator: string;
   kind: "fair" | "max";
@@ -56,6 +63,9 @@ export function serializeForCard(row: TokenLaunch): LaunchCardData {
     // card components both fall back to this when imageUrl is null.
     emoji: row.ticker.slice(0, 1) || "🪙",
     imageUrl: row.imageUrl,
+    bannerUrl: row.bannerUrl,
+    imageMediaType: mediaType(row.imageMediaType),
+    bannerMediaType: mediaType(row.bannerMediaType),
     tagline: row.tagline,
     creator: row.creatorAddress ?? "anon",
     kind: row.kind === "PUMP_MAX" ? "max" : "fair",
@@ -74,6 +84,14 @@ export function serializeForCard(row: TokenLaunch): LaunchCardData {
     degen: row.degenMode,
     degenUntil: row.degenUntil ? row.degenUntil.toISOString() : null,
   };
+}
+
+/** Narrow a stored media-type string to the renderer union, or undefined
+ *  (treated as "image") for NULL / legacy / unexpected values. */
+function mediaType(
+  v: string | null
+): "image" | "gif" | "video" | undefined {
+  return v === "image" || v === "gif" || v === "video" ? v : undefined;
 }
 
 function socialsObject(row: TokenLaunch):

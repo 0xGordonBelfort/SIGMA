@@ -26,6 +26,7 @@ import { TxError } from "./useSigma";
 export type LaunchPipelineStep =
   | "claiming-mint"
   | "uploading-image"
+  | "uploading-banner"
   | "writing-metadata"
   | "signing-tx"
   | "complete";
@@ -40,6 +41,10 @@ export interface LaunchPipelineInput {
    *  when the user didn't upload one. We accept File so we can
    *  send multipart/form-data without re-encoding from base64. */
   image: File | null;
+  /** Optional wide BANNER graphic (DexScreener-style profile hover).
+   *  Image, GIF, or short MP4. Uploaded via the same media route as the
+   *  image; null when the creator didn't add one. */
+  banner: File | null;
   socials: {
     twitter?: string;
     telegram?: string;
@@ -100,7 +105,12 @@ export interface LaunchPipelineResult {
   mint: string;
   signature: string;
   imageUrl: string | null;
+  bannerUrl: string | null;
 }
+
+/** Media kind a launch asset can be, as detected server-side by the upload
+ *  route from the file's MIME type. Drives the stored *MediaType columns. */
+export type LaunchMediaType = "image" | "gif" | "video";
 
 /** Pipeline runner. Pass the `useSigma()` return value as the second
  *  argument — we can't construct a hook here (this isn't a React
@@ -145,11 +155,22 @@ export async function runFairLaunchPipeline(
   }
   const mintPubkey = mintKeypair.publicKey;
 
-  // ── Step 2: image upload ──────────────────────────────────
+  // ── Step 2: media upload (token image, then optional banner) ──
   let imageUrl: string | null = null;
+  let imageMediaType: LaunchMediaType | null = null;
   if (input.image) {
     onStep?.("uploading-image");
-    imageUrl = await uploadImage(input.image);
+    const up = await uploadMedia(input.image, "uploading-image");
+    imageUrl = up.url;
+    imageMediaType = up.mediaType;
+  }
+  let bannerUrl: string | null = null;
+  let bannerMediaType: LaunchMediaType | null = null;
+  if (input.banner) {
+    onStep?.("uploading-banner");
+    const up = await uploadMedia(input.banner, "uploading-banner");
+    bannerUrl = up.url;
+    bannerMediaType = up.mediaType;
   }
 
   // ── Step 3: metadata write ────────────────────────────────
@@ -162,6 +183,9 @@ export async function runFairLaunchPipeline(
     tagline: input.tagline,
     description: input.description,
     imageUrl,
+    imageMediaType,
+    bannerUrl,
+    bannerMediaType,
     twitterUrl: input.socials.twitter,
     telegramUrl: input.socials.telegram,
     websiteUrl: input.socials.website,
@@ -201,6 +225,7 @@ export async function runFairLaunchPipeline(
     mint: result.mint,
     signature: result.signature,
     imageUrl,
+    bannerUrl,
   };
 }
 
@@ -247,7 +272,11 @@ async function claimGrindedMint(): Promise<{
   return { publicKey: body.publicKey, secretKey: body.secretKey };
 }
 
-async function uploadImage(file: File): Promise<string> {
+async function uploadMedia(
+  file: File,
+  step: "uploading-image" | "uploading-banner"
+): Promise<{ url: string; mediaType: LaunchMediaType }> {
+  const what = step === "uploading-banner" ? "banner" : "image";
   const form = new FormData();
   form.append("file", file);
   let res: Response;
@@ -258,29 +287,31 @@ async function uploadImage(file: File): Promise<string> {
     });
   } catch (e) {
     throw new PipelineError({
-      step: "uploading-image",
+      step,
       code: "NETWORK",
-      message: `Network error uploading image: ${(e as Error).message}`,
+      message: `Network error uploading ${what}: ${(e as Error).message}`,
     });
   }
   if (!res.ok) {
     const body = await safeJson(res);
     throw new PipelineError({
-      step: "uploading-image",
+      step,
       code: body?.code ?? `HTTP_${res.status}`,
-      message:
-        body?.error ?? `Image upload failed: ${res.statusText}`,
+      message: body?.error ?? `${what} upload failed: ${res.statusText}`,
     });
   }
-  const body = (await res.json()) as { publicUrl?: string };
+  const body = (await res.json()) as {
+    publicUrl?: string;
+    kind?: LaunchMediaType;
+  };
   if (!body.publicUrl) {
     throw new PipelineError({
-      step: "uploading-image",
+      step,
       code: "BAD_RESPONSE",
-      message: "Image upload response missing publicUrl.",
+      message: `${what} upload response missing publicUrl.`,
     });
   }
-  return body.publicUrl;
+  return { url: body.publicUrl, mediaType: body.kind ?? "image" };
 }
 
 interface MetadataPayload {
@@ -291,6 +322,9 @@ interface MetadataPayload {
   tagline: string;
   description: string;
   imageUrl: string | null;
+  imageMediaType: LaunchMediaType | null;
+  bannerUrl: string | null;
+  bannerMediaType: LaunchMediaType | null;
   twitterUrl?: string;
   telegramUrl?: string;
   websiteUrl?: string;
@@ -314,6 +348,9 @@ async function postMetadata(payload: MetadataPayload): Promise<void> {
         tagline: payload.tagline,
         description: payload.description || undefined,
         imageUrl: payload.imageUrl ?? undefined,
+        imageMediaType: payload.imageMediaType ?? undefined,
+        bannerUrl: payload.bannerUrl ?? undefined,
+        bannerMediaType: payload.bannerMediaType ?? undefined,
         twitterUrl: payload.twitterUrl,
         telegramUrl: payload.telegramUrl,
         websiteUrl: payload.websiteUrl,
@@ -407,6 +444,8 @@ export function describeStep(step: LaunchPipelineStep): string {
       return "Reserving sigma mint…";
     case "uploading-image":
       return "Uploading token graphic…";
+    case "uploading-banner":
+      return "Uploading banner…";
     case "writing-metadata":
       return "Saving metadata…";
     case "signing-tx":
