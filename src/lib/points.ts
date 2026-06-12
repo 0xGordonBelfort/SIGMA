@@ -7,6 +7,7 @@
 // like, post, repost, etc., the count of those rows is what produces your
 // score. The function below aggregates with parallel COUNT(*) queries.
 import { prisma } from "@/lib/prisma";
+import { fetchSolUsd } from "@/lib/launchpad/solUsdOracle";
 
 export const POINTS = {
   CREATE_POST: 3,
@@ -35,9 +36,21 @@ export const POINTS = {
 export const TRADE_DIAMONDS_PER_USD = 4;
 /** Sells earn 25% of the buy rate — 1 diamond per $1 of SELL volume. */
 export const SELL_DIAMONDS_PER_USD = TRADE_DIAMONDS_PER_USD * 0.25;
-// SOL→USD rate for converting raw lamport trade volume to dollars. Mirrors the
-// terminal source fallback; swap for a live oracle when one is wired in.
+// SOL→USD fallback rate for converting raw lamport trade volume to dollars,
+// used only when the live oracle is unreachable. Mirrors the terminal source
+// fallback.
 const SOL_USD_RATE = 152;
+
+/** Live SOL/USD with the constant fallback — points must never throw because
+ *  the oracle hiccuped. fetchSolUsd caches 60s in-process, so the hot path is
+ *  a cache read, not a network call. */
+async function solUsdRate(): Promise<number> {
+  try {
+    return await fetchSolUsd();
+  } catch {
+    return SOL_USD_RATE;
+  }
+}
 
 // Listed in the order requested by product — "originate → amplify → react →
 // recruit". The compact playbook on /parlor renders these as-is.
@@ -247,7 +260,7 @@ export async function computePointsForUser(userId: string): Promise<number> {
   ].filter(Boolean) as string[];
   let tradingDiamonds = 0;
   if (tradeWallets.length) {
-    const [buyAgg, sellAgg] = await Promise.all([
+    const [buyAgg, sellAgg, solUsd] = await Promise.all([
       prisma.tokenTrade
         .aggregate({
           where: { traderAddress: { in: tradeWallets }, side: "BUY" },
@@ -260,10 +273,11 @@ export async function computePointsForUser(userId: string): Promise<number> {
           _sum: { solLamports: true },
         })
         .catch(() => ({ _sum: { solLamports: null as bigint | null } })),
+      solUsdRate(),
     ]);
-    const buyUsd = (Number(buyAgg._sum.solLamports ?? 0n) / 1e9) * SOL_USD_RATE;
+    const buyUsd = (Number(buyAgg._sum.solLamports ?? 0n) / 1e9) * solUsd;
     const sellUsd =
-      (Number(sellAgg._sum.solLamports ?? 0n) / 1e9) * SOL_USD_RATE;
+      (Number(sellAgg._sum.solLamports ?? 0n) / 1e9) * solUsd;
     tradingDiamonds = Math.floor(
       buyUsd * TRADE_DIAMONDS_PER_USD + sellUsd * SELL_DIAMONDS_PER_USD
     );
@@ -554,6 +568,7 @@ export async function computePointsForUsers(
             _sum: { solLamports: bigint | null };
           }>
       );
+    const solUsd = await solUsdRate();
     // Accumulate the weighted (unfloored) diamond total per user across both
     // sides + both wallets, then floor once — matches computePointsForUser
     // (avoids floor-of-sum vs sum-of-floors drift for two-wallet users).
@@ -561,7 +576,7 @@ export async function computePointsForUsers(
     for (const t of tradeVol) {
       const uid = walletToUser.get(t.traderAddress);
       if (!uid) continue;
-      const usd = (Number(t._sum.solLamports ?? 0n) / 1e9) * SOL_USD_RATE;
+      const usd = (Number(t._sum.solLamports ?? 0n) / 1e9) * solUsd;
       const rate =
         t.side === "BUY" ? TRADE_DIAMONDS_PER_USD : SELL_DIAMONDS_PER_USD;
       diamondsByUser.set(uid, (diamondsByUser.get(uid) ?? 0) + usd * rate);

@@ -954,6 +954,8 @@ function TraderAvatar({
         src={avatarUrl}
         alt=""
         aria-hidden
+        loading="lazy"
+        decoding="async"
         className="h-[27px] w-[27px] shrink-0 rounded-md object-cover bg-ink-900 ring-1 ring-blue-400/70"
       />
     );

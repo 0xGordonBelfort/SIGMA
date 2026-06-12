@@ -102,14 +102,25 @@ function findLiveSpace(id: string): LiveSpaceCardData | undefined {
   );
 }
 
+/** True when `id` belongs to the mock/fake space pools this modal can
+ *  render. Real DB streams aren't in those pools — cards for them must
+ *  navigate to /streams/[id] instead of opening this modal. */
+export function isKnownDemoSpaceId(id: string): boolean {
+  return findLiveSpace(id) !== undefined;
+}
+
 // Outer gate — does ONLY the context read + early return.
 // Memoized so AppShell re-renders that don't touch MiniLiveContext
 // (compose toggle, drawer toggle, etc.) skip this component entirely.
 // When modalSpaceId is null nothing below mounts, so the ~10 hooks
 // inside DesktopLiveRoomModalInner are never run on an idle session.
+// Unresolvable ids (real DB streams) also bail here — otherwise the
+// Inner's scroll-lock effect would run before its no-space guard and
+// invisibly lock page scroll behind a modal that renders nothing.
 function DesktopLiveRoomModalGate() {
   const { modalSpaceId, setModalSpaceId } = useMiniLive();
   if (!modalSpaceId) return null;
+  if (!findLiveSpace(modalSpaceId)) return null;
   return (
     <DesktopLiveRoomModalInner
       modalSpaceId={modalSpaceId}

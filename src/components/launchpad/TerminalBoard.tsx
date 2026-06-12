@@ -6,11 +6,12 @@
 // scrolls), with its own search field + a toolbar of trade controls
 // (quick-buy amount, presets, filters, sound alerts, exit strategy).
 //
-// The toolbar controls are interactive UI stubs: real popovers with
-// working inputs/toggles whose state is held client-side, but nothing
-// executes a trade or fires a live alert (the terminal runs on mock data
-// with a stubbed Fast Buy). The trending cue rail is owned by the parent
-// (pinned above the board), not rendered here.
+// Toolbar wiring: the quick-buy amount is column state threaded down to
+// every row's Fast Buy button, and P1/P2/P3 read/write the shared
+// tradePresets store (whose active slippage the Fast Buy path applies).
+// Filters / sound alerts / exit strategy remain client-side UI stubs.
+// The trending cue rail is owned by the parent (pinned above the board),
+// not rendered here.
 
 import { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
@@ -35,6 +36,11 @@ import {
   type TerminalTab,
 } from "./terminalData";
 import { useTerminalColumns } from "@/lib/terminal/useTerminalColumns";
+import {
+  PRESET_IDS,
+  setActivePreset,
+  useTradePresets,
+} from "@/lib/launchpad/tradePresets";
 
 const COLUMN_META: Record<
   TerminalBucket,
@@ -74,7 +80,8 @@ export function TerminalBoard({
   tab: TerminalTab;
   searchQuery: string;
   onOpen: (entry: TerminalEntry) => void;
-  onFastBuy: (entry: TerminalEntry) => void;
+  /** Fast Buy — receives the column toolbar's active quick-buy amount. */
+  onFastBuy: (entry: TerminalEntry, solAmount: number) => void;
 }) {
   // Data source is resolved here via the env-flag-aware hook: "mock"
   // returns the dev dataset synchronously, "live" fetches the real board
@@ -113,10 +120,13 @@ function BoardColumn({
   loading: boolean;
   globalQ: string;
   onOpen: (entry: TerminalEntry) => void;
-  onFastBuy: (entry: TerminalEntry) => void;
+  onFastBuy: (entry: TerminalEntry, solAmount: number) => void;
 }) {
   const meta = COLUMN_META[bucket];
   const [colQ, setColQ] = useState("");
+  // Quick-buy amount lives at the column level so the toolbar control and
+  // every row's Fast Buy button share the same value.
+  const [quickBuy, setQuickBuy] = useState(1);
 
   const q = `${globalQ} ${colQ.trim().toLowerCase()}`.trim();
   const terms = q.split(/\s+/).filter(Boolean);
@@ -172,7 +182,7 @@ function BoardColumn({
               </button>
             )}
           </div>
-          <ColumnToolbar bucket={bucket} />
+          <ColumnToolbar bucket={bucket} quickBuy={quickBuy} onQuickBuy={setQuickBuy} />
         </div>
       </div>
 
@@ -186,8 +196,9 @@ function BoardColumn({
             <TerminalTokenRow
               key={entry.launch.mint}
               entry={entry}
+              quickBuySol={quickBuy}
               onOpen={onOpen}
-              onFastBuy={onFastBuy}
+              onFastBuy={(e) => onFastBuy(e, quickBuy)}
             />
           ))
         )}
@@ -198,13 +209,23 @@ function BoardColumn({
 
 /* ── Per-column trade controls (interactive UI stubs) ───────────────── */
 
-function ColumnToolbar({ bucket }: { bucket: TerminalBucket }) {
+function ColumnToolbar({
+  quickBuy,
+  onQuickBuy,
+}: {
+  bucket: TerminalBucket;
+  /** Active quick-buy amount (SOL) — owned by the column so the rows'
+   *  Fast Buy buttons read the same value. */
+  quickBuy: number;
+  onQuickBuy: (v: number) => void;
+}) {
   // Each control's state is held here and persists for the session.
   const [open, setOpen] = useState<null | "buy" | "presets" | "filters" | "exit">(
     null
   );
-  const [quickBuy, setQuickBuy] = useState(1);
-  const [preset, setPreset] = useState("P1");
+  // P1/P2/P3 read + write the shared tradePresets store, so the active
+  // preset's slippage is what the Fast Buy path applies as min_tokens_out.
+  const { active: preset, presets } = useTradePresets();
   const [soundOn, setSoundOn] = useState(false);
   const [filters, setFilters] = useState({
     hideBundled: false,
@@ -319,7 +340,7 @@ function ColumnToolbar({ bucket }: { bucket: TerminalBucket }) {
                     <button
                       key={amt}
                       type="button"
-                      onClick={() => setQuickBuy(amt)}
+                      onClick={() => onQuickBuy(amt)}
                       className={cn(
                         "rounded-md py-1 text-[11px] font-bold tabular-nums transition",
                         quickBuy === amt
@@ -338,7 +359,7 @@ function ColumnToolbar({ bucket }: { bucket: TerminalBucket }) {
                     min={0}
                     step={0.1}
                     value={quickBuy}
-                    onChange={(e) => setQuickBuy(Number(e.target.value) || 0)}
+                    onChange={(e) => onQuickBuy(Number(e.target.value) || 0)}
                     className="w-full rounded-md border border-ink-700 bg-ink-800 px-2 py-1 text-[11px] tabular-nums text-white focus:border-green-400/55 focus:outline-none"
                   />
                   <span className="text-[10px] font-bold text-ink-300">SOL</span>
@@ -349,11 +370,11 @@ function ColumnToolbar({ bucket }: { bucket: TerminalBucket }) {
             {open === "presets" && (
               <ToolPanel title="Trade presets">
                 <div className="space-y-1">
-                  {["P1", "P2", "P3"].map((p) => (
+                  {PRESET_IDS.map((p) => (
                     <button
                       key={p}
                       type="button"
-                      onClick={() => setPreset(p)}
+                      onClick={() => setActivePreset(p)}
                       className={cn(
                         "flex w-full items-center justify-between rounded-md px-2 py-1.5 text-[11px] font-semibold transition",
                         preset === p
@@ -363,7 +384,7 @@ function ColumnToolbar({ bucket }: { bucket: TerminalBucket }) {
                     >
                       <span>{p}</span>
                       <span className="text-[9px] tabular-nums text-ink-500">
-                        {p === "P1" ? "1 SOL · 20% slip" : p === "P2" ? "2 SOL · 15% slip" : "5 SOL · 10% slip"}
+                        {`${presets[p].amountSol} SOL · ${presets[p].slippagePct}% slip`}
                       </span>
                     </button>
                   ))}

@@ -17,7 +17,7 @@ export async function GET(req: Request) {
   // Pull a candidate window then sort by engagement.
   // For real scale you'd materialize a `trending_score` column.
   const posts = await prisma.post.findMany({
-    where: { createdAt: { gte: since } },
+    where: { parentPostId: null, createdAt: { gte: since } },
     include: {
       author: {
         select: { id: true, username: true, displayName: true, avatarUrl: true },

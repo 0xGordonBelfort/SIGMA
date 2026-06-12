@@ -6,6 +6,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
+import { verifyUsdcPayment } from "@/lib/solana";
 import { affiliateCutCents } from "@/lib/stripe";
 import {
   resolveOrgDiscountCode,
@@ -114,12 +115,15 @@ export async function POST(
 
 const ConfirmSchema = z.object({
   txHash: z.string().min(20).max(200),
+  // The discount code the client applied at init time, if any — needed to
+  // recompute the exact amount the client was quoted (and paid) on-chain.
+  discountCode: z.string().min(1).max(40).nullable().optional(),
 });
 
-// PATCH → confirm a USDC payment after the client signs and sends. We mark
-// the org subscription ACTIVE and record the tx signature on the linked
-// Subscription row. A separate worker should re-validate the on-chain
-// transfer; failed validation flips the row back to PAST_DUE.
+// PATCH → confirm a USDC payment after the client signs and sends. We
+// verify the on-chain transfer to the treasury before marking the org
+// subscription ACTIVE and recording the tx signature on the linked
+// Subscription row.
 export async function PATCH(
   req: Request,
   { params }: { params: Promise<{ slug: string }> }
@@ -132,7 +136,7 @@ export async function PATCH(
   }
 
   const { slug } = await params;
-  const { txHash } = ConfirmSchema.parse(await req.json());
+  const { txHash, discountCode } = ConfirmSchema.parse(await req.json());
 
   const org = await prisma.organization.findUnique({
     where: { slug },
@@ -143,17 +147,60 @@ export async function PATCH(
     return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
   }
 
-  // Activate the org and create / update its subscription row.
-  const now = new Date();
-  const monthFromNow = new Date(now);
-  monthFromNow.setMonth(monthFromNow.getMonth() + 1);
-
   // Recompute the gross monthly amount from the live seat count. We
   // intentionally use the gross (pre-discount) amount as the basis
   // for the affiliate payout — admins can adjust if a discount code
   // applied. Matches the server-side math in the GET handler above.
   const seats = Math.max(0, org._count.members);
   const amountUsdCents = (BASE_USD + seats * SEAT_USD) * 100;
+
+  // The client paid the DISCOUNTED quote from the init POST, so on-chain
+  // verification must expect that amount. Lookup is deliberately lenient
+  // (no active/expiry/cap checks): the quote was already issued and the
+  // redemption consumed at init — a code that lapsed in between must not
+  // strand a completed payment. An unknown code falls back to gross, so
+  // it can never lower the verification bar below a real quoted price.
+  let expectedCents = amountUsdCents;
+  if (discountCode && discountCode.trim()) {
+    const codeRow = await prisma.orgDiscountCode.findFirst({
+      where: { code: { equals: discountCode.trim(), mode: "insensitive" } },
+      select: { percentOff: true },
+    });
+    if (codeRow) {
+      expectedCents = applyPercentOffCents(amountUsdCents, codeRow.percentOff);
+    }
+  }
+
+  // Idempotency — a signature that already produced a Payment row can't
+  // activate again (or be replayed from another payment surface).
+  const dupe = await prisma.payment.findUnique({
+    where: { externalId: txHash },
+  });
+  if (dupe) return NextResponse.json({ ok: true, alreadyApplied: true });
+
+  // Verify the on-chain USDC transfer to the treasury before any DB
+  // mutation. Fail closed: an RPC outage must never activate for free.
+  let verified: boolean;
+  try {
+    verified = await verifyUsdcPayment({
+      signature: txHash,
+      expectedUsdc: expectedCents / 100,
+      fromWallet: user.walletAddress ?? "",
+    });
+  } catch {
+    return NextResponse.json(
+      { error: "VERIFICATION_UNAVAILABLE" },
+      { status: 502 }
+    );
+  }
+  if (!verified) {
+    return NextResponse.json({ error: "PAYMENT_NOT_VERIFIED" }, { status: 402 });
+  }
+
+  // Activate the org and create / update its subscription row.
+  const now = new Date();
+  const monthFromNow = new Date(now);
+  monthFromNow.setMonth(monthFromNow.getMonth() + 1);
 
   const subRow = await prisma.subscription.upsert({
     where: { externalId: txHash },

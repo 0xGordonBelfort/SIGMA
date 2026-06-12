@@ -37,7 +37,9 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { NoWalletError, TxError, useSigma } from "@/lib/solana/useSigma";
+import { applySlippage } from "@/lib/solana/marketDecode";
 import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { useTokenChart } from "@/lib/launchpad/useTokenChart";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
@@ -380,19 +382,19 @@ function SwapSection({ token }: { token: FakeSigmaLaunch }) {
   // The on-chain bonding-curve quote is the real source of truth at
   // fill time; this preview just gives users a number to anchor the
   // swap row against. We tell them as much in the footer.
-  const SOL_USD = 189; // placeholder until the SOL/USD oracle wires up
+  const { price: solUsd } = useSolUsd();
   const previewOut = useMemo(() => {
-    if (!validInput) return null;
+    if (!validInput || solUsd === null || solUsd <= 0) return null;
     if (side === "buy") {
-      const usd = numeric * SOL_USD;
+      const usd = numeric * solUsd;
       const tokens = usd / token.priceUsd;
       return tokens;
     }
     // sell — tokens in, SOL out.
     const usd = numeric * token.priceUsd;
-    const sol = usd / SOL_USD;
+    const sol = usd / solUsd;
     return sol;
-  }, [side, numeric, token.priceUsd, validInput]);
+  }, [side, numeric, token.priceUsd, validInput, solUsd]);
 
   const SLIPPAGE_DEFAULT = 1.0;
   const [slippage, setSlippage] = useState<number>(SLIPPAGE_DEFAULT);
@@ -444,7 +446,12 @@ function SwapSection({ token }: { token: FakeSigmaLaunch }) {
       const mintPubkey = new PublicKey(token.mint);
       let result;
       if (side === "buy") {
-        result = await sigma.buy(mintPubkey, numeric);
+        // Slippage guard — quote the curve at current reserves, scale
+        // by the selected tolerance, and pass it through as the
+        // on-chain min_tokens_out arg.
+        const quote = await sigma.quoteBuy(mintPubkey, numeric);
+        const minTokensOut = applySlippage(quote, slippage);
+        result = await sigma.buy(mintPubkey, numeric, { minTokensOut });
       } else {
         // Sell takes a raw token amount (bigint). The input value is
         // in user-facing token units; for now we assume 6 decimals
@@ -454,7 +461,9 @@ function SwapSection({ token }: { token: FakeSigmaLaunch }) {
         const tokensRaw = BigInt(
           Math.round(numeric * 10 ** TOKEN_DECIMALS)
         );
-        result = await sigma.sell(mintPubkey, tokensRaw);
+        const quote = await sigma.quoteSell(mintPubkey, tokensRaw);
+        const minSolOut = applySlippage(quote, slippage);
+        result = await sigma.sell(mintPubkey, tokensRaw, { minSolOut });
       }
       setSuccess({ side, signature: result.signature });
       setAmount("");
@@ -542,10 +551,8 @@ function SwapSection({ token }: { token: FakeSigmaLaunch }) {
       </div>
 
       {/* Slippage row — three presets + custom. Compact pill row.
-          NOTE: the on-chain `buy` instruction doesn't accept a
-          slippage param today — the user-set value is purely
-          informational. When the program grows a min_out / max_in
-          guard we'll pass this through. */}
+          The selected % becomes the on-chain min_tokens_out /
+          min_sol_out guard: quote × (1 − slippage) at submit time. */}
       <div className="flex items-center justify-between gap-2">
         <span className="text-[10px] uppercase font-extrabold tracking-wider text-ink-300">
           Slippage
@@ -629,8 +636,8 @@ function SwapSection({ token }: { token: FakeSigmaLaunch }) {
       </button>
       <p className="text-[10px] text-ink-500 text-center leading-snug">
         Final fill is the live bonding-curve quote on-chain; the
-        preview is approximate. Slippage % is advisory only until the
-        program grows a min-out guard.
+        preview is approximate. Your slippage % sets the on-chain
+        minimum-out guard.
       </p>
     </div>
   );

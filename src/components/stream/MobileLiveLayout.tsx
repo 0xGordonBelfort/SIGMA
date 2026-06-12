@@ -9137,6 +9137,8 @@ export function TransferHostPicker({
                         <img
                           src={host.avatarUrl}
                           alt=""
+                          loading="lazy"
+                          decoding="async"
                           className="h-10 w-10 rounded-xl object-cover bg-ink-800 ring-1 ring-white/15"
                         />
                       ) : (
@@ -9323,6 +9325,8 @@ export function RequestsPanel({
                       <img
                         src={r.avatarUrl}
                         alt={r.username}
+                        loading="lazy"
+                        decoding="async"
                         className="h-9 w-9 rounded-full object-cover bg-ink-800 ring-1 ring-white/20 shrink-0"
                       />
                     ) : (
@@ -10093,6 +10097,8 @@ function SheetPostCard({
           <img
             src={author.avatarUrl}
             alt={author.username}
+            loading="lazy"
+            decoding="async"
             className="h-6 w-6 rounded-md object-cover bg-ink-800 shrink-0"
           />
         ) : (
@@ -14440,6 +14446,8 @@ function TickerMode({
                                 <img
                                   src={c.image}
                                   alt=""
+                                  loading="lazy"
+                                  decoding="async"
                                   className="h-6 w-6 rounded-md object-cover shrink-0 bg-ink-800"
                                 />
                               ) : (

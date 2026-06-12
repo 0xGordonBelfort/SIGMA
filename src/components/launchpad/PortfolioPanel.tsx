@@ -30,14 +30,6 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-/** Fallback wallet address shown when no real address is supplied. */
-export const DEFAULT_PORTFOLIO_ADDRESS = "6tGTveWh5p2rQX9aMnK4dZcb8Fsq1Ly9bb";
-/** Fallback referral link shown when no real link is supplied. The
- *  affiliate/referral program pays referrers 0.15% of trades (carved
- *  from the platform's share) — see src/lib/launchpad/fees.ts. Payout
- *  wiring is a future task; this link is share-only for now. */
-export const DEFAULT_REFERRAL_URL = "https://sigma.xyz/r/SIGMA1X9K";
-
 function shortAddr(a: string): string {
   if (a.length <= 9) return a;
   return `${a.slice(0, 4)}...${a.slice(-4)}`;
@@ -58,18 +50,21 @@ const SNAP =
 
 export function PortfolioPanel({
   className,
-  address = DEFAULT_PORTFOLIO_ADDRESS,
-  referralUrl = DEFAULT_REFERRAL_URL,
+  address,
+  referralUrl,
   showDashboard = false,
   accountMenu,
 }: {
   /** Positioning + any extra classes for the floating panel. The caller
    *  owns where it anchors (e.g. open down/right vs up/left). */
   className?: string;
-  /** Full wallet address; truncated for display, copied in full. */
-  address?: string;
-  /** Full referral link; truncated for display, copied in full. */
-  referralUrl?: string;
+  /** Full wallet address; truncated for display, copied in full. When
+   *  absent the pill shows an em dash with copy disabled — never a
+   *  placeholder address. */
+  address?: string | null;
+  /** Full referral link; truncated for display, copied in full. When
+   *  absent the bubble shows an em dash with copy disabled. */
+  referralUrl?: string | null;
   /** When true, render the "Dashboard" link (→ /portfolio) above the
    *  Referrals CTA. Only the left-nav footer wallet panel passes this;
    *  the Sigma Terminal top-right portfolio popover omits it so the
@@ -86,6 +81,7 @@ export function PortfolioPanel({
   const [refCopied, setRefCopied] = useState(false);
 
   const copyAddr = () => {
+    if (!address) return;
     void navigator.clipboard?.writeText(address).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1400);
@@ -93,6 +89,7 @@ export function PortfolioPanel({
   };
 
   const copyReferral = () => {
+    if (!referralUrl) return;
     void navigator.clipboard?.writeText(referralUrl).then(() => {
       setRefCopied(true);
       setTimeout(() => setRefCopied(false), 1400);
@@ -154,13 +151,16 @@ export function PortfolioPanel({
           <button
             type="button"
             onClick={copyAddr}
+            disabled={!address}
             aria-label="Copy wallet address"
             className={cn(
               "inline-flex max-w-full items-center gap-1.5 px-2.5 h-7 rounded-full bg-green-400/10 border border-green-400/30 text-[12px] font-semibold text-green-300 hover:bg-green-400/20 hover:border-green-400/50",
               SNAP
             )}
           >
-            <span className="tabular-nums">{shortAddr(address)}</span>
+            <span className="tabular-nums">
+              {address ? shortAddr(address) : "—"}
+            </span>
             {copied ? <Check size={12} /> : <Copy size={12} />}
           </button>
         </div>
@@ -169,14 +169,17 @@ export function PortfolioPanel({
         <button
           type="button"
           onClick={copyReferral}
+          disabled={!referralUrl}
           aria-label="Copy referral link"
-          title={referralUrl}
+          title={referralUrl ?? undefined}
           className={cn(
             "inline-flex max-w-full shrink-0 items-center gap-1.5 px-2.5 h-7 rounded-full bg-green-400/10 border border-green-400/30 text-[12px] font-semibold text-green-300 hover:bg-green-400/20 hover:border-green-400/50",
             SNAP
           )}
         >
-          <span className="truncate font-mono">{shortLink(referralUrl)}</span>
+          <span className="truncate font-mono">
+            {referralUrl ? shortLink(referralUrl) : "—"}
+          </span>
           {refCopied ? (
             <Check size={12} className="shrink-0" />
           ) : (

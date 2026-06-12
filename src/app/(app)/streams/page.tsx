@@ -6,9 +6,10 @@ import { prisma } from "@/lib/prisma";
 import { Card } from "@/components/ui/Card";
 import { Avatar } from "@/components/ui/Avatar";
 import { listLiveKitParticipants } from "@/lib/livekit";
-// DEV-ONLY: shared placeholder data — see src/lib/fake-live-spaces.ts.
+import { DEMO_MODE } from "@/lib/demoMode";
+// DEMO_MODE-ONLY: shared placeholder data — see src/lib/fake-live-spaces.ts.
 import { FAKE_LIVE_SPACES } from "@/lib/fake-live-spaces";
-// DEV-ONLY: 3 ended + recorded fake spaces so the Replays section
+// DEMO_MODE-ONLY: 3 ended + recorded fake spaces so the Replays section
 // has cards to render (and the green Clip button is exercisable)
 // before real recordings exist in the DB. See src/lib/fake-ended-spaces.ts.
 import { FAKE_ENDED_SPACES } from "@/lib/fake-ended-spaces";
@@ -165,46 +166,51 @@ export default async function StreamsPage() {
     }
   }
 
-  // DEV-ONLY: prepend shared placeholder spaces so this page matches
-  // /api/streams/live (and therefore the /feed Live tab). Source is
-  // src/lib/fake-live-spaces.ts — remove that file + this block + the
-  // import + the picsum.photos entry in next.config.ts before ship.
-  const fakesAsStreams = FAKE_LIVE_SPACES.map((f) => ({
-    id: f.id,
-    title: f.title,
-    backgroundUrl: f.backgroundUrl,
-    creator: f.creator,
-    hosts: [],
-  })) as unknown as typeof live;
-  live.unshift(...fakesAsStreams);
-  for (const f of FAKE_LIVE_SPACES) {
-    listenerData.set(f.id, {
-      count: f.listenerCount,
-      sample: f.audienceSample,
-    });
+  // DEMO_MODE-ONLY: prepend shared placeholder spaces so this page
+  // matches /api/streams/live (and therefore the /feed Live tab).
+  // Source is src/lib/fake-live-spaces.ts — remove that file + this
+  // block + the import + the picsum.photos entry in next.config.ts
+  // before ship.
+  if (DEMO_MODE) {
+    const fakesAsStreams = FAKE_LIVE_SPACES.map((f) => ({
+      id: f.id,
+      title: f.title,
+      backgroundUrl: f.backgroundUrl,
+      creator: f.creator,
+      hosts: [],
+    })) as unknown as typeof live;
+    live.unshift(...fakesAsStreams);
+    for (const f of FAKE_LIVE_SPACES) {
+      listenerData.set(f.id, {
+        count: f.listenerCount,
+        sample: f.audienceSample,
+      });
+    }
   }
 
-  // DEV-ONLY: prepend mock ENDED + recorded spaces into the
+  // DEMO_MODE-ONLY: prepend mock ENDED + recorded spaces into the
   // Replays section so design review can exercise the green
   // "Clip" button before real recordings exist in the DB. The
   // shape mirrors what the Prisma `recordings` query returns
   // (id/title/backgroundUrl/recordingUrl/hosts/creator), with
   // `hosts: []` since we render the mock host via `creator`
   // anyway. Remove this block + the import before shipping.
-  const fakeRecordings = FAKE_ENDED_SPACES.map((s) => ({
-    id: s.id,
-    title: s.title,
-    backgroundUrl: s.backgroundUrl,
-    recordingUrl: s.recordingUrl,
-    creator: {
-      id: "__fake_user_founder__",
-      username: "0xfounder",
-      displayName: "Founder",
-      avatarUrl: "https://picsum.photos/seed/founder-avatar/200/200",
-    },
-    hosts: [],
-  })) as unknown as typeof recordings;
-  recordings.unshift(...fakeRecordings);
+  if (DEMO_MODE) {
+    const fakeRecordings = FAKE_ENDED_SPACES.map((s) => ({
+      id: s.id,
+      title: s.title,
+      backgroundUrl: s.backgroundUrl,
+      recordingUrl: s.recordingUrl,
+      creator: {
+        id: "__fake_user_founder__",
+        username: "0xfounder",
+        displayName: "Founder",
+        avatarUrl: "https://picsum.photos/seed/founder-avatar/200/200",
+      },
+      hosts: [],
+    })) as unknown as typeof recordings;
+    recordings.unshift(...fakeRecordings);
+  }
 
   return (
     <div className="space-y-10">
@@ -312,10 +318,11 @@ export default async function StreamsPage() {
               const hasFile = !!s.recordingUrl;
               const primaryHost = s.hosts[0]?.user ?? s.creator;
               // Stable per-stream-id total — no peak-listener field
-              // in the schema yet, so we derive a deterministic
-              // count so each ENDED card has the same number on
-              // every render.
-              const tunedInTotal = tunedInFor(s.id);
+              // in the schema yet, so in demo mode we derive a
+              // deterministic count so each ENDED card has the same
+              // number on every render. Outside demo mode there's no
+              // real value to show, so the chip is omitted.
+              const tunedInTotal = DEMO_MODE ? tunedInFor(s.id) : null;
               return (
                 <Link
                   key={s.id}
@@ -369,16 +376,18 @@ export default async function StreamsPage() {
                         />
                         ENDED
                       </span>
-                      <span
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/60 backdrop-blur-md border border-white/30 text-white text-xs font-bold tabular-nums"
-                        title={`${tunedInTotal.toLocaleString()} total tuned in`}
-                      >
-                        <Headphones size={13} />
-                        <span className="text-[10px] uppercase tracking-wider text-ink-200 font-extrabold">
-                          Tuned&nbsp;In
+                      {tunedInTotal !== null && (
+                        <span
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/60 backdrop-blur-md border border-white/30 text-white text-xs font-bold tabular-nums"
+                          title={`${tunedInTotal.toLocaleString()} total tuned in`}
+                        >
+                          <Headphones size={13} />
+                          <span className="text-[10px] uppercase tracking-wider text-ink-200 font-extrabold">
+                            Tuned&nbsp;In
+                          </span>
+                          {tunedInTotal.toLocaleString()}
                         </span>
-                        {tunedInTotal.toLocaleString()}
-                      </span>
+                      )}
                     </div>
 
                     {/* BOTTOM BLOCK — title + host row + Clip

@@ -1,6 +1,5 @@
 import type { Metadata } from "next";
 import "./globals.css";
-import { WalletContextProvider } from "@/components/wallet/WalletProvider";
 import { PrivyAppProvider } from "@/lib/privy/PrivyAppProvider";
 import { SigmaWalletBridge } from "@/lib/solana/SigmaWalletBridge";
 
@@ -20,20 +19,16 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="en">
       <head>
-        {/* Display fonts for the Create Clip editor's caption presets.
-            preconnect cuts font-load latency on first open of the
-            modal; the families themselves are scoped to the
-            `font-family` declarations in CLIP_FONT_STYLES, so loading
-            them here doesn't change typography anywhere else. */}
+        {/* The Create Clip editor's caption-preset display fonts load
+            inside the clip editor itself (the only consumer), keeping
+            the global head free of render-blocking font CSS. The
+            preconnects stay here so the first modal open still gets a
+            warm connection to Google Fonts. */}
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link
           rel="preconnect"
           href="https://fonts.gstatic.com"
           crossOrigin="anonymous"
-        />
-        <link
-          rel="stylesheet"
-          href="https://fonts.googleapis.com/css2?family=Anton&family=Bebas+Neue&family=Montserrat:wght@900&family=Oswald:wght@700&family=Permanent+Marker&display=swap"
         />
       </head>
       <body className="bg-ink-900 text-white min-h-screen">
@@ -50,7 +45,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               Privy SDK isn't installed (the inner useWallets() stub
               returns [] and the bridge stays dormant). */}
           <SigmaWalletBridge />
-          <WalletContextProvider>{children}</WalletContextProvider>
+          {children}
         </PrivyAppProvider>
       </body>
     </html>

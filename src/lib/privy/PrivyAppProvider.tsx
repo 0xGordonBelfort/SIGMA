@@ -1,43 +1,41 @@
 // Privy provider mounted at the app root.
 //
-// This is the only place the Privy SDK gets imported. The rest of
-// the codebase consumes the embedded wallet through `usePrivyWallet`
-// (re-exported below from `usePrivyWallet.ts`).
+// The Privy SDK itself lives in `PrivySdkHost.tsx`, loaded via
+// next/dynamic (ssr: false) so @privy-io/react-auth ships in its own
+// lazy chunk instead of the shared layout bundle. The rest of the
+// codebase consumes the embedded wallet through `useSigmaWallet`
+// (in `usePrivyWallet.ts`), which reads the snapshot context below.
 //
 // Graceful degradation
 // --------------------
 // In a fully provisioned environment you'd run:
 //   1. `npm install @privy-io/react-auth`
 //   2. set NEXT_PUBLIC_PRIVY_APP_ID=cl…
-// and the real Privy SDK takes over. But the demo codebase ships
-// without the package installed, so we conditionally `require()` the
-// real provider — if either the package or the env var is missing,
-// we render children directly and the hook returns a "not ready"
-// snapshot. This keeps the build green and lets the app run end-to-
-// end (signups still complete, profile pages still render — the
-// wallet sections just show empty / "Set up wallet" CTAs).
-//
-// Privy config
-// ------------
-// • loginMethods: ["email"]  — email + password is our auth surface.
-// • embeddedWallets.createOnLogin: "users-without-wallets" — every
-//   user who doesn't already have a wallet at login gets one created
-//   silently in the background. This is the key to the Pump.fun-style
-//   "invisible crypto" experience.
-// • embeddedWallets.solana.createOnLogin: "users-without-wallets" —
-//   same, but for Solana (Privy treats Solana + EVM separately).
-// • appearance: walletList = []  — we don't show external-wallet
-//   icons during signup; users can connect them later from /settings.
+// and the real Privy SDK takes over. While NEXT_PUBLIC_PRIVY_APP_ID is
+// unset, this is a pure passthrough: children render directly, the
+// SDK chunk is never even fetched (the env var is inlined at build
+// time, so the dynamic import below is dead-code-eliminated), and the
+// hook returns a "not ready" snapshot. This keeps the build green and
+// lets the app run end-to-end (signups still complete, profile pages
+// still render — the wallet sections just show empty / "Set up
+// wallet" CTAs).
 "use client";
 
-import { createContext, useContext, type ReactNode } from "react";
+import dynamic from "next/dynamic";
+import {
+  createContext,
+  useContext,
+  useState,
+  type ReactNode,
+} from "react";
+import type { Transaction } from "@solana/web3.js";
 
 const PRIVY_APP_ID = process.env.NEXT_PUBLIC_PRIVY_APP_ID;
 
 /**
  * Context flag the hook reads to decide whether the SDK is mounted.
- * `true` only when the real PrivyProvider above us has actually
- * loaded; otherwise we return stub data.
+ * `true` only when the Privy app id is configured and the SDK host is
+ * mounted above us; otherwise we return stub data.
  */
 const PrivyMountedContext = createContext<boolean>(false);
 
@@ -45,28 +43,56 @@ export function usePrivyMounted(): boolean {
   return useContext(PrivyMountedContext);
 }
 
-// Try to load the real SDK at module init. We do this with a regular
-// `require` inside a try block so we don't trip TypeScript when the
-// package isn't installed yet — `@privy-io/react-auth` is declared as
-// optional in package.json. If the require fails we fall back to a
-// passthrough provider.
-type RealPrivyProvider = (props: {
-  appId: string;
-  config?: unknown;
-  children: ReactNode;
-}) => JSX.Element;
+/** One wallet as mirrored out of the SDK by `PrivySdkHost`. Loose,
+ *  structural typing — same shape the old module-scope `require()`
+ *  casts used — so we never depend on the SDK's own types here. */
+export type PrivyWalletEntry = {
+  address: string;
+  walletClientType?: string;
+  chainId?: string;
+  type?: string;
+  signTransaction?: (tx: Transaction) => Promise<Transaction>;
+};
 
-let RealPrivyProvider: RealPrivyProvider | null = null;
-try {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const mod = require("@privy-io/react-auth");
-  if (mod && typeof mod.PrivyProvider === "function") {
-    RealPrivyProvider = mod.PrivyProvider as RealPrivyProvider;
-  }
-} catch {
-  // Package not installed — that's fine, we'll stub.
-  RealPrivyProvider = null;
+/**
+ * Live mirror of the Privy SDK state, published by `PrivySdkHost`
+ * (which renders inside the real PrivyProvider) once its lazy chunk
+ * loads. Until then — and forever, when Privy isn't configured —
+ * consumers see this module's stub: ready false, no wallets, no-op
+ * actions.
+ */
+export type PrivySnapshot = {
+  ready: boolean;
+  authenticated: boolean;
+  user: { wallet?: { address: string } } | null;
+  wallets: PrivyWalletEntry[];
+  fundWallet: (address?: string) => Promise<void>;
+  importWallet: () => Promise<void>;
+  connectWallet: () => Promise<void>;
+};
+
+const SNAPSHOT_STUB: PrivySnapshot = {
+  ready: false,
+  authenticated: false,
+  user: null,
+  wallets: [],
+  fundWallet: async () => {},
+  importWallet: async () => {},
+  connectWallet: async () => {},
+};
+
+const PrivySnapshotContext = createContext<PrivySnapshot>(SNAPSHOT_STUB);
+
+export function usePrivySnapshot(): PrivySnapshot {
+  return useContext(PrivySnapshotContext);
 }
+
+// NEXT_PUBLIC_PRIVY_APP_ID is replaced with a literal at build time,
+// so when it's unset this whole branch — import() included — is
+// stripped from the client bundle.
+const PrivySdkHost = PRIVY_APP_ID
+  ? dynamic(() => import("./PrivySdkHost"), { ssr: false })
+  : null;
 
 /**
  * App-root Privy provider. Wraps `<body>` in `src/app/layout.tsx`.
@@ -77,49 +103,25 @@ try {
  * just hides itself.
  */
 export function PrivyAppProvider({ children }: { children: ReactNode }) {
-  if (!RealPrivyProvider || !PRIVY_APP_ID) {
+  const [snapshot, setSnapshot] = useState<PrivySnapshot>(SNAPSHOT_STUB);
+
+  if (!PRIVY_APP_ID || !PrivySdkHost) {
     return (
       <PrivyMountedContext.Provider value={false}>
         {children}
       </PrivyMountedContext.Provider>
     );
   }
+
   return (
     <PrivyMountedContext.Provider value={true}>
-      <RealPrivyProvider
-        appId={PRIVY_APP_ID}
-        config={{
-          // Auth surface — email-only matches our existing Supabase flow.
-          loginMethods: ["email"],
-          // Visual chrome: dark to match the Sigma aesthetic.
-          appearance: {
-            theme: "dark",
-            accentColor: "#FFFFFF",
-            logo:
-              process.env.NEXT_PUBLIC_PRIVY_LOGO_URL ?? undefined,
-            // Don't show external-wallet icons during the auth modal.
-            // They're available later via the Settings → Wallet tab.
-            walletList: [],
-          },
-          // The magic: every user who completes signup without an
-          // existing wallet gets one provisioned silently. The user
-          // never sees a recovery phrase or signs anything during
-          // onboarding.
-          embeddedWallets: {
-            createOnLogin: "users-without-wallets",
-            requireUserPasswordOnCreate: false,
-            noPromptOnSignature: true,
-          },
-          // Solana embedded wallets are configured separately from
-          // EVM in Privy. We prefer Solana as the default chain for
-          // Sigma since USDC + SOL settle there.
-          solana: {
-            createOnLogin: "users-without-wallets",
-          } as unknown as object,
-        }}
-      >
+      <PrivySnapshotContext.Provider value={snapshot}>
+        {/* Sibling, not wrapper: children never wait on the SDK chunk.
+            The host mounts the real PrivyProvider around a publisher
+            that mirrors SDK state into the snapshot context above. */}
+        <PrivySdkHost appId={PRIVY_APP_ID} onSnapshot={setSnapshot} />
         {children}
-      </RealPrivyProvider>
+      </PrivySnapshotContext.Provider>
     </PrivyMountedContext.Provider>
   );
 }

@@ -1,5 +1,5 @@
 // Supabase session refresh — wired into the root middleware.ts
-import { createServerClient } from "@supabase/ssr";
+import { createServerClient, type CookieOptions } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
 export async function updateSession(request: NextRequest) {
@@ -20,7 +20,9 @@ export async function updateSession(request: NextRequest) {
         getAll() {
           return request.cookies.getAll();
         },
-        setAll(cookiesToSet) {
+        setAll(
+          cookiesToSet: { name: string; value: string; options: CookieOptions }[]
+        ) {
           cookiesToSet.forEach(({ name, value }) =>
             request.cookies.set(name, value)
           );
@@ -43,9 +45,11 @@ export async function updateSession(request: NextRequest) {
   const isProtected = protectedPaths.some((p) =>
     request.nextUrl.pathname.startsWith(p)
   );
-  const isAuthRoute =
-    request.nextUrl.pathname.startsWith("/login") ||
-    request.nextUrl.pathname.startsWith("/signup");
+  // /signup is deliberately NOT bounced for authed users: step 2 of
+  // onboarding (handle claim, referral, avatar) runs after auth.signUp has
+  // already created a session, so redirecting authed users away from
+  // /signup would permanently skip it on any mid-flow reload.
+  const isAuthRoute = request.nextUrl.pathname.startsWith("/login");
 
   if (isProtected && !user) {
     const url = request.nextUrl.clone();

@@ -17,6 +17,9 @@ export async function GET() {
   const bookmarks = await prisma.bookmark.findMany({
     where: { userId: user.id },
     orderBy: { createdAt: "desc" },
+    // Bookmarks page renders at most 50; 100 leaves headroom while
+    // keeping the query bounded for heavy bookmarkers.
+    take: 100,
     include: {
       post: {
         include: {

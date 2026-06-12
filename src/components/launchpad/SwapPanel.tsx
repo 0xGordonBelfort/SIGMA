@@ -524,7 +524,7 @@ function TokenAvatar({ token }: { token: SwapToken }) {
     <span className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-full bg-ink-700 text-[15px] ring-1 ring-inset ring-white/10">
       {token.imageUrl ? (
         // eslint-disable-next-line @next/next/no-img-element
-        <img src={token.imageUrl} alt="" aria-hidden className="h-full w-full object-cover" />
+        <img src={token.imageUrl} alt="" aria-hidden loading="lazy" decoding="async" className="h-full w-full object-cover" />
       ) : (
         <span aria-hidden>{token.emoji}</span>
       )}

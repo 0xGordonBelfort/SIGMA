@@ -7,9 +7,43 @@
 // models, so Phase 2 can swap mock → real API data with no UI changes.
 
 import { terminalColumns } from "./terminalData";
+import { lpAprPct, resolveDexTier } from "@/lib/launchpad/fees";
 
 export type LiquidityQuote = "SOL" | "USDC";
 export type LiquidityTab = "explore" | "positions";
+
+/* ── Concentrated-liquidity ranges ───────────────────────────────────── */
+// Concentrating liquidity into a price band multiplies the fees earned per
+// dollar deposited (capital efficiency) — the tighter the band, the higher
+// the multiplier, but the easier it is to fall out of range. These presets
+// drive the Add-Liquidity modal's Concentrated range picker; the Est. APR is
+// the full-range LP APR (from fees.ts) scaled by `efficiency`. A Standard
+// (full-range) position has an effective efficiency of 1×.
+
+export type ConcentratedRangeKey = "tight" | "moderate" | "wide";
+
+export interface ConcentratedRange {
+  key: ConcentratedRangeKey;
+  label: string;
+  /** Half-width of the price band around the current price, as a %. */
+  halfWidthPct: number;
+  /** Capital-efficiency multiplier applied to the full-range LP APR. */
+  efficiency: number;
+}
+
+export const CONCENTRATED_RANGES: ConcentratedRange[] = [
+  { key: "tight", label: "Tight", halfWidthPct: 15, efficiency: 4 },
+  { key: "moderate", label: "Moderate", halfWidthPct: 40, efficiency: 2 },
+  { key: "wide", label: "Wide", halfWidthPct: 80, efficiency: 1.35 },
+];
+
+export const DEFAULT_CONCENTRATED_RANGE: ConcentratedRangeKey = "moderate";
+
+export function getConcentratedRange(key: ConcentratedRangeKey): ConcentratedRange {
+  return (
+    CONCENTRATED_RANGES.find((r) => r.key === key) ?? CONCENTRATED_RANGES[1]
+  );
+}
 
 /** AMM engine backing a pool. STANDARD = constant-product, full-range,
  *  fungible LP token (what tokens graduate into). CONCENTRATED = CLMM with
@@ -68,10 +102,24 @@ export interface SigmaPool {
   tickSpacing?: number;
   tvlUsd: number;
   volume24hUsd: number;
+  /** 24h fees that accrue to LPs (volume × lpFeeBps), USD. */
   fees24hUsd: number;
-  /** Annualized %, from 24h fees × 365 / TVL. */
+  /** Annualized %, from 24h LP fees × 365 / TVL. */
   apr: number;
+  /** Token market cap (USD). Drives the master-model DEX fee tier (and thus
+   *  the LP fee share) — see resolveDexTier in src/lib/launchpad/fees.ts. */
+  marketCapUsd: number;
+  /** LP's share of every trade, in bps, from the master model (25 under
+   *  $15M MC, 20 above). The single source of truth for LP earnings. */
+  lpFeeBps: number;
+  /** Total DEX trading fee for this market-cap tier, in bps (125 / 30). */
+  dexFeeBps: number;
 }
+
+/** Synchronous SOL→USD fallback for client-side math (deposit-amount → USD
+ *  conversion in the Add Liquidity modal) while the live oracle price from
+ *  useSolUsd() hasn't loaded yet — consumers render `price ?? MOCK_SOL_USD`. */
+export const MOCK_SOL_USD = 152;
 
 export interface SigmaPosition {
   pool: SigmaPool;
@@ -155,11 +203,23 @@ export function getSigmaPools(): SigmaPool[] {
         8_000,
         Math.round(e.launch.marketCapUsd * (0.03 + seed(mint, 2) * 0.1))
       );
-      const volume24hUsd = Math.max(1_000, Math.round(e.launch.volumeUsd24h));
+      // Daily volume as a realistic turnover fraction of TVL (5%–90%), so the
+      // derived APR lands in a believable range rather than the runaway
+      // numbers you'd get from treating raw board volume as pool volume.
+      const turnover = 0.05 + seed(mint, 14) * 0.85;
+      const volume24hUsd = Math.max(1_000, Math.round(tvlUsd * turnover));
       const feeBps = pickFeeTier(mint, quote);
       const poolType = pickPoolType(mint);
-      const fees24hUsd = Math.round((volume24hUsd * feeBps) / 10_000);
-      const apr = tvlUsd > 0 ? ((fees24hUsd * 365) / tvlUsd) * 100 : 0;
+      // LP economics come from the master revenue model (src/lib/launchpad/
+      // fees.ts): the DEX fee tier is set by the token's market cap, and LPs
+      // earn the `lp` slice of every trade (0.25% under $15M, 0.20% above).
+      const dexTier = resolveDexTier(e.launch.marketCapUsd);
+      const lpFeeBps = dexTier.split.lp;
+      const dexFeeBps = dexTier.totalBps;
+      const fees24hUsd = Math.round((volume24hUsd * lpFeeBps) / 10_000);
+      // Full-range LP APR via the canonical fees.ts formula (keeps the table,
+      // modal, and positions all consistent with the fee config).
+      const apr = lpAprPct(volume24hUsd, tvlUsd, lpFeeBps);
       return {
         id: `${mint}-${feeBps}-${poolType}`,
         mint,
@@ -179,6 +239,9 @@ export function getSigmaPools(): SigmaPool[] {
         volume24hUsd,
         fees24hUsd,
         apr,
+        marketCapUsd: e.launch.marketCapUsd,
+        lpFeeBps,
+        dexFeeBps,
       };
     })
     .sort((a, b) => b.volume24hUsd - a.volume24hUsd);

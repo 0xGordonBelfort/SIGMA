@@ -6,7 +6,12 @@
 //   1. UI components don't have to know about Privy specifics.
 //   2. We can swap providers later without touching the call sites.
 //   3. The hook still works (returning a "not ready" snapshot) when
-//      Privy isn't installed yet — keeps the demo build green.
+//      Privy isn't configured yet — keeps the demo build green.
+//
+// The SDK itself is NOT imported here: `PrivySdkHost` (lazy-loaded by
+// `PrivyAppProvider`) mirrors Privy state into a context this hook
+// reads via `usePrivySnapshot()`, so importing this module costs no
+// bundle weight beyond the snapshot plumbing.
 //
 // Why "Sigma Wallet" + "Privy wallet" are the same thing
 // ------------------------------------------------------
@@ -22,37 +27,11 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   fetchSigmaWalletBalances,
 } from "@/lib/privy/balances";
-import { usePrivyMounted } from "@/lib/privy/PrivyAppProvider";
+import {
+  usePrivyMounted,
+  usePrivySnapshot,
+} from "@/lib/privy/PrivyAppProvider";
 import type { SigmaWallet } from "@/lib/privy/types";
-
-// Lazy-load the real Privy hooks so the module evaluates cleanly when
-// the SDK isn't installed. Same trick we use in PrivyAppProvider.
-type PrivySdk = {
-  usePrivy?: () => {
-    ready: boolean;
-    authenticated: boolean;
-    user: { wallet?: { address: string } } | null;
-  };
-  useWallets?: () => {
-    wallets: Array<{
-      address: string;
-      walletClientType?: string;
-      chainId?: string;
-      type?: string;
-    }>;
-  };
-  useFundWallet?: () => { fundWallet: (addr?: string) => Promise<void> };
-  useConnectWallet?: () => { connectWallet: () => Promise<void> };
-  useImportWallet?: () => { importWallet: () => Promise<void> };
-};
-
-let privySdk: PrivySdk = {};
-try {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  privySdk = require("@privy-io/react-auth") as PrivySdk;
-} catch {
-  privySdk = {};
-}
 
 const NOT_READY: SigmaWallet = {
   ready: false,
@@ -69,35 +48,21 @@ const NOT_READY: SigmaWallet = {
 /**
  * Read the user's Sigma Wallet snapshot. Always safe to call from any
  * client component; returns `{ ready: false, ... }` when:
- *   - the Privy SDK isn't installed
  *   - NEXT_PUBLIC_PRIVY_APP_ID isn't set
  *   - the user isn't signed in yet
- *   - Privy is still bootstrapping
+ *   - Privy is still bootstrapping (or its lazy chunk is still loading)
  */
 export function useSigmaWallet(): SigmaWallet {
   const mounted = usePrivyMounted();
-
-  // These hooks must be called unconditionally (rules of hooks). When
-  // Privy isn't loaded we pass through stub values via destructure
-  // defaults below.
-  const usePrivy = privySdk.usePrivy ?? (() => ({
-    ready: false,
-    authenticated: false,
-    user: null,
-  }));
-  const useWallets = privySdk.useWallets ?? (() => ({ wallets: [] }));
-  const useFundWalletHook =
-    privySdk.useFundWallet ?? (() => ({ fundWallet: async () => {} }));
-  const useImportWalletHook =
-    privySdk.useImportWallet ?? (() => ({ importWallet: async () => {} }));
-  const useConnectWalletHook =
-    privySdk.useConnectWallet ?? (() => ({ connectWallet: async () => {} }));
-
-  const { ready: privyReady, authenticated, user } = usePrivy();
-  const { wallets } = useWallets();
-  const { fundWallet: privyFundWallet } = useFundWalletHook();
-  const { importWallet: privyImportWallet } = useImportWalletHook();
-  const { connectWallet: privyConnectWallet } = useConnectWalletHook();
+  const {
+    ready: privyReady,
+    authenticated,
+    user,
+    wallets,
+    fundWallet: privyFundWallet,
+    importWallet: privyImportWallet,
+    connectWallet: privyConnectWallet,
+  } = usePrivySnapshot();
 
   // Resolve the embedded wallet — Privy may return multiple wallets
   // (embedded + imported + connected). We prefer:

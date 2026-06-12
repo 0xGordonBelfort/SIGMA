@@ -64,13 +64,16 @@ import { SigmaMark } from "@/components/ui/SigmaMark";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { BadgeIcon, type UserBadge } from "@/components/org/BadgeIcon";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
-import { terminalLinks } from "@/lib/terminal/source";
+import { isLiveTerminal, terminalLinks } from "@/lib/terminal/source";
 import {
   getTokenTradeFees,
   feeLabel,
   type TradeFeeBreakdown,
 } from "@/lib/launchpad/fees";
-import type { TerminalEntry } from "./terminalData";
+import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
+import { useTokenQuote } from "./useTokenQuote";
+import { useShareDM } from "./useShareDM";
+import { getTerminalEntryByMint, type TerminalEntry } from "./terminalData";
 
 function fmtCompact(n: number): string {
   if (!Number.isFinite(n)) return "—";
@@ -360,10 +363,14 @@ export function TerminalTokenRow({
   entry,
   onOpen,
   onFastBuy,
+  quickBuySol = 0,
 }: {
   entry: TerminalEntry;
   onOpen: (entry: TerminalEntry) => void;
   onFastBuy: (entry: TerminalEntry) => void;
+  /** Active quick-buy amount (SOL) from the column toolbar — shown on the
+   *  Fast Buy button and spent by the parent's onFastBuy handler. */
+  quickBuySol?: number;
 }) {
   const { launch, features } = entry;
   const up = launch.change24h >= 0;
@@ -388,18 +395,37 @@ export function TerminalTokenRow({
     { bucket: entry.bucket, marketCapUsd: launch.marketCapUsd },
     { hasReferrer: true, cashbackEnabled: features.cashback }
   );
-  // Realistic, Solana-style contract address (ends with "sigma"), derived
-  // 1:1 from the canonical mint. Used for the chip, copy action, and the
-  // hover popover so the displayed + copied value always match.
-  const contractAddr = contractAddress(launch.mint);
+  // Mock entries only: true when the row comes from the deterministic dev
+  // dataset (mock source mode + present in the generated pool). Live-sourced
+  // rows and real DB-backed launches must never read as mock.
+  const isMockEntry =
+    !isLiveTerminal && getTerminalEntryByMint(launch.mint) !== null;
+  // Contract address for the chip, copy action, and hover popover. Real
+  // (live / DB-backed) launches surface their REAL mint — the canonical
+  // token identifier the Solscan links already use (see terminalLinks in
+  // lib/terminal/source.ts). Only mock entries keep the synthetic,
+  // hash-derived cosmetic address (their raw mints embed the ticker and
+  // look fake when truncated).
+  const contractAddr = isMockEntry
+    ? contractAddress(launch.mint)
+    : launch.mint;
   const [menuOpen, setMenuOpen] = useState(false);
   const [isFollowing, setIsFollowing] = useState(false);
+  const [followBusy, setFollowBusy] = useState(false);
   // The user's LP position in this token (USD). Seeded from the data layer;
   // the "Add Liquidity" CTA in the badge hover card is a PRESENTATIONAL
   // placeholder (like Fast Buy) — it simulates adding a position locally and
   // never moves real funds. Real LP changes happen in the user's wallet.
   const [liquidityUsd, setLiquidityUsd] = useState(entry.userLiquidityUsd);
   const hasLiquidity = liquidityUsd > 0;
+
+  // ── 3-dot menu backends ──────────────────────────────────────────
+  // Watchlist shares the SAME localStorage favorites the DEX star uses;
+  // Repost / Quote Post go through the shared token-quote pipeline (real
+  // POST /api/posts Q-cards); Message reuses the share-via-DM modal.
+  const favorites = useLocalFavorites();
+  const { openQuote, repost, composer } = useTokenQuote();
+  const { shareViaDM, dmModal } = useShareDM();
 
   // ── Heart → Diamond reward interaction ──────────────────────────
   // Tapping the heart "likes" the token and instantly earns the user a
@@ -490,6 +516,85 @@ export function TerminalTokenRow({
 
   const open = () => onOpen(entry);
 
+  // ── 3-dot menu actions ───────────────────────────────────────────
+  // Every action closes the menu first; the work itself is fire-and-
+  // forget (failures log only — the menu owns no error UI). Bookmark
+  // and Blacklist Creator have no backend yet and keep close-only.
+  const onCallOut = () => {
+    setMenuOpen(false);
+    void fetch("/api/callouts", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        subjectKind: "TOKEN",
+        subjectId: launch.mint,
+        subjectName: launch.name,
+      }),
+    })
+      .then(async (res) => {
+        if (res.status === 429) {
+          const data = (await res.json().catch(() => ({}))) as {
+            remainingMs?: number;
+          };
+          console.warn(
+            "[terminal] Call Out on cooldown — remaining ms:",
+            data.remainingMs ?? "unknown"
+          );
+        } else if (!res.ok) {
+          console.error("[terminal] Call Out failed:", res.status);
+        }
+      })
+      .catch((err) => console.error("[terminal] Call Out failed:", err));
+  };
+  const onRepost = () => {
+    setMenuOpen(false);
+    void repost(launch);
+  };
+  const onQuotePost = () => {
+    setMenuOpen(false);
+    openQuote(launch);
+  };
+  const onMessage = () => {
+    setMenuOpen(false);
+    shareViaDM({
+      title: `$${launch.ticker}`,
+      subtitle: `${launch.name} · MC ${fmtUsd(launch.marketCapUsd)}`,
+      avatarUrl: launch.imageUrl ?? undefined,
+      emoji: launch.emoji,
+      message: `Check out $${launch.ticker} on Sigma Terminal`,
+    });
+  };
+  const onWatchlist = () => {
+    setMenuOpen(false);
+    favorites.toggle(launch.mint);
+  };
+
+  // ── Creator Follow ───────────────────────────────────────────────
+  // Live-sourced entries carry a real Sigma username (creator.handle from
+  // the social graph), so the toggle hits the real follow API with the
+  // same optimistic flip-then-revert ProfileHeader uses. Mock handles —
+  // and DB rows whose `creator` is only a wallet string — have no User
+  // row behind them, so those keep the local-only toggle.
+  const onFollowToggle = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!isLiveTerminal || isMockEntry) {
+      setIsFollowing((v) => !v);
+      return;
+    }
+    if (followBusy) return;
+    const next = !isFollowing;
+    setIsFollowing(next);
+    setFollowBusy(true);
+    void fetch(`/api/users/${encodeURIComponent(launch.creator)}/follow`, {
+      method: next ? "POST" : "DELETE",
+    })
+      .then((res) => {
+        if (!res.ok) throw new Error(`follow ${res.status}`);
+      })
+      .catch(() => setIsFollowing(!next))
+      .finally(() => setFollowBusy(false));
+  };
+
   const activeFeatures = [
     features.cashback && { tone: "green" as const, label: "Cashback", icon: <HandCoins size={18} /> },
     features.bigRed && { tone: "rose" as const, label: "Big Red", icon: <Target size={18} /> },
@@ -499,6 +604,7 @@ export function TerminalTokenRow({
   ].filter(Boolean) as { tone: "green" | "rose" | "yellow" | "blue"; label: string; icon: React.ReactNode }[];
 
   return (
+    <>
     <div
       role="button"
       tabIndex={0}
@@ -527,6 +633,8 @@ export function TerminalTokenRow({
                   src={launch.imageUrl}
                   alt=""
                   aria-hidden
+                  loading="lazy"
+                  decoding="async"
                   className="absolute inset-0 h-full w-full object-cover"
                 />
               ) : (
@@ -551,7 +659,7 @@ export function TerminalTokenRow({
               <div className="h-44 w-full overflow-hidden rounded-lg bg-ink-900 ring-1 ring-inset ring-white/10 relative">
                 {launch.imageUrl ? (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img src={launch.imageUrl} alt="" aria-hidden className="absolute inset-0 h-full w-full object-cover" />
+                  <img src={launch.imageUrl} alt="" aria-hidden loading="lazy" decoding="async" className="absolute inset-0 h-full w-full object-cover" />
                 ) : (
                   <span className="absolute inset-0 flex items-center justify-center text-[80px]" aria-hidden>
                     {launch.emoji}
@@ -731,6 +839,8 @@ export function TerminalTokenRow({
                         src={launch.imageUrl}
                         alt=""
                         aria-hidden
+                        loading="lazy"
+                        decoding="async"
                         className="h-full w-full scale-125 object-cover blur-md"
                       />
                     ) : (
@@ -747,7 +857,7 @@ export function TerminalTokenRow({
                     >
                       {launch.imageUrl ? (
                         // eslint-disable-next-line @next/next/no-img-element
-                        <img src={launch.imageUrl} alt="" aria-hidden className="h-full w-full object-cover" />
+                        <img src={launch.imageUrl} alt="" aria-hidden loading="lazy" decoding="async" className="h-full w-full object-cover" />
                       ) : (
                         <span aria-hidden>{launch.emoji}</span>
                       )}
@@ -922,12 +1032,12 @@ export function TerminalTokenRow({
                       className="absolute right-0 top-7 z-50 w-48 rounded-lg border border-ink-600 bg-ink-800 p-1 shadow-[0_18px_40px_-12px_rgba(0,0,0,0.8)]"
                       onClick={(e) => e.stopPropagation()}
                     >
-                      <MenuItem icon={<Megaphone size={13} />} label="Call Out" onClick={() => setMenuOpen(false)} />
-                      <MenuItem icon={<Repeat2 size={13} />} label="Repost" onClick={() => setMenuOpen(false)} />
-                      <MenuItem icon={<Quote size={13} />} label="Quote Post" onClick={() => setMenuOpen(false)} />
+                      <MenuItem icon={<Megaphone size={13} />} label="Call Out" onClick={onCallOut} />
+                      <MenuItem icon={<Repeat2 size={13} />} label="Repost" onClick={onRepost} />
+                      <MenuItem icon={<Quote size={13} />} label="Quote Post" onClick={onQuotePost} />
                       <MenuItem icon={<Bookmark size={13} />} label="Bookmark" onClick={() => setMenuOpen(false)} />
-                      <MenuItem icon={<MessageCircle size={13} />} label="Message" onClick={() => setMenuOpen(false)} />
-                      <MenuItem icon={<Star size={13} />} label="Add to Watchlist" onClick={() => setMenuOpen(false)} />
+                      <MenuItem icon={<MessageCircle size={13} />} label="Message" onClick={onMessage} />
+                      <MenuItem icon={<Star size={13} />} label="Add to Watchlist" onClick={onWatchlist} />
                       <MenuItem icon={<UserX size={13} />} label="Blacklist Creator" danger onClick={() => setMenuOpen(false)} />
                     </div>
                   </>
@@ -1013,10 +1123,7 @@ export function TerminalTokenRow({
                 <button
                   type="button"
                   aria-pressed={isFollowing}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setIsFollowing((v) => !v);
-                  }}
+                  onClick={onFollowToggle}
                   className={cn(
                     "relative z-10 mt-3 w-full rounded-lg px-3.5 py-1.5 text-[11px] font-bold transition-all duration-150 active:scale-[0.98]",
                     isFollowing
@@ -1215,11 +1322,13 @@ export function TerminalTokenRow({
             {/* Fast Buy — the quick-trade action. Its hover popover shows
                 the LIFECYCLE-AWARE fee (auto-switches 1.30% bonding ↔ the
                 market-cap-tiered DEX fee on graduation: 1.25% under $15M,
-                0.30% above). The buy itself is a presentational placeholder
-                and never moves funds. */}
+                0.30% above). The button shows the column toolbar's active
+                quick-buy amount; the parent's onFastBuy decides whether the
+                buy is real (configured + DB-backed) or the demo stub. */}
             <FastBuyButton
               ticker={launch.ticker}
               tradeFee={tradeFee}
+              amountSol={quickBuySol}
               onBuy={(e) => {
                 e.stopPropagation();
                 onFastBuy(entry);
@@ -1229,6 +1338,12 @@ export function TerminalTokenRow({
         </div>
       </div>
     </div>
+    {/* Quote-post composer + share-via-DM modal — body portals (null when
+        closed), mounted OUTSIDE the clickable card so their events never
+        bubble into the row's onOpen. */}
+    {composer}
+    {dmModal}
+    </>
   );
 }
 
@@ -1387,10 +1502,13 @@ export function FeeHoverPopover({
 function FastBuyButton({
   ticker,
   tradeFee,
+  amountSol,
   onBuy,
 }: {
   ticker: string;
   tradeFee: TradeFeeBreakdown;
+  /** Quick-buy amount (SOL) threaded from the column toolbar. */
+  amountSol: number;
   onBuy: (e: React.MouseEvent) => void;
 }) {
   return (
@@ -1407,7 +1525,7 @@ function FastBuyButton({
         className="h-8 pl-2.5 pr-3.5 inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-b from-green-400 to-green-500 text-black text-[14px] font-extrabold tabular-nums transition-all duration-150 ease-out hover:-translate-y-px hover:from-green-300 hover:to-green-400 active:scale-95"
       >
         <Zap size={16} className="text-black" fill="currentColor" />
-        0 SOL
+        {amountSol} SOL
       </button>
     </FeeHoverPopover>
   );

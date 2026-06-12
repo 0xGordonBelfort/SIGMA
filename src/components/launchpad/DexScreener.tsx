@@ -49,7 +49,11 @@ import {
   Zap,
   type LucideIcon,
 } from "lucide-react";
+import { PublicKey } from "@solana/web3.js";
 import { cn } from "@/lib/utils";
+import { useSigma, type UseSigmaApi } from "@/lib/solana/useSigma";
+import { applySlippage } from "@/lib/solana/marketDecode";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { SigmaBadge } from "@/components/ui/SigmaBadge";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
@@ -85,7 +89,8 @@ type PriceUnit = "usdc" | "sol";
 type VolWindow = "4h" | "6h" | "12h" | "24h";
 type AgeSort = "default" | "newest" | "oldest";
 
-/** Display rate used to convert the USD price into a SOL-denominated price. */
+/** Display rate used to convert the USD price into a SOL-denominated price.
+ *  Fallback only — rows render the live useSolUsd() value once it loads. */
 const SOL_USD = 152;
 /** Fraction of 24h volume (and txns) attributable to each shorter window. */
 const VOL_FACTOR: Record<VolWindow, number> = {
@@ -133,9 +138,13 @@ function fmtPrice(n: number): string {
 }
 /** Price in the selected quote unit — $USDC or ◎SOL. Avoids exponent notation
  *  for tiny SOL values (e.g. ◎0.000000579 rather than ◎5.8e-7). */
-function fmtPriceUnit(priceUsd: number, unit: PriceUnit): string {
+function fmtPriceUnit(
+  priceUsd: number,
+  unit: PriceUnit,
+  solUsd: number = SOL_USD
+): string {
   if (unit === "usdc") return fmtPrice(priceUsd);
-  const sol = priceUsd / SOL_USD;
+  const sol = priceUsd / solUsd;
   const body =
     sol >= 1
       ? sol.toFixed(3)
@@ -1247,7 +1256,7 @@ function DexAvatar({
       >
         {src ? (
           // eslint-disable-next-line @next/next/no-img-element
-          <img src={src} alt="" aria-hidden className="h-full w-full object-cover" />
+          <img src={src} alt="" aria-hidden loading="lazy" decoding="async" className="h-full w-full object-cover" />
         ) : (
           <span aria-hidden className="leading-none">
             {launch.emoji}
@@ -1587,6 +1596,12 @@ interface RowHandlers {
   rewards: ReturnType<typeof useDiamondRewards>;
   instantBuy: boolean;
   buyAmount: string;
+  /** Shared tx layer — one hook instance owned by the table, not per-row. */
+  sigma: UseSigmaApi;
+  /** Active preset slippage (%) — the instant-buy min_tokens_out guard. */
+  slippagePct: number;
+  /** Live SOL/USD (shared oracle hook), already SOL_USD-fallbacked. */
+  solUsd: number;
   priceUnit: PriceUnit;
   volWindow: VolWindow;
   compact: boolean;
@@ -1676,20 +1691,54 @@ function DexRowItem({
       const heartRect = (e.currentTarget as HTMLElement).getBoundingClientRect();
       const diamondRect = diamondChipRef.current?.getBoundingClientRect() ?? null;
       const creatorRect = avatarRef.current?.getBoundingClientRect() ?? null;
-      h.rewards?.rewardFromHeart({
-        heartRect,
-        diamondRect,
-        creatorRect,
-        amount,
-        glyph: "star",
-      });
-      // eslint-disable-next-line no-console
-      console.info(
-        "[Sigma DEX] Quick buy:",
-        launch.ticker,
-        h.buyAmount || "—",
-        `+${amount} diamonds`
-      );
+      const fireReward = () => {
+        h.rewards?.rewardFromHeart({
+          heartRect,
+          diamondRect,
+          creatorRect,
+          amount,
+          glyph: "star",
+        });
+        // eslint-disable-next-line no-console
+        console.info(
+          "[Sigma DEX] Quick buy:",
+          launch.ticker,
+          h.buyAmount || "—",
+          `+${amount} diamonds`
+        );
+      };
+      // REAL launch + configured program → on-chain buy at the preset
+      // amount, with the active preset's slippage passed through as the
+      // min_tokens_out guard; the reward fires only after the tx confirms.
+      // The 50 fabricated rows (dexScreenerData mints like "goatsigmadex")
+      // never parse as pubkeys, so they keep the instant animation below.
+      const solIn = Number(h.buyAmount);
+      let mintPk: PublicKey | null = null;
+      if (h.sigma.configured && Number.isFinite(solIn) && solIn > 0) {
+        try {
+          mintPk = new PublicKey(launch.mint);
+        } catch {
+          mintPk = null;
+        }
+      }
+      if (mintPk) {
+        const mint = mintPk;
+        void (async () => {
+          if (!h.sigma.ready) {
+            await h.sigma.connect();
+            return;
+          }
+          const quote = await h.sigma.quoteBuy(mint, solIn);
+          await h.sigma.buy(mint, solIn, {
+            minTokensOut: applySlippage(quote, h.slippagePct),
+          });
+          fireReward();
+        })().catch((err) => {
+          console.error("[Sigma DEX] Quick buy failed:", launch.ticker, err);
+        });
+      } else {
+        fireReward();
+      }
     } else {
       // OFF → open the expanded token modal to trade from there.
       h.onOpen(terminalEntryFromLaunch(launch, row.bucket));
@@ -1830,7 +1879,7 @@ function DexRowItem({
         </span>
         {/* Price — USDC or SOL per the header dropdown */}
         <span className="text-right text-[15px] font-bold tabular-nums text-white">
-          {fmtPriceUnit(row.priceUsd, h.priceUnit)}
+          {fmtPriceUnit(row.priceUsd, h.priceUnit, h.solUsd)}
         </span>
         {/* Age (hover → progress bar) */}
         <AgeCell hours={row.ageHours} />
@@ -2412,6 +2461,10 @@ export function DexScreener({
   const boosts = useDexBoosts();
   const rewards = useDiamondRewards();
   const presetsState = useTradePresets();
+  // Real swap path for Instant Buy (one hook instance shared by every row)
+  // + the live SOL/USD oracle for the SOL-denominated price column.
+  const sigma = useSigma();
+  const { price: liveSolUsd } = useSolUsd();
   const { openQuote, repost, composer } = useTokenQuote();
   const { pin } = usePinnedItems();
   const { shareViaDM, dmModal } = useShareDM();
@@ -2471,6 +2524,9 @@ export function DexScreener({
     rewards,
     instantBuy: presetsState.instantBuy,
     buyAmount,
+    sigma,
+    slippagePct: presetsState.presets[presetsState.active].slippagePct,
+    solUsd: liveSolUsd ?? SOL_USD,
     priceUnit,
     volWindow,
     compact,

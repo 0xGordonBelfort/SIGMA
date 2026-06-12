@@ -15,7 +15,10 @@ export async function GET(req: Request) {
   const limit = Math.min(50, Number(url.searchParams.get("limit") ?? 20));
   const me = await getCurrentUser();
 
-  const where = cursor ? { createdAt: { lt: new Date(cursor) } } : {};
+  // Top-level posts only — replies are served by /api/posts/[id]/comments.
+  const where = cursor
+    ? { parentPostId: null, createdAt: { lt: new Date(cursor) } }
+    : { parentPostId: null };
   const posts = await prisma.post.findMany({
     where,
     orderBy: { createdAt: "desc" },

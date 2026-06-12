@@ -1,16 +1,19 @@
 "use client";
 
-// useSigma — client hook for talking to the on-chain `sigma` program.
-// Provides four mutating actions (create_pump_max, create_fair_launch,
-// buy, sell) plus a read-side `fetchSigmaMarket` for polling state.
+// useSigma — client hook for talking to the on-chain `sigma_launchpad`
+// program. Provides the mutating actions (createFairLaunch /
+// createPumpMax → create_launch, buy, sell, claimPresale) plus the
+// read side (fetchMarket / fetchContribution / quoteBuy / quoteSell).
+//
+// Instruction encoding lives in ./programs (IDL-faithful builders);
+// account decode + curve math live in ./marketDecode (server-safe,
+// shared with the Node indexer/sweep workers).
 //
 // Wallet shape
 // ------------
 // Reads the user's wallet via `useSigmaWallet()` (the Privy-backed
-// embedded wallet hook). For signing we lazily look up the Privy
-// wallet object's `signTransaction` method — the SDK exposes it on
-// every embedded Solana wallet, and we narrow the type at the call
-// site since the upstream SDK types aren't installed unconditionally.
+// embedded wallet hook). Signing goes through the window-scoped
+// signer bridge published by <SigmaWalletBridge /> (see bottom).
 //
 // Connection
 // ----------
@@ -31,28 +34,120 @@ import { useCallback, useMemo } from "react";
 import {
   ComputeBudgetProgram,
   Connection,
+  Keypair,
   PublicKey,
   SystemProgram,
   Transaction,
   TransactionInstruction,
   LAMPORTS_PER_SOL,
 } from "@solana/web3.js";
+import {
+  createAssociatedTokenAccountIdempotentInstruction,
+  getAssociatedTokenAddressSync,
+} from "@solana/spl-token";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
-import { getComputeUnitPriceMicroLamports } from "@/lib/priorityFee";
 import {
-  PLATFORM_TREASURY,
-  SIGMA_PROGRAM_ID,
-  accountDiscriminator,
-  buildBuyData,
-  buildCreateFairLaunchData,
-  buildCreatePumpMaxData,
-  buildSellData,
+  pickJitoTipAccount,
+  resolveSniperPlan,
+  type SniperExecutionPlan,
+  type TxBuilder,
+} from "@/lib/launchpad/sniperMode";
+import {
+  LAUNCH_MODE_FAIR_LAUNCH,
+  LAUNCH_MODE_PRESALE_FIXED,
+  ZERO_WHITELIST_ROOT,
+  buildBuyInstruction,
+  buildClaimPresaleInstruction,
+  buildCreateLaunchInstruction,
+  buildSellInstruction,
+  deriveSigmaConfig,
+  deriveSigmaContribution,
   deriveSigmaMarket,
-  deriveSigmaVault,
   isSigmaConfigured,
   missingProgramEnvKeys,
 } from "./programs";
+import {
+  DEFAULT_TRADE_FEE_BPS,
+  decodeConfigAccount,
+  decodeContributionAccount,
+  decodeMarketAccount,
+  quoteBuyTokensOut,
+  quoteSellSolOut,
+  type SigmaConfigSnapshot,
+  type SigmaContributionSnapshot,
+  type SigmaMarketSnapshot,
+} from "./marketDecode";
+
+// Re-exported for backwards compatibility — older call sites import
+// the decoder/type from here. New code should import ./marketDecode
+// directly (it carries no React/Privy baggage).
+export { decodeMarketAccount } from "./marketDecode";
+export type { SigmaMarketSnapshot } from "./marketDecode";
+
+/* ── Sniper-mode transaction submission ──────────────────────── */
+
+// External builder/relay endpoints (Jito / bloXroute). Configured per
+// deployment; when unset, sniper trades still land via the RPC + tip +
+// rebroadcast — the relays are an additional, faster route, not a requirement.
+const RELAY_URLS: Partial<Record<TxBuilder, string | undefined>> = {
+  jito: process.env.NEXT_PUBLIC_JITO_RELAY_URL,
+  bloxroute: process.env.NEXT_PUBLIC_BLOXROUTE_RELAY_URL,
+};
+
+function rawToBase64(raw: Uint8Array): string {
+  if (typeof Buffer !== "undefined") return Buffer.from(raw).toString("base64");
+  let bin = "";
+  raw.forEach((b) => (bin += String.fromCharCode(b)));
+  return btoa(bin);
+}
+
+/** Fire-and-forget fan-out of a signed tx to the sniper builders/relays. The
+ *  fastest route to land wins; failures are ignored (the RPC submit below is
+ *  the backstop). No-ops for builders without a configured relay URL. */
+function fanOutToRelays(raw: Uint8Array, plan: SniperExecutionPlan): void {
+  if (typeof fetch === "undefined") return;
+  const b64 = rawToBase64(raw);
+  for (const builder of plan.builders) {
+    if (builder === "rpc") continue;
+    const url = RELAY_URLS[builder];
+    if (!url) continue;
+    void fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "sendTransaction",
+        params: [b64, { encoding: "base64", skipPreflight: true }],
+      }),
+    }).catch(() => {});
+  }
+}
+
+/** Submit a signed raw tx per the execution plan. Standard trades do a single
+ *  RPC send; sniper trades fan out to relays + rebroadcast the RPC send up to
+ *  `maxRetries` times so a transient drop doesn't lose the race. */
+async function submitRawTransaction(
+  connection: Connection,
+  raw: Uint8Array,
+  plan: SniperExecutionPlan
+): Promise<string> {
+  if (plan.sniper) fanOutToRelays(raw, plan);
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= plan.maxRetries; attempt++) {
+    try {
+      return await connection.sendRawTransaction(raw, {
+        skipPreflight: plan.skipPreflight,
+        preflightCommitment: "confirmed",
+        maxRetries: 0,
+      });
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error("send failed");
+}
 
 /* ── Public types ────────────────────────────────────────────── */
 
@@ -99,24 +194,65 @@ export interface SigmaTxResult {
   mint: string;
 }
 
-/** Lightweight snapshot of an on-chain Market account — what a
- *  client UI typically needs to render. The indexer worker reads
- *  the same struct via raw `getAccountInfo`, so we keep the field
- *  set parallel to the on-chain layout. */
-export interface SigmaMarketSnapshot {
-  mint: string;
-  creator: string;
-  /** Virtual SOL reserves (lamports). */
-  virtualSol: bigint;
-  /** Virtual token reserves (raw). */
-  virtualToken: bigint;
-  /** "pump_max" | "fair_launch" */
-  launchType: "pump_max" | "fair_launch";
-  /** True once the curve has graduated. */
-  finalized: boolean;
-  /** PDA bump. Useful when the caller wants to reconstruct the PDA
-   *  from a signed transaction without re-derivation. */
-  bump: number;
+/** Optional slippage guard for `buy`. The value reaches the chain as
+ *  the `min_tokens_out` instruction arg — the program rejects fills
+ *  below it with SlippageExceeded. */
+export interface BuyOpts {
+  minTokensOut?: bigint;
+}
+
+/** Optional slippage guard for `sell` — on-chain `min_sol_out`. */
+export interface SellOpts {
+  minSolOut?: bigint;
+}
+
+/* ── On-chain Config read (cached) ───────────────────────────── */
+//
+// The Config account holds platform_treasury (which buy/sell must pass
+// — the program enforces the address) and trade_fee_bps (which the
+// quotes need). It changes rarely, so a short module-level cache keeps
+// trades at one extra read per minute instead of one per click.
+
+const CONFIG_CACHE_TTL_MS = 60_000;
+let configCache: { value: SigmaConfigSnapshot; fetchedAt: number } | null =
+  null;
+
+async function fetchSigmaConfig(
+  connection: Connection
+): Promise<SigmaConfigSnapshot | null> {
+  if (configCache && Date.now() - configCache.fetchedAt < CONFIG_CACHE_TTL_MS) {
+    return configCache.value;
+  }
+  const [configPda] = deriveSigmaConfig();
+  const account = await connection.getAccountInfo(configPda, "confirmed");
+  if (!account) return null;
+  const decoded = decodeConfigAccount(account.data);
+  if (decoded) configCache = { value: decoded, fetchedAt: Date.now() };
+  return decoded;
+}
+
+/** Treasury for buy/sell — read from the on-chain Config (the program
+ *  constrains `treasury == config.platform_treasury`, so the env value
+ *  can only ever be a stale copy of this). Throws when the Config
+ *  account doesn't exist yet (program not initialized). */
+async function requireTreasury(connection: Connection): Promise<PublicKey> {
+  let config: SigmaConfigSnapshot | null;
+  try {
+    config = await fetchSigmaConfig(connection);
+  } catch (e) {
+    throw new TxError({
+      message: `RPC unreachable reading launchpad config: ${(e as Error).message}`,
+      code: "RPC_FAILED",
+    });
+  }
+  if (!config) {
+    throw new TxError({
+      message:
+        "Launchpad config account not found on-chain — the program isn't initialized on this cluster yet.",
+      code: "CONFIG_NOT_FOUND",
+    });
+  }
+  return new PublicKey(config.platformTreasury);
 }
 
 /* ── Hook ────────────────────────────────────────────────────── */
@@ -144,27 +280,53 @@ export interface UseSigmaApi {
    *  submit when ready is false. */
   connect: () => Promise<void>;
 
-  /** Sigma Presale creation — no first-buy here (presales accumulate
-   *  contributions via subsequent `buy` calls). */
-  createPumpMax: (mint: PublicKey) => Promise<SigmaTxResult>;
+  /** Sigma Presale creation — create_launch(PresaleFixed). The mint
+   *  Keypair must be the full keypair (not just the pubkey): the
+   *  program requires the mint to co-sign account initialization. */
+  createPumpMax: (mint: Keypair) => Promise<SigmaTxResult>;
 
-  /** Fair Launch creation — optional atomic first buy. Pass `0` to
-   *  skip the first buy. */
+  /** Fair Launch creation — create_launch(FairLaunch) + an optional
+   *  atomic first buy appended to the same transaction. Pass `0` to
+   *  skip the first buy. Mint Keypair co-signs (see createPumpMax). */
   createFairLaunch: (
-    mint: PublicKey,
+    mint: Keypair,
     firstBuySol: number
   ) => Promise<SigmaTxResult>;
 
   /** Buy on a live market (presale contribution OR fair-launch buy
-   *  — same instruction, the program disambiguates on launch_type). */
-  buy: (mint: PublicKey, solIn: number) => Promise<SigmaTxResult>;
+   *  — same instruction, the program disambiguates on launch_mode).
+   *  `opts.minTokensOut` (default 0n) reaches the chain as the
+   *  min_tokens_out slippage guard. */
+  buy: (mint: PublicKey, solIn: number, opts?: BuyOpts) => Promise<SigmaTxResult>;
 
-  /** Sell. */
-  sell: (mint: PublicKey, tokensIn: bigint) => Promise<SigmaTxResult>;
+  /** Sell raw token amount back to the curve. `opts.minSolOut`
+   *  (default 0n) reaches the chain as the min_sol_out guard. */
+  sell: (
+    mint: PublicKey,
+    tokensIn: bigint,
+    opts?: SellOpts
+  ) => Promise<SigmaTxResult>;
 
-  /** Read the current Market account state. Returns null if the
-   *  account doesn't exist yet (e.g. create_pump_max not landed). */
+  /** PRESALE_FIXED: claim pro-rata tokens after the presale graduates. */
+  claimPresale: (mint: PublicKey) => Promise<SigmaTxResult>;
+
+  /** Estimated tokens out (raw, bigint) for a buy of `solIn` SOL at
+   *  current reserves — exact mirror of the on-chain curve math
+   *  including the trade fee. Only meaningful for curve modes. */
+  quoteBuy: (mint: PublicKey, solIn: number) => Promise<bigint>;
+
+  /** Estimated SOL out (lamports, bigint, net of fee) for a sell. */
+  quoteSell: (mint: PublicKey, tokensIn: bigint) => Promise<bigint>;
+
+  /** Read the current Market account state (full decode). Returns
+   *  null if the account doesn't exist yet. */
   fetchMarket: (mint: PublicKey) => Promise<SigmaMarketSnapshot | null>;
+
+  /** Read the connected wallet's presale Contribution for `mint`.
+   *  Null when there's no wallet, no market, or no contribution. */
+  fetchContribution: (
+    mint: PublicKey
+  ) => Promise<SigmaContributionSnapshot | null>;
 }
 
 export function useSigma(): UseSigmaApi {
@@ -178,46 +340,16 @@ export function useSigma(): UseSigmaApi {
     []
   );
 
-  /** Pull the underlying Privy wallet object so we can grab
-   *  `signTransaction`. The SDK's `useWallets()` hook is loaded
-   *  lazily inside `useSigmaWallet` already, but we need the raw
-   *  wallet object here — read it again locally with the same
-   *  graceful-degrade pattern. */
-  const getSigningWallet = useCallback(():
-    | {
-        address: string;
-        signTransaction: (tx: Transaction) => Promise<Transaction>;
-      }
-    | null => {
-    try {
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const sdk = require("@privy-io/react-auth");
-      if (!sdk?.useWallets) return null;
-      // We can't call a hook outside a render. Instead the SDK
-      // exposes wallet objects as a stable identity in the
-      // `useWallets()` return. The `useSigmaWallet` hook already
-      // depends on `useWallets`, so by the time this callback runs
-      // the SDK has been initialized. We read the connected wallet
-      // off of `window.__privy__` if the SDK exposes it — but most
-      // current SDK versions only expose via hooks.
-      //
-      // To stay correct, we run `useWallets()` upstream during
-      // render (see hook below) and stash the wallet object on a
-      // window-scoped ref keyed by address. The wallet adapter
-      // pattern: caller holds the ref, we read it here.
-      return null;
-    } catch {
-      return null;
-    }
-  }, []);
-
   /** Send a transaction with the given instructions. Wraps the
    *  signing + send + confirm cycle so each mutating action stays
-   *  one-liner-style. */
+   *  one-liner-style. `extraSigners` partial-sign before the wallet
+   *  (e.g. the fresh mint Keypair on create_launch — the program
+   *  requires the mint as a signer). */
   const sendInstructions = useCallback(
     async (
       instructions: TransactionInstruction[],
-      payerAddress: string
+      payerAddress: string,
+      extraSigners: Keypair[] = []
     ): Promise<string> => {
       // Grab a fresh blockhash inside the same call so we don't
       // cache a stale one across user retries.
@@ -234,14 +366,35 @@ export function useSigma(): UseSigmaApi {
         feePayer: new PublicKey(payerAddress),
         recentBlockhash: blockhash.blockhash,
       });
-      // Apply the user's Transaction Priority Fee (ComputeBudget) to every
-      // Sigma launchpad transaction (create / buy / sell / graduate).
-      tx.add(
+      // Resolve the execution plan from the active trade preset. A normal
+      // (non-sniper) preset yields the EXACT previous behaviour; a Sniper
+      // preset returns an aggressive plan — elevated compute-unit price, a
+      // builder tip, skip-preflight, retries, and multi-builder routing.
+      const plan = resolveSniperPlan();
+      const budgetIxs = [
         ComputeBudgetProgram.setComputeUnitPrice({
-          microLamports: getComputeUnitPriceMicroLamports(),
+          microLamports: plan.computeUnitPriceMicroLamports,
         }),
-        ...instructions
-      );
+      ];
+      // Sniper: attach a Jito tip transfer so the bundle is prioritized by the
+      // block engine. (No tip on a standard trade.)
+      if (plan.tipLamports > 0) {
+        budgetIxs.push(
+          SystemProgram.transfer({
+            fromPubkey: new PublicKey(payerAddress),
+            toPubkey: new PublicKey(pickJitoTipAccount()),
+            lamports: plan.tipLamports,
+          })
+        );
+      }
+      tx.add(...budgetIxs, ...instructions);
+
+      // Partial-sign with any required co-signers BEFORE the wallet
+      // signs — the wallet's signature must be applied last so it
+      // covers the final message.
+      if (extraSigners.length > 0) {
+        tx.partialSign(...extraSigners);
+      }
 
       // Hand the unsigned tx to whatever wallet object is currently
       // mounted. We use `window.__sigmaWalletSigner__` as a tiny
@@ -263,12 +416,13 @@ export function useSigma(): UseSigmaApi {
         });
       }
 
+      // Send. A standard trade is a single RPC submit. A Sniper trade
+      // fans the signed tx out across builders/relays (Jito + bloXroute style)
+      // and rebroadcasts so whichever route lands first wins.
+      const raw = signed.serialize();
       let signature: string;
       try {
-        signature = await connection.sendRawTransaction(signed.serialize(), {
-          skipPreflight: false,
-          preflightCommitment: "confirmed",
-        });
+        signature = await submitRawTransaction(connection, raw, plan);
       } catch (e) {
         throw new TxError({
           message: `Send failed: ${(e as Error).message}`,
@@ -309,6 +463,46 @@ export function useSigma(): UseSigmaApi {
     [connection]
   );
 
+  /** Idempotent ATA creation for the user's token account on `mint`.
+   *  Returns the ATA address plus the create instruction when the
+   *  account doesn't exist yet (empty array when it already does —
+   *  the idempotent variant would also no-op on-chain, but skipping
+   *  it saves compute on the common path). */
+  const ensureUserTokenAccount = useCallback(
+    async (
+      mint: PublicKey,
+      user: PublicKey,
+      opts: { assumeMissing?: boolean } = {}
+    ): Promise<{ userToken: PublicKey; setupIxs: TransactionInstruction[] }> => {
+      const userToken = getAssociatedTokenAddressSync(mint, user);
+      let exists = false;
+      if (!opts.assumeMissing) {
+        try {
+          exists =
+            (await connection.getAccountInfo(userToken, "confirmed")) !== null;
+        } catch {
+          // RPC hiccup — fall through and include the idempotent
+          // create; it's a no-op when the account already exists.
+          exists = false;
+        }
+      }
+      return {
+        userToken,
+        setupIxs: exists
+          ? []
+          : [
+              createAssociatedTokenAccountIdempotentInstruction(
+                user,
+                userToken,
+                user,
+                mint
+              ),
+            ],
+      };
+    },
+    [connection]
+  );
+
   /* ── Mutating actions ───────────────────────────────────── */
   //
   // Every mutating action runs the same two-step gate:
@@ -328,104 +522,146 @@ export function useSigma(): UseSigmaApi {
     }
   }
 
-  const createPumpMax = useCallback(
-    async (mint: PublicKey): Promise<SigmaTxResult> => {
+  /** Shared create_launch path. Mint Keypair PARTIAL-SIGNS the tx —
+   *  the program initializes the mint account, which requires its
+   *  signature (mirrors scripts/launchpad-e2e.ts `.signers([mintKp])`).
+   *  Whitelist launches (PresaleWhitelist + real merkle root) are a
+   *  follow-up — both UI modes today create with a zeroed root. */
+  const createLaunch = useCallback(
+    async (
+      mintKeypair: Keypair,
+      mode: number,
+      firstBuySol: number
+    ): Promise<SigmaTxResult> => {
       requireConfigured();
       if (!wallet.address) throw new NoWalletError();
-      const payer = new PublicKey(wallet.address);
-      const [market] = deriveSigmaMarket(mint);
-      const [vault] = deriveSigmaVault(mint);
-      const ix = new TransactionInstruction({
-        programId: SIGMA_PROGRAM_ID,
-        keys: [
-          { pubkey: market, isSigner: false, isWritable: true },
-          { pubkey: vault, isSigner: false, isWritable: true },
-          { pubkey: mint, isSigner: false, isWritable: true },
-          { pubkey: payer, isSigner: true, isWritable: true },
-          { pubkey: PLATFORM_TREASURY, isSigner: false, isWritable: true },
-          { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
-        ],
-        data: Buffer.from(buildCreatePumpMaxData()),
-      });
-      const signature = await sendInstructions([ix], wallet.address);
+      const creator = new PublicKey(wallet.address);
+      const mint = mintKeypair.publicKey;
+      const instructions: TransactionInstruction[] = [
+        buildCreateLaunchInstruction({
+          mint,
+          creator,
+          mode,
+          whitelistRoot: ZERO_WHITELIST_ROOT,
+        }),
+      ];
+      // Optional atomic first buy (fair launch only) — appended to the
+      // same tx. The mint is brand-new, so the creator's ATA can't
+      // exist yet; create it unconditionally.
+      const lamports = BigInt(Math.round(firstBuySol * LAMPORTS_PER_SOL));
+      if (lamports > 0n) {
+        const treasury = await requireTreasury(connection);
+        const { userToken, setupIxs } = await ensureUserTokenAccount(
+          mint,
+          creator,
+          { assumeMissing: true }
+        );
+        instructions.push(
+          ...setupIxs,
+          buildBuyInstruction({
+            mint,
+            user: creator,
+            userToken,
+            treasury,
+            solIn: lamports,
+            minTokensOut: 0n,
+            proof: [],
+          })
+        );
+      }
+      const signature = await sendInstructions(instructions, wallet.address, [
+        mintKeypair,
+      ]);
       return { signature, mint: mint.toBase58() };
     },
-    [wallet.address, sendInstructions]
+    [wallet.address, sendInstructions, ensureUserTokenAccount, connection]
+  );
+
+  const createPumpMax = useCallback(
+    (mint: Keypair): Promise<SigmaTxResult> =>
+      createLaunch(mint, LAUNCH_MODE_PRESALE_FIXED, 0),
+    [createLaunch]
   );
 
   const createFairLaunch = useCallback(
-    async (mint: PublicKey, firstBuySol: number): Promise<SigmaTxResult> => {
-      requireConfigured();
-      if (!wallet.address) throw new NoWalletError();
-      const payer = new PublicKey(wallet.address);
-      const [market] = deriveSigmaMarket(mint);
-      const [vault] = deriveSigmaVault(mint);
-      const lamports = BigInt(Math.round(firstBuySol * LAMPORTS_PER_SOL));
-      const ix = new TransactionInstruction({
-        programId: SIGMA_PROGRAM_ID,
-        keys: [
-          { pubkey: market, isSigner: false, isWritable: true },
-          { pubkey: vault, isSigner: false, isWritable: true },
-          { pubkey: mint, isSigner: false, isWritable: true },
-          { pubkey: payer, isSigner: true, isWritable: true },
-          { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
-        ],
-        data: Buffer.from(buildCreateFairLaunchData(lamports)),
-      });
-      const signature = await sendInstructions([ix], wallet.address);
-      return { signature, mint: mint.toBase58() };
-    },
-    [wallet.address, sendInstructions]
+    (mint: Keypair, firstBuySol: number): Promise<SigmaTxResult> =>
+      createLaunch(mint, LAUNCH_MODE_FAIR_LAUNCH, firstBuySol),
+    [createLaunch]
   );
 
   const buy = useCallback(
-    async (mint: PublicKey, solIn: number): Promise<SigmaTxResult> => {
+    async (
+      mint: PublicKey,
+      solIn: number,
+      opts: BuyOpts = {}
+    ): Promise<SigmaTxResult> => {
       requireConfigured();
       if (!wallet.address) throw new NoWalletError();
-      const payer = new PublicKey(wallet.address);
-      const [market] = deriveSigmaMarket(mint);
-      const [vault] = deriveSigmaVault(mint);
+      const user = new PublicKey(wallet.address);
       const lamports = BigInt(Math.round(solIn * LAMPORTS_PER_SOL));
-      const ix = new TransactionInstruction({
-        programId: SIGMA_PROGRAM_ID,
-        keys: [
-          { pubkey: market, isSigner: false, isWritable: true },
-          { pubkey: vault, isSigner: false, isWritable: true },
-          { pubkey: mint, isSigner: false, isWritable: true },
-          { pubkey: payer, isSigner: true, isWritable: true },
-          { pubkey: PLATFORM_TREASURY, isSigner: false, isWritable: true },
-          { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
-        ],
-        data: Buffer.from(buildBuyData(lamports)),
+      const treasury = await requireTreasury(connection);
+      const { userToken, setupIxs } = await ensureUserTokenAccount(mint, user);
+      const ix = buildBuyInstruction({
+        mint,
+        user,
+        userToken,
+        treasury,
+        solIn: lamports,
+        minTokensOut: opts.minTokensOut ?? 0n,
+        // Fair launches / fixed presales take an empty proof; the
+        // PresaleWhitelist merkle-proof path is a follow-up.
+        proof: [],
       });
-      const signature = await sendInstructions([ix], wallet.address);
+      const signature = await sendInstructions(
+        [...setupIxs, ix],
+        wallet.address
+      );
       return { signature, mint: mint.toBase58() };
     },
-    [wallet.address, sendInstructions]
+    [wallet.address, sendInstructions, ensureUserTokenAccount, connection]
   );
 
   const sell = useCallback(
-    async (mint: PublicKey, tokensIn: bigint): Promise<SigmaTxResult> => {
+    async (
+      mint: PublicKey,
+      tokensIn: bigint,
+      opts: SellOpts = {}
+    ): Promise<SigmaTxResult> => {
       requireConfigured();
       if (!wallet.address) throw new NoWalletError();
-      const payer = new PublicKey(wallet.address);
-      const [market] = deriveSigmaMarket(mint);
-      const [vault] = deriveSigmaVault(mint);
-      const ix = new TransactionInstruction({
-        programId: SIGMA_PROGRAM_ID,
-        keys: [
-          { pubkey: market, isSigner: false, isWritable: true },
-          { pubkey: vault, isSigner: false, isWritable: true },
-          { pubkey: mint, isSigner: false, isWritable: true },
-          { pubkey: payer, isSigner: true, isWritable: true },
-          { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
-        ],
-        data: Buffer.from(buildSellData(tokensIn)),
+      const user = new PublicKey(wallet.address);
+      const treasury = await requireTreasury(connection);
+      const userToken = getAssociatedTokenAddressSync(mint, user);
+      const ix = buildSellInstruction({
+        mint,
+        user,
+        userToken,
+        treasury,
+        tokensIn,
+        minSolOut: opts.minSolOut ?? 0n,
       });
       const signature = await sendInstructions([ix], wallet.address);
       return { signature, mint: mint.toBase58() };
     },
-    [wallet.address, sendInstructions]
+    [wallet.address, sendInstructions, connection]
+  );
+
+  const claimPresale = useCallback(
+    async (mint: PublicKey): Promise<SigmaTxResult> => {
+      requireConfigured();
+      if (!wallet.address) throw new NoWalletError();
+      const user = new PublicKey(wallet.address);
+      // Presale contributors paid SOL only — their token ATA usually
+      // doesn't exist yet when they come to claim.
+      const { userToken, setupIxs } = await ensureUserTokenAccount(mint, user);
+      const ix = buildClaimPresaleInstruction({ mint, user, userToken });
+      const signature = await sendInstructions(
+        [...setupIxs, ix],
+        wallet.address
+      );
+      return { signature, mint: mint.toBase58() };
+    },
+    [wallet.address, sendInstructions, ensureUserTokenAccount]
   );
 
   /* ── Read side ──────────────────────────────────────────── */
@@ -438,6 +674,64 @@ export function useSigma(): UseSigmaApi {
       return decodeMarketAccount(account.data);
     },
     [connection]
+  );
+
+  const fetchContribution = useCallback(
+    async (mint: PublicKey): Promise<SigmaContributionSnapshot | null> => {
+      if (!wallet.address) return null;
+      const [market] = deriveSigmaMarket(mint);
+      const [contribution] = deriveSigmaContribution(
+        market,
+        new PublicKey(wallet.address)
+      );
+      const account = await connection.getAccountInfo(
+        contribution,
+        "confirmed"
+      );
+      if (!account) return null;
+      return decodeContributionAccount(account.data);
+    },
+    [connection, wallet.address]
+  );
+
+  /** Market + fee read shared by both quotes. */
+  const readQuoteInputs = useCallback(
+    async (
+      mint: PublicKey
+    ): Promise<{ market: SigmaMarketSnapshot; feeBps: number }> => {
+      const market = await fetchMarket(mint);
+      if (!market) {
+        throw new TxError({
+          message: `No on-chain market for mint ${mint.toBase58()}.`,
+          code: "MARKET_NOT_FOUND",
+        });
+      }
+      let feeBps: number | undefined;
+      try {
+        feeBps = (await fetchSigmaConfig(connection))?.tradeFeeBps;
+      } catch {
+        feeBps = undefined; // fall through to the constants.rs default
+      }
+      return { market, feeBps: feeBps ?? DEFAULT_TRADE_FEE_BPS };
+    },
+    [connection, fetchMarket]
+  );
+
+  const quoteBuy = useCallback(
+    async (mint: PublicKey, solIn: number): Promise<bigint> => {
+      const lamports = BigInt(Math.round(solIn * LAMPORTS_PER_SOL));
+      const { market, feeBps } = await readQuoteInputs(mint);
+      return quoteBuyTokensOut(market, lamports, feeBps);
+    },
+    [readQuoteInputs]
+  );
+
+  const quoteSell = useCallback(
+    async (mint: PublicKey, tokensIn: bigint): Promise<bigint> => {
+      const { market, feeBps } = await readQuoteInputs(mint);
+      return quoteSellSolOut(market, tokensIn, feeBps);
+    },
+    [readQuoteInputs]
   );
 
   // We evaluate the configured + missingEnvKeys snapshots once per
@@ -473,52 +767,11 @@ export function useSigma(): UseSigmaApi {
     createFairLaunch,
     buy,
     sell,
+    claimPresale,
+    quoteBuy,
+    quoteSell,
     fetchMarket,
-  };
-}
-
-/* ── Account decode ─────────────────────────────────────────── */
-//
-// Layout of `Market` (mirror of the Rust struct):
-//
-//   discriminator [8]     // account:Market
-//   mint          Pubkey  // 32
-//   creator       Pubkey  // 32
-//   virtual_sol   u64     // 8
-//   virtual_token u64     // 8
-//   launch_type   u8      // 1   (0=pump_max, 1=fair_launch)
-//   finalized     bool    // 1
-//   bump          u8      // 1
-//
-// Total = 91 bytes.
-
-const MARKET_ACCOUNT_DISC = accountDiscriminator("Market");
-
-export function decodeMarketAccount(
-  data: Buffer | Uint8Array
-): SigmaMarketSnapshot | null {
-  const bytes = data instanceof Buffer ? data : Buffer.from(data);
-  if (bytes.length < 91) return null;
-  // Verify discriminator — if it doesn't match this isn't a Market
-  // account (could be the vault, which lives at a different PDA).
-  for (let i = 0; i < 8; i++) {
-    if (bytes[i] !== MARKET_ACCOUNT_DISC[i]) return null;
-  }
-  const mint = new PublicKey(bytes.subarray(8, 40)).toBase58();
-  const creator = new PublicKey(bytes.subarray(40, 72)).toBase58();
-  const virtualSol = bytes.readBigUInt64LE(72);
-  const virtualToken = bytes.readBigUInt64LE(80);
-  const launchTypeByte = bytes[88]!;
-  const finalized = bytes[89] === 1;
-  const bump = bytes[90]!;
-  return {
-    mint,
-    creator,
-    virtualSol,
-    virtualToken,
-    launchType: launchTypeByte === 0 ? "pump_max" : "fair_launch",
-    finalized,
-    bump,
+    fetchContribution,
   };
 }
 

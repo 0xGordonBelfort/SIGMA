@@ -40,6 +40,7 @@ import {
 // TEMPORARY (Phase 2 rendering demo) — remove with the file once the
 // DB-backed token/market repost path lands.
 import { PHASE2_DEMO_QCARDS } from "@/components/feed/phase2DemoQCards";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { cn } from "@/lib/utils";
 
 const PAGE_SIZE = 20;
@@ -55,30 +56,27 @@ export function FeedTabs({
   const drawer = useNavDrawer();
   const [tab, setTab] = useState<Tab>("foryou");
 
-  // Design-review seed: always pad the initial For You feed with the
-  // mock fixture. Real DB posts (when present) appear FIRST so the
-  // user sees their own content first; mocks fill in below to make
-  // the page feel populated. Once the database is properly seeded
-  // this can drop back to a `length === 0` guard or be removed.
-  //
-  // PHASE2_DEMO_QCARDS are pinned to the VERY TOP so the token /
-  // prediction-market Q-card rendering is the first thing visible on
-  // the For You tab. Temporary — remove with the demo file.
-  const seededForYou: PostCardData[] = [
-    ...PHASE2_DEMO_QCARDS,
-    ...initialForYou,
-    ...MOCK_FOR_YOU_POSTS,
-  ];
+  // Demo-mode seed: pad the initial For You feed with the mock
+  // fixture. Real DB posts (when present) appear FIRST so the user
+  // sees their own content first; mocks fill in below to make the
+  // page feel populated. PHASE2_DEMO_QCARDS are pinned to the VERY
+  // TOP so the token / prediction-market Q-card rendering is the
+  // first thing visible on the For You tab. Outside demo mode the
+  // feed is real posts only.
+  const seededForYou: PostCardData[] = DEMO_MODE
+    ? [...PHASE2_DEMO_QCARDS, ...initialForYou, ...MOCK_FOR_YOU_POSTS]
+    : initialForYou;
 
-  // For You state
+  // For You state — cursor/done are derived from the REAL posts only;
+  // mock seeds must never participate in pagination math.
   const [forYouPosts, setForYouPosts] =
     useState<PostCardData[]>(seededForYou);
   const [forYouCursor, setForYouCursor] = useState<string | null>(
-    seededForYou.length === PAGE_SIZE
-      ? seededForYou[seededForYou.length - 1].createdAt
+    initialForYou.length >= PAGE_SIZE
+      ? initialForYou[initialForYou.length - 1].createdAt
       : null
   );
-  const [forYouDone, setForYouDone] = useState(seededForYou.length < PAGE_SIZE);
+  const [forYouDone, setForYouDone] = useState(initialForYou.length < PAGE_SIZE);
 
   // Trending state
   const [trendingPosts, setTrendingPosts] = useState<PostCardData[]>([]);
@@ -148,25 +146,21 @@ export function FeedTabs({
         /* network / 5xx — fall through to the design-review seed */
       }
 
-      // Design-review seed: always show the mock trending posts on
-      // the first load, with any real posts appearing FIRST. This
-      // keeps the tab populated even when the trending API returns
-      // 0 rows or errors out. Subsequent paged loads stay
-      // real-API-only.
+      // Demo-mode seed: show the mock trending posts on the first
+      // load, with any real posts appearing FIRST. Mocks never
+      // affect pagination state — the route's nextCursor drives it.
       if (replace) {
-        const seeded = [...next, ...MOCK_TRENDING_POSTS];
-        setTrendingPosts(seeded);
-        // Mocks are the tail — there's nothing further to load.
+        setTrendingPosts(
+          DEMO_MODE ? [...next, ...MOCK_TRENDING_POSTS] : next
+        );
+      } else {
+        setTrendingPosts((prev) => [...prev, ...next]);
+      }
+      if (nextCursor === null) {
         setTrendingDone(true);
         setTrendingCursor(null);
       } else {
-        setTrendingPosts((prev) => [...prev, ...next]);
-        if (nextCursor === null) {
-          setTrendingDone(true);
-          setTrendingCursor(null);
-        } else {
-          setTrendingCursor(nextCursor);
-        }
+        setTrendingCursor(nextCursor);
       }
       setTrendingLoaded(true);
     } finally {

@@ -1,14 +1,18 @@
 // USDC super-chat confirmation. The client signs and submits the transfer
 // with the connected Phantom/MetaMask wallet, then POSTs the resulting tx
-// signature here. We mark the SuperChat row PAID and broadcast it.
+// signature here. We verify on-chain that the signature actually credited
+// each expected recipient with its share of the split before marking the
+// SuperChat row PAID and broadcasting it.
 //
 // A separate cron/webhook can re-validate the on-chain transfer and flip the
 // row to FAILED / REFUNDED if confirmation never lands.
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { broadcastSuperChat } from "@/lib/super-chats";
+import { verifyUsdcTransfers } from "@/lib/solana";
 
 const ConfirmSchema = z.object({
   txHash: z.string().min(20).max(200),
@@ -39,17 +43,141 @@ export async function POST(
     return NextResponse.json({ error: "WRONG_METHOD" }, { status: 400 });
   }
 
-  const updated = await prisma.superChat.update({
-    where: { id: sc.id },
-    data: {
-      status: "PAID",
-      txHash,
-      paidAt: new Date(),
-    },
-    include: {
-      sender: { select: { id: true, username: true, avatarUrl: true } },
-    },
+  // One on-chain payment funds at most one super chat.
+  const reused = await prisma.superChat.findFirst({
+    where: { txHash, status: "PAID", NOT: { id: sc.id } },
+    select: { id: true },
   });
+  if (reused) {
+    return NextResponse.json({ error: "TX_ALREADY_USED" }, { status: 409 });
+  }
+
+  const stream = await prisma.stream.findUnique({
+    where: { id: streamId },
+    include: { creator: { select: { walletAddress: true } } },
+  });
+  if (!stream) {
+    return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  }
+
+  // Re-derive the recipients the POST route handed the client. CHARITY tips
+  // record platformAmountCents = 0 and route 100% to the charity wallet;
+  // HOST tips split creator/platform (75/25 web, mobile split on iOS/Android).
+  const creatorWallet =
+    (stream as any).superChatReceiverWallet ||
+    stream.creator?.walletAddress ||
+    process.env.SOLANA_TREASURY_ADDRESS ||
+    null;
+  const platformWallet = process.env.SOLANA_TREASURY_ADDRESS ?? null;
+  const charityWallet = (stream as any).charityWalletAddress ?? null;
+
+  // Fail closed on rows with no recorded split (pre-split legacy rows) — a
+  // zero expectation would verify against any successful transaction.
+  if (sc.creatorAmountCents <= 0) {
+    return NextResponse.json(
+      { error: "PAYMENT_NOT_VERIFIED" },
+      { status: 402 }
+    );
+  }
+
+  const expected: { ownerAddress: string; minUsdc: number }[] = [];
+  if (sc.platformAmountCents === 0) {
+    if (!charityWallet) {
+      return NextResponse.json(
+        { error: "NO_RECEIVER_WALLET_CONFIGURED" },
+        { status: 500 }
+      );
+    }
+    expected.push({
+      ownerAddress: charityWallet,
+      minUsdc: sc.creatorAmountCents / 100,
+    });
+  } else {
+    if (!creatorWallet || !platformWallet) {
+      return NextResponse.json(
+        { error: "NO_RECEIVER_WALLET_CONFIGURED" },
+        { status: 500 }
+      );
+    }
+    expected.push({
+      ownerAddress: creatorWallet,
+      minUsdc: sc.creatorAmountCents / 100,
+    });
+    expected.push({
+      ownerAddress: platformWallet,
+      minUsdc: sc.platformAmountCents / 100,
+    });
+  }
+
+  let verified: boolean;
+  try {
+    verified = await verifyUsdcTransfers(txHash, expected);
+  } catch {
+    // Fail closed — an RPC outage must never mint a PAID super chat.
+    return NextResponse.json(
+      { error: "VERIFICATION_UNAVAILABLE" },
+      { status: 502 }
+    );
+  }
+  if (!verified) {
+    return NextResponse.json(
+      { error: "PAYMENT_NOT_VERIFIED" },
+      { status: 402 }
+    );
+  }
+
+  // The fast-path reuse check above races with concurrent confirms across
+  // the slow RPC verification (N PENDING rows + one payment, fired in
+  // parallel). Re-check + mark PAID atomically under SERIALIZABLE so only
+  // one row can ever claim a given signature.
+  const TX_REUSED = new Error("TX_REUSED");
+  let updated;
+  try {
+    updated = await prisma.$transaction(
+      async (tx) => {
+        const dupe = await tx.superChat.findFirst({
+          where: { txHash, status: "PAID", NOT: { id: sc.id } },
+          select: { id: true },
+        });
+        if (dupe) throw TX_REUSED;
+        return tx.superChat.update({
+          where: { id: sc.id },
+          data: {
+            status: "PAID",
+            txHash,
+            paidAt: new Date(),
+          },
+          include: {
+            sender: { select: { id: true, username: true, avatarUrl: true } },
+          },
+        });
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }
+    );
+  } catch (err) {
+    if (err === TX_REUSED) {
+      return NextResponse.json({ error: "TX_ALREADY_USED" }, { status: 409 });
+    }
+    if (
+      err instanceof Prisma.PrismaClientKnownRequestError &&
+      err.code === "P2034"
+    ) {
+      // Serialization conflict. If it was a double-confirm of THIS row the
+      // winner already marked it PAID with the same signature — treat as
+      // success (idempotent); anything else is a reuse attempt.
+      const row = await prisma.superChat.findUnique({
+        where: { id: sc.id },
+        include: {
+          sender: { select: { id: true, username: true, avatarUrl: true } },
+        },
+      });
+      if (row && row.status === "PAID" && row.txHash === txHash) {
+        return NextResponse.json({ superChat: row });
+      }
+      return NextResponse.json({ error: "TX_ALREADY_USED" }, { status: 409 });
+    }
+    throw err;
+  }
 
   await broadcastSuperChat(streamId, updated);
 
