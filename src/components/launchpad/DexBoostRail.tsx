@@ -102,7 +102,7 @@ export function DexBoostRail({
                     onOpen(entry);
                   }
                 }}
-                className="group/cue relative shrink-0 w-[256px] flex items-center gap-2.5 rounded-xl border border-white/10 bg-ink-800 px-2.5 py-1 text-left cursor-pointer transition-colors duration-150 hover:border-amber-400/40 hover:bg-ink-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70"
+                className="group/cue relative shrink-0 w-[256px] min-h-[52px] flex items-center gap-2.5 rounded-xl border border-white/10 bg-ink-800 px-2.5 py-1 text-left cursor-pointer transition-colors duration-150 hover:border-amber-400/40 hover:bg-ink-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70"
               >
                 {/* Rank 1–10 — gold numeral in its own left gutter. */}
                 <span className="shrink-0 w-4 text-center text-[14px] font-bold tabular-nums text-amber-300/80">

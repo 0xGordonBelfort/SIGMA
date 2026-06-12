@@ -1046,7 +1046,7 @@ function TerminalHeader({
             >
               <SigmaBadge
                 gold
-                size={26}
+                size={40}
                 title="Purchase Dex Boosts"
                 className="shadow-[0_0_16px_-1px_rgba(250,204,21,0.75)]"
               />

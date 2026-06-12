@@ -1578,7 +1578,14 @@ function DexRowItem({
             </button>
             <DexAvatar row={row} compact avatarRef={avatarRef} />
             <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
-              <span className="shrink-0 text-[13px] font-extrabold leading-none text-white">
+              {/* When boosted, ALL the identity text (ticker · name · tagline)
+                  goes gold + gently pulses; the Sigma-E marker sits between. */}
+              <span
+                className={cn(
+                  "shrink-0 text-[13px] font-extrabold leading-none",
+                  boosted ? "text-amber-300 animate-boost-name" : "text-white"
+                )}
+              >
                 {launch.ticker}
               </span>
               <TokenOriginMarker
@@ -1587,7 +1594,7 @@ function DexRowItem({
                 size={13}
                 boosts={h.boosts}
               />
-              {/* NAME — never truncated; gold + gently pulsing when boosted. */}
+              {/* NAME — never truncated */}
               <span
                 className={cn(
                   "shrink-0 whitespace-nowrap text-[12px] font-semibold leading-none",
@@ -1597,7 +1604,12 @@ function DexRowItem({
                 {launch.name}
               </span>
               {/* tagline — truncates instead */}
-              <span className="min-w-0 truncate text-[11px] leading-none text-ink-500">
+              <span
+                className={cn(
+                  "min-w-0 truncate text-[11px] leading-none",
+                  boosted ? "text-amber-300/80 animate-boost-name" : "text-ink-500"
+                )}
+              >
                 {launch.tagline}
               </span>
             </div>
@@ -1608,7 +1620,14 @@ function DexRowItem({
             <DexAvatar row={row} avatarRef={avatarRef} />
             <div className="min-w-0 overflow-hidden">
               <div className="flex items-center gap-1.5 text-[15px] font-extrabold leading-tight text-white">
-                <span className="shrink-0">{launch.ticker}</span>
+                <span
+                  className={cn(
+                    "shrink-0",
+                    boosted && "text-amber-300 animate-boost-name"
+                  )}
+                >
+                  {launch.ticker}
+                </span>
                 <TokenOriginMarker
                   isSigma={isSigma}
                   ticker={launch.ticker}
@@ -1626,7 +1645,12 @@ function DexRowItem({
                 >
                   {launch.name}
                 </span>
-                <span className="min-w-0 truncate text-[11px] text-ink-500">
+                <span
+                  className={cn(
+                    "min-w-0 truncate text-[11px]",
+                    boosted ? "text-amber-300/80 animate-boost-name" : "text-ink-500"
+                  )}
+                >
                   {launch.tagline}
                 </span>
               </div>
