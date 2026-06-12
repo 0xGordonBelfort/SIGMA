@@ -97,6 +97,7 @@ export function CueHoverBubble({
   badgeClass,
   subline,
   stats,
+  topLeft,
 }: {
   entry: TerminalEntry;
   rank: number;
@@ -106,6 +107,9 @@ export function CueHoverBubble({
   subline: ReactNode;
   /** The 2×2 stats grid contents (built by the rail with its own Stat). */
   stats: ReactNode;
+  /** Optional override for the top-left corner badge. When omitted the default
+   *  rank pill (#N) renders; rails can pass e.g. a Boost Score badge instead. */
+  topLeft?: ReactNode;
 }) {
   const { launch } = entry;
   const rewards = useDiamondRewards();
@@ -238,15 +242,19 @@ export function CueHoverBubble({
               }}
             />
 
-            {/* Top-left — rank pill (unchanged). */}
-            <span
-              className={cn(
-                "absolute top-1.5 left-1.5 h-4 min-w-4 px-1 inline-flex items-center justify-center rounded-full text-black text-[9px] font-black tabular-nums",
-                badgeClass
-              )}
-            >
-              #{rank}
-            </span>
+            {/* Top-left — rank pill by default, or a rail-supplied override. */}
+            {topLeft ? (
+              <span className="absolute top-1.5 left-1.5 z-10">{topLeft}</span>
+            ) : (
+              <span
+                className={cn(
+                  "absolute top-1.5 left-1.5 h-4 min-w-4 px-1 inline-flex items-center justify-center rounded-full text-black text-[9px] font-black tabular-nums",
+                  badgeClass
+                )}
+              >
+                #{rank}
+              </span>
+            )}
 
             {/* Bottom-left — diamond count. Swallows its own clicks so the
                 metric area never opens the expanded modal. */}

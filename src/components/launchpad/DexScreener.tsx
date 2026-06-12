@@ -1645,10 +1645,12 @@ function DexRowItem({
     fireHeart(e.currentTarget as HTMLElement);
   };
 
-  // Star → toggles the watchlist (always) AND, rate-limited to 1h/token,
-  // flutters a star up + fires the same diamond reward.
+  // Star → toggles the watchlist (always). A diamond reward only fires when
+  // ADDING to the watchlist (toggle returns true); removing earns nothing.
+  // Still rate-limited to 1h/token so re-adds can't be farmed.
   const fireStar = (originEl: HTMLElement | null) => {
-    h.favorites.toggle(launch.mint);
+    const added = h.favorites.toggle(launch.mint);
+    if (!added) return;
     if (onCooldown(starKey)) return;
     stamp(starKey);
     setDiamondCount((c) => c + 1);

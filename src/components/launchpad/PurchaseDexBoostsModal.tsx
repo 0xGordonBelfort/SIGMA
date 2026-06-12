@@ -12,8 +12,9 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
-import { Zap, X } from "lucide-react";
+import { X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { SigmaBadge } from "@/components/ui/SigmaBadge";
 import {
   useDexBoosts,
   SOL_PER_BOOST,
@@ -95,9 +96,8 @@ export function PurchaseDexBoostsModal({
         {/* Header */}
         <div className="mb-1.5 flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-amber-400/50 bg-amber-400/10 text-amber-300">
-              <Zap size={15} fill="currentColor" strokeWidth={0} />
-            </span>
+            {/* Gold Sigma-E (single ring — no wrapping bordered tile). */}
+            <SigmaBadge gold size={28} title="Dex Boost" />
             <h2 className="text-[18px] font-extrabold tracking-tight text-white">
               Purchase Dex Boosts
             </h2>
@@ -142,7 +142,9 @@ export function PurchaseDexBoostsModal({
             Current Boost Score
           </span>
           <span className="flex items-center gap-1 text-[14px] font-extrabold tabular-nums text-amber-300">
-            <Zap size={12} fill="currentColor" strokeWidth={0} />
+            <span aria-hidden className="text-[13px] font-black leading-none">
+              Σ
+            </span>
             {currentScore.toLocaleString()}
           </span>
         </div>
