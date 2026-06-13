@@ -26,6 +26,7 @@ import {
 } from "@/components/post/QuoteComposeContext";
 import { DiamondRewardsProvider } from "@/components/rewards/DiamondRewards";
 import { useTerminalMode } from "./TerminalModeContext";
+import { isDockPath } from "@/components/dock/constants";
 import { cn } from "@/lib/utils";
 import type { PostCardData } from "@/components/post/PostCard";
 
@@ -43,6 +44,14 @@ const CreatePostModal = dynamic(
 const loadDesktopLiveRoomModal = () => import("./DesktopLiveRoomModal");
 const DesktopLiveRoomModal = dynamic(
   () => loadDesktopLiveRoomModal().then((m) => m.DesktopLiveRoomModal),
+  { ssr: false, loading: () => null }
+);
+// DockStation pulls the dock module registry (live tokens / trending /
+// live spaces content), so it's dynamic-imported like the modals above
+// to keep that graph out of the shared layout chunk — it only loads on
+// dock pages (see DOCK_PAGE_PREFIXES), where its column renders.
+const DockStation = dynamic(
+  () => import("@/components/dock/DockStation").then((m) => m.DockStation),
   { ssr: false, loading: () => null }
 );
 
@@ -131,6 +140,10 @@ export function AppShell({
   // skip the 64px top padding on /feed so the page doesn't gap.
   const pathname = usePathname();
   const suppressMobileTopBar = pathname === "/feed";
+  // Docking Station pages (feed-style surfaces) get the desktop
+  // three-column treatment: nav | reading-width main | 520px dock.
+  // Everything else keeps today's two-column layout untouched.
+  const isDockPage = isDockPath(pathname ?? "");
 
   function openCompose() {
     setQuotedPost(null);
@@ -190,10 +203,22 @@ export function AppShell({
         <MainColumn
           suppressMobileTopBar={suppressMobileTopBar}
           showFollowFounderPrompt={showFollowFounderPrompt}
+          isDockPage={isDockPage}
           onOpenDrawer={() => setDrawerOpen(true)}
         >
           {children}
         </MainColumn>
+
+        {/* ── DOCKING STATION — dock pages, wide desktop only ───────
+            Per-account configurable module column (Live Tokens /
+            Trending / Live Spaces). The inner content column is
+            EXACTLY 520px (w-[544px] minus p-4/pl-2) so a docked
+            live-room surface matches the phone-frame width used
+            everywhere else. Sticky + self-scrolling, independent of
+            the main column. Hidden below 1440px — at that width the
+            page renders exactly as today (no mobile work here).
+            1440 = 288px nav + ≥576px main content + this column. */}
+        {isDockPage && <DockColumn />}
 
         {/* ── RIGHT SIDEBAR — xl+ only ──────────────────────────────
             Contextual surface (trending / suggested accounts / live
@@ -271,24 +296,67 @@ export function AppShell({
 function MainColumn({
   suppressMobileTopBar,
   showFollowFounderPrompt,
+  isDockPage,
   onOpenDrawer,
   children,
 }: {
   suppressMobileTopBar: boolean;
   showFollowFounderPrompt?: boolean;
+  /** Dock pages cap the content at an X-like reading width once the
+   *  520px Docking Station column is visible (≥1440px) — the full-
+   *  width feed read as too stretched next to the dock. Non-dock
+   *  pages render exactly as before. */
+  isDockPage?: boolean;
   onOpenDrawer: () => void;
   children: React.ReactNode;
 }) {
+  const content = (
+    <>
+      {showFollowFounderPrompt && <FollowFounderBanner />}
+      {children}
+    </>
+  );
   return (
     <main
-      className={`flex-1 min-w-0 w-full px-4 pb-[calc(5rem_+_env(safe-area-inset-bottom))] lg:pb-6 lg:pt-4 lg:border-l lg:border-ink-700/60 ${
+      className={`@container flex-1 min-w-0 w-full px-4 pb-[calc(5rem_+_env(safe-area-inset-bottom))] lg:pb-6 lg:pt-4 lg:border-l lg:border-ink-700/60 ${
         suppressMobileTopBar ? "" : "pt-[64px]"
       }`}
     >
       <MobileTopBar onOpenDrawer={onOpenDrawer} />
-      {showFollowFounderPrompt && <FollowFounderBanner />}
-      {children}
+      {isDockPage ? (
+        // Neutral wrapper: full width below the dock breakpoint (so
+        // sub-1440px rendering is unchanged), centered reading column
+        // beside the dock above it. Keep the breakpoint in sync with
+        // the dock <aside> in AppShell.
+        <div className="w-full min-[1440px]:max-w-[620px] min-[1440px]:mx-auto">
+          {content}
+        </div>
+      ) : (
+        content
+      )}
     </main>
+  );
+}
+
+/** The Docking Station column. The <aside> always renders on dock
+ *  pages (CSS-hidden below 1440px) so the three-column layout is
+ *  stable from first paint, but DockStation itself only mounts once
+ *  the viewport is actually wide enough — sub-1440px visitors never
+ *  download the dock module chunk or fetch /api/me/dock. */
+function DockColumn() {
+  // Same matchMedia pattern as AudioSpaceLayout's desktop gate.
+  const [wideDesktop, setWideDesktop] = useState(false);
+  useEffect(() => {
+    const mql = window.matchMedia("(min-width: 1440px)");
+    setWideDesktop(mql.matches);
+    const onChange = (e: MediaQueryListEvent) => setWideDesktop(e.matches);
+    mql.addEventListener("change", onChange);
+    return () => mql.removeEventListener("change", onChange);
+  }, []);
+  return (
+    <aside className="hidden min-[1440px]:block shrink-0 w-[544px] sticky top-0 h-screen overflow-y-auto p-4 pl-2 border-l border-ink-700/60">
+      {wideDesktop && <DockStation />}
+    </aside>
   );
 }
 
