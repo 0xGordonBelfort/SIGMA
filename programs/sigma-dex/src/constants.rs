@@ -6,10 +6,44 @@ pub const POOL_AUTH_SEED: &[u8] = b"pool_auth";
 pub const LP_MINT_SEED: &[u8] = b"lp_mint";
 
 pub const BPS_DENOMINATOR: u64 = 10_000;
-/// Default swap fee (1%) → stays in the pool (accrues to LPs) unless a protocol
-/// cut is configured.
-pub const DEFAULT_FEE_BPS: u16 = 100;
+
+/// DEX (post-graduation) fees. MIRRORS the master revenue model in
+/// `src/lib/launchpad/fees.ts` — keep the two in lockstep. The fee tier
+/// depends on the token's market cap; the boundary is $15M.
+///
+/// STANDARD tier — $69K–$15M market cap — total 1.25% (125 bps):
+///   ├─ Creator   0.35% ( 35 bps)
+///   ├─ Referral  0.15% ( 15 bps)
+///   ├─ House     0.50% ( 50 bps)
+///   └─ Liquidity 0.25% ( 25 bps)
+/// LARGE tier — $15M+ market cap — total 0.30% (30 bps):
+///   ├─ Creator   0.05% (  5 bps)
+///   ├─ Referral  0.00% (  0 bps)
+///   ├─ House     0.05% (  5 bps)
+///   └─ Liquidity 0.20% ( 20 bps)
+/// On an unreferred trade the referral share stays with the House. Market cap
+/// is a USD value the chain can't read directly; tier selection is driven by
+/// the client today (see resolveDexTier in fees.ts). The per-recipient split
+/// distribution (separate transfers) is future work; today the program
+/// charges the pool's `fee_bps`, which accrues to LPs.
+pub const DEFAULT_FEE_BPS: u16 = 125; // standard-tier total (1.25%)
 pub const MAX_FEE_BPS: u16 = 500;
+
+/// Market cap (USD) at/above which a pool uses the large-cap tier.
+pub const DEX_LARGE_TIER_MARKET_CAP_USD: u64 = 15_000_000;
+
+/// STANDARD tier ($69K–$15M) split (bps), sums to DEFAULT_FEE_BPS.
+pub const STD_CREATOR_FEE_BPS: u16 = 35;
+pub const STD_REFERRAL_FEE_BPS: u16 = 15;
+pub const STD_HOUSE_FEE_BPS: u16 = 50;
+pub const STD_LP_FEE_BPS: u16 = 25;
+
+/// LARGE tier ($15M+) split (bps), sums to LARGE_FEE_BPS.
+pub const LARGE_FEE_BPS: u16 = 30;
+pub const LARGE_CREATOR_FEE_BPS: u16 = 5;
+pub const LARGE_REFERRAL_FEE_BPS: u16 = 0;
+pub const LARGE_HOUSE_FEE_BPS: u16 = 5;
+pub const LARGE_LP_FEE_BPS: u16 = 20;
 
 /// Minimum liquidity locked forever on first deposit (prevents the classic
 /// first-LP share-inflation / division-by-zero edge).

@@ -28,9 +28,21 @@ pub const GRADUATION_SOL_THRESHOLD: u64 = 85 * 1_000_000_000; // ~85 SOL
 /// Fixed-raise presale hard cap.
 pub const PRESALE_FIXED_TARGET_LAMPORTS: u64 = 1_000 * 1_000_000_000; // 1,000 SOL
 
-/// Fees (bps).
+/// Fees (bps). MIRRORS the master revenue model in
+/// `src/lib/launchpad/fees.ts` — keep the two in lockstep.
+///
+/// BONDING CURVE / PRESALE — total 1.30% (130 bps):
+///   ├─ Creator   0.45% ( 45 bps)
+///   ├─ Referral  0.15% ( 15 bps)
+///   └─ House     0.70% ( 70 bps)
+/// On an unreferred trade the referral share stays with the House. The
+/// per-recipient split distribution (separate transfers) is future work;
+/// today the program charges the total and routes it to platform_treasury.
 pub const BPS_DENOMINATOR: u64 = 10_000;
-pub const TRADE_FEE_BPS: u16 = 100; // 1% trading fee → platform_treasury
+pub const TRADE_FEE_BPS: u16 = 130; // 1.30% total bonding-curve trading fee
+pub const CREATOR_FEE_BPS: u16 = 45; // 0.45% → token creator
+pub const REFERRAL_FEE_BPS: u16 = 15; // 0.15% → referrer (else House)
+pub const HOUSE_FEE_BPS: u16 = 70; // 0.70% → House (Sigma)
 pub const GRADUATION_FEE_BPS: u16 = 0; // optional fee skimmed at graduation
 pub const MAX_FEE_BPS: u16 = 500; // safety cap on configurable fees
 
