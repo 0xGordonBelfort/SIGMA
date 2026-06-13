@@ -9,10 +9,18 @@
 
 import Link from "next/link";
 import { Flame, Rocket } from "lucide-react";
+import { prisma } from "@/lib/prisma";
+import { serializeForCard } from "@/lib/launchpad/serialize";
+import { DEMO_MODE } from "@/lib/demoMode";
+import { FAKE_PUMP_MAX } from "@/lib/fake-pump-max";
+import {
+  PUMP_MAX,
+  launchCardToPumpMaxEntry,
+  type PumpMaxFeedEntry,
+} from "@/lib/pump-max";
 import { CreateForm } from "./CreateForm";
 import { MaxFeed } from "./MaxFeed";
 import { PumpMaxDisclaimer } from "./PumpMaxDisclaimer";
-import { PUMP_MAX } from "@/lib/pump-max";
 
 export const metadata = {
   title: "Pump.Max — Launch a token · Sigma",
@@ -40,10 +48,37 @@ export default async function PumpMaxPage({
   // full-bleed; desktop: phone-shaped column). A floating "+ Create"
   // FAB inside the feed handles entry into the Create flow.
   if (isFeed) {
+    // Real PUMP_MAX launches — same query the /launchpad presale tab
+    // runs (PENDING surfaces the creator's own row optimistically
+    // while the indexer confirms), serialized through the shared
+    // card serializer and adapted into the Pump.Max card shape.
+    // Query failures degrade to an empty feed, never a throw.
+    let entries: PumpMaxFeedEntry[] = [];
+    try {
+      const rows = await prisma.tokenLaunch.findMany({
+        where: {
+          kind: "PUMP_MAX",
+          status: { in: ["PENDING", "LIVE"] },
+        },
+        orderBy: { createdAt: "desc" },
+        take: 100,
+      });
+      entries = rows.map(serializeForCard).map(launchCardToPumpMaxEntry);
+    } catch (e) {
+      console.warn(
+        "[/pump-max] query failed:",
+        e instanceof Error ? e.message : e
+      );
+    }
+    // Demo seeding — fixtures append AFTER real rows (same pattern as
+    // FeedTabs) and disappear entirely when the kill switch is off.
+    if (DEMO_MODE) {
+      entries = [...entries, ...FAKE_PUMP_MAX];
+    }
     return (
       <>
         <PumpMaxDisclaimer />
-        <MaxFeed />
+        <MaxFeed launches={entries} />
       </>
     );
   }

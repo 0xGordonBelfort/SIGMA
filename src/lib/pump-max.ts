@@ -1,13 +1,16 @@
-// Pump.Max — token launchpad economics + server-side validation.
+// Pump.Max — display economics + the feed-entry adapter that maps real
+// Prisma-backed TokenLaunch rows (serialized via lib/launchpad/serialize)
+// into the card shape the Pump.Max surfaces render.
 //
-// One central place for the rules so the UI, the API, and the smart-contract
-// glue all read the same numbers. If any of these change, change them HERE,
-// not in the form labels or the API routes.
+// One central place for the rules so the UI and the smart-contract glue
+// all read the same numbers. If any of these change, change them HERE,
+// not in the form labels.
 //
 // This file is import-safe from both client AND server code — keep it free
 // of `next/server`, `next/headers`, Prisma, etc. Pure data + pure functions.
 
-import { z } from "zod";
+import type { FakePumpMaxLaunch } from "./fake-pump-max";
+import type { LaunchCardData } from "./launchpad/serialize";
 
 /* ── Constants ─────────────────────────────────────────────────── */
 
@@ -37,219 +40,85 @@ export const PUMP_MAX = {
    */
   HAIRCUT_CAP_PCT: 10,
 
-  /** Hard cap on ticker length, enforced both client- and server-side. */
-  MAX_TICKER_LENGTH: 8,
+  /** Ticker length bounds — must match /api/launchpad/metadata's
+   *  ^[A-Z0-9]{3,6}$ rule, since the create pipeline burns a grinded
+   *  mint before the server validates. */
+  MIN_TICKER_LENGTH: 3,
+  MAX_TICKER_LENGTH: 6,
 } as const;
 
 export type PumpMaxRevenueMode = "SOL" | "TOKENS";
 
-/* ── Address validation ────────────────────────────────────────── */
+/* ── Feed entry shape + adapter ────────────────────────────────── */
 
 /**
- * Loose Solana address validator. Real addresses are base58-encoded
- * 32-byte public keys (32–44 chars). We don't require an on-chain
- * lookup here — the API layer can do that when the Solana SDK is
- * wired in. This pattern catches obvious garbage (whitespace, '0',
- * 'O', 'I', 'l' which base58 forbids) without a network call.
+ * What the Pump.Max card surfaces (MaxFeed, PumpMaxCard, the action
+ * modal, the live-room Presale drawer) render. Same shape as the
+ * DEMO_MODE fixtures, extended with the fields only real DB-backed
+ * launches carry.
  */
-const SOLANA_ADDRESS_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
-
-export function isValidSolanaAddress(addr: string): boolean {
-  return SOLANA_ADDRESS_RE.test(addr.trim());
-}
-
-const solanaAddressSchema = z
-  .string()
-  .trim()
-  .refine(isValidSolanaAddress, {
-    message:
-      "Must be a valid base58 Solana address (32–44 chars, no 0/O/I/l).",
-  });
-
-/* ── Create-launch input ───────────────────────────────────────── */
-
-export const CreatePumpMaxSchema = z.object({
-  name: z.string().trim().min(1, "Pick a token name.").max(48),
-  ticker: z
-    .string()
-    .trim()
-    .min(1, "Pick a ticker.")
-    .max(
-      PUMP_MAX.MAX_TICKER_LENGTH,
-      `Ticker must be at most ${PUMP_MAX.MAX_TICKER_LENGTH} characters.`
-    )
-    .regex(
-      /^[A-Z0-9]+$/,
-      "Ticker must be uppercase letters and numbers only."
-    ),
-  description: z.string().trim().min(1, "Add a description.").max(280),
-  devWallet: solanaAddressSchema,
-  revenueWallet: solanaAddressSchema,
-  revenueMode: z.enum(["SOL", "TOKENS"]),
-  imageUrl: z
-    .string()
-    .url("Upload a card image first.")
-    .nullable()
-    .refine((v): v is string => !!v, {
-      message: "Upload a card image first.",
-    }),
-});
-
-export type CreatePumpMaxInput = z.infer<typeof CreatePumpMaxSchema>;
-
-/* ── Contribute input ──────────────────────────────────────────── */
-
-export const ContributePumpMaxSchema = z.object({
-  amountSol: z
-    .number()
-    .positive("Contribution must be positive.")
-    .max(
-      PUMP_MAX.MAX_BUY_PER_USER_SOL,
-      `Max ${PUMP_MAX.MAX_BUY_PER_USER_SOL} SOL per wallet.`
-    ),
-  /** Buyer's wallet — required so the on-chain leg can quote a tx
-   *  back to them. Validated as a Solana address. */
-  buyerWallet: solanaAddressSchema,
-});
-
-export type ContributePumpMaxInput = z.infer<typeof ContributePumpMaxSchema>;
-
-/* ── Helpers ───────────────────────────────────────────────────── */
+export type PumpMaxFeedEntry = FakePumpMaxLaunch & {
+  /** Base58 mint of a real TokenLaunch row. Absent on DEMO_MODE
+   *  fixture entries — the action modal keys real on-chain
+   *  contribute/claim vs. the demo fake-success path off this. */
+  mint?: string;
+  /** Raise target in SOL for real launches (PUMP_MAX graduates at
+   *  1000 SOL). Fixtures omit it and fall back to MAX_RAISE_SOL. */
+  graduationSol?: number;
+};
 
 /**
- * Returns the canonical economics dict that every API response can
- * include so the client always knows the rules at the time of the call
- * (these constants might shift between deploys; pinning them in the
- * response gives the buyer a clear contract).
+ * Map a serialized TokenLaunch (lib/launchpad/serialize) into the
+ * Pump.Max card shape. Adapter-only — the cards stay unchanged.
  */
-export function pumpMaxEconomics() {
+export function launchCardToPumpMaxEntry(
+  card: LaunchCardData
+): PumpMaxFeedEntry {
   return {
-    creationFeeSol: PUMP_MAX.CREATION_FEE_SOL,
-    maxRaiseSol: PUMP_MAX.MAX_RAISE_SOL,
-    platformFeeSol: PUMP_MAX.PLATFORM_FEE_SOL,
-    creatorSupplyPct: PUMP_MAX.CREATOR_SUPPLY_PCT,
-    platformSupplyPct: PUMP_MAX.PLATFORM_SUPPLY_PCT,
-    maxBuyPerUserSol: PUMP_MAX.MAX_BUY_PER_USER_SOL,
-    haircutCapPct: PUMP_MAX.HAIRCUT_CAP_PCT,
-  };
-}
-
-/**
- * Validation-only check that a contribution is within the per-wallet cap.
- * Returns the clamped amount and any reason string if it had to be
- * adjusted. The API layer should call this AFTER summing the buyer's
- * existing contributions to this launch and pass `priorContribSol` so
- * the cap applies cumulatively, not per-transaction.
- */
-export function validateContributeAmount(
-  amountSol: number,
-  priorContribSol = 0
-): { ok: true; amountSol: number } | { ok: false; error: string } {
-  if (!Number.isFinite(amountSol) || amountSol <= 0) {
-    return { ok: false, error: "Contribution must be positive." };
-  }
-  const total = priorContribSol + amountSol;
-  if (total > PUMP_MAX.MAX_BUY_PER_USER_SOL) {
-    const remaining = Math.max(
-      0,
-      PUMP_MAX.MAX_BUY_PER_USER_SOL - priorContribSol
-    );
-    return {
-      ok: false,
-      error:
-        remaining > 0
-          ? `You can only contribute ${remaining.toFixed(2)} more SOL — wallet cap is ${PUMP_MAX.MAX_BUY_PER_USER_SOL} SOL.`
-          : `Wallet cap reached — max ${PUMP_MAX.MAX_BUY_PER_USER_SOL} SOL per wallet.`,
-    };
-  }
-  return { ok: true, amountSol };
-}
-
-/* ── createPumpMax ─────────────────────────────────────────────── */
-
-export interface CreatePumpMaxResult {
-  /** Server-stamped fields: id, creatorId, createdAt — these would be
-   *  Prisma-assigned in the real implementation. We stub them here so
-   *  the response shape is stable from day one. */
-  launch: {
-    id: string;
-    creatorId: string;
-    name: string;
-    ticker: string;
-    description: string;
-    devWallet: string;
-    revenueWallet: string;
-    revenueMode: PumpMaxRevenueMode;
-    imageUrl: string;
-    createdAt: string;
-  };
-  economics: ReturnType<typeof pumpMaxEconomics>;
-}
-
-/**
- * Validate + shape a Pump.Max launch.
- *
- * What it does TODAY:
- *   - Re-validates the input via CreatePumpMaxSchema (defense in depth —
- *     the API route also parses with this schema).
- *   - Sanity checks: dev and revenue wallets must differ. (Allowing them
- *     to match would route the entire launch into one wallet, which
- *     defeats the point of the split.)
- *   - Returns a typed result the API can wrap in JSON.
- *
- * What it will ALSO do once the on-chain leg lands:
- *   - Take the {CREATION_FEE_SOL} SOL fee from `devWallet`.
- *   - Initialize a Pump.fun bonding-curve PDA for the new mint.
- *   - Write a Prisma `PumpMaxLaunch` row.
- *   - Notify followers via the existing fanout helpers.
- */
-export function createPumpMax(
-  input: CreatePumpMaxInput,
-  ctx: { creatorId: string }
-): CreatePumpMaxResult {
-  // Defense in depth — the API route already parses, but this lets
-  // server callers (background jobs, tests) reach createPumpMax with
-  // a bare object and still get safety.
-  const parsed = CreatePumpMaxSchema.parse(input);
-
-  if (parsed.devWallet === parsed.revenueWallet) {
-    // Can't represent this as a Zod error cleanly across two fields,
-    // so we throw a typed error the API layer turns into a 400.
-    throw new PumpMaxValidationError(
-      "Developer and revenue wallets must be different."
-    );
-  }
-
-  // Stub fields the on-chain + Prisma legs will eventually populate.
-  // Using a deterministic `pm_<base36 timestamp>` id is enough for the
-  // placeholder response — real ids will be Prisma cuid()s.
-  const id = `pm_${Date.now().toString(36)}`;
-
-  return {
-    launch: {
-      id,
-      creatorId: ctx.creatorId,
-      name: parsed.name,
-      ticker: parsed.ticker,
-      description: parsed.description,
-      devWallet: parsed.devWallet,
-      revenueWallet: parsed.revenueWallet,
-      revenueMode: parsed.revenueMode,
-      imageUrl: parsed.imageUrl,
-      createdAt: new Date().toISOString(),
+    id: card.mint,
+    mint: card.mint,
+    graduationSol: card.graduationSol,
+    ticker: card.ticker,
+    name: card.name,
+    description: card.tagline,
+    backgroundUrl:
+      card.imageUrl ?? card.bannerUrl ?? tickerFallbackArt(card.ticker),
+    raisedSol: card.raisedSol ?? 0,
+    startedAt: card.launchedAt,
+    buyers: card.holders,
+    // Serialized PUMP_MAX rows are PENDING ("presale") or LIVE; the
+    // card union has no "graduated", so anything past presale renders
+    // as live. liveStats stays undefined — we don't track ATH yet.
+    phase: card.phase === "presale" ? "presale" : "live",
+    creator: {
+      id: card.creator,
+      username: shortAddress(card.creator),
+      displayName: shortAddress(card.creator),
+      avatarUrl: "",
     },
-    economics: pumpMaxEconomics(),
   };
 }
 
-/**
- * Domain validation errors that don't cleanly fit the Zod schema (cross-
- * field rules, on-chain prechecks, etc). The API layer catches this and
- * returns a 400 with the message.
- */
-export class PumpMaxValidationError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "PumpMaxValidationError";
-  }
+function shortAddress(addr: string): string {
+  return addr.length > 12 ? `${addr.slice(0, 4)}…${addr.slice(-4)}` : addr;
+}
+
+/** Minimal inline-SVG hero for real launches without uploaded media —
+ *  dark panel + ticker watermark, percent-encoded the same way the
+ *  fixture art is so it renders as an <img src> data URL. */
+function tickerFallbackArt(ticker: string): string {
+  const t = (ticker || "?").toUpperCase().slice(0, 8);
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 1600">` +
+    `<rect width="100%" height="100%" fill="%230b1220"/>` +
+    `<text x="450" y="540" text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="220" font-weight="900" fill="white" opacity="0.08" letter-spacing="-6">$${t}</text>` +
+    `<text x="450" y="1340" text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="140" font-weight="900" fill="white" letter-spacing="-4">$${t}</text>` +
+    `</svg>`;
+  return (
+    "data:image/svg+xml;utf8," +
+    svg
+      .replace(/"/g, "%22")
+      .replace(/</g, "%3C")
+      .replace(/>/g, "%3E")
+  );
 }

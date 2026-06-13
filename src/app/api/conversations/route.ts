@@ -94,6 +94,18 @@ export async function POST(req: Request) {
   const other = await prisma.user.findUnique({ where: { id: userId } });
   if (!other) return NextResponse.json({ error: "USER_NOT_FOUND" }, { status: 404 });
 
+  // Blocks refuse new conversations in BOTH directions.
+  const blocked = await prisma.block.findFirst({
+    where: {
+      OR: [
+        { blockerId: user.id, blockedId: other.id },
+        { blockerId: other.id, blockedId: user.id },
+      ],
+    },
+    select: { id: true },
+  });
+  if (blocked) return NextResponse.json({ error: "BLOCKED" }, { status: 403 });
+
   const key = pairKey(user.id, other.id);
   const conv = await prisma.conversation.upsert({
     where: { pairKey: key },

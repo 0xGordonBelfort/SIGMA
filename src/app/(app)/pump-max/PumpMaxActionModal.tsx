@@ -20,28 +20,75 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Loader2, X } from "lucide-react";
-import { PUMP_MAX } from "@/lib/pump-max";
-import type { FakePumpMaxLaunch } from "@/lib/fake-pump-max";
+import { PublicKey } from "@solana/web3.js";
+import { PUMP_MAX, type PumpMaxFeedEntry } from "@/lib/pump-max";
+import { NoWalletError, TxError, useSigma } from "@/lib/solana/useSigma";
 
 interface Props {
-  launch: FakePumpMaxLaunch;
+  launch: PumpMaxFeedEntry;
   open: boolean;
   onClose: () => void;
 }
 
 export function PumpMaxActionModal({ launch, open, onClose }: Props) {
+  const sigma = useSigma();
+  // Real DB-backed launches carry a mint and route on-chain via
+  // sigma.buy / sigma.claimPresale; DEMO_MODE fixtures don't, and
+  // keep the original fake-success spinner so demos are unchanged.
+  const isReal = !!launch.mint;
   const isLive = launch.phase === "live";
-  const pct = Math.min(
-    100,
-    (launch.raisedSol / PUMP_MAX.MAX_RAISE_SOL) * 100
-  );
-  const remaining = Math.max(0, PUMP_MAX.MAX_RAISE_SOL - launch.raisedSol);
+  const maxRaiseSol = launch.graduationSol ?? PUMP_MAX.MAX_RAISE_SOL;
+  const pct = Math.min(100, (launch.raisedSol / maxRaiseSol) * 100);
+  const remaining = Math.max(0, maxRaiseSol - launch.raisedSol);
 
   // Default amount is 1 SOL — most pump.fun-style buys are in this
   // ballpark, and a non-zero default makes the CTA feel like the next
   // step rather than a dead form.
   const [amount, setAmount] = useState<string>("1");
   const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // Presale claim eligibility — same logic shape as LaunchActionPanel:
+  // a fixed-raise presale whose market finalized on-chain AND the
+  // connected wallet holds an unclaimed contribution flips the CTA
+  // from Contribute to Claim (sigma.claimPresale).
+  const [claimable, setClaimable] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    async function check() {
+      if (
+        !open ||
+        !launch.mint ||
+        !sigma.configured ||
+        !sigma.walletAddress
+      ) {
+        setClaimable(false);
+        return;
+      }
+      try {
+        const mintPubkey = new PublicKey(launch.mint);
+        const [market, contribution] = await Promise.all([
+          sigma.fetchMarket(mintPubkey),
+          sigma.fetchContribution(mintPubkey),
+        ]);
+        if (cancelled) return;
+        setClaimable(
+          !!market &&
+            market.finalized &&
+            !!contribution &&
+            contribution.amount > 0n &&
+            !contribution.claimed
+        );
+      } catch {
+        if (!cancelled) setClaimable(false);
+      }
+    }
+    void check();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, launch.mint, sigma.configured, sigma.walletAddress]);
 
   // Mount-once flag — the modal portals to document.body, which
   // requires a real document. SSR returns null until the first
@@ -61,6 +108,7 @@ export function PumpMaxActionModal({ launch, open, onClose }: Props) {
     if (open) {
       setAmount("1");
       setSubmitting(false);
+      setError(null);
     }
   }, [open, launch.id]);
 
@@ -84,36 +132,100 @@ export function PumpMaxActionModal({ launch, open, onClose }: Props) {
 
   if (!open || !mounted) return null;
 
-  // Cap the user's pick at MAX_BUY_PER_USER_SOL so we never let them
-  // attempt an over-cap contribution. The real on-curve buy logic
-  // would also cap at `remaining`, but that's not enforced here.
+  // Real PresaleFixed launches have NO per-wallet cap on-chain — only
+  // the raise-target clip, which `remaining` reflects. The 2 SOL
+  // per-wallet cap is fixture-era demo economics; fixtures only.
+  const perWalletCap = isReal
+    ? Number.POSITIVE_INFINITY
+    : PUMP_MAX.MAX_BUY_PER_USER_SOL;
   const cap = Math.min(
-    PUMP_MAX.MAX_BUY_PER_USER_SOL,
+    perWalletCap,
     isLive ? Number.POSITIVE_INFINITY : remaining
   );
   const numericAmount = Number(amount) || 0;
   const overCap = numericAmount > cap;
   const valid = numericAmount > 0 && !overCap && !submitting;
 
-  function handleSubmit() {
-    if (!valid) return;
+  async function handleSubmit() {
+    // A claim needs no typed amount; everything else does.
+    if (claimable ? submitting : !valid) return;
+    if (!isReal) {
+      // DEMO_MODE fixture — keep the original fake-success spinner
+      // so demos are unchanged.
+      setSubmitting(true);
+      setTimeout(() => {
+        setSubmitting(false);
+        onClose();
+      }, 1100);
+      return;
+    }
+    // Real launch — same gate + submit semantics as LaunchActionPanel.
+    if (!sigma.configured) {
+      setError(
+        `Launchpad not configured in this environment. Set ${sigma.missingEnvKeys.join(
+          ", "
+        )} in .env, then restart.`
+      );
+      return;
+    }
+    if (!sigma.ready) {
+      try {
+        await sigma.connect();
+      } catch (e) {
+        setError(
+          e instanceof Error
+            ? `Wallet connect failed: ${e.message}`
+            : "Wallet connect failed."
+        );
+      }
+      return;
+    }
     setSubmitting(true);
-    // Placeholder — real implementation calls /api/pump-max/[id]/buy
-    // (presale) or routes to a Jupiter-style swap surface (live).
-    // For now we just spin so the button feels alive.
-    setTimeout(() => {
+    setError(null);
+    try {
+      const mintPubkey = new PublicKey(launch.mint!);
+      if (claimable) {
+        await sigma.claimPresale(mintPubkey);
+      } else {
+        // Presale contributions ignore min-out on-chain — sigma.buy
+        // defaults minTokensOut to 0, matching LaunchActionPanel.
+        await sigma.buy(mintPubkey, numericAmount);
+      }
       setSubmitting(false);
       onClose();
-    }, 1100);
+    } catch (e) {
+      setSubmitting(false);
+      if (e instanceof NoWalletError) {
+        setError("Wallet not ready. Reconnect and try again.");
+      } else if (e instanceof TxError) {
+        setError(`${e.code}: ${e.message}`);
+      } else {
+        setError(e instanceof Error ? e.message : "Submit failed.");
+      }
+    }
   }
 
   // Quick-pick amounts. Max chip slams the user-cap into the input
-  // so high-conviction buyers can fill in one tap.
+  // so high-conviction buyers can fill in one tap. De-duped — when
+  // the wallet cap equals one of the fixed presets the two would
+  // otherwise render as duplicate keyed chips.
   const presets = isLive
     ? [0.25, 0.5, 1, 2]
-    : [0.5, 1, 2, Math.min(PUMP_MAX.MAX_BUY_PER_USER_SOL, remaining)];
+    : Array.from(
+        new Set([0.5, 1, 2, Math.min(perWalletCap, remaining)])
+      );
 
-  const ctaLabel = isLive ? "Buy" : "Contribute SOL";
+  // Connect-first state — mirrors LaunchActionPanel: a real launch
+  // with the env configured but no wallet session shows Connect; the
+  // first tap connects, the next one submits.
+  const needsConnect = isReal && sigma.configured && !sigma.ready;
+  const ctaLabel = claimable
+    ? `Claim $${launch.ticker.toUpperCase()}`
+    : needsConnect
+      ? "Connect Sigma wallet"
+      : isLive
+        ? "Buy"
+        : "Contribute SOL";
   const ctaClasses = isLive
     ? "bg-green-500 hover:bg-green-400 active:bg-green-600"
     : "bg-blue-500 hover:bg-blue-400 active:bg-blue-600";
@@ -243,7 +355,7 @@ export function PumpMaxActionModal({ launch, open, onClose }: Props) {
           <div>
             <div className="flex items-center justify-between text-xs font-semibold text-white mb-1.5">
               <span className="tabular-nums">
-                {launch.raisedSol.toFixed(1)} / {PUMP_MAX.MAX_RAISE_SOL} SOL
+                {launch.raisedSol.toFixed(1)} / {maxRaiseSol} SOL
               </span>
               <span className="text-ink-300 tabular-nums">
                 {pct.toFixed(1)}%
@@ -299,8 +411,7 @@ export function PumpMaxActionModal({ launch, open, onClose }: Props) {
                   onClick={() => setAmount(String(p))}
                   className="flex-1 h-9 rounded-xl bg-ink-900 hover:bg-ink-800 border border-ink-600 text-xs font-bold text-white transition tabular-nums"
                 >
-                  {p === Math.min(PUMP_MAX.MAX_BUY_PER_USER_SOL, remaining) &&
-                  !isLive
+                  {p === Math.min(perWalletCap, remaining) && !isLive
                     ? "Max"
                     : `${p} SOL`}
                 </button>
@@ -308,16 +419,26 @@ export function PumpMaxActionModal({ launch, open, onClose }: Props) {
             </div>
             {overCap && (
               <p className="text-[11px] text-red-400 mt-2 font-semibold">
-                Max {cap.toFixed(2)} SOL per wallet.
+                {isReal
+                  ? `Only ${cap.toFixed(2)} SOL left in this raise.`
+                  : `Max ${cap.toFixed(2)} SOL per wallet.`}
               </p>
             )}
           </div>
+
+          {/* Submit error — wallet / env / on-chain failures land
+              here, styled like the over-cap warning above. */}
+          {error && (
+            <p className="text-[11px] text-red-400 font-semibold">
+              {error}
+            </p>
+          )}
 
           {/* Big phase-aware CTA */}
           <button
             type="button"
             onClick={handleSubmit}
-            disabled={!valid}
+            disabled={claimable ? submitting : !valid}
             className={
               "w-full h-14 rounded-2xl text-white font-extrabold text-base tracking-wide transition flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed " +
               ctaClasses
@@ -337,7 +458,9 @@ export function PumpMaxActionModal({ launch, open, onClose }: Props) {
           <p className="text-center text-[11px] text-ink-400 font-semibold">
             {isLive
               ? "Trades route via the Pump.Max DEX."
-              : `Max ${PUMP_MAX.MAX_BUY_PER_USER_SOL} SOL per wallet · Hard cap ${PUMP_MAX.MAX_RAISE_SOL} SOL`}
+              : isReal
+                ? `Hard cap ${maxRaiseSol} SOL`
+                : `Max ${PUMP_MAX.MAX_BUY_PER_USER_SOL} SOL per wallet · Hard cap ${maxRaiseSol} SOL`}
           </p>
         </div>
         {/* End inner scroll container. */}

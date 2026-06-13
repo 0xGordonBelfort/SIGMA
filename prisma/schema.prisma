@@ -111,6 +111,12 @@ model User {
   following               Follow[]                  @relation("Follower")
   // Users who follow me
   followers               Follow[]                  @relation("Following")
+  // Users I have blocked
+  blocking                Block[]                   @relation("Blocker")
+  // Users who have blocked me
+  blockedBy               Block[]                   @relation("Blocked")
+  // Desktop Docking Station configuration (right column modules)
+  dockConfig              UserDockConfig?
   coHostInvitesSent       CoHostInvite[]            @relation("CoHostInviteSent")
   coHostInvitesReceived   CoHostInvite[]            @relation("CoHostInviteReceived")
   addedHandleBlacklist    BlacklistedHandle[]       @relation("BlacklistAddedBy")
@@ -249,6 +255,42 @@ model Follow {
   @@index([followingId, createdAt])
   @@index([followerId, createdAt])
 }
+
+// ──────────────────────────────────────────────────────────
+// BLOCKS — directional, A blocks B
+// ──────────────────────────────────────────────────────────
+// Creating a block also severs any Follow rows in BOTH directions
+// (done transactionally in the block API — X semantics). Enforcement
+// is viewer-protective v1: new DMs, DM sends, replies, and follows
+// are refused in either direction, and feeds exclude authors on
+// either side of a block.
+model Block {
+  id        String   @id @default(cuid())
+  blockerId String
+  blockedId String
+  createdAt DateTime @default(now())
+
+  blocker User @relation("Blocker", fields: [blockerId], references: [id], onDelete: Cascade)
+  blocked User @relation("Blocked", fields: [blockedId], references: [id], onDelete: Cascade)
+
+  @@unique([blockerId, blockedId])
+  @@index([blockedId])
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// DOCKING STATION — per-account desktop right-column configuration.
+// `modules` is an ordered JSON array of module ids (shape owned by
+// src/components/dock — e.g. ["live-tokens", "trending"]). Max 3
+// modules enforced at the API layer, not here.
+model UserDockConfig {
+  id        String   @id @default(cuid())
+  userId    String   @unique
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  modules   Json
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
 
 // ──────────────────────────────────────────────────────────
 // ORGANIZATIONS — branded badge program ($99/mo + $9/seat)

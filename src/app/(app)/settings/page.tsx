@@ -42,6 +42,8 @@ import { isAdminUser, FOUNDER_EMAIL } from "@/lib/admin";
 import { NotificationsSettings } from "./NotificationsSettings";
 import { AffiliateShareCard } from "./AffiliateShareCard";
 import { AccountEmailCard } from "./AccountEmailCard";
+import { BlockedAccountsRow } from "./BlockedAccountsRow";
+import { DeleteAccountRow } from "./DeleteAccountRow";
 import { SubscriptionsPanel } from "./SubscriptionsPanel";
 import { StreamSetupCard } from "./StreamSetupCard";
 import { SigmaWalletSection } from "./SigmaWalletSection";
@@ -289,6 +291,9 @@ export default async function SettingsPage() {
               tag="In development"
               Icon={Shield}
             />
+            {/* Danger zone — keep this row LAST in the section. Opens a
+                typed-handle confirm modal, then POSTs /api/me/delete. */}
+            <DeleteAccountRow username={user.username} />
           </div>
         </SettingsModalCard>
 
@@ -316,11 +321,13 @@ export default async function SettingsPage() {
         </SettingsModalCard>
 
         {/* ── Privacy & Safety ─────────────────────────────────
-            Sub-controls aren't built yet, but each row gets a
-            specific status tag + an action-oriented subtitle so
-            the modal reads as a roadmap, not a stub. "Your data"
-            is a real mailto so users can request a copy or a
-            deletion today even before the in-product flow lands. */}
+            "Blocked accounts" is live (BlockedAccountsRow opens the
+            block-list modal). The remaining sub-controls aren't
+            built yet — each row gets a specific status tag + an
+            action-oriented subtitle so the modal reads as a
+            roadmap, not a stub. "Your data" is a real mailto so
+            users can request a copy of their data; in-product
+            deletion lives under Security & Account Access. */}
         <SettingsModalCard
           title="Privacy & Safety"
           subtitle="Control what you see, who can engage, and how Sigma handles your data."
@@ -333,12 +340,7 @@ export default async function SettingsPage() {
               tag="In development"
               Icon={Lock}
             />
-            <ModalComingSoonRow
-              title="Blocked accounts"
-              subtitle="See, search, and unblock the accounts you've blocked across feeds, live rooms, and DMs."
-              tag="In development"
-              Icon={Lock}
-            />
+            <BlockedAccountsRow />
             <ModalComingSoonRow
               title="Muted words & spaces"
               subtitle="Filter your feed and live rooms to hide posts and spaces containing words you'd rather not see."
