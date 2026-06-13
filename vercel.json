@@ -11,6 +11,14 @@
     {
       "path": "/api/launchpad/cron/graduate",
       "schedule": "0 * * * *"
+    },
+    {
+      "path": "/api/subscriptions/cron/renewals",
+      "schedule": "0 6 * * *"
+    },
+    {
+      "path": "/api/subscriptions/cron/freeze-overdue",
+      "schedule": "0 7 * * *"
     }
   ]
 }
