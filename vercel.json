@@ -9,6 +9,10 @@
       "schedule": "*/5 * * * *"
     },
     {
+      "path": "/api/feed/cron/score",
+      "schedule": "*/5 * * * *"
+    },
+    {
       "path": "/api/launchpad/cron/graduate",
       "schedule": "0 * * * *"
     },

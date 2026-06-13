@@ -32,6 +32,56 @@ import {
   type FakeSigmaLaunch,
 } from "@/components/launchpad/fakeLaunches";
 
+/** Attribution for a feed entry that surfaced via someone's repost —
+ *  drives the "X reposted" line above the card. */
+export interface RepostedBy {
+  id: string;
+  username: string;
+  displayName: string | null;
+}
+
+/** A shaped post as served by the feed endpoints — the base shape plus
+ *  optional repost attribution (For You / Following repost entries). */
+export type ShapedFeedPost = ShapedPost & {
+  repostedBy?: RepostedBy | null;
+};
+
+/** The canonical `include` block every feed query must pass so the rows
+ *  satisfy the shapePosts() contract (author, ordered media, viewer-
+ *  filtered engagement rows, counts). */
+export function feedPostInclude(viewerId: string | null | undefined) {
+  return {
+    author: {
+      select: { id: true, username: true, displayName: true, avatarUrl: true },
+    },
+    media: { orderBy: { position: "asc" as const } },
+    bookmarks: viewerId
+      ? { where: { userId: viewerId }, take: 1 }
+      : (false as const),
+    likes: viewerId
+      ? { where: { userId: viewerId }, take: 1 }
+      : (false as const),
+    reposts: viewerId
+      ? { where: { userId: viewerId }, take: 1 }
+      : (false as const),
+    _count: {
+      select: { likes: true, bookmarks: true, reposts: true, replies: true },
+    },
+  };
+}
+
+/** Block filter — authors hidden from `viewerId`'s feeds: anyone the
+ *  viewer blocked OR who blocked the viewer. One indexed OR-select. */
+export async function blockedAuthorIdsFor(viewerId: string): Promise<string[]> {
+  const blocks = await prisma.block.findMany({
+    where: { OR: [{ blockerId: viewerId }, { blockedId: viewerId }] },
+    select: { blockerId: true, blockedId: true },
+  });
+  return blocks.map((b) =>
+    b.blockerId === viewerId ? b.blockedId : b.blockerId
+  );
+}
+
 export interface ShapedPost {
   id: string;
   body: string | null;

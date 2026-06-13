@@ -1,49 +1,63 @@
 // List + create posts
-// GET /api/posts?cursor=<isoDate>&limit=20  -> infinite-scroll feed
+// GET /api/posts?page=0&limit=20             -> ranked For You feed
+//     (page-index pagination over the ranked window — the trending
+//     route precedent — returning a typed `items` union of organic
+//     posts, attributed reposts, and injected discovery cards)
+// GET /api/posts?type=clips&cursor=<isoDate> -> chronological video/clip
+//     posts only (cursor pagination, the Clips tab)
 // POST /api/posts                            -> create
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser, requireUser } from "@/lib/auth";
-import { getBadgesForUsers } from "@/lib/badges";
-import { shapePosts } from "@/lib/posts";
+import {
+  blockedAuthorIdsFor,
+  feedPostInclude,
+  shapePosts,
+} from "@/lib/posts";
+import { buildForYouPage } from "@/lib/feed/scoring";
 import { createNotification, fanoutNewPost } from "@/lib/notifications";
 
 export async function GET(req: Request) {
   const url = new URL(req.url);
-  const cursor = url.searchParams.get("cursor");
   const limit = Math.min(50, Number(url.searchParams.get("limit") ?? 20));
   const me = await getCurrentUser();
 
-  // Top-level posts only — replies are served by /api/posts/[id]/comments.
-  const where = cursor
-    ? { parentPostId: null, createdAt: { lt: new Date(cursor) } }
-    : { parentPostId: null };
-  const posts = await prisma.post.findMany({
-    where,
-    orderBy: { createdAt: "desc" },
-    take: limit,
-    include: {
-      author: {
-        select: { id: true, username: true, displayName: true, avatarUrl: true },
+  // ── Clips: chronological cursor feed narrowed to video posts ──
+  if (url.searchParams.get("type") === "clips") {
+    const cursor = url.searchParams.get("cursor");
+    const blockedAuthorIds = me ? await blockedAuthorIdsFor(me.id) : [];
+    // Top-level posts only — replies are served by /api/posts/[id]/comments.
+    const posts = await prisma.post.findMany({
+      where: {
+        parentPostId: null,
+        type: { in: ["VIDEO", "MIXED"] },
+        media: { some: { kind: "video" } },
+        ...(cursor ? { createdAt: { lt: new Date(cursor) } } : {}),
+        ...(blockedAuthorIds.length
+          ? { authorId: { notIn: blockedAuthorIds } }
+          : {}),
       },
-      media: { orderBy: { position: "asc" } },
-      bookmarks: me ? { where: { userId: me.id }, take: 1 } : false,
-      likes: me ? { where: { userId: me.id }, take: 1 } : false,
-      reposts: me ? { where: { userId: me.id }, take: 1 } : false,
-      _count: {
-        select: {
-          likes: true,
-          bookmarks: true,
-          reposts: true,
-          replies: true,
-        },
-      },
-    },
-  });
+      orderBy: { createdAt: "desc" },
+      take: limit,
+      include: feedPostInclude(me?.id ?? null),
+    });
+    const shaped = await shapePosts(posts, me);
+    return NextResponse.json({ posts: shaped });
+  }
 
-  const shaped = await shapePosts(posts, me);
-  return NextResponse.json({ posts: shaped });
+  // ── For You: materialized scores + per-viewer boosts + discovery ──
+  // Anonymous viewers get the base ranking (no boosts, no reposts).
+  const page = Math.max(
+    0,
+    Math.floor(Number(url.searchParams.get("page") ?? 0)) || 0
+  );
+  const { items, nextCursor } = await buildForYouPage({
+    viewer: me,
+    page,
+    limit,
+  });
+  return NextResponse.json({ items, nextCursor });
 }
 
 const CreateSchema = z.object({
