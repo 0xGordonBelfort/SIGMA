@@ -14,10 +14,27 @@ export async function GET(req: Request) {
   const since = new Date();
   since.setDate(since.getDate() - 7);
 
+  // Block filter — hide posts authored by anyone the viewer blocked OR
+  // who blocked the viewer. Anonymous viewers skip it.
+  const blockedAuthorIds = me
+    ? (
+        await prisma.block.findMany({
+          where: { OR: [{ blockerId: me.id }, { blockedId: me.id }] },
+          select: { blockerId: true, blockedId: true },
+        })
+      ).map((b) => (b.blockerId === me.id ? b.blockedId : b.blockerId))
+    : [];
+
   // Pull a candidate window then sort by engagement.
   // For real scale you'd materialize a `trending_score` column.
   const posts = await prisma.post.findMany({
-    where: { parentPostId: null, createdAt: { gte: since } },
+    where: {
+      parentPostId: null,
+      createdAt: { gte: since },
+      ...(blockedAuthorIds.length
+        ? { authorId: { notIn: blockedAuthorIds } }
+        : {}),
+    },
     include: {
       author: {
         select: { id: true, username: true, displayName: true, avatarUrl: true },

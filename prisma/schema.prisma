@@ -433,6 +433,12 @@ model Post {
   // LaunchCueCard "Q-card" on the timeline). Not a DB relation: it
   // points at a FakeSigmaLaunch by mint, resolved client/shaper side.
   quotedLaunchMint String?
+  // Materialized For You ranking score — recomputed every few minutes
+  // by the feed-score cron; global base score only (viewer-specific
+  // boosts like follow-graph and held-token affinity are applied at
+  // query time on top of this).
+  feedScore    Float    @default(0)
+  feedScoredAt DateTime?
   // Reply / comment thread — references the parent post
   parentPostId String?
 
@@ -465,6 +471,8 @@ model Post {
   @@index([createdAt])
   @@index([parentPostId, createdAt])
   @@index([quotedPostId])
+  // Ranked For You reads sort on the materialized score.
+  @@index([feedScore])
 }
 
 model Like {
