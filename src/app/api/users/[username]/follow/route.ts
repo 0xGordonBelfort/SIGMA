@@ -29,6 +29,18 @@ export async function POST(
   if (target.id === me.id)
     return NextResponse.json({ error: "Cannot follow yourself" }, { status: 400 });
 
+  // Blocks refuse follows in BOTH directions.
+  const blocked = await prisma.block.findFirst({
+    where: {
+      OR: [
+        { blockerId: me.id, blockedId: target.id },
+        { blockerId: target.id, blockedId: me.id },
+      ],
+    },
+    select: { id: true },
+  });
+  if (blocked) return NextResponse.json({ error: "BLOCKED" }, { status: 403 });
+
   // Detect first-time-follow so we only fire NEW_FOLLOWER once.
   const existing = await prisma.follow.findUnique({
     where: {
