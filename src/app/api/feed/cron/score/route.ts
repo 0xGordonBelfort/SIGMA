@@ -67,7 +67,7 @@ async function runScore() {
                 + (SELECT COUNT(*) FROM "Repost" r WHERE r."postId" = p."id") * ${FEED_WEIGHTS.repost}
                 + (SELECT COUNT(*) FROM "Post" c WHERE c."parentPostId" = p."id") * ${FEED_WEIGHTS.reply}
                 + (SELECT COUNT(*) FROM "Bookmark" b WHERE b."postId" = p."id") * ${FEED_WEIGHTS.bookmark})
-              * EXP(-EXTRACT(EPOCH FROM (NOW() - p."createdAt")) / (3600.0 * ${FEED_SCORE_TAU_HOURS}))
+              * EXP(-GREATEST(0, EXTRACT(EPOCH FROM (NOW() - p."createdAt"))) / (3600.0 * ${FEED_SCORE_TAU_HOURS}))
               + (CASE WHEN p."promotionalLabel" THEN ${FEED_PROMOTED_BOOST} ELSE 0 END),
             "feedScoredAt" = NOW()
         WHERE p."id" IN (${Prisma.join(ids)})
