@@ -17,6 +17,20 @@ pub struct SwapEvent {
     pub amount_out: u64,
     pub sol_reserves: u64,
     pub token_reserves: u64,
+    // ── Fee breakdown (lamports, SOL-denominated) — APPENDED so existing
+    //    decoders that read up to `token_reserves` are unaffected. ──
+    pub creator_fee: u64,
+    pub referral_fee: u64,
+    pub house_fee: u64,
+    pub lp_fee: u64,
+}
+
+/// Emitted when the authority/keeper flips a pool's fee tier.
+#[event]
+pub struct PoolTierChanged {
+    pub pool: Pubkey,
+    pub large_cap: bool,
+    pub fee_bps: u16,
 }
 
 #[event]

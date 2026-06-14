@@ -24,6 +24,12 @@ pub enum DexError {
     InsufficientLp,
     #[msg("Wrong token accounts / mint")]
     WrongTokenAccounts,
+    #[msg("Treasury must be set (non-default) before fees can be charged")]
+    TreasuryNotSet,
+    #[msg("Creator fee account missing or does not match the pool creator")]
+    BadCreatorAccount,
+    #[msg("Debit would drop the pool below rent-exemption")]
+    BelowRentExempt,
     #[msg("Math overflow")]
     MathOverflow,
 }
