@@ -109,6 +109,11 @@ pub mod sigma_dex {
         min_lp_out: u64,
     ) -> Result<()> {
         require!(!ctx.accounts.config.paused, DexError::Paused);
+        // Liquidity can only be added AFTER graduation. This keeps seed_pool's
+        // locked-liquidity invariant intact and closes the front-run vector where
+        // an attacker add_liquidity's a freshly-init'd pool before migrate seeds
+        // it (which would brick graduation via the empty-pool guard above).
+        require!(ctx.accounts.pool.graduated, DexError::NotGraduated);
         require!(sol_in > 0 && max_token_in > 0, DexError::ZeroAmount);
         let (sol_res, token_res, lp_supply) = {
             let p = &ctx.accounts.pool;
@@ -428,6 +433,14 @@ pub mod sigma_dex {
     ) -> Result<()> {
         let p = &ctx.accounts.pool;
         require!(!p.graduated, DexError::PoolExists);
+        // Seed ONLY a fresh, never-traded pool. `!graduated` alone is not enough:
+        // add_liquidity is now gated to graduated pools, but require an empty pool
+        // here too as defense-in-depth so a seed can never overwrite reserves /
+        // lp_supply that already back outstanding LP tokens.
+        require!(
+            p.lp_supply == 0 && p.sol_reserves == 0 && p.token_reserves == 0,
+            DexError::PoolNotEmpty
+        );
         require!(sol_amount > 0 && token_amount > 0, DexError::ZeroAmount);
         // Funds must already be in the pool.
         require!(ctx.accounts.pool_token.amount >= token_amount, DexError::InsufficientLiquidity);
