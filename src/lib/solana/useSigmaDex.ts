@@ -28,6 +28,7 @@ import {
   missingDexEnvKeys,
   deriveDexConfig,
   deriveDexPool,
+  deriveDexLpMint,
   buildSwapInstruction,
   buildAddLiquidityInstruction,
   buildRemoveLiquidityInstruction,
@@ -176,6 +177,9 @@ export interface UseSigmaDexApi {
     lpIn: bigint,
     opts?: { minSolOut?: bigint; minTokenOut?: bigint }
   ) => Promise<SigmaTxResult>;
+  /** The connected wallet's raw LP-token balance for this pool (0n if none) —
+   *  for converting a "remove N%" into an `lpIn` amount. */
+  fetchLpBalance: (mint: PublicKey) => Promise<bigint>;
 }
 
 export function useSigmaDex(): UseSigmaDexApi {
@@ -338,6 +342,24 @@ export function useSigmaDex(): UseSigmaDexApi {
     [connection, requirePayer]
   );
 
+  const fetchLpBalance = useCallback(
+    async (mint: PublicKey): Promise<bigint> => {
+      if (!wallet.address) return 0n;
+      const [lpMint] = deriveDexLpMint(mint);
+      const userLp = getAssociatedTokenAddressSync(
+        lpMint,
+        new PublicKey(wallet.address)
+      );
+      try {
+        const bal = await connection.getTokenAccountBalance(userLp, "confirmed");
+        return BigInt(bal.value.amount);
+      } catch {
+        return 0n; // LP ATA doesn't exist → no position
+      }
+    },
+    [connection, wallet.address]
+  );
+
   return {
     ready: configured && wallet.ready && !!wallet.address,
     configured,
@@ -352,5 +374,6 @@ export function useSigmaDex(): UseSigmaDexApi {
     swap,
     addLiquidity,
     removeLiquidity,
+    fetchLpBalance,
   };
 }

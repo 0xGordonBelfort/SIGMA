@@ -33,6 +33,7 @@ import {
   Droplets,
   Layers,
   Layers3,
+  Loader2,
   Minus,
   Plus,
   Search,
@@ -43,6 +44,9 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { PublicKey, LAMPORTS_PER_SOL } from "@solana/web3.js";
+import { useSigmaDex } from "@/lib/solana/useSigmaDex";
+import { NoWalletError, TxError } from "@/lib/solana/useSigma";
 import { type LiquidityRepost } from "@/lib/liquidityReposts";
 import { PoolEngagementRow } from "./PoolEngagementRow";
 import { SigmaCubeWatermark } from "./SigmaCubeWatermark";
@@ -1432,6 +1436,10 @@ function LiquidityActionDrawer({
 }) {
   const [amount, setAmount] = useState(mode === "add" ? "" : "50");
   const [done, setDone] = useState(false);
+  const dex = useSigmaDex();
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [signature, setSignature] = useState<string | null>(null);
   const { price: liveSolUsd } = useSolUsd();
   const solUsd = liveSolUsd ?? MOCK_SOL_USD;
   const isAdd = mode === "add";
@@ -1471,6 +1479,93 @@ function LiquidityActionDrawer({
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     })}`;
+
+  // Wire the modal to the on-chain sigma-dex AMM. add_liquidity is two-sided
+  // (we derive the token side from the live pool ratio); remove_liquidity is
+  // %-based (we convert against the wallet's actual LP balance). NOTE: the AMM
+  // is full-range constant-product — the Concentrated range selection is
+  // display-only and executes a full-range deposit on-chain.
+  async function handleConfirm() {
+    if (done || submitting) return;
+    if (!dex.configured) {
+      setError(`DEX not configured (${dex.missingEnvKeys.join(", ")}).`);
+      return;
+    }
+    if (!dex.ready) {
+      try {
+        await dex.connect();
+      } catch (e) {
+        setError(
+          e instanceof Error
+            ? `Wallet connect failed: ${e.message}`
+            : "Wallet connect failed."
+        );
+      }
+      return;
+    }
+    setSubmitting(true);
+    setError(null);
+    try {
+      const mint = new PublicKey(pool.mint);
+      if (isAdd) {
+        // sigma-dex pools are SOL-paired; the modal's USDC pools can't use them.
+        if (pool.quote !== "SOL") {
+          setError("On-chain liquidity on the Sigma DEX is SOL-paired only.");
+          return;
+        }
+        const sol = Number(amount);
+        if (!Number.isFinite(sol) || sol <= 0) {
+          setError("Enter a deposit amount.");
+          return;
+        }
+        const solIn = BigInt(Math.round(sol * LAMPORTS_PER_SOL));
+        // Derive the token side from the live pool ratio (token = solIn ×
+        // tokenReserves / solReserves) and pass it as max_token_in with a 1%
+        // buffer for ratio drift between read and fill.
+        const onchain = await dex.fetchPool(mint);
+        if (!onchain) {
+          setError("No on-chain pool for this token yet.");
+          return;
+        }
+        if (onchain.lpSupply === 0n || onchain.solReserves <= 0n) {
+          setError("Pool isn't seeded yet — available after graduation/migration.");
+          return;
+        }
+        const needed = (solIn * onchain.tokenReserves) / onchain.solReserves;
+        const maxTokenIn = needed + needed / 100n; // +1% ratio-drift buffer
+        const res = await dex.addLiquidity(mint, solIn, maxTokenIn, {
+          minLpOut: 0n,
+        });
+        setSignature(res.signature);
+      } else {
+        // Remove is a percentage of the wallet's actual LP position.
+        const pct = Math.min(100, Math.max(0, Number(amount) || 0));
+        const lpBal = await dex.fetchLpBalance(mint);
+        if (lpBal <= 0n) {
+          setError("No LP position to remove for this pool.");
+          return;
+        }
+        const lpIn = (lpBal * BigInt(Math.round(pct))) / 100n;
+        if (lpIn <= 0n) {
+          setError("Increase the percentage — that rounds to zero LP.");
+          return;
+        }
+        const res = await dex.removeLiquidity(mint, lpIn, {});
+        setSignature(res.signature);
+      }
+      setDone(true);
+    } catch (e) {
+      if (e instanceof NoWalletError) {
+        setError("Wallet not ready. Reconnect and try again.");
+      } else if (e instanceof TxError) {
+        setError(`${e.code}: ${e.message}`);
+      } else {
+        setError(e instanceof Error ? e.message : "Transaction failed.");
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  }
 
   return createPortal(
     // Centered modal (was a bottom sheet). The left offset keeps it centered in
@@ -1721,27 +1816,57 @@ function LiquidityActionDrawer({
           </>
         )}
 
+        {error && (
+          <div className="mt-3 rounded-lg border border-rose-400/45 bg-rose-500/10 px-3 py-2 text-[11px] font-bold text-rose-200">
+            {error}
+          </div>
+        )}
         <button
           type="button"
-          onClick={() => setDone(true)}
+          onClick={handleConfirm}
+          disabled={submitting || done}
           className={cn(
             "mt-4 flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-[13px] font-extrabold transition active:scale-[0.99]",
             done
               ? "bg-[#22c55e]/15 text-[#86efac] ring-1 ring-inset ring-[#4ade80]/40"
-              : "bg-[#22c55e] text-white hover:bg-[#4ade80]"
+              : submitting
+                ? "cursor-not-allowed bg-ink-800 text-ink-500 ring-1 ring-inset ring-ink-700"
+                : "bg-[#22c55e] text-white hover:bg-[#4ade80]"
           )}
         >
-          {done
-            ? isAdd
-              ? "Liquidity added (preview)"
-              : "Liquidity removed (preview)"
-            : isAdd
-              ? "Add Liquidity"
-              : "Remove Liquidity"}
+          {submitting ? (
+            <>
+              <Loader2 size={14} className="animate-spin" />
+              Sending tx…
+            </>
+          ) : done ? (
+            isAdd ? (
+              "Liquidity added ✓"
+            ) : (
+              "Liquidity removed ✓"
+            )
+          ) : !dex.ready ? (
+            <>
+              <Wallet size={14} />
+              Connect wallet
+            </>
+          ) : isAdd ? (
+            "Add Liquidity"
+          ) : (
+            "Remove Liquidity"
+          )}
         </button>
-        <p className="mt-2 text-center text-[10px] text-ink-500">
-          Preview only — on-chain liquidity actions land in Phase 2.
-        </p>
+        {done && signature ? (
+          <p className="mt-2 break-all text-center font-mono text-[10px] text-green-100/90">
+            tx: {signature.slice(0, 28)}…
+          </p>
+        ) : (
+          <p className="mt-2 text-center text-[10px] text-ink-500">
+            {concentrated
+              ? "Range is display-only — the Sigma DEX pool is full-range constant-product."
+              : "Full-range constant-product deposit on the Sigma DEX."}
+          </p>
+        )}
       </div>
     </div>,
     document.body
