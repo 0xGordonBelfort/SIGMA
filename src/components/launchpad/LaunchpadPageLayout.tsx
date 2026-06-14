@@ -514,9 +514,7 @@ export function LaunchpadPageLayout({
   const liquidityControls = (
     <>
       {/* List / Grid layout toggle — pool-list tabs only. */}
-      {(liquidityTab === "all" ||
-        liquidityTab === "concentrated" ||
-        liquidityTab === "standard") && (
+      {(liquidityTab === "all" || liquidityTab === "standard") && (
         <div className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-ink-700 bg-ink-800 p-0.5">
           <button
             type="button"

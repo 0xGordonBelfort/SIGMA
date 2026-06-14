@@ -28,7 +28,6 @@ import {
   BarChart3,
   CircleDollarSign,
   Coins,
-  Crosshair,
   DollarSign,
   Droplets,
   Layers,
@@ -51,15 +50,11 @@ import { type LiquidityRepost } from "@/lib/liquidityReposts";
 import { PoolEngagementRow } from "./PoolEngagementRow";
 import { SigmaCubeWatermark } from "./SigmaCubeWatermark";
 import {
-  CONCENTRATED_RANGES,
-  DEFAULT_CONCENTRATED_RANGE,
-  getConcentratedRange,
   getLiquiditySummary,
   getPositionsSummary,
   getSigmaPools,
   getSigmaPositions,
   MOCK_SOL_USD,
-  type ConcentratedRangeKey,
   type SigmaPool,
   type SigmaPosition,
 } from "./liquidityMock";
@@ -116,12 +111,11 @@ function poolRepostPayload(
 /* ── Tabs, chips & filters ───────────────────────────────────────── */
 
 // Liquidity sub-tabs surfaced in the Sigma Terminal top nav when Swap is open.
-// "Swap" leads, then the pool views (My Positions / Concentrated / Standard).
+// "Swap" leads, then the pool views (All Pools / My Positions / Standard).
 export type LiquidityTab =
   | "swap"
   | "all"
   | "positions"
-  | "concentrated"
   | "standard";
 type MainTab = LiquidityTab;
 export const LIQUIDITY_NAV_TABS: {
@@ -132,7 +126,6 @@ export const LIQUIDITY_NAV_TABS: {
   { key: "swap", label: "Swap", icon: <ArrowLeftRight size={13} /> },
   { key: "all", label: "All Pools", icon: <Droplets size={13} /> },
   { key: "positions", label: "My Positions", icon: <Wallet size={13} /> },
-  { key: "concentrated", label: "Concentrated", icon: <Crosshair size={13} /> },
   { key: "standard", label: "Standard", icon: <Layers size={13} /> },
 ];
 const MAIN_TABS = LIQUIDITY_NAV_TABS;
@@ -205,7 +198,7 @@ export function LiquiditySection({
   /** Pool list layout — "list" (default table) or "grid" (cue cards). */
   layout?: "list" | "grid";
 }) {
-  // Main category tab (Swap / My Positions / Concentrated / Standard).
+  // Main category tab (Swap / All Pools / My Positions / Standard).
   const [internalTab, setInternalTab] = useState<MainTab>(
     controlledTab ?? initialTab
   );
@@ -280,8 +273,7 @@ export function LiquiditySection({
   const visiblePools = useMemo(() => {
     let list = [...pools];
     // Main tab → pool-type category.
-    if (tab === "concentrated") list = list.filter((p) => p.poolType === "CONCENTRATED");
-    else if (tab === "standard") list = list.filter((p) => p.poolType === "STANDARD");
+    if (tab === "standard") list = list.filter((p) => p.poolType === "STANDARD");
     // Chip → pair / asset-class filter.
     if (chip === "sol") list = list.filter((p) => p.quote === "SOL");
     else if (chip === "usdc") list = list.filter((p) => p.quote === "USDC");
@@ -1444,25 +1436,13 @@ function LiquidityActionDrawer({
   const solUsd = liveSolUsd ?? MOCK_SOL_USD;
   const isAdd = mode === "add";
 
-  // ── Liquidity type + range (default: Concentrated · Moderate) ────────
-  const [liqType, setLiqType] = useState<"concentrated" | "standard">(
-    "concentrated"
-  );
-  const [rangeKey, setRangeKey] = useState<ConcentratedRangeKey>(
-    DEFAULT_CONCENTRATED_RANGE
-  );
-  const concentrated = liqType === "concentrated";
-  const range = getConcentratedRange(rangeKey);
-
   // ── LP economics — single source of truth: fees.ts ───────────────────
-  // The LP fee comes from the token's market-cap DEX tier (0.25% under $15M,
-  // 0.20% above) via resolveDexTier; the base APR is the canonical full-range
-  // lpAprPct(...) (identical to the pool/table value). A Concentrated position
-  // scales that base by its range's capital-efficiency multiplier — tighter
-  // ranges earn more, exactly as on a real CLMM.
+  // Full-range constant-product only. The LP fee comes from the token's
+  // market-cap DEX tier (0.25% under $15M, 0.20% above) via resolveDexTier;
+  // the APR is the canonical full-range lpAprPct(...) (identical to the
+  // pool/table value).
   const lpFeeBps = pool.lpFeeBps;
-  const baseAprPct = lpAprPct(pool.volume24hUsd, pool.tvlUsd, lpFeeBps);
-  const estAprPct = concentrated ? baseAprPct * range.efficiency : baseAprPct;
+  const estAprPct = lpAprPct(pool.volume24hUsd, pool.tvlUsd, lpFeeBps);
   // Live pool share from the entered deposit (USDC 1:1; SOL via the oracle
   // price, mock constant as the pre-load fallback).
   const depositQuote = Number(amount) || 0;
@@ -1480,11 +1460,9 @@ function LiquidityActionDrawer({
       maximumFractionDigits: 2,
     })}`;
 
-  // Wire the modal to the on-chain sigma-dex AMM. add_liquidity is two-sided
-  // (we derive the token side from the live pool ratio); remove_liquidity is
-  // %-based (we convert against the wallet's actual LP balance). NOTE: the AMM
-  // is full-range constant-product — the Concentrated range selection is
-  // display-only and executes a full-range deposit on-chain.
+  // Wire the modal to the on-chain sigma-dex AMM (full-range constant-product).
+  // add_liquidity is two-sided (we derive the token side from the live pool
+  // ratio); remove_liquidity is %-based (against the wallet's actual LP balance).
   async function handleConfirm() {
     if (done || submitting) return;
     if (!dex.configured) {
@@ -1586,14 +1564,7 @@ function LiquidityActionDrawer({
                 {isAdd ? "Add" : "Remove"} Liquidity
               </div>
               <div className="text-[11px] text-ink-400">
-                {pool.ticker}-{pool.quote} · {feeLabel(lpFeeBps)} LP ·{" "}
-                {isAdd
-                  ? concentrated
-                    ? "Concentrated"
-                    : "Standard"
-                  : pool.poolType === "CONCENTRATED"
-                    ? "Concentrated"
-                    : "Standard"}
+                {pool.ticker}-{pool.quote} · {feeLabel(lpFeeBps)} LP · Full range
               </div>
             </div>
           </div>
@@ -1609,100 +1580,6 @@ function LiquidityActionDrawer({
 
         {isAdd ? (
           <>
-            {/* Liquidity type toggle — Concentrated (default) vs Standard. */}
-            <label className="mb-1.5 text-[10px] font-bold uppercase tracking-wide text-ink-500">
-              Liquidity type
-            </label>
-            <div className="mb-3 grid grid-cols-2 gap-1 rounded-xl border border-ink-700 bg-ink-800 p-1">
-              {(
-                [
-                  {
-                    key: "concentrated" as const,
-                    label: "Concentrated",
-                    sub: "Higher fees · in a range",
-                  },
-                  {
-                    key: "standard" as const,
-                    label: "Standard",
-                    sub: "Full range · set & forget",
-                  },
-                ]
-              ).map((opt) => {
-                const on = liqType === opt.key;
-                return (
-                  <button
-                    key={opt.key}
-                    type="button"
-                    onClick={() => setLiqType(opt.key)}
-                    aria-pressed={on}
-                    className={cn(
-                      "rounded-lg px-3 py-2 text-left transition",
-                      on
-                        ? "bg-[#22c55e]/15 ring-1 ring-inset ring-[#4ade80]/45"
-                        : "hover:bg-white/[0.05]"
-                    )}
-                  >
-                    <div
-                      className={cn(
-                        "text-[13px] font-extrabold",
-                        on ? "text-[#86efac]" : "text-ink-200"
-                      )}
-                    >
-                      {opt.label}
-                    </div>
-                    <div className="text-[9.5px] text-ink-500">{opt.sub}</div>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Price range picker — only for Concentrated. */}
-            {concentrated && (
-              <>
-                <label className="mb-1.5 text-[10px] font-bold uppercase tracking-wide text-ink-500">
-                  Price range
-                </label>
-                <div className="mb-2 grid grid-cols-3 gap-1.5">
-                  {CONCENTRATED_RANGES.map((r) => {
-                    const on = rangeKey === r.key;
-                    return (
-                      <button
-                        key={r.key}
-                        type="button"
-                        onClick={() => setRangeKey(r.key)}
-                        aria-pressed={on}
-                        className={cn(
-                          "rounded-lg px-2 py-1.5 text-center transition",
-                          on
-                            ? "bg-[#22c55e]/15 ring-1 ring-inset ring-[#4ade80]/45"
-                            : "bg-white/[0.04] hover:bg-white/[0.08]"
-                        )}
-                      >
-                        <div
-                          className={cn(
-                            "text-[12px] font-extrabold",
-                            on ? "text-[#86efac]" : "text-ink-200"
-                          )}
-                        >
-                          {r.label}
-                        </div>
-                        <div className="text-[9px] tabular-nums text-ink-500">
-                          ±{r.halfWidthPct}% · {r.efficiency}×
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-                <div className="mb-1 flex items-center justify-between rounded-lg border border-ink-700/70 bg-ink-800/60 px-3 py-1.5 text-[10.5px]">
-                  <span className="text-ink-500">Range (around current price)</span>
-                  <span className="font-bold tabular-nums text-ink-200">
-                    {(1 - range.halfWidthPct / 100).toFixed(2)}× –{" "}
-                    {(1 + range.halfWidthPct / 100).toFixed(2)}×
-                  </span>
-                </div>
-              </>
-            )}
-
             {/* Large amount input — dark inset card, big centered value. */}
             <div className="mt-1 rounded-2xl bg-ink-950 px-4 pb-4 pt-5 ring-1 ring-inset ring-white/[0.06] transition focus-within:ring-[#4ade80]/40">
               <div className="text-center text-[10px] font-bold uppercase tracking-wide text-ink-500">
@@ -1773,13 +1650,6 @@ function LiquidityActionDrawer({
                 tone="green"
               />
             </div>
-            {concentrated && (
-              <p className="mt-1.5 text-[9.5px] leading-snug text-ink-500">
-                Concentrated: {range.efficiency}× the {fmtPct(baseAprPct)}{" "}
-                full-range APR while price stays in range. Earns nothing if it
-                moves outside ±{range.halfWidthPct}%.
-              </p>
-            )}
           </>
         ) : (
           <>
@@ -1862,9 +1732,7 @@ function LiquidityActionDrawer({
           </p>
         ) : (
           <p className="mt-2 text-center text-[10px] text-ink-500">
-            {concentrated
-              ? "Range is display-only — the Sigma DEX pool is full-range constant-product."
-              : "Full-range constant-product deposit on the Sigma DEX."}
+            Full-range constant-product deposit on the Sigma DEX.
           </p>
         )}
       </div>
