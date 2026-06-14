@@ -74,10 +74,9 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
+import { PublicKey } from "@solana/web3.js";
 import { cn } from "@/lib/utils";
-import { useSigma } from "@/lib/solana/useSigma";
-import { applySlippage } from "@/lib/solana/marketDecode";
+import { useTokenTrade } from "@/lib/solana/useTokenTrade";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { isLiveTerminal, terminalLinks } from "@/lib/terminal/source";
 import { BondingCurveBar, DiamondGlyph as BondDiamondGlyph } from "./BondingCurveBar";
@@ -1995,7 +1994,8 @@ function TradeRail({
   // (live data source + a mint that parses as a pubkey) when the program
   // env is configured — mock entries / unconfigured envs keep the
   // historical non-executing ticket (the CTA click is a no-op).
-  const sigma = useSigma();
+  // Routes curve ↔ AMM by launch.phase — graduated tokens trade on the DEX.
+  const trade = useTokenTrade(launch);
   const mintPubkey = useMemo(() => {
     if (!isLiveTerminal) return null;
     try {
@@ -2004,7 +2004,7 @@ function TradeRail({
       return null;
     }
   }, [launch.mint]);
-  const executable = sigma.configured && mintPubkey !== null;
+  const executable = trade.configured && mintPubkey !== null;
   const [submitting, setSubmitting] = useState(false);
 
   async function handleTrade() {
@@ -2013,9 +2013,9 @@ function TradeRail({
     // "SOL" suffix + the quick-amount buttons are SOL figures).
     const sol = Number(amount);
     if (!Number.isFinite(sol) || sol <= 0) return;
-    if (!sigma.ready) {
+    if (!trade.ready) {
       try {
-        await sigma.connect();
+        await trade.connect();
       } catch (e) {
         console.error("[TokenTradingView] wallet connect failed:", e);
       }
@@ -2023,33 +2023,22 @@ function TradeRail({
     }
     setSubmitting(true);
     try {
+      // useTokenTrade routes curve ↔ AMM by phase and owns the quote/min-out.
       const slippagePct = activePreset.slippagePct;
       if (side === "buy") {
-        // Quote at current reserves, scale by the active preset's
-        // slippage, and pass it on-chain as min_tokens_out.
-        const quote = await sigma.quoteBuy(mintPubkey, sol);
-        await sigma.buy(mintPubkey, sol, {
-          minTokensOut: applySlippage(quote, slippagePct),
-        });
+        await trade.buy(sol, slippagePct);
       } else {
-        // Convert the SOL-denominated input into raw tokens at the live
-        // curve spot price (virtual reserve ratio), then guard with
-        // min_sol_out from the quote.
-        const market = await sigma.fetchMarket(mintPubkey);
-        if (!market || market.virtualSol <= 0n) {
+        // SOL-worth → raw tokens at the active venue's spot (pool reserves for
+        // a graduated token, curve virtual reserves otherwise).
+        const tokensIn = await trade.tokensForSol(sol);
+        if (tokensIn <= 0n) {
           console.error(
-            "[TokenTradingView] no live on-chain market for",
+            "[TokenTradingView] no live market / amount too small for",
             launch.mint
           );
           return;
         }
-        const lamports = BigInt(Math.round(sol * LAMPORTS_PER_SOL));
-        const tokensIn = (lamports * market.virtualToken) / market.virtualSol;
-        if (tokensIn <= 0n) return;
-        const quote = await sigma.quoteSell(mintPubkey, tokensIn);
-        await sigma.sell(mintPubkey, tokensIn, {
-          minSolOut: applySlippage(quote, slippagePct),
-        });
+        await trade.sell(tokensIn, slippagePct);
       }
     } catch (e) {
       console.error(`[TokenTradingView] ${side} failed:`, e);

@@ -17,11 +17,10 @@
 //   • Sigma brand mark (Σ + SIGMA) bottom-right, full opacity
 
 import { useEffect, useState } from "react";
-import { LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
 import { ChevronsUpDown, Settings, Wallet } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { NoWalletError, TxError, useSigma } from "@/lib/solana/useSigma";
-import { applySlippage } from "@/lib/solana/marketDecode";
+import { NoWalletError, TxError } from "@/lib/solana/useSigma";
+import { useTokenTrade } from "@/lib/solana/useTokenTrade";
 import { getActivePreset } from "@/lib/launchpad/tradePresets";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { TokenGraphic } from "./TokenGraphic";
@@ -58,7 +57,8 @@ export function SimpleSwapPanel({
    *  DEX selection (vs the modal's resident token). */
   highlight?: boolean;
 }) {
-  const sigma = useSigma();
+  // Routes curve ↔ AMM by launch.phase — graduated tokens trade on the DEX.
+  const trade = useTokenTrade(launch);
   // Live SOL/USD from the shared oracle hook — null until first load.
   // USD/USDC-denominated submits fail closed (inline error) while null.
   const { price: solUsd } = useSolUsd();
@@ -118,9 +118,9 @@ export function SimpleSwapPanel({
   }
 
   async function handleSubmit() {
-    if (!sigma.ready) {
+    if (!trade.ready) {
       try {
-        await sigma.connect();
+        await trade.connect();
       } catch (e) {
         setError(
           e instanceof Error
@@ -131,9 +131,9 @@ export function SimpleSwapPanel({
       return;
     }
     if (!valid) return;
-    if (!sigma.configured) {
+    if (!trade.configured) {
       setError(
-        `Launchpad not configured (${sigma.missingEnvKeys.join(", ")}).`
+        `Launchpad not configured (${trade.missingEnvKeys.join(", ")}).`
       );
       return;
     }
@@ -141,15 +141,10 @@ export function SimpleSwapPanel({
     setError(null);
     setSuccess(null);
     try {
-      const mintPubkey = new PublicKey(launch.mint);
-
-      // Whitelist-Only Bonding Curve gate — refuse a buy when the
-      // connected wallet's @handle isn't on this coin's allowlist. The
-      // check is a no-op for non-gated launches (returns allowed:true).
-      // Note: a product-layer gate only; see /api/launchpad/whitelist/
-      // check for the on-chain enforcement caveat.
-      if (side === "buy" && sigma.walletAddress) {
-        const gate = await checkWhitelist(launch.mint, sigma.walletAddress);
+      // Whitelist-Only Bonding Curve gate — curve-only (graduated tokens aren't
+      // whitelist-gated). No-op for non-gated launches (returns allowed:true).
+      if (!trade.isAmm && side === "buy" && trade.walletAddress) {
+        const gate = await checkWhitelist(launch.mint, trade.walletAddress);
         if (!gate.allowed) {
           setError(gate.reason || "This coin's bonding curve is whitelist-only.");
           setSubmitting(false);
@@ -168,38 +163,24 @@ export function SimpleSwapPanel({
       }
       const slippagePct = getActivePreset().slippagePct;
 
+      // useTokenTrade routes curve ↔ AMM by phase and owns the quote/min-out.
       let result;
       if (side === "buy") {
-        // Slippage guard from the active trade preset — quoted at
-        // current reserves, passed on-chain as min_tokens_out. A
-        // presale contribution has no tokens-out leg, so no quote.
-        let minTokensOut = 0n;
-        if (!isPresale) {
-          const quote = await sigma.quoteBuy(mintPubkey, solValue);
-          minTokensOut = applySlippage(quote, slippagePct);
-        }
-        result = await sigma.buy(mintPubkey, solValue, { minTokensOut });
-      } else {
-        // The typed amount is CURRENCY-denominated (USD/USDC/SOL), not
-        // tokens. Convert value → raw token amount at the live curve
-        // spot price (virtual reserves ratio): tokens = lamports × vt/vs.
-        const market = await sigma.fetchMarket(mintPubkey);
-        if (!market || market.virtualSol <= 0n) {
-          setError("No live on-chain market for this token yet.");
-          return;
-        }
-        const lamportsTarget = BigInt(
-          Math.round(solValue * LAMPORTS_PER_SOL)
+        // A PRESALE_FIXED contribution has no tokens-out leg → no slippage guard.
+        result = await trade.buy(
+          solValue,
+          slippagePct,
+          isPresale ? { minTokensOut: 0n } : undefined
         );
-        const tokensRaw =
-          (lamportsTarget * market.virtualToken) / market.virtualSol;
+      } else {
+        // SOL-worth → raw tokens at the active venue's spot price (pool reserves
+        // for a graduated token, curve virtual reserves otherwise).
+        const tokensRaw = await trade.tokensForSol(solValue);
         if (tokensRaw <= 0n) {
-          setError("Amount too small to sell.");
+          setError("No live market for this token yet, or the amount is too small.");
           return;
         }
-        const quote = await sigma.quoteSell(mintPubkey, tokensRaw);
-        const minSolOut = applySlippage(quote, slippagePct);
-        result = await sigma.sell(mintPubkey, tokensRaw, { minSolOut });
+        result = await trade.sell(tokensRaw, slippagePct);
       }
       setSuccess(result.signature);
       setAmount("");
@@ -216,7 +197,7 @@ export function SimpleSwapPanel({
     }
   }
 
-  const ctaLabel = !sigma.ready
+  const ctaLabel = !trade.ready
     ? "Connect wallet to trade"
     : submitting
       ? "Sending tx…"
@@ -225,7 +206,7 @@ export function SimpleSwapPanel({
           ? "Contribute"
           : "Place trade"
         : `Sell ${launch.ticker}`;
-  const ctaDisabled = sigma.ready && (!valid || submitting);
+  const ctaDisabled = trade.ready && (!valid || submitting);
 
   // Prefix glyph for the big display: $ for USD/USDC, ◎ for SOL.
   const prefix = currency === "SOL" ? "◎" : "$";
@@ -250,7 +231,7 @@ export function SimpleSwapPanel({
   const trackColor = "rgba(255,255,255,0.10)";
   // The green CTA / Buy toggle adopt the brighter active green when the
   // swap is following a DEX selection.
-  const ctaIsGreen = !ctaDisabled && (!sigma.ready || side === "buy");
+  const ctaIsGreen = !ctaDisabled && (!trade.ready || side === "buy");
 
   return (
     <div
@@ -438,7 +419,7 @@ export function SimpleSwapPanel({
           compact ? "h-11" : "h-12",
           ctaDisabled
             ? "bg-ink-800 text-ink-500 cursor-not-allowed border border-ink-700"
-            : !sigma.ready
+            : !trade.ready
               ? "bg-green-500 hover:bg-green-400 text-black shadow-[0_10px_28px_-10px_rgba(74,222,128,0.65)] hover:-translate-y-px"
               : side === "buy"
                 ? "bg-green-500 hover:bg-green-400 text-black shadow-[0_10px_28px_-10px_rgba(74,222,128,0.65)] hover:-translate-y-px"
@@ -448,7 +429,7 @@ export function SimpleSwapPanel({
           highlight && ctaIsGreen ? { backgroundColor: ACTIVE_GREEN } : undefined
         }
       >
-        {!sigma.ready && <Wallet size={14} />}
+        {!trade.ready && <Wallet size={14} />}
         {ctaLabel}
       </button>
 
