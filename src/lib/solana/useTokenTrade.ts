@@ -33,14 +33,20 @@ export interface TokenTrade {
    *  PRESALE_FIXED contribution has no tokens-out leg, so the caller passes 0n.
    *  AMM swaps are always slippage-protected and reject this override (a 0n
    *  min-out there would be an unprotected swap; a presale token is never
-   *  graduated anyway). */
+   *  graduated anyway). `opts.referrer` is an AMM-only referral SOL recipient
+   *  (the curve has no referrer account, so it's ignored there). */
   buy: (
     amountSol: number,
     slippagePct: number,
-    opts?: { minTokensOut?: bigint }
+    opts?: { minTokensOut?: bigint; referrer?: PublicKey | null }
   ) => Promise<SigmaTxResult>;
-  /** Sell `tokensRaw` raw tokens (quotes + derives min-out + routes). */
-  sell: (tokensRaw: bigint, slippagePct: number) => Promise<SigmaTxResult>;
+  /** Sell `tokensRaw` raw tokens (quotes + derives min-out + routes).
+   *  `opts.referrer` is an AMM-only referral SOL recipient (curve ignores it). */
+  sell: (
+    tokensRaw: bigint,
+    slippagePct: number,
+    opts?: { referrer?: PublicKey | null }
+  ) => Promise<SigmaTxResult>;
   /** SOL-worth → raw tokens at the ACTIVE venue's spot price — AMM pool
    *  reserves for graduated tokens, bonding-curve virtual reserves otherwise.
    *  (Using the frozen curve reserves for a graduated token would mis-size the
@@ -66,7 +72,7 @@ export function useTokenTrade(token: TokenTradeInput): TokenTrade {
     async (
       amountSol: number,
       slippagePct: number,
-      opts?: { minTokensOut?: bigint }
+      opts?: { minTokensOut?: bigint; referrer?: PublicKey | null }
     ): Promise<SigmaTxResult> => {
       if (!mint) throw new Error("Invalid token mint");
       const lamports = BigInt(Math.round(amountSol * LAMPORTS_PER_SOL));
@@ -81,7 +87,10 @@ export function useTokenTrade(token: TokenTradeInput): TokenTrade {
             "minTokensOut override is curve-only; AMM swaps are guarded by slippagePct"
           );
         }
-        return dex.swap(mint, lamports, true, { slippagePct });
+        return dex.swap(mint, lamports, true, {
+          slippagePct,
+          referrer: opts?.referrer ?? null,
+        });
       }
 
       // Bonding curve. A PRESALE_FIXED contribution has no tokens-out leg, so
@@ -96,11 +105,18 @@ export function useTokenTrade(token: TokenTradeInput): TokenTrade {
   );
 
   const sell = useCallback(
-    async (tokensRaw: bigint, slippagePct: number): Promise<SigmaTxResult> => {
+    async (
+      tokensRaw: bigint,
+      slippagePct: number,
+      opts?: { referrer?: PublicKey | null }
+    ): Promise<SigmaTxResult> => {
       if (!mint) throw new Error("Invalid token mint");
       if (tokensRaw <= 0n) throw new Error("Amount too small to sell.");
       if (isAmm) {
-        return dex.swap(mint, tokensRaw, false, { slippagePct });
+        return dex.swap(mint, tokensRaw, false, {
+          slippagePct,
+          referrer: opts?.referrer ?? null,
+        });
       }
       const quote = await sigma.quoteSell(mint, tokensRaw);
       return sigma.sell(mint, tokensRaw, {

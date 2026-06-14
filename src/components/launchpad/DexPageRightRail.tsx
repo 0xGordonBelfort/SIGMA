@@ -37,6 +37,7 @@ import {
 import { cn } from "@/lib/utils";
 import { NoWalletError, TxError } from "@/lib/solana/useSigma";
 import { useTokenTrade } from "@/lib/solana/useTokenTrade";
+import { useReferrerWallet } from "@/lib/solana/useReferrerWallet";
 import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { useTokenChart } from "@/lib/launchpad/useTokenChart";
@@ -371,6 +372,8 @@ function MintRow({ mint }: { mint: string }) {
 function SwapSection({ token }: { token: FakeSigmaLaunch }) {
   // Routes curve ↔ AMM by token.phase — graduated tokens trade on the DEX.
   const trade = useTokenTrade(token);
+  // Referral payout wallet (?ref= link or signup referrer) — AMM swaps only.
+  const referrer = useReferrerWallet();
   const [side, setSide] = useState<"buy" | "sell">("buy");
   // Input amount as a string so users can type "0." without React
   // clamping it to "0" mid-keystroke.
@@ -446,10 +449,10 @@ function SwapSection({ token }: { token: FakeSigmaLaunch }) {
       // TOKEN amount (sigma mints are 6 decimals), receiving SOL.
       let result;
       if (side === "buy") {
-        result = await trade.buy(numeric, slippage);
+        result = await trade.buy(numeric, slippage, { referrer });
       } else {
         const tokensRaw = BigInt(Math.round(numeric * 10 ** 6));
-        result = await trade.sell(tokensRaw, slippage);
+        result = await trade.sell(tokensRaw, slippage, { referrer });
       }
       setSuccess({ side, signature: result.signature });
       setAmount("");
