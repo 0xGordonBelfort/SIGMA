@@ -841,4 +841,35 @@ mod tests {
         assert_eq!(f.total, 0);
         check_invariants(&f);
     }
+
+    /// The trader-facing output of `swap` (amount_out for BUY, trader_net for
+    /// SELL) computed with the EXACT building blocks `swap` uses. Printed so a
+    /// TS script (scripts/dex-quote-xcheck.ts) can diff the client quote math
+    /// against these same vectors — a cross-language equivalence proof.
+    /// Run: cargo test -p sigma-dex --lib swap_output_vectors -- --nocapture
+    #[test]
+    fn swap_output_vectors() {
+        let vectors: [(u64, u64, u64, bool); 5] = [
+            (100_000_000_000, 1_000_000_000_000, 1_000_000_000, false),
+            (100_000_000_000, 1_000_000_000_000, 5_000_000_000, true),
+            (250_000_000_000, 3_141_592_653_589, 777_777_777, false),
+            (10_000_000_000, 1_000_000_000_000, 333, false),
+            (999_999_999_999, 123_456_789_012, 49, true),
+        ];
+        for (sol_res, tok_res, amount, large) in vectors {
+            let split = fee_split(large);
+            // BUY: exactly lib.rs:311-313 (creator/referrer don't affect total).
+            let fees_b = compute_fees(amount, &split, true, true).unwrap();
+            let principal = amount - fees_b.total;
+            let buy_out = math::swap_out(sol_res, tok_res, principal, 0).unwrap();
+            // SELL: exactly lib.rs:355-358.
+            let og = math::swap_out(tok_res, sol_res, amount, 0).unwrap();
+            let fees_s = compute_fees(og, &split, true, true).unwrap();
+            let sell_net = og - fees_s.total;
+            println!(
+                "VEC {} {} {} {} BUY {} SELL {}",
+                sol_res, tok_res, amount, large, buy_out, sell_net
+            );
+        }
+    }
 }
