@@ -1,0 +1,133 @@
+"use client";
+
+// useTokenTrade — one trade surface that routes a token's buy/sell to the
+// bonding curve (useSigma) or the post-graduation AMM (useSigmaDex) based on
+// its phase. Collapses the curve-vs-AMM routing — previously duplicated across
+// DexPageRightRail / SimpleSwapPanel / TokenTradingView — into a single source
+// of truth. The swap UIs keep their own input parsing, slippage source, and
+// submit/banner state; this hook owns the gate surface + quote/min-out + the
+// venue-correct SOL→tokens conversion + execution.
+
+import { useCallback, useMemo } from "react";
+import { PublicKey, LAMPORTS_PER_SOL } from "@solana/web3.js";
+import { useSigma, type SigmaTxResult } from "./useSigma";
+import { useSigmaDex } from "./useSigmaDex";
+import { applySlippage } from "./dexPoolDecode";
+
+export interface TokenTradeInput {
+  mint: string;
+  /** "presale" | "live" | "graduated" — graduated routes to the AMM. */
+  phase: string;
+}
+
+export interface TokenTrade {
+  /** True when the token has graduated → trades on the AMM, not the curve. */
+  isAmm: boolean;
+  configured: boolean;
+  ready: boolean;
+  missingEnvKeys: string[];
+  walletAddress: string | null;
+  connect: () => Promise<void>;
+  /** Buy `amountSol` SOL worth (quotes + derives min-out + routes). Pass
+   *  `minTokensOut` to skip the quote — e.g. a PRESALE_FIXED contribution has
+   *  no tokens-out leg, so the caller passes 0n. */
+  buy: (
+    amountSol: number,
+    slippagePct: number,
+    opts?: { minTokensOut?: bigint }
+  ) => Promise<SigmaTxResult>;
+  /** Sell `tokensRaw` raw tokens (quotes + derives min-out + routes). */
+  sell: (tokensRaw: bigint, slippagePct: number) => Promise<SigmaTxResult>;
+  /** SOL-worth → raw tokens at the ACTIVE venue's spot price — AMM pool
+   *  reserves for graduated tokens, bonding-curve virtual reserves otherwise.
+   *  (Using the frozen curve reserves for a graduated token would mis-size the
+   *  sell — this routes it correctly.) */
+  tokensForSol: (amountSol: number) => Promise<bigint>;
+}
+
+export function useTokenTrade(token: TokenTradeInput): TokenTrade {
+  const sigma = useSigma();
+  const dex = useSigmaDex();
+  const isAmm = token.phase === "graduated";
+  const mintStr = token.mint;
+
+  const mint = useMemo(() => {
+    try {
+      return new PublicKey(mintStr);
+    } catch {
+      return null;
+    }
+  }, [mintStr]);
+
+  const buy = useCallback(
+    async (
+      amountSol: number,
+      slippagePct: number,
+      opts?: { minTokensOut?: bigint }
+    ): Promise<SigmaTxResult> => {
+      if (!mint) throw new Error("Invalid token mint");
+      if (isAmm) {
+        const lamports = BigInt(Math.round(amountSol * LAMPORTS_PER_SOL));
+        return dex.swap(
+          mint,
+          lamports,
+          true,
+          opts?.minTokensOut !== undefined
+            ? { minOut: opts.minTokensOut }
+            : { slippagePct }
+        );
+      }
+      const minTokensOut =
+        opts?.minTokensOut !== undefined
+          ? opts.minTokensOut
+          : applySlippage(await sigma.quoteBuy(mint, amountSol), slippagePct);
+      return sigma.buy(mint, amountSol, { minTokensOut });
+    },
+    [isAmm, mint, dex, sigma]
+  );
+
+  const sell = useCallback(
+    async (tokensRaw: bigint, slippagePct: number): Promise<SigmaTxResult> => {
+      if (!mint) throw new Error("Invalid token mint");
+      if (tokensRaw <= 0n) throw new Error("Amount too small to sell.");
+      if (isAmm) {
+        return dex.swap(mint, tokensRaw, false, { slippagePct });
+      }
+      const quote = await sigma.quoteSell(mint, tokensRaw);
+      return sigma.sell(mint, tokensRaw, {
+        minSolOut: applySlippage(quote, slippagePct),
+      });
+    },
+    [isAmm, mint, dex, sigma]
+  );
+
+  const tokensForSol = useCallback(
+    async (amountSol: number): Promise<bigint> => {
+      if (!mint || !Number.isFinite(amountSol) || amountSol <= 0) return 0n;
+      const lamports = BigInt(Math.round(amountSol * LAMPORTS_PER_SOL));
+      if (isAmm) {
+        const pool = await dex.fetchPool(mint);
+        if (!pool || pool.solReserves <= 0n) return 0n;
+        return (lamports * pool.tokenReserves) / pool.solReserves;
+      }
+      const market = await sigma.fetchMarket(mint);
+      if (!market || market.virtualSol <= 0n) return 0n;
+      return (lamports * market.virtualToken) / market.virtualSol;
+    },
+    [isAmm, mint, dex, sigma]
+  );
+
+  return {
+    isAmm,
+    // Config/readiness differ per venue (different program-id env keys).
+    configured: isAmm ? dex.configured : sigma.configured,
+    ready: isAmm ? dex.ready : sigma.ready,
+    missingEnvKeys: isAmm ? dex.missingEnvKeys : sigma.missingEnvKeys,
+    // The wallet is shared across both venues.
+    walletAddress: sigma.walletAddress,
+    connect: sigma.connect,
+    buy,
+    sell,
+    tokensForSol,
+  };
+}

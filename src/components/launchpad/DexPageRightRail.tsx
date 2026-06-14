@@ -20,7 +20,6 @@
 // button isn't read as broken.
 
 import { useEffect, useMemo, useState } from "react";
-import { PublicKey } from "@solana/web3.js";
 import {
   ArrowDownUp,
   Check,
@@ -36,8 +35,8 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { NoWalletError, TxError, useSigma } from "@/lib/solana/useSigma";
-import { applySlippage } from "@/lib/solana/marketDecode";
+import { NoWalletError, TxError } from "@/lib/solana/useSigma";
+import { useTokenTrade } from "@/lib/solana/useTokenTrade";
 import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { useTokenChart } from "@/lib/launchpad/useTokenChart";
@@ -370,7 +369,8 @@ function MintRow({ mint }: { mint: string }) {
 /* ── SWAP — Buy/Sell tabs + amount input + slippage readout ──── */
 
 function SwapSection({ token }: { token: FakeSigmaLaunch }) {
-  const sigma = useSigma();
+  // Routes curve ↔ AMM by token.phase — graduated tokens trade on the DEX.
+  const trade = useTokenTrade(token);
   const [side, setSide] = useState<"buy" | "sell">("buy");
   // Input amount as a string so users can type "0." without React
   // clamping it to "0" mid-keystroke.
@@ -415,9 +415,9 @@ function SwapSection({ token }: { token: FakeSigmaLaunch }) {
 
   async function handleSwap() {
     if (!validInput) return;
-    if (!sigma.configured) {
+    if (!trade.configured) {
       setError(
-        `DEX not configured in this environment. Set ${sigma.missingEnvKeys.join(
+        `DEX not configured in this environment. Set ${trade.missingEnvKeys.join(
           ", "
         )} in .env, then restart.`
       );
@@ -425,9 +425,9 @@ function SwapSection({ token }: { token: FakeSigmaLaunch }) {
     }
     // Wallet gate — clicking the disabled CTA pops the connect flow
     // and bails. User re-clicks once the wallet shows up.
-    if (!sigma.ready) {
+    if (!trade.ready) {
       try {
-        await sigma.connect();
+        await trade.connect();
       } catch (e) {
         setError(
           e instanceof Error
@@ -441,29 +441,15 @@ function SwapSection({ token }: { token: FakeSigmaLaunch }) {
     setError(null);
     setSuccess(null);
     try {
-      // The fake-data shape stores the mint as a string; convert
-      // once at the boundary into a PublicKey for useSigma.
-      const mintPubkey = new PublicKey(token.mint);
+      // useTokenTrade routes curve ↔ AMM by token.phase and owns the quote +
+      // min-out. Buy is SOL-denominated. This panel's flip layout sells a
+      // TOKEN amount (sigma mints are 6 decimals), receiving SOL.
       let result;
       if (side === "buy") {
-        // Slippage guard — quote the curve at current reserves, scale
-        // by the selected tolerance, and pass it through as the
-        // on-chain min_tokens_out arg.
-        const quote = await sigma.quoteBuy(mintPubkey, numeric);
-        const minTokensOut = applySlippage(quote, slippage);
-        result = await sigma.buy(mintPubkey, numeric, { minTokensOut });
+        result = await trade.buy(numeric, slippage);
       } else {
-        // Sell takes a raw token amount (bigint). The input value is
-        // in user-facing token units; for now we assume 6 decimals
-        // which matches the on-chain mint init. When the indexer
-        // surfaces real decimals per launch, swap to that.
-        const TOKEN_DECIMALS = 6;
-        const tokensRaw = BigInt(
-          Math.round(numeric * 10 ** TOKEN_DECIMALS)
-        );
-        const quote = await sigma.quoteSell(mintPubkey, tokensRaw);
-        const minSolOut = applySlippage(quote, slippage);
-        result = await sigma.sell(mintPubkey, tokensRaw, { minSolOut });
+        const tokensRaw = BigInt(Math.round(numeric * 10 ** 6));
+        result = await trade.sell(tokensRaw, slippage);
       }
       setSuccess({ side, signature: result.signature });
       setAmount("");
@@ -602,16 +588,16 @@ function SwapSection({ token }: { token: FakeSigmaLaunch }) {
       <button
         type="button"
         onClick={handleSwap}
-        disabled={!validInput || submitting || !sigma.configured}
+        disabled={!validInput || submitting || !trade.configured}
         className={cn(
           "w-full h-11 rounded-xl text-[13px] font-extrabold uppercase tracking-wider transition-all duration-150 inline-flex items-center justify-center gap-1.5 active:scale-[0.97]",
           submitting
             ? "bg-ink-800 text-ink-500 cursor-not-allowed border border-ink-700"
-            : !sigma.configured
+            : !trade.configured
               ? "bg-amber-500/15 border border-amber-400/55 text-amber-200 cursor-not-allowed"
               : !validInput
                 ? "bg-ink-800 text-ink-500 cursor-not-allowed border border-ink-700"
-                : !sigma.ready
+                : !trade.ready
                   ? "bg-blue-500 hover:bg-blue-400 text-white hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(59,130,246,0.55)]"
                   : side === "buy"
                     ? "bg-green-500 hover:bg-green-400 text-black hover:-translate-y-px shadow-[0_8px_24px_-10px_rgba(74,222,128,0.55)]"
@@ -623,9 +609,9 @@ function SwapSection({ token }: { token: FakeSigmaLaunch }) {
             <Loader2 size={14} className="animate-spin" />
             Sending tx…
           </>
-        ) : !sigma.configured ? (
+        ) : !trade.configured ? (
           <>DEX not configured</>
-        ) : !sigma.ready ? (
+        ) : !trade.ready ? (
           <>
             <Wallet size={14} />
             Connect Sigma wallet
