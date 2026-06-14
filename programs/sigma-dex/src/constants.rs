@@ -1,9 +1,25 @@
 //! Sigma DEX constants — PDA seeds + AMM defaults.
 
+use anchor_lang::prelude::*;
+
 pub const CONFIG_SEED: &[u8] = b"config";
 pub const POOL_SEED: &[u8] = b"pool";
 pub const POOL_AUTH_SEED: &[u8] = b"pool_auth";
 pub const LP_MINT_SEED: &[u8] = b"lp_mint";
+
+/// The Sigma launchpad program — the ONLY authorized caller of `seed_pool`
+/// (graduation seeding). `seed_pool` requires its `authority` to be the
+/// launchpad's market PDA — PDA([LAUNCHPAD_MARKET_SEED, token_mint],
+/// LAUNCHPAD_PROGRAM_ID) — which only the launchpad's `migrate` CPI can sign
+/// for. Hardcoded (not a Config field) so a compromised Config.authority cannot
+/// repoint it. MUST match the launchpad's declare_id for the target cluster
+/// (devnet id below — update for mainnet, exactly like `declare_id`).
+pub const LAUNCHPAD_PROGRAM_ID: Pubkey =
+    pubkey!("3oh7iNomCCoDbWnu9HxQxxKFhLduPihVKYnE2PT7C6jN");
+/// Mirror of the launchpad's `MARKET_SEED` — used to re-derive its market PDA
+/// when authenticating the `seed_pool` caller. Keep in lockstep with
+/// sigma-launchpad/src/constants.rs (`MARKET_SEED = b"market"`).
+pub const LAUNCHPAD_MARKET_SEED: &[u8] = b"market";
 
 pub const BPS_DENOMINATOR: u64 = 10_000;
 

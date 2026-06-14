@@ -413,9 +413,13 @@ pub mod sigma_dex {
     /// permanently LOCKS the liquidity (sets lp_supply but mints no withdrawable
     /// LP, pump.fun-style). One-shot.
     ///
-    /// AUDITOR: restrict the caller to the launchpad program id (e.g. via the
-    /// instructions sysvar or a configured migrate authority) before mainnet —
-    /// today any signer who pre-funds the pool could seed it.
+    /// Caller is authenticated in `SeedPool`: `authority` must be the launchpad's
+    /// market PDA (PDA([LAUNCHPAD_MARKET_SEED, token_mint], LAUNCHPAD_PROGRAM_ID))
+    /// AND sign — only the launchpad `migrate` CPI can satisfy both. The `creator`
+    /// arg is therefore supplied solely by the launchpad (from its on-chain
+    /// `market.creator`), never by an arbitrary caller, so it is trusted here by
+    /// construction rather than re-derived (the DEX cannot read the launchpad's
+    /// Market account without a circular crate dependency).
     pub fn seed_pool(
         ctx: Context<SeedPool>,
         sol_amount: u64,
@@ -727,7 +731,17 @@ pub struct SeedPool<'info> {
         associated_token::authority = pool,
     )]
     pub pool_token: Account<'info, TokenAccount>,
-    /// The migrator (the launchpad's market PDA, signing via CPI seeds).
+    /// The migrator — MUST be the launchpad's market PDA for this mint, signing
+    /// via CPI seeds. Constraining it to PDA([LAUNCHPAD_MARKET_SEED, token_mint],
+    /// LAUNCHPAD_PROGRAM_ID) means ONLY the launchpad `migrate` CPI can seed a
+    /// pool: a program can only sign for its own PDAs, and no unprivileged signer
+    /// can forge a signature for this off-curve address. Closes the
+    /// permissionless-seed exploit (creator hijack + graduation brick).
+    #[account(
+        seeds = [LAUNCHPAD_MARKET_SEED, token_mint.key().as_ref()],
+        bump,
+        seeds::program = LAUNCHPAD_PROGRAM_ID,
+    )]
     pub authority: Signer<'info>,
 }
 
