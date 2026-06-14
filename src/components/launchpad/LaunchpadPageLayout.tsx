@@ -219,9 +219,9 @@ export function LaunchpadPageLayout({
   // area while the left nav + terminal header stay put.
   const [liquidityOpen, setLiquidityOpen] = useState(false);
   // The live Liquidity sub-tab — surfaced in the shared Sigma Terminal top nav
-  // (Swap / My Positions / Concentrated / Standard) while the Swap view is open.
-  // The Swap top-nav tab opens to "swap"; the bottom-bar P&L drawer to
-  // "positions"; the DEX water-droplet to "standard".
+  // (Swap / All Pools / My Positions) while the Swap view is open. The Swap
+  // top-nav tab opens to "swap"; the bottom-bar P&L drawer to "positions";
+  // the DEX water-droplet to "all".
   const [liquidityTab, setLiquidityTab] = useState<LiquidityTab>("swap");
   const openLiquidity = useCallback(
     (tab: LiquidityTab = "swap") => {
@@ -514,7 +514,7 @@ export function LaunchpadPageLayout({
   const liquidityControls = (
     <>
       {/* List / Grid layout toggle — pool-list tabs only. */}
-      {(liquidityTab === "all" || liquidityTab === "standard") && (
+      {liquidityTab === "all" && (
         <div className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-ink-700 bg-ink-800 p-0.5">
           <button
             type="button"
