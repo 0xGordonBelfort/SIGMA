@@ -12,6 +12,10 @@ pub enum DexError {
     PoolExists,
     #[msg("Empty pool / zero reserves")]
     EmptyPool,
+    #[msg("Pool already has reserves/liquidity — cannot seed a non-empty pool")]
+    PoolNotEmpty,
+    #[msg("Pool has not graduated — liquidity can only be added post-graduation")]
+    NotGraduated,
     #[msg("Amount must be greater than zero")]
     ZeroAmount,
     #[msg("Slippage: output below the minimum requested")]
