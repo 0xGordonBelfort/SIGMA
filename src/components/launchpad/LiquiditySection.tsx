@@ -30,8 +30,6 @@ import {
   Coins,
   DollarSign,
   Droplets,
-  Layers,
-  Layers3,
   Loader2,
   Minus,
   Plus,
@@ -111,12 +109,11 @@ function poolRepostPayload(
 /* ── Tabs, chips & filters ───────────────────────────────────────── */
 
 // Liquidity sub-tabs surfaced in the Sigma Terminal top nav when Swap is open.
-// "Swap" leads, then the pool views (All Pools / My Positions / Standard).
+// "Swap" leads, then the pool views (All Pools / My Positions).
 export type LiquidityTab =
   | "swap"
   | "all"
-  | "positions"
-  | "standard";
+  | "positions";
 type MainTab = LiquidityTab;
 export const LIQUIDITY_NAV_TABS: {
   key: LiquidityTab;
@@ -126,7 +123,6 @@ export const LIQUIDITY_NAV_TABS: {
   { key: "swap", label: "Swap", icon: <ArrowLeftRight size={13} /> },
   { key: "all", label: "All Pools", icon: <Droplets size={13} /> },
   { key: "positions", label: "My Positions", icon: <Wallet size={13} /> },
-  { key: "standard", label: "Standard", icon: <Layers size={13} /> },
 ];
 const MAIN_TABS = LIQUIDITY_NAV_TABS;
 
@@ -272,8 +268,6 @@ export function LiquiditySection({
 
   const visiblePools = useMemo(() => {
     let list = [...pools];
-    // Main tab → pool-type category.
-    if (tab === "standard") list = list.filter((p) => p.poolType === "STANDARD");
     // Chip → pair / asset-class filter.
     if (chip === "sol") list = list.filter((p) => p.quote === "SOL");
     else if (chip === "usdc") list = list.filter((p) => p.quote === "USDC");
@@ -293,7 +287,7 @@ export function LiquiditySection({
     return [...list].sort((a, b) =>
       effDir === "desc" ? val(b) - val(a) : val(a) - val(b)
     );
-  }, [pools, tab, chip, q, sortKey, sortDir]);
+  }, [pools, chip, q, sortKey, sortDir]);
 
   const visiblePositions = useMemo(() => {
     if (!q) return positions;
@@ -464,7 +458,7 @@ export function LiquiditySection({
             maxApr={maxApr}
             onAdd={(pool) => setAction({ mode: "add", pool })}
             onRemove={(pool) => setAction({ mode: "remove", pool })}
-            onExplore={() => setTab("standard")}
+            onExplore={() => setTab("all")}
             onChart={setChartPool}
           />
         ) : layout === "grid" ? (
@@ -860,60 +854,6 @@ function PoolFeeBadge({ pool }: { pool: SigmaPool }) {
   );
 }
 
-/** Pool-engine pill — Standard (full-range) vs Concentrated (CLMM). Keeps the
- *  pool type legible at a glance, the way Raydium distinguishes its pools. */
-function PoolTypeBadge({ pool }: { pool: SigmaPool }) {
-  const concentrated = pool.poolType === "CONCENTRATED";
-  return (
-    <span
-      className={cn(
-        "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-bold leading-none",
-        concentrated
-          ? "border-[#4ade80]/50 bg-[#22c55e]/15 text-[#bbf7d0]"
-          : "border-ink-600 bg-ink-700/60 text-ink-300"
-      )}
-      title={
-        concentrated
-          ? "Concentrated liquidity (CLMM) — liquidity focused in a price range"
-          : "Standard pool — full-range constant-product liquidity"
-      }
-    >
-      {concentrated ? <Layers3 size={11} strokeWidth={2.5} /> : <Layers size={11} strokeWidth={2.5} />}
-      {concentrated ? "CLMM" : "Standard"}
-    </span>
-  );
-}
-
-/** Concentrated-position status: green "In range" (earning) or amber
- *  "Out of range" (paused until price returns). The one CLMM concept we
- *  surface to retail. */
-function RangeStatusPill({ inRange }: { inRange: boolean }) {
-  return (
-    <span
-      className={cn(
-        "mt-1 inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide leading-none",
-        inRange
-          ? "bg-emerald-500/15 text-emerald-300"
-          : "bg-amber-500/15 text-amber-300"
-      )}
-      title={
-        inRange
-          ? "In range — this position is actively earning fees"
-          : "Out of range — paused until the price returns to your range"
-      }
-    >
-      <span
-        className={cn(
-          "h-1.5 w-1.5 rounded-full",
-          inRange ? "bg-emerald-400" : "bg-amber-400"
-        )}
-        aria-hidden
-      />
-      {inRange ? "In range" : "Out of range"}
-    </span>
-  );
-}
-
 function PoolCell({ pool }: { pool: SigmaPool }) {
   return (
     <div className="flex min-w-0 items-center gap-2.5">
@@ -927,7 +867,6 @@ function PoolCell({ pool }: { pool: SigmaPool }) {
         <div className="mt-1 flex flex-wrap items-center gap-1">
           <PoolFeeBadge pool={pool} />
           <QuoteSymbol quote={pool.quote} />
-          <PoolTypeBadge pool={pool} />
         </div>
       </div>
     </div>
@@ -1213,12 +1152,9 @@ function PoolCueCard({
 
       {/* ── Info (below graphic) ── */}
       <div className="flex min-h-0 flex-1 flex-col gap-1.5">
-        <div className="flex items-center gap-1.5">
-          <h3 className="min-w-0 flex-1 truncate text-[14px] font-extrabold leading-tight text-white">
-            {pool.ticker}-{pool.quote}
-          </h3>
-          <PoolTypeBadge pool={pool} />
-        </div>
+        <h3 className="min-w-0 truncate text-[14px] font-extrabold leading-tight text-white">
+          {pool.ticker}-{pool.quote}
+        </h3>
 
         {/* metrics: TVL · Volume · Fees · APR */}
         <div className="grid grid-cols-2 gap-1.5">
@@ -1375,9 +1311,6 @@ function PositionsTable({
                 <div className="text-[10px] text-ink-500">
                   {pos.sharePct.toFixed(2)}% share
                 </div>
-                {pos.pool.poolType === "CONCENTRATED" && (
-                  <RangeStatusPill inRange={pos.inRange ?? false} />
-                )}
               </div>
               <span className="text-right text-[13px] font-bold tabular-nums text-[#86efac]">
                 {fmtUsd(pos.feesEarnedUsd)}
