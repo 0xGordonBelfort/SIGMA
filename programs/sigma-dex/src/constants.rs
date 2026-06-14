@@ -50,3 +50,37 @@ pub const LARGE_LP_FEE_BPS: u16 = 20;
 pub const MIN_LIQUIDITY_LOCK: u64 = 1_000;
 
 pub const LP_DECIMALS: u8 = 9;
+
+/// Resolved per-recipient fee split (bps of the SOL leg) for a tier. `total`
+/// equals `creator + referral + house + lp`; `swap` derives every fee from
+/// here so `large_cap` is the SINGLE source of truth (no `fee_bps`/`large_cap`
+/// drift). This reads the tier constants above — it does not introduce new
+/// numbers.
+pub struct FeeSplit {
+    pub total: u16,
+    pub creator: u16,
+    pub referral: u16,
+    pub house: u16,
+    pub lp: u16,
+}
+
+/// Pick the STANDARD or LARGE split from the pool's tier flag.
+pub const fn fee_split(large_cap: bool) -> FeeSplit {
+    if large_cap {
+        FeeSplit {
+            total: LARGE_FEE_BPS,
+            creator: LARGE_CREATOR_FEE_BPS,
+            referral: LARGE_REFERRAL_FEE_BPS,
+            house: LARGE_HOUSE_FEE_BPS,
+            lp: LARGE_LP_FEE_BPS,
+        }
+    } else {
+        FeeSplit {
+            total: DEFAULT_FEE_BPS,
+            creator: STD_CREATOR_FEE_BPS,
+            referral: STD_REFERRAL_FEE_BPS,
+            house: STD_HOUSE_FEE_BPS,
+            lp: STD_LP_FEE_BPS,
+        }
+    }
+}

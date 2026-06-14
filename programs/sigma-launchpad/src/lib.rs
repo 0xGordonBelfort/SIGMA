@@ -459,12 +459,12 @@ pub mod sigma_launchpad {
     /// CPIs the DEX `seed_pool` to snapshot them as locked liquidity. One-shot.
     /// (The DEX pool must already be `init_pool`'d — the client does that first.)
     pub fn migrate(ctx: Context<Migrate>) -> Result<()> {
-        let (lp_sol, lp_tokens, mint_key, vault_bump, market_bump) = {
+        let (lp_sol, lp_tokens, mint_key, vault_bump, market_bump, creator) = {
             let m = &ctx.accounts.market;
             require!(m.status == MarketStatus::Graduated, LaunchpadError::NotGraduatable);
             require!(!m.migrated, LaunchpadError::AlreadyGraduated);
             require!(m.lp_reserved_sol > 0, LaunchpadError::NothingToClaim);
-            (m.lp_reserved_sol, m.lp_reserved_tokens, m.mint, m.vault_bump, m.bump)
+            (m.lp_reserved_sol, m.lp_reserved_tokens, m.mint, m.vault_bump, m.bump, m.creator)
         };
 
         // 1. Move LP tokens: launchpad vault → DEX pool vault (signed by vault PDA).
@@ -511,6 +511,7 @@ pub mod sigma_launchpad {
             ),
             lp_sol,
             lp_tokens,
+            creator,
         )?;
 
         let m = &mut ctx.accounts.market;
