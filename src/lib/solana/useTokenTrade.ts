@@ -28,9 +28,12 @@ export interface TokenTrade {
   missingEnvKeys: string[];
   walletAddress: string | null;
   connect: () => Promise<void>;
-  /** Buy `amountSol` SOL worth (quotes + derives min-out + routes). Pass
-   *  `minTokensOut` to skip the quote — e.g. a PRESALE_FIXED contribution has
-   *  no tokens-out leg, so the caller passes 0n. */
+  /** Buy `amountSol` SOL worth (quotes + derives min-out + routes). `opts.
+   *  minTokensOut` is a CURVE-ONLY override that skips the quote — a
+   *  PRESALE_FIXED contribution has no tokens-out leg, so the caller passes 0n.
+   *  AMM swaps are always slippage-protected and reject this override (a 0n
+   *  min-out there would be an unprotected swap; a presale token is never
+   *  graduated anyway). */
   buy: (
     amountSol: number,
     slippagePct: number,
@@ -66,21 +69,27 @@ export function useTokenTrade(token: TokenTradeInput): TokenTrade {
       opts?: { minTokensOut?: bigint }
     ): Promise<SigmaTxResult> => {
       if (!mint) throw new Error("Invalid token mint");
+      const lamports = BigInt(Math.round(amountSol * LAMPORTS_PER_SOL));
+
       if (isAmm) {
-        const lamports = BigInt(Math.round(amountSol * LAMPORTS_PER_SOL));
-        return dex.swap(
-          mint,
-          lamports,
-          true,
-          opts?.minTokensOut !== undefined
-            ? { minOut: opts.minTokensOut }
-            : { slippagePct }
-        );
+        // A graduated token is always a real AMM swap, always slippage-
+        // protected. The minTokensOut override is a CURVE-ONLY (PRESALE_FIXED)
+        // concept and must never reach here: a 0n min-out would be an
+        // unprotected swap, and a presale token is never graduated anyway.
+        if (opts?.minTokensOut !== undefined) {
+          throw new Error(
+            "minTokensOut override is curve-only; AMM swaps are guarded by slippagePct"
+          );
+        }
+        return dex.swap(mint, lamports, true, { slippagePct });
       }
+
+      // Bonding curve. A PRESALE_FIXED contribution has no tokens-out leg, so
+      // the caller passes minTokensOut: 0n; otherwise derive it from the quote.
+      // (`??` keeps an explicit 0n — only `undefined` falls through to a quote.)
       const minTokensOut =
-        opts?.minTokensOut !== undefined
-          ? opts.minTokensOut
-          : applySlippage(await sigma.quoteBuy(mint, amountSol), slippagePct);
+        opts?.minTokensOut ??
+        applySlippage(await sigma.quoteBuy(mint, amountSol), slippagePct);
       return sigma.buy(mint, amountSol, { minTokensOut });
     },
     [isAmm, mint, dex, sigma]
