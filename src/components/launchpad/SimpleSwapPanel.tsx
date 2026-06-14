@@ -21,6 +21,7 @@ import { ChevronsUpDown, Settings, Wallet } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { NoWalletError, TxError } from "@/lib/solana/useSigma";
 import { useTokenTrade } from "@/lib/solana/useTokenTrade";
+import { useReferrerWallet } from "@/lib/solana/useReferrerWallet";
 import { getActivePreset } from "@/lib/launchpad/tradePresets";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { TokenGraphic } from "./TokenGraphic";
@@ -59,6 +60,8 @@ export function SimpleSwapPanel({
 }) {
   // Routes curve ↔ AMM by launch.phase — graduated tokens trade on the DEX.
   const trade = useTokenTrade(launch);
+  // Referral payout wallet (?ref= link or signup referrer) — AMM swaps only.
+  const referrer = useReferrerWallet();
   // Live SOL/USD from the shared oracle hook — null until first load.
   // USD/USDC-denominated submits fail closed (inline error) while null.
   const { price: solUsd } = useSolUsd();
@@ -170,7 +173,7 @@ export function SimpleSwapPanel({
         result = await trade.buy(
           solValue,
           slippagePct,
-          isPresale ? { minTokensOut: 0n } : undefined
+          isPresale ? { minTokensOut: 0n } : { referrer }
         );
       } else {
         // SOL-worth → raw tokens at the active venue's spot price (pool reserves
@@ -180,7 +183,7 @@ export function SimpleSwapPanel({
           setError("No live market for this token yet, or the amount is too small.");
           return;
         }
-        result = await trade.sell(tokensRaw, slippagePct);
+        result = await trade.sell(tokensRaw, slippagePct, { referrer });
       }
       setSuccess(result.signature);
       setAmount("");

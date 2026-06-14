@@ -77,6 +77,7 @@ import {
 import { PublicKey } from "@solana/web3.js";
 import { cn } from "@/lib/utils";
 import { useTokenTrade } from "@/lib/solana/useTokenTrade";
+import { useReferrerWallet } from "@/lib/solana/useReferrerWallet";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { isLiveTerminal, terminalLinks } from "@/lib/terminal/source";
 import { BondingCurveBar, DiamondGlyph as BondDiamondGlyph } from "./BondingCurveBar";
@@ -1996,6 +1997,8 @@ function TradeRail({
   // historical non-executing ticket (the CTA click is a no-op).
   // Routes curve ↔ AMM by launch.phase — graduated tokens trade on the DEX.
   const trade = useTokenTrade(launch);
+  // Referral payout wallet (?ref= link or signup referrer) — AMM swaps only.
+  const referrer = useReferrerWallet();
   const mintPubkey = useMemo(() => {
     if (!isLiveTerminal) return null;
     try {
@@ -2026,7 +2029,7 @@ function TradeRail({
       // useTokenTrade routes curve ↔ AMM by phase and owns the quote/min-out.
       const slippagePct = activePreset.slippagePct;
       if (side === "buy") {
-        await trade.buy(sol, slippagePct);
+        await trade.buy(sol, slippagePct, { referrer });
       } else {
         // SOL-worth → raw tokens at the active venue's spot (pool reserves for
         // a graduated token, curve virtual reserves otherwise).
@@ -2038,7 +2041,7 @@ function TradeRail({
           );
           return;
         }
-        await trade.sell(tokensIn, slippagePct);
+        await trade.sell(tokensIn, slippagePct, { referrer });
       }
     } catch (e) {
       console.error(`[TokenTradingView] ${side} failed:`, e);

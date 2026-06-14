@@ -261,6 +261,11 @@ export function useSigmaDex(): UseSigmaDexApi {
       const treasury = await requireTreasury();
       const creator = pool.creator === SENTINEL ? null : new PublicKey(pool.creator);
 
+      // Self-referral folds to House on-chain (the program checks
+      // referrer == user), but don't rely on that — pass null explicitly.
+      const referrer =
+        opts.referrer && !opts.referrer.equals(userPk) ? opts.referrer : null;
+
       let minOut = opts.minOut;
       if (minOut === undefined) {
         const quoted = solToToken ? quoteDexBuy(pool, amountIn) : quoteDexSell(pool, amountIn);
@@ -277,7 +282,7 @@ export function useSigmaDex(): UseSigmaDexApi {
           userToken,
           treasury,
           creator,
-          referrer: opts.referrer ?? null,
+          referrer,
           amountIn,
           minOut,
           solToToken,
