@@ -82,11 +82,22 @@ async function main() {
   // (Requires a FRESH validator — the global DEX config records the treasury.)
   const treasury = Keypair.generate(); // House / Sigma share
   const referrer = Keypair.generate(); // referral share
+  const creator = Keypair.generate(); // launch creator / creator-fee share — DISTINCT from payer (the gas-paying provider wallet) so the creator-fee delta is cleanly measurable
+  // Pre-fund the fee recipients to rent-exemption. A fresh 0-balance System
+  // account can't receive a sub-rent-exempt credit — the System Program rejects
+  // "insufficient funds for rent" — and the STANDARD referral on a 0.5 SOL buy
+  // (15 bps = 750k lamports) is below the ~890k rent-min. Real referrer/treasury
+  // wallets are existing funded accounts; modelling that here. (NOTE: a referral
+  // paid to a genuinely 0-balance referrer wallet on a small trade would fail
+  // on-chain — tracked separately as a robustness item.)
   // Expected fee for `amount` lamports at `bps` (floor — mirrors on-chain).
   const feeOf = (amount: number, bps: number) => Math.floor((amount * bps) / 10000);
   const STD = { total: 125, creator: 35, referral: 15, house: 50, lp: 25 };
   const LARGE = { total: 30, creator: 5, referral: 0, house: 5, lp: 20 };
   const balOf = (k: PublicKey) => connection.getBalance(k, "confirmed");
+  await fund(treasury.publicKey, 10_000_000); // 0.01 SOL — make rent-exempt
+  await fund(referrer.publicKey, 10_000_000); // 0.01 SOL — make rent-exempt
+  await fund(creator.publicKey, sol(1)); // funds create_launch account rents + receives creator fees
 
   // ── 1. initialize configs ──
   console.log("\n[1] initialize configs…");
@@ -122,12 +133,12 @@ async function main() {
       mint,
       vaultToken,
       vault: vaultAuth,
-      creator: payer.publicKey,
+      creator: creator.publicKey,
       tokenProgram: TOKEN_PROGRAM_ID,
       systemProgram: SystemProgram.programId,
       rent: SYSVAR_RENT_PUBKEY,
     })
-    .signers([mintKp])
+    .signers([mintKp, creator])
     .rpc();
   let m: any = await lpAccounts.market.fetch(market);
   ok("market created", true, `mint ${mint.toBase58().slice(0, 8)}…`);
@@ -236,7 +247,7 @@ async function main() {
     const ix = createAssociatedTokenAccountInstruction(swapper.publicKey, swapperToken, swapper.publicKey, mint);
     await provider.sendAndConfirm(new anchor.web3.Transaction().add(ix), [swapper]);
   }
-  ok("pool recorded the launchpad creator", p.creator.toBase58() === payer.publicKey.toBase58());
+  ok("pool recorded the launchpad creator", p.creator.toBase58() === creator.publicKey.toBase58());
 
   // Creator == payer (the launch creator). Buy/sell fees land here.
   const swapAccounts = (userTok: PublicKey) => ({
@@ -247,7 +258,7 @@ async function main() {
     user: swapper.publicKey,
     userToken: userTok,
     treasury: treasury.publicKey,
-    creator: payer.publicKey, // must equal pool.creator
+    creator: creator.publicKey, // must equal pool.creator
     referrer: referrer.publicKey,
     tokenProgram: TOKEN_PROGRAM_ID,
     systemProgram: SystemProgram.programId,
@@ -255,7 +266,7 @@ async function main() {
 
   const buyAmt = sol(0.5);
   let tBef = await balOf(treasury.publicKey);
-  let cBef = await balOf(payer.publicKey);
+  let cBef = await balOf(creator.publicKey);
   let rBef = await balOf(referrer.publicKey);
   const poolBef = Number((await dexAccounts.pool.fetch(pool)).solReserves);
   await dex.methods
@@ -268,7 +279,7 @@ async function main() {
   ok("BUY returned tokens", got > 0, `${(got / 1e6).toLocaleString()} tokens`);
   ok("house fee → treasury", (await balOf(treasury.publicKey)) - tBef === feeOf(buyAmt, STD.house),
     `exp ${feeOf(buyAmt, STD.house)}`);
-  ok("creator fee → creator", (await balOf(payer.publicKey)) - cBef === feeOf(buyAmt, STD.creator),
+  ok("creator fee → creator", (await balOf(creator.publicKey)) - cBef === feeOf(buyAmt, STD.creator),
     `exp ${feeOf(buyAmt, STD.creator)}`);
   ok("referral fee → referrer", (await balOf(referrer.publicKey)) - rBef === feeOf(buyAmt, STD.referral),
     `exp ${feeOf(buyAmt, STD.referral)}`);
@@ -283,7 +294,7 @@ async function main() {
   const tokR = BigInt(Number(pAfterBuy.tokenReserves));
   const outGross = Number((solR * BigInt(sellAmt)) / (tokR + BigInt(sellAmt)));
   tBef = await balOf(treasury.publicKey);
-  cBef = await balOf(payer.publicKey);
+  cBef = await balOf(creator.publicKey);
   rBef = await balOf(referrer.publicKey);
   await dex.methods
     .swap(new anchor.BN(sellAmt), new anchor.BN(0), false)
@@ -292,7 +303,7 @@ async function main() {
     .rpc();
   ok("SELL house fee → treasury", (await balOf(treasury.publicKey)) - tBef === feeOf(outGross, STD.house),
     `exp ${feeOf(outGross, STD.house)}`);
-  ok("SELL creator fee → creator", (await balOf(payer.publicKey)) - cBef === feeOf(outGross, STD.creator),
+  ok("SELL creator fee → creator", (await balOf(creator.publicKey)) - cBef === feeOf(outGross, STD.creator),
     `exp ${feeOf(outGross, STD.creator)}`);
   ok("SELL referral fee → referrer", (await balOf(referrer.publicKey)) - rBef === feeOf(outGross, STD.referral),
     `exp ${feeOf(outGross, STD.referral)}`);
@@ -306,7 +317,7 @@ async function main() {
   const pTier: any = await dexAccounts.pool.fetch(pool);
   ok("pool flipped to large_cap (fee_bps=30)", pTier.largeCap === true && Number(pTier.feeBps) === 30);
   tBef = await balOf(treasury.publicKey);
-  cBef = await balOf(payer.publicKey);
+  cBef = await balOf(creator.publicKey);
   rBef = await balOf(referrer.publicKey);
   await dex.methods
     .swap(new anchor.BN(buyAmt), new anchor.BN(0), true)
@@ -315,7 +326,7 @@ async function main() {
     .rpc();
   ok("LARGE house fee → treasury", (await balOf(treasury.publicKey)) - tBef === feeOf(buyAmt, LARGE.house),
     `exp ${feeOf(buyAmt, LARGE.house)}`);
-  ok("LARGE creator fee → creator", (await balOf(payer.publicKey)) - cBef === feeOf(buyAmt, LARGE.creator),
+  ok("LARGE creator fee → creator", (await balOf(creator.publicKey)) - cBef === feeOf(buyAmt, LARGE.creator),
     `exp ${feeOf(buyAmt, LARGE.creator)}`);
   ok("LARGE referral = 0 (referral bps is 0 in the large tier)",
     (await balOf(referrer.publicKey)) - rBef === 0);
