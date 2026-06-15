@@ -32,6 +32,7 @@ import {
   buildSwapInstruction,
   buildAddLiquidityInstruction,
   buildRemoveLiquidityInstruction,
+  DEX_PROGRAM_ID,
 } from "./dexPrograms";
 import {
   decodePoolAccount,
@@ -70,7 +71,10 @@ async function fetchDexConfigCached(
   }
   const [configPda] = deriveDexConfig();
   const account = await connection.getAccountInfo(configPda, "confirmed");
-  if (!account) return null;
+  // Owner check: the DEX `Config` shares its discriminator with the launchpad
+  // Config, so verify the account is actually owned by the DEX program before
+  // decoding (defense against same-discriminator confusion).
+  if (!account || !account.owner.equals(DEX_PROGRAM_ID)) return null;
   const decoded = decodeDexConfigAccount(account.data);
   if (decoded) dexConfigCache = { value: decoded, fetchedAt: Date.now() };
   return decoded;
@@ -199,7 +203,9 @@ export function useSigmaDex(): UseSigmaDexApi {
     async (mint: PublicKey): Promise<DexPoolSnapshot | null> => {
       const [pool] = deriveDexPool(mint);
       const account = await connection.getAccountInfo(pool, "confirmed");
-      if (!account) return null;
+      // Only decode an account actually owned by the DEX program (defensive —
+      // the PDA is DEX-derived, but this rejects any spoofed/foreign account).
+      if (!account || !account.owner.equals(DEX_PROGRAM_ID)) return null;
       return decodePoolAccount(account.data);
     },
     [connection]
@@ -219,7 +225,11 @@ export function useSigmaDex(): UseSigmaDexApi {
     [fetchPool]
   );
 
-  const requireTreasury = useCallback(async (): Promise<PublicKey> => {
+  // Fetch the DEX config (cached) and reject a PAUSED dex with a clear error, so
+  // swap / addLiquidity fail fast BEFORE building+signing rather than surfacing
+  // the on-chain `Paused` error as a generic TX_ERROR. removeLiquidity is NOT
+  // gated — the program intentionally lets LPs exit while paused.
+  const requireActiveConfig = useCallback(async (): Promise<DexConfigSnapshot> => {
     const config = await fetchDexConfigCached(connection);
     if (!config) {
       throw new TxError({
@@ -227,8 +237,16 @@ export function useSigmaDex(): UseSigmaDexApi {
         code: "CONFIG_NOT_FOUND",
       });
     }
-    return new PublicKey(config.treasury);
+    if (config.paused) {
+      throw new TxError({ message: "DEX trading is paused.", code: "DEX_PAUSED" });
+    }
+    return config;
   }, [connection]);
+
+  const requireTreasury = useCallback(async (): Promise<PublicKey> => {
+    const config = await requireActiveConfig();
+    return new PublicKey(config.treasury);
+  }, [requireActiveConfig]);
 
   const quoteBuy = useCallback(
     async (mint: PublicKey, solIn: number): Promise<bigint> => {
@@ -313,6 +331,8 @@ export function useSigmaDex(): UseSigmaDexApi {
       opts: { minLpOut?: bigint } = {}
     ): Promise<SigmaTxResult> => {
       const payer = requirePayer();
+      // On-chain add_liquidity is pause-gated — fail fast with a clear error.
+      await requireActiveConfig();
       const userPk = new PublicKey(payer);
       const userToken = getAssociatedTokenAddressSync(mint, userPk);
       const ixs: TransactionInstruction[] = [
@@ -329,7 +349,7 @@ export function useSigmaDex(): UseSigmaDexApi {
       const signature = await sendDexTx(connection, ixs, payer);
       return { signature, mint: mint.toBase58() };
     },
-    [connection, requirePayer]
+    [connection, requirePayer, requireActiveConfig]
   );
 
   const removeLiquidity = useCallback(

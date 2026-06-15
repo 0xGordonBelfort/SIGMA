@@ -87,7 +87,9 @@ export function decodePoolAccount(
   data: Buffer | Uint8Array
 ): DexPoolSnapshot | null {
   const bytes = toBuffer(data);
-  if (bytes.length < POOL_ACCOUNT_LEN) return null;
+  // Exact length (Anchor allocates exactly 8 + INIT_SPACE) so a layout drift or
+  // a wrong-account buffer fails loudly instead of decoding stale trailing bytes.
+  if (bytes.length !== POOL_ACCOUNT_LEN) return null;
   if (!hasDiscriminator(bytes, POOL_DISCRIMINATOR)) return null;
   return {
     tokenMint: new PublicKey(bytes.subarray(8, 40)).toBase58(),
@@ -111,7 +113,10 @@ export function decodeDexConfigAccount(
   data: Buffer | Uint8Array
 ): DexConfigSnapshot | null {
   const bytes = toBuffer(data);
-  if (bytes.length < CONFIG_ACCOUNT_LEN) return null;
+  // Exact length — same rationale as decodePoolAccount. NOTE: the launchpad
+  // Config shares this discriminator, so callers MUST also verify the account is
+  // owned by the DEX program (see the owner check in useSigmaDex fetch sites).
+  if (bytes.length !== CONFIG_ACCOUNT_LEN) return null;
   if (!hasDiscriminator(bytes, CONFIG_DISCRIMINATOR)) return null;
   return {
     authority: new PublicKey(bytes.subarray(8, 40)).toBase58(),

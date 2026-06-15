@@ -18,6 +18,8 @@ pub enum DexError {
     NotGraduated,
     #[msg("Amount must be greater than zero")]
     ZeroAmount,
+    #[msg("Swap would produce zero output")]
+    ZeroOutput,
     #[msg("Slippage: output below the minimum requested")]
     SlippageExceeded,
     #[msg("Slippage: token input above the max provided")]
