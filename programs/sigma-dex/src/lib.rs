@@ -334,9 +334,17 @@ pub mod sigma_dex {
         let mint_key = ctx.accounts.token_mint.key();
         let pool_seeds: &[&[u8]] = &[POOL_SEED, mint_key.as_ref(), &[ctx.accounts.pool.bump]];
 
+        // For folding a fee to House when its recipient would be left sub-rent by
+        // the credit (see fold_sub_rent_fees). Captured up front as plain u64s so
+        // there's no lingering borrow during the transfers below.
+        let rent_min = Rent::get()?.minimum_balance(0);
+        let creator_lamports = ctx.accounts.creator.as_ref().map(|c| c.lamports());
+        let referrer_lamports = ctx.accounts.referrer.as_ref().map(|r| r.lamports());
+
         let (amount_out, fees) = if sol_to_token {
             // ── BUY: fee skimmed from the input SOL ──
-            let fees = compute_fees(amount_in, &split, has_creator, has_referrer)?;
+            let mut fees = compute_fees(amount_in, &split, has_creator, has_referrer)?;
+            fold_sub_rent_fees(&mut fees, creator_lamports, referrer_lamports, rent_min)?;
             let principal = amount_in.checked_sub(fees.total).ok_or(DexError::MathOverflow)?;
             let out = math::swap_out(sol_res, token_res, principal, 0)?;
             // Reject a zero-output swap outright (dust, or a direct caller passing
@@ -389,7 +397,8 @@ pub mod sigma_dex {
             let out_gross = math::swap_out(token_res, sol_res, amount_in, 0)?;
             require!(out_gross > 0, DexError::ZeroOutput); // reject 0-output (dust / min_out=0)
             require!(out_gross < sol_res, DexError::SlippageExceeded);
-            let fees = compute_fees(out_gross, &split, has_creator, has_referrer)?;
+            let mut fees = compute_fees(out_gross, &split, has_creator, has_referrer)?;
+            fold_sub_rent_fees(&mut fees, creator_lamports, referrer_lamports, rent_min)?;
             let trader_net = out_gross.checked_sub(fees.total).ok_or(DexError::MathOverflow)?;
             require!(trader_net >= min_out, DexError::SlippageExceeded);
 
@@ -682,6 +691,40 @@ fn compute_fees(
     })
 }
 
+/// Fold the creator/referrer share into House when crediting that recipient would
+/// leave it BELOW rent-exemption. The runtime rejects a System credit that leaves
+/// a near-empty account sub-rent, which would otherwise fail the WHOLE swap — so a
+/// trade must never depend on a fee recipient's wallet being funded (e.g. an
+/// unfunded referrer Sigma Wallet on a small trade). House/treasury is a funded
+/// account, so folding there is always safe. Preserves the total non-LP fee
+/// (creator + referral + house unchanged), so the pool/output math is unaffected.
+/// `*_lamports` is the recipient's CURRENT balance (None when the account is
+/// absent — i.e. the share was already 0/folded by compute_fees).
+fn fold_sub_rent_fees(
+    fees: &mut FeeAmounts,
+    creator_lamports: Option<u64>,
+    referrer_lamports: Option<u64>,
+    rent_min: u64,
+) -> Result<()> {
+    if fees.creator > 0 {
+        if let Some(bal) = creator_lamports {
+            if bal.checked_add(fees.creator).ok_or(DexError::MathOverflow)? < rent_min {
+                fees.house = fees.house.checked_add(fees.creator).ok_or(DexError::MathOverflow)?;
+                fees.creator = 0;
+            }
+        }
+    }
+    if fees.referral > 0 {
+        if let Some(bal) = referrer_lamports {
+            if bal.checked_add(fees.referral).ok_or(DexError::MathOverflow)? < rent_min {
+                fees.house = fees.house.checked_add(fees.referral).ok_or(DexError::MathOverflow)?;
+                fees.referral = 0;
+            }
+        }
+    }
+    Ok(())
+}
+
 /* ── Accounts ───────────────────────────────────────────────────────────── */
 
 #[derive(Accounts)]
@@ -921,6 +964,49 @@ mod tests {
         assert_eq!(f.referral, 0);
         assert_eq!(f.house, 6_500); // 5000 + 1500
         assert_eq!(f.creator, 3_500);
+        assert_eq!(f.lp, 2_500);
+        check_invariants(&f);
+    }
+
+    // Rent-min for a 0-data System account is ~890_880 lamports; use a round
+    // value above the test fees (1_500 referral / 3_500 creator) as the threshold.
+    const TEST_RENT_MIN: u64 = 890_880;
+
+    #[test]
+    fn fold_sub_rent_referral_to_house() {
+        // Referrer wallet would be left sub-rent by the credit → referral folds to
+        // House; a funded creator is untouched. Total preserved (invariant holds).
+        let s = fee_split(false);
+        let mut f = compute_fees(1_000_000, &s, true, true).unwrap();
+        fold_sub_rent_fees(&mut f, Some(1_000_000_000), Some(0), TEST_RENT_MIN).unwrap();
+        assert_eq!(f.referral, 0);
+        assert_eq!(f.creator, 3_500); // funded → kept
+        assert_eq!(f.house, 6_500); // 5000 + 1500
+        assert_eq!(f.lp, 2_500); // LP never touched
+        check_invariants(&f);
+    }
+
+    #[test]
+    fn fold_sub_rent_noop_when_recipients_funded() {
+        // Both recipients already rent-exempt → nothing folds.
+        let s = fee_split(false);
+        let mut f = compute_fees(1_000_000, &s, true, true).unwrap();
+        fold_sub_rent_fees(&mut f, Some(1_000_000_000), Some(1_000_000_000), TEST_RENT_MIN).unwrap();
+        assert_eq!(f.creator, 3_500);
+        assert_eq!(f.referral, 1_500);
+        assert_eq!(f.house, 5_000);
+        check_invariants(&f);
+    }
+
+    #[test]
+    fn fold_sub_rent_both_to_house() {
+        // Both recipients fresh/0-balance → both fold; pool/output math (total) intact.
+        let s = fee_split(false);
+        let mut f = compute_fees(1_000_000, &s, true, true).unwrap();
+        fold_sub_rent_fees(&mut f, Some(0), Some(0), TEST_RENT_MIN).unwrap();
+        assert_eq!(f.creator, 0);
+        assert_eq!(f.referral, 0);
+        assert_eq!(f.house, 10_000); // 5000 + 3500 + 1500
         assert_eq!(f.lp, 2_500);
         check_invariants(&f);
     }
