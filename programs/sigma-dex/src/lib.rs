@@ -471,6 +471,24 @@ pub mod sigma_dex {
             p.lp_supply == 0 && p.sol_reserves == 0 && p.token_reserves == 0,
             DexError::PoolNotEmpty
         );
+        // The mint MUST be immutable + unfreezable before it can back a pool: a
+        // live mint authority could inflate supply (mispricing the pool), and a
+        // live freeze authority could freeze the pool's token vault and brick all
+        // swaps/withdrawals. Launchpad tokens already satisfy both (create_launch
+        // revokes MintTokens and never sets a freeze authority), so this never
+        // trips on the happy path — it enforces those guarantees on-chain at the
+        // DEX boundary as defense-in-depth. NOTE: Token-2022 (transfer-fee /
+        // transfer-hook) mints cannot reach this point at all — every DEX account
+        // is the legacy SPL `Account<Mint>` / `Program<Token>`, so a Token-2022
+        // mint fails to deserialize (its fee-on-transfer would desync reserves).
+        require!(
+            ctx.accounts.token_mint.mint_authority.is_none(),
+            DexError::MintAuthorityNotRevoked
+        );
+        require!(
+            ctx.accounts.token_mint.freeze_authority.is_none(),
+            DexError::FreezeAuthoritySet
+        );
         // Snapshot reserves from the ACTUAL on-chain balances the launchpad just
         // moved in. The caller-supplied `sol_amount`/`token_amount` are treated
         // only as a claimed UPPER BOUND (asserted below), never as the reserve

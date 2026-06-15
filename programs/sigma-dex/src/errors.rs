@@ -16,6 +16,10 @@ pub enum DexError {
     PoolNotEmpty,
     #[msg("Pool has not graduated — liquidity can only be added post-graduation")]
     NotGraduated,
+    #[msg("Token mint still has a mint authority — supply is not fixed")]
+    MintAuthorityNotRevoked,
+    #[msg("Token mint has a freeze authority — the pool vault could be frozen")]
+    FreezeAuthoritySet,
     #[msg("Amount must be greater than zero")]
     ZeroAmount,
     #[msg("Swap would produce zero output")]
