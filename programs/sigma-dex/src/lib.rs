@@ -176,7 +176,14 @@ pub mod sigma_dex {
         p.sol_reserves = p.sol_reserves.checked_add(sol_in).ok_or(DexError::MathOverflow)?;
         p.token_reserves = p.token_reserves.checked_add(token_in).ok_or(DexError::MathOverflow)?;
         // On first deposit, also account the permanently-locked minimum.
-        let minted = if lp_supply == 0 { lp_out + MIN_LIQUIDITY_LOCK } else { lp_out };
+        // (checked_add for consistency with the rest of the module — not
+        // reachable today since lp_out + lock reconstructs to <= u64::MAX, but
+        // removes the lone unchecked `+`.)
+        let minted = if lp_supply == 0 {
+            lp_out.checked_add(MIN_LIQUIDITY_LOCK).ok_or(DexError::MathOverflow)?
+        } else {
+            lp_out
+        };
         p.lp_supply = p.lp_supply.checked_add(minted).ok_or(DexError::MathOverflow)?;
         emit!(LiquidityChanged {
             pool: p.key(),

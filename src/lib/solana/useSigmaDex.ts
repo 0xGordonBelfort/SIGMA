@@ -270,6 +270,17 @@ export function useSigmaDex(): UseSigmaDexApi {
       if (minOut === undefined) {
         const quoted = solToToken ? quoteDexBuy(pool, amountIn) : quoteDexSell(pool, amountIn);
         minOut = applySlippage(quoted, opts.slippagePct ?? 1);
+        // Fail CLOSED: a derived min-out of 0 means the quote rounded below the
+        // protectable minimum (dust / extremely thin pool). Submitting a swap
+        // with min_out=0 would be an UNPROTECTED swap on-chain (the program's
+        // `out >= min_out` guard is trivially satisfied) — reject instead. An
+        // explicit caller-supplied opts.minOut is left untouched (deliberate).
+        if (minOut <= 0n) {
+          throw new TxError({
+            message: "Amount too small: the quote rounds below the protectable minimum.",
+            code: "AMOUNT_TOO_SMALL",
+          });
+        }
       }
 
       const userToken = getAssociatedTokenAddressSync(mint, userPk);
