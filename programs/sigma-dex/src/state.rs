@@ -22,7 +22,14 @@ pub struct Config {
 pub struct Pool {
     pub token_mint: Pubkey,
     pub lp_mint: Pubkey,
-    /// Lamports tracked as the SOL side (mirrors the Pool PDA lamports above rent).
+    /// Lamports tracked as the SOL side (mirrors the Pool PDA lamports above
+    /// rent). The trading + LP math reads/writes these STORED reserves, never the
+    /// raw account balances — so SOL sent directly to the Pool PDA, or tokens
+    /// sent directly to the vault, OUTSIDE the program's instructions are surplus
+    /// that is intentionally IGNORED. This is exactly what neutralizes the
+    /// first-deposit donation / LP-share-inflation attack. Such post-graduation
+    /// donations are not withdrawable (no sweep instruction, by design);
+    /// pre-graduation balances are folded into the reserves by `seed_pool`.
     pub sol_reserves: u64,
     pub token_reserves: u64,
     pub lp_supply: u64,

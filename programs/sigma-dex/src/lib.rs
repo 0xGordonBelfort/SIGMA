@@ -339,6 +339,12 @@ pub mod sigma_dex {
             let fees = compute_fees(amount_in, &split, has_creator, has_referrer)?;
             let principal = amount_in.checked_sub(fees.total).ok_or(DexError::MathOverflow)?;
             let out = math::swap_out(sol_res, token_res, principal, 0)?;
+            // Reject a zero-output swap outright (dust, or a direct caller passing
+            // min_out=0): paying fees for 0 tokens out is never intended. min_out
+            // is caller-supplied slippage (0 = explicitly unprotected); tx
+            // staleness is already bounded by blockhash expiry, so the program
+            // needs no separate deadline.
+            require!(out > 0, DexError::ZeroOutput);
             require!(out >= min_out && out < token_res, DexError::SlippageExceeded);
 
             // SOL the pool keeps = principal + lp = amount_in - (creator+ref+house).
@@ -381,6 +387,7 @@ pub mod sigma_dex {
         } else {
             // ── SELL: fee skimmed from the output SOL ──
             let out_gross = math::swap_out(token_res, sol_res, amount_in, 0)?;
+            require!(out_gross > 0, DexError::ZeroOutput); // reject 0-output (dust / min_out=0)
             require!(out_gross < sol_res, DexError::SlippageExceeded);
             let fees = compute_fees(out_gross, &split, has_creator, has_referrer)?;
             let trader_net = out_gross.checked_sub(fees.total).ok_or(DexError::MathOverflow)?;
@@ -457,26 +464,43 @@ pub mod sigma_dex {
         let p = &ctx.accounts.pool;
         require!(!p.graduated, DexError::PoolExists);
         // Seed ONLY a fresh, never-traded pool. `!graduated` alone is not enough:
-        // add_liquidity is now gated to graduated pools, but require an empty pool
+        // add_liquidity is gated to graduated pools, but require an empty pool
         // here too as defense-in-depth so a seed can never overwrite reserves /
         // lp_supply that already back outstanding LP tokens.
         require!(
             p.lp_supply == 0 && p.sol_reserves == 0 && p.token_reserves == 0,
             DexError::PoolNotEmpty
         );
-        require!(sol_amount > 0 && token_amount > 0, DexError::ZeroAmount);
-        // Funds must already be in the pool.
-        require!(ctx.accounts.pool_token.amount >= token_amount, DexError::InsufficientLiquidity);
+        // Snapshot reserves from the ACTUAL on-chain balances the launchpad just
+        // moved in. The caller-supplied `sol_amount`/`token_amount` are treated
+        // only as a claimed UPPER BOUND (asserted below), never as the reserve
+        // values themselves — so forged/inflated reserves are impossible even
+        // under a buggy caller, and any stray pre-graduation donation is folded
+        // into the reserves rather than stranded. The SOL reserve is the Pool
+        // PDA's lamports ABOVE its rent-exempt minimum (the SOL-reserve convention).
+        let rent_min =
+            Rent::get()?.minimum_balance(ctx.accounts.pool.to_account_info().data_len());
+        let actual_sol = ctx
+            .accounts
+            .pool
+            .to_account_info()
+            .lamports()
+            .checked_sub(rent_min)
+            .ok_or(DexError::InsufficientLiquidity)?;
+        let actual_token = ctx.accounts.pool_token.amount;
+        require!(actual_sol > 0 && actual_token > 0, DexError::ZeroAmount);
+        // The caller must not claim MORE than is actually present (donations only
+        // make `actual` larger, so this never trips on the happy path).
         require!(
-            ctx.accounts.pool.to_account_info().lamports() >= sol_amount,
+            sol_amount <= actual_sol && token_amount <= actual_token,
             DexError::InsufficientLiquidity
         );
-        let lp = math::integer_sqrt((sol_amount as u128).checked_mul(token_amount as u128).ok_or(DexError::MathOverflow)?);
+        let lp = math::integer_sqrt((actual_sol as u128).checked_mul(actual_token as u128).ok_or(DexError::MathOverflow)?);
         let lp = u64::try_from(lp).map_err(|_| DexError::MathOverflow)?;
 
         let p = &mut ctx.accounts.pool;
-        p.sol_reserves = sol_amount;
-        p.token_reserves = token_amount;
+        p.sol_reserves = actual_sol;
+        p.token_reserves = actual_token;
         p.lp_supply = lp; // locked — no LP tokens minted to anyone
         p.graduated = true;
         // Record the launchpad token creator so swaps can pay the creator fee.
@@ -485,8 +509,8 @@ pub mod sigma_dex {
             pool: p.key(),
             provider: ctx.accounts.authority.key(),
             is_add: true,
-            sol_amount,
-            token_amount,
+            sol_amount: actual_sol,
+            token_amount: actual_token,
             lp_amount: lp,
             lp_supply: lp,
         });
@@ -585,7 +609,12 @@ struct FeeAmounts {
     lp: u64,
 }
 
-/// `floor(amount * bps / 10_000)` in u128 then back to u64.
+/// `floor(amount * bps / 10_000)` in u128 then back to u64. NOTE: for a tiny SOL
+/// leg the fee floors to 0 (e.g. <80 lamports at 125 bps), so sub-threshold
+/// trades are effectively fee-free. This is standard integer-fee-math behavior,
+/// not a bug — `k` never shrinks (rounding favors the pool), and a 0-OUTPUT swap
+/// is rejected separately by the `ZeroOutput` guards in `swap`. The fee math is
+/// intentionally left unchanged.
 fn bps_of(amount: u64, bps: u16) -> Result<u64> {
     u64::try_from(
         (amount as u128)
@@ -696,7 +725,13 @@ pub struct InitPool<'info> {
 pub struct ModifyLiquidity<'info> {
     #[account(seeds = [CONFIG_SEED], bump = config.bump)]
     pub config: Account<'info, Config>,
-    #[account(mut, seeds = [POOL_SEED, token_mint.key().as_ref()], bump = pool.bump)]
+    #[account(
+        mut,
+        seeds = [POOL_SEED, token_mint.key().as_ref()],
+        bump = pool.bump,
+        has_one = token_mint,
+        has_one = lp_mint,
+    )]
     pub pool: Account<'info, Pool>,
     pub token_mint: Account<'info, Mint>,
     #[account(mut, seeds = [LP_MINT_SEED, token_mint.key().as_ref()], bump)]
@@ -727,7 +762,12 @@ pub struct ModifyLiquidity<'info> {
 pub struct Swap<'info> {
     #[account(seeds = [CONFIG_SEED], bump = config.bump)]
     pub config: Account<'info, Config>,
-    #[account(mut, seeds = [POOL_SEED, token_mint.key().as_ref()], bump = pool.bump)]
+    #[account(
+        mut,
+        seeds = [POOL_SEED, token_mint.key().as_ref()],
+        bump = pool.bump,
+        has_one = token_mint,
+    )]
     pub pool: Account<'info, Pool>,
     pub token_mint: Account<'info, Mint>,
     #[account(
@@ -761,7 +801,12 @@ pub struct Swap<'info> {
 pub struct SetPoolTier<'info> {
     #[account(seeds = [CONFIG_SEED], bump = config.bump, has_one = authority)]
     pub config: Account<'info, Config>,
-    #[account(mut, seeds = [POOL_SEED, token_mint.key().as_ref()], bump = pool.bump)]
+    #[account(
+        mut,
+        seeds = [POOL_SEED, token_mint.key().as_ref()],
+        bump = pool.bump,
+        has_one = token_mint,
+    )]
     pub pool: Account<'info, Pool>,
     pub token_mint: Account<'info, Mint>,
     pub authority: Signer<'info>,
@@ -771,7 +816,12 @@ pub struct SetPoolTier<'info> {
 pub struct SeedPool<'info> {
     #[account(seeds = [CONFIG_SEED], bump = config.bump)]
     pub config: Account<'info, Config>,
-    #[account(mut, seeds = [POOL_SEED, token_mint.key().as_ref()], bump = pool.bump)]
+    #[account(
+        mut,
+        seeds = [POOL_SEED, token_mint.key().as_ref()],
+        bump = pool.bump,
+        has_one = token_mint,
+    )]
     pub pool: Account<'info, Pool>,
     pub token_mint: Account<'info, Mint>,
     #[account(
