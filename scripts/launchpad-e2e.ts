@@ -250,7 +250,7 @@ async function main() {
   ok("pool recorded the launchpad creator", p.creator.toBase58() === creator.publicKey.toBase58());
 
   // Creator == payer (the launch creator). Buy/sell fees land here.
-  const swapAccounts = (userTok: PublicKey) => ({
+  const swapAccounts = (userTok: PublicKey, refOverride?: PublicKey) => ({
     config: dexConfig,
     pool,
     tokenMint: mint,
@@ -259,7 +259,7 @@ async function main() {
     userToken: userTok,
     treasury: treasury.publicKey,
     creator: creator.publicKey, // must equal pool.creator
-    referrer: referrer.publicKey,
+    referrer: refOverride ?? referrer.publicKey,
     tokenProgram: TOKEN_PROGRAM_ID,
     systemProgram: SystemProgram.programId,
   });
@@ -307,6 +307,25 @@ async function main() {
     `exp ${feeOf(outGross, STD.creator)}`);
   ok("SELL referral fee → referrer", (await balOf(referrer.publicKey)) - rBef === feeOf(outGross, STD.referral),
     `exp ${feeOf(outGross, STD.referral)}`);
+
+  // ── 8b. BUY with an UNFUNDED (0-balance) referrer — the referral must FOLD to
+  // House so the swap STILL SUCCEEDS (this was a hard "insufficient funds for
+  // rent" failure before the on-chain fold fix). Pool is still STANDARD here. ──
+  console.log("\n[8b] BUY with an unfunded referrer (asserts referral folds to House)…");
+  const freshReferrer = Keypair.generate(); // 0 balance → sub-rent recipient
+  tBef = await balOf(treasury.publicKey);
+  await dex.methods
+    .swap(new anchor.BN(buyAmt), new anchor.BN(0), true)
+    .accounts(swapAccounts(swapperToken, freshReferrer.publicKey))
+    .signers([swapper])
+    .rpc();
+  ok("swap with unfunded referrer SUCCEEDED (no rent failure)", true);
+  ok("unfunded referrer received nothing (folded)", (await balOf(freshReferrer.publicKey)) === 0);
+  ok(
+    "referral folded into House (treasury got house + referral)",
+    (await balOf(treasury.publicKey)) - tBef === feeOf(buyAmt, STD.house) + feeOf(buyAmt, STD.referral),
+    `exp ${feeOf(buyAmt, STD.house) + feeOf(buyAmt, STD.referral)}`
+  );
 
   // ── 9. keeper flips to LARGE tier — re-assert the new split ──
   console.log("\n[9] set_pool_tier(large) + BUY (asserts LARGE-tier split)…");
