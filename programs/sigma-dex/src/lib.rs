@@ -301,10 +301,26 @@ pub mod sigma_dex {
                 .ok_or(DexError::BadCreatorAccount)?;
             require!(c.key() == creator_key, DexError::BadCreatorAccount);
         }
-        // Referrer is app-supplied (not trustless, accepted). Treat a missing
-        // referrer OR a self-referral as "no referrer" (share folds to House).
+        // Referrer is app-supplied (not trustless, accepted). Treat as "no
+        // referrer" (share folds to House) when it is missing, a self-referral,
+        // OR not a System-Program-owned account. The System-owned requirement
+        // prevents aliasing the referrer to the pool PDA (program-owned) or the
+        // pool token vault (token-program-owned), which would otherwise desync
+        // sol_reserves / strand lamports. Folding (rather than erroring) means a
+        // swap never reverts on a bad referrer; legitimate referrer wallets
+        // (Privy embedded or external) are always System-owned.
+        //
+        // ACCEPTED BOUNDARY: a trader can still pass a second wallet THEY control
+        // to recapture their own STANDARD-tier 0.15% referral slice — the chain
+        // cannot distinguish it from a real referrer. Impact is bounded to the
+        // trader's own fee on their own trade (no theft, no third-party harm;
+        // LARGE-tier referral is 0 bps). Making it non-forgeable would require a
+        // server-signed attestation; deferred as a product decision.
         let has_referrer = match ctx.accounts.referrer.as_ref() {
-            Some(r) => r.key() != ctx.accounts.user.key(),
+            Some(r) => {
+                r.key() != ctx.accounts.user.key()
+                    && *r.to_account_info().owner == system_program::ID
+            }
             None => false,
         };
 
@@ -475,6 +491,19 @@ pub mod sigma_dex {
     /// $15M boundary (the chain can't read USD). Idempotent. `pool.fee_bps` is
     /// updated to the tier total for off-chain display only — the swap fee math
     /// derives EVERY bps from `large_cap`, so there is no dual-source drift.
+    ///
+    /// SECURITY (trusted-oracle boundary — by design, cannot be removed
+    /// on-chain): tier is a trusted off-chain input because the chain cannot read
+    /// USD market cap. The blast radius is bounded: the arg is a `bool`, so every
+    /// bps comes from the fixed `constants.rs` split — a wrong/stale/compromised
+    /// flip can only mischarge between the two LEGITIMATE tier totals (125 ↔ 30
+    /// bps), never an arbitrary fee (the `MAX_FEE_BPS` check below holds for both)
+    /// and never trader/LP principal. The control is therefore the authority key
+    /// itself: it MUST be the Squads multisig (see `Config.authority`,
+    /// state.rs), and every change emits `PoolTierChanged` so the keeper can be
+    /// reconciled against the indexer off-chain. An on-chain rate-limit is
+    /// deliberately NOT added — it would risk delaying a legitimate correction
+    /// when market cap oscillates around the boundary.
     pub fn set_pool_tier(ctx: Context<SetPoolTier>, large_cap: bool) -> Result<()> {
         let split = fee_split(large_cap);
         require!(split.total <= MAX_FEE_BPS, DexError::FeeTooHigh);
