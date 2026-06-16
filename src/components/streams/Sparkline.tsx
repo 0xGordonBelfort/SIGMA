@@ -1,4 +1,5 @@
-// Sparkline — a tiny, data-free green line chart (line + faint area + glow).
+// Sparkline — a tiny, data-free green line chart (just the line + glow; the
+// background is fully transparent — no area fill).
 //
 // This is the SAME visual idiom as the launchpad mini-chart's sparkline path,
 // extracted as a standalone, dependency-free presentational component: it takes
@@ -34,7 +35,6 @@ export function Sparkline({
   const line = coords
     .map(([x, y], i) => (i === 0 ? `M ${x} ${y}` : `L ${x} ${y}`))
     .join(" ");
-  const area = `${line} L ${w} ${h} L 0 ${h} Z`;
 
   return (
     <svg
@@ -43,8 +43,7 @@ export function Sparkline({
       className={cn("block overflow-visible", className)}
       aria-hidden
     >
-      {/* Near-invisible area wash — keep it to just the clean green line. */}
-      <path d={area} fill="rgba(74,222,128,0.05)" />
+      {/* Just the green line — fully transparent background (no area wash). */}
       <path
         d={line}
         fill="none"

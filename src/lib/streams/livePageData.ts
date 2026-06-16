@@ -433,6 +433,9 @@ export async function getLivePageData(): Promise<LivePageData> {
         // MOCK_CLIPS thumbnails are portrait (600x900); the card is 16:9, so use a
         // landscape demo still to avoid an awkward center-crop in the preview.
         thumbnailUrl: `https://picsum.photos/seed/clip-${c.id}/640/360`,
+        // DEMO only — gives every clip a preview so hover-to-play is demonstrable
+        // (no real Clip/video source exists yet).
+        videoUrl: DEMO_SAMPLE_VIDEO,
         views: c.views,
         author: {
           username: c.authorUsername,
