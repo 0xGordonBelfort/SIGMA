@@ -33,7 +33,6 @@ import {
   Mic,
   PenSquare,
   Settings,
-  Building2,
   BarChart3,
   Bell,
   Store,
@@ -52,6 +51,7 @@ import { SigmaMark } from "@/components/ui/SigmaMark";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
+import { VerifiedCheck } from "@/components/verification/VerifiedCheck";
 import { useUnreadNotifications } from "@/components/notifications/UnreadBadge";
 import {
   AccountSwitcherFooter,
@@ -59,6 +59,7 @@ import {
 } from "@/components/nav/AccountSwitcherFooter";
 import { cn } from "@/lib/utils";
 import { useTerminalMode } from "./TerminalModeContext";
+import { useQuoteCompose } from "@/components/post/QuoteComposeContext";
 
 interface LeftSidebarProps {
   username: string;
@@ -463,6 +464,7 @@ const CREATE_OPTIONS = [
 
 function CreateMenu() {
   const router = useRouter();
+  const quote = useQuoteCompose();
   const [open, setOpen] = useState(false);
   // Liquidity mode flips the Create button's green drop-shadow glow → blue.
   // (The green bg/hover classes are re-skinned by the .liquidity-theme CSS;
@@ -502,6 +504,23 @@ function CreateMenu() {
             aria-label="Create"
             className="absolute left-2 right-2 bottom-[calc(100%+2px)] z-50 p-1 rounded-2xl bg-ink-700 border border-ink-600 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]"
           >
+            {/* Create Post — opens the global composer (same action as the
+                removed bottom-right Σ FAB + the mobile bottom-nav Σ button),
+                distinct from the launchpad ?create=<kind> flows below. */}
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                quote?.openCompose();
+              }}
+              className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[14px] font-semibold text-ink-100 hover:bg-white/[0.08] hover:text-white transition-colors text-left"
+            >
+              <span className="shrink-0 text-green-400">
+                <PenSquare size={18} strokeWidth={2} />
+              </span>
+              <span className="flex-1">Create Post</span>
+            </button>
             {CREATE_OPTIONS.map((opt) => {
               const Icon = opt.icon;
               return (
@@ -559,7 +578,15 @@ function OrganizationsIconButton({ pathname }: { pathname: string }) {
           : "border-green-400/50 bg-green-400/10 text-green-400 hover:border-green-300 hover:bg-green-400/20"
       )}
     >
-      <Building2 size={18} strokeWidth={active ? 2.5 : 2} />
+      {/* Outlined green verified checkmark — hollow scalloped shield + check
+          stroked in the tile's green currentColor, matching the Settings
+          gear's clean-outline style. */}
+      <VerifiedCheck
+        size={20}
+        outline
+        strokeWidth={active ? 2.1 : 1.85}
+        title="Organizations"
+      />
     </Link>
   );
 }
