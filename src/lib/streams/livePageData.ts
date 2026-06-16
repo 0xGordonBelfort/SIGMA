@@ -1,0 +1,454 @@
+// Server-side data assembler for the redesigned /streams (Live) page.
+//
+// Produces the LivePageData view model: a featured live (for the hero) + titled
+// carousels (Most viewers / Token lives / Just went live) + replays. It ports
+// the existing /streams page's RESILIENT data loading (Promise.allSettled +
+// per-stream LiveKit count + bridge-room skip) and ADDS a read-only token join
+// (StreamToken -> TokenLaunch) so cards can show a "Token Live" badge + ticker +
+// market cap. This reads launchpad METADATA only — it touches no DEX / swap /
+// money code.
+import "server-only";
+
+import { prisma } from "@/lib/prisma";
+import { listLiveKitParticipants } from "@/lib/livekit";
+import { DEMO_MODE } from "@/lib/demoMode";
+import { FAKE_LIVE_SPACES } from "@/lib/fake-live-spaces";
+import { FAKE_ENDED_SPACES } from "@/lib/fake-ended-spaces";
+import { MOCK_CLIPS, tunedInFor } from "@/lib/mock-content";
+import type { StreamTokenRole } from "@prisma/client";
+import type {
+  ClipCardVM,
+  LivePageData,
+  LiveSection,
+  LiveStreamCardVM,
+  LiveStreamToken,
+  ReplayCardVM,
+} from "./liveTypes";
+
+/** Deterministic count from a seed string (DEMO-only engagement totals). */
+function demoSeed(seed: string, min: number, max: number): number {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i++) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  const u = (h >>> 0) / 0xffffffff;
+  return Math.round(min + u * (max - min));
+}
+
+// Reliable public sample clip so DEMO video cards play live video (poster falls
+// back to the cover). Prod needs real HLS/LiveKit infra.
+const DEMO_SAMPLE_VIDEO =
+  "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4";
+
+/** Strongest surfacing role wins when a stream surfaces several tokens
+ *  (mirrors the StreamToken doc: trade > overlay > pinned). */
+const ROLE_RANK: Record<StreamTokenRole, number> = {
+  TRADE: 3,
+  OVERLAY: 2,
+  PINNED: 1,
+};
+
+const LISTENER_SAMPLE_CAP = 5;
+
+type LiveRow = Awaited<ReturnType<typeof fetchLive>>[number];
+
+function fetchLive() {
+  return prisma.stream.findMany({
+    where: { status: "LIVE" },
+    include: {
+      creator: true,
+      hosts: { include: { user: true } },
+      // Denormalized (stream, mint, role) index — lets us pick the primary
+      // surfaced token without scanning pinnedState JSON.
+      streamTokens: true,
+    },
+    orderBy: { startedAt: "desc" },
+  });
+}
+
+function fetchRecordings() {
+  return prisma.stream.findMany({
+    where: {
+      status: "ENDED",
+      OR: [{ recordingEnabled: true }, { recordingUrl: { not: null } }],
+    },
+    include: { creator: true, hosts: { include: { user: true } } },
+    orderBy: { endedAt: "desc" },
+    take: 30,
+  });
+}
+
+interface ListenerInfo {
+  count: number;
+  sample: { id: string; username: string; avatarUrl: string | null }[];
+}
+
+/** Resolve per-stream live audience counts + a small avatar sample from
+ *  LiveKit, degrading to 0/[] for any room that errors or is a bridge room.
+ *  Ported verbatim (behaviour-wise) from the original /streams page. */
+async function resolveListenerData(
+  live: LiveRow[]
+): Promise<Map<string, ListenerInfo>> {
+  const out = new Map<string, ListenerInfo>();
+  if (!live.length) return out;
+  try {
+    const perStream = await Promise.all(
+      live.map(async (s) => {
+        try {
+          // Synthesized bridge rooms ("sigma-live-*") have no real LiveKit
+          // room — skip the lookup to avoid a 404/hang on every page visit.
+          const isBridge = s.roomName.startsWith("sigma-live-");
+          const participants = isBridge
+            ? []
+            : await listLiveKitParticipants(s.roomName);
+          const hostIds = new Set(s.hosts.map((h) => h.userId));
+          const listeners = participants.filter(
+            (p) => !p.isCreator && p.userId && !hostIds.has(p.userId)
+          );
+          const sampleIds = listeners
+            .slice(0, LISTENER_SAMPLE_CAP)
+            .map((p) => p.userId!)
+            .filter(Boolean);
+          return { streamId: s.id, count: listeners.length, sampleIds };
+        } catch (err) {
+          console.error(
+            `[livePageData] listener fetch failed for room ${s.roomName}:`,
+            err
+          );
+          return { streamId: s.id, count: 0, sampleIds: [] as string[] };
+        }
+      })
+    );
+
+    // One round-trip to resolve all sampled userIds to avatars.
+    const allSampleIds = Array.from(
+      new Set(perStream.flatMap((r) => r.sampleIds))
+    );
+    const userById = new Map<
+      string,
+      { id: string; username: string; avatarUrl: string | null }
+    >();
+    if (allSampleIds.length) {
+      try {
+        const users = await prisma.user.findMany({
+          where: { id: { in: allSampleIds } },
+          select: { id: true, username: true, avatarUrl: true },
+        });
+        for (const u of users) userById.set(u.id, u);
+      } catch (err) {
+        console.error("[livePageData] audience avatar fetch failed:", err);
+      }
+    }
+    for (const r of perStream) {
+      out.set(r.streamId, {
+        count: r.count,
+        sample: r.sampleIds
+          .map((id) => userById.get(id))
+          .filter(
+            (u): u is { id: string; username: string; avatarUrl: string | null } =>
+              !!u
+          ),
+      });
+    }
+  } catch (err) {
+    console.error("[livePageData] listener resolution stage failed:", err);
+  }
+  return out;
+}
+
+/** Join each live stream's strongest-role surfaced mint to its launchpad
+ *  TokenLaunch (ticker + market cap). Read-only launchpad metadata; degrades
+ *  to an empty map on any failure (cards then render as content streams). */
+async function resolveTokens(
+  live: LiveRow[]
+): Promise<{ mintByStream: Map<string, string>; tokenByMint: Map<string, LiveStreamToken> }> {
+  const mintByStream = new Map<string, string>();
+  for (const s of live) {
+    if (!s.streamTokens.length) continue;
+    const best = s.streamTokens.reduce((a, b) =>
+      ROLE_RANK[b.role] > ROLE_RANK[a.role] ? b : a
+    );
+    mintByStream.set(s.id, best.mint);
+  }
+  const tokenByMint = new Map<string, LiveStreamToken>();
+  const mints = Array.from(new Set(mintByStream.values()));
+  if (mints.length) {
+    try {
+      const launches = await prisma.tokenLaunch.findMany({
+        where: { mint: { in: mints } },
+        select: {
+          mint: true,
+          ticker: true,
+          name: true,
+          imageUrl: true,
+          marketCapUsd: true,
+        },
+      });
+      for (const l of launches) {
+        tokenByMint.set(l.mint, {
+          mint: l.mint,
+          ticker: l.ticker,
+          name: l.name,
+          imageUrl: l.imageUrl,
+          marketCapUsd: l.marketCapUsd != null ? Number(l.marketCapUsd) : null,
+        });
+      }
+    } catch (err) {
+      console.error("[livePageData] token join failed:", err);
+    }
+  }
+  return { mintByStream, tokenByMint };
+}
+
+function toLiveCard(
+  s: LiveRow,
+  listeners: Map<string, ListenerInfo>,
+  mintByStream: Map<string, string>,
+  tokenByMint: Map<string, LiveStreamToken>
+): LiveStreamCardVM {
+  const host = s.hosts[0]?.user ?? s.creator;
+  const mint = mintByStream.get(s.id);
+  const token = mint ? tokenByMint.get(mint) ?? null : null;
+  const info = listeners.get(s.id);
+  return {
+    id: s.id,
+    title: s.title,
+    backgroundUrl: s.backgroundUrl ?? null,
+    mode: s.mode,
+    host: {
+      id: host.id,
+      username: host.username,
+      displayName: host.displayName ?? null,
+      avatarUrl: host.avatarUrl ?? null,
+    },
+    viewerCount: info?.count ?? 0,
+    audienceSample: info?.sample ?? [],
+    startedAt: s.startedAt ? s.startedAt.toISOString() : null,
+    spaceType: s.spaceType,
+    // Token-live = it surfaces a token OR the host is a verified token creator.
+    isTokenLive: token != null || s.spaceType === "CREATOR",
+    token,
+    isBridge: s.roomName.startsWith("sigma-live-"),
+    // Real heart/diamond counts have no source yet → seeded in DEMO, 0 in prod.
+    heartCount: DEMO_MODE ? demoSeed(`h${s.id}`, 200, 6000) : undefined,
+    diamondCount: DEMO_MODE ? demoSeed(`d${s.id}`, 500, 11000) : undefined,
+  };
+}
+
+/** DEMO_MODE-only token-live examples (so the page shows token cards: market-cap
+ *  chips, green sparklines, video). No real source — remove before shipping. */
+function demoTokenLives(): LiveStreamCardVM[] {
+  const t = (
+    n: number,
+    p: {
+      title: string;
+      host: string;
+      viewers: number;
+      ticker: string;
+      mcap: number;
+      mode?: "AUDIO" | "VIDEO";
+    }
+  ): LiveStreamCardVM => {
+    const id = `__demo_token_${n}__`;
+    const mode = p.mode ?? "VIDEO";
+    const cap = p.host.charAt(0).toUpperCase() + p.host.slice(1);
+    return {
+      id,
+      title: p.title,
+      backgroundUrl: `https://picsum.photos/seed/${p.host}-live/1280/720`,
+      mode,
+      host: {
+        id: `__demo_host_${p.host}__`,
+        username: p.host,
+        displayName: cap,
+        avatarUrl: `https://picsum.photos/seed/${p.host}-pfp/200/200`,
+      },
+      viewerCount: p.viewers,
+      audienceSample: [],
+      startedAt: new Date(Date.now() - n * 60_000).toISOString(),
+      spaceType: "CREATOR",
+      isTokenLive: true,
+      token: {
+        mint: `Demo${p.ticker}1111111111111111111111111111111111`,
+        ticker: p.ticker,
+        name: cap,
+        imageUrl: `https://picsum.photos/seed/token-${p.ticker}/100/100`,
+        marketCapUsd: p.mcap,
+      },
+      isBridge: false,
+      heartCount: demoSeed(`h${id}`, 200, 6000),
+      diamondCount: demoSeed(`d${id}`, 500, 11000),
+      videoUrl: mode === "VIDEO" ? DEMO_SAMPLE_VIDEO : undefined,
+    };
+  };
+  return [
+    t(1, { title: "Unstable Solana — devnet speedrun", host: "usol", viewers: 14200, ticker: "USOL", mcap: 14_200_000 }),
+    t(2, { title: "Vortexia — on-chain MMO build", host: "vortexia", viewers: 12400, ticker: "VORTX", mcap: 1_990_000 }),
+    t(3, { title: "Claude Buddy — pair-programming live", host: "cbuddy", viewers: 9190, ticker: "CBUDDY", mcap: 9_190_000 }),
+    t(4, { title: "Bloxen presale party — 316M cap", host: "bloxen", viewers: 31, ticker: "BLX", mcap: 316_000_000 }),
+    t(5, { title: "$GLITCH community AMA", host: "glitchdev", viewers: 770, ticker: "GLITCH", mcap: 51_900, mode: "AUDIO" }),
+    t(6, { title: "Nebula Finance — yield workshop", host: "nebula", viewers: 2300, ticker: "NEB", mcap: 41_000_000 }),
+  ];
+}
+
+/** DEMO_MODE-only placeholder live cards: token-live examples + the content
+ *  fakes. Mirrors the fakes the original /streams page prepended. Remove with
+ *  fake-live-spaces.ts. */
+function demoLiveCards(): LiveStreamCardVM[] {
+  if (!DEMO_MODE) return [];
+  const content = FAKE_LIVE_SPACES.map((f): LiveStreamCardVM => ({
+    id: f.id,
+    title: f.title,
+    backgroundUrl: f.backgroundUrl ?? null,
+    mode: "AUDIO",
+    host: {
+      id: f.creator.id,
+      username: f.creator.username,
+      displayName: f.creator.displayName ?? null,
+      avatarUrl: f.creator.avatarUrl ?? null,
+    },
+    viewerCount: f.listenerCount ?? 0,
+    audienceSample: f.audienceSample ?? [],
+    startedAt: f.startedAt ?? null,
+    spaceType: "COMMUNITY",
+    isTokenLive: false,
+    token: null,
+    isBridge: false,
+    heartCount: demoSeed(`h${f.id}`, 200, 6000),
+    diamondCount: demoSeed(`d${f.id}`, 500, 11000),
+  }));
+  return [...demoTokenLives(), ...content];
+}
+
+function demoReplayCards(): ReplayCardVM[] {
+  if (!DEMO_MODE) return [];
+  return FAKE_ENDED_SPACES.map((s): ReplayCardVM => ({
+    id: s.id,
+    title: s.title,
+    backgroundUrl: s.backgroundUrl ?? null,
+    host: {
+      id: "__demo_host_0xfounder__",
+      username: "0xfounder",
+      displayName: "Founder",
+      avatarUrl: "https://picsum.photos/seed/founder-avatar/200/200",
+    },
+    recordingUrl: s.recordingUrl ?? null,
+    tunedInTotal: tunedInFor(s.id),
+    heartCount: demoSeed(`h${s.id}`, 200, 6000),
+    diamondCount: demoSeed(`d${s.id}`, 500, 11000),
+  }));
+}
+
+export async function getLivePageData(): Promise<LivePageData> {
+  const [liveResult, recordingsResult] = await Promise.allSettled([
+    fetchLive(),
+    fetchRecordings(),
+  ]);
+  const liveRows: LiveRow[] =
+    liveResult.status === "fulfilled" ? liveResult.value : [];
+  const recordingRows =
+    recordingsResult.status === "fulfilled" ? recordingsResult.value : [];
+  const failed =
+    liveResult.status === "rejected" || recordingsResult.status === "rejected";
+  if (liveResult.status === "rejected")
+    console.error("[livePageData] live fetch failed:", liveResult.reason);
+  if (recordingsResult.status === "rejected")
+    console.error(
+      "[livePageData] recordings fetch failed:",
+      recordingsResult.reason
+    );
+
+  const [listeners, tokens] = await Promise.all([
+    resolveListenerData(liveRows),
+    resolveTokens(liveRows),
+  ]);
+
+  const rawLiveCards: LiveStreamCardVM[] = [
+    ...demoLiveCards(),
+    ...liveRows.map((s) =>
+      toLiveCard(s, listeners, tokens.mintByStream, tokens.tokenByMint)
+    ),
+  ];
+
+  // CRITICAL: one active live space per account. Dedupe by host id, keeping the
+  // most-viewed live for each host (list is viewer-sorted first).
+  const seenHosts = new Set<string>();
+  const liveCards = [...rawLiveCards]
+    .sort((a, b) => b.viewerCount - a.viewerCount)
+    .filter((c) => {
+      if (seenHosts.has(c.host.id)) return false;
+      seenHosts.add(c.host.id);
+      return true;
+    });
+
+  const replays: ReplayCardVM[] = [
+    ...demoReplayCards(),
+    ...recordingRows.map((s): ReplayCardVM => {
+      const host = s.hosts[0]?.user ?? s.creator;
+      return {
+        id: s.id,
+        title: s.title,
+        backgroundUrl: s.backgroundUrl ?? null,
+        host: {
+          id: host.id,
+          username: host.username,
+          displayName: host.displayName ?? null,
+          avatarUrl: host.avatarUrl ?? null,
+        },
+        recordingUrl: s.recordingUrl ?? null,
+        // No peak-listener field in the schema yet — deterministic in demo, null in prod.
+        tunedInTotal: DEMO_MODE ? tunedInFor(s.id) : null,
+        heartCount: DEMO_MODE ? demoSeed(`h${s.id}`, 200, 6000) : undefined,
+        diamondCount: DEMO_MODE ? demoSeed(`d${s.id}`, 500, 11000) : undefined,
+      };
+    }),
+  ];
+
+  // ── Sections ── (liveCards is already viewer-sorted + deduped by host)
+  const byViewers = liveCards;
+  const tokenLives = liveCards
+    .filter((c) => c.isTokenLive && c.token?.marketCapUsd != null)
+    .sort((a, b) => b.token!.marketCapUsd! - a.token!.marketCapUsd!);
+
+  const sections: LiveSection[] = [];
+  if (byViewers.length)
+    sections.push({ key: "most-viewers", title: "Most viewers", items: byViewers });
+  if (tokenLives.length)
+    sections.push({
+      key: "token-lives",
+      title: "Trending tokens",
+      items: tokenLives,
+    });
+
+  // "Trending creators": live content creators ranked by following. Real follower
+  // aggregate is a follow-up — DEMO shows content streams; prod leaves it empty.
+  const following = DEMO_MODE ? byViewers.filter((c) => !c.isTokenLive) : [];
+
+  // "Trending clips": no Clip model exists yet — DEMO mock, [] in prod.
+  const clips: ClipCardVM[] = DEMO_MODE
+    ? MOCK_CLIPS.slice(0, 8).map((c) => ({
+        id: c.id,
+        title: c.title,
+        // MOCK_CLIPS thumbnails are portrait (600x900); the card is 16:9, so use a
+        // landscape demo still to avoid an awkward center-crop in the preview.
+        thumbnailUrl: `https://picsum.photos/seed/clip-${c.id}/640/360`,
+        views: c.views,
+        author: {
+          username: c.authorUsername,
+          displayName: c.authorDisplayName,
+          avatarUrl: c.authorAvatarUrl,
+        },
+      }))
+    : [];
+
+  return {
+    failed,
+    // Top-by-viewers set powers the cycling hero + its thumbnail strip.
+    featured: byViewers.slice(0, 6),
+    sections,
+    following,
+    clips,
+    replays,
+  };
+}
