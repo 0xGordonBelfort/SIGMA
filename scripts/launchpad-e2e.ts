@@ -6,7 +6,9 @@
  *   SOLANA_RPC_URL=http://127.0.0.1:8899 tsx scripts/launchpad-e2e.ts
  *
  * Uses the generated IDLs (target/idl/*.json) via @coral-xyz/anchor.
- * Requires the LOCALNET build of the launchpad (3-SOL graduation threshold).
+ * Exercises the REAL graduation threshold (GRADUATION_SOL_THRESHOLD = 85 SOL
+ * in programs/sigma-launchpad/src/constants.rs) — localnet SOL is free, so no
+ * special low-threshold build is needed.
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -61,10 +63,41 @@ async function main() {
   anchor.setProvider(provider);
   const launchpad = new anchor.Program(launchpadIdl, provider);
   const dex = new anchor.Program(dexIdl, provider);
+  // The IDLs are loaded from JSON at runtime, so Program<Idl> exposes no
+  // named account accessors — widen once for the fetch helpers below.
+  const lpAccounts = launchpad.account as Record<
+    string,
+    { fetch: (pk: PublicKey) => Promise<any> }
+  >;
+  const dexAccounts = dex.account as Record<
+    string,
+    { fetch: (pk: PublicKey) => Promise<any> }
+  >;
 
   // ── PDAs ──
   const [lpConfig] = PublicKey.findProgramAddressSync([Buffer.from("config")], LAUNCHPAD_ID);
   const [dexConfig] = PublicKey.findProgramAddressSync([Buffer.from("config")], DEX_ID);
+
+  // Distinct fee recipients so we can assert each share lands separately.
+  // (Requires a FRESH validator — the global DEX config records the treasury.)
+  const treasury = Keypair.generate(); // House / Sigma share
+  const referrer = Keypair.generate(); // referral share
+  const creator = Keypair.generate(); // launch creator / creator-fee share — DISTINCT from payer (the gas-paying provider wallet) so the creator-fee delta is cleanly measurable
+  // Pre-fund the fee recipients to rent-exemption. A fresh 0-balance System
+  // account can't receive a sub-rent-exempt credit — the System Program rejects
+  // "insufficient funds for rent" — and the STANDARD referral on a 0.5 SOL buy
+  // (15 bps = 750k lamports) is below the ~890k rent-min. Real referrer/treasury
+  // wallets are existing funded accounts; modelling that here. (NOTE: a referral
+  // paid to a genuinely 0-balance referrer wallet on a small trade would fail
+  // on-chain — tracked separately as a robustness item.)
+  // Expected fee for `amount` lamports at `bps` (floor — mirrors on-chain).
+  const feeOf = (amount: number, bps: number) => Math.floor((amount * bps) / 10000);
+  const STD = { total: 125, creator: 35, referral: 15, house: 50, lp: 25 };
+  const LARGE = { total: 30, creator: 5, referral: 0, house: 5, lp: 20 };
+  const balOf = (k: PublicKey) => connection.getBalance(k, "confirmed");
+  await fund(treasury.publicKey, 10_000_000); // 0.01 SOL — make rent-exempt
+  await fund(referrer.publicKey, 10_000_000); // 0.01 SOL — make rent-exempt
+  await fund(creator.publicKey, sol(1)); // funds create_launch account rents + receives creator fees
 
   // ── 1. initialize configs ──
   console.log("\n[1] initialize configs…");
@@ -76,7 +109,7 @@ async function main() {
   }
   if (!(await connection.getAccountInfo(dexConfig))) {
     await dex.methods
-      .initializeConfig(payer.publicKey, 100)
+      .initializeConfig(payer.publicKey, treasury.publicKey, 100)
       .accounts({ config: dexConfig, payer: payer.publicKey, systemProgram: SystemProgram.programId })
       .rpc();
   }
@@ -100,22 +133,23 @@ async function main() {
       mint,
       vaultToken,
       vault: vaultAuth,
-      creator: payer.publicKey,
+      creator: creator.publicKey,
       tokenProgram: TOKEN_PROGRAM_ID,
       systemProgram: SystemProgram.programId,
       rent: SYSVAR_RENT_PUBKEY,
     })
-    .signers([mintKp])
+    .signers([mintKp, creator])
     .rpc();
-  let m: any = await launchpad.account.market.fetch(market);
+  let m: any = await lpAccounts.market.fetch(market);
   ok("market created", true, `mint ${mint.toBase58().slice(0, 8)}…`);
   ok("curve seeded", Number(m.realTokenReserves) > 0, `curveTokens=${m.realTokenReserves}`);
   ok("supply minted to vault", Number((await getAccount(connection, vaultToken)).amount) > 0);
 
-  // ── 3. buy up the curve (cross the 3-SOL graduation threshold) ──
-  console.log("\n[3] buy up the curve (3.5 SOL)…");
+  // ── 3. buy up the curve (cross the 85-SOL graduation threshold; fee on
+  // input means ~86.2 SOL gross lands ≥85 net) ──
+  console.log("\n[3] buy up the curve (87 SOL)…");
   const buyer = Keypair.generate();
-  await fund(buyer.publicKey, sol(10));
+  await fund(buyer.publicKey, sol(95));
   const buyerToken = getAssociatedTokenAddressSync(mint, buyer.publicKey);
   const [contribution] = PublicKey.findProgramAddressSync(
     [Buffer.from("contribution"), market.toBuffer(), buyer.publicKey.toBuffer()],
@@ -128,7 +162,7 @@ async function main() {
     await provider.sendAndConfirm(tx, [buyer]);
   }
   await launchpad.methods
-    .buy(new anchor.BN(sol(3.5)), new anchor.BN(0), [])
+    .buy(new anchor.BN(sol(87)), new anchor.BN(0), [])
     .accounts({
       config: lpConfig,
       market,
@@ -143,10 +177,10 @@ async function main() {
     })
     .signers([buyer])
     .rpc();
-  m = await launchpad.account.market.fetch(market);
+  m = await lpAccounts.market.fetch(market);
   const tokensBought = Number((await getAccount(connection, buyerToken)).amount);
   ok("buyer received curve tokens", tokensBought > 0, `${(tokensBought / 1e6).toLocaleString()} tokens`);
-  ok("real SOL reserves ≥ 3 SOL", Number(m.realSolReserves) >= sol(3), `${Number(m.realSolReserves) / LAMPORTS_PER_SOL} SOL`);
+  ok("real SOL reserves ≥ 85 SOL", Number(m.realSolReserves) >= sol(85), `${Number(m.realSolReserves) / LAMPORTS_PER_SOL} SOL`);
 
   // ── 4. graduate ──
   console.log("\n[4] graduate…");
@@ -154,7 +188,7 @@ async function main() {
     .graduate()
     .accounts({ config: lpConfig, market, treasury: payer.publicKey, signer: payer.publicKey })
     .rpc();
-  m = await launchpad.account.market.fetch(market);
+  m = await lpAccounts.market.fetch(market);
   ok("market graduated", !!m.status.graduated, `lpSol=${Number(m.lpReservedSol) / LAMPORTS_PER_SOL} lpTokens=${m.lpReservedTokens}`);
 
   // ── 5. init DEX pool ──
@@ -196,16 +230,16 @@ async function main() {
       tokenProgram: TOKEN_PROGRAM_ID,
     })
     .rpc();
-  const p: any = await dex.account.pool.fetch(pool);
+  const p: any = await dexAccounts.pool.fetch(pool);
   const poolTokBal = Number((await getAccount(connection, poolToken)).amount);
   ok("pool seeded with SOL", Number(p.solReserves) > 0, `${Number(p.solReserves) / LAMPORTS_PER_SOL} SOL`);
   ok("pool seeded with tokens", Number(p.tokenReserves) > 0 && poolTokBal >= Number(p.tokenReserves), `${(Number(p.tokenReserves) / 1e6).toLocaleString()} tokens`);
   ok("liquidity locked (lp_supply set, graduated)", p.graduated && Number(p.lpSupply) > 0);
-  m = await launchpad.account.market.fetch(market);
+  m = await lpAccounts.market.fetch(market);
   ok("market marked migrated", !!m.migrated);
 
-  // ── 7. swap on the DEX (validate the pool trades) ──
-  console.log("\n[7] swap on the Sigma DEX (0.5 SOL → token)…");
+  // ── 7. BUY on the DEX — asserts the STANDARD-tier fee split lands ──
+  console.log("\n[7] BUY 0.5 SOL → token (asserts STANDARD fee split)…");
   const swapper = Keypair.generate();
   await fund(swapper.publicKey, sol(5));
   const swapperToken = getAssociatedTokenAddressSync(mint, swapper.publicKey);
@@ -213,26 +247,113 @@ async function main() {
     const ix = createAssociatedTokenAccountInstruction(swapper.publicKey, swapperToken, swapper.publicKey, mint);
     await provider.sendAndConfirm(new anchor.web3.Transaction().add(ix), [swapper]);
   }
+  ok("pool recorded the launchpad creator", p.creator.toBase58() === creator.publicKey.toBase58());
+
+  // Creator == payer (the launch creator). Buy/sell fees land here.
+  const swapAccounts = (userTok: PublicKey, refOverride?: PublicKey) => ({
+    config: dexConfig,
+    pool,
+    tokenMint: mint,
+    poolToken,
+    user: swapper.publicKey,
+    userToken: userTok,
+    treasury: treasury.publicKey,
+    creator: creator.publicKey, // must equal pool.creator
+    referrer: refOverride ?? referrer.publicKey,
+    tokenProgram: TOKEN_PROGRAM_ID,
+    systemProgram: SystemProgram.programId,
+  });
+
+  const buyAmt = sol(0.5);
+  let tBef = await balOf(treasury.publicKey);
+  let cBef = await balOf(creator.publicKey);
+  let rBef = await balOf(referrer.publicKey);
+  const poolBef = Number((await dexAccounts.pool.fetch(pool)).solReserves);
   await dex.methods
-    .swap(new anchor.BN(sol(0.5)), new anchor.BN(0), true)
-    .accounts({
-      config: dexConfig,
-      pool,
-      tokenMint: mint,
-      poolToken,
-      user: swapper.publicKey,
-      userToken: swapperToken,
-      tokenProgram: TOKEN_PROGRAM_ID,
-      systemProgram: SystemProgram.programId,
-    })
+    .swap(new anchor.BN(buyAmt), new anchor.BN(0), true)
+    .accounts(swapAccounts(swapperToken))
     .signers([swapper])
     .rpc();
+  const pAfterBuy: any = await dexAccounts.pool.fetch(pool);
   const got = Number((await getAccount(connection, swapperToken)).amount);
-  ok("swap returned tokens from the pool", got > 0, `${(got / 1e6).toLocaleString()} tokens`);
+  ok("BUY returned tokens", got > 0, `${(got / 1e6).toLocaleString()} tokens`);
+  ok("house fee → treasury", (await balOf(treasury.publicKey)) - tBef === feeOf(buyAmt, STD.house),
+    `exp ${feeOf(buyAmt, STD.house)}`);
+  ok("creator fee → creator", (await balOf(creator.publicKey)) - cBef === feeOf(buyAmt, STD.creator),
+    `exp ${feeOf(buyAmt, STD.creator)}`);
+  ok("referral fee → referrer", (await balOf(referrer.publicKey)) - rBef === feeOf(buyAmt, STD.referral),
+    `exp ${feeOf(buyAmt, STD.referral)}`);
+  const nonLp = feeOf(buyAmt, STD.creator) + feeOf(buyAmt, STD.referral) + feeOf(buyAmt, STD.house);
+  ok("pool kept principal + lp_fee (sol_reserves += amount_in − non-LP fees)",
+    Number(pAfterBuy.solReserves) - poolBef === buyAmt - nonLp, `exp +${buyAmt - nonLp}`);
 
-  console.log("\n✅ FULL LAUNCH CHAIN PASSED on localnet:");
-  console.log("   create_launch → buy(curve) → graduate → init_pool → migrate(seed+lock) → swap");
-  console.log("   Token now trades on the Sigma DEX. Market:", market.toBase58());
+  // ── 8. SELL back — fees are skimmed from the OUTPUT SOL (paid by the pool) ──
+  console.log("\n[8] SELL tokens → SOL (asserts SOL fees out of the pool)…");
+  const sellAmt = Math.floor(got / 2);
+  const solR = BigInt(Number(pAfterBuy.solReserves));
+  const tokR = BigInt(Number(pAfterBuy.tokenReserves));
+  const outGross = Number((solR * BigInt(sellAmt)) / (tokR + BigInt(sellAmt)));
+  tBef = await balOf(treasury.publicKey);
+  cBef = await balOf(creator.publicKey);
+  rBef = await balOf(referrer.publicKey);
+  await dex.methods
+    .swap(new anchor.BN(sellAmt), new anchor.BN(0), false)
+    .accounts(swapAccounts(swapperToken))
+    .signers([swapper])
+    .rpc();
+  ok("SELL house fee → treasury", (await balOf(treasury.publicKey)) - tBef === feeOf(outGross, STD.house),
+    `exp ${feeOf(outGross, STD.house)}`);
+  ok("SELL creator fee → creator", (await balOf(creator.publicKey)) - cBef === feeOf(outGross, STD.creator),
+    `exp ${feeOf(outGross, STD.creator)}`);
+  ok("SELL referral fee → referrer", (await balOf(referrer.publicKey)) - rBef === feeOf(outGross, STD.referral),
+    `exp ${feeOf(outGross, STD.referral)}`);
+
+  // ── 8b. BUY with an UNFUNDED (0-balance) referrer — the referral must FOLD to
+  // House so the swap STILL SUCCEEDS (this was a hard "insufficient funds for
+  // rent" failure before the on-chain fold fix). Pool is still STANDARD here. ──
+  console.log("\n[8b] BUY with an unfunded referrer (asserts referral folds to House)…");
+  const freshReferrer = Keypair.generate(); // 0 balance → sub-rent recipient
+  tBef = await balOf(treasury.publicKey);
+  await dex.methods
+    .swap(new anchor.BN(buyAmt), new anchor.BN(0), true)
+    .accounts(swapAccounts(swapperToken, freshReferrer.publicKey))
+    .signers([swapper])
+    .rpc();
+  ok("swap with unfunded referrer SUCCEEDED (no rent failure)", true);
+  ok("unfunded referrer received nothing (folded)", (await balOf(freshReferrer.publicKey)) === 0);
+  ok(
+    "referral folded into House (treasury got house + referral)",
+    (await balOf(treasury.publicKey)) - tBef === feeOf(buyAmt, STD.house) + feeOf(buyAmt, STD.referral),
+    `exp ${feeOf(buyAmt, STD.house) + feeOf(buyAmt, STD.referral)}`
+  );
+
+  // ── 9. keeper flips to LARGE tier — re-assert the new split ──
+  console.log("\n[9] set_pool_tier(large) + BUY (asserts LARGE-tier split)…");
+  await dex.methods
+    .setPoolTier(true)
+    .accounts({ config: dexConfig, pool, tokenMint: mint, authority: payer.publicKey })
+    .rpc();
+  const pTier: any = await dexAccounts.pool.fetch(pool);
+  ok("pool flipped to large_cap (fee_bps=30)", pTier.largeCap === true && Number(pTier.feeBps) === 30);
+  tBef = await balOf(treasury.publicKey);
+  cBef = await balOf(creator.publicKey);
+  rBef = await balOf(referrer.publicKey);
+  await dex.methods
+    .swap(new anchor.BN(buyAmt), new anchor.BN(0), true)
+    .accounts(swapAccounts(swapperToken))
+    .signers([swapper])
+    .rpc();
+  ok("LARGE house fee → treasury", (await balOf(treasury.publicKey)) - tBef === feeOf(buyAmt, LARGE.house),
+    `exp ${feeOf(buyAmt, LARGE.house)}`);
+  ok("LARGE creator fee → creator", (await balOf(creator.publicKey)) - cBef === feeOf(buyAmt, LARGE.creator),
+    `exp ${feeOf(buyAmt, LARGE.creator)}`);
+  ok("LARGE referral = 0 (referral bps is 0 in the large tier)",
+    (await balOf(referrer.publicKey)) - rBef === 0);
+
+  console.log("\n✅ FULL LAUNCH CHAIN + FEE DISTRIBUTION PASSED on localnet:");
+  console.log("   create_launch → buy(curve) → graduate → init_pool → migrate(seed+lock)");
+  console.log("   → BUY/SELL with creator/referrer/house/LP split → tier flip → LARGE split");
+  console.log("   Token trades on the Sigma DEX with on-chain fee distribution. Market:", market.toBase58());
 }
 
 main().catch((e) => {

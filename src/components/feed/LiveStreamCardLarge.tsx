@@ -5,18 +5,20 @@
 // Pulled out of /streams/page.tsx (which is a server component) so
 // it can read the MiniLive context and open the centered desktop
 // live-room modal on click — same affordance the profile rail's
-// `ProfileRailLiveCard` already uses. Falls back to navigating to
-// `/streams/{id}` only when the modal context isn't mounted (e.g.
-// pre-hydration), which keeps the card useful in any context.
+// `ProfileRailLiveCard` already uses. The modal can only resolve the
+// mock/fake demo space pools, so real DB streams navigate to
+// `/streams/{id}` instead.
 //
 // Visual chrome (LIVE pill, listener pill + audience stack, title,
 // host row) lives inside this component — verbatim copy of what
 // the previous inline article rendered, just with a hover white
 // border that matches the rest of the app's cue-card hover state.
 
+import { useRouter } from "next/navigation";
 import { Avatar } from "@/components/ui/Avatar";
 import { Headphones } from "lucide-react";
 import { useMiniLive } from "@/components/nav/MiniLiveContext";
+import { isKnownDemoSpaceId } from "@/components/nav/DesktopLiveRoomModal";
 
 interface AudiencePerson {
   id: string;
@@ -42,11 +44,18 @@ export function LiveStreamCardLarge({
   audienceSample,
 }: Props) {
   const { setModalSpaceId } = useMiniLive();
+  const router = useRouter();
 
   return (
     <button
       type="button"
-      onClick={() => setModalSpaceId(spaceId)}
+      onClick={() => {
+        if (isKnownDemoSpaceId(spaceId)) {
+          setModalSpaceId(spaceId);
+        } else {
+          router.push(`/streams/${spaceId}`);
+        }
+      }}
       className="group block min-w-0 w-full text-left"
       aria-label={`Open ${title} — start listening`}
     >

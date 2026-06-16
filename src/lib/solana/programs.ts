@@ -16,7 +16,13 @@
 // stored as raw byte arrays at module load. Same for account
 // discriminators ("account:<AccountName>").
 
-import { PublicKey, SystemProgram, SYSVAR_RENT_PUBKEY } from "@solana/web3.js";
+import {
+  PublicKey,
+  SystemProgram,
+  SYSVAR_RENT_PUBKEY,
+  TransactionInstruction,
+} from "@solana/web3.js";
+import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
 
 /* ── Program IDs ─────────────────────────────────────────────── */
 //
@@ -175,11 +181,43 @@ export function deriveSigmaMarket(mint: PublicKey): [PublicKey, number] {
   );
 }
 
-/** Derive the vault PDA — holds the SOL paid into the bonding curve
- *  plus the SPL tokens minted at launch. Seeds = ["vault", mint]. */
+/** Derive the vault TOKEN ACCOUNT PDA — the SPL token account holding
+ *  the launch's full minted supply. Seeds = ["vault", mint]. (Curve
+ *  SOL lives as lamports on the Market PDA, not here.) */
 export function deriveSigmaVault(mint: PublicKey): [PublicKey, number] {
   return PublicKey.findProgramAddressSync(
     [Buffer.from("vault"), mint.toBuffer()],
+    SIGMA_PROGRAM_ID
+  );
+}
+
+/** Derive the vault AUTHORITY PDA — the signer over the vault token
+ *  account. Seeds = ["vault", mint, "auth"]. */
+export function deriveSigmaVaultAuthority(
+  mint: PublicKey
+): [PublicKey, number] {
+  return PublicKey.findProgramAddressSync(
+    [Buffer.from("vault"), mint.toBuffer(), Buffer.from("auth")],
+    SIGMA_PROGRAM_ID
+  );
+}
+
+/** Derive the global Config PDA. Seeds = ["config"]. */
+export function deriveSigmaConfig(): [PublicKey, number] {
+  return PublicKey.findProgramAddressSync(
+    [Buffer.from("config")],
+    SIGMA_PROGRAM_ID
+  );
+}
+
+/** Derive the per-user PRESALE_FIXED Contribution PDA.
+ *  Seeds = ["contribution", market, user]. */
+export function deriveSigmaContribution(
+  market: PublicKey,
+  user: PublicKey
+): [PublicKey, number] {
+  return PublicKey.findProgramAddressSync(
+    [Buffer.from("contribution"), market.toBuffer(), user.toBuffer()],
     SIGMA_PROGRAM_ID
   );
 }
@@ -244,6 +282,21 @@ export function accountDiscriminator(name: string): Uint8Array {
   return result;
 }
 
+/** Compute the 8-byte event discriminator Anchor prefixes onto every
+ *  `emit!`-ed event payload: SHA-256("event:<Name>")[..8]. Distinct
+ *  namespace from accounts — an event and an account with the same
+ *  name hash to different discriminators. Caller passes the same
+ *  PascalCase name as the Rust `#[event]` struct. */
+const eventDiscriminatorCache = new Map<string, Uint8Array>();
+
+export function eventDiscriminator(name: string): Uint8Array {
+  const cached = eventDiscriminatorCache.get(name);
+  if (cached) return cached;
+  const result = sha256(`event:${name}`).slice(0, 8);
+  eventDiscriminatorCache.set(name, result);
+  return result;
+}
+
 /* ── Borsh primitives ────────────────────────────────────────── */
 //
 // We hand-roll the encoding for sigma's tiny instruction set rather
@@ -268,6 +321,27 @@ export function encodeU8(value: number): Uint8Array {
   return Uint8Array.of(value & 0xff);
 }
 
+/** Encode a `u32` as 4 little-endian bytes (borsh Vec length prefix). */
+export function encodeU32(value: number): Uint8Array {
+  const buf = new Uint8Array(4);
+  new DataView(buf.buffer).setUint32(0, value >>> 0, true);
+  return buf;
+}
+
+/** Borsh `Vec<[u8; 32]>` — u32 LE element count + raw 32-byte items.
+ *  Throws when an element isn't exactly 32 bytes so a malformed merkle
+ *  proof never silently corrupts the instruction data. */
+export function encodeProofVec(proof: Uint8Array[]): Uint8Array {
+  for (const node of proof) {
+    if (node.length !== 32) {
+      throw new Error(
+        `merkle proof node must be 32 bytes, got ${node.length}`
+      );
+    }
+  }
+  return concatBytes(encodeU32(proof.length), ...proof);
+}
+
 /** Concat multiple Uint8Arrays into one contiguous buffer. */
 export function concatBytes(...parts: Uint8Array[]): Uint8Array {
   const total = parts.reduce((s, p) => s + p.length, 0);
@@ -280,40 +354,185 @@ export function concatBytes(...parts: Uint8Array[]): Uint8Array {
   return out;
 }
 
-/* ── Instruction data builders ───────────────────────────────── */
+/* ── sigma_launchpad instruction builders ────────────────────── */
 //
-// Each function returns the full `data` buffer for the matching
-// instruction — 8-byte discriminator + borsh-encoded args.
+// Each builder returns a complete TransactionInstruction — account
+// metas in the EXACT order of the program's #[derive(Accounts)]
+// context structs (programs/sigma-launchpad/src/lib.rs), data =
+// 8-byte discriminator + borsh-encoded args.
+//
+// The discriminators are copied VERBATIM from the canonical IDL,
+// target/idl/sigma_launchpad.json (instructions[].discriminator).
+// Each is verified equal to sha256("global:<snake_name>")[..8] —
+// Anchor's standard scheme — so the bytes can be cross-checked.
 
-/** sigma::create_pump_max — no args, mint is passed as the `mint`
- *  account in the accounts array. */
-export function buildCreatePumpMaxData(): Uint8Array {
-  return instructionDiscriminator("create_pump_max");
+const IX_CREATE_LAUNCH_DISCRIMINATOR = Uint8Array.from([
+  239, 223, 255, 134, 39, 121, 127, 62,
+]);
+const IX_BUY_DISCRIMINATOR = Uint8Array.from([
+  102, 6, 61, 18, 1, 218, 235, 234,
+]);
+const IX_SELL_DISCRIMINATOR = Uint8Array.from([
+  51, 230, 133, 164, 1, 127, 131, 173,
+]);
+const IX_CLAIM_PRESALE_DISCRIMINATOR = Uint8Array.from([
+  82, 240, 122, 5, 109, 66, 86, 190,
+]);
+
+/** LaunchMode enum bytes (state.rs / IDL types.LaunchMode). */
+export const LAUNCH_MODE_FAIR_LAUNCH = 0;
+export const LAUNCH_MODE_PRESALE_FIXED = 1;
+export const LAUNCH_MODE_PRESALE_WHITELIST = 2;
+
+/** All-zero whitelist root — what `create_launch` expects for
+ *  non-whitelist modes (the program zeroes it anyway for those). */
+export const ZERO_WHITELIST_ROOT: Uint8Array = new Uint8Array(32);
+
+/** sigma_launchpad::create_launch(mode: LaunchMode, whitelist_root: [u8;32]).
+ *  NOTE: `mint` and `creator` are both SIGNERS — the transaction must be
+ *  partial-signed with the fresh mint Keypair before the wallet signs. */
+export function buildCreateLaunchInstruction(args: {
+  mint: PublicKey;
+  creator: PublicKey;
+  /** LAUNCH_MODE_* byte. */
+  mode: number;
+  /** 32 raw bytes; ZERO_WHITELIST_ROOT for non-whitelist launches. */
+  whitelistRoot: Uint8Array;
+}): TransactionInstruction {
+  if (args.whitelistRoot.length !== 32) {
+    throw new Error(
+      `whitelist_root must be 32 bytes, got ${args.whitelistRoot.length}`
+    );
+  }
+  const [config] = deriveSigmaConfig();
+  const [market] = deriveSigmaMarket(args.mint);
+  const [vaultToken] = deriveSigmaVault(args.mint);
+  const [vault] = deriveSigmaVaultAuthority(args.mint);
+  return new TransactionInstruction({
+    programId: SIGMA_PROGRAM_ID,
+    keys: [
+      { pubkey: config, isSigner: false, isWritable: true },
+      { pubkey: market, isSigner: false, isWritable: true },
+      { pubkey: args.mint, isSigner: true, isWritable: true },
+      { pubkey: vaultToken, isSigner: false, isWritable: true },
+      { pubkey: vault, isSigner: false, isWritable: false },
+      { pubkey: args.creator, isSigner: true, isWritable: true },
+      { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      { pubkey: SYSVAR_RENT_PUBKEY, isSigner: false, isWritable: false },
+    ],
+    data: Buffer.from(
+      concatBytes(
+        IX_CREATE_LAUNCH_DISCRIMINATOR,
+        encodeU8(args.mode),
+        args.whitelistRoot
+      )
+    ),
+  });
 }
 
-/** sigma::create_fair_launch — one arg: `first_buy_sol: u64`
- *  (lamports). Pass 0 to skip the atomic first buy. */
-export function buildCreateFairLaunchData(firstBuyLamports: bigint): Uint8Array {
-  return concatBytes(
-    instructionDiscriminator("create_fair_launch"),
-    encodeU64(firstBuyLamports)
-  );
+/** sigma_launchpad::buy(sol_in: u64, min_tokens_out: u64, proof: Vec<[u8;32]>).
+ *  Curve buy (FairLaunch / PresaleWhitelist) or fixed-raise contribution
+ *  (PresaleFixed). `proof` is only consumed for PresaleWhitelist — pass
+ *  [] for the other modes. `treasury` must equal Config.platform_treasury
+ *  (the program enforces the address). */
+export function buildBuyInstruction(args: {
+  mint: PublicKey;
+  user: PublicKey;
+  /** User's token ATA for `mint` — create idempotently beforehand. */
+  userToken: PublicKey;
+  treasury: PublicKey;
+  solIn: bigint;
+  minTokensOut: bigint;
+  proof?: Uint8Array[];
+}): TransactionInstruction {
+  const [config] = deriveSigmaConfig();
+  const [market] = deriveSigmaMarket(args.mint);
+  const [vaultToken] = deriveSigmaVault(args.mint);
+  const [vault] = deriveSigmaVaultAuthority(args.mint);
+  const [contribution] = deriveSigmaContribution(market, args.user);
+  return new TransactionInstruction({
+    programId: SIGMA_PROGRAM_ID,
+    keys: [
+      { pubkey: config, isSigner: false, isWritable: false },
+      { pubkey: market, isSigner: false, isWritable: true },
+      { pubkey: vaultToken, isSigner: false, isWritable: true },
+      { pubkey: vault, isSigner: false, isWritable: false },
+      { pubkey: args.user, isSigner: true, isWritable: true },
+      { pubkey: args.userToken, isSigner: false, isWritable: true },
+      { pubkey: args.treasury, isSigner: false, isWritable: true },
+      { pubkey: contribution, isSigner: false, isWritable: true },
+      { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+    ],
+    data: Buffer.from(
+      concatBytes(
+        IX_BUY_DISCRIMINATOR,
+        encodeU64(args.solIn),
+        encodeU64(args.minTokensOut),
+        encodeProofVec(args.proof ?? [])
+      )
+    ),
+  });
 }
 
-/** sigma::buy — one arg: `sol_in: u64` (lamports). */
-export function buildBuyData(solInLamports: bigint): Uint8Array {
-  return concatBytes(
-    instructionDiscriminator("buy"),
-    encodeU64(solInLamports)
-  );
+/** sigma_launchpad::sell(tokens_in: u64, min_sol_out: u64). */
+export function buildSellInstruction(args: {
+  mint: PublicKey;
+  user: PublicKey;
+  userToken: PublicKey;
+  treasury: PublicKey;
+  tokensIn: bigint;
+  minSolOut: bigint;
+}): TransactionInstruction {
+  const [config] = deriveSigmaConfig();
+  const [market] = deriveSigmaMarket(args.mint);
+  const [vaultToken] = deriveSigmaVault(args.mint);
+  return new TransactionInstruction({
+    programId: SIGMA_PROGRAM_ID,
+    keys: [
+      { pubkey: config, isSigner: false, isWritable: false },
+      { pubkey: market, isSigner: false, isWritable: true },
+      { pubkey: vaultToken, isSigner: false, isWritable: true },
+      { pubkey: args.user, isSigner: true, isWritable: true },
+      { pubkey: args.userToken, isSigner: false, isWritable: true },
+      { pubkey: args.treasury, isSigner: false, isWritable: true },
+      { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+    ],
+    data: Buffer.from(
+      concatBytes(
+        IX_SELL_DISCRIMINATOR,
+        encodeU64(args.tokensIn),
+        encodeU64(args.minSolOut)
+      )
+    ),
+  });
 }
 
-/** sigma::sell — one arg: `token_in: u64` (raw token amount). */
-export function buildSellData(tokenIn: bigint): Uint8Array {
-  return concatBytes(
-    instructionDiscriminator("sell"),
-    encodeU64(tokenIn)
-  );
+/** sigma_launchpad::claim_presale() — PRESALE_FIXED contributor claims
+ *  pro-rata tokens after graduation. No args. */
+export function buildClaimPresaleInstruction(args: {
+  mint: PublicKey;
+  user: PublicKey;
+  userToken: PublicKey;
+}): TransactionInstruction {
+  const [market] = deriveSigmaMarket(args.mint);
+  const [vaultToken] = deriveSigmaVault(args.mint);
+  const [vault] = deriveSigmaVaultAuthority(args.mint);
+  const [contribution] = deriveSigmaContribution(market, args.user);
+  return new TransactionInstruction({
+    programId: SIGMA_PROGRAM_ID,
+    keys: [
+      { pubkey: market, isSigner: false, isWritable: true },
+      { pubkey: vaultToken, isSigner: false, isWritable: true },
+      { pubkey: vault, isSigner: false, isWritable: false },
+      { pubkey: contribution, isSigner: false, isWritable: true },
+      { pubkey: args.user, isSigner: true, isWritable: true },
+      { pubkey: args.userToken, isSigner: false, isWritable: true },
+      { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+    ],
+    data: Buffer.from(IX_CLAIM_PRESALE_DISCRIMINATOR),
+  });
 }
 
 /** sigma_predictions::create_market — no args. The market_id is

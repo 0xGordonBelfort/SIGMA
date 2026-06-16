@@ -34,12 +34,11 @@ import Link from "next/link";
 import { useMemo, useState } from "react";
 import { Pin, Rocket, TrendingUp, Users, Video } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
-import { PUMP_MAX } from "@/lib/pump-max";
-import type { FakePumpMaxLaunch } from "@/lib/fake-pump-max";
+import { PUMP_MAX, type PumpMaxFeedEntry } from "@/lib/pump-max";
 import { PumpMaxActionModal } from "./PumpMaxActionModal";
 
 interface Props {
-  launch: FakePumpMaxLaunch;
+  launch: PumpMaxFeedEntry;
   /** Host-only Pin toggle — when provided, the card renders a small
    *  Pin button in the top-right cluster (alongside the Rocket FAB).
    *  Undefined hides the button entirely (matches the existing
@@ -79,7 +78,11 @@ export function PumpMaxCard({
   hideRocketCta,
 }: Props) {
   const isLive = launch.phase === "live";
-  const pct = Math.min(100, (launch.raisedSol / PUMP_MAX.MAX_RAISE_SOL) * 100);
+  // Real DB-backed launches carry their on-chain raise target
+  // (PUMP_MAX graduates at 1000 SOL); fixtures fall back to the
+  // demo economics constant.
+  const maxRaiseSol = launch.graduationSol ?? PUMP_MAX.MAX_RAISE_SOL;
+  const pct = Math.min(100, (launch.raisedSol / maxRaiseSol) * 100);
   // Bonding curve has filled — happens ahead of the data-layer
   // phase flip from "presale" → "live" (server-side flip lags the
   // last contribution by a few seconds). When this is true on a
@@ -438,7 +441,7 @@ export function PumpMaxCard({
           <div>
             <div className="flex items-center justify-between text-xs font-semibold text-white mb-1.5">
               <span className="tabular-nums">
-                {launch.raisedSol.toFixed(1)} / {PUMP_MAX.MAX_RAISE_SOL} SOL
+                {launch.raisedSol.toFixed(1)} / {maxRaiseSol} SOL
               </span>
               <span className="inline-flex items-center gap-1 text-ink-200">
                 <Users size={11} />
@@ -471,7 +474,7 @@ export function PumpMaxCard({
                   size={11}
                   className={isLive ? "text-green-300" : "text-blue-300"}
                 />
-                {(PUMP_MAX.MAX_RAISE_SOL - launch.raisedSol).toFixed(1)} SOL
+                {(maxRaiseSol - launch.raisedSol).toFixed(1)} SOL
                 left
               </span>
             </div>
@@ -549,7 +552,7 @@ export function PumpMaxCard({
 function LiveStatsPill({
   stats,
 }: {
-  stats: NonNullable<FakePumpMaxLaunch["liveStats"]>;
+  stats: NonNullable<PumpMaxFeedEntry["liveStats"]>;
 }) {
   const up = stats.change24hPct >= 0;
   return (
@@ -619,7 +622,7 @@ function formatUsdCompact(n: number): string {
    Deterministic hash → smooth-ish polyline that trends up-and-to-the-
    right with controlled noise. Pure presentational placeholder — when
    we wire real OHLC data we'll swap this for a recharts/light-weight
-   line chart pulled from /api/pump-max/[id]/candles. */
+   line chart fed by the launchpad indexer. */
 function generateChartPath(
   seed: string,
   points: number,

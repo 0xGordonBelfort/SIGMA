@@ -1,0 +1,132 @@
+// View-model types for the redesigned /streams (Live) page.
+//
+// PURE TYPES — no runtime deps — so this is safe to import from BOTH the
+// server assembler (livePageData.ts, which is `server-only`) and from client
+// card/carousel components. The assembler is the single source that fills these.
+
+/** The primary token a live stream is surfacing (strongest StreamToken role:
+ *  TRADE > OVERLAY > PINNED), joined to its launchpad TokenLaunch metadata. */
+export interface LiveStreamToken {
+  /** Base58 token mint. */
+  mint: string;
+  ticker: string;
+  name: string;
+  imageUrl: string | null;
+  /** USD market cap from the launchpad indexer (TokenLaunch.marketCapUsd).
+   *  null when unknown / not yet trading (e.g. presale) — such streams are
+   *  excluded from the market-cap-ranked carousel. */
+  marketCapUsd: number | null;
+}
+
+/** One live-stream card on the Live page. */
+export interface LiveStreamCardVM {
+  id: string;
+  title: string;
+  /** Cover/background image (the card thumbnail). null → gradient fallback. */
+  backgroundUrl: string | null;
+  /** "AUDIO" space vs "VIDEO" room — drives the card's medium label. */
+  mode: "AUDIO" | "VIDEO";
+  host: {
+    /** Host/creator user id — used to dedupe one-live-per-account + rank by
+     *  follower count ("Trending creators"). */
+    id: string;
+    username: string;
+    displayName: string | null;
+    avatarUrl: string | null;
+  };
+  /** Live audience count (LiveKit participants minus hosts). 0 if unknown
+   *  (bridge rooms, LiveKit miss). NOTE: runtime-only — not persisted. */
+  viewerCount: number;
+  /** Up to 5 sampled audience members for the stacked-avatar group. */
+  audienceSample: { id: string; username: string; avatarUrl: string | null }[];
+  /** ISO timestamp the stream went live, or null. */
+  startedAt: string | null;
+  /** CREATOR = host is the tagged token's VERIFIED creator; else COMMUNITY. */
+  spaceType: "CREATOR" | "COMMUNITY";
+  /** Token-live (tied to a token) vs plain content stream — drives the badge. */
+  isTokenLive: boolean;
+  /** The surfaced token (ticker + market cap), or null for content streams. */
+  token: LiveStreamToken | null;
+  /** sigma-live-* bridge rooms have no real LiveKit room behind them. */
+  isBridge: boolean;
+  /** Engagement totals for the card's reaction row. Optional — there is no
+   *  persisted heart/diamond counter yet, so the real assembler leaves these
+   *  undefined (the row then shows 0). The /dev preview seeds demo values. */
+  heartCount?: number;
+  diamondCount?: number;
+  /** Playback/preview URL for a VIDEO stream's live feed (HLS / preview loop).
+   *  When set AND mode === "VIDEO", the card plays it (poster = backgroundUrl);
+   *  otherwise the card shows the cover graphic. No per-card streaming source
+   *  exists in prod yet (needs HLS/LiveKit infra) — the /dev preview supplies a
+   *  sample clip to demonstrate the behavior. */
+  videoUrl?: string;
+}
+
+/** A past, recorded stream (the Replays row). */
+export interface ReplayCardVM {
+  id: string;
+  title: string;
+  backgroundUrl: string | null;
+  host: {
+    id: string;
+    username: string;
+    displayName: string | null;
+    avatarUrl: string | null;
+  };
+  /** Direct recording URL when available; else null (still processing). */
+  recordingUrl: string | null;
+  /** DEMO-only deterministic "tuned in" total; null in prod (no peak field). */
+  tunedInTotal: number | null;
+  /** Engagement totals for the reaction row (DEMO-seeded; undefined → 0). */
+  heartCount?: number;
+  diamondCount?: number;
+}
+
+/** A short clip in the "Trending clips" row. Neutral VM — decoupled from the
+ *  demo MockClip fixtures: the preview maps mock data into this shape, and a real
+ *  assembler would fill it from a future Clip source. */
+export interface ClipCardVM {
+  id: string;
+  title: string;
+  /** Poster image; null → gradient fallback. */
+  thumbnailUrl: string | null;
+  /** Clip playback URL — when set, the card plays it on hover (muted, with a
+   *  sound toggle). No Clip source exists in prod yet, so the assembler only
+   *  fills this in DEMO mode; otherwise the card just shows the poster. */
+  videoUrl?: string;
+  /** Play / view count. */
+  views: number;
+  author: {
+    username: string;
+    displayName: string | null;
+    avatarUrl: string | null;
+  };
+}
+
+/** A horizontal carousel: a titled, ordered list of live cards. */
+export interface LiveSection {
+  /** Stable key for React + "Show all" routing. */
+  key: string;
+  title: string;
+  items: LiveStreamCardVM[];
+}
+
+/** Everything the redesigned Live page needs, assembled server-side. */
+export interface LivePageData {
+  /** True if a DB query failed — page shows the existing degraded banner. */
+  failed: boolean;
+  /** Featured lives for the cycling hero + thumbnail strip (top by viewers).
+   *  Empty when nothing is live. */
+  featured: LiveStreamCardVM[];
+  /** Carousels in render order. Empty sections are omitted by the assembler.
+   *  (The featured stream may also appear in a section; the page dedupes if it
+   *  wants — kept here so each carousel is a complete list.) */
+  sections: LiveSection[];
+  /** "Trending creators" — live content streams ranked by host follower count
+   *  (KOLs). DEMO-seeded today; real follower aggregate is a follow-up. */
+  following: LiveStreamCardVM[];
+  /** "Trending clips". No Clip model exists yet — DEMO-seeded, [] in prod. */
+  clips: ClipCardVM[];
+  /** Ended + recorded streams. */
+  replays: ReplayCardVM[];
+}

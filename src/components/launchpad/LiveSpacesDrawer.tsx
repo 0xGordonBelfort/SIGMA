@@ -60,6 +60,8 @@ function RoomBubble({
           src={room.avatarUrl || pravatarFor(room.handle, 96)}
           alt=""
           aria-hidden
+          loading="lazy"
+          decoding="async"
           className={cn(
             "h-10 w-10 rounded-lg object-cover bg-ink-900 ring-2",
             creator ? "ring-green-400/70" : "ring-blue-400/50"

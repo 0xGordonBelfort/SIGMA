@@ -7,38 +7,28 @@
 // Fund Wallet modal: rounded-3xl, soft brand-tinted glow, generous
 // padding, premium "this is a real product" feel.
 //
-// New flow (USDC-first):
-//   • Each card has ONE primary CTA — "Subscribe with USDC" (or
-//     "Subscribe as Organization with USDC" on the org card). Tapping
-//     it opens the shared Fund Wallet modal so the user can seed
-//     their Sigma Wallet via Apple Pay / Card or by sending crypto
-//     directly. We do NOT auto-subscribe after funding — the modal
-//     is purely about getting USDC into the wallet.
-//   • Below the primary button, a small text link reads "or pay with
-//     credit card" — that path goes straight to Stripe Checkout
-//     (membership card) or to /orgs/new (org card, where Stripe
-//     billing is the default rail).
-//
-// The Fund Wallet modal is the same component the Settings → Sigma
-// Wallet section opens — they import from the same shared file at
-// `src/components/wallet/FundWalletModal.tsx`. When the user closes
-// it, they stay on the subscribe page and can re-tap the button or
-// fall back to the credit-card link.
+// Flow:
+//   • Each card has ONE primary CTA that leads straight to a working
+//     payment path. "Subscribe as Member" submits the Stripe Checkout
+//     form rendered below it (carrying the referral code as a hidden
+//     input). "Subscribe as Organization" routes to /orgs/new, where
+//     both Stripe and USDC checkout live.
+//   • Below each primary button, a small text link reads "or pay with
+//     credit card" — the same Stripe rail, kept as an explicit
+//     card-payment affordance.
 //
 // The optional referral code input is captured in state and
 // forwarded:
 //   - Stripe path: included as a hidden form input
 //   - Organization path: forwarded as `?ref=` query param to /orgs/new
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Check, Crown, Loader2, Sparkles } from "lucide-react";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { priceLabelMonthly } from "@/lib/pricing";
 import { usePlatform } from "@/lib/usePlatform";
-import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
-import { FundWalletModal } from "@/components/wallet/FundWalletModal";
 
 export function SubscribeContent({
   handle,
@@ -53,26 +43,20 @@ export function SubscribeContent({
 }) {
   const router = useRouter();
   const platform = usePlatform();
-  const wallet = useSigmaWallet();
   const membershipPrice = priceLabelMonthly("membershipMonthly", platform);
   const orgPrice = priceLabelMonthly("orgBaseMonthly", platform);
 
   const [referralCode, setReferralCode] = useState(initialReferralCode);
-  // Tracks which "or pay with credit card" link is currently in
-  // flight so only that single button shows the spinner. The Fund
-  // Wallet modal owns its own state separately — it doesn't gate on
-  // this.
+  // Tracks which checkout path is currently in flight so the buttons
+  // disable + show a spinner while we redirect.
   const [busy, setBusy] = useState<"none" | "membership-card" | "org-card">(
     "none"
   );
-  // Single piece of state controls whether the Fund Wallet modal is
-  // open — both cards use the same modal so we don't need to
-  // discriminate by tier.
-  const [fundOpen, setFundOpen] = useState(false);
-
-  function openFundWallet() {
-    setFundOpen(true);
-  }
+  // The membership Stripe Checkout form (rendered by SecondaryCardLink
+  // below the primary CTA). The primary "Subscribe as Member" button
+  // submits this same form so both affordances hit the same working
+  // payment rail.
+  const membershipFormRef = useRef<HTMLFormElement>(null);
 
   function chooseOrganizationCard() {
     setBusy("org-card");
@@ -136,15 +120,14 @@ export function SubscribeContent({
               <FeatureRow tone="blue" text="Built-in Sigma Wallet (USDC + SOL)" />
             </ul>
 
-            {/* Primary CTA → opens Fund Wallet so the user can seed
-                their Sigma Wallet first. The actual subscribe call
-                happens later (USDC transfer to treasury, but for now
-                we just help them fund). The card-fallback link below
-                routes straight to Stripe Checkout. */}
+            {/* Primary CTA → submits the Stripe Checkout form below
+                (SecondaryCardLink renders it with the referral code as
+                a hidden input), so the button leads straight to a
+                working payment path. */}
             <div className="mt-auto space-y-2">
               <button
                 type="button"
-                onClick={openFundWallet}
+                onClick={() => membershipFormRef.current?.requestSubmit()}
                 disabled={busy !== "none"}
                 className="w-full h-12 rounded-2xl bg-white text-black text-[14px] font-extrabold hover:bg-ink-200 transition shadow-[0_8px_24px_-8px_rgba(255,255,255,0.3)] disabled:opacity-60"
               >
@@ -152,6 +135,7 @@ export function SubscribeContent({
               </button>
               <SecondaryCardLink
                 tier="membership"
+                formRef={membershipFormRef}
                 referralCode={referralCode.trim()}
                 busy={busy === "membership-card"}
                 disabled={busy !== "none"}
@@ -189,14 +173,13 @@ export function SubscribeContent({
               <FeatureRow tone="amber" text="Sigma Studios Founder access" />
             </ul>
 
-            {/* Primary CTA — same Fund Wallet treatment as the
-                membership card. The card link below routes to
-                /orgs/new (the org setup flow handles Stripe billing
-                internally). */}
+            {/* Primary CTA — routes to /orgs/new (the org setup flow
+                handles Stripe + USDC billing internally), same as the
+                card link below. */}
             <div className="mt-auto space-y-2">
               <button
                 type="button"
-                onClick={openFundWallet}
+                onClick={chooseOrganizationCard}
                 disabled={busy !== "none"}
                 className="w-full h-12 rounded-2xl bg-amber-400 text-black text-[14px] font-extrabold hover:bg-amber-300 transition shadow-[0_8px_24px_-8px_rgba(251,191,36,0.4)] disabled:opacity-60"
               >
@@ -254,30 +237,13 @@ export function SubscribeContent({
         </div>
       </div>
 
-      {/* Shared Fund Wallet modal — opened from EITHER tier card's
-          primary CTA. Closes back to /subscribe; the user can then
-          continue on-chain or fall back to the credit-card link. */}
-      {fundOpen && (
-        <FundWalletModal
-          address={wallet.address ?? null}
-          canApplePay={wallet.ready && !!wallet.address}
-          onApplePay={async () => {
-            try {
-              await wallet.fundWallet();
-            } catch (err) {
-              console.warn("[/subscribe] fundWallet failed", err);
-            }
-          }}
-          onClose={() => setFundOpen(false)}
-        />
-      )}
     </main>
   );
 }
 
 /* ─── Secondary "or pay with credit card" link ──────────────────────
  *
- * Renders a tiny text-style link beneath the primary USDC button.
+ * Renders a tiny text-style link beneath the primary button.
  * For the Membership tier it's actually a one-button form that POSTs
  * to /api/subscriptions/stripe/checkout (carrying the referral code
  * as a hidden input). Wrapping a form lets the click trigger a
@@ -288,12 +254,16 @@ export function SubscribeContent({
  */
 function SecondaryCardLink({
   tier,
+  formRef,
   referralCode,
   busy,
   disabled,
   onSubmit,
 }: {
   tier: "membership";
+  /** Exposes the checkout <form> so the card's primary CTA can submit
+   *  the same form (one shared Stripe rail, two affordances). */
+  formRef: React.RefObject<HTMLFormElement | null>;
   referralCode: string;
   busy: boolean;
   disabled: boolean;
@@ -302,6 +272,7 @@ function SecondaryCardLink({
   if (tier === "membership") {
     return (
       <form
+        ref={formRef}
         action="/api/subscriptions/stripe/checkout"
         method="POST"
         onSubmit={onSubmit}

@@ -53,6 +53,19 @@ export async function POST(
     return NextResponse.json({ error: "PARENT_NOT_FOUND" }, { status: 404 });
   }
   if (parent.authorId !== me.id) {
+    // Blocks refuse replies in BOTH directions between commenter and author.
+    const blocked = await prisma.block.findFirst({
+      where: {
+        OR: [
+          { blockerId: parent.authorId, blockedId: me.id },
+          { blockerId: me.id, blockedId: parent.authorId },
+        ],
+      },
+      select: { id: true },
+    });
+    if (blocked) {
+      return NextResponse.json({ error: "BLOCKED" }, { status: 403 });
+    }
     if (parent.replyAudience === "FOLLOWERS") {
       // Viewer must be followed by the post's author for "people you follow"
       // (the author follows them).

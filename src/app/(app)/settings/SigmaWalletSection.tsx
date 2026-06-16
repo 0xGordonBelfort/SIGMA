@@ -32,6 +32,7 @@ import { Button } from "@/components/ui/Button";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { FundWalletModal } from "@/components/wallet/FundWalletModal";
+import { DEMO_MODE } from "@/lib/demoMode";
 
 /**
  * Per-asset background treatment for the SOL and USDC tiles.
@@ -60,8 +61,10 @@ const USDC_GRADIENT =
 /**
  * Build a stable Solana-looking base58 address from a user id.
  *
- * Used as the final fallback when neither Privy nor Prisma has
- * surfaced an address. The output:
+ * DEMO_MODE-only: feeds the "View Wallet Address" modal preview when
+ * neither Privy nor Prisma has surfaced a real address. It is never
+ * presented as a funding target (the Fund Wallet modal only ever
+ * receives a real address). The output:
  *   • is deterministic per user id (same input → same output)
  *   • uses Solana's base58 alphabet (no 0/O/I/l) so it reads as
  *     a real address at a glance
@@ -98,9 +101,9 @@ export function SigmaWalletSection({
    *  as a backstop. Either may be null on accounts that haven't
    *  finished provisioning yet. */
   fallbackAddress,
-  /** User id from the Prisma row — used as a deterministic seed
-   *  for a demo address when no real one exists. Guarantees the
-   *  cards + modal + buttons always have something to show. */
+  /** User id from the Prisma row — used as a deterministic seed for
+   *  the DEMO_MODE-only address preview in the View Wallet Address
+   *  modal. Ignored outside demo mode. */
   userId,
 }: {
   fallbackAddress?: string | null;
@@ -115,18 +118,15 @@ export function SigmaWalletSection({
   const [fundOpen, setFundOpen] = useState(false);
 
   // ── Address resolution ─────────────────────────────────────
-  // Three-tier fallback: Privy live → Prisma persisted → demo
-  // address derived deterministically from the user id. The demo
-  // address is clearly tagged in the modal so the user knows it
-  // isn't a real on-chain wallet, but it's stable across reloads
-  // and looks like a Solana base58 string so the UI flow is
-  // testable end-to-end before the real Privy backend lands.
+  // Privy live → Prisma persisted. The synthetic demo address only
+  // exists in DEMO_MODE and only feeds the View Wallet Address
+  // modal's clearly-labelled preview — it is NEVER passed to the
+  // Fund Wallet modal, so a fake address can't be presented as a
+  // funding target in any mode.
   const realAddress = wallet.address ?? fallbackAddress ?? null;
-  const demoAddress = userId ? deriveDemoAddress(userId) : null;
-  const resolvedAddress = realAddress ?? demoAddress;
-  // Distinguish demo from real so the modal can append a small
-  // "(Demo wallet)" badge when we're showing the synthetic value.
-  const isDemoAddress = !realAddress && resolvedAddress !== null;
+  const demoAddress =
+    DEMO_MODE && !realAddress && userId ? deriveDemoAddress(userId) : null;
+  const isDemoAddress = demoAddress !== null;
 
   // Helpers for the balance tile copy. Whole numbers render without
   // trailing zeros ("0", "12", "1234"); fractional render with trimmed
@@ -221,7 +221,7 @@ export function SigmaWalletSection({
 
       {addressOpen && (
         <AddressModal
-          address={resolvedAddress}
+          address={realAddress ?? demoAddress}
           isDemo={isDemoAddress}
           onClose={() => setAddressOpen(false)}
         />
@@ -229,7 +229,7 @@ export function SigmaWalletSection({
 
       {fundOpen && (
         <FundWalletModal
-          address={resolvedAddress}
+          address={realAddress}
           canApplePay={wallet.ready && !!wallet.address}
           onApplePay={async () => {
             try {
@@ -303,14 +303,14 @@ function AddressModal({
   isDemo,
   onClose,
 }: {
-  /** The address to display. Always non-null in current usage —
-   *  resolution falls back to a deterministic demo address when no
-   *  real one exists. Kept as `string | null` for safety. */
+  /** The address to display. Null when no real address exists (and
+   *  we're not in demo mode) — renders a "not ready yet" state with
+   *  no address and no copy control. */
   address: string | null;
-  /** True when `address` is the synthetic-from-user-id demo value
-   *  rather than a real Privy/Prisma address. Surfaces a small
-   *  "Demo wallet" badge in the modal so the user knows funds sent
-   *  to it won't reach an actual on-chain wallet. */
+  /** True when `address` is the DEMO_MODE-only synthetic preview
+   *  rather than a real Privy/Prisma address. Surfaces an explicit
+   *  "do not send funds" warning so the value can't be mistaken for
+   *  a funding target. */
   isDemo?: boolean;
   onClose: () => void;
 }) {
@@ -339,7 +339,7 @@ function AddressModal({
             {isDemo && (
               <span
                 className="text-[10px] uppercase tracking-widest font-extrabold px-2 py-0.5 rounded-full border border-amber-400/60 bg-amber-400/10 text-amber-300"
-                title="This is a demo address. Real wallet provisioning happens via Privy."
+                title="Demo address — do not send funds. Real wallet provisioning happens via Privy."
               >
                 Demo
               </span>
@@ -355,33 +355,42 @@ function AddressModal({
           </button>
         </div>
         <div className="px-5 pb-5 space-y-3">
-          <p className="text-[12px] text-ink-400 leading-relaxed">
-            {isDemo
-              ? "Preview of how your wallet address will appear. Once Privy provisions your real embedded wallet, the address below is replaced and incoming SOL or USDC arrives here."
-              : "Send SOL or USDC to this address to fund your Sigma Wallet. All earnings and payouts arrive here too."}
-          </p>
-          <button
-            type="button"
-            onClick={copy}
-            className="w-full flex items-center justify-between gap-3 rounded-xl border border-ink-600 bg-ink-800 hover:border-white transition px-4 py-3 text-left"
-            title="Copy address"
-          >
-            <span className="font-mono text-[13px] text-ink-100 break-all leading-relaxed">
-              {address}
-            </span>
-            <span className="shrink-0 inline-flex items-center justify-center h-7 w-7 rounded-md text-ink-300">
-              {copied ? (
-                <Check size={14} className="text-green-400" />
-              ) : (
-                <Copy size={14} />
-              )}
-            </span>
-          </button>
-          <p className="text-[11px] text-ink-500 leading-relaxed">
-            This is a Solana address. Only send SOL or SPL tokens
-            (USDC on Solana). Sending other chains will result in
-            lost funds.
-          </p>
+          {address ? (
+            <>
+              <p className="text-[12px] text-ink-400 leading-relaxed">
+                {isDemo
+                  ? "Demo address — do not send funds. This is a preview of how your wallet address will appear. Once Privy provisions your real embedded wallet, the address below is replaced and incoming SOL or USDC arrives there."
+                  : "Send SOL or USDC to this address to fund your Sigma Wallet. All earnings and payouts arrive here too."}
+              </p>
+              <button
+                type="button"
+                onClick={copy}
+                className="w-full flex items-center justify-between gap-3 rounded-xl border border-ink-600 bg-ink-800 hover:border-white transition px-4 py-3 text-left"
+                title="Copy address"
+              >
+                <span className="font-mono text-[13px] text-ink-100 break-all leading-relaxed">
+                  {address}
+                </span>
+                <span className="shrink-0 inline-flex items-center justify-center h-7 w-7 rounded-md text-ink-300">
+                  {copied ? (
+                    <Check size={14} className="text-green-400" />
+                  ) : (
+                    <Copy size={14} />
+                  )}
+                </span>
+              </button>
+              <p className="text-[11px] text-ink-500 leading-relaxed">
+                This is a Solana address. Only send SOL or SPL tokens
+                (USDC on Solana). Sending other chains will result in
+                lost funds.
+              </p>
+            </>
+          ) : (
+            <p className="text-[12px] text-ink-400 leading-relaxed">
+              Your Sigma Wallet is not ready yet. Your address will
+              appear here once your wallet has been provisioned.
+            </p>
+          )}
         </div>
       </div>
     </div>

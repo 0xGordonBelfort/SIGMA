@@ -12,8 +12,18 @@ pub enum DexError {
     PoolExists,
     #[msg("Empty pool / zero reserves")]
     EmptyPool,
+    #[msg("Pool already has reserves/liquidity — cannot seed a non-empty pool")]
+    PoolNotEmpty,
+    #[msg("Pool has not graduated — liquidity can only be added post-graduation")]
+    NotGraduated,
+    #[msg("Token mint still has a mint authority — supply is not fixed")]
+    MintAuthorityNotRevoked,
+    #[msg("Token mint has a freeze authority — the pool vault could be frozen")]
+    FreezeAuthoritySet,
     #[msg("Amount must be greater than zero")]
     ZeroAmount,
+    #[msg("Swap would produce zero output")]
+    ZeroOutput,
     #[msg("Slippage: output below the minimum requested")]
     SlippageExceeded,
     #[msg("Slippage: token input above the max provided")]
@@ -24,6 +34,12 @@ pub enum DexError {
     InsufficientLp,
     #[msg("Wrong token accounts / mint")]
     WrongTokenAccounts,
+    #[msg("Treasury must be set (non-default) before fees can be charged")]
+    TreasuryNotSet,
+    #[msg("Creator fee account missing or does not match the pool creator")]
+    BadCreatorAccount,
+    #[msg("Debit would drop the pool below rent-exemption")]
+    BelowRentExempt,
     #[msg("Math overflow")]
     MathOverflow,
 }

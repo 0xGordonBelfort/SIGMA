@@ -19,6 +19,7 @@
 // chrome changed.
 
 import Link from "next/link";
+import { unstable_cache } from "next/cache";
 import {
   Trophy,
   BookOpen,
@@ -49,22 +50,20 @@ import { ParachuteIcon } from "./ParachuteIcon";
 
 export const dynamic = "force-dynamic";
 
-export default async function ParlorPage() {
-  const me = await getCurrentUser();
+type RankedUser = {
+  id: string;
+  username: string;
+  displayName: string | null;
+  avatarUrl: string | null;
+  points: number;
+};
 
-  // Resilient data fetch — each Prisma call wrapped so a DB blip
-  // can't 500 the entire page. Falls back to empty leaderboard +
-  // 0 points and continues rendering the rest of the chrome.
-  type RankedUser = {
-    id: string;
-    username: string;
-    displayName: string | null;
-    avatarUrl: string | null;
-    points: number;
-  };
-  let ranked: RankedUser[] = [];
-  let dataFetchFailed = false;
-  try {
+// Global leaderboard — identical for every viewer, and the UI label
+// promises "Updates every minute", so cache the all-users points scan
+// for 60s instead of recomputing it on every request. Errors thrown
+// inside aren't cached, so the page's resilient fallback still works.
+const getRankedLeaderboard = unstable_cache(
+  async (): Promise<RankedUser[]> => {
     const allUsers = await prisma.user.findMany({
       select: {
         id: true,
@@ -76,12 +75,27 @@ export default async function ParlorPage() {
     const pointsMap = await computePointsForUsers(
       allUsers.map((u) => u.id)
     );
-    ranked = allUsers
+    return allUsers
       .map((u) => ({ ...u, points: pointsMap.get(u.id) ?? 0 }))
       .sort(
         (a, b) =>
           b.points - a.points || a.username.localeCompare(b.username)
       );
+  },
+  ["parlor-leaderboard"],
+  { revalidate: 60 }
+);
+
+export default async function ParlorPage() {
+  const me = await getCurrentUser();
+
+  // Resilient data fetch — each Prisma call wrapped so a DB blip
+  // can't 500 the entire page. Falls back to empty leaderboard +
+  // 0 points and continues rendering the rest of the chrome.
+  let ranked: RankedUser[] = [];
+  let dataFetchFailed = false;
+  try {
+    ranked = await getRankedLeaderboard();
   } catch (err) {
     console.error("[/parlor] leaderboard fetch failed:", err);
     dataFetchFailed = true;

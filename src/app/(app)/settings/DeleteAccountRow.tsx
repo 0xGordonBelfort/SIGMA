@@ -1,0 +1,162 @@
+"use client";
+
+// Settings → Security & Account Access → Delete account.
+//
+// The trigger row clones the ModalLinkRow / ModalComingSoonRow chrome
+// from settings/page.tsx with the destructive red treatment the page
+// already uses (SubscriptionCard's cancel button). The confirm modal
+// clones the SubscriptionCard manage-modal shell and requires typing
+// the @handle before the destructive POST.
+//
+// On success: POST /api/auth/signout (same call the account-switcher
+// sign-out uses — the session cookie still points at a deleted auth
+// user) and hard-navigate to "/".
+import { createPortal } from "react-dom";
+import { useEffect, useState } from "react";
+import { ChevronRight, Loader2, Trash2, X } from "lucide-react";
+
+export function DeleteAccountRow({ username }: { username: string }) {
+  const [open, setOpen] = useState(false);
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        className="w-full flex items-center gap-3 px-3.5 py-3 rounded-xl border border-ink-700/80 bg-ink-900/40 hover:bg-red-500/10 hover:border-red-500/60 transition text-left"
+      >
+        <span className="h-9 w-9 shrink-0 rounded-full border border-ink-700 bg-ink-800 inline-flex items-center justify-center">
+          <Trash2 size={14} className="text-red-400" />
+        </span>
+        <span className="flex-1 min-w-0">
+          <span className="block text-[14px] font-bold text-red-400">
+            Delete account
+          </span>
+          <span className="block text-[12px] text-ink-400 truncate">
+            Permanently delete your account, posts, messages, and data. This
+            can&apos;t be undone.
+          </span>
+        </span>
+        <ChevronRight size={15} className="text-ink-400 shrink-0" aria-hidden />
+      </button>
+
+      {open && (
+        <DeleteAccountModal username={username} onClose={() => setOpen(false)} />
+      )}
+    </>
+  );
+}
+
+function DeleteAccountModal({
+  username,
+  onClose,
+}: {
+  username: string;
+  onClose: () => void;
+}) {
+  const [confirmText, setConfirmText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const matches = confirmText.trim() === username;
+
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape" && !busy) onClose();
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose, busy]);
+
+  async function deleteAccount() {
+    if (!matches || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/me/delete", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ confirm: confirmText.trim() }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        if (data.error === "STRIPE_CANCEL_FAILED") {
+          throw new Error(
+            "We couldn't stop your subscription billing, so nothing was deleted. Please try again or contact support."
+          );
+        }
+        if (data.error === "CONFIRM_MISMATCH") {
+          throw new Error("The handle you typed doesn't match your account.");
+        }
+        throw new Error(data.error ?? `Delete failed (${res.status})`);
+      }
+      // Account is gone — clear the now-orphaned session cookie and
+      // land on the public home page (same flow as the sign-out
+      // button in the account switcher).
+      await fetch("/api/auth/signout", { method: "POST" }).catch(() => null);
+      window.location.href = "/";
+    } catch (err) {
+      setError((err as Error).message);
+      setBusy(false);
+    }
+  }
+
+  // Portal to <body>: the settings wrapper carries `@container`
+  // (container-type establishes a containing block), which would trap
+  // a fixed-position overlay inside the column instead of the viewport.
+  return createPortal(
+    <div className="fixed inset-0 z-[80] flex items-center justify-center px-4">
+      <div
+        className="absolute inset-0 bg-black/70 backdrop-blur-sm"
+        onClick={() => {
+          if (!busy) onClose();
+        }}
+      />
+      <div className="relative w-full max-w-sm rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-ink-700">
+          <h3 className="text-base font-bold">Delete account</h3>
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={busy}
+            aria-label="Close"
+            className="h-8 w-8 inline-flex items-center justify-center rounded-full hover:bg-ink-700 transition disabled:opacity-50"
+          >
+            <X size={16} />
+          </button>
+        </div>
+
+        <div className="px-5 py-4 space-y-3">
+          <p className="text-sm text-ink-300">
+            This permanently deletes your account — posts, messages,
+            follows, and subscriptions. Active billing is canceled
+            immediately. There is no way to undo this.
+          </p>
+          <p className="text-[11px] text-ink-400">
+            Type <span className="font-bold text-white">{username}</span> to
+            confirm.
+          </p>
+          <input
+            type="text"
+            value={confirmText}
+            onChange={(e) => setConfirmText(e.target.value)}
+            placeholder={username}
+            autoComplete="off"
+            spellCheck={false}
+            className="w-full bg-ink-900 border border-ink-600 rounded-xl px-3 py-2.5 text-sm text-white focus:outline-none focus:border-white"
+          />
+          <button
+            type="button"
+            onClick={deleteAccount}
+            disabled={!matches || busy}
+            className="w-full inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl border border-red-500/60 text-red-300 text-sm font-bold hover:bg-red-500/10 transition disabled:opacity-50"
+          >
+            {busy && <Loader2 size={14} className="animate-spin" />}
+            Delete my account forever
+          </button>
+          {error && <div className="text-xs text-red-400 pt-1">{error}</div>}
+        </div>
+      </div>
+    </div>
+  , document.body);
+}

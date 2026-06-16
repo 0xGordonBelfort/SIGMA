@@ -46,7 +46,7 @@
 // log line containing base64-encoded { discriminator(8), borsh-
 // encoded args }. We strip the prefix, base64-decode, and route by
 // discriminator to a per-event decoder. Same trick as the on-chain
-// account decoder in src/lib/solana/useSigma.ts, but for events
+// account decoder in src/lib/solana/marketDecode.ts, but for events
 // instead of accounts.
 
 import { Connection, PublicKey } from "@solana/web3.js";
@@ -58,11 +58,11 @@ import * as path from "node:path";
 // module — this script runs in Node so it picks up the
 // `require("crypto")` branch.
 import {
-  accountDiscriminator,
+  eventDiscriminator,
   instructionDiscriminator,
   SIGMA_PROGRAM_ID,
 } from "../src/lib/solana/programs";
-import { decodeMarketAccount } from "../src/lib/solana/useSigma";
+import { decodeMarketAccount } from "../src/lib/solana/marketDecode";
 import { runAggregateSweep } from "../src/lib/launchpad/aggregateSweep";
 import { runJanitor } from "../src/lib/launchpad/janitor";
 
@@ -85,9 +85,9 @@ const connection = new Connection(RPC_URL, {
 
 /* ── Event discriminators (cached once) ──────────────────────── */
 
-const EVENT_MARKET_CREATED = accountDiscriminator("MarketCreated");
-const EVENT_TRADE = accountDiscriminator("TradeEvent");
-const EVENT_GRADUATED = accountDiscriminator("Graduated");
+const EVENT_MARKET_CREATED = eventDiscriminator("MarketCreated");
+const EVENT_TRADE = eventDiscriminator("TradeEvent");
+const EVENT_GRADUATED = eventDiscriminator("Graduated");
 
 /* ── Bytes helpers ──────────────────────────────────────────── */
 
@@ -145,7 +145,9 @@ function decodeEvent(buf: Buffer): DecodedEvent | null {
       kind: "market_created",
       mint: readPubkey(buf, 8),
       creator: readPubkey(buf, 40),
-      launchType: buf[72] === 0 ? "pump_max" : "fair_launch",
+      // LaunchMode (state.rs): FairLaunch=0, PresaleFixed=1,
+      // PresaleWhitelist=2 — both presale variants map to pump_max.
+      launchType: buf[72] === 0 ? "fair_launch" : "pump_max",
     };
   }
   if (eqDisc(buf, EVENT_TRADE)) {
@@ -414,6 +416,17 @@ async function catchUpFromSlot(startSlot: number) {
 }
 
 async function main() {
+  // Fail-fast guard: when NEXT_PUBLIC_SIGMA_PROGRAM_ID is unset or
+  // invalid, SIGMA_PROGRAM_ID falls back to PublicKey.default (the
+  // System Program). Subscribing to that would index nearly every
+  // tx on the cluster and write foreign same-named events to the DB.
+  if (SIGMA_PROGRAM_ID.equals(PublicKey.default)) {
+    console.error(
+      "[indexer] NEXT_PUBLIC_SIGMA_PROGRAM_ID is unset or invalid (program ID resolved to the System Program sentinel); refusing to start."
+    );
+    process.exit(1);
+  }
+
   console.log(
     `[indexer] starting. program=${SIGMA_PROGRAM_ID.toBase58()} rpc=${RPC_URL}`
   );

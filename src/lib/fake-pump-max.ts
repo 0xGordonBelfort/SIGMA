@@ -1,7 +1,8 @@
-// DEV-ONLY: placeholder Pump.Max launch data for the Max Feed tab.
-// Used while the real /api/pump-max launches table is being built.
-// Remove this entire file (and its imports + the picsum.photos entry
-// in next.config.ts) before shipping. Search for "FAKE_PUMP_MAX".
+// DEMO-ONLY: fixture Pump.Max launches, gated behind DEMO_MODE
+// (lib/demoMode). The Max Feed + the live-room Presale drawer render
+// real Prisma-backed PUMP_MAX TokenLaunch rows and append these
+// fixtures AFTER the real rows only while the kill switch is on;
+// with DEMO_MODE off they disappear entirely. Search "FAKE_PUMP_MAX".
 //
 // Each card's `backgroundUrl` is a hand-built `data:image/svg+xml`
 // data URL — bold, vibrant memecoin-style art rendered inline so the

@@ -4,10 +4,83 @@
 import { prisma } from "@/lib/prisma";
 import { getBadgesForUsers } from "@/lib/badges";
 import { listLiveKitParticipants } from "@/lib/livekit";
+
+// Module-level TTL cache for LiveKit participant lookups. Every feed
+// render hits LiveKit once per LIVE stream; listener counts staling by
+// up to TTL on timeline cards is imperceptible, and storing the
+// in-flight promise dedupes concurrent renders asking about the same
+// room. Keyed by roomName (1:1 with stream id).
+const PARTICIPANTS_TTL_MS = 12_000;
+const participantsCache = new Map<
+  string,
+  { at: number; promise: ReturnType<typeof listLiveKitParticipants> }
+>();
+function listParticipantsCached(roomName: string) {
+  const hit = participantsCache.get(roomName);
+  if (hit && Date.now() - hit.at < PARTICIPANTS_TTL_MS) return hit.promise;
+  const promise = listLiveKitParticipants(roomName).catch((err) => {
+    // listLiveKitParticipants resolves [] on failure today; if that
+    // ever changes, don't pin a rejection in the cache for a full TTL.
+    participantsCache.delete(roomName);
+    throw err;
+  });
+  participantsCache.set(roomName, { at: Date.now(), promise });
+  return promise;
+}
 import {
   FAKE_SIGMA_LAUNCHES,
   type FakeSigmaLaunch,
 } from "@/components/launchpad/fakeLaunches";
+
+/** Attribution for a feed entry that surfaced via someone's repost —
+ *  drives the "X reposted" line above the card. */
+export interface RepostedBy {
+  id: string;
+  username: string;
+  displayName: string | null;
+}
+
+/** A shaped post as served by the feed endpoints — the base shape plus
+ *  optional repost attribution (For You / Following repost entries). */
+export type ShapedFeedPost = ShapedPost & {
+  repostedBy?: RepostedBy | null;
+};
+
+/** The canonical `include` block every feed query must pass so the rows
+ *  satisfy the shapePosts() contract (author, ordered media, viewer-
+ *  filtered engagement rows, counts). */
+export function feedPostInclude(viewerId: string | null | undefined) {
+  return {
+    author: {
+      select: { id: true, username: true, displayName: true, avatarUrl: true },
+    },
+    media: { orderBy: { position: "asc" as const } },
+    bookmarks: viewerId
+      ? { where: { userId: viewerId }, take: 1 }
+      : (false as const),
+    likes: viewerId
+      ? { where: { userId: viewerId }, take: 1 }
+      : (false as const),
+    reposts: viewerId
+      ? { where: { userId: viewerId }, take: 1 }
+      : (false as const),
+    _count: {
+      select: { likes: true, bookmarks: true, reposts: true, replies: true },
+    },
+  };
+}
+
+/** Block filter — authors hidden from `viewerId`'s feeds: anyone the
+ *  viewer blocked OR who blocked the viewer. One indexed OR-select. */
+export async function blockedAuthorIdsFor(viewerId: string): Promise<string[]> {
+  const blocks = await prisma.block.findMany({
+    where: { OR: [{ blockerId: viewerId }, { blockedId: viewerId }] },
+    select: { blockerId: true, blockedId: true },
+  });
+  return blocks.map((b) =>
+    b.blockerId === viewerId ? b.blockedId : b.blockerId
+  );
+}
 
 export interface ShapedPost {
   id: string;
@@ -58,7 +131,7 @@ export interface ShapedPost {
     id: string;
     title: string;
     backgroundUrl: string | null;
-    status: string;
+    status: "SCHEDULED" | "LIVE" | "ENDED";
     recordingUrl: string | null;
     recordingEnabled: boolean;
     hosts: { id: string; username: string; displayName: string | null; avatarUrl: string | null }[];
@@ -150,7 +223,7 @@ export async function shapePosts(
     // even if room metadata is malformed.
     const results = await Promise.all(
       liveStreams.map(async (s) => {
-        const participants = await listLiveKitParticipants(s.roomName);
+        const participants = await listParticipantsCached(s.roomName);
         const hostUserIds = new Set(s.hosts.map((h: any) => h.userId));
         const listeners = participants.filter(
           (p) => !p.isCreator && p.userId && !hostUserIds.has(p.userId)

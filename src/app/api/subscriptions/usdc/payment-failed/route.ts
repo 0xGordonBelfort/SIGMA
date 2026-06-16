@@ -10,11 +10,20 @@
 // the SIGMA_INTERNAL_TOKEN env var as a Bearer token, falling back to
 // admin-user auth so the founder can manually open a grace window if
 // needed (e.g. to test the flow).
+import { timingSafeEqual } from "crypto";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { isAdminUser } from "@/lib/admin";
+
+function bearerTokenMatches(authHeader: string, token: string): boolean {
+  const provided = Buffer.from(authHeader);
+  const expected = Buffer.from(`Bearer ${token}`);
+  return (
+    provided.length === expected.length && timingSafeEqual(provided, expected)
+  );
+}
 
 const Schema = z.object({
   subscriptionId: z.string(),
@@ -30,8 +39,7 @@ export async function POST(req: Request) {
   const authHeader = req.headers.get("authorization") ?? "";
   const internalToken = process.env.SIGMA_INTERNAL_TOKEN;
   const internalAuthed =
-    !!internalToken &&
-    authHeader.toLowerCase() === `bearer ${internalToken.toLowerCase()}`;
+    !!internalToken && bearerTokenMatches(authHeader, internalToken);
 
   // 2) Admin fallback — useful for manual recovery.
   if (!internalAuthed) {

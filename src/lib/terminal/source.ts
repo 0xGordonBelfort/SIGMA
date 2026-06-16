@@ -168,6 +168,9 @@ export interface TerminalApiToken {
 /** Shape of the `board` endpoint response. Pre-bucketed by the backend is
  *  ideal; a flat `tokens` array is also accepted and bucketed client-side. */
 export interface TerminalBoardResponse {
+  /** Server-side SOL/USD oracle read (60s cached). null when the oracle is
+   *  unreachable — the mapper then uses SOL_USD_FALLBACK. */
+  solUsd?: number | null;
   columns?: Record<TerminalBucket, TerminalApiToken[]>;
   tokens?: TerminalApiToken[];
 }
@@ -176,7 +179,10 @@ export interface TerminalBoardResponse {
  * The heart of the pipeline. Produces the EXACT object the cards render,
  * including a fully-valid `launch: FakeSigmaLaunch` so a card click opens
  * the existing LaunchDetailModal with real data and no shimming. */
-export function mapApiTokenToEntry(api: TerminalApiToken): TerminalEntry {
+export function mapApiTokenToEntry(
+  api: TerminalApiToken,
+  solUsd?: number | null
+): TerminalEntry {
   const graduated = api.graduated;
   const bucket: TerminalBucket =
     api.lifecycle ??
@@ -198,7 +204,9 @@ export function mapApiTokenToEntry(api: TerminalApiToken): TerminalEntry {
     volumeUsd24h: api.volumeUsd24h,
     holders: api.holderCount,
     raisedSol: null,
-    graduationSol: api.graduationSol ?? 116,
+    // 85 mirrors GRADUATION_SOL_THRESHOLD in the on-chain program's
+    // constants.rs (the old 116 figure is stale).
+    graduationSol: api.graduationSol ?? 85,
     chartSeries: [],
     launchedAt: api.createdAt,
     socials: { twitter: terminalLinks.twitter(api.creator.handle, api.creator.twitterUrl) },
@@ -208,7 +216,7 @@ export function mapApiTokenToEntry(api: TerminalApiToken): TerminalEntry {
   const priceSol =
     api.priceSol != null
       ? api.priceSol
-      : Number((api.priceUsd / SOL_USD_FALLBACK).toFixed(6));
+      : Number((api.priceUsd / (solUsd ?? SOL_USD_FALLBACK)).toFixed(6));
 
   return {
     launch,
@@ -279,11 +287,13 @@ export async function fetchLiveTerminalColumns(
     const cols = EMPTY_COLUMNS();
     if (data.columns) {
       (Object.keys(cols) as TerminalBucket[]).forEach((b) => {
-        cols[b] = (data.columns?.[b] ?? []).map(mapApiTokenToEntry);
+        cols[b] = (data.columns?.[b] ?? []).map((t) =>
+          mapApiTokenToEntry(t, data.solUsd)
+        );
       });
     } else if (data.tokens) {
       for (const t of data.tokens) {
-        const e = mapApiTokenToEntry(t);
+        const e = mapApiTokenToEntry(t, data.solUsd);
         cols[e.bucket].push(e);
       }
     }

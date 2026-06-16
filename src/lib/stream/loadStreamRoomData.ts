@@ -215,8 +215,14 @@ export async function loadStreamRoomData(
     };
   })();
 
-  const initialViewMode: "AUDIO" | "STAGE" | undefined =
-    mode === "video" ? "STAGE" : mode === "audio" ? "AUDIO" : undefined;
+  const initialViewMode: "AUDIO" | "STAGE" | "TRADE" | undefined =
+    mode === "video"
+      ? "STAGE"
+      : mode === "audio"
+        ? "AUDIO"
+        : mode === "trade"
+          ? "TRADE"
+          : undefined;
 
   return {
     streamId: stream.id,

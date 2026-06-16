@@ -38,15 +38,17 @@ export async function POST(
     stream.hosts.some((h) => h.userId === user.id);
 
   // Privacy gate — for private spaces, only verified hosts and listeners
-  // with an APPROVED access request get a token. Everyone else gets a 403
-  // with a clear code so the client can render the "Request access" UI.
-  if ((stream as any).requestAccessRequired && !verifiedHost) {
+  // with an approved access request get a token (host approval writes
+  // status PROMOTED, see requests/[reqId]/route.ts). Everyone else gets
+  // a 403 with a clear code so the client can render the "Request
+  // access" UI.
+  if (stream.requestAccessRequired && !verifiedHost) {
     const approved = await prisma.speakRequest.findFirst({
       where: {
         streamId: stream.id,
         userId: user.id,
         kind: "SPEAK", // reused as ACCESS until a dedicated kind is added
-        status: "APPROVED",
+        status: "PROMOTED",
       },
     });
     if (!approved) {

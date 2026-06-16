@@ -9,6 +9,7 @@ import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import { Loader2, Search as SearchIcon, Users, X } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { cn } from "@/lib/utils";
 
 interface Person {
@@ -18,8 +19,9 @@ interface Person {
   avatarUrl: string | null;
 }
 
-// Shown only when an account has no follows/followers yet, so the flow is
-// always visible. Real follows/followers replace these when present.
+// Demo-mode filler when an account has no follows/followers yet, so the
+// flow is always visible. These ids 404 on POST /api/conversations, so
+// off DEMO_MODE we show an honest empty state instead.
 const MOCK_PEOPLE: Person[] = [
   { id: "mock-1", username: "sigma_og", displayName: "Sigma OG", avatarUrl: null },
   { id: "mock-2", username: "degenmike", displayName: "degenmike", avatarUrl: null },
@@ -38,6 +40,7 @@ export function NewMessageModal({ onClose }: { onClose: () => void }) {
   const [loadingList, setLoadingList] = useState(true);
   const [searching, setSearching] = useState(false);
   const [creating, setCreating] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => setMounted(true), []);
 
@@ -68,9 +71,9 @@ export function NewMessageModal({ onClose }: { onClose: () => void }) {
             avatarUrl: u.avatarUrl ?? null,
           }))
           .filter((u: Person) => (seen.has(u.id) ? false : (seen.add(u.id), true)));
-        if (!cancelled) setPeople(merged.length ? merged : MOCK_PEOPLE);
+        if (!cancelled) setPeople(merged.length ? merged : DEMO_MODE ? MOCK_PEOPLE : []);
       } catch {
-        if (!cancelled) setPeople(MOCK_PEOPLE);
+        if (!cancelled) setPeople(DEMO_MODE ? MOCK_PEOPLE : []);
       } finally {
         if (!cancelled) setLoadingList(false);
       }
@@ -103,6 +106,7 @@ export function NewMessageModal({ onClose }: { onClose: () => void }) {
   async function openDM(u: Person) {
     if (creating) return;
     setCreating(u.id);
+    setError(null);
     try {
       const res = await fetch("/api/conversations", {
         method: "POST",
@@ -117,8 +121,9 @@ export function NewMessageModal({ onClose }: { onClose: () => void }) {
         return;
       }
     } catch {
-      /* ignore */
+      /* fall through to the shared error state */
     }
+    setError(`Couldn't start a conversation with @${u.username}. Try again.`);
     setCreating(null);
   }
 
@@ -182,6 +187,12 @@ export function NewMessageModal({ onClose }: { onClose: () => void }) {
           </button>
         )}
 
+        {error && (
+          <p role="alert" className="shrink-0 px-4 pt-2 text-[12.5px] text-red-400">
+            {error}
+          </p>
+        )}
+
         {/* People list (scrollable) */}
         <div className="min-h-0 flex-1 overflow-y-auto px-2 py-1">
           {!searchMode && (
@@ -195,7 +206,7 @@ export function NewMessageModal({ onClose }: { onClose: () => void }) {
             </div>
           ) : list.length === 0 ? (
             <div className="px-3 py-8 text-center text-[13px] text-ink-500">
-              {searchMode ? `No people match “${q}”.` : "No people to show yet."}
+              {searchMode ? `No people match “${q}”.` : "Search for someone to message."}
             </div>
           ) : (
             list.map((u) => (

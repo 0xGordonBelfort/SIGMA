@@ -26,12 +26,10 @@
 // (covers WebKit + Firefox + IE) so the feed reads as a media
 // surface, not a document.
 
-import { FAKE_PUMP_MAX } from "@/lib/fake-pump-max";
+import type { PumpMaxFeedEntry } from "@/lib/pump-max";
 import { PumpMaxCard } from "./PumpMaxCard";
 
-export function MaxFeed() {
-  const launches = FAKE_PUMP_MAX;
-
+export function MaxFeed({ launches }: { launches: PumpMaxFeedEntry[] }) {
   if (!launches.length) {
     return (
       <div className="rounded-2xl border border-ink-600 bg-ink-900/40 p-10 text-center text-ink-400">

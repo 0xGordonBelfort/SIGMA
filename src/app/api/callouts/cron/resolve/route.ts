@@ -9,16 +9,19 @@
 // as the subscription crons) still works via POST. Both paths share
 // the auth check + resolve logic below.
 //
-// In dev the multiple is SIMULATED (deterministic seeded climb) since
-// the mock tokens never move — see simulateCalloutMultiple. Swap that
-// for `currentMarketCap / calledAtMarketCapUsd` once real indexed
-// prices flow.
+// The multiple is SIMULATED (deterministic seeded climb) since the
+// mock tokens never move — see simulateCalloutMultiple. That curve only
+// runs under DEMO_MODE; without it the cron no-ops (callouts stay OPEN)
+// so simulated climbs can't mint real Diamond Points. Swap it for
+// `currentMarketCap / calledAtMarketCapUsd` once real indexed prices
+// flow.
 
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { isAdminUser } from "@/lib/admin";
 import { supabaseAdmin } from "@/lib/supabase/server";
+import { DEMO_MODE } from "@/lib/demoMode";
 import {
   CALLOUT_MAX_MULTIPLE,
   CALLOUT_RESOLVE_WINDOW_MS,
@@ -43,6 +46,23 @@ async function isCronAuthorized(req: Request): Promise<boolean> {
 }
 
 async function runResolve() {
+  // Fail closed: the only price source today is the simulated demo
+  // curve. Off DEMO_MODE it must not award points, so leave every
+  // callout OPEN until a real price feed is wired in.
+  if (!DEMO_MODE) {
+    console.log(
+      "[callouts/resolve] skipped: real price feed not wired, demo mode off"
+    );
+    return NextResponse.json({
+      ok: true,
+      skipped: "REAL_PRICE_FEED_NOT_WIRED",
+      processed: 0,
+      awardedRows: 0,
+      pointsAwarded: 0,
+      resolved: 0,
+    });
+  }
+
   const now = Date.now();
   const open = await prisma.callout.findMany({
     where: { status: "OPEN" },

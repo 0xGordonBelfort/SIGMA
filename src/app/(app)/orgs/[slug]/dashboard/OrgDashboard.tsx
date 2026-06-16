@@ -293,7 +293,12 @@ export function OrgDashboard({
           {
             method: "PATCH",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ txHash }),
+            // The code determines the discounted amount the server
+            // verifies on-chain — must match what was quoted at init.
+            body: JSON.stringify({
+              txHash,
+              discountCode: appliedCode?.code ?? null,
+            }),
           }
         );
         if (!confirmRes.ok) {

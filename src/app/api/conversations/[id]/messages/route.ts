@@ -84,6 +84,24 @@ export async function POST(
   const allowed = await assertParticipant(id, user.id);
   if (!allowed) return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
 
+  // Blocks refuse sends in BOTH directions against the other participant.
+  const others = await prisma.conversationParticipant.findMany({
+    where: { conversationId: id, userId: { not: user.id } },
+    select: { userId: true },
+  });
+  if (others.length > 0) {
+    const blocked = await prisma.block.findFirst({
+      where: {
+        OR: others.flatMap((o) => [
+          { blockerId: user.id, blockedId: o.userId },
+          { blockerId: o.userId, blockedId: user.id },
+        ]),
+      },
+      select: { id: true },
+    });
+    if (blocked) return NextResponse.json({ error: "BLOCKED" }, { status: 403 });
+  }
+
   const parsed = PostSchema.parse(await req.json());
   const body = parsed.body?.trim() ?? "";
   const attachment = parsed.attachment ?? null;

@@ -745,7 +745,7 @@ function PoolMiniAvatar({ pool }: { pool: SigmaPool }) {
     <span className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-ink-800 text-[16px] ring-1 ring-inset ring-white/10">
       {pool.imageUrl ? (
         // eslint-disable-next-line @next/next/no-img-element
-        <img src={pool.imageUrl} alt="" aria-hidden className="h-full w-full object-cover" />
+        <img src={pool.imageUrl} alt="" aria-hidden loading="lazy" decoding="async" className="h-full w-full object-cover" />
       ) : (
         <span aria-hidden>{pool.emoji}</span>
       )}
