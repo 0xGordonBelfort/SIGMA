@@ -3,6 +3,9 @@
 // PURE TYPES — no runtime deps — so this is safe to import from BOTH the
 // server assembler (livePageData.ts, which is `server-only`) and from client
 // card/carousel components. The assembler is the single source that fills these.
+//
+// `UserBadge` is imported type-only (erased at compile) so this stays dep-free.
+import type { UserBadge } from "@/components/org/BadgeIcon";
 
 /** The primary token a live stream is surfacing (strongest StreamToken role:
  *  TRADE > OVERLAY > PINNED), joined to its launchpad TokenLaunch metadata. */
@@ -33,6 +36,9 @@ export interface LiveStreamCardVM {
     username: string;
     displayName: string | null;
     avatarUrl: string | null;
+    /** Verification/org badges shown next to the @handle (founder gold check /
+     *  paid-org badge). From getBadgesForUsers; omitted when the host has none. */
+    badges?: UserBadge[];
   };
   /** Live audience count (LiveKit participants minus hosts). 0 if unknown
    *  (bridge rooms, LiveKit miss). NOTE: runtime-only — not persisted. */
@@ -72,6 +78,7 @@ export interface ReplayCardVM {
     username: string;
     displayName: string | null;
     avatarUrl: string | null;
+    badges?: UserBadge[];
   };
   /** Direct recording URL when available; else null (still processing). */
   recordingUrl: string | null;
@@ -100,6 +107,7 @@ export interface ClipCardVM {
     username: string;
     displayName: string | null;
     avatarUrl: string | null;
+    badges?: UserBadge[];
   };
 }
 

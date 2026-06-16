@@ -15,7 +15,9 @@ import { DEMO_MODE } from "@/lib/demoMode";
 import { FAKE_LIVE_SPACES } from "@/lib/fake-live-spaces";
 import { FAKE_ENDED_SPACES } from "@/lib/fake-ended-spaces";
 import { MOCK_CLIPS, tunedInFor } from "@/lib/mock-content";
+import { getBadgesForUsers } from "@/lib/badges";
 import type { StreamTokenRole } from "@prisma/client";
+import type { UserBadge } from "@/components/org/BadgeIcon";
 import type {
   ClipCardVM,
   LivePageData,
@@ -40,6 +42,23 @@ function demoSeed(seed: string, min: number, max: number): number {
 // back to the cover). Prod needs real HLS/LiveKit infra.
 const DEMO_SAMPLE_VIDEO =
   "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4";
+
+/** DEMO-only: deterministically give some demo hosts a verification badge so the
+ *  preview shows the founder gold check + org-tile variety. Prod badges come from
+ *  getBadgesForUsers (real founder/org data), never this. */
+function demoBadges(seed: string): UserBadge[] {
+  if (!DEMO_MODE) return [];
+  const r = demoSeed(`badge:${seed}`, 0, 99);
+  if (r < 34)
+    return [
+      { kind: "FOUNDER", orgSlug: "_verified", orgName: "Verified", badgeUrl: null, goldCheck: true },
+    ];
+  if (r < 56)
+    return [
+      { kind: "ORG", orgSlug: "sigma-labs", orgName: "Sigma Labs", badgeUrl: null },
+    ];
+  return [];
+}
 
 /** Strongest surfacing role wins when a stream surfaces several tokens
  *  (mirrors the StreamToken doc: trade > overlay > pinned). */
@@ -205,7 +224,8 @@ function toLiveCard(
   s: LiveRow,
   listeners: Map<string, ListenerInfo>,
   mintByStream: Map<string, string>,
-  tokenByMint: Map<string, LiveStreamToken>
+  tokenByMint: Map<string, LiveStreamToken>,
+  badgeMap: Map<string, UserBadge[]>
 ): LiveStreamCardVM {
   const host = s.hosts[0]?.user ?? s.creator;
   const mint = mintByStream.get(s.id);
@@ -221,6 +241,7 @@ function toLiveCard(
       username: host.username,
       displayName: host.displayName ?? null,
       avatarUrl: host.avatarUrl ?? null,
+      badges: badgeMap.get(host.id),
     },
     viewerCount: info?.count ?? 0,
     audienceSample: info?.sample ?? [],
@@ -263,6 +284,7 @@ function demoTokenLives(): LiveStreamCardVM[] {
         username: p.host,
         displayName: cap,
         avatarUrl: `https://picsum.photos/seed/${p.host}-pfp/200/200`,
+        badges: demoBadges(p.host),
       },
       viewerCount: p.viewers,
       audienceSample: [],
@@ -307,6 +329,7 @@ function demoLiveCards(): LiveStreamCardVM[] {
       username: f.creator.username,
       displayName: f.creator.displayName ?? null,
       avatarUrl: f.creator.avatarUrl ?? null,
+      badges: demoBadges(f.creator.username),
     },
     viewerCount: f.listenerCount ?? 0,
     audienceSample: f.audienceSample ?? [],
@@ -332,6 +355,10 @@ function demoReplayCards(): ReplayCardVM[] {
       username: "0xfounder",
       displayName: "Founder",
       avatarUrl: "https://picsum.photos/seed/founder-avatar/200/200",
+      // The demo replays are all the "Founder" host → gold check.
+      badges: [
+        { kind: "FOUNDER", orgSlug: "_verified", orgName: "Verified", badgeUrl: null, goldCheck: true },
+      ],
     },
     recordingUrl: s.recordingUrl ?? null,
     tunedInTotal: tunedInFor(s.id),
@@ -364,10 +391,22 @@ export async function getLivePageData(): Promise<LivePageData> {
     resolveTokens(liveRows),
   ]);
 
+  // Verification/org badges for every real host (live + recordings) in one batch.
+  // Demo cards seed their own badges (demoBadges); demo host ids aren't in the DB.
+  const realHostIds = Array.from(
+    new Set([
+      ...liveRows.map((s) => (s.hosts[0]?.user ?? s.creator).id),
+      ...recordingRows.map((s) => (s.hosts[0]?.user ?? s.creator).id),
+    ])
+  );
+  const badgeMap = realHostIds.length
+    ? await getBadgesForUsers(realHostIds)
+    : new Map<string, UserBadge[]>();
+
   const rawLiveCards: LiveStreamCardVM[] = [
     ...demoLiveCards(),
     ...liveRows.map((s) =>
-      toLiveCard(s, listeners, tokens.mintByStream, tokens.tokenByMint)
+      toLiveCard(s, listeners, tokens.mintByStream, tokens.tokenByMint, badgeMap)
     ),
   ];
 
@@ -395,6 +434,7 @@ export async function getLivePageData(): Promise<LivePageData> {
           username: host.username,
           displayName: host.displayName ?? null,
           avatarUrl: host.avatarUrl ?? null,
+          badges: badgeMap.get(host.id),
         },
         recordingUrl: s.recordingUrl ?? null,
         // No peak-listener field in the schema yet — deterministic in demo, null in prod.
@@ -441,6 +481,7 @@ export async function getLivePageData(): Promise<LivePageData> {
           username: c.authorUsername,
           displayName: c.authorDisplayName,
           avatarUrl: c.authorAvatarUrl,
+          badges: demoBadges(c.authorUsername),
         },
       }))
     : [];
