@@ -26,6 +26,8 @@ import { LivePill } from "./LivePill";
 import { CardTokenChart } from "./CardTokenChart";
 import { LiveCardReactions } from "./LiveCardReactions";
 import { HoverPlayVideo } from "./HoverPlayVideo";
+import { LiveCardMenu } from "./LiveCardMenu";
+import { BadgeRow } from "@/components/org/BadgeIcon";
 import { useMiniLive } from "@/components/nav/MiniLiveContext";
 import { isKnownDemoSpaceId } from "@/components/nav/DesktopLiveRoomModal";
 import { cssUrl, formatCompactUsd, formatCount } from "@/lib/streams/format";
@@ -123,7 +125,7 @@ export function LiveCard({
           </div>
         </div>
 
-        {/* ── Footer: graphic + title + @handle ── */}
+        {/* ── Footer: graphic + title + @handle (+ badges) + ⋯ menu ── */}
         <div className="mt-2.5 flex items-center gap-2.5 px-0.5 min-w-0">
           <Avatar
             src={avatarSrc}
@@ -135,10 +137,20 @@ export function LiveCard({
             <div className="truncate text-[13.5px] font-bold leading-tight text-white">
               {stream.title}
             </div>
-            <div className="mt-0.5 truncate text-[12px] font-medium leading-tight text-ink-200">
-              @{stream.host.username}
-              {token && <span className="text-ink-400"> · ${token.ticker}</span>}
+            <div className="mt-0.5 flex min-w-0 items-center text-[12px] font-medium leading-tight text-ink-200">
+              <span className="truncate">@{stream.host.username}</span>
+              {stream.host.badges?.length ? (
+                <BadgeRow badges={stream.host.badges} size={13} max={2} />
+              ) : null}
+              {token && (
+                <span className="ml-1 shrink-0 text-ink-400">· ${token.ticker}</span>
+              )}
             </div>
+          </div>
+          {/* ⋯ menu — relative z-20 keeps the trigger above the stretched card
+              link so it's independently clickable. */}
+          <div className="relative z-20 shrink-0">
+            <LiveCardMenu stream={stream} />
           </div>
         </div>
 
