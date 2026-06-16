@@ -19,8 +19,9 @@ export function ReplayCard({
   showReactions?: boolean;
 }) {
   const hasFile = !!replay.recordingUrl;
+  // Hover = lift ONLY — no shadow/bg so the footer stays transparent (see LiveCard).
   return (
-    <div className="group min-w-0 transition-all duration-200 ease-out hover:-translate-y-1.5 hover:shadow-[0_22px_44px_-18px_rgba(0,0,0,0.72)]">
+    <div className="group min-w-0 transition-transform duration-200 ease-out hover:-translate-y-1.5">
       <Link
         href={replay.recordingUrl ?? `/streams/${replay.id}`}
         target={hasFile ? "_blank" : undefined}

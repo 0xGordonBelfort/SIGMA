@@ -1,13 +1,9 @@
-// LivePill — the streams page's LIVE indicator. It's the shared glowing-green
-// LiveBadge (hollow border, glowing text + blinking dot) squared off (rounded-md)
-// per design, so the hero, the cards, and the thumbnail strip all read as the
-// SAME pill. Single source of truth for that "squared LiveBadge" treatment —
-// restyle here and every LIVE pill on the page follows.
+// LivePill — the streams page's LIVE indicator. A flat dark translucent pill that
+// matches the sibling corner chips (viewers / market cap): bg-black/65 +
+// backdrop-blur, NO border, NO glow/outline — just a pulsing green dot + "LIVE".
+// Single source of truth so the hero, cards, and thumbnail strip all match.
 //
-// Reuses the exact shared LiveBadge (no re-implementation); the only override is
-// the corner radius. `size` passes straight through ("sm" for cards/strip, "md"
-// for the hero header).
-import { LiveBadge } from "@/components/ui/LiveBadge";
+// `size` controls the card/strip ("sm") vs hero header ("md") scale.
 import { cn } from "@/lib/utils";
 
 export function LivePill({
@@ -17,10 +13,21 @@ export function LivePill({
   size?: "sm" | "md";
   className?: string;
 }) {
-  // bg-black/25 keeps the LIVE text legible over bright thumbnails (the outlined
-  // pill is otherwise transparent). Over the hero's dark scrim it's ~invisible,
-  // so every pill on the page stays identical.
   return (
-    <LiveBadge size={size} className={cn("rounded-md bg-black/25", className)} />
+    <span
+      className={cn(
+        "inline-flex items-center rounded-md bg-black/65 font-bold uppercase tracking-wider text-white backdrop-blur-md",
+        size === "sm" ? "gap-1.5 px-2 py-0.5 text-[10px]" : "gap-2 px-2.5 py-1 text-xs",
+        className
+      )}
+    >
+      <span
+        className={cn(
+          "rounded-full bg-green-400 motion-safe:animate-pulse",
+          size === "sm" ? "h-1.5 w-1.5" : "h-2 w-2"
+        )}
+      />
+      Live
+    </span>
   );
 }

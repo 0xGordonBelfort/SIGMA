@@ -88,8 +88,12 @@ export interface ReplayCardVM {
 export interface ClipCardVM {
   id: string;
   title: string;
-  /** Portrait poster image; null → gradient fallback. */
+  /** Poster image; null → gradient fallback. */
   thumbnailUrl: string | null;
+  /** Clip playback URL — when set, the card plays it on hover (muted, with a
+   *  sound toggle). No Clip source exists in prod yet, so the assembler only
+   *  fills this in DEMO mode; otherwise the card just shows the poster. */
+  videoUrl?: string;
   /** Play / view count. */
   views: number;
   author: {

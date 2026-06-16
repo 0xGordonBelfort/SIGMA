@@ -47,8 +47,9 @@ export function LiveHero({ items = [] }: { items?: LiveStreamCardVM[] }) {
         {active.backgroundUrl ? (
           <div
             aria-hidden
-            // Light blur (still clearly the same image) + slight zoom to hide edges.
-            className="absolute inset-0 scale-105 bg-cover bg-center blur-md"
+            // Light blur (Pump.fun-style — clearly the same image) + slight zoom to
+            // hide edges.
+            className="absolute inset-0 scale-105 bg-cover bg-center blur-sm"
             style={{ backgroundImage: cssUrl(active.backgroundUrl) }}
           />
         ) : (
@@ -57,20 +58,21 @@ export function LiveHero({ items = [] }: { items?: LiveStreamCardVM[] }) {
             className="absolute inset-0 bg-gradient-to-br from-ink-700 to-ink-950"
           />
         )}
-        {/* Single clean scrim — darker on the left where the text sits, fading to
-            clear on the right so the backdrop stays recognizable (not washed out). */}
+        {/* Single light scrim — just enough left-darkening for the white title (which
+            also carries its own drop-shadow), fading to clear so the backdrop stays
+            bright + recognizable and the dark corner pills read against it. */}
         <div
           aria-hidden
-          className="absolute inset-0 bg-gradient-to-r from-black/85 via-black/45 to-transparent"
+          className="absolute inset-0 bg-gradient-to-r from-black/70 via-black/25 to-transparent"
         />
 
         {/* ── Content ── */}
         <div className="relative z-10 grid h-[300px] grid-cols-1 items-center gap-8 px-8 py-6 sm:h-[360px] lg:h-[440px] lg:grid-cols-[minmax(0,0.82fr)_minmax(0,1.18fr)] lg:gap-12 lg:px-16">
-          {/* LEFT — identity + stats */}
-          <div className="flex min-w-0 flex-col gap-5">
+          {/* LEFT — identity + stats (compact vertical rhythm, Pump.fun-style) */}
+          <div className="flex min-w-0 flex-col gap-3">
             <div className="flex items-center gap-2.5">
               <LivePill size="md" />
-              <span className="text-sm font-semibold text-white/90">
+              <span className="inline-flex items-center rounded-md bg-black/65 px-2.5 py-1 text-xs font-bold tabular-nums text-white backdrop-blur-md">
                 {formatCount(active.viewerCount)} viewers
               </span>
               {isTokenLive && (
@@ -88,20 +90,20 @@ export function LiveHero({ items = [] }: { items?: LiveStreamCardVM[] }) {
               {active.title}
             </h1>
 
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2.5">
               <Avatar
                 src={host.avatarUrl}
                 alt={host.username}
-                size={50}
+                size={44}
                 className="shrink-0 ring-2 ring-white/15"
               />
-              <div className="flex min-w-0 flex-col gap-1">
+              <div className="flex min-w-0 flex-col gap-0.5">
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                   <span className="truncate text-base font-bold text-white lg:text-lg">
                     {hostName}
                   </span>
                   {showMcap && (
-                    <span className="rounded-md bg-green-500/15 px-2 py-0.5 text-xs font-extrabold tabular-nums text-green-300 ring-1 ring-green-400/30">
+                    <span className="inline-flex items-center rounded-md bg-black/65 px-2 py-0.5 text-xs font-extrabold tabular-nums text-white backdrop-blur-md">
                       {formatCompactUsd(token!.marketCapUsd!)}
                     </span>
                   )}

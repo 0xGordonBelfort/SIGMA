@@ -15,7 +15,15 @@ import { DEMO_MODE } from "@/lib/demoMode";
 import { seededSeries } from "@/lib/streams/seededSeries";
 import { Sparkline } from "./Sparkline";
 
-export function CardTokenChart({ mint }: { mint: string }) {
+export function CardTokenChart({
+  mint,
+  expandOnHover = true,
+}: {
+  mint: string;
+  /** Expand to a full-card overlay on hover. Off for cards that play a video on
+   *  hover (the video takes over) — only the small rest sparkline is shown. */
+  expandOnHover?: boolean;
+}) {
   // Synthetic DEMO mints ("Demo…") aren't valid base58 — skip the fetch (it would
   // 400) and let the DEMO seeded fallback draw the line.
   const fetchMint = mint.startsWith("Demo") ? null : mint;
@@ -40,10 +48,13 @@ export function CardTokenChart({ mint }: { mint: string }) {
       <div className="pointer-events-none absolute bottom-2 right-2 z-[1] h-8 w-24 transition-opacity duration-200 group-hover:opacity-0">
         <Sparkline points={points} className="h-full w-full" strokeWidth={2} />
       </div>
-      {/* Hover: the chart expands to cover the whole card (still clean — no scrim). */}
-      <div className="pointer-events-none absolute inset-0 z-[5] opacity-0 transition-opacity duration-200 group-hover:opacity-100">
-        <Sparkline points={points} className="absolute inset-0 h-full w-full p-4" strokeWidth={2} />
-      </div>
+      {/* Hover: the chart expands to cover the whole card (still clean — no scrim).
+          Skipped when a video plays on hover so the video isn't overlaid. */}
+      {expandOnHover && (
+        <div className="pointer-events-none absolute inset-0 z-[5] opacity-0 transition-opacity duration-200 group-hover:opacity-100">
+          <Sparkline points={points} className="absolute inset-0 h-full w-full p-4" strokeWidth={2} />
+        </div>
+      )}
     </>
   );
 }
