@@ -1,90 +1,169 @@
-// Canonical platform trading-fee structure — the single source of truth
-// for the TypeScript side (UI copy, cue cards, disclosures, Quick Trade /
-// DEX fee computation). A token pays a DIFFERENT fee depending on where it
-// is in its lifecycle, and the split is computed automatically from the
-// token's current status (see `resolveFeeStage` + `computeTradeFees`):
-//
-//   ┌─ BONDING CURVE (lifecycle: "new" / "mid") ───────────────────────┐
-//   │  Total trading fee  1.30%   (130 bps)                            │
-//   │    ├─ Creator        0.45%  ( 45 bps)  → token creator           │
-//   │    ├─ Referrer       0.15%  ( 15 bps)  → carved from Sigma share │
-//   │    └─ Sigma (net)    0.70%  ( 70 bps)  → platform                │
-//   └──────────────────────────────────────────────────────────────────┘
-//   ┌─ GRADUATED (lifecycle: "graduated", trading on the DEX) ──────────┐
-//   │  Total trading fee  1.00%   (100 bps)                            │
-//   │    ├─ Sigma          0.50%  ( 50 bps)  → platform                │
-//   │    ├─ Cashback       0.35%  ( 35 bps)  → back to the trader      │
-//   │    └─ Referrer       0.15%  ( 15 bps)  → carved from Sigma share │
-//   └──────────────────────────────────────────────────────────────────┘
-//
-// As of the 2026 pricing change we run a PURE trading-fee model: there is
-// no separate launchpad subscription. A built-in affiliate/referral
-// program pays referrers 0.15% on every trade in BOTH stages, funded out
-// of Sigma's share (so it never increases the headline total). When a
-// trade has no referrer, that 0.15% simply stays with Sigma.
-//
-// Cashback differs by stage:
-//   • Bonding curve — OPT-IN per coin. When a coin's `cashback` toggle is
-//     on, the creator's 0.45% is redirected to traders instead of paying
-//     the creator. Sigma's + the referrer's shares are unaffected.
-//   • Graduated/DEX — ALWAYS ON. 0.35% of every trade is returned to the
-//     trader as cashback by design; there is no separate creator fee on
-//     the DEX. The per-coin toggle is irrelevant once graduated.
-//
-// When a token graduates, the fee AUTOMATICALLY switches from the 1.30%
-// bonding split to the 1.00% DEX split — callers just pass the token's
-// current status and get the right breakdown back.
-//
-// NOTE: referral attribution + payout wiring (tracking which trades belong
-// to which referrer and disbursing the 0.15%) is a FUTURE task. These
-// helpers compute the split today so the UI/disclosures are correct and so
-// Quick Trade applies the right numbers; nothing routes funds to referrers
-// yet. Likewise the Quick Trade "buy" is a presentational placeholder — it
-// never moves funds — so these fees are computed + displayed, not charged.
-//
-// ⚠️ ON-CHAIN ENFORCEMENT: the deployed `sigma` Anchor program charges and
-// splits the fee on every trade using its own Rust constants (see
-// PLATFORM_TREASURY in src/lib/solana/programs.ts). Editing the numbers
-// here updates what we *display and compute in TS only*. It does NOT change
-// what a trade actually charges until the program's Rust constants are
-// updated to match and the program is redeployed. Keep the two in lockstep.
+// ╔═══════════════════════════════════════════════════════════════════════╗
+// ║  SIGMA MASTER REVENUE MODEL — SINGLE SOURCE OF TRUTH                    ║
+// ╠═══════════════════════════════════════════════════════════════════════╣
+// ║  This file is the ONE canonical definition of every trading fee Sigma   ║
+// ║  charges and how it is split between recipients. Frontend calculations  ║
+// ║  & displays, backend distribution logic, transaction builders, fee-     ║
+// ║  breakdown UI, and analytics MUST import from here — never hard-code a   ║
+// ║  percentage or basis-points value anywhere else.                        ║
+// ║                                                                          ║
+// ║  A token pays a DIFFERENT fee depending on where it is in its lifecycle ║
+// ║  (and, once graduated, on its market cap). The correct tier + split is  ║
+// ║  resolved automatically from the token's status — see `resolveFeeTier`  ║
+// ║  / `computeTradeFees` / `getTokenTradeFees`.                            ║
+// ╠═══════════════════════════════════════════════════════════════════════╣
+// ║  Official fee structure (the numbers below are the source of truth):    ║
+// ║                                                                          ║
+// ║  1) BONDING CURVE / PRESALE          Total 1.30%  (130 bps)            ║
+// ║       ├─ Creator     0.45%  ( 45 bps)                                   ║
+// ║       ├─ Referral    0.15%  ( 15 bps)                                   ║
+// ║       └─ House/Sigma  0.70%  ( 70 bps)                                  ║
+// ║                                                                          ║
+// ║  2) DEX (POST-GRADUATION)                                               ║
+// ║     a) $69K – $15M market cap        Total 1.25%  (125 bps)            ║
+// ║       ├─ Creator     0.35%  ( 35 bps)                                   ║
+// ║       ├─ Referral    0.15%  ( 15 bps)                                   ║
+// ║       ├─ House/Sigma  0.50%  ( 50 bps)                                  ║
+// ║       └─ Liquidity   0.25%  ( 25 bps)                                   ║
+// ║     b) $15M+ market cap              Total 0.30%  ( 30 bps)            ║
+// ║       ├─ Creator     0.05%  (  5 bps)                                   ║
+// ║       ├─ Referral    0.00%  (  0 bps)                                   ║
+// ║       ├─ House/Sigma  0.05%  (  5 bps)                                  ║
+// ║       └─ Liquidity   0.20%  ( 20 bps)                                   ║
+// ╠═══════════════════════════════════════════════════════════════════════╣
+// ║  Referral: the referral share is part of the headline total. When a    ║
+// ║  trade has no attributed referrer, that share stays with the House     ║
+// ║  (it never increases the total). Referral attribution + payout wiring   ║
+// ║  is a future task; these helpers compute the canonical split today so   ║
+// ║  the UI/disclosures/analytics are correct.                             ║
+// ║                                                                          ║
+// ║  Cashback (bonding curve only, OPT-IN per coin): when a coin's          ║
+// ║  `cashback` toggle is on, the creator's 0.45% is redirected to traders  ║
+// ║  instead of paying the creator. House + Referral shares are unaffected. ║
+// ║                                                                          ║
+// ║  ⚠️ ON-CHAIN ENFORCEMENT: the deployed Anchor programs charge/split the ║
+// ║  fee using their own Rust constants. The Rust constants in              ║
+// ║  programs/sigma-launchpad/src/constants.rs and                         ║
+// ║  programs/sigma-dex/src/constants.rs MIRROR this file and must be kept  ║
+// ║  in lockstep — editing the numbers here only changes what TS computes   ║
+// ║  & displays until the programs are updated and redeployed.             ║
+// ╚═══════════════════════════════════════════════════════════════════════╝
 
-/* ── BONDING-CURVE fee (new + mid curve) ─────────────────────────────── */
+/* ── Basis-point helpers ─────────────────────────────────────────────── */
 
-/** Total bonding-curve trading fee charged on every buy/sell, in bps. */
-export const TRADE_FEE_BPS = 130; // 1.30%
-/** Creator's share of the bonding-curve fee, in bps. Redirected to traders
- *  as cashback when the coin's Cashback toggle is on. */
-export const CREATOR_FEE_BPS = 45; // 0.45%
-/** Platform's GROSS share of the bonding-curve fee, in bps. The
- *  affiliate/referrer payout (AFFILIATE_FEE_BPS) is carved out of this
- *  share, not added on top of the 1.30% total. */
-export const PLATFORM_FEE_BPS = 85; // 0.85%
-/** Affiliate/referrer share, in bps. Paid out of the platform's share, so
- *  it does NOT increase the total fee. Payout wiring is a future task. */
-export const AFFILIATE_FEE_BPS = 15; // 0.15%
-/** Platform's NET take on the bonding curve after the affiliate carve-out
- *  (PLATFORM_FEE_BPS − AFFILIATE_FEE_BPS). What Sigma keeps on a referred
- *  trade; on an unreferred trade Sigma keeps the full PLATFORM_FEE_BPS. */
-export const PLATFORM_NET_FEE_BPS = PLATFORM_FEE_BPS - AFFILIATE_FEE_BPS; // 70 bps · 0.70%
+/** Basis-points denominator. 1% = 100 bps; 100% = 10,000 bps. */
+export const BPS_DENOMINATOR = 10_000;
 
-/* ── GRADUATED / DEX fee (post-graduation) ───────────────────────────── */
+/* ── Market-cap thresholds (USD) ─────────────────────────────────────── */
 
-/** Total DEX trading fee once a token has graduated, in bps. */
-export const DEX_TRADE_FEE_BPS = 100; // 1.00%
-/** Sigma's GROSS share of the DEX fee, in bps. The referrer carve-out
- *  comes out of this (so referred trades net Sigma 0.50%, unreferred
- *  0.65%). */
-export const DEX_PLATFORM_FEE_BPS = 65; // 0.65% gross
-/** Cashback returned to the trader on every DEX trade, in bps. Always on
- *  for graduated tokens — there is no creator fee on the DEX. */
-export const DEX_CASHBACK_FEE_BPS = 35; // 0.35%
-/** Affiliate/referrer share on the DEX, in bps. Carved out of Sigma's
- *  share, same as on the bonding curve. */
-export const DEX_AFFILIATE_FEE_BPS = 15; // 0.15%
-/** Sigma's NET take on the DEX after the affiliate carve-out. */
-export const DEX_PLATFORM_NET_FEE_BPS =
-  DEX_PLATFORM_FEE_BPS - DEX_AFFILIATE_FEE_BPS; // 50 bps · 0.50%
+/** Approx market cap at which a bonding-curve token graduates to the DEX. */
+export const GRADUATION_MARKET_CAP_USD = 69_000;
+/** Market cap at/above which a graduated token moves from the standard DEX
+ *  tier to the large-cap DEX tier. */
+export const DEX_LARGE_TIER_MARKET_CAP_USD = 15_000_000;
+
+/* ── Recipients & tiers ──────────────────────────────────────────────── */
+
+/** The four fee recipients in the master revenue model. Every tier's split
+ *  is expressed in these terms; the values sum to the tier's total. */
+export interface FeeSplitBps {
+  /** Token creator. */
+  creator: number;
+  /** Referrer/affiliate. Folds into `house` on an unreferred trade. */
+  referral: number;
+  /** House — the Sigma platform. */
+  house: number;
+  /** Liquidity providers (DEX only; 0 on the bonding curve). */
+  lp: number;
+}
+
+/** Where a token sits, which determines its fee schedule. */
+export type FeeStage = "bonding" | "dex";
+
+/** Stable identifier for each fee tier. */
+export type FeeTierId = "bonding" | "dex_standard" | "dex_large";
+
+/** A complete fee tier: its total and the per-recipient split (both in bps).
+ *  `split` always sums to `totalBps`. */
+export interface FeeTier {
+  id: FeeTierId;
+  stage: FeeStage;
+  /** Human label for UI/analytics, e.g. "Bonding curve", "DEX · $69K–$15M". */
+  label: string;
+  /** Total fee charged to the trader, in bps. */
+  totalBps: number;
+  /** Per-recipient split, in bps — sums to `totalBps`. */
+  split: FeeSplitBps;
+  /** Inclusive lower market-cap bound (USD) for DEX tiers; undefined for
+   *  the bonding curve. */
+  minMarketCapUsd?: number;
+  /** Exclusive upper market-cap bound (USD) for DEX tiers; undefined means
+   *  unbounded. */
+  maxMarketCapUsd?: number;
+}
+
+/** THE source-of-truth tier table. Everything else is derived from this. */
+export const FEE_TIERS: Record<FeeTierId, FeeTier> = {
+  bonding: {
+    id: "bonding",
+    stage: "bonding",
+    label: "Bonding curve",
+    totalBps: 130, // 1.30%
+    split: { creator: 45, referral: 15, house: 70, lp: 0 },
+  },
+  dex_standard: {
+    id: "dex_standard",
+    stage: "dex",
+    label: "DEX · $69K–$15M",
+    totalBps: 125, // 1.25%
+    split: { creator: 35, referral: 15, house: 50, lp: 25 },
+    minMarketCapUsd: GRADUATION_MARKET_CAP_USD,
+    maxMarketCapUsd: DEX_LARGE_TIER_MARKET_CAP_USD,
+  },
+  dex_large: {
+    id: "dex_large",
+    stage: "dex",
+    label: "DEX · $15M+",
+    totalBps: 30, // 0.30%
+    split: { creator: 5, referral: 0, house: 5, lp: 20 },
+    minMarketCapUsd: DEX_LARGE_TIER_MARKET_CAP_USD,
+  },
+} as const;
+
+/* ── Flat constant exports (derived from FEE_TIERS) ──────────────────── */
+/*  Kept so existing imports keep working and so callers that only need a
+ *  single number don't have to reach into the tier table. */
+
+/** BONDING CURVE / PRESALE */
+export const TRADE_FEE_BPS = FEE_TIERS.bonding.totalBps; // 130 · 1.30%
+export const CREATOR_FEE_BPS = FEE_TIERS.bonding.split.creator; // 45 · 0.45%
+export const REFERRAL_FEE_BPS = FEE_TIERS.bonding.split.referral; // 15 · 0.15%
+export const HOUSE_FEE_BPS = FEE_TIERS.bonding.split.house; // 70 · 0.70%
+/** @deprecated use REFERRAL_FEE_BPS — kept for back-compat. */
+export const AFFILIATE_FEE_BPS = REFERRAL_FEE_BPS; // 15
+/** House's GROSS share before the referral carve-out (house + referral). */
+export const PLATFORM_FEE_BPS = HOUSE_FEE_BPS + REFERRAL_FEE_BPS; // 85 · 0.85%
+/** House's NET take after the referral carve-out. Same as HOUSE_FEE_BPS. */
+export const PLATFORM_NET_FEE_BPS = HOUSE_FEE_BPS; // 70 · 0.70%
+
+/** DEX · $69K–$15M (standard tier) */
+export const DEX_TRADE_FEE_BPS = FEE_TIERS.dex_standard.totalBps; // 125 · 1.25%
+export const DEX_CREATOR_FEE_BPS = FEE_TIERS.dex_standard.split.creator; // 35 · 0.35%
+export const DEX_REFERRAL_FEE_BPS = FEE_TIERS.dex_standard.split.referral; // 15 · 0.15%
+export const DEX_HOUSE_FEE_BPS = FEE_TIERS.dex_standard.split.house; // 50 · 0.50%
+export const DEX_LP_FEE_BPS = FEE_TIERS.dex_standard.split.lp; // 25 · 0.25%
+/** @deprecated DEX no longer pays trader cashback in the master model. */
+export const DEX_CASHBACK_FEE_BPS = 0;
+/** @deprecated use DEX_REFERRAL_FEE_BPS. */
+export const DEX_AFFILIATE_FEE_BPS = DEX_REFERRAL_FEE_BPS; // 15
+export const DEX_PLATFORM_NET_FEE_BPS = DEX_HOUSE_FEE_BPS; // 50 · 0.50%
+
+/** DEX · $15M+ (large-cap tier) */
+export const DEX_LARGE_TRADE_FEE_BPS = FEE_TIERS.dex_large.totalBps; // 30 · 0.30%
+export const DEX_LARGE_CREATOR_FEE_BPS = FEE_TIERS.dex_large.split.creator; // 5
+export const DEX_LARGE_REFERRAL_FEE_BPS = FEE_TIERS.dex_large.split.referral; // 0
+export const DEX_LARGE_HOUSE_FEE_BPS = FEE_TIERS.dex_large.split.house; // 5
+export const DEX_LARGE_LP_FEE_BPS = FEE_TIERS.dex_large.split.lp; // 20
 
 /* ── Formatting ──────────────────────────────────────────────────────── */
 
@@ -94,20 +173,23 @@ export function feeLabel(bps: number): string {
   return `${(bps / 100).toFixed(2)}%`;
 }
 
-/** Ready-made labels for UI copy (bonding-curve defaults — kept for the
- *  existing launch-create + right-rail disclosures). */
+/** Bonding-curve labels (kept for launch-create + right-rail disclosures). */
 export const TRADE_FEE_LABEL = feeLabel(TRADE_FEE_BPS); // "1.30%"
 export const CREATOR_FEE_LABEL = feeLabel(CREATOR_FEE_BPS); // "0.45%"
+export const REFERRAL_FEE_LABEL = feeLabel(REFERRAL_FEE_BPS); // "0.15%"
+export const HOUSE_FEE_LABEL = feeLabel(HOUSE_FEE_BPS); // "0.70%"
 export const PLATFORM_FEE_LABEL = feeLabel(PLATFORM_FEE_BPS); // "0.85%"
 export const AFFILIATE_FEE_LABEL = feeLabel(AFFILIATE_FEE_BPS); // "0.15%"
 export const PLATFORM_NET_FEE_LABEL = feeLabel(PLATFORM_NET_FEE_BPS); // "0.70%"
 
-export const DEX_TRADE_FEE_LABEL = feeLabel(DEX_TRADE_FEE_BPS); // "1.00%"
-export const DEX_PLATFORM_NET_FEE_LABEL = feeLabel(DEX_PLATFORM_NET_FEE_BPS); // "0.50%"
-export const DEX_CASHBACK_FEE_LABEL = feeLabel(DEX_CASHBACK_FEE_BPS); // "0.35%"
-export const DEX_AFFILIATE_FEE_LABEL = feeLabel(DEX_AFFILIATE_FEE_BPS); // "0.15%"
+/** DEX labels. `DEX_TRADE_FEE_LABEL` is the standard (first) DEX tier. */
+export const DEX_TRADE_FEE_LABEL = feeLabel(DEX_TRADE_FEE_BPS); // "1.25%"
+export const DEX_PLATFORM_NET_FEE_LABEL = feeLabel(DEX_HOUSE_FEE_BPS); // "0.50%"
+export const DEX_LP_FEE_LABEL = feeLabel(DEX_LP_FEE_BPS); // "0.25%"
+export const DEX_AFFILIATE_FEE_LABEL = feeLabel(DEX_REFERRAL_FEE_BPS); // "0.15%"
+export const DEX_LARGE_TRADE_FEE_LABEL = feeLabel(DEX_LARGE_TRADE_FEE_BPS); // "0.30%"
 
-/* ── Legacy per-toggle helpers (bonding curve) ───────────────────────── */
+/* ── Legacy per-toggle helpers (bonding curve cashback) ──────────────── */
 
 /** The creator's effective bonding-curve fee given the Cashback toggle: 0
  *  bps when cashback is on (their share goes to traders), else
@@ -122,129 +204,182 @@ export function traderCashbackBps(cashback: boolean): number {
   return cashback ? CREATOR_FEE_BPS : 0;
 }
 
-/* ── Lifecycle-aware fee engine ──────────────────────────────────────── */
+/* ── Lifecycle / tier resolution ─────────────────────────────────────── */
 
-/** Where a token sits in its lifecycle, which determines the fee schedule.
- *  "new" + "mid" curve tokens both pay the BONDING schedule; only a
- *  graduated token pays the DEX schedule. */
-export type FeeStage = "bonding" | "graduated";
-
-/** The minimal token shape needed to decide the fee stage. Accepts either
- *  an explicit `graduated` flag (the canonical signal from the indexer /
- *  on-chain state) or a lifecycle `bucket` string ("new" | "mid" |
- *  "graduated") as used by the Sigma Terminal board. Either is enough; if
- *  both are present, an explicit `graduated === true` wins. */
+/** The minimal token shape needed to decide the fee tier. Accepts either an
+ *  explicit `graduated` flag (canonical signal from the indexer / on-chain
+ *  state) or a lifecycle `bucket` ("new" | "mid" | "graduated") as used by
+ *  the Sigma Terminal board. `marketCapUsd` selects the DEX tier once
+ *  graduated. If both `graduated` and `bucket` are present, an explicit
+ *  `graduated === true` wins. */
 export interface FeeStageInput {
   graduated?: boolean | null;
   bucket?: string | null;
+  marketCapUsd?: number | null;
 }
 
-/** Resolve the fee stage from a token's current status. This is the single
- *  detection point: as soon as a token's `graduated` flag flips true (or
- *  its board bucket becomes "graduated"), every fee computation switches
- *  from the 1.30% bonding split to the 1.00% DEX split automatically. */
+/** Resolve the lifecycle stage from a token's current status. */
 export function resolveFeeStage(token: FeeStageInput): FeeStage {
-  if (token.graduated === true) return "graduated";
-  if (token.bucket === "graduated") return "graduated";
+  if (token.graduated === true) return "dex";
+  if (token.bucket === "graduated") return "dex";
   return "bonding";
 }
+
+/** Pick the DEX tier for a given market cap (USD). Below the large-cap
+ *  threshold → standard; at/above → large. A missing/zero market cap
+ *  defaults to the standard tier (a freshly graduated token starts ~$69K). */
+export function resolveDexTier(marketCapUsd?: number | null): FeeTier {
+  if (marketCapUsd != null && marketCapUsd >= DEX_LARGE_TIER_MARKET_CAP_USD) {
+    return FEE_TIERS.dex_large;
+  }
+  return FEE_TIERS.dex_standard;
+}
+
+/** Resolve the full fee tier for a token: bonding tier while on the curve,
+ *  or the market-cap-appropriate DEX tier once graduated. */
+export function resolveFeeTier(token: FeeStageInput): FeeTier {
+  if (resolveFeeStage(token) === "dex") {
+    return resolveDexTier(token.marketCapUsd);
+  }
+  return FEE_TIERS.bonding;
+}
+
+/* ── Fee computation ─────────────────────────────────────────────────── */
 
 /** A trade's fee split, in basis points, broken out by recipient. Every
  *  field is a share of the trade notional; they sum to `totalBps`. */
 export interface FeeRecipientsBps {
-  /** Token creator. Non-zero only on the bonding curve with cashback OFF. */
+  /** Token creator. Redirected to `cashback` on the bonding curve when the
+   *  coin's Cashback toggle is on. */
   creator: number;
-  /** Referrer/affiliate. Non-zero only when the trade is referred. */
-  referrer: number;
-  /** Sigma platform (net, after the referrer carve-out). */
-  sigma: number;
-  /** Returned to the trader as cashback. */
+  /** Referrer/affiliate. Folded into `house` when the trade is unreferred. */
+  referral: number;
+  /** House — the Sigma platform. */
+  house: number;
+  /** Liquidity providers (DEX only). */
+  lp: number;
+  /** Returned to the trader as cashback (bonding-curve toggle only). */
   cashback: number;
 }
 
 export interface TradeFeeBreakdown {
   stage: FeeStage;
-  /** Total fee charged to the trader, in bps (130 bonding / 100 DEX). */
+  /** The resolved tier. */
+  tier: FeeTier;
+  /** Total fee charged to the trader, in bps. */
   totalBps: number;
   /** Per-recipient split, in bps — sums to `totalBps`. */
   recipients: FeeRecipientsBps;
-  /** Whether a referrer share was carved out (vs. staying with Sigma). */
+  /** Whether a referral share was carved out (vs. folded into the House). */
   hasReferrer: boolean;
-  /** Whether trader cashback applies (bonding toggle on, or any DEX trade). */
+  /** Whether trader cashback applies (bonding toggle on). */
   cashbackEnabled: boolean;
 }
 
 export interface ComputeTradeFeesOptions {
-  /** True when the trade is attributed to a referrer, so the 0.15% is
-   *  carved out to them instead of staying with Sigma. Default false
-   *  (referral payout wiring is a future task). */
+  /** True when the trade is attributed to a referrer, so the referral share
+   *  goes to them instead of folding into the House. Defaults to true so the
+   *  canonical published split is shown. */
   hasReferrer?: boolean;
   /** Bonding curve ONLY: whether the coin's per-coin Cashback toggle is on
-   *  (redirects the creator's 0.45% to traders). Ignored when graduated —
-   *  the DEX always returns 0.35% cashback regardless. Default false. */
+   *  (redirects the creator's share to traders). Ignored on the DEX.
+   *  Default false. */
   cashbackEnabled?: boolean;
+  /** Graduated tokens: market cap (USD) used to pick the DEX tier. Ignored
+   *  on the bonding curve. */
+  marketCapUsd?: number | null;
 }
 
-/** Compute the full fee split for a trade at a given lifecycle stage.
- *
- *  Bonding curve (130 bps):
- *    referrer = referred ? 15 : 0
- *    creator  = cashback ? 0 : 45
- *    cashback = cashback ? 45 : 0
- *    sigma    = 130 − referrer − creator − cashback   (70 referred / 85 not)
- *
- *  Graduated / DEX (100 bps):
- *    referrer = referred ? 15 : 0
- *    creator  = 0                 (no creator fee on the DEX)
- *    cashback = 35                (always)
- *    sigma    = 100 − referrer − cashback             (50 referred / 65 not)
- */
-export function computeTradeFees(
-  stage: FeeStage,
-  { hasReferrer = false, cashbackEnabled = false }: ComputeTradeFeesOptions = {}
+/** Compute the full fee split for a trade at a given tier. Applies the
+ *  referral carve-out (referral → house when unreferred) and the bonding-
+ *  curve cashback toggle (creator → cashback when on). */
+export function computeTradeFeesForTier(
+  tier: FeeTier,
+  { hasReferrer = true, cashbackEnabled = false }: ComputeTradeFeesOptions = {}
 ): TradeFeeBreakdown {
-  if (stage === "graduated") {
-    const referrer = hasReferrer ? DEX_AFFILIATE_FEE_BPS : 0;
-    const cashback = DEX_CASHBACK_FEE_BPS;
-    const sigma = DEX_TRADE_FEE_BPS - referrer - cashback;
-    return {
-      stage,
-      totalBps: DEX_TRADE_FEE_BPS,
-      recipients: { creator: 0, referrer, sigma, cashback },
-      hasReferrer,
-      // On the DEX cashback is structural, not a per-coin toggle.
-      cashbackEnabled: true,
-    };
-  }
+  const s = tier.split;
 
-  // Bonding curve (new + mid).
-  const referrer = hasReferrer ? AFFILIATE_FEE_BPS : 0;
-  const creator = cashbackEnabled ? 0 : CREATOR_FEE_BPS;
-  const cashback = cashbackEnabled ? CREATOR_FEE_BPS : 0;
-  const sigma = TRADE_FEE_BPS - referrer - creator - cashback;
+  // Referral folds into the House when the trade is unreferred.
+  const referral = hasReferrer ? s.referral : 0;
+  let house = hasReferrer ? s.house : s.house + s.referral;
+
+  // Cashback (bonding curve only): redirect the creator's share to traders.
+  const cashbackApplies = tier.stage === "bonding" && cashbackEnabled;
+  const creator = cashbackApplies ? 0 : s.creator;
+  const cashback = cashbackApplies ? s.creator : 0;
+
+  const recipients: FeeRecipientsBps = {
+    creator,
+    referral,
+    house,
+    lp: s.lp,
+    cashback,
+  };
+
   return {
-    stage,
-    totalBps: TRADE_FEE_BPS,
-    recipients: { creator, referrer, sigma, cashback },
+    stage: tier.stage,
+    tier,
+    totalBps: tier.totalBps,
+    recipients,
     hasReferrer,
-    cashbackEnabled,
+    cashbackEnabled: cashbackApplies,
   };
 }
 
-/** Convenience: resolve the stage from a token's status AND compute its fee
- *  split in one call. This is the primary entry point for callers that have
- *  a token object (e.g. a Quick Trade card) — pass the token plus optional
- *  referral/cashback context and get the correct, lifecycle-aware split. */
+/** Resolve the tier from a stage + options, then compute the split. Kept for
+ *  callers that pass a `FeeStage` directly. */
+export function computeTradeFees(
+  stage: FeeStage,
+  opts: ComputeTradeFeesOptions = {}
+): TradeFeeBreakdown {
+  const tier =
+    stage === "dex" ? resolveDexTier(opts.marketCapUsd) : FEE_TIERS.bonding;
+  return computeTradeFeesForTier(tier, opts);
+}
+
+/** Primary entry point for callers that have a token object (e.g. a Quick
+ *  Trade card): resolve the correct tier from the token's status + market
+ *  cap and compute its fee split in one call. */
 export function getTokenTradeFees(
   token: FeeStageInput,
   opts: ComputeTradeFeesOptions = {}
 ): TradeFeeBreakdown {
-  return computeTradeFees(resolveFeeStage(token), opts);
+  const tier = resolveFeeTier(token);
+  return computeTradeFeesForTier(tier, {
+    ...opts,
+    marketCapUsd: opts.marketCapUsd ?? token.marketCapUsd,
+  });
 }
+
+/* ── Amount helpers ──────────────────────────────────────────────────── */
 
 /** Apply a bps fee to a notional trade amount (any unit — SOL, USD, …). */
 export function applyBps(amount: number, bps: number): number {
-  return (amount * bps) / 10_000;
+  return (amount * bps) / BPS_DENOMINATOR;
+}
+
+/* ── Liquidity-provider APR ──────────────────────────────────────────── */
+
+/** Canonical LP APR (annualized %) for a full-range position: the LP's slice
+ *  of trading fees over a period, annualized against the pool's TVL.
+ *
+ *    apr = (volume × lpFeeBps / 10_000) × (365 / periodDays) / tvl × 100
+ *
+ *  This is THE single formula for LP yield across the app — pool rows, the
+ *  Add-Liquidity modal, and positions all route through it so APR is always
+ *  consistent with the fee config. `lpFeeBps` MUST come from the market-cap
+ *  DEX tier (resolveDexTier(...).split.lp) — 25 under $15M, 20 above — so the
+ *  yield reflects the real fee the pool earns. Concentrated positions scale
+ *  this base by a capital-efficiency multiplier at the call site. */
+export function lpAprPct(
+  volumeUsd: number,
+  tvlUsd: number,
+  lpFeeBps: number,
+  periodDays = 1
+): number {
+  if (tvlUsd <= 0 || periodDays <= 0) return 0;
+  const lpFees = applyBps(volumeUsd, lpFeeBps);
+  return ((lpFees * (365 / periodDays)) / tvlUsd) * 100;
 }
 
 /** Break a notional trade amount into per-recipient fee AMOUNTS plus the
@@ -256,13 +391,20 @@ export function computeTradeFeeAmounts(
 ): {
   total: number;
   net: number;
-  recipients: { creator: number; referrer: number; sigma: number; cashback: number };
+  recipients: {
+    creator: number;
+    referral: number;
+    house: number;
+    lp: number;
+    cashback: number;
+  };
 } {
   const r = breakdown.recipients;
   const recipients = {
     creator: applyBps(notional, r.creator),
-    referrer: applyBps(notional, r.referrer),
-    sigma: applyBps(notional, r.sigma),
+    referral: applyBps(notional, r.referral),
+    house: applyBps(notional, r.house),
+    lp: applyBps(notional, r.lp),
     cashback: applyBps(notional, r.cashback),
   };
   const total = applyBps(notional, breakdown.totalBps);

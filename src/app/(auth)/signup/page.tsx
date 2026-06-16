@@ -65,6 +65,7 @@ import {
 import { isMobileAppPlatform } from "@/lib/pricing";
 import { usePlatform } from "@/lib/usePlatform";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { usePrivyMounted } from "@/lib/privy/PrivyAppProvider";
 
 /** Live availability state for the @handle input on step 2. UNKNOWN is
  *  the resting state while we're debouncing or haven't checked yet. */
@@ -99,8 +100,11 @@ function SignupInner() {
 
   // Privy-managed embedded wallet snapshot. The hook silently provisions
   // a wallet for any authenticated user without one — we just read the
-  // address whenever it appears.
+  // address whenever it appears. `privyMounted` is false when the SDK
+  // isn't installed or NEXT_PUBLIC_PRIVY_APP_ID is unset — in that case
+  // no wallet can ever appear, so we skip the provisioning wait below.
   const sigmaWallet = useSigmaWallet();
+  const privyMounted = usePrivyMounted();
 
   /* ── Top-level flow state ──────────────────────────────────────── */
 
@@ -223,10 +227,12 @@ function SignupInner() {
   }
 
   /** Wait up to `timeoutMs` for Privy to surface an embedded wallet
-   *  address. Returns null when the SDK isn't installed/configured —
-   *  in that case we still let the user finish signup; the wallet
-   *  can be backfilled from Settings → Wallet. */
+   *  address. When the SDK isn't installed/configured (not mounted),
+   *  no address can ever appear, so we return null immediately instead
+   *  of burning the timeout — the user still finishes signup and the
+   *  wallet is backfilled from Settings → Wallet later. */
   async function waitForEmbeddedAddress(timeoutMs = 8000): Promise<string | null> {
+    if (!privyMounted) return null;
     const start = Date.now();
     while (Date.now() - start < timeoutMs) {
       if (sigmaWallet.address) return sigmaWallet.address;
@@ -349,6 +355,7 @@ function SignupInner() {
             avatarUploading={avatarUploading}
             fileInputRef={fileInputRef}
             onAvatarFile={handleAvatarFile}
+            hasWallet={!!sigmaWallet.address}
             loading={loading}
             error={error}
             onSubmit={submitProfile}
@@ -484,6 +491,7 @@ function ProfileStep({
   avatarUploading,
   fileInputRef,
   onAvatarFile,
+  hasWallet,
   loading,
   error,
   onSubmit,
@@ -499,6 +507,10 @@ function ProfileStep({
   avatarUploading: boolean;
   fileInputRef: React.RefObject<HTMLInputElement | null>;
   onAvatarFile: (e: ChangeEvent<HTMLInputElement>) => void;
+  /** True once Privy has surfaced a real embedded wallet address —
+   *  drives whether the reassurance note below claims the wallet was
+   *  created or that setup is still pending. */
+  hasWallet: boolean;
   loading: boolean;
   error: string | null;
   onSubmit: (e: React.FormEvent) => void;
@@ -655,7 +667,9 @@ function ProfileStep({
             <SigmaMark size={10} />
           </span>
           <p className="text-[11.5px] text-ink-300 leading-relaxed">
-            Your Sigma Wallet has been created automatically.
+            {hasWallet
+              ? "Your Sigma Wallet has been created automatically."
+              : "Your Sigma Wallet setup is pending — it will be created for you automatically."}
           </p>
         </div>
 

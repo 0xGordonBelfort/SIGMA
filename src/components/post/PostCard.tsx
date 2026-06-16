@@ -32,7 +32,7 @@ import {
   HostCameraPreview,
   useInViewport,
 } from "@/components/post/HostCameraPreview";
-import { ChartPlaceholder } from "@/components/stream/TradeViewLayout";
+import { ChartPlaceholder } from "@/components/stream/ChartPlaceholder";
 import { ClipButton } from "@/components/post/ClipButton";
 import { LaunchCueCard } from "@/components/launchpad/LaunchCueCard";
 import { launchToPredictionShape } from "@/lib/launchpad/launchToPredictionShape";
@@ -43,6 +43,7 @@ import {
 import { MarketEngagementRow } from "@/components/prediction-markets/MarketEngagementRow";
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import { tunedInFor } from "@/lib/mock-content";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { formatRelative, cn } from "@/lib/utils";
 
 export interface LinkedStream {
@@ -799,8 +800,13 @@ function LiveSpaceCardOverlay({ stream }: { stream: LinkedStream }) {
   if (isLive || isEnded) {
     // Total tuned-in count for ENDED cards — derived from the
     // stream id so the number is stable across renders. No real
-    // peak-listener tracking in the schema yet.
-    const tunedInTotal = isEnded ? tunedInFor(stream.id) : listenerCount;
+    // peak-listener tracking in the schema yet, so outside demo
+    // mode there's no value to show and the chip is omitted.
+    const tunedInTotal = isEnded
+      ? DEMO_MODE
+        ? tunedInFor(stream.id)
+        : null
+      : listenerCount;
 
     return (
       <>
@@ -882,26 +888,28 @@ function LiveSpaceCardOverlay({ stream }: { stream: LinkedStream }) {
               </h3>
             </div>
             <div className="shrink-0 flex items-center gap-2">
-              <span
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/60 border border-ink-400 text-white text-xs font-bold tabular-nums"
-                title={
-                  isLive
-                    ? `${listenerCount} ${listenerCount === 1 ? "listener" : "listeners"}`
-                    : `${tunedInTotal.toLocaleString()} total tuned in`
-                }
-              >
-                <Headphones size={13} />
-                {isLive ? (
-                  listenerCount.toLocaleString()
-                ) : (
-                  <>
-                    <span className="text-[10px] uppercase tracking-wider text-ink-200 font-extrabold mr-0.5">
-                      Tuned&nbsp;In
-                    </span>
-                    {tunedInTotal.toLocaleString()}
-                  </>
-                )}
-              </span>
+              {tunedInTotal !== null && (
+                <span
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/60 border border-ink-400 text-white text-xs font-bold tabular-nums"
+                  title={
+                    isLive
+                      ? `${listenerCount} ${listenerCount === 1 ? "listener" : "listeners"}`
+                      : `${tunedInTotal.toLocaleString()} total tuned in`
+                  }
+                >
+                  <Headphones size={13} />
+                  {isLive ? (
+                    listenerCount.toLocaleString()
+                  ) : (
+                    <>
+                      <span className="text-[10px] uppercase tracking-wider text-ink-200 font-extrabold mr-0.5">
+                        Tuned&nbsp;In
+                      </span>
+                      {tunedInTotal.toLocaleString()}
+                    </>
+                  )}
+                </span>
+              )}
               {/* Audience stack only on LIVE — ENDED rooms don't
                   have current listeners to surface. */}
               {isLive && audience.length > 0 && (

@@ -10,6 +10,7 @@ import { Film, Scissors, Sparkles } from "lucide-react";
 import { Card } from "@/components/ui/Card";
 import { ClipsFeed } from "@/components/clips/ClipsFeed";
 import { MOCK_CLIPS } from "@/lib/mock-content";
+import { DEMO_MODE } from "@/lib/demoMode";
 
 export const metadata = {
   title: "Clips · Sigma",
@@ -113,7 +114,10 @@ export default function ClipsPage() {
         >
           Latest clips
         </h2>
-        <ClipsFeed clips={MOCK_CLIPS} />
+        {/* Mock persona clips are demo-only — real content needs a clip
+            schema/backend (not built yet). Gated so production /clips shows
+            the honest empty state instead of fake users' videos. */}
+        <ClipsFeed clips={DEMO_MODE ? MOCK_CLIPS : []} />
       </section>
     </div>
   );

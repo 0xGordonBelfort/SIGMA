@@ -9,6 +9,7 @@ import { Avatar } from "@/components/ui/Avatar";
 import { LiveBadge } from "@/components/ui/LiveBadge";
 import { Headphones, Loader2, Radio } from "lucide-react";
 import { MOCK_LIVE_SPACES, truncateLiveTitle } from "@/lib/mock-content";
+import { DEMO_MODE } from "@/lib/demoMode";
 
 export interface LiveSpaceCardData {
   id: string;
@@ -80,12 +81,12 @@ export function LiveSpacesGrid({
     );
   }
 
-  // Design-review fallback: when the database has no live spaces yet,
-  // render the mock fixture grid so the Live tab feels alive while
-  // testing layouts. Production swap: remove this fallback once real
-  // streams populate the table — the rest of the component is
-  // unchanged.
-  const display = spaces.length > 0 ? spaces : MOCK_LIVE_SPACES;
+  // Design-review fallback (DEMO_MODE only): when the database has no
+  // live spaces yet, render the mock fixture grid so the Live tab feels
+  // alive while testing layouts. Outside demo mode the grid shows real
+  // streams only — the rest of the component is unchanged.
+  const display =
+    spaces.length > 0 ? spaces : DEMO_MODE ? MOCK_LIVE_SPACES : [];
 
   return (
     <div className="-mx-4 px-4 grid grid-cols-1 sm:grid-cols-2 gap-3 py-4">

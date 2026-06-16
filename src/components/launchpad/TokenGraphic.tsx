@@ -67,6 +67,8 @@ export function TokenGraphic({
       src={src}
       alt=""
       aria-hidden
+      loading="lazy"
+      decoding="async"
       onError={() => setFailed(true)}
       className={cn(
         "shrink-0 object-contain bg-ink-900 p-0.5",

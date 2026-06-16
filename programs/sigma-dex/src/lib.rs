@@ -33,11 +33,16 @@ pub mod sigma_dex {
     pub fn initialize_config(
         ctx: Context<InitializeConfig>,
         authority: Pubkey,
+        treasury: Pubkey,
         default_fee_bps: u16,
     ) -> Result<()> {
         require!(default_fee_bps <= MAX_FEE_BPS, DexError::FeeTooHigh);
+        // House fees are sent here; a zero treasury would burn them to the
+        // System Program. Require a real account up front.
+        require!(treasury != Pubkey::default(), DexError::TreasuryNotSet);
         let c = &mut ctx.accounts.config;
         c.authority = authority;
+        c.treasury = treasury;
         c.default_fee_bps = default_fee_bps;
         c.paused = false;
         c.pool_count = 0;
@@ -49,6 +54,7 @@ pub mod sigma_dex {
         ctx: Context<UpdateConfig>,
         default_fee_bps: Option<u16>,
         paused: Option<bool>,
+        treasury: Option<Pubkey>,
     ) -> Result<()> {
         let c = &mut ctx.accounts.config;
         if let Some(v) = default_fee_bps {
@@ -56,6 +62,10 @@ pub mod sigma_dex {
         }
         if let Some(v) = paused {
             c.paused = v;
+        }
+        if let Some(v) = treasury {
+            require!(v != Pubkey::default(), DexError::TreasuryNotSet);
+            c.treasury = v;
         }
         require!(c.default_fee_bps <= MAX_FEE_BPS, DexError::FeeTooHigh);
         Ok(())
@@ -72,6 +82,10 @@ pub mod sigma_dex {
         p.lp_supply = 0;
         p.fee_bps = cfg.default_fee_bps;
         p.graduated = false;
+        // Permissionless pools have no launchpad creator — creator share folds
+        // to the House. The launchpad records the real creator at seed_pool.
+        p.creator = Pubkey::default();
+        p.large_cap = false; // STANDARD tier until the keeper flips it
         p.auth_bump = ctx.bumps.pool; // pool IS the authority
         p.bump = ctx.bumps.pool;
 
@@ -95,6 +109,11 @@ pub mod sigma_dex {
         min_lp_out: u64,
     ) -> Result<()> {
         require!(!ctx.accounts.config.paused, DexError::Paused);
+        // Liquidity can only be added AFTER graduation. This keeps seed_pool's
+        // locked-liquidity invariant intact and closes the front-run vector where
+        // an attacker add_liquidity's a freshly-init'd pool before migrate seeds
+        // it (which would brick graduation via the empty-pool guard above).
+        require!(ctx.accounts.pool.graduated, DexError::NotGraduated);
         require!(sol_in > 0 && max_token_in > 0, DexError::ZeroAmount);
         let (sol_res, token_res, lp_supply) = {
             let p = &ctx.accounts.pool;
@@ -157,7 +176,14 @@ pub mod sigma_dex {
         p.sol_reserves = p.sol_reserves.checked_add(sol_in).ok_or(DexError::MathOverflow)?;
         p.token_reserves = p.token_reserves.checked_add(token_in).ok_or(DexError::MathOverflow)?;
         // On first deposit, also account the permanently-locked minimum.
-        let minted = if lp_supply == 0 { lp_out + MIN_LIQUIDITY_LOCK } else { lp_out };
+        // (checked_add for consistency with the rest of the module — not
+        // reachable today since lp_out + lock reconstructs to <= u64::MAX, but
+        // removes the lone unchecked `+`.)
+        let minted = if lp_supply == 0 {
+            lp_out.checked_add(MIN_LIQUIDITY_LOCK).ok_or(DexError::MathOverflow)?
+        } else {
+            lp_out
+        };
         p.lp_supply = p.lp_supply.checked_add(minted).ok_or(DexError::MathOverflow)?;
         emit!(LiquidityChanged {
             pool: p.key(),
@@ -234,8 +260,22 @@ pub mod sigma_dex {
         Ok(())
     }
 
-    /// Constant-product swap. `sol_to_token`: true = pay SOL get token; false =
-    /// pay token get SOL.
+    /// Constant-product swap WITH on-chain fee distribution.
+    ///
+    /// `sol_to_token`: true = pay SOL, get token (BUY); false = pay token, get
+    /// SOL (SELL). The fee is ALWAYS denominated in SOL and charged as an
+    /// explicit skim of `total_bps` on the SOL leg — the curve itself runs
+    /// fee-free (`math::swap_out(.., 0)`). This keeps BUY and SELL symmetric (no
+    /// fee-base arbitrage) and lets LPs keep EXACTLY `lp_bps` either way: the
+    /// retained `lp_fee` stays in `sol_reserves`, so the invariant
+    /// `k = sol_reserves * token_reserves` strictly grows by it each trade.
+    ///
+    /// The total splits into creator / referral / house(Sigma) / lp per the
+    /// pool's tier (`large_cap` → `fee_split`). creator/referral/house are
+    /// transferred OUT in SOL; lp stays in the pool. Folds: an un-seeded pool
+    /// (`creator == default`) routes the creator share to the House; an absent
+    /// or self-referral routes the referral share to the House. `lp` absorbs the
+    /// rounding remainder so reserve deltas exactly equal the lamports moved.
     pub fn swap(
         ctx: Context<Swap>,
         amount_in: u64,
@@ -244,29 +284,97 @@ pub mod sigma_dex {
     ) -> Result<()> {
         require!(!ctx.accounts.config.paused, DexError::Paused);
         require!(amount_in > 0, DexError::ZeroAmount);
-        let (sol_res, token_res, fee_bps) = {
+        // Treasury was guarded at init; re-check (defense in depth).
+        require!(
+            ctx.accounts.config.treasury != Pubkey::default(),
+            DexError::TreasuryNotSet
+        );
+
+        let (sol_res, token_res, large_cap, creator_key) = {
             let p = &ctx.accounts.pool;
-            (p.sol_reserves, p.token_reserves, p.fee_bps)
+            (p.sol_reserves, p.token_reserves, p.large_cap, p.creator)
         };
         require!(sol_res > 0 && token_res > 0, DexError::EmptyPool);
+
+        let split = fee_split(large_cap);
+        // Creator share only for launchpad-seeded pools; the account, when
+        // required, must be exactly the recorded creator.
+        let has_creator = creator_key != Pubkey::default();
+        if has_creator {
+            let c = ctx
+                .accounts
+                .creator
+                .as_ref()
+                .ok_or(DexError::BadCreatorAccount)?;
+            require!(c.key() == creator_key, DexError::BadCreatorAccount);
+        }
+        // Referrer is app-supplied (not trustless, accepted). Treat as "no
+        // referrer" (share folds to House) when it is missing, a self-referral,
+        // OR not a System-Program-owned account. The System-owned requirement
+        // prevents aliasing the referrer to the pool PDA (program-owned) or the
+        // pool token vault (token-program-owned), which would otherwise desync
+        // sol_reserves / strand lamports. Folding (rather than erroring) means a
+        // swap never reverts on a bad referrer; legitimate referrer wallets
+        // (Privy embedded or external) are always System-owned.
+        //
+        // ACCEPTED BOUNDARY: a trader can still pass a second wallet THEY control
+        // to recapture their own STANDARD-tier 0.15% referral slice — the chain
+        // cannot distinguish it from a real referrer. Impact is bounded to the
+        // trader's own fee on their own trade (no theft, no third-party harm;
+        // LARGE-tier referral is 0 bps). Making it non-forgeable would require a
+        // server-signed attestation; deferred as a product decision.
+        let has_referrer = match ctx.accounts.referrer.as_ref() {
+            Some(r) => {
+                r.key() != ctx.accounts.user.key()
+                    && *r.to_account_info().owner == system_program::ID
+            }
+            None => false,
+        };
 
         let mint_key = ctx.accounts.token_mint.key();
         let pool_seeds: &[&[u8]] = &[POOL_SEED, mint_key.as_ref(), &[ctx.accounts.pool.bump]];
 
-        let amount_out = if sol_to_token {
-            let out = math::swap_out(sol_res, token_res, amount_in, fee_bps)?;
+        // For folding a fee to House when its recipient would be left sub-rent by
+        // the credit (see fold_sub_rent_fees). Captured up front as plain u64s so
+        // there's no lingering borrow during the transfers below.
+        let rent_min = Rent::get()?.minimum_balance(0);
+        let creator_lamports = ctx.accounts.creator.as_ref().map(|c| c.lamports());
+        let referrer_lamports = ctx.accounts.referrer.as_ref().map(|r| r.lamports());
+
+        let (amount_out, fees) = if sol_to_token {
+            // ── BUY: fee skimmed from the input SOL ──
+            let mut fees = compute_fees(amount_in, &split, has_creator, has_referrer)?;
+            fold_sub_rent_fees(&mut fees, creator_lamports, referrer_lamports, rent_min)?;
+            let principal = amount_in.checked_sub(fees.total).ok_or(DexError::MathOverflow)?;
+            let out = math::swap_out(sol_res, token_res, principal, 0)?;
+            // Reject a zero-output swap outright (dust, or a direct caller passing
+            // min_out=0): paying fees for 0 tokens out is never intended. min_out
+            // is caller-supplied slippage (0 = explicitly unprotected); tx
+            // staleness is already bounded by blockhash expiry, so the program
+            // needs no separate deadline.
+            require!(out > 0, DexError::ZeroOutput);
             require!(out >= min_out && out < token_res, DexError::SlippageExceeded);
-            // SOL in → pool; token out → user.
-            system_program::transfer(
-                CpiContext::new(
-                    ctx.accounts.system_program.to_account_info(),
-                    system_program::Transfer {
-                        from: ctx.accounts.user.to_account_info(),
-                        to: ctx.accounts.pool.to_account_info(),
-                    },
-                ),
-                amount_in,
-            )?;
+
+            // SOL the pool keeps = principal + lp = amount_in - (creator+ref+house).
+            let to_pool = amount_in
+                .checked_sub(fees.creator).ok_or(DexError::MathOverflow)?
+                .checked_sub(fees.referral).ok_or(DexError::MathOverflow)?
+                .checked_sub(fees.house).ok_or(DexError::MathOverflow)?;
+
+            let sys = ctx.accounts.system_program.to_account_info();
+            let user_ai = ctx.accounts.user.to_account_info();
+            // user → pool (principal + lp_fee), and user → each SOL fee recipient.
+            sol_transfer(&sys, &user_ai, &ctx.accounts.pool.to_account_info(), to_pool)?;
+            sol_transfer(&sys, &user_ai, &ctx.accounts.treasury.to_account_info(), fees.house)?;
+            if fees.creator > 0 {
+                let c = ctx.accounts.creator.as_ref().unwrap().to_account_info();
+                sol_transfer(&sys, &user_ai, &c, fees.creator)?;
+            }
+            if fees.referral > 0 {
+                let r = ctx.accounts.referrer.as_ref().unwrap().to_account_info();
+                sol_transfer(&sys, &user_ai, &r, fees.referral)?;
+            }
+            // pool → user (tokens), signed by the pool PDA.
             token::transfer(
                 CpiContext::new_with_signer(
                     ctx.accounts.token_program.to_account_info(),
@@ -279,14 +387,22 @@ pub mod sigma_dex {
                 ),
                 out,
             )?;
+
             let p = &mut ctx.accounts.pool;
-            p.sol_reserves = p.sol_reserves.checked_add(amount_in).ok_or(DexError::MathOverflow)?;
+            p.sol_reserves = p.sol_reserves.checked_add(to_pool).ok_or(DexError::MathOverflow)?;
             p.token_reserves = p.token_reserves.checked_sub(out).ok_or(DexError::MathOverflow)?;
-            out
+            (out, fees)
         } else {
-            let out = math::swap_out(token_res, sol_res, amount_in, fee_bps)?;
-            require!(out >= min_out && out < sol_res, DexError::SlippageExceeded);
-            // Token in → pool; SOL out → user.
+            // ── SELL: fee skimmed from the output SOL ──
+            let out_gross = math::swap_out(token_res, sol_res, amount_in, 0)?;
+            require!(out_gross > 0, DexError::ZeroOutput); // reject 0-output (dust / min_out=0)
+            require!(out_gross < sol_res, DexError::SlippageExceeded);
+            let mut fees = compute_fees(out_gross, &split, has_creator, has_referrer)?;
+            fold_sub_rent_fees(&mut fees, creator_lamports, referrer_lamports, rent_min)?;
+            let trader_net = out_gross.checked_sub(fees.total).ok_or(DexError::MathOverflow)?;
+            require!(trader_net >= min_out, DexError::SlippageExceeded);
+
+            // token in: user → pool vault.
             token::transfer(
                 CpiContext::new(
                     ctx.accounts.token_program.to_account_info(),
@@ -298,11 +414,24 @@ pub mod sigma_dex {
                 ),
                 amount_in,
             )?;
-            debit_pool(&ctx.accounts.pool, &ctx.accounts.user.to_account_info(), out)?;
+            // SOL out from the pool PDA (each debit checks rent-exemption).
+            debit_pool(&ctx.accounts.pool, &ctx.accounts.user.to_account_info(), trader_net)?;
+            debit_pool(&ctx.accounts.pool, &ctx.accounts.treasury.to_account_info(), fees.house)?;
+            if fees.creator > 0 {
+                let c = ctx.accounts.creator.as_ref().unwrap().to_account_info();
+                debit_pool(&ctx.accounts.pool, &c, fees.creator)?;
+            }
+            if fees.referral > 0 {
+                let r = ctx.accounts.referrer.as_ref().unwrap().to_account_info();
+                debit_pool(&ctx.accounts.pool, &r, fees.referral)?;
+            }
+
+            // SOL leaving the pool = trader_net + creator + ref + house = out_gross - lp.
+            let sol_out = out_gross.checked_sub(fees.lp).ok_or(DexError::MathOverflow)?;
             let p = &mut ctx.accounts.pool;
             p.token_reserves = p.token_reserves.checked_add(amount_in).ok_or(DexError::MathOverflow)?;
-            p.sol_reserves = p.sol_reserves.checked_sub(out).ok_or(DexError::MathOverflow)?;
-            out
+            p.sol_reserves = p.sol_reserves.checked_sub(sol_out).ok_or(DexError::MathOverflow)?;
+            (trader_net, fees)
         };
 
         let p = &ctx.accounts.pool;
@@ -314,6 +443,10 @@ pub mod sigma_dex {
             amount_out,
             sol_reserves: p.sol_reserves,
             token_reserves: p.token_reserves,
+            creator_fee: fees.creator,
+            referral_fee: fees.referral,
+            house_fee: fees.house,
+            lp_fee: fees.lp,
         });
         Ok(())
     }
@@ -324,35 +457,121 @@ pub mod sigma_dex {
     /// permanently LOCKS the liquidity (sets lp_supply but mints no withdrawable
     /// LP, pump.fun-style). One-shot.
     ///
-    /// AUDITOR: restrict the caller to the launchpad program id (e.g. via the
-    /// instructions sysvar or a configured migrate authority) before mainnet —
-    /// today any signer who pre-funds the pool could seed it.
-    pub fn seed_pool(ctx: Context<SeedPool>, sol_amount: u64, token_amount: u64) -> Result<()> {
+    /// Caller is authenticated in `SeedPool`: `authority` must be the launchpad's
+    /// market PDA (PDA([LAUNCHPAD_MARKET_SEED, token_mint], LAUNCHPAD_PROGRAM_ID))
+    /// AND sign — only the launchpad `migrate` CPI can satisfy both. The `creator`
+    /// arg is therefore supplied solely by the launchpad (from its on-chain
+    /// `market.creator`), never by an arbitrary caller, so it is trusted here by
+    /// construction rather than re-derived (the DEX cannot read the launchpad's
+    /// Market account without a circular crate dependency).
+    pub fn seed_pool(
+        ctx: Context<SeedPool>,
+        sol_amount: u64,
+        token_amount: u64,
+        creator: Pubkey,
+    ) -> Result<()> {
         let p = &ctx.accounts.pool;
         require!(!p.graduated, DexError::PoolExists);
-        require!(sol_amount > 0 && token_amount > 0, DexError::ZeroAmount);
-        // Funds must already be in the pool.
-        require!(ctx.accounts.pool_token.amount >= token_amount, DexError::InsufficientLiquidity);
+        // Seed ONLY a fresh, never-traded pool. `!graduated` alone is not enough:
+        // add_liquidity is gated to graduated pools, but require an empty pool
+        // here too as defense-in-depth so a seed can never overwrite reserves /
+        // lp_supply that already back outstanding LP tokens.
         require!(
-            ctx.accounts.pool.to_account_info().lamports() >= sol_amount,
+            p.lp_supply == 0 && p.sol_reserves == 0 && p.token_reserves == 0,
+            DexError::PoolNotEmpty
+        );
+        // The mint MUST be immutable + unfreezable before it can back a pool: a
+        // live mint authority could inflate supply (mispricing the pool), and a
+        // live freeze authority could freeze the pool's token vault and brick all
+        // swaps/withdrawals. Launchpad tokens already satisfy both (create_launch
+        // revokes MintTokens and never sets a freeze authority), so this never
+        // trips on the happy path — it enforces those guarantees on-chain at the
+        // DEX boundary as defense-in-depth. NOTE: Token-2022 (transfer-fee /
+        // transfer-hook) mints cannot reach this point at all — every DEX account
+        // is the legacy SPL `Account<Mint>` / `Program<Token>`, so a Token-2022
+        // mint fails to deserialize (its fee-on-transfer would desync reserves).
+        require!(
+            ctx.accounts.token_mint.mint_authority.is_none(),
+            DexError::MintAuthorityNotRevoked
+        );
+        require!(
+            ctx.accounts.token_mint.freeze_authority.is_none(),
+            DexError::FreezeAuthoritySet
+        );
+        // Snapshot reserves from the ACTUAL on-chain balances the launchpad just
+        // moved in. The caller-supplied `sol_amount`/`token_amount` are treated
+        // only as a claimed UPPER BOUND (asserted below), never as the reserve
+        // values themselves — so forged/inflated reserves are impossible even
+        // under a buggy caller, and any stray pre-graduation donation is folded
+        // into the reserves rather than stranded. The SOL reserve is the Pool
+        // PDA's lamports ABOVE its rent-exempt minimum (the SOL-reserve convention).
+        let rent_min =
+            Rent::get()?.minimum_balance(ctx.accounts.pool.to_account_info().data_len());
+        let actual_sol = ctx
+            .accounts
+            .pool
+            .to_account_info()
+            .lamports()
+            .checked_sub(rent_min)
+            .ok_or(DexError::InsufficientLiquidity)?;
+        let actual_token = ctx.accounts.pool_token.amount;
+        require!(actual_sol > 0 && actual_token > 0, DexError::ZeroAmount);
+        // The caller must not claim MORE than is actually present (donations only
+        // make `actual` larger, so this never trips on the happy path).
+        require!(
+            sol_amount <= actual_sol && token_amount <= actual_token,
             DexError::InsufficientLiquidity
         );
-        let lp = math::integer_sqrt((sol_amount as u128).checked_mul(token_amount as u128).ok_or(DexError::MathOverflow)?);
+        let lp = math::integer_sqrt((actual_sol as u128).checked_mul(actual_token as u128).ok_or(DexError::MathOverflow)?);
         let lp = u64::try_from(lp).map_err(|_| DexError::MathOverflow)?;
 
         let p = &mut ctx.accounts.pool;
-        p.sol_reserves = sol_amount;
-        p.token_reserves = token_amount;
+        p.sol_reserves = actual_sol;
+        p.token_reserves = actual_token;
         p.lp_supply = lp; // locked — no LP tokens minted to anyone
         p.graduated = true;
+        // Record the launchpad token creator so swaps can pay the creator fee.
+        p.creator = creator;
         emit!(LiquidityChanged {
             pool: p.key(),
             provider: ctx.accounts.authority.key(),
             is_add: true,
-            sol_amount,
-            token_amount,
+            sol_amount: actual_sol,
+            token_amount: actual_token,
             lp_amount: lp,
             lp_supply: lp,
+        });
+        Ok(())
+    }
+
+    /// Flip a pool's fee tier (STANDARD ↔ LARGE). Authority-gated; the Sigma
+    /// keeper calls this when the off-chain indexer's USD market cap crosses the
+    /// $15M boundary (the chain can't read USD). Idempotent. `pool.fee_bps` is
+    /// updated to the tier total for off-chain display only — the swap fee math
+    /// derives EVERY bps from `large_cap`, so there is no dual-source drift.
+    ///
+    /// SECURITY (trusted-oracle boundary — by design, cannot be removed
+    /// on-chain): tier is a trusted off-chain input because the chain cannot read
+    /// USD market cap. The blast radius is bounded: the arg is a `bool`, so every
+    /// bps comes from the fixed `constants.rs` split — a wrong/stale/compromised
+    /// flip can only mischarge between the two LEGITIMATE tier totals (125 ↔ 30
+    /// bps), never an arbitrary fee (the `MAX_FEE_BPS` check below holds for both)
+    /// and never trader/LP principal. The control is therefore the authority key
+    /// itself: it MUST be the Squads multisig (see `Config.authority`,
+    /// state.rs), and every change emits `PoolTierChanged` so the keeper can be
+    /// reconciled against the indexer off-chain. An on-chain rate-limit is
+    /// deliberately NOT added — it would risk delaying a legitimate correction
+    /// when market cap oscillates around the boundary.
+    pub fn set_pool_tier(ctx: Context<SetPoolTier>, large_cap: bool) -> Result<()> {
+        let split = fee_split(large_cap);
+        require!(split.total <= MAX_FEE_BPS, DexError::FeeTooHigh);
+        let p = &mut ctx.accounts.pool;
+        p.large_cap = large_cap;
+        p.fee_bps = split.total;
+        emit!(PoolTierChanged {
+            pool: p.key(),
+            large_cap,
+            fee_bps: split.total,
         });
         Ok(())
     }
@@ -370,11 +589,139 @@ fn debit_pool<'info>(
     }
     let pi = pool.to_account_info();
     let after = pi.lamports().checked_sub(amount).ok_or(DexError::MathOverflow)?;
+    // Never let a payout drop the Pool PDA below rent-exemption — that would
+    // fail the runtime (or, on old runtimes, mark the account for deletion).
+    // `sol_reserves` is meant to sit ABOVE rent, so the happy path stays clear;
+    // this is a hard backstop against any accounting drift.
+    let rent_min = Rent::get()?.minimum_balance(pi.data_len());
+    require!(after >= rent_min, DexError::BelowRentExempt);
     **pi.try_borrow_mut_lamports()? = after;
     **dest.try_borrow_mut_lamports()? = dest
         .lamports()
         .checked_add(amount)
         .ok_or(DexError::MathOverflow)?;
+    Ok(())
+}
+
+/* ── Helper: System-Program SOL transfer (no-op on 0) ────────────────────── */
+
+fn sol_transfer<'info>(
+    system_program: &AccountInfo<'info>,
+    from: &AccountInfo<'info>,
+    to: &AccountInfo<'info>,
+    amount: u64,
+) -> Result<()> {
+    if amount == 0 {
+        return Ok(());
+    }
+    system_program::transfer(
+        CpiContext::new(
+            system_program.clone(),
+            system_program::Transfer {
+                from: from.clone(),
+                to: to.clone(),
+            },
+        ),
+        amount,
+    )
+}
+
+/* ── Helper: split a SOL-leg fee into recipient amounts ──────────────────── */
+
+struct FeeAmounts {
+    total: u64,
+    creator: u64,
+    referral: u64,
+    house: u64,
+    lp: u64,
+}
+
+/// `floor(amount * bps / 10_000)` in u128 then back to u64. NOTE: for a tiny SOL
+/// leg the fee floors to 0 (e.g. <80 lamports at 125 bps), so sub-threshold
+/// trades are effectively fee-free. This is standard integer-fee-math behavior,
+/// not a bug — `k` never shrinks (rounding favors the pool), and a 0-OUTPUT swap
+/// is rejected separately by the `ZeroOutput` guards in `swap`. The fee math is
+/// intentionally left unchanged.
+fn bps_of(amount: u64, bps: u16) -> Result<u64> {
+    u64::try_from(
+        (amount as u128)
+            .checked_mul(bps as u128)
+            .ok_or(DexError::MathOverflow)?
+            / BPS_DENOMINATOR as u128,
+    )
+    .map_err(|_| DexError::MathOverflow.into())
+}
+
+/// Split `sol_leg * total_bps` across creator / referral / house / lp. Each
+/// recipient share is floored independently; the LP absorbs the rounding
+/// remainder (`lp = total − creator − referral − house`), which is always
+/// ≥ 0 because the three floored shares sum to ≤ the floored total (their bps
+/// sum to `total_bps − lp_bps < total_bps`). Folds an absent creator/referrer
+/// share into the House.
+fn compute_fees(
+    sol_leg: u64,
+    split: &FeeSplit,
+    has_creator: bool,
+    has_referrer: bool,
+) -> Result<FeeAmounts> {
+    let total = bps_of(sol_leg, split.total)?;
+    let mut creator = bps_of(sol_leg, split.creator)?;
+    let mut referral = bps_of(sol_leg, split.referral)?;
+    let mut house = bps_of(sol_leg, split.house)?;
+    if !has_creator {
+        house = house.checked_add(creator).ok_or(DexError::MathOverflow)?;
+        creator = 0;
+    }
+    if !has_referrer {
+        house = house.checked_add(referral).ok_or(DexError::MathOverflow)?;
+        referral = 0;
+    }
+    let non_lp = creator
+        .checked_add(referral)
+        .ok_or(DexError::MathOverflow)?
+        .checked_add(house)
+        .ok_or(DexError::MathOverflow)?;
+    let lp = total.checked_sub(non_lp).ok_or(DexError::MathOverflow)?;
+    Ok(FeeAmounts {
+        total,
+        creator,
+        referral,
+        house,
+        lp,
+    })
+}
+
+/// Fold the creator/referrer share into House when crediting that recipient would
+/// leave it BELOW rent-exemption. The runtime rejects a System credit that leaves
+/// a near-empty account sub-rent, which would otherwise fail the WHOLE swap — so a
+/// trade must never depend on a fee recipient's wallet being funded (e.g. an
+/// unfunded referrer Sigma Wallet on a small trade). House/treasury is a funded
+/// account, so folding there is always safe. Preserves the total non-LP fee
+/// (creator + referral + house unchanged), so the pool/output math is unaffected.
+/// `*_lamports` is the recipient's CURRENT balance (None when the account is
+/// absent — i.e. the share was already 0/folded by compute_fees).
+fn fold_sub_rent_fees(
+    fees: &mut FeeAmounts,
+    creator_lamports: Option<u64>,
+    referrer_lamports: Option<u64>,
+    rent_min: u64,
+) -> Result<()> {
+    if fees.creator > 0 {
+        if let Some(bal) = creator_lamports {
+            if bal.checked_add(fees.creator).ok_or(DexError::MathOverflow)? < rent_min {
+                fees.house = fees.house.checked_add(fees.creator).ok_or(DexError::MathOverflow)?;
+                fees.creator = 0;
+            }
+        }
+    }
+    if fees.referral > 0 {
+        if let Some(bal) = referrer_lamports {
+            if bal.checked_add(fees.referral).ok_or(DexError::MathOverflow)? < rent_min {
+                fees.house = fees.house.checked_add(fees.referral).ok_or(DexError::MathOverflow)?;
+                fees.referral = 0;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -439,7 +786,13 @@ pub struct InitPool<'info> {
 pub struct ModifyLiquidity<'info> {
     #[account(seeds = [CONFIG_SEED], bump = config.bump)]
     pub config: Account<'info, Config>,
-    #[account(mut, seeds = [POOL_SEED, token_mint.key().as_ref()], bump = pool.bump)]
+    #[account(
+        mut,
+        seeds = [POOL_SEED, token_mint.key().as_ref()],
+        bump = pool.bump,
+        has_one = token_mint,
+        has_one = lp_mint,
+    )]
     pub pool: Account<'info, Pool>,
     pub token_mint: Account<'info, Mint>,
     #[account(mut, seeds = [LP_MINT_SEED, token_mint.key().as_ref()], bump)]
@@ -470,7 +823,12 @@ pub struct ModifyLiquidity<'info> {
 pub struct Swap<'info> {
     #[account(seeds = [CONFIG_SEED], bump = config.bump)]
     pub config: Account<'info, Config>,
-    #[account(mut, seeds = [POOL_SEED, token_mint.key().as_ref()], bump = pool.bump)]
+    #[account(
+        mut,
+        seeds = [POOL_SEED, token_mint.key().as_ref()],
+        bump = pool.bump,
+        has_one = token_mint,
+    )]
     pub pool: Account<'info, Pool>,
     pub token_mint: Account<'info, Mint>,
     #[account(
@@ -483,15 +841,48 @@ pub struct Swap<'info> {
     pub user: Signer<'info>,
     #[account(mut)]
     pub user_token: Account<'info, TokenAccount>,
+    /// CHECK: SOL recipient of the House fee. Constrained to the configured
+    /// treasury, so it cannot be redirected by the trader.
+    #[account(mut, address = config.treasury)]
+    pub treasury: UncheckedAccount<'info>,
+    /// CHECK: SOL recipient of the creator fee. Validated in the handler against
+    /// `pool.creator`; required only for launchpad-seeded (creator-bearing)
+    /// pools — omit it for permissionless pools (creator share folds to House).
+    #[account(mut)]
+    pub creator: Option<UncheckedAccount<'info>>,
+    /// CHECK: app-supplied SOL recipient of the referral fee (accepted as not
+    /// trustless). Omitting it or self-referring folds the share to the House.
+    #[account(mut)]
+    pub referrer: Option<UncheckedAccount<'info>>,
     pub token_program: Program<'info, Token>,
     pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct SetPoolTier<'info> {
+    #[account(seeds = [CONFIG_SEED], bump = config.bump, has_one = authority)]
+    pub config: Account<'info, Config>,
+    #[account(
+        mut,
+        seeds = [POOL_SEED, token_mint.key().as_ref()],
+        bump = pool.bump,
+        has_one = token_mint,
+    )]
+    pub pool: Account<'info, Pool>,
+    pub token_mint: Account<'info, Mint>,
+    pub authority: Signer<'info>,
 }
 
 #[derive(Accounts)]
 pub struct SeedPool<'info> {
     #[account(seeds = [CONFIG_SEED], bump = config.bump)]
     pub config: Account<'info, Config>,
-    #[account(mut, seeds = [POOL_SEED, token_mint.key().as_ref()], bump = pool.bump)]
+    #[account(
+        mut,
+        seeds = [POOL_SEED, token_mint.key().as_ref()],
+        bump = pool.bump,
+        has_one = token_mint,
+    )]
     pub pool: Account<'info, Pool>,
     pub token_mint: Account<'info, Mint>,
     #[account(
@@ -500,6 +891,202 @@ pub struct SeedPool<'info> {
         associated_token::authority = pool,
     )]
     pub pool_token: Account<'info, TokenAccount>,
-    /// The migrator (the launchpad's market PDA, signing via CPI seeds).
+    /// The migrator — MUST be the launchpad's market PDA for this mint, signing
+    /// via CPI seeds. Constraining it to PDA([LAUNCHPAD_MARKET_SEED, token_mint],
+    /// LAUNCHPAD_PROGRAM_ID) means ONLY the launchpad `migrate` CPI can seed a
+    /// pool: a program can only sign for its own PDAs, and no unprivileged signer
+    /// can forge a signature for this off-curve address. Closes the
+    /// permissionless-seed exploit (creator hijack + graduation brick).
+    #[account(
+        seeds = [LAUNCHPAD_MARKET_SEED, token_mint.key().as_ref()],
+        bump,
+        seeds::program = LAUNCHPAD_PROGRAM_ID,
+    )]
     pub authority: Signer<'info>,
+}
+
+/* ── Unit tests: fee-split arithmetic (host `cargo test -p sigma-dex`) ────── */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Across every tier / fold combination, the four shares must sum EXACTLY
+    /// to `total` (so reserve deltas equal lamports moved) and `lp` must be
+    /// non-negative (it absorbs the rounding remainder).
+    fn check_invariants(f: &FeeAmounts) {
+        assert_eq!(
+            f.creator + f.referral + f.house + f.lp,
+            f.total,
+            "shares must sum to total"
+        );
+    }
+
+    #[test]
+    fn standard_full_split() {
+        let s = fee_split(false);
+        let f = compute_fees(1_000_000, &s, true, true).unwrap();
+        assert_eq!(f.total, 12_500); // 1.25%
+        assert_eq!(f.creator, 3_500); // 0.35%
+        assert_eq!(f.referral, 1_500); // 0.15%
+        assert_eq!(f.house, 5_000); // 0.50%
+        assert_eq!(f.lp, 2_500); // 0.25%
+        check_invariants(&f);
+    }
+
+    #[test]
+    fn large_tier_split() {
+        let s = fee_split(true);
+        let f = compute_fees(1_000_000, &s, true, true).unwrap();
+        assert_eq!(f.total, 3_000); // 0.30%
+        assert_eq!(f.creator, 500); // 0.05%
+        assert_eq!(f.referral, 0); // 0.00%
+        assert_eq!(f.house, 500); // 0.05%
+        assert_eq!(f.lp, 2_000); // 0.20%
+        check_invariants(&f);
+    }
+
+    #[test]
+    fn fold_creator_into_house() {
+        let s = fee_split(false);
+        let f = compute_fees(1_000_000, &s, false, true).unwrap();
+        assert_eq!(f.creator, 0);
+        assert_eq!(f.house, 8_500); // 5000 + 3500
+        assert_eq!(f.referral, 1_500);
+        assert_eq!(f.lp, 2_500); // LP unchanged by folding
+        check_invariants(&f);
+    }
+
+    #[test]
+    fn fold_referral_into_house() {
+        let s = fee_split(false);
+        let f = compute_fees(1_000_000, &s, true, false).unwrap();
+        assert_eq!(f.referral, 0);
+        assert_eq!(f.house, 6_500); // 5000 + 1500
+        assert_eq!(f.creator, 3_500);
+        assert_eq!(f.lp, 2_500);
+        check_invariants(&f);
+    }
+
+    // Rent-min for a 0-data System account is ~890_880 lamports; use a round
+    // value above the test fees (1_500 referral / 3_500 creator) as the threshold.
+    const TEST_RENT_MIN: u64 = 890_880;
+
+    #[test]
+    fn fold_sub_rent_referral_to_house() {
+        // Referrer wallet would be left sub-rent by the credit → referral folds to
+        // House; a funded creator is untouched. Total preserved (invariant holds).
+        let s = fee_split(false);
+        let mut f = compute_fees(1_000_000, &s, true, true).unwrap();
+        fold_sub_rent_fees(&mut f, Some(1_000_000_000), Some(0), TEST_RENT_MIN).unwrap();
+        assert_eq!(f.referral, 0);
+        assert_eq!(f.creator, 3_500); // funded → kept
+        assert_eq!(f.house, 6_500); // 5000 + 1500
+        assert_eq!(f.lp, 2_500); // LP never touched
+        check_invariants(&f);
+    }
+
+    #[test]
+    fn fold_sub_rent_noop_when_recipients_funded() {
+        // Both recipients already rent-exempt → nothing folds.
+        let s = fee_split(false);
+        let mut f = compute_fees(1_000_000, &s, true, true).unwrap();
+        fold_sub_rent_fees(&mut f, Some(1_000_000_000), Some(1_000_000_000), TEST_RENT_MIN).unwrap();
+        assert_eq!(f.creator, 3_500);
+        assert_eq!(f.referral, 1_500);
+        assert_eq!(f.house, 5_000);
+        check_invariants(&f);
+    }
+
+    #[test]
+    fn fold_sub_rent_both_to_house() {
+        // Both recipients fresh/0-balance → both fold; pool/output math (total) intact.
+        let s = fee_split(false);
+        let mut f = compute_fees(1_000_000, &s, true, true).unwrap();
+        fold_sub_rent_fees(&mut f, Some(0), Some(0), TEST_RENT_MIN).unwrap();
+        assert_eq!(f.creator, 0);
+        assert_eq!(f.referral, 0);
+        assert_eq!(f.house, 10_000); // 5000 + 3500 + 1500
+        assert_eq!(f.lp, 2_500);
+        check_invariants(&f);
+    }
+
+    #[test]
+    fn fold_both_into_house() {
+        let s = fee_split(false);
+        let f = compute_fees(1_000_000, &s, false, false).unwrap();
+        assert_eq!(f.creator, 0);
+        assert_eq!(f.referral, 0);
+        assert_eq!(f.house, 10_000); // 5000 + 3500 + 1500
+        assert_eq!(f.lp, 2_500);
+        check_invariants(&f);
+    }
+
+    #[test]
+    fn rounding_remainder_goes_to_lp_and_invariant_holds() {
+        // Odd amounts where every sub-share floors — the LP must absorb the
+        // remainder so the four shares still sum to `total`.
+        for amount in [1u64, 7, 333, 999, 12_345, 1_000_001, 999_999_999] {
+            for &large in &[false, true] {
+                for &hc in &[false, true] {
+                    for &hr in &[false, true] {
+                        let s = fee_split(large);
+                        let f = compute_fees(amount, &s, hc, hr).unwrap();
+                        check_invariants(&f);
+                        // total is exactly floor(amount * total_bps / 1e4)
+                        let expect_total =
+                            ((amount as u128) * (s.total as u128) / 10_000) as u64;
+                        assert_eq!(f.total, expect_total, "total for amount={amount}");
+                        // Folds zero the right legs.
+                        if !hc {
+                            assert_eq!(f.creator, 0);
+                        }
+                        if !hr {
+                            assert_eq!(f.referral, 0);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dust_amounts_collect_nothing() {
+        // Below the smallest collectable unit, all fees floor to zero.
+        let s = fee_split(false);
+        let f = compute_fees(50, &s, true, true).unwrap();
+        assert_eq!(f.total, 0);
+        check_invariants(&f);
+    }
+
+    /// The trader-facing output of `swap` (amount_out for BUY, trader_net for
+    /// SELL) computed with the EXACT building blocks `swap` uses. Printed so a
+    /// TS script (scripts/dex-quote-xcheck.ts) can diff the client quote math
+    /// against these same vectors — a cross-language equivalence proof.
+    /// Run: cargo test -p sigma-dex --lib swap_output_vectors -- --nocapture
+    #[test]
+    fn swap_output_vectors() {
+        let vectors: [(u64, u64, u64, bool); 5] = [
+            (100_000_000_000, 1_000_000_000_000, 1_000_000_000, false),
+            (100_000_000_000, 1_000_000_000_000, 5_000_000_000, true),
+            (250_000_000_000, 3_141_592_653_589, 777_777_777, false),
+            (10_000_000_000, 1_000_000_000_000, 333, false),
+            (999_999_999_999, 123_456_789_012, 49, true),
+        ];
+        for (sol_res, tok_res, amount, large) in vectors {
+            let split = fee_split(large);
+            // BUY: exactly lib.rs:311-313 (creator/referrer don't affect total).
+            let fees_b = compute_fees(amount, &split, true, true).unwrap();
+            let principal = amount - fees_b.total;
+            let buy_out = math::swap_out(sol_res, tok_res, principal, 0).unwrap();
+            // SELL: exactly lib.rs:355-358.
+            let og = math::swap_out(tok_res, sol_res, amount, 0).unwrap();
+            let fees_s = compute_fees(og, &split, true, true).unwrap();
+            let sell_net = og - fees_s.total;
+            println!(
+                "VEC {} {} {} {} BUY {} SELL {}",
+                sol_res, tok_res, amount, large, buy_out, sell_net
+            );
+        }
+    }
 }

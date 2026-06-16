@@ -21,6 +21,7 @@
 // Heart taps flutter a heart + fly a diamond to the global counters.
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Activity,
   AlarmClock,
@@ -48,7 +49,11 @@ import {
   Zap,
   type LucideIcon,
 } from "lucide-react";
+import { PublicKey } from "@solana/web3.js";
 import { cn } from "@/lib/utils";
+import { useSigma, type UseSigmaApi } from "@/lib/solana/useSigma";
+import { applySlippage } from "@/lib/solana/marketDecode";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { SigmaBadge } from "@/components/ui/SigmaBadge";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
@@ -84,7 +89,8 @@ type PriceUnit = "usdc" | "sol";
 type VolWindow = "4h" | "6h" | "12h" | "24h";
 type AgeSort = "default" | "newest" | "oldest";
 
-/** Display rate used to convert the USD price into a SOL-denominated price. */
+/** Display rate used to convert the USD price into a SOL-denominated price.
+ *  Fallback only — rows render the live useSolUsd() value once it loads. */
 const SOL_USD = 152;
 /** Fraction of 24h volume (and txns) attributable to each shorter window. */
 const VOL_FACTOR: Record<VolWindow, number> = {
@@ -132,9 +138,13 @@ function fmtPrice(n: number): string {
 }
 /** Price in the selected quote unit — $USDC or ◎SOL. Avoids exponent notation
  *  for tiny SOL values (e.g. ◎0.000000579 rather than ◎5.8e-7). */
-function fmtPriceUnit(priceUsd: number, unit: PriceUnit): string {
+function fmtPriceUnit(
+  priceUsd: number,
+  unit: PriceUnit,
+  solUsd: number = SOL_USD
+): string {
   if (unit === "usdc") return fmtPrice(priceUsd);
-  const sol = priceUsd / SOL_USD;
+  const sol = priceUsd / solUsd;
   const body =
     sol >= 1
       ? sol.toFixed(3)
@@ -1234,19 +1244,19 @@ function DexAvatar({
       onMouseLeave={() => setHovered(false)}
       className={cn(
         "group/pfp relative shrink-0",
-        compact ? "h-[28px] w-[28px]" : "h-[46px] w-[46px]"
+        compact ? "h-[32px] w-[32px]" : "h-[46px] w-[46px]"
       )}
     >
       {/* Row avatar — lifts subtly on hover. */}
       <span
         className={cn(
           "flex h-full w-full items-center justify-center overflow-hidden bg-ink-900 leading-none ring-1 ring-inset ring-white/10 transition-transform duration-200 ease-out group-hover/pfp:scale-110",
-          compact ? "rounded-md text-[16px]" : "rounded-lg text-[26px]"
+          compact ? "rounded-md text-[18px]" : "rounded-lg text-[26px]"
         )}
       >
         {src ? (
           // eslint-disable-next-line @next/next/no-img-element
-          <img src={src} alt="" aria-hidden className="h-full w-full object-cover" />
+          <img src={src} alt="" aria-hidden loading="lazy" decoding="async" className="h-full w-full object-cover" />
         ) : (
           <span aria-hidden className="leading-none">
             {launch.emoji}
@@ -1330,10 +1340,115 @@ function DexAvatar({
   );
 }
 
-/** The gold "boosted" Sigma-E marker for a DEX row. Hovering it reveals a
- *  popover with the token's Boost Score, total SOL spent on boosts, and (while
- *  live) its 2× Diamonds-on-buys window. SINGLE ring — never wrapped in another
- *  bordered box, so the Sigma marker is never double-bordered. */
+/** A small hover popover for the DEX-row origin-marker icons. Rendered through a
+ *  PORTAL to document.body so the token cell's `overflow-hidden` (used for name
+ *  truncation) can't clip it; opens below the icon, flips up near the viewport
+ *  bottom, and stays open while the cursor travels onto it. */
+function IconHoverPopover({
+  children,
+  content,
+  width = 224,
+}: {
+  children: React.ReactNode;
+  content: React.ReactNode;
+  width?: number;
+}) {
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{
+    left: number;
+    top: number;
+    placed: boolean;
+  } | null>(null);
+  const wrapRef = useRef<HTMLSpanElement>(null);
+  const popRef = useRef<HTMLDivElement>(null);
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const cancelClose = () => {
+    if (closeTimer.current) {
+      clearTimeout(closeTimer.current);
+      closeTimer.current = null;
+    }
+  };
+  const openNow = () => {
+    cancelClose();
+    const r = wrapRef.current?.getBoundingClientRect();
+    if (!r) return;
+    setPos({ left: r.left, top: r.bottom + 8, placed: false });
+    setOpen(true);
+  };
+  const scheduleClose = () => {
+    if (closeTimer.current) clearTimeout(closeTimer.current);
+    closeTimer.current = setTimeout(() => setOpen(false), 90);
+  };
+
+  // Measure the popover (rendered hidden), then place it: below by default,
+  // flipped above when there's no room, clamped into the viewport.
+  useEffect(() => {
+    if (!open || !pos || pos.placed) return;
+    const wrap = wrapRef.current;
+    const pop = popRef.current;
+    if (!wrap || !pop) return;
+    const r = wrap.getBoundingClientRect();
+    const h = pop.offsetHeight;
+    const w = pop.offsetWidth;
+    const margin = 8;
+    let top = r.bottom + 8;
+    if (top + h > window.innerHeight - margin) top = r.top - 8 - h;
+    top = Math.min(
+      Math.max(margin, top),
+      Math.max(margin, window.innerHeight - margin - h)
+    );
+    const left = Math.max(
+      margin,
+      Math.min(r.left, window.innerWidth - margin - w)
+    );
+    setPos((p) => (p ? { ...p, left, top, placed: true } : p));
+  }, [open, pos]);
+
+  useEffect(
+    () => () => {
+      if (closeTimer.current) clearTimeout(closeTimer.current);
+    },
+    []
+  );
+
+  return (
+    <span
+      ref={wrapRef}
+      className="relative inline-flex shrink-0"
+      onMouseEnter={openNow}
+      onMouseLeave={scheduleClose}
+    >
+      {children}
+      {open &&
+        pos &&
+        createPortal(
+          <div
+            ref={popRef}
+            onMouseEnter={cancelClose}
+            onMouseLeave={scheduleClose}
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: "fixed",
+              left: pos.left,
+              top: pos.top,
+              width,
+              zIndex: 2147483647,
+              visibility: pos.placed ? "visible" : "hidden",
+            }}
+            className="rounded-xl border border-ink-700 bg-ink-800 p-2.5 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.85)] backdrop-blur-md"
+          >
+            {content}
+          </div>,
+          document.body
+        )}
+    </span>
+  );
+}
+
+/** Gold "boosted" Sigma-E marker for a DEX row + its hover popover (explains the
+ *  token is Dex Boosted and shows the boost level / SOL spent + live 2× window).
+ *  SINGLE ring — never wrapped in another bordered box. */
 function BoostBadge({
   ticker,
   size,
@@ -1347,13 +1462,16 @@ function BoostBadge({
   const sol = boosts.solSpentOf(ticker);
   const active = boosts.multiplierActive(ticker);
   return (
-    <span className="group/boost relative inline-flex shrink-0">
-      <SigmaBadge gold size={size} title="Boosted on Sigma" />
-      <DexPopover className="left-0 top-[calc(100%+8px)] w-52">
-        <div className="p-2.5">
+    <IconHoverPopover
+      width={208}
+      content={
+        <div>
           <div className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wide text-amber-300">
-            <SigmaBadge gold size={13} title="Dex Boost" />
-            Dex Boost
+            <SigmaBadge gold size={14} title="Dex Boost" />
+            Dex Boosted
+          </div>
+          <div className="mt-1.5 text-[11.5px] leading-snug text-ink-300">
+            Promoted up the Dex Boost leaderboard via paid boosts.
           </div>
           <div className="mt-2 flex items-center justify-between text-[12px]">
             <span className="text-ink-400">Boost Score</span>
@@ -1373,15 +1491,72 @@ function BoostBadge({
             </div>
           )}
         </div>
-      </DexPopover>
-    </span>
+      }
+    >
+      <SigmaBadge gold size={size} title="Dex Boosted" />
+    </IconHoverPopover>
+  );
+}
+
+/** Green Sigma-E marker for a Sigma-launched token + its hover popover. */
+function SigmaOriginBadge({ size }: { size: number }) {
+  return (
+    <IconHoverPopover
+      width={232}
+      content={
+        <div>
+          <div className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wide text-green-300">
+            <SigmaBadge size={14} title="Sigma Launchpad" />
+            Sigma Launchpad
+          </div>
+          <div className="mt-1.5 text-[11.5px] leading-snug text-ink-300">
+            Launched on Sigma Launchpad. Liquidity is locked and burned.
+          </div>
+        </div>
+      }
+    >
+      <SigmaBadge size={size} title="Launched on Sigma" />
+    </IconHoverPopover>
+  );
+}
+
+/** Blue multi-DEX globe marker (bordered blue tile) + its hover popover. */
+function GlobeBadge({ size }: { size: number }) {
+  return (
+    <IconHoverPopover
+      width={224}
+      content={
+        <div>
+          <div className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wide text-blue-300">
+            <Globe size={13} strokeWidth={2.5} />
+            Multi-DEX Aggregator
+          </div>
+          <div className="mt-1.5 text-[11.5px] leading-snug text-ink-300">
+            Not launched on Sigma — aggregated from across other DEXs.
+          </div>
+        </div>
+      }
+    >
+      <span
+        className="inline-flex shrink-0 items-center justify-center rounded-[5px] bg-blue-500/10 ring-1 ring-inset ring-blue-400/50"
+        style={{ width: size, height: size }}
+        aria-label="External / aggregated token"
+      >
+        <Globe
+          size={Math.round(size * 0.62)}
+          strokeWidth={2.5}
+          className="text-blue-400"
+        />
+      </span>
+    </IconHoverPopover>
   );
 }
 
 /** The token's origin marker in a DEX row: a Sigma-launched token shows the Σ
- *  badge (GOLD when boosted); an external / multi-DEX token shows the blue
- *  globe, with a gold Σ marker APPENDED beside it when boosted — so the gold
- *  Sigma-E always means "currently boosted", whatever the launch origin. */
+ *  badge (GOLD when boosted, green otherwise); an external / multi-DEX token
+ *  shows the bordered blue globe, with a gold Σ marker APPENDED when boosted —
+ *  so the gold Sigma-E always means "currently boosted", whatever the origin.
+ *  Each marker carries its own hover popover. */
 function TokenOriginMarker({
   isSigma,
   ticker,
@@ -1398,17 +1573,12 @@ function TokenOriginMarker({
     return boosted ? (
       <BoostBadge ticker={ticker} size={size} boosts={boosts} />
     ) : (
-      <SigmaBadge size={size} />
+      <SigmaOriginBadge size={size} />
     );
   }
   return (
     <span className="inline-flex shrink-0 items-center gap-1">
-      <Globe
-        size={size}
-        strokeWidth={2.5}
-        className="shrink-0 text-blue-400"
-        aria-label="External / aggregated token"
-      />
+      <GlobeBadge size={size} />
       {boosted && <BoostBadge ticker={ticker} size={size} boosts={boosts} />}
     </span>
   );
@@ -1426,6 +1596,12 @@ interface RowHandlers {
   rewards: ReturnType<typeof useDiamondRewards>;
   instantBuy: boolean;
   buyAmount: string;
+  /** Shared tx layer — one hook instance owned by the table, not per-row. */
+  sigma: UseSigmaApi;
+  /** Active preset slippage (%) — the instant-buy min_tokens_out guard. */
+  slippagePct: number;
+  /** Live SOL/USD (shared oracle hook), already SOL_USD-fallbacked. */
+  solUsd: number;
   priceUnit: PriceUnit;
   volWindow: VolWindow;
   compact: boolean;
@@ -1484,10 +1660,12 @@ function DexRowItem({
     fireHeart(e.currentTarget as HTMLElement);
   };
 
-  // Star → toggles the watchlist (always) AND, rate-limited to 1h/token,
-  // flutters a star up + fires the same diamond reward.
+  // Star → toggles the watchlist (always). A diamond reward only fires when
+  // ADDING to the watchlist (toggle returns true); removing earns nothing.
+  // Still rate-limited to 1h/token so re-adds can't be farmed.
   const fireStar = (originEl: HTMLElement | null) => {
-    h.favorites.toggle(launch.mint);
+    const added = h.favorites.toggle(launch.mint);
+    if (!added) return;
     if (onCooldown(starKey)) return;
     stamp(starKey);
     setDiamondCount((c) => c + 1);
@@ -1513,20 +1691,54 @@ function DexRowItem({
       const heartRect = (e.currentTarget as HTMLElement).getBoundingClientRect();
       const diamondRect = diamondChipRef.current?.getBoundingClientRect() ?? null;
       const creatorRect = avatarRef.current?.getBoundingClientRect() ?? null;
-      h.rewards?.rewardFromHeart({
-        heartRect,
-        diamondRect,
-        creatorRect,
-        amount,
-        glyph: "star",
-      });
-      // eslint-disable-next-line no-console
-      console.info(
-        "[Sigma DEX] Quick buy:",
-        launch.ticker,
-        h.buyAmount || "—",
-        `+${amount} diamonds`
-      );
+      const fireReward = () => {
+        h.rewards?.rewardFromHeart({
+          heartRect,
+          diamondRect,
+          creatorRect,
+          amount,
+          glyph: "star",
+        });
+        // eslint-disable-next-line no-console
+        console.info(
+          "[Sigma DEX] Quick buy:",
+          launch.ticker,
+          h.buyAmount || "—",
+          `+${amount} diamonds`
+        );
+      };
+      // REAL launch + configured program → on-chain buy at the preset
+      // amount, with the active preset's slippage passed through as the
+      // min_tokens_out guard; the reward fires only after the tx confirms.
+      // The 50 fabricated rows (dexScreenerData mints like "goatsigmadex")
+      // never parse as pubkeys, so they keep the instant animation below.
+      const solIn = Number(h.buyAmount);
+      let mintPk: PublicKey | null = null;
+      if (h.sigma.configured && Number.isFinite(solIn) && solIn > 0) {
+        try {
+          mintPk = new PublicKey(launch.mint);
+        } catch {
+          mintPk = null;
+        }
+      }
+      if (mintPk) {
+        const mint = mintPk;
+        void (async () => {
+          if (!h.sigma.ready) {
+            await h.sigma.connect();
+            return;
+          }
+          const quote = await h.sigma.quoteBuy(mint, solIn);
+          await h.sigma.buy(mint, solIn, {
+            minTokensOut: applySlippage(quote, h.slippagePct),
+          });
+          fireReward();
+        })().catch((err) => {
+          console.error("[Sigma DEX] Quick buy failed:", launch.ticker, err);
+        });
+      } else {
+        fireReward();
+      }
     } else {
       // OFF → open the expanded token modal to trade from there.
       h.onOpen(terminalEntryFromLaunch(launch, row.bucket));
@@ -1591,7 +1803,7 @@ function DexRowItem({
               <TokenOriginMarker
                 isSigma={isSigma}
                 ticker={launch.ticker}
-                size={13}
+                size={18}
                 boosts={h.boosts}
               />
               {/* NAME — never truncated */}
@@ -1631,7 +1843,7 @@ function DexRowItem({
                 <TokenOriginMarker
                   isSigma={isSigma}
                   ticker={launch.ticker}
-                  size={16}
+                  size={18}
                   boosts={h.boosts}
                 />
               </div>
@@ -1667,7 +1879,7 @@ function DexRowItem({
         </span>
         {/* Price — USDC or SOL per the header dropdown */}
         <span className="text-right text-[15px] font-bold tabular-nums text-white">
-          {fmtPriceUnit(row.priceUsd, h.priceUnit)}
+          {fmtPriceUnit(row.priceUsd, h.priceUnit, h.solUsd)}
         </span>
         {/* Age (hover → progress bar) */}
         <AgeCell hours={row.ageHours} />
@@ -2249,6 +2461,10 @@ export function DexScreener({
   const boosts = useDexBoosts();
   const rewards = useDiamondRewards();
   const presetsState = useTradePresets();
+  // Real swap path for Instant Buy (one hook instance shared by every row)
+  // + the live SOL/USD oracle for the SOL-denominated price column.
+  const sigma = useSigma();
+  const { price: liveSolUsd } = useSolUsd();
   const { openQuote, repost, composer } = useTokenQuote();
   const { pin } = usePinnedItems();
   const { shareViaDM, dmModal } = useShareDM();
@@ -2308,6 +2524,9 @@ export function DexScreener({
     rewards,
     instantBuy: presetsState.instantBuy,
     buyAmount,
+    sigma,
+    slippagePct: presetsState.presets[presetsState.active].slippagePct,
+    solUsd: liveSolUsd ?? SOL_USD,
     priceUnit,
     volWindow,
     compact,

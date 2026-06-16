@@ -1,0 +1,45 @@
+// Shared Docking Station constants — imported by AppShell (page
+// allowlist), DockStation (defaults / cap) and the /api/me/dock route
+// (id validation). Plain TS module: safe in both server and client
+// graphs. The DockModuleId import below is type-only, so the route
+// never pulls the module components' runtime graph.
+import type { DockModuleId } from "@/components/dock/modules";
+
+/** Pages that render the desktop Docking Station column. Matched by
+ *  pathname prefix (exact segment match — "/clips" matches "/clips"
+ *  and "/clips/abc", never "/clipsfoo"). The dock intentionally does
+ *  NOT appear on Terminal, live rooms, DMs, Marketplace, Max AI or
+ *  Portfolio — add new feed-style pages here. */
+export const DOCK_PAGE_PREFIXES = [
+  "/feed",
+  "/profile",
+  "/notifications",
+  "/clips",
+] as const;
+
+export function isDockPath(pathname: string): boolean {
+  return DOCK_PAGE_PREFIXES.some(
+    (p) => pathname === p || pathname.startsWith(`${p}/`)
+  );
+}
+
+/** Every dock module id that exists. `satisfies` keeps this list in
+ *  compile-time lockstep with the DockModuleId union owned by
+ *  src/components/dock/modules. */
+export const DOCK_MODULE_IDS = [
+  "live-tokens",
+  "trending",
+  "live-spaces",
+] as const satisfies readonly DockModuleId[];
+
+export function isDockModuleId(v: unknown): v is DockModuleId {
+  return (
+    typeof v === "string" && (DOCK_MODULE_IDS as readonly string[]).includes(v)
+  );
+}
+
+/** What anonymous viewers and accounts without a saved UserDockConfig
+ *  row see. */
+export const DEFAULT_DOCK_MODULES: DockModuleId[] = ["live-tokens", "trending"];
+
+export const MAX_DOCK_MODULES = 3;

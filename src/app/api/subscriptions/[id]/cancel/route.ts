@@ -1,11 +1,14 @@
-// Cancel a subscription owned by the current viewer. Sets status to
-// CANCELED and stamps canceledAt. The current period continues until
-// currentPeriodEnd; we don't proactively delete data or freeze the user.
+// Cancel a subscription owned by the current viewer.
 //
-// For SOLANA subs this is the canonical end-state — there's no external
-// system to call. For STRIPE subs, in production we'd also call
-// stripe.subscriptions.cancel() with the externalId; that's left as a
-// follow-up so this endpoint stays single-purpose.
+// STRIPE subs: ask Stripe to cancel at period end FIRST, and only touch
+// the DB after Stripe confirms — fail closed, otherwise Stripe keeps
+// billing a sub the app shows as canceled. The row stays ACTIVE with
+// canceledAt stamped (pending cancellation); the
+// customer.subscription.deleted webhook flips it to CANCELED when the
+// period actually ends, so access continues until currentPeriodEnd.
+//
+// SOLANA subs: there's no external biller to call, so the immediate
+// CANCELED flip is the canonical end-state.
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
@@ -32,6 +35,35 @@ export async function POST(
   if (sub.status === "CANCELED" || sub.status === "EXPIRED") {
     // Idempotent — already canceled.
     return NextResponse.json({ ok: true, subscription: sub });
+  }
+
+  if (sub.method === "STRIPE" && sub.externalId) {
+    if (sub.canceledAt) {
+      // Idempotent — cancellation already requested; Stripe ends the sub
+      // at period close and the webhook flips the status.
+      return NextResponse.json({ ok: true, subscription: sub });
+    }
+    try {
+      // Lazy import: @/lib/stripe throws at module load when
+      // STRIPE_SECRET_KEY is unset, and this route must still serve
+      // SOLANA cancels in that case.
+      const { stripe } = await import("@/lib/stripe");
+      await stripe.subscriptions.update(sub.externalId, {
+        cancel_at_period_end: true,
+      });
+    } catch {
+      // Fail closed: without Stripe's confirmation billing would
+      // continue, so the row must not be marked canceled.
+      return NextResponse.json(
+        { error: "STRIPE_CANCEL_FAILED" },
+        { status: 502 }
+      );
+    }
+    const updated = await prisma.subscription.update({
+      where: { id: sub.id },
+      data: { canceledAt: new Date() },
+    });
+    return NextResponse.json({ ok: true, subscription: updated });
   }
 
   const updated = await prisma.subscription.update({

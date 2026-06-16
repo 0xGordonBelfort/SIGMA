@@ -46,7 +46,7 @@ export function CueCardAvatar({ entry }: { entry: TerminalEntry }) {
   const { launch } = entry;
   return (
     <span className="relative shrink-0">
-      <span className="h-8 w-8 inline-flex items-center justify-center overflow-hidden rounded-lg bg-ink-950 ring-1 ring-inset ring-white/10">
+      <span className="h-10 w-10 inline-flex items-center justify-center overflow-hidden rounded-lg bg-ink-950 ring-1 ring-inset ring-white/10">
         {launch.imageUrl ? (
           // eslint-disable-next-line @next/next/no-img-element
           <img
@@ -57,7 +57,7 @@ export function CueCardAvatar({ entry }: { entry: TerminalEntry }) {
           />
         ) : (
           <span
-            className="flex h-full w-full items-center justify-center text-[20px] leading-none"
+            className="flex h-full w-full items-center justify-center text-[24px] leading-none"
             aria-hidden
           >
             {launch.emoji}
@@ -97,6 +97,7 @@ export function CueHoverBubble({
   badgeClass,
   subline,
   stats,
+  topLeft,
 }: {
   entry: TerminalEntry;
   rank: number;
@@ -106,6 +107,9 @@ export function CueHoverBubble({
   subline: ReactNode;
   /** The 2×2 stats grid contents (built by the rail with its own Stat). */
   stats: ReactNode;
+  /** Optional override for the top-left corner badge. When omitted the default
+   *  rank pill (#N) renders; rails can pass e.g. a Boost Score badge instead. */
+  topLeft?: ReactNode;
 }) {
   const { launch } = entry;
   const rewards = useDiamondRewards();
@@ -226,15 +230,31 @@ export function CueHoverBubble({
               </span>
             )}
 
-            {/* Top-left — rank pill (unchanged). */}
+            {/* Subtle corner vignette so the action icons (star / heart /
+                diamond) stay legible on bright or white profile pictures —
+                sits ABOVE the image but BEHIND the icons. */}
             <span
-              className={cn(
-                "absolute top-1.5 left-1.5 h-4 min-w-4 px-1 inline-flex items-center justify-center rounded-full text-black text-[9px] font-black tabular-nums",
-                badgeClass
-              )}
-            >
-              #{rank}
-            </span>
+              aria-hidden
+              className="pointer-events-none absolute inset-0"
+              style={{
+                background:
+                  "radial-gradient(ellipse 82% 82% at 50% 50%, transparent 50%, rgba(0,0,0,0.5) 100%)",
+              }}
+            />
+
+            {/* Top-left — rank pill by default, or a rail-supplied override. */}
+            {topLeft ? (
+              <span className="absolute top-1.5 left-1.5 z-10">{topLeft}</span>
+            ) : (
+              <span
+                className={cn(
+                  "absolute top-1.5 left-1.5 h-4 min-w-4 px-1 inline-flex items-center justify-center rounded-full text-black text-[9px] font-black tabular-nums",
+                  badgeClass
+                )}
+              >
+                #{rank}
+              </span>
+            )}
 
             {/* Bottom-left — diamond count. Swallows its own clicks so the
                 metric area never opens the expanded modal. */}
@@ -242,19 +262,21 @@ export function CueHoverBubble({
               ref={diamondChipRef}
               onClick={(e) => e.stopPropagation()}
               onMouseDown={(e) => e.stopPropagation()}
-              className="absolute bottom-1 left-1.5 z-20 inline-flex items-center gap-1 [filter:drop-shadow(0_1px_3px_rgba(0,0,0,0.95))]"
+              // text-green-400 drives the DiamondGlyph's currentColor stroke +
+              // the count — the canonical vibrant Sigma diamond green.
+              className="absolute bottom-1 left-1.5 z-20 inline-flex items-center gap-1 text-green-400 [filter:drop-shadow(0_1px_3px_rgba(0,0,0,0.95))]"
             >
               <DiamondGlyph size={13} glow />
               <span
                 key={diamondCount}
-                className="sigma-count-pop text-[12px] font-extrabold tabular-nums text-green-300"
+                className="sigma-count-pop text-[12px] font-extrabold tabular-nums text-green-400"
               >
                 {fmtCount(diamondCount)}
               </span>
               {pulse > 0 && (
                 <span
                   key={`pulse-${pulse}`}
-                  className="sigma-bond-reward pointer-events-none absolute -top-3.5 left-1/2 -translate-x-1/2 text-[12px] font-extrabold text-green-300"
+                  className="sigma-bond-reward pointer-events-none absolute -top-3.5 left-1/2 -translate-x-1/2 text-[12px] font-extrabold text-green-400"
                   style={{ textShadow: "0 0 6px rgba(74, 222, 128, 0.6)" }}
                 >
                   +1
@@ -297,14 +319,18 @@ export function CueHoverBubble({
               onKeyDown={onHeartKey}
               className={cn(
                 ICON_BTN,
-                "bottom-1 right-1.5 gap-1",
-                hearted ? "text-rose-400" : "text-rose-300 hover:text-rose-200"
+                // pb-0 drops the heart's content to the diamond-count eyeline
+                // (the shared p-1.5 hit-area padding otherwise lifts it ~6px).
+                "bottom-1 right-1.5 gap-1 pb-0",
+                // Vibrant rose-400 — the canonical Sigma heart red (matches the
+                // DEX-row heart); the count rides the same color, not white.
+                hearted ? "text-rose-400" : "text-rose-400 hover:text-rose-300"
               )}
             >
               <Heart size={15} fill="currentColor" strokeWidth={0} />
               <span
                 key={heartCount}
-                className="sigma-count-pop text-[12px] font-extrabold tabular-nums text-white"
+                className="sigma-count-pop text-[12px] font-extrabold tabular-nums text-rose-400"
                 style={{ textShadow: "0 1px 3px rgba(0,0,0,0.95)" }}
               >
                 {fmtCount(heartCount)}

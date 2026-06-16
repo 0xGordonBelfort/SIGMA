@@ -191,6 +191,8 @@ export function CreatorTokenCard({
             src={launch.imageUrl}
             alt=""
             aria-hidden
+            loading="lazy"
+            decoding="async"
             className="absolute inset-0 h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
           />
         ) : (
@@ -436,6 +438,8 @@ export function CreatorTokenCard({
                 src={creatorAvatar}
                 alt=""
                 aria-hidden
+                loading="lazy"
+                decoding="async"
                 className={cn("rounded-md object-cover", dense ? "h-6 w-6" : "h-8 w-8")}
               />
             ) : (

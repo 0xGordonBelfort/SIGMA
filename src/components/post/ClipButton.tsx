@@ -24,12 +24,22 @@
 // The user explicitly asked for this so clips can spread virally
 // regardless of who originally hosted the room.
 
-import { useState } from "react";
-import { CreateClipModal } from "./CreateClipModal";
+import { lazy, Suspense, useState } from "react";
 import {
   CreateClipPill,
   type CreateClipPillVariant,
 } from "./CreateClipPill";
+
+// Lazy-load the ~2,700-line CreateClipModal editor so surfaces that
+// merely SHOW the pill (every timeline / profile / /streams card with
+// an ENDED + recorded space) don't ship the editor chunk on page load.
+// Same pattern as MobileLiveLayout / LaunchDetailModal. The shared
+// loader doubles as a prefetch hook: pointerenter / touchstart on the
+// pill warms the chunk so the editor opens without a perceptible wait.
+const loadCreateClipModal = () => import("./CreateClipModal");
+const CreateClipModal = lazy(() =>
+  loadCreateClipModal().then((m) => ({ default: m.CreateClipModal }))
+);
 
 export interface ClipButtonSpace {
   id: string;
@@ -65,6 +75,12 @@ export function ClipButton({
   variant = "green",
 }: ClipButtonProps) {
   const [open, setOpen] = useState(false);
+  // Stays true after the first open so the editor remains MOUNTED
+  // (rendering null via its own `open` guard) across close/re-open —
+  // preserving its internal state exactly like the previous
+  // always-mounted static import did. Before the first open nothing
+  // mounts, so the editor chunk never loads for pure scrollers.
+  const [everOpened, setEverOpened] = useState(false);
 
   return (
     <>
@@ -77,30 +93,37 @@ export function ClipButton({
         // pass this flag (it uses <CreateClipPill> directly),
         // so its hero pill is unaffected.
         compactOnMobile
+        onPointerEnter={() => void loadCreateClipModal()}
+        onTouchStart={() => void loadCreateClipModal()}
         onClick={(e) => {
           // Most ENDED cards are wrapped in a Link to the
           // recording URL — these guards stop the wrapping
           // anchor from navigating when the button is clicked.
           e.preventDefault();
           e.stopPropagation();
+          setEverOpened(true);
           setOpen(true);
         }}
         aria-label="Create a clip from this space"
         className="shrink-0"
       />
 
-      <CreateClipModal
-        open={open}
-        onClose={() => setOpen(false)}
-        space={{
-          id: space.id,
-          title: space.title,
-          backgroundUrl: space.backgroundUrl,
-          mode: space.mode ?? "AUDIO",
-          durationSec: space.durationSec,
-          host: space.host,
-        }}
-      />
+      {everOpened && (
+        <Suspense fallback={null}>
+          <CreateClipModal
+            open={open}
+            onClose={() => setOpen(false)}
+            space={{
+              id: space.id,
+              title: space.title,
+              backgroundUrl: space.backgroundUrl,
+              mode: space.mode ?? "AUDIO",
+              durationSec: space.durationSec,
+              host: space.host,
+            }}
+          />
+        </Suspense>
+      )}
     </>
   );
 }

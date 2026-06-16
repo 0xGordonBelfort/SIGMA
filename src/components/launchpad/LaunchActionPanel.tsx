@@ -36,7 +36,10 @@ export function LaunchActionPanel({ launch, compact = false }: LaunchActionPanel
   const valid = amount !== "" && Number.isFinite(numeric) && numeric > 0;
 
   const [submitting, setSubmitting] = useState(false);
-  const [success, setSuccess] = useState<{ signature: string } | null>(null);
+  const [success, setSuccess] = useState<{
+    signature: string;
+    kind: "trade" | "claim";
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Reset local form state when the user pins a different launch.
   // Carrying error/success between mints reads as confusing.
@@ -45,8 +48,48 @@ export function LaunchActionPanel({ launch, compact = false }: LaunchActionPanel
     setError(null);
   }, [launch.mint]);
 
+  // Presale claim eligibility — true when this is a fixed-raise
+  // presale whose market has graduated/finalized on-chain AND the
+  // connected wallet holds an unclaimed contribution. Flips the CTA
+  // from Contribute to Claim (sigma.claimPresale). Re-checked after
+  // every successful submit so a claim immediately de-arms the CTA.
+  const [claimable, setClaimable] = useState(false);
+  const successSignature = success?.signature ?? null;
+  useEffect(() => {
+    let cancelled = false;
+    async function check() {
+      if (!isPresale || !sigma.configured || !sigma.walletAddress) {
+        setClaimable(false);
+        return;
+      }
+      try {
+        const mintPubkey = new PublicKey(launch.mint);
+        const [market, contribution] = await Promise.all([
+          sigma.fetchMarket(mintPubkey),
+          sigma.fetchContribution(mintPubkey),
+        ]);
+        if (cancelled) return;
+        setClaimable(
+          !!market &&
+            market.finalized &&
+            !!contribution &&
+            contribution.amount > 0n &&
+            !contribution.claimed
+        );
+      } catch {
+        if (!cancelled) setClaimable(false);
+      }
+    }
+    void check();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [launch.mint, isPresale, sigma.configured, sigma.walletAddress, successSignature]);
+
   async function handleSubmit() {
-    if (!valid) return;
+    // The claim path needs no typed amount; everything else does.
+    if (!claimable && !valid) return;
     if (!sigma.configured) {
       setError(
         `Launchpad not configured in this environment. Set ${sigma.missingEnvKeys.join(
@@ -72,9 +115,14 @@ export function LaunchActionPanel({ launch, compact = false }: LaunchActionPanel
     setSuccess(null);
     try {
       const mintPubkey = new PublicKey(launch.mint);
-      const result = await sigma.buy(mintPubkey, numeric);
-      setSuccess({ signature: result.signature });
-      setAmount("");
+      if (claimable) {
+        const result = await sigma.claimPresale(mintPubkey);
+        setSuccess({ signature: result.signature, kind: "claim" });
+      } else {
+        const result = await sigma.buy(mintPubkey, numeric);
+        setSuccess({ signature: result.signature, kind: "trade" });
+        setAmount("");
+      }
     } catch (e) {
       if (e instanceof NoWalletError) {
         setError("Wallet not ready. Reconnect and try again.");
@@ -93,8 +141,9 @@ export function LaunchActionPanel({ launch, compact = false }: LaunchActionPanel
   // interface look regardless. Per design direction: the panel
   // should never broadcast "this is broken" when env isn't
   // configured; submit failures land inline as red banners
-  // alongside the existing error path.
-  const disabled = !valid || submitting;
+  // alongside the existing error path. A claim needs no typed
+  // amount, so only `submitting` gates it.
+  const disabled = claimable ? submitting : !valid || submitting;
 
   return (
     <div className="rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm overflow-hidden">
@@ -251,7 +300,11 @@ export function LaunchActionPanel({ launch, compact = false }: LaunchActionPanel
           <div className="rounded-lg border border-green-400/55 bg-green-500/15 px-2.5 py-1.5 text-[10px] text-green-200 font-bold space-y-0.5">
             <div className="inline-flex items-center gap-1.5">
               <Check size={11} />
-              {isPresale ? "Contribution confirmed" : `Bought ${launch.ticker}`}
+              {success.kind === "claim"
+                ? `Claimed ${launch.ticker}`
+                : isPresale
+                  ? "Contribution confirmed"
+                  : `Bought ${launch.ticker}`}
             </div>
             <div className="font-mono text-green-100/90 break-all">
               tx: {success.signature.slice(0, 24)}…
@@ -287,6 +340,15 @@ export function LaunchActionPanel({ launch, compact = false }: LaunchActionPanel
               <Loader2 size={12} className="animate-spin" />
               Sending tx…
             </>
+          ) : claimable ? (
+            !sigma.ready ? (
+              <>
+                <Wallet size={12} />
+                Connect Sigma wallet
+              </>
+            ) : (
+              `Claim ${launch.ticker}`
+            )
           ) : !valid ? (
             <>
               {isPresale ? "Enter SOL to contribute" : "Enter SOL amount"}

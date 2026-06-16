@@ -4,21 +4,20 @@
 // LeftSidebar (desktop), BottomMobileNav (mobile), MobileTopBar (mobile-
 // only header), MobileNavDrawer (mobile-only slide-in nav), and the
 // CreatePostModal. Desktop layout (lg+) is intentionally unchanged.
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import dynamic from "next/dynamic";
 import { usePathname } from "next/navigation";
 import { LeftSidebar } from "./LeftSidebar";
 import { BottomMobileNav } from "./BottomMobileNav";
 import { MobileTopBar } from "./MobileTopBar";
 import { MobileNavDrawer } from "./MobileNavDrawer";
 import { NavDrawerProvider } from "./NavDrawerContext";
-import { MiniLiveProvider } from "./MiniLiveContext";
+import { MiniLiveProvider, useMiniLive } from "./MiniLiveContext";
 import {
   RightRailOverrideProvider,
   useRightRailOverride,
 } from "./RightRailOverrideContext";
-import { DesktopLiveRoomModal } from "./DesktopLiveRoomModal";
 import { ComposeFab } from "./ComposeFab";
-import { CreatePostModal } from "@/components/post/CreatePostModal";
 import { CoHostInviteToast } from "@/components/stream/CoHostInviteToast";
 import { FollowFounderBanner } from "@/components/onboarding/FollowFounderBanner";
 import {
@@ -27,8 +26,34 @@ import {
 } from "@/components/post/QuoteComposeContext";
 import { DiamondRewardsProvider } from "@/components/rewards/DiamondRewards";
 import { useTerminalMode } from "./TerminalModeContext";
+import { isDockPath } from "@/components/dock/constants";
 import { cn } from "@/lib/utils";
 import type { PostCardData } from "@/components/post/PostCard";
+
+// Both modals are dynamic-imported so their (heavy) module graphs —
+// CreatePostModal pulls PostCard → clip editor, DesktopLiveRoomModal
+// pulls the live-room stack — stay out of the shared layout chunk that
+// every authed page ships. They're mounted only once their open flag
+// flips (composeOpen / modalSpaceId below), and the shared loaders are
+// warmed on idle after mount so opening still feels instant.
+const loadCreatePostModal = () => import("@/components/post/CreatePostModal");
+const CreatePostModal = dynamic(
+  () => loadCreatePostModal().then((m) => m.CreatePostModal),
+  { ssr: false, loading: () => null }
+);
+const loadDesktopLiveRoomModal = () => import("./DesktopLiveRoomModal");
+const DesktopLiveRoomModal = dynamic(
+  () => loadDesktopLiveRoomModal().then((m) => m.DesktopLiveRoomModal),
+  { ssr: false, loading: () => null }
+);
+// DockStation pulls the dock module registry (live tokens / trending /
+// live spaces content), so it's dynamic-imported like the modals above
+// to keep that graph out of the shared layout chunk — it only loads on
+// dock pages (see DOCK_PAGE_PREFIXES), where its column renders.
+const DockStation = dynamic(
+  () => import("@/components/dock/DockStation").then((m) => m.DockStation),
+  { ssr: false, loading: () => null }
+);
 
 export function AppShell({
   username,
@@ -93,11 +118,32 @@ export function AppShell({
   // Mobile-only — toggled by tapping the Sigma logo in the top bar.
   const [drawerOpen, setDrawerOpen] = useState(false);
 
+  // Warm both modal chunks once the main thread goes idle so the
+  // compose button / live cards open without a perceptible fetch
+  // delay despite the dynamic imports above. setTimeout fallback
+  // covers browsers without requestIdleCallback (older Safari).
+  useEffect(() => {
+    const prefetch = () => {
+      void loadCreatePostModal();
+      void loadDesktopLiveRoomModal();
+    };
+    if (typeof requestIdleCallback === "function") {
+      const id = requestIdleCallback(prefetch);
+      return () => cancelIdleCallback(id);
+    }
+    const t = setTimeout(prefetch, 1500);
+    return () => clearTimeout(t);
+  }, []);
+
   // /feed renders its own combined Sigma + Tabs sticky row inside
   // FeedTabs, so MobileTopBar self-suppresses there. Mirror that here:
   // skip the 64px top padding on /feed so the page doesn't gap.
   const pathname = usePathname();
   const suppressMobileTopBar = pathname === "/feed";
+  // Docking Station pages (feed-style surfaces) get the desktop
+  // three-column treatment: nav | reading-width main | 520px dock.
+  // Everything else keeps today's two-column layout untouched.
+  const isDockPage = isDockPath(pathname ?? "");
 
   function openCompose() {
     setQuotedPost(null);
@@ -157,10 +203,22 @@ export function AppShell({
         <MainColumn
           suppressMobileTopBar={suppressMobileTopBar}
           showFollowFounderPrompt={showFollowFounderPrompt}
+          isDockPage={isDockPage}
           onOpenDrawer={() => setDrawerOpen(true)}
         >
           {children}
         </MainColumn>
+
+        {/* ── DOCKING STATION — dock pages, wide desktop only ───────
+            Per-account configurable module column (Live Tokens /
+            Trending / Live Spaces). The inner content column is
+            EXACTLY 520px (w-[544px] minus p-4/pl-2) so a docked
+            live-room surface matches the phone-frame width used
+            everywhere else. Sticky + self-scrolling, independent of
+            the main column. Hidden below 1440px — at that width the
+            page renders exactly as today (no mobile work here).
+            1440 = 288px nav + ≥576px main content + this column. */}
+        {isDockPage && <DockColumn />}
 
         {/* ── RIGHT SIDEBAR — xl+ only ──────────────────────────────
             Contextual surface (trending / suggested accounts / live
@@ -192,14 +250,21 @@ export function AppShell({
           embeddedWalletAddress={embeddedWalletAddress ?? null}
         />
 
-        <CreatePostModal
-          open={composeOpen}
-          onClose={() => {
-            setComposeOpen(false);
-            setQuotedPost(null);
-          }}
-          quotedPost={quotedPost}
-        />
+        {/* Mount-gated on composeOpen: the modal resets its own state
+            and returns null whenever `open` is false, so unmounting on
+            close is behaviorally identical to the old always-mounted
+            render — and keeps the dynamic chunk unloaded until the
+            first compose. */}
+        {composeOpen && (
+          <CreatePostModal
+            open={composeOpen}
+            onClose={() => {
+              setComposeOpen(false);
+              setQuotedPost(null);
+            }}
+            quotedPost={quotedPost}
+          />
+        )}
 
         {/* Global co-host invite listener — shows toast anywhere in app */}
         <CoHostInviteToast userId={userId} />
@@ -214,7 +279,7 @@ export function AppShell({
             Space card on the Profile rail (or any other surface)
             sets `useMiniLive().modalSpaceId`. Mobile keeps the
             existing /streams/[id] full-page experience. */}
-        <DesktopLiveRoomModal />
+        <DesktopLiveRoomModalSlot />
       </div>
       </RightRailOverrideProvider>
       </MiniLiveProvider>
@@ -231,25 +296,78 @@ export function AppShell({
 function MainColumn({
   suppressMobileTopBar,
   showFollowFounderPrompt,
+  isDockPage,
   onOpenDrawer,
   children,
 }: {
   suppressMobileTopBar: boolean;
   showFollowFounderPrompt?: boolean;
+  /** Dock pages cap the content at an X-like reading width once the
+   *  520px Docking Station column is visible (≥1440px) — the full-
+   *  width feed read as too stretched next to the dock. Non-dock
+   *  pages render exactly as before. */
+  isDockPage?: boolean;
   onOpenDrawer: () => void;
   children: React.ReactNode;
 }) {
+  const content = (
+    <>
+      {showFollowFounderPrompt && <FollowFounderBanner />}
+      {children}
+    </>
+  );
   return (
     <main
-      className={`flex-1 min-w-0 w-full px-4 pb-[calc(5rem_+_env(safe-area-inset-bottom))] lg:pb-6 lg:pt-4 lg:border-l lg:border-ink-700/60 ${
+      className={`@container flex-1 min-w-0 w-full px-4 pb-[calc(5rem_+_env(safe-area-inset-bottom))] lg:pb-6 lg:pt-4 lg:border-l lg:border-ink-700/60 ${
         suppressMobileTopBar ? "" : "pt-[64px]"
       }`}
     >
       <MobileTopBar onOpenDrawer={onOpenDrawer} />
-      {showFollowFounderPrompt && <FollowFounderBanner />}
-      {children}
+      {isDockPage ? (
+        // Neutral wrapper: full width below the dock breakpoint (so
+        // sub-1440px rendering is unchanged), centered reading column
+        // beside the dock above it. Keep the breakpoint in sync with
+        // the dock <aside> in AppShell.
+        <div className="w-full min-[1440px]:max-w-[620px] min-[1440px]:mx-auto">
+          {content}
+        </div>
+      ) : (
+        content
+      )}
     </main>
   );
+}
+
+/** The Docking Station column. The <aside> always renders on dock
+ *  pages (CSS-hidden below 1440px) so the three-column layout is
+ *  stable from first paint, but DockStation itself only mounts once
+ *  the viewport is actually wide enough — sub-1440px visitors never
+ *  download the dock module chunk or fetch /api/me/dock. */
+function DockColumn() {
+  // Same matchMedia pattern as AudioSpaceLayout's desktop gate.
+  const [wideDesktop, setWideDesktop] = useState(false);
+  useEffect(() => {
+    const mql = window.matchMedia("(min-width: 1440px)");
+    setWideDesktop(mql.matches);
+    const onChange = (e: MediaQueryListEvent) => setWideDesktop(e.matches);
+    mql.addEventListener("change", onChange);
+    return () => mql.removeEventListener("change", onChange);
+  }, []);
+  return (
+    <aside className="hidden min-[1440px]:block shrink-0 w-[544px] sticky top-0 h-screen overflow-y-auto p-4 pl-2 border-l border-ink-700/60">
+      {wideDesktop && <DockStation />}
+    </aside>
+  );
+}
+
+/** Mount-gates the dynamic DesktopLiveRoomModal on `modalSpaceId` so
+ *  its chunk stays out of the initial render path. Mirrors the first
+ *  check of the modal's own memoized Gate (which still handles
+ *  unresolvable ids), so rendered output is identical. */
+function DesktopLiveRoomModalSlot() {
+  const { modalSpaceId } = useMiniLive();
+  if (!modalSpaceId) return null;
+  return <DesktopLiveRoomModal />;
 }
 
 /** Desktop-only floating compose FAB, hidden when wideMode is active. */

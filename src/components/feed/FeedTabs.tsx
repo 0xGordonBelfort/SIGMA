@@ -1,106 +1,136 @@
 "use client";
 
-// Tabs above the feed: For You / Trending / Live / Clips.
+// Tabs above the feed: For You / Following / Clips.
 //
 // Tab semantics:
-//   • For You — desktop + mobile both render the standard PostCard
-//     in a vertical column (multiple cards visible at once, like
-//     X / Twitter). This was previously the TikTok-style immersive
-//     MobileFeedCard on phones; we reverted it because For You is
-//     the conversational feed, not the immersive surface.
-//   • Trending — same X-style card list. Trending used to render
-//     the MobileFeedCard on phones; we leave it unchanged per
-//     spec ("keep Trending and Live exactly as they are") — but
-//     in practice the user expects it to behave like For You here
-//     so it's listed in the same render branch below.
-//   • Live — opens LiveSpacesGrid (unchanged).
-//   • Clips — Mobile renders MobileFeedCard with `snap-y
-//     snap-mandatory` so one card fills the viewport and scrolls
-//     snap to the next, TikTok / Reels style. Desktop falls back
-//     to the standard PostCard column (the immersive surface
-//     reads best on phones; desktop will get its own treatment in
-//     a follow-up). For now the Clips tab shares the same
-//     /api/posts data as For You — production will swap in a
-//     clips-specific filter / endpoint and only this tab's
-//     `loadClips()` needs to change.
+//   • For You — the ranked feed. The server (/api/posts) serves a
+//     typed `items` union: organic posts (with optional "X reposted"
+//     attribution), plus discovery cards injected every few items
+//     rotating token Q-card → prediction-market card → live-space
+//     card. Page-index pagination over the ranked window (the
+//     trending-route precedent). All items render in the standard
+//     X-style PostCard column; discovery cards reuse the exact card
+//     branches PostCard already renders for Q-cards.
+//   • Following — chronological posts + reposts from followed
+//     accounts via /api/posts/following (cursor pagination). Same
+//     PostCard column; repost entries carry the attribution line.
+//   • Clips — video/clip posts only (/api/posts?type=clips). Static
+//     thumbnail cards (NO autoplay) with a play glyph; clicking one
+//     opens the existing ClipViewerModal reel.
 //
-// Keyboard- and swipe-friendly across all four tabs.
-import { useEffect, useRef, useState } from "react";
-import { Loader2 } from "lucide-react";
+// (Trending tab removed — its route still serves the Docking Station
+// trending module. The Live grid lives on /streams + the dock.)
+//
+// Keyboard- and swipe-friendly across all three tabs.
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Compass, Loader2, Play } from "lucide-react";
 import { PostCard, PostCardData } from "@/components/post/PostCard";
-import { LiveSpacesGrid } from "./LiveSpacesGrid";
-import { MobileFeedCard } from "./MobileFeedCard";
-import { MobileFeedSkeleton } from "./MobileFeedSkeleton";
+import { LiveSpaceCard, type LiveSpaceCardData } from "./LiveSpacesGrid";
+import { ClipViewerModal } from "@/components/post/ClipViewerModal";
+import { Avatar } from "@/components/ui/Avatar";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { useNavDrawer } from "@/components/nav/NavDrawerContext";
+import { LaunchCueCard } from "@/components/launchpad/LaunchCueCard";
+import { launchToPredictionShape } from "@/lib/launchpad/launchToPredictionShape";
 import {
-  MOCK_FOR_YOU_POSTS,
-  MOCK_TRENDING_POSTS,
-} from "@/lib/mock-content";
+  LivePredictionCard,
+  type LivePredictionCardData,
+} from "@/components/prediction-markets/LivePredictionCard";
+import { MarketEngagementRow } from "@/components/prediction-markets/MarketEngagementRow";
+import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
+import { MOCK_FOR_YOU_POSTS, type MockClip } from "@/lib/mock-content";
 // TEMPORARY (Phase 2 rendering demo) — remove with the file once the
 // DB-backed token/market repost path lands.
 import { PHASE2_DEMO_QCARDS } from "@/components/feed/phase2DemoQCards";
-import { cn } from "@/lib/utils";
+import { DEMO_MODE } from "@/lib/demoMode";
+import { cn, formatRelative } from "@/lib/utils";
 
 const PAGE_SIZE = 20;
-type Tab = "foryou" | "trending" | "live" | "clips";
+type Tab = "foryou" | "following" | "clips";
+
+/** Client mirror of the server's ForYouFeedItem union
+ *  (src/lib/feed/scoring.ts) — `post` is widened to PostCardData so
+ *  the DEMO_MODE mock seeds (plain PostCardData fixtures) can share
+ *  the same list. */
+export type FeedItem =
+  | { kind: "post"; post: PostCardData }
+  | { kind: "token"; id: string; launch: FakeSigmaLaunch }
+  | { kind: "market"; id: string; market: LivePredictionCardData }
+  | { kind: "space"; id: string; space: LiveSpaceCardData };
 
 export function FeedTabs({
   initialForYou,
+  initialForYouCursor = null,
   viewerUserId,
 }: {
-  initialForYou: PostCardData[];
+  initialForYou: FeedItem[];
+  /** Page-index cursor for the next For You page; null = exhausted. */
+  initialForYouCursor?: number | null;
   viewerUserId?: string | null;
 }) {
   const drawer = useNavDrawer();
   const [tab, setTab] = useState<Tab>("foryou");
 
-  // Design-review seed: always pad the initial For You feed with the
-  // mock fixture. Real DB posts (when present) appear FIRST so the
-  // user sees their own content first; mocks fill in below to make
-  // the page feel populated. Once the database is properly seeded
-  // this can drop back to a `length === 0` guard or be removed.
-  //
-  // PHASE2_DEMO_QCARDS are pinned to the VERY TOP so the token /
-  // prediction-market Q-card rendering is the first thing visible on
-  // the For You tab. Temporary — remove with the demo file.
-  const seededForYou: PostCardData[] = [
-    ...PHASE2_DEMO_QCARDS,
-    ...initialForYou,
-    ...MOCK_FOR_YOU_POSTS,
-  ];
+  // Demo-mode seed: pad the initial For You feed with the mock
+  // fixture. Real DB items (when present) appear FIRST so the user
+  // sees their own content first; mocks fill in below to make the
+  // page feel populated. PHASE2_DEMO_QCARDS are pinned to the VERY
+  // TOP so the token / prediction-market Q-card rendering is the
+  // first thing visible on the For You tab. Outside demo mode the
+  // feed is real items only.
+  const seededForYou: FeedItem[] = DEMO_MODE
+    ? [
+        ...PHASE2_DEMO_QCARDS.map((p) => ({ kind: "post" as const, post: p })),
+        ...initialForYou,
+        ...MOCK_FOR_YOU_POSTS.map((p) => ({ kind: "post" as const, post: p })),
+      ]
+    : initialForYou;
 
-  // For You state
-  const [forYouPosts, setForYouPosts] =
-    useState<PostCardData[]>(seededForYou);
-  const [forYouCursor, setForYouCursor] = useState<string | null>(
-    seededForYou.length === PAGE_SIZE
-      ? seededForYou[seededForYou.length - 1].createdAt
-      : null
+  // For You state — page-index cursor; mock seeds never participate
+  // in pagination math (the server's nextCursor drives it).
+  const [forYouItems, setForYouItems] = useState<FeedItem[]>(seededForYou);
+  const [forYouCursor, setForYouCursor] = useState<number | null>(
+    initialForYouCursor
   );
-  const [forYouDone, setForYouDone] = useState(seededForYou.length < PAGE_SIZE);
+  const [forYouDone, setForYouDone] = useState(initialForYouCursor === null);
 
-  // Trending state
-  const [trendingPosts, setTrendingPosts] = useState<PostCardData[]>([]);
-  const [trendingCursor, setTrendingCursor] = useState<number | null>(0);
-  const [trendingDone, setTrendingDone] = useState(false);
-  const [trendingLoaded, setTrendingLoaded] = useState(false);
+  // Following state — ISO feed-timestamp cursor from the server.
+  const [followingPosts, setFollowingPosts] = useState<PostCardData[]>([]);
+  const [followingCursor, setFollowingCursor] = useState<string | null>(null);
+  const [followingDone, setFollowingDone] = useState(false);
+  const [followingLoaded, setFollowingLoaded] = useState(false);
 
-  // Clips state — same data shape as For You. Initial population
-  // happens lazily on tab switch so the first paint of /feed isn't
-  // hauling two copies of the same query.
+  // Clips state — chronological cursor over video posts. Initial
+  // population happens lazily on tab switch so the first paint of
+  // /feed isn't hauling a second query.
   const [clipsPosts, setClipsPosts] = useState<PostCardData[]>([]);
   const [clipsCursor, setClipsCursor] = useState<string | null>(null);
   const [clipsDone, setClipsDone] = useState(false);
   const [clipsLoaded, setClipsLoaded] = useState(false);
+  // Which clip is expanded into the ClipViewerModal reel; null = none.
+  const [expandedClipId, setExpandedClipId] = useState<string | null>(null);
+
+  /** Open a clip — desktop gets the immersive ClipViewerModal reel
+   *  (the modal renders lg+ only); mobile falls through to the post
+   *  detail page so the tap never opens an invisible overlay. */
+  function openClip(postId: string) {
+    if (
+      typeof window !== "undefined" &&
+      window.matchMedia("(min-width: 1024px)").matches
+    ) {
+      setExpandedClipId(postId);
+    } else {
+      window.location.href = `/posts/${postId}`;
+    }
+  }
 
   const [loading, setLoading] = useState(false);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const swipeRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (tab === "trending" && !trendingLoaded) {
-      loadTrending(0, true);
+    if (tab === "following" && !followingLoaded) {
+      loadFollowing(null, true);
     }
     if (tab === "clips" && !clipsLoaded) {
       loadClips(null, true);
@@ -109,82 +139,84 @@ export function FeedTabs({
   }, [tab]);
 
   async function loadForYou() {
-    if (!forYouCursor || forYouDone || loading) return;
+    if (forYouCursor === null || forYouDone || loading) return;
     setLoading(true);
     try {
       const res = await fetch(
-        `/api/posts?cursor=${encodeURIComponent(forYouCursor)}&limit=${PAGE_SIZE}`
+        `/api/posts?page=${forYouCursor}&limit=${PAGE_SIZE}`
       );
       const data = await res.json();
-      const next: PostCardData[] = data.posts ?? [];
-      setForYouPosts((p) => [...p, ...next]);
-      if (next.length < PAGE_SIZE) {
-        setForYouDone(true);
-        setForYouCursor(null);
-      } else {
-        setForYouCursor(next[next.length - 1].createdAt);
-      }
+      const next: FeedItem[] = data.items ?? [];
+      setForYouItems((prev) => {
+        // The ranked window is recomputed per request — drop any post
+        // that already rendered on an earlier page.
+        const seen = new Set(
+          prev.flatMap((x) => (x.kind === "post" ? [x.post.id] : [x.id]))
+        );
+        return [
+          ...prev,
+          ...next.filter((x) =>
+            x.kind === "post" ? !seen.has(x.post.id) : !seen.has(x.id)
+          ),
+        ];
+      });
+      const nextCursor = (data.nextCursor as number | null) ?? null;
+      setForYouCursor(nextCursor);
+      if (nextCursor === null) setForYouDone(true);
     } finally {
       setLoading(false);
     }
   }
 
-  async function loadTrending(cursor: number, replace = false) {
+  async function loadFollowing(cursor: string | null, replace = false) {
     if (loading) return;
+    if (!replace && (cursor === null || followingDone)) return;
     setLoading(true);
     try {
       let next: PostCardData[] = [];
-      let nextCursor: number | null = null;
+      let nextCursor: string | null = null;
       try {
-        const res = await fetch(
-          `/api/posts/trending?cursor=${cursor}&limit=${PAGE_SIZE}`
-        );
+        const url = cursor
+          ? `/api/posts/following?cursor=${encodeURIComponent(cursor)}&limit=${PAGE_SIZE}`
+          : `/api/posts/following?limit=${PAGE_SIZE}`;
+        const res = await fetch(url);
         if (res.ok) {
           const data = await res.json();
           next = data.posts ?? [];
-          nextCursor = (data.nextCursor as number | null) ?? null;
+          nextCursor = (data.nextCursor as string | null) ?? null;
         }
       } catch {
-        /* network / 5xx — fall through to the design-review seed */
+        /* network / 5xx — fall through to the empty state */
       }
-
-      // Design-review seed: always show the mock trending posts on
-      // the first load, with any real posts appearing FIRST. This
-      // keeps the tab populated even when the trending API returns
-      // 0 rows or errors out. Subsequent paged loads stay
-      // real-API-only.
-      if (replace) {
-        const seeded = [...next, ...MOCK_TRENDING_POSTS];
-        setTrendingPosts(seeded);
-        // Mocks are the tail — there's nothing further to load.
-        setTrendingDone(true);
-        setTrendingCursor(null);
+      setFollowingPosts((prev) => {
+        if (replace) return next;
+        // A post that surfaced as a repost entry on an earlier page can
+        // re-arrive as an organic post later (the cursor walks the merged
+        // feed timestamp, not post createdAt) — drop already-rendered ids,
+        // mirroring loadForYou's dedupe.
+        const seen = new Set(prev.map((p) => p.id));
+        return [...prev, ...next.filter((p) => !seen.has(p.id))];
+      });
+      if (nextCursor === null) {
+        setFollowingDone(true);
+        setFollowingCursor(null);
       } else {
-        setTrendingPosts((prev) => [...prev, ...next]);
-        if (nextCursor === null) {
-          setTrendingDone(true);
-          setTrendingCursor(null);
-        } else {
-          setTrendingCursor(nextCursor);
-        }
+        setFollowingCursor(nextCursor);
       }
-      setTrendingLoaded(true);
+      setFollowingLoaded(true);
     } finally {
       setLoading(false);
     }
   }
 
-  // Clips tab loader — currently aliases the For You endpoint. When
-  // a clips-specific filter or endpoint lands, swap the URL here
-  // and the rest of the tab keeps working untouched.
   async function loadClips(cursor: string | null, replace = false) {
     if (loading) return;
     if (!replace && (cursor === null || clipsDone)) return;
     setLoading(true);
     try {
       const url = cursor
-        ? `/api/posts?cursor=${encodeURIComponent(cursor)}&limit=${PAGE_SIZE}`
-        : `/api/posts?limit=${PAGE_SIZE}`;
+        ? `/api/posts?type=clips&cursor=${encodeURIComponent(cursor)}&limit=${PAGE_SIZE}`
+        : `/api/posts?type=clips&limit=${PAGE_SIZE}`;
       const res = await fetch(url);
       const data = await res.json();
       const next: PostCardData[] = data.posts ?? [];
@@ -201,18 +233,16 @@ export function FeedTabs({
     }
   }
 
-  // IntersectionObserver — only for the three list-based tabs.
-  // Live grid handles its own refresh.
+  // IntersectionObserver — infinite scroll for all three tabs.
   useEffect(() => {
-    if (tab === "live") return;
     const node = sentinelRef.current;
     if (!node) return;
     const obs = new IntersectionObserver(
       (entries) => {
         if (!entries[0].isIntersecting) return;
         if (tab === "foryou") loadForYou();
-        else if (tab === "trending" && trendingCursor !== null) {
-          loadTrending(trendingCursor);
+        else if (tab === "following" && followingCursor !== null) {
+          loadFollowing(followingCursor);
         } else if (tab === "clips" && clipsCursor !== null) {
           loadClips(clipsCursor);
         }
@@ -226,19 +256,19 @@ export function FeedTabs({
     tab,
     forYouCursor,
     forYouDone,
-    trendingCursor,
-    trendingDone,
+    followingCursor,
+    followingDone,
     clipsCursor,
     clipsDone,
   ]);
 
-  // Swipe-to-switch (touch) — cycle foryou → trending → live → clips.
+  // Swipe-to-switch (touch) — cycle foryou → following → clips.
   useEffect(() => {
     const node = swipeRef.current;
     if (!node) return;
     let startX = 0;
     let dx = 0;
-    const order: Tab[] = ["foryou", "trending", "live", "clips"];
+    const order: Tab[] = ["foryou", "following", "clips"];
     function onStart(e: TouchEvent) {
       startX = e.touches[0].clientX;
       dx = 0;
@@ -265,36 +295,35 @@ export function FeedTabs({
     };
   }, [tab]);
 
-  // Pick the right post array + done state for the current tab.
-  // Live is handled separately (its own grid component).
-  const posts =
-    tab === "foryou"
-      ? forYouPosts
-      : tab === "trending"
-        ? trendingPosts
-        : tab === "clips"
-          ? clipsPosts
-          : [];
+  // The clip reel fed to ClipViewerModal — derived from the loaded
+  // clip posts (first video media of each).
+  const clipReel: MockClip[] = useMemo(
+    () => clipsPosts.flatMap(toReelClip),
+    [clipsPosts]
+  );
+
   const done =
     tab === "foryou"
       ? forYouDone
-      : tab === "trending"
-        ? trendingDone
-        : tab === "clips"
-          ? clipsDone
-          : false;
+      : tab === "following"
+        ? followingDone
+        : clipsDone;
+  const itemCount =
+    tab === "foryou"
+      ? forYouItems.length
+      : tab === "following"
+        ? followingPosts.length
+        : clipsPosts.length;
   const initialEmpty =
     tab === "foryou"
-      ? forYouPosts.length === 0
-      : tab === "trending"
-        ? trendingLoaded && trendingPosts.length === 0
-        : tab === "clips"
-          ? clipsLoaded && clipsPosts.length === 0
-          : false;
+      ? forYouItems.length === 0
+      : tab === "following"
+        ? followingLoaded && followingPosts.length === 0
+        : clipsLoaded && clipsPosts.length === 0;
 
   return (
     <div ref={swipeRef}>
-      {/* Mobile fixed header — Sigma logo on the far left, the four
+      {/* Mobile fixed header — Sigma logo on the far left, the three
           tabs filling the remaining width on the same horizontal
           eyeline. Replaces the standalone MobileTopBar on this page
           (it self-suppresses on /feed). Uses `fixed` (not sticky) so
@@ -310,15 +339,15 @@ export function FeedTabs({
         >
           <SigmaMark size={26} />
         </button>
-        <div className="flex-1 grid grid-cols-4">
+        <div className="flex-1 grid grid-cols-3">
           <TabButton active={tab === "foryou"} onClick={() => setTab("foryou")}>
             For you
           </TabButton>
-          <TabButton active={tab === "trending"} onClick={() => setTab("trending")}>
-            Trending
-          </TabButton>
-          <TabButton active={tab === "live"} onClick={() => setTab("live")}>
-            Live
+          <TabButton
+            active={tab === "following"}
+            onClick={() => setTab("following")}
+          >
+            Following
           </TabButton>
           <TabButton active={tab === "clips"} onClick={() => setTab("clips")}>
             Clips
@@ -326,117 +355,119 @@ export function FeedTabs({
         </div>
       </div>
 
-      {/* Desktop tab strip removed — the LeftSidebar owns navigation
-          on lg+ (For You is the default desktop landing surface;
-          Trending lives in the right rail; Live + Clips have their
-          own routes accessible from the sidebar). The mobile fixed
-          row above is the only tab strip that still renders. */}
+      {/* Desktop tab strip — same minimal underline treatment as the
+          mobile row (the LeftSidebar owns page-level navigation; this
+          strip switches the feed surfaces in place). */}
+      <div className="hidden lg:grid grid-cols-3 border-b border-ink-600 -mx-4">
+        <TabButton active={tab === "foryou"} onClick={() => setTab("foryou")}>
+          For you
+        </TabButton>
+        <TabButton
+          active={tab === "following"}
+          onClick={() => setTab("following")}
+        >
+          Following
+        </TabButton>
+        <TabButton active={tab === "clips"} onClick={() => setTab("clips")}>
+          Clips
+        </TabButton>
+      </div>
 
-      {tab === "live" ? (
-        <LiveSpacesGrid />
-      ) : tab === "clips" ? (
+      {tab === "clips" ? (
         // ── CLIPS TAB ──
-        // Mobile: TikTok / Reels style. Each MobileFeedCard claims
-        // ~78vh of the viewport and the parent container forces
-        // snap-to-card behavior so swiping moves one full card at a
-        // time. Desktop: standard PostCard column (the immersive
-        // treatment is mobile-first; desktop gets its own follow-up).
-        <div className="-mx-4">
+        // Static thumbnail cards only — no autoplaying <video>
+        // elements in the grid. Clicking a card opens the existing
+        // ClipViewerModal reel at that clip.
+        <div className="-mx-4 px-4">
           {initialEmpty && (
             <div className="px-6 py-16 text-center text-ink-400">
               No clips yet. Pull up shortly.
             </div>
           )}
 
-          {/* Mobile snap-y container. h-screen + overflow-y-auto +
-              snap-y snap-mandatory together create the
-              one-card-at-a-time scroll. Each child uses
-              `snap-start snap-always` so partial scrolls always
-              resolve to a clean card boundary. */}
-          <div
-            className="lg:hidden h-[calc(100vh-3.5rem)] overflow-y-auto snap-y snap-mandatory pump-max-feed"
-            style={{ scrollSnapType: "y mandatory" }}
-          >
-            {posts.map((p) => (
-              <div
-                key={p.id}
-                className="snap-start snap-always"
-              >
-                <MobileFeedCard post={p} />
-              </div>
-            ))}
-            {loading && <MobileFeedSkeleton count={2} />}
-            <div ref={sentinelRef} className="h-12 flex items-center justify-center">
-              {done && posts.length > 0 && (
-                <span className="text-xs text-ink-400">You're caught up.</span>
-              )}
-            </div>
-          </div>
-
-          {/* Desktop fallback — standard PostCard column. Uses the
-              same sentinel for infinite-scroll loading. We
-              deliberately render the sentinel inside the desktop
-              column ONLY when the mobile snap container isn't
-              visible, so the IntersectionObserver doesn't double-
-              fire across both viewports. */}
-          <div className="hidden lg:block">
-            {posts.map((p) => (
-              <PostCard
+          <div className="grid grid-cols-2 @[640px]:grid-cols-3 gap-3 py-4">
+            {clipsPosts.map((p) => (
+              <ClipThumbCard
                 key={p.id}
                 post={p}
-                viewerUserId={viewerUserId}
-                onDeleted={(deletedId) =>
-                  setClipsPosts((cur) => cur.filter((x) => x.id !== deletedId))
-                }
+                onOpen={() => openClip(p.id)}
               />
             ))}
-            <div className="h-12 flex items-center justify-center">
-              {loading && (
-                <Loader2 size={18} className="animate-spin text-ink-400" />
-              )}
-              {done && posts.length > 0 && (
-                <span className="text-xs text-ink-400">You're caught up.</span>
-              )}
-            </div>
           </div>
+
+          <div
+            ref={sentinelRef}
+            className="h-12 flex items-center justify-center"
+          >
+            {loading && (
+              <Loader2 size={18} className="animate-spin text-ink-400" />
+            )}
+            {done && itemCount > 0 && (
+              <span className="text-xs text-ink-400">You're caught up.</span>
+            )}
+          </div>
+
+          <ClipViewerModal
+            open={expandedClipId !== null}
+            onClose={() => setExpandedClipId(null)}
+            clips={clipReel}
+            initialClipId={expandedClipId ?? clipReel[0]?.id ?? ""}
+          />
         </div>
       ) : (
-        // ── FOR YOU + TRENDING ──
+        // ── FOR YOU + FOLLOWING ──
         // Both tabs render the standard X-style PostCard column on
-        // every viewport now. For You used to drop into
-        // MobileFeedCard on phones; that's gone — the immersive
-        // surface lives exclusively under the Video tab.
+        // every viewport. For You interleaves discovery cards through
+        // the same cue-card branches PostCard renders for Q-cards.
         <div className="-mx-4">
           {initialEmpty && (
             <div className="px-6 py-16 text-center text-ink-400">
               {tab === "foryou"
                 ? "Quiet on Sigma. Start the conversation."
-                : "Nothing's trending in the last 7 days."}
+                : "Your Following feed is empty. Follow accounts and their posts will land here."}
             </div>
           )}
 
-          {posts.map((p) => (
-            <PostCard
-              key={p.id}
-              post={p}
-              viewerUserId={viewerUserId}
-              onDeleted={(deletedId) => {
-                if (tab === "foryou") {
-                  setForYouPosts((cur) => cur.filter((x) => x.id !== deletedId));
-                } else if (tab === "trending") {
-                  setTrendingPosts((cur) =>
-                    cur.filter((x) => x.id !== deletedId)
-                  );
-                }
-              }}
-            />
-          ))}
+          {tab === "foryou"
+            ? forYouItems.map((item) =>
+                item.kind === "post" ? (
+                  <PostCard
+                    key={item.post.id}
+                    post={item.post}
+                    viewerUserId={viewerUserId}
+                    onDeleted={(deletedId) =>
+                      setForYouItems((cur) =>
+                        cur.filter(
+                          (x) => x.kind !== "post" || x.post.id !== deletedId
+                        )
+                      )
+                    }
+                  />
+                ) : (
+                  <DiscoveryCard key={item.id} item={item} />
+                )
+              )
+            : followingPosts.map((p) => (
+                <PostCard
+                  key={p.id}
+                  post={p}
+                  viewerUserId={viewerUserId}
+                  onDeleted={(deletedId) =>
+                    setFollowingPosts((cur) =>
+                      cur.filter((x) => x.id !== deletedId)
+                    )
+                  }
+                />
+              ))}
 
-          <div ref={sentinelRef} className="h-12 flex items-center justify-center">
+          <div
+            ref={sentinelRef}
+            className="h-12 flex items-center justify-center"
+          >
             {loading && (
               <Loader2 size={18} className="animate-spin text-ink-400" />
             )}
-            {done && posts.length > 0 && (
+            {done && itemCount > 0 && (
               <span className="text-xs text-ink-400">You're caught up.</span>
             )}
           </div>
@@ -444,6 +475,128 @@ export function FeedTabs({
       )}
     </div>
   );
+}
+
+/** Discovery card — the injected token / prediction-market /
+ *  live-space items. Each branch reuses the EXACT live component +
+ *  frame PostCard already renders for the matching Q-card, under a
+ *  minimal muted "Discover" tag. */
+function DiscoveryCard({
+  item,
+}: {
+  item: Exclude<FeedItem, { kind: "post" }>;
+}) {
+  return (
+    <div className="border-b border-ink-600 px-4 py-3">
+      <div className="mb-2 inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-ink-400">
+        <Compass size={11} /> Discover
+      </div>
+      {item.kind === "token" ? (
+        <>
+          <div className="h-[280px] rounded-2xl overflow-hidden border border-ink-700">
+            <LaunchCueCard launch={item.launch} compact />
+          </div>
+          <div className="mt-1 max-w-md">
+            <MarketEngagementRow
+              market={launchToPredictionShape(item.launch)}
+              hideReply
+            />
+          </div>
+        </>
+      ) : item.kind === "market" ? (
+        <>
+          <div className="rounded-2xl overflow-hidden border border-ink-700">
+            <LivePredictionCard market={item.market} compact />
+          </div>
+          <div className="mt-1 max-w-md">
+            <MarketEngagementRow market={item.market} hideReply />
+          </div>
+        </>
+      ) : (
+        <LiveSpaceCard space={item.space} />
+      )}
+    </div>
+  );
+}
+
+/** Static clip thumbnail — poster frame + play glyph, author +
+ *  caption overlay. Never plays inline; the click target opens the
+ *  ClipViewerModal reel. The <video> below is purely a poster
+ *  surface (preload="metadata", no autoplay, pointer-events-none). */
+function ClipThumbCard({
+  post,
+  onOpen,
+}: {
+  post: PostCardData;
+  onOpen: () => void;
+}) {
+  const video = post.media.find((m) => m.kind === "video");
+  if (!video) return null;
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      aria-label={post.body ? `Play clip: ${post.body}` : "Play clip"}
+      className="relative w-full rounded-2xl overflow-hidden border border-ink-600 hover:border-white transition aspect-[3/4] text-left group bg-ink-900"
+    >
+      <video
+        src={video.url}
+        poster={video.thumbnailUrl ?? undefined}
+        preload="metadata"
+        muted
+        playsInline
+        className="absolute inset-0 w-full h-full object-cover pointer-events-none"
+      />
+      <span className="absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-black/85 via-black/30 to-transparent pointer-events-none" />
+      <span className="absolute inset-0 flex items-center justify-center">
+        <span className="h-12 w-12 rounded-full bg-black/55 backdrop-blur border border-white/25 inline-flex items-center justify-center text-white transition group-hover:bg-black/80">
+          <Play size={20} fill="currentColor" />
+        </span>
+      </span>
+      <span className="absolute left-3 right-3 bottom-3 block">
+        <span className="flex items-center gap-2 min-w-0">
+          <Avatar
+            src={post.author.avatarUrl}
+            alt={post.author.username}
+            size={24}
+            className="ring-2 ring-black shrink-0"
+          />
+          <span className="text-[11px] text-ink-200 truncate">
+            @{post.author.username}
+          </span>
+        </span>
+        {post.body && (
+          <span className="mt-1 block text-[13px] font-semibold text-white leading-snug line-clamp-2 drop-shadow">
+            {post.body}
+          </span>
+        )}
+      </span>
+    </button>
+  );
+}
+
+/** Map a video post into the MockClip shape ClipViewerModal consumes.
+ *  Posts without video media yield nothing (defensive — the API
+ *  already filters to posts with a video). */
+function toReelClip(post: PostCardData): MockClip[] {
+  const video = post.media.find((m) => m.kind === "video");
+  if (!video) return [];
+  return [
+    {
+      id: post.id,
+      title: post.body ?? "",
+      thumbnailUrl: video.thumbnailUrl ?? "",
+      videoUrl: video.url,
+      durationSec: 0,
+      views: 0,
+      likes: post.counts?.likes ?? 0,
+      authorUsername: post.author.username,
+      authorDisplayName: post.author.displayName ?? post.author.username,
+      authorAvatarUrl: post.author.avatarUrl ?? "",
+      authorBadges: post.author.badges,
+      postedRel: formatRelative(post.createdAt),
+    },
+  ];
 }
 
 function TabButton({

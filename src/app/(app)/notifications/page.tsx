@@ -5,9 +5,9 @@
 // minimal — the rows themselves are static <Link>s.
 //
 // ⚠ TEMPORARY: a hardcoded `MOCK_NOTIFICATIONS` array is appended to
-// the real DB rows below so the founder can see a rich variety of
-// notification types render in the UI while the relevant event
-// emitters are still being wired up (super chat, prediction
+// the real DB rows below (DEMO_MODE only) so the founder can see a rich
+// variety of notification types render in the UI while the relevant
+// event emitters are still being wired up (super chat, prediction
 // resolution, token buys, points). To remove, delete MOCK_NOTIFICATIONS
 // + the `withMocks` merge step in the render path.
 import Link from "next/link";
@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { Avatar } from "@/components/ui/Avatar";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { formatRelative } from "@/lib/utils";
@@ -76,9 +77,9 @@ export default async function NotificationsPage() {
     })
     .catch(() => {});
 
-  // Shape real DB rows into the shared row type, then concat mocks
-  // and sort newest-first so they interleave naturally with any
-  // real notifications that exist.
+  // Shape real DB rows into the shared row type, then (demo mode only)
+  // concat mocks and sort newest-first so they interleave naturally
+  // with any real notifications that exist.
   const dbRows: NotificationRowData[] = rows.map((n) => ({
     id: n.id,
     type: n.type,
@@ -89,7 +90,7 @@ export default async function NotificationsPage() {
     stream: n.stream,
     callout: n.callout,
   }));
-  const withMocks = [...dbRows, ...MOCK_NOTIFICATIONS].sort(
+  const withMocks = [...dbRows, ...(DEMO_MODE ? MOCK_NOTIFICATIONS : [])].sort(
     (a, b) =>
       new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
   );

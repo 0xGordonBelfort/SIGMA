@@ -111,11 +111,12 @@ export interface StreamRoomProps {
   coPilotContext?: string | null;
   /** Initial view-mode override — set by the server when the page
    *  was opened via the LaunchDetailModal bridge with `?mode=video`
-   *  (→ "STAGE") or `?mode=audio` (→ "AUDIO"). When undefined,
+   *  (→ "STAGE"), `?mode=audio` (→ "AUDIO"), or `?mode=trade`
+   *  (→ "TRADE", the live trading room). When undefined,
    *  AudioSpaceLayout falls back to its built-in default ("AUDIO").
    *  Only honored on first render; subsequent realtime layout
    *  broadcasts can still change the mode. */
-  initialViewMode?: "AUDIO" | "STAGE";
+  initialViewMode?: "AUDIO" | "STAGE" | "TRADE";
   /** When true, the embedded MobileLiveLayout's in-room ActionBar
    *  is fully suppressed. The LaunchDetailModal sets this when it
    *  mounts StreamRoom inside its Voice Chat view — the modal owns

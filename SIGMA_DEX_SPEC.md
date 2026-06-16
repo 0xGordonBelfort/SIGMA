@@ -16,7 +16,7 @@ case). Token↔token can come later; graduation always pairs the token with SOL.
 - **LP mint** — SPL mint, authority = Pool PDA; LP tokens represent pool share.
 
 ## Constant-product math (`x·y = k`)
-- **swap(amount_in, min_out, dir)** — fee on input (`fee_bps`, default 1%):
+- **swap(amount_in, min_out, dir)** — fee on input (`fee_bps`; master model: 1.25% for $69K–$15M MC, 0.30% for $15M+ — see src/lib/launchpad/fees.ts):
   `out = reserve_out − k / (reserve_in + amount_in·(1−fee))`. Slippage guard
   `out ≥ min_out`. Updates reserves.
 - **add_liquidity(sol_in, max_token_in, min_lp_out)** — deposit proportional

@@ -4,6 +4,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
+import { blockedAuthorIdsFor } from "@/lib/posts";
 
 export async function GET(req: Request) {
   const url = new URL(req.url);
@@ -14,10 +15,21 @@ export async function GET(req: Request) {
   const since = new Date();
   since.setDate(since.getDate() - 7);
 
+  // Block filter — hide posts authored by anyone the viewer blocked OR
+  // who blocked the viewer. Shared helper so block semantics stay in sync
+  // across every feed path. Anonymous viewers skip it.
+  const blockedAuthorIds = me ? await blockedAuthorIdsFor(me.id) : [];
+
   // Pull a candidate window then sort by engagement.
   // For real scale you'd materialize a `trending_score` column.
   const posts = await prisma.post.findMany({
-    where: { createdAt: { gte: since } },
+    where: {
+      parentPostId: null,
+      createdAt: { gte: since },
+      ...(blockedAuthorIds.length
+        ? { authorId: { notIn: blockedAuthorIds } }
+        : {}),
+    },
     include: {
       author: {
         select: { id: true, username: true, displayName: true, avatarUrl: true },

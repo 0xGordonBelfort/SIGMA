@@ -95,6 +95,10 @@ import {
 } from "./CreateCalloutComposer";
 import { PriorityFeeModal } from "./PriorityFeeModal";
 import { PurchaseDexBoostsModal } from "./PurchaseDexBoostsModal";
+import { PublicKey } from "@solana/web3.js";
+import { useSigma } from "@/lib/solana/useSigma";
+import { applySlippage } from "@/lib/solana/marketDecode";
+import { getActivePreset } from "@/lib/launchpad/tradePresets";
 
 // Padre-style full-page trading view — replaces the board (keeping the
 // left nav) when a board card or trending cue card is opened. URL-driven
@@ -215,9 +219,9 @@ export function LaunchpadPageLayout({
   // area while the left nav + terminal header stay put.
   const [liquidityOpen, setLiquidityOpen] = useState(false);
   // The live Liquidity sub-tab — surfaced in the shared Sigma Terminal top nav
-  // (Swap / My Positions / Concentrated / Standard) while the Swap view is open.
-  // The Swap top-nav tab opens to "swap"; the bottom-bar P&L drawer to
-  // "positions"; the DEX water-droplet to "standard".
+  // (Swap / All Pools / My Positions) while the Swap view is open. The Swap
+  // top-nav tab opens to "swap"; the bottom-bar P&L drawer to "positions";
+  // the DEX water-droplet to "all".
   const [liquidityTab, setLiquidityTab] = useState<LiquidityTab>("swap");
   const openLiquidity = useCallback(
     (tab: LiquidityTab = "swap") => {
@@ -320,6 +324,35 @@ export function LaunchpadPageLayout({
   const closeToken = useCallback(() => {
     router.push(`/launchpad?tab=${activeTab}`, { scroll: false });
   }, [activeTab, router]);
+
+  // ── Fast Buy ───────────────────────────────────────────────────
+  // Real on-chain buy ONLY when the program env is configured AND the
+  // entry is a real DB-backed launch (mock-dataset entries have no
+  // market). Otherwise keep the demo console stub so pre-deploy
+  // behaviour is unchanged. The slippage guard reaches the chain as
+  // min_tokens_out: the curve quote scaled by the ACTIVE trade
+  // preset's tolerance (tradePresets store).
+  const sigma = useSigma();
+  const handleFastBuy = useCallback(
+    (entry: TerminalEntry, solAmount: number) => {
+      const isMockEntry = getTerminalEntryByMint(entry.launch.mint) !== null;
+      if (!sigma.configured || isMockEntry || !(solAmount > 0)) {
+        // Quick buy — stubbed for mock mints (no server buy path).
+        // eslint-disable-next-line no-console
+        console.info("[Sigma Terminal] Fast buy:", entry.launch.ticker);
+        return;
+      }
+      void (async () => {
+        const mint = new PublicKey(entry.launch.mint);
+        const quote = await sigma.quoteBuy(mint, solAmount);
+        const minTokensOut = applySlippage(quote, getActivePreset().slippagePct);
+        await sigma.buy(mint, solAmount, { minTokensOut });
+      })().catch((err) => {
+        console.error("[Sigma Terminal] Fast buy failed:", err);
+      });
+    },
+    [sigma]
+  );
 
   // ── Universal Create menu deep-links ───────────────────────────
   // The always-visible "Create" button in the left nav routes here
@@ -481,9 +514,7 @@ export function LaunchpadPageLayout({
   const liquidityControls = (
     <>
       {/* List / Grid layout toggle — pool-list tabs only. */}
-      {(liquidityTab === "all" ||
-        liquidityTab === "concentrated" ||
-        liquidityTab === "standard") && (
+      {liquidityTab === "all" && (
         <div className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-ink-700 bg-ink-800 p-0.5">
           <button
             type="button"
@@ -662,11 +693,7 @@ export function LaunchpadPageLayout({
                 tab={activeTab as TerminalTab}
                 searchQuery={searchQuery}
                 onOpen={openToken}
-                onFastBuy={(entry) => {
-                  // Quick buy — stubbed for mock mints (no server buy path).
-                  // eslint-disable-next-line no-console
-                  console.info("[Sigma Terminal] Fast buy:", entry.launch.ticker);
-                }}
+                onFastBuy={handleFastBuy}
               />
             </div>
           )}

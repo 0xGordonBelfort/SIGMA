@@ -52,6 +52,12 @@ import { Input, Textarea } from "@/components/ui/Input";
 import { Card } from "@/components/ui/Card";
 import { SolanaChainLogo } from "@/components/wallet/ChainLogos";
 import { PUMP_MAX, type PumpMaxRevenueMode } from "@/lib/pump-max";
+import { useSigma } from "@/lib/solana/useSigma";
+import {
+  describeStep,
+  PipelineError,
+  runFairLaunchPipeline,
+} from "@/lib/solana/launchPipeline";
 import { cn } from "@/lib/utils";
 
 // All inputs share this taller, breathier sizing — h-14 (56px) +
@@ -59,95 +65,131 @@ import { cn } from "@/lib/utils";
 const INPUT_BASE = "h-14 px-5 text-base";
 
 export function CreateForm() {
+  const sigma = useSigma();
   const [name, setName] = useState("");
   const [ticker, setTicker] = useState("");
   const [description, setDescription] = useState("");
   const [devWallet, setDevWallet] = useState("");
   const [revenueWallet, setRevenueWallet] = useState("");
   const [revenueMode, setRevenueMode] = useState<PumpMaxRevenueMode>("SOL");
+  // Local preview object-URL + the File itself — the launch pipeline
+  // uploads the file via /api/launchpad/upload during submit, so we
+  // no longer eagerly push it to the stream-bg bucket here.
   const [imageUrl, setImageUrl] = useState<string | null>(null);
-  const [uploading, setUploading] = useState(false);
+  const [imageFile, setImageFile] = useState<File | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [success, setSuccess] = useState<{
+    mint: string;
+    signature: string;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  // Cheap client-side validation. Server re-validates everything.
+  // Cheap client-side validation. Mirrors /api/launchpad/metadata's rules
+  // exactly — the pipeline claims a one-shot grinded mint and uploads to S3
+  // BEFORE metadata validation, so anything the server would reject must be
+  // caught here or it permanently burns a vanity mint from the pool.
   function validate(): string | null {
-    if (!name.trim()) return "Pick a token name.";
-    if (!ticker.trim()) return "Pick a ticker.";
-    if (ticker.length > PUMP_MAX.MAX_TICKER_LENGTH) {
-      return `Ticker must be at most ${PUMP_MAX.MAX_TICKER_LENGTH} characters.`;
+    if (name.trim().length < 2 || name.trim().length > 32) {
+      return "Token name must be 2–32 characters.";
     }
-    if (!description.trim()) return "Add a description.";
+    if (!/^[A-Z0-9]{3,6}$/.test(ticker)) {
+      return "Ticker must be 3–6 uppercase letters/numbers.";
+    }
+    if (description.trim().length < 4) {
+      return "Description must be at least 4 characters.";
+    }
     if (!devWallet.trim()) return "Paste a developer wallet address.";
     if (!revenueWallet.trim()) return "Paste a revenue wallet address.";
     if (!imageUrl) return "Upload a card image.";
     return null;
   }
 
-  async function handleImage(e: React.ChangeEvent<HTMLInputElement>) {
+  function handleImage(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
     setError(null);
-    setUploading(true);
-    try {
-      // Reuse the existing stream-bg upload endpoint — same image
-      // pipeline, same Supabase bucket. We can split it off into a
-      // dedicated /api/upload/pump-max route later if validation needs
-      // to differ.
-      const form = new FormData();
-      form.append("file", file);
-      const res = await fetch("/api/upload/stream-bg", {
-        method: "POST",
-        body: form,
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        throw new Error(data.error ?? `Upload failed (HTTP ${res.status})`);
-      }
-      const { publicUrl } = await res.json();
-      setImageUrl(publicUrl);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setUploading(false);
-    }
+    // Swap the local preview — the pipeline uploads the File itself
+    // at submit time (S3 via /api/launchpad/upload), so all we need
+    // here is an object URL for the hero preview. Revoke the old one
+    // so swapping files doesn't leak blob URLs.
+    if (imageUrl) URL.revokeObjectURL(imageUrl);
+    setImageFile(file);
+    setImageUrl(URL.createObjectURL(file));
   }
 
   async function launch() {
     setError(null);
+    setSuccess(null);
     const v = validate();
     if (v) {
       setError(v);
       return;
     }
-    setSubmitting(true);
-    try {
-      const res = await fetch("/api/pump-max", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: name.trim(),
-          ticker: ticker.trim().toUpperCase(),
-          description: description.trim(),
-          devWallet: devWallet.trim(),
-          revenueWallet: revenueWallet.trim(),
-          revenueMode,
-          imageUrl,
-        }),
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        throw new Error(
-          data.error ??
-            `Launch endpoint not wired yet (HTTP ${res.status}). Form data is valid.`
+    // Same on-chain gating as LaunchCreateInline: unconfigured env
+    // surfaces the missing keys; no wallet session connects first.
+    if (!sigma.configured) {
+      setError(
+        `Launchpad not configured in this environment. Set ${sigma.missingEnvKeys.join(
+          ", "
+        )} in .env, then restart.`
+      );
+      return;
+    }
+    if (!sigma.ready) {
+      try {
+        await sigma.connect();
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? `Wallet connect failed: ${err.message}`
+            : "Wallet connect failed."
         );
       }
-      const data = await res.json();
-      console.log("[pump-max] launched:", data);
-      // Future: router.push(`/pump-max/${data.launch.id}`)
+      return;
+    }
+    setSubmitting(true);
+    try {
+      // Same rail as LaunchCreateInline's presale flow: claim a
+      // grinded mint, upload media, persist PENDING metadata, then
+      // send the on-chain create (PresaleFixed) — the indexer flips
+      // the row LIVE once it confirms.
+      const result = await runFairLaunchPipeline(
+        {
+          name: name.trim(),
+          ticker: ticker.trim().toUpperCase(),
+          // This form has no separate tagline field — the metadata
+          // row's tagline (what the launch cards render) comes from
+          // the description, clipped to the launchpad's 80-char cap.
+          tagline: description.trim().slice(0, 80),
+          description: description.trim(),
+          image: imageFile,
+          banner: null,
+          socials: {},
+          firstBuySol: 0,
+          kind: "PUMP_MAX",
+          degenMode: false,
+          features: {
+            tokenizedAgent: false,
+            cashback: false,
+            pairUsdc: false,
+            bigRedButton: false,
+            goldenHour: false,
+            whitelistBondingCurve: false,
+          },
+        },
+        sigma
+      );
+      setSuccess({ mint: result.mint, signature: result.signature });
+      setTimeout(() => setSuccess(null), 8000);
     } catch (e) {
-      setError((e as Error).message);
+      if (e instanceof PipelineError) {
+        setError(`${describeStep(e.step).replace(/…$/, "")} — ${e.message}`);
+      } else if (e instanceof Error) {
+        setError(e.message);
+      } else {
+        setError("Launch failed.");
+      }
     } finally {
       setSubmitting(false);
     }
@@ -157,7 +199,7 @@ export function CreateForm() {
     // max-w-2xl + space-y-10 between sections. Significantly more
     // generous than the previous max-w-xl / space-y-5 — gives every
     // section room to read as its own decision.
-    <div className="mx-auto w-full max-w-2xl space-y-10 pb-8">
+    <div className="@container mx-auto w-full max-w-2xl space-y-10 pb-8">
       {/* ─── Hero uploader / live card preview ──────────────────────
           Big, prominent, intentionally tall. On mobile it's nearly
           a square; on desktop we cap the height at ~360px so the
@@ -244,11 +286,6 @@ export function CreateForm() {
             </>
           )}
 
-          {uploading && (
-            <div className="absolute inset-0 bg-black/70 flex items-center justify-center">
-              <Loader2 className="animate-spin text-white" size={26} />
-            </div>
-          )}
         </div>
         <input
           ref={fileRef}
@@ -368,7 +405,7 @@ export function CreateForm() {
           <p className="text-[12px] text-ink-400 mb-4">
             Pick how your creator share is paid out when the curve fills.
           </p>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 @[600px]:grid-cols-2 gap-3">
             <ModeCard
               active={revenueMode === "SOL"}
               onClick={() => setRevenueMode("SOL")}
@@ -428,13 +465,32 @@ export function CreateForm() {
         </div>
       )}
 
+      {/* ─── Success ────────────────────────────────────────────────
+          Mirrors LaunchCreateInline's post-create state: stay on the
+          form, surface the mint + tx, auto-clear after 8s. Styled as
+          the green twin of the error banner above. */}
+      {success && (
+        <div className="flex items-start gap-2 rounded-2xl border border-green-500/40 bg-green-500/10 px-5 py-4 text-sm text-green-200">
+          <Rocket size={14} className="mt-0.5 shrink-0" />
+          <span>
+            <span className="font-bold">Coin created. Curve is live.</span>
+            <span className="block font-mono text-[11px] text-green-100/90 break-all mt-1">
+              mint: {success.mint}
+            </span>
+            <span className="block font-mono text-[11px] text-green-100/90 break-all">
+              tx: {success.signature}
+            </span>
+          </span>
+        </div>
+      )}
+
       {/* ─── Launch button ───────────────────────────────────────
           Big, white, bold, slightly lifted on hover with a subtle
           blue glow so it reads as the page's terminal action. */}
       <button
         type="button"
         onClick={launch}
-        disabled={submitting || uploading}
+        disabled={submitting || !sigma.configured}
         className="
           w-full h-16 rounded-2xl
           bg-white text-black

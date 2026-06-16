@@ -632,6 +632,8 @@ function Avatar({
       src={src}
       alt=""
       aria-hidden
+      loading="lazy"
+      decoding="async"
       className="shrink-0 rounded-md object-cover bg-ink-900"
       style={{ width: size, height: size }}
     />

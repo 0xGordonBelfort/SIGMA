@@ -28,16 +28,11 @@ import {
   BarChart3,
   CircleDollarSign,
   Coins,
-  Crosshair,
   DollarSign,
   Droplets,
-  Layers,
-  Layers3,
-  Check,
+  Loader2,
   Minus,
   Plus,
-  Quote,
-  Repeat2,
   Search,
   SlidersHorizontal,
   Star,
@@ -46,17 +41,23 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { addLiquidityRepost } from "@/lib/liquidityReposts";
+import { PublicKey, LAMPORTS_PER_SOL } from "@solana/web3.js";
+import { useSigmaDex } from "@/lib/solana/useSigmaDex";
+import { NoWalletError, TxError } from "@/lib/solana/useSigma";
+import { type LiquidityRepost } from "@/lib/liquidityReposts";
+import { PoolEngagementRow } from "./PoolEngagementRow";
 import { SigmaCubeWatermark } from "./SigmaCubeWatermark";
 import {
-  formatFeeTier,
   getLiquiditySummary,
   getPositionsSummary,
   getSigmaPools,
   getSigmaPositions,
+  MOCK_SOL_USD,
   type SigmaPool,
   type SigmaPosition,
 } from "./liquidityMock";
+import { feeLabel, lpAprPct } from "@/lib/launchpad/fees";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { useLiquidityWatchlist } from "./liquidityWatchlist";
 import { SwapPanel } from "./SwapPanel";
 import { SwapChartPanel } from "./SwapChartPanel";
@@ -79,16 +80,40 @@ function fmtPct(n: number): string {
   return `${n.toFixed(2)}%`;
 }
 
+/** Build the For You feed Q-card payload for a pool repost/quote. Shared by
+ *  every PoolEngagementRow so reposts and quotes post an identical card. A
+ *  quote uses the user's `note` (falling back to a default caption). */
+function poolRepostPayload(
+  pool: SigmaPool,
+  kind: "repost" | "quote" = "repost",
+  note?: string
+): Omit<LiquidityRepost, "id" | "createdAt"> {
+  return {
+    poolId: pool.id,
+    ticker: pool.ticker,
+    quote: pool.quote,
+    emoji: pool.emoji,
+    imageUrl: pool.imageUrl,
+    feeBps: pool.lpFeeBps,
+    tvlUsd: pool.tvlUsd,
+    apr: pool.apr,
+    volume24hUsd: pool.volume24hUsd,
+    kind,
+    note:
+      kind === "quote"
+        ? note?.trim() || `Providing liquidity on ${pool.ticker}-${pool.quote} 💧`
+        : undefined,
+  };
+}
+
 /* ── Tabs, chips & filters ───────────────────────────────────────── */
 
 // Liquidity sub-tabs surfaced in the Sigma Terminal top nav when Swap is open.
-// "Swap" leads, then the pool views (My Positions / Concentrated / Standard).
+// "Swap" leads, then the pool views (All Pools / My Positions).
 export type LiquidityTab =
   | "swap"
   | "all"
-  | "positions"
-  | "concentrated"
-  | "standard";
+  | "positions";
 type MainTab = LiquidityTab;
 export const LIQUIDITY_NAV_TABS: {
   key: LiquidityTab;
@@ -98,8 +123,6 @@ export const LIQUIDITY_NAV_TABS: {
   { key: "swap", label: "Swap", icon: <ArrowLeftRight size={13} /> },
   { key: "all", label: "All Pools", icon: <Droplets size={13} /> },
   { key: "positions", label: "My Positions", icon: <Wallet size={13} /> },
-  { key: "concentrated", label: "Concentrated", icon: <Crosshair size={13} /> },
-  { key: "standard", label: "Standard", icon: <Layers size={13} /> },
 ];
 const MAIN_TABS = LIQUIDITY_NAV_TABS;
 
@@ -171,7 +194,7 @@ export function LiquiditySection({
   /** Pool list layout — "list" (default table) or "grid" (cue cards). */
   layout?: "list" | "grid";
 }) {
-  // Main category tab (Swap / My Positions / Concentrated / Standard).
+  // Main category tab (Swap / All Pools / My Positions / Standard).
   const [internalTab, setInternalTab] = useState<MainTab>(
     controlledTab ?? initialTab
   );
@@ -217,26 +240,6 @@ export function LiquiditySection({
   // Pool chart modal (Volume / Liquidity) opened by the per-row chart icon.
   const [chartPool, setChartPool] = useState<SigmaPool | null>(null);
 
-  // Repost / quote-post a pool → drops a PNL-style Q-card on the For You feed.
-  const handleRepost = (p: SigmaPool, mode: "repost" | "quote") => {
-    addLiquidityRepost({
-      poolId: p.id,
-      ticker: p.ticker,
-      quote: p.quote,
-      emoji: p.emoji,
-      imageUrl: p.imageUrl,
-      feeBps: p.feeBps,
-      tvlUsd: p.tvlUsd,
-      apr: p.apr,
-      volume24hUsd: p.volume24hUsd,
-      kind: mode === "quote" ? "quote" : "repost",
-      note:
-        mode === "quote"
-          ? `Providing liquidity on ${p.ticker}-${p.quote} 💧`
-          : undefined,
-    });
-  };
-
   const showPositions = tab === "positions";
   const showSwap = tab === "swap";
   const range = TIME_RANGES.find((r) => r.key === timeRange) ?? TIME_RANGES[0];
@@ -247,7 +250,12 @@ export function LiquiditySection({
   // Deep-link arrival: open the Add Liquidity modal for the requested pool.
   useEffect(() => {
     if (!addPoolId) return;
-    const pool = pools.find((p) => p.id === addPoolId);
+    // `addPoolId` may be a canonical pool id (`${mint}-${feeBps}-${type}`) from
+    // the feed deep-link, OR a bare token mint from the token-view Add Liquidity
+    // button — match either so both entry points open the right pool's modal.
+    const pool = pools.find(
+      (p) => p.id === addPoolId || p.mint === addPoolId
+    );
     if (pool) setAction({ mode: "add", pool });
     onAddPoolConsumed?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -260,9 +268,6 @@ export function LiquiditySection({
 
   const visiblePools = useMemo(() => {
     let list = [...pools];
-    // Main tab → pool-type category.
-    if (tab === "concentrated") list = list.filter((p) => p.poolType === "CONCENTRATED");
-    else if (tab === "standard") list = list.filter((p) => p.poolType === "STANDARD");
     // Chip → pair / asset-class filter.
     if (chip === "sol") list = list.filter((p) => p.quote === "SOL");
     else if (chip === "usdc") list = list.filter((p) => p.quote === "USDC");
@@ -282,7 +287,7 @@ export function LiquiditySection({
     return [...list].sort((a, b) =>
       effDir === "desc" ? val(b) - val(a) : val(a) - val(b)
     );
-  }, [pools, tab, chip, q, sortKey, sortDir]);
+  }, [pools, chip, q, sortKey, sortDir]);
 
   const visiblePositions = useMemo(() => {
     if (!q) return positions;
@@ -453,7 +458,7 @@ export function LiquiditySection({
             maxApr={maxApr}
             onAdd={(pool) => setAction({ mode: "add", pool })}
             onRemove={(pool) => setAction({ mode: "remove", pool })}
-            onExplore={() => setTab("standard")}
+            onExplore={() => setTab("all")}
             onChart={setChartPool}
           />
         ) : layout === "grid" ? (
@@ -465,7 +470,6 @@ export function LiquiditySection({
             onAdd={(pool) => setAction({ mode: "add", pool })}
             onTrade={handleTradePool}
             onChart={setChartPool}
-            onRepost={handleRepost}
           />
         ) : (
           <PoolsTable
@@ -476,7 +480,6 @@ export function LiquiditySection({
             onAdd={(pool) => setAction({ mode: "add", pool })}
             onTrade={handleTradePool}
             onChart={setChartPool}
-            onRepost={handleRepost}
           />
         )}
       </div>
@@ -804,6 +807,8 @@ function PairAvatars({ pool, size = 8 }: { pool: SigmaPool; size?: 8 | 9 }) {
           src={pool.imageUrl}
           alt=""
           aria-hidden
+          loading="lazy"
+          decoding="async"
           className="h-full w-full object-cover"
         />
       ) : (
@@ -835,69 +840,16 @@ function QuoteSymbol({ quote }: { quote: SigmaPool["quote"] }) {
   );
 }
 
-/** Blue teardrop + fee-tier chip — 0.04% / 0.25% / 1% per pool. */
+/** Blue teardrop + LP-fee chip — the LP's share of every trade, from the
+ *  master revenue model (0.25% under $15M MC, 0.20% above). */
 function PoolFeeBadge({ pool }: { pool: SigmaPool }) {
   return (
     <span
       className="inline-flex items-center gap-1 rounded-md border border-[#4ade80]/40 bg-[#22c55e]/10 px-1.5 py-0.5 text-[10px] font-bold leading-none text-[#86efac]"
-      title={`${formatFeeTier(pool.feeBps)} fee tier`}
+      title={`LP fee — your share of the ${feeLabel(pool.dexFeeBps)} DEX trade fee`}
     >
       <Droplets size={11} strokeWidth={2.5} />
-      {formatFeeTier(pool.feeBps)}
-    </span>
-  );
-}
-
-/** Pool-engine pill — Standard (full-range) vs Concentrated (CLMM). Keeps the
- *  pool type legible at a glance, the way Raydium distinguishes its pools. */
-function PoolTypeBadge({ pool }: { pool: SigmaPool }) {
-  const concentrated = pool.poolType === "CONCENTRATED";
-  return (
-    <span
-      className={cn(
-        "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-bold leading-none",
-        concentrated
-          ? "border-[#4ade80]/50 bg-[#22c55e]/15 text-[#bbf7d0]"
-          : "border-ink-600 bg-ink-700/60 text-ink-300"
-      )}
-      title={
-        concentrated
-          ? "Concentrated liquidity (CLMM) — liquidity focused in a price range"
-          : "Standard pool — full-range constant-product liquidity"
-      }
-    >
-      {concentrated ? <Layers3 size={11} strokeWidth={2.5} /> : <Layers size={11} strokeWidth={2.5} />}
-      {concentrated ? "CLMM" : "Standard"}
-    </span>
-  );
-}
-
-/** Concentrated-position status: green "In range" (earning) or amber
- *  "Out of range" (paused until price returns). The one CLMM concept we
- *  surface to retail. */
-function RangeStatusPill({ inRange }: { inRange: boolean }) {
-  return (
-    <span
-      className={cn(
-        "mt-1 inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide leading-none",
-        inRange
-          ? "bg-emerald-500/15 text-emerald-300"
-          : "bg-amber-500/15 text-amber-300"
-      )}
-      title={
-        inRange
-          ? "In range — this position is actively earning fees"
-          : "Out of range — paused until the price returns to your range"
-      }
-    >
-      <span
-        className={cn(
-          "h-1.5 w-1.5 rounded-full",
-          inRange ? "bg-emerald-400" : "bg-amber-400"
-        )}
-        aria-hidden
-      />
-      {inRange ? "In range" : "Out of range"}
+      {feeLabel(pool.lpFeeBps)}
     </span>
   );
 }
@@ -915,7 +867,6 @@ function PoolCell({ pool }: { pool: SigmaPool }) {
         <div className="mt-1 flex flex-wrap items-center gap-1">
           <PoolFeeBadge pool={pool} />
           <QuoteSymbol quote={pool.quote} />
-          <PoolTypeBadge pool={pool} />
         </div>
       </div>
     </div>
@@ -961,84 +912,6 @@ function IconTile({
     >
       {icon}
     </button>
-  );
-}
-
-/** Repost button — opens a small menu (Repost · Quote Post). Both create a
- *  liquidity Q-card on the For You feed; Quote adds a default note. Shows a
- *  brief check after firing. */
-function RepostMenu({
-  onRepost,
-}: {
-  onRepost: (mode: "repost" | "quote") => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const [done, setDone] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => {
-    if (!open) return;
-    const onPointer = (e: PointerEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
-    document.addEventListener("pointerdown", onPointer);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("pointerdown", onPointer);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
-  useEffect(() => () => {
-    if (timer.current) clearTimeout(timer.current);
-  }, []);
-  const fire = (mode: "repost" | "quote") => {
-    onRepost(mode);
-    setOpen(false);
-    setDone(true);
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => setDone(false), 1600);
-  };
-  return (
-    <div ref={ref} className="relative">
-      <button
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-label="Repost"
-        title="Repost"
-        className={cn(
-          "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition",
-          done
-            ? "border-[#4ade80]/55 bg-[#22c55e]/15 text-[#86efac]"
-            : "border-ink-700 bg-ink-800 text-ink-300 hover:border-[#4ade80]/45 hover:bg-ink-700 hover:text-white"
-        )}
-      >
-        {done ? <Check size={13} /> : <Repeat2 size={13} />}
-      </button>
-      {open && (
-        <div
-          role="menu"
-          className="absolute right-0 top-full z-30 mt-1 w-40 rounded-xl border border-ink-700 bg-ink-800 p-1 shadow-[0_20px_50px_-16px_rgba(0,0,0,0.85)]"
-        >
-          <button
-            type="button"
-            onClick={() => fire("repost")}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] font-semibold text-ink-200 transition-colors hover:bg-white/[0.06] hover:text-white"
-          >
-            <Repeat2 size={14} /> Repost
-          </button>
-          <button
-            type="button"
-            onClick={() => fire("quote")}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] font-semibold text-ink-200 transition-colors hover:bg-white/[0.06] hover:text-white"
-          >
-            <Quote size={14} /> Quote Post
-          </button>
-        </div>
-      )}
-    </div>
   );
 }
 
@@ -1105,7 +978,7 @@ function RowShell({ children }: { children: React.ReactNode }) {
 // button cluster produced different column sizes, knocking the numeric headers
 // out of alignment over their data.
 const EXPLORE_GRID =
-  "grid grid-cols-[minmax(150px,1.5fr)_1fr_1fr_0.8fr_1.1fr_188px] items-center gap-3";
+  "grid grid-cols-[minmax(150px,1.5fr)_1fr_1fr_0.8fr_1.1fr_280px] items-center gap-3";
 
 function PoolsTable({
   pools,
@@ -1115,7 +988,6 @@ function PoolsTable({
   onAdd,
   onTrade,
   onChart,
-  onRepost,
 }: {
   pools: SigmaPool[];
   maxApr: number;
@@ -1128,8 +1000,6 @@ function PoolsTable({
   onTrade: (pool: SigmaPool) => void;
   /** Open the Volume / Liquidity chart modal for this pool. */
   onChart: (pool: SigmaPool) => void;
-  /** Repost / quote-post this pool to the feed. */
-  onRepost: (pool: SigmaPool, mode: "repost" | "quote") => void;
 }) {
   return (
     <div className="space-y-1.5">
@@ -1166,7 +1036,11 @@ function PoolsTable({
               </span>
               <AprCell apr={p.apr} maxApr={maxApr} />
               <div className="flex items-center justify-end gap-1.5">
-                <RepostMenu onRepost={(mode) => onRepost(p, mode)} />
+                <PoolEngagementRow
+                  poolId={p.id}
+                  buildRepost={(kind, note) => poolRepostPayload(p, kind, note)}
+                />
+                <span className="mx-0.5 h-5 w-px bg-white/10" aria-hidden />
                 <IconTile
                   icon={<Activity size={13} />}
                   label="Chart"
@@ -1217,7 +1091,6 @@ function PoolCueCard({
   onAdd,
   onTrade,
   onChart,
-  onRepost,
 }: {
   pool: SigmaPool;
   maxApr: number;
@@ -1226,7 +1099,6 @@ function PoolCueCard({
   onAdd: (pool: SigmaPool) => void;
   onTrade: (pool: SigmaPool) => void;
   onChart: (pool: SigmaPool) => void;
-  onRepost: (pool: SigmaPool, mode: "repost" | "quote") => void;
 }) {
   return (
     <div className="group/card flex h-full flex-col gap-2.5 rounded-2xl border border-white/[0.06] bg-ink-800 p-2.5 transition-all duration-200 ease-out hover:-translate-y-1.5 hover:border-white/15 hover:bg-ink-700/70 hover:shadow-[0_22px_44px_-18px_rgba(0,0,0,0.72),0_0_0_1px_rgba(74,222,128,0.10)]">
@@ -1238,6 +1110,8 @@ function PoolCueCard({
             src={pool.imageUrl}
             alt=""
             aria-hidden
+            loading="lazy"
+            decoding="async"
             className="absolute inset-0 h-full w-full object-cover transition-transform duration-300 group-hover/card:scale-[1.04]"
           />
         ) : (
@@ -1254,10 +1128,10 @@ function PoolCueCard({
           aria-hidden
           className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/35 to-transparent opacity-0 transition-opacity duration-300 group-hover/card:opacity-100"
         />
-        {/* fee-tier pill (top-left) */}
+        {/* LP-fee pill (top-left) */}
         <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-1 rounded-md bg-black/55 px-1.5 py-0.5 text-[10px] font-bold text-[#86efac] backdrop-blur-sm">
           <Droplets size={10} strokeWidth={2.5} />
-          {formatFeeTier(pool.feeBps)}
+          {feeLabel(pool.lpFeeBps)}
         </span>
         {/* star (top-right) */}
         <div className="absolute right-1.5 top-1.5">
@@ -1278,12 +1152,9 @@ function PoolCueCard({
 
       {/* ── Info (below graphic) ── */}
       <div className="flex min-h-0 flex-1 flex-col gap-1.5">
-        <div className="flex items-center gap-1.5">
-          <h3 className="min-w-0 flex-1 truncate text-[14px] font-extrabold leading-tight text-white">
-            {pool.ticker}-{pool.quote}
-          </h3>
-          <PoolTypeBadge pool={pool} />
-        </div>
+        <h3 className="min-w-0 truncate text-[14px] font-extrabold leading-tight text-white">
+          {pool.ticker}-{pool.quote}
+        </h3>
 
         {/* metrics: TVL · Volume · Fees · APR */}
         <div className="grid grid-cols-2 gap-1.5">
@@ -1305,9 +1176,12 @@ function PoolCueCard({
         </div>
       </div>
 
-      {/* ── Actions (bottom) ── */}
+      {/* ── Actions (bottom): heart + repost on the right, then tools ── */}
       <div className="flex items-center gap-1.5">
-        <RepostMenu onRepost={(mode) => onRepost(pool, mode)} />
+        <PoolEngagementRow
+          poolId={pool.id}
+          buildRepost={(kind, note) => poolRepostPayload(pool, kind, note)}
+        />
         <IconTile
           icon={<Activity size={13} />}
           label="Chart"
@@ -1337,7 +1211,6 @@ function PoolsGrid({
   onAdd,
   onTrade,
   onChart,
-  onRepost,
 }: {
   pools: SigmaPool[];
   maxApr: number;
@@ -1346,7 +1219,6 @@ function PoolsGrid({
   onAdd: (pool: SigmaPool) => void;
   onTrade: (pool: SigmaPool) => void;
   onChart: (pool: SigmaPool) => void;
-  onRepost: (pool: SigmaPool, mode: "repost" | "quote") => void;
 }) {
   if (pools.length === 0) {
     return (
@@ -1367,7 +1239,6 @@ function PoolsGrid({
           onAdd={onAdd}
           onTrade={onTrade}
           onChart={onChart}
-          onRepost={onRepost}
         />
       ))}
     </div>
@@ -1440,9 +1311,6 @@ function PositionsTable({
                 <div className="text-[10px] text-ink-500">
                   {pos.sharePct.toFixed(2)}% share
                 </div>
-                {pos.pool.poolType === "CONCENTRATED" && (
-                  <RangeStatusPill inRange={pos.inRange ?? false} />
-                )}
               </div>
               <span className="text-right text-[13px] font-bold tabular-nums text-[#86efac]">
                 {fmtUsd(pos.feesEarnedUsd)}
@@ -1493,7 +1361,122 @@ function LiquidityActionDrawer({
 }) {
   const [amount, setAmount] = useState(mode === "add" ? "" : "50");
   const [done, setDone] = useState(false);
+  const dex = useSigmaDex();
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [signature, setSignature] = useState<string | null>(null);
+  const { price: liveSolUsd } = useSolUsd();
+  const solUsd = liveSolUsd ?? MOCK_SOL_USD;
   const isAdd = mode === "add";
+
+  // ── LP economics — single source of truth: fees.ts ───────────────────
+  // Full-range constant-product only. The LP fee comes from the token's
+  // market-cap DEX tier (0.25% under $15M, 0.20% above) via resolveDexTier;
+  // the APR is the canonical full-range lpAprPct(...) (identical to the
+  // pool/table value).
+  const lpFeeBps = pool.lpFeeBps;
+  const estAprPct = lpAprPct(pool.volume24hUsd, pool.tvlUsd, lpFeeBps);
+  // Live pool share from the entered deposit (USDC 1:1; SOL via the oracle
+  // price, mock constant as the pre-load fallback).
+  const depositQuote = Number(amount) || 0;
+  const depositUsd =
+    depositQuote * (pool.quote === "SOL" ? solUsd : 1);
+  const poolSharePct =
+    depositUsd > 0 ? (depositUsd / (pool.tvlUsd + depositUsd)) * 100 : 0;
+  // Mock wallet balance + quick-amount presets (matches the SwapPanel mocks).
+  const quoteBalance = pool.quote === "SOL" ? 4.218 : 820.5;
+  const balanceUsd = quoteBalance * (pool.quote === "SOL" ? solUsd : 1);
+  const presets = pool.quote === "SOL" ? [1, 5, 10] : [25, 100, 250];
+  const usd2 = (n: number) =>
+    `$${n.toLocaleString(undefined, {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })}`;
+
+  // Wire the modal to the on-chain sigma-dex AMM (full-range constant-product).
+  // add_liquidity is two-sided (we derive the token side from the live pool
+  // ratio); remove_liquidity is %-based (against the wallet's actual LP balance).
+  async function handleConfirm() {
+    if (done || submitting) return;
+    if (!dex.configured) {
+      setError(`DEX not configured (${dex.missingEnvKeys.join(", ")}).`);
+      return;
+    }
+    if (!dex.ready) {
+      try {
+        await dex.connect();
+      } catch (e) {
+        setError(
+          e instanceof Error
+            ? `Wallet connect failed: ${e.message}`
+            : "Wallet connect failed."
+        );
+      }
+      return;
+    }
+    setSubmitting(true);
+    setError(null);
+    try {
+      const mint = new PublicKey(pool.mint);
+      if (isAdd) {
+        // sigma-dex pools are SOL-paired; the modal's USDC pools can't use them.
+        if (pool.quote !== "SOL") {
+          setError("On-chain liquidity on the Sigma DEX is SOL-paired only.");
+          return;
+        }
+        const sol = Number(amount);
+        if (!Number.isFinite(sol) || sol <= 0) {
+          setError("Enter a deposit amount.");
+          return;
+        }
+        const solIn = BigInt(Math.round(sol * LAMPORTS_PER_SOL));
+        // Derive the token side from the live pool ratio (token = solIn ×
+        // tokenReserves / solReserves) and pass it as max_token_in with a 1%
+        // buffer for ratio drift between read and fill.
+        const onchain = await dex.fetchPool(mint);
+        if (!onchain) {
+          setError("No on-chain pool for this token yet.");
+          return;
+        }
+        if (onchain.lpSupply === 0n || onchain.solReserves <= 0n) {
+          setError("Pool isn't seeded yet — available after graduation/migration.");
+          return;
+        }
+        const needed = (solIn * onchain.tokenReserves) / onchain.solReserves;
+        const maxTokenIn = needed + needed / 100n; // +1% ratio-drift buffer
+        const res = await dex.addLiquidity(mint, solIn, maxTokenIn, {
+          minLpOut: 0n,
+        });
+        setSignature(res.signature);
+      } else {
+        // Remove is a percentage of the wallet's actual LP position.
+        const pct = Math.min(100, Math.max(0, Number(amount) || 0));
+        const lpBal = await dex.fetchLpBalance(mint);
+        if (lpBal <= 0n) {
+          setError("No LP position to remove for this pool.");
+          return;
+        }
+        const lpIn = (lpBal * BigInt(Math.round(pct))) / 100n;
+        if (lpIn <= 0n) {
+          setError("Increase the percentage — that rounds to zero LP.");
+          return;
+        }
+        const res = await dex.removeLiquidity(mint, lpIn, {});
+        setSignature(res.signature);
+      }
+      setDone(true);
+    } catch (e) {
+      if (e instanceof NoWalletError) {
+        setError("Wallet not ready. Reconnect and try again.");
+      } else if (e instanceof TxError) {
+        setError(`${e.code}: ${e.message}`);
+      } else {
+        setError(e instanceof Error ? e.message : "Transaction failed.");
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  }
 
   return createPortal(
     // Centered modal (was a bottom sheet). The left offset keeps it centered in
@@ -1514,8 +1497,7 @@ function LiquidityActionDrawer({
                 {isAdd ? "Add" : "Remove"} Liquidity
               </div>
               <div className="text-[11px] text-ink-400">
-                {pool.ticker}-{pool.quote} · {formatFeeTier(pool.feeBps)} ·{" "}
-                {pool.poolType === "CONCENTRATED" ? "Concentrated" : "Standard"}
+                {pool.ticker}-{pool.quote} · {feeLabel(lpFeeBps)} LP · Full range
               </div>
             </div>
           </div>
@@ -1531,21 +1513,76 @@ function LiquidityActionDrawer({
 
         {isAdd ? (
           <>
-            <label className="mb-1.5 text-[10px] font-bold uppercase tracking-wide text-ink-500">
-              Deposit amount ({pool.quote})
-            </label>
-            <div className="flex items-center gap-2 rounded-xl border border-ink-700 bg-ink-800 px-3 py-2.5 focus-within:border-[#4ade80]/55">
-              <input
-                inputMode="decimal"
-                value={amount}
-                onChange={(e) => setAmount(e.target.value)}
-                placeholder="0.0"
-                className="min-w-0 flex-1 bg-transparent text-[18px] font-extrabold tabular-nums text-white placeholder:text-ink-600 focus:outline-none"
-              />
-              <span className="text-[13px] font-bold text-ink-300">{pool.quote}</span>
+            {/* Large amount input — dark inset card, big centered value. */}
+            <div className="mt-1 rounded-2xl bg-ink-950 px-4 pb-4 pt-5 ring-1 ring-inset ring-white/[0.06] transition focus-within:ring-[#4ade80]/40">
+              <div className="text-center text-[10px] font-bold uppercase tracking-wide text-ink-500">
+                Deposit
+              </div>
+              <div className="mt-2 flex items-baseline justify-center gap-2">
+                <input
+                  inputMode="decimal"
+                  value={amount}
+                  onChange={(e) => setAmount(e.target.value)}
+                  placeholder="0"
+                  className="min-w-0 flex-1 bg-transparent text-center text-[44px] font-extrabold leading-none tabular-nums text-white placeholder:text-ink-700 focus:outline-none"
+                />
+                <span className="shrink-0 text-[16px] font-bold text-ink-400">
+                  {pool.quote}
+                </span>
+              </div>
+              <div className="mt-2 text-center text-[12px] font-semibold text-ink-500">
+                ≈ {usd2(depositUsd)}
+              </div>
+
+              {/* Quick-amount presets */}
+              <div className="mt-4 grid grid-cols-3 gap-2">
+                {presets.map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => setAmount(String(p))}
+                    className="rounded-xl bg-white/[0.04] py-2 text-[13px] font-bold text-ink-200 transition hover:bg-white/[0.09] hover:text-white active:scale-95"
+                  >
+                    {pool.quote === "USDC" ? `$${p}` : `${p} ◎`}
+                  </button>
+                ))}
+              </div>
+
+              {/* Balance + MAX */}
+              <div className="mt-3 flex items-center justify-between text-[11px]">
+                <span className="text-ink-500">
+                  Balance{" "}
+                  <span className="font-bold text-ink-300">
+                    {quoteBalance.toLocaleString(undefined, {
+                      maximumFractionDigits: 3,
+                    })}{" "}
+                    {pool.quote}
+                  </span>{" "}
+                  <span className="text-ink-600">({usd2(balanceUsd)})</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setAmount(String(quoteBalance))}
+                  className="font-extrabold text-[#86efac] transition hover:text-[#4ade80] active:scale-95"
+                >
+                  MAX
+                </button>
+              </div>
             </div>
-            <PreviewRow label="Pool share" value="~0.04%" />
-            <PreviewRow label="Est. APR" value={fmtPct(pool.apr)} tone="green" />
+
+            {/* Summary stats */}
+            <div className="mt-3 rounded-2xl bg-white/[0.02] px-3 py-2 ring-1 ring-inset ring-white/[0.05]">
+              <PreviewRow
+                label="Pool share"
+                value={depositUsd > 0 ? fmtPct(poolSharePct) : "—"}
+              />
+              <PreviewRow label="LP fee" value={feeLabel(lpFeeBps)} />
+              <PreviewRow
+                label="Est. APR"
+                value={fmtPct(estAprPct)}
+                tone="green"
+              />
+            </div>
           </>
         ) : (
           <>
@@ -1582,27 +1619,55 @@ function LiquidityActionDrawer({
           </>
         )}
 
+        {error && (
+          <div className="mt-3 rounded-lg border border-rose-400/45 bg-rose-500/10 px-3 py-2 text-[11px] font-bold text-rose-200">
+            {error}
+          </div>
+        )}
         <button
           type="button"
-          onClick={() => setDone(true)}
+          onClick={handleConfirm}
+          disabled={submitting || done}
           className={cn(
             "mt-4 flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-[13px] font-extrabold transition active:scale-[0.99]",
             done
               ? "bg-[#22c55e]/15 text-[#86efac] ring-1 ring-inset ring-[#4ade80]/40"
-              : "bg-[#22c55e] text-white hover:bg-[#4ade80]"
+              : submitting
+                ? "cursor-not-allowed bg-ink-800 text-ink-500 ring-1 ring-inset ring-ink-700"
+                : "bg-[#22c55e] text-white hover:bg-[#4ade80]"
           )}
         >
-          {done
-            ? isAdd
-              ? "Liquidity added (preview)"
-              : "Liquidity removed (preview)"
-            : isAdd
-              ? "Add Liquidity"
-              : "Remove Liquidity"}
+          {submitting ? (
+            <>
+              <Loader2 size={14} className="animate-spin" />
+              Sending tx…
+            </>
+          ) : done ? (
+            isAdd ? (
+              "Liquidity added ✓"
+            ) : (
+              "Liquidity removed ✓"
+            )
+          ) : !dex.ready ? (
+            <>
+              <Wallet size={14} />
+              Connect wallet
+            </>
+          ) : isAdd ? (
+            "Add Liquidity"
+          ) : (
+            "Remove Liquidity"
+          )}
         </button>
-        <p className="mt-2 text-center text-[10px] text-ink-500">
-          Preview only — on-chain liquidity actions land in Phase 2.
-        </p>
+        {done && signature ? (
+          <p className="mt-2 break-all text-center font-mono text-[10px] text-green-100/90">
+            tx: {signature.slice(0, 28)}…
+          </p>
+        ) : (
+          <p className="mt-2 text-center text-[10px] text-ink-500">
+            Full-range constant-product deposit on the Sigma DEX.
+          </p>
+        )}
       </div>
     </div>,
     document.body

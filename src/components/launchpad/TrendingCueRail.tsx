@@ -381,7 +381,7 @@ export function TrendingCueRail({
                     onOpen(entry);
                   }
                 }}
-                className="group/cue relative shrink-0 w-[256px] min-h-[52px] flex items-center gap-2.5 rounded-xl border border-white/10 bg-ink-800 px-2.5 py-1 text-left cursor-pointer transition-colors duration-150 hover:border-white/30 hover:bg-ink-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-400/70"
+                className="group/cue relative shrink-0 w-[256px] h-14 flex items-center gap-2.5 rounded-xl border border-white/10 bg-ink-800 px-2.5 text-left cursor-pointer transition-colors duration-150 hover:border-white/30 hover:bg-ink-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-400/70"
               >
                 {/* Rank — clean plain numeral in its own left gutter (no
                     colored badge), matching the reference card design. */}

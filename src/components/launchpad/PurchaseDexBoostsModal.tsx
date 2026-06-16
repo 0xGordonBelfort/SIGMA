@@ -12,16 +12,18 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
-import { Zap, X } from "lucide-react";
+import { X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { SigmaBadge } from "@/components/ui/SigmaBadge";
 import {
   useDexBoosts,
   SOL_PER_BOOST,
   boostMultiplierMs,
 } from "@/lib/launchpad/useDexBoosts";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { buildDexRows } from "./dexScreenerData";
 
-// Rough SOL price for the ~$ estimate (matches the other launchpad modals).
+// Fallback SOL price for the ~$ estimate while the live oracle loads.
 const SOL_USD = 171.41;
 const QTY_PRESETS = [10, 50, 100, 500];
 
@@ -33,6 +35,7 @@ export function PurchaseDexBoostsModal({
   onClose: () => void;
 }) {
   const boosts = useDexBoosts();
+  const { price: liveSolUsd } = useSolUsd();
   // The boostable token universe — same set the DEX table shows.
   const tokens = useMemo(
     () =>
@@ -95,9 +98,8 @@ export function PurchaseDexBoostsModal({
         {/* Header */}
         <div className="mb-1.5 flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-amber-400/50 bg-amber-400/10 text-amber-300">
-              <Zap size={15} fill="currentColor" strokeWidth={0} />
-            </span>
+            {/* Gold Sigma-E (single ring — no wrapping bordered tile). */}
+            <SigmaBadge gold size={28} title="Dex Boost" />
             <h2 className="text-[18px] font-extrabold tracking-tight text-white">
               Purchase Dex Boosts
             </h2>
@@ -142,7 +144,9 @@ export function PurchaseDexBoostsModal({
             Current Boost Score
           </span>
           <span className="flex items-center gap-1 text-[14px] font-extrabold tabular-nums text-amber-300">
-            <Zap size={12} fill="currentColor" strokeWidth={0} />
+            <span aria-hidden className="text-[13px] font-black leading-none">
+              Σ
+            </span>
             {currentScore.toLocaleString()}
           </span>
         </div>
@@ -196,7 +200,7 @@ export function PurchaseDexBoostsModal({
           <span className="font-extrabold tabular-nums text-white">
             {costSol.toFixed(2)} SOL{" "}
             <span className="font-semibold text-ink-500">
-              (~${(costSol * SOL_USD).toFixed(2)})
+              (~${(costSol * (liveSolUsd ?? SOL_USD)).toFixed(2)})
             </span>
           </span>
         </div>

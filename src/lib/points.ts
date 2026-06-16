@@ -5,8 +5,12 @@
 //
 // Points are computed from existing rows (no separate Points table). When you
 // like, post, repost, etc., the count of those rows is what produces your
-// score. The function below aggregates with parallel COUNT(*) queries.
+// score. The functions below aggregate with parallel COUNT(*) queries plus
+// one set-based SQL pass that applies the anti-farm quality gate and daily
+// earn caps (see the ANTI-FARM GUARDS block) to all received engagement.
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { fetchSolUsd } from "@/lib/launchpad/solUsdOracle";
 
 export const POINTS = {
   CREATE_POST: 3,
@@ -35,9 +39,222 @@ export const POINTS = {
 export const TRADE_DIAMONDS_PER_USD = 4;
 /** Sells earn 25% of the buy rate — 1 diamond per $1 of SELL volume. */
 export const SELL_DIAMONDS_PER_USD = TRADE_DIAMONDS_PER_USD * 0.25;
-// SOL→USD rate for converting raw lamport trade volume to dollars. Mirrors the
-// terminal source fallback; swap for a live oracle when one is wired in.
+// SOL→USD fallback rate for converting raw lamport trade volume to dollars,
+// used only when the live oracle is unreachable. Mirrors the terminal source
+// fallback.
 const SOL_USD_RATE = 152;
+
+/** Live SOL/USD with the constant fallback — points must never throw because
+ *  the oracle hiccuped. fetchSolUsd caches 60s in-process, so the hot path is
+ *  a cache read, not a network call. */
+async function solUsdRate(): Promise<number> {
+  try {
+    return await fetchSolUsd();
+  } catch {
+    return SOL_USD_RATE;
+  }
+}
+
+// ── ANTI-FARM GUARDS ─────────────────────────────────────────────────
+// Diamonds eventually convert to $SIGMA and trade on a secondary
+// marketplace, so engagement-minted points are a real-money attack
+// surface. Two defenses, both enforced in SQL so history is gated and
+// capped retroactively and every consumer (profile, leaderboard,
+// layout cache) sees identical math:
+//
+// 1. QUALITY GATE — engagement only mints points for the RECIPIENT when
+//    the ENGAGER clears a cheap "real account" bar: at least
+//    REAL_ACCOUNT_MIN_POSTS top-level published posts OR at least
+//    REAL_ACCOUNT_MIN_FOLLOWERS followers. Replies/quotes deliberately
+//    do NOT count as "posts" for the bar — otherwise a reply-farm bot
+//    self-qualifies with the same replies it farms with. Applied to:
+//    Like.userId, Repost.userId, quote author, reply author,
+//    StreamHeart.senderId, and MarketEngagement.userId (there the
+//    engager IS the earner, so throwaway accounts can't self-mint).
+//
+// 2. DAILY EARN CAPS — the POINTS a user can earn PER UTC DAY from each
+//    engagement category below are capped: per-day totals are computed
+//    with date_trunc and summed as LEAST(cap, day_points). Caps bind on
+//    the points value, not the raw count. Trading-volume diamonds,
+//    admin point gifts, and callout rewards are intentionally NOT
+//    capped (they are not engagement-minted). Actor-side basics
+//    (posting, liking, reposting yourself) stay uncapped per product
+//    direction — low fixed rates, and the recipient side is the
+//    farmable half.
+//
+// Tune everything here; nothing else hardcodes these numbers.
+export const REAL_ACCOUNT_MIN_POSTS = 1;
+export const REAL_ACCOUNT_MIN_FOLLOWERS = 3;
+export const DAILY_EARN_CAPS = {
+  /** 200 pts ≈ 200 likes/day received at 1 pt each. */
+  LIKES_RECEIVED: 200,
+  /** 200 pts ≈ 66 reposts/day received at 3 pts each. */
+  REPOSTS_RECEIVED: 200,
+  /** 200 pts ≈ 66 quote posts/day received at 3 pts each. */
+  QUOTES_RECEIVED: 200,
+  /** 100 pts ≈ 50 replies/day received at 2 pts each. */
+  REPLIES_RECEIVED: 100,
+  /** 200 pts ≈ 5,000 hearts/day received at 1 pt per 25-heart milestone. */
+  HEARTS_RECEIVED: 200,
+  /** One shared daily bucket across all six prediction-market kinds. */
+  MARKET_ENGAGEMENT: 100,
+} as const;
+
+/** SQL fragment: TRUE when the engager referenced by `engagerCol` (a
+ *  quoted column reference, e.g. `l."userId"`) passes the real-account
+ *  bar. EXISTS + OFFSET stops scanning at the Nth row, so each probe is
+ *  a bounded index touch on Post(authorId) / Follow(followingId). */
+function realEngagerSql(engagerCol: string): Prisma.Sql {
+  return Prisma.sql`(
+    EXISTS (
+      SELECT 1 FROM "Post" qp
+      WHERE qp."authorId" = ${Prisma.raw(engagerCol)}
+        AND qp."parentPostId" IS NULL
+      OFFSET ${REAL_ACCOUNT_MIN_POSTS - 1} LIMIT 1
+    )
+    OR EXISTS (
+      SELECT 1 FROM "Follow" qf
+      WHERE qf."followingId" = ${Prisma.raw(engagerCol)}
+      OFFSET ${REAL_ACCOUNT_MIN_FOLLOWERS - 1} LIMIT 1
+    )
+  )`;
+}
+
+/**
+ * Gated + capped engagement points for a set of users, computed entirely
+ * in SQL (set-based — never per-row JS). Covers the six anti-farm
+ * categories: likes / reposts / quotes / replies received, stream hearts
+ * received, and prediction-market engagement. Per-day grouping uses
+ * date_trunc on the UTC-stored timestamps, so the caps apply
+ * retroactively and consistently over all history.
+ *
+ * Both computePointsForUser and computePointsForUsers route through this
+ * single implementation so profile and leaderboard always agree.
+ *
+ * NOTE: hearts received are now floored into 25-heart milestones PER DAY
+ * (required for a per-day cap), which can differ by ±1 milestone per day
+ * from the old all-time floor.
+ */
+async function computeGatedEngagementPoints(
+  userIds: string[]
+): Promise<Map<string, number>> {
+  const map = new Map<string, number>();
+  if (userIds.length === 0) return map;
+
+  const coreSql = Prisma.sql`
+    WITH targets AS (SELECT unnest(${userIds}::text[]) AS uid)
+    SELECT "userId", SUM("pts")::float8 AS "pts"
+    FROM (
+      SELECT "userId",
+             SUM(LEAST(${DAILY_EARN_CAPS.LIKES_RECEIVED}::float8, "dayPts")) AS "pts"
+      FROM (
+        SELECT p."authorId" AS "userId",
+               date_trunc('day', l."createdAt") AS "day",
+               COUNT(*)::float8 * ${POINTS.LIKE} AS "dayPts"
+        FROM "Like" l
+        JOIN "Post" p ON p."id" = l."postId"
+        JOIN targets t ON t.uid = p."authorId"
+        WHERE l."userId" <> p."authorId"
+          AND ${realEngagerSql('l."userId"')}
+        GROUP BY 1, 2
+      ) d1 GROUP BY 1
+      UNION ALL
+      SELECT "userId",
+             SUM(LEAST(${DAILY_EARN_CAPS.REPOSTS_RECEIVED}::float8, "dayPts")) AS "pts"
+      FROM (
+        SELECT p."authorId" AS "userId",
+               date_trunc('day', r."createdAt") AS "day",
+               COUNT(*)::float8 * ${POINTS.REPOST} AS "dayPts"
+        FROM "Repost" r
+        JOIN "Post" p ON p."id" = r."postId"
+        JOIN targets t ON t.uid = p."authorId"
+        WHERE r."userId" <> p."authorId"
+          AND ${realEngagerSql('r."userId"')}
+        GROUP BY 1, 2
+      ) d2 GROUP BY 1
+      UNION ALL
+      SELECT "userId",
+             SUM(LEAST(${DAILY_EARN_CAPS.QUOTES_RECEIVED}::float8, "dayPts")) AS "pts"
+      FROM (
+        SELECT p."authorId" AS "userId",
+               date_trunc('day', q."createdAt") AS "day",
+               COUNT(*)::float8 * ${POINTS.QUOTE_POST} AS "dayPts"
+        FROM "Post" q
+        JOIN "Post" p ON p."id" = q."quotedPostId"
+        JOIN targets t ON t.uid = p."authorId"
+        WHERE q."authorId" <> p."authorId"
+          AND ${realEngagerSql('q."authorId"')}
+        GROUP BY 1, 2
+      ) d3 GROUP BY 1
+      UNION ALL
+      SELECT "userId",
+             SUM(LEAST(${DAILY_EARN_CAPS.REPLIES_RECEIVED}::float8, "dayPts")) AS "pts"
+      FROM (
+        SELECT p."authorId" AS "userId",
+               date_trunc('day', c."createdAt") AS "day",
+               COUNT(*)::float8 * ${POINTS.COMMENT} AS "dayPts"
+        FROM "Post" c
+        JOIN "Post" p ON p."id" = c."parentPostId"
+        JOIN targets t ON t.uid = p."authorId"
+        WHERE c."authorId" <> p."authorId"
+          AND ${realEngagerSql('c."authorId"')}
+        GROUP BY 1, 2
+      ) d4 GROUP BY 1
+      UNION ALL
+      SELECT "userId",
+             SUM(LEAST(${DAILY_EARN_CAPS.HEARTS_RECEIVED}::float8,
+                 floor("hearts" / 25) * ${POINTS.HEARTS_RECEIVED_PER_25})) AS "pts"
+      FROM (
+        SELECT s."creatorId" AS "userId",
+               date_trunc('day', h."createdAt") AS "day",
+               SUM(h."count")::float8 AS "hearts"
+        FROM "StreamHeart" h
+        JOIN "Stream" s ON s."id" = h."streamId"
+        JOIN targets t ON t.uid = s."creatorId"
+        WHERE ${realEngagerSql('h."senderId"')}
+        GROUP BY 1, 2
+      ) d5 GROUP BY 1
+    ) cats
+    GROUP BY 1
+  `;
+
+  // Prediction-market engagement is queried separately so a dev DB
+  // without the MarketEngagement migration degrades to 0 — same
+  // defensive posture the engine already takes for this table.
+  const marketSql = Prisma.sql`
+    WITH targets AS (SELECT unnest(${userIds}::text[]) AS uid)
+    SELECT "userId",
+           SUM(LEAST(${DAILY_EARN_CAPS.MARKET_ENGAGEMENT}::float8, "dayPts"))::float8 AS "pts"
+    FROM (
+      SELECT m."userId" AS "userId",
+             date_trunc('day', m."createdAt") AS "day",
+             SUM(CASE m."kind"::text
+               WHEN 'HEART' THEN ${POINTS.PREDICTION_HEART}
+               WHEN 'REPLY' THEN ${POINTS.PREDICTION_REPLY}
+               WHEN 'REPOST' THEN ${POINTS.PREDICTION_REPOST}
+               WHEN 'QUOTE' THEN ${POINTS.PREDICTION_QUOTE}
+               WHEN 'BOOKMARK' THEN ${POINTS.PREDICTION_BOOKMARK}
+               WHEN 'SHARE' THEN ${POINTS.PREDICTION_SHARE}
+               ELSE 0 END)::float8 AS "dayPts"
+      FROM "MarketEngagement" m
+      JOIN targets t ON t.uid = m."userId"
+      WHERE ${realEngagerSql('m."userId"')}
+      GROUP BY 1, 2
+    ) d6
+    GROUP BY 1
+  `;
+
+  const [coreRows, marketRows] = await Promise.all([
+    prisma.$queryRaw<Array<{ userId: string; pts: number }>>(coreSql),
+    prisma
+      .$queryRaw<Array<{ userId: string; pts: number }>>(marketSql)
+      .catch(() => [] as Array<{ userId: string; pts: number }>),
+  ]);
+  for (const r of [...coreRows, ...marketRows]) {
+    map.set(r.userId, (map.get(r.userId) ?? 0) + Number(r.pts));
+  }
+  return map;
+}
 
 // Listed in the order requested by product — "originate → amplify → react →
 // recruit". The compact playbook on /parlor renders these as-is.
@@ -136,22 +353,15 @@ export async function computePointsForUser(userId: string): Promise<number> {
     quotePosts,
     referrals,
     heartsSentAgg,
-    heartsReceivedAgg,
     giftsReceivedAgg,
-    // Prediction-market engagement counts — grouped by kind so a
-    // single round-trip returns all six in one query.
-    predictionEngagements,
     // Sum of Diamond Points earned from callouts.
     calloutRewardsAgg,
-    // ── Reward splitting (creator side) — interactions RECEIVED on this
-    // user's posts. The creator earns the SAME value as the actor when
-    // someone likes / reposts / quotes / comments on their content. Self-
-    // interactions are excluded (userId/authorId `not` the creator) so a
-    // user can't farm points by liking or replying to their own posts. ──
-    likesReceived,
-    repostsReceived,
-    quotesReceived,
-    commentsReceived,
+    // ── Reward splitting (creator side) + prediction-market engagement,
+    // gated on engager quality and capped per UTC day (see the ANTI-FARM
+    // GUARDS block). Covers likes / reposts / quotes / replies received
+    // (self-interactions excluded), stream hearts received, and market
+    // engagement — all through the same SQL the leaderboard uses. ──
+    gatedEngagement,
     // The user's Solana wallets — used to match their on-chain trades for the
     // trading-rewards term below.
     userWallets,
@@ -180,11 +390,6 @@ export async function computePointsForUser(userId: string): Promise<number> {
       where: { senderId: userId },
       _sum: { count: true },
     }),
-    // Hearts the user has RECEIVED on streams they created (host only)
-    prisma.streamHeart.aggregate({
-      where: { stream: { creatorId: userId } },
-      _sum: { count: true },
-    }),
     // Sum of all admin-awarded point gifts the user has received.
     // Defensive against the model not yet existing in the generated
     // Prisma client (returns 0 in that case so the leaderboard still
@@ -195,17 +400,6 @@ export async function computePointsForUser(userId: string): Promise<number> {
           _sum: { amount: true },
         })
       : Promise.resolve({ _sum: { amount: 0 } }),
-    // Group prediction engagement rows by kind so one query gives
-    // us all six counts at once. Defensive against the model not
-    // existing yet (returns [] in dev environments where the
-    // generated client is stale).
-    (prisma as any).marketEngagement?.groupBy
-      ? (prisma as any).marketEngagement.groupBy({
-          by: ["kind"],
-          where: { userId },
-          _count: { _all: true },
-        })
-      : Promise.resolve([] as Array<{ kind: string; _count: { _all: number } }>),
     // Diamond Points from callouts. `.catch` so a not-yet-migrated
     // table degrades to 0 instead of breaking the whole points calc.
     calloutRewardsClient?.aggregate
@@ -213,22 +407,8 @@ export async function computePointsForUser(userId: string): Promise<number> {
           .aggregate({ where: { userId }, _sum: { amount: true } })
           .catch(() => ({ _sum: { amount: 0 } }))
       : Promise.resolve({ _sum: { amount: 0 } }),
-    // Likes received on the user's posts (excluding self-likes).
-    prisma.like.count({
-      where: { post: { authorId: userId }, userId: { not: userId } },
-    }),
-    // Reposts received on the user's posts (excluding self-reposts).
-    prisma.repost.count({
-      where: { post: { authorId: userId }, userId: { not: userId } },
-    }),
-    // Quote posts of the user's posts (excluding self-quotes).
-    prisma.post.count({
-      where: { quotedPost: { authorId: userId }, authorId: { not: userId } },
-    }),
-    // Replies (comments) received on the user's posts (excluding self-replies).
-    prisma.post.count({
-      where: { parentPost: { authorId: userId }, authorId: { not: userId } },
-    }),
+    // Gated + capped engagement categories, computed in SQL.
+    computeGatedEngagementPoints([userId]),
     // The user's wallets (embedded Sigma wallet + legacy external).
     prisma.user.findUnique({
       where: { id: userId },
@@ -247,7 +427,7 @@ export async function computePointsForUser(userId: string): Promise<number> {
   ].filter(Boolean) as string[];
   let tradingDiamonds = 0;
   if (tradeWallets.length) {
-    const [buyAgg, sellAgg] = await Promise.all([
+    const [buyAgg, sellAgg, solUsd] = await Promise.all([
       prisma.tokenTrade
         .aggregate({
           where: { traderAddress: { in: tradeWallets }, side: "BUY" },
@@ -260,30 +440,19 @@ export async function computePointsForUser(userId: string): Promise<number> {
           _sum: { solLamports: true },
         })
         .catch(() => ({ _sum: { solLamports: null as bigint | null } })),
+      solUsdRate(),
     ]);
-    const buyUsd = (Number(buyAgg._sum.solLamports ?? 0n) / 1e9) * SOL_USD_RATE;
+    const buyUsd = (Number(buyAgg._sum.solLamports ?? 0n) / 1e9) * solUsd;
     const sellUsd =
-      (Number(sellAgg._sum.solLamports ?? 0n) / 1e9) * SOL_USD_RATE;
+      (Number(sellAgg._sum.solLamports ?? 0n) / 1e9) * solUsd;
     tradingDiamonds = Math.floor(
       buyUsd * TRADE_DIAMONDS_PER_USD + sellUsd * SELL_DIAMONDS_PER_USD
     );
   }
 
   const heartsSent = heartsSentAgg._sum.count ?? 0;
-  const heartsReceived = heartsReceivedAgg._sum.count ?? 0;
   const giftsReceived = giftsReceivedAgg?._sum?.amount ?? 0;
   const calloutPoints = calloutRewardsAgg?._sum?.amount ?? 0;
-
-  // Bucket the engagement counts by kind. Falls back to 0 for any
-  // kind the user hasn't touched yet.
-  const engagementCount = new Map<string, number>();
-  for (const row of predictionEngagements as Array<{
-    kind: string;
-    _count: { _all: number };
-  }>) {
-    engagementCount.set(row.kind, row._count._all);
-  }
-  const ec = (kind: string) => engagementCount.get(kind) ?? 0;
 
   return (
     posts * POINTS.CREATE_POST +
@@ -293,21 +462,13 @@ export async function computePointsForUser(userId: string): Promise<number> {
     quotePosts * POINTS.QUOTE_POST +
     referrals * POINTS.REFERRAL +
     Math.floor(heartsSent / 25) * POINTS.HEARTS_SENT_PER_25 +
-    Math.floor(heartsReceived / 25) * POINTS.HEARTS_RECEIVED_PER_25 +
     giftsReceived +
     calloutPoints +
-    ec("HEART") * POINTS.PREDICTION_HEART +
-    ec("REPLY") * POINTS.PREDICTION_REPLY +
-    ec("REPOST") * POINTS.PREDICTION_REPOST +
-    ec("QUOTE") * POINTS.PREDICTION_QUOTE +
-    ec("BOOKMARK") * POINTS.PREDICTION_BOOKMARK +
-    ec("SHARE") * POINTS.PREDICTION_SHARE +
-    // ── Reward splitting (creator side): same value as the actor for each
-    // interaction received on this user's content. ──
-    likesReceived * POINTS.LIKE +
-    repostsReceived * POINTS.REPOST +
-    quotesReceived * POINTS.QUOTE_POST +
-    commentsReceived * POINTS.COMMENT +
+    // ── Gated + capped engagement: reward splitting (creator side) for
+    // likes / reposts / quotes / replies received, hearts received on own
+    // streams, and prediction-market engagement — quality-gated on the
+    // engager and capped per UTC day (see ANTI-FARM GUARDS). ──
+    (gatedEngagement.get(userId) ?? 0) +
     // Trading rewards — 4 diamonds per $1 of trade volume.
     tradingDiamonds
   );
@@ -333,16 +494,12 @@ export async function computePointsForUsers(
     quotePosts,
     referrals,
     heartsSent,
-    streamsByCreator,
     giftsByRecipientRaw,
-    predictionEngagementsRaw,
-    // Reward splitting (creator side) — raw interaction rows received on
-    // these users' posts, reduced per-creator below (self-interactions
-    // excluded). Mirrors computePointsForUser so profile + leaderboard agree.
-    likesReceivedRaw,
-    repostsReceivedRaw,
-    quotesReceivedRaw,
-    repliesReceivedRaw,
+    // Reward splitting (creator side) + hearts received + market
+    // engagement — gated on engager quality and capped per UTC day via
+    // the same SQL computePointsForUser uses, so profile + leaderboard
+    // agree exactly (see ANTI-FARM GUARDS).
+    gatedEngagement,
     // Wallets per user — to match on-chain trades for the trading-rewards term.
     usersWithWallets,
   ] = await Promise.all([
@@ -385,15 +542,6 @@ export async function computePointsForUsers(
       _sum: { count: true },
       where: { senderId: { in: userIds } },
     }),
-    // For received-hearts: pull every stream owned by these users + the
-    // sum of hearts on each, then aggregate per creator below.
-    prisma.stream.findMany({
-      where: { creatorId: { in: userIds } },
-      select: {
-        creatorId: true,
-        hearts: { select: { count: true } },
-      },
-    }),
     // Sum of admin-awarded point gifts per recipient. Falls back to
     // an empty array if the generated Prisma client doesn't yet know
     // about the new PointGift model (matches the defensive pattern
@@ -405,38 +553,8 @@ export async function computePointsForUsers(
           where: { recipientId: { in: userIds } },
         })
       : Promise.resolve([] as { recipientId: string; _sum: { amount: number | null } }[]),
-    // Prediction-market engagement counts — grouped by (userId,
-    // kind) so we get all six kinds per user in one round-trip.
-    (prisma as any).marketEngagement?.groupBy
-      ? (prisma as any).marketEngagement.groupBy({
-          by: ["userId", "kind"],
-          _count: { _all: true },
-          where: { userId: { in: userIds } },
-        })
-      : Promise.resolve(
-          [] as Array<{ userId: string; kind: string; _count: { _all: number } }>
-        ),
-    // Likes received on these users' posts — actor + creator returned so we
-    // can credit the creator and skip self-likes in the reduce below.
-    prisma.like.findMany({
-      where: { post: { authorId: { in: userIds } } },
-      select: { userId: true, post: { select: { authorId: true } } },
-    }),
-    // Reposts received on these users' posts.
-    prisma.repost.findMany({
-      where: { post: { authorId: { in: userIds } } },
-      select: { userId: true, post: { select: { authorId: true } } },
-    }),
-    // Quote posts of these users' posts.
-    prisma.post.findMany({
-      where: { quotedPost: { authorId: { in: userIds } } },
-      select: { authorId: true, quotedPost: { select: { authorId: true } } },
-    }),
-    // Replies (comments) received on these users' posts.
-    prisma.post.findMany({
-      where: { parentPost: { authorId: { in: userIds } } },
-      select: { authorId: true, parentPost: { select: { authorId: true } } },
-    }),
+    // Gated + capped engagement categories, computed in SQL.
+    computeGatedEngagementPoints(userIds),
     // Each user's Solana wallets (embedded + legacy) for trade matching.
     prisma.user.findMany({
       where: { id: { in: userIds } },
@@ -446,11 +564,6 @@ export async function computePointsForUsers(
   const giftsByRecipient = giftsByRecipientRaw as Array<{
     recipientId: string;
     _sum: { amount: number | null };
-  }>;
-  const predictionEngagements = predictionEngagementsRaw as Array<{
-    userId: string;
-    kind: string;
-    _count: { _all: number };
   }>;
 
   const map = new Map<string, number>();
@@ -473,60 +586,16 @@ export async function computePointsForUsers(
     add(r.senderId, Math.floor(hearts / 25) * POINTS.HEARTS_SENT_PER_25);
   }
 
-  // Hearts received — sum across the user's streams, then bucket by 25.
-  const receivedByCreator = new Map<string, number>();
-  for (const s of streamsByCreator) {
-    const total = s.hearts.reduce((acc, h) => acc + h.count, 0);
-    receivedByCreator.set(
-      s.creatorId,
-      (receivedByCreator.get(s.creatorId) ?? 0) + total
-    );
-  }
-  for (const [creatorId, total] of receivedByCreator) {
-    add(creatorId, Math.floor(total / 25) * POINTS.HEARTS_RECEIVED_PER_25);
-  }
-
   // Admin-awarded point gifts — straight sum, no multiplier.
   for (const r of giftsByRecipient) {
     add(r.recipientId, r._sum.amount ?? 0);
   }
 
-  // Prediction-market engagements — multiply the kind count by
-  // the matching POINTS constant. Unknown kinds (defensive
-  // against future enum additions) contribute 0.
-  const PREDICTION_PTS_BY_KIND: Record<string, number> = {
-    HEART: POINTS.PREDICTION_HEART,
-    REPLY: POINTS.PREDICTION_REPLY,
-    REPOST: POINTS.PREDICTION_REPOST,
-    QUOTE: POINTS.PREDICTION_QUOTE,
-    BOOKMARK: POINTS.PREDICTION_BOOKMARK,
-    SHARE: POINTS.PREDICTION_SHARE,
-  };
-  for (const r of predictionEngagements) {
-    const pts = PREDICTION_PTS_BY_KIND[r.kind] ?? 0;
-    if (pts === 0) continue;
-    add(r.userId, r._count._all * pts);
-  }
-
-  // ── Reward splitting (creator side) — credit the content creator the
-  // same value as the actor for every interaction received on their posts,
-  // skipping self-interactions (creator === actor). ──
-  for (const r of likesReceivedRaw) {
-    const creator = r.post?.authorId;
-    if (creator && creator !== r.userId) add(creator, POINTS.LIKE);
-  }
-  for (const r of repostsReceivedRaw) {
-    const creator = r.post?.authorId;
-    if (creator && creator !== r.userId) add(creator, POINTS.REPOST);
-  }
-  for (const r of quotesReceivedRaw) {
-    const creator = r.quotedPost?.authorId;
-    if (creator && creator !== r.authorId) add(creator, POINTS.QUOTE_POST);
-  }
-  for (const r of repliesReceivedRaw) {
-    const creator = r.parentPost?.authorId;
-    if (creator && creator !== r.authorId) add(creator, POINTS.COMMENT);
-  }
+  // ── Gated + capped engagement: reward splitting (creator side) for
+  // likes / reposts / quotes / replies received, hearts received on own
+  // streams, and prediction-market engagement — quality-gated on the
+  // engager and capped per UTC day (see ANTI-FARM GUARDS). ──
+  for (const [uid, pts] of gatedEngagement) add(uid, pts);
 
   // ── Trading rewards — 4 diamonds per $1 of each user's GROSS trade volume
   // (buys + sells), matched by wallet. We accumulate each user's total lamports
@@ -554,6 +623,7 @@ export async function computePointsForUsers(
             _sum: { solLamports: bigint | null };
           }>
       );
+    const solUsd = await solUsdRate();
     // Accumulate the weighted (unfloored) diamond total per user across both
     // sides + both wallets, then floor once — matches computePointsForUser
     // (avoids floor-of-sum vs sum-of-floors drift for two-wallet users).
@@ -561,7 +631,7 @@ export async function computePointsForUsers(
     for (const t of tradeVol) {
       const uid = walletToUser.get(t.traderAddress);
       if (!uid) continue;
-      const usd = (Number(t._sum.solLamports ?? 0n) / 1e9) * SOL_USD_RATE;
+      const usd = (Number(t._sum.solLamports ?? 0n) / 1e9) * solUsd;
       const rate =
         t.side === "BUY" ? TRADE_DIAMONDS_PER_USD : SELL_DIAMONDS_PER_USD;
       diamondsByUser.set(uid, (diamondsByUser.get(uid) ?? 0) + usd * rate);

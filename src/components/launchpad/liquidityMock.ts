@@ -7,15 +7,10 @@
 // models, so Phase 2 can swap mock → real API data with no UI changes.
 
 import { terminalColumns } from "./terminalData";
+import { lpAprPct, resolveDexTier } from "@/lib/launchpad/fees";
 
 export type LiquidityQuote = "SOL" | "USDC";
 export type LiquidityTab = "explore" | "positions";
-
-/** AMM engine backing a pool. STANDARD = constant-product, full-range,
- *  fungible LP token (what tokens graduate into). CONCENTRATED = CLMM with
- *  tick ranges + per-position NFTs (opened by LPs after graduation). The
- *  shapes are CLMM-aware from day one so Phase 2b is additive, not a rewrite. */
-export type AmmPoolType = "STANDARD" | "CONCENTRATED";
 
 /** Supported fee tiers, in basis points. 4 = 0.04% (stable pairs),
  *  25 = 0.25% (standard), 100 = 1.00% (volatile / meme). */
@@ -27,19 +22,6 @@ export const FEE_TIERS: FeeTier[] = [4, 25, 100];
 export function formatFeeTier(bps: number): string {
   const pct = bps / 100;
   return `${pct % 1 === 0 ? pct.toFixed(0) : String(pct)}%`;
-}
-
-/** Tick spacing per fee tier — mirrors CLMM conventions (tighter fee → tighter
- *  ticks). Used by CONCENTRATED pools/positions. */
-export function tickSpacingForTier(bps: FeeTier): number {
-  switch (bps) {
-    case 4:
-      return 1;
-    case 25:
-      return 10;
-    case 100:
-      return 60;
-  }
 }
 
 /** Coarse asset class of the base token — drives the LSTs / Stables filter
@@ -60,18 +42,28 @@ export interface SigmaPool {
   assetClass: AssetClass;
   /** Pool swap fee in basis points (4 | 25 | 100). */
   feeBps: FeeTier;
-  /** Which AMM engine backs this pool. */
-  poolType: AmmPoolType;
   /** The headline pool for this pair (one per pair in the main table). */
   isCanonical: boolean;
-  /** CONCENTRATED only — tick spacing derived from the fee tier. */
-  tickSpacing?: number;
   tvlUsd: number;
   volume24hUsd: number;
+  /** 24h fees that accrue to LPs (volume × lpFeeBps), USD. */
   fees24hUsd: number;
-  /** Annualized %, from 24h fees × 365 / TVL. */
+  /** Annualized %, from 24h LP fees × 365 / TVL. */
   apr: number;
+  /** Token market cap (USD). Drives the master-model DEX fee tier (and thus
+   *  the LP fee share) — see resolveDexTier in src/lib/launchpad/fees.ts. */
+  marketCapUsd: number;
+  /** LP's share of every trade, in bps, from the master model (25 under
+   *  $15M MC, 20 above). The single source of truth for LP earnings. */
+  lpFeeBps: number;
+  /** Total DEX trading fee for this market-cap tier, in bps (125 / 30). */
+  dexFeeBps: number;
 }
+
+/** Synchronous SOL→USD fallback for client-side math (deposit-amount → USD
+ *  conversion in the Add Liquidity modal) while the live oracle price from
+ *  useSolUsd() hasn't loaded yet — consumers render `price ?? MOCK_SOL_USD`. */
+export const MOCK_SOL_USD = 152;
 
 export interface SigmaPosition {
   pool: SigmaPool;
@@ -85,13 +77,6 @@ export interface SigmaPosition {
   /** Net P&L (value − deposited + fees), USD. */
   pnlUsd: number;
   apr: number;
-  /* ── CONCENTRATED-only (undefined for STANDARD full-range stakes) ── */
-  /** Lower bound of the position's price range (quote per base). */
-  rangeLowerPrice?: number;
-  /** Upper bound of the position's price range. */
-  rangeUpperPrice?: number;
-  /** Whether the current price sits inside the range (still earning fees). */
-  inRange?: boolean;
 }
 
 /* ── Deterministic seeds ─────────────────────────────────────────── */
@@ -125,12 +110,6 @@ function pickFeeTier(mint: string, quote: LiquidityQuote): FeeTier {
   return 4;
 }
 
-/** Most pools are STANDARD (full-range) — what tokens graduate into. A subset
- *  have a CONCENTRATED (CLMM) pool opened by LPs after price stabilized. */
-function pickPoolType(mint: string): AmmPoolType {
-  return seed(mint, 12) > 0.68 ? "CONCENTRATED" : "STANDARD";
-}
-
 /** Deterministic base-asset class so the LSTs / Stables filter chips have
  *  members. ~16% LST, ~16% stable, the rest regular tokens/memes. */
 function pickAssetClass(mint: string): AssetClass {
@@ -155,13 +134,24 @@ export function getSigmaPools(): SigmaPool[] {
         8_000,
         Math.round(e.launch.marketCapUsd * (0.03 + seed(mint, 2) * 0.1))
       );
-      const volume24hUsd = Math.max(1_000, Math.round(e.launch.volumeUsd24h));
+      // Daily volume as a realistic turnover fraction of TVL (5%–90%), so the
+      // derived APR lands in a believable range rather than the runaway
+      // numbers you'd get from treating raw board volume as pool volume.
+      const turnover = 0.05 + seed(mint, 14) * 0.85;
+      const volume24hUsd = Math.max(1_000, Math.round(tvlUsd * turnover));
       const feeBps = pickFeeTier(mint, quote);
-      const poolType = pickPoolType(mint);
-      const fees24hUsd = Math.round((volume24hUsd * feeBps) / 10_000);
-      const apr = tvlUsd > 0 ? ((fees24hUsd * 365) / tvlUsd) * 100 : 0;
+      // LP economics come from the master revenue model (src/lib/launchpad/
+      // fees.ts): the DEX fee tier is set by the token's market cap, and LPs
+      // earn the `lp` slice of every trade (0.25% under $15M, 0.20% above).
+      const dexTier = resolveDexTier(e.launch.marketCapUsd);
+      const lpFeeBps = dexTier.split.lp;
+      const dexFeeBps = dexTier.totalBps;
+      const fees24hUsd = Math.round((volume24hUsd * lpFeeBps) / 10_000);
+      // Full-range LP APR via the canonical fees.ts formula (keeps the table,
+      // modal, and positions all consistent with the fee config).
+      const apr = lpAprPct(volume24hUsd, tvlUsd, lpFeeBps);
       return {
-        id: `${mint}-${feeBps}-${poolType}`,
+        id: `${mint}-${feeBps}`,
         mint,
         ticker: e.launch.ticker,
         name: e.launch.name,
@@ -170,15 +160,15 @@ export function getSigmaPools(): SigmaPool[] {
         quote,
         assetClass: pickAssetClass(mint),
         feeBps,
-        poolType,
         // One pool per pair in the mock, so each is its pair's canonical pool.
         isCanonical: true,
-        tickSpacing:
-          poolType === "CONCENTRATED" ? tickSpacingForTier(feeBps) : undefined,
         tvlUsd,
         volume24hUsd,
         fees24hUsd,
         apr,
+        marketCapUsd: e.launch.marketCapUsd,
+        lpFeeBps,
+        dexFeeBps,
       };
     })
     .sort((a, b) => b.volume24hUsd - a.volume24hUsd);
@@ -203,21 +193,6 @@ export function getSigmaPositions(): SigmaPosition[] {
       const sharePct = pool.tvlUsd > 0 ? (myValueUsd / pool.tvlUsd) * 100 : 0;
       const pnlUsd = myValueUsd - depositedUsd + feesEarnedUsd;
 
-      // CONCENTRATED stakes carry a price range + an in/out-of-range flag
-      // (full-range STANDARD stakes leave these undefined). The synthetic
-      // "current price" is normalized to 1.0; the band widens with the fee
-      // tier (volatile tiers get a wider range).
-      let rangeLowerPrice: number | undefined;
-      let rangeUpperPrice: number | undefined;
-      let inRange: boolean | undefined;
-      if (pool.poolType === "CONCENTRATED") {
-        const halfWidth =
-          pool.feeBps === 4 ? 0.06 : pool.feeBps === 25 ? 0.22 : 0.55;
-        rangeLowerPrice = Number((1 - halfWidth).toFixed(4));
-        rangeUpperPrice = Number((1 + halfWidth).toFixed(4));
-        inRange = seed(pool.mint, 13) > 0.25; // ~75% currently in range
-      }
-
       return {
         pool,
         myValueUsd,
@@ -226,9 +201,6 @@ export function getSigmaPositions(): SigmaPosition[] {
         sharePct,
         pnlUsd,
         apr: pool.apr,
-        rangeLowerPrice,
-        rangeUpperPrice,
-        inRange,
       };
     });
   return POSITIONS;

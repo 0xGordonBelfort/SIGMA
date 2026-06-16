@@ -39,7 +39,7 @@ export async function POST(req: Request) {
 
   const market = await prisma.predictionMarket.findUnique({
     where: { escrowAddress },
-    select: { id: true },
+    select: { id: true, platformFeeBps: true, creatorFeeBps: true },
   });
   if (!market) {
     return NextResponse.json({ error: "MARKET_NOT_FOUND" }, { status: 404 });
@@ -68,28 +68,49 @@ export async function POST(req: Request) {
         : null;
 
   const pot = m.poolYes + m.poolNo;
-  // On-chain stores the combined fee_total; split it back out by the configured
-  // bps (4% platform / 1% creator) for the cached columns. Voided → no fee.
-  const feePlatformRaw = voided ? 0n : (pot * 400n) / 10_000n;
-  const feeCreatorRaw = voided ? 0n : (pot * 100n) / 10_000n;
+  // On-chain stores the combined fee_total; split it back out by the market's
+  // configured bps columns for the cached columns. Voided → no fee.
+  const feePlatformRaw = voided
+    ? 0n
+    : (pot * BigInt(market.platformFeeBps)) / 10_000n;
+  const feeCreatorRaw = voided
+    ? 0n
+    : (pot * BigInt(market.creatorFeeBps)) / 10_000n;
 
   try {
-    await prisma.predictionMarket.update({
-      where: { id: market.id },
-      data: {
-        // No VOIDED status enum — voided markets use CANCELLED (refunds) +
-        // the `voided` boolean column.
-        status: voided ? "CANCELLED" : "RESOLVED",
-        voided,
-        winningSide: winningSide ?? undefined,
-        poolYesRaw: m.poolYes,
-        poolNoRaw: m.poolNo,
-        totalPotRaw: pot,
-        feePlatformRaw,
-        feeCreatorRaw,
-        resolveTxHash: signature ?? undefined,
-      },
-    });
+    await prisma.$transaction([
+      prisma.predictionMarket.update({
+        where: { id: market.id },
+        data: {
+          // No VOIDED status enum — voided markets use CANCELLED (refunds) +
+          // the `voided` boolean column.
+          status: voided ? "CANCELLED" : "RESOLVED",
+          voided,
+          winningSide: winningSide ?? undefined,
+          poolYesRaw: m.poolYes,
+          poolNoRaw: m.poolNo,
+          totalPotRaw: pot,
+          feePlatformRaw,
+          feeCreatorRaw,
+          resolveTxHash: signature ?? undefined,
+        },
+      }),
+      // Losing-side bets settle as LOST now; winners stay OPEN until the claim
+      // mirror verifies their on-chain claim. Voided markets leave bets OPEN
+      // for per-side refund claims.
+      ...(!voided && winningSide
+        ? [
+            prisma.predictionBet.updateMany({
+              where: {
+                marketId: market.id,
+                side: winningSide === "YES" ? "NO" : "YES",
+                status: "OPEN",
+              },
+              data: { status: "LOST", payoutRaw: 0n, settledAt: new Date() },
+            }),
+          ]
+        : []),
+    ]);
   } catch (err) {
     return NextResponse.json(
       {

@@ -36,8 +36,10 @@ export function FundWalletModal({
   onApplePay,
   onClose,
 }: {
-  /** The user's Sigma Wallet address. Pre-resolved by the caller —
-   *  this component doesn't read Privy directly so it stays pure. */
+  /** The user's REAL Sigma Wallet address (Privy live or persisted) —
+   *  never a demo/placeholder value, since this address is presented
+   *  as a funding target. Null renders an honest "not ready yet"
+   *  state with no address and no copy control. */
   address: string | null;
   /** True when Privy is ready AND we have a real (non-demo) address.
    *  Drives whether the Apple Pay / Card option is interactive or
@@ -135,39 +137,52 @@ export function FundWalletModal({
               </p>
             </div>
 
-            <div className="rounded-2xl border border-ink-700 bg-ink-800 ring-1 ring-emerald-500/10 overflow-hidden">
-              <div className="px-4 pt-4 pb-3">
-                <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-emerald-300/80 mb-1.5">
-                  Solana wallet address
+            {address ? (
+              <>
+                <div className="rounded-2xl border border-ink-700 bg-ink-800 ring-1 ring-emerald-500/10 overflow-hidden">
+                  <div className="px-4 pt-4 pb-3">
+                    <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-emerald-300/80 mb-1.5">
+                      Solana wallet address
+                    </div>
+                    <div className="font-mono text-[13px] text-white break-all leading-relaxed select-all">
+                      {address}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={copy}
+                    className="w-full flex items-center justify-center gap-2 px-4 py-3 border-t border-ink-800 bg-ink-900/60 hover:bg-ink-800 transition text-[13px] font-bold"
+                  >
+                    {copied ? (
+                      <>
+                        <Check size={15} className="text-emerald-400" />
+                        <span className="text-emerald-300">Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy size={15} className="text-ink-200" />
+                        <span className="text-ink-100">Copy address</span>
+                      </>
+                    )}
+                  </button>
                 </div>
-                <div className="font-mono text-[13px] text-white break-all leading-relaxed select-all">
-                  {address ?? "—"}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={copy}
-                disabled={!address}
-                className="w-full flex items-center justify-center gap-2 px-4 py-3 border-t border-ink-800 bg-ink-900/60 hover:bg-ink-800 transition text-[13px] font-bold disabled:opacity-50 disabled:hover:bg-ink-900/60"
-              >
-                {copied ? (
-                  <>
-                    <Check size={15} className="text-emerald-400" />
-                    <span className="text-emerald-300">Copied</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy size={15} className="text-ink-200" />
-                    <span className="text-ink-100">Copy address</span>
-                  </>
-                )}
-              </button>
-            </div>
 
-            <p className="text-[11px] text-ink-500 leading-relaxed">
-              Solana network only. Sending tokens from another chain
-              will result in lost funds.
-            </p>
+                <p className="text-[11px] text-ink-500 leading-relaxed">
+                  Solana network only. Sending tokens from another chain
+                  will result in lost funds.
+                </p>
+              </>
+            ) : (
+              <div className="rounded-2xl border border-ink-700 bg-ink-900/40 px-4 py-4">
+                <div className="text-[13px] font-bold text-white">
+                  Your Sigma Wallet is not ready yet
+                </div>
+                <p className="text-[12px] text-ink-500 leading-relaxed mt-1">
+                  Your deposit address will appear here as soon as your
+                  wallet has been provisioned.
+                </p>
+              </div>
+            )}
           </section>
 
           {/* Earnings callout */}

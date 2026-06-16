@@ -1,0 +1,590 @@
+// For You feed scoring + assembly.
+//
+// Two layers:
+//   1. MATERIALIZED BASE SCORE — a global engagement-weighted recency
+//      score per post, recomputed every few minutes into Post.feedScore
+//      by /api/feed/cron/score. The formula here (computeFeedScore) is
+//      the JS mirror of the SQL the cron runs:
+//        score = log1p(likes + 2·reposts + 1.5·replies + bookmarks)
+//                · exp(-ageHours / 24) + promotedBoost
+//      The materialized column exists so the candidate fetch can be a
+//      single indexed ORDER BY feedScore read.
+//   2. PER-VIEWER BOOSTS — applied at query time in buildForYouPage on
+//      a candidate window (top-N by feedScore + a recency tail so
+//      brand-new posts surface): follow-graph boosts, lighter boosts
+//      for posts the viewer's follows engaged with, and token affinity
+//      for posts quoting a mint the viewer holds/traded. Anonymous
+//      viewers get the base ranking.
+//
+// The builder also merges reposts-by-followed-accounts as attributed
+// feed entries and injects discovery cards (token / prediction-market /
+// live-space) every few organic items. It serves page-index pagination
+// over the ranked window (same precedent as /api/posts/trending).
+
+import { prisma } from "@/lib/prisma";
+import { DEMO_MODE } from "@/lib/demoMode";
+import {
+  blockedAuthorIdsFor,
+  feedPostInclude,
+  shapePosts,
+  type RepostedBy,
+  type ShapedFeedPost,
+} from "@/lib/posts";
+import { serializeForCard } from "@/lib/launchpad/serialize";
+import {
+  FAKE_SIGMA_LAUNCHES,
+  type FakeSigmaLaunch,
+} from "@/components/launchpad/fakeLaunches";
+import { FAKE_LIVE_SPACES } from "@/lib/fake-live-spaces";
+import type { LivePredictionCardData } from "@/components/prediction-markets/LivePredictionCard";
+import type { LiveSpaceCardData } from "@/components/feed/LiveSpacesGrid";
+
+// ── Score formula constants (shared with the cron's SQL) ─────────────
+export const FEED_SCORE_TAU_HOURS = 24;
+export const FEED_PROMOTED_BOOST = 0.5;
+export const FEED_SCORE_WINDOW_DAYS = 7;
+export const FEED_WEIGHTS = {
+  like: 1,
+  repost: 2,
+  reply: 1.5,
+  bookmark: 1,
+} as const;
+
+// ── Viewer-boost + assembly tuning ───────────────────────────────────
+const FOLLOWED_AUTHOR_BOOST = 2;
+const FOLLOWED_ENGAGEMENT_BOOST = 1.3;
+const TOKEN_AFFINITY_BOOST = 1.5;
+/** Small recency floor so zero-engagement brand-new posts rank above
+ *  older zero-engagement posts (log1p(0) = 0 would tie them all). */
+const RECENCY_FLOOR = 0.05;
+const RECENCY_FLOOR_TAU_HOURS = 6;
+const CANDIDATE_WINDOW = 100;
+const RECENCY_TAIL = 30;
+const FOLLOWED_REPOSTS_WINDOW = 40;
+/** One discovery card after every N organic items. */
+const DISCOVERY_EVERY = 7;
+
+export function computeFeedScore(input: {
+  likes: number;
+  reposts: number;
+  replies: number;
+  bookmarks: number;
+  createdAt: Date | string;
+  promoted?: boolean;
+  now?: number;
+}): number {
+  const now = input.now ?? Date.now();
+  const created =
+    typeof input.createdAt === "string"
+      ? new Date(input.createdAt).getTime()
+      : input.createdAt.getTime();
+  const ageHours = Math.max(0, (now - created) / 3_600_000);
+  const engagement =
+    input.likes * FEED_WEIGHTS.like +
+    input.reposts * FEED_WEIGHTS.repost +
+    input.replies * FEED_WEIGHTS.reply +
+    input.bookmarks * FEED_WEIGHTS.bookmark;
+  return (
+    Math.log1p(engagement) * Math.exp(-ageHours / FEED_SCORE_TAU_HOURS) +
+    (input.promoted ? FEED_PROMOTED_BOOST : 0)
+  );
+}
+
+// ── Response item union ──────────────────────────────────────────────
+export type ForYouFeedItem =
+  | { kind: "post"; post: ShapedFeedPost }
+  | { kind: "token"; id: string; launch: FakeSigmaLaunch }
+  | { kind: "market"; id: string; market: LivePredictionCardData }
+  | { kind: "space"; id: string; space: LiveSpaceCardData };
+
+export interface ForYouPage {
+  items: ForYouFeedItem[];
+  /** Page-index cursor for the next page; null = window exhausted. */
+  nextCursor: number | null;
+}
+
+type PostRow = {
+  id: string;
+  authorId: string;
+  createdAt: Date;
+  promotionalLabel: boolean;
+  quotedLaunchMint: string | null;
+  _count?: {
+    likes?: number;
+    reposts?: number;
+    replies?: number;
+    bookmarks?: number;
+  };
+  // shapePosts consumes the rest (author/media/viewer rows) untyped.
+  [key: string]: unknown;
+};
+
+export async function buildForYouPage({
+  viewer,
+  page,
+  limit,
+}: {
+  viewer: { id: string } | null;
+  page: number;
+  limit: number;
+}): Promise<ForYouPage> {
+  const now = Date.now();
+  const since = new Date(now - FEED_SCORE_WINDOW_DAYS * 86_400_000);
+  const blockedIds = viewer ? await blockedAuthorIdsFor(viewer.id) : [];
+  const baseWhere = {
+    parentPostId: null,
+    createdAt: { gte: since },
+    ...(blockedIds.length ? { authorId: { notIn: blockedIds } } : {}),
+  };
+  const include = feedPostInclude(viewer?.id ?? null);
+
+  const [topByScore, recencyTail, followingRows] = await Promise.all([
+    prisma.post.findMany({
+      where: baseWhere,
+      orderBy: [{ feedScore: "desc" }, { createdAt: "desc" }],
+      take: CANDIDATE_WINDOW,
+      include,
+    }),
+    prisma.post.findMany({
+      where: baseWhere,
+      orderBy: { createdAt: "desc" },
+      take: RECENCY_TAIL,
+      include,
+    }),
+    viewer
+      ? prisma.follow.findMany({
+          where: { followerId: viewer.id },
+          select: { followingId: true },
+        })
+      : Promise.resolve([] as { followingId: string }[]),
+  ]);
+  const followingIds = followingRows.map((f) => f.followingId);
+  const followingSet = new Set(followingIds);
+
+  const candidates = new Map<string, PostRow>();
+  for (const p of [...topByScore, ...recencyTail]) {
+    candidates.set(p.id, p as unknown as PostRow);
+  }
+
+  // Reposts BY followed accounts — merged into the ranking as
+  // attributed entries surfacing the ORIGINAL post.
+  const followedReposts = followingIds.length
+    ? await prisma.repost.findMany({
+        where: {
+          userId: { in: followingIds },
+          createdAt: { gte: since },
+          post: {
+            parentPostId: null,
+            ...(blockedIds.length
+              ? { authorId: { notIn: blockedIds } }
+              : {}),
+          },
+        },
+        orderBy: { createdAt: "desc" },
+        take: FOLLOWED_REPOSTS_WINDOW,
+        include: {
+          user: { select: { id: true, username: true, displayName: true } },
+          post: { include },
+        },
+      })
+    : [];
+
+  const candidateIds = [
+    ...new Set([
+      ...candidates.keys(),
+      ...followedReposts.map((r) => r.postId),
+    ]),
+  ];
+
+  // Follow-graph engagement boost — one indexed pass over the candidate
+  // ids per signal (likes / reposts by accounts the viewer follows).
+  let likedByFollowed = new Set<string>();
+  let repostedByFollowed = new Set<string>();
+  if (followingIds.length && candidateIds.length) {
+    const [likes, reposts] = await Promise.all([
+      prisma.like.findMany({
+        where: { postId: { in: candidateIds }, userId: { in: followingIds } },
+        select: { postId: true },
+      }),
+      prisma.repost.findMany({
+        where: { postId: { in: candidateIds }, userId: { in: followingIds } },
+        select: { postId: true },
+      }),
+    ]);
+    likedByFollowed = new Set(likes.map((l) => l.postId));
+    repostedByFollowed = new Set(reposts.map((r) => r.postId));
+  }
+
+  // Token affinity — mints the viewer has traded, resolved once per
+  // request and matched only against the candidate mints (keeps the
+  // TokenTrade read on its (mint, createdAt) index).
+  let viewerMints = new Set<string>();
+  const candidateMints = [
+    ...new Set(
+      [
+        ...candidates.values(),
+        ...followedReposts.map((r) => r.post as unknown as PostRow),
+      ]
+        .map((p) => p.quotedLaunchMint)
+        .filter((m): m is string => !!m)
+    ),
+  ];
+  if (viewer && candidateMints.length) {
+    const u = await prisma.user.findUnique({
+      where: { id: viewer.id },
+      select: { embeddedWalletAddress: true, walletAddress: true },
+    });
+    const wallets = [u?.embeddedWalletAddress, u?.walletAddress].filter(
+      (w): w is string => !!w
+    );
+    if (wallets.length) {
+      const trades = await prisma.tokenTrade.findMany({
+        where: { mint: { in: candidateMints }, traderAddress: { in: wallets } },
+        select: { mint: true },
+        distinct: ["mint"],
+      });
+      viewerMints = new Set(trades.map((t) => t.mint));
+    }
+  }
+
+  const baseScoreOf = (p: PostRow) =>
+    computeFeedScore({
+      likes: p._count?.likes ?? 0,
+      reposts: p._count?.reposts ?? 0,
+      replies: p._count?.replies ?? 0,
+      bookmarks: p._count?.bookmarks ?? 0,
+      createdAt: p.createdAt,
+      promoted: !!p.promotionalLabel,
+      now,
+    });
+  const rankScoreOf = (p: PostRow) => {
+    const ageHours = Math.max(0, (now - p.createdAt.getTime()) / 3_600_000);
+    let score =
+      baseScoreOf(p) +
+      RECENCY_FLOOR * Math.exp(-ageHours / RECENCY_FLOOR_TAU_HOURS);
+    if (followingSet.has(p.authorId)) {
+      score *= FOLLOWED_AUTHOR_BOOST;
+    } else if (likedByFollowed.has(p.id) || repostedByFollowed.has(p.id)) {
+      score *= FOLLOWED_ENGAGEMENT_BOOST;
+    }
+    if (p.quotedLaunchMint && viewerMints.has(p.quotedLaunchMint)) {
+      score *= TOKEN_AFFINITY_BOOST;
+    }
+    return score;
+  };
+
+  type RankedEntry = {
+    post: PostRow;
+    score: number;
+    repostedBy: RepostedBy | null;
+  };
+  const entries: RankedEntry[] = [...candidates.values()].map((p) => ({
+    post: p,
+    score: rankScoreOf(p),
+    repostedBy: null,
+  }));
+  for (const r of followedReposts) {
+    const repostAgeHours = Math.max(
+      0,
+      (now - r.createdAt.getTime()) / 3_600_000
+    );
+    entries.push({
+      post: r.post as unknown as PostRow,
+      // Repost entries rank on the ORIGINAL post's score plus the
+      // recency of the repost itself.
+      score:
+        baseScoreOf(r.post as unknown as PostRow) +
+        Math.exp(-repostAgeHours / FEED_SCORE_TAU_HOURS),
+      repostedBy: r.user,
+    });
+  }
+  entries.sort((a, b) => b.score - a.score);
+
+  // Dedupe — never the same post twice in the window (original +
+  // repost, or two reposts). First by rank wins.
+  const ranked: RankedEntry[] = [];
+  const seen = new Set<string>();
+  for (const e of entries) {
+    if (seen.has(e.post.id)) continue;
+    seen.add(e.post.id);
+    ranked.push(e);
+  }
+
+  const start = page * limit;
+  const pageEntries = ranked.slice(start, start + limit);
+  const shaped = await shapePosts(
+    pageEntries.map((e) => e.post),
+    viewer
+  );
+  const shapedById = new Map(shaped.map((p) => [p.id, p]));
+  const organic: ForYouFeedItem[] = [];
+  for (const e of pageEntries) {
+    const s = shapedById.get(e.post.id);
+    if (s) organic.push({ kind: "post", post: { ...s, repostedBy: e.repostedBy } });
+  }
+
+  const items = await injectDiscovery(organic, start);
+  const nextCursor =
+    pageEntries.length === limit && start + limit < ranked.length
+      ? page + 1
+      : null;
+  return { items, nextCursor };
+}
+
+// ── Discovery injection ──────────────────────────────────────────────
+// After every DISCOVERY_EVERY-th organic item (counted globally across
+// pages so the cadence survives pagination) one discovery card is
+// injected, rotating token → market → live-space. Real rows only; with
+// nothing real to show a slot is skipped (demo fixtures only under
+// DEMO_MODE).
+async function injectDiscovery(
+  organic: ForYouFeedItem[],
+  startIndex: number
+): Promise<ForYouFeedItem[]> {
+  const plan: { afterIndex: number; slot: number }[] = [];
+  for (let i = 0; i < organic.length; i++) {
+    const globalIdx = startIndex + i;
+    if ((globalIdx + 1) % DISCOVERY_EVERY === 0) {
+      plan.push({ afterIndex: i, slot: (globalIdx + 1) / DISCOVERY_EVERY - 1 });
+    }
+  }
+  if (!plan.length) return organic;
+
+  const cards = await buildDiscoveryCards(plan.map((p) => p.slot));
+  if (!cards.size) return organic;
+
+  const out: ForYouFeedItem[] = [];
+  let planIdx = 0;
+  for (let i = 0; i < organic.length; i++) {
+    out.push(organic[i]);
+    while (planIdx < plan.length && plan[planIdx].afterIndex === i) {
+      const card = cards.get(plan[planIdx].slot);
+      if (card) out.push(card);
+      planIdx++;
+    }
+  }
+  return out;
+}
+
+async function buildDiscoveryCards(
+  slots: number[]
+): Promise<Map<number, ForYouFeedItem>> {
+  const types = new Set(slots.map((s) => s % 3));
+  const [tokens, markets, spaces] = await Promise.all([
+    types.has(0) ? fetchDiscoveryTokens() : Promise.resolve([]),
+    types.has(1) ? fetchDiscoveryMarkets() : Promise.resolve([]),
+    types.has(2) ? fetchDiscoverySpaces() : Promise.resolve([]),
+  ]);
+
+  const out = new Map<number, ForYouFeedItem>();
+  for (const slot of slots) {
+    const cycle = Math.floor(slot / 3);
+    switch (slot % 3) {
+      case 0: {
+        const launch = tokens[cycle % tokens.length];
+        if (launch) {
+          out.set(slot, {
+            kind: "token",
+            id: `discovery-token-${launch.mint}-s${slot}`,
+            launch,
+          });
+        }
+        break;
+      }
+      case 1: {
+        const market = markets[cycle % markets.length];
+        if (market) {
+          out.set(slot, {
+            kind: "market",
+            id: `discovery-market-${market.id}-s${slot}`,
+            market,
+          });
+        }
+        break;
+      }
+      default: {
+        const space = spaces[cycle % spaces.length];
+        if (space) {
+          out.set(slot, {
+            kind: "space",
+            id: `discovery-space-${space.id}-s${slot}`,
+            space,
+          });
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/** Top launches by recent volume, serialized into the same shape the
+ *  launch Q-cards already consume. */
+async function fetchDiscoveryTokens(): Promise<FakeSigmaLaunch[]> {
+  try {
+    const rows = await prisma.tokenLaunch.findMany({
+      where: { status: { in: ["LIVE", "GRADUATED"] } },
+      orderBy: [
+        { volume24hUsd: { sort: "desc", nulls: "last" } },
+        { createdAt: "desc" },
+      ],
+      take: 6,
+    });
+    if (rows.length) return rows.map(serializeForCard);
+  } catch {
+    /* table empty / query failed — fall through */
+  }
+  return DEMO_MODE ? FAKE_SIGMA_LAUNCHES.slice(0, 6) : [];
+}
+
+/** Top OPEN prediction markets by volume in the LivePredictionCardData
+ *  shape the feed market cards consume. Light variant of
+ *  getOpenPredictionMarkets — skips the bundled bet/snapshot strips
+ *  (cards fall back to their procedural sparkline). */
+async function fetchDiscoveryMarkets(): Promise<LivePredictionCardData[]> {
+  try {
+    const rows = await prisma.predictionMarket.findMany({
+      where: { status: "OPEN" },
+      orderBy: [{ volumeUsdc: "desc" }, { betCount: "desc" }],
+      take: 3,
+      include: { outcomes: { orderBy: { order: "asc" } } },
+    });
+    if (rows.length) {
+      return rows.map((m) => ({
+        id: m.id,
+        slug: m.slug,
+        question: m.question,
+        imageUrl: m.imageUrl,
+        category: m.category,
+        marketType: m.marketType,
+        closesAt: m.closesAt.toISOString(),
+        volumeUsdc: m.volumeUsdc.toString(),
+        liquidityUsdc: m.liquidityUsdc ? m.liquidityUsdc.toString() : null,
+        heartCount: m.heartCount,
+        replyCount: m.replyCount,
+        repostCount: m.repostCount,
+        bookmarkCount: m.bookmarkCount,
+        shareCount: m.shareCount,
+        displayNumber:
+          m.marketNumber != null
+            ? String(m.marketNumber).padStart(4, "0")
+            : null,
+        diamondReward:
+          m.diamondRewardBase > 0
+            ? m.diamondRewardBase
+            : Number(m.diamondRewardPerDollar) > 0
+              ? Math.round(Number(m.diamondRewardPerDollar) * 25)
+              : null,
+        outcomes: m.outcomes.map((o) => ({
+          id: o.id,
+          label: o.label,
+          currentPrice: o.currentPrice.toString(),
+          sportsTeamName: o.sportsTeamName,
+          sportsTeamLogoUrl: o.sportsTeamLogoUrl,
+          sportsTeamColorHex: o.sportsTeamColorHex,
+        })),
+        topTraders: [],
+        recentActivity: [],
+        chartSeries: [],
+        engine: m.engine === "PARIMUTUEL" ? "PARIMUTUEL" : "AMM",
+        currency: m.currency ?? null,
+        escrowAddress: m.escrowAddress ?? null,
+        poolYesRaw: m.poolYesRaw != null ? m.poolYesRaw.toString() : null,
+        poolNoRaw: m.poolNoRaw != null ? m.poolNoRaw.toString() : null,
+        platformFeeBps: m.platformFeeBps,
+        creatorFeeBps: m.creatorFeeBps,
+        winningSide: m.winningSide ?? null,
+        voided: m.voided,
+      }));
+    }
+  } catch {
+    /* fall through */
+  }
+  return DEMO_MODE ? [DEMO_DISCOVERY_MARKET] : [];
+}
+
+/** Currently-LIVE spaces in the LiveSpaceCardData shape the feed's
+ *  live-space cards already render. */
+async function fetchDiscoverySpaces(): Promise<LiveSpaceCardData[]> {
+  try {
+    const rows = await prisma.stream.findMany({
+      where: { status: "LIVE" },
+      orderBy: { startedAt: "desc" },
+      take: 3,
+      include: {
+        creator: {
+          select: {
+            id: true,
+            username: true,
+            displayName: true,
+            avatarUrl: true,
+          },
+        },
+        hosts: {
+          include: {
+            user: {
+              select: {
+                id: true,
+                username: true,
+                displayName: true,
+                avatarUrl: true,
+              },
+            },
+          },
+        },
+      },
+    });
+    if (rows.length) {
+      return rows.map((s) => ({
+        id: s.id,
+        title: s.title,
+        mode: s.mode,
+        backgroundUrl: s.backgroundUrl,
+        startedAt: s.startedAt?.toISOString() ?? null,
+        creator: s.creator,
+        hosts: s.hosts.map((h) => h.user),
+        listenerEstimate: 0,
+      }));
+    }
+  } catch {
+    /* fall through */
+  }
+  if (!DEMO_MODE) return [];
+  return FAKE_LIVE_SPACES.slice(0, 3).map((f) => ({
+    id: f.id,
+    title: f.title,
+    mode: f.mode,
+    backgroundUrl: f.backgroundUrl,
+    startedAt: f.startedAt,
+    creator: f.creator,
+    hosts: f.hosts,
+    listenerEstimate: f.listenerCount,
+  }));
+}
+
+// DEMO_MODE-only market fixture — static timestamps so server render
+// and client hydration agree (same rationale as phase2DemoQCards).
+const DEMO_DISCOVERY_MARKET: LivePredictionCardData = {
+  id: "demo-discovery-market-1",
+  slug: "demo-btc-150k-before-2027",
+  question: "Will BTC hit $150K before 2027?",
+  imageUrl: null,
+  category: "CRYPTO",
+  displayNumber: "#1042",
+  diamondReward: 250,
+  heartCount: 1280,
+  replyCount: 0,
+  repostCount: 0,
+  bookmarkCount: 0,
+  shareCount: 0,
+  marketType: "BINARY",
+  closesAt: "2026-12-31T12:00:00.000Z",
+  volumeUsdc: "284500",
+  liquidityUsdc: "50000",
+  outcomes: [
+    { id: "yes", label: "Yes", currentPrice: "0.62" },
+    { id: "no", label: "No", currentPrice: "0.38" },
+  ],
+  topTraders: [],
+  recentActivity: [],
+  chartSeries: [],
+};

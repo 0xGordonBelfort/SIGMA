@@ -82,6 +82,26 @@ const CLIP_PREVIEW_AUDIO_URL =
  *  not to feel like a full track playback. */
 const AUDIO_PREVIEW_MS = 6000;
 
+/** Display fonts for the caption presets in CLIP_FONT_STYLES. These
+ *  families are used ONLY inside this editor, so the stylesheet is
+ *  injected here on first mount instead of shipping in the root
+ *  layout's <head> on every page. Idempotent via the id check — the
+ *  link survives modal close/re-open and repeated mounts. Worst case
+ *  is a brief font swap inside the editor on the very first open. */
+const CLIP_FONT_LINK_ID = "clip-editor-display-fonts";
+const CLIP_FONT_STYLESHEET_HREF =
+  "https://fonts.googleapis.com/css2?family=Anton&family=Bebas+Neue&family=Montserrat:wght@900&family=Oswald:wght@700&family=Permanent+Marker&display=swap";
+
+function ensureClipEditorFontsLoaded() {
+  if (typeof document === "undefined") return;
+  if (document.getElementById(CLIP_FONT_LINK_ID)) return;
+  const link = document.createElement("link");
+  link.id = CLIP_FONT_LINK_ID;
+  link.rel = "stylesheet";
+  link.href = CLIP_FONT_STYLESHEET_HREF;
+  document.head.appendChild(link);
+}
+
 interface SpaceForClip {
   id: string;
   title: string;
@@ -508,6 +528,14 @@ export function CreateClipModal({
 
   // Submit state
   const [posting, setPosting] = useState(false);
+
+  // Load the caption-preset display fonts as soon as the editor is
+  // in the tree (even while closed) so they're ready before the
+  // caption UI first renders. Replaces the global stylesheet link
+  // that used to ship in the root layout on every page.
+  useEffect(() => {
+    ensureClipEditorFontsLoaded();
+  }, []);
 
   // Reset state every time the modal re-opens — otherwise edits
   // persist across uses, which would feel buggy.

@@ -13,7 +13,7 @@
 // tokens rail so the two strips read as a distinct pair.
 
 import { useMemo } from "react";
-import { TrendingUp } from "lucide-react";
+import { TrendingUp, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { SigmaBadge } from "@/components/ui/SigmaBadge";
 import { CueCardAvatar, CueHoverBubble } from "./CueCardAvatar";
@@ -64,7 +64,7 @@ export function DexBoostRail({
   const loop = [...entries, ...entries];
 
   return (
-    <div className="relative z-20 shrink-0 pt-1 pb-1">
+    <div className="relative z-20 shrink-0 pt-1.5 pb-1">
       <style>{`
         @keyframes sigma-boost-marquee {
           from { transform: translateX(-50%); }
@@ -102,7 +102,7 @@ export function DexBoostRail({
                     onOpen(entry);
                   }
                 }}
-                className="group/cue relative shrink-0 w-[256px] min-h-[52px] flex items-center gap-2.5 rounded-xl border border-white/10 bg-ink-800 px-2.5 py-1 text-left cursor-pointer transition-colors duration-150 hover:border-amber-400/40 hover:bg-ink-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70"
+                className="group/cue relative shrink-0 w-[256px] h-14 flex items-center gap-2.5 rounded-xl border border-white/10 bg-ink-800 px-2.5 text-left cursor-pointer transition-colors duration-150 hover:border-amber-400/40 hover:bg-ink-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70"
               >
                 {/* Rank 1–10 — gold numeral in its own left gutter. */}
                 <span className="shrink-0 w-4 text-center text-[14px] font-bold tabular-nums text-amber-300/80">
@@ -117,11 +117,8 @@ export function DexBoostRail({
                   <span className="block truncate text-[13px] font-extrabold text-white leading-tight">
                     ${launch.ticker}
                   </span>
-                  <span className="flex items-center gap-1 text-[11px] text-ink-400 leading-tight">
-                    <span
-                      aria-hidden
-                      className="shrink-0 text-[11px] font-black leading-none text-amber-400"
-                    >
+                  <span className="mt-0.5 flex items-center gap-1 text-[11px] font-bold leading-none text-amber-300">
+                    <span aria-hidden className="shrink-0 font-black leading-none">
                       Σ
                     </span>
                     <span className="truncate tabular-nums">
@@ -152,19 +149,23 @@ export function DexBoostRail({
                   rank={rank}
                   badgeClass="bg-amber-400"
                   subline={`#${rank} · Dex Boost`}
+                  topLeft={
+                    // Boost Score replaces the rank pill, on a dark backing so
+                    // it stays legible over bright artwork.
+                    <span className="inline-flex items-baseline gap-1 rounded-md bg-black/70 px-1.5 py-1 leading-none [filter:drop-shadow(0_1px_4px_rgba(0,0,0,0.95))]">
+                      <span
+                        aria-hidden
+                        className="text-[12px] font-black leading-none text-amber-300"
+                      >
+                        Σ
+                      </span>
+                      <span className="text-[13px] font-extrabold leading-none tabular-nums text-amber-300">
+                        {fmtCompact(boostScore)}
+                      </span>
+                    </span>
+                  }
                   stats={
                     <>
-                      <Stat
-                        label="Boosts"
-                        value={fmtCompact(boostScore)}
-                        tone="amber"
-                        icon={
-                          <span aria-hidden className="font-black leading-none">
-                            Σ
-                          </span>
-                        }
-                      />
-                      <Stat label="Holders" value={fmtCompact(launch.holders)} />
                       <Stat
                         label="Market cap"
                         value={`$${fmtCompact(launch.marketCapUsd)}`}
@@ -174,6 +175,15 @@ export function DexBoostRail({
                         value={`${up ? "+" : ""}${launch.change24h.toFixed(1)}%`}
                         tone={up ? "green" : "rose"}
                         icon={<TrendingUp size={9} />}
+                      />
+                      <Stat
+                        label="Volume 24h"
+                        value={`$${fmtCompact(launch.volumeUsd24h)}`}
+                      />
+                      <Stat
+                        label="Holders"
+                        value={fmtCompact(launch.holders)}
+                        icon={<Users size={9} />}
                       />
                     </>
                   }

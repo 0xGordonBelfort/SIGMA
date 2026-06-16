@@ -14,7 +14,11 @@ pub fn swap_out(
     fee_bps: u16,
 ) -> Result<u64> {
     let in_after_fee = (amount_in as u128)
-        .checked_mul((BPS_DENOMINATOR - fee_bps as u64) as u128)
+        .checked_mul(
+            BPS_DENOMINATOR
+                .checked_sub(fee_bps as u64)
+                .ok_or(DexError::MathOverflow)? as u128,
+        )
         .ok_or(DexError::MathOverflow)?
         .checked_div(BPS_DENOMINATOR as u128)
         .ok_or(DexError::MathOverflow)?;

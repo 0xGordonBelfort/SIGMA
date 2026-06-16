@@ -16,8 +16,9 @@ import {
   type PriorityLevel,
   type PriorityMode,
 } from "@/lib/priorityFee";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
-// Rough SOL price for the ~$ estimate (matches SwapPanel's mock price).
+// Fallback SOL price for the ~$ estimate while the live oracle loads.
 const SOL_USD = 171.41;
 
 const LEVELS: { id: PriorityLevel; label: string }[] = [
@@ -36,6 +37,7 @@ export function PriorityFeeModal({
   // Draft state — initialised from the saved config each time the modal opens,
   // committed only on Save.
   const [cfg, setCfg] = useState<PriorityFeeConfig>(getPriorityFee());
+  const { price: liveSolUsd } = useSolUsd();
   useEffect(() => {
     if (open) setCfg(getPriorityFee());
   }, [open]);
@@ -50,7 +52,7 @@ export function PriorityFeeModal({
 
   const isMaxCap = cfg.mode === "maxCap";
   const amount = isMaxCap ? cfg.maxCapSol : cfg.exactFeeSol;
-  const usd = (Number.isFinite(amount) ? amount : 0) * SOL_USD;
+  const usd = (Number.isFinite(amount) ? amount : 0) * (liveSolUsd ?? SOL_USD);
 
   const setAmount = (v: number) =>
     setCfg((c) =>

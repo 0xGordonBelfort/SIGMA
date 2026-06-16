@@ -52,6 +52,56 @@ export async function verifyUsdcPayment(opts: {
 }
 
 /**
+ * Verify a single transaction credited EVERY expected recipient owner with
+ * at least its expected USDC amount. Same token-balance-delta technique as
+ * verifyUsdcPayment. Expectations sharing an owner are summed before
+ * checking, so a wallet that appears twice (e.g. creator falling back to
+ * the treasury) must receive the combined total — one leg can't satisfy
+ * both. Returns false if the tx is missing/failed or any recipient is
+ * short; RPC errors propagate so callers can fail closed.
+ */
+export async function verifyUsdcTransfers(
+  signature: string,
+  expected: { ownerAddress: string; minUsdc: number }[]
+): Promise<boolean> {
+  if (expected.length === 0) return false;
+
+  const tx: ParsedTransactionWithMeta | null = await connection.getParsedTransaction(
+    signature,
+    { maxSupportedTransactionVersion: 0 }
+  );
+  if (!tx || tx.meta?.err) return false;
+
+  const requiredByOwner = new Map<string, bigint>();
+  for (const e of expected) {
+    const atomic = BigInt(Math.round(e.minUsdc * 1_000_000)); // USDC has 6 decimals
+    requiredByOwner.set(
+      e.ownerAddress,
+      (requiredByOwner.get(e.ownerAddress) ?? 0n) + atomic
+    );
+  }
+
+  const mintStr = USDC_MINT.toBase58();
+  const post = tx.meta?.postTokenBalances ?? [];
+  const pre = tx.meta?.preTokenBalances ?? [];
+
+  for (const [owner, required] of requiredByOwner) {
+    let delta = 0n;
+    for (const p of post) {
+      if (p.mint !== mintStr) continue;
+      if (p.owner !== owner) continue;
+      const preEntry = pre.find(
+        (x) => x.accountIndex === p.accountIndex && x.mint === p.mint
+      );
+      const preAmount = BigInt(preEntry?.uiTokenAmount.amount ?? "0");
+      delta += BigInt(p.uiTokenAmount.amount) - preAmount;
+    }
+    if (delta < required) return false;
+  }
+  return true;
+}
+
+/**
  * Verify a wallet signature for sign-in-with-Solana style auth.
  * Frontend signs the message, server verifies it here.
  */

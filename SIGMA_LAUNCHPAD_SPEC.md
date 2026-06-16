@@ -33,7 +33,7 @@ Buy adds SOL → `virtual_sol`, removes tokens; sell reverses. Defaults (stored 
 | Curve tokens (sellable) | 793,100,000 | sold along the curve |
 | LP-reserved tokens | ~206,900,000 | seeded into the DEX pool at graduation |
 | Graduation threshold | `real_sol_reserves ≥ ~85 SOL` | the SOL-denominated equivalent of ~$69K FDV (on-chain can't read USD; pump.fun graduates on the SOL completion point) |
-| Trade fee | 1% | to `platform_treasury` |
+| Trade fee | 1.30% | bonding curve · 0.45 creator / 0.15 referral / 0.70 house — see src/lib/launchpad/fees.ts |
 
 > NOTE: "$69K market cap" is implemented as the **SOL completion point** of the
 > curve (~85 SOL real reserves / curve tokens exhausted), exactly like pump.fun —
