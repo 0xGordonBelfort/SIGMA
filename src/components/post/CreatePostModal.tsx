@@ -1,7 +1,8 @@
 "use client";
 
-// Global "create post" modal. Triggered from the floating ComposeFab and
-// from the global QuoteCompose context for quote-replies.
+// Global "create post" modal. Triggered via the global QuoteCompose context —
+// `openCompose` (the left-nav "Create Post" item + mobile bottom-nav Σ button)
+// for a fresh post, or `openQuoteModal` for quote-replies.
 //
 // Close behavior:
 //   - Tapping the bordered Sigma button (top-left) follows the same
@@ -303,7 +304,7 @@ export function CreatePostModal({
       className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-start justify-center pt-10 px-4"
       onClick={(e) => e.target === e.currentTarget && attemptClose()}
     >
-      <div className="relative w-full max-w-xl bg-ink-800 border border-ink-600 rounded-2xl">
+      <div className="@container relative w-full max-w-xl bg-ink-800 border border-ink-600 rounded-2xl">
         <div className="flex items-center justify-between p-3 border-b border-ink-600">
           <div className="flex items-center gap-2 min-w-0">
             {/* Bare SigmaMark — the wrapping circle/border frame is
@@ -466,7 +467,7 @@ export function CreatePostModal({
           )}
 
           {media.length > 0 && (
-            <div className="mt-3 grid grid-cols-2 gap-2">
+            <div className="mt-3 grid grid-cols-1 @[440px]:grid-cols-2 gap-2">
               {media.map((m, i) => (
                 <div key={i} className="relative rounded-xl overflow-hidden border border-ink-600 bg-ink-800 aspect-video">
                   {m.kind === "video" ? (

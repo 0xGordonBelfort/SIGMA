@@ -58,6 +58,7 @@ import {
 } from "@/components/nav/AccountSwitcherFooter";
 import { cn } from "@/lib/utils";
 import { useTerminalMode } from "./TerminalModeContext";
+import { useQuoteCompose } from "@/components/post/QuoteComposeContext";
 
 interface LeftSidebarProps {
   username: string;
@@ -448,6 +449,7 @@ const CREATE_OPTIONS = [
 
 function CreateMenu() {
   const router = useRouter();
+  const quote = useQuoteCompose();
   const [open, setOpen] = useState(false);
   // Liquidity mode flips the Create button's hover drop-shadow glow green → blue.
   // (No constant glow at rest — the glow only appears on hover. The green bg/hover
@@ -487,6 +489,23 @@ function CreateMenu() {
             aria-label="Create"
             className="absolute left-2 right-2 bottom-[calc(100%+2px)] z-50 p-1 rounded-2xl bg-ink-700 border border-ink-600 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]"
           >
+            {/* Create Post — opens the global composer (same action as the
+                removed bottom-right Σ FAB + the mobile bottom-nav Σ button),
+                distinct from the launchpad ?create=<kind> flows below. */}
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                quote?.openCompose();
+              }}
+              className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[14px] font-semibold text-ink-100 hover:bg-white/[0.08] hover:text-white transition-colors text-left"
+            >
+              <span className="shrink-0 text-green-400">
+                <PenSquare size={18} strokeWidth={2} />
+              </span>
+              <span className="flex-1">Create Post</span>
+            </button>
             {CREATE_OPTIONS.map((opt) => {
               const Icon = opt.icon;
               return (

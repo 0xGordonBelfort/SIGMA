@@ -17,7 +17,6 @@ import {
   RightRailOverrideProvider,
   useRightRailOverride,
 } from "./RightRailOverrideContext";
-import { ComposeFab } from "./ComposeFab";
 import { CoHostInviteToast } from "@/components/stream/CoHostInviteToast";
 import { FollowFounderBanner } from "@/components/onboarding/FollowFounderBanner";
 import {
@@ -151,6 +150,7 @@ export function AppShell({
   }
 
   const quoteCtx: QuoteCompose = {
+    openCompose,
     openQuoteModal: (post) => {
       setQuotedPost(post);
       setComposeOpen(true);
@@ -269,11 +269,9 @@ export function AppShell({
         {/* Global co-host invite listener — shows toast anywhere in app */}
         <CoHostInviteToast userId={userId} />
 
-        {/* Floating compose button — fixed bottom-right on DESKTOP only.
-            On mobile the bottom nav's center button (Σ) handles posting,
-            so the FAB is redundant there. Hidden in wideMode (e.g. the
-            Create New Coin view) so it doesn't float over the form. */}
-        <ComposeFabSlot onCompose={openCompose} />
+        {/* The bottom-right floating compose (Σ) FAB was removed — "Create Post"
+            now lives at the top of the left-nav Create menu (same openCompose
+            action). The mobile bottom-nav Σ button still handles posting. */}
 
         {/* Desktop centered live-room modal — shows whenever a Live
             Space card on the Profile rail (or any other surface)
@@ -368,17 +366,6 @@ function DesktopLiveRoomModalSlot() {
   const { modalSpaceId } = useMiniLive();
   if (!modalSpaceId) return null;
   return <DesktopLiveRoomModal />;
-}
-
-/** Desktop-only floating compose FAB, hidden when wideMode is active. */
-function ComposeFabSlot({ onCompose }: { onCompose: () => void }) {
-  const { wideMode } = useRightRailOverride();
-  if (wideMode) return null;
-  return (
-    <div className="hidden lg:block">
-      <ComposeFab onCompose={onCompose} />
-    </div>
-  );
 }
 
 /** Right-rail slot. The default X-style right sidebar (Trending /
