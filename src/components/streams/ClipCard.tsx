@@ -9,6 +9,7 @@
 import { useState } from "react";
 import { Play } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
+import { BadgeRow } from "@/components/org/BadgeIcon";
 import { HoverPlayVideo } from "./HoverPlayVideo";
 import { cssUrl, formatCount } from "@/lib/streams/format";
 import type { ClipCardVM } from "@/lib/streams/liveTypes";
@@ -68,8 +69,11 @@ export function ClipCard({ clip }: { clip: ClipCardVM }) {
           <div className="truncate text-[13.5px] font-bold leading-tight text-white">
             {clip.title}
           </div>
-          <div className="mt-0.5 truncate text-[12px] font-medium leading-tight text-ink-200">
-            @{clip.author.username}
+          <div className="mt-0.5 flex min-w-0 items-center text-[12px] font-medium leading-tight text-ink-200">
+            <span className="truncate">@{clip.author.username}</span>
+            {clip.author.badges?.length ? (
+              <BadgeRow badges={clip.author.badges} size={13} max={2} />
+            ) : null}
           </div>
         </div>
       </div>
