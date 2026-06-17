@@ -8,7 +8,7 @@
 // gets it from AppShell; the /dev preview wraps this in DiamondRewardsProvider.
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import Link from "next/link";
 import { Mic, Search } from "lucide-react";
 import { LiveHero } from "./LiveHero";
@@ -30,6 +30,11 @@ export interface LiveRowData {
   items: LiveStreamCardVM[];
 }
 
+// Each titled row is a single static shelf — cap at 6 (the grid's widest column
+// count) so a busy platform never renders an unbounded grid; "Show all" is the
+// path to the full list.
+const PER_ROW = 6;
+
 export function StreamsView({
   featured,
   rows,
@@ -46,33 +51,38 @@ export function StreamsView({
   const [q, setQ] = useState("");
   const norm = q.trim().toLowerCase();
 
-  const matchLive = (s: LiveStreamCardVM) =>
-    !norm ||
-    s.title.toLowerCase().includes(norm) ||
-    s.host.username.toLowerCase().includes(norm) ||
-    (s.token?.ticker.toLowerCase().includes(norm) ?? false);
-  const matchClip = (c: ClipCardVM) =>
-    !norm ||
-    c.title.toLowerCase().includes(norm) ||
-    c.author.username.toLowerCase().includes(norm);
-  const matchReplay = (r: ReplayCardVM) =>
-    !norm ||
-    r.title.toLowerCase().includes(norm) ||
-    r.host.username.toLowerCase().includes(norm);
+  // Derived shelves are memoized on (source, query) so typing only recomputes
+  // the filter when `norm` actually changes — and, paired with the memoized
+  // cards, an unrelated keystroke doesn't re-render unchanged shelves.
+  const filteredRows = useMemo(() => {
+    const match = (s: LiveStreamCardVM) =>
+      !norm ||
+      s.title.toLowerCase().includes(norm) ||
+      s.host.username.toLowerCase().includes(norm) ||
+      (s.token?.ticker.toLowerCase().includes(norm) ?? false);
+    return rows
+      .map((r) => ({ ...r, items: r.items.filter(match).slice(0, PER_ROW) }))
+      .filter((r) => r.items.length > 0);
+  }, [rows, norm]);
 
-  // Each titled row is a single static shelf — cap at 6 (the grid's widest
-  // column count) so a busy platform never renders an unbounded grid; "Show all"
-  // is the path to the full list.
-  const PER_ROW = 6;
-  const filteredRows = rows
-    .map((r) => ({ ...r, items: r.items.filter(matchLive).slice(0, PER_ROW) }))
-    .filter((r) => r.items.length > 0);
-  const filteredClips = clips
-    ? clips.items.filter(matchClip).slice(0, PER_ROW)
-    : [];
-  const filteredReplays = replays
-    ? replays.items.filter(matchReplay).slice(0, PER_ROW)
-    : [];
+  const filteredClips = useMemo(() => {
+    if (!clips) return [];
+    const match = (c: ClipCardVM) =>
+      !norm ||
+      c.title.toLowerCase().includes(norm) ||
+      c.author.username.toLowerCase().includes(norm);
+    return clips.items.filter(match).slice(0, PER_ROW);
+  }, [clips, norm]);
+
+  const filteredReplays = useMemo(() => {
+    if (!replays) return [];
+    const match = (r: ReplayCardVM) =>
+      !norm ||
+      r.title.toLowerCase().includes(norm) ||
+      r.host.username.toLowerCase().includes(norm);
+    return replays.items.filter(match).slice(0, PER_ROW);
+  }, [replays, norm]);
+
   const nothing =
     !filteredRows.length && !filteredClips.length && !filteredReplays.length;
 

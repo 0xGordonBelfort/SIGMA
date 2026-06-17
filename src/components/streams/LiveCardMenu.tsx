@@ -6,6 +6,13 @@
 //   • Quote Post  → QuoteStreamModal → POST /api/posts { streamId, body }
 //   • Send via DM → useShareDM() → recipient picker → /api/conversations message
 // All three hit the platform's existing post / conversations APIs.
+//
+// Lazy-mounted: a live board can render dozens of cards, so until the user
+// actually opens a card's menu we render ONLY a cheap ⋯ trigger button — no
+// useShareDM, no ItemActionsMenu, no per-card modal/toast state. The first
+// click mounts the real menu (LiveCardMenuActive) and auto-opens it in the same
+// interaction (ItemActionsMenu has no defaultOpen), so it still feels like one
+// click.
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { MoreHorizontal, Quote, Repeat2, Send } from "lucide-react";
@@ -14,15 +21,52 @@ import { useShareDM } from "@/components/launchpad/useShareDM";
 import { QuoteStreamModal } from "./QuoteStreamModal";
 import type { LiveStreamCardVM } from "@/lib/streams/liveTypes";
 
+// Matches ItemActionsMenu's default trigger styling so the swap from this
+// placeholder to the real menu's trigger is visually seamless.
+const TRIGGER_CLASS =
+  "shrink-0 h-7 w-7 inline-flex items-center justify-center rounded-full text-ink-400 hover:text-white hover:bg-white/5 transition";
+
 export function LiveCardMenu({ stream }: { stream: LiveStreamCardVM }) {
+  const [armed, setArmed] = useState(false);
+
+  if (!armed) {
+    return (
+      <button
+        type="button"
+        onClick={(e) => {
+          // Sits above the card's stretched link — don't navigate on open.
+          e.preventDefault();
+          e.stopPropagation();
+          setArmed(true);
+        }}
+        aria-label={`More options for ${stream.title}`}
+        title="More options"
+        className={TRIGGER_CLASS}
+      >
+        <MoreHorizontal size={15} />
+      </button>
+    );
+  }
+  return <LiveCardMenuActive stream={stream} />;
+}
+
+function LiveCardMenuActive({ stream }: { stream: LiveStreamCardVM }) {
   const { shareViaDM, dmModal } = useShareDM();
   const [quoteOpen, setQuoteOpen] = useState(false);
   const [reposting, setReposting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => setMounted(true), []);
-
+  const wrapRef = useRef<HTMLSpanElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Auto-open on mount so the click that armed us also opens the dropdown.
+  // ItemActionsMenu owns its open state and exposes no defaultOpen, so we
+  // forward a click to its trigger. Child effects run before this parent
+  // effect, so ItemActionsMenu is already mounted; its setMounted + our
+  // setOpen batch into one render, so the menu opens without a visible gap.
+  useEffect(() => {
+    wrapRef.current?.querySelector("button")?.click();
+  }, []);
+
   function flash(msg: string) {
     setNotice(msg);
     if (timer.current) clearTimeout(timer.current);
@@ -75,17 +119,21 @@ export function LiveCardMenu({ stream }: { stream: LiveStreamCardVM }) {
 
   return (
     <>
-      <ItemActionsMenu
-        label={stream.title}
-        triggerIcon={MoreHorizontal}
-        actions={actions}
-      />
+      {/* The contents span is just an anchor for the auto-open ref — it adds no
+          box, so the trigger's layout is unchanged. */}
+      <span ref={wrapRef} className="contents">
+        <ItemActionsMenu
+          label={stream.title}
+          triggerIcon={MoreHorizontal}
+          actions={actions}
+        />
+      </span>
       {quoteOpen && (
         <QuoteStreamModal stream={stream} onClose={() => setQuoteOpen(false)} />
       )}
       {dmModal}
-      {mounted &&
-        notice &&
+      {/* Only mounts after a client click, so document.body is always ready. */}
+      {notice &&
         createPortal(
           <div
             className="pointer-events-none fixed inset-x-0 bottom-6 z-[320] flex justify-center px-4"

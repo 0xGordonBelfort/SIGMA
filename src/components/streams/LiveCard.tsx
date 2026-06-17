@@ -19,21 +19,22 @@
 // reaction row stay independently clickable above/outside it.
 //
 // Hover = lift ONLY (translate, no shadow/bg) so the footer blends with the page.
-import { useState } from "react";
+import { memo, useRef } from "react";
 import Link from "next/link";
 import { Avatar } from "@/components/ui/Avatar";
 import { LivePill } from "./LivePill";
 import { CardTokenChart } from "./CardTokenChart";
 import { LiveCardReactions } from "./LiveCardReactions";
-import { HoverPlayVideo } from "./HoverPlayVideo";
+import { HoverPlayVideo, type HoverPlayVideoHandle } from "./HoverPlayVideo";
 import { LiveCardMenu } from "./LiveCardMenu";
+import { useInView } from "./useInView";
 import { BadgeRow } from "@/components/org/BadgeIcon";
 import { useMiniLive } from "@/components/nav/MiniLiveContext";
 import { isKnownDemoSpaceId } from "@/components/nav/DesktopLiveRoomModal";
 import { cssUrl, formatCompactUsd, formatCount } from "@/lib/streams/format";
 import type { LiveStreamCardVM } from "@/lib/streams/liveTypes";
 
-export function LiveCard({
+export const LiveCard = memo(function LiveCard({
   stream,
   showReactions = true,
 }: {
@@ -44,7 +45,13 @@ export function LiveCard({
 }) {
   const { token } = stream;
   const { setModalSpaceId } = useMiniLive();
-  const [hovering, setHovering] = useState(false);
+  // Hover-play is driven imperatively (no React state) so hovering a card never
+  // re-renders its subtree — the parent just calls play()/pause() on the video.
+  const videoRef = useRef<HoverPlayVideoHandle>(null);
+  // Defer the token-chart fetch until the card nears the viewport, so a long
+  // board doesn't fire one /api/launchpad/[mint]/chart request per off-screen
+  // card on hydration. The hero chart is always on-screen, so it stays ungated.
+  const [thumbRef, chartInView] = useInView<HTMLDivElement>();
 
   const showMcap = token?.marketCapUsd != null;
   const hasToken = token != null;
@@ -74,20 +81,23 @@ export function LiveCard({
   return (
     <div
       className="group min-w-0 transition-transform duration-200 ease-out hover:-translate-y-1.5"
-      onMouseEnter={() => setHovering(true)}
-      onMouseLeave={() => setHovering(false)}
+      onMouseEnter={() => videoRef.current?.play()}
+      onMouseLeave={() => videoRef.current?.pause()}
     >
       {/* Clickable region: thumbnail + footer. Reactions live outside it so they
           stay independently clickable. */}
       <div className="relative">
         {/* ── Thumbnail (16:9) ── */}
-        <div className="relative aspect-video w-full overflow-hidden rounded-xl border border-ink-700 bg-black">
+        <div
+          ref={thumbRef}
+          className="relative aspect-video w-full overflow-hidden rounded-xl border border-ink-700 bg-black"
+        >
           {/* Media: hover-to-play live video → cover graphic → gradient */}
           {hasVideo ? (
             <HoverPlayVideo
+              ref={videoRef}
               src={stream.videoUrl!}
               poster={stream.backgroundUrl}
-              active={hovering}
             />
           ) : stream.backgroundUrl ? (
             <div
@@ -101,8 +111,9 @@ export function LiveCard({
           <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-black/25" />
 
           {/* Token price sparkline. Video cards keep only the small rest sparkline
-              (no hover-expand) so the playing video isn't overlaid. */}
-          {token?.mint && (
+              (no hover-expand) so the playing video isn't overlaid. Gated on
+              chartInView so off-screen cards don't fetch chart data on load. */}
+          {token?.mint && chartInView && (
             <CardTokenChart mint={token.mint} expandOnHover={!hasVideo} />
           )}
 
@@ -179,4 +190,4 @@ export function LiveCard({
       )}
     </div>
   );
-}
+});
