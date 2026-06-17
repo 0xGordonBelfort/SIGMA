@@ -10,7 +10,7 @@
 import "server-only";
 
 import { prisma } from "@/lib/prisma";
-import { listLiveKitParticipants } from "@/lib/livekit";
+import { listParticipantsCached } from "./liveParticipantsCache";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { FAKE_LIVE_SPACES } from "@/lib/fake-live-spaces";
 import { FAKE_ENDED_SPACES } from "@/lib/fake-ended-spaces";
@@ -120,7 +120,7 @@ async function resolveListenerData(
           const isBridge = s.roomName.startsWith("sigma-live-");
           const participants = isBridge
             ? []
-            : await listLiveKitParticipants(s.roomName);
+            : await listParticipantsCached(s.roomName);
           const hostIds = new Set(s.hosts.map((h) => h.userId));
           const listeners = participants.filter(
             (p) => !p.isCreator && p.userId && !hostIds.has(p.userId)
@@ -386,22 +386,24 @@ export async function getLivePageData(): Promise<LivePageData> {
       recordingsResult.reason
     );
 
-  const [listeners, tokens] = await Promise.all([
-    resolveListenerData(liveRows),
-    resolveTokens(liveRows),
-  ]);
-
   // Verification/org badges for every real host (live + recordings) in one batch.
   // Demo cards seed their own badges (demoBadges); demo host ids aren't in the DB.
+  // Host ids are known from the initial fetch, so the badge query runs alongside
+  // the listener/token resolution instead of being stacked behind it.
   const realHostIds = Array.from(
     new Set([
       ...liveRows.map((s) => (s.hosts[0]?.user ?? s.creator).id),
       ...recordingRows.map((s) => (s.hosts[0]?.user ?? s.creator).id),
     ])
   );
-  const badgeMap = realHostIds.length
-    ? await getBadgesForUsers(realHostIds)
-    : new Map<string, UserBadge[]>();
+
+  const [listeners, tokens, badgeMap] = await Promise.all([
+    resolveListenerData(liveRows),
+    resolveTokens(liveRows),
+    realHostIds.length
+      ? getBadgesForUsers(realHostIds)
+      : Promise.resolve(new Map<string, UserBadge[]>()),
+  ]);
 
   const rawLiveCards: LiveStreamCardVM[] = [
     ...demoLiveCards(),
@@ -477,6 +479,8 @@ export async function getLivePageData(): Promise<LivePageData> {
         // (no real Clip/video source exists yet).
         videoUrl: DEMO_SAMPLE_VIDEO,
         views: c.views,
+        heartCount: demoSeed(`h${c.id}`, 200, 6000),
+        diamondCount: demoSeed(`d${c.id}`, 500, 11000),
         author: {
           username: c.authorUsername,
           displayName: c.authorDisplayName,
