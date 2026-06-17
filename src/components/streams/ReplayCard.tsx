@@ -4,6 +4,7 @@
 // the live-card design (same thumbnail + footer + Diamond/Heart reaction row),
 // swapping the LIVE pill for a REPLAY/ENDED marker and viewers for a tuned-in
 // count. Consumes ReplayCardVM. Uses the app-standard hover lift.
+import { memo } from "react";
 import Link from "next/link";
 import { Disc } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
@@ -12,7 +13,7 @@ import { LiveCardReactions } from "./LiveCardReactions";
 import { cssUrl, formatCount } from "@/lib/streams/format";
 import type { ReplayCardVM } from "@/lib/streams/liveTypes";
 
-export function ReplayCard({
+export const ReplayCard = memo(function ReplayCard({
   replay,
   showReactions = true,
 }: {
@@ -99,4 +100,4 @@ export function ReplayCard({
       )}
     </div>
   );
-}
+});
