@@ -6,33 +6,34 @@
 // clip has a playback URL it plays muted on hover with a sound toggle
 // (HoverPlayVideo); otherwise it shows the poster + a play affordance. Consumes
 // the neutral ClipCardVM.
-import { useState } from "react";
+import { memo, useRef } from "react";
 import { Play } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow } from "@/components/org/BadgeIcon";
-import { HoverPlayVideo } from "./HoverPlayVideo";
+import { HoverPlayVideo, type HoverPlayVideoHandle } from "./HoverPlayVideo";
 import { cssUrl, formatCount } from "@/lib/streams/format";
 import type { ClipCardVM } from "@/lib/streams/liveTypes";
 
-export function ClipCard({ clip }: { clip: ClipCardVM }) {
+export const ClipCard = memo(function ClipCard({ clip }: { clip: ClipCardVM }) {
   const authorName = clip.author.displayName ?? clip.author.username;
-  const [hovering, setHovering] = useState(false);
+  // Hover-play driven imperatively (no React state) — see LiveCard / HoverPlayVideo.
+  const videoRef = useRef<HoverPlayVideoHandle>(null);
   const hasVideo = !!clip.videoUrl;
 
   // Hover = lift ONLY — no shadow/bg so the footer stays transparent (see LiveCard).
   return (
     <div
       className="group min-w-0 transition-transform duration-200 ease-out hover:-translate-y-1.5"
-      onMouseEnter={() => setHovering(true)}
-      onMouseLeave={() => setHovering(false)}
+      onMouseEnter={() => videoRef.current?.play()}
+      onMouseLeave={() => videoRef.current?.pause()}
     >
       {/* ── Thumbnail (16:9) — hover-to-play ── */}
       <div className="relative aspect-video w-full overflow-hidden rounded-xl border border-ink-700 bg-black">
         {hasVideo ? (
           <HoverPlayVideo
+            ref={videoRef}
             src={clip.videoUrl!}
             poster={clip.thumbnailUrl}
-            active={hovering}
           />
         ) : clip.thumbnailUrl ? (
           <div
@@ -79,4 +80,4 @@ export function ClipCard({ clip }: { clip: ClipCardVM }) {
       </div>
     </div>
   );
-}
+});
