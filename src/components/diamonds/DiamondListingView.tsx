@@ -1,20 +1,19 @@
 "use client";
 
-// DiamondListingView — the detail page for a single diamond listing
-// (/diamonds/[id]). NFT-detail layout: a large framed, breathing diamond on the
-// left and a sticky-feeling buy panel on the right (seller, price, per-diamond,
-// the viewer's balance, Buy CTA). Reuses the exact card/hero design vocabulary
-// (two-tone ink surface, rounded-square green frame, diamond-breathe motion).
+// DiamondListingView — the detail page for a single collectible listing
+// (/diamonds/[id]). NFT-detail layout: a large framed, breathing tier gem on the
+// left and a buy panel on the right (seller, price, edition, Buy CTA). Reuses the
+// exact card/hero design vocabulary (tier-toned surface, rounded-square frame,
+// diamond-breathe motion), coloured by the collectible's tier.
 //
-// Frontend only — the Buy action is product-gated (P2P settlement TBD) and no-ops.
+// Frontend only — the Buy action is product-gated (SOL settlement TBD) and no-ops.
 import { useState } from "react";
 import Link from "next/link";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, Gem } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow } from "@/components/org/BadgeIcon";
-import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
-import { formatCount } from "@/lib/streams/format";
-import { formatSol, formatSolEach } from "@/lib/diamonds/format";
+import { formatSol } from "@/lib/diamonds/format";
+import { TIERS, serialTag } from "@/lib/diamonds/tiers";
 import type { DiamondBundleVM } from "@/lib/diamonds/types";
 
 export function DiamondListingView({
@@ -24,9 +23,10 @@ export function DiamondListingView({
   listing: DiamondBundleVM;
   balance: number;
 }) {
-  const { seller } = listing;
+  const { seller, tier } = listing;
+  const t = TIERS[tier];
+  const ac = (a: number) => `rgba(${t.rgb},${a})`;
   const sellerName = seller.displayName ?? seller.username;
-  const perDiamond = listing.priceSol / listing.amount;
   const [pending, setPending] = useState(false);
 
   const onBuy = () => {
@@ -46,28 +46,35 @@ export function DiamondListingView({
       </Link>
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
-        {/* ── LEFT: the listing visual ── */}
-        <section className="relative flex min-h-[360px] items-center justify-center overflow-hidden rounded-3xl border border-ink-800 bg-gradient-to-br from-ink-700 to-ink-900 lg:min-h-[440px]">
-          <div
-            aria-hidden
-            className="absolute inset-0"
-            style={{
-              background:
-                "radial-gradient(55% 60% at 50% 42%, rgba(74,222,128,0.18), transparent 70%)",
-            }}
-          />
+        {/* ── LEFT: the collectible visual ── */}
+        <section
+          className="relative flex min-h-[360px] items-center justify-center overflow-hidden rounded-3xl border border-ink-800 lg:min-h-[440px]"
+          style={{ background: t.cardBg }}
+        >
+          {/* blurred tier-gem backdrop */}
+          <div aria-hidden className="absolute inset-0 overflow-hidden">
+            <span className="absolute right-[14%] top-1/2 -translate-y-1/2 blur-[7px]" style={{ color: ac(0.4) }}>
+              <Gem size={260} fill="currentColor" />
+            </span>
+            <span className="absolute left-[6%] top-[8%] blur-lg" style={{ color: ac(0.22) }}>
+              <Gem size={150} fill="currentColor" />
+            </span>
+          </div>
           <div className="relative z-10 flex flex-col items-center gap-5 py-12">
-            <div className="grid h-40 w-40 place-items-center rounded-3xl border border-green-400/25 bg-green-400/[0.05] shadow-[inset_0_0_44px_rgba(74,222,128,0.12)] ring-1 ring-inset ring-white/5">
-              <span className="animate-diamond-breathe text-green-300">
-                <DiamondGlyph size={92} glow={false} />
+            <div
+              className="grid h-40 w-40 place-items-center rounded-3xl bg-white/[0.04] ring-1 ring-inset ring-white/5"
+              style={{ border: `1px solid ${ac(0.3)}`, boxShadow: `inset 0 0 44px ${ac(0.16)}` }}
+            >
+              <span className="animate-diamond-breathe" style={{ color: ac(1) }}>
+                <Gem size={92} />
               </span>
             </div>
             <div className="flex flex-col items-center gap-1">
-              <span className="text-4xl font-extrabold tabular-nums leading-none text-white lg:text-5xl">
-                {listing.amount.toLocaleString()}
+              <span className="text-3xl font-extrabold leading-none text-white lg:text-4xl">
+                {t.label}
               </span>
-              <span className="text-[11px] font-bold uppercase tracking-[0.2em] text-ink-400">
-                Diamonds
+              <span className="text-[12px] font-bold uppercase tracking-[0.2em] tabular-nums" style={{ color: ac(0.95) }}>
+                {serialTag(listing.serial)}
               </span>
             </div>
           </div>
@@ -93,13 +100,22 @@ export function DiamondListingView({
               <div className="flex min-w-0 items-center text-sm font-bold text-white">
                 <span className="truncate">@{seller.username}</span>
                 {seller.badges?.length ? (
-                  <BadgeRow badges={seller.badges} size={13} max={1} />
+                  <BadgeRow badges={seller.badges} size={13} max={2} />
                 ) : null}
               </div>
             </div>
           </Link>
 
           <div className="h-px bg-ink-700" />
+
+          {/* Collectible */}
+          <div className="flex items-center justify-between rounded-xl bg-ink-900/60 px-3.5 py-3">
+            <span className="text-[13px] font-medium text-ink-300">Collectible</span>
+            <span className="inline-flex items-center gap-1.5 text-sm font-extrabold" style={{ color: ac(1) }}>
+              <Gem size={14} fill="currentColor" />
+              {t.label}
+            </span>
+          </div>
 
           {/* Price */}
           <div className="flex flex-col gap-1">
@@ -112,36 +128,23 @@ export function DiamondListingView({
               </span>
               <span className="text-sm font-bold text-ink-300">SOL</span>
             </div>
-            <span className="text-[12px] font-medium tabular-nums text-ink-400">
-              {formatSolEach(perDiamond)} SOL per diamond
-            </span>
-          </div>
-
-          {/* You receive */}
-          <div className="flex items-center justify-between rounded-xl bg-ink-900/60 px-3.5 py-3">
-            <span className="text-[13px] font-medium text-ink-300">You receive</span>
-            <span className="inline-flex items-center gap-1.5 text-sm font-extrabold tabular-nums text-white">
-              <span className="text-green-300">
-                <DiamondGlyph size={14} glow={false} />
-              </span>
-              {formatCount(listing.amount)}
-            </span>
           </div>
 
           <button
             type="button"
             onClick={onBuy}
             disabled={pending}
-            className="inline-flex h-12 w-full items-center justify-center rounded-xl bg-green-400/15 text-[15px] font-bold text-green-200 ring-1 ring-inset ring-green-400/35 transition hover:bg-green-400/25 active:scale-[0.99] disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-300"
+            className="inline-flex h-12 w-full items-center justify-center rounded-xl text-[15px] font-bold text-black transition active:scale-[0.99] disabled:opacity-60"
+            style={{ background: `rgb(${t.rgb})`, boxShadow: `0 8px 24px -6px ${ac(0.55)}` }}
           >
             {pending ? "Processing…" : `Buy for ${formatSol(listing.priceSol)} SOL`}
           </button>
 
           <div className="flex items-center justify-between text-[12px] text-ink-400">
-            <span>Your balance</span>
+            <span>Your Green balance</span>
             <span className="inline-flex items-center gap-1 font-semibold tabular-nums text-ink-200">
               <span className="text-green-300">
-                <DiamondGlyph size={12} glow={false} />
+                <Gem size={12} />
               </span>
               {balance.toLocaleString()}
             </span>

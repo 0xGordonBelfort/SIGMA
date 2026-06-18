@@ -5,7 +5,7 @@
 // sparkles, then gone. Driven by a `trigger` counter (each increment fires a fresh
 // burst); particle trajectories are randomized on the client so every buy feels
 // alive. Honors prefers-reduced-motion (the CSS animations no-op).
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { Gem } from "lucide-react";
 
@@ -27,16 +27,35 @@ type Spark = {
   green: boolean;
 };
 
-export function DiamondExplosion({ trigger }: { trigger: number }) {
+export function DiamondExplosion({
+  trigger,
+  colorRgb = "74,222,128",
+  intensity = 1,
+}: {
+  trigger: number;
+  /** Particle colour, "r,g,b". Defaults to Green Diamond green. */
+  colorRgb?: string;
+  /** Burst size multiplier (Gold wins fire a bigger one). */
+  intensity?: number;
+}) {
   const [gems, setGems] = useState<Gemlet[]>([]);
   const [sparks, setSparks] = useState<Spark[]>([]);
+  const [burstColor, setBurstColor] = useState(colorRgb);
+  // Read latest colour/intensity at trigger time without re-bursting on their change.
+  const colorRef = useRef(colorRgb);
+  colorRef.current = colorRgb;
+  const intensityRef = useRef(intensity);
+  intensityRef.current = intensity;
 
   useEffect(() => {
     if (!trigger) return;
+    const mult = intensityRef.current;
+    const gemN = Math.round(20 * mult);
+    const sparkN = Math.round(14 * mult);
     // Gems fan out in a rough ring (even base angles + jitter), biased slightly up.
-    const g: Gemlet[] = Array.from({ length: 20 }, (_, i) => {
-      const angle = (Math.PI * 2 * i) / 20 + (Math.random() - 0.5) * 0.55;
-      const dist = 140 + Math.random() * 230;
+    const g: Gemlet[] = Array.from({ length: gemN }, (_, i) => {
+      const angle = (Math.PI * 2 * i) / gemN + (Math.random() - 0.5) * 0.55;
+      const dist = 140 + Math.random() * 230 * mult;
       return {
         id: `${trigger}-g${i}`,
         tx: Math.cos(angle) * dist,
@@ -47,7 +66,7 @@ export function DiamondExplosion({ trigger }: { trigger: number }) {
         delay: Math.random() * 0.07,
       };
     });
-    const s: Spark[] = Array.from({ length: 14 }, (_, i) => {
+    const s: Spark[] = Array.from({ length: sparkN }, (_, i) => {
       const angle = Math.random() * Math.PI * 2;
       const dist = 40 + Math.random() * 220;
       return {
@@ -59,6 +78,7 @@ export function DiamondExplosion({ trigger }: { trigger: number }) {
         green: Math.random() > 0.5,
       };
     });
+    setBurstColor(colorRef.current);
     setGems(g);
     setSparks(s);
     const t = setTimeout(() => {
@@ -90,8 +110,12 @@ export function DiamondExplosion({ trigger }: { trigger: number }) {
           return (
             <span
               key={p.id}
-              className="animate-sigma-diamond-burst absolute text-green-300 drop-shadow-[0_0_8px_rgba(74,222,128,0.55)]"
-              style={style}
+              className="animate-sigma-diamond-burst absolute"
+              style={{
+                ...style,
+                color: `rgb(${burstColor})`,
+                filter: `drop-shadow(0 0 8px rgba(${burstColor},0.55))`,
+              }}
             >
               <Gem size={p.size} fill="currentColor" />
             </span>
@@ -100,9 +124,7 @@ export function DiamondExplosion({ trigger }: { trigger: number }) {
         {sparks.map((s) => (
           <span
             key={s.id}
-            className={`animate-sigma-spark absolute rounded-full ${
-              s.green ? "bg-green-300" : "bg-white"
-            }`}
+            className="animate-sigma-spark absolute rounded-full"
             style={{
               width: s.size,
               height: s.size,
@@ -110,8 +132,9 @@ export function DiamondExplosion({ trigger }: { trigger: number }) {
               top: s.y,
               marginLeft: -s.size / 2,
               marginTop: -s.size / 2,
+              background: s.green ? `rgb(${burstColor})` : "rgb(255,255,255)",
               boxShadow: s.green
-                ? "0 0 10px 2px rgba(74,222,128,0.85)"
+                ? `0 0 10px 2px rgba(${burstColor},0.85)`
                 : "0 0 10px 2px rgba(255,255,255,0.85)",
               animationDelay: `${s.delay}s`,
             }}
