@@ -39,6 +39,19 @@ export const DiamondBundleCard = memo(function DiamondBundleCard({
           className="relative aspect-video w-full overflow-hidden rounded-xl border border-ink-700"
           style={{ background: DIAMOND_CARD_BG }}
         >
+          {/* blurred diamond backdrop — same treatment as the hero banner */}
+          <div aria-hidden className="absolute inset-0 overflow-hidden">
+            <span className="absolute -right-3 top-1/2 -translate-y-1/2 text-green-400/45 blur-[5px]">
+              <DiamondGlyph size={112} glow={false} />
+            </span>
+            <span className="absolute -bottom-5 -left-4 text-green-500/30 blur-md">
+              <DiamondGlyph size={84} glow={false} />
+            </span>
+            <span className="absolute -top-6 left-[36%] text-green-400/25 blur-md">
+              <DiamondGlyph size={68} glow={false} />
+            </span>
+          </div>
+          {/* centered crisp breathing diamond */}
           <div className="absolute inset-0 flex items-center justify-center">
             <span className="animate-diamond-breathe text-green-300">
               <DiamondGlyph size={58} glow={false} />
@@ -51,7 +64,7 @@ export const DiamondBundleCard = memo(function DiamondBundleCard({
           <Avatar
             src={seller.avatarUrl}
             alt={seller.displayName ?? seller.username}
-            size={36}
+            size={40}
             className="shrink-0 ring-1 ring-ink-700"
           />
           <div className="flex min-w-0 items-center text-[14px] font-semibold leading-tight text-ink-100">
