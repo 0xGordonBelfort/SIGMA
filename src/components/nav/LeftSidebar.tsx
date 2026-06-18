@@ -36,7 +36,6 @@ import {
   Building2,
   BarChart3,
   Bell,
-  Store,
   Rocket,
   Film,
   MessageCircle,
@@ -50,7 +49,6 @@ import {
   Gem,
 } from "lucide-react";
 import { SigmaMark } from "@/components/ui/SigmaMark";
-import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { useUnreadNotifications } from "@/components/notifications/UnreadBadge";
@@ -162,15 +160,11 @@ export function LeftSidebar({
     // just a placeholder to satisfy NavItem.icon's type contract.
     { href: "/launchpad", label: "Sigma Terminal", icon: Rocket },
     { href: "/portfolio", label: "Portfolio", icon: Wallet },
-    // Diamond Exchange — secondary market for earned reward diamonds.
-    { href: "/diamonds", label: "Diamonds", icon: Gem },
+    // Marketplace — secondary market for earned reward diamonds.
+    { href: "/diamonds", label: "Marketplace", icon: Gem },
     // Direct Messages — promoted to a top-level nav item (was
     // previously tucked inside the Settings dropdown).
     { href: "/messages", label: "Direct Messages", icon: MessageCircle },
-    { href: "/merch", label: "Marketplace", icon: Store },
-    // Communities inherits the same green-icon + bordered-tile
-    // treatment Marketplace uses (special-cased in the render loop),
-    // so the two read as a paired green-accent destination block.
     { href: "/communities", label: "Communities", icon: Users },
     // Content + community.
     { href: "/clips", label: "Clips", icon: Film },
@@ -271,22 +265,10 @@ export function LeftSidebar({
                   {/* Every nav icon sits inside the uniform green
                       NavIconTile so the rail reads as one consistent
                       green icon set. Plain lucide icons inherit the
-                      tile's green via currentColor; the two custom
-                      marks (Marketplace diamond, Sigma Terminal Σ) take
-                      their green explicitly. */}
+                      tile's green via currentColor; the one custom
+                      mark (Sigma Terminal Σ) takes its green explicitly. */}
                   <NavIconTile>
-                    {item.href === "/merch" ? (
-                      // Marketplace → DiamondGlyph in solid brand
-                      // green, glow EXPLICITLY OFF. DiamondGlyph
-                      // defaults `glow` to true; omitting the prop
-                      // wasn't enough on its own — needs an explicit
-                      // `glow={false}` to drop the drop-shadow filter.
-                      <DiamondGlyph
-                        size={20}
-                        glow={false}
-                        className="text-green-400"
-                      />
-                    ) : item.href === "/launchpad" ? (
+                    {item.href === "/launchpad" ? (
                       // Sigma Terminal → just the green Σ glyph, with
                       // NO frame of its own. Rendering the rect both
                       // `fill` AND `stroke` transparent removes the

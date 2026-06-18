@@ -1,6 +1,6 @@
 "use client";
 
-// DiamondHero — the featured banner atop the Diamond Exchange, in the same
+// DiamondHero — the featured banner atop the Diamond Marketplace, in the same
 // vocabulary as the Live page's LiveHero: a single rounded-3xl ink-800-framed
 // section with a BLURRED diamond-themed backdrop (the marketplace's answer to
 // LiveHero's blurred stream image) under a left-darkening scrim, and a large
@@ -64,7 +64,7 @@ export function DiamondHero({ stats }: { stats: DiamondMarketStats }) {
               Secondary market
             </span>
             <h1 className="text-3xl font-extrabold leading-[1.03] text-white drop-shadow-[0_2px_14px_rgba(0,0,0,0.7)] lg:text-5xl">
-              Diamond Exchange
+              Diamond Marketplace
             </h1>
             <p className="max-w-md text-sm font-medium text-ink-300">
               List the diamonds you earn through engagement and buy them from
