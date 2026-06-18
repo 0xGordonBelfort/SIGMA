@@ -136,13 +136,12 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
       )}
 
       {tab === "vault" && (
-        <div className="flex flex-col items-center">
-          <div className="mb-7 max-w-xl text-center">
-            <h2 className="text-2xl font-extrabold text-white lg:text-3xl">The Vault</h2>
-            <p className="mt-2 text-sm font-medium text-ink-300">
-              Spend Green Diamonds to activate the scanner. Analyze a diamond and
-              reveal a rare collectible — Gold, Blue or Green — then list it on the
-              Market.
+        <div className="space-y-5">
+          <div>
+            <h2 className="text-lg font-bold text-white lg:text-xl">The Vault</h2>
+            <p className="mt-1 text-sm text-ink-400">
+              Spend Green Diamonds to activate the scanner and reveal a rare Gold,
+              Blue or Green diamond — then list it on the Market.
             </p>
           </div>
           <DiamondVault
