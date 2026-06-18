@@ -6,10 +6,12 @@
 // STRUCTURE…", "DETERMINING RARITY…"), then it dramatically reveals the result —
 // Gold / Blue / Green Diamond, or Nothing.
 //
-// On DESKTOP this is a full "scanner console": an imposing machine frame (bezel,
-// corner bolts, title bar, atmospheric grid/glow background) wrapping the enlarged
-// chamber, flanked by a Rarity Table (left) and Recent Reveals + How-it-works
-// (right). On MOBILE it collapses to just the chamber + controls + odds line.
+// On DESKTOP this is a large, immersive "scanner console" that fills the content
+// width: a bezelled machine frame on the app's two-tone charcoal (ink) surface —
+// corner bolts, a "Specimen Scanner mk.III" title bar, atmospheric grid/glow —
+// wrapping an enlarged chamber (taller stage, larger specimen, targeting reticle +
+// measurement rails), flanked by a Rarity Table (left) and Recent Reveals +
+// How-it-works (right). On MOBILE it collapses to just the chamber + controls + odds.
 //
 // FRONT-END ONLY: the draw is a local weighted pick (lib/diamonds/vault.ts) and the
 // "spend" is a local balance change in the parent. No backend / settlement yet — the
@@ -17,6 +19,7 @@
 // Honors prefers-reduced-motion (beam/flash/reveal animations no-op; flow still runs).
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Coins, Gem, ScanLine, ShieldCheck } from "lucide-react";
+import { Avatar } from "@/components/ui/Avatar";
 import { TIERS, type DiamondTier } from "@/lib/diamonds/tiers";
 import {
   VAULT_PRIZES,
@@ -57,6 +60,8 @@ function rarityPct(o: VaultOutcome): string {
   return p ? `${(p.prob * 100).toFixed(0)}%` : "";
 }
 
+const RAIL_TICKS = Array.from({ length: 11 }, (_, i) => i);
+
 export function DiamondVault({
   balance,
   cost,
@@ -81,8 +86,6 @@ export function DiamondVault({
 
   const canActivate = phase === "idle" && balance >= cost;
 
-  // Drive the scan: advance the HUD lines, then reveal after SCAN_MS. Cleans up its
-  // timers if the chamber unmounts (e.g. a tab switch) mid-scan.
   useEffect(() => {
     if (phase !== "scanning") return;
     const iv = setInterval(
@@ -95,10 +98,12 @@ export function DiamondVault({
       if (o) {
         onResultRef.current(o);
         if (o !== "nothing") {
-          setReveals((prev) => [
-            { id: revealId.current++, handle: "you", tier: o, ago: "just now" },
-            ...prev,
-          ].slice(0, 6));
+          setReveals((prev) =>
+            [
+              { id: revealId.current++, handle: "you", tier: o, ago: "just now" },
+              ...prev,
+            ].slice(0, 6)
+          );
         }
       }
     }, SCAN_MS);
@@ -130,26 +135,23 @@ export function DiamondVault({
   // ── The scanning chamber (center column on desktop, sole element on mobile) ──
   const chamber = (
     <div
-      className="relative w-full overflow-hidden rounded-2xl border border-green-400/30 bg-[#05080a]"
-      style={{
-        boxShadow:
-          "0 0 0 1px rgba(74,222,128,0.06), 0 28px 70px -22px rgba(0,0,0,0.9), inset 0 0 90px rgba(74,222,128,0.05)",
-      }}
+      className="relative w-full overflow-hidden rounded-2xl border border-green-400/30 bg-ink-950"
+      style={{ boxShadow: "0 0 0 1px rgba(74,222,128,0.06), inset 0 0 120px rgba(0,0,0,0.55)" }}
     >
       {/* grid + radial glow */}
       <div
         aria-hidden
-        className="absolute inset-0 opacity-60"
+        className="absolute inset-0 opacity-50"
         style={{
           backgroundImage:
-            "linear-gradient(rgba(74,222,128,0.07) 1px, transparent 1px), linear-gradient(90deg, rgba(74,222,128,0.07) 1px, transparent 1px)",
-          backgroundSize: "26px 26px",
+            "linear-gradient(rgba(74,222,128,0.06) 1px, transparent 1px), linear-gradient(90deg, rgba(74,222,128,0.06) 1px, transparent 1px)",
+          backgroundSize: "28px 28px",
         }}
       />
       <div
         aria-hidden
         className="absolute inset-0"
-        style={{ background: `radial-gradient(58% 50% at 50% 44%, rgba(${activeRgb},0.12), transparent 70%)` }}
+        style={{ background: `radial-gradient(50% 46% at 50% 44%, rgba(${activeRgb},0.13), transparent 70%)` }}
       />
 
       {/* corner brackets */}
@@ -170,10 +172,29 @@ export function DiamondVault({
       </div>
 
       {/* scan stage (taller + larger specimen on desktop) */}
-      <div className="relative h-[320px] overflow-hidden lg:h-[480px] [--vault-beam-travel:310px] lg:[--vault-beam-travel:470px]">
-        {/* the diamond */}
+      <div className="relative h-[320px] overflow-hidden lg:h-[540px] [--vault-beam-travel:310px] lg:[--vault-beam-travel:530px]">
+        {/* measurement rails (desktop) */}
+        <div aria-hidden className="absolute inset-y-12 left-5 hidden flex-col justify-between lg:flex">
+          {RAIL_TICKS.map((i) => (
+            <span key={i} className="bg-green-400/25" style={{ height: 1, width: i % 5 === 0 ? 16 : 8 }} />
+          ))}
+        </div>
+        <div aria-hidden className="absolute inset-y-12 right-5 hidden flex-col items-end justify-between lg:flex">
+          {RAIL_TICKS.map((i) => (
+            <span key={i} className="bg-green-400/25" style={{ height: 1, width: i % 5 === 0 ? 16 : 8 }} />
+          ))}
+        </div>
+
+        {/* the diamond + targeting reticle */}
         <div className="absolute inset-0 flex items-center justify-center">
-          <div className="relative grid place-items-center transition-transform lg:scale-[1.4]">
+          {/* reticle (desktop) */}
+          <div aria-hidden className="absolute left-1/2 top-1/2 hidden h-56 w-56 -translate-x-1/2 -translate-y-1/2 lg:block xl:h-64 xl:w-64">
+            {["left-0 top-0 border-l-2 border-t-2", "right-0 top-0 border-r-2 border-t-2", "bottom-0 left-0 border-b-2 border-l-2", "bottom-0 right-0 border-b-2 border-r-2"].map((c) => (
+              <span key={c} className={`absolute ${c} h-7 w-7`} style={{ borderColor: `rgba(${activeRgb},0.45)` }} />
+            ))}
+          </div>
+
+          <div className="relative grid place-items-center transition-transform lg:scale-[1.5]">
             <div
               aria-hidden
               className="absolute h-36 w-36 rounded-full blur-2xl"
@@ -216,10 +237,10 @@ export function DiamondVault({
 
         {/* result banner */}
         {phase === "result" && result && (
-          <div className="animate-vault-reveal absolute inset-x-0 bottom-6 flex flex-col items-center gap-1 px-4 text-center">
+          <div className="animate-vault-reveal absolute inset-x-0 bottom-7 flex flex-col items-center gap-1 px-4 text-center">
             <div
-              className="text-2xl font-extrabold uppercase tracking-wide lg:text-3xl"
-              style={{ color: `rgb(${activeRgb})`, textShadow: isWin ? `0 0 20px rgba(${activeRgb},0.7)` : "none" }}
+              className="text-2xl font-extrabold uppercase tracking-wide lg:text-4xl"
+              style={{ color: `rgb(${activeRgb})`, textShadow: isWin ? `0 0 22px rgba(${activeRgb},0.7)` : "none" }}
             >
               {result === "nothing" ? "No Anomaly" : TIERS[result].label}
             </div>
@@ -321,36 +342,25 @@ export function DiamondVault({
   );
 
   return (
-    <div className="relative mx-auto w-full max-w-[1140px] lg:overflow-hidden lg:rounded-[26px] lg:border-2 lg:border-green-400/25 lg:bg-[#04070a] lg:p-7 lg:shadow-[inset_0_0_120px_rgba(74,222,128,0.06),0_40px_120px_-40px_rgba(0,0,0,0.9)]">
+    <div className="relative w-full overflow-hidden lg:rounded-[26px] lg:border-2 lg:border-green-400/25 lg:bg-gradient-to-b lg:from-ink-800 lg:to-ink-900 lg:p-8 lg:shadow-[inset_0_0_120px_rgba(74,222,128,0.05),0_40px_120px_-40px_rgba(0,0,0,0.85)]">
       {/* atmospheric console background (desktop only — mobile stays as the bare chamber) */}
       <div
         aria-hidden
         className="pointer-events-none absolute inset-0 hidden lg:block"
-        style={{ background: "radial-gradient(55% 55% at 50% 38%, rgba(74,222,128,0.10), transparent 72%)" }}
+        style={{ background: "radial-gradient(52% 56% at 50% 36%, rgba(74,222,128,0.09), transparent 72%)" }}
       />
       <div
         aria-hidden
-        className="pointer-events-none absolute inset-0 hidden opacity-40 lg:block"
+        className="pointer-events-none absolute inset-0 hidden opacity-30 lg:block"
         style={{
           backgroundImage:
             "linear-gradient(rgba(74,222,128,0.05) 1px, transparent 1px), linear-gradient(90deg, rgba(74,222,128,0.05) 1px, transparent 1px)",
-          backgroundSize: "34px 34px",
+          backgroundSize: "36px 36px",
         }}
       />
-      <div
-        aria-hidden
-        className="pointer-events-none absolute inset-0 hidden opacity-[0.5] lg:block"
-        style={{ backgroundImage: "repeating-linear-gradient(0deg, rgba(0,0,0,0.18) 0px, rgba(0,0,0,0.18) 1px, transparent 1px, transparent 4px)" }}
-      />
-      <div aria-hidden className="pointer-events-none absolute inset-0 hidden lg:block" style={{ boxShadow: "inset 0 0 140px 20px rgba(0,0,0,0.7)" }} />
 
       {/* corner bolts (desktop) */}
-      {[
-        "left-3 top-3",
-        "right-3 top-3",
-        "bottom-3 left-3",
-        "bottom-3 right-3",
-      ].map((pos) => (
+      {["left-3.5 top-3.5", "right-3.5 top-3.5", "bottom-3.5 left-3.5", "bottom-3.5 right-3.5"].map((pos) => (
         <span
           key={pos}
           aria-hidden
@@ -359,7 +369,7 @@ export function DiamondVault({
       ))}
 
       {/* machine title bar (desktop) */}
-      <div className="relative mb-6 hidden items-center justify-between border-b border-green-400/15 pb-4 font-mono lg:flex">
+      <div className="relative mb-7 hidden items-center justify-between border-b border-green-400/15 pb-4 font-mono lg:flex">
         <span className="inline-flex items-center gap-2 text-[12px] font-bold uppercase tracking-[0.22em] text-green-300">
           <ShieldCheck size={15} />
           The Vault
@@ -376,21 +386,25 @@ export function DiamondVault({
       </div>
 
       {/* layout: 3-col on desktop, single column on mobile */}
-      <div className="relative grid items-start gap-6 lg:grid-cols-[240px_minmax(0,1fr)_260px]">
+      <div className="relative grid items-stretch gap-7 lg:grid-cols-[minmax(320px,360px)_minmax(0,1fr)_minmax(340px,380px)]">
         {/* LEFT — Rarity Table (desktop only) */}
         <aside className="hidden flex-col gap-3 lg:flex">
           <PanelTitle>Rarity Table</PanelTitle>
+          <div className="flex items-center justify-between px-1 font-mono text-[9px] uppercase tracking-[0.18em] text-ink-500">
+            <span>Specimen</span>
+            <span>Current Odds</span>
+          </div>
           <div className="flex flex-col gap-2.5">
             {VAULT_PRIZES.map((p) => {
               const supply = p.key !== "nothing" ? SUPPLY[p.key as DiamondTier] : null;
               return (
-                <div key={p.key} className="rounded-xl border border-white/5 bg-white/[0.02] px-3 py-2.5">
+                <div key={p.key} className="rounded-xl border border-white/5 bg-white/[0.02] px-3.5 py-3">
                   <div className="flex items-center justify-between">
-                    <span className="inline-flex items-center gap-1.5 text-[12px] font-bold text-ink-100">
-                      <Gem size={13} fill="currentColor" style={{ color: `rgb(${p.rgb})` }} />
+                    <span className="inline-flex items-center gap-2 text-[13px] font-bold text-ink-100">
+                      <Gem size={14} style={{ color: `rgb(${p.rgb})` }} />
                       {p.label.replace(" Diamond", "")}
                     </span>
-                    <span className="font-mono text-[12px] font-bold tabular-nums" style={{ color: `rgb(${p.rgb})` }}>
+                    <span className="font-mono text-[13px] font-bold tabular-nums" style={{ color: `rgb(${p.rgb})` }}>
                       {(p.prob * 100).toFixed(0)}%
                     </span>
                   </div>
@@ -422,25 +436,32 @@ export function DiamondVault({
         </div>
 
         {/* RIGHT — Recent Reveals + How it works (desktop only) */}
-        <aside className="hidden flex-col gap-5 lg:flex">
+        <aside className="hidden flex-col gap-6 lg:flex">
           <div className="flex flex-col gap-3">
             <PanelTitle>Recent Reveals</PanelTitle>
             <div className="flex flex-col gap-1.5">
               {reveals.map((r) => {
                 const t = TIERS[r.tier];
+                const avatarSrc = `https://picsum.photos/seed/${r.handle}-pfp/120/120`;
                 return (
                   <div
                     key={r.id}
                     className="flex items-center justify-between rounded-lg border border-white/5 bg-white/[0.02] px-3 py-2"
                   >
-                    <span className="inline-flex items-center gap-2 text-[12px]">
-                      <Gem size={13} fill="currentColor" style={{ color: `rgb(${t.rgb})` }} />
-                      <span className="font-semibold text-ink-100">
+                    <span className="flex min-w-0 items-center gap-2">
+                      <Avatar src={avatarSrc} alt={r.handle} size={26} className="shrink-0 ring-1 ring-ink-700" />
+                      <span className="truncate text-[12px] font-semibold text-ink-100">
                         {r.handle === "you" ? "You" : `@${r.handle}`}
                       </span>
-                      <span className="text-ink-400">{t.short}</span>
                     </span>
-                    <span className="font-mono text-[10px] tabular-nums text-ink-500">{r.ago}</span>
+                    <span className="flex shrink-0 items-center gap-1.5">
+                      {/* hollow diamond, tier-coloured outline */}
+                      <Gem size={14} style={{ color: `rgb(${t.rgb})` }} />
+                      <span className="text-[11px] font-semibold" style={{ color: `rgb(${t.rgb})` }}>
+                        {t.short}
+                      </span>
+                      <span className="ml-1 font-mono text-[10px] tabular-nums text-ink-500">{r.ago}</span>
+                    </span>
                   </div>
                 );
               })}
@@ -449,19 +470,19 @@ export function DiamondVault({
 
           <div className="flex flex-col gap-3">
             <PanelTitle>How it works</PanelTitle>
-            <div className="flex flex-col gap-2.5">
+            <div className="flex flex-col gap-3">
               {[
-                { icon: <Coins size={14} />, t: "Insert Green", d: `Spend ${cost} Green Diamonds to power the scanner.` },
-                { icon: <ScanLine size={14} />, t: "Scan", d: "The chamber analyzes the specimen's rarity." },
-                { icon: <Gem size={14} />, t: "Reveal", d: "Win a rare collectible, then list it on the Market." },
+                { icon: <Coins size={15} />, t: "Insert Green", d: `Spend ${cost} Green Diamonds to power the scanner.` },
+                { icon: <ScanLine size={15} />, t: "Scan", d: "The chamber analyzes the specimen's rarity." },
+                { icon: <Gem size={15} />, t: "Reveal", d: "Win a rare collectible, then list it on the Market." },
               ].map((s, i) => (
-                <div key={i} className="flex items-start gap-2.5">
-                  <span className="mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-md bg-green-400/12 text-green-300">
+                <div key={i} className="flex items-start gap-3">
+                  <span className="mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-green-400/45 bg-green-400/10 text-green-300">
                     {s.icon}
                   </span>
                   <div className="min-w-0">
-                    <div className="text-[12px] font-bold text-ink-100">{s.t}</div>
-                    <div className="text-[11px] leading-snug text-ink-400">{s.d}</div>
+                    <div className="text-[13px] font-bold text-ink-100">{s.t}</div>
+                    <div className="text-[12px] leading-snug text-ink-400">{s.d}</div>
                   </div>
                 </div>
               ))}
