@@ -9,14 +9,14 @@ import { Gem } from "lucide-react";
 import { formatSol } from "@/lib/diamonds/format";
 import { TIERS, TIER_LIST, type DiamondTier } from "@/lib/diamonds/tiers";
 
-// Demo "your collection" — what the viewer has won and can list.
-const OWNED: Record<DiamondTier, number> = { gold: 1, silver: 2, bronze: 5 };
+// Demo "your collection" — what the viewer has revealed in The Vault and can list.
+const OWNED: Record<DiamondTier, number> = { gold: 1, blue: 2, green: 5 };
 
 const INPUT_CLASS =
   "h-11 w-full rounded-xl border border-ink-600 bg-ink-900 px-3.5 text-sm font-semibold tabular-nums text-white placeholder:text-ink-500 transition focus:border-white focus:outline-none";
 
 export function DiamondSellForm() {
-  const firstOwned = TIER_LIST.find((t) => OWNED[t.tier] > 0)?.tier ?? "bronze";
+  const firstOwned = TIER_LIST.find((t) => OWNED[t.tier] > 0)?.tier ?? "green";
   const [tier, setTier] = useState<DiamondTier>(firstOwned);
   const [price, setPrice] = useState("");
   const [listed, setListed] = useState(false);
