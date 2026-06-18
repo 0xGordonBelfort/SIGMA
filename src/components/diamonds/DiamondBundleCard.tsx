@@ -1,14 +1,15 @@
 "use client";
 
-// DiamondBundleCard — one fixed-price diamond listing in the Diamond Exchange grid.
+// DiamondBundleCard — one fixed-price diamond listing in the Diamond Marketplace
+// grid.
 //
 // Speaks the exact live-card vocabulary so the marketplace feels identical to the
 // /streams cue cards: a 16:9 rounded-xl ink-700 framed media panel on the standard
-// two-tone ink surface, translate-only hover lift, square Avatar footer, the same
-// chip/typography scale. The media centers the canonical green DiamondGlyph inside
-// a rounded-square frame with a subtle breathing motion; the bundle quantity sits
-// bottom-right in the metrics corner. Below: the seller row, then the price row
-// (total SOL + per-diamond) with the Buy CTA.
+// two-tone ink surface, translate-only hover lift, square Avatar footer. The media
+// centers the canonical green DiamondGlyph inside a rounded-square frame with a
+// subtle breathing motion (nothing else over it). Below: the seller row, then the
+// metrics row — the bundle quantity as a thick, tall green number in line with the
+// price/per-diamond — and a full-width Buy CTA.
 import { memo } from "react";
 import Link from "next/link";
 import { Avatar } from "@/components/ui/Avatar";
@@ -31,9 +32,9 @@ export const DiamondBundleCard = memo(function DiamondBundleCard({
 
   return (
     <div className="group min-w-0 transition-transform duration-200 ease-out hover:-translate-y-1.5">
-      {/* Clickable region: media + seller. The Buy button lives outside it. */}
+      {/* Clickable region: media + seller. The metrics + Buy live outside it. */}
       <div className="relative">
-        {/* ── Media (16:9) — standard two-tone ink surface, framed diamond ── */}
+        {/* ── Media (16:9) — standard two-tone ink surface, centered framed diamond ── */}
         <div className="relative aspect-video w-full overflow-hidden rounded-xl border border-ink-700 bg-gradient-to-br from-ink-700 to-ink-900">
           {/* soft green halo concentrated behind the framed diamond */}
           <div
@@ -41,25 +42,16 @@ export const DiamondBundleCard = memo(function DiamondBundleCard({
             className="absolute inset-0"
             style={{
               background:
-                "radial-gradient(60% 70% at 50% 44%, rgba(74,222,128,0.16), transparent 70%)",
+                "radial-gradient(60% 70% at 50% 50%, rgba(74,222,128,0.16), transparent 70%)",
             }}
           />
           {/* centered diamond in a rounded-square frame with subtle motion */}
           <div className="absolute inset-0 flex items-center justify-center">
-            <div className="grid h-16 w-16 place-items-center rounded-2xl border border-green-400/30 bg-green-400/[0.06] shadow-[inset_0_0_18px_rgba(74,222,128,0.10)]">
+            <div className="grid h-[72px] w-[72px] place-items-center rounded-2xl border border-green-400/30 bg-green-400/[0.06] shadow-[inset_0_0_20px_rgba(74,222,128,0.10)]">
               <span className="animate-diamond-breathe text-green-300">
-                <DiamondGlyph size={34} glow={false} />
+                <DiamondGlyph size={40} glow={false} />
               </span>
             </div>
-          </div>
-          {/* bottom-right metrics: bundle quantity */}
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex items-end justify-end p-2.5">
-            <span className="inline-flex items-center gap-1 rounded-md bg-black/55 px-2 py-0.5 text-[12px] font-extrabold tabular-nums text-white backdrop-blur-md">
-              {formatCount(bundle.amount)}
-              <span className="text-green-300">
-                <DiamondGlyph size={11} glow={false} />
-              </span>
-            </span>
           </div>
         </div>
 
@@ -87,28 +79,36 @@ export const DiamondBundleCard = memo(function DiamondBundleCard({
         />
       </div>
 
-      {/* ── Price (total + per-diamond) + Buy ── */}
+      {/* ── Metrics: quantity (thick green) + price/per-diamond ── */}
       <div className="mt-2.5 flex items-end justify-between gap-2 px-0.5">
-        <div className="min-w-0 leading-tight">
-          <div className="flex items-baseline gap-1">
-            <span className="text-[15px] font-extrabold tabular-nums text-white">
+        <div className="flex items-center gap-1 leading-none text-green-300">
+          <DiamondGlyph size={16} glow={false} />
+          <span className="text-[22px] font-extrabold tabular-nums">
+            {formatCount(bundle.amount)}
+          </span>
+        </div>
+        <div className="text-right leading-tight">
+          <div className="flex items-baseline justify-end gap-1">
+            <span className="text-[14px] font-extrabold tabular-nums text-white">
               {formatSol(bundle.priceSol)}
             </span>
-            <span className="text-[11px] font-bold text-ink-400">SOL</span>
+            <span className="text-[10px] font-bold text-ink-400">SOL</span>
           </div>
-          <div className="mt-0.5 text-[10.5px] font-medium tabular-nums text-ink-400">
-            {formatSolEach(perDiamond)} SOL each
+          <div className="mt-0.5 text-[10px] font-medium tabular-nums text-ink-400">
+            {formatSolEach(perDiamond)} each
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => onBuy?.(bundle)}
-          aria-label={`Buy ${bundle.amount} diamonds for ${formatSol(bundle.priceSol)} SOL`}
-          className="relative z-10 inline-flex h-8 shrink-0 items-center rounded-lg bg-green-400/15 px-3.5 text-[13px] font-bold text-green-200 ring-1 ring-inset ring-green-400/30 transition hover:bg-green-400/25 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-300"
-        >
-          Buy
-        </button>
       </div>
+
+      {/* ── Buy ── */}
+      <button
+        type="button"
+        onClick={() => onBuy?.(bundle)}
+        aria-label={`Buy ${bundle.amount} diamonds for ${formatSol(bundle.priceSol)} SOL`}
+        className="mt-2.5 inline-flex h-9 w-full items-center justify-center rounded-lg bg-green-400/15 text-[13px] font-bold text-green-200 ring-1 ring-inset ring-green-400/30 transition hover:bg-green-400/25 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-300"
+      >
+        Buy
+      </button>
     </div>
   );
 });
