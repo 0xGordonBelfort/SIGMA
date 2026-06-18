@@ -4,10 +4,11 @@
 // vocabulary as the Live page's LiveHero. The backdrop shows CLEARLY-VISIBLE
 // blurred diamond shapes (lightly blurred, prominent) behind the featured
 // diamond — the marketplace's answer to LiveHero's blurred stream image. The
-// featured diamond on the right sits in the SAME premium green-black card
-// surface (DIAMOND_CARD_BG) as the regular grid cards, with a breathing diamond
-// and no frame around it. Left column carries the headline + market stats.
-import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
+// featured gem on the right sits in the SAME premium green-black card surface
+// (DIAMOND_CARD_BG) as the regular grid cards, breathing. Uses the new green Gem
+// symbol (same as the sidebar + cards) so everything matches. Left column carries
+// the headline + market stats.
+import { Gem } from "lucide-react";
 import { formatCount } from "@/lib/streams/format";
 import { formatSol, formatSolEach } from "@/lib/diamonds/format";
 import { DIAMOND_CARD_BG } from "@/lib/diamonds/style";
@@ -32,16 +33,16 @@ export function DiamondHero({ stats }: { stats: DiamondMarketStats }) {
       {/* ── Clearly-visible blurred diamonds backdrop (light blur, prominent) ── */}
       <div aria-hidden className="absolute inset-0 overflow-hidden">
         <span className="absolute right-[19%] top-1/2 -translate-y-1/2 text-green-400/55 blur-[6px]">
-          <DiamondGlyph size={300} glow={false} />
+          <Gem size={300} fill="currentColor" />
         </span>
         <span className="absolute right-[2%] top-[6%] text-green-400/40 blur-[8px]">
-          <DiamondGlyph size={170} glow={false} />
+          <Gem size={170} fill="currentColor" />
         </span>
         <span className="absolute right-[42%] bottom-[-8%] text-green-500/35 blur-md">
-          <DiamondGlyph size={210} glow={false} />
+          <Gem size={210} fill="currentColor" />
         </span>
         <span className="absolute left-[-2%] top-[-12%] text-green-500/25 blur-lg">
-          <DiamondGlyph size={230} glow={false} />
+          <Gem size={230} fill="currentColor" />
         </span>
       </div>
       {/* radial green lift + left-darkening scrim for legibility */}
@@ -64,7 +65,7 @@ export function DiamondHero({ stats }: { stats: DiamondMarketStats }) {
           <div className="flex flex-col gap-2">
             <span className="inline-flex w-fit items-center gap-1.5 rounded-full border border-green-400/30 bg-green-500/10 px-2.5 py-1 text-[11px] font-extrabold uppercase tracking-wide text-green-300 backdrop-blur-md">
               <span className="text-green-300">
-                <DiamondGlyph size={12} glow={false} />
+                <Gem size={12} />
               </span>
               Secondary market
             </span>
@@ -84,15 +85,15 @@ export function DiamondHero({ stats }: { stats: DiamondMarketStats }) {
           </div>
         </div>
 
-        {/* RIGHT — featured diamond in the SAME green-black card surface as the
-            grid cards, breathing, with no frame around it. */}
+        {/* RIGHT — featured gem in the SAME green-black card surface as the grid
+            cards, breathing. */}
         <div className="hidden lg:flex lg:items-center lg:justify-center">
           <div
             className="grid aspect-square w-full max-w-[208px] place-items-center rounded-3xl border border-ink-700"
             style={{ background: DIAMOND_CARD_BG }}
           >
             <span className="animate-diamond-breathe text-green-300">
-              <DiamondGlyph size={108} glow={false} />
+              <Gem size={108} />
             </span>
           </div>
         </div>
