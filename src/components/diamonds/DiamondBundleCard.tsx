@@ -5,15 +5,16 @@
 //
 // Speaks the live-card vocabulary (16:9 media, translate-only hover lift, square
 // Avatar footer) but with the marketplace's premium green-black surface
-// (DIAMOND_CARD_BG, shared with the hero so they match). The media centers the
-// glowing green DiamondGlyph with a subtle breathing motion — no frame around it.
-// Below: a larger seller row (bigger avatar + @handle, gold check + Delta badge),
-// then the price metrics and an amount→Buy hover-flip button.
+// (DIAMOND_CARD_BG, shared with the hero so they match). The media uses the new
+// green Gem symbol (same as the sidebar): a crisp centered gem that gently floats
+// + shimmies, over a backdrop of several blurred gems (the hero's energy, brought
+// down to the cards). Below: a larger seller row (bigger avatar + @handle, gold
+// check + Delta badge), then the price metrics and an amount→Buy hover-flip button.
 import { memo } from "react";
 import Link from "next/link";
+import { Gem } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow } from "@/components/org/BadgeIcon";
-import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { formatCount } from "@/lib/streams/format";
 import { formatSol, formatSolEach } from "@/lib/diamonds/format";
 import { DIAMOND_CARD_BG } from "@/lib/diamonds/style";
@@ -34,27 +35,33 @@ export const DiamondBundleCard = memo(function DiamondBundleCard({
     <div className="group min-w-0 transition-transform duration-200 ease-out hover:-translate-y-1.5">
       {/* Clickable region: media + seller. The Buy button lives outside it. */}
       <div className="relative">
-        {/* ── Media (16:9) — premium green-black surface, centered glowing diamond ── */}
+        {/* ── Media (16:9) — premium green-black surface, floating gem ── */}
         <div
           className="relative aspect-video w-full overflow-hidden rounded-xl border border-ink-700"
           style={{ background: DIAMOND_CARD_BG }}
         >
-          {/* blurred diamond backdrop — same treatment as the hero banner */}
+          {/* blurred gem backdrop — the hero's treatment, more + smaller gems */}
           <div aria-hidden className="absolute inset-0 overflow-hidden">
-            <span className="absolute -right-3 top-1/2 -translate-y-1/2 text-green-400/45 blur-[5px]">
-              <DiamondGlyph size={112} glow={false} />
+            <span className="absolute -right-3 top-1/2 -translate-y-1/2 text-green-400/40 blur-[5px]">
+              <Gem size={104} fill="currentColor" />
             </span>
-            <span className="absolute -bottom-5 -left-4 text-green-500/30 blur-md">
-              <DiamondGlyph size={84} glow={false} />
+            <span className="absolute -bottom-5 -left-5 text-green-500/30 blur-md">
+              <Gem size={78} fill="currentColor" />
             </span>
-            <span className="absolute -top-6 left-[36%] text-green-400/25 blur-md">
-              <DiamondGlyph size={68} glow={false} />
+            <span className="absolute -top-7 left-[34%] text-green-400/25 blur-md">
+              <Gem size={62} fill="currentColor" />
+            </span>
+            <span className="absolute top-[16%] left-[6%] text-green-400/30 blur-[4px]">
+              <Gem size={42} fill="currentColor" />
+            </span>
+            <span className="absolute bottom-[14%] right-[24%] text-green-500/25 blur-[5px]">
+              <Gem size={38} fill="currentColor" />
             </span>
           </div>
-          {/* centered crisp breathing diamond */}
+          {/* main gem — gently floats + shimmies */}
           <div className="absolute inset-0 flex items-center justify-center">
-            <span className="animate-diamond-breathe text-green-300">
-              <DiamondGlyph size={58} glow={false} />
+            <span className="animate-diamond-float text-green-300">
+              <Gem size={56} />
             </span>
           </div>
         </div>
@@ -104,7 +111,7 @@ export const DiamondBundleCard = memo(function DiamondBundleCard({
         >
           {/* default: the diamond amount */}
           <span className="inline-flex items-center gap-1 tabular-nums transition-opacity duration-150 group-hover/buy:opacity-0">
-            <DiamondGlyph size={13} glow={false} />
+            <Gem size={13} />
             {formatCount(bundle.amount)}
           </span>
           {/* hover: Buy */}
