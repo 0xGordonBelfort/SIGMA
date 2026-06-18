@@ -1,0 +1,51 @@
+"use client";
+
+// DiamondMarketTabs — the Market | Sell | Auctions segmented control for the
+// Diamond Marketplace. Controlled (value + onChange); the active pill uses the
+// app's surface-on-background contrast (ink-800 track, white active text).
+import { cn } from "@/lib/utils";
+
+export type DiamondTab = "market" | "sell" | "auctions";
+
+const TABS: { key: DiamondTab; label: string }[] = [
+  { key: "market", label: "Market" },
+  { key: "sell", label: "Sell" },
+  { key: "auctions", label: "Auctions" },
+];
+
+export function DiamondMarketTabs({
+  value,
+  onChange,
+}: {
+  value: DiamondTab;
+  onChange: (tab: DiamondTab) => void;
+}) {
+  return (
+    <div
+      role="tablist"
+      aria-label="Diamond marketplace sections"
+      className="inline-flex items-center gap-1 rounded-2xl border border-ink-700 bg-ink-850 p-1"
+    >
+      {TABS.map((t) => {
+        const active = t.key === value;
+        return (
+          <button
+            key={t.key}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            onClick={() => onChange(t.key)}
+            className={cn(
+              "h-9 rounded-xl px-4 text-sm font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
+              active
+                ? "bg-ink-700 text-white shadow-[0_1px_0_rgba(255,255,255,0.04)]"
+                : "text-ink-400 hover:text-white"
+            )}
+          >
+            {t.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}

@@ -47,6 +47,7 @@ import {
   TrendingUp,
   Megaphone,
   Wallet,
+  Gem,
 } from "lucide-react";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
@@ -161,6 +162,8 @@ export function LeftSidebar({
     // just a placeholder to satisfy NavItem.icon's type contract.
     { href: "/launchpad", label: "Sigma Terminal", icon: Rocket },
     { href: "/portfolio", label: "Portfolio", icon: Wallet },
+    // Diamond Exchange — secondary market for earned reward diamonds.
+    { href: "/diamonds", label: "Diamonds", icon: Gem },
     // Direct Messages — promoted to a top-level nav item (was
     // previously tucked inside the Settings dropdown).
     { href: "/messages", label: "Direct Messages", icon: MessageCircle },

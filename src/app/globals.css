@@ -202,6 +202,30 @@ html, body {
 }
 .animate-max-breathe { animation: max-breathe 4s ease-in-out infinite; }
 
+/* Subtle "breathing" pulse for the framed diamond on the Diamond Exchange
+   (marketplace cards + hero). Gentle scale (1 → 1.05) plus a green glow that
+   swells on the half-beat — enough motion to feel alive without distracting
+   from a grid of cards. 3.8s cycle reads as ambient. Pair with the diamond
+   glyph at glow={false} so this filter is the sole glow source. */
+@keyframes sigma-diamond-breathe {
+  0%, 100% {
+    transform: scale(1);
+    filter: drop-shadow(0 0 5px rgba(74, 222, 128, 0.4))
+            drop-shadow(0 0 16px rgba(74, 222, 128, 0.16));
+  }
+  50% {
+    transform: scale(1.05);
+    filter: drop-shadow(0 0 11px rgba(74, 222, 128, 0.8))
+            drop-shadow(0 0 26px rgba(74, 222, 128, 0.34));
+  }
+}
+.animate-diamond-breathe {
+  animation: sigma-diamond-breathe 3.8s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .animate-diamond-breathe { animation: none; }
+}
+
 /* Online status dot pulse — green dot that glows and shrinks on a
    1.6s loop. Used in the Max AI modal header to communicate the
    "live" state alongside the rotating subtitle line. */
