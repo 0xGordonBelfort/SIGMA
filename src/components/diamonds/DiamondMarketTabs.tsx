@@ -37,7 +37,7 @@ export function DiamondMarketTabs({
             aria-selected={active}
             onClick={() => onChange(t.key)}
             className={cn(
-              "h-9 rounded-xl px-4 text-sm font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
+              "h-9 rounded-xl px-4 text-sm font-bold transition-all duration-150 ease-out will-change-transform hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
               active
                 ? "bg-ink-700 text-white shadow-[0_1px_0_rgba(255,255,255,0.04)]"
                 : "text-ink-400 hover:text-white"

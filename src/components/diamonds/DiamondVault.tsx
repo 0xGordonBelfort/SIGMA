@@ -16,7 +16,7 @@
 // placeholder is the green Gem glyph (per-tier animated NFT videos drop in later).
 // Honors prefers-reduced-motion (beam/flash/reveal animations no-op; flow still runs).
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Coins, Gem, ScanLine } from "lucide-react";
+import { Coins, Gem, MoreVertical, PenSquare, Repeat2, ScanLine, Send } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { TIERS, type DiamondTier } from "@/lib/diamonds/tiers";
@@ -54,6 +54,8 @@ const SEED_REVEALS: Reveal[] = [
   { id: 6, handle: "kairo", tier: "green", ago: "31m", verified: false },
   { id: 7, handle: "zenith", tier: "blue", ago: "38m", verified: true },
   { id: 8, handle: "orbital", tier: "green", ago: "45m", verified: false },
+  { id: 9, handle: "pixel", tier: "green", ago: "52m", verified: false },
+  { id: 10, handle: "titan", tier: "gold", ago: "1h", verified: true },
 ];
 
 function rgbFor(phase: Phase, result: VaultOutcome | null): string {
@@ -69,7 +71,64 @@ function rarityPct(o: VaultOutcome): string {
 }
 
 const RAIL_TICKS = Array.from({ length: 11 }, (_, i) => i);
-const BUBBLE = "rounded-2xl border border-green-400/15 bg-gradient-to-b from-ink-800/70 to-ink-900 p-4";
+
+// App-standard "hyper" hover (lift/scale) — matched from LeftSidebar / ReplayCard /
+// ToolsButton. Cards lift gently; small controls + rows lift + press-scale.
+const CARD_HOVER = "transition-transform duration-200 ease-out will-change-transform hover:-translate-y-1";
+const ROW_HOVER = "transition-all duration-150 ease-out hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98]";
+const BTN_HOVER = "transition-all duration-150 ease-out will-change-transform enabled:hover:-translate-y-px enabled:active:scale-[0.97]";
+
+const BUBBLE = `rounded-2xl border border-green-400/15 bg-gradient-to-b from-ink-800/70 to-ink-900 p-4 ${CARD_HOVER}`;
+
+// Three-dot actions menu on a Recent Reveals entry — Post / Repost / Send via DM.
+// Visually matches the app's ItemActionsMenu (ink-800 dropdown, ink-600 border).
+// FRONT-END ONLY: handlers are stubs until the social wiring lands.
+function RevealMenu() {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [open]);
+
+  const items = [
+    { label: "Post", icon: PenSquare },
+    { label: "Repost", icon: Repeat2 },
+    { label: "Send via DM", icon: Send },
+  ];
+
+  return (
+    <div ref={ref} className="relative">
+      <button
+        type="button"
+        aria-label="More"
+        onClick={() => setOpen((o) => !o)}
+        className="grid h-7 w-7 place-items-center rounded-full text-ink-400 transition hover:bg-white/5 hover:text-white"
+      >
+        <MoreVertical size={15} />
+      </button>
+      {open && (
+        <div className="absolute right-0 top-full z-50 mt-1 min-w-[150px] overflow-hidden rounded-xl border border-ink-600 bg-ink-800 py-1 shadow-2xl">
+          {items.map((it) => (
+            <button
+              key={it.label}
+              type="button"
+              onClick={() => setOpen(false)}
+              className="inline-flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-white transition hover:bg-ink-700"
+            >
+              <it.icon size={14} />
+              {it.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function DiamondVault({
   balance,
@@ -111,7 +170,7 @@ export function DiamondVault({
             [
               { id: revealId.current++, handle: "you", tier: o, ago: "just now", verified: false },
               ...prev,
-            ].slice(0, 8)
+            ].slice(0, 10)
           );
         }
       }
@@ -149,11 +208,11 @@ export function DiamondVault({
         <span>Specimen</span>
         <span>Current Odds</span>
       </div>
-      <div className="mt-2 flex flex-1 flex-col justify-between gap-2.5">
+      <div className="mt-2 flex flex-col gap-1.5">
         {VAULT_PRIZES.map((p) => {
           const supply = p.key !== "nothing" ? SUPPLY[p.key as DiamondTier] : null;
           return (
-            <div key={p.key} className="rounded-xl border border-white/5 bg-white/[0.02] px-3.5 py-3">
+            <div key={p.key} className="rounded-xl border border-white/5 bg-white/[0.02] px-3.5 py-2.5">
               <div className="flex items-center justify-between">
                 <span className="inline-flex items-center gap-2 text-[13px] font-bold text-ink-100">
                   <Gem size={14} style={{ color: `rgb(${p.rgb})` }} />
@@ -175,7 +234,7 @@ export function DiamondVault({
           );
         })}
       </div>
-      <div className="mt-3 inline-flex items-center gap-1.5 self-start rounded-lg bg-green-400/10 px-3 py-2 text-[11px] font-semibold text-green-300">
+      <div className="mt-auto inline-flex items-center gap-1.5 self-start rounded-lg bg-green-400/10 px-3 py-2 text-[11px] font-semibold text-green-300">
         <Coins size={13} />
         {cost} Green per scan
       </div>
@@ -186,14 +245,14 @@ export function DiamondVault({
   const recentBubble = (
     <aside className={`hidden flex-col ${BUBBLE} lg:flex`}>
       <PanelTitle>Recent Reveals</PanelTitle>
-      <div className="mt-3 flex flex-1 flex-col justify-between gap-1.5">
+      <div className="mt-3 flex flex-col gap-1.5">
         {reveals.map((r) => {
           const t = TIERS[r.tier];
           const avatarSrc = `https://picsum.photos/seed/${r.handle}-pfp/120/120`;
           return (
             <div
               key={r.id}
-              className="grid grid-cols-[auto_minmax(0,1fr)_auto_3rem] items-center gap-2 rounded-lg border border-white/5 bg-white/[0.02] px-2.5 py-2"
+              className={`grid grid-cols-[auto_minmax(0,1fr)_auto_2.25rem_auto] items-center gap-2 rounded-lg border border-white/5 bg-white/[0.02] px-2.5 py-1.5 hover:border-white/10 hover:bg-white/[0.05] ${ROW_HOVER}`}
             >
               <Avatar src={avatarSrc} alt={r.handle} size={32} className="shrink-0 ring-1 ring-ink-700" />
               <span className="flex min-w-0 items-center text-[12px] font-semibold text-ink-100">
@@ -203,6 +262,7 @@ export function DiamondVault({
               {/* hollow diamond, tier-coloured outline — fixed column so these line up */}
               <Gem size={15} style={{ color: `rgb(${t.rgb})` }} />
               <span className="text-right font-mono text-[10px] tabular-nums text-ink-500">{r.ago}</span>
+              <RevealMenu />
             </div>
           );
         })}
@@ -214,7 +274,7 @@ export function DiamondVault({
   const chamberBubble = (
     <div className="flex min-w-0 flex-col gap-3">
       <div
-        className="relative flex flex-col overflow-hidden rounded-2xl border border-green-400/30 bg-ink-950"
+        className={`relative flex flex-col overflow-hidden rounded-2xl border border-green-400/30 bg-ink-950 ${CARD_HOVER}`}
         style={{ boxShadow: "0 0 0 1px rgba(74,222,128,0.06), inset 0 0 120px rgba(0,0,0,0.5)" }}
       >
         {/* grid + radial glow */}
@@ -251,7 +311,7 @@ export function DiamondVault({
         </div>
 
         {/* scan stage (large + dominant) */}
-        <div className="relative h-[340px] overflow-hidden lg:h-[508px] [--vault-beam-travel:330px] lg:[--vault-beam-travel:498px]">
+        <div className="relative h-[340px] overflow-hidden lg:h-[430px] [--vault-beam-travel:330px] lg:[--vault-beam-travel:420px]">
           {/* measurement rails (desktop) */}
           <div aria-hidden className="absolute inset-y-12 left-5 hidden flex-col justify-between lg:flex">
             {RAIL_TICKS.map((i) => (
@@ -364,14 +424,14 @@ export function DiamondVault({
             )}
           </div>
 
-          {/* controls */}
-          <div className="mt-3">
+          {/* controls — normal-size pill button, centred (not full-width) */}
+          <div className="mt-3 flex justify-center gap-3">
             {phase === "result" ? (
-              <div className="flex gap-3">
+              <>
                 <button
                   type="button"
                   onClick={reset}
-                  className="h-12 flex-1 rounded-xl bg-ink-800 text-[14px] font-bold text-ink-100 ring-1 ring-inset ring-white/10 transition hover:bg-ink-700 active:scale-[0.98]"
+                  className={`inline-flex h-11 items-center justify-center rounded-xl bg-ink-800 px-5 text-[14px] font-bold text-ink-100 ring-1 ring-inset ring-white/10 hover:bg-ink-700 ${BTN_HOVER}`}
                 >
                   Scan again
                 </button>
@@ -379,19 +439,19 @@ export function DiamondVault({
                   <button
                     type="button"
                     onClick={onSell}
-                    className="h-12 flex-1 rounded-xl text-[14px] font-bold text-black transition active:scale-[0.98]"
+                    className={`inline-flex h-11 items-center justify-center rounded-xl px-5 text-[14px] font-bold text-black ${BTN_HOVER}`}
                     style={{ background: `rgb(${activeRgb})`, boxShadow: `0 8px 24px -6px rgba(${activeRgb},0.6)` }}
                   >
                     List on Market
                   </button>
                 )}
-              </div>
+              </>
             ) : (
               <button
                 type="button"
                 onClick={activate}
                 disabled={phase === "scanning" || balance < cost}
-                className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl border border-green-400/40 bg-green-400/15 text-[14px] font-extrabold uppercase tracking-wide text-green-200 transition enabled:hover:bg-green-400/25 enabled:active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-300"
+                className={`inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-green-400/40 bg-green-400/15 px-6 text-[14px] font-extrabold uppercase tracking-wide text-green-200 enabled:hover:bg-green-400/25 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-300 ${BTN_HOVER}`}
               >
                 <Gem size={15} />
                 {phase === "scanning" ? "Scanning…" : balance < cost ? "Insufficient Green Diamonds" : `Activate scanner · ${cost}`}
@@ -417,7 +477,7 @@ export function DiamondVault({
   );
 
   return (
-    <div className="grid items-stretch gap-4 lg:grid-cols-[300px_minmax(0,1fr)_320px] lg:gap-5">
+    <div className="grid items-stretch gap-4 lg:grid-cols-[380px_minmax(0,1fr)_400px]">
       {rarityBubble}
       {chamberBubble}
       {recentBubble}
