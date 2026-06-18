@@ -16,12 +16,12 @@ export interface VaultPrize {
 }
 
 /** Green Diamonds spent to activate one scan. */
-export const VAULT_COST = 100;
+export const VAULT_COST = 500;
 
 export const VAULT_PRIZES: VaultPrize[] = [
-  { key: "gold", label: "Gold Diamond", prob: 0.03, rgb: "251,191,36" },
-  { key: "blue", label: "Blue Diamond", prob: 0.12, rgb: "96,165,250" },
-  { key: "green", label: "Green Diamond", prob: 0.35, rgb: "74,222,128" },
+  { key: "gold", label: "Gold Diamond", prob: 0.02, rgb: "251,191,36" },
+  { key: "blue", label: "Blue Diamond", prob: 0.1, rgb: "96,165,250" },
+  { key: "green", label: "Green Diamond", prob: 0.38, rgb: "74,222,128" },
   { key: "nothing", label: "No anomaly", prob: 0.5, rgb: "100,116,139" },
 ];
 
