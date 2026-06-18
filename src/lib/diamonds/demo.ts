@@ -15,8 +15,13 @@ function seller(
     username,
     displayName,
     avatarUrl: `https://picsum.photos/seed/${username}-pfp/120/120`,
+    // Verified sellers carry BOTH the gold founder check AND the Delta badge
+    // (an org-style affiliate badge) — shown together via BadgeRow.
     badges: gold
-      ? [{ kind: "FOUNDER", orgSlug: "_verified", orgName: "Verified", badgeUrl: null, goldCheck: true }]
+      ? [
+          { kind: "FOUNDER", orgSlug: "_verified", orgName: "Verified", badgeUrl: null, goldCheck: true },
+          { kind: "ORG", orgSlug: "delta", orgName: "Delta", badgeUrl: null },
+        ]
       : undefined,
   };
 }
