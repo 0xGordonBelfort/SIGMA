@@ -821,3 +821,23 @@ html, body {
 }
 .animate-diamond-float { animation: sigma-diamond-float 4.5s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { .animate-diamond-float { animation: none; } }
+
+/* Diamond Marketplace — purchase reward burst (DiamondExplosion). Gems fly out
+   from center via per-particle --tx/--ty/--rot/--sc; sparkles twinkle in place. */
+@keyframes sigma-diamond-burst {
+  0%   { opacity: 0; transform: translate(0px, 0px) rotate(0deg) scale(0.2); }
+  12%  { opacity: 1; transform: translate(calc(var(--tx) * 0.12), calc(var(--ty) * 0.12)) rotate(calc(var(--rot) * 0.12)) scale(var(--sc)); }
+  100% { opacity: 0; transform: translate(var(--tx), var(--ty)) rotate(var(--rot)) scale(calc(var(--sc) * 0.8)); }
+}
+.animate-sigma-diamond-burst { animation: sigma-diamond-burst 1.15s cubic-bezier(0.16, 0.7, 0.28, 1) forwards; }
+
+@keyframes sigma-spark {
+  0%   { opacity: 0; transform: scale(0); }
+  40%  { opacity: 1; transform: scale(1); }
+  100% { opacity: 0; transform: scale(0.25); }
+}
+.animate-sigma-spark { animation: sigma-spark 0.85s ease-out forwards; }
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-sigma-diamond-burst, .animate-sigma-spark { animation: none; opacity: 0; }
+}

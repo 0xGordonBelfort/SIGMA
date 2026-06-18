@@ -10,9 +10,11 @@
 // assembler, mirroring getLivePageData). The Buy / Sell / Auctions flows are
 // product-gated and stubbed here — this renders the Market browse experience.
 import { useMemo, useState } from "react";
-import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
+import { Gem } from "lucide-react";
 import { DiamondHero } from "./DiamondHero";
 import { DiamondBundleCard } from "./DiamondBundleCard";
+import { DiamondBuyModal } from "./DiamondBuyModal";
+import { DiamondExplosion } from "./DiamondExplosion";
 import { DiamondMarketTabs, type DiamondTab } from "./DiamondMarketTabs";
 import { DiamondSellForm } from "./DiamondSellForm";
 import { formatCount } from "@/lib/streams/format";
@@ -20,6 +22,13 @@ import type { DiamondMarketData, DiamondBundleVM } from "@/lib/diamonds/types";
 
 export function DiamondsView({ data }: { data: DiamondMarketData }) {
   const [tab, setTab] = useState<DiamondTab>("market");
+  // Local balance so a confirmed purchase ticks the top-right counter up. Real
+  // settlement (SOL custody + transfer) is product-gated; this is the UI flow.
+  const [balance, setBalance] = useState(data.balance);
+  // The bundle in the confirmation modal (null = closed), and a counter that
+  // fires a fresh reward explosion on each confirmed buy.
+  const [buyTarget, setBuyTarget] = useState<DiamondBundleVM | null>(null);
+  const [burst, setBurst] = useState(0);
 
   // Cheapest-per-diamond first — the default a buyer wants. Memoized so tab
   // switches don't re-sort.
@@ -31,9 +40,13 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
     [data.bundles]
   );
 
-  const onBuy = (b: DiamondBundleVM) => {
-    // Real purchase flow is product-gated (settlement + custody TBD); no-op here.
-    void b;
+  const onBuy = (b: DiamondBundleVM) => setBuyTarget(b);
+
+  const onConfirm = () => {
+    if (!buyTarget) return;
+    setBalance((bal) => bal + buyTarget.amount);
+    setBuyTarget(null);
+    setBurst((n) => n + 1);
   };
 
   return (
@@ -46,10 +59,13 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
           title="Your diamond balance"
         >
           <span className="text-green-300">
-            <DiamondGlyph size={18} />
+            <Gem size={18} />
           </span>
-          <span className="text-[15px] font-extrabold tabular-nums text-white">
-            {data.balance.toLocaleString()}
+          <span
+            key={balance}
+            className="sigma-count-pop text-[15px] font-extrabold tabular-nums text-white"
+          >
+            {balance.toLocaleString()}
           </span>
           <span className="text-[11px] font-semibold uppercase tracking-wide text-ink-400">
             balance
@@ -84,13 +100,22 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
         </div>
       )}
 
-      {tab === "sell" && <DiamondSellForm balance={data.balance} />}
+      {tab === "sell" && <DiamondSellForm balance={balance} />}
 
       {tab === "auctions" && (
         <div className="rounded-2xl border border-ink-700 bg-ink-900/40 px-6 py-16 text-center text-ink-400">
           No auctions are live right now.
         </div>
       )}
+
+      {/* Buy flow: confirmation modal → balance bump + reward explosion. */}
+      <DiamondBuyModal
+        bundle={buyTarget}
+        balance={balance}
+        onConfirm={onConfirm}
+        onClose={() => setBuyTarget(null)}
+      />
+      <DiamondExplosion trigger={burst} />
     </div>
   );
 }

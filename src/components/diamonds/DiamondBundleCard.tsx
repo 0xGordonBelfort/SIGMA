@@ -58,11 +58,14 @@ export const DiamondBundleCard = memo(function DiamondBundleCard({
               <Gem size={38} fill="currentColor" />
             </span>
           </div>
-          {/* main gem — gently floats + shimmies */}
+          {/* main gem — gently floats + shimmies, inside a translucent display
+              frame (same rounded-square treatment as the hero's featured gem) */}
           <div className="absolute inset-0 flex items-center justify-center">
-            <span className="animate-diamond-float text-green-300">
-              <Gem size={56} />
-            </span>
+            <div className="grid h-[82px] w-[82px] place-items-center rounded-2xl border border-green-400/20 bg-white/[0.03] shadow-[inset_0_0_20px_rgba(74,222,128,0.10)]">
+              <span className="animate-diamond-float text-green-300">
+                <Gem size={64} />
+              </span>
+            </div>
           </div>
         </div>
 
