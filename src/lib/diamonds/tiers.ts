@@ -1,9 +1,10 @@
-// Tier metadata for the rare collectible diamonds (Gold / Silver / Bronze) that
-// drive the new Diamond Marketplace: won on the Wheel, listed + traded on the
-// Market. Each tier carries its accent colour (as an "r,g,b" string so surfaces
-// can build rgba() tints inline — no Tailwind class purging to worry about) and a
-// premium two-tone card background analogous to the original DIAMOND_CARD_BG.
-export type DiamondTier = "gold" | "silver" | "bronze";
+// Tier metadata for the rare collectible diamonds (Gold / Blue / Green) that drive
+// the Diamond Marketplace: revealed in The Vault scanner, listed + traded on the
+// Market. Each tier carries its accent colour (as an "r,g,b" string so surfaces can
+// build rgba() tints inline — no Tailwind class purging to worry about) and a premium
+// two-tone card background. The diamond art is currently the placeholder green Gem
+// glyph everywhere; animated per-tier NFT videos will replace it once the design locks.
+export type DiamondTier = "gold" | "blue" | "green";
 
 export interface TierMeta {
   tier: DiamondTier;
@@ -33,31 +34,31 @@ export const TIERS: Record<DiamondTier, TierMeta> = {
       "linear-gradient(155deg, rgba(217,119,6,0.20) 0%, rgba(26,18,3,0.55) 42%, rgba(0,0,0,0.84) 100%)",
     order: 0,
   },
-  silver: {
-    tier: "silver",
-    label: "Silver Diamond",
-    short: "Silver",
-    rgb: "226,232,240", // slate-200
-    glowRgb: "203,213,225", // slate-300
+  blue: {
+    tier: "blue",
+    label: "Blue Diamond",
+    short: "Blue",
+    rgb: "96,165,250", // blue-400
+    glowRgb: "147,197,253", // blue-300
     cardBg:
-      "radial-gradient(58% 64% at 50% 44%, rgba(226,232,240,0.20), transparent 72%)," +
-      "linear-gradient(155deg, rgba(148,163,184,0.18) 0%, rgba(17,19,23,0.55) 42%, rgba(0,0,0,0.84) 100%)",
+      "radial-gradient(58% 64% at 50% 44%, rgba(96,165,250,0.24), transparent 72%)," +
+      "linear-gradient(155deg, rgba(37,99,235,0.20) 0%, rgba(8,14,26,0.55) 42%, rgba(0,0,0,0.84) 100%)",
     order: 1,
   },
-  bronze: {
-    tier: "bronze",
-    label: "Bronze Diamond",
-    short: "Bronze",
-    rgb: "251,146,60", // orange-400
-    glowRgb: "234,88,12", // orange-600
+  green: {
+    tier: "green",
+    label: "Green Diamond",
+    short: "Green",
+    rgb: "74,222,128", // green-400
+    glowRgb: "134,239,172", // green-300
     cardBg:
-      "radial-gradient(58% 64% at 50% 44%, rgba(251,146,60,0.22), transparent 72%)," +
-      "linear-gradient(155deg, rgba(180,83,9,0.20) 0%, rgba(24,13,4,0.55) 42%, rgba(0,0,0,0.84) 100%)",
+      "radial-gradient(58% 64% at 50% 44%, rgba(74,222,128,0.22), transparent 72%)," +
+      "linear-gradient(155deg, rgba(34,197,94,0.17) 0%, rgba(7,18,11,0.55) 42%, rgba(0,0,0,0.84) 100%)",
     order: 2,
   },
 };
 
-export const TIER_LIST: TierMeta[] = [TIERS.gold, TIERS.silver, TIERS.bronze];
+export const TIER_LIST: TierMeta[] = [TIERS.gold, TIERS.blue, TIERS.green];
 
 /** Edition tag, e.g. 42 → "#0042". */
 export function serialTag(serial: number): string {

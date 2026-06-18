@@ -3,46 +3,42 @@
 // DiamondsView — the client view for the Diamond Marketplace (/diamonds). Shares
 // the Live page's layout grammar: a max-w column, a title + right-side control on
 // the header row, then titled sections beneath. The header's right side is the
-// viewer's Green Diamond balance (spendable on the Wheel); below sit the
-// Market | Sell | Auctions | Wheel tabs.
+// viewer's Green Diamond balance (spendable in The Vault); below sit the
+// Market | Sell | Auctions | The Vault tabs.
 //
-// The core loop lives here: earn Green Diamonds → spend them on the Wheel → win
-// rare collectibles (Gold / Silver / Bronze) → list them on the Market. Spinning
-// debits the balance; a win credits Green (2×) or opens the win modal + fires a
-// tier-coloured celebration. Buying a listing fires a tier-coloured burst too.
-// Real settlement (SOL custody, wheel RNG authority) stays product-gated.
+// The core loop lives here: earn Green Diamonds → spend them in The Vault → reveal
+// rare collectibles (Gold / Blue / Green) → list them on the Market. A scan debits
+// the balance; a win fires a tier-coloured celebration. Buying a listing fires one
+// too. FRONT-END ONLY — no backend / settlement yet (local demo state).
 import { useMemo, useState } from "react";
 import { Gem } from "lucide-react";
 import { DiamondHero } from "./DiamondHero";
 import { DiamondBundleCard } from "./DiamondBundleCard";
 import { DiamondBuyModal } from "./DiamondBuyModal";
 import { DiamondExplosion } from "./DiamondExplosion";
-import { DiamondWheel } from "./DiamondWheel";
-import { DiamondWinModal } from "./DiamondWinModal";
+import { DiamondVault } from "./DiamondVault";
 import { DiamondMarketTabs, type DiamondTab } from "./DiamondMarketTabs";
 import { DiamondSellForm } from "./DiamondSellForm";
 import { formatCount } from "@/lib/streams/format";
 import { TIERS } from "@/lib/diamonds/tiers";
-import { SPIN_COST, GREEN_REWARD, type WheelOutcome } from "@/lib/diamonds/wheel";
+import { VAULT_COST, type VaultOutcome } from "@/lib/diamonds/vault";
 import type { DiamondMarketData, DiamondBundleVM } from "@/lib/diamonds/types";
 
 const GREEN_RGB = "74,222,128";
 
-// Celebration burst per wheel outcome (null = no burst, just the modal).
-const WIN_BURST: Record<WheelOutcome, { color: string; intensity: number } | null> = {
+// Celebration burst per Vault outcome (null = no burst).
+const WIN_BURST: Record<VaultOutcome, { color: string; intensity: number } | null> = {
   gold: { color: TIERS.gold.rgb, intensity: 1.9 },
-  silver: { color: TIERS.silver.rgb, intensity: 1.4 },
-  bronze: { color: TIERS.bronze.rgb, intensity: 1.15 },
-  green2x: { color: GREEN_RGB, intensity: 1.0 },
+  blue: { color: TIERS.blue.rgb, intensity: 1.5 },
+  green: { color: TIERS.green.rgb, intensity: 1.2 },
   nothing: null,
 };
 
 export function DiamondsView({ data }: { data: DiamondMarketData }) {
   const [tab, setTab] = useState<DiamondTab>("market");
-  // Green Diamond balance — debited per spin, credited on a 2× win.
+  // Green Diamond balance — debited per scan.
   const [balance, setBalance] = useState(data.balance);
   const [buyTarget, setBuyTarget] = useState<DiamondBundleVM | null>(null);
-  const [winOutcome, setWinOutcome] = useState<WheelOutcome | null>(null);
   // One explosion instance, driven by an ever-incrementing trigger + a colour/size.
   const [burst, setBurst] = useState(0);
   const [burstColor, setBurstColor] = useState(GREEN_RGB);
@@ -54,8 +50,8 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
     setBurst((n) => n + 1);
   };
 
-  // Rarest first (Gold → Silver → Bronze), then cheapest within a tier — showcases
-  // the premium collectibles up top. Memoized so tab switches don't re-sort.
+  // Rarest first (Gold → Blue → Green), then cheapest within a tier — showcases the
+  // premium collectibles up top. Memoized so tab switches don't re-sort.
   const listings = useMemo(
     () =>
       [...data.bundles].sort(
@@ -73,13 +69,11 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
     setBuyTarget(null);
   };
 
-  const onSpinStart = () => setBalance((b) => b - SPIN_COST);
+  const onScanActivate = () => setBalance((b) => b - VAULT_COST);
 
-  const onSpinResult = (outcome: WheelOutcome) => {
-    if (outcome === "green2x") setBalance((b) => b + GREEN_REWARD);
+  const onScanResult = (outcome: VaultOutcome) => {
     const b = WIN_BURST[outcome];
     if (b) fireBurst(b.color, b.intensity);
-    setWinOutcome(outcome);
   };
 
   return (
@@ -141,22 +135,22 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
         </div>
       )}
 
-      {tab === "wheel" && (
+      {tab === "vault" && (
         <div className="flex flex-col items-center">
           <div className="mb-7 max-w-xl text-center">
-            <h2 className="text-2xl font-extrabold text-white lg:text-3xl">
-              Wheel of Fortune
-            </h2>
+            <h2 className="text-2xl font-extrabold text-white lg:text-3xl">The Vault</h2>
             <p className="mt-2 text-sm font-medium text-ink-300">
-              Spend your Green Diamonds for a chance at a rare collectible. Win Gold,
-              Silver or Bronze and list it on the Market — or double your Green back.
+              Spend Green Diamonds to activate the scanner. Analyze a diamond and
+              reveal a rare collectible — Gold, Blue or Green — then list it on the
+              Market.
             </p>
           </div>
-          <DiamondWheel
+          <DiamondVault
             balance={balance}
-            cost={SPIN_COST}
-            onSpinStart={onSpinStart}
-            onResult={onSpinResult}
+            cost={VAULT_COST}
+            onActivate={onScanActivate}
+            onResult={onScanResult}
+            onSell={() => setTab("sell")}
           />
         </div>
       )}
@@ -166,15 +160,6 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
         bundle={buyTarget}
         onConfirm={onBuyConfirm}
         onClose={() => setBuyTarget(null)}
-      />
-      {/* Wheel result + its celebration. */}
-      <DiamondWinModal
-        outcome={winOutcome}
-        onClose={() => setWinOutcome(null)}
-        onSell={() => {
-          setWinOutcome(null);
-          setTab("sell");
-        }}
       />
       <DiamondExplosion trigger={burst} colorRgb={burstColor} intensity={burstIntensity} />
     </div>

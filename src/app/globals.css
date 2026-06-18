@@ -841,3 +841,34 @@ html, body {
 @media (prefers-reduced-motion: reduce) {
   .animate-sigma-diamond-burst, .animate-sigma-spark { animation: none; opacity: 0; }
 }
+
+/* The Vault scanner — beam sweep, reveal flash + pop, and the HUD progress bar. */
+@keyframes sigma-vault-beam {
+  0%   { transform: translateY(0); opacity: 0.85; }
+  50%  { transform: translateY(var(--vault-beam-travel, 290px)); opacity: 1; }
+  100% { transform: translateY(0); opacity: 0.85; }
+}
+.animate-vault-beam { animation: sigma-vault-beam 2.3s ease-in-out infinite; }
+
+@keyframes sigma-vault-flash {
+  0%   { opacity: 0; }
+  18%  { opacity: 0.9; }
+  100% { opacity: 0; }
+}
+.animate-vault-flash { animation: sigma-vault-flash 0.7s ease-out forwards; }
+
+@keyframes sigma-vault-reveal {
+  0%   { transform: scale(0.4); opacity: 0; }
+  60%  { transform: scale(1.12); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+.animate-vault-reveal { animation: sigma-vault-reveal 0.6s cubic-bezier(0.2, 0.9, 0.3, 1.2) both; }
+
+@keyframes sigma-vault-progress {
+  from { transform: scaleX(0); }
+  to   { transform: scaleX(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-vault-beam, .animate-vault-flash, .animate-vault-reveal { animation: none; }
+}
