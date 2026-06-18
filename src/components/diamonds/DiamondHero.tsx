@@ -1,15 +1,16 @@
 "use client";
 
 // DiamondHero — the featured banner atop the Diamond Marketplace, in the same
-// vocabulary as the Live page's LiveHero: a single rounded-3xl ink-800-framed
-// section with a BLURRED diamond-themed backdrop (the marketplace's answer to
-// LiveHero's blurred stream image) under a left-darkening scrim. The featured
-// diamond on the right is presented like a regular card's media — the same
-// two-tone ink surface + green-framed, breathing DiamondGlyph — just scaled up.
-// Left column carries the headline + the three market stats.
+// vocabulary as the Live page's LiveHero. The backdrop shows CLEARLY-VISIBLE
+// blurred diamond shapes (lightly blurred, prominent) behind the featured
+// diamond — the marketplace's answer to LiveHero's blurred stream image. The
+// featured diamond on the right sits in the SAME premium green-black card
+// surface (DIAMOND_CARD_BG) as the regular grid cards, with a breathing diamond
+// and no frame around it. Left column carries the headline + market stats.
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { formatCount } from "@/lib/streams/format";
 import { formatSol, formatSolEach } from "@/lib/diamonds/format";
+import { DIAMOND_CARD_BG } from "@/lib/diamonds/style";
 import type { DiamondMarketStats } from "@/lib/diamonds/types";
 
 function Stat({ label, value }: { label: string; value: string }) {
@@ -28,16 +29,19 @@ function Stat({ label, value }: { label: string; value: string }) {
 export function DiamondHero({ stats }: { stats: DiamondMarketStats }) {
   return (
     <section className="relative overflow-hidden rounded-3xl border border-ink-800 bg-black">
-      {/* ── Blurred diamond-themed backdrop (mirrors LiveHero's blurred image) ── */}
+      {/* ── Clearly-visible blurred diamonds backdrop (light blur, prominent) ── */}
       <div aria-hidden className="absolute inset-0 overflow-hidden">
-        <span className="absolute right-[16%] top-1/2 -translate-y-1/2 scale-150 text-green-400/40 blur-2xl">
-          <DiamondGlyph size={320} glow={false} />
+        <span className="absolute right-[19%] top-1/2 -translate-y-1/2 text-green-400/55 blur-[6px]">
+          <DiamondGlyph size={300} glow={false} />
         </span>
-        <span className="absolute -left-10 -top-16 text-green-500/20 blur-3xl">
-          <DiamondGlyph size={240} glow={false} />
+        <span className="absolute right-[2%] top-[6%] text-green-400/40 blur-[8px]">
+          <DiamondGlyph size={170} glow={false} />
         </span>
-        <span className="absolute -bottom-24 right-[38%] text-green-400/15 blur-3xl">
-          <DiamondGlyph size={220} glow={false} />
+        <span className="absolute right-[42%] bottom-[-8%] text-green-500/35 blur-md">
+          <DiamondGlyph size={210} glow={false} />
+        </span>
+        <span className="absolute left-[-2%] top-[-12%] text-green-500/25 blur-lg">
+          <DiamondGlyph size={230} glow={false} />
         </span>
       </div>
       {/* radial green lift + left-darkening scrim for legibility */}
@@ -46,12 +50,12 @@ export function DiamondHero({ stats }: { stats: DiamondMarketStats }) {
         className="absolute inset-0"
         style={{
           background:
-            "radial-gradient(70% 120% at 84% 50%, rgba(74,222,128,0.18), transparent 60%)",
+            "radial-gradient(70% 120% at 84% 50%, rgba(74,222,128,0.16), transparent 62%)",
         }}
       />
       <div
         aria-hidden
-        className="absolute inset-0 bg-gradient-to-r from-black/85 via-black/45 to-transparent"
+        className="absolute inset-0 bg-gradient-to-r from-black/88 via-black/45 to-transparent"
       />
 
       <div className="relative z-10 grid h-[260px] grid-cols-1 items-center gap-8 px-8 py-6 sm:h-[300px] lg:h-[340px] lg:grid-cols-[minmax(0,1fr)_minmax(0,0.7fr)] lg:gap-12 lg:px-14">
@@ -80,23 +84,16 @@ export function DiamondHero({ stats }: { stats: DiamondMarketStats }) {
           </div>
         </div>
 
-        {/* RIGHT — featured diamond, presented like a regular card's media:
-            two-tone ink surface + green-framed, breathing diamond. */}
+        {/* RIGHT — featured diamond in the SAME green-black card surface as the
+            grid cards, breathing, with no frame around it. */}
         <div className="hidden lg:flex lg:items-center lg:justify-center">
-          <div className="relative grid aspect-square w-full max-w-[208px] place-items-center overflow-hidden rounded-3xl border border-ink-700 bg-gradient-to-br from-ink-700 to-ink-900 ring-1 ring-inset ring-white/5">
-            <div
-              aria-hidden
-              className="absolute inset-0"
-              style={{
-                background:
-                  "radial-gradient(62% 70% at 50% 46%, rgba(74,222,128,0.20), transparent 70%)",
-              }}
-            />
-            <div className="relative grid h-[124px] w-[124px] place-items-center rounded-2xl border border-green-400/30 bg-green-400/[0.06] shadow-[inset_0_0_30px_rgba(74,222,128,0.10)]">
-              <span className="animate-diamond-breathe text-green-300">
-                <DiamondGlyph size={86} glow={false} />
-              </span>
-            </div>
+          <div
+            className="grid aspect-square w-full max-w-[208px] place-items-center rounded-3xl border border-ink-700"
+            style={{ background: DIAMOND_CARD_BG }}
+          >
+            <span className="animate-diamond-breathe text-green-300">
+              <DiamondGlyph size={108} glow={false} />
+            </span>
           </div>
         </div>
       </div>
