@@ -56,6 +56,9 @@ const SEED_REVEALS: Reveal[] = [
   { id: 8, handle: "orbital", tier: "green", ago: "45m", verified: false },
   { id: 9, handle: "pixel", tier: "green", ago: "52m", verified: false },
   { id: 10, handle: "titan", tier: "gold", ago: "1h", verified: true },
+  { id: 11, handle: "echo", tier: "blue", ago: "1h", verified: false },
+  { id: 12, handle: "delta", tier: "green", ago: "2h", verified: false },
+  { id: 13, handle: "zephyr", tier: "blue", ago: "2h", verified: true },
 ];
 
 function rgbFor(phase: Phase, result: VaultOutcome | null): string {
@@ -74,8 +77,8 @@ const RAIL_TICKS = Array.from({ length: 11 }, (_, i) => i);
 
 // App-standard "hyper" hover (lift/scale) — matched from LeftSidebar / ReplayCard /
 // ToolsButton. Cards lift gently; small controls + rows lift + press-scale.
-const CARD_HOVER = "transition-transform duration-200 ease-out will-change-transform hover:-translate-y-1";
-const ROW_HOVER = "transition-all duration-150 ease-out hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98]";
+const CARD_HOVER = "transition-transform duration-200 ease-out will-change-transform hover:-translate-y-0.5";
+const ROW_HOVER = "transition-all duration-150 ease-out will-change-transform hover:-translate-y-1 active:translate-y-0 active:scale-[0.98]";
 const BTN_HOVER = "transition-all duration-150 ease-out will-change-transform enabled:hover:-translate-y-px enabled:active:scale-[0.97]";
 
 const BUBBLE = `rounded-2xl border border-green-400/15 bg-gradient-to-b from-ink-800/70 to-ink-900 p-4 ${CARD_HOVER}`;
@@ -170,7 +173,7 @@ export function DiamondVault({
             [
               { id: revealId.current++, handle: "you", tier: o, ago: "just now", verified: false },
               ...prev,
-            ].slice(0, 10)
+            ].slice(0, 13)
           );
         }
       }
@@ -208,28 +211,31 @@ export function DiamondVault({
         <span>Specimen</span>
         <span>Current Odds</span>
       </div>
-      <div className="mt-2 flex flex-col gap-1.5">
+      <div className="mt-2 flex flex-1 flex-col gap-1.5">
         {VAULT_PRIZES.map((p) => {
           const supply = p.key !== "nothing" ? SUPPLY[p.key as DiamondTier] : null;
           return (
-            <div key={p.key} className="rounded-xl border border-white/5 bg-white/[0.02] px-3.5 py-2.5">
-              <div className="flex items-center justify-between">
-                <span className="inline-flex items-center gap-2 text-[13px] font-bold text-ink-100">
-                  <Gem size={14} style={{ color: `rgb(${p.rgb})` }} />
-                  {p.label.replace(" Diamond", "")}
-                </span>
-                <span className="font-mono text-[13px] font-bold tabular-nums" style={{ color: `rgb(${p.rgb})` }}>
-                  {(p.prob * 100).toFixed(0)}%
-                </span>
-              </div>
-              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-white/5">
-                <div className="h-full rounded-full" style={{ width: `${Math.max((p.prob / 0.5) * 100, 7)}%`, background: `rgb(${p.rgb})` }} />
-              </div>
-              {supply !== null && (
-                <div className="mt-1.5 font-mono text-[10px] uppercase tracking-wide text-ink-500">
-                  {supply.toLocaleString()} total supply
+            <div
+              key={p.key}
+              className={`flex flex-1 flex-col justify-between rounded-xl border border-white/5 bg-white/[0.02] px-3.5 py-3 hover:border-white/10 hover:bg-white/[0.04] ${ROW_HOVER}`}
+            >
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="inline-flex items-center gap-2 text-[13px] font-bold text-ink-100">
+                    <Gem size={14} style={{ color: `rgb(${p.rgb})` }} />
+                    {p.label.replace(" Diamond", "")}
+                  </span>
+                  <span className="font-mono text-[13px] font-bold tabular-nums" style={{ color: `rgb(${p.rgb})` }}>
+                    {(p.prob * 100).toFixed(0)}%
+                  </span>
                 </div>
-              )}
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/5">
+                  <div className="h-full rounded-full" style={{ width: `${Math.max((p.prob / 0.5) * 100, 7)}%`, background: `rgb(${p.rgb})` }} />
+                </div>
+              </div>
+              <div className="font-mono text-[10px] uppercase tracking-wide text-ink-500">
+                {supply !== null ? `${supply.toLocaleString()} total supply` : "—"}
+              </div>
             </div>
           );
         })}
@@ -311,7 +317,7 @@ export function DiamondVault({
         </div>
 
         {/* scan stage (large + dominant) */}
-        <div className="relative h-[340px] overflow-hidden lg:h-[430px] [--vault-beam-travel:330px] lg:[--vault-beam-travel:420px]">
+        <div className="relative h-[340px] overflow-hidden lg:h-[520px] [--vault-beam-travel:330px] lg:[--vault-beam-travel:510px]">
           {/* measurement rails (desktop) */}
           <div aria-hidden className="absolute inset-y-12 left-5 hidden flex-col justify-between lg:flex">
             {RAIL_TICKS.map((i) => (
