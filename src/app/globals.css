@@ -814,3 +814,10 @@ html, body {
 @media (prefers-reduced-motion: reduce) {
   .sigma-live-pulse { animation: none; }
 }
+
+@keyframes sigma-diamond-float {
+  0%, 100% { transform: translateY(0) rotate(-3deg); filter: drop-shadow(0 0 5px rgba(74, 222, 128, 0.4)) drop-shadow(0 0 16px rgba(74, 222, 128, 0.16)); }
+  50% { transform: translateY(-4px) rotate(3deg); filter: drop-shadow(0 0 11px rgba(74, 222, 128, 0.75)) drop-shadow(0 0 26px rgba(74, 222, 128, 0.34)); }
+}
+.animate-diamond-float { animation: sigma-diamond-float 4.5s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .animate-diamond-float { animation: none; } }
