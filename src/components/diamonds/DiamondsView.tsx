@@ -136,22 +136,13 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
       )}
 
       {tab === "vault" && (
-        <div className="space-y-5">
-          <div>
-            <h2 className="text-lg font-bold text-white lg:text-xl">The Vault</h2>
-            <p className="mt-1 text-sm text-ink-400">
-              Spend Green Diamonds to activate the scanner and reveal a rare Gold,
-              Blue or Green diamond — then list it on the Market.
-            </p>
-          </div>
-          <DiamondVault
-            balance={balance}
-            cost={VAULT_COST}
-            onActivate={onScanActivate}
-            onResult={onScanResult}
-            onSell={() => setTab("sell")}
-          />
-        </div>
+        <DiamondVault
+          balance={balance}
+          cost={VAULT_COST}
+          onActivate={onScanActivate}
+          onResult={onScanResult}
+          onSell={() => setTab("sell")}
+        />
       )}
 
       {/* Buy flow: confirm → tier-coloured acquisition burst. */}
