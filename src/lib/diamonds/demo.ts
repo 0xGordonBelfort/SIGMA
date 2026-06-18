@@ -1,11 +1,12 @@
 // DEMO_MODE sample data for the Diamond Marketplace preview (design review on an
 // empty DB). Mirrors the streams demo fakes — clearly synthetic, removed once a
-// real listings source exists. No real source yet: the buy/sell/settlement layer
+// real listings source exists. No real source yet: the wheel/win/settlement layer
 // is a product decision pending, so these are static design surfaces only.
 import type { DiamondMarketData, DiamondBundleVM } from "./types";
+import type { DiamondTier } from "./tiers";
 
-// The only verification badge shown is the gold check (the "Delta" badge); a
-// seller is either gold-verified or has no badge.
+// Verified sellers carry BOTH the gold founder check AND the Delta affiliate
+// badge — shown together via BadgeRow. Others have no badge.
 function seller(
   username: string,
   displayName: string,
@@ -15,8 +16,6 @@ function seller(
     username,
     displayName,
     avatarUrl: `https://picsum.photos/seed/${username}-pfp/120/120`,
-    // Verified sellers carry BOTH the gold founder check AND the Delta badge
-    // (an org-style affiliate badge) — shown together via BadgeRow.
     badges: gold
       ? [
           { kind: "FOUNDER", orgSlug: "_verified", orgName: "Verified", badgeUrl: null, goldCheck: true },
@@ -26,29 +25,35 @@ function seller(
   };
 }
 
-// Floor ~0.00082 SOL/diamond, with small bulk discounts on the larger bundles —
-// the per-diamond price ticks down as the bundle grows, like a real market.
-const RAW: Array<[string, number, number, DiamondBundleVM["seller"]]> = [
-  ["b1", 100, 0.089, seller("nova", "Nova", true)],
-  ["b2", 250, 0.214, seller("kairo", "Kairo")],
-  ["b3", 500, 0.41, seller("zenith", "Zenith", true)],
-  ["b4", 1000, 0.79, seller("orbital", "Orbital")],
-  ["b5", 2500, 1.92, seller("lumen", "Lumen", true)],
-  ["b6", 5000, 3.74, seller("delta", "Delta")],
-  ["b7", 10000, 7.3, seller("apex", "Apex", true)],
-  ["b8", 250, 0.205, seller("pixel", "Pixel")],
-  ["b9", 500, 0.398, seller("forge", "Forge")],
-  ["b10", 1000, 0.77, seller("vela", "Vela", true)],
-  ["b11", 50000, 35.5, seller("titan", "Titan", true)],
-  ["b12", 100, 0.086, seller("echo", "Echo")],
+// Rare collectibles won on the Wheel, relisted for sale. Price scales with tier
+// (Gold rarest + dearest, Bronze most common + cheapest), with natural spread.
+const RAW: Array<[string, DiamondTier, number, number, DiamondBundleVM["seller"]]> = [
+  ["d1", "gold", 142, 38.5, seller("nova", "Nova", true)],
+  ["d2", "bronze", 1841, 1.65, seller("kairo", "Kairo")],
+  ["d3", "silver", 503, 9.2, seller("zenith", "Zenith", true)],
+  ["d4", "bronze", 2207, 1.42, seller("orbital", "Orbital")],
+  ["d5", "silver", 318, 10.4, seller("lumen", "Lumen", true)],
+  ["d6", "bronze", 980, 1.88, seller("delta", "Delta")],
+  ["d7", "gold", 207, 44.0, seller("apex", "Apex", true)],
+  ["d8", "bronze", 1502, 1.71, seller("pixel", "Pixel")],
+  ["d9", "silver", 661, 8.6, seller("forge", "Forge")],
+  ["d10", "bronze", 1190, 1.55, seller("vela", "Vela", true)],
+  ["d11", "gold", 73, 51.0, seller("titan", "Titan", true)],
+  ["d12", "silver", 845, 8.9, seller("echo", "Echo")],
 ];
 
 export function demoDiamondMarket(): DiamondMarketData {
-  const bundles = RAW.map(([id, amount, priceSol, s]) => ({ id, amount, priceSol, seller: s }));
+  const bundles = RAW.map(([id, tier, serial, priceSol, s]) => ({
+    id,
+    tier,
+    serial,
+    priceSol,
+    seller: s,
+  }));
   return {
-    balance: 12480,
+    balance: 12480, // Green Diamonds (spendable on the Wheel)
     stats: {
-      floorPerDiamond: Math.min(...bundles.map((b) => b.priceSol / b.amount)),
+      floorSol: Math.min(...bundles.map((b) => b.priceSol)),
       volume24hSol: 142.6,
       listings: 1284,
     },

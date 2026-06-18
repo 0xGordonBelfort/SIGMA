@@ -1,16 +1,17 @@
 "use client";
 
-// DiamondMarketTabs — the Market | Sell | Auctions segmented control for the
-// Diamond Marketplace. Controlled (value + onChange); the active pill uses the
+// DiamondMarketTabs — the Market | Sell | Auctions | Wheel segmented control for
+// the Diamond Marketplace. Controlled (value + onChange); the active pill uses the
 // app's surface-on-background contrast (ink-800 track, white active text).
 import { cn } from "@/lib/utils";
 
-export type DiamondTab = "market" | "sell" | "auctions";
+export type DiamondTab = "market" | "sell" | "auctions" | "wheel";
 
 const TABS: { key: DiamondTab; label: string }[] = [
   { key: "market", label: "Market" },
   { key: "sell", label: "Sell" },
   { key: "auctions", label: "Auctions" },
+  { key: "wheel", label: "Wheel" },
 ];
 
 export function DiamondMarketTabs({

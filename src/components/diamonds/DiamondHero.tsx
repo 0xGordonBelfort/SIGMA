@@ -1,18 +1,18 @@
 "use client";
 
 // DiamondHero — the featured banner atop the Diamond Marketplace, in the same
-// vocabulary as the Live page's LiveHero. The backdrop shows CLEARLY-VISIBLE
-// blurred diamond shapes (lightly blurred, prominent) behind the featured
-// diamond — the marketplace's answer to LiveHero's blurred stream image. The
-// featured gem on the right sits in the SAME premium green-black card surface
-// (DIAMOND_CARD_BG) as the regular grid cards, breathing. Uses the new green Gem
-// symbol (same as the sidebar + cards) so everything matches. Left column carries
-// the headline + market stats.
+// vocabulary as the Live page's LiveHero. The backdrop shows CLEARLY-VISIBLE blurred
+// gems in the four prize colours (gold / silver / bronze / green) behind a featured
+// GOLD gem — the marketplace's answer to LiveHero's blurred stream image. The featured
+// gem on the right sits in a premium gold-toned card surface, breathing. Left column
+// carries the headline + market stats.
 import { Gem } from "lucide-react";
 import { formatCount } from "@/lib/streams/format";
-import { formatSol, formatSolEach } from "@/lib/diamonds/format";
-import { DIAMOND_CARD_BG } from "@/lib/diamonds/style";
+import { formatSol } from "@/lib/diamonds/format";
+import { TIERS } from "@/lib/diamonds/tiers";
 import type { DiamondMarketStats } from "@/lib/diamonds/types";
+
+const GOLD = TIERS.gold.rgb;
 
 function Stat({ label, value }: { label: string; value: string }) {
   return (
@@ -30,28 +30,27 @@ function Stat({ label, value }: { label: string; value: string }) {
 export function DiamondHero({ stats }: { stats: DiamondMarketStats }) {
   return (
     <section className="relative overflow-hidden rounded-3xl border border-ink-800 bg-black">
-      {/* ── Clearly-visible blurred diamonds backdrop (light blur, prominent) ── */}
+      {/* ── Blurred prize-tier gems backdrop (gold / silver / bronze / green) ── */}
       <div aria-hidden className="absolute inset-0 overflow-hidden">
-        <span className="absolute right-[19%] top-1/2 -translate-y-1/2 text-green-400/55 blur-[6px]">
+        <span className="absolute right-[19%] top-1/2 -translate-y-1/2 blur-[6px]" style={{ color: `rgba(${TIERS.gold.rgb},0.5)` }}>
           <Gem size={300} fill="currentColor" />
         </span>
-        <span className="absolute right-[2%] top-[6%] text-green-400/40 blur-[8px]">
+        <span className="absolute right-[2%] top-[6%] blur-[8px]" style={{ color: `rgba(${TIERS.silver.rgb},0.4)` }}>
           <Gem size={170} fill="currentColor" />
         </span>
-        <span className="absolute right-[42%] bottom-[-8%] text-green-500/35 blur-md">
+        <span className="absolute right-[42%] bottom-[-8%] blur-md" style={{ color: `rgba(${TIERS.bronze.rgb},0.38)` }}>
           <Gem size={210} fill="currentColor" />
         </span>
-        <span className="absolute left-[-2%] top-[-12%] text-green-500/25 blur-lg">
+        <span className="absolute left-[-2%] top-[-12%] blur-lg" style={{ color: "rgba(74,222,128,0.28)" }}>
           <Gem size={230} fill="currentColor" />
         </span>
       </div>
-      {/* radial green lift + left-darkening scrim for legibility */}
+      {/* radial gold lift + left-darkening scrim for legibility */}
       <div
         aria-hidden
         className="absolute inset-0"
         style={{
-          background:
-            "radial-gradient(70% 120% at 84% 50%, rgba(74,222,128,0.16), transparent 62%)",
+          background: `radial-gradient(70% 120% at 84% 50%, rgba(${GOLD},0.16), transparent 62%)`,
         }}
       />
       <div
@@ -63,36 +62,36 @@ export function DiamondHero({ stats }: { stats: DiamondMarketStats }) {
         {/* LEFT — headline + stats */}
         <div className="flex min-w-0 flex-col gap-4">
           <div className="flex flex-col gap-2">
-            <span className="inline-flex w-fit items-center gap-1.5 rounded-full border border-green-400/30 bg-green-500/10 px-2.5 py-1 text-[11px] font-extrabold uppercase tracking-wide text-green-300 backdrop-blur-md">
-              <span className="text-green-300">
-                <Gem size={12} />
-              </span>
-              Secondary market
+            <span
+              className="inline-flex w-fit items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-extrabold uppercase tracking-wide backdrop-blur-md"
+              style={{ color: `rgb(${GOLD})`, background: `rgba(${GOLD},0.1)`, boxShadow: `inset 0 0 0 1px rgba(${GOLD},0.3)` }}
+            >
+              <Gem size={12} fill="currentColor" />
+              Rare collectibles
             </span>
             <h1 className="text-3xl font-extrabold leading-[1.03] text-white drop-shadow-[0_2px_14px_rgba(0,0,0,0.7)] lg:text-5xl">
               Diamond Marketplace
             </h1>
             <p className="max-w-md text-sm font-medium text-ink-300">
-              List the diamonds you earn through engagement and buy them from
-              others — fixed prices, settled in SOL.
+              Win rare Gold, Silver &amp; Bronze diamonds on the Wheel — then trade
+              them here, settled in SOL.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-x-8 gap-y-3">
-            <Stat label="Floor" value={`${formatSolEach(stats.floorPerDiamond)} SOL`} />
+            <Stat label="Floor" value={`${formatSol(stats.floorSol)} SOL`} />
             <Stat label="24h volume" value={`${formatSol(stats.volume24hSol)} SOL`} />
             <Stat label="Listings" value={formatCount(stats.listings)} />
           </div>
         </div>
 
-        {/* RIGHT — featured gem in the SAME green-black card surface as the grid
-            cards, breathing. */}
+        {/* RIGHT — featured GOLD gem in a gold-toned card surface, breathing. */}
         <div className="hidden lg:flex lg:items-center lg:justify-center">
           <div
-            className="grid aspect-square w-full max-w-[208px] place-items-center rounded-3xl border border-ink-700"
-            style={{ background: DIAMOND_CARD_BG }}
+            className="grid aspect-square w-full max-w-[208px] place-items-center rounded-3xl"
+            style={{ background: TIERS.gold.cardBg, border: `1px solid rgba(${GOLD},0.3)` }}
           >
-            <span className="animate-diamond-breathe text-green-300">
+            <span className="animate-diamond-breathe" style={{ color: `rgb(${GOLD})` }}>
               <Gem size={108} />
             </span>
           </div>
