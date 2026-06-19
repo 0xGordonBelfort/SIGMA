@@ -16,7 +16,8 @@
 // placeholder is the green Gem glyph (per-tier animated NFT videos drop in later).
 // Honors prefers-reduced-motion (beam/flash/reveal animations no-op; flow still runs).
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { Coins, Gem, Info, MoreVertical, PenSquare, Quote, Repeat2, ScanLine, Send, Share2, type LucideIcon } from "lucide-react";
+import { createPortal } from "react-dom";
+import { Coins, Gem, Info, MoreVertical, PenSquare, Plus, Quote, Repeat2, RotateCcw, ScanLine, Send, Share2, X, type LucideIcon } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { DiamondProfileCard } from "./DiamondProfileCard";
@@ -114,6 +115,13 @@ const CARD_HOVER = "transition-transform duration-200 ease-out will-change-trans
 const ROW_HOVER = "transition-all duration-150 ease-out will-change-transform hover:-translate-y-1 active:translate-y-0 active:scale-[0.98]";
 const BTN_HOVER = "transition-all duration-150 ease-out will-change-transform enabled:hover:-translate-y-px enabled:active:scale-[0.97]";
 
+// Result-screen action buttons — match the header "+ List" button (ink-800 pill,
+// white/5 ring, gentle lift) so they read as one consistent family.
+const RESULT_BTN =
+  "inline-flex h-11 items-center gap-1.5 rounded-2xl bg-ink-800 px-4 text-sm font-bold text-white ring-1 ring-inset ring-white/5 transition-all duration-150 ease-out will-change-transform hover:-translate-y-px hover:bg-ink-700 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white";
+const RESULT_ICON_BTN =
+  "inline-flex h-11 w-11 items-center justify-center rounded-full bg-ink-800 text-white ring-1 ring-inset ring-white/5 transition-all duration-150 ease-out will-change-transform hover:-translate-y-px hover:bg-ink-700 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white";
+
 const BUBBLE = `rounded-2xl border border-green-400/15 bg-gradient-to-b from-ink-800/70 to-ink-900 p-4 ${CARD_HOVER}`;
 
 // Three-dot actions menu, visually matching the app's ItemActionsMenu (ink-800
@@ -186,6 +194,7 @@ export function DiamondVault({
   const [result, setResult] = useState<VaultOutcome | null>(null);
   const [reveals, setReveals] = useState<Reveal[]>(SEED_REVEALS);
   const [floorRange, setFloorRange] = useState<FloorRange>("24H");
+  const [postOpen, setPostOpen] = useState(false); // the Post → Post / Quote Post modal
   const resultRef = useRef<VaultOutcome | null>(null);
   const onResultRef = useRef(onResult);
   onResultRef.current = onResult;
@@ -254,6 +263,7 @@ export function DiamondVault({
   const reset = () => {
     setPhase("idle");
     setResult(null);
+    setPostOpen(false);
   };
 
   // Share the result. Front-end only: the native share sheet, falling back to the
@@ -581,30 +591,24 @@ export function DiamondVault({
           <div className="mt-3 flex flex-wrap justify-center gap-3">
             {phase === "result" ? (
               <>
-                <button
-                  type="button"
-                  onClick={reset}
-                  className={`inline-flex h-11 items-center justify-center rounded-xl bg-ink-800 px-5 text-[14px] font-bold text-ink-100 ring-1 ring-inset ring-white/10 hover:bg-ink-700 ${BTN_HOVER}`}
-                >
-                  Scan Again
+                {/* Scan Again — circular redo icon only */}
+                <button type="button" onClick={reset} aria-label="Scan again" title="Scan again" className={RESULT_ICON_BTN}>
+                  <RotateCcw size={18} />
                 </button>
+                {/* + List (win only) — same style as the header "+ List" button */}
                 {isWin && (
-                  <button
-                    type="button"
-                    onClick={onSell}
-                    className={`inline-flex h-11 items-center justify-center rounded-xl px-5 text-[14px] font-bold text-black ${BTN_HOVER}`}
-                    style={{ background: `rgb(${activeRgb})`, boxShadow: `0 8px 24px -6px rgba(${activeRgb},0.6)` }}
-                  >
-                    List on Market
+                  <button type="button" onClick={onSell} className={RESULT_BTN}>
+                    <Plus size={16} />
+                    List
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={onShare}
-                  className={`inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-ink-800 px-5 text-[14px] font-bold text-ink-100 ring-1 ring-inset ring-white/10 hover:bg-ink-700 ${BTN_HOVER}`}
-                >
+                <button type="button" onClick={onShare} className={RESULT_BTN}>
                   <Share2 size={15} />
                   Share
+                </button>
+                <button type="button" onClick={() => setPostOpen(true)} className={RESULT_BTN}>
+                  <PenSquare size={15} />
+                  Post
                 </button>
               </>
             ) : (
@@ -656,11 +660,14 @@ export function DiamondVault({
   );
 
   return (
-    <div className="grid items-stretch gap-4 lg:grid-cols-[380px_minmax(0,1fr)_400px]">
-      {rarityBubble}
-      {chamberBubble}
-      {recentBubble}
-    </div>
+    <>
+      <div className="grid items-stretch gap-4 lg:grid-cols-[380px_minmax(0,1fr)_400px]">
+        {rarityBubble}
+        {chamberBubble}
+        {recentBubble}
+      </div>
+      <PostModal open={postOpen} onClose={() => setPostOpen(false)} />
+    </>
   );
 }
 
@@ -671,6 +678,79 @@ function PanelTitle({ children }: { children: ReactNode }) {
       {children}
       <span className="ml-1 h-px flex-1 bg-green-400/15" />
     </div>
+  );
+}
+
+// "Post" result action → a small modal offering Post or Quote Post. Matches the
+// app's modal vocabulary (portal, blurred backdrop, pop-in card, Escape + scroll
+// lock). FRONT-END ONLY: both options are stubs (close) until the posting flow lands.
+const POST_OPTIONS: { icon: LucideIcon; label: string; sub: string }[] = [
+  { icon: PenSquare, label: "Post", sub: "Share it straight to your feed" },
+  { icon: Quote, label: "Quote Post", sub: "Add your own commentary" },
+];
+
+function PostModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = prev;
+    };
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[300] flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Share your scan result"
+    >
+      <button
+        type="button"
+        aria-label="Close"
+        onClick={onClose}
+        className="animate-sigma-fade-in absolute inset-0 cursor-default bg-black/75 backdrop-blur-sm"
+      />
+      <div className="animate-sigma-pop-in relative w-full max-w-[340px] overflow-hidden rounded-2xl border border-ink-700 bg-ink-900 p-5 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.85)]">
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close"
+          className="absolute right-3 top-3 grid h-8 w-8 place-items-center rounded-full text-ink-400 transition hover:bg-white/5 hover:text-white"
+        >
+          <X size={18} />
+        </button>
+        <h3 className="text-[15px] font-bold text-white">Share to your feed</h3>
+        <p className="mt-1 text-[12px] text-ink-400">Show the world your scan result.</p>
+        <div className="mt-4 flex flex-col gap-2">
+          {POST_OPTIONS.map((o) => (
+            <button
+              key={o.label}
+              type="button"
+              onClick={onClose}
+              className="flex items-center gap-3 rounded-xl border border-ink-700 bg-ink-850 px-3.5 py-3 text-left transition hover:border-white/20 hover:bg-ink-800 active:scale-[0.99]"
+            >
+              <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-white/5 text-green-300">
+                <o.icon size={16} />
+              </span>
+              <span className="min-w-0">
+                <span className="block text-[13px] font-bold text-white">{o.label}</span>
+                <span className="block text-[11px] text-ink-400">{o.sub}</span>
+              </span>
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>,
+    document.body
   );
 }
 
