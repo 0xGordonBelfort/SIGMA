@@ -574,11 +574,11 @@ function FloorChart({ range }: { range: FloorRange }) {
         </span>
         <RevealMenu items={CHART_MENU_ITEMS} />
       </div>
-      {/* tier legend */}
+      {/* tier legend — a small tier-coloured diamond per line */}
       <div className="mt-1.5 flex items-center gap-3">
         {lines.map((l) => (
           <span key={l.tier} className="inline-flex items-center gap-1 text-[10px] font-semibold text-ink-300">
-            <span className="h-2 w-2 rounded-full" style={{ background: `rgb(${l.rgb})` }} />
+            <Gem size={12} className="shrink-0" style={{ color: `rgb(${l.rgb})` }} />
             {l.short}
           </span>
         ))}
@@ -589,7 +589,7 @@ function FloorChart({ range }: { range: FloorRange }) {
           viewBox={`0 0 ${W} ${H}`}
           preserveAspectRatio="none"
           className="absolute inset-y-0 left-0 h-full"
-          style={{ width: "calc(100% - 36px)" }}
+          style={{ width: "calc(100% - 56px)" }}
         >
           {lines.map((l) => (
             <path
@@ -609,10 +609,11 @@ function FloorChart({ range }: { range: FloorRange }) {
           return (
             <span
               key={l.tier}
-              className="absolute right-0 -translate-y-1/2 text-[10px] font-bold tabular-nums"
+              className="absolute right-0 -translate-y-1/2 whitespace-nowrap text-[10px] font-bold tabular-nums"
               style={{ top: `${(yFor(last) / H) * 100}%`, color: `rgb(${l.rgb})` }}
             >
               {last.toFixed(1)}
+              <span className="ml-0.5 text-[8px] font-semibold opacity-75">SOL</span>
             </span>
           );
         })}

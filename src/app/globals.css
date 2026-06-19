@@ -878,3 +878,10 @@ html, body {
   from { transform: translateX(0); }
   to   { transform: translateX(-50%); }
 }
+/* The marquee is applied inline (so an `animation: none` rule can't override it).
+   Neutralise the keyframe itself under reduced motion → the strip sits still. */
+@media (prefers-reduced-motion: reduce) {
+  @keyframes sigma-diamond-marquee {
+    from, to { transform: none; }
+  }
+}
