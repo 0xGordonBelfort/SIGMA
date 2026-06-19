@@ -16,7 +16,7 @@
 // placeholder is the green Gem glyph (per-tier animated NFT videos drop in later).
 // Honors prefers-reduced-motion (beam/flash/reveal animations no-op; flow still runs).
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { Coins, Gem, MoreVertical, PenSquare, Quote, Repeat2, ScanLine, Send, Share2, type LucideIcon } from "lucide-react";
+import { Coins, Gem, Info, MoreVertical, PenSquare, Quote, Repeat2, ScanLine, Send, Share2, type LucideIcon } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { DiamondProfileCard } from "./DiamondProfileCard";
@@ -285,7 +285,22 @@ export function DiamondVault({
       <PanelTitle>Rarity Table</PanelTitle>
       <div className="mt-3 flex items-center justify-between px-1 font-mono text-[9px] uppercase tracking-[0.18em] text-ink-500">
         <span>Specimen</span>
-        <span>Current Odds</span>
+        {/* Current Odds + hover/focus tooltip setting expectations */}
+        <span
+          tabIndex={0}
+          aria-describedby="vault-odds-disclaimer"
+          className="group relative inline-flex cursor-help items-center gap-1 rounded outline-none focus-visible:text-ink-300"
+        >
+          Current Odds
+          <Info size={10} className="text-ink-500/70" aria-hidden />
+          <span
+            id="vault-odds-disclaimer"
+            role="tooltip"
+            className="pointer-events-none absolute right-0 top-full z-50 mt-2 w-48 rounded-lg border border-ink-600 bg-ink-900 px-2.5 py-2 text-[10px] font-medium normal-case leading-snug tracking-normal text-ink-200 opacity-0 shadow-[0_12px_30px_-8px_rgba(0,0,0,0.8)] transition-opacity duration-150 group-hover:opacity-100 group-focus:opacity-100"
+          >
+            Odds are not guaranteed and are subject to change over time.
+          </span>
+        </span>
       </div>
       {/* tier cards — 50% shorter (h-16) */}
       <div className="mt-2 flex flex-col gap-[18px]">
