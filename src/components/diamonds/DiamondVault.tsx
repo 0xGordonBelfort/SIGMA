@@ -15,7 +15,7 @@
 // "spend" is a local balance change in the parent. No backend / settlement yet — the
 // placeholder is the green Gem glyph (per-tier animated NFT videos drop in later).
 // Honors prefers-reduced-motion (beam/flash/reveal animations no-op; flow still runs).
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Coins, Gem, MoreVertical, PenSquare, Quote, Repeat2, ScanLine, Send, type LucideIcon } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
@@ -24,15 +24,29 @@ import { formatCount } from "@/lib/streams/format";
 import { TIERS, TIER_LIST, type DiamondTier } from "@/lib/diamonds/tiers";
 import {
   VAULT_PRIZES,
-  SCAN_STATUSES,
-  SCAN_MS,
-  STATUS_MS,
+  SCAN_LINES,
+  SCAN_HEAVY_LINES,
+  VAULT_VERDICTS,
+  holdBar,
+  SCAN_LINE_MS,
+  SCAN_HEAVY_MS,
+  VERDICT_LEAD_MS,
+  VERDICT_BAR_MS,
+  TERMINAL_END_MS,
+  BEAM_MS,
   scanResult,
   type VaultOutcome,
 } from "@/lib/diamonds/vault";
 
-type Phase = "idle" | "scanning" | "result";
+// idle → terminal (scan lines stream) → beam (green sweep over the diamond) → result (reveal)
+type Phase = "idle" | "terminal" | "beam" | "result";
 type Reveal = { id: number; handle: string; tier: DiamondTier; ago: string; verified: boolean };
+
+// One streamed console row: a scan line, or one of the two closing verdict lines.
+type ScanRow =
+  | { kind: "scan"; text: string }
+  | { kind: "verdict-head"; outcome: VaultOutcome }
+  | { kind: "verdict-bar"; outcome: VaultOutcome };
 
 const GREEN = "74,222,128";
 const MUTED = "100,116,139";
@@ -68,6 +82,18 @@ function rgbFor(phase: Phase, result: VaultOutcome | null): string {
     return result === "nothing" ? MUTED : TIERS[result].rgb;
   }
   return GREEN;
+}
+
+// Verdict / outcome accent (tier colour, or muted grey for "no anomaly").
+function outcomeRgb(o: VaultOutcome): string {
+  return o === "nothing" ? MUTED : TIERS[o].rgb;
+}
+
+// Per-row reveal delay (ms) for the streamed scan log.
+function rowDelay(row: ScanRow, i: number): number {
+  if (row.kind === "verdict-head") return VERDICT_LEAD_MS;
+  if (row.kind === "verdict-bar") return VERDICT_BAR_MS;
+  return SCAN_HEAVY_LINES.has(i) ? SCAN_HEAVY_MS : SCAN_LINE_MS;
 }
 
 function rarityPct(o: VaultOutcome): string {
@@ -153,7 +179,7 @@ export function DiamondVault({
 }) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [result, setResult] = useState<VaultOutcome | null>(null);
-  const [statusIdx, setStatusIdx] = useState(0);
+  const [shown, setShown] = useState(0); // streamed scan-log rows visible so far
   const [reveals, setReveals] = useState<Reveal[]>(SEED_REVEALS);
   const [floorRange, setFloorRange] = useState<FloorRange>("24H");
   const resultRef = useRef<VaultOutcome | null>(null);
@@ -161,14 +187,45 @@ export function DiamondVault({
   onResultRef.current = onResult;
   const revealId = useRef(100);
 
+  // Reduced-motion: the beam is a pure CSS sweep that no-ops here, so collapse
+  // its 2.6s beat to a short one (otherwise it reads as a frozen hang).
+  const [reducedMotion, setReducedMotion] = useState(false);
+  useEffect(() => {
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    setReducedMotion(mq.matches);
+    const onChange = () => setReducedMotion(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  const scanning = phase === "terminal" || phase === "beam";
   const canActivate = phase === "idle" && balance >= cost;
 
+  // The full streamed log for this scan: the scan lines, then the two verdict rows.
+  const rows = useMemo<ScanRow[]>(() => {
+    if (!result) return [];
+    return [
+      ...SCAN_LINES.map((text) => ({ kind: "scan", text }) as ScanRow),
+      { kind: "verdict-head", outcome: result },
+      { kind: "verdict-bar", outcome: result },
+    ];
+  }, [result]);
+
+  // Phase 1 — stream the log one row at a time, then hold and hand off to the beam.
+  // Self-rescheduling on `shown` so each row can have its own delay.
   useEffect(() => {
-    if (phase !== "scanning") return;
-    const iv = setInterval(
-      () => setStatusIdx((i) => Math.min(i + 1, SCAN_STATUSES.length - 1)),
-      STATUS_MS
-    );
+    if (phase !== "terminal") return;
+    if (shown >= rows.length) {
+      const to = setTimeout(() => setPhase("beam"), TERMINAL_END_MS);
+      return () => clearTimeout(to);
+    }
+    const to = setTimeout(() => setShown((n) => n + 1), rowDelay(rows[shown], shown));
+    return () => clearTimeout(to);
+  }, [phase, shown, rows]);
+
+  // Phase 2 — the green beam sweeps the diamond, then the result is revealed.
+  useEffect(() => {
+    if (phase !== "beam") return;
     const to = setTimeout(() => {
       setPhase("result");
       const o = resultRef.current;
@@ -183,31 +240,30 @@ export function DiamondVault({
           );
         }
       }
-    }, SCAN_MS);
-    return () => {
-      clearInterval(iv);
-      clearTimeout(to);
-    };
-  }, [phase]);
+    }, reducedMotion ? 700 : BEAM_MS);
+    return () => clearTimeout(to);
+  }, [phase, reducedMotion]);
 
   const activate = () => {
     if (!canActivate) return;
     const outcome = scanResult();
     resultRef.current = outcome;
     setResult(outcome);
-    setStatusIdx(0);
+    setShown(0);
     onActivate();
-    setPhase("scanning");
+    setPhase("terminal");
   };
 
   const reset = () => {
     setPhase("idle");
     setResult(null);
-    setStatusIdx(0);
+    setShown(0);
   };
 
   const activeRgb = rgbFor(phase, result);
   const isWin = phase === "result" && result !== null && result !== "nothing";
+  // Footer progress: fills as the log streams, completes during the beam sweep.
+  const scanProgress = phase === "beam" ? 1 : rows.length ? shown / rows.length : 0;
 
   // ── LEFT bubble: Rarity Table ──
   const rarityBubble = (
@@ -342,7 +398,7 @@ export function DiamondVault({
             Scan Chamber
           </span>
           <span>
-            {phase === "idle" ? "STATUS: READY" : phase === "scanning" ? "STATUS: SCANNING" : "STATUS: COMPLETE"}
+            {phase === "idle" ? "STATUS: READY" : scanning ? "STATUS: SCANNING" : "STATUS: COMPLETE"}
           </span>
         </div>
 
@@ -368,7 +424,10 @@ export function DiamondVault({
               ))}
             </div>
 
-            <div className="relative grid place-items-center transition-transform lg:scale-[1.55]">
+            <div
+              className="relative grid place-items-center transition-[transform,opacity] duration-500 lg:scale-[1.55]"
+              style={{ opacity: phase === "terminal" ? 0.16 : 1 }}
+            >
               <div
                 aria-hidden
                 className="absolute h-36 w-36 rounded-full blur-2xl"
@@ -388,14 +447,37 @@ export function DiamondVault({
             </div>
           </div>
 
-          {/* scan beam (scanning only) */}
-          {phase === "scanning" && (
+          {/* green scan beam — sweeps the diamond after the log finishes
+              (skipped under reduced motion, where it can't animate) */}
+          {phase === "beam" && !reducedMotion && (
             <div aria-hidden className="animate-vault-beam pointer-events-none absolute inset-x-0 top-0">
               <div
                 className="h-[2px] w-full"
                 style={{ background: `linear-gradient(90deg, transparent, rgb(${GREEN}), transparent)`, boxShadow: `0 0 16px 3px rgba(${GREEN},0.7)` }}
               />
               <div className="h-10 w-full" style={{ background: `linear-gradient(rgba(${GREEN},0.18), transparent)` }} />
+            </div>
+          )}
+
+          {/* streaming terminal scan log (newest line pinned to the bottom).
+              aria-hidden: it's fast decorative noise for AT; the outcome is
+              announced via the live region below the stage. */}
+          {phase === "terminal" && (
+            <div aria-hidden className="absolute inset-0 z-10 flex flex-col px-5 py-4 lg:px-9 lg:py-6">
+              <div className="mb-2 flex items-center justify-between font-mono text-[9px] uppercase tracking-[0.2em] text-green-300/55">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-green-400 motion-reduce:animate-none" />
+                  Quantum Scan Log
+                </span>
+                <span className="tabular-nums">
+                  {Math.min(shown, SCAN_LINES.length)}/{SCAN_LINES.length}
+                </span>
+              </div>
+              <div className="flex flex-1 flex-col justify-end gap-[3px] overflow-hidden font-mono text-[11px] leading-[1.55] lg:text-[12.5px]">
+                {rows.slice(0, shown).map((row, i) => (
+                  <ScanLogRow key={i} row={row} done={i < shown - 1} />
+                ))}
+              </div>
             </div>
           )}
 
@@ -427,24 +509,34 @@ export function DiamondVault({
           )}
         </div>
 
+        {/* screen-reader announcements — the visual scan log is aria-hidden, so a
+            live region conveys the start of the scan + the final outcome to AT. */}
+        <div role="status" aria-live="polite" className="sr-only">
+          {phase === "terminal"
+            ? "Scanning. Analyzing on-chain behavior."
+            : phase === "result" && result
+              ? result === "nothing"
+                ? "Scan complete. No anomaly detected."
+                : `Scan complete. ${TIERS[result].label} secured.`
+              : ""}
+        </div>
+
         {/* footer: status + progress + controls */}
         <div className="relative border-t border-green-400/15 px-4 py-3.5">
           <div className="font-mono">
-            {phase === "scanning" ? (
+            {scanning ? (
               <div className="flex flex-col gap-2">
                 <div className="flex items-center justify-between text-[11px] tracking-wide text-green-300">
-                  <span>{SCAN_STATUSES[statusIdx]}</span>
-                  <span className="text-green-300/60">{statusIdx + 1}/{SCAN_STATUSES.length}</span>
+                  <span>{phase === "beam" ? "» CALIBRATING RESONANCE BEAM" : "» RUNNING DEEP SCAN"}</span>
+                  <span className="tabular-nums text-green-300/60">{Math.round(scanProgress * 100)}%</span>
                 </div>
                 <div className="h-1 w-full overflow-hidden rounded-full bg-green-400/10">
                   <div
-                    className="h-full rounded-full"
+                    className="h-full rounded-full transition-[width] duration-300 ease-linear"
                     style={{
-                      width: "100%",
+                      width: `${scanProgress * 100}%`,
                       background: `rgb(${GREEN})`,
                       boxShadow: `0 0 8px rgba(${GREEN},0.7)`,
-                      transformOrigin: "left",
-                      animation: `sigma-vault-progress ${SCAN_MS}ms linear forwards`,
                     }}
                   />
                 </div>
@@ -486,11 +578,11 @@ export function DiamondVault({
               <button
                 type="button"
                 onClick={activate}
-                disabled={phase === "scanning" || balance < cost}
+                disabled={scanning || balance < cost}
                 className={`inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-green-400/40 bg-green-400/15 px-6 text-[14px] font-extrabold uppercase tracking-wide text-green-200 enabled:hover:bg-green-400/25 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-300 ${BTN_HOVER}`}
               >
                 <Gem size={15} />
-                {phase === "scanning" ? "Scanning…" : balance < cost ? "Insufficient Green Diamonds" : `Activate scanner · ${cost}`}
+                {scanning ? "Scanning…" : balance < cost ? "Insufficient Green Diamonds" : `Activate scanner · ${cost}`}
               </button>
             )}
           </div>
@@ -527,6 +619,45 @@ function PanelTitle({ children }: { children: ReactNode }) {
       <span className="h-1.5 w-1.5 rounded-full bg-green-400" />
       {children}
       <span className="ml-1 h-px flex-1 bg-green-400/15" />
+    </div>
+  );
+}
+
+// One line in the streaming scan log. Plain scan lines get a prompt + a trailing
+// cursor (active) or "ok" (done); the two verdict rows render the tier-coloured
+// headline (✓/✕) and the "willingness to hold" block-meter.
+function ScanLogRow({ row, done }: { row: ScanRow; done: boolean }) {
+  if (row.kind === "scan") {
+    return (
+      <div className="text-green-300/90">
+        <span className="mr-1.5 text-green-400/45">›</span>
+        {row.text}
+        {done ? (
+          <span className="ml-2 text-[9px] uppercase tracking-wider text-green-400/35">ok</span>
+        ) : (
+          <span className="ml-1.5 inline-block w-1.5 animate-pulse text-green-200 motion-reduce:animate-none">▋</span>
+        )}
+      </div>
+    );
+  }
+
+  const v = VAULT_VERDICTS[row.outcome];
+  const rgb = outcomeRgb(row.outcome);
+  if (row.kind === "verdict-head") {
+    return (
+      <div
+        className="mt-2 font-bold leading-snug"
+        style={{ color: `rgb(${rgb})`, textShadow: `0 0 14px rgba(${rgb},0.5)` }}
+      >
+        {v.headline} {v.pass ? "✓" : "✕"}
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-bold" style={{ color: `rgb(${rgb})` }}>
+      <span className="text-green-300/70">WILLINGNESS TO HOLD:</span>
+      <span className="tabular-nums">{v.pct}%</span>
+      <span className="tracking-[-0.5px]">{holdBar(v.pct)}</span>
     </div>
   );
 }

@@ -870,7 +870,10 @@ html, body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .animate-vault-beam, .animate-vault-flash, .animate-vault-reveal { animation: none; }
+  .animate-vault-beam, .animate-vault-reveal { animation: none; }
+  /* the flash's resting state is invisible — keep it that way (animation:none
+     alone would revert it to opacity 1, leaving a permanent tint). */
+  .animate-vault-flash { animation: none; opacity: 0; }
 }
 
 /* Diamond Point Holders leaderboard — seamless marquee (doubled track → -50%). */
