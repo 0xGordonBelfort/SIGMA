@@ -87,7 +87,7 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
           <button
             type="button"
             onClick={() => setListOpen(true)}
-            className="inline-flex h-11 items-center gap-1.5 rounded-2xl bg-green-400/15 px-4 text-sm font-bold text-green-200 ring-1 ring-inset ring-green-400/30 transition-all duration-150 ease-out will-change-transform hover:-translate-y-px hover:bg-green-400/25 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-300"
+            className="inline-flex h-11 items-center gap-1.5 rounded-2xl bg-ink-800 px-4 text-sm font-bold text-white ring-1 ring-inset ring-white/5 transition-all duration-150 ease-out will-change-transform hover:-translate-y-px hover:bg-ink-700 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
           >
             <Plus size={16} />
             List
