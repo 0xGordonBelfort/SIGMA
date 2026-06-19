@@ -6,6 +6,7 @@
 // profile picture + @handle + diamond count, ranked 1–10. Demo data only (front-end).
 import { Gem, Trophy } from "lucide-react";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
+import { DiamondProfileCard } from "./DiamondProfileCard";
 import { formatCount } from "@/lib/streams/format";
 
 type Holder = { handle: string; diamonds: number; verified: boolean };
@@ -49,9 +50,13 @@ export function DiamondLeaderboard() {
           {loop.map((h, i) => {
             const rank = (i % HOLDERS.length) + 1;
             return (
-              <div
+              <DiamondProfileCard
                 key={i}
-                className="relative flex h-14 w-[240px] shrink-0 items-center gap-2 rounded-xl border border-white/10 bg-ink-800 pl-1.5 pr-2.5 transition-colors duration-150 hover:border-white/30"
+                handle={h.handle}
+                verified={h.verified}
+                diamonds={h.diamonds}
+                placement="bottom"
+                className="relative flex h-14 w-[240px] shrink-0 cursor-pointer items-center gap-2 rounded-xl border border-white/10 bg-ink-800 pl-1.5 pr-2.5 transition-all duration-150 ease-out will-change-transform hover:-translate-y-0.5 hover:border-white/30 active:scale-[0.98]"
               >
                 <span className="w-3.5 shrink-0 text-center text-[12px] font-bold tabular-nums text-ink-500">
                   {rank}
@@ -73,7 +78,7 @@ export function DiamondLeaderboard() {
                   <Gem size={15} />
                   {formatCount(h.diamonds)}
                 </span>
-              </div>
+              </DiamondProfileCard>
             );
           })}
         </div>
