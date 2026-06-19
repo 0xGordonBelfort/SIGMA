@@ -19,6 +19,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Coins, Gem, MoreVertical, PenSquare, Repeat2, ScanLine, Send } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
+import { formatCount } from "@/lib/streams/format";
 import { TIERS, type DiamondTier } from "@/lib/diamonds/tiers";
 import {
   VAULT_PRIZES,
@@ -211,36 +212,41 @@ export function DiamondVault({
         <span>Specimen</span>
         <span>Current Odds</span>
       </div>
+      {/* tier cards — 50% shorter (h-16) */}
       <div className="mt-2 flex flex-col gap-[18px]">
         {VAULT_PRIZES.map((p) => {
           const supply = p.key !== "nothing" ? SUPPLY[p.key as DiamondTier] : null;
           return (
             <div
               key={p.key}
-              className={`flex h-[128px] flex-col justify-between rounded-xl border border-white/5 bg-white/[0.02] px-3.5 py-3 hover:border-white/10 hover:bg-white/[0.04] ${ROW_HOVER}`}
+              className={`flex h-16 flex-col justify-center gap-1.5 rounded-xl border border-white/5 bg-white/[0.02] px-3.5 hover:border-white/10 hover:bg-white/[0.04] ${ROW_HOVER}`}
             >
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="inline-flex items-center gap-2 text-[13px] font-extrabold text-white">
-                    <Gem size={14} style={{ color: `rgb(${p.rgb})` }} />
-                    {p.label.replace(" Diamond", "")}
-                  </span>
-                  <span className="font-mono text-[13px] font-bold tabular-nums" style={{ color: `rgb(${p.rgb})` }}>
-                    {(p.prob * 100).toFixed(0)}%
-                  </span>
-                </div>
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/5">
+              <div className="flex items-center justify-between">
+                <span className="inline-flex items-center gap-2 text-[13px] font-extrabold text-white">
+                  <Gem size={14} style={{ color: `rgb(${p.rgb})` }} />
+                  {p.label.replace(" Diamond", "")}
+                </span>
+                <span className="font-mono text-[13px] font-bold tabular-nums" style={{ color: `rgb(${p.rgb})` }}>
+                  {(p.prob * 100).toFixed(0)}%
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-white/5">
                   <div className="h-full rounded-full" style={{ width: `${Math.max((p.prob / 0.5) * 100, 7)}%`, background: `rgb(${p.rgb})` }} />
                 </div>
-              </div>
-              <div className="font-mono text-[10px] uppercase tracking-wide text-ink-500">
-                {supply !== null ? `${supply.toLocaleString()} total supply` : "—"}
+                <span className="shrink-0 font-mono text-[9px] uppercase tracking-wide text-ink-500">
+                  {supply !== null ? formatCount(supply) : "—"}
+                </span>
               </div>
             </div>
           );
         })}
       </div>
-      <div className="mt-auto inline-flex items-center gap-1.5 self-start rounded-lg bg-green-400/10 px-3 py-2 text-[11px] font-semibold text-green-300">
+
+      {/* floor-price trend chart — fills the bottom half */}
+      <FloorChart />
+
+      <div className="mt-3 inline-flex items-center gap-1.5 self-start rounded-lg bg-green-400/10 px-3 py-2 text-[11px] font-semibold text-green-300">
         <Coins size={13} />
         {cost} Green per scan
       </div>
@@ -497,6 +503,65 @@ function PanelTitle({ children }: { children: ReactNode }) {
       <span className="h-1.5 w-1.5 rounded-full bg-green-400" />
       {children}
       <span className="ml-1 h-px flex-1 bg-green-400/15" />
+    </div>
+  );
+}
+
+// Speculative floor-price trend (demo data) — fills the bottom half of the Rarity
+// Table bubble: a green area-line chart with the current floor + period change.
+const FLOOR_SERIES = [
+  1.05, 1.11, 1.07, 1.19, 1.28, 1.22, 1.34, 1.4, 1.33, 1.45, 1.52, 1.47, 1.58,
+  1.69, 1.62, 1.74, 1.68, 1.8, 1.88, 1.83, 1.95, 2.04, 1.99, 2.12,
+];
+
+function FloorChart() {
+  const W = 220;
+  const H = 80;
+  const min = Math.min(...FLOOR_SERIES);
+  const max = Math.max(...FLOOR_SERIES);
+  const pts = FLOOR_SERIES.map((v, i) => {
+    const x = (i / (FLOOR_SERIES.length - 1)) * W;
+    const y = H - 6 - ((v - min) / (max - min || 1)) * (H - 12);
+    return `${x.toFixed(1)} ${y.toFixed(1)}`;
+  });
+  const line = pts.map((p, i) => `${i === 0 ? "M" : "L"}${p}`).join(" ");
+  const area = `${line} L${W} ${H} L0 ${H} Z`;
+  const last = FLOOR_SERIES[FLOOR_SERIES.length - 1];
+  const change = ((last - FLOOR_SERIES[0]) / FLOOR_SERIES[0]) * 100;
+
+  return (
+    <div className="mt-[18px] flex flex-1 flex-col rounded-xl border border-white/5 bg-white/[0.02] p-3.5">
+      <div className="flex items-center justify-between">
+        <span className="font-mono text-[9px] uppercase tracking-[0.18em] text-ink-500">
+          Floor Price · Speculative
+        </span>
+        <span className="inline-flex items-center gap-0.5 text-[11px] font-bold tabular-nums text-green-300">
+          <span className="text-[7px] leading-none">▲</span>
+          {change.toFixed(0)}%
+        </span>
+      </div>
+      <div className="mt-1 flex items-baseline gap-1">
+        <span className="text-[18px] font-extrabold tabular-nums text-white">{last.toFixed(2)}</span>
+        <span className="text-[11px] font-bold text-ink-400">SOL</span>
+      </div>
+      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" className="mt-2 h-full min-h-[70px] w-full">
+        <defs>
+          <linearGradient id="floor-fill" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="rgba(74,222,128,0.28)" />
+            <stop offset="100%" stopColor="rgba(74,222,128,0)" />
+          </linearGradient>
+        </defs>
+        <path d={area} fill="url(#floor-fill)" />
+        <path
+          d={line}
+          fill="none"
+          stroke="rgb(74,222,128)"
+          strokeWidth={2}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          vectorEffect="non-scaling-stroke"
+        />
+      </svg>
     </div>
   );
 }

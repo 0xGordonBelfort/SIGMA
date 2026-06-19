@@ -5,21 +5,29 @@
 // flex track translates -50% on a slow linear loop (hover pauses). Each pill shows a
 // profile picture + @handle + diamond count, ranked 1–10. Demo data only (front-end).
 import { Gem, Trophy } from "lucide-react";
+import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { formatCount } from "@/lib/streams/format";
 
-type Holder = { handle: string; diamonds: number };
+type Holder = { handle: string; diamonds: number; verified: boolean };
+
+// Gold founder check + Delta affiliate badge, shown together (matches the rest of
+// the marketplace).
+const VERIFIED_BADGES: UserBadge[] = [
+  { kind: "FOUNDER", orgSlug: "_verified", orgName: "Verified", badgeUrl: null, goldCheck: true },
+  { kind: "ORG", orgSlug: "delta", orgName: "Delta", badgeUrl: null },
+];
 
 const HOLDERS: Holder[] = [
-  { handle: "titan", diamonds: 48920 },
-  { handle: "nova", diamonds: 41330 },
-  { handle: "apex", diamonds: 37650 },
-  { handle: "zenith", diamonds: 33120 },
-  { handle: "lumen", diamonds: 29870 },
-  { handle: "vela", diamonds: 26540 },
-  { handle: "orbital", diamonds: 22910 },
-  { handle: "forge", diamonds: 19480 },
-  { handle: "echo", diamonds: 16350 },
-  { handle: "kairo", diamonds: 13720 },
+  { handle: "titan", diamonds: 48920, verified: true },
+  { handle: "nova", diamonds: 41330, verified: true },
+  { handle: "apex", diamonds: 37650, verified: true },
+  { handle: "zenith", diamonds: 33120, verified: true },
+  { handle: "lumen", diamonds: 29870, verified: true },
+  { handle: "vela", diamonds: 26540, verified: true },
+  { handle: "orbital", diamonds: 22910, verified: false },
+  { handle: "forge", diamonds: 19480, verified: false },
+  { handle: "echo", diamonds: 16350, verified: false },
+  { handle: "kairo", diamonds: 13720, verified: false },
 ];
 
 export function DiamondLeaderboard() {
@@ -43,9 +51,9 @@ export function DiamondLeaderboard() {
             return (
               <div
                 key={i}
-                className="relative flex h-14 w-[240px] shrink-0 items-center gap-2.5 rounded-xl border border-white/10 bg-ink-800 px-2.5 transition-colors duration-150 hover:border-white/30"
+                className="relative flex h-14 w-[240px] shrink-0 items-center gap-2 rounded-xl border border-white/10 bg-ink-800 pl-1.5 pr-2.5 transition-colors duration-150 hover:border-white/30"
               >
-                <span className="w-5 shrink-0 text-center text-[14px] font-bold tabular-nums text-ink-500">
+                <span className="w-3.5 shrink-0 text-center text-[12px] font-bold tabular-nums text-ink-500">
                   {rank}
                 </span>
                 <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-ink-950 ring-1 ring-inset ring-white/10">
@@ -57,16 +65,12 @@ export function DiamondLeaderboard() {
                     className="h-full w-full object-cover"
                   />
                 </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[13px] font-extrabold leading-tight text-white">
-                    @{h.handle}
-                  </span>
-                  <span className="block truncate text-[11px] leading-tight text-ink-400">
-                    Diamond holder
-                  </span>
+                <span className="flex min-w-0 flex-1 items-center text-[13px] font-extrabold text-white">
+                  <span className="truncate">@{h.handle}</span>
+                  {h.verified && <BadgeRow badges={VERIFIED_BADGES} size={12} max={2} />}
                 </span>
-                <span className="inline-flex shrink-0 items-center gap-1 text-[13px] font-extrabold tabular-nums leading-tight text-green-300">
-                  <Gem size={13} />
+                <span className="inline-flex shrink-0 items-center gap-1 text-[15px] font-black tabular-nums leading-none text-green-300">
+                  <Gem size={15} />
                   {formatCount(h.diamonds)}
                 </span>
               </div>
