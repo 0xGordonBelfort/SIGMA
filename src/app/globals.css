@@ -902,7 +902,7 @@ html, body {
   from { opacity: 1; }
   to   { opacity: 0; }
 }
-.animate-sigma-fade-out { animation: sigma-fade-out 0.65s ease forwards; }
+.animate-sigma-fade-out { animation: sigma-fade-out 1.05s ease forwards; }
 
 @media (prefers-reduced-motion: reduce) {
   .animate-sigma-caret { animation: none; }
