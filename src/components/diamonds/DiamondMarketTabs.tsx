@@ -46,7 +46,7 @@ export function DiamondMarketTabs({
                     "transition-all duration-150 ease-out will-change-transform hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.97]",
                     active
                       ? "bg-ink-700 text-white shadow-[0_1px_0_rgba(255,255,255,0.04)]"
-                      : "text-ink-400 hover:text-white"
+                      : "text-ink-400 hover:bg-ink-800/40 hover:text-white"
                   )
             )}
           >

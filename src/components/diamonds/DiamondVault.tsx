@@ -19,6 +19,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Coins, Gem, MoreVertical, PenSquare, Quote, Repeat2, ScanLine, Send, type LucideIcon } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
+import { DiamondProfileCard } from "./DiamondProfileCard";
 import { formatCount } from "@/lib/streams/format";
 import { TIERS, type DiamondTier } from "@/lib/diamonds/tiers";
 import {
@@ -265,9 +266,12 @@ export function DiamondVault({
           const t = TIERS[r.tier];
           const avatarSrc = `https://picsum.photos/seed/${r.handle}-pfp/120/120`;
           return (
-            <div
+            <DiamondProfileCard
               key={r.id}
-              className={`grid grid-cols-[auto_minmax(0,1fr)_auto_2.25rem_auto] items-center gap-2 rounded-lg border border-white/5 bg-white/[0.02] px-2.5 py-1.5 hover:border-white/10 hover:bg-white/[0.05] ${ROW_HOVER}`}
+              handle={r.handle}
+              verified={r.verified}
+              placement="left"
+              className={`grid cursor-pointer grid-cols-[auto_minmax(0,1fr)_auto_2.25rem_auto] items-center gap-2 rounded-lg border border-white/5 bg-white/[0.02] px-2.5 py-1.5 hover:border-white/10 hover:bg-white/[0.05] ${ROW_HOVER}`}
             >
               <Avatar src={avatarSrc} alt={r.handle} size={32} className="shrink-0 ring-1 ring-ink-700" />
               <span className="flex min-w-0 items-center text-[12px] font-semibold text-ink-100">
@@ -278,7 +282,7 @@ export function DiamondVault({
               <Gem size={15} style={{ color: `rgb(${t.rgb})` }} />
               <span className="text-right font-mono text-[10px] tabular-nums text-ink-500">{r.ago}</span>
               <RevealMenu />
-            </div>
+            </DiamondProfileCard>
           );
         })}
       </div>
