@@ -90,16 +90,17 @@ export function holdBar(pct: number, cells = 20): string {
 // ── Scan-sequence timing (ms) ───────────────────────────────────────────────
 // The terminal types each line character-by-character (single cursor), then the
 // verdict shows, the log fades out, the beam sweeps, and the result reveals.
+// Tuned slow + deliberate (~31s total) for a premium feel.
 /** Per-character typing speed. */
-export const SCAN_CHAR_MS = 15;
+export const SCAN_CHAR_MS = 24;
 /** Pause after a line finishes (cursor drops to the next line). */
-export const SCAN_LINE_GAP_MS = 105;
+export const SCAN_LINE_GAP_MS = 175;
 /** Longer pause after a "heavy" deep-query line. */
-export const SCAN_HEAVY_GAP_MS = 480;
+export const SCAN_HEAVY_GAP_MS = 770;
 /** How long the willingness verdict holds (shown on its own) before it fades. */
-export const VERDICT_HOLD_MS = 2600;
+export const VERDICT_HOLD_MS = 4200;
 /** Each cross-fade: the terminal log out, then the verdict out. Keep in sync with
- *  the 0.65s in the .animate-sigma-fade-out CSS rule. */
-export const FADE_MS = 650;
+ *  the 1.05s in the .animate-sigma-fade-out CSS rule. */
+export const FADE_MS = 1050;
 /** Green beam sweep duration before the reveal. */
-export const BEAM_MS = 2800;
+export const BEAM_MS = 4500;
