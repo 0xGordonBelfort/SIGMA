@@ -36,16 +36,67 @@ export function scanResult(): VaultOutcome {
   return "nothing";
 }
 
-/** Cyberpunk status lines shown while the scanner sweeps, in order. */
-export const SCAN_STATUSES: string[] = [
-  "INITIALIZING SCAN…",
-  "ANALYZING MOLECULAR STRUCTURE…",
-  "MEASURING REFRACTION INDEX…",
-  "DETERMINING RARITY…",
-  "COMPILING RESULT…",
+/** Terminal-style scan lines streamed one-by-one before the verdict, in order. */
+export const SCAN_LINES: string[] = [
+  "INITIALIZING QUANTUM SCANNER...",
+  "CROSS-REFERENCING WITH MAX AI...",
+  "SCANNING FOR DIAMOND POINTS...",
+  "ANALYZING ACCOUNT BEHAVIOR...",
+  "CHECKING ENGAGEMENT HISTORY...",
+  "SCANNING FOR MAX ENGAGEMENT BEHAVIOR...",
+  "ANALYZING FOLLOWER COUNT...",
+  "ANALYZING FOLLOWING...",
+  "SCANNING FOR JEET ACTIVITY...",
+  "EVALUATING LONG-TERM HOLDING CAPACITY...",
+  "SEARCHING FOR BAG FUMBLES...",
+  "ANALYZING PORTFOLIO...",
+  "CALCULATING AVERAGE HOLD TIME...",
+  "QUERYING SOLANA BLOCKCHAIN...",
+  "CROSS-REFERENCING BUBBLE MAPS...",
+  "CHECKING CREATOR DASHBOARD...",
+  "SCANNING FOR DEX TRADES...",
+  "SCANNING DIAMOND LEADERBOARD...",
+  "ANALYZING SOCIAL METRICS...",
+  "SCANNING YOUR PROFILE PAGE...",
+  "RUNNING FINAL INTEGRITY CHECK...",
 ];
 
-/** Total sweep time before the reveal (ms). */
-export const SCAN_MS = 4200;
-/** Cadence of the status-line advance (ms). */
-export const STATUS_MS = 850;
+/** Indices of "heavy" lines that pause longer (deep-query drama). */
+export const SCAN_HEAVY_LINES: ReadonlySet<number> = new Set([13, 14, 20]);
+
+export interface VaultVerdict {
+  /** Final verdict headline (the ✓/✕ is appended by the UI). */
+  headline: string;
+  /** "Willingness to hold" score, 0..100. */
+  pct: number;
+  /** Pass (✓) vs fail (✕). */
+  pass: boolean;
+}
+
+/** The closing verdict for each outcome, shown after the scan lines. */
+export const VAULT_VERDICTS: Record<VaultOutcome, VaultVerdict> = {
+  gold: { headline: "GREAT ON-CHAIN BEHAVIOR DETECTED — GOLD DIAMOND SECURED", pct: 94, pass: true },
+  blue: { headline: "GOOD ON-CHAIN BEHAVIOR DETECTED — BLUE DIAMOND SECURED", pct: 81, pass: true },
+  green: { headline: "PASSING ENGAGEMENT METRICS — GREEN DIAMOND SECURED", pct: 67, pass: true },
+  nothing: { headline: "INSUFFICIENT ENGAGEMENT METRICS — NO ANOMALY DETECTED", pct: 34, pass: false },
+};
+
+/** A block-meter string (█ filled, ▒ empty) for a 0..100 percentage. */
+export function holdBar(pct: number, cells = 20): string {
+  const filled = Math.max(0, Math.min(cells, Math.round((pct / 100) * cells)));
+  return "█".repeat(filled) + "▒".repeat(cells - filled);
+}
+
+// ── Scan-sequence timing (ms) ───────────────────────────────────────────────
+/** Base cadence between streamed scan lines. */
+export const SCAN_LINE_MS = 165;
+/** Pause for a "heavy" deep-query line. */
+export const SCAN_HEAVY_MS = 470;
+/** Dramatic beat before the verdict headline drops. */
+export const VERDICT_LEAD_MS = 680;
+/** Gap between the verdict headline and its hold-meter. */
+export const VERDICT_BAR_MS = 320;
+/** Hold after the last line before the beam sweep begins. */
+export const TERMINAL_END_MS = 760;
+/** Green beam sweep duration before the reveal. */
+export const BEAM_MS = 2600;
