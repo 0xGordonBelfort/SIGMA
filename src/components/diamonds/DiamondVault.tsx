@@ -16,7 +16,7 @@
 // placeholder is the green Gem glyph (per-tier animated NFT videos drop in later).
 // Honors prefers-reduced-motion (beam/flash/reveal animations no-op; flow still runs).
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { Coins, Gem, MoreVertical, PenSquare, Quote, Repeat2, ScanLine, Send, type LucideIcon } from "lucide-react";
+import { Coins, Gem, MoreVertical, PenSquare, Quote, Repeat2, ScanLine, Send, Share2, type LucideIcon } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { DiamondProfileCard } from "./DiamondProfileCard";
@@ -256,6 +256,26 @@ export function DiamondVault({
     setResult(null);
   };
 
+  // Share the result. Front-end only: the native share sheet, falling back to the
+  // clipboard — no backend. Defensive: a sync throw is caught here, and the async
+  // rejection (user dismisses the sheet / clipboard denied) is swallowed via .catch
+  // so it never surfaces as an unhandled rejection.
+  const onShare = () => {
+    if (!result || typeof navigator === "undefined") return;
+    const text =
+      result === "nothing"
+        ? "I ran a Sigma Vault scan — no anomaly detected this time."
+        : `I just secured a ${TIERS[result].label} in the Sigma Vault.`;
+    try {
+      const p = navigator.share
+        ? navigator.share({ title: "Sigma Diamonds", text })
+        : navigator.clipboard?.writeText(text);
+      if (p && typeof p.catch === "function") p.catch(() => {});
+    } catch {
+      /* unsupported context — no-op */
+    }
+  };
+
   const activeRgb = rgbFor(phase, result);
   const isWin = phase === "result" && result !== null && result !== "nothing";
 
@@ -470,7 +490,7 @@ export function DiamondVault({
             />
           )}
 
-          {/* result banner — the final reveal + the Willingness to Hold bar, together */}
+          {/* result banner — the final reveal + the Likelihood to Hold bar, together */}
           {phase === "result" && result && (
             <div className="absolute inset-x-0 bottom-6 flex flex-col items-center gap-2.5 px-4 text-center">
               <div className="animate-vault-reveal flex flex-col items-center gap-1">
@@ -490,7 +510,7 @@ export function DiamondVault({
                 className="animate-sigma-fade-up flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 font-mono text-[11px] font-bold lg:text-xs"
                 style={{ color: `rgb(${activeRgb})` }}
               >
-                <span className="text-ink-400">WILLINGNESS TO HOLD</span>
+                <span className="text-ink-400">LIKELIHOOD TO HOLD</span>
                 <span className="tabular-nums">{VAULT_VERDICTS[result].pct}%</span>
                 <span className="tracking-[-0.5px]">{holdBar(VAULT_VERDICTS[result].pct)}</span>
               </div>
@@ -542,8 +562,8 @@ export function DiamondVault({
             )}
           </div>
 
-          {/* controls — normal-size pill button, centred (not full-width) */}
-          <div className="mt-3 flex justify-center gap-3">
+          {/* controls — normal-size pill buttons, centred (not full-width) */}
+          <div className="mt-3 flex flex-wrap justify-center gap-3">
             {phase === "result" ? (
               <>
                 <button
@@ -551,7 +571,7 @@ export function DiamondVault({
                   onClick={reset}
                   className={`inline-flex h-11 items-center justify-center rounded-xl bg-ink-800 px-5 text-[14px] font-bold text-ink-100 ring-1 ring-inset ring-white/10 hover:bg-ink-700 ${BTN_HOVER}`}
                 >
-                  Scan again
+                  Scan Again
                 </button>
                 {isWin && (
                   <button
@@ -563,6 +583,14 @@ export function DiamondVault({
                     List on Market
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={onShare}
+                  className={`inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-ink-800 px-5 text-[14px] font-bold text-ink-100 ring-1 ring-inset ring-white/10 hover:bg-ink-700 ${BTN_HOVER}`}
+                >
+                  <Share2 size={15} />
+                  Share
+                </button>
               </>
             ) : (
               <button

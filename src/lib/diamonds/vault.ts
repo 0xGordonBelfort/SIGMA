@@ -67,7 +67,7 @@ export const SCAN_HEAVY_LINES: ReadonlySet<number> = new Set([13, 14, 20]);
 export interface VaultVerdict {
   /** Final verdict headline (the ✓/✕ is appended by the UI). */
   headline: string;
-  /** "Willingness to hold" score, 0..100. */
+  /** "Likelihood to hold" score, 0..100. */
   pct: number;
   /** Pass (✓) vs fail (✕). */
   pass: boolean;
@@ -101,4 +101,4 @@ export const SCAN_HEAVY_GAP_MS = 770;
  *  in the .animate-sigma-fade-out CSS rule. */
 export const FADE_MS = 1050;
 /** Green beam sweep duration before the reveal. */
-export const BEAM_MS = 4500;
+export const BEAM_MS = 6000;
