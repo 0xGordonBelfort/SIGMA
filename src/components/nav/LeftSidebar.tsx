@@ -449,10 +449,10 @@ const CREATE_OPTIONS = [
 function CreateMenu() {
   const router = useRouter();
   const [open, setOpen] = useState(false);
-  // Liquidity mode flips the Create button's green drop-shadow glow → blue.
-  // (The green bg/hover classes are re-skinned by the .liquidity-theme CSS;
-  // these arbitrary-value shadows can't be reached by class overrides, so we
-  // swap them here.)
+  // Liquidity mode flips the Create button's hover drop-shadow glow green → blue.
+  // (No constant glow at rest — the glow only appears on hover. The green bg/hover
+  // classes are re-skinned by the .liquidity-theme CSS; these arbitrary-value
+  // shadows can't be reached by class overrides, so we swap them here.)
   const { liquidityMode } = useTerminalMode();
   return (
     <div className="relative px-2 py-1">
@@ -464,8 +464,8 @@ function CreateMenu() {
         className={cn(
           "w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-green-500 hover:bg-green-400 text-black font-extrabold text-[15px] tracking-tight transition-all duration-150 ease-out will-change-transform active:translate-y-0 active:scale-[0.97] hover:-translate-y-0.5",
           liquidityMode
-            ? "shadow-[0_10px_28px_-12px_rgba(56,189,248,0.7)] hover:shadow-[0_18px_40px_-12px_rgba(56,189,248,0.9)]"
-            : "shadow-[0_10px_28px_-12px_rgba(74,222,128,0.7)] hover:shadow-[0_18px_40px_-12px_rgba(74,222,128,0.9)]"
+            ? "hover:shadow-[0_18px_40px_-12px_rgba(56,189,248,0.9)]"
+            : "hover:shadow-[0_18px_40px_-12px_rgba(74,222,128,0.9)]"
         )}
       >
         <Plus size={18} strokeWidth={2.75} />

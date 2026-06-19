@@ -183,7 +183,7 @@ export function DiamondProfileCard({
               className={`mt-3 w-full rounded-lg px-3.5 py-1.5 text-[11px] font-bold transition-all duration-150 active:scale-[0.98] ${
                 following
                   ? "bg-white/10 text-white ring-1 ring-inset ring-white/20 hover:bg-white/[0.16]"
-                  : "bg-green-500 text-black shadow-[0_4px_14px_-4px_rgba(74,222,128,0.7)] hover:bg-green-400"
+                  : "bg-green-500 text-black hover:bg-green-400"
               }`}
             >
               {following ? "Following" : "Follow"}
