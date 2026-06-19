@@ -31,7 +31,6 @@ import {
   SCAN_CHAR_MS,
   SCAN_LINE_GAP_MS,
   SCAN_HEAVY_GAP_MS,
-  VERDICT_HOLD_MS,
   FADE_MS,
   BEAM_MS,
   scanResult,
@@ -39,9 +38,8 @@ import {
 } from "@/lib/diamonds/vault";
 
 // idle → typing (lines type out, top-down) → linesOut (terminal fades away)
-//      → verdict (willingness % + bar appear on their own) → verdictOut (it fades)
-//      → beam (green sweep over the diamond) → result (reveal)
-type Phase = "idle" | "typing" | "linesOut" | "verdict" | "verdictOut" | "beam" | "result";
+//      → beam (green sweep over the diamond) → result (reveal + willingness bar)
+type Phase = "idle" | "typing" | "linesOut" | "beam" | "result";
 type Reveal = { id: number; handle: string; tier: DiamondTier; ago: string; verified: boolean };
 
 const GREEN = "74,222,128";
@@ -78,11 +76,6 @@ function rgbFor(phase: Phase, result: VaultOutcome | null): string {
     return result === "nothing" ? MUTED : TIERS[result].rgb;
   }
   return GREEN;
-}
-
-// Verdict / outcome accent (tier colour, or muted grey for "no anomaly").
-function outcomeRgb(o: VaultOutcome): string {
-  return o === "nothing" ? MUTED : TIERS[o].rgb;
 }
 
 // Total time to type every scan line (chars + per-line gaps). Constant — depends
@@ -209,29 +202,20 @@ export function DiamondVault({
     return () => mq.removeEventListener("change", onChange);
   }, []);
 
-  const scanning =
-    phase === "typing" || phase === "linesOut" || phase === "verdict" || phase === "verdictOut" || phase === "beam";
+  const scanning = phase === "typing" || phase === "linesOut" || phase === "beam";
   const canActivate = phase === "idle" && balance >= cost;
   // Beam length + the total progress-bar duration are SNAPSHOT at activate() (refs),
   // not derived live from reducedMotion — so toggling the OS setting mid-scan can't
   // re-arm the beam timer or restart the "continuous" bar. Next scan picks up the
-  // new preference. (scanTotal = typing + two fades + verdict hold + beam.)
+  // new preference. (scanTotal = typing + the log fade + beam.)
   const beamMsRef = useRef(BEAM_MS);
   const [scanTotalMs, setScanTotalMs] = useState(0);
 
   // After the lines finish typing, the stages are a chain of single timers:
-  // linesOut (fade) → verdict (hold) → verdictOut (fade) → beam → result.
+  // linesOut (terminal fades) → beam → result (reveal + willingness bar).
   // (The typing phase is driven inside ScanConsole → onTypingDone → "linesOut".)
   useEffect(() => {
     if (phase === "linesOut") {
-      const to = setTimeout(() => setPhase("verdict"), FADE_MS);
-      return () => clearTimeout(to);
-    }
-    if (phase === "verdict") {
-      const to = setTimeout(() => setPhase("verdictOut"), VERDICT_HOLD_MS);
-      return () => clearTimeout(to);
-    }
-    if (phase === "verdictOut") {
       const to = setTimeout(() => setPhase("beam"), FADE_MS);
       return () => clearTimeout(to);
     }
@@ -260,7 +244,7 @@ export function DiamondVault({
     const outcome = scanResult();
     const bm = reducedMotion ? 700 : BEAM_MS;
     beamMsRef.current = bm;
-    setScanTotalMs(TYPE_TOTAL_MS + FADE_MS + VERDICT_HOLD_MS + FADE_MS + bm);
+    setScanTotalMs(TYPE_TOTAL_MS + FADE_MS + bm);
     resultRef.current = outcome;
     setResult(outcome);
     onActivate();
@@ -476,11 +460,6 @@ export function DiamondVault({
             <ScanConsole outcome={result} phase={phase} onTypingDone={() => setPhase("linesOut")} />
           )}
 
-          {/* willingness verdict — shown on its own after the log clears, then fades */}
-          {result && (phase === "verdict" || phase === "verdictOut") && (
-            <VerdictOverlay outcome={result} fading={phase === "verdictOut"} />
-          )}
-
           {/* reveal flash */}
           {phase === "result" && (
             <div
@@ -491,19 +470,29 @@ export function DiamondVault({
             />
           )}
 
-          {/* result banner */}
+          {/* result banner — the final reveal + the Willingness to Hold bar, together */}
           {phase === "result" && result && (
-            <div className="animate-vault-reveal absolute inset-x-0 bottom-7 flex flex-col items-center gap-1 px-4 text-center">
-              <div
-                className="text-2xl font-extrabold uppercase tracking-wide lg:text-4xl"
-                style={{ color: `rgb(${activeRgb})`, textShadow: isWin ? `0 0 22px rgba(${activeRgb},0.7)` : "none" }}
-              >
-                {result === "nothing" ? "No Anomaly" : TIERS[result].label}
+            <div className="absolute inset-x-0 bottom-6 flex flex-col items-center gap-2.5 px-4 text-center">
+              <div className="animate-vault-reveal flex flex-col items-center gap-1">
+                <div
+                  className="text-2xl font-extrabold uppercase tracking-wide lg:text-4xl"
+                  style={{ color: `rgb(${activeRgb})`, textShadow: isWin ? `0 0 22px rgba(${activeRgb},0.7)` : "none" }}
+                >
+                  {result === "nothing" ? "No Anomaly" : TIERS[result].label}
+                </div>
+                <div className="font-mono text-[10px] uppercase tracking-[0.18em] text-ink-400">
+                  {result === "nothing"
+                    ? "No rare signature detected"
+                    : `Rarity ${rarityPct(result)} · added to your collection`}
+                </div>
               </div>
-              <div className="font-mono text-[10px] uppercase tracking-[0.18em] text-ink-400">
-                {result === "nothing"
-                  ? "No rare signature detected"
-                  : `Rarity ${rarityPct(result)} · added to your collection`}
+              <div
+                className="animate-sigma-fade-up flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 font-mono text-[11px] font-bold lg:text-xs"
+                style={{ color: `rgb(${activeRgb})` }}
+              >
+                <span className="text-ink-400">WILLINGNESS TO HOLD</span>
+                <span className="tabular-nums">{VAULT_VERDICTS[result].pct}%</span>
+                <span className="tracking-[-0.5px]">{holdBar(VAULT_VERDICTS[result].pct)}</span>
               </div>
             </div>
           )}
@@ -527,11 +516,7 @@ export function DiamondVault({
             {scanning ? (
               <div className="flex flex-col gap-2">
                 <div className="text-[11px] tracking-wide text-green-300">
-                  {phase === "beam"
-                    ? "» CALIBRATING RESONANCE BEAM"
-                    : phase === "typing"
-                      ? "» RUNNING DEEP SCAN"
-                      : "» EVALUATING WILLINGNESS"}
+                  {phase === "beam" ? "» CALIBRATING RESONANCE BEAM" : "» RUNNING DEEP SCAN"}
                 </div>
                 {/* one smooth bar that fills continuously across the whole scan */}
                 <div className="h-1 w-full overflow-hidden rounded-full bg-green-400/10">
@@ -707,41 +692,6 @@ function ScanConsole({
               </div>
             );
           })}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// The willingness verdict, shown on its OWN (centred over the dimmed diamond) after
-// the scan log clears, then cross-faded out before the beam. aria-hidden — the
-// outcome reaches AT via the parent's live region.
-function VerdictOverlay({ outcome, fading }: { outcome: VaultOutcome; fading: boolean }) {
-  const v = VAULT_VERDICTS[outcome];
-  const rgb = outcomeRgb(outcome);
-  return (
-    <div
-      aria-hidden
-      className={`absolute inset-0 z-10 flex flex-col items-center justify-center gap-5 px-6 text-center ${
-        fading ? "animate-sigma-fade-out" : "animate-sigma-fade-up"
-      }`}
-    >
-      <div
-        className="max-w-md font-mono text-[12px] font-bold uppercase leading-relaxed tracking-wide lg:text-sm"
-        style={{ color: `rgb(${rgb})`, textShadow: `0 0 16px rgba(${rgb},0.5)` }}
-      >
-        {v.headline} {v.pass ? "✓" : "✕"}
-      </div>
-      <div className="flex flex-col items-center gap-2.5">
-        <div className="font-mono text-[10px] uppercase tracking-[0.3em] text-green-300/60">Willingness to Hold</div>
-        <div
-          className="text-5xl font-black tabular-nums lg:text-6xl"
-          style={{ color: `rgb(${rgb})`, textShadow: `0 0 28px rgba(${rgb},0.6)` }}
-        >
-          {v.pct}%
-        </div>
-        <div className="font-mono text-base tracking-[-1px] lg:text-xl" style={{ color: `rgb(${rgb})` }}>
-          {holdBar(v.pct)}
         </div>
       </div>
     </div>

@@ -97,10 +97,8 @@ export const SCAN_CHAR_MS = 24;
 export const SCAN_LINE_GAP_MS = 175;
 /** Longer pause after a "heavy" deep-query line. */
 export const SCAN_HEAVY_GAP_MS = 770;
-/** How long the willingness verdict holds (shown on its own) before it fades. */
-export const VERDICT_HOLD_MS = 4200;
-/** Each cross-fade: the terminal log out, then the verdict out. Keep in sync with
- *  the 1.05s in the .animate-sigma-fade-out CSS rule. */
+/** The terminal-log cross-fade out (before the beam). Keep in sync with the 1.05s
+ *  in the .animate-sigma-fade-out CSS rule. */
 export const FADE_MS = 1050;
 /** Green beam sweep duration before the reveal. */
 export const BEAM_MS = 4500;
