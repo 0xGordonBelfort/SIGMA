@@ -65,7 +65,20 @@ export function DiamondCube({
       >
         {FACE_TRANSFORMS.map((t, i) => (
           <div key={i} style={{ ...FACE_STYLE, transform: `${t} translateZ(${HALF}px)` }}>
-            <Gem size={SIZE} fill="currentColor" strokeWidth={1.5} />
+            {/* rounded-square frame (like the Sigma mark) with the diamond inside */}
+            <div
+              style={{
+                display: "grid",
+                placeItems: "center",
+                width: "100%",
+                height: "100%",
+                borderRadius: Math.round(SIZE * 0.26),
+                border: `2px solid ${color}`,
+                background: "rgba(4,6,8,0.55)",
+              }}
+            >
+              <Gem size={Math.round(SIZE * 0.56)} fill="currentColor" strokeWidth={1.75} />
+            </div>
           </div>
         ))}
       </div>
