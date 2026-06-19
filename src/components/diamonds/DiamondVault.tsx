@@ -288,7 +288,6 @@ export function DiamondVault({
               key={r.id}
               handle={r.handle}
               verified={r.verified}
-              placement="left"
               className={`grid cursor-pointer grid-cols-[auto_minmax(0,1fr)_auto_2.25rem_auto] items-center gap-2 rounded-lg border border-white/5 bg-white/[0.02] px-2.5 py-1.5 hover:border-white/10 hover:bg-white/[0.05] ${ROW_HOVER}`}
             >
               <Avatar src={avatarSrc} alt={r.handle} size={32} className="shrink-0 ring-1 ring-ink-700" />
@@ -337,7 +336,7 @@ export function DiamondVault({
         <span aria-hidden className="absolute bottom-2.5 right-2.5 h-4 w-4 border-b-2 border-r-2 border-green-400/60" />
 
         {/* HUD top bar */}
-        <div className="relative flex items-center justify-between border-b border-green-400/15 px-4 pb-2.5 pt-[18px] font-mono text-[10px] uppercase tracking-[0.2em] text-green-300/80">
+        <div className="relative flex items-center justify-between border-b border-green-400/15 px-[26px] pb-2.5 pt-[28px] font-mono text-[10px] uppercase tracking-[0.2em] text-green-300/80">
           <span className="inline-flex items-center gap-1.5">
             <ScanLine size={12} />
             Scan Chamber
@@ -561,14 +560,11 @@ function FloorChart({ range }: { range: FloorRange }) {
   const all = lines.flatMap((l) => l.data);
   const min = Math.min(...all);
   const max = Math.max(...all);
+  const yFor = (v: number) => H - 6 - ((v - min) / (max - min || 1)) * (H - 12);
+  // Every line shares the bottom-left origin (0, H) and fans out across the width.
   const pathFor = (arr: number[]) =>
-    arr
-      .map((v, i) => {
-        const x = (i / (arr.length - 1)) * W;
-        const y = H - 6 - ((v - min) / (max - min || 1)) * (H - 12);
-        return `${i === 0 ? "M" : "L"}${x.toFixed(1)} ${y.toFixed(1)}`;
-      })
-      .join(" ");
+    `M0 ${H} ` +
+    arr.map((v, i) => `L${(((i + 1) / arr.length) * W).toFixed(1)} ${yFor(v).toFixed(1)}`).join(" ");
 
   return (
     <div className="mt-[18px] flex flex-1 flex-col rounded-xl border border-white/5 bg-white/[0.02] p-3.5">
@@ -587,20 +583,40 @@ function FloorChart({ range }: { range: FloorRange }) {
           </span>
         ))}
       </div>
-      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" className="mt-2 h-full min-h-[70px] w-full">
-        {lines.map((l) => (
-          <path
-            key={l.tier}
-            d={pathFor(l.data)}
-            fill="none"
-            stroke={`rgb(${l.rgb})`}
-            strokeWidth={2}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            vectorEffect="non-scaling-stroke"
-          />
-        ))}
-      </svg>
+      {/* chart body — lines (left) + per-tier current-floor SOL labels (right) */}
+      <div className="relative mt-2 min-h-[80px] flex-1">
+        <svg
+          viewBox={`0 0 ${W} ${H}`}
+          preserveAspectRatio="none"
+          className="absolute inset-y-0 left-0 h-full"
+          style={{ width: "calc(100% - 36px)" }}
+        >
+          {lines.map((l) => (
+            <path
+              key={l.tier}
+              d={pathFor(l.data)}
+              fill="none"
+              stroke={`rgb(${l.rgb})`}
+              strokeWidth={2}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              vectorEffect="non-scaling-stroke"
+            />
+          ))}
+        </svg>
+        {lines.map((l) => {
+          const last = l.data[l.data.length - 1];
+          return (
+            <span
+              key={l.tier}
+              className="absolute right-0 -translate-y-1/2 text-[10px] font-bold tabular-nums"
+              style={{ top: `${(yFor(last) / H) * 100}%`, color: `rgb(${l.rgb})` }}
+            >
+              {last.toFixed(1)}
+            </span>
+          );
+        })}
+      </div>
     </div>
   );
 }

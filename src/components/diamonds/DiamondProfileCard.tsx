@@ -39,14 +39,12 @@ export function DiamondProfileCard({
   handle,
   verified = false,
   diamonds,
-  placement = "bottom",
   className,
   children,
 }: {
   handle: string;
   verified?: boolean;
   diamonds?: number;
-  placement?: "bottom" | "left";
   className?: string;
   children: ReactNode;
 }) {
@@ -63,23 +61,20 @@ export function DiamondProfileCard({
   const [hearted, setHearted] = useState(false);
   const [hearts, setHearts] = useState(() => seed(handle, 3, 80, 2400));
 
+  // Anchor the popover to the hovered element (like the deck hover cards): directly
+  // below it, horizontally centred on it + clamped to the viewport, flipping above
+  // when there isn't room below.
   const show = () => {
     if (closeTimer.current) clearTimeout(closeTimer.current);
     const r = triggerRef.current?.getBoundingClientRect();
     if (!r) return;
     const vw = window.innerWidth;
     const vh = window.innerHeight;
-    if (placement === "left") {
-      setPos({
-        left: Math.max(8, r.left - PW - 10),
-        top: Math.min(Math.max(8, r.top + r.height / 2 - 118), vh - 244),
-      });
-    } else {
-      setPos({
-        left: Math.min(Math.max(8, r.left + r.width / 2 - PW / 2), vw - PW - 8),
-        top: r.bottom + 8,
-      });
-    }
+    const PH = 240; // approximate popover height
+    const left = Math.min(Math.max(8, r.left + r.width / 2 - PW / 2), vw - PW - 8);
+    const below = r.bottom + 8;
+    const top = below + PH <= vh ? below : Math.max(8, r.top - PH - 8);
+    setPos({ left, top });
   };
   const hide = () => {
     closeTimer.current = setTimeout(() => setPos(null), 120);
@@ -111,7 +106,7 @@ export function DiamondProfileCard({
             onMouseEnter={show}
             onMouseLeave={hide}
             style={{ position: "fixed", left: pos.left, top: pos.top, width: PW }}
-            className="z-[200] animate-sigma-fade-in overflow-hidden rounded-xl border border-ink-700 bg-ink-950/95 p-3 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.85)] backdrop-blur-md"
+            className="z-[200] animate-sigma-pop-in overflow-hidden rounded-xl border border-ink-700 bg-ink-950/95 p-3 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.85)] backdrop-blur-md"
           >
             {/* gradient banner */}
             <div

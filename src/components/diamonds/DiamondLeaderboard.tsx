@@ -55,7 +55,6 @@ export function DiamondLeaderboard() {
                 handle={h.handle}
                 verified={h.verified}
                 diamonds={h.diamonds}
-                placement="bottom"
                 className="relative flex h-14 w-[240px] shrink-0 cursor-pointer items-center gap-2 rounded-xl border border-white/10 bg-ink-800 pl-1.5 pr-2.5 transition-all duration-150 ease-out will-change-transform hover:-translate-y-0.5 hover:border-white/30 active:scale-[0.98]"
               >
                 <span className="w-3.5 shrink-0 text-center text-[12px] font-bold tabular-nums text-ink-500">
