@@ -10,8 +10,8 @@ export type DiamondTab = "market" | "auctions" | "vault";
 
 const TABS: { key: DiamondTab; label: string; disabled?: boolean }[] = [
   { key: "market", label: "Marketplace" },
-  { key: "auctions", label: "Auctions", disabled: true },
   { key: "vault", label: "The Vault" },
+  { key: "auctions", label: "Auctions", disabled: true },
 ];
 
 export function DiamondMarketTabs({

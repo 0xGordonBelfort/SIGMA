@@ -221,7 +221,7 @@ export function DiamondVault({
             >
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="inline-flex items-center gap-2 text-[13px] font-bold text-ink-100">
+                  <span className="inline-flex items-center gap-2 text-[13px] font-extrabold text-white">
                     <Gem size={14} style={{ color: `rgb(${p.rgb})` }} />
                     {p.label.replace(" Diamond", "")}
                   </span>
@@ -280,7 +280,7 @@ export function DiamondVault({
   const chamberBubble = (
     <div className="flex min-w-0 flex-col gap-3">
       <div
-        className={`relative flex flex-col overflow-hidden rounded-2xl border border-green-400/30 bg-ink-950 ${CARD_HOVER}`}
+        className={`relative flex flex-1 flex-col overflow-hidden rounded-2xl border border-green-400/30 bg-ink-950 ${CARD_HOVER}`}
         style={{ boxShadow: "0 0 0 1px rgba(74,222,128,0.06), inset 0 0 120px rgba(0,0,0,0.5)" }}
       >
         {/* grid + radial glow */}
@@ -317,7 +317,7 @@ export function DiamondVault({
         </div>
 
         {/* scan stage (large + dominant) */}
-        <div className="relative h-[340px] overflow-hidden lg:h-[520px] [--vault-beam-travel:330px] lg:[--vault-beam-travel:510px]">
+        <div className="relative h-[340px] overflow-hidden lg:h-auto lg:flex-1 [--vault-beam-travel:330px] lg:[--vault-beam-travel:560px]">
           {/* measurement rails (desktop) */}
           <div aria-hidden className="absolute inset-y-12 left-5 hidden flex-col justify-between lg:flex">
             {RAIL_TICKS.map((i) => (
