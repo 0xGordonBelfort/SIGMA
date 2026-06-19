@@ -597,10 +597,28 @@ export function DiamondVault({
                 type="button"
                 onClick={activate}
                 disabled={scanning || balance < cost}
-                className={`inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-green-400/40 bg-green-400/15 px-6 text-[14px] font-extrabold uppercase tracking-wide text-green-200 enabled:hover:bg-green-400/25 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-300 ${BTN_HOVER}`}
+                aria-label={
+                  !scanning && balance >= cost ? `Activate scanner — costs ${cost} Green Diamonds` : undefined
+                }
+                className={`group inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-green-400/40 bg-green-400/15 px-6 text-[14px] font-extrabold uppercase tracking-wide text-green-200 enabled:hover:bg-green-400/25 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-300 ${BTN_HOVER}`}
               >
-                <Gem size={15} />
-                {scanning ? "Scanning…" : balance < cost ? "Insufficient Green Diamonds" : `Activate scanner · ${cost}`}
+                <Gem size={15} className="shrink-0" />
+                {scanning ? (
+                  "Scanning…"
+                ) : balance < cost ? (
+                  "Insufficient Green Diamonds"
+                ) : (
+                  // Normal: "Obtain Generational Wealth"; hover/focus: "Activate Scanner = {cost}".
+                  // Both texts share one grid cell so the button keeps a stable width when they swap.
+                  <span className="grid whitespace-nowrap text-center">
+                    <span className="col-start-1 row-start-1 transition-opacity duration-150 group-hover:opacity-0 group-focus:opacity-0">
+                      Obtain Generational Wealth
+                    </span>
+                    <span className="col-start-1 row-start-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus:opacity-100">
+                      Activate Scanner = {cost}
+                    </span>
+                  </span>
+                )}
               </button>
             )}
           </div>
