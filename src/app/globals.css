@@ -895,9 +895,20 @@ html, body {
   100% { transform: translateX(360%); }
 }
 
+/* Cross-fade out (terminal log, then the verdict). A CSS animation (not a
+   transition) so it actually plays in a background/hidden tab. Duration kept in
+   sync with FADE_MS in lib/diamonds/vault.ts. */
+@keyframes sigma-fade-out {
+  from { opacity: 1; }
+  to   { opacity: 0; }
+}
+.animate-sigma-fade-out { animation: sigma-fade-out 0.65s ease forwards; }
+
 @media (prefers-reduced-motion: reduce) {
   .animate-sigma-caret { animation: none; }
   .animate-sigma-fade-up { animation: none; }
+  /* skip the fade — just hide it (the phase still advances on its timer) */
+  .animate-sigma-fade-out { animation: none; opacity: 0; }
 }
 
 /* Diamond Point Holders leaderboard — seamless marquee (doubled track → -50%). */
