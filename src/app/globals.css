@@ -876,6 +876,30 @@ html, body {
   .animate-vault-flash { animation: none; opacity: 0; }
 }
 
+/* Vault scan terminal: typewriter caret blink, verdict fade-up, and the footer's
+   indeterminate "working" sweep. */
+@keyframes sigma-caret {
+  0%, 49%   { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+.animate-sigma-caret { animation: sigma-caret 1.05s steps(1, end) infinite; }
+
+@keyframes sigma-fade-up {
+  from { opacity: 0; transform: translateY(6px); }
+  to   { opacity: 1; transform: none; }
+}
+.animate-sigma-fade-up { animation: sigma-fade-up 0.45s ease-out both; }
+
+@keyframes sigma-scan-indeterminate {
+  0%   { transform: translateX(-120%); }
+  100% { transform: translateX(360%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-sigma-caret { animation: none; }
+  .animate-sigma-fade-up { animation: none; }
+}
+
 /* Diamond Point Holders leaderboard — seamless marquee (doubled track → -50%). */
 @keyframes sigma-diamond-marquee {
   from { transform: translateX(0); }

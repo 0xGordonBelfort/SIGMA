@@ -88,15 +88,17 @@ export function holdBar(pct: number, cells = 20): string {
 }
 
 // ── Scan-sequence timing (ms) ───────────────────────────────────────────────
-/** Base cadence between streamed scan lines. */
-export const SCAN_LINE_MS = 165;
-/** Pause for a "heavy" deep-query line. */
-export const SCAN_HEAVY_MS = 470;
-/** Dramatic beat before the verdict headline drops. */
-export const VERDICT_LEAD_MS = 680;
-/** Gap between the verdict headline and its hold-meter. */
-export const VERDICT_BAR_MS = 320;
-/** Hold after the last line before the beam sweep begins. */
-export const TERMINAL_END_MS = 760;
+// The terminal types each line character-by-character (single cursor), then the
+// verdict shows, the log fades out, the beam sweeps, and the result reveals.
+/** Per-character typing speed. */
+export const SCAN_CHAR_MS = 12;
+/** Pause after a line finishes (cursor drops to the next line). */
+export const SCAN_LINE_GAP_MS = 95;
+/** Longer pause after a "heavy" deep-query line. */
+export const SCAN_HEAVY_GAP_MS = 460;
+/** How long the verdict (headline + willingness meter) holds before the fade. */
+export const VERDICT_HOLD_MS = 2200;
+/** Fade-out of the whole terminal log before the beam. */
+export const FADE_MS = 800;
 /** Green beam sweep duration before the reveal. */
-export const BEAM_MS = 2600;
+export const BEAM_MS = 3000;
