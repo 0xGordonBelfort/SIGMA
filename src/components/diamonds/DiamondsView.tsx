@@ -18,6 +18,8 @@ import { DiamondBuyModal } from "./DiamondBuyModal";
 import { DiamondExplosion } from "./DiamondExplosion";
 import { DiamondVault } from "./DiamondVault";
 import { DiamondListModal } from "./DiamondListModal";
+import { DiamondCube } from "./DiamondCube";
+import { DiamondLeaderboard } from "./DiamondLeaderboard";
 import { DiamondMarketTabs, type DiamondTab } from "./DiamondMarketTabs";
 import { formatCount } from "@/lib/streams/format";
 import { TIERS } from "@/lib/diamonds/tiers";
@@ -79,10 +81,26 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
 
   return (
     <div className="mx-auto max-w-[1600px]">
-      {/* ── Header: title + Green Diamond balance (top-right) ── */}
-      <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <h1 className="text-2xl font-extrabold text-white">Diamonds</h1>
-        <div className="flex items-center gap-3">
+      {/* ── Header: Sigma Diamonds wordmark (spinning diamond cube + stacked title)
+          + the tabs, then List + Green balance on the right (both tabs) ── */}
+      <div className="mb-6 flex flex-wrap items-center gap-x-4 gap-y-3">
+        <div className="flex shrink-0 items-center gap-2.5">
+          <DiamondCube scale={0.85} className="shrink-0" />
+          <div className="leading-none">
+            <span className="block text-[22px] font-black leading-[1.05] tracking-[0.22em] text-white">
+              SIGMA
+            </span>
+            <span className="block text-[22px] font-black leading-[1.05] tracking-[0.22em] text-white">
+              DIAMONDS
+            </span>
+          </div>
+        </div>
+
+        {/* Tabs — right next to the wordmark */}
+        <DiamondMarketTabs value={tab} onChange={setTab} />
+
+        {/* Right controls */}
+        <div className="ml-auto flex items-center gap-3">
           {/* List a collectible for sale */}
           <button
             type="button"
@@ -112,11 +130,6 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
         </div>
       </div>
 
-      {/* ── Tabs ── */}
-      <div className="mb-6">
-        <DiamondMarketTabs value={tab} onChange={setTab} />
-      </div>
-
       {tab === "market" && (
         <div className="space-y-10">
           <DiamondHero stats={data.stats} />
@@ -140,13 +153,16 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
       )}
 
       {tab === "vault" && (
-        <DiamondVault
-          balance={balance}
-          cost={VAULT_COST}
-          onActivate={onScanActivate}
-          onResult={onScanResult}
-          onSell={() => setListOpen(true)}
-        />
+        <div className="space-y-5">
+          <DiamondLeaderboard />
+          <DiamondVault
+            balance={balance}
+            cost={VAULT_COST}
+            onActivate={onScanActivate}
+            onResult={onScanResult}
+            onSell={() => setListOpen(true)}
+          />
+        </div>
       )}
 
       {/* Buy flow: confirm → tier-coloured acquisition burst. */}

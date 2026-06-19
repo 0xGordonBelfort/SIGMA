@@ -872,3 +872,9 @@ html, body {
 @media (prefers-reduced-motion: reduce) {
   .animate-vault-beam, .animate-vault-flash, .animate-vault-reveal { animation: none; }
 }
+
+/* Diamond Point Holders leaderboard — seamless marquee (doubled track → -50%). */
+@keyframes sigma-diamond-marquee {
+  from { transform: translateX(0); }
+  to   { transform: translateX(-50%); }
+}
