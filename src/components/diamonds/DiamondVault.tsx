@@ -177,7 +177,11 @@ function RevealMenu({ items = REVEAL_MENU_ITEMS }: { items?: MenuItem[] }) {
         aria-label="More"
         aria-haspopup="menu"
         aria-expanded={open}
-        onClick={toggle}
+        onClick={(e) => {
+          // don't let the click bubble to a click-to-open Recent Reveals row
+          e.stopPropagation();
+          toggle();
+        }}
         className="grid h-7 w-7 place-items-center rounded-full text-ink-400 transition hover:bg-white/5 hover:text-white"
       >
         <MoreVertical size={15} />
@@ -418,6 +422,7 @@ export function DiamondVault({
               key={r.id}
               handle={r.handle}
               verified={r.verified}
+              openOn="click"
               className={`grid cursor-pointer grid-cols-[auto_minmax(0,1fr)_auto_2.25rem_auto] items-center gap-2 rounded-lg border border-white/5 bg-white/[0.02] px-2.5 py-1.5 hover:border-white/10 hover:bg-white/[0.05] ${ROW_HOVER}`}
             >
               <Avatar src={avatarSrc} alt={r.handle} size={32} className="shrink-0 ring-1 ring-ink-700" />
