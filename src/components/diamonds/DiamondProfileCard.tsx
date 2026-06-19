@@ -9,7 +9,7 @@
 //
 // Rendered in a portal + positioned from the trigger's rect so it's never clipped by
 // the leaderboard marquee's overflow. Front-end only; the hook no-ops without a provider.
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Gem, Heart } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
@@ -40,12 +40,16 @@ export function DiamondProfileCard({
   verified = false,
   diamonds,
   className,
+  onOpenChange,
   children,
 }: {
   handle: string;
   verified?: boolean;
   diamonds?: number;
   className?: string;
+  /** Fired when the popover opens/closes — e.g. the leaderboard pauses its
+   *  marquee while a card's popover is up so the card can't scroll away. */
+  onOpenChange?: (open: boolean) => void;
   children: ReactNode;
 }) {
   const diamondCount = diamonds ?? seed(handle, 17, 800, 40000);
@@ -55,30 +59,64 @@ export function DiamondProfileCard({
   const diamondRef = useRef<HTMLSpanElement>(null);
   const avatarRef = useRef<HTMLDivElement>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Always call the latest onOpenChange without making the effects below depend
+  // on its identity (parents often pass an inline callback).
+  const onOpenChangeRef = useRef(onOpenChange);
+  onOpenChangeRef.current = onOpenChange;
 
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   const [following, setFollowing] = useState(false);
   const [hearted, setHearted] = useState(false);
   const [hearts, setHearts] = useState(() => seed(handle, 3, 80, 2400));
 
-  // Anchor the popover to the hovered element (like the deck hover cards): directly
-  // below it, horizontally centred on it + clamped to the viewport, flipping above
-  // when there isn't room below.
-  const show = () => {
-    if (closeTimer.current) clearTimeout(closeTimer.current);
+  // Position the popover relative to the trigger (like the deck hover cards):
+  // directly below it, horizontally centred + clamped to the viewport, flipping
+  // above when there isn't room below.
+  const computePos = (): { left: number; top: number } | null => {
     const r = triggerRef.current?.getBoundingClientRect();
-    if (!r) return;
+    if (!r) return null;
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     const PH = 240; // approximate popover height
     const left = Math.min(Math.max(8, r.left + r.width / 2 - PW / 2), vw - PW - 8);
     const below = r.bottom + 8;
     const top = below + PH <= vh ? below : Math.max(8, r.top - PH - 8);
-    setPos({ left, top });
+    return { left, top };
+  };
+  const show = () => {
+    if (closeTimer.current) clearTimeout(closeTimer.current);
+    const p = computePos();
+    if (p) setPos(p);
   };
   const hide = () => {
     closeTimer.current = setTimeout(() => setPos(null), 120);
   };
+
+  const open = pos !== null;
+
+  // Tell the parent when we open/close (symmetric — the cleanup also fires on
+  // unmount so a pause counter never gets stranded).
+  useEffect(() => {
+    if (!open) return;
+    onOpenChangeRef.current?.(true);
+    return () => onOpenChangeRef.current?.(false);
+  }, [open]);
+
+  // While open, re-measure the trigger every frame so the popover stays glued to
+  // it even as the carousel scrolls or the page moves. Returning the same object
+  // when nothing changed lets React bail out, so a static trigger costs no renders.
+  useEffect(() => {
+    if (!open) return;
+    let raf = 0;
+    const tick = () => {
+      const p = computePos();
+      if (p) setPos((prev) => (prev && prev.left === p.left && prev.top === p.top ? prev : p));
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   const onHeart = () => {
     if (!hearted) {
