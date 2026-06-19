@@ -16,7 +16,7 @@
 // placeholder is the green Gem glyph (per-tier animated NFT videos drop in later).
 // Honors prefers-reduced-motion (beam/flash/reveal animations no-op; flow still runs).
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Coins, Gem, MoreVertical, PenSquare, Repeat2, ScanLine, Send } from "lucide-react";
+import { Coins, Gem, MoreVertical, PenSquare, Quote, Repeat2, ScanLine, Send, type LucideIcon } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { formatCount } from "@/lib/streams/format";
@@ -84,10 +84,19 @@ const BTN_HOVER = "transition-all duration-150 ease-out will-change-transform en
 
 const BUBBLE = `rounded-2xl border border-green-400/15 bg-gradient-to-b from-ink-800/70 to-ink-900 p-4 ${CARD_HOVER}`;
 
-// Three-dot actions menu on a Recent Reveals entry — Post / Repost / Send via DM.
-// Visually matches the app's ItemActionsMenu (ink-800 dropdown, ink-600 border).
+// Three-dot actions menu, visually matching the app's ItemActionsMenu (ink-800
+// dropdown, ink-600 border). Used on Recent Reveals entries (Post / Repost / Send
+// via DM) and the floor chart (Post / Quote Post / Send via DM).
 // FRONT-END ONLY: handlers are stubs until the social wiring lands.
-function RevealMenu() {
+type MenuItem = { label: string; icon: LucideIcon };
+
+const REVEAL_MENU_ITEMS: MenuItem[] = [
+  { label: "Post", icon: PenSquare },
+  { label: "Repost", icon: Repeat2 },
+  { label: "Send via DM", icon: Send },
+];
+
+function RevealMenu({ items = REVEAL_MENU_ITEMS }: { items?: MenuItem[] }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -98,12 +107,6 @@ function RevealMenu() {
     document.addEventListener("mousedown", onDown);
     return () => document.removeEventListener("mousedown", onDown);
   }, [open]);
-
-  const items = [
-    { label: "Post", icon: PenSquare },
-    { label: "Repost", icon: Repeat2 },
-    { label: "Send via DM", icon: Send },
-  ];
 
   return (
     <div ref={ref} className="relative">
@@ -507,38 +510,54 @@ function PanelTitle({ children }: { children: ReactNode }) {
   );
 }
 
-// Speculative floor-price trend (demo data) — fills the bottom half of the Rarity
-// Table bubble: a green area-line chart with the current floor + period change.
-const FLOOR_SERIES = [
-  1.05, 1.11, 1.07, 1.19, 1.28, 1.22, 1.34, 1.4, 1.33, 1.45, 1.52, 1.47, 1.58,
-  1.69, 1.62, 1.74, 1.68, 1.8, 1.88, 1.83, 1.95, 2.04, 1.99, 2.12,
+// Speculative floor-price trend (demo data) per time range — fills the bottom half of
+// the Rarity Table bubble: a green area-line chart + current floor + period change, a
+// 1H / 6H / 24H toggle (bottom-right) and a ⋯ share menu (top-right).
+const FLOOR_RANGES: Record<"1H" | "6H" | "24H", number[]> = {
+  "1H": [2.02, 2.05, 2.03, 2.08, 2.06, 2.1, 2.08, 2.12],
+  "6H": [1.79, 1.83, 1.8, 1.89, 1.95, 1.9, 1.99, 2.05, 2.0, 2.07, 2.11, 2.12],
+  "24H": [
+    1.05, 1.11, 1.07, 1.19, 1.28, 1.22, 1.34, 1.4, 1.33, 1.45, 1.52, 1.47, 1.58,
+    1.69, 1.62, 1.74, 1.68, 1.8, 1.88, 1.83, 1.95, 2.04, 1.99, 2.12,
+  ],
+};
+
+const CHART_MENU_ITEMS: MenuItem[] = [
+  { label: "Post", icon: PenSquare },
+  { label: "Quote Post", icon: Quote },
+  { label: "Send via DM", icon: Send },
 ];
 
 function FloorChart() {
+  const [range, setRange] = useState<"1H" | "6H" | "24H">("24H");
+  const series = FLOOR_RANGES[range];
   const W = 220;
   const H = 80;
-  const min = Math.min(...FLOOR_SERIES);
-  const max = Math.max(...FLOOR_SERIES);
-  const pts = FLOOR_SERIES.map((v, i) => {
-    const x = (i / (FLOOR_SERIES.length - 1)) * W;
+  const min = Math.min(...series);
+  const max = Math.max(...series);
+  const pts = series.map((v, i) => {
+    const x = (i / (series.length - 1)) * W;
     const y = H - 6 - ((v - min) / (max - min || 1)) * (H - 12);
     return `${x.toFixed(1)} ${y.toFixed(1)}`;
   });
   const line = pts.map((p, i) => `${i === 0 ? "M" : "L"}${p}`).join(" ");
   const area = `${line} L${W} ${H} L0 ${H} Z`;
-  const last = FLOOR_SERIES[FLOOR_SERIES.length - 1];
-  const change = ((last - FLOOR_SERIES[0]) / FLOOR_SERIES[0]) * 100;
+  const last = series[series.length - 1];
+  const change = ((last - series[0]) / series[0]) * 100;
 
   return (
-    <div className="mt-[18px] flex flex-1 flex-col rounded-xl border border-white/5 bg-white/[0.02] p-3.5">
+    <div className="relative mt-[18px] flex flex-1 flex-col rounded-xl border border-white/5 bg-white/[0.02] p-3.5">
       <div className="flex items-center justify-between">
         <span className="font-mono text-[9px] uppercase tracking-[0.18em] text-ink-500">
           Floor Price · Speculative
         </span>
-        <span className="inline-flex items-center gap-0.5 text-[11px] font-bold tabular-nums text-green-300">
-          <span className="text-[7px] leading-none">▲</span>
-          {change.toFixed(0)}%
-        </span>
+        <div className="flex items-center gap-1">
+          <span className="inline-flex items-center gap-0.5 text-[11px] font-bold tabular-nums text-green-300">
+            <span className="text-[7px] leading-none">▲</span>
+            {change.toFixed(0)}%
+          </span>
+          <RevealMenu items={CHART_MENU_ITEMS} />
+        </div>
       </div>
       <div className="mt-1 flex items-baseline gap-1">
         <span className="text-[18px] font-extrabold tabular-nums text-white">{last.toFixed(2)}</span>
@@ -562,6 +581,22 @@ function FloorChart() {
           vectorEffect="non-scaling-stroke"
         />
       </svg>
+
+      {/* time-range toggle — bottom right */}
+      <div className="absolute bottom-3 right-3 inline-flex items-center gap-0.5 rounded-lg bg-ink-900/80 p-0.5 ring-1 ring-inset ring-white/10 backdrop-blur-sm">
+        {(["1H", "6H", "24H"] as const).map((r) => (
+          <button
+            key={r}
+            type="button"
+            onClick={() => setRange(r)}
+            className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold tabular-nums transition ${
+              range === r ? "bg-green-400/20 text-green-200" : "text-ink-400 hover:text-white"
+            }`}
+          >
+            {r}
+          </button>
+        ))}
+      </div>
     </div>
   );
 }

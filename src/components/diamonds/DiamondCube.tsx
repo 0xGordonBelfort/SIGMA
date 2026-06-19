@@ -77,7 +77,8 @@ export function DiamondCube({
                 background: "rgba(4,6,8,0.55)",
               }}
             >
-              <Gem size={Math.round(SIZE * 0.56)} fill="currentColor" strokeWidth={1.75} />
+              {/* hollow / outlined diamond so it reads clearly while spinning */}
+              <Gem size={Math.round(SIZE * 0.58)} fill="none" strokeWidth={2} />
             </div>
           </div>
         ))}
