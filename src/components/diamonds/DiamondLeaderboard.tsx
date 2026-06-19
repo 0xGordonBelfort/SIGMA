@@ -39,7 +39,7 @@ export function DiamondLeaderboard() {
     <section>
       <div className="mb-2.5 flex items-center gap-2 font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-ink-300">
         <Trophy size={13} className="text-green-400" />
-        Top 10 Diamond Point Holders
+        Top 10 Diamond Leaderboard
       </div>
 
       <div className="group/marquee relative overflow-x-clip overflow-y-visible">

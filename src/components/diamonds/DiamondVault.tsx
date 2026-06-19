@@ -21,7 +21,7 @@ import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { DiamondProfileCard } from "./DiamondProfileCard";
 import { formatCount } from "@/lib/streams/format";
-import { TIERS, type DiamondTier } from "@/lib/diamonds/tiers";
+import { TIERS, TIER_LIST, type DiamondTier } from "@/lib/diamonds/tiers";
 import {
   VAULT_PRIZES,
   SCAN_STATUSES,
@@ -155,6 +155,7 @@ export function DiamondVault({
   const [result, setResult] = useState<VaultOutcome | null>(null);
   const [statusIdx, setStatusIdx] = useState(0);
   const [reveals, setReveals] = useState<Reveal[]>(SEED_REVEALS);
+  const [floorRange, setFloorRange] = useState<FloorRange>("24H");
   const resultRef = useRef<VaultOutcome | null>(null);
   const onResultRef = useRef(onResult);
   onResultRef.current = onResult;
@@ -247,12 +248,29 @@ export function DiamondVault({
         })}
       </div>
 
-      {/* floor-price trend chart — fills the bottom half */}
-      <FloorChart />
+      {/* floor-price trend chart (3 tier lines) — fills the bottom half */}
+      <FloorChart range={floorRange} />
 
-      <div className="mt-3 inline-flex items-center gap-1.5 self-start rounded-lg bg-green-400/10 px-3 py-2 text-[11px] font-semibold text-green-300">
-        <Coins size={13} />
-        {cost} Green per scan
+      {/* cost (left) + time-range toggle (bottom-right of the column, below the chart) */}
+      <div className="mt-3 flex items-center justify-between gap-2">
+        <div className="inline-flex items-center gap-1.5 rounded-lg bg-green-400/10 px-3 py-2 text-[11px] font-semibold text-green-300">
+          <Coins size={13} />
+          {cost} Green per scan
+        </div>
+        <div className="inline-flex items-center gap-0.5 rounded-lg bg-ink-900/80 p-0.5 ring-1 ring-inset ring-white/10">
+          {(["1H", "6H", "24H"] as const).map((r) => (
+            <button
+              key={r}
+              type="button"
+              onClick={() => setFloorRange(r)}
+              className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold tabular-nums transition ${
+                floorRange === r ? "bg-green-400/20 text-green-200" : "text-ink-400 hover:text-white"
+              }`}
+            >
+              {r}
+            </button>
+          ))}
+        </div>
       </div>
     </aside>
   );
@@ -319,7 +337,7 @@ export function DiamondVault({
         <span aria-hidden className="absolute bottom-2.5 right-2.5 h-4 w-4 border-b-2 border-r-2 border-green-400/60" />
 
         {/* HUD top bar */}
-        <div className="relative flex items-center justify-between border-b border-green-400/15 px-4 py-2.5 font-mono text-[10px] uppercase tracking-[0.2em] text-green-300/80">
+        <div className="relative flex items-center justify-between border-b border-green-400/15 px-4 pb-2.5 pt-[18px] font-mono text-[10px] uppercase tracking-[0.2em] text-green-300/80">
           <span className="inline-flex items-center gap-1.5">
             <ScanLine size={12} />
             Scan Chamber
@@ -514,17 +532,12 @@ function PanelTitle({ children }: { children: ReactNode }) {
   );
 }
 
-// Speculative floor-price trend (demo data) per time range — fills the bottom half of
-// the Rarity Table bubble: a green area-line chart + current floor + period change, a
-// 1H / 6H / 24H toggle (bottom-right) and a ⋯ share menu (top-right).
-const FLOOR_RANGES: Record<"1H" | "6H" | "24H", number[]> = {
-  "1H": [2.02, 2.05, 2.03, 2.08, 2.06, 2.1, 2.08, 2.12],
-  "6H": [1.79, 1.83, 1.8, 1.89, 1.95, 1.9, 1.99, 2.05, 2.0, 2.07, 2.11, 2.12],
-  "24H": [
-    1.05, 1.11, 1.07, 1.19, 1.28, 1.22, 1.34, 1.4, 1.33, 1.45, 1.52, 1.47, 1.58,
-    1.69, 1.62, 1.74, 1.68, 1.8, 1.88, 1.83, 1.95, 2.04, 1.99, 2.12,
-  ],
-};
+// Speculative floor-price trend (demo data) — fills the bottom half of the Rarity
+// Table bubble: THREE lines, one per tier (Gold / Blue / Green), each that tier's
+// floor over time, on a shared axis (Gold highest → Green lowest). The 1H/6H/24H
+// range (lifted to the parent so the toggle can sit below the card) zooms to the
+// recent tail. A ⋯ share menu (top-right) carries Post / Quote Post / Send via DM.
+export type FloorRange = "1H" | "6H" | "24H";
 
 const CHART_MENU_ITEMS: MenuItem[] = [
   { label: "Post", icon: PenSquare },
@@ -532,75 +545,62 @@ const CHART_MENU_ITEMS: MenuItem[] = [
   { label: "Send via DM", icon: Send },
 ];
 
-function FloorChart() {
-  const [range, setRange] = useState<"1H" | "6H" | "24H">("24H");
-  const series = FLOOR_RANGES[range];
+// Per-tier 24H series (Gold dearest → Green cheapest); shorter ranges slice the tail.
+const FLOOR_24H: Record<DiamondTier, number[]> = {
+  gold: [3.2, 3.35, 3.28, 3.5, 3.7, 3.62, 3.85, 4.0, 3.92, 4.15, 4.3, 4.22, 4.5, 4.7, 4.85, 5.1],
+  blue: [1.7, 1.78, 1.74, 1.86, 1.98, 1.92, 2.08, 2.18, 2.12, 2.28, 2.4, 2.34, 2.52, 2.66, 2.78, 2.9],
+  green: [0.85, 0.9, 0.88, 0.97, 1.06, 1.02, 1.14, 1.22, 1.18, 1.3, 1.4, 1.36, 1.5, 1.6, 1.65, 1.7],
+};
+const RANGE_POINTS: Record<FloorRange, number> = { "1H": 6, "6H": 10, "24H": 16 };
+
+function FloorChart({ range }: { range: FloorRange }) {
+  const n = RANGE_POINTS[range];
+  const lines = TIER_LIST.map((t) => ({ tier: t.tier, rgb: t.rgb, short: t.short, data: FLOOR_24H[t.tier].slice(-n) }));
   const W = 220;
   const H = 80;
-  const min = Math.min(...series);
-  const max = Math.max(...series);
-  const pts = series.map((v, i) => {
-    const x = (i / (series.length - 1)) * W;
-    const y = H - 6 - ((v - min) / (max - min || 1)) * (H - 12);
-    return `${x.toFixed(1)} ${y.toFixed(1)}`;
-  });
-  const line = pts.map((p, i) => `${i === 0 ? "M" : "L"}${p}`).join(" ");
-  const area = `${line} L${W} ${H} L0 ${H} Z`;
-  const last = series[series.length - 1];
-  const change = ((last - series[0]) / series[0]) * 100;
+  const all = lines.flatMap((l) => l.data);
+  const min = Math.min(...all);
+  const max = Math.max(...all);
+  const pathFor = (arr: number[]) =>
+    arr
+      .map((v, i) => {
+        const x = (i / (arr.length - 1)) * W;
+        const y = H - 6 - ((v - min) / (max - min || 1)) * (H - 12);
+        return `${i === 0 ? "M" : "L"}${x.toFixed(1)} ${y.toFixed(1)}`;
+      })
+      .join(" ");
 
   return (
-    <div className="relative mt-[18px] flex flex-1 flex-col rounded-xl border border-white/5 bg-white/[0.02] p-3.5">
+    <div className="mt-[18px] flex flex-1 flex-col rounded-xl border border-white/5 bg-white/[0.02] p-3.5">
       <div className="flex items-center justify-between">
         <span className="font-mono text-[9px] uppercase tracking-[0.18em] text-ink-500">
           Floor Price · Speculative
         </span>
-        <div className="flex items-center gap-1">
-          <span className="inline-flex items-center gap-0.5 text-[11px] font-bold tabular-nums text-green-300">
-            <span className="text-[7px] leading-none">▲</span>
-            {change.toFixed(0)}%
+        <RevealMenu items={CHART_MENU_ITEMS} />
+      </div>
+      {/* tier legend */}
+      <div className="mt-1.5 flex items-center gap-3">
+        {lines.map((l) => (
+          <span key={l.tier} className="inline-flex items-center gap-1 text-[10px] font-semibold text-ink-300">
+            <span className="h-2 w-2 rounded-full" style={{ background: `rgb(${l.rgb})` }} />
+            {l.short}
           </span>
-          <RevealMenu items={CHART_MENU_ITEMS} />
-        </div>
-      </div>
-      <div className="mt-1 flex items-baseline gap-1">
-        <span className="text-[18px] font-extrabold tabular-nums text-white">{last.toFixed(2)}</span>
-        <span className="text-[11px] font-bold text-ink-400">SOL</span>
-      </div>
-      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" className="mt-2 h-full min-h-[70px] w-full">
-        <defs>
-          <linearGradient id="floor-fill" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="rgba(74,222,128,0.28)" />
-            <stop offset="100%" stopColor="rgba(74,222,128,0)" />
-          </linearGradient>
-        </defs>
-        <path d={area} fill="url(#floor-fill)" />
-        <path
-          d={line}
-          fill="none"
-          stroke="rgb(74,222,128)"
-          strokeWidth={2}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          vectorEffect="non-scaling-stroke"
-        />
-      </svg>
-
-      {/* time-range toggle — bottom right */}
-      <div className="absolute bottom-3 right-3 inline-flex items-center gap-0.5 rounded-lg bg-ink-900/80 p-0.5 ring-1 ring-inset ring-white/10 backdrop-blur-sm">
-        {(["1H", "6H", "24H"] as const).map((r) => (
-          <button
-            key={r}
-            type="button"
-            onClick={() => setRange(r)}
-            className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold tabular-nums transition ${
-              range === r ? "bg-green-400/20 text-green-200" : "text-ink-400 hover:text-white"
-            }`}
-          >
-            {r}
-          </button>
         ))}
       </div>
+      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" className="mt-2 h-full min-h-[70px] w-full">
+        {lines.map((l) => (
+          <path
+            key={l.tier}
+            d={pathFor(l.data)}
+            fill="none"
+            stroke={`rgb(${l.rgb})`}
+            strokeWidth={2}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            vectorEffect="non-scaling-stroke"
+          />
+        ))}
+      </svg>
     </div>
   );
 }
