@@ -211,13 +211,13 @@ export function DiamondVault({
         <span>Specimen</span>
         <span>Current Odds</span>
       </div>
-      <div className="mt-2 flex flex-1 flex-col gap-1.5">
+      <div className="mt-2 flex flex-col gap-[18px]">
         {VAULT_PRIZES.map((p) => {
           const supply = p.key !== "nothing" ? SUPPLY[p.key as DiamondTier] : null;
           return (
             <div
               key={p.key}
-              className={`flex flex-1 flex-col justify-between rounded-xl border border-white/5 bg-white/[0.02] px-3.5 py-3 hover:border-white/10 hover:bg-white/[0.04] ${ROW_HOVER}`}
+              className={`flex h-[128px] flex-col justify-between rounded-xl border border-white/5 bg-white/[0.02] px-3.5 py-3 hover:border-white/10 hover:bg-white/[0.04] ${ROW_HOVER}`}
             >
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
