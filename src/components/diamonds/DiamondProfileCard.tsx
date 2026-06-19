@@ -11,6 +11,7 @@
 // the leaderboard marquee's overflow. Front-end only; the hook no-ops without a provider.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { useRouter } from "next/navigation";
 import { Gem, Heart } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
@@ -41,6 +42,7 @@ export function DiamondProfileCard({
   diamonds,
   className,
   onOpenChange,
+  openOn = "hover",
   children,
 }: {
   handle: string;
@@ -50,11 +52,16 @@ export function DiamondProfileCard({
   /** Fired when the popover opens/closes — e.g. the leaderboard pauses its
    *  marquee while a card's popover is up so the card can't scroll away. */
   onOpenChange?: (open: boolean) => void;
+  /** How the card opens: "hover" (Top-10 leaderboard) or "click" (Recent Reveals,
+   *  where the row/avatar must be clicked to reveal the card). */
+  openOn?: "hover" | "click";
   children: ReactNode;
 }) {
+  const router = useRouter();
   const diamondCount = diamonds ?? seed(handle, 17, 800, 40000);
   const rewards = useDiamondRewards();
   const triggerRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
   const heartRef = useRef<HTMLButtonElement>(null);
   const diamondRef = useRef<HTMLSpanElement>(null);
   const avatarRef = useRef<HTMLDivElement>(null);
@@ -91,8 +98,28 @@ export function DiamondProfileCard({
   const hide = () => {
     closeTimer.current = setTimeout(() => setPos(null), 120);
   };
+  const close = () => {
+    if (closeTimer.current) clearTimeout(closeTimer.current);
+    setPos(null);
+  };
+  // Navigate to the user's profile (click on the card body, or on the trigger in
+  // hover mode). Front-end route is /profile/<handle>.
+  const goToProfile = () => router.push(`/profile/${handle}`);
 
   const open = pos !== null;
+
+  // Click-to-open mode (Recent Reveals): clicking elsewhere closes the card. (Hover
+  // mode closes on mouse-leave instead, so no document listener there.)
+  useEffect(() => {
+    if (openOn !== "click" || !open) return;
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (triggerRef.current?.contains(t) || popoverRef.current?.contains(t)) return;
+      setPos(null);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [openOn, open]);
 
   // Tell the parent when we open/close (symmetric — the cleanup also fires on
   // unmount so a pause counter never gets stranded).
@@ -136,15 +163,23 @@ export function DiamondProfileCard({
   const [h1, h2] = hues(handle);
 
   return (
-    <div ref={triggerRef} onMouseEnter={show} onMouseLeave={hide} className={className}>
+    <div
+      ref={triggerRef}
+      onMouseEnter={openOn === "hover" ? show : undefined}
+      onMouseLeave={openOn === "hover" ? hide : undefined}
+      onClick={openOn === "hover" ? goToProfile : open ? close : show}
+      className={className}
+    >
       {children}
       {pos &&
         createPortal(
           <div
-            onMouseEnter={show}
-            onMouseLeave={hide}
+            ref={popoverRef}
+            onMouseEnter={openOn === "hover" ? show : undefined}
+            onMouseLeave={openOn === "hover" ? hide : undefined}
+            onClick={goToProfile}
             style={{ position: "fixed", left: pos.left, top: pos.top, width: PW }}
-            className="z-[200] animate-sigma-pop-in overflow-hidden rounded-xl border border-ink-700 bg-ink-950/95 p-3 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.85)] backdrop-blur-md"
+            className="z-[200] animate-sigma-pop-in cursor-pointer overflow-hidden rounded-xl border border-ink-700 bg-ink-950/95 p-3 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.85)] backdrop-blur-md"
           >
             {/* gradient banner */}
             <div
@@ -179,7 +214,10 @@ export function DiamondProfileCard({
             <button
               type="button"
               aria-pressed={following}
-              onClick={() => setFollowing((f) => !f)}
+              onClick={(e) => {
+                e.stopPropagation();
+                setFollowing((f) => !f);
+              }}
               className={`mt-3 w-full rounded-lg px-3.5 py-1.5 text-[11px] font-bold transition-all duration-150 active:scale-[0.98] ${
                 following
                   ? "bg-white/10 text-white ring-1 ring-inset ring-white/20 hover:bg-white/[0.16]"
@@ -194,7 +232,10 @@ export function DiamondProfileCard({
               <button
                 ref={heartRef}
                 type="button"
-                onClick={onHeart}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onHeart();
+                }}
                 aria-label="Send a heart"
                 className={`inline-flex items-center gap-1.5 text-[12px] font-bold tabular-nums transition active:scale-95 ${
                   hearted ? "text-rose-400" : "text-ink-300 hover:text-rose-400"
