@@ -15,7 +15,7 @@
 // "spend" is a local balance change in the parent. No backend / settlement yet — the
 // placeholder is the green Gem glyph (per-tier animated NFT videos drop in later).
 // Honors prefers-reduced-motion (beam/flash/reveal animations no-op; flow still runs).
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Coins, Gem, MoreVertical, PenSquare, Quote, Repeat2, ScanLine, Send, type LucideIcon } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
@@ -28,25 +28,20 @@ import {
   SCAN_HEAVY_LINES,
   VAULT_VERDICTS,
   holdBar,
-  SCAN_LINE_MS,
-  SCAN_HEAVY_MS,
-  VERDICT_LEAD_MS,
-  VERDICT_BAR_MS,
-  TERMINAL_END_MS,
+  SCAN_CHAR_MS,
+  SCAN_LINE_GAP_MS,
+  SCAN_HEAVY_GAP_MS,
+  VERDICT_HOLD_MS,
+  FADE_MS,
   BEAM_MS,
   scanResult,
   type VaultOutcome,
 } from "@/lib/diamonds/vault";
 
-// idle → terminal (scan lines stream) → beam (green sweep over the diamond) → result (reveal)
-type Phase = "idle" | "terminal" | "beam" | "result";
+// idle → typing (lines type out one char at a time) → verdict (willingness shows)
+//      → fade (terminal text fades out) → beam (green sweep) → result (reveal)
+type Phase = "idle" | "typing" | "verdict" | "fade" | "beam" | "result";
 type Reveal = { id: number; handle: string; tier: DiamondTier; ago: string; verified: boolean };
-
-// One streamed console row: a scan line, or one of the two closing verdict lines.
-type ScanRow =
-  | { kind: "scan"; text: string }
-  | { kind: "verdict-head"; outcome: VaultOutcome }
-  | { kind: "verdict-bar"; outcome: VaultOutcome };
 
 const GREEN = "74,222,128";
 const MUTED = "100,116,139";
@@ -89,11 +84,27 @@ function outcomeRgb(o: VaultOutcome): string {
   return o === "nothing" ? MUTED : TIERS[o].rgb;
 }
 
-// Per-row reveal delay (ms) for the streamed scan log.
-function rowDelay(row: ScanRow, i: number): number {
-  if (row.kind === "verdict-head") return VERDICT_LEAD_MS;
-  if (row.kind === "verdict-bar") return VERDICT_BAR_MS;
-  return SCAN_HEAVY_LINES.has(i) ? SCAN_HEAVY_MS : SCAN_LINE_MS;
+// Total time to type every scan line (chars + per-line gaps). Constant — depends
+// only on SCAN_LINES, so compute once.
+const TYPE_TOTAL_MS = SCAN_LINES.reduce(
+  (t, line, i) => t + line.length * SCAN_CHAR_MS + (SCAN_HEAVY_LINES.has(i) ? SCAN_HEAVY_GAP_MS : SCAN_LINE_GAP_MS),
+  0
+);
+
+// Where the single typing cursor is at a given elapsed time: the current line and
+// how many of its characters are revealed (driven by elapsed ms, so it stays
+// time-accurate even when background-tab timers throttle).
+function typingPosition(elapsed: number): { line: number; chars: number; done: boolean } {
+  let rem = elapsed;
+  for (let i = 0; i < SCAN_LINES.length; i++) {
+    const typeT = SCAN_LINES[i].length * SCAN_CHAR_MS;
+    if (rem < typeT) return { line: i, chars: Math.floor(rem / SCAN_CHAR_MS), done: false };
+    rem -= typeT;
+    const gap = SCAN_HEAVY_LINES.has(i) ? SCAN_HEAVY_GAP_MS : SCAN_LINE_GAP_MS;
+    if (rem < gap) return { line: i, chars: SCAN_LINES[i].length, done: false }; // line full, in the gap
+    rem -= gap;
+  }
+  return { line: SCAN_LINES.length, chars: 0, done: true };
 }
 
 function rarityPct(o: VaultOutcome): string {
@@ -179,7 +190,6 @@ export function DiamondVault({
 }) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [result, setResult] = useState<VaultOutcome | null>(null);
-  const [shown, setShown] = useState(0); // streamed scan-log rows visible so far
   const [reveals, setReveals] = useState<Reveal[]>(SEED_REVEALS);
   const [floorRange, setFloorRange] = useState<FloorRange>("24H");
   const resultRef = useRef<VaultOutcome | null>(null);
@@ -188,7 +198,7 @@ export function DiamondVault({
   const revealId = useRef(100);
 
   // Reduced-motion: the beam is a pure CSS sweep that no-ops here, so collapse
-  // its 2.6s beat to a short one (otherwise it reads as a frozen hang).
+  // its long beat to a short one (otherwise it reads as a frozen hang).
   const [reducedMotion, setReducedMotion] = useState(false);
   useEffect(() => {
     const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -198,50 +208,39 @@ export function DiamondVault({
     return () => mq.removeEventListener("change", onChange);
   }, []);
 
-  const scanning = phase === "terminal" || phase === "beam";
+  const scanning = phase === "typing" || phase === "verdict" || phase === "fade" || phase === "beam";
   const canActivate = phase === "idle" && balance >= cost;
 
-  // The full streamed log for this scan: the scan lines, then the two verdict rows.
-  const rows = useMemo<ScanRow[]>(() => {
-    if (!result) return [];
-    return [
-      ...SCAN_LINES.map((text) => ({ kind: "scan", text }) as ScanRow),
-      { kind: "verdict-head", outcome: result },
-      { kind: "verdict-bar", outcome: result },
-    ];
-  }, [result]);
-
-  // Phase 1 — stream the log one row at a time, then hold and hand off to the beam.
-  // Self-rescheduling on `shown` so each row can have its own delay.
+  // The sequence after the lines finish typing is a chain of single timers:
+  // verdict (hold) → fade (terminal text out) → beam → result. (The typing phase
+  // itself is driven inside ScanConsole, which calls onTypingDone → "verdict".)
   useEffect(() => {
-    if (phase !== "terminal") return;
-    if (shown >= rows.length) {
-      const to = setTimeout(() => setPhase("beam"), TERMINAL_END_MS);
+    if (phase === "verdict") {
+      const to = setTimeout(() => setPhase("fade"), VERDICT_HOLD_MS);
       return () => clearTimeout(to);
     }
-    const to = setTimeout(() => setShown((n) => n + 1), rowDelay(rows[shown], shown));
-    return () => clearTimeout(to);
-  }, [phase, shown, rows]);
-
-  // Phase 2 — the green beam sweeps the diamond, then the result is revealed.
-  useEffect(() => {
-    if (phase !== "beam") return;
-    const to = setTimeout(() => {
-      setPhase("result");
-      const o = resultRef.current;
-      if (o) {
-        onResultRef.current(o);
-        if (o !== "nothing") {
-          setReveals((prev) =>
-            [
-              { id: revealId.current++, handle: "you", tier: o, ago: "just now", verified: false },
-              ...prev,
-            ].slice(0, 13)
-          );
+    if (phase === "fade") {
+      const to = setTimeout(() => setPhase("beam"), FADE_MS);
+      return () => clearTimeout(to);
+    }
+    if (phase === "beam") {
+      const to = setTimeout(() => {
+        setPhase("result");
+        const o = resultRef.current;
+        if (o) {
+          onResultRef.current(o);
+          if (o !== "nothing") {
+            setReveals((prev) =>
+              [
+                { id: revealId.current++, handle: "you", tier: o, ago: "just now", verified: false },
+                ...prev,
+              ].slice(0, 13)
+            );
+          }
         }
-      }
-    }, reducedMotion ? 700 : BEAM_MS);
-    return () => clearTimeout(to);
+      }, reducedMotion ? 700 : BEAM_MS);
+      return () => clearTimeout(to);
+    }
   }, [phase, reducedMotion]);
 
   const activate = () => {
@@ -249,21 +248,17 @@ export function DiamondVault({
     const outcome = scanResult();
     resultRef.current = outcome;
     setResult(outcome);
-    setShown(0);
     onActivate();
-    setPhase("terminal");
+    setPhase("typing");
   };
 
   const reset = () => {
     setPhase("idle");
     setResult(null);
-    setShown(0);
   };
 
   const activeRgb = rgbFor(phase, result);
   const isWin = phase === "result" && result !== null && result !== "nothing";
-  // Footer progress: fills as the log streams, completes during the beam sweep.
-  const scanProgress = phase === "beam" ? 1 : rows.length ? shown / rows.length : 0;
 
   // ── LEFT bubble: Rarity Table ──
   const rarityBubble = (
@@ -426,7 +421,7 @@ export function DiamondVault({
 
             <div
               className="relative grid place-items-center transition-[transform,opacity] duration-500 lg:scale-[1.55]"
-              style={{ opacity: phase === "terminal" ? 0.16 : 1 }}
+              style={{ opacity: phase === "typing" || phase === "verdict" ? 0.16 : 1 }}
             >
               <div
                 aria-hidden
@@ -442,7 +437,8 @@ export function DiamondVault({
                   opacity: phase === "result" && result === "nothing" ? 0.4 : 1,
                 }}
               >
-                <Gem size={96} strokeWidth={1.25} fill={isWin ? "currentColor" : "none"} />
+                {/* hollow until the per-tier animated NFT videos replace it */}
+                <Gem size={96} strokeWidth={1.25} fill="none" />
               </span>
             </div>
           </div>
@@ -459,26 +455,10 @@ export function DiamondVault({
             </div>
           )}
 
-          {/* streaming terminal scan log (newest line pinned to the bottom).
-              aria-hidden: it's fast decorative noise for AT; the outcome is
-              announced via the live region below the stage. */}
-          {phase === "terminal" && (
-            <div aria-hidden className="absolute inset-0 z-10 flex flex-col px-5 py-4 lg:px-9 lg:py-6">
-              <div className="mb-2 flex items-center justify-between font-mono text-[9px] uppercase tracking-[0.2em] text-green-300/55">
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-green-400 motion-reduce:animate-none" />
-                  Quantum Scan Log
-                </span>
-                <span className="tabular-nums">
-                  {Math.min(shown, SCAN_LINES.length)}/{SCAN_LINES.length}
-                </span>
-              </div>
-              <div className="flex flex-1 flex-col justify-end gap-[3px] overflow-hidden font-mono text-[11px] leading-[1.55] lg:text-[12.5px]">
-                {rows.slice(0, shown).map((row, i) => (
-                  <ScanLogRow key={i} row={row} done={i < shown - 1} />
-                ))}
-              </div>
-            </div>
+          {/* terminal scan log: types each line out, then shows the verdict, then
+              fades. aria-hidden — the outcome is announced via the live region. */}
+          {result && (phase === "typing" || phase === "verdict" || phase === "fade") && (
+            <ScanConsole outcome={result} phase={phase} onTypingDone={() => setPhase("verdict")} />
           )}
 
           {/* reveal flash */}
@@ -512,7 +492,7 @@ export function DiamondVault({
         {/* screen-reader announcements — the visual scan log is aria-hidden, so a
             live region conveys the start of the scan + the final outcome to AT. */}
         <div role="status" aria-live="polite" className="sr-only">
-          {phase === "terminal"
+          {scanning
             ? "Scanning. Analyzing on-chain behavior."
             : phase === "result" && result
               ? result === "nothing"
@@ -528,17 +508,20 @@ export function DiamondVault({
               <div className="flex flex-col gap-2">
                 <div className="flex items-center justify-between text-[11px] tracking-wide text-green-300">
                   <span>{phase === "beam" ? "» CALIBRATING RESONANCE BEAM" : "» RUNNING DEEP SCAN"}</span>
-                  <span className="tabular-nums text-green-300/60">{Math.round(scanProgress * 100)}%</span>
+                  <span className="tabular-nums text-green-300/50">●●●</span>
                 </div>
-                <div className="h-1 w-full overflow-hidden rounded-full bg-green-400/10">
+                {/* indeterminate sweep — reads as "working" without a fraction */}
+                <div className="relative h-1 w-full overflow-hidden rounded-full bg-green-400/10">
                   <div
-                    className="h-full rounded-full transition-[width] duration-300 ease-linear"
+                    className="absolute inset-y-0 left-0 w-1/3 rounded-full motion-reduce:hidden"
                     style={{
-                      width: `${scanProgress * 100}%`,
-                      background: `rgb(${GREEN})`,
-                      boxShadow: `0 0 8px rgba(${GREEN},0.7)`,
+                      background: `linear-gradient(90deg, transparent, rgb(${GREEN}), transparent)`,
+                      boxShadow: `0 0 8px rgba(${GREEN},0.6)`,
+                      animation: "sigma-scan-indeterminate 1.4s ease-in-out infinite",
                     }}
                   />
+                  {/* reduced-motion fallback: a calm static fill instead of a sweep */}
+                  <div className="hidden h-full w-2/3 rounded-full motion-reduce:block" style={{ background: `rgb(${GREEN})` }} />
                 </div>
               </div>
             ) : phase === "result" ? (
@@ -623,41 +606,98 @@ function PanelTitle({ children }: { children: ReactNode }) {
   );
 }
 
-// One line in the streaming scan log. Plain scan lines get a prompt + a trailing
-// cursor (active) or "ok" (done); the two verdict rows render the tier-coloured
-// headline (✓/✕) and the "willingness to hold" block-meter.
-function ScanLogRow({ row, done }: { row: ScanRow; done: boolean }) {
-  if (row.kind === "scan") {
-    return (
-      <div className="text-green-300/90">
-        <span className="mr-1.5 text-green-400/45">›</span>
-        {row.text}
-        {done ? (
-          <span className="ml-2 text-[9px] uppercase tracking-wider text-green-400/35">ok</span>
-        ) : (
-          <span className="ml-1.5 inline-block w-1.5 animate-pulse text-green-200 motion-reduce:animate-none">▋</span>
+// The terminal scan log. During "typing" it types each SCAN_LINE out character by
+// character with a single blinking cursor that drops to the next line; once done
+// it calls onTypingDone. In "verdict"/"fade" all lines are shown and the
+// tier-coloured verdict headline (✓/✕) + "willingness to hold" block-meter appear;
+// "fade" cross-fades the whole log out. aria-hidden — the outcome is announced via
+// the parent's live region.
+//
+// The cursor is derived from ELAPSED TIME (not one timer per char), so the typing
+// stays time-accurate even when a background tab throttles the interval.
+function ScanConsole({
+  outcome,
+  phase,
+  onTypingDone,
+}: {
+  outcome: VaultOutcome;
+  phase: "typing" | "verdict" | "fade";
+  onTypingDone: () => void;
+}) {
+  const [elapsed, setElapsed] = useState(0);
+  const startRef = useRef(0);
+  const doneRef = useRef(onTypingDone);
+  doneRef.current = onTypingDone;
+
+  useEffect(() => {
+    if (phase !== "typing") return;
+    startRef.current = performance.now();
+    setElapsed(0);
+    const iv = setInterval(() => {
+      const e = performance.now() - startRef.current;
+      if (e >= TYPE_TOTAL_MS) {
+        setElapsed(TYPE_TOTAL_MS);
+        clearInterval(iv);
+        doneRef.current();
+      } else {
+        setElapsed(e);
+      }
+    }, 30);
+    return () => clearInterval(iv);
+  }, [phase]);
+
+  const pos = phase === "typing" ? typingPosition(elapsed) : { line: SCAN_LINES.length, chars: 0, done: true };
+  const visibleCount = phase === "typing" ? Math.min(pos.line + 1, SCAN_LINES.length) : SCAN_LINES.length;
+  const showVerdict = phase === "verdict" || phase === "fade";
+  const v = VAULT_VERDICTS[outcome];
+  const rgb = outcomeRgb(outcome);
+
+  return (
+    <div
+      aria-hidden
+      className={`absolute inset-0 z-10 flex flex-col px-5 py-4 lg:px-9 lg:py-6 ${phase === "fade" ? "opacity-0" : "opacity-100"}`}
+      style={{ transition: `opacity ${FADE_MS}ms ease` }}
+    >
+      <div className="mb-2 flex items-center justify-between font-mono text-[9px] uppercase tracking-[0.2em] text-green-300/55">
+        <span className="inline-flex items-center gap-1.5">
+          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-green-400 motion-reduce:animate-none" />
+          Quantum Scan Log
+        </span>
+        <span className="tabular-nums">
+          {visibleCount}/{SCAN_LINES.length}
+        </span>
+      </div>
+      <div className="flex flex-1 flex-col justify-end gap-[3px] overflow-hidden font-mono text-[11px] leading-[1.55] max-[360px]:text-[10px] lg:text-[12.5px]">
+        {SCAN_LINES.slice(0, visibleCount).map((text, i) => {
+          const typing = phase === "typing" && i === pos.line && !pos.done;
+          const shownText = typing ? text.slice(0, pos.chars) : text;
+          return (
+            <div key={i} className="whitespace-pre text-green-300/90">
+              <span className="mr-1.5 text-green-400/45">›</span>
+              {shownText}
+              {typing && <span className="ml-0.5 animate-sigma-caret text-green-200">▋</span>}
+            </div>
+          );
+        })}
+        {showVerdict && (
+          <>
+            <div
+              className="mt-2 animate-sigma-fade-up font-bold leading-snug"
+              style={{ color: `rgb(${rgb})`, textShadow: `0 0 14px rgba(${rgb},0.5)` }}
+            >
+              {v.headline} {v.pass ? "✓" : "✕"}
+            </div>
+            <div
+              className="flex animate-sigma-fade-up flex-wrap items-center gap-x-2 gap-y-0.5 font-bold"
+              style={{ color: `rgb(${rgb})` }}
+            >
+              <span className="text-green-300/70">WILLINGNESS TO HOLD:</span>
+              <span className="tabular-nums">{v.pct}%</span>
+              <span className="tracking-[-0.5px]">{holdBar(v.pct)}</span>
+            </div>
+          </>
         )}
       </div>
-    );
-  }
-
-  const v = VAULT_VERDICTS[row.outcome];
-  const rgb = outcomeRgb(row.outcome);
-  if (row.kind === "verdict-head") {
-    return (
-      <div
-        className="mt-2 font-bold leading-snug"
-        style={{ color: `rgb(${rgb})`, textShadow: `0 0 14px rgba(${rgb},0.5)` }}
-      >
-        {v.headline} {v.pass ? "✓" : "✕"}
-      </div>
-    );
-  }
-  return (
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-bold" style={{ color: `rgb(${rgb})` }}>
-      <span className="text-green-300/70">WILLINGNESS TO HOLD:</span>
-      <span className="tabular-nums">{v.pct}%</span>
-      <span className="tracking-[-0.5px]">{holdBar(v.pct)}</span>
     </div>
   );
 }
