@@ -136,43 +136,78 @@ const REVEAL_MENU_ITEMS: MenuItem[] = [
   { label: "Send via DM", icon: Send },
 ];
 
+const REVEAL_MENU_W = 160;
+
 function RevealMenu({ items = REVEAL_MENU_ITEMS }: { items?: MenuItem[] }) {
   const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   const ref = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+      const t = e.target as Node;
+      if (ref.current?.contains(t) || menuRef.current?.contains(t)) return;
+      setOpen(false);
     };
     document.addEventListener("mousedown", onDown);
     return () => document.removeEventListener("mousedown", onDown);
   }, [open]);
+
+  const toggle = () => {
+    if (open) {
+      setOpen(false);
+      return;
+    }
+    const r = ref.current?.getBoundingClientRect();
+    if (r) {
+      setPos({
+        top: r.bottom + 4,
+        left: Math.min(Math.max(8, r.right - REVEAL_MENU_W), window.innerWidth - REVEAL_MENU_W - 8),
+      });
+    }
+    setOpen(true);
+  };
 
   return (
     <div ref={ref} className="relative">
       <button
         type="button"
         aria-label="More"
-        onClick={() => setOpen((o) => !o)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={toggle}
         className="grid h-7 w-7 place-items-center rounded-full text-ink-400 transition hover:bg-white/5 hover:text-white"
       >
         <MoreVertical size={15} />
       </button>
-      {open && (
-        <div className="absolute right-0 top-full z-50 mt-1 min-w-[150px] overflow-hidden rounded-xl border border-ink-600 bg-ink-800 py-1 shadow-2xl">
-          {items.map((it) => (
-            <button
-              key={it.label}
-              type="button"
-              onClick={() => setOpen(false)}
-              className="inline-flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-white transition hover:bg-ink-700"
-            >
-              <it.icon size={14} />
-              {it.label}
-            </button>
-          ))}
-        </div>
-      )}
+      {/* Portaled to body at z-[300] so the menu sits ABOVE the z-[200] hover-card
+          popover — an in-flow dropdown is trapped under it by the row's stacking context. */}
+      {open &&
+        pos &&
+        createPortal(
+          <div
+            ref={menuRef}
+            role="menu"
+            style={{ position: "fixed", top: pos.top, left: pos.left, width: REVEAL_MENU_W }}
+            className="z-[300] overflow-hidden rounded-xl border border-ink-600 bg-ink-800 py-1 shadow-2xl"
+          >
+            {items.map((it) => (
+              <button
+                key={it.label}
+                type="button"
+                role="menuitem"
+                onClick={() => setOpen(false)}
+                className="inline-flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-white transition hover:bg-ink-700"
+              >
+                <it.icon size={14} />
+                {it.label}
+              </button>
+            ))}
+          </div>,
+          document.body
+        )}
     </div>
   );
 }
