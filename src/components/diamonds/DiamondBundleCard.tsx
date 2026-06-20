@@ -12,7 +12,7 @@
 // runtime colour). Below: the seller row, then price + a short→Buy hover-flip button.
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { Gem } from "lucide-react";
+import { Check, Gem } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow } from "@/components/org/BadgeIcon";
 import { DiamondActionsMenu, SHARE_MENU_ITEMS } from "./DiamondActionsMenu";
@@ -111,10 +111,13 @@ function TierMediaVideo({ tier }: { tier: TierMeta }) {
 
 export const DiamondBundleCard = memo(function DiamondBundleCard({
   bundle,
+  owned = false,
   onBuy,
 }: {
   bundle: DiamondBundleVM;
-  /** Buy CTA handler. Real purchase flow is wired later; preview no-ops. */
+  /** True once the viewer owns this listing — the Buy CTA becomes an owned state. */
+  owned?: boolean;
+  /** Buy CTA handler. Real settlement is wired later; the modal debits SOL locally. */
   onBuy?: (bundle: DiamondBundleVM) => void;
 }) {
   const { seller, tier } = bundle;
@@ -158,6 +161,17 @@ export const DiamondBundleCard = memo(function DiamondBundleCard({
             <Gem size={11} />
             {t.short}
           </div>
+
+          {/* owned marker, top-left — shown once the viewer owns this piece */}
+          {owned ? (
+            <div
+              className="absolute left-2 top-2 z-10 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wide text-black shadow-[0_1px_6px_rgba(0,0,0,0.6)]"
+              style={{ background: ac(0.95) }}
+            >
+              <Check size={10} strokeWidth={3} />
+              Owned
+            </div>
+          ) : null}
 
           {/* the tier's reveal clip, filling the media (falls back to the framed gem) */}
           <TierMediaVideo tier={t} />
@@ -205,29 +219,41 @@ export const DiamondBundleCard = memo(function DiamondBundleCard({
             {t.label} · {serialTag(bundle.serial)}
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => onBuy?.(bundle)}
-          aria-label={`Buy ${t.label} for ${formatSol(bundle.priceSol)} SOL`}
-          className="group/buy relative inline-flex h-9 min-w-[92px] shrink-0 items-center justify-center overflow-hidden rounded-lg px-3.5 text-[13px] font-bold transition active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
-          style={{ color: ac(1), background: ac(0.15), boxShadow: `inset 0 0 0 1px ${ac(0.3)}` }}
-        >
-          {/* hover tint (behind the label) */}
-          <span
-            aria-hidden
-            className="pointer-events-none absolute inset-0 opacity-0 transition-opacity duration-150 group-hover/buy:opacity-100"
-            style={{ background: ac(0.18) }}
-          />
-          {/* default: the tier */}
-          <span className="relative inline-flex items-center gap-1 transition-opacity duration-150 group-hover/buy:opacity-0">
-            <Gem size={13} />
-            {t.short}
-          </span>
-          {/* hover: Buy */}
-          <span className="absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-150 group-hover/buy:opacity-100">
-            Buy
-          </span>
-        </button>
+        {owned ? (
+          // Owned — non-interactive tier-tinted indicator (no Buy CTA).
+          <div
+            aria-label={`${t.label} is in your collection`}
+            className="inline-flex h-9 min-w-[92px] shrink-0 items-center justify-center gap-1.5 rounded-lg px-3 text-[13px] font-bold"
+            style={{ color: ac(1), background: ac(0.12), boxShadow: `inset 0 0 0 1px ${ac(0.28)}` }}
+          >
+            <Check size={14} strokeWidth={3} />
+            Owned
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => onBuy?.(bundle)}
+            aria-label={`Buy ${t.label} for ${formatSol(bundle.priceSol)} SOL`}
+            className="group/buy relative inline-flex h-9 min-w-[92px] shrink-0 items-center justify-center overflow-hidden rounded-lg px-3.5 text-[13px] font-bold transition active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+            style={{ color: ac(1), background: ac(0.15), boxShadow: `inset 0 0 0 1px ${ac(0.3)}` }}
+          >
+            {/* hover tint (behind the label) */}
+            <span
+              aria-hidden
+              className="pointer-events-none absolute inset-0 opacity-0 transition-opacity duration-150 group-hover/buy:opacity-100"
+              style={{ background: ac(0.18) }}
+            />
+            {/* default: the tier */}
+            <span className="relative inline-flex items-center gap-1 transition-opacity duration-150 group-hover/buy:opacity-0">
+              <Gem size={13} />
+              {t.short}
+            </span>
+            {/* hover: Buy */}
+            <span className="absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-150 group-hover/buy:opacity-100">
+              Buy
+            </span>
+          </button>
+        )}
       </div>
     </div>
   );

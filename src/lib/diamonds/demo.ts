@@ -52,6 +52,7 @@ export function demoDiamondMarket(): DiamondMarketData {
   }));
   return {
     balance: 12480, // Green Diamonds (spendable in The Vault)
+    solBalance: 24.5, // demo SOL wallet — covers green/blue listings, not the pricier golds
     stats: {
       floorSol: Math.min(...bundles.map((b) => b.priceSol)),
       volume24hSol: 142.6,

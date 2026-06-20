@@ -3,26 +3,39 @@
 // DiamondBuyModal — the confirmation step for buying a rare collectible off the
 // Market. A premium, collectible-feeling sheet in the tier's colour: a framed,
 // breathing tier gem over a blurred-gem backdrop, the collectible's tier + edition,
-// the seller, and the fixed SOL price. Confirm hands off to the parent (which closes
-// this + fires a tier-coloured acquisition burst); Cancel / backdrop / Esc dismiss.
-// A collectible is bought with SOL, so the Green balance is untouched.
-import { useEffect } from "react";
+// the seller, and the SOL price breakdown (the buyer pays the full ask; the seller
+// nets it minus the 10% platform fee). Collectibles settle in SOL, so the Green
+// Diamond balance is never touched — only the viewer's SOL balance.
+//
+// Affordability: if the viewer can't cover the price, the confirm button locks into
+// an "Insufficient SOL" state. On confirm, the parent debits SOL + marks the piece
+// owned + fires the acquisition burst, and this modal flips to a success state
+// ("now in your collection"). Cancel / backdrop / Esc dismiss.
+import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { Gem, X } from "lucide-react";
+import { Check, Gem, X } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
-import { formatSol } from "@/lib/diamonds/format";
+import { formatSol, platformFee, sellerProceeds } from "@/lib/diamonds/format";
 import { TIERS, serialTag } from "@/lib/diamonds/tiers";
 import type { DiamondBundleVM } from "@/lib/diamonds/types";
 
 export function DiamondBuyModal({
   bundle,
+  solBalance,
   onConfirm,
   onClose,
 }: {
   bundle: DiamondBundleVM | null;
+  /** Viewer's spendable SOL — gates affordability. */
+  solBalance: number;
+  /** Commit the purchase (parent debits SOL, marks owned, fires the burst). */
   onConfirm: () => void;
   onClose: () => void;
 }) {
+  // Flips to the success view after a confirmed purchase. Reset per-open via the
+  // key on this modal in DiamondsView (a new bundle id remounts a fresh instance).
+  const [purchased, setPurchased] = useState(false);
+
   useEffect(() => {
     if (!bundle) return;
     const onKey = (e: KeyboardEvent) => {
@@ -42,12 +55,24 @@ export function DiamondBuyModal({
   const t = TIERS[tier];
   const ac = (a: number) => `rgba(${t.rgb},${a})`;
 
+  const price = bundle.priceSol;
+  const fee = platformFee(price);
+  const sellerGets = sellerProceeds(price);
+  const canAfford = solBalance >= price;
+  const shortBy = price - solBalance;
+
+  const confirm = () => {
+    if (!canAfford || purchased) return;
+    onConfirm();
+    setPurchased(true);
+  };
+
   return createPortal(
     <div
       className="fixed inset-0 z-[300] flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="Confirm collectible purchase"
+      aria-label={purchased ? "Purchase complete" : "Confirm collectible purchase"}
     >
       <button
         type="button"
@@ -95,13 +120,20 @@ export function DiamondBuyModal({
                 <Gem size={72} />
               </span>
             </div>
+            {/* owned check, shown after purchase */}
+            {purchased ? (
+              <div
+                className="animate-sigma-pop-in absolute -bottom-1 -right-1 grid h-9 w-9 place-items-center rounded-full text-black ring-4 ring-ink-900"
+                style={{ background: `rgb(${t.rgb})` }}
+              >
+                <Check size={18} strokeWidth={3} />
+              </div>
+            ) : null}
           </div>
 
           {/* tier + edition + seller */}
           <div className="mt-4 text-center">
-            <div className="text-[26px] font-extrabold leading-tight text-white">
-              {t.label}
-            </div>
+            <div className="text-[26px] font-extrabold leading-tight text-white">{t.label}</div>
             <div className="mt-1 flex items-center justify-center gap-2 text-[13px] font-medium text-ink-400">
               <span className="tabular-nums" style={{ color: ac(0.95) }}>
                 {serialTag(bundle.serial)}
@@ -120,33 +152,92 @@ export function DiamondBuyModal({
             </div>
           </div>
 
-          {/* price */}
-          <div className="mt-5 flex items-center justify-between rounded-2xl bg-ink-800/60 px-4 py-3.5 ring-1 ring-inset ring-white/5">
-            <span className="text-[13px] font-medium text-ink-400">Price · fixed</span>
-            <span className="text-[15px] font-extrabold">
-              <span className="tabular-nums text-white">{formatSol(bundle.priceSol)}</span>{" "}
-              <span className="text-ink-400">SOL</span>
-            </span>
-          </div>
+          {purchased ? (
+            // ── Success state ──
+            <div className="mt-6 text-center">
+              <div className="text-[17px] font-extrabold" style={{ color: ac(1) }}>
+                Purchased!
+              </div>
+              <p className="mx-auto mt-1 max-w-[280px] text-[13px] text-ink-300">
+                {t.label} {serialTag(bundle.serial)} is now in your collection.
+              </p>
+              <button
+                type="button"
+                onClick={onClose}
+                className="mt-5 h-11 w-full rounded-xl text-[14px] font-bold text-black transition active:scale-[0.98]"
+                style={{ background: `rgb(${t.rgb})`, boxShadow: `0 8px 24px -6px ${ac(0.6)}` }}
+              >
+                Done
+              </button>
+            </div>
+          ) : (
+            // ── Confirm state ──
+            <>
+              {/* price breakdown — buyer pays the full ask; seller nets it minus the 10% fee */}
+              <div className="mt-5 space-y-2.5 rounded-2xl bg-ink-800/60 px-4 py-3.5 ring-1 ring-inset ring-white/5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[13px] font-semibold text-ink-200">You pay</span>
+                  <span className="text-[15px] font-extrabold">
+                    <span className="tabular-nums text-white">{formatSol(price)}</span>{" "}
+                    <span className="text-ink-400">SOL</span>
+                  </span>
+                </div>
+                <div className="h-px bg-white/5" />
+                <div className="flex items-center justify-between text-[12px]">
+                  <span className="text-ink-400">Seller receives</span>
+                  <span className="tabular-nums font-semibold text-ink-300">{formatSol(sellerGets)} SOL</span>
+                </div>
+                <div className="flex items-center justify-between text-[12px]">
+                  <span className="text-ink-400">Platform fee (10%)</span>
+                  <span className="tabular-nums font-semibold text-ink-300">{formatSol(fee)} SOL</span>
+                </div>
+              </div>
 
-          {/* actions */}
-          <div className="mt-5 flex gap-3">
-            <button
-              type="button"
-              onClick={onClose}
-              className="h-11 flex-1 rounded-xl bg-ink-800 text-[14px] font-semibold text-ink-200 ring-1 ring-inset ring-white/5 transition hover:bg-ink-700 active:scale-[0.98]"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={onConfirm}
-              className="h-11 flex-[1.4] rounded-xl text-[14px] font-bold text-black transition active:scale-[0.98]"
-              style={{ background: `rgb(${t.rgb})`, boxShadow: `0 8px 24px -6px ${ac(0.6)}` }}
-            >
-              Confirm purchase
-            </button>
-          </div>
+              {/* balance / affordability */}
+              <div className="mt-2.5 flex items-center justify-between px-1 text-[12px]">
+                <span className="text-ink-400">Your SOL balance</span>
+                <span
+                  className={`tabular-nums font-bold ${canAfford ? "text-ink-200" : "text-rose-400"}`}
+                >
+                  {formatSol(solBalance)} SOL
+                </span>
+              </div>
+              {!canAfford ? (
+                <p className="mt-1 px-1 text-[12px] font-semibold text-rose-400">
+                  You need {formatSol(shortBy)} more SOL to buy this.
+                </p>
+              ) : null}
+
+              {/* actions */}
+              <div className="mt-5 flex gap-3">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="h-11 flex-1 rounded-xl bg-ink-800 text-[14px] font-semibold text-ink-200 ring-1 ring-inset ring-white/5 transition hover:bg-ink-700 active:scale-[0.98]"
+                >
+                  Cancel
+                </button>
+                {canAfford ? (
+                  <button
+                    type="button"
+                    onClick={confirm}
+                    className="h-11 flex-[1.4] rounded-xl text-[14px] font-bold text-black transition active:scale-[0.98]"
+                    style={{ background: `rgb(${t.rgb})`, boxShadow: `0 8px 24px -6px ${ac(0.6)}` }}
+                  >
+                    Confirm purchase
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled
+                    className="h-11 flex-[1.4] cursor-not-allowed rounded-xl bg-ink-800 text-[14px] font-bold text-rose-300/80 ring-1 ring-inset ring-rose-500/30"
+                  >
+                    Insufficient SOL
+                  </button>
+                )}
+              </div>
+            </>
+          )}
         </div>
       </div>
     </div>,

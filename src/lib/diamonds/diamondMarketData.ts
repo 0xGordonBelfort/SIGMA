@@ -15,6 +15,7 @@ import type { DiamondMarketData } from "./types";
 
 const EMPTY: DiamondMarketData = {
   balance: 0,
+  solBalance: 0,
   stats: { floorSol: 0, volume24hSol: 0, listings: 0 },
   bundles: [],
 };
