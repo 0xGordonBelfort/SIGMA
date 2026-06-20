@@ -21,6 +21,11 @@ import { DiamondListModal } from "./DiamondListModal";
 import { DiamondCube } from "./DiamondCube";
 import { DiamondLeaderboard } from "./DiamondLeaderboard";
 import { DiamondMarketTabs, type DiamondTab } from "./DiamondMarketTabs";
+import {
+  DiamondBrowseToolbar,
+  type TierFilter,
+  type DiamondSort,
+} from "./DiamondBrowseToolbar";
 import { formatCount } from "@/lib/streams/format";
 import { TIERS, type DiamondTier } from "@/lib/diamonds/tiers";
 import { VAULT_COST, type VaultOutcome } from "@/lib/diamonds/vault";
@@ -44,6 +49,10 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
   const [listOpen, setListOpen] = useState(false);
   // Tier the List modal opens pre-selected to (a Vault win) — null = header List, pick fresh.
   const [listTier, setListTier] = useState<DiamondTier | null>(null);
+  // Browse controls (front-end only): tier filter, seller search, sort order.
+  const [tierFilter, setTierFilter] = useState<TierFilter>("all");
+  const [sellerQuery, setSellerQuery] = useState("");
+  const [sort, setSort] = useState<DiamondSort>("rarity");
   // One explosion instance, driven by an ever-incrementing trigger + a colour/size.
   const [burst, setBurst] = useState(0);
   const [burstColor, setBurstColor] = useState(GREEN_RGB);
@@ -55,16 +64,39 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
     setBurst((n) => n + 1);
   };
 
-  // Rarest first (Gold → Blue → Green), then cheapest within a tier — showcases the
-  // premium collectibles up top. Memoized so tab switches don't re-sort.
-  const listings = useMemo(
-    () =>
-      [...data.bundles].sort(
-        (a, b) =>
-          TIERS[a.tier].order - TIERS[b.tier].order || a.priceSol - b.priceSol
-      ),
-    [data.bundles]
-  );
+  // Browse pipeline: tier filter → seller search → sort. Each stage returns a fresh
+  // array (filter/spread), so the final .sort() never mutates data.bundles. Default
+  // "rarity" sort = rarest first (Gold → Blue → Green), then cheapest within a tier.
+  const visible = useMemo(() => {
+    const q = sellerQuery.trim().toLowerCase();
+    const byRarity = (a: DiamondBundleVM, b: DiamondBundleVM) =>
+      TIERS[a.tier].order - TIERS[b.tier].order || a.priceSol - b.priceSol;
+    const comparators: Record<
+      DiamondSort,
+      (a: DiamondBundleVM, b: DiamondBundleVM) => number
+    > = {
+      rarity: byRarity,
+      "price-asc": (a, b) => a.priceSol - b.priceSol || byRarity(a, b),
+      "price-desc": (a, b) => b.priceSol - a.priceSol || byRarity(a, b),
+      newest: (a, b) => b.serial - a.serial || byRarity(a, b),
+    };
+    return data.bundles
+      .filter((b) => tierFilter === "all" || b.tier === tierFilter)
+      .filter(
+        (b) =>
+          !q ||
+          b.seller.username.toLowerCase().includes(q) ||
+          (b.seller.displayName?.toLowerCase().includes(q) ?? false)
+      )
+      .sort(comparators[sort]);
+  }, [data.bundles, tierFilter, sellerQuery, sort]);
+
+  const total = data.bundles.length;
+  const filtersActive = tierFilter !== "all" || sellerQuery.trim() !== "";
+  const clearFilters = () => {
+    setTierFilter("all");
+    setSellerQuery("");
+  };
 
   const onBuy = (b: DiamondBundleVM) => setBuyTarget(b);
 
@@ -145,20 +177,66 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
         <div className="space-y-10">
           <DiamondHero stats={data.stats} />
 
-          <section className="space-y-3">
+          <section className="space-y-4">
             <div className="flex items-center justify-between gap-4">
               <h2 className="text-lg font-bold text-white lg:text-xl">
                 Browse collectibles
               </h2>
               <span className="text-sm font-semibold text-ink-400">
-                {formatCount(listings.length)} listings
+                {filtersActive
+                  ? `${formatCount(visible.length)} of ${formatCount(total)}`
+                  : `${formatCount(total)} listings`}
               </span>
             </div>
-            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
-              {listings.map((b) => (
-                <DiamondBundleCard key={b.id} bundle={b} onBuy={onBuy} />
-              ))}
-            </div>
+
+            <DiamondBrowseToolbar
+              tier={tierFilter}
+              onTierChange={setTierFilter}
+              query={sellerQuery}
+              onQueryChange={setSellerQuery}
+              sort={sort}
+              onSortChange={setSort}
+            />
+
+            {visible.length > 0 ? (
+              <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+                {visible.map((b) => (
+                  <DiamondBundleCard key={b.id} bundle={b} onBuy={onBuy} />
+                ))}
+              </div>
+            ) : (
+              <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-ink-800 bg-ink-900/40 py-16 text-center">
+                <span className="text-ink-600">
+                  <Gem size={40} />
+                </span>
+                {filtersActive ? (
+                  // Filters/search excluded everything → offer a reset.
+                  <>
+                    <div>
+                      <p className="text-sm font-bold text-white">No collectibles match</p>
+                      <p className="mt-1 text-[13px] text-ink-400">
+                        Try a different tier or clear your search.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={clearFilters}
+                      className="inline-flex h-9 items-center rounded-xl bg-ink-800 px-4 text-sm font-bold text-white ring-1 ring-inset ring-white/5 transition hover:bg-ink-700 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                    >
+                      Clear filters
+                    </button>
+                  </>
+                ) : (
+                  // Genuinely empty market (no filters) → no reset CTA.
+                  <div>
+                    <p className="text-sm font-bold text-white">No collectibles listed yet</p>
+                    <p className="mt-1 text-[13px] text-ink-400">
+                      Check back soon — the market is just getting started.
+                    </p>
+                  </div>
+                )}
+              </div>
+            )}
           </section>
         </div>
       )}
