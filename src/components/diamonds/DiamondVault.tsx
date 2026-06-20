@@ -80,7 +80,7 @@ function rgbFor(phase: Phase, result: VaultOutcome | null): string {
 }
 
 // The won tier's animated NFT video, shown in the Scan Chamber at the reveal. It tries
-// the tier's .webm then .mp4 (so either format can be dropped in) and falls back to the
+// the tier's .mp4 then .webm (either format can be dropped in) and falls back to the
 // hollow placeholder diamond if neither asset is present yet — the chamber never breaks
 // before the real assets land. Rendered inside the keyed reveal <span>, so it inherits the
 // reveal animation + chamber scale and restarts from frame 0 on each new reveal (the span
@@ -131,18 +131,18 @@ function TierRevealVideo({ tier }: { tier: DiamondTier }) {
         aria-hidden
         onCanPlay={() => setReady(true)}
         onError={() => setFailed(true)}
-        // Sized to the reveal clips' ~3:2 landscape frame; object-contain keeps any other
-        // aspect un-cropped. The radial mask feathers the clip's (black) rectangle edges so
-        // the margins melt into the dark chamber instead of reading as a box.
+        // The reveal clips are square with the gem centred + normalized to one size across
+        // tiers; object-contain keeps any other aspect un-cropped. The radial mask feathers
+        // the clip's black margins so they melt into the dark chamber rather than read as a box.
         style={{
-          aspectRatio: "960 / 644",
-          WebkitMaskImage: "radial-gradient(ellipse closest-side, #000 68%, transparent 100%)",
-          maskImage: "radial-gradient(ellipse closest-side, #000 68%, transparent 100%)",
+          aspectRatio: "1 / 1",
+          WebkitMaskImage: "radial-gradient(circle at 50% 50%, #000 74%, transparent 100%)",
+          maskImage: "radial-gradient(circle at 50% 50%, #000 74%, transparent 100%)",
         }}
-        className={`block w-44 object-contain transition-opacity duration-300 ${ready ? "opacity-100" : "opacity-0"}`}
+        className={`block w-40 object-contain transition-opacity duration-300 ${ready ? "opacity-100" : "opacity-0"}`}
       >
-        <source src={`${base}.webm`} type="video/webm" />
         <source src={`${base}.mp4`} type="video/mp4" />
+        <source src={`${base}.webm`} type="video/webm" />
       </video>
     </span>
   );
