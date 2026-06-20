@@ -28,7 +28,6 @@ import {
   SCAN_LINES,
   SCAN_HEAVY_LINES,
   VAULT_VERDICTS,
-  holdBar,
   SCAN_CHAR_MS,
   SCAN_LINE_GAP_MS,
   SCAN_HEAVY_GAP_MS,
@@ -635,34 +634,47 @@ export function DiamondVault({
             />
           )}
 
-          {/* result reveal — celebratory headline up in the open space above the reticle
-              (clear of the crosshairs), the Likelihood to Hold bar pinned to the bottom */}
+          {/* result reveal — split headline up in the open space above the reticle:
+              the big glowing tier name, then a smaller "SECURED!" underneath. */}
           {phase === "result" && result && (
-            <>
-              <div className="absolute inset-x-0 top-6 flex justify-center px-4 text-center">
+            <div className="absolute inset-x-0 top-4 flex justify-center px-4 text-center">
+              {result === "nothing" ? (
                 <div className="animate-vault-reveal flex flex-col items-center gap-1">
-                  <div
-                    className="text-2xl font-extrabold uppercase tracking-wide lg:text-4xl"
-                    style={{ color: `rgb(${activeRgb})`, textShadow: isWin ? `0 0 22px rgba(${activeRgb},0.7)` : "none" }}
-                  >
-                    {result === "nothing" ? "No Anomaly" : `${TIERS[result].label} Secured!`}
+                  <div className="text-2xl font-extrabold uppercase tracking-wide lg:text-4xl" style={{ color: `rgb(${activeRgb})` }}>
+                    No Anomaly
                   </div>
                   <div className="font-mono text-[10px] uppercase tracking-[0.18em] text-ink-400">
-                    {result === "nothing"
-                      ? "No rare signature detected"
-                      : `Rarity ${rarityPct(result)} · added to your collection`}
+                    No rare signature detected
                   </div>
                 </div>
-              </div>
-              <div
-                className="animate-sigma-fade-up absolute inset-x-0 bottom-6 flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 px-4 font-mono text-[11px] font-bold lg:text-xs"
-                style={{ color: `rgb(${activeRgb})` }}
-              >
-                <span className="text-ink-400">LIKELIHOOD TO HOLD</span>
-                <span className="tabular-nums">{VAULT_VERDICTS[result].pct}%</span>
-                <span className="tracking-[-0.5px]">{holdBar(VAULT_VERDICTS[result].pct)}</span>
-              </div>
-            </>
+              ) : (
+                <div className="animate-vault-reveal flex flex-col items-center gap-0.5">
+                  {/* big glowing tier name (the full "<Tier> Diamond") — sized to fit one line
+                      on a wide chamber and wrap gracefully (band-safe) on a narrow one. */}
+                  <div
+                    className="text-2xl font-black uppercase leading-none tracking-wide lg:text-4xl"
+                    style={{ color: `rgb(${activeRgb})`, textShadow: `0 0 32px rgba(${activeRgb},0.8), 0 0 12px rgba(${activeRgb},0.55)` }}
+                  >
+                    {TIERS[result].label}
+                  </div>
+                  <div
+                    className="text-base font-extrabold uppercase tracking-[0.42em] lg:text-xl"
+                    style={{ color: `rgb(${activeRgb})`, opacity: 0.88 }}
+                  >
+                    Secured!
+                  </div>
+                  <div className="mt-1 font-mono text-[10px] uppercase tracking-[0.18em] text-ink-400">
+                    Rarity {rarityPct(result)} · added to your collection
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Hold-Potential meter — fills in real time during the scan, locks at the end,
+              and reads "Max AI Analysis Complete" at the reveal (below the diamond). */}
+          {result && phase !== "idle" && (
+            <HoldPotentialMeter phase={phase} pct={VAULT_VERDICTS[result].pct} rgb={activeRgb} />
           )}
         </div>
 
@@ -931,7 +943,7 @@ function ScanConsole({
   return (
     <div
       aria-hidden
-      className={`absolute inset-0 z-10 flex flex-col px-5 py-4 lg:px-9 lg:py-6 ${phase === "linesOut" ? "animate-sigma-fade-out" : ""}`}
+      className={`absolute inset-x-0 top-0 bottom-24 z-10 flex flex-col px-5 py-4 lg:px-9 lg:py-6 ${phase === "linesOut" ? "animate-sigma-fade-out" : ""}`}
     >
       <div className="mb-2 flex items-center justify-between font-mono text-[9px] uppercase tracking-[0.2em] text-green-300/55">
         <span className="inline-flex items-center gap-1.5">
@@ -957,6 +969,79 @@ function ScanConsole({
             );
           })}
         </div>
+      </div>
+    </div>
+  );
+}
+
+// The Hold-Potential meter. During the typing scan it fills in real time toward the
+// outcome's score (the % counting up); once the scan finishes it LOCKS at the final
+// percentage, and at the reveal it reads "Max AI Analysis Complete". Self-contained (its
+// own elapsed timer) so its ~30ms ticks don't re-render the whole Vault, and time-driven
+// (performance.now) so it stays accurate under background-tab throttling. A premium bar:
+// gradient fill + glow + glassy top highlight + a glowing scan-head + a shimmer sweep.
+function HoldPotentialMeter({ phase, pct, rgb }: { phase: Phase; pct: number; rgb: string }) {
+  const [elapsed, setElapsed] = useState(0);
+  const startRef = useRef(0);
+
+  useEffect(() => {
+    if (phase !== "typing") return;
+    startRef.current = performance.now();
+    setElapsed(0);
+    const iv = setInterval(() => {
+      const e = performance.now() - startRef.current;
+      setElapsed(Math.min(e, TYPE_TOTAL_MS));
+      if (e >= TYPE_TOTAL_MS) clearInterval(iv);
+    }, 30);
+    return () => clearInterval(iv);
+  }, [phase]);
+
+  // Ramp to pct over the typing duration; locked at pct once typing is done.
+  const progress = phase === "typing" ? Math.min(1, elapsed / TYPE_TOTAL_MS) : 1;
+  const current = Math.round(pct * progress);
+  const complete = phase === "result";
+  const dampened = rgb === MUTED; // the locked "No Anomaly" (non-win) state — drop the celebratory white flourishes
+
+  return (
+    <div className="absolute inset-x-0 bottom-5 z-20 mx-auto flex w-full max-w-[340px] flex-col gap-1.5 px-6">
+      <div className="text-center font-mono text-[9.5px] uppercase tracking-[0.22em] text-ink-400">
+        {complete ? "✓ Max AI Analysis Complete" : "Max AI · Scanning…"}
+      </div>
+      <div className="flex items-baseline justify-between">
+        <span className="font-mono text-[10px] uppercase tracking-[0.18em] text-ink-300">Hold Potential</span>
+        <span
+          className="font-mono text-[15px] font-extrabold tabular-nums lg:text-[17px]"
+          style={{ color: `rgb(${rgb})`, textShadow: `0 0 14px rgba(${rgb},0.7)` }}
+        >
+          {current}%
+        </span>
+      </div>
+      <div className="relative h-2.5 w-full overflow-hidden rounded-full bg-ink-800 ring-1 ring-inset ring-white/10">
+        <div aria-hidden className="absolute inset-0 rounded-full" style={{ background: `rgba(${rgb},0.06)` }} />
+        <div
+          className="absolute inset-y-0 left-0 overflow-hidden rounded-full"
+          style={{
+            width: `${Math.max(current, 0)}%`,
+            background: `linear-gradient(90deg, rgba(${rgb},0.5), rgb(${rgb}))`,
+            boxShadow: `0 0 14px rgba(${rgb},0.8), inset 0 1px 0 rgba(255,255,255,0.4)`,
+            transition: "width 90ms linear",
+          }}
+        >
+          {!dampened && (
+            <div
+              aria-hidden
+              className="sigma-bond-shimmer absolute inset-y-0 left-0 w-1/2"
+              style={{ background: "linear-gradient(90deg, transparent, rgba(255,255,255,0.6), transparent)" }}
+            />
+          )}
+        </div>
+        {current > 1 && !dampened && (
+          <div
+            aria-hidden
+            className="absolute inset-y-0 w-[3px] rounded-full bg-white/90"
+            style={{ left: `calc(${current}% - 2px)`, boxShadow: "0 0 10px 1px rgba(255,255,255,0.9)" }}
+          />
+        )}
       </div>
     </div>
   );

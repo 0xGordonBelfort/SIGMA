@@ -81,12 +81,6 @@ export const VAULT_VERDICTS: Record<VaultOutcome, VaultVerdict> = {
   nothing: { headline: "INSUFFICIENT ENGAGEMENT METRICS — NO ANOMALY DETECTED", pct: 34, pass: false },
 };
 
-/** A block-meter string (█ filled, ▒ empty) for a 0..100 percentage. */
-export function holdBar(pct: number, cells = 20): string {
-  const filled = Math.max(0, Math.min(cells, Math.round((pct / 100) * cells)));
-  return "█".repeat(filled) + "▒".repeat(cells - filled);
-}
-
 // ── Scan-sequence timing (ms) ───────────────────────────────────────────────
 // The terminal types each line character-by-character (single cursor), then the
 // verdict shows, the log fades out, the beam sweeps, and the result reveals.

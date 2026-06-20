@@ -592,6 +592,10 @@ html, body {
   animation: sigma-bond-shimmer 2800ms ease-in-out infinite;
   will-change: transform, opacity;
 }
+@media (prefers-reduced-motion: reduce) {
+  /* purely decorative "live" sweep (bonding-curve bar + Vault hold-potential meter) */
+  .sigma-bond-shimmer { animation: none; opacity: 0; }
+}
 @keyframes sigma-bond-reward {
   0%   { transform: translateY(6px) scale(0.6); opacity: 0; }
   14%  { transform: translateY(0) scale(1.12);  opacity: 1; }
