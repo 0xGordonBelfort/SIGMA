@@ -53,7 +53,7 @@ export function DiamondBuyModal({
         type="button"
         aria-label="Close"
         onClick={onClose}
-        className="animate-sigma-fade-in absolute inset-0 cursor-default bg-black/75 backdrop-blur-sm"
+        className="animate-sigma-overlay-in absolute inset-0 cursor-default bg-black/75 backdrop-blur-sm"
       />
 
       <div className="animate-sigma-pop-in relative w-full max-w-[416px] overflow-hidden rounded-3xl border border-ink-700 bg-ink-900 shadow-[0_24px_80px_-12px_rgba(0,0,0,0.85)]">
