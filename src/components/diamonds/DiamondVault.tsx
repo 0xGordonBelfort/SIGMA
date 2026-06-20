@@ -82,10 +82,12 @@ function rgbFor(phase: Phase, result: VaultOutcome | null): string {
 // The won tier's animated NFT video, shown in the Scan Chamber at the reveal. It tries
 // the tier's .webm then .mp4 (so either format can be dropped in) and falls back to the
 // hollow placeholder diamond if neither asset is present yet — the chamber never breaks
-// before the real assets land. Rendered inside the keyed reveal <span>, so it inherits
-// the tier glow + reveal animation + chamber scale and restarts from frame 0 on each new
-// reveal (the span remounts per result). Muted + playsInline + autoPlay + loop is the
-// app's canonical recipe for reliable in-page autoplay (iOS Safari + Chrome).
+// before the real assets land. Rendered inside the keyed reveal <span>, so it inherits the
+// reveal animation + chamber scale and restarts from frame 0 on each new reveal (the span
+// remounts per result). The box drop-shadow is dropped for the video branch (an opaque clip
+// would get a square halo); the radial glow div behind carries the tier aura instead.
+// Muted + playsInline + autoPlay + loop is the app's canonical recipe for reliable in-page
+// autoplay (iOS Safari + Chrome).
 function TierRevealVideo({ tier }: { tier: DiamondTier }) {
   const [failed, setFailed] = useState(false);
   const [ready, setReady] = useState(false);
@@ -93,11 +95,17 @@ function TierRevealVideo({ tier }: { tier: DiamondTier }) {
   const base = TIERS[tier].video;
 
   useEffect(() => {
+    const v = ref.current;
+    if (!v) return;
+    // If the clip is already decodable (e.g. cached) the 'canplay' event may have fired
+    // before React attached onCanPlay, which would leave `ready` stuck false — seed it
+    // from readyState so the placeholder always hands off to the video.
+    if (v.readyState >= 3) setReady(true);
     // The autoPlay attribute's play() promise rejection (e.g. iOS Low Power Mode) never
     // reaches onError, so kick playback off imperatively too and treat a rejection as a
     // failure — a blocked autoplay then falls back to the placeholder instead of a paused
     // blank frame. (Mirrors streams/HoverPlayVideo.)
-    ref.current?.play().catch(() => setFailed(true));
+    v.play().catch(() => setFailed(true));
   }, []);
 
   if (failed || !base) {
@@ -107,8 +115,12 @@ function TierRevealVideo({ tier }: { tier: DiamondTier }) {
     // Keep the placeholder diamond painted until the video can render a frame, so the
     // reveal never flashes an empty box while the clip loads (or while a missing asset's
     // sources 404 their way to the onError fallback).
-    <span className="relative inline-flex h-24 w-24 items-center justify-center">
-      {!ready && <Gem size={96} strokeWidth={1.25} fill="none" />}
+    <span className="relative inline-flex items-center justify-center">
+      {!ready && (
+        <span aria-hidden className="absolute inset-0 grid place-items-center">
+          <Gem size={96} strokeWidth={1.25} fill="none" />
+        </span>
+      )}
       <video
         ref={ref}
         autoPlay
@@ -119,7 +131,15 @@ function TierRevealVideo({ tier }: { tier: DiamondTier }) {
         aria-hidden
         onCanPlay={() => setReady(true)}
         onError={() => setFailed(true)}
-        className={`absolute inset-0 h-24 w-24 object-contain transition-opacity duration-300 ${ready ? "opacity-100" : "opacity-0"}`}
+        // Sized to the reveal clips' ~3:2 landscape frame; object-contain keeps any other
+        // aspect un-cropped. The radial mask feathers the clip's (black) rectangle edges so
+        // the margins melt into the dark chamber instead of reading as a box.
+        style={{
+          aspectRatio: "960 / 644",
+          WebkitMaskImage: "radial-gradient(ellipse closest-side, #000 68%, transparent 100%)",
+          maskImage: "radial-gradient(ellipse closest-side, #000 68%, transparent 100%)",
+        }}
+        className={`block w-44 object-contain transition-opacity duration-300 ${ready ? "opacity-100" : "opacity-0"}`}
       >
         <source src={`${base}.webm`} type="video/webm" />
         <source src={`${base}.mp4`} type="video/mp4" />
@@ -566,7 +586,13 @@ export function DiamondVault({
                 className={phase === "result" ? "animate-vault-reveal" : "animate-diamond-breathe"}
                 style={{
                   color: `rgb(${activeRgb})`,
-                  filter: `drop-shadow(0 0 14px rgba(${activeRgb},${isWin ? 0.85 : 0.45}))`,
+                  // The Gem (a transparent glyph) gets a tier drop-shadow that hugs its
+                  // shape; an opaque video would instead get a square halo, so drop it for
+                  // the video branch and let the radial glow div behind carry the aura.
+                  filter:
+                    isWin && !reducedMotion
+                      ? "none"
+                      : `drop-shadow(0 0 14px rgba(${activeRgb},${isWin ? 0.85 : 0.45}))`,
                   opacity: phase === "result" && result === "nothing" ? 0.4 : 1,
                 }}
               >
