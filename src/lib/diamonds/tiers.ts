@@ -2,8 +2,9 @@
 // the Diamond Marketplace: revealed in The Vault scanner, listed + traded on the
 // Market. Each tier carries its accent colour (as an "r,g,b" string so surfaces can
 // build rgba() tints inline — no Tailwind class purging to worry about) and a premium
-// two-tone card background. The diamond art is currently the placeholder green Gem
-// glyph everywhere; animated per-tier NFT videos will replace it once the design locks.
+// two-tone card background. The diamond art is the placeholder green Gem glyph on most
+// surfaces; The Vault scanner plays each tier's animated NFT reveal video (the `video`
+// field) on a win, falling back to the Gem until those assets are dropped in.
 export type DiamondTier = "gold" | "blue" | "green";
 
 export interface TierMeta {
@@ -18,6 +19,11 @@ export interface TierMeta {
   glowRgb: string;
   /** Premium tier-toned card surface (style={{ background }}). */
   cardBg: string;
+  /** Base path (no extension) for this tier's animated NFT reveal video, played in the
+   *  Scan Chamber on a win. The player tries `${video}.webm` then `${video}.mp4` (drop in
+   *  either format) and falls back to the placeholder diamond if neither asset exists yet.
+   *  Assets live under public/, e.g. public/diamonds/vault/gold.webm. */
+  video: string;
   /** Rarity rank, 0 = rarest. */
   order: number;
 }
@@ -32,6 +38,7 @@ export const TIERS: Record<DiamondTier, TierMeta> = {
     cardBg:
       "radial-gradient(58% 64% at 50% 44%, rgba(251,191,36,0.26), transparent 72%)," +
       "linear-gradient(155deg, rgba(217,119,6,0.20) 0%, rgba(26,18,3,0.55) 42%, rgba(0,0,0,0.84) 100%)",
+    video: "/diamonds/vault/gold",
     order: 0,
   },
   blue: {
@@ -43,6 +50,7 @@ export const TIERS: Record<DiamondTier, TierMeta> = {
     cardBg:
       "radial-gradient(58% 64% at 50% 44%, rgba(96,165,250,0.24), transparent 72%)," +
       "linear-gradient(155deg, rgba(37,99,235,0.20) 0%, rgba(8,14,26,0.55) 42%, rgba(0,0,0,0.84) 100%)",
+    video: "/diamonds/vault/blue",
     order: 1,
   },
   green: {
@@ -54,6 +62,7 @@ export const TIERS: Record<DiamondTier, TierMeta> = {
     cardBg:
       "radial-gradient(58% 64% at 50% 44%, rgba(74,222,128,0.22), transparent 72%)," +
       "linear-gradient(155deg, rgba(34,197,94,0.17) 0%, rgba(7,18,11,0.55) 42%, rgba(0,0,0,0.84) 100%)",
+    video: "/diamonds/vault/green",
     order: 2,
   },
 };

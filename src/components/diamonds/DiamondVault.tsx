@@ -79,6 +79,55 @@ function rgbFor(phase: Phase, result: VaultOutcome | null): string {
   return GREEN;
 }
 
+// The won tier's animated NFT video, shown in the Scan Chamber at the reveal. It tries
+// the tier's .webm then .mp4 (so either format can be dropped in) and falls back to the
+// hollow placeholder diamond if neither asset is present yet — the chamber never breaks
+// before the real assets land. Rendered inside the keyed reveal <span>, so it inherits
+// the tier glow + reveal animation + chamber scale and restarts from frame 0 on each new
+// reveal (the span remounts per result). Muted + playsInline + autoPlay + loop is the
+// app's canonical recipe for reliable in-page autoplay (iOS Safari + Chrome).
+function TierRevealVideo({ tier }: { tier: DiamondTier }) {
+  const [failed, setFailed] = useState(false);
+  const [ready, setReady] = useState(false);
+  const ref = useRef<HTMLVideoElement>(null);
+  const base = TIERS[tier].video;
+
+  useEffect(() => {
+    // The autoPlay attribute's play() promise rejection (e.g. iOS Low Power Mode) never
+    // reaches onError, so kick playback off imperatively too and treat a rejection as a
+    // failure — a blocked autoplay then falls back to the placeholder instead of a paused
+    // blank frame. (Mirrors streams/HoverPlayVideo.)
+    ref.current?.play().catch(() => setFailed(true));
+  }, []);
+
+  if (failed || !base) {
+    return <Gem size={96} strokeWidth={1.25} fill="none" />;
+  }
+  return (
+    // Keep the placeholder diamond painted until the video can render a frame, so the
+    // reveal never flashes an empty box while the clip loads (or while a missing asset's
+    // sources 404 their way to the onError fallback).
+    <span className="relative inline-flex h-24 w-24 items-center justify-center">
+      {!ready && <Gem size={96} strokeWidth={1.25} fill="none" />}
+      <video
+        ref={ref}
+        autoPlay
+        muted
+        loop
+        playsInline
+        preload="auto"
+        aria-hidden
+        onCanPlay={() => setReady(true)}
+        onError={() => setFailed(true)}
+        className={`absolute inset-0 h-24 w-24 object-contain transition-opacity duration-300 ${ready ? "opacity-100" : "opacity-0"}`}
+      >
+        <source src={`${base}.webm`} type="video/webm" />
+        <source src={`${base}.mp4`} type="video/mp4" />
+      </video>
+    </span>
+  );
+}
+
 // Total time to type every scan line (chars + per-line gaps). Constant — depends
 // only on SCAN_LINES, so compute once.
 const TYPE_TOTAL_MS = SCAN_LINES.reduce(
@@ -521,8 +570,13 @@ export function DiamondVault({
                   opacity: phase === "result" && result === "nothing" ? 0.4 : 1,
                 }}
               >
-                {/* hollow until the per-tier animated NFT videos replace it */}
-                <Gem size={96} strokeWidth={1.25} fill="none" />
+                {/* Win → the won tier's animated NFT video; otherwise (idle/scan,
+                    "nothing", or reduced motion) the hollow placeholder diamond. */}
+                {phase === "result" && result && result !== "nothing" && !reducedMotion ? (
+                  <TierRevealVideo tier={result} />
+                ) : (
+                  <Gem size={96} strokeWidth={1.25} fill="none" />
+                )}
               </span>
             </div>
           </div>
