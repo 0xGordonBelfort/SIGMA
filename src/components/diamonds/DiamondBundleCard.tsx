@@ -148,12 +148,13 @@ export const DiamondBundleCard = memo(function DiamondBundleCard({
             </span>
           </div>
 
-          {/* tier pill, top-left */}
+          {/* tier badge, bottom-right — bare text + hollow tier gem (no bubble), so it
+              clears the centered diamond */}
           <div
-            className="absolute left-2 top-2 z-10 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wide backdrop-blur-md"
-            style={{ color: ac(1), background: ac(0.12), boxShadow: `inset 0 0 0 1px ${ac(0.4)}` }}
+            className="absolute bottom-2 right-2 z-10 inline-flex items-center gap-1 text-[11px] font-extrabold uppercase tracking-wide drop-shadow-[0_1px_5px_rgba(0,0,0,0.95)]"
+            style={{ color: ac(1) }}
           >
-            <Gem size={9} fill="currentColor" />
+            <Gem size={11} />
             {t.short}
           </div>
 
