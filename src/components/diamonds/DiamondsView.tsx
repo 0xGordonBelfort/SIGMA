@@ -110,9 +110,11 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
             <Plus size={16} />
             List
           </button>
+          {/* Diamond balance — number + icon only; hover/focus explains what Diamonds are */}
           <div
-            className="inline-flex h-11 w-fit items-center gap-2.5 rounded-2xl bg-ink-800 pl-3.5 pr-4 ring-1 ring-inset ring-white/5"
-            title="Your Green Diamond balance"
+            tabIndex={0}
+            aria-describedby="diamond-balance-tip"
+            className="group relative inline-flex h-11 w-fit cursor-help items-center gap-2.5 rounded-2xl bg-ink-800 pl-3.5 pr-4 ring-1 ring-inset ring-white/5 outline-none focus-visible:ring-2 focus-visible:ring-white/30"
           >
             <span className="text-green-300">
               <Gem size={18} />
@@ -123,8 +125,12 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
             >
               {balance.toLocaleString()}
             </span>
-            <span className="text-[11px] font-semibold uppercase tracking-wide text-ink-400">
-              green
+            <span
+              id="diamond-balance-tip"
+              role="tooltip"
+              className="pointer-events-none absolute right-0 top-full z-50 mt-2 w-56 rounded-lg border border-ink-600 bg-ink-900 px-3 py-2 text-left text-[11px] font-medium leading-snug text-ink-200 opacity-0 shadow-[0_12px_30px_-8px_rgba(0,0,0,0.8)] transition-opacity duration-150 group-hover:opacity-100 group-focus:opacity-100"
+            >
+              Diamonds are your platform points, earned through engagement and activity.
             </span>
           </div>
         </div>
