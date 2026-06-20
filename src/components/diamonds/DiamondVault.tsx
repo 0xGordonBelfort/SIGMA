@@ -208,7 +208,8 @@ export function DiamondVault({
   cost: number;
   onActivate: () => void;
   onResult: (outcome: VaultOutcome) => void;
-  onSell: () => void;
+  /** Open the List modal pre-selected to the just-won tier. */
+  onSell: (tier: DiamondTier) => void;
 }) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [result, setResult] = useState<VaultOutcome | null>(null);
@@ -308,6 +309,9 @@ export function DiamondVault({
 
   const activeRgb = rgbFor(phase, result);
   const isWin = phase === "result" && result !== null && result !== "nothing";
+  // The won tier (null on a loss / pre-result), forwarded to the List modal so it opens
+  // pre-selected to what the user just revealed.
+  const wonTier: DiamondTier | null = result !== null && result !== "nothing" ? result : null;
 
   // ── LEFT bubble: Rarity Table ──
   const rarityBubble = (
@@ -643,9 +647,10 @@ export function DiamondVault({
                 <button type="button" onClick={reset} aria-label="Scan again" title="Scan again" className={RESULT_ICON_BTN}>
                   <RotateCcw size={18} />
                 </button>
-                {/* + List (win only) — same style as the header "+ List" button */}
-                {isWin && (
-                  <button type="button" onClick={onSell} className={RESULT_BTN}>
+                {/* + List (win only) — same style as the header "+ List" button; passes the
+                    won tier so the modal opens pre-selected to it */}
+                {wonTier && (
+                  <button type="button" onClick={() => onSell(wonTier)} className={RESULT_BTN}>
                     <Plus size={16} />
                     List
                   </button>

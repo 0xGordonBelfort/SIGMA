@@ -1,9 +1,11 @@
 "use client";
 
-// DiamondSellForm — the Sell tab of the Diamond Marketplace. Lists a rare collectible
-// you own (won on the Wheel) at a fixed SOL price: pick a tier from your collection,
-// set the ask, list it. Frontend only — the owned collection is demo data and "List
-// for sale" is product-gated (listings + settlement TBD), so it just confirms locally.
+// DiamondSellForm — the body of the List modal (DiamondListModal). Lists a rare
+// collectible you own (revealed in The Vault) at a fixed SOL price: pick a tier from
+// your collection, set the ask, list it. Opens pre-selected to `defaultTier` when one
+// is passed (a Vault win), else the first owned tier. Frontend only — the owned
+// collection is demo data and "List for sale" is product-gated (listings + settlement
+// TBD), so it just confirms locally.
 import { useMemo, useState } from "react";
 import { Gem } from "lucide-react";
 import { formatSol } from "@/lib/diamonds/format";
@@ -15,9 +17,13 @@ const OWNED: Record<DiamondTier, number> = { gold: 1, blue: 2, green: 5 };
 const INPUT_CLASS =
   "h-11 w-full rounded-xl border border-ink-600 bg-ink-900 px-3.5 text-sm font-semibold tabular-nums text-white placeholder:text-ink-500 transition focus:border-white focus:outline-none";
 
-export function DiamondSellForm() {
+export function DiamondSellForm({ defaultTier }: { defaultTier?: DiamondTier | null }) {
   const firstOwned = TIER_LIST.find((t) => OWNED[t.tier] > 0)?.tier ?? "green";
-  const [tier, setTier] = useState<DiamondTier>(firstOwned);
+  // Open pre-selected to the just-won tier when one is passed (and the user owns it);
+  // otherwise fall back to the first owned tier. The modal unmounts on close, so this
+  // seed re-evaluates each time it opens.
+  const initialTier = defaultTier && OWNED[defaultTier] > 0 ? defaultTier : firstOwned;
+  const [tier, setTier] = useState<DiamondTier>(initialTier);
   const [price, setPrice] = useState("");
   const [listed, setListed] = useState(false);
 

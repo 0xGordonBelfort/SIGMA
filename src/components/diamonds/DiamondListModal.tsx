@@ -8,13 +8,17 @@ import { useEffect } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { DiamondSellForm } from "./DiamondSellForm";
+import type { DiamondTier } from "@/lib/diamonds/tiers";
 
 export function DiamondListModal({
   open,
   onClose,
+  defaultTier,
 }: {
   open: boolean;
   onClose: () => void;
+  /** Pre-select this tier (e.g. a Vault win); null/undefined = the form's own default. */
+  defaultTier?: DiamondTier | null;
 }) {
   useEffect(() => {
     if (!open) return;
@@ -54,7 +58,7 @@ export function DiamondListModal({
         >
           <X size={18} />
         </button>
-        <DiamondSellForm />
+        <DiamondSellForm defaultTier={defaultTier} />
       </div>
     </div>,
     document.body
