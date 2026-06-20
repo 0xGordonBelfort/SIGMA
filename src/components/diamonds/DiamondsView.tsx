@@ -11,7 +11,7 @@
 // modal). A scan debits the balance; a win fires a tier-coloured celebration. Buying
 // a listing fires one too. FRONT-END ONLY — no backend / settlement yet (local demo).
 import { useMemo, useState } from "react";
-import { Gem, Plus } from "lucide-react";
+import { Coins, Gem, Plus } from "lucide-react";
 import { DiamondHero } from "./DiamondHero";
 import { DiamondBundleCard } from "./DiamondBundleCard";
 import { DiamondBuyModal } from "./DiamondBuyModal";
@@ -27,6 +27,7 @@ import {
   type DiamondSort,
 } from "./DiamondBrowseToolbar";
 import { formatCount } from "@/lib/streams/format";
+import { formatSol } from "@/lib/diamonds/format";
 import { TIERS, type DiamondTier } from "@/lib/diamonds/tiers";
 import { VAULT_COST, type VaultOutcome } from "@/lib/diamonds/vault";
 import type { DiamondMarketData, DiamondBundleVM } from "@/lib/diamonds/types";
@@ -45,6 +46,10 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
   const [tab, setTab] = useState<DiamondTab>("market");
   // Green Diamond balance — debited per scan.
   const [balance, setBalance] = useState(data.balance);
+  // SOL balance — debited per marketplace purchase (the Vault never touches this).
+  const [solBalance, setSolBalance] = useState(data.solBalance);
+  // Listing ids the viewer now owns (bought this session) — drives "in your collection".
+  const [owned, setOwned] = useState<Set<string>>(() => new Set());
   const [buyTarget, setBuyTarget] = useState<DiamondBundleVM | null>(null);
   const [listOpen, setListOpen] = useState(false);
   // Tier the List modal opens pre-selected to (a Vault win) — null = header List, pick fresh.
@@ -98,12 +103,18 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
     setSellerQuery("");
   };
 
-  const onBuy = (b: DiamondBundleVM) => setBuyTarget(b);
+  const onBuy = (b: DiamondBundleVM) => {
+    if (owned.has(b.id)) return; // already in your collection
+    setBuyTarget(b);
+  };
 
   const onBuyConfirm = () => {
-    if (!buyTarget) return;
-    fireBurst(TIERS[buyTarget.tier].rgb, 1.2); // SOL purchase → collectible acquired
-    setBuyTarget(null);
+    if (!buyTarget || owned.has(buyTarget.id)) return;
+    if (solBalance < buyTarget.priceSol) return; // can't afford — the modal already gates this
+    setSolBalance((s) => s - buyTarget.priceSol); // debit the full ask in SOL
+    setOwned((prev) => new Set(prev).add(buyTarget.id));
+    fireBurst(TIERS[buyTarget.tier].rgb, 1.3); // SOL purchase → acquisition celebration
+    // Keep buyTarget set: the modal flips to its success state, then closes via onClose.
   };
 
   const onScanActivate = () => setBalance((b) => b - VAULT_COST);
@@ -147,6 +158,30 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
             <Plus size={16} />
             List
           </button>
+          {/* SOL balance — spent on marketplace purchases (the Vault never touches this) */}
+          <div
+            tabIndex={0}
+            aria-describedby="sol-balance-tip"
+            className="group relative inline-flex h-11 w-fit cursor-help items-center gap-2.5 rounded-2xl bg-ink-800 pl-3.5 pr-4 ring-1 ring-inset ring-white/5 outline-none focus-visible:ring-2 focus-visible:ring-white/30"
+          >
+            <span className="text-violet-300">
+              <Coins size={18} />
+            </span>
+            <span
+              key={solBalance}
+              className="sigma-count-pop text-[15px] font-extrabold tabular-nums text-white"
+            >
+              {formatSol(solBalance)}
+              <span className="ml-1 text-[12px] font-bold text-ink-400">SOL</span>
+            </span>
+            <span
+              id="sol-balance-tip"
+              role="tooltip"
+              className="pointer-events-none absolute right-0 top-full z-50 mt-2 w-56 rounded-lg border border-ink-600 bg-ink-900 px-3 py-2 text-left text-[11px] font-medium leading-snug text-ink-200 opacity-0 shadow-[0_12px_30px_-8px_rgba(0,0,0,0.8)] transition-opacity duration-150 group-hover:opacity-100 group-focus:opacity-100"
+            >
+              Your SOL balance — spent when you buy collectibles on the Market.
+            </span>
+          </div>
           {/* Diamond balance — number + icon only; hover/focus explains what Diamonds are */}
           <div
             tabIndex={0}
@@ -201,7 +236,12 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
             {visible.length > 0 ? (
               <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
                 {visible.map((b) => (
-                  <DiamondBundleCard key={b.id} bundle={b} onBuy={onBuy} />
+                  <DiamondBundleCard
+                    key={b.id}
+                    bundle={b}
+                    owned={owned.has(b.id)}
+                    onBuy={onBuy}
+                  />
                 ))}
               </div>
             ) : (
@@ -257,9 +297,12 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
         </div>
       )}
 
-      {/* Buy flow: confirm → tier-coloured acquisition burst. */}
+      {/* Buy flow: SOL debit + ownership + acquisition burst, then an in-modal success
+          state. Keyed by listing id so each open is a fresh instance (success resets). */}
       <DiamondBuyModal
+        key={buyTarget?.id}
         bundle={buyTarget}
+        solBalance={solBalance}
         onConfirm={onBuyConfirm}
         onClose={() => setBuyTarget(null)}
       />

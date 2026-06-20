@@ -35,8 +35,10 @@ export interface DiamondMarketStats {
 
 /** The full Market-tab view model handed to DiamondsView. */
 export interface DiamondMarketData {
-  /** Viewer's current Green Diamond balance (spendable on the Wheel). */
+  /** Viewer's current Green Diamond balance (spendable in The Vault). */
   balance: number;
+  /** Viewer's current SOL balance — what marketplace purchases are settled in. */
+  solBalance: number;
   stats: DiamondMarketStats;
   bundles: DiamondBundleVM[];
 }

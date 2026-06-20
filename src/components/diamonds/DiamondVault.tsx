@@ -216,6 +216,7 @@ export function DiamondVault({
   const [reveals, setReveals] = useState<Reveal[]>(SEED_REVEALS);
   const [floorRange, setFloorRange] = useState<FloorRange>("24H");
   const [postOpen, setPostOpen] = useState(false); // the Post → Post / Quote Post modal
+  const [confirmOpen, setConfirmOpen] = useState(false); // "Are you sure?" before a scan
   const resultRef = useRef<VaultOutcome | null>(null);
   const onResultRef = useRef(onResult);
   onResultRef.current = onResult;
@@ -667,7 +668,7 @@ export function DiamondVault({
             ) : (
               <button
                 type="button"
-                onClick={activate}
+                onClick={() => setConfirmOpen(true)}
                 disabled={scanning || balance < cost}
                 aria-label={
                   !scanning && balance >= cost ? `Activate scanner — costs ${cost} Green Diamonds` : undefined
@@ -720,6 +721,16 @@ export function DiamondVault({
         {recentBubble}
       </div>
       <PostModal open={postOpen} onClose={() => setPostOpen(false)} />
+      <VaultScanConfirmModal
+        open={confirmOpen}
+        cost={cost}
+        balance={balance}
+        onConfirm={() => {
+          setConfirmOpen(false);
+          activate();
+        }}
+        onClose={() => setConfirmOpen(false)}
+      />
     </>
   );
 }
@@ -800,6 +811,103 @@ function PostModal({ open, onClose }: { open: boolean; onClose: () => void }) {
               </span>
             </button>
           ))}
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+// VaultScanConfirmModal — the "Are you sure?" gate before a scan, so Green Diamonds are
+// never burned by an accidental click. Mirrors PostModal's portal/backdrop/Escape/
+// scroll-lock; styled in the Vault's green so it reads as part of the chamber. Confirm
+// runs the scan (debits the cost); Cancel / backdrop / Esc back out with nothing spent.
+function VaultScanConfirmModal({
+  open,
+  cost,
+  balance,
+  onConfirm,
+  onClose,
+}: {
+  open: boolean;
+  cost: number;
+  balance: number;
+  onConfirm: () => void;
+  onClose: () => void;
+}) {
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = prev;
+    };
+  }, [open, onClose]);
+
+  if (!open) return null;
+  const after = balance - cost;
+
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[300] flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Confirm Vault scan"
+    >
+      <button
+        type="button"
+        aria-label="Cancel"
+        onClick={onClose}
+        className="animate-sigma-overlay-in absolute inset-0 cursor-default bg-black/75 backdrop-blur-sm"
+      />
+      <div className="animate-sigma-pop-in relative w-full max-w-[360px] overflow-hidden rounded-2xl border border-green-400/25 bg-ink-900 p-5 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.85)]">
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-x-0 top-0 h-28"
+          style={{ background: "radial-gradient(70% 100% at 50% 0%, rgba(74,222,128,0.18), transparent 70%)" }}
+        />
+        <div className="relative">
+          <div className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-green-400/12 text-green-300 ring-1 ring-inset ring-green-400/30">
+            <Gem size={26} />
+          </div>
+          <h3 className="mt-4 text-center text-[17px] font-extrabold text-white">
+            Activate the scanner?
+          </h3>
+          <p className="mx-auto mt-1.5 max-w-[290px] text-center text-[13px] leading-snug text-ink-300">
+            This spends{" "}
+            <span className="font-bold text-green-300">{cost.toLocaleString()} Green Diamonds</span>{" "}
+            to run one Vault scan. Diamonds are burned whether or not you reveal a collectible.
+          </p>
+          <div className="mt-4 flex items-center justify-between rounded-xl bg-ink-800/60 px-4 py-3 text-[12px] ring-1 ring-inset ring-white/5">
+            <span className="text-ink-400">Balance after scan</span>
+            <span className="inline-flex items-center gap-1.5 font-bold tabular-nums text-white">
+              <span className="text-ink-500 line-through">{balance.toLocaleString()}</span>
+              <span className="text-green-300">→</span>
+              <span>{after.toLocaleString()}</span>
+              <Gem size={13} className="text-green-300" />
+            </span>
+          </div>
+          <div className="mt-5 flex gap-3">
+            <button
+              type="button"
+              onClick={onClose}
+              className="h-11 flex-1 rounded-xl bg-ink-800 text-[14px] font-semibold text-ink-200 ring-1 ring-inset ring-white/5 transition hover:bg-ink-700 active:scale-[0.98]"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={onConfirm}
+              className="h-11 flex-[1.3] rounded-xl border border-green-400/40 bg-green-400/15 text-[14px] font-extrabold uppercase tracking-wide text-green-200 transition hover:bg-green-400/25 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-300"
+            >
+              Scan for {cost}
+            </button>
+          </div>
         </div>
       </div>
     </div>,
