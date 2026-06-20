@@ -643,7 +643,7 @@ export function DiamondVault({
                   className="text-2xl font-extrabold uppercase tracking-wide lg:text-4xl"
                   style={{ color: `rgb(${activeRgb})`, textShadow: isWin ? `0 0 22px rgba(${activeRgb},0.7)` : "none" }}
                 >
-                  {result === "nothing" ? "No Anomaly" : TIERS[result].label}
+                  {result === "nothing" ? "No Anomaly" : `${TIERS[result].label} Secured!`}
                 </div>
                 <div className="font-mono text-[10px] uppercase tracking-[0.18em] text-ink-400">
                   {result === "nothing"
