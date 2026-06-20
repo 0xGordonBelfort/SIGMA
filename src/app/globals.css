@@ -112,6 +112,17 @@ html, body {
   animation: sigma-fade-in 140ms ease-out forwards;
 }
 
+/* Opacity-only fade — for full-screen modal backdrops (`absolute inset-0`).
+   sigma-fade-in's translate(-50%) is for `left-1/2`-centred popovers and would
+   shift an inset-0 backdrop half its width off to the left. */
+@keyframes sigma-overlay-in {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+.animate-sigma-overlay-in {
+  animation: sigma-overlay-in 140ms ease-out forwards;
+}
+
 /* Scale + fade in WITHOUT any translate, so it can sit inside a
    flex-centered container (the centered callout popup) without the
    keyframe's transform fighting the centering. */

@@ -43,7 +43,7 @@ export function DiamondListModal({
         type="button"
         aria-label="Close"
         onClick={onClose}
-        className="animate-sigma-fade-in absolute inset-0 cursor-default bg-black/75 backdrop-blur-sm"
+        className="animate-sigma-overlay-in absolute inset-0 cursor-default bg-black/75 backdrop-blur-sm"
       />
       <div className="animate-sigma-pop-in relative w-full max-w-[480px]">
         <button
