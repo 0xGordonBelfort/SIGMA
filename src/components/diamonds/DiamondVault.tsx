@@ -635,31 +635,34 @@ export function DiamondVault({
             />
           )}
 
-          {/* result banner — the final reveal + the Likelihood to Hold bar, together */}
+          {/* result reveal — celebratory headline up in the open space above the reticle
+              (clear of the crosshairs), the Likelihood to Hold bar pinned to the bottom */}
           {phase === "result" && result && (
-            <div className="absolute inset-x-0 bottom-6 flex flex-col items-center gap-2.5 px-4 text-center">
-              <div className="animate-vault-reveal flex flex-col items-center gap-1">
-                <div
-                  className="text-2xl font-extrabold uppercase tracking-wide lg:text-4xl"
-                  style={{ color: `rgb(${activeRgb})`, textShadow: isWin ? `0 0 22px rgba(${activeRgb},0.7)` : "none" }}
-                >
-                  {result === "nothing" ? "No Anomaly" : `${TIERS[result].label} Secured!`}
-                </div>
-                <div className="font-mono text-[10px] uppercase tracking-[0.18em] text-ink-400">
-                  {result === "nothing"
-                    ? "No rare signature detected"
-                    : `Rarity ${rarityPct(result)} · added to your collection`}
+            <>
+              <div className="absolute inset-x-0 top-6 flex justify-center px-4 text-center">
+                <div className="animate-vault-reveal flex flex-col items-center gap-1">
+                  <div
+                    className="text-2xl font-extrabold uppercase tracking-wide lg:text-4xl"
+                    style={{ color: `rgb(${activeRgb})`, textShadow: isWin ? `0 0 22px rgba(${activeRgb},0.7)` : "none" }}
+                  >
+                    {result === "nothing" ? "No Anomaly" : `${TIERS[result].label} Secured!`}
+                  </div>
+                  <div className="font-mono text-[10px] uppercase tracking-[0.18em] text-ink-400">
+                    {result === "nothing"
+                      ? "No rare signature detected"
+                      : `Rarity ${rarityPct(result)} · added to your collection`}
+                  </div>
                 </div>
               </div>
               <div
-                className="animate-sigma-fade-up flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 font-mono text-[11px] font-bold lg:text-xs"
+                className="animate-sigma-fade-up absolute inset-x-0 bottom-6 flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 px-4 font-mono text-[11px] font-bold lg:text-xs"
                 style={{ color: `rgb(${activeRgb})` }}
               >
                 <span className="text-ink-400">LIKELIHOOD TO HOLD</span>
                 <span className="tabular-nums">{VAULT_VERDICTS[result].pct}%</span>
                 <span className="tracking-[-0.5px]">{holdBar(VAULT_VERDICTS[result].pct)}</span>
               </div>
-            </div>
+            </>
           )}
         </div>
 
