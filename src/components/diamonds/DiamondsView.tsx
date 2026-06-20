@@ -22,7 +22,7 @@ import { DiamondCube } from "./DiamondCube";
 import { DiamondLeaderboard } from "./DiamondLeaderboard";
 import { DiamondMarketTabs, type DiamondTab } from "./DiamondMarketTabs";
 import { formatCount } from "@/lib/streams/format";
-import { TIERS } from "@/lib/diamonds/tiers";
+import { TIERS, type DiamondTier } from "@/lib/diamonds/tiers";
 import { VAULT_COST, type VaultOutcome } from "@/lib/diamonds/vault";
 import type { DiamondMarketData, DiamondBundleVM } from "@/lib/diamonds/types";
 
@@ -42,6 +42,8 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
   const [balance, setBalance] = useState(data.balance);
   const [buyTarget, setBuyTarget] = useState<DiamondBundleVM | null>(null);
   const [listOpen, setListOpen] = useState(false);
+  // Tier the List modal opens pre-selected to (a Vault win) — null = header List, pick fresh.
+  const [listTier, setListTier] = useState<DiamondTier | null>(null);
   // One explosion instance, driven by an ever-incrementing trigger + a colour/size.
   const [burst, setBurst] = useState(0);
   const [burstColor, setBurstColor] = useState(GREEN_RGB);
@@ -104,7 +106,10 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
           {/* List a collectible for sale */}
           <button
             type="button"
-            onClick={() => setListOpen(true)}
+            onClick={() => {
+              setListTier(null); // header List → no pre-selection, pick fresh
+              setListOpen(true);
+            }}
             className="inline-flex h-11 items-center gap-1.5 rounded-2xl bg-ink-800 px-4 text-sm font-bold text-white ring-1 ring-inset ring-white/5 transition-all duration-150 ease-out will-change-transform hover:-translate-y-px hover:bg-ink-700 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
           >
             <Plus size={16} />
@@ -166,7 +171,10 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
             cost={VAULT_COST}
             onActivate={onScanActivate}
             onResult={onScanResult}
-            onSell={() => setListOpen(true)}
+            onSell={(tier) => {
+              setListTier(tier); // Vault win → open the modal pre-selected to the won tier
+              setListOpen(true);
+            }}
           />
         </div>
       )}
@@ -177,8 +185,13 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
         onConfirm={onBuyConfirm}
         onClose={() => setBuyTarget(null)}
       />
-      {/* List flow: header "List" button + a Vault win's "List on Market". */}
-      <DiamondListModal open={listOpen} onClose={() => setListOpen(false)} />
+      {/* List flow: header "List" button (no pre-select) + a Vault win's "List on Market"
+          (pre-selected to the won tier via listTier). */}
+      <DiamondListModal
+        open={listOpen}
+        defaultTier={listTier}
+        onClose={() => setListOpen(false)}
+      />
       <DiamondExplosion trigger={burst} colorRgb={burstColor} intensity={burstIntensity} />
     </div>
   );
