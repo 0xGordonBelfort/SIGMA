@@ -3,15 +3,15 @@
 // DiamondHero — the featured banner atop the Diamond Marketplace, in the Live page's
 // LiveHero vocabulary: a green blurred-gem backdrop behind the headline + stats, and
 // on the right a wide 16:9 "video box" (like a live-stream preview) that cycles
-// between the three tiers (Gold / Blue / Green). The box currently shows the
-// placeholder green Gem glyph per tier; the final animated NFT videos drop in here
-// once the design locks. The box itself keeps a green blurred background regardless
-// of which tier is on screen.
-import { useEffect, useState } from "react";
+// between the three tiers (Gold / Blue / Green), playing each tier's animated NFT
+// reveal clip with its label in the bottom-right corner. The clips are screen-blended
+// (their black background drops out) so the gem floats over the box's green blurred
+// energy; a missing clip falls back to the placeholder gem.
+import { useEffect, useRef, useState } from "react";
 import { Gem } from "lucide-react";
 import { formatCount } from "@/lib/streams/format";
 import { formatSol } from "@/lib/diamonds/format";
-import { TIER_LIST } from "@/lib/diamonds/tiers";
+import { TIER_LIST, type TierMeta } from "@/lib/diamonds/tiers";
 import type { DiamondMarketStats } from "@/lib/diamonds/types";
 
 const GREEN = "74,222,128";
@@ -29,13 +29,66 @@ function Stat({ label, value }: { label: string; value: string }) {
   );
 }
 
-// The wide video box on the right — placeholder that cycles the three tiers.
+// One tier's reveal clip, screen-blended so its black background drops out and the gem
+// floats over the box's green energy. Falls back to the placeholder gem if it can't play.
+function HeroTierVideo({ tier, reducedMotion }: { tier: TierMeta; reducedMotion: boolean }) {
+  const [failed, setFailed] = useState(false);
+  const ref = useRef<HTMLVideoElement>(null);
+
+  useEffect(() => {
+    if (reducedMotion) return;
+    // autoPlay's play() rejection (iOS Low Power Mode / "Auto-Play: Never" / data-saver)
+    // never reaches onError, so kick it imperatively and fall back to the gem on reject —
+    // otherwise mixBlendMode:screen screens the paused blank frame out to nothing. (Mirrors
+    // the Vault's TierRevealVideo.)
+    ref.current?.play().catch(() => setFailed(true));
+  }, [reducedMotion]);
+
+  // Reduced motion → a still gem (no autoplay loop). Also the error fallback.
+  if (reducedMotion || failed) {
+    return (
+      <span className={reducedMotion ? undefined : "animate-diamond-float"} style={{ color: `rgb(${tier.rgb})` }}>
+        <Gem size={72} />
+      </span>
+    );
+  }
+  return (
+    <video
+      ref={ref}
+      autoPlay
+      muted
+      loop
+      playsInline
+      preload="auto"
+      aria-hidden
+      onError={() => setFailed(true)}
+      className="h-full w-auto"
+      style={{ aspectRatio: "1 / 1", mixBlendMode: "screen" }}
+    >
+      <source src={`${tier.video}.mp4`} type="video/mp4" />
+      <source src={`${tier.video}.webm`} type="video/webm" />
+    </video>
+  );
+}
+
+// The wide video box on the right — cycles the three tiers' reveal clips.
 function TierShowcase() {
   const [idx, setIdx] = useState(0);
+  const [reducedMotion, setReducedMotion] = useState(false);
+
   useEffect(() => {
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    setReducedMotion(mq.matches);
+    const onChange = () => setReducedMotion(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  useEffect(() => {
+    if (reducedMotion) return; // honor reduced motion: hold on one static tier, no cycling
     const iv = setInterval(() => setIdx((i) => (i + 1) % TIER_LIST.length), 2600);
     return () => clearInterval(iv);
-  }, []);
+  }, [reducedMotion]);
 
   return (
     <div className="relative aspect-video w-full overflow-hidden rounded-2xl border border-ink-700 bg-black shadow-[0_16px_50px_-12px_rgba(0,0,0,0.7)]">
@@ -54,18 +107,21 @@ function TierShowcase() {
         </span>
       </div>
 
-      {/* cycling tier placeholder (crossfade) */}
+      {/* cycling tier clips (crossfade) — video centred, label in the bottom-right */}
       {TIER_LIST.map((t, i) => (
         <div
           key={t.tier}
-          className={`absolute inset-0 flex flex-col items-center justify-center gap-3 transition-opacity duration-700 ${
+          className={`absolute inset-0 transition-opacity duration-700 ${
             i === idx ? "opacity-100" : "opacity-0"
           }`}
         >
-          <span className="animate-diamond-float" style={{ color: `rgb(${t.rgb})` }}>
-            <Gem size={72} />
-          </span>
-          <span className="text-[13px] font-extrabold uppercase tracking-[0.18em]" style={{ color: `rgb(${t.rgb})` }}>
+          <div className="absolute inset-0 flex items-center justify-center">
+            <HeroTierVideo tier={t} reducedMotion={reducedMotion} />
+          </div>
+          <span
+            className="absolute bottom-3 right-4 text-[13px] font-extrabold uppercase tracking-[0.18em] drop-shadow-[0_1px_8px_rgba(0,0,0,0.9)]"
+            style={{ color: `rgb(${t.rgb})` }}
+          >
             {t.label}
           </span>
         </div>
