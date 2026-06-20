@@ -15,6 +15,7 @@ import Link from "next/link";
 import { Gem } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow } from "@/components/org/BadgeIcon";
+import { DiamondActionsMenu, SHARE_MENU_ITEMS } from "./DiamondActionsMenu";
 import { formatSol } from "@/lib/diamonds/format";
 import { TIERS, serialTag, type TierMeta } from "@/lib/diamonds/tiers";
 import type { DiamondBundleVM } from "@/lib/diamonds/types";
@@ -170,11 +171,16 @@ export const DiamondBundleCard = memo(function DiamondBundleCard({
             size={40}
             className="shrink-0 ring-1 ring-ink-700"
           />
-          <div className="flex min-w-0 items-center text-[14px] font-semibold leading-tight text-ink-100">
+          <div className="flex min-w-0 flex-1 items-center text-[14px] font-semibold leading-tight text-ink-100">
             <span className="truncate">@{seller.username}</span>
             {seller.badges?.length ? (
               <BadgeRow badges={seller.badges} size={14} max={2} />
             ) : null}
+          </div>
+          {/* share menu — sits above the stretched card link (z-10) so it's clickable, and
+              its trigger stopPropagation()s so it never fires the listing navigation. */}
+          <div className="relative z-10 shrink-0">
+            <DiamondActionsMenu items={SHARE_MENU_ITEMS} />
           </div>
         </div>
 

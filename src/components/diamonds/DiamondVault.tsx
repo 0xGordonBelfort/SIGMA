@@ -17,10 +17,11 @@
 // Honors prefers-reduced-motion (beam/flash/reveal animations no-op; flow still runs).
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Coins, Gem, Info, MoreVertical, PenSquare, Plus, Quote, Repeat2, RotateCcw, ScanLine, Send, Share2, X, type LucideIcon } from "lucide-react";
+import { Coins, Gem, Info, PenSquare, Plus, Quote, RotateCcw, ScanLine, Share2, X, type LucideIcon } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { DiamondProfileCard } from "./DiamondProfileCard";
+import { DiamondActionsMenu, SHARE_MENU_ITEMS } from "./DiamondActionsMenu";
 import { formatCount } from "@/lib/streams/format";
 import { TIERS, TIER_LIST, type DiamondTier } from "@/lib/diamonds/tiers";
 import {
@@ -192,97 +193,9 @@ const RESULT_ICON_BTN =
 
 const BUBBLE = `rounded-2xl border border-green-400/15 bg-gradient-to-b from-ink-800/70 to-ink-900 p-4 ${CARD_HOVER}`;
 
-// Three-dot actions menu, visually matching the app's ItemActionsMenu (ink-800
-// dropdown, ink-600 border). Used on Recent Reveals entries (Post / Repost / Send
-// via DM) and the floor chart (Post / Quote Post / Send via DM).
-// FRONT-END ONLY: handlers are stubs until the social wiring lands.
-type MenuItem = { label: string; icon: LucideIcon };
-
-const REVEAL_MENU_ITEMS: MenuItem[] = [
-  { label: "Post", icon: PenSquare },
-  { label: "Repost", icon: Repeat2 },
-  { label: "Send via DM", icon: Send },
-];
-
-const REVEAL_MENU_W = 160;
-
-function RevealMenu({ items = REVEAL_MENU_ITEMS }: { items?: MenuItem[] }) {
-  const [open, setOpen] = useState(false);
-  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
-  const ref = useRef<HTMLDivElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      const t = e.target as Node;
-      if (ref.current?.contains(t) || menuRef.current?.contains(t)) return;
-      setOpen(false);
-    };
-    document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
-  }, [open]);
-
-  const toggle = () => {
-    if (open) {
-      setOpen(false);
-      return;
-    }
-    const r = ref.current?.getBoundingClientRect();
-    if (r) {
-      setPos({
-        top: r.bottom + 4,
-        left: Math.min(Math.max(8, r.right - REVEAL_MENU_W), window.innerWidth - REVEAL_MENU_W - 8),
-      });
-    }
-    setOpen(true);
-  };
-
-  return (
-    <div ref={ref} className="relative">
-      <button
-        type="button"
-        aria-label="More"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        onClick={(e) => {
-          // don't let the click bubble to a click-to-open Recent Reveals row
-          e.stopPropagation();
-          toggle();
-        }}
-        className="grid h-7 w-7 place-items-center rounded-full text-ink-400 transition hover:bg-white/5 hover:text-white"
-      >
-        <MoreVertical size={15} />
-      </button>
-      {/* Portaled to body at z-[300] so the menu sits ABOVE the z-[200] hover-card
-          popover — an in-flow dropdown is trapped under it by the row's stacking context. */}
-      {open &&
-        pos &&
-        createPortal(
-          <div
-            ref={menuRef}
-            role="menu"
-            style={{ position: "fixed", top: pos.top, left: pos.left, width: REVEAL_MENU_W }}
-            className="z-[300] overflow-hidden rounded-xl border border-ink-600 bg-ink-800 py-1 shadow-2xl"
-          >
-            {items.map((it) => (
-              <button
-                key={it.label}
-                type="button"
-                role="menuitem"
-                onClick={() => setOpen(false)}
-                className="inline-flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-white transition hover:bg-ink-700"
-              >
-                <it.icon size={14} />
-                {it.label}
-              </button>
-            ))}
-          </div>,
-          document.body
-        )}
-    </div>
-  );
-}
+// The three-dot DiamondActionsMenu + its item lists (REVEAL_MENU_ITEMS = Post / Repost /
+// Send via DM; SHARE_MENU_ITEMS = Post / Quote Post / Send via DM) live in
+// ./DiamondActionsMenu, shared with the Marketplace listing cards.
 
 export function DiamondVault({
   balance,
@@ -501,7 +414,7 @@ export function DiamondVault({
               {/* hollow diamond, tier-coloured outline — fixed column so these line up */}
               <Gem size={15} style={{ color: `rgb(${t.rgb})` }} />
               <span className="text-right font-mono text-[10px] tabular-nums text-ink-500">{r.ago}</span>
-              <RevealMenu />
+              <DiamondActionsMenu />
             </DiamondProfileCard>
           );
         })}
@@ -1054,12 +967,6 @@ function HoldPotentialMeter({ phase, pct, rgb }: { phase: Phase; pct: number; rg
 // recent tail. A ⋯ share menu (top-right) carries Post / Quote Post / Send via DM.
 export type FloorRange = "1H" | "6H" | "24H";
 
-const CHART_MENU_ITEMS: MenuItem[] = [
-  { label: "Post", icon: PenSquare },
-  { label: "Quote Post", icon: Quote },
-  { label: "Send via DM", icon: Send },
-];
-
 // Per-tier 24H series (Gold dearest → Green cheapest); shorter ranges slice the tail.
 const FLOOR_24H: Record<DiamondTier, number[]> = {
   gold: [3.2, 3.35, 3.28, 3.5, 3.7, 3.62, 3.85, 4.0, 3.92, 4.15, 4.3, 4.22, 4.5, 4.7, 4.85, 5.1],
@@ -1088,7 +995,7 @@ function FloorChart({ range }: { range: FloorRange }) {
         <span className="font-mono text-[9px] uppercase tracking-[0.18em] text-ink-500">
           Floor Price · Speculative
         </span>
-        <RevealMenu items={CHART_MENU_ITEMS} />
+        <DiamondActionsMenu items={SHARE_MENU_ITEMS} />
       </div>
       {/* tier legend — a small tier-coloured diamond per line */}
       <div className="mt-1.5 flex items-center gap-3">
