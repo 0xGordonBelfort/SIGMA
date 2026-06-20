@@ -1,22 +1,112 @@
 "use client";
 
-// DiamondBundleCard — one rare-collectible listing (Gold / Silver / Bronze) in the
+// DiamondBundleCard — one rare-collectible listing (Gold / Blue / Green) in the
 // Diamond Marketplace grid.
 //
-// Identical design to the original bundle card — 16:9 media, translucent green-black
-// surface, translate-only hover lift, a framed gem that gently floats over a backdrop
-// of blurred gems, square Avatar footer — but the content + palette are now driven by
+// 16:9 media, translucent green-black surface, translate-only hover lift, square Avatar
+// footer. The media now shows the tier's reveal clip (IO-gated TierMediaVideo, object-cover
+// solid); the framed gem that gently floats over a backdrop of blurred gems is the
+// off-screen / reduced-motion / failed fallback. The content + palette are driven by
 // the listing's TIER: the surface, the gem, the backdrop, the tier pill, and the Buy
 // button all take the tier's accent colour (applied inline so Tailwind never purges a
 // runtime colour). Below: the seller row, then price + a short→Buy hover-flip button.
-import { memo } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Gem } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow } from "@/components/org/BadgeIcon";
 import { formatSol } from "@/lib/diamonds/format";
-import { TIERS, serialTag } from "@/lib/diamonds/tiers";
+import { TIERS, serialTag, type TierMeta } from "@/lib/diamonds/tiers";
 import type { DiamondBundleVM } from "@/lib/diamonds/types";
+
+// Gate the per-card clip to the viewport (rootMargin pre-arms ~200px before scroll-in) so
+// off-screen cards never decode — the grid can hold many listings but only three tiny clips
+// (gold/blue/green) ever load, all cached after the first paint.
+function useInView<T extends Element>() {
+  const [inView, setInView] = useState(false);
+  const obs = useRef<IntersectionObserver | null>(null);
+  const ref = useCallback((node: T | null) => {
+    obs.current?.disconnect();
+    if (node && typeof IntersectionObserver !== "undefined") {
+      obs.current = new IntersectionObserver(([e]) => setInView(e.isIntersecting), {
+        rootMargin: "200px 0px",
+      });
+      obs.current.observe(node);
+    }
+  }, []);
+  useEffect(() => () => obs.current?.disconnect(), []);
+  return { ref, inView };
+}
+
+// The listing's tier reveal clip, filling the card media (object-cover, solid). It plays
+// only while near the viewport; off-screen, blocked, or under reduced motion it shows the
+// framed floating gem (the original card look). Mirrors the play().catch fallback used by
+// the Vault/hero clips.
+function TierMediaVideo({ tier }: { tier: TierMeta }) {
+  const { ref: ioRef, inView } = useInView<HTMLDivElement>();
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const [failed, setFailed] = useState(false);
+  const [reducedMotion, setReducedMotion] = useState(false);
+  const [hasEntered, setHasEntered] = useState(false);
+
+  useEffect(() => {
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    setReducedMotion(mq.matches);
+    const onChange = () => setReducedMotion(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  // Mount the clip once the card first nears the viewport, then KEEP it mounted — just
+  // play/pause + fade with visibility. Re-mounting on every scroll would re-decode the
+  // clip and flash the gem back in.
+  useEffect(() => {
+    if (inView) setHasEntered(true);
+  }, [inView]);
+
+  const mountVideo = hasEntered && !reducedMotion && !failed;
+  const showVideo = mountVideo && inView;
+
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    if (showVideo) v.play().catch(() => setFailed(true));
+    else v.pause();
+  }, [showVideo]);
+
+  return (
+    <div ref={ioRef} className="absolute inset-0">
+      {/* framed gem behind the clip — shown until it decodes, while paused off-screen,
+          under reduced motion, or on failure */}
+      <div className="absolute inset-0 flex items-center justify-center">
+        <div
+          className="grid h-[82px] w-[82px] place-items-center rounded-2xl bg-white/[0.03]"
+          style={{ border: `1px solid rgba(${tier.rgb},0.25)`, boxShadow: `inset 0 0 20px rgba(${tier.rgb},0.12)` }}
+        >
+          <span className={reducedMotion ? undefined : "animate-diamond-float"} style={{ color: `rgb(${tier.rgb})` }}>
+            <Gem size={64} />
+          </span>
+        </div>
+      </div>
+      {mountVideo && (
+        <video
+          ref={videoRef}
+          autoPlay
+          muted
+          loop
+          playsInline
+          preload="auto"
+          aria-hidden
+          onError={() => setFailed(true)}
+          className={`pointer-events-none absolute inset-0 h-full w-full object-cover transition-opacity duration-300 ${showVideo ? "opacity-100" : "opacity-0"}`}
+        >
+          <source src={`${tier.video}.mp4`} type="video/mp4" />
+          <source src={`${tier.video}.webm`} type="video/webm" />
+        </video>
+      )}
+    </div>
+  );
+}
 
 export const DiamondBundleCard = memo(function DiamondBundleCard({
   bundle,
@@ -67,17 +157,8 @@ export const DiamondBundleCard = memo(function DiamondBundleCard({
             {t.short}
           </div>
 
-          {/* main gem — gently floats + shimmies, inside a translucent display frame */}
-          <div className="absolute inset-0 flex items-center justify-center">
-            <div
-              className="grid h-[82px] w-[82px] place-items-center rounded-2xl bg-white/[0.03]"
-              style={{ border: `1px solid ${ac(0.25)}`, boxShadow: `inset 0 0 20px ${ac(0.12)}` }}
-            >
-              <span className="animate-diamond-float" style={{ color: ac(1) }}>
-                <Gem size={64} />
-              </span>
-            </div>
-          </div>
+          {/* the tier's reveal clip, filling the media (falls back to the framed gem) */}
+          <TierMediaVideo tier={t} />
         </div>
 
         {/* ── Seller row — larger avatar + @handle, gold check + Delta badge ── */}
