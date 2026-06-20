@@ -20,9 +20,9 @@ export interface TierMeta {
   /** Premium tier-toned card surface (style={{ background }}). */
   cardBg: string;
   /** Base path (no extension) for this tier's animated NFT reveal video, played in the
-   *  Scan Chamber on a win. The player tries `${video}.webm` then `${video}.mp4` (drop in
-   *  either format) and falls back to the placeholder diamond if neither asset exists yet.
-   *  Assets live under public/, e.g. public/diamonds/vault/gold.webm. */
+   *  Scan Chamber on a win. The player tries `${video}.mp4` then `${video}.webm` and falls
+   *  back to the placeholder diamond if neither plays. Shipped assets are H.264 .mp4 at
+   *  public/diamonds/vault/{tier}.mp4 (see that folder's README). */
   video: string;
   /** Rarity rank, 0 = rarest. */
   order: number;
