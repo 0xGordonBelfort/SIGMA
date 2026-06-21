@@ -11,9 +11,15 @@ export const DIAMONDS_NETWORK: SolanaCluster =
 
 export const IS_MAINNET = DIAMONDS_NETWORK === "mainnet-beta";
 
+// Feature flag: read the marketplace from on-chain (DAS) instead of demo data. OFF by
+// default — the app keeps using the demo/mock market until this is explicitly enabled.
+export const DIAMONDS_ONCHAIN = process.env.NEXT_PUBLIC_DIAMONDS_ONCHAIN === "1";
+
 // DAS-enabled RPC (Helius, per design D4). cNFT reads REQUIRE a DAS endpoint — a plain RPC
-// won't return compressed assets. Empty until configured (set after the devnet mint).
-export const DIAMONDS_DAS_RPC_URL = process.env.NEXT_PUBLIC_DIAMONDS_DAS_RPC_URL ?? "";
+// won't return compressed assets. Falls back to the app's Solana RPC (the existing Helius
+// devnet endpoint is DAS-enabled), so no new env var is needed to turn the flag on.
+export const DIAMONDS_DAS_RPC_URL =
+  process.env.NEXT_PUBLIC_DIAMONDS_DAS_RPC_URL ?? process.env.NEXT_PUBLIC_SOLANA_RPC_URL ?? "";
 
 // The MPL-Core collection, the Bubblegum merkle tree, and the treasury wallet — all set
 // once the one-time devnet mint has run (see MINT_RUNBOOK.md). Empty until then.
@@ -39,6 +45,12 @@ const HTTP_URL = /^https?:\/\//;
 // Reads can replace the demo data once we have a DAS endpoint + a collection to scope to.
 export function isDiamondsReadConfigured(): boolean {
   return HTTP_URL.test(DIAMONDS_DAS_RPC_URL) && isValidAddress(DIAMONDS_COLLECTION);
+}
+
+// True only when the flag is on AND reads are configured — otherwise the app falls back to
+// the demo market. Gating here means flipping the flag without config never breaks the grid.
+export function isDiamondsOnchain(): boolean {
+  return DIAMONDS_ONCHAIN && isDiamondsReadConfigured();
 }
 
 // Env keys still needed before on-chain reads can go live (for a helpful "set these" UI).

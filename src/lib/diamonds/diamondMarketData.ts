@@ -11,7 +11,9 @@ import "server-only";
 
 import { DEMO_MODE } from "@/lib/demoMode";
 import { demoDiamondMarket } from "./demo";
-import type { DiamondMarketData } from "./types";
+import { isDiamondsOnchain } from "./onchain/config";
+import { fetchOnchainMarket, fetchOnchainListing } from "./onchain/market";
+import type { DiamondBundleVM, DiamondMarketData } from "./types";
 
 const EMPTY: DiamondMarketData = {
   balance: 0,
@@ -21,5 +23,29 @@ const EMPTY: DiamondMarketData = {
 };
 
 export async function getDiamondMarketData(): Promise<DiamondMarketData> {
-  return DEMO_MODE ? demoDiamondMarket() : EMPTY;
+  const fallback = DEMO_MODE ? demoDiamondMarket() : EMPTY;
+
+  // Behind the DIAMONDS_ONCHAIN flag: source the grid from on-chain (DAS). The viewer's
+  // Green Diamond + SOL balances aren't on-chain here, so keep them from the fallback.
+  // Any not-configured / empty / error case returns null → we use the fallback unchanged.
+  if (isDiamondsOnchain()) {
+    const onchain = await fetchOnchainMarket();
+    if (onchain) {
+      return { ...onchain, balance: fallback.balance, solBalance: fallback.solBalance };
+    }
+  }
+
+  return fallback;
+}
+
+/** Resolve a single listing for the detail page (/diamonds/[id]). Behind the flag, resolves
+ *  the asset directly on-chain (so it can't 404 just because the grid + detail disagree);
+ *  otherwise (and on an on-chain miss) finds it in the demo set. */
+export async function getDiamondListing(id: string): Promise<DiamondBundleVM | null> {
+  if (isDiamondsOnchain()) {
+    const onchain = await fetchOnchainListing(id);
+    if (onchain) return onchain;
+  }
+  const fallback = DEMO_MODE ? demoDiamondMarket() : EMPTY;
+  return fallback.bundles.find((b) => b.id === id) ?? null;
 }

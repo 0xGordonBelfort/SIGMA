@@ -38,20 +38,33 @@ is blocked.
 
 ## Files (Phase 1)
 
-- `config.ts` — cluster (**devnet default**), DAS RPC + collection/tree/treasury from
-  `NEXT_PUBLIC_*` env, Bubblegum tree params, `isDiamondsReadConfigured()` gate.
+- `config.ts` — cluster (**devnet default**), the `DIAMONDS_ONCHAIN` flag + `isDiamondsOnchain()`,
+  DAS RPC (falls back to `NEXT_PUBLIC_SOLANA_RPC_URL`) + collection/tree/treasury env, tree params.
 - `types.ts` — minimal DAS asset shapes + the `DiamondNft` domain type.
 - `dasClient.ts` — JSON-RPC-over-fetch DAS reads (`getAssetsByOwner`, `getCollectionAssets`,
   `getAssetProof`) + `dasAssetToDiamond()` mapper. No SDK dependency.
+- `market.ts` — **server-only** `fetchOnchainMarket()`: DAS collection → `DiamondMarketData`
+  (tier-floor placeholder price + on-chain-owner seller, pending the listings layer). Returns
+  null on not-configured / empty / error.
 - `fees.ts` — the 10% platform fee in bps (matches `lib/diamonds/format.ts`).
+- `scripts/mintTestCollection.ts`, `scripts/verifyReads.ts` — devnet mint + read-verify harness.
 
-## To execute the devnet mint + go live (blocked on you)
+## Feature flag: `DIAMONDS_ONCHAIN`
 
-The read code is written, but a live test mint can't run from this environment. To execute it
-I need: (1) a **Helius devnet DAS RPC URL**, (2) a **funded devnet keypair** (or OK to
-generate + airdrop), (3) OK to add the **Metaplex script dev-deps**. See MINT_RUNBOOK §0.
-Once those are in, the mint runs, the env vars get set, and the read layer is wired behind a
-`DIAMONDS_ONCHAIN` flag (demo data stays the default until then).
+`getDiamondMarketData()` reads the grid from on-chain (DAS) **only** when `isDiamondsOnchain()`
+(flag on **and** read-configured); otherwise — and on any empty/error result — it falls back to
+the demo market, so the grid never breaks. **Off by default.** To enable:
+
+```bash
+NEXT_PUBLIC_DIAMONDS_ONCHAIN=1
+NEXT_PUBLIC_DIAMONDS_COLLECTION=<collection address>   # devnet test mint: AAceUBr…
+# DAS RPC falls back to NEXT_PUBLIC_SOLANA_RPC_URL (the existing DAS-enabled Helius devnet URL)
+```
+
+Verified locally: flag-off → demo; flag-on + empty DAS → falls back to demo (no errors);
+flag-on + on-chain data → grid renders the on-chain bundles. Note: with Helius devnet DAS not
+indexing the cNFTs yet (finding above), the live flag-on path currently falls back to demo until
+a cNFT-indexing endpoint is in place.
 
 > Safety: devnet-first throughout; the settlement program (Phase 3) gets an external audit
 > before mainnet; mainnet deploys + real-fund movement stay the user's to run.
