@@ -6,33 +6,37 @@
 // exact card/hero design vocabulary (tier-toned surface, rounded-square frame,
 // diamond-breathe motion), coloured by the collectible's tier.
 //
-// Frontend only — the Buy action is product-gated (SOL settlement TBD) and no-ops.
+// Frontend only — Buy settles against the shared DiamondAccount (SOL debit + owned),
+// reusing the SAME DiamondBuyModal as the grid, so the purchase flow (price breakdown,
+// insufficient-SOL state, ownership, confirmation) is consistent everywhere.
 import { useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, Gem } from "lucide-react";
+import { ArrowLeft, Check, Coins, Gem } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow } from "@/components/org/BadgeIcon";
+import { useDiamondAccount } from "./DiamondAccountProvider";
+import { DiamondBuyModal } from "./DiamondBuyModal";
+import { DiamondExplosion } from "./DiamondExplosion";
 import { formatSol } from "@/lib/diamonds/format";
 import { TIERS, serialTag } from "@/lib/diamonds/tiers";
 import type { DiamondBundleVM } from "@/lib/diamonds/types";
 
-export function DiamondListingView({
-  listing,
-  balance,
-}: {
-  listing: DiamondBundleVM;
-  balance: number;
-}) {
+export function DiamondListingView({ listing }: { listing: DiamondBundleVM }) {
   const { seller, tier } = listing;
   const t = TIERS[tier];
   const ac = (a: number) => `rgba(${t.rgb},${a})`;
   const sellerName = seller.displayName ?? seller.username;
-  const [pending, setPending] = useState(false);
 
-  const onBuy = () => {
-    // Real purchase + settlement is product-gated; preview just flashes pending.
-    setPending(true);
-    setTimeout(() => setPending(false), 900);
+  // Shared account (same wallet as the grid) + the same buy modal.
+  const { solBalance, isOwned, buy } = useDiamondAccount();
+  const owned = isOwned(listing.id);
+  const [confirming, setConfirming] = useState(false);
+  const [burst, setBurst] = useState(0);
+
+  const onConfirm = () => {
+    buy(listing); // debit SOL + mark owned (guards inside)
+    setBurst((n) => n + 1); // acquisition celebration
+    // keep the modal open: it flips to its success state, then closes via onClose
   };
 
   return (
@@ -130,27 +134,47 @@ export function DiamondListingView({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onBuy}
-            disabled={pending}
-            className="inline-flex h-12 w-full items-center justify-center rounded-xl text-[15px] font-bold text-black transition active:scale-[0.99] disabled:opacity-60"
-            style={{ background: `rgb(${t.rgb})`, boxShadow: `0 8px 24px -6px ${ac(0.55)}` }}
-          >
-            {pending ? "Processing…" : `Buy for ${formatSol(listing.priceSol)} SOL`}
-          </button>
+          {owned ? (
+            <div
+              aria-label={`${t.label} is in your collection`}
+              className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl text-[15px] font-bold"
+              style={{ color: ac(1), background: ac(0.14), boxShadow: `inset 0 0 0 1px ${ac(0.32)}` }}
+            >
+              <Check size={18} strokeWidth={3} />
+              In your collection
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirming(true)}
+              className="inline-flex h-12 w-full items-center justify-center rounded-xl text-[15px] font-bold text-black transition active:scale-[0.99]"
+              style={{ background: `rgb(${t.rgb})`, boxShadow: `0 8px 24px -6px ${ac(0.55)}` }}
+            >
+              Buy for {formatSol(listing.priceSol)} SOL
+            </button>
+          )}
 
           <div className="flex items-center justify-between text-[12px] text-ink-400">
-            <span>Your Green balance</span>
+            <span>Your SOL balance</span>
             <span className="inline-flex items-center gap-1 font-semibold tabular-nums text-ink-200">
-              <span className="text-green-300">
-                <Gem size={12} />
+              <span className="text-violet-300">
+                <Coins size={12} />
               </span>
-              {balance.toLocaleString()}
+              {formatSol(solBalance)} SOL
             </span>
           </div>
         </aside>
       </div>
+
+      {/* Same buy flow as the grid: SOL gate, fee breakdown, in-modal success. */}
+      <DiamondBuyModal
+        key={listing.id}
+        bundle={confirming ? listing : null}
+        solBalance={solBalance}
+        onConfirm={onConfirm}
+        onClose={() => setConfirming(false)}
+      />
+      <DiamondExplosion trigger={burst} colorRgb={t.rgb} intensity={1.3} />
     </div>
   );
 }

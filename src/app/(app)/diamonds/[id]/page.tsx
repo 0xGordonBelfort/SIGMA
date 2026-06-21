@@ -17,5 +17,5 @@ export default async function DiamondListingPage({
   const listing = data.bundles.find((b) => b.id === id);
   if (!listing) notFound();
 
-  return <DiamondListingView listing={listing} balance={data.balance} />;
+  return <DiamondListingView listing={listing} />;
 }
