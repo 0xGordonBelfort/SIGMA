@@ -18,6 +18,7 @@ import { DiamondBuyModal } from "./DiamondBuyModal";
 import { DiamondExplosion } from "./DiamondExplosion";
 import { DiamondVault } from "./DiamondVault";
 import { DiamondListModal } from "./DiamondListModal";
+import { useDiamondAccount } from "./DiamondAccountProvider";
 import { DiamondCube } from "./DiamondCube";
 import { DiamondLeaderboard } from "./DiamondLeaderboard";
 import { DiamondMarketTabs, type DiamondTab } from "./DiamondMarketTabs";
@@ -46,10 +47,9 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
   const [tab, setTab] = useState<DiamondTab>("market");
   // Green Diamond balance — debited per scan.
   const [balance, setBalance] = useState(data.balance);
-  // SOL balance — debited per marketplace purchase (the Vault never touches this).
-  const [solBalance, setSolBalance] = useState(data.solBalance);
-  // Listing ids the viewer now owns (bought this session) — drives "in your collection".
-  const [owned, setOwned] = useState<Set<string>>(() => new Set());
+  // SOL balance + owned set live in the shared account (the diamonds layout provider),
+  // so a buy here and a buy on the listing-detail page settle against the same wallet.
+  const { solBalance, isOwned, buy } = useDiamondAccount();
   const [buyTarget, setBuyTarget] = useState<DiamondBundleVM | null>(null);
   const [listOpen, setListOpen] = useState(false);
   // Tier the List modal opens pre-selected to (a Vault win) — null = header List, pick fresh.
@@ -104,15 +104,13 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
   };
 
   const onBuy = (b: DiamondBundleVM) => {
-    if (owned.has(b.id)) return; // already in your collection
+    if (isOwned(b.id)) return; // already in your collection
     setBuyTarget(b);
   };
 
   const onBuyConfirm = () => {
-    if (!buyTarget || owned.has(buyTarget.id)) return;
-    if (solBalance < buyTarget.priceSol) return; // can't afford — the modal already gates this
-    setSolBalance((s) => s - buyTarget.priceSol); // debit the full ask in SOL
-    setOwned((prev) => new Set(prev).add(buyTarget.id));
+    if (!buyTarget) return;
+    buy(buyTarget); // debit SOL + mark owned (guards affordability/ownership inside)
     fireBurst(TIERS[buyTarget.tier].rgb, 1.3); // SOL purchase → acquisition celebration
     // Keep buyTarget set: the modal flips to its success state, then closes via onClose.
   };
@@ -239,7 +237,7 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
                   <DiamondBundleCard
                     key={b.id}
                     bundle={b}
-                    owned={owned.has(b.id)}
+                    owned={isOwned(b.id)}
                     onBuy={onBuy}
                   />
                 ))}
