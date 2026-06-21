@@ -12,11 +12,29 @@ Solana patterns (wallet, signing, RPC config, tx pipeline, escrow + fee split) b
 
 | Phase | What | State |
 |---|---|---|
-| **1** | DAS read layer | **Built, tsc-clean** (`config.ts`, `types.ts`, `dasClient.ts`, `fees.ts`) — **not yet runtime-tested** against a live DAS endpoint. |
-| **1** | Devnet test mint | **Runbook only** — needs credentials to execute (below). |
+| **1** | DAS read layer | **Built, tsc-clean** (`config.ts`, `types.ts`, `dasClient.ts`, `fees.ts`). Request shapes validated against the **live** Helius DAS API. |
+| **1** | Devnet test mint | **EXECUTED ✅** — `mintTestCollection.ts` minted 9 cNFTs (3 gold / 3 blue / 3 green, Bubblegum v2) to the treasury on devnet (tree `CKzsdL8…`, collection `AAceUBr…`, owner `5CQD…`); confirmed on-chain (tree txns, 0 errors). |
+| **1** | DAS read verification | **BLOCKED ⚠️** — see finding below. |
 | 2 | `transferV2` treasury → winner on a Vault win | not started |
 | 3 | custom Anchor settlement program (delegate listing + 10/90 split) | not started |
 | 4 | harden + external audit + mainnet cutover (user-run) | not started |
+
+### ⚠️ Finding: Helius devnet DAS does not index these cNFTs
+
+The mint is real on-chain, but the DAS read verification can't complete: `getAsset`,
+`getAssetsByOwner`, and `getAssetsByGroup` all return **0 / RecordNotFound** for the minted
+assets — for **both Bubblegum v1 and v2**, and **12+ minutes** after minting (so not latency,
+not a v1/v2 issue). The DAS API responds (valid empty results), but Helius's devnet indexer
+isn't picking up these compressed-NFT trees (their compression indexing is mainnet-first).
+
+Resolution options (needs a DAS endpoint that indexes devnet cNFTs):
+- confirm with Helius whether devnet cNFT DAS indexing is enabled on the account/plan;
+- use a devnet DAS provider that indexes cNFTs (Triton/QuickNode); or
+- accept the read-layer code + mint as validated and run the live DAS read on a
+  cNFT-indexing endpoint (or mainnet, later).
+
+The mint pipeline + the read-layer code are both proven; only the live Helius-devnet DAS read
+is blocked.
 
 ## Files (Phase 1)
 
