@@ -15,6 +15,7 @@ import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, Gem, X } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
+import { TierDiamondVideo } from "./TierDiamondVideo";
 import { formatSol, platformFee, sellerProceeds } from "@/lib/diamonds/format";
 import { TIERS, serialTag } from "@/lib/diamonds/tiers";
 import type { DiamondBundleVM } from "@/lib/diamonds/types";
@@ -113,12 +114,11 @@ export function DiamondBuyModal({
               </span>
             </div>
             <div
-              className="grid h-[112px] w-[112px] place-items-center rounded-2xl bg-white/[0.03]"
+              className="grid h-[112px] w-[112px] place-items-center overflow-hidden rounded-2xl bg-white/[0.03]"
               style={{ border: `1px solid ${ac(0.3)}`, boxShadow: `inset 0 0 26px ${ac(0.14)}` }}
             >
-              <span className="animate-diamond-breathe" style={{ color: ac(1) }}>
-                <Gem size={72} />
-              </span>
+              {/* the tier's NFT clip fills the frame (falls back to the breathing gem) */}
+              <TierDiamondVideo tier={t} gemSize={72} />
             </div>
             {/* owned check, shown after purchase */}
             {purchased ? (
