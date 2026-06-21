@@ -17,6 +17,7 @@ import { BadgeRow } from "@/components/org/BadgeIcon";
 import { useDiamondAccount } from "./DiamondAccountProvider";
 import { DiamondBuyModal } from "./DiamondBuyModal";
 import { DiamondExplosion } from "./DiamondExplosion";
+import { TierDiamondVideo } from "./TierDiamondVideo";
 import { formatSol } from "@/lib/diamonds/format";
 import { TIERS, serialTag } from "@/lib/diamonds/tiers";
 import type { DiamondBundleVM } from "@/lib/diamonds/types";
@@ -66,12 +67,11 @@ export function DiamondListingView({ listing }: { listing: DiamondBundleVM }) {
           </div>
           <div className="relative z-10 flex flex-col items-center gap-5 py-12">
             <div
-              className="grid h-40 w-40 place-items-center rounded-3xl bg-white/[0.04] ring-1 ring-inset ring-white/5"
+              className="grid h-40 w-40 place-items-center overflow-hidden rounded-3xl bg-white/[0.04] ring-1 ring-inset ring-white/5"
               style={{ border: `1px solid ${ac(0.3)}`, boxShadow: `inset 0 0 44px ${ac(0.16)}` }}
             >
-              <span className="animate-diamond-breathe" style={{ color: ac(1) }}>
-                <Gem size={92} />
-              </span>
+              {/* the tier's NFT clip fills the frame (falls back to the breathing gem) */}
+              <TierDiamondVideo tier={t} gemSize={92} />
             </div>
             <div className="flex flex-col items-center gap-1">
               <span className="text-3xl font-extrabold leading-none text-white lg:text-4xl">

@@ -2,9 +2,10 @@
 // the Diamond Marketplace: revealed in The Vault scanner, listed + traded on the
 // Market. Each tier carries its accent colour (as an "r,g,b" string so surfaces can
 // build rgba() tints inline — no Tailwind class purging to worry about) and a premium
-// two-tone card background. The diamond art is the placeholder green Gem glyph on most
-// surfaces; The Vault scanner plays each tier's animated NFT reveal video (the `video`
-// field) on a win, falling back to the Gem until those assets are dropped in.
+// two-tone card background. Each tier's animated NFT clip (the `video` field) plays on
+// every surface that showcases the diamond — the Vault chamber, the hero, the Market
+// cards, the Buy modal, and the listing detail — with the Gem glyph kept only as the
+// load/reduced-motion/failure fallback and for small functional tier icons.
 export type DiamondTier = "gold" | "blue" | "green";
 
 export interface TierMeta {
