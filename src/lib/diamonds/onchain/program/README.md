@@ -1,0 +1,142 @@
+# diamonds-settlement — Anchor program
+
+The on-chain settlement program for the Sigma Diamonds marketplace. Buying a
+diamond moves real SOL (90% seller / 10% platform treasury) and transfers the
+compressed-NFT to the buyer **atomically** in one instruction. Design rationale:
+[`../SETTLEMENT.md`](../SETTLEMENT.md).
+
+> **This is a scaffold.** Structure, accounts, SOL split, fee math, PDAs, and the
+> instruction set are complete and mirror Fable 5's compiling patterns. The live
+> Bubblegum v2 transfer CPI is intentionally gated OFF until its ABI is verified
+> on devnet (see [Integration boundary](#integration-boundary)). It moves real
+> funds on mainnet → **devnet-first, external audit before mainnet.**
+
+## Why a separate workspace (and not Fable 5's)
+
+This directory is its **own** Anchor workspace, deliberately isolated from the
+repo-root one (which governs Fable 5's `programs/*`):
+
+- The root `Cargo.toml` globs `members = ["programs/*"]`, which never matches
+  this path.
+- This dir's `Cargo.toml` declares its own `[workspace]`, so Cargo treats it as
+  a workspace root and never climbs up to Fable 5's.
+
+→ Building or editing here touches **zero** Fable 5 files. Run every `anchor` /
+`cargo` command **from this directory**.
+
+## Layout
+
+```
+program/
+├── Anchor.toml                         # isolated; devnet; program id pinned
+├── Cargo.toml                          # [workspace] root (isolates from Fable 5)
+└── programs/diamonds-settlement/
+    ├── Cargo.toml                      # anchor-lang 0.31.1; cnft-cpi-verified feature
+    └── src/
+        ├── lib.rs                      # #[program]: init_config · list · buy · cancel
+        ├── constants.rs                # seeds + fee bps (lockstep with onchain/fees.ts)
+        ├── math.rs                     # u128 fee_cut + split_price
+        ├── state.rs                    # Config + Listing (InitSpace)
+        ├── errors.rs                   # DiamondSettlementError
+        ├── events.rs                   # ConfigInitialized/Listed/Sold/Cancelled
+        └── cnft.rs                     # Bubblegum v2 transfer CPI (integration boundary)
+```
+
+## Instruction set
+
+| ix | what it does |
+|---|---|
+| `initialize_config(treasury, fee_bps)` | one-time global `Config` PDA `[b"config"]`; `fee_bps` capped at `MAX_FEE_BPS` (20%). |
+| `list_diamond(asset_id, price)` | creates `Listing` PDA `[b"listing", asset_id]` (seller, price). The seller separately delegates the leaf to this PDA (client-side `delegateV2`). |
+| `buy_diamond(asset_id, max_price, args)` | atomic: assert `price <= max_price` (slippage guard), buyer→seller 90% + buyer→treasury 10% (`system_program::transfer`), then Bubblegum `transferV2` to the buyer (Listing PDA signs as leaf delegate; proof in `remaining_accounts`), then closes the listing. |
+| `cancel_listing(asset_id)` | seller closes the `Listing` PDA (rent back). A later transfer auto-resets the delegate, so a stale delegate is harmless. |
+
+`args` = `{ root, data_hash, creator_hash, nonce, index }` fetched fresh per
+purchase from DAS `getAssetWithProof` (never cached). The canopy-truncated proof
+nodes ride as `remaining_accounts` (~4 nodes for our depth-15/canopy-11 tree).
+
+## Mimicked from Fable 5 (study-only, never imported)
+
+- `Config` PDA holds the treasury; `#[account(address = config.treasury)]`
+  pins the fee recipient (sigma-launchpad `lib.rs:622`).
+- `math::fee_cut` = `(amount as u128) * bps / 10_000`, floored (prediction-escrow
+  `math.rs`); dust stays with the seller.
+- Buyer→recipient SOL via `system_program::transfer` (sigma-launchpad buy).
+- `#[derive(InitSpace)]` + `space = 8 + T::INIT_SPACE`; `#[error_code]`;
+  `#[event]`/`emit!`; PDA bump stored in-account.
+- **No** hold/refund/janitor machinery — the atomic settle needs no escrow.
+
+## <a id="integration-boundary"></a>Integration boundary — the cNFT transfer CPI
+
+`src/cnft.rs` builds the Bubblegum v2 `transferV2` instruction and `invoke_signed`s
+it as the Listing PDA. The exact **discriminator**, **account order**, and which
+accounts are optional/signer are version-sensitive and can't be compile-checked
+here, so the live CPI is behind the **`cnft-cpi-verified`** cargo feature (OFF by
+default). With it off, `buy_diamond` fails closed with `CnftTransferNotWired` —
+the program can never half-settle (SOL moved, NFT not).
+
+To finish the integration on devnet:
+
+1. Pin the `mpl-bubblegum` crate; read its generated `TransferV2` IDL/builder.
+2. Set the real `TRANSFER_V2_DISCRIMINATOR` and confirm `MPL_NOOP_ID` + the
+   account order in `cnft.rs` (recommended: swap the manual build for
+   `mpl_bubblegum::instructions::TransferV2CpiBuilder`).
+3. Build with the feature and test list → delegate → buy → assert 90/10 + owner.
+   For the proof, you can read it from the merkle tree via the
+   account-compression SDK (no DAS needed) — so this isn't blocked by the
+   Helius-devnet-DAS indexing gap noted in `../README.md`.
+
+## Hardening before mainnet (from the scaffold review)
+
+An adversarial review of this scaffold confirmed three items. One is fixed in
+code; two are tracked here for the devnet-integration / audit pass:
+
+1. **Slippage guard — FIXED.** `buy_diamond` takes `max_price_lamports` and
+   rejects with `PriceExceedsMax` if the listing price is higher, so a seller
+   can't cancel + re-list at a worse price between the buyer building the tx and
+   it landing.
+2. **No on-chain ownership/delegation check at `list_diamond`.** Anyone can
+   create a `Listing` PDA for an `asset_id` they don't own. This is **not** a
+   funds-theft vector: `buy` is atomic and Bubblegum rejects the transfer unless
+   the Listing PDA is the real leaf delegate, so the whole tx (incl. the SOL
+   moves) reverts — the buyer can't lose funds on a fake listing. It does allow
+   junk listings. Harden during devnet integration by verifying delegation at
+   list time (e.g. require a proof that the Listing PDA is the leaf delegate),
+   and have the client filter listings against DAS ownership.
+3. **`initialize_config` is open (first-caller-wins).** There is no hardcoded
+   admin, so whoever calls it first becomes the authority and sets treasury +
+   fee. This matches Fable 5's model and is a deployment-phase concern only
+   (Anchor's `init` blocks re-init; the config has no mutator). **Mitigation:**
+   the deploy runbook MUST call `initialize_config` from the deployer in the same
+   step as `anchor deploy`, before anyone else can. Optionally pin an
+   `EXPECTED_ADMIN` pubkey before mainnet.
+
+## Build & deploy (devnet)
+
+Requires **Anchor 0.31.1** (avm) + **Agave 4.0** on PATH (`cargo >= 1.85`). The
+locally-installed Agave at `~/.local/share/solana` is 2.1.0 — the OLD toolchain
+that can't parse the modern edition2024 dep tree (see `Anchor.toml`). Install
+Agave 4.0 first.
+
+```bash
+cd src/lib/diamonds/onchain/program
+
+# type-check on the host toolchain (safe path; no cNFT CPI):
+cargo check -p diamonds-settlement
+
+anchor build                 # produces target/deploy/diamonds_settlement.so + idl
+anchor keys sync             # keep declare_id! <-> Anchor.toml in lockstep
+anchor deploy --provider.cluster devnet
+
+# once the cNFT CPI ABI is verified:
+anchor build -- --features cnft-cpi-verified
+```
+
+The program keypair lives at `target/deploy/diamonds_settlement-keypair.json`
+(gitignored). Program id: `6Af1mEmPca8H9btArdYHhqsnaQSpbLVkLSX37h9g5xRT`.
+
+## Not deployed to mainnet by tooling here
+
+This program moves real SOL. It is built and tested on **devnet only** in this
+workspace. Mainnet deploy + any real-fund movement stay a human-run step after an
+external audit.

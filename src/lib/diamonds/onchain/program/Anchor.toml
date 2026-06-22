@@ -1,0 +1,34 @@
+# Diamonds settlement — isolated Anchor workspace (NOT the Fable 5 root Anchor.toml).
+#
+# NOTE (mirrors Fable 5's Anchor.toml): [toolchain] anchor_version is intentionally
+# omitted. Pinning it makes anchor auto-install its default Solana (2.1.0, cargo
+# 1.79) which can't parse the edition2024 crates in the modern dep tree. We instead
+# use the active toolchain on PATH: avm's Anchor 0.31.1 + Agave 4.0 (cargo >= 1.85).
+#
+# The locally-installed Agave at ~/.local/share/solana is 2.1.0 — that is the OLD
+# incompatible toolchain. `anchor build` here needs Agave 4.0 on PATH first.
+
+[features]
+resolution = true
+skip-lint = false
+
+[programs.localnet]
+diamonds_settlement = "6Af1mEmPca8H9btArdYHhqsnaQSpbLVkLSX37h9g5xRT"
+
+[programs.devnet]
+diamonds_settlement = "6Af1mEmPca8H9btArdYHhqsnaQSpbLVkLSX37h9g5xRT"
+
+[registry]
+url = "https://api.apr.dev"
+
+[provider]
+cluster = "devnet"
+wallet = "~/.config/solana/id.json"
+
+[scripts]
+test = "yarn run ts-mocha -p ./tsconfig.json -t 1000000 tests/**/*.ts"
+
+# The program id above matches target/deploy/diamonds_settlement-keypair.json
+# (generated locally, gitignored). After the first `anchor build`, run
+#   anchor keys sync
+# to confirm declare_id! in src/lib.rs stays in lockstep with this file.

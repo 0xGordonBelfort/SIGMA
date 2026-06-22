@@ -1,0 +1,31 @@
+[package]
+name = "diamonds-settlement"
+version = "0.1.0"
+description = "Sigma Diamonds settlement — atomic SOL-split + Bubblegum v2 cNFT transfer for the diamond marketplace"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "diamonds_settlement"
+
+[features]
+default = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-idl = []
+no-log-ix-name = []
+idl-build = ["anchor-lang/idl-build"]
+# Enables the live Bubblegum v2 transfer CPI in src/cnft.rs. OFF until the
+# transferV2 ABI (discriminator + account order) is verified on devnet against
+# the pinned mpl-bubblegum crate. With it off, `buy` fails closed with
+# CnftTransferNotWired instead of issuing an unverified transfer.
+cnft-cpi-verified = []
+
+[dependencies]
+anchor-lang = { version = "0.31.1", features = ["init-if-needed"] }
+# NOTE: no anchor-spl — diamonds are compressed NFTs (merkle leaves), not SPL
+# tokens, so there are no token accounts/ATAs to manage. The cNFT transfer is a
+# raw Bubblegum v2 CPI (see src/cnft.rs), built with solana_program primitives
+# re-exported by anchor-lang. mpl-bubblegum is intentionally NOT pulled in yet
+# (its v2 CPI builder + version must be pinned during the devnet build — see
+# cnft.rs and README.md).
