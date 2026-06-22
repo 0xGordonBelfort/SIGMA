@@ -1,0 +1,304 @@
+//! Sigma Diamonds — settlement program.
+//!
+//! A custom cNFT marketplace settle program (NOT Tensor/ME — we need OUR 10% fee
+//! enforced, which is only non-bypassable when the SOL split and the cNFT
+//! transfer live in one instruction we control). Architecture and rationale:
+//! `src/lib/diamonds/onchain/SETTLEMENT.md`.
+//!
+//! Flow (S1 secondary resale): seller `list`s (and client-side delegates the
+//! leaf to the Listing PDA) → buyer `buy`s in one atomic tx that splits SOL
+//! 90% seller / 10% treasury (S2/S3/S4) and CPIs the Bubblegum v2 transfer to
+//! the buyer (the Listing PDA signs as leaf delegate) → listing closes. No
+//! escrow / hold / refund machinery: the buyer pays the seller directly in the
+//! same instruction that moves the NFT.
+//!
+//! Mimics Fable 5 (study-only, never imported): Config-PDA treasury,
+//! `address = config.treasury` enforcement, u128 `fee_cut`, direct
+//! `system_program::transfer` for buyer→recipient SOL, and the TS<->Rust fee
+//! lockstep (constants.rs <-> onchain/fees.ts).
+
+use anchor_lang::prelude::*;
+use anchor_lang::system_program;
+
+pub mod cnft;
+pub mod constants;
+pub mod errors;
+pub mod events;
+pub mod math;
+pub mod state;
+
+use constants::*;
+use errors::DiamondSettlementError;
+use events::*;
+use state::*;
+
+declare_id!("6Af1mEmPca8H9btArdYHhqsnaQSpbLVkLSX37h9g5xRT");
+
+#[program]
+pub mod diamonds_settlement {
+    use super::*;
+
+    /// One-time: create the global config. `treasury` is the single fee
+    /// recipient (S4); `platform_fee_bps` is capped by MAX_FEE_BPS.
+    pub fn initialize_config(
+        ctx: Context<InitializeConfig>,
+        treasury: Pubkey,
+        platform_fee_bps: u16,
+    ) -> Result<()> {
+        require!(
+            platform_fee_bps <= MAX_FEE_BPS,
+            DiamondSettlementError::FeeTooHigh
+        );
+
+        let config = &mut ctx.accounts.config;
+        config.authority = ctx.accounts.authority.key();
+        config.treasury = treasury;
+        config.platform_fee_bps = platform_fee_bps;
+        config.paused = false;
+        config.listing_count = 0;
+        config.bump = ctx.bumps.config;
+
+        emit!(ConfigInitialized {
+            authority: config.authority,
+            treasury,
+            platform_fee_bps,
+        });
+        Ok(())
+    }
+
+    /// List a diamond cNFT for sale. Records the Listing PDA (keyed by asset id);
+    /// the seller must also delegate the leaf to this Listing PDA via a
+    /// client-side Bubblegum `delegateV2` (see README) so `buy` can sign the
+    /// transfer. No funds or assets are escrowed here.
+    pub fn list_diamond(
+        ctx: Context<ListDiamond>,
+        asset_id: Pubkey,
+        price_lamports: u64,
+    ) -> Result<()> {
+        require!(!ctx.accounts.config.paused, DiamondSettlementError::Paused);
+        require!(price_lamports > 0, DiamondSettlementError::ZeroPrice);
+
+        let listing = &mut ctx.accounts.listing;
+        listing.asset_id = asset_id;
+        listing.seller = ctx.accounts.seller.key();
+        listing.price_lamports = price_lamports;
+        listing.created_at = Clock::get()?.unix_timestamp;
+        listing.bump = ctx.bumps.listing;
+
+        let config = &mut ctx.accounts.config;
+        config.listing_count = config
+            .listing_count
+            .checked_add(1)
+            .ok_or(DiamondSettlementError::MathOverflow)?;
+
+        emit!(DiamondListed {
+            asset_id,
+            seller: listing.seller,
+            price_lamports,
+        });
+        Ok(())
+    }
+
+    /// Buy a listed diamond. Atomic: split the buyer's SOL 90/10, CPI the
+    /// Bubblegum transfer to the buyer (Listing PDA signs as leaf delegate),
+    /// then close the listing. `args` carries the fresh leaf root/hashes/nonce/
+    /// index from DAS `getAssetWithProof`; the proof nodes ride in
+    /// `remaining_accounts`.
+    pub fn buy_diamond<'info>(
+        ctx: Context<'_, '_, '_, 'info, BuyDiamond<'info>>,
+        asset_id: Pubkey,
+        max_price_lamports: u64,
+        args: cnft::TransferV2Args,
+    ) -> Result<()> {
+        require!(!ctx.accounts.config.paused, DiamondSettlementError::Paused);
+        require!(
+            ctx.accounts.buyer.key() != ctx.accounts.seller.key(),
+            DiamondSettlementError::SelfTrade
+        );
+
+        let price = ctx.accounts.listing.price_lamports;
+        // Slippage guard: the buyer pins the most they'll pay, so a seller can't
+        // cancel + re-list higher between the buyer building this tx and it
+        // landing (the "front-run de-list" risk in SETTLEMENT.md). The listing
+        // PDA is keyed by asset_id, so a cancel→relist at a NEW price would have
+        // to reuse the same asset_id and re-open the PDA; this bounds the price.
+        require!(
+            price <= max_price_lamports,
+            DiamondSettlementError::PriceExceedsMax
+        );
+        let (platform_fee, seller_proceeds) =
+            math::split_price(price, ctx.accounts.config.platform_fee_bps)?;
+
+        // --- SOL split: buyer (signer) pays seller + treasury directly. ---
+        if seller_proceeds > 0 {
+            system_program::transfer(
+                CpiContext::new(
+                    ctx.accounts.system_program.to_account_info(),
+                    system_program::Transfer {
+                        from: ctx.accounts.buyer.to_account_info(),
+                        to: ctx.accounts.seller.to_account_info(),
+                    },
+                ),
+                seller_proceeds,
+            )?;
+        }
+        if platform_fee > 0 {
+            system_program::transfer(
+                CpiContext::new(
+                    ctx.accounts.system_program.to_account_info(),
+                    system_program::Transfer {
+                        from: ctx.accounts.buyer.to_account_info(),
+                        to: ctx.accounts.treasury.to_account_info(),
+                    },
+                ),
+                platform_fee,
+            )?;
+        }
+
+        // --- Asset move: Bubblegum v2 transfer, signed by the Listing PDA. ---
+        let listing_bump = ctx.accounts.listing.bump;
+        let signer_seeds: &[&[u8]] = &[LISTING_SEED, asset_id.as_ref(), &[listing_bump]];
+
+        let transfer_accounts = cnft::TransferV2Accounts {
+            tree_config: ctx.accounts.tree_config.to_account_info(),
+            leaf_owner: ctx.accounts.seller.to_account_info(),
+            leaf_delegate: ctx.accounts.listing.to_account_info(),
+            new_leaf_owner: ctx.accounts.buyer.to_account_info(),
+            merkle_tree: ctx.accounts.merkle_tree.to_account_info(),
+            core_collection: ctx.accounts.core_collection.to_account_info(),
+            log_wrapper: ctx.accounts.log_wrapper.to_account_info(),
+            compression_program: ctx.accounts.compression_program.to_account_info(),
+            system_program: ctx.accounts.system_program.to_account_info(),
+            bubblegum_program: ctx.accounts.bubblegum_program.to_account_info(),
+        };
+        cnft::transfer_to_buyer(
+            &transfer_accounts,
+            &args,
+            ctx.remaining_accounts,
+            signer_seeds,
+        )?;
+
+        emit!(DiamondSold {
+            asset_id,
+            seller: ctx.accounts.seller.key(),
+            buyer: ctx.accounts.buyer.key(),
+            price_lamports: price,
+            platform_fee,
+            seller_proceeds,
+        });
+
+        // Listing PDA closes via the `close = seller` constraint after the
+        // handler returns (rent reclaimed to the seller).
+        Ok(())
+    }
+
+    /// Cancel a listing. Closes the Listing PDA (rent back to the seller). The
+    /// seller should also revoke the leaf delegate client-side; a Bubblegum
+    /// transfer would auto-reset it anyway, so a stale delegate is harmless once
+    /// the Listing PDA no longer exists (buy can't be called).
+    pub fn cancel_listing(ctx: Context<CancelListing>, _asset_id: Pubkey) -> Result<()> {
+        emit!(ListingCancelled {
+            asset_id: ctx.accounts.listing.asset_id,
+            seller: ctx.accounts.seller.key(),
+        });
+        Ok(())
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Account contexts
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[derive(Accounts)]
+pub struct InitializeConfig<'info> {
+    #[account(
+        init,
+        payer = authority,
+        space = 8 + Config::INIT_SPACE,
+        seeds = [CONFIG_SEED],
+        bump
+    )]
+    pub config: Account<'info, Config>,
+    #[account(mut)]
+    pub authority: Signer<'info>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+#[instruction(asset_id: Pubkey)]
+pub struct ListDiamond<'info> {
+    #[account(mut, seeds = [CONFIG_SEED], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    #[account(
+        init,
+        payer = seller,
+        space = 8 + Listing::INIT_SPACE,
+        seeds = [LISTING_SEED, asset_id.as_ref()],
+        bump
+    )]
+    pub listing: Account<'info, Listing>,
+    #[account(mut)]
+    pub seller: Signer<'info>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+#[instruction(asset_id: Pubkey)]
+pub struct BuyDiamond<'info> {
+    #[account(seeds = [CONFIG_SEED], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    #[account(
+        mut,
+        seeds = [LISTING_SEED, asset_id.as_ref()],
+        bump = listing.bump,
+        close = seller,
+    )]
+    pub listing: Account<'info, Listing>,
+
+    #[account(mut)]
+    pub buyer: Signer<'info>,
+    /// Seller — receives SOL proceeds + the listing rent. Pinned to listing.seller.
+    #[account(mut, address = listing.seller @ DiamondSettlementError::WrongSeller)]
+    pub seller: SystemAccount<'info>,
+    /// CHECK: fee recipient; pinned to config.treasury so fees can't be redirected.
+    #[account(mut, address = config.treasury @ DiamondSettlementError::WrongTreasury)]
+    pub treasury: UncheckedAccount<'info>,
+
+    // --- Bubblegum v2 transfer accounts (validated by Bubblegum during the CPI).
+    /// CHECK: Bubblegum tree config PDA.
+    #[account(mut)]
+    pub tree_config: UncheckedAccount<'info>,
+    /// CHECK: the concurrent merkle tree holding the leaf.
+    #[account(mut)]
+    pub merkle_tree: UncheckedAccount<'info>,
+    /// CHECK: the MPL-Core collection the cNFT belongs to.
+    pub core_collection: UncheckedAccount<'info>,
+    /// CHECK: MPL noop / log wrapper; pinned to the known program id.
+    #[account(address = cnft::MPL_NOOP_ID)]
+    pub log_wrapper: UncheckedAccount<'info>,
+    /// CHECK: MPL account-compression program; pinned to the known program id.
+    #[account(address = cnft::MPL_ACCOUNT_COMPRESSION_ID)]
+    pub compression_program: UncheckedAccount<'info>,
+    /// CHECK: Bubblegum program; pinned to the known program id.
+    #[account(address = cnft::BUBBLEGUM_PROGRAM_ID)]
+    pub bubblegum_program: UncheckedAccount<'info>,
+
+    pub system_program: Program<'info, System>,
+    // Merkle proof nodes are passed as `remaining_accounts`.
+}
+
+#[derive(Accounts)]
+#[instruction(asset_id: Pubkey)]
+pub struct CancelListing<'info> {
+    #[account(
+        mut,
+        seeds = [LISTING_SEED, asset_id.as_ref()],
+        bump = listing.bump,
+        has_one = seller @ DiamondSettlementError::WrongSeller,
+        close = seller,
+    )]
+    pub listing: Account<'info, Listing>,
+    #[account(mut)]
+    pub seller: Signer<'info>,
+    pub system_program: Program<'info, System>,
+}

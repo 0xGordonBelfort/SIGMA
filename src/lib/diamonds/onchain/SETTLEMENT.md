@@ -88,9 +88,12 @@ Treasury→buyer reuses the same transfer mechanics with the treasury as owner.
 
 ---
 
-## The new Anchor program (`programs/diamonds-settlement/`)
+## The new Anchor program (`src/lib/diamonds/onchain/program/`)
 
-A standalone program (shares nothing with `sigma-launchpad`). Instruction set:
+A standalone program in a **self-contained Anchor workspace** under the diamonds
+folder — its own `Cargo.toml` (`[workspace]`) + `Anchor.toml`, sharing nothing
+with and never editing Fable 5's root workspace (whose `members = ["programs/*"]`
+glob never reaches this path). Instruction set:
 
 - **`init_config`** (one-time) — set `platform_treasury` + `platform_fee_bps` (1000) in a `Config` PDA.
 - **`list`** — seller `delegateV2`'s the leaf to a per-asset **`Listing` PDA** (`[LISTING_SEED, asset_id]`) and writes `{ seller, price, asset_id }`.
