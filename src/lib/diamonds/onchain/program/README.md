@@ -113,24 +113,39 @@ code; two are tracked here for the devnet-integration / audit pass:
 
 ## Build & deploy (devnet)
 
-Requires **Anchor 0.31.1** (avm) + **Agave 4.0** on PATH (`cargo >= 1.85`). The
-locally-installed Agave at `~/.local/share/solana` is 2.1.0 — the OLD toolchain
-that can't parse the modern edition2024 dep tree (see `Anchor.toml`). Install
-Agave 4.0 first.
+Requires **Agave 4.0.x** (`agave-install init 4.0.3`) for the BPF compile.
+
+> **Gotcha (verified here):** `anchor build` with anchor-cli 0.31.1 **reverts the
+> active Agave to its bundled 2.1.0** mid-build (cargo 1.79), which then can't
+> parse the modern `edition2024` dep tree (`crypto-common 0.2.2`). Also, Agave
+> 4.0's platform-tools v1.53 renamed the BPF target `sbf-solana-solana →
+> sbpf-solana-solana`, so mixing the 2.1.0 driver with v1.53 tools fails with
+> "can't find crate for core". **Fix: build the BPF with `cargo build-sbf`
+> directly** (an Agave tool that does NOT revert the toolchain), forcing v1.53.
 
 ```bash
 cd src/lib/diamonds/onchain/program
 
-# type-check on the host toolchain (safe path; no cNFT CPI):
+# host type-check (safe path; no cNFT CPI):
 cargo check -p diamonds-settlement
 
-anchor build                 # produces target/deploy/diamonds_settlement.so + idl
-anchor keys sync             # keep declare_id! <-> Anchor.toml in lockstep
-anchor deploy --provider.cluster devnet
+# BPF build — the working path (NOT `anchor build`):
+agave-install init 4.0.3
+cargo build-sbf --tools-version v1.53
+#   → target/deploy/diamonds_settlement.so   (~257 KB)
+
+# deploy (needs ~1.85 SOL rent in ~/.config/solana/id.json on devnet):
+solana program deploy target/deploy/diamonds_settlement.so \
+  --program-id target/deploy/diamonds_settlement-keypair.json \
+  --url devnet
 
 # once the cNFT CPI ABI is verified:
-anchor build -- --features cnft-cpi-verified
+cargo build-sbf --tools-version v1.53 --features cnft-cpi-verified
 ```
+
+The IDL (for discriminators) isn't needed by the client — `settlement.ts`
+hardcodes the `sha256("global:<ix>")[..8]` discriminators. To regenerate it:
+`anchor idl build` (host-only) or recompute as in this README.
 
 The program keypair lives at `target/deploy/diamonds_settlement-keypair.json`
 (gitignored). Program id: `6Af1mEmPca8H9btArdYHhqsnaQSpbLVkLSX37h9g5xRT`.
