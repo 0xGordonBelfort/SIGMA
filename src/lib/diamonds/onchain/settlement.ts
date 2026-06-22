@@ -116,6 +116,7 @@ function concatBytes(...parts: Uint8Array[]): Uint8Array {
 // name changes).
 const DISC = {
   initializeConfig: Uint8Array.from([208, 127, 21, 1, 194, 190, 196, 70]),
+  updateConfig: Uint8Array.from([29, 158, 252, 191, 10, 83, 219, 99]),
   listDiamond: Uint8Array.from([52, 1, 83, 183, 31, 146, 160, 231]),
   buyDiamond: Uint8Array.from([87, 210, 180, 13, 204, 103, 71, 213]),
   cancelListing: Uint8Array.from([41, 183, 50, 232, 230, 233, 157, 70]),
@@ -145,6 +146,25 @@ export function buildInitializeConfigIx(args: {
         args.treasury.toBytes(),
         encodeU16(args.platformFeeBps)
       )
+    ),
+  });
+}
+
+/** update_config(new_treasury) — change the fee recipient. Signer must be the
+ *  current treasury or the authority (enforced in the program). */
+export function buildUpdateConfigIx(args: {
+  signer: PublicKey;
+  newTreasury: PublicKey;
+}): TransactionInstruction {
+  const [config] = deriveConfig();
+  return new TransactionInstruction({
+    programId: DIAMONDS_SETTLEMENT_PROGRAM_ID,
+    keys: [
+      { pubkey: config, isSigner: false, isWritable: true },
+      { pubkey: args.signer, isSigner: true, isWritable: false },
+    ],
+    data: Buffer.from(
+      concatBytes(DISC.updateConfig, args.newTreasury.toBytes())
     ),
   });
 }

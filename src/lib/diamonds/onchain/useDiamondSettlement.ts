@@ -19,6 +19,7 @@ import {
   buildCancelListingIx,
   buildInitializeConfigIx,
   buildListDiamondIx,
+  buildUpdateConfigIx,
   isDiamondsSettlementConfigured,
   type BuyCnftAccounts,
   type TransferV2Args,
@@ -171,6 +172,18 @@ export function useDiamondSettlement() {
     [sendInstructions]
   );
 
+  /** Update the fee-recipient treasury. Signer must be the current treasury or
+   *  the authority (enforced on-chain). */
+  const updateConfig = useCallback(
+    async (args: { newTreasury: PublicKey }): Promise<SettlementResult> => {
+      const signer = requireSigner();
+      const ix = buildUpdateConfigIx({ signer, newTreasury: args.newTreasury });
+      const signature = await sendInstructions([ix], signer.toBase58());
+      return { signature };
+    },
+    [sendInstructions]
+  );
+
   /** List a diamond for sale. Seller = the signing wallet. */
   const listDiamond = useCallback(
     async (args: {
@@ -232,5 +245,12 @@ export function useDiamondSettlement() {
   const ready =
     isDiamondsSettlementConfigured() && !!readWindowSigner()?.address;
 
-  return { initializeConfig, listDiamond, cancelListing, buyDiamond, ready };
+  return {
+    initializeConfig,
+    updateConfig,
+    listDiamond,
+    cancelListing,
+    buyDiamond,
+    ready,
+  };
 }
