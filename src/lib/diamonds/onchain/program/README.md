@@ -47,6 +47,7 @@ program/
 | ix | what it does |
 |---|---|
 | `initialize_config(treasury, fee_bps)` | one-time global `Config` PDA `[b"config"]`; `fee_bps` capped at `MAX_FEE_BPS` (20%). |
+| `update_config(new_treasury)` | change the fee recipient. Callable by the **current treasury OR the authority** (so a lost treasury key can't lock the config); rejects the zero pubkey. |
 | `list_diamond(asset_id, price)` | creates `Listing` PDA `[b"listing", asset_id]` (seller, price). The seller separately delegates the leaf to this PDA (client-side `delegateV2`). |
 | `buy_diamond(asset_id, max_price, args)` | atomic: assert `price <= max_price` (slippage guard), buyer→seller 90% + buyer→treasury 10% (`system_program::transfer`), then Bubblegum `transferV2` to the buyer (Listing PDA signs as leaf delegate; proof in `remaining_accounts`), then closes the listing. |
 | `cancel_listing(asset_id)` | seller closes the `Listing` PDA (rent back). A later transfer auto-resets the delegate, so a stale delegate is harmless. |

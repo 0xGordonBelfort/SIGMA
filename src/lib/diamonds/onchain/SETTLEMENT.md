@@ -96,6 +96,7 @@ with and never editing Fable 5's root workspace (whose `members = ["programs/*"]
 glob never reaches this path). Instruction set:
 
 - **`init_config`** (one-time) — set `platform_treasury` + `platform_fee_bps` (1000) in a `Config` PDA.
+- **`update_config`** — change the fee-recipient treasury later (callable by the current treasury OR the authority; rejects the zero pubkey). Keeps S5's single-treasury model but makes the recipient mutable so you're not locked in.
 - **`list`** — seller `delegateV2`'s the leaf to a per-asset **`Listing` PDA** (`[LISTING_SEED, asset_id]`) and writes `{ seller, price, asset_id }`.
 - **`buy` / `settle`** — the atomic one: validate the listing → debit buyer `price` → `fee→treasury` (address-enforced) + `seller_payment→seller` → CPI `transferV2` (program PDA signs as delegate, `new_owner=buyer`, proof in remaining_accounts) → close the listing.
 - **`cancel_listing`** — seller re-takes the delegate / closes the `Listing` PDA (program rejects `buy` once closed).

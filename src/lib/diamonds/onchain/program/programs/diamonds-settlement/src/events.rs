@@ -10,6 +10,13 @@ pub struct ConfigInitialized {
 }
 
 #[event]
+pub struct TreasuryUpdated {
+    pub old_treasury: Pubkey,
+    pub new_treasury: Pubkey,
+    pub updated_by: Pubkey,
+}
+
+#[event]
 pub struct DiamondListed {
     pub asset_id: Pubkey,
     pub seller: Pubkey,

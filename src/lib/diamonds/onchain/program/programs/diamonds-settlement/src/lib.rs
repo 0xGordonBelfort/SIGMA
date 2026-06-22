@@ -66,6 +66,34 @@ pub mod diamonds_settlement {
         Ok(())
     }
 
+    /// Update the fee-recipient treasury. Callable by the CURRENT treasury OR the
+    /// authority — allowing the authority as a fallback means a lost treasury key
+    /// can't permanently lock the fee recipient (the "don't get locked in"
+    /// requirement). Rejects the default/zero pubkey so the recipient can't be
+    /// bricked. (Fee bps + pause stay immutable in v1; add here later if needed.)
+    pub fn update_config(ctx: Context<UpdateConfig>, new_treasury: Pubkey) -> Result<()> {
+        let signer = ctx.accounts.signer.key();
+        let config = &mut ctx.accounts.config;
+        require!(
+            signer == config.treasury || signer == config.authority,
+            DiamondSettlementError::Unauthorized
+        );
+        require!(
+            new_treasury != Pubkey::default(),
+            DiamondSettlementError::WrongTreasury
+        );
+
+        let old_treasury = config.treasury;
+        config.treasury = new_treasury;
+
+        emit!(TreasuryUpdated {
+            old_treasury,
+            new_treasury,
+            updated_by: signer,
+        });
+        Ok(())
+    }
+
     /// List a diamond cNFT for sale. Records the Listing PDA (keyed by asset id);
     /// the seller must also delegate the leaf to this Listing PDA via a
     /// client-side Bubblegum `delegateV2` (see README) so `buy` can sign the
@@ -222,6 +250,14 @@ pub struct InitializeConfig<'info> {
     #[account(mut)]
     pub authority: Signer<'info>,
     pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct UpdateConfig<'info> {
+    #[account(mut, seeds = [CONFIG_SEED], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    /// Must be the current treasury or the authority (checked in the handler).
+    pub signer: Signer<'info>,
 }
 
 #[derive(Accounts)]
