@@ -5,11 +5,28 @@ diamond moves real SOL (90% seller / 10% platform treasury) and transfers the
 compressed-NFT to the buyer **atomically** in one instruction. Design rationale:
 [`../SETTLEMENT.md`](../SETTLEMENT.md).
 
-> **This is a scaffold.** Structure, accounts, SOL split, fee math, PDAs, and the
-> instruction set are complete and mirror Fable 5's compiling patterns. The live
-> Bubblegum v2 transfer CPI is intentionally gated OFF until its ABI is verified
-> on devnet (see [Integration boundary](#integration-boundary)). It moves real
-> funds on mainnet → **devnet-first, external audit before mainnet.**
+> **Status: DEPLOYED to devnet + config initialized (2026-06-23).** Structure,
+> accounts, SOL split, fee math, PDAs, and the instruction set are complete and
+> mirror Fable 5's compiling patterns. The live Bubblegum v2 transfer CPI is
+> intentionally gated OFF until its ABI is verified on devnet (see
+> [Integration boundary](#integration-boundary)). It moves real funds on mainnet
+> → **devnet-first, external audit before mainnet.**
+
+## Deployed (devnet)
+
+| | |
+|---|---|
+| Program id | `6Af1mEmPca8H9btArdYHhqsnaQSpbLVkLSX37h9g5xRT` |
+| Upgrade authority | `HmvhvxnusrwAuFUu3CDL2cZfbFedsVWC8v5Y3ta8prbp` (deploy wallet) |
+| Config PDA | `AksbHvdUJwFge1pyHNEoG37EhXoo3fxt9RYrVqaAtfHu` |
+| Treasury (fee recipient) | `62A2G4cXpUvoTPaxSyPNnNouMGuR3T7mDVz5tu1uGPEf` |
+| Fee | 1000 bps (10%) |
+| Deploy tx | `4TstVpWG9zHh3t462Xz2B69GTCgzBpaMwJTWtvy3qsdzDvCwCaWdhQZ8ACzC3nsKyrp1eEJMbJHAsm4x4dN3TecJ` |
+| `initialize_config` tx | `59ykNMmrQiLJttackaRVcuRFuCL1ycev9eyp4CxTEBEXJsWJR4gM8fNiw5EQahtNwWkYANkxbN86AtKc1A31sqJb` |
+
+`update_config` verified live (treasury rotated and restored). Re-run init/verify
+via `node scripts/init-config.mjs`. `init`/`list`/`cancel`/`update_config` are
+usable now; `buy` still needs the cNFT CPI feature + DAS proof (see below).
 
 ## Why a separate workspace (and not Fable 5's)
 
