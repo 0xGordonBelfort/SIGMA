@@ -86,7 +86,15 @@ async function main() {
   const seller = sellerKp.publicKey;
   const buyerKp = Keypair.generate();
   console.log("seller:", seller.toBase58(), "\nbuyer :", buyerKp.publicKey.toBase58());
-  await airdrop(buyerKp.publicKey, 2);
+  // Fund the buyer. On localhost airdrop is free; on devnet it's rate-limited,
+  // so transfer from the (funded) deploy wallet instead.
+  if (RPC.includes("127.0.0.1") || RPC.includes("localhost")) {
+    await airdrop(buyerKp.publicKey, 2);
+  } else {
+    await sendAndConfirmTransaction(conn, new Transaction().add(
+      SystemProgram.transfer({ fromPubkey: seller, toPubkey: buyerKp.publicKey, lamports: 0.1 * LAMPORTS_PER_SOL })
+    ), [sellerKp]);
+  }
 
   const collection = generateSigner(umi);
   await createCollection(umi, {
@@ -106,7 +114,12 @@ async function main() {
     leafOwner: seller, merkleTree: treePk, coreCollection: collection.publicKey,
     collectionAuthority: umi.identity, metadata,
   }).sendAndConfirm(umi);
-  const leaf = await parseLeafFromMintV2Transaction(umi, mintRes.signature);
+  // getTransaction can lag confirmation on devnet — retry until the mint tx is queryable.
+  let leaf;
+  for (let i = 0; i < 12; i++) {
+    try { leaf = await parseLeafFromMintV2Transaction(umi, mintRes.signature); break; }
+    catch (e) { if (i === 11) throw e; await new Promise((r) => setTimeout(r, 2500)); }
+  }
   console.log("leaf keys:", Object.keys(leaf));
 
   const leafIndex = Number(leaf.nonce);
@@ -199,7 +212,12 @@ async function main() {
   });
   const buySig = await sendAndConfirmTransaction(conn, new Transaction().add(buyIx), [buyerKp], { commitment: "confirmed" });
   console.log("buy tx:", buySig);
-  const txInfo = await conn.getTransaction(buySig, { maxSupportedTransactionVersion: 0, commitment: "confirmed" });
+  let txInfo = null;
+  for (let i = 0; i < 12; i++) {
+    txInfo = await conn.getTransaction(buySig, { maxSupportedTransactionVersion: 0, commitment: "confirmed" });
+    if (txInfo) break;
+    await new Promise((r) => setTimeout(r, 2500));
+  }
   const blogs = (txInfo?.meta?.logMessages ?? []).filter((l) => /BGUMAp9|Transfer|ReplaceLeaf|mcmt|Instruction:/.test(l));
   console.log("inner-program logs:\n  " + blogs.join("\n  "));
 

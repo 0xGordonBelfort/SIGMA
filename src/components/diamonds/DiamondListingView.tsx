@@ -34,9 +34,9 @@ export function DiamondListingView({ listing }: { listing: DiamondBundleVM }) {
   const [confirming, setConfirming] = useState(false);
   const [burst, setBurst] = useState(0);
 
-  const onConfirm = () => {
-    buy(listing); // debit SOL + mark owned (guards inside)
-    setBurst((n) => n + 1); // acquisition celebration
+  const onConfirm = async () => {
+    await buy(listing); // demo debit, or real on-chain settlement (throws on failure → modal surfaces it)
+    setBurst((n) => n + 1); // confirmed → acquisition celebration
     // keep the modal open: it flips to its success state, then closes via onClose
   };
 

@@ -29,13 +29,16 @@ export function DiamondBuyModal({
   bundle: DiamondBundleVM | null;
   /** Viewer's spendable SOL — gates affordability. */
   solBalance: number;
-  /** Commit the purchase (parent debits SOL, marks owned, fires the burst). */
-  onConfirm: () => void;
+  /** Commit the purchase. May be async (real on-chain settlement); rejects on
+   *  failure so the modal shows an error instead of flipping to success. */
+  onConfirm: () => void | Promise<void>;
   onClose: () => void;
 }) {
   // Flips to the success view after a confirmed purchase. Reset per-open via the
   // key on this modal in DiamondsView (a new bundle id remounts a fresh instance).
   const [purchased, setPurchased] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!bundle) return;
@@ -62,10 +65,18 @@ export function DiamondBuyModal({
   const canAfford = solBalance >= price;
   const shortBy = price - solBalance;
 
-  const confirm = () => {
-    if (!canAfford || purchased) return;
-    onConfirm();
-    setPurchased(true);
+  const confirm = async () => {
+    if (!canAfford || purchased || busy) return;
+    setError(null);
+    setBusy(true);
+    try {
+      await onConfirm();
+      setPurchased(true);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Purchase failed. Please try again.");
+    } finally {
+      setBusy(false);
+    }
   };
 
   return createPortal(
@@ -213,7 +224,8 @@ export function DiamondBuyModal({
                 <button
                   type="button"
                   onClick={onClose}
-                  className="h-11 flex-1 rounded-xl bg-ink-800 text-[14px] font-semibold text-ink-200 ring-1 ring-inset ring-white/5 transition hover:bg-ink-700 active:scale-[0.98]"
+                  disabled={busy}
+                  className="h-11 flex-1 rounded-xl bg-ink-800 text-[14px] font-semibold text-ink-200 ring-1 ring-inset ring-white/5 transition hover:bg-ink-700 active:scale-[0.98] disabled:opacity-50"
                 >
                   Cancel
                 </button>
@@ -221,10 +233,11 @@ export function DiamondBuyModal({
                   <button
                     type="button"
                     onClick={confirm}
-                    className="h-11 flex-[1.4] rounded-xl text-[14px] font-bold text-black transition active:scale-[0.98]"
+                    disabled={busy}
+                    className="h-11 flex-[1.4] rounded-xl text-[14px] font-bold text-black transition active:scale-[0.98] disabled:cursor-wait disabled:opacity-70"
                     style={{ background: `rgb(${t.rgb})`, boxShadow: `0 8px 24px -6px ${ac(0.6)}` }}
                   >
-                    Confirm purchase
+                    {busy ? "Confirming…" : "Confirm purchase"}
                   </button>
                 ) : (
                   <button
@@ -236,6 +249,9 @@ export function DiamondBuyModal({
                   </button>
                 )}
               </div>
+              {error ? (
+                <p className="mt-2.5 px-1 text-center text-[12px] font-semibold text-rose-400">{error}</p>
+              ) : null}
             </>
           )}
         </div>
