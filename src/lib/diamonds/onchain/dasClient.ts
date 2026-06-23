@@ -33,6 +33,12 @@ export function getAsset(id: string): Promise<DasAsset> {
   return dasRpc<DasAsset>("getAsset", { id });
 }
 
+/** Batch metadata fetch (for the listed-diamonds grid). Items may be null for an
+ *  unknown id; the array itself is non-null. */
+export function getAssetBatch(ids: string[]): Promise<(DasAsset | null)[]> {
+  return dasRpc<(DasAsset | null)[]>("getAssetBatch", { ids });
+}
+
 /** Owned diamonds for "your collection" + the Owned card state. */
 export function getAssetsByOwner(owner: string, page = 1, limit = 1000): Promise<DasAssetList> {
   return dasRpc<DasAssetList>("getAssetsByOwner", { ownerAddress: owner, page, limit });
