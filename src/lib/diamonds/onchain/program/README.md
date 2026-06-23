@@ -6,11 +6,13 @@ compressed-NFT to the buyer **atomically** in one instruction. Design rationale:
 [`../SETTLEMENT.md`](../SETTLEMENT.md).
 
 > **Status: DEPLOYED to devnet + config initialized (2026-06-23). The real
-> Bubblegum v2 `transferV2` CPI is now implemented** (via `mpl-bubblegum` 2.1.1's
-> `TransferV2CpiBuilder`) and the program builds; the on-chain program is pending
-> an upgrade + the end-to-end devnet buy test (see
-> [Integration boundary](#integration-boundary)). It moves real funds on mainnet
-> → **devnet-first, external audit before mainnet.**
+> Bubblegum v2 `transferV2` CPI is implemented AND verified end-to-end** (via
+> `mpl-bubblegum` 2.1.1's `TransferV2CpiBuilder`). `scripts/test-buy.mjs` runs the
+> full mint → delegate → list → **buy** flow against a local validator with the
+> real Bubblegum/MPL-Core programs cloned from devnet, and asserts the atomic SOL
+> 90/10 split + the cNFT `transferV2`/`ReplaceLeaf` + listing close all succeed.
+> The on-chain devnet program is pending the upgrade (buffer-rent SOL). It moves
+> real funds on mainnet → **devnet-first, external audit before mainnet.**
 
 ## Deployed (devnet)
 

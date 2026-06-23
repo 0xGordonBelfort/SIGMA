@@ -218,6 +218,8 @@ export interface TransferV2Args {
   root: Uint8Array; // 32
   dataHash: Uint8Array; // 32
   creatorHash: Uint8Array; // 32
+  assetDataHash: Uint8Array; // 32 (v2 leaf component)
+  flags: number; // u8
   nonce: bigint;
   index: number;
 }
@@ -283,6 +285,8 @@ export function buildBuyDiamondIx(args: {
       fixed32(t.root),
       fixed32(t.dataHash),
       fixed32(t.creatorHash),
+      fixed32(t.assetDataHash),
+      Uint8Array.of(t.flags & 0xff),
       encodeU64(t.nonce),
       encodeU32(t.index)
     )
