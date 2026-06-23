@@ -8,6 +8,8 @@ import { useEffect } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { DiamondSellForm } from "./DiamondSellForm";
+import { DiamondListOnchainForm } from "./DiamondListOnchainForm";
+import { isDiamondsOnchain } from "@/lib/diamonds/onchain/config";
 import type { DiamondTier } from "@/lib/diamonds/tiers";
 
 export function DiamondListModal({
@@ -58,7 +60,11 @@ export function DiamondListModal({
         >
           <X size={18} />
         </button>
-        <DiamondSellForm defaultTier={defaultTier} />
+        {isDiamondsOnchain() ? (
+          <DiamondListOnchainForm onClose={onClose} />
+        ) : (
+          <DiamondSellForm defaultTier={defaultTier} />
+        )}
       </div>
     </div>,
     document.body
