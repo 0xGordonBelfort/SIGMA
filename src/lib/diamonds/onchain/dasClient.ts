@@ -72,6 +72,20 @@ function tierFromAsset(asset: DasAsset): DiamondTier | null {
   return v === "gold" || v === "blue" || v === "green" ? v : null;
 }
 
+/** The diamond's serial (edition number). Prefer an explicit "Edition" attribute — the
+ *  canonical, per-NFT-metadata source — and otherwise fall back to the serial encoded in
+ *  the on-chain name ("Sigma Diamond — Gold #7" → 7). The devnet test mint shares one JSON
+ *  per tier (no Edition attribute), so the name is where the real serial lives; honoring the
+ *  attribute first keeps a future per-NFT mint correct without a code change. 0 when neither
+ *  is present. (Number("") is 0, so the empty-Edition case must be guarded explicitly.) */
+function serialFromAsset(asset: DasAsset): number {
+  const editionRaw = attr(asset, "Edition");
+  if (editionRaw !== "" && Number.isFinite(Number(editionRaw))) return Number(editionRaw);
+  const name = asset.content?.metadata?.name ?? "";
+  const m = name.match(/#\s*(\d+)\s*$/);
+  return m ? Number(m[1]) : 0;
+}
+
 // Resolve the animated clip from wherever the provider surfaces it: Helius `links`, then
 // the off-chain metadata, then a video entry in files[] (the spec-canonical place). The
 // exact location must still be confirmed against a real getAsset response on devnet.
@@ -88,13 +102,10 @@ export function dasAssetToDiamond(asset: DasAsset): DiamondNft | null {
   if (!tier) return null;
   const owner = asset.ownership?.owner ?? "";
   if (!owner) return null;
-  // Number("") is 0 (finite), so guard the empty/missing-Edition case explicitly.
-  const editionRaw = attr(asset, "Edition");
-  const serial = editionRaw !== "" && Number.isFinite(Number(editionRaw)) ? Number(editionRaw) : 0;
   return {
     assetId: asset.id,
     tier,
-    serial,
+    serial: serialFromAsset(asset),
     owner,
     name: asset.content?.metadata?.name ?? `${tier} diamond`,
     animationUrl: animationUrlOf(asset),
