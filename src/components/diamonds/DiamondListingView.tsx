@@ -11,7 +11,7 @@
 // insufficient-SOL state, ownership, confirmation) is consistent everywhere.
 import { useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, Check, Coins, Gem } from "lucide-react";
+import { ArrowLeft, Check, Coins, Gem, Loader2 } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow } from "@/components/org/BadgeIcon";
 import { useDiamondAccount } from "./DiamondAccountProvider";
@@ -29,8 +29,11 @@ export function DiamondListingView({ listing }: { listing: DiamondBundleVM }) {
   const sellerName = seller.displayName ?? seller.username;
 
   // Shared account (same wallet as the grid) + the same buy modal.
-  const { solBalance, isOwned, buy } = useDiamondAccount();
+  const { isOwned, spendFor, buy } = useDiamondAccount();
   const owned = isOwned(listing.id);
+  // This page is about ONE listing, so every balance/affordability surface here keys
+  // on how THAT listing settles (real cNFT → wallet SOL; demo fallback → demo balance).
+  const { solBalance, walletConnected, balanceLoading, feeBufferSol } = spendFor(listing);
   const [confirming, setConfirming] = useState(false);
   const [burst, setBurst] = useState(0);
 
@@ -143,6 +146,23 @@ export function DiamondListingView({ listing }: { listing: DiamondBundleVM }) {
               <Check size={18} strokeWidth={3} />
               In your collection
             </div>
+          ) : !walletConnected ? (
+            <button
+              type="button"
+              disabled
+              className="inline-flex h-12 w-full cursor-not-allowed items-center justify-center rounded-xl bg-ink-800 text-[15px] font-bold text-ink-400 ring-1 ring-inset ring-white/5"
+            >
+              Connect wallet to buy
+            </button>
+          ) : balanceLoading ? (
+            <button
+              type="button"
+              disabled
+              className="inline-flex h-12 w-full cursor-wait items-center justify-center gap-2 rounded-xl bg-ink-800 text-[15px] font-bold text-ink-300 ring-1 ring-inset ring-white/5"
+            >
+              <Loader2 size={16} className="animate-spin" />
+              Checking balance…
+            </button>
           ) : (
             <button
               type="button"
@@ -160,7 +180,15 @@ export function DiamondListingView({ listing }: { listing: DiamondBundleVM }) {
               <span className="text-violet-300">
                 <Coins size={12} />
               </span>
-              {formatSol(solBalance)} SOL
+              {!walletConnected ? (
+                <span className="text-ink-400">Not connected</span>
+              ) : balanceLoading ? (
+                <span className="inline-flex items-center gap-1 text-ink-400">
+                  <Loader2 size={11} className="animate-spin" /> Checking…
+                </span>
+              ) : (
+                <>{formatSol(solBalance)} SOL</>
+              )}
             </span>
           </div>
         </aside>
@@ -171,6 +199,9 @@ export function DiamondListingView({ listing }: { listing: DiamondBundleVM }) {
         key={listing.id}
         bundle={confirming ? listing : null}
         solBalance={solBalance}
+        walletConnected={walletConnected}
+        balanceLoading={balanceLoading}
+        feeBufferSol={feeBufferSol}
         onConfirm={onConfirm}
         onClose={() => setConfirming(false)}
       />
