@@ -41,4 +41,8 @@ export interface DiamondMarketData {
   solBalance: number;
   stats: DiamondMarketStats;
   bundles: DiamondBundleVM[];
+  /** True only when these bundles are the REAL on-chain market (live Listing PDAs),
+   *  so purchases settle in real wallet SOL. False/absent for the demo/fallback
+   *  market, where the play-money balance applies. */
+  live?: boolean;
 }

@@ -13,7 +13,7 @@
 // ("now in your collection"). Cancel / backdrop / Esc dismiss.
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, Gem, X } from "lucide-react";
+import { Check, Gem, Loader2, X } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { TierDiamondVideo } from "./TierDiamondVideo";
 import { formatSol, platformFee, sellerProceeds } from "@/lib/diamonds/format";
@@ -23,12 +23,26 @@ import type { DiamondBundleVM } from "@/lib/diamonds/types";
 export function DiamondBuyModal({
   bundle,
   solBalance,
+  walletConnected = true,
+  balanceLoading = false,
+  feeBufferSol = 0,
   onConfirm,
   onClose,
 }: {
   bundle: DiamondBundleVM | null;
-  /** Viewer's spendable SOL — gates affordability. */
+  /** Viewer's spendable SOL — the connected wallet's real balance on-chain, else
+   *  the demo play-money balance. Gates affordability when it's known. */
   solBalance: number;
+  /** On-chain: a wallet is connected. When false, the confirm step prompts the
+   *  viewer to connect rather than offering to buy. Defaults true (demo). */
+  walletConnected?: boolean;
+  /** On-chain: the real balance is still being read — show "checking…" instead of
+   *  a misleading 0 / premature "Insufficient". Defaults false (demo). */
+  balanceLoading?: boolean;
+  /** Extra SOL the wallet needs above the price for network fees (real buys). The
+   *  affordability gate requires price + this, so we never offer a doomed tx.
+   *  Defaults 0 (demo). */
+  feeBufferSol?: number;
   /** Commit the purchase. May be async (real on-chain settlement); rejects on
    *  failure so the modal shows an error instead of flipping to success. */
   onConfirm: () => void | Promise<void>;
@@ -62,8 +76,12 @@ export function DiamondBuyModal({
   const price = bundle.priceSol;
   const fee = platformFee(price);
   const sellerGets = sellerProceeds(price);
-  const canAfford = solBalance >= price;
-  const shortBy = price - solBalance;
+  // Affordability is only meaningful once we actually know the balance (a wallet is
+  // connected AND its real SOL has loaded). Until then we neither offer the buy nor
+  // claim it's unaffordable. A real buy must also cover the network fee (feeBufferSol).
+  const needed = price + feeBufferSol;
+  const balanceKnown = walletConnected && !balanceLoading;
+  const canAfford = balanceKnown && solBalance >= needed;
 
   const confirm = async () => {
     if (!canAfford || purchased || busy) return;
@@ -204,18 +222,33 @@ export function DiamondBuyModal({
                 </div>
               </div>
 
-              {/* balance / affordability */}
+              {/* balance / affordability — the connected wallet's real SOL on-chain */}
               <div className="mt-2.5 flex items-center justify-between px-1 text-[12px]">
                 <span className="text-ink-400">Your SOL balance</span>
-                <span
-                  className={`tabular-nums font-bold ${canAfford ? "text-ink-200" : "text-rose-400"}`}
-                >
-                  {formatSol(solBalance)} SOL
-                </span>
+                {!walletConnected ? (
+                  <span className="font-bold text-ink-400">Wallet not connected</span>
+                ) : balanceLoading ? (
+                  <span className="inline-flex items-center gap-1.5 font-bold text-ink-400">
+                    <Loader2 size={12} className="animate-spin" /> Checking…
+                  </span>
+                ) : (
+                  <span
+                    className={`tabular-nums font-bold ${canAfford ? "text-ink-200" : "text-rose-400"}`}
+                  >
+                    {formatSol(solBalance)} SOL
+                  </span>
+                )}
               </div>
-              {!canAfford ? (
+              {balanceKnown && !canAfford ? (
                 <p className="mt-1 px-1 text-[12px] font-semibold text-rose-400">
-                  You need {formatSol(shortBy)} more SOL to buy this.
+                  {needed - solBalance < 0.01
+                    ? "You need a little more SOL to complete this purchase."
+                    : `You need ${formatSol(needed - solBalance)} more SOL to buy this.`}
+                </p>
+              ) : null}
+              {!walletConnected ? (
+                <p className="mt-1 px-1 text-[12px] font-semibold text-ink-400">
+                  Connect your wallet to buy this collectible.
                 </p>
               ) : null}
 
@@ -229,7 +262,23 @@ export function DiamondBuyModal({
                 >
                   Cancel
                 </button>
-                {canAfford ? (
+                {!walletConnected ? (
+                  <button
+                    type="button"
+                    disabled
+                    className="h-11 flex-[1.4] cursor-not-allowed rounded-xl bg-ink-800 text-[14px] font-bold text-ink-400 ring-1 ring-inset ring-white/5"
+                  >
+                    Connect wallet
+                  </button>
+                ) : balanceLoading ? (
+                  <button
+                    type="button"
+                    disabled
+                    className="h-11 flex-[1.4] inline-flex items-center justify-center gap-1.5 cursor-wait rounded-xl bg-ink-800 text-[14px] font-bold text-ink-300 ring-1 ring-inset ring-white/5"
+                  >
+                    <Loader2 size={14} className="animate-spin" /> Checking balance…
+                  </button>
+                ) : canAfford ? (
                   <button
                     type="button"
                     onClick={confirm}

@@ -10,7 +10,9 @@ import { DiamondAccountProvider } from "@/components/diamonds/DiamondAccountProv
 export default async function DiamondsLayout({ children }: { children: ReactNode }) {
   const data = await getDiamondMarketData();
   return (
-    <DiamondAccountProvider initialSolBalance={data.solBalance}>
+    // `onchainLive` = the grid is the REAL on-chain market, so settle purchases in the
+    // connected wallet's real SOL; otherwise the demo play-money balance applies.
+    <DiamondAccountProvider initialSolBalance={data.solBalance} onchainLive={data.live === true}>
       {children}
     </DiamondAccountProvider>
   );

@@ -26,16 +26,18 @@ export async function getDiamondMarketData(): Promise<DiamondMarketData> {
   const fallback = DEMO_MODE ? demoDiamondMarket() : EMPTY;
 
   // Behind the DIAMONDS_ONCHAIN flag: source the grid from on-chain (DAS). The viewer's
-  // Green Diamond + SOL balances aren't on-chain here, so keep them from the fallback.
-  // Any not-configured / empty / error case returns null → we use the fallback unchanged.
+  // Green Diamond balance isn't on-chain here, so keep it from the fallback (the real SOL
+  // balance is read client-side from the connected wallet — see DiamondAccountProvider).
+  // `live: true` marks this as the real market so purchases settle in real SOL. Any
+  // not-configured / empty / error case returns null → we use the fallback (demo) market.
   if (isDiamondsOnchain()) {
     const onchain = await fetchOnchainMarket();
     if (onchain) {
-      return { ...onchain, balance: fallback.balance, solBalance: fallback.solBalance };
+      return { ...onchain, balance: fallback.balance, solBalance: fallback.solBalance, live: true };
     }
   }
 
-  return fallback;
+  return { ...fallback, live: false };
 }
 
 /** Resolve a single listing for the detail page (/diamonds/[id]). Behind the flag, resolves

@@ -51,7 +51,8 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
   const [balance, setBalance] = useState(data.balance);
   // SOL balance + owned set live in the shared account (the diamonds layout provider),
   // so a buy here and a buy on the listing-detail page settle against the same wallet.
-  const { solBalance, isOwned, buy } = useDiamondAccount();
+  const { solBalance, walletConnected, balanceLoading, spendFor, isOwned, buy } =
+    useDiamondAccount();
   const [buyTarget, setBuyTarget] = useState<DiamondBundleVM | null>(null);
   const [listOpen, setListOpen] = useState(false);
   // Tier the List modal opens pre-selected to (a Vault win) — null = header List, pick fresh.
@@ -109,6 +110,10 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
     if (isOwned(b.id)) return; // already in your collection
     setBuyTarget(b);
   };
+
+  // The balance/states the buy of the open target draws on (per-bundle: a demo
+  // bundle uses the demo balance even under a live grid; a real cNFT uses wallet SOL).
+  const buySpend = buyTarget ? spendFor(buyTarget) : null;
 
   const onBuyConfirm = async () => {
     if (!buyTarget) return;
@@ -171,7 +176,7 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
               key={solBalance}
               className="sigma-count-pop text-[15px] font-extrabold tabular-nums text-white"
             >
-              {formatSol(solBalance)}
+              {walletConnected && !balanceLoading ? formatSol(solBalance) : "—"}
               <span className="ml-1 text-[12px] font-bold text-ink-400">SOL</span>
             </span>
             <span
@@ -304,7 +309,10 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
       <DiamondBuyModal
         key={buyTarget?.id}
         bundle={buyTarget}
-        solBalance={solBalance}
+        solBalance={buySpend?.solBalance ?? 0}
+        walletConnected={buySpend?.walletConnected ?? true}
+        balanceLoading={buySpend?.balanceLoading ?? false}
+        feeBufferSol={buySpend?.feeBufferSol ?? 0}
         onConfirm={onBuyConfirm}
         onClose={() => setBuyTarget(null)}
       />
