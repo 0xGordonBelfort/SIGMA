@@ -108,10 +108,10 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
     setBuyTarget(b);
   };
 
-  const onBuyConfirm = () => {
+  const onBuyConfirm = async () => {
     if (!buyTarget) return;
-    buy(buyTarget); // debit SOL + mark owned (guards affordability/ownership inside)
-    fireBurst(TIERS[buyTarget.tier].rgb, 1.3); // SOL purchase → acquisition celebration
+    await buy(buyTarget); // demo debit, or real on-chain settlement (throws on failure → modal surfaces it)
+    fireBurst(TIERS[buyTarget.tier].rgb, 1.3); // confirmed → acquisition celebration
     // Keep buyTarget set: the modal flips to its success state, then closes via onClose.
   };
 

@@ -25,10 +25,26 @@ compressed-NFT to the buyer **atomically** in one instruction. Design rationale:
 | Fee | 1000 bps (10%) |
 | Deploy tx | `4TstVpWG9zHh3t462Xz2B69GTCgzBpaMwJTWtvy3qsdzDvCwCaWdhQZ8ACzC3nsKyrp1eEJMbJHAsm4x4dN3TecJ` |
 | `initialize_config` tx | `59ykNMmrQiLJttackaRVcuRFuCL1ycev9eyp4CxTEBEXJsWJR4gM8fNiw5EQahtNwWkYANkxbN86AtKc1A31sqJb` |
+| CPI upgrade tx | `2VU1RuLXHtEasukf9ZGbG8kLCw25WQvU49M9rJMcDiD6PL1tfJNp2Ch3c1HVsyVX1R5828BoiU5rLkAYBek6PWgw` |
+| **Verified `buy` on devnet** | `3YvnzYfUq3i8WTPLoFWqvdwocG9dWv4kCAzpE8k2UqboMNmeTJgp8sKtzPr39Wtynrb25tyVyvsMYmC8qzvnuF4E` (`BuyDiamond → TransferV2 → ReplaceLeaf`, 90/10 split + listing close) |
 
-`update_config` verified live (treasury rotated and restored). Re-run init/verify
-via `node scripts/init-config.mjs`. `init`/`list`/`cancel`/`update_config` are
-usable now; `buy` still needs the cNFT CPI feature + DAS proof (see below).
+`update_config` verified live (treasury rotated and restored). The full
+`scripts/test-buy.mjs` flow (mint → delegate → list → **buy**) passes on devnet.
+**All four instructions are live and exercised.** Re-run via
+`SOLANA_RPC_URL=<das-rpc> node scripts/test-buy.mjs`.
+
+## Client / Buy button
+
+The marketplace Buy button is wired to the real on-chain flow behind the
+`DIAMONDS_ONCHAIN` flag: `DiamondAccountProvider.buy()` branches to
+`useDiamondSettlement().buyDiamond()` for real cNFT bundles (else the demo
+debit). `src/lib/diamonds/onchain/buyArgs.ts` fetches the seller + cNFT accounts
++ leaf args from DAS `getAssetWithProof` (umi lazy-loaded). **Two prerequisites
+for it to settle live:** (1) a DAS endpoint that indexes the collection — on
+devnet Helius isn't reliably indexing our cNFTs yet, so the call errors there
+(surfaced in the modal); mainnet DAS works normally. (2) the diamond must
+actually be **listed + delegated** on-chain (a `Listing` PDA) — the List/delegate
+UI flow is the remaining piece. The buy CALL path + error handling are complete.
 
 ## Why a separate workspace (and not Fable 5's)
 
