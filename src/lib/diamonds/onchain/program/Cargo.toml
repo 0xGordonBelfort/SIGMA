@@ -18,6 +18,10 @@ members = ["programs/*"]
 overflow-checks = true
 lto = "fat"
 codegen-units = 1
+# Optimize for binary size so the program fits the already-deployed programdata
+# account (avoids a costly on-chain `solana program extend` on upgrade).
+opt-level = "z"
+strip = true
 
 [profile.release.build-override]
 opt-level = 3
