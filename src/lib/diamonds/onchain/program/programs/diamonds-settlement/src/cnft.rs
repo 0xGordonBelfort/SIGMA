@@ -43,10 +43,14 @@ pub const MPL_NOOP_ID: Pubkey =
 pub struct TransferV2Args {
     /// Current merkle root.
     pub root: [u8; 32],
-    /// Hash of the leaf's metadata.
+    /// Hash of the leaf's metadata data.
     pub data_hash: [u8; 32],
     /// Hash of the leaf's creators.
     pub creator_hash: [u8; 32],
+    /// Hash of the leaf's extra asset data (v2 leaf component).
+    pub asset_data_hash: [u8; 32],
+    /// v2 leaf flags byte.
+    pub flags: u8,
     /// Leaf nonce (== leaf index for an append-only tree).
     pub nonce: u64,
     /// Leaf index in the tree.
@@ -106,6 +110,8 @@ pub fn transfer_to_buyer<'a>(
         .root(args.root)
         .data_hash(args.data_hash)
         .creator_hash(args.creator_hash)
+        .asset_data_hash(args.asset_data_hash)
+        .flags(args.flags)
         .nonce(args.nonce)
         .index(args.index);
 
