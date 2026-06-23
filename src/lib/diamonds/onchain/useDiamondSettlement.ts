@@ -20,10 +20,12 @@ import {
   buildInitializeConfigIx,
   buildListDiamondIx,
   buildUpdateConfigIx,
+  deriveListing,
   isDiamondsSettlementConfigured,
   type BuyCnftAccounts,
   type TransferV2Args,
 } from "./settlement";
+import { buildDelegateToListingIxs } from "./listFlow";
 
 const SETTLEMENT_RPC_URL =
   process.env.NEXT_PUBLIC_SOLANA_RPC_URL ?? "https://api.devnet.solana.com";
@@ -184,15 +186,27 @@ export function useDiamondSettlement() {
     [sendInstructions]
   );
 
-  /** List a diamond for sale. Seller = the signing wallet. */
+  /** List a diamond for sale: in ONE wallet-signed tx, delegate its leaf to the
+   *  Listing PDA (Bubblegum delegateV2, so the program can transfer it on a buy)
+   *  AND record the listing. Seller = the signing wallet. Needs DAS (the leaf
+   *  proof comes from getAssetWithProof). */
   const listDiamond = useCallback(
     async (args: {
       assetId: PublicKey;
       priceLamports: bigint;
     }): Promise<SettlementResult> => {
       const seller = requireSigner();
-      const ix = buildListDiamondIx({ seller, ...args });
-      const signature = await sendInstructions([ix], seller.toBase58());
+      const [listingPda] = deriveListing(args.assetId);
+      const delegateIxs = await buildDelegateToListingIxs(
+        args.assetId.toBase58(),
+        seller,
+        listingPda
+      );
+      const listIx = buildListDiamondIx({ seller, ...args });
+      const signature = await sendInstructions(
+        [...delegateIxs, listIx],
+        seller.toBase58()
+      );
       return { signature };
     },
     [sendInstructions]

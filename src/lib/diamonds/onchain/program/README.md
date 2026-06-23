@@ -33,18 +33,29 @@ compressed-NFT to the buyer **atomically** in one instruction. Design rationale:
 **All four instructions are live and exercised.** Re-run via
 `SOLANA_RPC_URL=<das-rpc> node scripts/test-buy.mjs`.
 
-## Client / Buy button
+## Client (List + Buy), both live on devnet
 
-The marketplace Buy button is wired to the real on-chain flow behind the
-`DIAMONDS_ONCHAIN` flag: `DiamondAccountProvider.buy()` branches to
-`useDiamondSettlement().buyDiamond()` for real cNFT bundles (else the demo
-debit). `src/lib/diamonds/onchain/buyArgs.ts` fetches the seller + cNFT accounts
-+ leaf args from DAS `getAssetWithProof` (umi lazy-loaded). **Two prerequisites
-for it to settle live:** (1) a DAS endpoint that indexes the collection — on
-devnet Helius isn't reliably indexing our cNFTs yet, so the call errors there
-(surfaced in the modal); mainnet DAS works normally. (2) the diamond must
-actually be **listed + delegated** on-chain (a `Listing` PDA) — the List/delegate
-UI flow is the remaining piece. The buy CALL path + error handling are complete.
+DAS now indexes the collection on devnet (Helius caught up), so the **full
+list → buy marketplace path is proven on devnet** — see the verified txs above.
+
+Both surfaces are wired behind the `DIAMONDS_ONCHAIN` flag:
+
+- **List** — `DiamondListModal` shows `DiamondListOnchainForm` (your owned
+  diamonds from `getAssetsByOwner`, pick one + price) when the flag is on (else
+  the demo `DiamondSellForm`). `useDiamondSettlement().listDiamond()` does it in
+  ONE wallet-signed tx: `listFlow.ts` builds the Bubblegum `delegateV2` (leaf →
+  Listing PDA) from DAS `getAssetWithProof`, converted to a web3 ix via
+  `toWeb3JsInstruction`, combined with `list_diamond`.
+- **Buy** — `DiamondAccountProvider.buy()` branches to
+  `useDiamondSettlement().buyDiamond()` for real cNFT bundles. `buyArgs.ts`
+  fetches the seller + cNFT accounts + leaf args from `getAssetWithProof`.
+
+umi/mpl-bubblegum are lazy-imported in `buyArgs.ts` + `listFlow.ts`, so they stay
+out of the default bundle. Both flows surface errors in the modal. End-to-end
+proof scripts: `scripts/test-list-das.mjs` (list) + `scripts/test-buy-listing-das.mjs`
+(buy a real listing). Note: a freshly-delegated leaf needs DAS to re-index
+before its buy proof is fetchable — instant in practice, but the buy script polls
+for it.
 
 ## Why a separate workspace (and not Fable 5's)
 
