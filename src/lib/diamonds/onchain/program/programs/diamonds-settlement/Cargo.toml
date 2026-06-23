@@ -15,17 +15,10 @@ no-entrypoint = []
 no-idl = []
 no-log-ix-name = []
 idl-build = ["anchor-lang/idl-build"]
-# Enables the live Bubblegum v2 transfer CPI in src/cnft.rs. OFF until the
-# transferV2 ABI (discriminator + account order) is verified on devnet against
-# the pinned mpl-bubblegum crate. With it off, `buy` fails closed with
-# CnftTransferNotWired instead of issuing an unverified transfer.
-cnft-cpi-verified = []
 
 [dependencies]
 anchor-lang = { version = "0.31.1", features = ["init-if-needed"] }
-# NOTE: no anchor-spl — diamonds are compressed NFTs (merkle leaves), not SPL
-# tokens, so there are no token accounts/ATAs to manage. The cNFT transfer is a
-# raw Bubblegum v2 CPI (see src/cnft.rs), built with solana_program primitives
-# re-exported by anchor-lang. mpl-bubblegum is intentionally NOT pulled in yet
-# (its v2 CPI builder + version must be pinned during the devnet build — see
-# cnft.rs and README.md).
+# Diamonds are compressed NFTs (merkle leaves), not SPL tokens — no token
+# accounts/ATAs. The cNFT transfer is a Bubblegum v2 transferV2 CPI built with
+# the pinned mpl-bubblegum client crate's TransferV2CpiBuilder (see src/cnft.rs).
+mpl-bubblegum = "2.1.1"

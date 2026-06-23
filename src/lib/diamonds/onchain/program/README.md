@@ -5,10 +5,10 @@ diamond moves real SOL (90% seller / 10% platform treasury) and transfers the
 compressed-NFT to the buyer **atomically** in one instruction. Design rationale:
 [`../SETTLEMENT.md`](../SETTLEMENT.md).
 
-> **Status: DEPLOYED to devnet + config initialized (2026-06-23).** Structure,
-> accounts, SOL split, fee math, PDAs, and the instruction set are complete and
-> mirror Fable 5's compiling patterns. The live Bubblegum v2 transfer CPI is
-> intentionally gated OFF until its ABI is verified on devnet (see
+> **Status: DEPLOYED to devnet + config initialized (2026-06-23). The real
+> Bubblegum v2 `transferV2` CPI is now implemented** (via `mpl-bubblegum` 2.1.1's
+> `TransferV2CpiBuilder`) and the program builds; the on-chain program is pending
+> an upgrade + the end-to-end devnet buy test (see
 > [Integration boundary](#integration-boundary)). It moves real funds on mainnet
 > → **devnet-first, external audit before mainnet.**
 
@@ -48,7 +48,7 @@ program/
 ├── Anchor.toml                         # isolated; devnet; program id pinned
 ├── Cargo.toml                          # [workspace] root (isolates from Fable 5)
 └── programs/diamonds-settlement/
-    ├── Cargo.toml                      # anchor-lang 0.31.1; cnft-cpi-verified feature
+    ├── Cargo.toml                      # anchor-lang 0.31.1 + mpl-bubblegum 2.1.1
     └── src/
         ├── lib.rs                      # #[program]: init_config · list · buy · cancel
         ├── constants.rs                # seeds + fee bps (lockstep with onchain/fees.ts)
@@ -86,23 +86,26 @@ nodes ride as `remaining_accounts` (~4 nodes for our depth-15/canopy-11 tree).
 
 ## <a id="integration-boundary"></a>Integration boundary — the cNFT transfer CPI
 
-`src/cnft.rs` builds the Bubblegum v2 `transferV2` instruction and `invoke_signed`s
-it as the Listing PDA. The exact **discriminator**, **account order**, and which
-accounts are optional/signer are version-sensitive and can't be compile-checked
-here, so the live CPI is behind the **`cnft-cpi-verified`** cargo feature (OFF by
-default). With it off, `buy_diamond` fails closed with `CnftTransferNotWired` —
-the program can never half-settle (SOL moved, NFT not).
+`src/cnft.rs` now issues the real Bubblegum v2 `transferV2` via
+`mpl_bubblegum::instructions::TransferV2CpiBuilder` (mpl-bubblegum 2.1.1), signing
+as the Listing PDA (`invoke_signed`). The Listing PDA is passed as BOTH `authority`
+and `leaf_delegate`; `leaf_owner` = seller, `new_leaf_owner` + `payer` = buyer; the
+merkle proof rides in `remaining_accounts`. The crate supplies the discriminator,
+account order, and arg encoding — no hand-rolled bytes. The program ids
+(`mnoop…`, `mcmt6Yr…`) were verified verbatim against the crate's transferV2
+defaults. It compiles for BPF (size-optimized to ~249 KB so an in-place upgrade
+fits the existing programdata account).
 
-To finish the integration on devnet:
+Remaining to fully close it out on devnet:
 
-1. Pin the `mpl-bubblegum` crate; read its generated `TransferV2` IDL/builder.
-2. Set the real `TRANSFER_V2_DISCRIMINATOR` and confirm `MPL_NOOP_ID` + the
-   account order in `cnft.rs` (recommended: swap the manual build for
-   `mpl_bubblegum::instructions::TransferV2CpiBuilder`).
-3. Build with the feature and test list → delegate → buy → assert 90/10 + owner.
-   For the proof, you can read it from the merkle tree via the
-   account-compression SDK (no DAS needed) — so this isn't blocked by the
-   Helius-devnet-DAS indexing gap noted in `../README.md`.
+1. **Upgrade** the deployed program with the new `.so` (needs ~1.74 SOL of buffer
+   rent transiently in the upgrade-authority wallet — refunded after).
+2. **End-to-end test** (`scripts/test-buy.mjs`): seller `delegateV2`'s the leaf to
+   the Listing PDA → `list_diamond` → `buy_diamond` with the live proof → assert
+   the SOL 90/10 split AND the cNFT owner is now the buyer.
+3. **Proof source**: DAS `getAssetWithProof` (needs a DAS-enabled devnet RPC). If
+   Helius devnet still isn't indexing the cNFTs, fall back to a fresh small-tree
+   mint where the proof is the deterministic empty-node path (no DAS).
 
 ## Hardening before mainnet (from the scaffold review)
 
@@ -150,15 +153,17 @@ cargo check -p diamonds-settlement
 # BPF build — the working path (NOT `anchor build`):
 agave-install init 4.0.3
 cargo build-sbf --tools-version v1.53
-#   → target/deploy/diamonds_settlement.so   (~257 KB)
+#   → target/deploy/diamonds_settlement.so   (~249 KB, size-optimized)
 
-# deploy (needs ~1.85 SOL rent in ~/.config/solana/id.json on devnet):
+# initial deploy (needs ~1.85 SOL rent in ~/.config/solana/id.json on devnet):
 solana program deploy target/deploy/diamonds_settlement.so \
   --program-id target/deploy/diamonds_settlement-keypair.json \
   --url devnet
 
-# once the cNFT CPI ABI is verified:
-cargo build-sbf --tools-version v1.53 --features cnft-cpi-verified
+# upgrade in place (same command; needs ~1.74 SOL buffer rent transiently —
+# refunded after — in the upgrade-authority wallet):
+solana program deploy target/deploy/diamonds_settlement.so \
+  --program-id target/deploy/diamonds_settlement-keypair.json --url devnet
 ```
 
 The IDL (for discriminators) isn't needed by the client — `settlement.ts`
