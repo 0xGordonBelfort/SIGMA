@@ -22,6 +22,8 @@ import { useDiamondAccount } from "./DiamondAccountProvider";
 import { DiamondCube } from "./DiamondCube";
 import { DiamondLeaderboard } from "./DiamondLeaderboard";
 import { DiamondMarketTabs, type DiamondTab } from "./DiamondMarketTabs";
+import { MyListings } from "./MyListings";
+import { isDiamondsOnchain } from "@/lib/diamonds/onchain/config";
 import {
   DiamondBrowseToolbar,
   type TierFilter,
@@ -209,6 +211,8 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
       {tab === "market" && (
         <div className="space-y-10">
           <DiamondHero stats={data.stats} />
+
+          {isDiamondsOnchain() ? <MyListings /> : null}
 
           <section className="space-y-4">
             <div className="flex items-center justify-between gap-4">

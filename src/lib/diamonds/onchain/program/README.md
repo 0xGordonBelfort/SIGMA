@@ -57,6 +57,14 @@ proof scripts: `scripts/test-list-das.mjs` (list) + `scripts/test-buy-listing-da
 before its buy proof is fetchable — instant in practice, but the buy script polls
 for it.
 
+- **Grid** — when the flag is on, the marketplace shows REAL listings, not every
+  owned cNFT. `listings.ts` reads the settlement program's `Listing` PDAs
+  (`getProgramAccounts`, 89-byte accounts) for the actual price + seller, and
+  `market.ts` joins each with DAS batch metadata (tier/serial) for the cards. 0
+  listings = a real empty marketplace (not demo). `MyListings.tsx` shows the
+  connected wallet's own listings with a **Cancel** (`cancel_listing` closes the
+  PDA, rent refunded). Seed test listings with `scripts/seed-listings.mjs`.
+
 ## Why a separate workspace (and not Fable 5's)
 
 This directory is its **own** Anchor workspace, deliberately isolated from the
