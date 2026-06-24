@@ -4,13 +4,13 @@ import { PrivyAppProvider } from "@/lib/privy/PrivyAppProvider";
 import { SigmaWalletBridge } from "@/lib/solana/SigmaWalletBridge";
 
 export const metadata: Metadata = {
-  title: "Sigma — 24/7 town square for builders",
+  title: "Sigma — The Social Σxchange",
   description:
-    "Live audio + video for the startup, crypto, and tech communities. Up to 4 equal hosts. Minimalist. Always on.",
+    "Trade memes, make live predictions, mine Diamonds. The fastest-growing social DeFi layer on Solana.",
   metadataBase: new URL(process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000"),
   openGraph: {
-    title: "Sigma",
-    description: "24/7 hub for founders, devs, and creators.",
+    title: "Sigma — The Social Σxchange",
+    description: "Trade memes, make live predictions, mine Diamonds. The fastest-growing social DeFi layer on Solana.",
     images: ["/og.png"],
   },
 };

@@ -1,0 +1,33 @@
+/* Landing-page-only styles: the faint green "vault" grid backdrop and the
+   floating activity-bubble fade cycle. Scoped via CSS modules so they never
+   leak into the rest of the app. */
+
+.grid {
+  background-image:
+    linear-gradient(rgba(74, 222, 128, 0.04) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(74, 222, 128, 0.04) 1px, transparent 1px);
+  background-size: 34px 34px;
+}
+
+/* Each bubble fades in, holds briefly, then fades out — staggered per-bubble
+   via an inline animation-delay so only ~1–2 are ever on screen at once. */
+.bubble {
+  animation: bubbleFade 15s ease-in-out infinite;
+  will-change: opacity, transform;
+}
+
+@keyframes bubbleFade {
+  0% { opacity: 0; transform: translateY(12px) scale(0.94); }
+  4% { opacity: 1; transform: translateY(0) scale(1); }
+  15% { opacity: 1; transform: translateY(0); }
+  21% { opacity: 0; transform: translateY(-10px) scale(0.97); }
+  100% { opacity: 0; }
+}
+
+/* Decorative live-activity — hidden entirely when the visitor prefers reduced
+   motion (the stacked top-left bubbles rely on timing to not overlap). */
+@media (prefers-reduced-motion: reduce) {
+  .bubble {
+    display: none;
+  }
+}
