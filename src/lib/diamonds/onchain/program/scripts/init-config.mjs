@@ -22,6 +22,10 @@ const PROGRAM_ID = new PublicKey("6Af1mEmPca8H9btArdYHhqsnaQSpbLVkLSX37h9g5xRT")
 const TREASURY = new PublicKey("62A2G4cXpUvoTPaxSyPNnNouMGuR3T7mDVz5tu1uGPEf");
 const FEE_BPS = 1000; // 10%
 const INIT_CONFIG_DISC = Uint8Array.from([208, 127, 21, 1, 194, 190, 196, 70]);
+// The program's ProgramData PDA — init now requires it; the program checks that this
+// authority IS the upgrade authority (F1). So this MUST be run by the deploy wallet.
+const BPF_LOADER_UPGRADEABLE = new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
+const [PROGRAM_DATA] = PublicKey.findProgramAddressSync([PROGRAM_ID.toBuffer()], BPF_LOADER_UPGRADEABLE);
 
 function loadKeypair(path) {
   const raw = JSON.parse(readFileSync(path, "utf8"));
@@ -61,6 +65,8 @@ async function main() {
       keys: [
         { pubkey: config, isSigner: false, isWritable: true },
         { pubkey: authority.publicKey, isSigner: true, isWritable: true },
+        { pubkey: PROGRAM_ID, isSigner: false, isWritable: false },
+        { pubkey: PROGRAM_DATA, isSigner: false, isWritable: false },
         { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
       ],
       data,

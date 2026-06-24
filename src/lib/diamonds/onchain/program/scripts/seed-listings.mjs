@@ -3,10 +3,9 @@
 // (89-byte Listing account + field offsets). Seeds the grid for review.
 //   SOLANA_RPC_URL=<helius-devnet> node scripts/seed-listings.mjs [N]
 import { createUmi } from "@metaplex-foundation/umi-bundle-defaults";
-import { keypairIdentity, publicKey, some } from "@metaplex-foundation/umi";
+import { keypairIdentity, publicKey } from "@metaplex-foundation/umi";
 import { dasApi } from "@metaplex-foundation/digital-asset-standard-api";
-import { delegateV2, getAssetWithProof } from "@metaplex-foundation/mpl-bubblegum";
-import { toWeb3JsInstruction } from "@metaplex-foundation/umi-web3js-adapters";
+import { getAssetWithProof } from "@metaplex-foundation/mpl-bubblegum";
 import {
   Connection, Keypair, PublicKey, SystemProgram, Transaction,
   TransactionInstruction, sendAndConfirmTransaction, LAMPORTS_PER_SOL,
@@ -20,6 +19,10 @@ const N = Number(process.argv[2] || 3);
 const PROGRAM_ID = new PublicKey("6Af1mEmPca8H9btArdYHhqsnaQSpbLVkLSX37h9g5xRT");
 const COLL = "AAceUBrayQMx4TiVUBQNyrHfgXvMcJusJ3UYt5PZNqWd";
 const LIST_DISC = Uint8Array.from([52, 1, 83, 183, 31, 146, 160, 231]);
+// Bubblegum v2 stack (list_diamond now does the delegateV2 CPI itself).
+const BUBBLEGUM = new PublicKey("BGUMAp9Gq7iTEuizy4pqaxsTyUCBK68MDfK752saRPUY");
+const MPL_NOOP = new PublicKey("mnoopTCrg4p8ry25e4bcWA9XZjbNjMTfgYVGGEdRsf3");
+const MPL_COMPRESSION = new PublicKey("mcmt6YrQEMKw8Mw43FmpRLmf7BqRnFMKmAcbxE3xkAW");
 const PRICES = [15_000_000, 30_000_000, 45_000_000, 22_000_000, 60_000_000];
 
 const kp = (p) => Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(p, "utf8"))));
@@ -28,6 +31,8 @@ const deployKp = kp(join(homedir(), ".config/solana/id.json"));
 const conn = new Connection(RPC, "confirmed");
 const deriveListing = (a) => PublicKey.findProgramAddressSync([Buffer.from("listing"), a.toBuffer()], PROGRAM_ID)[0];
 const u64 = (n) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(n)); return b; };
+const u32 = (n) => { const b = Buffer.alloc(4); b.writeUInt32LE(n >>> 0); return b; };
+const to32 = (x) => x instanceof Uint8Array ? Buffer.from(x) : Array.isArray(x) ? Buffer.from(x) : new PublicKey(x).toBuffer();
 
 async function main() {
   const umi = createUmi(RPC).use(dasApi());
@@ -53,25 +58,34 @@ async function main() {
     if (a.ownership.delegate && a.ownership.delegate !== seller.toBase58()) continue;
 
     const p = await getAssetWithProof(umi, publicKey(a.id), { truncateCanopy: true });
-    const deleg = delegateV2(umi, {
-      leafOwner: umi.identity, previousLeafDelegate: p.leafDelegate,
-      newLeafDelegate: publicKey(listingPda.toBase58()), merkleTree: p.merkleTree,
-      root: p.root, dataHash: p.dataHash, creatorHash: p.creatorHash,
-      collectionHash: some(p.collection_hash), assetDataHash: some(p.asset_data_hash), flags: p.flags,
-      nonce: p.nonce, index: p.index, proof: p.proof,
-    }).getInstructions().map((wi) => toWeb3JsInstruction(wi));
+    const merkleTree = new PublicKey(p.merkleTree);
+    const [treeConfig] = PublicKey.findProgramAddressSync([merkleTree.toBuffer()], BUBBLEGUM);
     const price = PRICES[made % PRICES.length];
+    // list_diamond(asset_id, price, delegate_args) — the program delegates the leaf itself.
+    const data = Buffer.concat([
+      Buffer.from(LIST_DISC), assetId.toBuffer(), u64(price),
+      to32(p.root), to32(p.dataHash), to32(p.creatorHash),
+      to32(p.collection_hash ?? p.collectionHash), to32(p.asset_data_hash ?? p.assetDataHash),
+      Buffer.from([Number(p.flags ?? 0) & 0xff]), u64(p.nonce), u32(Number(p.index)),
+    ]);
     const listIx = new TransactionInstruction({
       programId: PROGRAM_ID,
       keys: [
         { pubkey: config, isSigner: false, isWritable: true },
         { pubkey: listingPda, isSigner: false, isWritable: true },
         { pubkey: seller, isSigner: true, isWritable: true },
+        { pubkey: treeConfig, isSigner: false, isWritable: true },
+        { pubkey: merkleTree, isSigner: false, isWritable: true },
+        { pubkey: new PublicKey(p.leafDelegate), isSigner: false, isWritable: false },
+        { pubkey: MPL_NOOP, isSigner: false, isWritable: false },
+        { pubkey: MPL_COMPRESSION, isSigner: false, isWritable: false },
+        { pubkey: BUBBLEGUM, isSigner: false, isWritable: false },
         { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+        ...p.proof.map((n) => ({ pubkey: new PublicKey(n), isSigner: false, isWritable: false })),
       ],
-      data: Buffer.concat([Buffer.from(LIST_DISC), assetId.toBuffer(), u64(price)]),
+      data,
     });
-    const sig = await sendAndConfirmTransaction(conn, new Transaction().add(...deleg, listIx), [treasuryKp], { commitment: "confirmed" });
+    const sig = await sendAndConfirmTransaction(conn, new Transaction().add(listIx), [treasuryKp], { commitment: "confirmed" });
     console.log(`listed ${a.id} @ ${price / LAMPORTS_PER_SOL} SOL  (${sig.slice(0, 12)}…)`);
     made++;
   }

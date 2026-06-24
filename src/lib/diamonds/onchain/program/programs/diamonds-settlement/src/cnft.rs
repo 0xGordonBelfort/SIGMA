@@ -25,7 +25,7 @@
 //! client crate (no hand-rolled instruction bytes).
 
 use anchor_lang::prelude::*;
-use mpl_bubblegum::instructions::TransferV2CpiBuilder;
+use mpl_bubblegum::instructions::{DelegateV2CpiBuilder, TransferV2CpiBuilder};
 
 /// Bubblegum program (same id for v1 + v2; v2 = different instructions).
 pub const BUBBLEGUM_PROGRAM_ID: Pubkey =
@@ -122,5 +122,90 @@ pub fn transfer_to_buyer<'a>(
     cpi.add_remaining_accounts(&proof_metas);
 
     cpi.invoke_signed(&[signer_seeds])?;
+    Ok(())
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// DelegateV2 — the ownership-proof half of `list`.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// The proof-independent leaf args for a DELEGATE, fetched fresh per list from DAS
+/// `getAssetWithProof`. Like `TransferV2Args` but carries `collection_hash`: delegateV2
+/// takes the collection as a hashed arg (not a `core_collection` account like transferV2).
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Debug)]
+pub struct DelegateV2Args {
+    pub root: [u8; 32],
+    pub data_hash: [u8; 32],
+    pub creator_hash: [u8; 32],
+    /// Hash of the leaf's collection (v2 leaf component).
+    pub collection_hash: [u8; 32],
+    pub asset_data_hash: [u8; 32],
+    pub flags: u8,
+    pub nonce: u64,
+    pub index: u32,
+}
+
+/// Accounts the list ix forwards into the Bubblegum delegate.
+pub struct DelegateV2Accounts<'info> {
+    /// Tree config / tree authority PDA (owned by Bubblegum).
+    pub tree_config: AccountInfo<'info>,
+    /// Leaf owner = the seller (a signer on the outer tx).
+    pub leaf_owner: AccountInfo<'info>,
+    /// Current leaf delegate (== leaf owner for an un-delegated diamond).
+    pub previous_leaf_delegate: AccountInfo<'info>,
+    /// New delegate = the Listing PDA, so `buy` can later transfer as that delegate.
+    pub new_leaf_delegate: AccountInfo<'info>,
+    /// The concurrent merkle tree account (mut).
+    pub merkle_tree: AccountInfo<'info>,
+    /// MPL noop / log wrapper.
+    pub log_wrapper: AccountInfo<'info>,
+    /// MPL account-compression program.
+    pub compression_program: AccountInfo<'info>,
+    /// System program.
+    pub system_program: AccountInfo<'info>,
+    /// Bubblegum program (the CPI target).
+    pub bubblegum_program: AccountInfo<'info>,
+    /// Pays the tree write — the seller.
+    pub payer: AccountInfo<'info>,
+}
+
+/// Delegate the diamond's leaf to its Listing PDA, which PROVES the seller owns it:
+/// Bubblegum recomputes the leaf hash with `leaf_owner = seller` and verifies it against
+/// the tree root + proof, and requires the leaf owner to sign — so a wallet that does not
+/// own the leaf cannot create a (settleable) listing. A regular `invoke` (the seller signs
+/// the outer tx, so the signature propagates to the CPI; no PDA signer needed). The
+/// resulting delegation is exactly what `transfer_to_buyer` later signs against.
+pub fn delegate_to_listing<'a>(
+    accounts: &DelegateV2Accounts<'a>,
+    args: &DelegateV2Args,
+    proof: &[AccountInfo<'a>],
+) -> Result<()> {
+    let mut cpi = DelegateV2CpiBuilder::new(&accounts.bubblegum_program);
+    cpi.tree_config(&accounts.tree_config)
+        // the seller pays the tree write
+        .payer(&accounts.payer)
+        .leaf_owner(Some(&accounts.leaf_owner))
+        .previous_leaf_delegate(Some(&accounts.previous_leaf_delegate))
+        // hand the leaf's delegation to the Listing PDA
+        .new_leaf_delegate(&accounts.new_leaf_delegate)
+        .merkle_tree(&accounts.merkle_tree)
+        .log_wrapper(&accounts.log_wrapper)
+        .compression_program(&accounts.compression_program)
+        .system_program(&accounts.system_program)
+        .root(args.root)
+        .data_hash(args.data_hash)
+        .creator_hash(args.creator_hash)
+        .collection_hash(args.collection_hash)
+        .asset_data_hash(args.asset_data_hash)
+        .flags(args.flags)
+        .nonce(args.nonce)
+        .index(args.index);
+
+    // Same canopy-truncated proof nodes as transfer: ordered read-only, non-signer.
+    let proof_metas: Vec<(&AccountInfo<'a>, bool, bool)> =
+        proof.iter().map(|node| (node, false, false)).collect();
+    cpi.add_remaining_accounts(&proof_metas);
+
+    cpi.invoke()?;
     Ok(())
 }

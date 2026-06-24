@@ -94,17 +94,47 @@ pub mod diamonds_settlement {
         Ok(())
     }
 
-    /// List a diamond cNFT for sale. Records the Listing PDA (keyed by asset id);
-    /// the seller must also delegate the leaf to this Listing PDA via a
-    /// client-side Bubblegum `delegateV2` (see README) so `buy` can sign the
-    /// transfer. No funds or assets are escrowed here.
-    pub fn list_diamond(
-        ctx: Context<ListDiamond>,
+    /// List a diamond cNFT for sale. Records the Listing PDA (keyed by asset id) AND, in
+    /// the same instruction, delegates the leaf to that Listing PDA via a Bubblegum
+    /// `delegateV2` CPI. The CPI is the on-chain proof of ownership: Bubblegum verifies the
+    /// leaf hash (owner = the signing seller) against the tree root + proof and requires the
+    /// owner's signature, so a wallet that does NOT own `asset_id` cannot create a listing —
+    /// closing the listing-squatting DoS (F2). `asset_id` is also bound to the supplied leaf
+    /// (`get_asset_id(merkle_tree, nonce)`) so a listing always names the real asset it
+    /// delegates. `args` carries the fresh leaf hashes/nonce/index from DAS
+    /// `getAssetWithProof`; the proof nodes ride in `remaining_accounts`. No escrow.
+    pub fn list_diamond<'info>(
+        ctx: Context<'_, '_, '_, 'info, ListDiamond<'info>>,
         asset_id: Pubkey,
         price_lamports: u64,
+        args: cnft::DelegateV2Args,
     ) -> Result<()> {
         require!(!ctx.accounts.config.paused, DiamondSettlementError::Paused);
         require!(price_lamports > 0, DiamondSettlementError::ZeroPrice);
+        // Bind the listing's asset_id to the actual leaf (tree + nonce). A Bubblegum leaf's
+        // identity IS get_asset_id(tree, nonce), so this makes the listed asset_id name the
+        // exact leaf we delegate (and the exact one `buy` later settles).
+        require!(
+            mpl_bubblegum::utils::get_asset_id(&ctx.accounts.merkle_tree.key(), args.nonce)
+                == asset_id,
+            DiamondSettlementError::WrongAsset
+        );
+
+        // Prove ownership + set up the transfer authority: delegate the leaf to the Listing
+        // PDA. Bubblegum rejects this unless the signer is the leaf's true owner.
+        let delegate_accounts = cnft::DelegateV2Accounts {
+            tree_config: ctx.accounts.tree_config.to_account_info(),
+            leaf_owner: ctx.accounts.seller.to_account_info(),
+            previous_leaf_delegate: ctx.accounts.previous_leaf_delegate.to_account_info(),
+            new_leaf_delegate: ctx.accounts.listing.to_account_info(),
+            merkle_tree: ctx.accounts.merkle_tree.to_account_info(),
+            log_wrapper: ctx.accounts.log_wrapper.to_account_info(),
+            compression_program: ctx.accounts.compression_program.to_account_info(),
+            system_program: ctx.accounts.system_program.to_account_info(),
+            bubblegum_program: ctx.accounts.bubblegum_program.to_account_info(),
+            payer: ctx.accounts.seller.to_account_info(),
+        };
+        cnft::delegate_to_listing(&delegate_accounts, &args, ctx.remaining_accounts)?;
 
         let listing = &mut ctx.accounts.listing;
         listing.asset_id = asset_id;
@@ -121,7 +151,7 @@ pub mod diamonds_settlement {
 
         emit!(DiamondListed {
             asset_id,
-            seller: listing.seller,
+            seller: ctx.accounts.seller.key(),
             price_lamports,
         });
         Ok(())
@@ -249,6 +279,20 @@ pub struct InitializeConfig<'info> {
     pub config: Account<'info, Config>,
     #[account(mut)]
     pub authority: Signer<'info>,
+    /// This program account — used to read its on-chain upgrade authority. Gating init to
+    /// the BPF upgrade authority (below) closes the init front-run (F1): only the deployer
+    /// can initialize, regardless of how non-atomic deploy and init are.
+    #[account(
+        constraint = program.programdata_address()? == Some(program_data.key())
+            @ DiamondSettlementError::Unauthorized
+    )]
+    pub program: Program<'info, crate::program::DiamondsSettlement>,
+    /// The program's ProgramData; its `upgrade_authority_address` MUST be the signer.
+    #[account(
+        constraint = program_data.upgrade_authority_address == Some(authority.key())
+            @ DiamondSettlementError::Unauthorized
+    )]
+    pub program_data: Account<'info, ProgramData>,
     pub system_program: Program<'info, System>,
 }
 
@@ -275,7 +319,30 @@ pub struct ListDiamond<'info> {
     pub listing: Account<'info, Listing>,
     #[account(mut)]
     pub seller: Signer<'info>,
+
+    // --- Bubblegum delegateV2 accounts: the CPI proves the seller owns the leaf for
+    //     asset_id (else it reverts) and hands its delegation to the Listing PDA. ---
+    /// CHECK: Bubblegum tree config PDA.
+    #[account(mut)]
+    pub tree_config: UncheckedAccount<'info>,
+    /// CHECK: the concurrent merkle tree holding the leaf.
+    #[account(mut)]
+    pub merkle_tree: UncheckedAccount<'info>,
+    /// CHECK: the leaf's CURRENT delegate (== seller for an un-delegated diamond);
+    /// validated by Bubblegum against the proof.
+    pub previous_leaf_delegate: UncheckedAccount<'info>,
+    /// CHECK: MPL noop / log wrapper; pinned to the known program id.
+    #[account(address = cnft::MPL_NOOP_ID)]
+    pub log_wrapper: UncheckedAccount<'info>,
+    /// CHECK: MPL account-compression program; pinned to the known program id.
+    #[account(address = cnft::MPL_ACCOUNT_COMPRESSION_ID)]
+    pub compression_program: UncheckedAccount<'info>,
+    /// CHECK: Bubblegum program; pinned to the known program id.
+    #[account(address = cnft::BUBBLEGUM_PROGRAM_ID)]
+    pub bubblegum_program: UncheckedAccount<'info>,
+
     pub system_program: Program<'info, System>,
+    // Merkle proof nodes are passed as `remaining_accounts`.
 }
 
 #[derive(Accounts)]
