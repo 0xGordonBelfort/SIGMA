@@ -23,6 +23,10 @@
     {
       "path": "/api/subscriptions/cron/freeze-overdue",
       "schedule": "0 7 * * *"
+    },
+    {
+      "path": "/api/diamonds/cron/reconcile-vault",
+      "schedule": "*/10 * * * *"
     }
   ]
 }
