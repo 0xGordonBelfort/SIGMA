@@ -96,17 +96,17 @@ async function main() {
   o += 2;
   const paused = d[o] === 1;
   o += 1;
-  const listingCount = d.readBigUInt64LE(o);
+  const lifetimeListings = d.readBigUInt64LE(o);
   o += 8;
   const bump = d[o];
 
   console.log("\n=== on-chain Config ===");
-  console.log("authority    :", onAuthority.toBase58());
-  console.log("treasury     :", onTreasury.toBase58());
-  console.log("fee_bps      :", feeBps);
-  console.log("paused       :", paused);
-  console.log("listing_count:", listingCount.toString());
-  console.log("bump         :", bump);
+  console.log("authority        :", onAuthority.toBase58());
+  console.log("treasury         :", onTreasury.toBase58());
+  console.log("fee_bps          :", feeBps);
+  console.log("paused           :", paused);
+  console.log("lifetime_listings:", lifetimeListings.toString());
+  console.log("bump             :", bump);
 
   const ok =
     onTreasury.equals(TREASURY) && feeBps === FEE_BPS && !paused;

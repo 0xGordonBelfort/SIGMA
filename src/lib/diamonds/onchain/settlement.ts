@@ -133,6 +133,7 @@ const DISC = {
   buyDiamond: Uint8Array.from([87, 210, 180, 13, 204, 103, 71, 213]),
   cancelListing: Uint8Array.from([41, 183, 50, 232, 230, 233, 157, 70]),
   setPaused: Uint8Array.from([91, 60, 125, 192, 176, 225, 166, 218]),
+  updateAuthority: Uint8Array.from([32, 46, 64, 28, 149, 75, 243, 88]),
 } as const;
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -170,9 +171,9 @@ export function buildInitializeConfigIx(args: {
 }
 
 /** update_config(new_treasury) — change the fee recipient. Signer must be the
- *  current treasury or the authority (enforced in the program). */
+ *  config authority (F7 — treasury can no longer repoint itself). */
 export function buildUpdateConfigIx(args: {
-  signer: PublicKey;
+  authority: PublicKey;
   newTreasury: PublicKey;
 }): TransactionInstruction {
   const [config] = deriveConfig();
@@ -180,10 +181,29 @@ export function buildUpdateConfigIx(args: {
     programId: DIAMONDS_SETTLEMENT_PROGRAM_ID,
     keys: [
       { pubkey: config, isSigner: false, isWritable: true },
-      { pubkey: args.signer, isSigner: true, isWritable: false },
+      { pubkey: args.authority, isSigner: true, isWritable: false },
     ],
     data: Buffer.from(
       concatBytes(DISC.updateConfig, args.newTreasury.toBytes())
+    ),
+  });
+}
+
+/** update_authority(new_authority) — rotate the config admin. Signer must be the
+ *  current authority (enforced in the program via `has_one = authority`). */
+export function buildUpdateAuthorityIx(args: {
+  authority: PublicKey;
+  newAuthority: PublicKey;
+}): TransactionInstruction {
+  const [config] = deriveConfig();
+  return new TransactionInstruction({
+    programId: DIAMONDS_SETTLEMENT_PROGRAM_ID,
+    keys: [
+      { pubkey: config, isSigner: false, isWritable: true },
+      { pubkey: args.authority, isSigner: true, isWritable: false },
+    ],
+    data: Buffer.from(
+      concatBytes(DISC.updateAuthority, args.newAuthority.toBytes())
     ),
   });
 }
