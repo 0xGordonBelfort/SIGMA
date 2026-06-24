@@ -83,47 +83,53 @@ export async function awardDiamond(
   );
   if (!cand) return null;
 
-  const p = (await getAssetWithProof(
-    umi as unknown as Parameters<typeof getAssetWithProof>[0],
-    publicKey(cand.id),
-    { truncateCanopy: true }
-  )) as Record<string, unknown>;
-
-  const builder = transferV2(umi, {
-    leafOwner: p.leafOwner as never,
-    leafDelegate: p.leafDelegate as never,
-    newLeafOwner: publicKey(winner),
-    merkleTree: p.merkleTree as never,
-    coreCollection: publicKey(DIAMONDS_COLLECTION),
-    root: p.root as never,
-    dataHash: p.dataHash as never,
-    creatorHash: p.creatorHash as never,
-    assetDataHash: some((p.asset_data_hash ?? p.assetDataHash) as never),
-    flags: some(Number(p.flags ?? 0)),
-    nonce: p.nonce as never,
-    index: Number(p.index),
-    proof: p.proof as never,
-  });
-
   const { default: bs58 } = await import("bs58");
-  try {
-    const { signature } = await builder.sendAndConfirm(umi, { confirm: { commitment: "confirmed" } });
-    return { assetId: cand.id, signature: bs58.encode(signature) };
-  } catch (e) {
-    // sendAndConfirm can throw on a CLIENT-side timeout even when the tx CONFIRMED on-chain
-    // (RPC / confirmation-poll blip). If the caller then refunded, the dispenser would have
-    // lost the cNFT AND the user would be re-credited — a double loss. So before surfacing a
-    // failure, re-check ownership (DAS lags, so poll): if the leaf is now the winner's, the
-    // transfer actually landed and we report success.
-    for (let i = 0; i < 7; i++) {
-      await new Promise((r) => setTimeout(r, 3000));
-      try {
-        const a = await dasRpc.getAsset(publicKey(cand.id));
-        if (a?.ownership?.owner === winner) return { assetId: cand.id, signature: "confirmed-via-recheck" };
-      } catch {
-        // transient DAS error — keep polling
+  let lastErr: unknown;
+  // Up to 4 attempts. A fresh getAssetWithProof EACH attempt is key: a transfer on this tree
+  // (a prior award) changes the root, and DAS can hand back a stale proof → ConcurrentMerkleTree
+  // error 0x1771 (the tx never lands). Re-fetching the proof on retry fixes that.
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    const p = (await getAssetWithProof(
+      umi as unknown as Parameters<typeof getAssetWithProof>[0],
+      publicKey(cand.id),
+      { truncateCanopy: true }
+    )) as Record<string, unknown>;
+
+    try {
+      const { signature } = await transferV2(umi, {
+        leafOwner: p.leafOwner as never,
+        leafDelegate: p.leafDelegate as never,
+        newLeafOwner: publicKey(winner),
+        merkleTree: p.merkleTree as never,
+        coreCollection: publicKey(DIAMONDS_COLLECTION),
+        root: p.root as never,
+        dataHash: p.dataHash as never,
+        creatorHash: p.creatorHash as never,
+        assetDataHash: some((p.asset_data_hash ?? p.assetDataHash) as never),
+        flags: some(Number(p.flags ?? 0)),
+        nonce: p.nonce as never,
+        index: Number(p.index),
+        proof: p.proof as never,
+      }).sendAndConfirm(umi, { confirm: { commitment: "confirmed" } });
+      return { assetId: cand.id, signature: bs58.encode(signature) };
+    } catch (e) {
+      lastErr = e;
+      // sendAndConfirm can throw on a CLIENT-side timeout even when the tx CONFIRMED on-chain.
+      // Before refunding, re-check ownership (DAS lags, so poll): if the leaf is now the
+      // winner's, it actually landed — report success (else the caller would refund AND the
+      // cNFT would already be gone, a double loss).
+      for (let i = 0; i < 5; i++) {
+        await new Promise((r) => setTimeout(r, 3000));
+        try {
+          const a = await dasRpc.getAsset(publicKey(cand.id));
+          if (a?.ownership?.owner === winner) return { assetId: cand.id, signature: "confirmed-via-recheck" };
+        } catch {
+          // transient DAS error — keep polling
+        }
       }
+      // Not landed (e.g. a stale-proof 0x1771 that simulated-and-failed). Retry with a fresh proof.
+      if (attempt < 4) await new Promise((r) => setTimeout(r, 5000));
     }
-    throw e; // still dispenser-owned after the re-check window → a genuine failure; caller refunds.
   }
+  throw lastErr; // genuine failure after retries → caller refunds.
 }

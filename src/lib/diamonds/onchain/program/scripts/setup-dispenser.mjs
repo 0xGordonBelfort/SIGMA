@@ -52,14 +52,17 @@ umi.use(keypairIdentity(umi.eddsa.createKeypairFromSecretKey(treasuryKp.secretKe
 const treasury = umi.identity.publicKey.toString();
 const attr = (a, t) => a.content?.metadata?.attributes?.find((x) => (x.trait_type || "").toLowerCase() === t.toLowerCase())?.value ?? "";
 
+const dispenserAddr = dispenser.publicKey.toBase58();
 const list = await umi.rpc.getAssetsByGroup({ groupKey: "collection", groupValue: publicKey(COLL), page: 1, limit: 50 });
 const moved = { gold: 0, blue: 0, green: 0 };
 for (const a of list.items) {
   const tier = attr(a, "Tier").toLowerCase();
-  if (a.ownership?.owner !== treasury || moved[tier] === undefined || moved[tier] >= PER_TIER) continue;
+  // Re-read ownership fresh (the list snapshot predates earlier transfers in this loop).
+  const live = await umi.rpc.getAsset(publicKey(a.id));
+  if (live.ownership?.owner !== treasury || moved[tier] === undefined || moved[tier] >= PER_TIER) continue;
   const p = await getAssetWithProof(umi, publicKey(a.id), { truncateCanopy: true });
   await transferV2(umi, {
-    leafOwner: p.leafOwner, leafDelegate: p.leafDelegate, newLeafOwner: publicKey(dispenser.publicKey.toBase58()),
+    leafOwner: p.leafOwner, leafDelegate: p.leafDelegate, newLeafOwner: publicKey(dispenserAddr),
     merkleTree: p.merkleTree, coreCollection: publicKey(COLL),
     root: p.root, dataHash: p.dataHash, creatorHash: p.creatorHash,
     assetDataHash: some(p.asset_data_hash ?? p.assetDataHash), flags: some(Number(p.flags ?? 0)),
@@ -67,6 +70,13 @@ for (const a of list.items) {
   }).sendAndConfirm(umi, { confirm: { commitment: "confirmed" } });
   moved[tier]++;
   console.log(`  moved ${tier} ${a.content?.metadata?.name} → dispenser`);
+  // A transfer changes the merkle root; wait for DAS to re-index before the next proof
+  // fetch, else getAssetWithProof returns a stale proof → ConcurrentMerkleTree 0x1771.
+  for (let i = 0; i < 25; i++) {
+    const chk = await umi.rpc.getAsset(publicKey(a.id));
+    if (chk.ownership?.owner === dispenserAddr) break;
+    await new Promise((r) => setTimeout(r, 3000));
+  }
 }
 
 console.log("\nmoved into dispenser:", moved);
