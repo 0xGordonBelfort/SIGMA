@@ -53,21 +53,23 @@ export default function LandingPage() {
         aria-hidden="true"
         style={{ background: "radial-gradient(60% 50% at 50% 34%, rgba(74,222,128,0.10), transparent 70%)" }}
       />
-      <svg
-        viewBox="0 0 80 92"
-        width={120}
-        aria-hidden="true"
-        className="absolute left-[-14px] top-24 opacity-30 blur-[7px]"
-      >
-        <g fill="rgba(251,191,36,0.13)" stroke="rgb(251,191,36)" strokeWidth={2.4} strokeLinejoin="round">
-          <path d="M24 26 L56 26 L74 44 L40 86 L6 44 Z" />
-          <path d="M6 44 L74 44" />
-          <path d="M40 44 L40 86" />
-        </g>
-      </svg>
-
-      {/* ── Content ── */}
-      <div className="relative z-[2] flex min-h-screen flex-col">
+      {/* ── Stage: a tight, centered ~510px column so the composition stays the
+            same (card prominent, not spread out) on any width — matching the
+            approved frame. The grid + radial above stay full-bleed; the diamond
+            rides INSIDE the stage so it stays anchored beside the content. ── */}
+      <div className="relative z-[2] isolate mx-auto flex min-h-screen w-full max-w-[600px] flex-col">
+        <svg
+          viewBox="0 0 80 92"
+          width={120}
+          aria-hidden="true"
+          className="absolute left-[-14px] top-24 -z-10 opacity-30 blur-[7px]"
+        >
+          <g fill="rgba(251,191,36,0.13)" stroke="rgb(251,191,36)" strokeWidth={2.4} strokeLinejoin="round">
+            <path d="M24 26 L56 26 L74 44 L40 86 L6 44 Z" />
+            <path d="M6 44 L74 44" />
+            <path d="M40 44 L40 86" />
+          </g>
+        </svg>
         {/* Header: hollow logo, top-right */}
         <header className="flex items-center justify-end gap-2.5 px-[26px] py-[18px]">
           <span className="text-[20px] font-bold tracking-[-0.02em]">Sigma</span>
@@ -83,19 +85,19 @@ export default function LandingPage() {
         <div className="flex flex-1 flex-col items-center justify-center px-6 pb-[84px] text-center">
           {/* Tagline */}
           <div className="inline-block px-[22px] text-left uppercase">
-            <div className="mb-px text-[28px] font-black leading-none tracking-[0.02em]">THE</div>
-            <div className="whitespace-nowrap text-[40px] font-black leading-none tracking-[0.005em]">
+            <div className="mb-px text-[31px] font-black leading-none tracking-[0.02em]">THE</div>
+            <div className="whitespace-nowrap text-[46px] font-black leading-none tracking-[0.005em]">
               SOCIAL <span className="text-[#4ade80]">Σ</span>XCHANGE<span className="text-[#4ade80]">.</span>
             </div>
           </div>
 
           {/* Subtitle */}
-          <p className="mb-7 mt-[15px] max-w-[415px] text-[15px] font-light leading-[1.55] text-[#9aa6b2]">
+          <p className="mb-7 mt-[16px] max-w-[500px] text-[16px] font-light leading-[1.55] text-[#9aa6b2]">
             Trade memes, make live predictions, mine Diamonds. The fastest-growing social DeFi layer on Solana.
           </p>
 
           {/* Signup card (Vault-style panel) */}
-          <div className="relative w-full max-w-[330px] rounded-[18px] border border-[#4ade80]/[0.18] bg-[#141418]/[0.78] p-[18px]">
+          <div className="relative w-full max-w-[400px] rounded-[18px] border border-[#4ade80]/[0.18] bg-[#141418]/[0.78] p-[20px]">
             <span className="pointer-events-none absolute left-2 top-2 h-[13px] w-[13px] border-l-2 border-t-2 border-[#4ade80]/[0.55]" />
             <span className="pointer-events-none absolute right-2 top-2 h-[13px] w-[13px] border-r-2 border-t-2 border-[#4ade80]/[0.55]" />
             <span className="pointer-events-none absolute bottom-2 left-2 h-[13px] w-[13px] border-b-2 border-l-2 border-[#4ade80]/[0.55]" />
@@ -138,10 +140,10 @@ export default function LandingPage() {
             </Link>
           </div>
         </div>
-      </div>
 
-      {/* Floating social-proof notifications */}
-      <ActivityBubbles />
+        {/* Floating social-proof notifications (anchored to the stage) */}
+        <ActivityBubbles />
+      </div>
     </main>
   );
 }
