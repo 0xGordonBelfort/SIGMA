@@ -19,6 +19,7 @@ import {
   buildCancelListingIx,
   buildInitializeConfigIx,
   buildListDiamondIx,
+  buildSetPausedIx,
   buildUpdateConfigIx,
   isDiamondsSettlementConfigured,
   type BuyCnftAccounts,
@@ -185,6 +186,17 @@ export function useDiamondSettlement() {
     [sendInstructions]
   );
 
+  /** Admin kill-switch: pause/unpause list + buy. Signer must be the config authority. */
+  const setPaused = useCallback(
+    async (args: { paused: boolean }): Promise<SettlementResult> => {
+      const authority = requireSigner();
+      const ix = buildSetPausedIx({ authority, paused: args.paused });
+      const signature = await sendInstructions([ix], authority.toBase58());
+      return { signature };
+    },
+    [sendInstructions]
+  );
+
   /** List a diamond for sale: ONE wallet-signed tx whose `list_diamond` instruction
    *  delegates the leaf to the Listing PDA via an in-program Bubblegum delegateV2 CPI
    *  (proving the seller owns it — a non-owner can't list) AND records the listing.
@@ -262,6 +274,7 @@ export function useDiamondSettlement() {
   return {
     initializeConfig,
     updateConfig,
+    setPaused,
     listDiamond,
     cancelListing,
     buyDiamond,

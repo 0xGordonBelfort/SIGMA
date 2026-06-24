@@ -39,15 +39,18 @@ pub mod diamonds_settlement {
     use super::*;
 
     /// One-time: create the global config. `treasury` is the single fee
-    /// recipient (S4); `platform_fee_bps` is capped by MAX_FEE_BPS.
+    /// recipient (S4); `platform_fee_bps` MUST equal the canonical
+    /// DIAMOND_PLATFORM_FEE_BPS (10%) — the program can't be initialized off-spec,
+    /// so the on-chain fee always matches what fees.ts displays (F5). (MAX_FEE_BPS
+    /// remains the absolute ceiling the value must also respect.)
     pub fn initialize_config(
         ctx: Context<InitializeConfig>,
         treasury: Pubkey,
         platform_fee_bps: u16,
     ) -> Result<()> {
         require!(
-            platform_fee_bps <= MAX_FEE_BPS,
-            DiamondSettlementError::FeeTooHigh
+            platform_fee_bps == DIAMOND_PLATFORM_FEE_BPS && platform_fee_bps <= MAX_FEE_BPS,
+            DiamondSettlementError::FeeNotCanonical
         );
 
         let config = &mut ctx.accounts.config;
@@ -173,6 +176,15 @@ pub mod diamonds_settlement {
             ctx.accounts.buyer.key() != ctx.accounts.seller.key(),
             DiamondSettlementError::SelfTrade
         );
+        // Bind asset_id to the leaf actually transferred (a Bubblegum leaf's identity IS
+        // get_asset_id(tree, nonce)). list_diamond already binds it on the sell side; this
+        // makes the program — not just the honest client + the delegate check — guarantee
+        // "the listed asset == the asset moved" (F3). Self-enforces the audit trail too.
+        require!(
+            mpl_bubblegum::utils::get_asset_id(&ctx.accounts.merkle_tree.key(), args.nonce)
+                == asset_id,
+            DiamondSettlementError::WrongAsset
+        );
 
         let price = ctx.accounts.listing.price_lamports;
         // Slippage guard: the buyer pins the most they'll pay, so a seller can't
@@ -258,6 +270,18 @@ pub mod diamonds_settlement {
         emit!(ListingCancelled {
             asset_id: ctx.accounts.listing.asset_id,
             seller: ctx.accounts.seller.key(),
+        });
+        Ok(())
+    }
+
+    /// Admin kill-switch: pause/unpause `list_diamond` + `buy_diamond` (both check
+    /// `config.paused`). Authority-only. Cancel stays available while paused so sellers
+    /// can always exit (F4 — the `paused` flag previously had no setter and was inert).
+    pub fn set_paused(ctx: Context<SetPaused>, paused: bool) -> Result<()> {
+        ctx.accounts.config.paused = paused;
+        emit!(PausedSet {
+            paused,
+            authority: ctx.accounts.authority.key(),
         });
         Ok(())
     }
@@ -404,4 +428,16 @@ pub struct CancelListing<'info> {
     #[account(mut)]
     pub seller: Signer<'info>,
     pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct SetPaused<'info> {
+    #[account(
+        mut,
+        seeds = [CONFIG_SEED],
+        bump = config.bump,
+        has_one = authority @ DiamondSettlementError::Unauthorized,
+    )]
+    pub config: Account<'info, Config>,
+    pub authority: Signer<'info>,
 }
