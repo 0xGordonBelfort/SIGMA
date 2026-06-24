@@ -1,0 +1,29 @@
+# Self-contained Anchor workspace for the Diamonds settlement program.
+#
+# This is DELIBERATELY a separate workspace from the repo-root Cargo.toml (which
+# governs Fable 5's programs under /programs/*). The repo root globs
+# `members = ["programs/*"]`, which never matches this path, and this file
+# declaring its own `[workspace]` makes Cargo treat this directory as an
+# isolated workspace root (it will NOT climb up to the Fable 5 workspace).
+#
+# => Building or editing here touches ZERO Fable 5 files. Run all `anchor` /
+#    `cargo` commands from this directory.
+[workspace]
+resolver = "2"
+members = ["programs/*"]
+
+# Mirror Fable 5's release profile (programs/../Cargo.toml) so the on-chain
+# binary optimizes identically.
+[profile.release]
+overflow-checks = true
+lto = "fat"
+codegen-units = 1
+# Optimize for binary size so the program fits the already-deployed programdata
+# account (avoids a costly on-chain `solana program extend` on upgrade).
+opt-level = "z"
+strip = true
+
+[profile.release.build-override]
+opt-level = 3
+incremental = false
+codegen-units = 1

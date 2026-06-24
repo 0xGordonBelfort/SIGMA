@@ -1,0 +1,213 @@
+"use client";
+
+// On-chain List form — shown by DiamondListModal when DIAMONDS_ONCHAIN is on.
+// Lists a SPECIFIC compressed-NFT the connected wallet owns: pick one of your
+// diamonds (fetched from DAS), set a SOL price, and List — which delegates the
+// leaf to the Listing PDA AND records the listing in one wallet-signed tx
+// (useDiamondSettlement().listDiamond). The demo tier-based form (DiamondSellForm)
+// is used when the flag is off.
+import { useEffect, useMemo, useState } from "react";
+import { Gem, Loader2 } from "lucide-react";
+import { LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
+import { formatSol } from "@/lib/diamonds/format";
+import { TIERS, serialTag } from "@/lib/diamonds/tiers";
+import { getAssetsByOwner, dasAssetToDiamond } from "@/lib/diamonds/onchain/dasClient";
+import type { DiamondNft } from "@/lib/diamonds/onchain/types";
+import { useDiamondSettlement } from "@/lib/diamonds/onchain/useDiamondSettlement";
+
+const INPUT_CLASS =
+  "h-11 w-full rounded-xl border border-ink-600 bg-ink-900 px-3.5 text-sm font-semibold tabular-nums text-white placeholder:text-ink-500 transition focus:border-white focus:outline-none";
+
+function walletAddress(): string | null {
+  if (typeof globalThis === "undefined") return null;
+  return (globalThis as { __sigmaWalletSigner__?: { address?: string } | null })
+    .__sigmaWalletSigner__?.address ?? null;
+}
+
+export function DiamondListOnchainForm({ onClose }: { onClose: () => void }) {
+  const { listDiamond, ready } = useDiamondSettlement();
+  const [owned, setOwned] = useState<DiamondNft[] | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [price, setPrice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [doneSig, setDoneSig] = useState<string | null>(null);
+
+  const address = walletAddress();
+
+  // Load the connected wallet's diamonds from DAS.
+  useEffect(() => {
+    let cancelled = false;
+    if (!address) {
+      setOwned([]);
+      return;
+    }
+    setOwned(null);
+    setLoadError(null);
+    getAssetsByOwner(address)
+      .then((list) => {
+        if (cancelled) return;
+        const nfts = list.items
+          .map(dasAssetToDiamond)
+          .filter((d): d is DiamondNft => d !== null);
+        setOwned(nfts);
+        setSelected(nfts[0]?.assetId ?? null);
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        setOwned([]);
+        setLoadError(e instanceof Error ? e.message : "Couldn’t load your diamonds.");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [address]);
+
+  const priceNum = Number(price) || 0;
+  const sel = useMemo(() => owned?.find((d) => d.assetId === selected) ?? null, [owned, selected]);
+  const valid = !!sel && priceNum > 0 && ready;
+
+  const onList = async () => {
+    if (!valid || !sel) return;
+    setError(null);
+    setBusy(true);
+    try {
+      const { signature } = await listDiamond({
+        assetId: new PublicKey(sel.assetId),
+        priceLamports: BigInt(Math.round(priceNum * LAMPORTS_PER_SOL)),
+      });
+      setDoneSig(signature);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Listing failed. Please try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="mx-auto max-w-[560px]">
+      <div className="space-y-5 rounded-2xl border border-ink-700 bg-ink-800 p-6">
+        <div>
+          <h2 className="text-lg font-extrabold text-white">List a diamond for sale</h2>
+          <p className="mt-1 text-sm text-ink-400">
+            Pick a diamond you own and set a fixed SOL price. Listing delegates it to the
+            marketplace escrow and records your ask — one signature.
+          </p>
+        </div>
+
+        {doneSig ? (
+          <div className="rounded-2xl bg-ink-900/60 px-4 py-5 text-center">
+            <div className="text-[15px] font-extrabold text-emerald-400">Listed ✓</div>
+            <p className="mt-1 text-[13px] text-ink-300">
+              Your diamond is live on the marketplace.
+            </p>
+            <button
+              type="button"
+              onClick={onClose}
+              className="mt-4 h-11 w-full rounded-xl bg-ink-700 text-[14px] font-bold text-white transition hover:bg-ink-600"
+            >
+              Done
+            </button>
+          </div>
+        ) : (
+          <>
+            {/* Owned diamonds picker */}
+            <div className="space-y-2">
+              <label className="text-[13px] font-bold text-ink-200">Your diamonds</label>
+              {owned === null ? (
+                <div className="flex h-[88px] items-center justify-center gap-2 rounded-xl border border-ink-700 bg-ink-900 text-[13px] text-ink-400">
+                  <Loader2 size={16} className="animate-spin" /> Loading your diamonds…
+                </div>
+              ) : owned.length === 0 ? (
+                <div className="rounded-xl border border-ink-700 bg-ink-900 px-4 py-5 text-center text-[13px] text-ink-400">
+                  {loadError ?? "No diamonds found in your wallet to list."}
+                </div>
+              ) : (
+                <div className="grid max-h-[180px] grid-cols-3 gap-2 overflow-y-auto pr-1">
+                  {owned.map((d) => {
+                    const tm = TIERS[d.tier];
+                    const active = d.assetId === selected;
+                    return (
+                      <button
+                        key={d.assetId}
+                        type="button"
+                        onClick={() => setSelected(d.assetId)}
+                        className="flex flex-col items-center gap-1.5 rounded-xl border bg-ink-900 px-2 py-3 transition"
+                        style={{
+                          borderColor: active ? `rgba(${tm.rgb},0.6)` : "rgb(38,38,46)",
+                          boxShadow: active ? `inset 0 0 22px rgba(${tm.rgb},0.12)` : "none",
+                        }}
+                      >
+                        <span style={{ color: `rgb(${tm.rgb})` }}>
+                          <Gem size={26} fill="currentColor" />
+                        </span>
+                        <span className="text-[12px] font-bold text-white">{tm.short}</span>
+                        <span className="text-[11px] font-semibold tabular-nums text-ink-400">
+                          {serialTag(d.serial)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Price */}
+            <div className="space-y-2">
+              <label htmlFor="list-price" className="text-[13px] font-bold text-ink-200">
+                Asking price
+              </label>
+              <div className="relative">
+                <input
+                  id="list-price"
+                  type="number"
+                  inputMode="decimal"
+                  min={0}
+                  step="0.01"
+                  value={price}
+                  onChange={(e) => setPrice(e.target.value)}
+                  placeholder="0.00"
+                  className={`${INPUT_CLASS} pr-14`}
+                />
+                <span className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 text-sm font-bold text-ink-400">
+                  SOL
+                </span>
+              </div>
+              <p className="px-1 text-[12px] text-ink-500">
+                You receive {priceNum > 0 ? formatSol(priceNum * 0.9) : "—"} SOL after the 10%
+                platform fee.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={onList}
+              disabled={!valid || busy}
+              className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl text-[15px] font-bold text-black transition active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50"
+              style={
+                sel
+                  ? { background: `rgb(${TIERS[sel.tier].rgb})` }
+                  : { background: "rgb(64,64,72)" }
+              }
+            >
+              {busy ? (
+                <>
+                  <Loader2 size={16} className="animate-spin" /> Listing…
+                </>
+              ) : (
+                "List for sale"
+              )}
+            </button>
+            {!ready ? (
+              <p className="text-center text-[12px] text-ink-500">Connect your wallet to list.</p>
+            ) : null}
+            {error ? (
+              <p className="text-center text-[12px] font-semibold text-rose-400">{error}</p>
+            ) : null}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

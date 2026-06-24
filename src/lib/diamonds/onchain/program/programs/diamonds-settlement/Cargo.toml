@@ -1,0 +1,24 @@
+[package]
+name = "diamonds-settlement"
+version = "0.1.0"
+description = "Sigma Diamonds settlement — atomic SOL-split + Bubblegum v2 cNFT transfer for the diamond marketplace"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "diamonds_settlement"
+
+[features]
+default = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-idl = []
+no-log-ix-name = []
+idl-build = ["anchor-lang/idl-build"]
+
+[dependencies]
+anchor-lang = "0.31.1"
+# Diamonds are compressed NFTs (merkle leaves), not SPL tokens — no token
+# accounts/ATAs. The cNFT transfer is a Bubblegum v2 transferV2 CPI built with
+# the pinned mpl-bubblegum client crate's TransferV2CpiBuilder (see src/cnft.rs).
+mpl-bubblegum = "2.1.1"

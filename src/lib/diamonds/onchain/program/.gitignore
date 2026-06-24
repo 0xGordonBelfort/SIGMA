@@ -1,0 +1,11 @@
+# Anchor / Cargo build output (keeps the Next.js dev-server file watcher out of
+# Rust build artifacts, and keeps the program deploy keypair out of git).
+target/
+.anchor/
+test-ledger/
+node_modules/
+*.log
+
+# Program deploy keypair lives at target/deploy/ (already covered by target/),
+# but pin it explicitly in case target/ is ever un-ignored.
+**/diamonds_settlement-keypair.json
