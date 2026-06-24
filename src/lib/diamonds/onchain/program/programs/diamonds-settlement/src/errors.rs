@@ -9,8 +9,8 @@ pub enum DiamondSettlementError {
     Paused,
     #[msg("Unauthorized")]
     Unauthorized,
-    #[msg("Price must be greater than zero")]
-    ZeroPrice,
+    #[msg("Price is below the minimum (MIN_PRICE_LAMPORTS)")]
+    PriceBelowMinimum,
     #[msg("Listing price exceeds the buyer's max_price (slippage guard)")]
     PriceExceedsMax,
     #[msg("Wrong treasury account (must equal config.treasury)")]
@@ -25,4 +25,6 @@ pub enum DiamondSettlementError {
     WrongAsset,
     #[msg("Platform fee must equal the canonical DIAMOND_PLATFORM_FEE_BPS")]
     FeeNotCanonical,
+    #[msg("Too many merkle-proof accounts (exceeds MAX_PROOF_NODES)")]
+    ProofTooLong,
 }

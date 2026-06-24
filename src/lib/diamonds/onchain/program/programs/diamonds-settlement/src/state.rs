@@ -20,8 +20,9 @@ pub struct Config {
     pub platform_fee_bps: u16,
     /// Kill-switch; blocks list/buy when true.
     pub paused: bool,
-    /// Lifetime count of listings created (telemetry / future indexing).
-    pub listing_count: u64,
+    /// Monotonic lifetime count of listings ever created — telemetry only, never
+    /// decremented (NOT the active-listing count; query the Listing PDAs for that).
+    pub lifetime_listings: u64,
     pub bump: u8,
 }
 

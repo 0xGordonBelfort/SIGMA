@@ -58,7 +58,7 @@ pub mod diamonds_settlement {
         config.treasury = treasury;
         config.platform_fee_bps = platform_fee_bps;
         config.paused = false;
-        config.listing_count = 0;
+        config.lifetime_listings = 0;
         config.bump = ctx.bumps.config;
 
         emit!(ConfigInitialized {
@@ -69,30 +69,46 @@ pub mod diamonds_settlement {
         Ok(())
     }
 
-    /// Update the fee-recipient treasury. Callable by the CURRENT treasury OR the
-    /// authority — allowing the authority as a fallback means a lost treasury key
-    /// can't permanently lock the fee recipient (the "don't get locked in"
-    /// requirement). Rejects the default/zero pubkey so the recipient can't be
-    /// bricked. (Fee bps + pause stay immutable in v1; add here later if needed.)
+    /// Update the fee-recipient treasury. AUTHORITY-ONLY (F7) — previously the
+    /// treasury could also repoint itself, but that let a compromised treasury key
+    /// divert fees; the authority is now the single admin (and is itself rotatable
+    /// via `update_authority`, so "don't get locked in" still holds). Rejects the
+    /// default/zero pubkey so the recipient can't be bricked.
     pub fn update_config(ctx: Context<UpdateConfig>, new_treasury: Pubkey) -> Result<()> {
-        let signer = ctx.accounts.signer.key();
-        let config = &mut ctx.accounts.config;
-        require!(
-            signer == config.treasury || signer == config.authority,
-            DiamondSettlementError::Unauthorized
-        );
         require!(
             new_treasury != Pubkey::default(),
             DiamondSettlementError::WrongTreasury
         );
 
+        let config = &mut ctx.accounts.config;
         let old_treasury = config.treasury;
         config.treasury = new_treasury;
 
         emit!(TreasuryUpdated {
             old_treasury,
             new_treasury,
-            updated_by: signer,
+            updated_by: ctx.accounts.authority.key(),
+        });
+        Ok(())
+    }
+
+    /// Rotate the config authority (F6) — so a compromised/rotating admin key isn't
+    /// permanent. Authority-only; rejects the default/zero pubkey (which would brick
+    /// admin control). The new authority then controls update_config / set_paused /
+    /// this instruction.
+    pub fn update_authority(ctx: Context<UpdateAuthority>, new_authority: Pubkey) -> Result<()> {
+        require!(
+            new_authority != Pubkey::default(),
+            DiamondSettlementError::Unauthorized
+        );
+
+        let config = &mut ctx.accounts.config;
+        let old_authority = config.authority;
+        config.authority = new_authority;
+
+        emit!(AuthorityUpdated {
+            old_authority,
+            new_authority,
         });
         Ok(())
     }
@@ -113,7 +129,14 @@ pub mod diamonds_settlement {
         args: cnft::DelegateV2Args,
     ) -> Result<()> {
         require!(!ctx.accounts.config.paused, DiamondSettlementError::Paused);
-        require!(price_lamports > 0, DiamondSettlementError::ZeroPrice);
+        require!(
+            price_lamports >= MIN_PRICE_LAMPORTS,
+            DiamondSettlementError::PriceBelowMinimum
+        );
+        require!(
+            ctx.remaining_accounts.len() <= MAX_PROOF_NODES,
+            DiamondSettlementError::ProofTooLong
+        );
         // Bind the listing's asset_id to the actual leaf (tree + nonce). A Bubblegum leaf's
         // identity IS get_asset_id(tree, nonce), so this makes the listed asset_id name the
         // exact leaf we delegate (and the exact one `buy` later settles).
@@ -147,8 +170,8 @@ pub mod diamonds_settlement {
         listing.bump = ctx.bumps.listing;
 
         let config = &mut ctx.accounts.config;
-        config.listing_count = config
-            .listing_count
+        config.lifetime_listings = config
+            .lifetime_listings
             .checked_add(1)
             .ok_or(DiamondSettlementError::MathOverflow)?;
 
@@ -175,6 +198,10 @@ pub mod diamonds_settlement {
         require!(
             ctx.accounts.buyer.key() != ctx.accounts.seller.key(),
             DiamondSettlementError::SelfTrade
+        );
+        require!(
+            ctx.remaining_accounts.len() <= MAX_PROOF_NODES,
+            DiamondSettlementError::ProofTooLong
         );
         // Bind asset_id to the leaf actually transferred (a Bubblegum leaf's identity IS
         // get_asset_id(tree, nonce)). list_diamond already binds it on the sell side; this
@@ -322,10 +349,27 @@ pub struct InitializeConfig<'info> {
 
 #[derive(Accounts)]
 pub struct UpdateConfig<'info> {
-    #[account(mut, seeds = [CONFIG_SEED], bump = config.bump)]
+    #[account(
+        mut,
+        seeds = [CONFIG_SEED],
+        bump = config.bump,
+        has_one = authority @ DiamondSettlementError::Unauthorized,
+    )]
     pub config: Account<'info, Config>,
-    /// Must be the current treasury or the authority (checked in the handler).
-    pub signer: Signer<'info>,
+    /// The config authority (F7 — treasury can no longer repoint itself).
+    pub authority: Signer<'info>,
+}
+
+#[derive(Accounts)]
+pub struct UpdateAuthority<'info> {
+    #[account(
+        mut,
+        seeds = [CONFIG_SEED],
+        bump = config.bump,
+        has_one = authority @ DiamondSettlementError::Unauthorized,
+    )]
+    pub config: Account<'info, Config>,
+    pub authority: Signer<'info>,
 }
 
 #[derive(Accounts)]

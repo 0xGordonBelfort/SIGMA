@@ -1,6 +1,7 @@
-// Smoke test for update_config: rotate the treasury to a temp address, verify,
-// then restore it to the canonical treasury and verify. Proves the mutable-
-// treasury feature + the client ABI (disc/account order) end-to-end. Devnet.
+// Smoke test for update_config (AUTHORITY-ONLY since F7): the authority rotates the
+// treasury to a temp address, verifies, then restores it. Proves the client ABI
+// (disc/account order) end-to-end. The non-authority-rejected negative case lives in
+// verify-f6-f10.mjs ([F7] block). Signs with the deploy wallet = the config authority. Devnet.
 //   node scripts/smoke-update-config.mjs
 import {
   Connection,

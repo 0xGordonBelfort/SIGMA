@@ -20,6 +20,7 @@ import {
   buildInitializeConfigIx,
   buildListDiamondIx,
   buildSetPausedIx,
+  buildUpdateAuthorityIx,
   buildUpdateConfigIx,
   isDiamondsSettlementConfigured,
   type BuyCnftAccounts,
@@ -174,13 +175,23 @@ export function useDiamondSettlement() {
     [sendInstructions]
   );
 
-  /** Update the fee-recipient treasury. Signer must be the current treasury or
-   *  the authority (enforced on-chain). */
+  /** Update the fee-recipient treasury. Signer must be the config authority (F7). */
   const updateConfig = useCallback(
     async (args: { newTreasury: PublicKey }): Promise<SettlementResult> => {
-      const signer = requireSigner();
-      const ix = buildUpdateConfigIx({ signer, newTreasury: args.newTreasury });
-      const signature = await sendInstructions([ix], signer.toBase58());
+      const authority = requireSigner();
+      const ix = buildUpdateConfigIx({ authority, newTreasury: args.newTreasury });
+      const signature = await sendInstructions([ix], authority.toBase58());
+      return { signature };
+    },
+    [sendInstructions]
+  );
+
+  /** Rotate the config authority. Signer must be the current authority (F6). */
+  const updateAuthority = useCallback(
+    async (args: { newAuthority: PublicKey }): Promise<SettlementResult> => {
+      const authority = requireSigner();
+      const ix = buildUpdateAuthorityIx({ authority, newAuthority: args.newAuthority });
+      const signature = await sendInstructions([ix], authority.toBase58());
       return { signature };
     },
     [sendInstructions]
@@ -270,6 +281,7 @@ export function useDiamondSettlement() {
   return {
     initializeConfig,
     updateConfig,
+    updateAuthority,
     setPaused,
     listDiamond,
     cancelListing,

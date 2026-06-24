@@ -20,14 +20,16 @@ A custom compressed-NFT (Bubblegum v2 / MPL-Core) **secondary-sale settlement** 
 Tensor/Magic Eden, because the 10% platform fee is only non-bypassable when the SOL split and
 the cNFT transfer live in **one instruction we control**.
 
-Five instructions:
+Eight instructions (reflects the F1–F10 fixes):
 
 | Instruction | Who | Effect |
 |---|---|---|
-| `initialize_config` | deployer (once) | Creates the singleton Config PDA `[b"config"]`: `authority`, `treasury`, `platform_fee_bps` (≤ `MAX_FEE_BPS`), `paused=false`. |
-| `update_config` | current treasury **or** authority | Repoints `treasury` (only). Rejects the zero pubkey. |
-| `list_diamond` | seller | Creates a Listing PDA `[b"listing", asset_id]` with `{asset_id, seller, price, created_at}`. **No escrow.** Seller separately delegates the leaf to this PDA client-side (Bubblegum `delegateV2`). |
-| `buy_diamond` | buyer | Atomic: split buyer SOL 90% → seller / 10% → treasury via `system_program::transfer`, then CPI Bubblegum `TransferV2` (Listing PDA signs as leaf delegate) moving the leaf to the buyer; Listing PDA closes (rent → seller). |
+| `initialize_config` | the program **upgrade authority** (F1) | Creates the singleton Config PDA `[b"config"]`: `authority`, `treasury`, `platform_fee_bps` (pinned `== DIAMOND_PLATFORM_FEE_BPS`, F5), `paused=false`. |
+| `update_config` | **authority only** (F7) | Repoints `treasury` (only). Rejects the zero pubkey. |
+| `update_authority` | authority (F6) | Rotates `config.authority`. Rejects the zero pubkey. |
+| `set_paused` | authority (F4) | Toggles `config.paused` (blocks list/buy; cancel stays open). |
+| `list_diamond` | seller | Creates a Listing PDA `[b"listing", asset_id]` **and** delegates the leaf to it via an in-program Bubblegum `delegateV2` CPI — the on-chain proof the seller owns the leaf (F2). Binds `asset_id` to the leaf (F3) and `require`s `price ≥ MIN_PRICE_LAMPORTS` (F10). **No escrow.** |
+| `buy_diamond` | buyer | Atomic: split buyer SOL 90% → seller / 10% → treasury via `system_program::transfer`, then CPI Bubblegum `TransferV2` (Listing PDA signs as leaf delegate) moving the leaf to the buyer; Listing PDA closes (rent → seller). Binds `asset_id` to the leaf (F3). |
 | `cancel_listing` | seller (`has_one`) | Closes the Listing PDA (rent → seller). |
 
 The **asset move** is a CPI into Bubblegum that proves the current leaf and rewrites it with
@@ -85,34 +87,39 @@ whether the enforcement is actually airtight.
   *Enforced by:* `has_one = seller` + `close = seller` (`lib.rs:333–334`).
 - **INV-8 — Fee ceiling.** `platform_fee_bps ≤ MAX_FEE_BPS` (2000 = 20%), set at init, immutable
   thereafter. *Enforced by:* `require!` at init (`lib.rs:48`); no instruction mutates fee.
-- **INV-9 — Treasury repoint is gated.** `treasury` changes only via current treasury or
-  authority, never to the zero pubkey. *Enforced by:* `update_config` checks (`lib.rs:77–84`).
+- **INV-9 — Treasury repoint is gated.** `treasury` changes **only via the `authority`** (F7), never
+  to the zero pubkey. *Enforced by:* `update_config` `has_one = authority` + the zero-pubkey `require!`.
 - **INV-10 — No custody.** The program holds no SOL and no assets; the Listing PDA holds only
   its own rent. *Enforced by:* design — buyer pays seller directly; no escrow account.
+- **INV-11 — Admin is a single, rotatable authority.** `authority` is the sole admin (treasury
+  repoint, pause, rotation); it can be rotated to a new key but never to the zero pubkey, and the
+  rotation is authority-gated. *Enforced by:* `update_authority` `has_one = authority` + zero `require!`.
+- **INV-12 — Fee is the canonical 10%.** `platform_fee_bps == DIAMOND_PLATFORM_FEE_BPS` at init (F5),
+  so the on-chain split always matches `fees.ts`. *Enforced by:* `require!` at init.
 
 ---
 
 ## 4. Trust assumptions / things NOT enforced on-chain
 
-These are the load-bearing assumptions. Each is a candidate weakness; the audit pressure-tests them.
+These were the load-bearing assumptions the audit pressure-tested. **A1–A5 have since been CLOSED by
+the F1–F10 fixes** (annotated below; see §7 for detail); A6 remains an operational decision.
 
-- **A1 — `list_diamond` does not verify on-chain leaf ownership or delegation.** It records
-  `seller = signer` for any `asset_id`. A listing is only *settleable* if the seller actually
-  delegated the leaf to the Listing PDA (else `buy` reverts). ⇒ surface: **listing squatting / DoS**
-  (create a PDA for an asset you don't own to block the real owner; only the squatter can cancel).
-- **A2 — `asset_id` ↔ transferred-leaf binding is indirect.** `asset_id` is only the Listing-PDA
-  seed + the `invoke_signed` seed; it is **not** recomputed against the leaf. The sole thing tying
-  the listed asset to the moved leaf is "the Listing PDA must be the leaf's delegate." ⇒ the audit's
-  deepest question: is the delegate binding *sufficient* to prevent moving a different/foreign leaf?
-- **A3 — `initialize_config` trusts the deploy procedure.** Any signer can call it; the first
-  caller becomes `authority` and sets `treasury`/`fee`. ⇒ surface: **init front-running** on a fresh
-  deploy unless init is atomic with deploy or restricted to the upgrade authority.
-- **A4 — The pause kill-switch has no setter.** `Config.paused` is *checked* in `list`/`buy` but no
-  instruction sets it `true`. ⇒ the documented kill-switch is currently inert.
-- **A5 — TS/Rust fee lockstep is manual.** `constants.rs::DIAMOND_PLATFORM_FEE_BPS` must equal
-  `fees.ts`. Drift silently mismatches client display vs on-chain enforcement.
+- **A1 — `list_diamond` does not verify on-chain leaf ownership or delegation.** ⇒ was: **listing
+  squatting / DoS**. **✅ CLOSED (F2)** — `list_diamond` now does the `delegateV2` CPI in-program, so
+  a non-owner's list reverts.
+- **A2 — `asset_id` ↔ transferred-leaf binding is indirect.** ⇒ was: relied on the delegate binding
+  + honest client. **✅ CLOSED (F3)** — `list` + `buy` `require!` `get_asset_id(tree, nonce) ==
+  asset_id`, so the program self-enforces "listed asset == moved leaf."
+- **A3 — `initialize_config` trusts the deploy procedure.** ⇒ was: **init front-running**.
+  **✅ CLOSED (F1)** — init is gated to the program's BPF upgrade authority.
+- **A4 — The pause kill-switch has no setter.** ⇒ was: the kill-switch is inert. **✅ CLOSED (F4)** —
+  `set_paused(bool)` (authority-only) added.
+- **A5 — TS/Rust fee lockstep is manual.** ⇒ was: drift silently mismatches UI vs chain.
+  **✅ CLOSED (F5)** — init pins `platform_fee_bps == DIAMOND_PLATFORM_FEE_BPS`, so the chain can't be
+  off-spec.
 - **A6 — Program mutability is operational.** Whoever holds the program upgrade authority can
   replace the logic; key custody / eventual immutability is a deploy-time decision, not enforced here.
+  ⇒ **STILL OPEN** — the one remaining pre-mainnet decision (multisig / timelock / immutability); see §8.
 
 ---
 
@@ -188,11 +195,11 @@ before any fix lands.**
 | **F3** | **Medium** | integrity | `asset_id` not bound to the transferred leaf → forgeable sale events / wash-trade under seller self-dealing (no honest-buyer harm) | ✅ Fixed + **verified on devnet** — `buy` now `require!`s the binding |
 | **F4** | **Medium** | safety-gap | Pause kill-switch is **inert** — no instruction can set `paused = true` | ✅ Fixed + **verified on devnet** — new `set_paused` (authority-only) |
 | **F5** | **Medium** | hardening | On-chain fee is configurable to 20% and **not pinned** to the 10% constant; UI always shows 10% (couples with F1) | ✅ Fixed — init pins `platform_fee_bps == DIAMOND_PLATFORM_FEE_BPS` (structural) |
-| **F6** | **Medium** | hardening | Admin lifecycle: no authority rotation; program upgrade authority is an unconstrained root of trust | open |
-| **F7** | **Low** | hardening | The treasury key (not just authority) can repoint `config.treasury` | open |
+| **F6** | **Medium** | hardening | Admin lifecycle: no authority rotation; program upgrade authority is an unconstrained root of trust | ✅ Fixed + **verified on devnet** — new `update_authority`; upgrade-authority custody = pre-mainnet ops decision |
+| **F7** | **Low** | hardening | The treasury key (not just authority) can repoint `config.treasury` | ✅ Fixed + **verified on devnet** — `update_config` is authority-only |
 | **F8** | **Low** | hygiene | Dead errors (`CnftTransferNotWired`, `InvalidProof`) + stale `cnft-cpi-verified` gating comments; `init-if-needed` feature enabled but unused | ✅ Fixed — dead errors (+`FeeTooHigh`) + feature removed, comments refreshed (source-only) |
-| **F9** | **Low** | telemetry | `listing_count` incremented on list but never decremented | open |
-| **F10** | **Info** | hardening | `core_collection` not address-pinned; no proof-length/compute bound; fee floors to 0 sub-10-lamport prices; listings have no expiry | open |
+| **F9** | **Low** | telemetry | `listing_count` incremented on list but never decremented | ✅ Fixed — renamed `lifetime_listings` (clarifies it's a monotonic lifetime counter) |
+| **F10** | **Info** | hardening | `core_collection` not address-pinned; no proof-length/compute bound; fee floors to 0 sub-10-lamport prices; listings have no expiry | ✅ Mostly fixed — min-price + proof-bound added (verified); `core_collection` pin + expiry deferred-by-design (see detail) |
 
 ### 7.2 Confirmed safe (negative results worth recording)
 
@@ -294,11 +301,18 @@ have `fees.ts` read `config.platform_fee_bps`.
 is permanent); the program **upgrade authority** is the de-facto root of trust and is unconstrained
 on-chain (key-custody / multisig / timelock / eventual immutability is a deploy decision). **Fix:**
 add gated authority rotation; decide upgrade-authority custody before mainnet (see checklist).
+> **✅ FIXED (rotation) + VERIFIED ON DEVNET.** New `update_authority(new_authority)` instruction,
+> authority-only (`has_one = authority`), rejects the zero pubkey. `verify-f6-f10.mjs`: rotated
+> A→B→A and confirmed a non-authority can't rotate. The **upgrade-authority custody** half is
+> operational, not code — tracked as a pre-mainnet decision in the checklist below (multisig /
+> timelock / eventual immutability).
 
-**F7 — Treasury key can repoint fees.** `lib.rs:74–95`. `update_config` allows the current
-*treasury* OR authority to set the new treasury; a compromised treasury key can divert future fees
-(authority can repoint back). Intentional ("don't get locked in") but worth noting. **Fix
-(optional):** restrict treasury-repoint to `authority` only, keep treasury as a read target.
+**F7 — Treasury key can repoint fees. ✅ FIXED + VERIFIED ON DEVNET.** `update_config` is now
+**authority-only** — the `UpdateConfig` context uses `has_one = authority` and the handler dropped the
+old "treasury OR authority" check (it still rejects the zero treasury). A compromised treasury key can
+no longer divert fees; the authority is the single admin, and is itself rotatable (F6), so the
+"don't get locked in" intent still holds. `verify-f6-f10.mjs`: the authority can repoint the treasury;
+a non-authority (which now includes the treasury) is rejected.
 
 **F8 — Dead code / stale wiring signals.** `errors.rs` (`CnftTransferNotWired`, `InvalidProof`
 unused), stale `cnft-cpi-verified` / "not wired" comments in `useDiamondSettlement.ts` (the buy path
@@ -315,24 +329,43 @@ it). **Fix:** delete the dead errors + feature; refresh the comments.
 > deployed program is functionally identical; the cleanup rides the next real deploy, e.g. F6/F7).
 > Program rebuilds clean; client tsc-clean.
 
-**F9 — `listing_count` never decremented.** `lib.rs:117–120`; not touched by buy/cancel. It's a
+**F9 — `listing_count` never decremented.** Incremented at `lib.rs:173–176` (init at `:61`); not touched by buy/cancel. It's a
 lifetime counter, but the name reads like "active listings." **Fix:** rename to `lifetime_listings`
 (or decrement, or document).
+> **✅ FIXED.** Renamed `Config.listing_count` → `lifetime_listings` (byte-compatible u64, same
+> offset — no migration) with a doc-comment clarifying it's a monotonic lifetime counter, NOT the
+> active-listing count (query the Listing PDAs for that). `init-config.mjs`'s decode label updated.
 
 **F10 — Info / minor hardening.** `core_collection` is an unpinned `UncheckedAccount` (Bubblegum
 validates it against the leaf, but pinning to `DIAMONDS_COLLECTION` is cheap defense-in-depth); no
 bound on `remaining_accounts` proof length / no in-program compute budget; fee floors to 0 for
 sub-10-lamport prices (irrelevant at real prices); listings have no expiry (`created_at` recorded,
 never enforced).
+> **✅ MOSTLY FIXED + (price guard) VERIFIED ON DEVNET.** Added `MIN_PRICE_LAMPORTS` (1000) — `list`
+> now `require!`s `price >= MIN_PRICE_LAMPORTS` (closes the fee-floors-to-0 edge; `verify-f6-f10.mjs`
+> confirms a sub-min list reverts). Added `MAX_PROOF_NODES` (32) — `list` + `buy` `require!`
+> `remaining_accounts.len() <= 32` so a caller can't pad the tx with junk (32 ≥ any real
+> canopy-truncated proof). The in-program compute budget is a client concern (already a 400k
+> `ComputeBudget` ix on list + buy). **Deferred by design:** (a) pinning `core_collection` — Bubblegum
+> already validates it against the leaf's collection hash; an explicit pin needs a `Config.collection`
+> field (an account migration, since Config is already initialized), so it's folded into the mainnet
+> Config design. (b) listing expiry — listings are seller-cancellable anytime; a forced expiry is a
+> product policy, not a security fix, so it's intentionally not added.
 
 ---
 
 ## 8. Pre-mainnet checklist (draft)
 
-- [ ] Every INV-* above re-verified against the final code.
-- [ ] All confirmed findings (§7) fixed or explicitly risk-accepted with rationale.
-- [ ] `initialize_config` performed atomically/safely at deploy (see A3) and ownership confirmed on-chain.
-- [ ] Pause kill-switch reachable (see A4) or the field removed if intentionally out of scope.
-- [ ] `constants.rs` fee == `fees.ts` fee (see A5).
-- [ ] Program upgrade-authority custody decided (multisig / timelock / eventual immutability).
+F1–F10 are all addressed (see §7); the items below track what's *left* before mainnet.
+
+- [x] All §7 findings F1–F10 fixed or explicitly deferred-by-design — **done** (F2/F3/F4/F6/F7/F10
+  verified on devnet; F1/F5 structural).
+- [x] `initialize_config` gated to the upgrade authority (A3/F1); ✅ pause reachable (A4/F4); fee
+  pinned to `fees.ts` (A5/F5).
+- [ ] **THE remaining pre-mainnet blocker — program upgrade-authority custody decided** (A6: multisig
+  / timelock / eventual immutability). Currently a single deploy-wallet key.
+- [ ] Decide the production Config design (e.g. a `collection` field to pin `core_collection`, F10).
+- [ ] Re-mint / re-deploy against the production tree + collection; re-run the verify scripts on the
+  fresh deploy (the audit-fix verifications ran against the devnet program in place).
+- [ ] Every INV-* re-verified against the final code.
 - [ ] Independent external audit completed against this document.
