@@ -6,7 +6,14 @@ import "server-only";
 // server port of program/scripts/vault-transfer.mjs, proven on devnet.
 //
 // umi/mpl-bubblegum are lazy-imported so they only load on this server path.
-import type { Keypair } from "@solana/web3.js";
+//
+// Delivery is confirmed by the transaction's own SIGNATURE (getSignatureStatuses), never by
+// re-reading current asset ownership — so a concurrent transfer of the same leaf (e.g. the
+// same user double-scanning, identical winner wallet) can't be mistaken for this award's
+// success. DEPLOYMENT NOTE: DIAMONDS_DAS_RPC_URL must be a FULL RPC endpoint (serves the
+// standard getSignatureStatuses), not a DAS-only gateway; with a DAS-only URL the submit
+// itself would fail before confirmation, so the award simply errors and the caller refunds.
+import { Connection, type Keypair } from "@solana/web3.js";
 import { DIAMONDS_COLLECTION, DIAMONDS_DAS_RPC_URL } from "../onchain/config";
 import type { DiamondTier } from "../tiers";
 
@@ -70,7 +77,6 @@ export async function awardDiamond(
       page: number;
       limit: number;
     }): Promise<{ items: DasItem[] }>;
-    getAsset(id: ReturnType<typeof publicKey>): Promise<DasItem>;
   };
   const list = await dasRpc.getAssetsByGroup({
     groupKey: "collection",
@@ -84,10 +90,45 @@ export async function awardDiamond(
   if (!cand) return null;
 
   const { default: bs58 } = await import("bs58");
+
+  // A web3.js connection used ONLY to confirm a transfer by its exact signature (umi's rpc
+  // doesn't expose getSignatureStatuses). Same endpoint umi signs+sends against.
+  const connection = new Connection(DIAMONDS_DAS_RPC_URL, "confirmed");
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  // Confirm a SPECIFIC signature WE sent. "confirmed" only when that exact transaction
+  // landed with no execution error. This is keyed on our own signature — NOT on current
+  // asset ownership — so a concurrent transfer of the same leaf (e.g. the same user
+  // double-scanning, whose winner wallet is identical) can never be mistaken for ours.
+  async function confirmSig(
+    sig: string,
+    tries: number,
+    gapMs: number,
+    history: boolean
+  ): Promise<"confirmed" | "failed" | "unknown"> {
+    for (let i = 0; i < tries; i++) {
+      try {
+        const { value } = await connection.getSignatureStatuses([sig], {
+          searchTransactionHistory: history,
+        });
+        const st = value[0];
+        if (st && (st.confirmationStatus === "confirmed" || st.confirmationStatus === "finalized")) {
+          return st.err == null ? "confirmed" : "failed";
+        }
+      } catch {
+        // transient RPC error — keep polling
+      }
+      if (i < tries - 1 && gapMs) await sleep(gapMs);
+    }
+    return "unknown";
+  }
+
+  const sentSigs: string[] = [];
   let lastErr: unknown;
-  // Up to 4 attempts. A fresh getAssetWithProof EACH attempt is key: a transfer on this tree
+  // Up to 4 attempts. A FRESH getAssetWithProof each attempt is key: a transfer on this tree
   // (a prior award) changes the root, and DAS can hand back a stale proof → ConcurrentMerkleTree
-  // error 0x1771 (the tx never lands). Re-fetching the proof on retry fixes that.
+  // error 0x1771. With preflight on (the default), that stale proof is rejected at SUBMIT so
+  // NOTHING lands — re-fetching the proof on the next attempt heals it.
   for (let attempt = 1; attempt <= 4; attempt++) {
     const p = (await getAssetWithProof(
       umi as unknown as Parameters<typeof getAssetWithProof>[0],
@@ -95,8 +136,14 @@ export async function awardDiamond(
       { truncateCanopy: true }
     )) as Record<string, unknown>;
 
+    // Build + SIGN first, and record the signature BEFORE submitting. The tx id is the
+    // dispenser (fee-payer) signature, fixed at signing time — so even if sendTransaction
+    // throws AFTER the node already forwarded the tx (a lost response / socket reset), we
+    // still hold the signature and can confirm it. Without this, a delivered cNFT followed
+    // by a thrown submit would be refunded anyway (a double loss).
+    let signedTx: Awaited<ReturnType<ReturnType<typeof transferV2>["buildAndSign"]>>;
     try {
-      const { signature } = await transferV2(umi, {
+      signedTx = await transferV2(umi, {
         leafOwner: p.leafOwner as never,
         leafDelegate: p.leafDelegate as never,
         newLeafOwner: publicKey(winner),
@@ -110,26 +157,60 @@ export async function awardDiamond(
         nonce: p.nonce as never,
         index: Number(p.index),
         proof: p.proof as never,
-      }).sendAndConfirm(umi, { confirm: { commitment: "confirmed" } });
-      return { assetId: cand.id, signature: bs58.encode(signature) };
+      }).buildAndSign(umi);
     } catch (e) {
+      // build/sign failed (e.g. blockhash fetch) — nothing was submitted. Retry fresh proof.
       lastErr = e;
-      // sendAndConfirm can throw on a CLIENT-side timeout even when the tx CONFIRMED on-chain.
-      // Before refunding, re-check ownership (DAS lags, so poll): if the leaf is now the
-      // winner's, it actually landed — report success (else the caller would refund AND the
-      // cNFT would already be gone, a double loss).
-      for (let i = 0; i < 5; i++) {
-        await new Promise((r) => setTimeout(r, 3000));
-        try {
-          const a = await dasRpc.getAsset(publicKey(cand.id));
-          if (a?.ownership?.owner === winner) return { assetId: cand.id, signature: "confirmed-via-recheck" };
-        } catch {
-          // transient DAS error — keep polling
-        }
+      if (attempt < 4) await sleep(5000);
+      continue;
+    }
+
+    // signatures[0] is the fee-payer (dispenser) signature = the txid. Reject a missing OR
+    // all-zero (unsigned placeholder) slot — bs58 of 64 zero bytes is a truthy-but-bogus id
+    // that would never confirm. (Defensive: unreachable on this single-signer path, but it
+    // keeps the signature we key delivery on honest if this ever grows more signers.)
+    const sigBytes = signedTx.signatures[0];
+    if (!sigBytes || sigBytes.every((b) => b === 0)) {
+      lastErr = new Error("signed transaction has no valid signature");
+      if (attempt < 4) await sleep(5000);
+      continue;
+    }
+    const sig = bs58.encode(sigBytes);
+    sentSigs.push(sig); // recorded BEFORE submit — recoverable even if the submit throws
+
+    let submitted = true;
+    try {
+      // Submit with preflight ON: a stale proof / already-moved leaf is rejected here so
+      // nothing lands (the common 0x1771 retry path — fast, no confirm wait below).
+      await umi.rpc.sendTransaction(signedTx);
+    } catch (e) {
+      // Usually a clean preflight reject (nothing landed); occasionally a post-submit network
+      // error (the tx may still land). Either way `sig` is recorded, so the final history
+      // search recovers a tx that actually landed. Skip the in-loop confirm and retry fast.
+      lastErr = e;
+      submitted = false;
+    }
+
+    if (submitted) {
+      // Confirm OUR exact signature (covers a slow / client-timed-out confirmation), keyed on
+      // the signature — never on current ownership — so a sibling transfer can't be ours.
+      if ((await confirmSig(sig, 8, 2500, false)) === "confirmed") {
+        return { assetId: cand.id, signature: sig };
       }
-      // Not landed (e.g. a stale-proof 0x1771 that simulated-and-failed). Retry with a fresh proof.
-      if (attempt < 4) await new Promise((r) => setTimeout(r, 5000));
+      lastErr = new Error("transfer submitted but not confirmed");
+    }
+    if (attempt < 4) await sleep(5000);
+  }
+
+  // Definitive last check before giving up: search history for ANY signature WE sent. This
+  // recovers a transfer that DID land but the RPC was too slow to confirm in the loop above,
+  // OR whose submit threw after the node forwarded it — without it, that leaf would be gone
+  // AND we'd refund (a double loss). Keyed on our own signatures, so a concurrent same-winner
+  // award is NEVER counted as ours.
+  for (const sig of sentSigs) {
+    if ((await confirmSig(sig, 4, 2500, true)) === "confirmed") {
+      return { assetId: cand.id, signature: sig };
     }
   }
-  throw lastErr; // genuine failure after retries → caller refunds.
+  throw lastErr ?? new Error("award transfer failed"); // genuine failure → caller refunds.
 }

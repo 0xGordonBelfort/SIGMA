@@ -5,7 +5,7 @@
 // gifter). Atomically credits the recipient's `User.greenDiamonds` and writes an immutable
 // DiamondReward audit row. Mirrors POST /api/points/gift.
 //
-// Body: { recipientId: string, amount: 1..1_000_000, context?: string }
+// Body: { recipientId: string, amount: 1..100_000, context?: string }
 // Returns: { ok: true, reward: { id, amount, recipientId }, recipientBalance }
 import { NextResponse } from "next/server";
 import { z } from "zod";
