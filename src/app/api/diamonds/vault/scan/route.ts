@@ -16,9 +16,14 @@
 //  - No reconciliation sweeper: if the process dies AFTER the debit commits but BEFORE the
 //    award/refund, the row is stuck PENDING (user debited, undelivered). A cron that refunds
 //    or retries stale PENDING rows is a follow-up. (The refund path itself is idempotent.)
-//  - Under high concurrency, two same-tier wins can pick the same on-chain asset; the second
-//    transferV2 reverts and that scan is refunded (a wasted win, not a double-award — the
-//    chain enforces single ownership). A DB-level asset reservation is a follow-up.
+//  - Under high concurrency, two same-tier wins can pick the same on-chain asset (the
+//    candidate pool excludes only AWARDED rows, not in-flight PENDING ones). The chain
+//    enforces single ownership, so exactly one transfer lands; the other is refunded — a
+//    wasted win, never a double-award and never a phantom-award. This holds EVEN when both
+//    scans belong to the same user (identical winner wallet): awardDiamond confirms its own
+//    transaction SIGNATURE, not current asset ownership, so a leaf moved by the sibling scan
+//    is never mistaken for a successful delivery. A DB-level asset reservation (to avoid the
+//    wasted attempt entirely) is a follow-up.
 //  - awardDiamond scans one DAS page (limit 1000) — fine for the devnet supply; the prod
 //    20k mint needs pagination (else spurious OUT_OF_STOCK).
 import { NextResponse } from "next/server";
