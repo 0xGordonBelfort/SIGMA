@@ -13,9 +13,13 @@
 // Returns: { ok, outcome, assetId?, txSig?, refunded?, reason?, newBalance, scanId }
 //
 // Known v1 limitations (tracked follow-ups, not silently handled):
-//  - No reconciliation sweeper: if the process dies AFTER the debit commits but BEFORE the
-//    award/refund, the row is stuck PENDING (user debited, undelivered). A cron that refunds
-//    or retries stale PENDING rows is a follow-up. (The refund path itself is idempotent.)
+//  - If the process dies AFTER the debit commits but BEFORE the award/refund, the row is left
+//    PENDING (user debited, undelivered). The reconciliation sweeper
+//    (GET/POST /api/diamonds/cron/reconcile-vault) refunds stale PENDING rows so no scan stays
+//    stranded. Residual: if the crash happened AFTER the cNFT was delivered on-chain but before
+//    the AWARDED write, the sweeper refunds anyway → the user keeps the diamond AND is refunded
+//    (a benign house-loss, never user harm). Closing that needs a per-scan asset/signature
+//    reservation breadcrumb (the documented asset-reservation follow-up).
 //  - Under high concurrency, two same-tier wins can pick the same on-chain asset (the
 //    candidate pool excludes only AWARDED rows, not in-flight PENDING ones). The chain
 //    enforces single ownership, so exactly one transfer lands; the other is refunded — a
@@ -34,6 +38,7 @@ import { scanResult, VAULT_COST, type VaultOutcome } from "@/lib/diamonds/vault"
 import { isDiamondsReadConfigured } from "@/lib/diamonds/onchain/config";
 import { getDispenserKeypair } from "@/lib/diamonds/server/dispenser";
 import { awardDiamond } from "@/lib/diamonds/server/award";
+import { refundPendingScan } from "@/lib/diamonds/server/vaultLedger";
 import type { DiamondTier } from "@/lib/diamonds/tiers";
 
 // Needs the Solana/umi server libs + the dispenser secret — Node runtime, never edge.
@@ -46,18 +51,12 @@ async function balanceOf(userId: string): Promise<number> {
   return u?.greenDiamonds ?? 0;
 }
 
-// Credit the cost back and mark the scan refunded (a win we couldn't fulfil). Idempotent:
-// only credits when the row is still PENDING, so a double-refund can never over-credit.
+// Credit the cost back and mark the scan refunded (a win we couldn't fulfil). The shared
+// helper is idempotent (only credits when the row is still PENDING), so a double-refund — or
+// the reconciliation sweeper racing this path — can never over-credit. Returns the balance
+// for the response.
 async function refund(userId: string, scanId: string): Promise<number> {
-  await prisma.$transaction(async (tx) => {
-    const moved = await tx.diamondVaultScan.updateMany({
-      where: { id: scanId, status: "PENDING" },
-      data: { status: "REFUNDED", settledAt: new Date() },
-    });
-    if (moved.count > 0) {
-      await tx.user.update({ where: { id: userId }, data: { greenDiamonds: { increment: VAULT_COST } } });
-    }
-  });
+  await refundPendingScan(scanId, userId, VAULT_COST);
   return balanceOf(userId);
 }
 
@@ -174,10 +173,26 @@ export async function POST(req: Request) {
       });
     }
 
-    await prisma.diamondVaultScan.update({
-      where: { id: scanId },
+    // CONDITIONAL settle (WHERE status=PENDING) so the row transitions exactly once: if the
+    // reconciliation sweeper already refunded a stale PENDING row, this matches zero rows
+    // instead of overwriting REFUNDED→AWARDED (which would leave the user credited AND holding
+    // the cNFT with an inconsistent ledger). With the sweeper's staleness threshold >> a live
+    // award, this is effectively unreachable — it's a belt-and-suspenders ledger invariant.
+    const settled = await prisma.diamondVaultScan.updateMany({
+      where: { id: scanId, status: "PENDING" },
       data: { status: "AWARDED", assetId: result.assetId, txSig: result.signature, settledAt: new Date() },
     });
+    if (settled.count === 0) {
+      // Delivered on-chain but the row was already settled (refunded) out from under us — the
+      // user has the diamond AND was refunded (a benign house-loss). Log for ops; don't fight
+      // the settled row.
+      console.error(
+        "[vault/scan] delivered but row already settled — possible double-payout",
+        scanId,
+        result.assetId,
+        result.signature
+      );
+    }
     return NextResponse.json({
       ok: true,
       outcome,
