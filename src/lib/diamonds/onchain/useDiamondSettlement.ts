@@ -196,6 +196,9 @@ export function useDiamondSettlement() {
     }): Promise<SettlementResult> => {
       const seller = requireSigner();
       const { cnft, delegateArgs } = await fetchListArgs(args.assetId.toBase58());
+      // The in-program delegateV2 CPI + proof verification needs more than the 200k
+      // default compute, same as buy.
+      const budgetIx = ComputeBudgetProgram.setComputeUnitLimit({ units: 400_000 });
       const listIx = buildListDiamondIx({
         seller,
         assetId: args.assetId,
@@ -203,7 +206,7 @@ export function useDiamondSettlement() {
         cnft,
         delegateArgs,
       });
-      const signature = await sendInstructions([listIx], seller.toBase58());
+      const signature = await sendInstructions([budgetIx, listIx], seller.toBase58());
       return { signature };
     },
     [sendInstructions]
