@@ -181,10 +181,10 @@ before any fix lands.**
 
 ### 7.1 Summary
 
-| ID | Severity | Kind | Issue |
-|----|----------|------|-------|
-| **F1** | **High** | exploit | `initialize_config` is unauthenticated → front-runnable on deploy to seize `authority` + `treasury` |
-| **F2** | **High** | exploit (DoS) | `list_diamond` never checks leaf ownership → anyone can squat a Listing PDA and permanently block an asset from being listed |
+| ID | Severity | Kind | Issue | Status |
+|----|----------|------|-------|--------|
+| **F1** | **High** | exploit | `initialize_config` is unauthenticated → front-runnable on deploy to seize `authority` + `treasury` | **✅ Fixed (`commit pending`) — gated to the program upgrade authority** |
+| **F2** | **High** | exploit (DoS) | `list_diamond` never checks leaf ownership → anyone can squat a Listing PDA and permanently block an asset from being listed | **✅ Fixed (`commit pending`) — `list_diamond` now does the Bubblegum `delegateV2` CPI (on-chain ownership proof) + binds `asset_id` to the leaf** |
 | **F3** | **Medium** | integrity | `asset_id` not bound to the transferred leaf → forgeable sale events / wash-trade under seller self-dealing (no honest-buyer harm) |
 | **F4** | **Medium** | safety-gap | Pause kill-switch is **inert** — no instruction can set `paused = true` |
 | **F5** | **Medium** | hardening | On-chain fee is configurable to 20% and **not pinned** to the 10% constant; UI always shows 10% (couples with F1) |
@@ -219,6 +219,13 @@ must redeploy under a new program id. *No existing user funds/assets at risk (de
 total protocol-control + fee capture.* **Fix:** pass `program_data` and
 `require_keys_eq!(program_data.upgrade_authority_address, authority.key())`, or hardcode
 `EXPECTED_ADMIN` with `#[account(address = EXPECTED_ADMIN)]`; bundle deploy+init.
+> **✅ FIXED.** `InitializeConfig` now carries `program` + `program_data` with constraints
+> `program.programdata_address()? == Some(program_data.key())` and
+> `program_data.upgrade_authority_address == Some(authority.key())`, so **only the BPF upgrade
+> authority can initialize** — the front-run fails the constraint regardless of deploy/init timing.
+> TS `buildInitializeConfigIx` + `init-config.mjs` updated to pass the accounts. (Existing devnet
+> Config is already initialized; this protects the mainnet deploy / any fresh redeploy.) The
+> fee-pinning half (F5) is deferred to the next pass.
 
 **F2 — `list_diamond` doesn't verify leaf ownership → squatting DoS.** `lib.rs:101–128` / context
 `263–279`. The context is only `{config, listing, seller, system_program}` — no tree/proof/CPI —
@@ -232,6 +239,15 @@ cNFT and can transfer it, just can't list it here.* **Fix:** prove leaf control 
 the delegate via a Bubblegum CPI / passed proof, as `buy` does), and/or add an authority-gated
 reaper that closes a Listing PDA whose on-chain delegate ≠ the PDA (un-settleable squat), returning
 rent to the protocol.
+> **✅ FIXED.** `list_diamond` now runs the Bubblegum `delegateV2` CPI *inside the instruction*
+> (`cnft.rs::delegate_to_listing`): Bubblegum recomputes the leaf hash with `leaf_owner = the signing
+> seller` and verifies it against the tree root + proof, requiring the owner's signature — so **a
+> non-owner's `list_diamond` reverts** (no settleable squat). It also `require!`s
+> `get_asset_id(merkle_tree, nonce) == asset_id`, binding the listing to the exact leaf (this closes
+> the *list-side* of F3; the buy-side bind is still pending). The honest list→buy flow is unchanged
+> (one wallet-signed tx); the client (`listFlow.ts`) now just fetches the proof + leaf args like
+> `buyArgs.ts` instead of building a separate delegate ix. Program compiles (`cargo build-sbf`),
+> client tsc-clean; runtime + a negative "non-owner can't list" test run at the devnet redeploy step.
 
 **F3 — `asset_id` not bound to the transferred leaf (integrity).** `lib.rs:135–207`, `cnft.rs`. See
 §5: the program never asserts `get_asset_id(merkle_tree, nonce) == listing.asset_id`. **Not

@@ -27,4 +27,6 @@ pub enum DiamondSettlementError {
     InvalidProof,
     #[msg("The cNFT transfer CPI is not wired yet (devnet integration pending)")]
     CnftTransferNotWired,
+    #[msg("Listed asset_id does not match the supplied leaf (merkle_tree + nonce)")]
+    WrongAsset,
 }

@@ -75,6 +75,18 @@ export function deriveListing(assetId: PublicKey): [PublicKey, number] {
   );
 }
 
+// The BPF upgradeable loader + this program's ProgramData PDA — used to gate
+// initialize_config to the program's upgrade authority (F1).
+const BPF_LOADER_UPGRADEABLE_ID = new PublicKey(
+  "BPFLoaderUpgradeab1e11111111111111111111111"
+);
+export function deriveProgramData(): PublicKey {
+  return PublicKey.findProgramAddressSync(
+    [DIAMONDS_SETTLEMENT_PROGRAM_ID.toBuffer()],
+    BPF_LOADER_UPGRADEABLE_ID
+  )[0];
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Borsh encoders (little-endian), local + minimal
 // ─────────────────────────────────────────────────────────────────────────────
@@ -126,7 +138,10 @@ const DISC = {
 // Instruction builders (account order MATCHES lib.rs contexts)
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** initialize_config(treasury, platform_fee_bps) — one-time admin call. */
+/** initialize_config(treasury, platform_fee_bps) — one-time admin call. The program +
+ *  programData accounts gate this to the program's upgrade authority (F1): only the
+ *  deployer can initialize, so init can't be front-run on a fresh deploy. The signer
+ *  (`authority`) MUST be the program's current upgrade authority. */
 export function buildInitializeConfigIx(args: {
   authority: PublicKey;
   treasury: PublicKey;
@@ -138,6 +153,9 @@ export function buildInitializeConfigIx(args: {
     keys: [
       { pubkey: config, isSigner: false, isWritable: true },
       { pubkey: args.authority, isSigner: true, isWritable: true },
+      // program + its ProgramData — the handler checks programData.upgrade_authority == authority.
+      { pubkey: DIAMONDS_SETTLEMENT_PROGRAM_ID, isSigner: false, isWritable: false },
+      { pubkey: deriveProgramData(), isSigner: false, isWritable: false },
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
     ],
     data: Buffer.from(
@@ -169,30 +187,83 @@ export function buildUpdateConfigIx(args: {
   });
 }
 
-/** list_diamond(asset_id, price_lamports) — records the listing PDA. The seller
- *  separately delegates the leaf to the listing PDA (client-side delegateV2). */
+/** The fresh delegate-leaf args from DAS getAssetWithProof (never cached). Like
+ *  TransferV2Args but carries `collectionHash` — delegateV2 takes the collection as a
+ *  hashed arg, not a `coreCollection` account. */
+export interface DelegateV2Args {
+  root: Uint8Array; // 32
+  dataHash: Uint8Array; // 32
+  creatorHash: Uint8Array; // 32
+  collectionHash: Uint8Array; // 32
+  assetDataHash: Uint8Array; // 32
+  flags: number; // u8
+  nonce: bigint;
+  index: number;
+}
+
+/** The Bubblegum/asset accounts a list needs, from DAS getAssetWithProof. */
+export interface ListCnftAccounts {
+  treeConfig: PublicKey;
+  merkleTree: PublicKey;
+  /** The leaf's CURRENT delegate (== seller for an un-delegated diamond). */
+  previousLeafDelegate: PublicKey;
+  proof: PublicKey[]; // canopy-truncated, leaf→root order
+}
+
+/** list_diamond(asset_id, price_lamports, delegate_args) — records the listing PDA AND
+ *  delegates the leaf to it via a Bubblegum delegateV2 CPI in the same instruction. The
+ *  CPI is the program's on-chain proof that the seller owns the leaf, so a non-owner can't
+ *  squat a listing (F2). Account order MATCHES the ListDiamond context in lib.rs. */
 export function buildListDiamondIx(args: {
   seller: PublicKey;
   assetId: PublicKey;
   priceLamports: bigint;
+  cnft: ListCnftAccounts;
+  delegateArgs: DelegateV2Args;
 }): TransactionInstruction {
   const [config] = deriveConfig();
   const [listing] = deriveListing(args.assetId);
+  const d = args.delegateArgs;
+
+  const keys = [
+    { pubkey: config, isSigner: false, isWritable: true },
+    { pubkey: listing, isSigner: false, isWritable: true },
+    { pubkey: args.seller, isSigner: true, isWritable: true },
+    { pubkey: args.cnft.treeConfig, isSigner: false, isWritable: true },
+    { pubkey: args.cnft.merkleTree, isSigner: false, isWritable: true },
+    { pubkey: args.cnft.previousLeafDelegate, isSigner: false, isWritable: false },
+    { pubkey: MPL_NOOP_ID, isSigner: false, isWritable: false },
+    { pubkey: MPL_ACCOUNT_COMPRESSION_ID, isSigner: false, isWritable: false },
+    { pubkey: BUBBLEGUM_PROGRAM_ID, isSigner: false, isWritable: false },
+    { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+    // remaining_accounts: merkle proof (read-only, leaf→root)
+    ...args.cnft.proof.map((p) => ({
+      pubkey: p,
+      isSigner: false,
+      isWritable: false,
+    })),
+  ];
+
+  const data = Buffer.from(
+    concatBytes(
+      DISC.listDiamond,
+      args.assetId.toBytes(),
+      encodeU64(args.priceLamports),
+      fixed32(d.root),
+      fixed32(d.dataHash),
+      fixed32(d.creatorHash),
+      fixed32(d.collectionHash),
+      fixed32(d.assetDataHash),
+      Uint8Array.of(d.flags & 0xff),
+      encodeU64(d.nonce),
+      encodeU32(d.index)
+    )
+  );
+
   return new TransactionInstruction({
     programId: DIAMONDS_SETTLEMENT_PROGRAM_ID,
-    keys: [
-      { pubkey: config, isSigner: false, isWritable: true },
-      { pubkey: listing, isSigner: false, isWritable: true },
-      { pubkey: args.seller, isSigner: true, isWritable: true },
-      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
-    ],
-    data: Buffer.from(
-      concatBytes(
-        DISC.listDiamond,
-        args.assetId.toBytes(),
-        encodeU64(args.priceLamports)
-      )
-    ),
+    keys,
+    data,
   });
 }
 

@@ -20,12 +20,11 @@ import {
   buildInitializeConfigIx,
   buildListDiamondIx,
   buildUpdateConfigIx,
-  deriveListing,
   isDiamondsSettlementConfigured,
   type BuyCnftAccounts,
   type TransferV2Args,
 } from "./settlement";
-import { buildDelegateToListingIxs } from "./listFlow";
+import { fetchListArgs } from "./listFlow";
 
 const SETTLEMENT_RPC_URL =
   process.env.NEXT_PUBLIC_SOLANA_RPC_URL ?? "https://api.devnet.solana.com";
@@ -186,27 +185,25 @@ export function useDiamondSettlement() {
     [sendInstructions]
   );
 
-  /** List a diamond for sale: in ONE wallet-signed tx, delegate its leaf to the
-   *  Listing PDA (Bubblegum delegateV2, so the program can transfer it on a buy)
-   *  AND record the listing. Seller = the signing wallet. Needs DAS (the leaf
-   *  proof comes from getAssetWithProof). */
+  /** List a diamond for sale: ONE wallet-signed tx whose `list_diamond` instruction
+   *  delegates the leaf to the Listing PDA via an in-program Bubblegum delegateV2 CPI
+   *  (proving the seller owns it — a non-owner can't list) AND records the listing.
+   *  Seller = the signing wallet. Needs DAS (the leaf proof comes from getAssetWithProof). */
   const listDiamond = useCallback(
     async (args: {
       assetId: PublicKey;
       priceLamports: bigint;
     }): Promise<SettlementResult> => {
       const seller = requireSigner();
-      const [listingPda] = deriveListing(args.assetId);
-      const delegateIxs = await buildDelegateToListingIxs(
-        args.assetId.toBase58(),
+      const { cnft, delegateArgs } = await fetchListArgs(args.assetId.toBase58());
+      const listIx = buildListDiamondIx({
         seller,
-        listingPda
-      );
-      const listIx = buildListDiamondIx({ seller, ...args });
-      const signature = await sendInstructions(
-        [...delegateIxs, listIx],
-        seller.toBase58()
-      );
+        assetId: args.assetId,
+        priceLamports: args.priceLamports,
+        cnft,
+        delegateArgs,
+      });
+      const signature = await sendInstructions([listIx], seller.toBase58());
       return { signature };
     },
     [sendInstructions]
