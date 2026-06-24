@@ -226,6 +226,9 @@ total protocol-control + fee capture.* **Fix:** pass `program_data` and
 > TS `buildInitializeConfigIx` + `init-config.mjs` updated to pass the accounts. (Existing devnet
 > Config is already initialized; this protects the mainnet deploy / any fresh redeploy.) The
 > fee-pinning half (F5) is deferred to the next pass.
+> *Verification:* the gate is present in the upgraded devnet bytecode, but can't be exercised live —
+> the singleton Config is already initialized, so any re-init fails on the `init` constraint before
+> reaching the authority check. (A true runtime test needs a fresh program id; structural only here.)
 
 **F2 — `list_diamond` doesn't verify leaf ownership → squatting DoS.** `lib.rs:101–128` / context
 `263–279`. The context is only `{config, listing, seller, system_program}` — no tree/proof/CPI —
@@ -246,8 +249,12 @@ rent to the protocol.
 > `get_asset_id(merkle_tree, nonce) == asset_id`, binding the listing to the exact leaf (this closes
 > the *list-side* of F3; the buy-side bind is still pending). The honest list→buy flow is unchanged
 > (one wallet-signed tx); the client (`listFlow.ts`) now just fetches the proof + leaf args like
-> `buyArgs.ts` instead of building a separate delegate ix. Program compiles (`cargo build-sbf`),
-> client tsc-clean; runtime + a negative "non-owner can't list" test run at the devnet redeploy step.
+> `buyArgs.ts` instead of building a separate delegate ix.
+> **✅ VERIFIED END-TO-END ON DEVNET** (program upgraded in-place, same id; `verify-audit-fixes.mjs`):
+> (1) a non-owner's `list_diamond` REVERTS with no Listing PDA left behind; (2) the owner lists via
+> the new single-ix flow; (3) the buyer settles it — treasury +exactly 10%, seller +≥90%, cNFT
+> transferV2'd to the buyer, listing closed. (Listing now also needs a 400k compute budget — the
+> CPI + proof verification exceeds the 200k default; added to `useDiamondSettlement.listDiamond`.)
 
 **F3 — `asset_id` not bound to the transferred leaf (integrity).** `lib.rs:135–207`, `cnft.rs`. See
 §5: the program never asserts `get_asset_id(merkle_tree, nonce) == listing.asset_id`. **Not
