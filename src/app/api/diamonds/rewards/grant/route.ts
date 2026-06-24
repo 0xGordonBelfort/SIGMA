@@ -1,0 +1,85 @@
+// POST /api/diamonds/rewards/grant — admin award of Green Diamonds ("Diamond Reward
+// points"), the currency spent in The Vault.
+//
+// Gated on `User.canGiftPoints` (the same trusted-operator pool as the engagement-point
+// gifter). Atomically credits the recipient's `User.greenDiamonds` and writes an immutable
+// DiamondReward audit row. Mirrors POST /api/points/gift.
+//
+// Body: { recipientId: string, amount: 1..1_000_000, context?: string }
+// Returns: { ok: true, reward: { id, amount, recipientId }, recipientBalance }
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { requireUser } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+
+const Schema = z.object({
+  recipientId: z.string().min(1).max(64),
+  // Green Diamonds convert 1:1 into real cNFT awards (500 = one scan), so the per-grant
+  // cap is deliberately modest (200 scans). Larger seeds = multiple audited grants.
+  amount: z.number().int().min(1).max(100_000),
+  context: z.string().max(200).optional(),
+});
+
+export async function POST(req: Request) {
+  // 1. Auth.
+  let sender;
+  try {
+    sender = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+
+  // 2. Privilege — same gate as point gifting (admins don't auto-inherit it).
+  if (!sender.canGiftPoints) {
+    return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
+  }
+
+  // 3. Validate.
+  let body: z.infer<typeof Schema>;
+  try {
+    body = Schema.parse(await req.json());
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof z.ZodError ? err.issues[0]?.message ?? "Invalid request" : "Invalid request" },
+      { status: 400 }
+    );
+  }
+
+  // 4. No self-grants — an operator must not be able to mint themselves Vault currency
+  //    (which converts 1:1 into real cNFT awards). Mirrors points/gift's CANNOT_GIFT_SELF.
+  if (body.recipientId === sender.id) {
+    return NextResponse.json({ error: "CANNOT_GRANT_SELF" }, { status: 400 });
+  }
+
+  // 5. Recipient must exist and not be frozen.
+  const recipient = await prisma.user.findUnique({
+    where: { id: body.recipientId },
+    select: { id: true, frozenAt: true },
+  });
+  if (!recipient) {
+    return NextResponse.json({ error: "RECIPIENT_NOT_FOUND" }, { status: 404 });
+  }
+  if (recipient.frozenAt) {
+    return NextResponse.json({ error: "RECIPIENT_FROZEN" }, { status: 400 });
+  }
+
+  // 6. Credit + audit atomically.
+  const [updated, reward] = await prisma.$transaction([
+    prisma.user.update({
+      where: { id: body.recipientId },
+      data: { greenDiamonds: { increment: body.amount } },
+      select: { greenDiamonds: true },
+    }),
+    prisma.diamondReward.create({
+      data: {
+        senderId: sender.id,
+        recipientId: body.recipientId,
+        amount: body.amount,
+        context: body.context ?? null,
+      },
+      select: { id: true, amount: true, recipientId: true },
+    }),
+  ]);
+
+  return NextResponse.json({ ok: true, reward, recipientBalance: updated.greenDiamonds });
+}
