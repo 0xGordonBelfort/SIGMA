@@ -51,7 +51,7 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
   const [balance, setBalance] = useState(data.balance);
   // SOL balance + owned set live in the shared account (the diamonds layout provider),
   // so a buy here and a buy on the listing-detail page settle against the same wallet.
-  const { solBalance, walletConnected, balanceLoading, spendFor, isOwned, buy } =
+  const { solBalance, walletConnected, balanceLoading, spendFor, isOwned, addOwned, buy } =
     useDiamondAccount();
   const [buyTarget, setBuyTarget] = useState<DiamondBundleVM | null>(null);
   const [listOpen, setListOpen] = useState(false);
@@ -122,7 +122,46 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
     // Keep buyTarget set: the modal flips to its success state, then closes via onClose.
   };
 
-  const onScanActivate = () => setBalance((b) => b - VAULT_COST);
+  // Server-authoritative scan: POST to the Vault endpoint, which debits Green, rolls the
+  // outcome, and (on a win) delivers a real cNFT to the viewer's wallet. Optimistic local
+  // debit for snappy feedback; reconcile to the server's authoritative balance, restore on
+  // error. On a delivered win, mark the awarded cNFT owned so it reads as theirs at once.
+  const onScan = async (
+    nonce: string
+  ): Promise<{ outcome: VaultOutcome; assetId: string | null }> => {
+    setBalance((b) => Math.max(0, b - VAULT_COST));
+    let restored = false;
+    const restore = () => {
+      if (!restored) {
+        restored = true;
+        setBalance((b) => b + VAULT_COST);
+      }
+    };
+    try {
+      const r = await fetch("/api/diamonds/vault/scan", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ nonce }),
+      });
+      const j = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!r.ok) {
+        restore();
+        throw new Error(typeof j.error === "string" ? j.error : "Scan failed");
+      }
+      if (typeof j.newBalance === "number") setBalance(j.newBalance);
+      // A refunded win (out of stock / transfer failed) delivered nothing → treat as a miss.
+      const delivered =
+        j.outcome !== "nothing" && typeof j.assetId === "string" && !j.refunded;
+      if (delivered) addOwned(j.assetId as string);
+      return {
+        outcome: (j.refunded ? "nothing" : j.outcome) as VaultOutcome,
+        assetId: delivered ? (j.assetId as string) : null,
+      };
+    } catch (e) {
+      restore();
+      throw e;
+    }
+  };
 
   const onScanResult = (outcome: VaultOutcome) => {
     const b = WIN_BURST[outcome];
@@ -294,7 +333,7 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
           <DiamondVault
             balance={balance}
             cost={VAULT_COST}
-            onActivate={onScanActivate}
+            onScan={onScan}
             onResult={onScanResult}
             onSell={(tier) => {
               setListTier(tier); // Vault win → open the modal pre-selected to the won tier
