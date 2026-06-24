@@ -29,4 +29,6 @@ pub enum DiamondSettlementError {
     CnftTransferNotWired,
     #[msg("Listed asset_id does not match the supplied leaf (merkle_tree + nonce)")]
     WrongAsset,
+    #[msg("Platform fee must equal the canonical DIAMOND_PLATFORM_FEE_BPS")]
+    FeeNotCanonical,
 }

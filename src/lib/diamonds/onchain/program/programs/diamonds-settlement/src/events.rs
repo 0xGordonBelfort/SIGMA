@@ -17,6 +17,12 @@ pub struct TreasuryUpdated {
 }
 
 #[event]
+pub struct PausedSet {
+    pub paused: bool,
+    pub authority: Pubkey,
+}
+
+#[event]
 pub struct DiamondListed {
     pub asset_id: Pubkey,
     pub seller: Pubkey,

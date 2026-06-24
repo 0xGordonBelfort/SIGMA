@@ -132,6 +132,7 @@ const DISC = {
   listDiamond: Uint8Array.from([52, 1, 83, 183, 31, 146, 160, 231]),
   buyDiamond: Uint8Array.from([87, 210, 180, 13, 204, 103, 71, 213]),
   cancelListing: Uint8Array.from([41, 183, 50, 232, 230, 233, 157, 70]),
+  setPaused: Uint8Array.from([91, 60, 125, 192, 176, 225, 166, 218]),
 } as const;
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -183,6 +184,25 @@ export function buildUpdateConfigIx(args: {
     ],
     data: Buffer.from(
       concatBytes(DISC.updateConfig, args.newTreasury.toBytes())
+    ),
+  });
+}
+
+/** set_paused(paused) — admin kill-switch for list + buy. Signer must be the
+ *  config authority (enforced in the program via `has_one = authority`). */
+export function buildSetPausedIx(args: {
+  authority: PublicKey;
+  paused: boolean;
+}): TransactionInstruction {
+  const [config] = deriveConfig();
+  return new TransactionInstruction({
+    programId: DIAMONDS_SETTLEMENT_PROGRAM_ID,
+    keys: [
+      { pubkey: config, isSigner: false, isWritable: true },
+      { pubkey: args.authority, isSigner: true, isWritable: false },
+    ],
+    data: Buffer.from(
+      concatBytes(DISC.setPaused, Uint8Array.of(args.paused ? 1 : 0))
     ),
   });
 }

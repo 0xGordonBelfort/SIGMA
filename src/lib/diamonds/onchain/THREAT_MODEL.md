@@ -183,16 +183,16 @@ before any fix lands.**
 
 | ID | Severity | Kind | Issue | Status |
 |----|----------|------|-------|--------|
-| **F1** | **High** | exploit | `initialize_config` is unauthenticated → front-runnable on deploy to seize `authority` + `treasury` | **✅ Fixed (`commit pending`) — gated to the program upgrade authority** |
-| **F2** | **High** | exploit (DoS) | `list_diamond` never checks leaf ownership → anyone can squat a Listing PDA and permanently block an asset from being listed | **✅ Fixed (`commit pending`) — `list_diamond` now does the Bubblegum `delegateV2` CPI (on-chain ownership proof) + binds `asset_id` to the leaf** |
-| **F3** | **Medium** | integrity | `asset_id` not bound to the transferred leaf → forgeable sale events / wash-trade under seller self-dealing (no honest-buyer harm) |
-| **F4** | **Medium** | safety-gap | Pause kill-switch is **inert** — no instruction can set `paused = true` |
-| **F5** | **Medium** | hardening | On-chain fee is configurable to 20% and **not pinned** to the 10% constant; UI always shows 10% (couples with F1) |
-| **F6** | **Medium** | hardening | Admin lifecycle: no authority rotation; program upgrade authority is an unconstrained root of trust |
-| **F7** | **Low** | hardening | The treasury key (not just authority) can repoint `config.treasury` |
-| **F8** | **Low** | hygiene | Dead errors (`CnftTransferNotWired`, `InvalidProof`) + stale `cnft-cpi-verified` gating comments; `init-if-needed` feature enabled but unused |
-| **F9** | **Low** | telemetry | `listing_count` incremented on list but never decremented |
-| **F10** | **Info** | hardening | `core_collection` not address-pinned; no proof-length/compute bound; fee floors to 0 sub-10-lamport prices; listings have no expiry |
+| **F1** | **High** | exploit | `initialize_config` is unauthenticated → front-runnable on deploy to seize `authority` + `treasury` | ✅ Fixed (`9cf06e7`) — gated to the upgrade authority (structural) |
+| **F2** | **High** | exploit (DoS) | `list_diamond` never checks leaf ownership → anyone can squat a Listing PDA and permanently block an asset from being listed | ✅ Fixed + **verified on devnet** (`1969d09`) — in-program `delegateV2` ownership proof |
+| **F3** | **Medium** | integrity | `asset_id` not bound to the transferred leaf → forgeable sale events / wash-trade under seller self-dealing (no honest-buyer harm) | ✅ Fixed + **verified on devnet** — `buy` now `require!`s the binding |
+| **F4** | **Medium** | safety-gap | Pause kill-switch is **inert** — no instruction can set `paused = true` | ✅ Fixed + **verified on devnet** — new `set_paused` (authority-only) |
+| **F5** | **Medium** | hardening | On-chain fee is configurable to 20% and **not pinned** to the 10% constant; UI always shows 10% (couples with F1) | ✅ Fixed — init pins `platform_fee_bps == DIAMOND_PLATFORM_FEE_BPS` (structural) |
+| **F6** | **Medium** | hardening | Admin lifecycle: no authority rotation; program upgrade authority is an unconstrained root of trust | open |
+| **F7** | **Low** | hardening | The treasury key (not just authority) can repoint `config.treasury` | open |
+| **F8** | **Low** | hygiene | Dead errors (`CnftTransferNotWired`, `InvalidProof`) + stale `cnft-cpi-verified` gating comments; `init-if-needed` feature enabled but unused | open |
+| **F9** | **Low** | telemetry | `listing_count` incremented on list but never decremented | open |
+| **F10** | **Info** | hardening | `core_collection` not address-pinned; no proof-length/compute bound; fee floors to 0 sub-10-lamport prices; listings have no expiry | open |
 
 ### 7.2 Confirmed safe (negative results worth recording)
 
@@ -264,10 +264,19 @@ the cross-verification refuted. The real impact is **forgeable `DiamondSold` eve
 under seller self-dealing** (delegate a 2nd leaf `B` to `ListingPDA(A)`, settle `B` against listing
 `A`). **Fix (cheap, high-value):** `require!(mpl_bubblegum::utils::get_asset_id(&merkle_tree.key(),
 args.nonce) == listing.asset_id, WrongAsset)` — makes `asset_id` cryptographically authoritative.
+> **✅ FIXED + VERIFIED ON DEVNET.** `buy_diamond` now `require!`s `get_asset_id(merkle_tree, nonce)
+> == asset_id` (`WrongAsset`), so the program — not just the honest client + delegate check —
+> guarantees "listed asset == asset moved" and the `DiamondSold` event can't be forged. `list_diamond`
+> already bound the sell side (F2). `verify-f3-f4.mjs`: a buy with a mismatched nonce reverts with
+> `WrongAsset` (listing left intact); the correct buy still settles. No honest-flow change.
 
 **F4 — Inert pause kill-switch.** `state.rs:21`, checked at `lib.rs:106,141`. `Config.paused` is
 read by `list`/`buy` but **no instruction sets it `true`** (`update_config` only touches `treasury`).
 The documented emergency stop cannot be activated. **Fix:** add an authority-gated `set_paused(bool)`.
+> **✅ FIXED + VERIFIED ON DEVNET.** New `set_paused(bool)` instruction, gated to the config
+> `authority` (`has_one = authority`); cancel stays available while paused so sellers can always exit.
+> `verify-f3-f4.mjs`: pausing makes `list` revert, unpausing restores it; `config.paused` flips as
+> expected. (Client: `buildSetPausedIx` + `useDiamondSettlement.setPaused`.)
 
 **F5 — Fee not pinned; UI/chain can diverge.** `constants.rs:19` vs `lib.rs:48–56,158`.
 `DIAMOND_PLATFORM_FEE_BPS = 1000` is decorative — `initialize_config` stores the caller's
@@ -276,6 +285,10 @@ The documented emergency stop cannot be activated. **Fix:** add an authority-gat
 2000) makes the UI show 10% while the chain takes up to 20% — sellers silently underpaid. **Fix:**
 `require!(platform_fee_bps == DIAMOND_PLATFORM_FEE_BPS)` at init (folds into the F1 hardening), or
 have `fees.ts` read `config.platform_fee_bps`.
+> **✅ FIXED.** `initialize_config` now `require!`s `platform_fee_bps == DIAMOND_PLATFORM_FEE_BPS`
+> (`FeeNotCanonical`), so the program can't be initialized off-spec — the on-chain split always
+> matches the 10% the UI shows. Structural only (like F1): the live Config is already initialized at
+> 1000 bps and can't be re-initialized to test it, but the check is in the deployed bytecode.
 
 **F6 — Admin lifecycle hardening.** No way to rotate `authority` (a lost/compromised authority key
 is permanent); the program **upgrade authority** is the de-facto root of trust and is unconstrained
