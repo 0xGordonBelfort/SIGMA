@@ -68,6 +68,10 @@ type DiamondAccount = {
   /** Wallet-level: a wallet is connected but its real balance hasn't loaded yet. */
   balanceLoading: boolean;
   isOwned: (id: string) => boolean;
+  /** Mark an asset owned by this viewer — e.g. a diamond just WON in the Vault and
+   *  delivered to their wallet — so it reads as theirs across the Marketplace surfaces
+   *  immediately (before DAS re-indexes the transfer). */
+  addOwned: (id: string) => void;
   /** The balance + states a buy of THIS bundle will use (see DiamondSpend). */
   spendFor: (bundle: DiamondBundleVM) => DiamondSpend;
   /** Settle a purchase. On-chain (real SOL + cNFT transfer) when the market is live
@@ -168,6 +172,7 @@ export function DiamondAccountProvider({
   const balanceLoading = onchainLive && walletAddr !== null && realBalance === null;
 
   const isOwned = useCallback((id: string) => owned.has(id), [owned]);
+  const addOwned = useCallback((id: string) => setOwned((prev) => new Set(prev).add(id)), []);
 
   // The balance + states a buy of THIS bundle draws on. Keyed on the SAME predicate
   // buy() routes by — a real cNFT under a live market settles in wallet SOL; anything
@@ -224,8 +229,8 @@ export function DiamondAccountProvider({
   );
 
   const value = useMemo<DiamondAccount>(
-    () => ({ solBalance, walletConnected, balanceLoading, isOwned, spendFor, buy }),
-    [solBalance, walletConnected, balanceLoading, isOwned, spendFor, buy]
+    () => ({ solBalance, walletConnected, balanceLoading, isOwned, addOwned, spendFor, buy }),
+    [solBalance, walletConnected, balanceLoading, isOwned, addOwned, spendFor, buy]
   );
 
   return <DiamondAccountContext.Provider value={value}>{children}</DiamondAccountContext.Provider>;

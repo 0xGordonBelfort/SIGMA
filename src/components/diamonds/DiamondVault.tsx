@@ -15,7 +15,7 @@
 // "spend" is a local balance change in the parent. No backend / settlement yet — the
 // placeholder is the green Gem glyph (per-tier animated NFT videos drop in later).
 // Honors prefers-reduced-motion (beam/flash/reveal animations no-op; flow still runs).
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Coins, Gem, Info, PenSquare, Plus, Quote, RotateCcw, ScanLine, Share2, X, type LucideIcon } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
@@ -34,13 +34,14 @@ import {
   SCAN_HEAVY_GAP_MS,
   FADE_MS,
   BEAM_MS,
-  scanResult,
   type VaultOutcome,
 } from "@/lib/diamonds/vault";
 
-// idle → typing (lines type out, top-down) → linesOut (terminal fades away)
-//      → beam (green sweep over the diamond) → result (reveal + willingness bar)
-type Phase = "idle" | "typing" | "linesOut" | "beam" | "result";
+// idle → typing (lines type out, top-down) → linesOut (terminal fades away) → beam (green
+// sweep). The outcome is decided by the SERVER (the scan endpoint), which also delivers the
+// won cNFT — so after the beam we either reveal it (result) or, if the on-chain award is
+// still in flight, wait (finalizing) before result; a failed scan goes to error.
+type Phase = "idle" | "typing" | "linesOut" | "beam" | "finalizing" | "result" | "error";
 type Reveal = { id: number; handle: string; tier: DiamondTier; ago: string; verified: boolean };
 
 const GREEN = "74,222,128";
@@ -71,6 +72,11 @@ const SEED_REVEALS: Reveal[] = [
   { id: 12, handle: "delta", tier: "green", ago: "2h", verified: false },
   { id: 13, handle: "zephyr", tier: "blue", ago: "2h", verified: true },
 ];
+
+// The Hold-Potential meter's target before the server outcome lands — a neutral
+// "analysis in progress" reading, not any tier's real score. Once the scan resolves the
+// meter retargets to the true VAULT_VERDICTS percentage.
+const SCANNING_PCT = 50;
 
 function rgbFor(phase: Phase, result: VaultOutcome | null): string {
   if (phase === "result" && result) {
@@ -200,13 +206,15 @@ const BUBBLE = `rounded-2xl border border-green-400/15 bg-gradient-to-b from-ink
 export function DiamondVault({
   balance,
   cost,
-  onActivate,
+  onScan,
   onResult,
   onSell,
 }: {
   balance: number;
   cost: number;
-  onActivate: () => void;
+  /** Run a real scan: POST the endpoint with the `nonce`, resolve to the server's
+   *  authoritative outcome (+ the delivered cNFT asset id on a win). Rejects on failure. */
+  onScan: (nonce: string) => Promise<{ outcome: VaultOutcome; assetId: string | null }>;
   onResult: (outcome: VaultOutcome) => void;
   /** Open the List modal pre-selected to the just-won tier. */
   onSell: (tier: DiamondTier) => void;
@@ -222,6 +230,17 @@ export function DiamondVault({
   onResultRef.current = onResult;
   const revealId = useRef(100);
 
+  // ── Server scan resolution ──
+  // The outcome is no longer decided here — it's decided (and the won cNFT delivered) by
+  // the scan endpoint, fired at scan-start and racing the animation. These track that
+  // request: `scanDoneRef` flips once it settles (read synchronously by the beam-end timer,
+  // so the reveal can't fire before the server answers), and `scanReady` is a re-render
+  // nudge so a beam that finishes FIRST (parked in "finalizing") advances when it lands.
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [scanReady, setScanReady] = useState(0);
+  const scanDoneRef = useRef(false);
+  const errorRef = useRef<string | null>(null);
+
   // Reduced-motion: the beam is a pure CSS sweep that no-ops here, so collapse
   // its long beat to a short one (otherwise it reads as a frozen hang).
   const [reducedMotion, setReducedMotion] = useState(false);
@@ -234,6 +253,9 @@ export function DiamondVault({
   }, []);
 
   const scanning = phase === "typing" || phase === "linesOut" || phase === "beam";
+  // The whole locked window: the animation PLUS the post-beam wait for a slow on-chain
+  // award ("finalizing"). The activate button stays disabled across all of it.
+  const busy = scanning || phase === "finalizing";
   const canActivate = phase === "idle" && balance >= cost;
   // Beam length + the total progress-bar duration are SNAPSHOT at activate() (refs),
   // not derived live from reducedMotion — so toggling the OS setting mid-scan can't
@@ -242,9 +264,31 @@ export function DiamondVault({
   const beamMsRef = useRef(BEAM_MS);
   const [scanTotalMs, setScanTotalMs] = useState(0);
 
+  // Commit the resolved outcome: reveal it, notify the parent (which fires the burst),
+  // and prepend it to the recent-wins ticker. The won cNFT is already in the parent's
+  // owned set by now (DiamondsView.onScan adds it the moment the endpoint resolves).
+  const revealResult = useCallback(() => {
+    setPhase("result");
+    const o = resultRef.current;
+    if (o) {
+      onResultRef.current(o);
+      if (o !== "nothing") {
+        setReveals((prev) =>
+          [
+            { id: revealId.current++, handle: "you", tier: o, ago: "just now", verified: false },
+            ...prev,
+          ].slice(0, 13)
+        );
+      }
+    }
+  }, []);
+
   // After the lines finish typing, the stages are a chain of single timers:
-  // linesOut (terminal fades) → beam → result (reveal + willingness bar).
-  // (The typing phase is driven inside ScanConsole → onTypingDone → "linesOut".)
+  // linesOut (terminal fades) → beam → reveal. (The typing phase is driven inside
+  // ScanConsole → onTypingDone → "linesOut".) The reveal is now GATED on the server: at
+  // beam-end we reveal only if the scan has already resolved; if it errored we go to
+  // "error"; if it's still in flight (a slow on-chain award) we park in "finalizing" and
+  // the effect below advances us the moment it lands.
   useEffect(() => {
     if (phase === "linesOut") {
       const to = setTimeout(() => setPhase("beam"), FADE_MS);
@@ -252,39 +296,63 @@ export function DiamondVault({
     }
     if (phase === "beam") {
       const to = setTimeout(() => {
-        setPhase("result");
-        const o = resultRef.current;
-        if (o) {
-          onResultRef.current(o);
-          if (o !== "nothing") {
-            setReveals((prev) =>
-              [
-                { id: revealId.current++, handle: "you", tier: o, ago: "just now", verified: false },
-                ...prev,
-              ].slice(0, 13)
-            );
-          }
-        }
+        if (!scanDoneRef.current) setPhase("finalizing");
+        else if (errorRef.current) setPhase("error");
+        else revealResult();
       }, beamMsRef.current);
       return () => clearTimeout(to);
     }
-  }, [phase]);
+  }, [phase, revealResult]);
 
+  // Parked in "finalizing" (beam finished before the server answered): advance as soon as
+  // the scan settles. `scanReady` re-runs this when the promise lands; it also covers the
+  // race where the scan resolved between the beam-end check and this effect mounting.
+  useEffect(() => {
+    if (phase !== "finalizing" || !scanDoneRef.current) return;
+    if (errorRef.current) setPhase("error");
+    else revealResult();
+  }, [phase, scanReady, revealResult]);
+
+  // Run a real scan. The endpoint is fired NOW and races the fixed-length animation: the
+  // outcome (and, on a win, the delivered cNFT) comes back from the server, never from the
+  // client. We snapshot the beam length up front (reducedMotion can't re-arm it mid-scan),
+  // reset the resolution trackers, then kick off both the animation and the request.
   const activate = () => {
     if (!canActivate) return;
-    const outcome = scanResult();
     const bm = reducedMotion ? 700 : BEAM_MS;
     beamMsRef.current = bm;
     setScanTotalMs(TYPE_TOTAL_MS + FADE_MS + bm);
-    resultRef.current = outcome;
-    setResult(outcome);
-    onActivate();
+
+    resultRef.current = null;
+    errorRef.current = null;
+    scanDoneRef.current = false;
+    setResult(null);
+    setScanError(null);
     setPhase("typing");
+
+    const nonce =
+      typeof crypto !== "undefined" && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `${performance.now()}-${revealId.current++}`;
+    onScan(nonce)
+      .then(({ outcome }) => {
+        resultRef.current = outcome;
+        setResult(outcome);
+      })
+      .catch((e: unknown) => {
+        errorRef.current = e instanceof Error ? e.message : "Scan failed";
+        setScanError(errorRef.current);
+      })
+      .finally(() => {
+        scanDoneRef.current = true;
+        setScanReady((n) => n + 1); // nudge a parked "finalizing" phase to advance
+      });
   };
 
   const reset = () => {
     setPhase("idle");
     setResult(null);
+    setScanError(null);
     setPostOpen(false);
   };
 
@@ -536,10 +604,12 @@ export function DiamondVault({
             </div>
           )}
 
-          {/* terminal scan log: types each line top-down, then fades away.
+          {/* terminal scan log: types each line top-down, then fades away. The log is
+              generic (SCAN_LINES, outcome-independent), so it runs during the typing/fade
+              window WITHOUT waiting on the server — the outcome reveals later, at beam-end.
               aria-hidden — the outcome is announced via the live region. */}
-          {result && (phase === "typing" || phase === "linesOut") && (
-            <ScanConsole outcome={result} phase={phase} onTypingDone={() => setPhase("linesOut")} />
+          {(phase === "typing" || phase === "linesOut") && (
+            <ScanConsole outcome={result ?? "nothing"} phase={phase} onTypingDone={() => setPhase("linesOut")} />
           )}
 
           {/* reveal flash */}
@@ -589,10 +659,47 @@ export function DiamondVault({
             </div>
           )}
 
+          {/* finalizing — the beam finished but the won cNFT is still being delivered
+              on-chain (a real transfer can take several seconds + retries). Hold the
+              chamber with a working indicator rather than revealing prematurely. */}
+          {phase === "finalizing" && (
+            <div className="absolute inset-x-0 top-4 flex justify-center px-4 text-center">
+              <div className="flex flex-col items-center gap-1">
+                <div className="animate-pulse font-mono text-[13px] font-bold uppercase tracking-[0.2em] text-green-300">
+                  Finalizing
+                </div>
+                <div className="font-mono text-[10px] uppercase tracking-[0.18em] text-ink-400">
+                  Securing your specimen on-chain
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* error — the scan failed (or the award couldn't be delivered). The parent has
+              already restored the spent Green optimistically, so we can say so plainly. */}
+          {phase === "error" && (
+            <div className="absolute inset-x-0 top-4 flex justify-center px-4 text-center">
+              <div className="animate-vault-reveal flex flex-col items-center gap-1">
+                <div className="text-xl font-extrabold uppercase tracking-wide text-amber-300 lg:text-3xl">
+                  Scan Interrupted
+                </div>
+                <div className="font-mono text-[10px] uppercase tracking-[0.18em] text-ink-400">
+                  {scanError ?? "Something went wrong"} · your diamonds are safe
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Hold-Potential meter — fills in real time during the scan, locks at the end,
-              and reads "Max AI Analysis Complete" at the reveal (below the diamond). */}
-          {result && phase !== "idle" && (
-            <HoldPotentialMeter phase={phase} pct={VAULT_VERDICTS[result].pct} rgb={activeRgb} />
+              and reads "Max AI Analysis Complete" at the reveal (below the diamond). Runs
+              for the whole scan (not gated on the server outcome): until the result lands
+              it ramps toward a neutral "analyzing" target, then locks to the real score. */}
+          {phase !== "idle" && phase !== "error" && (
+            <HoldPotentialMeter
+              phase={phase}
+              pct={result ? VAULT_VERDICTS[result].pct : SCANNING_PCT}
+              rgb={activeRgb}
+            />
           )}
         </div>
 
@@ -601,11 +708,15 @@ export function DiamondVault({
         <div role="status" aria-live="polite" className="sr-only">
           {scanning
             ? "Scanning. Analyzing on-chain behavior."
-            : phase === "result" && result
-              ? result === "nothing"
-                ? "Scan complete. No anomaly detected."
-                : `Scan complete. ${TIERS[result].label} secured.`
-              : ""}
+            : phase === "finalizing"
+              ? "Finalizing. Delivering your specimen on-chain."
+              : phase === "error"
+                ? `Scan interrupted. ${scanError ?? "Please try again."} Your diamonds were not spent.`
+                : phase === "result" && result
+                  ? result === "nothing"
+                    ? "Scan complete. No anomaly detected."
+                    : `Scan complete. ${TIERS[result].label} secured.`
+                  : ""}
         </div>
 
         {/* footer: status + progress + controls */}
@@ -629,6 +740,19 @@ export function DiamondVault({
                   />
                 </div>
               </div>
+            ) : phase === "finalizing" ? (
+              <div className="flex flex-col gap-2">
+                <div className="text-[11px] tracking-wide text-green-300">» FINALIZING — DELIVERING SPECIMEN</div>
+                {/* indeterminate shimmer — the on-chain delivery has no fixed duration */}
+                <div className="h-1 w-full overflow-hidden rounded-full bg-green-400/10">
+                  <div
+                    className="sigma-bond-shimmer h-full w-1/3 rounded-full"
+                    style={{ background: `rgb(${GREEN})`, boxShadow: `0 0 8px rgba(${GREEN},0.6)` }}
+                  />
+                </div>
+              </div>
+            ) : phase === "error" ? (
+              <div className="text-[11px] tracking-wide text-amber-300/80">» SCAN INTERRUPTED — DIAMONDS REFUNDED</div>
             ) : phase === "result" ? (
               <div className="text-[11px] tracking-wide text-green-300/70">
                 {result === "nothing" ? "» SCAN COMPLETE — NO MATCH" : "» SCAN COMPLETE — SPECIMEN SECURED"}
@@ -665,18 +789,27 @@ export function DiamondVault({
                   Post
                 </button>
               </>
+            ) : phase === "error" ? (
+              // The scan failed (or the award couldn't be delivered). The Green was already
+              // restored optimistically, so "Try again" just returns to idle for a fresh run.
+              <button type="button" onClick={reset} className={RESULT_BTN}>
+                <RotateCcw size={16} />
+                Try again
+              </button>
             ) : (
               <button
                 type="button"
                 onClick={() => setConfirmOpen(true)}
-                disabled={scanning || balance < cost}
+                disabled={busy || balance < cost}
                 aria-label={
-                  !scanning && balance >= cost ? `Activate scanner — costs ${cost} Green Diamonds` : undefined
+                  !busy && balance >= cost ? `Activate scanner — costs ${cost} Green Diamonds` : undefined
                 }
                 className={`group inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-green-400/40 bg-green-400/15 px-6 text-[14px] font-extrabold uppercase tracking-wide text-green-200 enabled:hover:bg-green-400/25 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-300 ${BTN_HOVER}`}
               >
                 <Gem size={15} className="shrink-0" />
-                {scanning ? (
+                {phase === "finalizing" ? (
+                  "Finalizing…"
+                ) : scanning ? (
                   "Scanning…"
                 ) : balance < cost ? (
                   "Insufficient Green Diamonds"

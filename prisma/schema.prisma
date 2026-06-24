@@ -86,6 +86,17 @@ model User {
   // to false; flipped on per account from the admin dashboard.
   canGiftPoints Boolean @default(false)
 
+  // Green Diamonds ("Diamond Reward points") — the spendable currency for The Vault
+  // scanner (500 per scan). Admin-granted via POST /api/diamonds/rewards/grant
+  // (gated on canGiftPoints) and debited by POST /api/diamonds/vault/scan. Persisted
+  // so the cost + awards are tamper-proof (the client can't fake a balance or a win).
+  greenDiamonds Int @default(0)
+
+  // Diamonds: the manual-award ledger + the Vault-scan ledger (idempotency + audit).
+  diamondRewardsSent     DiamondReward[]    @relation("DiamondRewardSender")
+  diamondRewardsReceived DiamondReward[]    @relation("DiamondRewardRecipient")
+  diamondVaultScans      DiamondVaultScan[]
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -1150,6 +1161,59 @@ model PointGift {
 
   @@index([recipientId])
   @@index([senderId, createdAt])
+}
+
+// DIAMOND REWARDS — admin-awarded Green Diamonds ("Diamond Reward points").
+//
+// Recorded when a `canGiftPoints` operator calls POST /api/diamonds/rewards/grant.
+// The award atomically increments the recipient's `User.greenDiamonds`; this row is
+// the immutable audit trail (append-only, mirrors PointGift).
+model DiamondReward {
+  id          String   @id @default(cuid())
+  senderId    String
+  recipientId String
+  // Green Diamonds awarded (validated server-side).
+  amount      Int
+  // Optional free-form context, surfaced on the eventual admin ledger.
+  context     String?
+  createdAt   DateTime @default(now())
+
+  sender    User @relation("DiamondRewardSender", fields: [senderId], references: [id], onDelete: Cascade)
+  recipient User @relation("DiamondRewardRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
+
+  @@index([recipientId])
+  @@index([senderId, createdAt])
+}
+
+// VAULT SCANS — the ledger for The Vault scanner (idempotency + audit + win record).
+//
+// One row per scan: the 500-Green debit, the server-rolled outcome, and (on a win)
+// the awarded cNFT + its transfer signature. `nonce` is the client idempotency key
+// (a unique constraint stops a double-submit double-charging). `status` lifecycle:
+//   PENDING  — debited + rolled a win, the on-chain transfer is in flight
+//   SETTLED  — outcome was "nothing" (no transfer needed)
+//   AWARDED  — the cNFT transfer landed; assetId + txSig set
+//   REFUNDED — a win but out of stock / transfer failed → the 500 was credited back
+model DiamondVaultScan {
+  id        String   @id @default(cuid())
+  userId    String
+  // Client idempotency key (e.g. a uuid). Unique → a retry returns the same result.
+  nonce     String   @unique
+  // Green Diamonds spent (the VAULT_COST at scan time).
+  cost      Int      @default(500)
+  // "gold" | "blue" | "green" | "nothing".
+  outcome   String
+  status    String   @default("PENDING")
+  // The awarded cNFT (asset id) + the transferV2 signature, set on AWARDED.
+  assetId   String?
+  txSig     String?
+  createdAt DateTime @default(now())
+  settledAt DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([status])
 }
 
 // ──────────────────────────────────────────────────────────
