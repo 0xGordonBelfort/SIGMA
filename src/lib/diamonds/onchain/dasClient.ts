@@ -3,10 +3,10 @@
 // per design D4) — getTokenAccountsByOwner won't see them. Plain JSON-RPC over fetch; no
 // SDK dependency, imports nothing from Fable 5.
 //
-// STATUS: tsc-clean and request shapes follow the DAS spec, but NOT yet runtime-verified
-// against a live endpoint — that needs NEXT_PUBLIC_DIAMONDS_DAS_RPC_URL + a minted devnet
-// collection (see ./MINT_RUNBOOK.md). Treat the field paths as provisional until a real
-// getAsset response is confirmed.
+// STATUS: runtime-verified on devnet — these reads drive the real on-chain grid and the
+// proven list→buy flow (getAsset / getAssetsByGroup / getAssetWithProof against the minted
+// collection). The one field still to pin against a real response is the animation_url media
+// resolution (see animationUrlOf below).
 import { DIAMONDS_DAS_RPC_URL, DIAMONDS_COLLECTION } from "./config";
 import type { DasAsset, DasAssetList, DasAssetProof, DiamondNft } from "./types";
 import type { DiamondTier } from "@/lib/diamonds/tiers";

@@ -236,14 +236,10 @@ export function useDiamondSettlement() {
   );
 
   /**
-   * Buy a listed diamond. Buyer = the signing wallet.
-   *
-   * Forward-looking: requires the cNFT `cnft` accounts + `transferArgs` from DAS
-   * `getAssetWithProof`, AND the program built with its `cnft-cpi-verified`
-   * feature. Until both land (the deferred DAS-indexing + CPI-ABI work), an
-   * on-chain buy reverts (program returns CnftTransferNotWired) — so this is not
-   * yet wired into the buy UI. A modest compute budget is prepended for the
-   * proof verification.
+   * Buy a listed diamond. Buyer = the signing wallet. Atomic SOL split + cNFT
+   * transferV2 + close — proven end-to-end on devnet. Needs the cNFT `cnft`
+   * accounts + `transferArgs` from DAS `getAssetWithProof`; a 400k compute budget
+   * is prepended for the proof verification.
    */
   const buyDiamond = useCallback(
     async (args: {

@@ -9,8 +9,6 @@ pub enum DiamondSettlementError {
     Paused,
     #[msg("Unauthorized")]
     Unauthorized,
-    #[msg("Fee bps exceed the safety cap")]
-    FeeTooHigh,
     #[msg("Price must be greater than zero")]
     ZeroPrice,
     #[msg("Listing price exceeds the buyer's max_price (slippage guard)")]
@@ -23,10 +21,6 @@ pub enum DiamondSettlementError {
     SelfTrade,
     #[msg("Math overflow")]
     MathOverflow,
-    #[msg("Merkle proof accounts are missing or malformed")]
-    InvalidProof,
-    #[msg("The cNFT transfer CPI is not wired yet (devnet integration pending)")]
-    CnftTransferNotWired,
     #[msg("Listed asset_id does not match the supplied leaf (merkle_tree + nonce)")]
     WrongAsset,
     #[msg("Platform fee must equal the canonical DIAMOND_PLATFORM_FEE_BPS")]
