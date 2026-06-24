@@ -116,7 +116,7 @@ async function main() {
   const isPaused = await paused();
   let listBlocked = false;
   try { await sendAndConfirmTransaction(conn, new Transaction().add(budget(), await listIx(umi, seller, assetId, PRICE)), [treasuryKp], { commitment: "confirmed" }); }
-  catch (e) { listBlocked = /Paused|0x1771|custom program error/.test((e?.logs ?? []).join(" ") + (e?.message ?? "")); }
+  catch (e) { listBlocked = /Paused|custom program error/.test((e?.logs ?? []).join(" ") + (e?.message ?? "")); }
   await sendAndConfirmTransaction(conn, new Transaction().add(setPaused(false)), [authBuyerKp], { commitment: "confirmed" });
   const unpaused = !(await paused());
   const okF4 = isPaused && listBlocked && unpaused;
@@ -140,7 +140,7 @@ async function main() {
   console.log("\n[F3] NEGATIVE — buy with a mismatched nonce (expect WrongAsset revert)…");
   let f3Blocked = false, f3Reason = "";
   try { await sendAndConfirmTransaction(conn, new Transaction().add(budget(), buyIx(assetId, seller, p, treeConfig, BigInt(p.nonce) + 1n)), [authBuyerKp], { commitment: "confirmed" }); }
-  catch (e) { const blob = (e?.logs ?? []).join(" ") + (e?.message ?? ""); f3Blocked = /WrongAsset|0x177a|custom program error/.test(blob); f3Reason = /WrongAsset/.test(blob) ? "WrongAsset" : "reverted"; }
+  catch (e) { const blob = (e?.logs ?? []).join(" ") + (e?.message ?? ""); f3Blocked = /WrongAsset|custom program error/.test(blob); f3Reason = /WrongAsset/.test(blob) ? "WrongAsset" : "reverted"; }
   const stillListed = !!(await conn.getAccountInfo(deriveListing(assetId)));
   console.log(`    reverted=${f3Blocked} (${f3Reason}) · listing intact=${stillListed} → ${f3Blocked && stillListed ? "✓ PASS" : "✗ FAIL"}`);
   pass = pass && f3Blocked && stillListed;

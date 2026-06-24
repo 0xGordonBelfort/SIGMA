@@ -325,14 +325,9 @@ export interface BuyCnftAccounts {
 
 /**
  * buy_diamond(asset_id, max_price_lamports, args) — atomic SOL split + cNFT
- * transfer + close.
- *
- * NOTE: the program's live transfer CPI is gated behind its `cnft-cpi-verified`
- * feature (off until verified on devnet), and the cNFT `args`/`proof` come from
- * DAS `getAssetWithProof` (the deferred Helius-devnet indexing dep). So this
- * builder is COMPLETE and account-correct, but an on-chain buy only succeeds
- * once that feature is enabled and DAS returns the proof. `max_price_lamports`
- * is the buyer's slippage ceiling.
+ * transfer (Bubblegum transferV2) + close. Proven end-to-end on devnet. The cNFT
+ * `args`/`proof` come from DAS `getAssetWithProof`; `max_price_lamports` is the
+ * buyer's slippage ceiling.
  */
 export function buildBuyDiamondIx(args: {
   buyer: PublicKey;

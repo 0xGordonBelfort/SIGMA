@@ -3,10 +3,11 @@
 Goal: stand up a **small devnet** Diamond collection (a handful per tier) so the DAS read
 layer (`dasClient.ts`) can be wired to real on-chain data. **Devnet only** — no real funds.
 
-> This is a **manual, credentialed step**. It is NOT run from the app and is NOT yet
-> executed: it needs deps + a funded devnet keypair + a Helius devnet DAS RPC (see
-> "What I need from you"). The steps below are the exact recipe to run once those exist.
-> Pin the Metaplex versions and **verify each step's output on devnet before trusting it.**
+> **✅ EXECUTED on devnet (2026-06-23).** This manual, credentialed step has been run: 9 cNFTs
+> (3 gold / 3 blue / 3 green, Bubblegum v2) minted to the treasury — tree `CKzsdL8…`, collection
+> `AAceUBrayQMx4TiVUBQNyrHfgXvMcJusJ3UYt5PZNqWd`, owner `5CQD…`; Helius DAS indexes them and the
+> downstream list→buy settlement is verified on devnet. The recipe below is the historical
+> recipe (re-run it for a fresh mint / the production tree). It is NOT run from the app.
 
 ## 0. What I need from you to actually run this
 

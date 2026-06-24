@@ -190,7 +190,7 @@ before any fix lands.**
 | **F5** | **Medium** | hardening | On-chain fee is configurable to 20% and **not pinned** to the 10% constant; UI always shows 10% (couples with F1) | ✅ Fixed — init pins `platform_fee_bps == DIAMOND_PLATFORM_FEE_BPS` (structural) |
 | **F6** | **Medium** | hardening | Admin lifecycle: no authority rotation; program upgrade authority is an unconstrained root of trust | open |
 | **F7** | **Low** | hardening | The treasury key (not just authority) can repoint `config.treasury` | open |
-| **F8** | **Low** | hygiene | Dead errors (`CnftTransferNotWired`, `InvalidProof`) + stale `cnft-cpi-verified` gating comments; `init-if-needed` feature enabled but unused | open |
+| **F8** | **Low** | hygiene | Dead errors (`CnftTransferNotWired`, `InvalidProof`) + stale `cnft-cpi-verified` gating comments; `init-if-needed` feature enabled but unused | ✅ Fixed — dead errors (+`FeeTooHigh`) + feature removed, comments refreshed (source-only) |
 | **F9** | **Low** | telemetry | `listing_count` incremented on list but never decremented | open |
 | **F10** | **Info** | hardening | `core_collection` not address-pinned; no proof-length/compute bound; fee floors to 0 sub-10-lamport prices; listings have no expiry | open |
 
@@ -304,6 +304,16 @@ add gated authority rotation; decide upgrade-authority custody before mainnet (s
 unused), stale `cnft-cpi-verified` / "not wired" comments in `useDiamondSettlement.ts` (the buy path
 is proven on devnet), and `init-if-needed` enabled in `Cargo.toml` but unused (a footgun — remove
 it). **Fix:** delete the dead errors + feature; refresh the comments.
+> **✅ FIXED.** Removed `CnftTransferNotWired` + `InvalidProof` from `errors.rs` — and `FeeTooHigh`
+> too, which the F5 fee-pin had just made dead (its only use became `FeeNotCanonical`). Dropped the
+> `init-if-needed` feature from `Cargo.toml` (no `init_if_needed` constraint exists). Rewrote the
+> stale "forward-looking / `cnft-cpi-verified` / not-wired / deferred-indexing" comments in
+> `settlement.ts`, `useDiamondSettlement.ts`, `buyArgs.ts` to reflect that the buy path is proven on
+> devnet (the `cnft-cpi-verified` feature was a phantom — it never existed). Removing the variants
+> renumbers the Anchor error codes after them (cosmetic — nothing hard-codes error numbers; the verify
+> scripts match by name). Source-only cleanup, no behavior change → **no redeploy needed** (the
+> deployed program is functionally identical; the cleanup rides the next real deploy, e.g. F6/F7).
+> Program rebuilds clean; client tsc-clean.
 
 **F9 — `listing_count` never decremented.** `lib.rs:117–120`; not touched by buy/cancel. It's a
 lifetime counter, but the name reads like "active listings." **Fix:** rename to `lifetime_listings`

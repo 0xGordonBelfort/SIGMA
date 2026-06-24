@@ -11,7 +11,9 @@ compressed-NFT to the buyer **atomically** in one instruction. Design rationale:
 > full mint → delegate → list → **buy** flow against a local validator with the
 > real Bubblegum/MPL-Core programs cloned from devnet, and asserts the atomic SOL
 > 90/10 split + the cNFT `transferV2`/`ReplaceLeaf` + listing close all succeed.
-> The on-chain devnet program is pending the upgrade (buffer-rent SOL). It moves
+> The program has since been upgraded in-place on devnet (same id) through the
+> settlement-audit fixes (F1–F5; see [`../THREAT_MODEL.md`](../THREAT_MODEL.md)),
+> with list→buy + the negative tests re-verified on devnet each time. It moves
 > real funds on mainnet → **devnet-first, external audit before mainnet.**
 
 ## Deployed (devnet)
@@ -133,16 +135,11 @@ account order, and arg encoding — no hand-rolled bytes. The program ids
 defaults. It compiles for BPF (size-optimized to ~249 KB so an in-place upgrade
 fits the existing programdata account).
 
-Remaining to fully close it out on devnet:
-
-1. **Upgrade** the deployed program with the new `.so` (needs ~1.74 SOL of buffer
-   rent transiently in the upgrade-authority wallet — refunded after).
-2. **End-to-end test** (`scripts/test-buy.mjs`): seller `delegateV2`'s the leaf to
-   the Listing PDA → `list_diamond` → `buy_diamond` with the live proof → assert
-   the SOL 90/10 split AND the cNFT owner is now the buyer.
-3. **Proof source**: DAS `getAssetWithProof` (needs a DAS-enabled devnet RPC). If
-   Helius devnet still isn't indexing the cNFTs, fall back to a fresh small-tree
-   mint where the proof is the deterministic empty-node path (no DAS).
+Closed out on devnet (all done): the program is deployed + upgraded in place, DAS
+(`getAssetWithProof`) indexes the devnet collection, and the full
+`delegateV2 → list_diamond → buy_diamond` flow is verified on devnet via DAS — see
+the "Verified buy on devnet" tx above, plus `scripts/verify-audit-fixes.mjs` /
+`scripts/verify-f3-f4.mjs` (the audit-fix list/buy + negative tests).
 
 ## Hardening before mainnet (from the scaffold review)
 

@@ -4,10 +4,8 @@
 // asset id" to "everything buildBuyDiamondIx needs".
 //
 // ⚠️ Depends on a DAS endpoint that indexes the diamonds collection
-// (NEXT_PUBLIC_DIAMONDS_DAS_RPC_URL). On devnet, Helius isn't reliably indexing
-// our cNFTs yet (the deferred indexing gap), so this path is WIRED but not
-// runtime-verified there; it's the correct shape for mainnet, where DAS indexes
-// normally. The seller is the leaf owner (who listed + delegated the leaf).
+// (NEXT_PUBLIC_DIAMONDS_DAS_RPC_URL). Proven end-to-end on devnet (Helius). The
+// seller is the leaf owner (who listed + delegated the leaf).
 //
 // mpl-bubblegum + umi are lazy-imported so they stay out of the default bundle —
 // only the real on-chain buy path pulls them in.
