@@ -112,6 +112,17 @@ html, body {
   animation: sigma-fade-in 140ms ease-out forwards;
 }
 
+/* Opacity-only fade — for full-screen modal backdrops (`absolute inset-0`).
+   sigma-fade-in's translate(-50%) is for `left-1/2`-centred popovers and would
+   shift an inset-0 backdrop half its width off to the left. */
+@keyframes sigma-overlay-in {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+.animate-sigma-overlay-in {
+  animation: sigma-overlay-in 140ms ease-out forwards;
+}
+
 /* Scale + fade in WITHOUT any translate, so it can sit inside a
    flex-centered container (the centered callout popup) without the
    keyframe's transform fighting the centering. */
@@ -201,6 +212,30 @@ html, body {
   }
 }
 .animate-max-breathe { animation: max-breathe 4s ease-in-out infinite; }
+
+/* Subtle "breathing" pulse for the framed diamond on the Diamond Exchange
+   (marketplace cards + hero). Gentle scale (1 → 1.05) plus a green glow that
+   swells on the half-beat — enough motion to feel alive without distracting
+   from a grid of cards. 3.8s cycle reads as ambient. Pair with the diamond
+   glyph at glow={false} so this filter is the sole glow source. */
+@keyframes sigma-diamond-breathe {
+  0%, 100% {
+    transform: scale(1);
+    filter: drop-shadow(0 0 5px rgba(74, 222, 128, 0.4))
+            drop-shadow(0 0 16px rgba(74, 222, 128, 0.16));
+  }
+  50% {
+    transform: scale(1.05);
+    filter: drop-shadow(0 0 11px rgba(74, 222, 128, 0.8))
+            drop-shadow(0 0 26px rgba(74, 222, 128, 0.34));
+  }
+}
+.animate-diamond-breathe {
+  animation: sigma-diamond-breathe 3.8s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .animate-diamond-breathe { animation: none; }
+}
 
 /* Online status dot pulse — green dot that glows and shrinks on a
    1.6s loop. Used in the Max AI modal header to communicate the
@@ -557,6 +592,10 @@ html, body {
   animation: sigma-bond-shimmer 2800ms ease-in-out infinite;
   will-change: transform, opacity;
 }
+@media (prefers-reduced-motion: reduce) {
+  /* purely decorative "live" sweep (bonding-curve bar + Vault hold-potential meter) */
+  .sigma-bond-shimmer { animation: none; opacity: 0; }
+}
 @keyframes sigma-bond-reward {
   0%   { transform: translateY(6px) scale(0.6); opacity: 0; }
   14%  { transform: translateY(0) scale(1.12);  opacity: 1; }
@@ -789,4 +828,113 @@ html, body {
 }
 @media (prefers-reduced-motion: reduce) {
   .sigma-live-pulse { animation: none; }
+}
+
+@keyframes sigma-diamond-float {
+  0%, 100% { transform: translateY(0) rotate(-3deg); filter: drop-shadow(0 0 5px rgba(74, 222, 128, 0.4)) drop-shadow(0 0 16px rgba(74, 222, 128, 0.16)); }
+  50% { transform: translateY(-4px) rotate(3deg); filter: drop-shadow(0 0 11px rgba(74, 222, 128, 0.75)) drop-shadow(0 0 26px rgba(74, 222, 128, 0.34)); }
+}
+.animate-diamond-float { animation: sigma-diamond-float 4.5s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .animate-diamond-float { animation: none; } }
+
+/* Diamond Marketplace — purchase reward burst (DiamondExplosion). Gems fly out
+   from center via per-particle --tx/--ty/--rot/--sc; sparkles twinkle in place. */
+@keyframes sigma-diamond-burst {
+  0%   { opacity: 0; transform: translate(0px, 0px) rotate(0deg) scale(0.2); }
+  12%  { opacity: 1; transform: translate(calc(var(--tx) * 0.12), calc(var(--ty) * 0.12)) rotate(calc(var(--rot) * 0.12)) scale(var(--sc)); }
+  100% { opacity: 0; transform: translate(var(--tx), var(--ty)) rotate(var(--rot)) scale(calc(var(--sc) * 0.8)); }
+}
+.animate-sigma-diamond-burst { animation: sigma-diamond-burst 1.15s cubic-bezier(0.16, 0.7, 0.28, 1) forwards; }
+
+@keyframes sigma-spark {
+  0%   { opacity: 0; transform: scale(0); }
+  40%  { opacity: 1; transform: scale(1); }
+  100% { opacity: 0; transform: scale(0.25); }
+}
+.animate-sigma-spark { animation: sigma-spark 0.85s ease-out forwards; }
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-sigma-diamond-burst, .animate-sigma-spark { animation: none; opacity: 0; }
+}
+
+/* The Vault scanner — beam sweep, reveal flash + pop, and the HUD progress bar. */
+@keyframes sigma-vault-beam {
+  0%   { transform: translateY(0); opacity: 0.85; }
+  50%  { transform: translateY(var(--vault-beam-travel, 290px)); opacity: 1; }
+  100% { transform: translateY(0); opacity: 0.85; }
+}
+.animate-vault-beam { animation: sigma-vault-beam 2.3s ease-in-out infinite; }
+
+@keyframes sigma-vault-flash {
+  0%   { opacity: 0; }
+  18%  { opacity: 0.9; }
+  100% { opacity: 0; }
+}
+.animate-vault-flash { animation: sigma-vault-flash 0.7s ease-out forwards; }
+
+@keyframes sigma-vault-reveal {
+  0%   { transform: scale(0.4); opacity: 0; }
+  60%  { transform: scale(1.12); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+.animate-vault-reveal { animation: sigma-vault-reveal 0.6s cubic-bezier(0.2, 0.9, 0.3, 1.2) both; }
+
+@keyframes sigma-vault-progress {
+  from { transform: scaleX(0); }
+  to   { transform: scaleX(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-vault-beam, .animate-vault-reveal { animation: none; }
+  /* the flash's resting state is invisible — keep it that way (animation:none
+     alone would revert it to opacity 1, leaving a permanent tint). */
+  .animate-vault-flash { animation: none; opacity: 0; }
+}
+
+/* Vault scan terminal: typewriter caret blink, verdict fade-up, and the footer's
+   indeterminate "working" sweep. */
+@keyframes sigma-caret {
+  0%, 49%   { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+.animate-sigma-caret { animation: sigma-caret 1.05s steps(1, end) infinite; }
+
+@keyframes sigma-fade-up {
+  from { opacity: 0; transform: translateY(6px); }
+  to   { opacity: 1; transform: none; }
+}
+.animate-sigma-fade-up { animation: sigma-fade-up 0.45s ease-out both; }
+
+@keyframes sigma-scan-indeterminate {
+  0%   { transform: translateX(-120%); }
+  100% { transform: translateX(360%); }
+}
+
+/* Cross-fade out (terminal log, then the verdict). A CSS animation (not a
+   transition) so it actually plays in a background/hidden tab. Duration kept in
+   sync with FADE_MS in lib/diamonds/vault.ts. */
+@keyframes sigma-fade-out {
+  from { opacity: 1; }
+  to   { opacity: 0; }
+}
+.animate-sigma-fade-out { animation: sigma-fade-out 1.05s ease forwards; }
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-sigma-caret { animation: none; }
+  .animate-sigma-fade-up { animation: none; }
+  /* skip the fade — just hide it (the phase still advances on its timer) */
+  .animate-sigma-fade-out { animation: none; opacity: 0; }
+}
+
+/* Diamond Point Holders leaderboard — seamless marquee (doubled track → -50%). */
+@keyframes sigma-diamond-marquee {
+  from { transform: translateX(0); }
+  to   { transform: translateX(-50%); }
+}
+/* The marquee is applied inline (so an `animation: none` rule can't override it).
+   Neutralise the keyframe itself under reduced motion → the strip sits still. */
+@media (prefers-reduced-motion: reduce) {
+  @keyframes sigma-diamond-marquee {
+    from, to { transform: none; }
+  }
 }

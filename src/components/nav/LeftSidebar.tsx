@@ -36,7 +36,6 @@ import {
   Building2,
   BarChart3,
   Bell,
-  Store,
   Rocket,
   Film,
   MessageCircle,
@@ -47,9 +46,9 @@ import {
   TrendingUp,
   Megaphone,
   Wallet,
+  Gem,
 } from "lucide-react";
 import { SigmaMark } from "@/components/ui/SigmaMark";
-import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { useUnreadNotifications } from "@/components/notifications/UnreadBadge";
@@ -161,13 +160,11 @@ export function LeftSidebar({
     // just a placeholder to satisfy NavItem.icon's type contract.
     { href: "/launchpad", label: "Sigma Terminal", icon: Rocket },
     { href: "/portfolio", label: "Portfolio", icon: Wallet },
+    // Marketplace — secondary market for earned reward diamonds.
+    { href: "/diamonds", label: "Marketplace", icon: Gem },
     // Direct Messages — promoted to a top-level nav item (was
     // previously tucked inside the Settings dropdown).
     { href: "/messages", label: "Direct Messages", icon: MessageCircle },
-    { href: "/merch", label: "Marketplace", icon: Store },
-    // Communities inherits the same green-icon + bordered-tile
-    // treatment Marketplace uses (special-cased in the render loop),
-    // so the two read as a paired green-accent destination block.
     { href: "/communities", label: "Communities", icon: Users },
     // Content + community.
     { href: "/clips", label: "Clips", icon: Film },
@@ -268,22 +265,10 @@ export function LeftSidebar({
                   {/* Every nav icon sits inside the uniform green
                       NavIconTile so the rail reads as one consistent
                       green icon set. Plain lucide icons inherit the
-                      tile's green via currentColor; the two custom
-                      marks (Marketplace diamond, Sigma Terminal Σ) take
-                      their green explicitly. */}
+                      tile's green via currentColor; the one custom
+                      mark (Sigma Terminal Σ) takes its green explicitly. */}
                   <NavIconTile>
-                    {item.href === "/merch" ? (
-                      // Marketplace → DiamondGlyph in solid brand
-                      // green, glow EXPLICITLY OFF. DiamondGlyph
-                      // defaults `glow` to true; omitting the prop
-                      // wasn't enough on its own — needs an explicit
-                      // `glow={false}` to drop the drop-shadow filter.
-                      <DiamondGlyph
-                        size={20}
-                        glow={false}
-                        className="text-green-400"
-                      />
-                    ) : item.href === "/launchpad" ? (
+                    {item.href === "/launchpad" ? (
                       // Sigma Terminal → just the green Σ glyph, with
                       // NO frame of its own. Rendering the rect both
                       // `fill` AND `stroke` transparent removes the
@@ -464,10 +449,10 @@ const CREATE_OPTIONS = [
 function CreateMenu() {
   const router = useRouter();
   const [open, setOpen] = useState(false);
-  // Liquidity mode flips the Create button's green drop-shadow glow → blue.
-  // (The green bg/hover classes are re-skinned by the .liquidity-theme CSS;
-  // these arbitrary-value shadows can't be reached by class overrides, so we
-  // swap them here.)
+  // Liquidity mode flips the Create button's hover drop-shadow glow green → blue.
+  // (No constant glow at rest — the glow only appears on hover. The green bg/hover
+  // classes are re-skinned by the .liquidity-theme CSS; these arbitrary-value
+  // shadows can't be reached by class overrides, so we swap them here.)
   const { liquidityMode } = useTerminalMode();
   return (
     <div className="relative px-2 py-1">
@@ -479,8 +464,8 @@ function CreateMenu() {
         className={cn(
           "w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-green-500 hover:bg-green-400 text-black font-extrabold text-[15px] tracking-tight transition-all duration-150 ease-out will-change-transform active:translate-y-0 active:scale-[0.97] hover:-translate-y-0.5",
           liquidityMode
-            ? "shadow-[0_10px_28px_-12px_rgba(56,189,248,0.7)] hover:shadow-[0_18px_40px_-12px_rgba(56,189,248,0.9)]"
-            : "shadow-[0_10px_28px_-12px_rgba(74,222,128,0.7)] hover:shadow-[0_18px_40px_-12px_rgba(74,222,128,0.9)]"
+            ? "hover:shadow-[0_18px_40px_-12px_rgba(56,189,248,0.9)]"
+            : "hover:shadow-[0_18px_40px_-12px_rgba(74,222,128,0.9)]"
         )}
       >
         <Plus size={18} strokeWidth={2.75} />
