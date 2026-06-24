@@ -1,0 +1,216 @@
+import "server-only";
+
+// Award the on-chain half of a Vault win: transfer ONE awardable diamond of the won tier
+// from the dispenser to the winner via a Bubblegum v2 transferV2 (the dispenser is the
+// leaf owner, so it signs directly — no settlement program, no Listing PDA). This is the
+// server port of program/scripts/vault-transfer.mjs, proven on devnet.
+//
+// umi/mpl-bubblegum are lazy-imported so they only load on this server path.
+//
+// Delivery is confirmed by the transaction's own SIGNATURE (getSignatureStatuses), never by
+// re-reading current asset ownership — so a concurrent transfer of the same leaf (e.g. the
+// same user double-scanning, identical winner wallet) can't be mistaken for this award's
+// success. DEPLOYMENT NOTE: DIAMONDS_DAS_RPC_URL must be a FULL RPC endpoint (serves the
+// standard getSignatureStatuses), not a DAS-only gateway; with a DAS-only URL the submit
+// itself would fail before confirmation, so the award simply errors and the caller refunds.
+import { Connection, type Keypair } from "@solana/web3.js";
+import { DIAMONDS_COLLECTION, DIAMONDS_DAS_RPC_URL } from "../onchain/config";
+import type { DiamondTier } from "../tiers";
+
+export interface AwardResult {
+  /** The awarded cNFT asset id. */
+  assetId: string;
+  /** The transferV2 signature (base58). */
+  signature: string;
+}
+
+// Loose shape of a DAS asset / getAssetWithProof result (umi's types aren't exported here).
+type DasItem = { id: string; ownership?: { owner?: string }; content?: { metadata?: { attributes?: { trait_type?: string; value?: unknown }[] } } };
+
+function attr(a: DasItem, t: string): string {
+  const v = a.content?.metadata?.attributes?.find(
+    (x) => (x.trait_type ?? "").toLowerCase() === t.toLowerCase()
+  )?.value;
+  return v == null ? "" : String(v);
+}
+
+/**
+ * Transfer one dispenser-owned diamond of `tier` to `winner`. Skips any assetId in
+ * `excludeAssetIds` (already-awarded, per the DB) so two concurrent wins can't race onto
+ * the same leaf. Returns null when the dispenser holds no awardable diamond of that tier
+ * (out of stock) — the caller refunds. Throws on RPC/transfer failure (caller refunds).
+ */
+export async function awardDiamond(
+  dispenser: Keypair,
+  tier: DiamondTier,
+  winner: string,
+  excludeAssetIds: Set<string>
+): Promise<AwardResult | null> {
+  if (!DIAMONDS_DAS_RPC_URL || !DIAMONDS_COLLECTION) {
+    throw new Error("Diamonds DAS RPC / collection not configured");
+  }
+
+  const [
+    { createUmi },
+    { keypairIdentity, publicKey, some },
+    { dasApi },
+    { getAssetWithProof, transferV2 },
+  ] = await Promise.all([
+    import("@metaplex-foundation/umi-bundle-defaults"),
+    import("@metaplex-foundation/umi"),
+    import("@metaplex-foundation/digital-asset-standard-api"),
+    import("@metaplex-foundation/mpl-bubblegum"),
+  ]);
+
+  const umi = createUmi(DIAMONDS_DAS_RPC_URL).use(dasApi());
+  umi.use(keypairIdentity(umi.eddsa.createKeypairFromSecretKey(dispenser.secretKey)));
+  const owner = umi.identity.publicKey.toString();
+
+  // Pick an awardable diamond: dispenser-owned, of the won tier, not already awarded.
+  // (The leaf owner can transfer regardless of any stale delegate.) .use(dasApi()) adds
+  // the DAS methods to umi.rpc at runtime, but the base RpcInterface type doesn't reflect
+  // them — cast to the shape we use.
+  const dasRpc = umi.rpc as unknown as {
+    getAssetsByGroup(input: {
+      groupKey: string;
+      groupValue: ReturnType<typeof publicKey>;
+      page: number;
+      limit: number;
+    }): Promise<{ items: DasItem[] }>;
+  };
+  const list = await dasRpc.getAssetsByGroup({
+    groupKey: "collection",
+    groupValue: publicKey(DIAMONDS_COLLECTION),
+    page: 1,
+    limit: 1000,
+  });
+  const cand = list.items.find(
+    (a) => a.ownership?.owner === owner && attr(a, "Tier").toLowerCase() === tier && !excludeAssetIds.has(a.id)
+  );
+  if (!cand) return null;
+
+  const { default: bs58 } = await import("bs58");
+
+  // A web3.js connection used ONLY to confirm a transfer by its exact signature (umi's rpc
+  // doesn't expose getSignatureStatuses). Same endpoint umi signs+sends against.
+  const connection = new Connection(DIAMONDS_DAS_RPC_URL, "confirmed");
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  // Confirm a SPECIFIC signature WE sent. "confirmed" only when that exact transaction
+  // landed with no execution error. This is keyed on our own signature — NOT on current
+  // asset ownership — so a concurrent transfer of the same leaf (e.g. the same user
+  // double-scanning, whose winner wallet is identical) can never be mistaken for ours.
+  async function confirmSig(
+    sig: string,
+    tries: number,
+    gapMs: number,
+    history: boolean
+  ): Promise<"confirmed" | "failed" | "unknown"> {
+    for (let i = 0; i < tries; i++) {
+      try {
+        const { value } = await connection.getSignatureStatuses([sig], {
+          searchTransactionHistory: history,
+        });
+        const st = value[0];
+        if (st && (st.confirmationStatus === "confirmed" || st.confirmationStatus === "finalized")) {
+          return st.err == null ? "confirmed" : "failed";
+        }
+      } catch {
+        // transient RPC error — keep polling
+      }
+      if (i < tries - 1 && gapMs) await sleep(gapMs);
+    }
+    return "unknown";
+  }
+
+  const sentSigs: string[] = [];
+  let lastErr: unknown;
+  // Up to 4 attempts. A FRESH getAssetWithProof each attempt is key: a transfer on this tree
+  // (a prior award) changes the root, and DAS can hand back a stale proof → ConcurrentMerkleTree
+  // error 0x1771. With preflight on (the default), that stale proof is rejected at SUBMIT so
+  // NOTHING lands — re-fetching the proof on the next attempt heals it.
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    const p = (await getAssetWithProof(
+      umi as unknown as Parameters<typeof getAssetWithProof>[0],
+      publicKey(cand.id),
+      { truncateCanopy: true }
+    )) as Record<string, unknown>;
+
+    // Build + SIGN first, and record the signature BEFORE submitting. The tx id is the
+    // dispenser (fee-payer) signature, fixed at signing time — so even if sendTransaction
+    // throws AFTER the node already forwarded the tx (a lost response / socket reset), we
+    // still hold the signature and can confirm it. Without this, a delivered cNFT followed
+    // by a thrown submit would be refunded anyway (a double loss).
+    let signedTx: Awaited<ReturnType<ReturnType<typeof transferV2>["buildAndSign"]>>;
+    try {
+      signedTx = await transferV2(umi, {
+        leafOwner: p.leafOwner as never,
+        leafDelegate: p.leafDelegate as never,
+        newLeafOwner: publicKey(winner),
+        merkleTree: p.merkleTree as never,
+        coreCollection: publicKey(DIAMONDS_COLLECTION),
+        root: p.root as never,
+        dataHash: p.dataHash as never,
+        creatorHash: p.creatorHash as never,
+        assetDataHash: some((p.asset_data_hash ?? p.assetDataHash) as never),
+        flags: some(Number(p.flags ?? 0)),
+        nonce: p.nonce as never,
+        index: Number(p.index),
+        proof: p.proof as never,
+      }).buildAndSign(umi);
+    } catch (e) {
+      // build/sign failed (e.g. blockhash fetch) — nothing was submitted. Retry fresh proof.
+      lastErr = e;
+      if (attempt < 4) await sleep(5000);
+      continue;
+    }
+
+    // signatures[0] is the fee-payer (dispenser) signature = the txid. Reject a missing OR
+    // all-zero (unsigned placeholder) slot — bs58 of 64 zero bytes is a truthy-but-bogus id
+    // that would never confirm. (Defensive: unreachable on this single-signer path, but it
+    // keeps the signature we key delivery on honest if this ever grows more signers.)
+    const sigBytes = signedTx.signatures[0];
+    if (!sigBytes || sigBytes.every((b) => b === 0)) {
+      lastErr = new Error("signed transaction has no valid signature");
+      if (attempt < 4) await sleep(5000);
+      continue;
+    }
+    const sig = bs58.encode(sigBytes);
+    sentSigs.push(sig); // recorded BEFORE submit — recoverable even if the submit throws
+
+    let submitted = true;
+    try {
+      // Submit with preflight ON: a stale proof / already-moved leaf is rejected here so
+      // nothing lands (the common 0x1771 retry path — fast, no confirm wait below).
+      await umi.rpc.sendTransaction(signedTx);
+    } catch (e) {
+      // Usually a clean preflight reject (nothing landed); occasionally a post-submit network
+      // error (the tx may still land). Either way `sig` is recorded, so the final history
+      // search recovers a tx that actually landed. Skip the in-loop confirm and retry fast.
+      lastErr = e;
+      submitted = false;
+    }
+
+    if (submitted) {
+      // Confirm OUR exact signature (covers a slow / client-timed-out confirmation), keyed on
+      // the signature — never on current ownership — so a sibling transfer can't be ours.
+      if ((await confirmSig(sig, 8, 2500, false)) === "confirmed") {
+        return { assetId: cand.id, signature: sig };
+      }
+      lastErr = new Error("transfer submitted but not confirmed");
+    }
+    if (attempt < 4) await sleep(5000);
+  }
+
+  // Definitive last check before giving up: search history for ANY signature WE sent. This
+  // recovers a transfer that DID land but the RPC was too slow to confirm in the loop above,
+  // OR whose submit threw after the node forwarded it — without it, that leaf would be gone
+  // AND we'd refund (a double loss). Keyed on our own signatures, so a concurrent same-winner
+  // award is NEVER counted as ours.
+  for (const sig of sentSigs) {
+    if ((await confirmSig(sig, 4, 2500, true)) === "confirmed") {
+      return { assetId: cand.id, signature: sig };
+    }
+  }
+  throw lastErr ?? new Error("award transfer failed"); // genuine failure → caller refunds.
+}
