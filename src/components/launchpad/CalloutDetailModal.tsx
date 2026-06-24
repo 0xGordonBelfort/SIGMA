@@ -1,0 +1,571 @@
+"use client";
+
+// CalloutPopover — a lightweight FLOATING card shown when a user taps a PFP
+// "callout" bubble on the chart. Unlike a modal it has NO backdrop / blur: it
+// just appears next to the bubble (anchored to the click). Surfaces who made
+// the call, when, the market cap at call, the caller's open position + P&L,
+// their diamond count, and full social actions (heart / repost / quote). The
+// caller's avatar links to their Sigma profile.
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { useRouter } from "next/navigation";
+import { Heart, Megaphone, Quote, Repeat2, X } from "lucide-react";
+import { cn } from "@/lib/utils";
+import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
+import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
+import type { ChartCallout } from "@/lib/launchpad/chartCallouts";
+
+// Hearting a callout earns a diamond at most once per hour (matches the
+// token Q-card rule — prevents farming by re-opening the popup).
+const HEART_COOLDOWN_MS = 60 * 60 * 1000;
+
+/** A callout merged with the chart-resolved market cap + timestamp + the
+ *  bubble's viewport anchor (where to float the card). */
+export type SelectedCallout = ChartCallout & {
+  calledAtMc: number;
+  atSec: number;
+  anchorX: number;
+  anchorY: number;
+};
+
+const CARD_W = 300;
+
+function fmtUsdCompact(n: number): string {
+  const abs = Math.abs(n);
+  const sign = n < 0 ? "-" : "";
+  if (abs >= 1_000_000_000) return `${sign}$${(abs / 1_000_000_000).toFixed(2)}B`;
+  if (abs >= 1_000_000) return `${sign}$${(abs / 1_000_000).toFixed(2)}M`;
+  if (abs >= 1_000) return `${sign}$${(abs / 1_000).toFixed(2)}K`;
+  return `${sign}$${Math.round(abs).toLocaleString()}`;
+}
+
+function fmtUsd2(n: number): string {
+  const sign = n < 0 ? "-" : "";
+  return `${sign}$${Math.abs(n).toLocaleString(undefined, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function fmtCount(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 10_000) return `${(n / 1_000).toFixed(1)}K`;
+  return Math.round(n).toLocaleString();
+}
+
+function timeAgo(atSec: number): string {
+  const diff = Math.max(0, Math.floor(Date.now() / 1000 - atSec));
+  if (diff < 60) return "just now";
+  const m = Math.floor(diff / 60);
+  if (m < 60) return `${m}m ago`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h ago`;
+  return `${Math.floor(h / 24)}d ago`;
+}
+
+export function CalloutPopover({
+  callout,
+  token,
+  onClose,
+}: {
+  callout: SelectedCallout | null;
+  /** Token context for deriving since-call %, token amount, cost basis. */
+  token: { ticker: string; priceUsd: number; marketCapUsd: number };
+  onClose: () => void;
+}) {
+  const router = useRouter();
+  const rewards = useDiamondRewards();
+  const ref = useRef<HTMLDivElement>(null);
+  const heartBtnRef = useRef<HTMLButtonElement>(null);
+  const diamondChipRef = useRef<HTMLSpanElement>(null);
+  const callerAvatarRef = useRef<HTMLButtonElement>(null);
+  const repostWrapRef = useRef<HTMLDivElement>(null);
+
+  // Seeds so counts read consistently per callout.
+  const seedHearts = useMemo(
+    () => (callout ? 40 + (callout.diamonds % 460) : 0),
+    [callout]
+  );
+  const seedReposts = useMemo(
+    () => (callout ? 3 + (callout.diamonds % 60) : 0),
+    [callout]
+  );
+
+  // Heart / diamond reward state (mirrors the token Q-card).
+  const [hearted, setHearted] = useState(false);
+  const [heartBump, setHeartBump] = useState(0);
+  const [diamondBump, setDiamondBump] = useState(0);
+  const [rewardPulse, setRewardPulse] = useState(0);
+  // Repost state + the standard Repost/Quote menu.
+  const [reposted, setReposted] = useState(false);
+  const [repostBump, setRepostBump] = useState(0);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [quoteOpen, setQuoteOpen] = useState(false);
+  const [quoteText, setQuoteText] = useState("");
+
+  const heartKey = callout ? `sigma:callout-heart:${callout.id}` : "";
+
+  // Close on outside pointerdown + Escape.
+  useEffect(() => {
+    if (!callout) return;
+    const onPointer = (e: PointerEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) onClose();
+    };
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const t = window.setTimeout(() => {
+      document.addEventListener("pointerdown", onPointer);
+      window.addEventListener("keydown", onKey);
+    }, 0);
+    return () => {
+      window.clearTimeout(t);
+      document.removeEventListener("pointerdown", onPointer);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [callout, onClose]);
+
+  // Reset per-callout state + hydrate the persisted heart cooldown so a
+  // re-open doesn't re-mint a diamond within the hour.
+  useEffect(() => {
+    setHeartBump(0);
+    setDiamondBump(0);
+    setRewardPulse(0);
+    setReposted(false);
+    setRepostBump(0);
+    setMenuOpen(false);
+    setQuoteOpen(false);
+    setQuoteText("");
+    let within = false;
+    try {
+      const raw = heartKey ? window.localStorage.getItem(heartKey) : null;
+      const t = raw ? Number(raw) : NaN;
+      within = Number.isFinite(t) && Date.now() - t < HEART_COOLDOWN_MS;
+    } catch {
+      /* ignore */
+    }
+    setHearted(within);
+  }, [callout?.id, heartKey]);
+
+  // Close the repost menu on a click elsewhere (the popup's own outside-click
+  // handles clicks outside the whole card).
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointer = (e: PointerEvent) => {
+      if (
+        repostWrapRef.current &&
+        !repostWrapRef.current.contains(e.target as Node)
+      )
+        setMenuOpen(false);
+    };
+    const t = window.setTimeout(
+      () => document.addEventListener("pointerdown", onPointer),
+      0
+    );
+    return () => {
+      window.clearTimeout(t);
+      document.removeEventListener("pointerdown", onPointer);
+    };
+  }, [menuOpen]);
+
+  if (!callout) return null;
+
+  const up = callout.pnlUsd >= 0;
+  const sinceCallPct =
+    callout.calledAtMc > 0
+      ? ((token.marketCapUsd - callout.calledAtMc) / callout.calledAtMc) * 100
+      : 0;
+  const costBasisUsd = callout.positionUsd - callout.pnlUsd;
+  const tokenAmount =
+    token.priceUsd > 0 ? callout.positionUsd / token.priceUsd : 0;
+
+  const heartCount = seedHearts + heartBump;
+  const diamondCount = callout.diamonds + diamondBump;
+  const repostCount = seedReposts + repostBump;
+
+  // Heart → user + token creator each earn a diamond, with the explode + fly
+  // animation (same bus the Q-cards use). Once per hour per callout.
+  const onHeart = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    try {
+      const raw = window.localStorage.getItem(heartKey);
+      const t = raw ? Number(raw) : NaN;
+      if (Number.isFinite(t) && Date.now() - t < HEART_COOLDOWN_MS) return;
+      window.localStorage.setItem(heartKey, String(Date.now()));
+    } catch {
+      /* ignore */
+    }
+    setHearted(true);
+    setHeartBump((b) => b + 1);
+    setDiamondBump((b) => b + 1); // the token's diamond bubble ticks up
+    setRewardPulse((n) => n + 1);
+    const heartRect = heartBtnRef.current?.getBoundingClientRect() ?? null;
+    const diamondRect = diamondChipRef.current?.getBoundingClientRect() ?? null;
+    const creatorRect =
+      callerAvatarRef.current?.getBoundingClientRect() ?? null;
+    if (heartRect)
+      rewards?.rewardFromHeart({ heartRect, diamondRect, creatorRect, amount: 1 });
+  };
+
+  const doRepost = () => {
+    setMenuOpen(false);
+    if (!reposted) {
+      setReposted(true);
+      setRepostBump((b) => b + 1);
+    }
+  };
+  const doUndo = () => {
+    setMenuOpen(false);
+    setReposted(false);
+    setRepostBump((b) => b - 1);
+  };
+  const submitQuote = () => {
+    if (!reposted) {
+      setReposted(true);
+      setRepostBump((b) => b + 1);
+    }
+    setQuoteOpen(false);
+    setQuoteText("");
+  };
+
+  const goToProfile = () => {
+    onClose();
+    router.push(`/profile/${callout.handle}`);
+  };
+
+  return (
+    <>
+    {createPortal(
+    <div className="pointer-events-none fixed inset-0 z-[300] flex items-center justify-center p-4">
+    <div
+      ref={ref}
+      role="dialog"
+      aria-label={`Callout by ${callout.name}`}
+      onClick={(e) => e.stopPropagation()}
+      style={{ width: CARD_W }}
+      className="pointer-events-auto rounded-2xl border border-violet-400/25 bg-ink-900/95 p-3 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.92)] backdrop-blur-xl animate-sigma-pop-in"
+    >
+      {/* Header */}
+      <div className="mb-2 flex items-center justify-between">
+        <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wide text-violet-300">
+          <Megaphone size={13} /> Callout
+        </span>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close"
+          className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-white/[0.06] text-ink-300 transition hover:bg-white/10 hover:text-white"
+        >
+          <X size={14} />
+        </button>
+      </div>
+
+      {/* Identity */}
+      <div className="flex items-center gap-2.5">
+        <button
+          ref={callerAvatarRef}
+          type="button"
+          onClick={goToProfile}
+          aria-label={`Open @${callout.handle}'s profile`}
+          className="shrink-0 rounded-xl ring-1 ring-inset ring-white/15 transition hover:ring-[#4ade80]/60 active:scale-95"
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={callout.avatarUrl}
+            alt={callout.name}
+            className="h-11 w-11 rounded-xl object-cover"
+          />
+        </button>
+        <div className="min-w-0">
+          <button
+            type="button"
+            onClick={goToProfile}
+            className="block truncate text-left text-[14px] font-extrabold text-white hover:underline"
+          >
+            {callout.name}
+          </button>
+          <div className="truncate text-[11px] text-ink-400">
+            @{callout.handle} · Called {timeAgo(callout.atSec)}
+          </div>
+        </div>
+      </div>
+
+      {/* Since-call / at-call */}
+      <div className="mt-3 grid grid-cols-2 gap-2">
+        <StatBox label="Since call">
+          <span
+            className={cn(
+              "font-extrabold",
+              sinceCallPct >= 0 ? "text-green-400" : "text-rose-400"
+            )}
+          >
+            {sinceCallPct >= 0 ? "+" : ""}
+            {sinceCallPct.toFixed(sinceCallPct === 0 ? 0 : 1)}%
+          </span>
+        </StatBox>
+        <StatBox label="At call">
+          <span className="text-white">{fmtUsdCompact(callout.calledAtMc)}</span>
+        </StatBox>
+      </div>
+
+      {/* Caller position + P&L */}
+      <div className="mt-2 rounded-xl border border-white/[0.06] bg-white/[0.02] p-2.5">
+        <div className="flex items-center justify-between">
+          <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wide text-ink-500">
+            Caller position
+            <span
+              className={cn(
+                "h-1.5 w-1.5 rounded-full",
+                callout.hasPosition ? "bg-green-400" : "bg-ink-600"
+              )}
+            />
+          </span>
+          {callout.hasPosition && (
+            <span
+              className={cn(
+                "inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] font-bold tabular-nums",
+                up
+                  ? "bg-green-500/15 text-green-400"
+                  : "bg-rose-500/15 text-rose-400"
+              )}
+            >
+              {up ? "▲" : "▼"} {Math.abs(callout.pnlPct).toFixed(2)}%
+            </span>
+          )}
+        </div>
+        {callout.hasPosition ? (
+          <>
+            <div
+              className={cn(
+                "mt-1.5 text-[20px] font-extrabold tabular-nums",
+                up ? "text-green-400" : "text-rose-400"
+              )}
+            >
+              {up ? "+" : ""}
+              {fmtUsd2(callout.pnlUsd)}
+            </div>
+            <div className="mt-0.5 text-[11px] tabular-nums text-ink-400">
+              {tokenAmount.toLocaleString(undefined, { maximumFractionDigits: 4 })}{" "}
+              <span className="font-bold text-ink-300">{token.ticker}</span>
+            </div>
+            <div className="text-[11px] tabular-nums text-ink-500">
+              Cost basis {fmtUsd2(costBasisUsd)}
+            </div>
+          </>
+        ) : (
+          <div className="mt-1 text-[12px] font-semibold text-ink-500">
+            No open position — call only.
+          </div>
+        )}
+      </div>
+
+      {/* Social actions + diamonds */}
+      <div className="mt-2.5 flex items-center justify-between">
+        <div className="flex items-center gap-1.5">
+          {/* Heart — earns a diamond for the user + the token creator. */}
+          <button
+            type="button"
+            ref={heartBtnRef}
+            onClick={onHeart}
+            aria-pressed={hearted}
+            aria-label="Heart this callout to earn a diamond"
+            title={`${heartCount.toLocaleString()} hearts · tap to earn a diamond`}
+            className={cn(
+              "inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-extrabold tabular-nums ring-1 ring-inset transition-all duration-150 active:scale-90",
+              hearted
+                ? "bg-rose-500/25 text-rose-200 ring-rose-400/40 shadow-[0_0_12px_-2px_rgba(244,63,94,0.75)]"
+                : "bg-rose-500/15 text-rose-300 ring-rose-400/20 hover:bg-rose-500/25 hover:text-rose-200 hover:ring-rose-400/40"
+            )}
+          >
+            <Heart
+              size={12}
+              fill="currentColor"
+              strokeWidth={0}
+              className={cn("transition-transform", hearted && "scale-110")}
+            />
+            <span key={heartCount} className="sigma-count-pop">
+              {fmtCount(heartCount)}
+            </span>
+          </button>
+
+          {/* Repost — standard Repost / Quote Post menu. */}
+          <div ref={repostWrapRef} className="relative">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setMenuOpen((o) => !o);
+              }}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              aria-pressed={reposted}
+              aria-label={
+                reposted ? "Reposted — open repost options" : "Repost this callout"
+              }
+              title={`${repostCount.toLocaleString()} reposts`}
+              className={cn(
+                "inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-extrabold tabular-nums ring-1 ring-inset transition-all duration-150 active:scale-90",
+                reposted
+                  ? "bg-[#22c55e]/25 text-[#86efac] ring-[#4ade80]/45 shadow-[0_0_12px_-2px_rgba(74,222,128,0.7)]"
+                  : "bg-[#22c55e]/15 text-[#86efac] ring-[#4ade80]/25 hover:bg-[#22c55e]/25 hover:text-white hover:ring-[#4ade80]/45"
+              )}
+            >
+              <Repeat2 size={12} strokeWidth={2.5} />
+              <span key={repostCount} className="sigma-count-pop">
+                {fmtCount(repostCount)}
+              </span>
+            </button>
+            {menuOpen && (
+              <div
+                role="menu"
+                aria-label="Repost options"
+                className="absolute left-0 bottom-full z-[40] mb-1 w-40 rounded-xl border border-ink-700 bg-ink-800 p-1 shadow-[0_20px_50px_-16px_rgba(0,0,0,0.85)] animate-sigma-fade-in"
+              >
+                {reposted ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      doUndo();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] font-semibold text-[#86efac] transition-colors hover:bg-white/[0.06]"
+                  >
+                    <Repeat2 size={14} /> Undo repost
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        doRepost();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] font-semibold text-ink-200 transition-colors hover:bg-white/[0.06] hover:text-white"
+                    >
+                      <Repeat2 size={14} /> Repost
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setMenuOpen(false);
+                        setQuoteOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] font-semibold text-ink-200 transition-colors hover:bg-white/[0.06] hover:text-white"
+                    >
+                      <Quote size={14} /> Quote Post
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Diamond bubble — exact same style as everywhere else in the app. */}
+        <span
+          ref={diamondChipRef}
+          className="relative inline-flex items-center gap-1 rounded-md bg-green-500/15 px-1.5 py-1 text-[11px] font-extrabold tabular-nums text-green-300 ring-1 ring-inset ring-green-400/20"
+          title={`${diamondCount.toLocaleString()} diamond reward points`}
+        >
+          <DiamondGlyph size={11} glow />
+          <span key={diamondCount} className="sigma-count-pop">
+            {fmtCount(diamondCount)}
+          </span>
+          {rewardPulse > 0 && (
+            <span
+              key={`pulse-${rewardPulse}`}
+              aria-hidden
+              className="sigma-bond-reward pointer-events-none absolute -top-3 left-1/2 -translate-x-1/2 text-[11px] font-extrabold text-green-300"
+              style={{ textShadow: "0 0 6px rgba(74, 222, 128, 0.6)" }}
+            >
+              +1
+            </span>
+          )}
+        </span>
+      </div>
+    </div>
+    </div>,
+      document.body
+    )}
+
+      {/* Quote Post composer — the standard centered compose modal. */}
+      {quoteOpen &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[320] flex items-center justify-center p-4"
+            onClick={(e) => {
+              e.stopPropagation();
+              setQuoteOpen(false);
+            }}
+          >
+            <div className="absolute inset-0 bg-black/55 backdrop-blur-sm" />
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="relative w-full max-w-[440px] rounded-2xl border border-white/10 bg-ink-900/95 p-4 shadow-[0_30px_80px_-20px_rgba(0,0,0,0.9)] backdrop-blur-xl"
+            >
+              <div className="mb-3 flex items-center justify-between">
+                <div className="inline-flex items-center gap-2 text-[14px] font-extrabold text-white">
+                  <Quote size={15} className="text-[#86efac]" /> Quote Post
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setQuoteOpen(false)}
+                  aria-label="Close"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-white/[0.06] text-ink-300 transition hover:bg-white/10 hover:text-white"
+                >
+                  <X size={15} />
+                </button>
+              </div>
+              <textarea
+                autoFocus
+                value={quoteText}
+                onChange={(e) => setQuoteText(e.target.value)}
+                placeholder="Add a comment…"
+                rows={3}
+                className="w-full resize-none rounded-xl border border-ink-700 bg-ink-800 px-3 py-2.5 text-[14px] text-white placeholder:text-ink-500 focus:border-[#4ade80]/55 focus:outline-none"
+              />
+              <div className="mt-3 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setQuoteOpen(false)}
+                  className="rounded-xl px-3 py-2 text-[13px] font-bold text-ink-300 transition hover:bg-white/[0.06] hover:text-white"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={submitQuote}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#22c55e] px-4 py-2 text-[13px] font-extrabold text-white transition hover:bg-[#4ade80] active:scale-95"
+                >
+                  <Quote size={14} /> Quote Post
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+    </>
+  );
+}
+
+function StatBox({
+  label,
+  children,
+}: {
+  label: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] px-2.5 py-1.5">
+      <div className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
+        {label}
+      </div>
+      <div className="mt-0.5 text-[14px] font-extrabold tabular-nums">
+        {children}
+      </div>
+    </div>
+  );
+}
