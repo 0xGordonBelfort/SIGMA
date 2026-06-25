@@ -1,0 +1,91 @@
+// POST /api/clips — create a clip. The video itself is supplied as a URL; recording a clip
+// from a live stream's HLS is the gated piece (needs the egress pipeline), so this records the
+// Clip row from a provided videoUrl. authorId = the caller. Shows up in the /streams "Trending
+// clips" row + the /clips feed.
+//
+// GET /api/clips — list recent clips (most-viewed first), for lightweight clients.
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { requireUser } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+
+export const runtime = "nodejs";
+
+// Only http(s) — reject javascript:/data:/file: etc. so a stored URL can't break out of a
+// CSS url(...) or be an unsafe media src (the URL is rendered, never server-fetched).
+const httpUrl = z
+  .string()
+  .url()
+  .refine((u) => /^https?:\/\//i.test(u), { message: "Only http(s) URLs are allowed" });
+
+const PostSchema = z.object({
+  title: z.string().min(1).max(200),
+  videoUrl: httpUrl,
+  thumbnailUrl: httpUrl.nullish(),
+  durationSec: z.number().int().positive().max(86_400).nullish(),
+  description: z.string().max(2000).nullish(),
+  // Source stream when clipped from one; optional.
+  streamId: z.string().min(1).nullish(),
+});
+
+// Per-author creation cap (mirrors the callouts cooldown / hearts batch-clamp abuse-control
+// patterns) — bounds spam. Creation is authed + attributable, so a modest hourly cap suffices.
+const CREATE_LIMIT_PER_HOUR = 20;
+
+export async function GET() {
+  const clips = await prisma.clip.findMany({
+    include: { author: { select: { username: true, displayName: true, avatarUrl: true } } },
+    orderBy: [{ views: "desc" }, { createdAt: "desc" }],
+    take: 30,
+  });
+  return NextResponse.json({ clips });
+}
+
+export async function POST(req: Request) {
+  let me;
+  try {
+    me = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+
+  let body: z.infer<typeof PostSchema>;
+  try {
+    body = PostSchema.parse(await req.json());
+  } catch (e) {
+    return NextResponse.json(
+      { error: e instanceof z.ZodError ? e.issues[0]?.message ?? "Invalid request" : "Invalid request" },
+      { status: 400 }
+    );
+  }
+
+  // Anti-spam: cap clips created per author per hour.
+  const recentCount = await prisma.clip.count({
+    where: { authorId: me.id, createdAt: { gt: new Date(Date.now() - 60 * 60 * 1000) } },
+  });
+  if (recentCount >= CREATE_LIMIT_PER_HOUR) {
+    return NextResponse.json({ error: "RATE_LIMITED", retryAfterMinutes: 60 }, { status: 429 });
+  }
+
+  // If linked to a stream, require it to exist (the FK is SetNull, so this is a friendly 404
+  // rather than a silent orphan).
+  if (body.streamId) {
+    const stream = await prisma.stream.findUnique({ where: { id: body.streamId }, select: { id: true } });
+    if (!stream) return NextResponse.json({ error: "STREAM_NOT_FOUND" }, { status: 404 });
+  }
+
+  const clip = await prisma.clip.create({
+    data: {
+      title: body.title,
+      videoUrl: body.videoUrl,
+      thumbnailUrl: body.thumbnailUrl ?? null,
+      durationSec: body.durationSec ?? null,
+      description: body.description ?? null,
+      streamId: body.streamId ?? null,
+      authorId: me.id,
+    },
+    select: { id: true, title: true, videoUrl: true, thumbnailUrl: true, views: true, createdAt: true },
+  });
+
+  return NextResponse.json({ ok: true, clip }, { status: 201 });
+}
