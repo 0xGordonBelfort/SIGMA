@@ -28,8 +28,6 @@
 //    transaction SIGNATURE, not current asset ownership, so a leaf moved by the sibling scan
 //    is never mistaken for a successful delivery. A DB-level asset reservation (to avoid the
 //    wasted attempt entirely) is a follow-up.
-//  - awardDiamond scans one DAS page (limit 1000) — fine for the devnet supply; the prod
-//    20k mint needs pagination (else spurious OUT_OF_STOCK).
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth";
