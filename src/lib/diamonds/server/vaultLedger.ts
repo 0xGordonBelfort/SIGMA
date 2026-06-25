@@ -13,6 +13,11 @@ import { prisma } from "@/lib/prisma";
  *
  * `cost` is the amount actually debited for that scan (DiamondVaultScan.cost), so a future
  * change to VAULT_COST never refunds the wrong amount for an old row.
+ *
+ * Refunding also RELEASES the leaf reservation (`reservedAssetId` → null) so a leaf a
+ * never-delivered win had claimed returns to the awardable pool. (Recovery — when a reserved
+ * leaf's transfer actually landed — does NOT go through here; the sweeper settles those to
+ * AWARDED directly, keeping the reservation.)
  */
 export async function refundPendingScan(
   scanId: string,
@@ -22,7 +27,7 @@ export async function refundPendingScan(
   return prisma.$transaction(async (tx) => {
     const moved = await tx.diamondVaultScan.updateMany({
       where: { id: scanId, status: "PENDING" },
-      data: { status: "REFUNDED", settledAt: new Date() },
+      data: { status: "REFUNDED", settledAt: new Date(), reservedAssetId: null },
     });
     if (moved.count === 0) return false;
     await tx.user.update({
