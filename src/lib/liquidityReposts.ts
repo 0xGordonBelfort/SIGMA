@@ -50,13 +50,14 @@ function write(list: LiquidityRepost[]) {
 
 export function addLiquidityRepost(
   entry: Omit<LiquidityRepost, "id" | "createdAt">
-): void {
+): string {
   const list = read();
   const id = `lqr_${entry.poolId}_${Date.now()}_${Math.floor(
     Math.random() * 1e6
   )}`;
   // Newest first.
   write([{ ...entry, id, createdAt: Date.now() }, ...list]);
+  return id;
 }
 
 export function removeLiquidityRepost(id: string): void {
