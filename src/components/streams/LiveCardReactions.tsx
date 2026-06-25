@@ -56,6 +56,32 @@ export function LiveCardReactions({
     }
   }, [heartKey]);
 
+  // Persist a +1 to the given reaction endpoint and reconcile the displayed total
+  // UP to the server's authoritative aggregate (reflects everyone's taps). Never
+  // down — so a DEMO card's seeded number isn't clobbered by the real (small) total
+  // here, since this client component can't tell demo from prod. A failure keeps the
+  // optimistic value and self-heals on the next page load.
+  const persist = async (
+    kind: "hearts" | "diamonds",
+    setCount: (updater: (prev: number) => number) => void
+  ) => {
+    try {
+      const res = await fetch(`/api/streams/${streamId}/${kind}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ count: 1 }),
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { total?: number };
+      if (typeof data.total === "number") {
+        const total = data.total;
+        setCount((prev) => (total >= prev ? total : prev));
+      }
+    } catch {
+      /* network error — keep the optimistic value */
+    }
+  };
+
   const onHeartTap = (e: MouseEvent) => {
     // The row sits outside the card link, but guard anyway so a tap never
     // bubbles into navigation.
@@ -76,6 +102,10 @@ export function LiveCardReactions({
     const heartRect = heartBtnRef.current?.getBoundingClientRect() ?? null;
     const diamondRect = diamondChipRef.current?.getBoundingClientRect() ?? null;
     if (heartRect) rewards?.rewardFromHeart({ heartRect, diamondRect, amount: 1 });
+    // Persist the heart + the earned diamond (one each; the once/hour cooldown
+    // means at most one tap per stream per hour, so no batching is needed).
+    void persist("hearts", setHeartCount);
+    void persist("diamonds", setDiamondCount);
   };
 
   return (
