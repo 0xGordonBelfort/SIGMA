@@ -24,6 +24,20 @@ export interface AwardResult {
   signature: string;
 }
 
+/**
+ * Optional reservation hooks (the per-scan breadcrumb). When provided, awardDiamond reserves a
+ * candidate leaf in the caller's store BEFORE committing to it, and records each attempted
+ * signature before submit — so a concurrent scan can't claim the same leaf, and a crash between
+ * delivery and the caller's success write is recoverable. Omit for the original first-match,
+ * no-reservation behavior.
+ */
+export interface AwardHooks {
+  /** Claim `assetId` for this award. Return false if another scan already holds it (→ try next). */
+  reserve?: (assetId: string) => Promise<boolean>;
+  /** Persist an attempted transfer signature (called right before each submit). */
+  recordSig?: (sig: string) => Promise<void>;
+}
+
 // Loose shape of a DAS asset / getAssetWithProof result (umi's types aren't exported here).
 type DasItem = { id: string; ownership?: { owner?: string }; content?: { metadata?: { attributes?: { trait_type?: string; value?: unknown }[] } } };
 
@@ -36,15 +50,21 @@ function attr(a: DasItem, t: string): string {
 
 /**
  * Transfer one dispenser-owned diamond of `tier` to `winner`. Skips any assetId in
- * `excludeAssetIds` (already-awarded, per the DB) so two concurrent wins can't race onto
- * the same leaf. Returns null when the dispenser holds no awardable diamond of that tier
+ * `excludeAssetIds` (already-awarded or reserved, per the DB) so two concurrent wins can't race
+ * onto the same leaf. Returns null when the dispenser holds no awardable diamond of that tier
  * (out of stock) — the caller refunds. Throws on RPC/transfer failure (caller refunds).
+ *
+ * `hooks` (optional) is the per-scan reservation breadcrumb: `reserve` atomically claims a
+ * candidate leaf before we commit to it (a lost claim → try the next), and `recordSig` persists
+ * each attempted signature before submit so a crash mid-award is recoverable. Omit for the
+ * original first-match behavior.
  */
 export async function awardDiamond(
   dispenser: Keypair,
   tier: DiamondTier,
   winner: string,
-  excludeAssetIds: Set<string>
+  excludeAssetIds: Set<string>,
+  hooks?: AwardHooks
 ): Promise<AwardResult | null> {
   if (!DIAMONDS_DAS_RPC_URL || !DIAMONDS_COLLECTION) {
     throw new Error("Diamonds DAS RPC / collection not configured");
@@ -79,10 +99,12 @@ export async function awardDiamond(
     }): Promise<{ items: DasItem[] }>;
   };
   // Paginate the collection: at the full ~20k supply a tier's awardable leaf can sit beyond
-  // the first 1000-asset page, so a single-page read would falsely report OUT_OF_STOCK. Stop
-  // at the first match (one diamond is all a win needs) or when the collection is exhausted.
+  // the first 1000-asset page, so a single-page read would falsely report OUT_OF_STOCK. Stop at
+  // the first reservable match (one diamond is all a win needs) or when the collection is
+  // exhausted. `skip` grows with any leaf we lose to a concurrent scan's reservation mid-search.
   const PAGE_LIMIT = 1000;
   const MAX_PAGES = 25; // 25 × 1000 = 25k ≥ the ~20k max supply (Gold 750 / Blue 4k / Green 15k)
+  const skip = new Set(excludeAssetIds);
   let cand: DasItem | undefined;
   for (let page = 1; page <= MAX_PAGES; page++) {
     const list = await dasRpc.getAssetsByGroup({
@@ -91,9 +113,19 @@ export async function awardDiamond(
       page,
       limit: PAGE_LIMIT,
     });
-    cand = list.items.find(
-      (a) => a.ownership?.owner === owner && attr(a, "Tier").toLowerCase() === tier && !excludeAssetIds.has(a.id)
-    );
+    for (const a of list.items) {
+      if (a.ownership?.owner !== owner || attr(a, "Tier").toLowerCase() !== tier || skip.has(a.id)) {
+        continue;
+      }
+      // Reserve the leaf (the caller's DB-enforced claim) before committing to it. A lost
+      // reservation means a concurrent scan grabbed it first → skip it and keep scanning.
+      if (hooks?.reserve && !(await hooks.reserve(a.id))) {
+        skip.add(a.id);
+        continue;
+      }
+      cand = a;
+      break;
+    }
     if (cand) break;
     // Last page reached: an empty page, or a short page (fewer items than requested).
     if (list.items.length === 0 || list.items.length < PAGE_LIMIT) break;
@@ -187,6 +219,20 @@ export async function awardDiamond(
       continue;
     }
     const sig = bs58.encode(sigBytes);
+    // Persist the signature to the caller's store BEFORE submit, so a crash after the node
+    // forwards the tx (but before the caller's success write) leaves a breadcrumb the sweeper
+    // can use to recover the delivery. BEST-EFFORT: a recordSig failure must NOT escape this
+    // loop — if it did, it would bypass the sentSigs history search below and let the caller
+    // refund a win that actually delivered (a double-payout). On failure we log and continue:
+    // the in-memory sentSigs still drives recovery within this process, and the DB breadcrumb is
+    // only needed if the process ALSO crashes (degrading at worst to the pre-breadcrumb behavior).
+    if (hooks?.recordSig) {
+      try {
+        await hooks.recordSig(sig);
+      } catch (e) {
+        console.error("[awardDiamond] recordSig failed (best-effort breadcrumb; continuing)", (e as Error).message);
+      }
+    }
     sentSigs.push(sig); // recorded BEFORE submit — recoverable even if the submit throws
 
     let submitted = true;
