@@ -134,6 +134,7 @@ model User {
   speakRequests           SpeakRequest[]
   superChatsSent          SuperChat[]
   heartsSent              StreamHeart[]
+  diamondsSent            StreamDiamond[]
   streamReminders         StreamReminder[]
   // Multi-account support — accounts THIS user has linked + accounts
   // that link to THIS user. Drives the mobile drawer's account switcher
@@ -683,6 +684,7 @@ model Stream {
   superChats        SuperChat[]
   notifications     Notification[]
   hearts            StreamHeart[]
+  diamonds          StreamDiamond[]
   reminders         StreamReminder[]
   // Prediction markets that originated from this stream — set when
   // a host proposes a market from the live-room drawer. Optional on
@@ -858,6 +860,24 @@ model LinkedAccount {
 // single row can hold thousands of taps without bloating the table.
 // ──────────────────────────────────────────────────────────
 model StreamHeart {
+  id        String   @id @default(cuid())
+  streamId  String
+  senderId  String
+  count     Int      @default(0)
+  updatedAt DateTime @updatedAt
+  createdAt DateTime @default(now())
+
+  stream Stream @relation(fields: [streamId], references: [id], onDelete: Cascade)
+  sender User   @relation(fields: [senderId], references: [id], onDelete: Cascade)
+
+  @@unique([streamId, senderId])
+  @@index([streamId])
+  @@index([senderId])
+}
+
+// Diamonds — earned when a viewer hearts a stream (one diamond per heart tap),
+// aggregated per (stream, sender). Mirrors StreamHeart; total = sum of counts.
+model StreamDiamond {
   id        String   @id @default(cuid())
   streamId  String
   senderId  String
