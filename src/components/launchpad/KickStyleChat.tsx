@@ -15,7 +15,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { MessageCircle, Quote, Repeat2, MoreHorizontal } from "lucide-react";
+import { MessageCircle, Quote, Repeat2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { pravatarFor } from "@/components/prediction-markets/MarketChatNewsPanel";
 import { ItemActionsMenu } from "./ItemActionsMenu";
@@ -220,9 +220,6 @@ const KickStyleRow = memo(function KickStyleRow({
           the For You feed. Subtle by default, brightens on row hover. */}
       <ItemActionsMenu
         label={`@${message.username}`}
-        triggerIcon={MoreHorizontal}
-        triggerSize={14}
-        triggerClassName="mt-px shrink-0 h-5 w-5 inline-flex items-center justify-center rounded text-ink-600 opacity-60 transition hover:bg-white/10 hover:text-white group-hover:opacity-100"
         actions={[
           {
             label: `Direct message @${message.username}`,

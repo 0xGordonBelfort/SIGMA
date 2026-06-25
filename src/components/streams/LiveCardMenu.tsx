@@ -124,7 +124,6 @@ function LiveCardMenuActive({ stream }: { stream: LiveStreamCardVM }) {
       <span ref={wrapRef} className="contents">
         <ItemActionsMenu
           label={stream.title}
-          triggerIcon={MoreHorizontal}
           actions={actions}
         />
       </span>

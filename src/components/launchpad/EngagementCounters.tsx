@@ -307,6 +307,12 @@ export function seedDiamonds(mint: string): number {
   return 1_000 + (h % 9_000); // ~1K – 10K
 }
 
+/** Deterministic seed for a pool's repost/share total. */
+export function seedShares(mint: string): number {
+  const h = hash(mint, 0xc2b2ae35);
+  return 50 + (h % 950); // ~50 – 1K
+}
+
 function hash(s: string, seed: number): number {
   let h = seed >>> 0;
   for (let i = 0; i < s.length; i++) {

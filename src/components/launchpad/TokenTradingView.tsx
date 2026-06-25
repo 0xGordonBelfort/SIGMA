@@ -334,9 +334,6 @@ export function TokenTradingView({
                 initialRange="24h"
                 showTimeframeTabs
                 showChartTypeSelector
-                callouts={calloutMarkers}
-                calloutMarketCapUsd={launch.marketCapUsd}
-                onCalloutClick={onCalloutClick}
               />
             </div>
           </div>
@@ -765,16 +762,15 @@ function TopBar({
               graduation finale at 100%. Once fully bonded the whole green
               treatment is gone and it's the plain stat — exactly as before. */}
           {entry.bondingPct < 100 && entry.bucket !== "graduated" ? (
-            <BondingCurveBar
-              variant="stat"
-              seed={launch.mint}
-              startValue={(entry.bondingPct / 100) * 69_000}
-              label="B. Curve"
-              className="hidden @[900px]:flex"
-              onMilestone={(_milestone, diamonds, originRect) =>
-                flyMilestoneToBalance(diamonds, originRect)
-              }
-            />
+            <div className="hidden @[900px]:flex">
+              <BondingCurveBar
+                seed={launch.mint}
+                metrics={`${Math.round(entry.bondingPct)}%`}
+                onMilestone={(_milestone, diamonds, originRect) =>
+                  flyMilestoneToBalance(diamonds, originRect)
+                }
+              />
+            </div>
           ) : (
             <TopStat label="B. Curve" accent="green" className="hidden @[900px]:flex">
               {Math.round(entry.bondingPct)}%
@@ -965,21 +961,6 @@ function TopBar({
             label={`@${launch.creator}`}
             onRepost={() => setReposted((r) => !r)}
             onQuote={() => setReposted(true)}
-            triggerTitle={reposted ? "Undo repost" : "Repost"}
-            triggerClassName={cn(
-              "flex items-center gap-1.5 rounded-xl border px-3 transition active:scale-95",
-              reposted
-                ? "border-emerald-400/50 bg-emerald-500/15 text-emerald-300"
-                : "border-ink-700 bg-ink-800 text-ink-300 hover:border-white/30 hover:text-white"
-            )}
-            triggerContent={
-              <>
-                <Repeat2 size={16} />
-                <span className="text-[13px] font-extrabold tabular-nums">
-                  {fmtCompact(repostCount)}
-                </span>
-              </>
-            }
           />
 
           {/* Creator bubble — far right, full Buy-column width (320px). */}
@@ -1010,8 +991,6 @@ function TopBar({
         open={callOpen}
         onClose={() => setCallOpen(false)}
         subjects={[callSubject]}
-        initialSubject={callSubject}
-        onCalled={() => setCalled(true)}
       />
 
       {/* Bonding-curve milestone diamonds flying toward the balance. Portaled
