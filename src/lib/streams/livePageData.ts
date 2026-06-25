@@ -98,6 +98,56 @@ function fetchRecordings() {
   });
 }
 
+/** Real clips for the "Trending clips" row — most-viewed first. Clip CREATION is
+ *  gated on the video pipeline, so this returns [] until clips are seeded/recorded. */
+function fetchClips() {
+  return prisma.clip.findMany({
+    include: { author: true },
+    orderBy: [{ views: "desc" }, { createdAt: "desc" }],
+    take: 8,
+  });
+}
+
+type ClipRow = Awaited<ReturnType<typeof fetchClips>>[number];
+
+function toClipCard(c: ClipRow): ClipCardVM {
+  return {
+    id: c.id,
+    title: c.title,
+    thumbnailUrl: c.thumbnailUrl,
+    videoUrl: c.videoUrl,
+    views: c.views,
+    author: {
+      username: c.author.username,
+      displayName: c.author.displayName ?? null,
+      avatarUrl: c.author.avatarUrl ?? null,
+    },
+  };
+}
+
+/** Passive peak-listener capture: bump any live stream whose CURRENT audience exceeds
+ *  its stored peak. The write uses an atomic GREATEST so the peak NEVER regresses under
+ *  concurrent /streams renders (the app-level guard just skips no-op writes); awaited so
+ *  the update isn't orphaned when the serverless response flushes. A precise periodic
+ *  cron sampler is a deferred follow-up (needs a scheduler). */
+async function capturePeaks(
+  live: LiveRow[],
+  listeners: Map<string, ListenerInfo>
+): Promise<void> {
+  const bumps = live.filter(
+    (s) => (listeners.get(s.id)?.count ?? 0) > (s.peakListenerCount ?? 0)
+  );
+  if (!bumps.length) return;
+  await Promise.all(
+    bumps.map((s) => {
+      const current = listeners.get(s.id)?.count ?? 0;
+      return prisma
+        .$executeRaw`UPDATE "Stream" SET "peakListenerCount" = GREATEST(COALESCE("peakListenerCount", 0), ${current}) WHERE "id" = ${s.id}`
+        .catch((err) => console.error("[livePageData] peak update failed", s.id, err));
+    })
+  );
+}
+
 interface ListenerInfo {
   count: number;
   sample: { id: string; username: string; avatarUrl: string | null }[];
@@ -291,6 +341,9 @@ function toLiveCard(
     // DEMO seeds for the preview; prod uses real StreamHeart/StreamDiamond totals.
     heartCount: DEMO_MODE ? demoSeed(`h${s.id}`, 200, 6000) : engagement.get(s.id)?.hearts ?? 0,
     diamondCount: DEMO_MODE ? demoSeed(`d${s.id}`, 500, 11000) : engagement.get(s.id)?.diamonds ?? 0,
+    // Per-card HLS preview (prod): the LiveKit egress webhook fills Stream.hlsUrl;
+    // undefined until egress is configured, so the card just shows its cover.
+    videoUrl: s.hlsUrl ?? undefined,
   };
 }
 
@@ -446,6 +499,10 @@ export async function getLivePageData(): Promise<LivePageData> {
     ]),
   ]);
 
+  // Passive peak-listener capture (atomic GREATEST; awaited so it isn't orphaned —
+  // the guard means ~0 writes once peaks stabilize).
+  await capturePeaks(liveRows, listeners);
+
   const rawLiveCards: LiveStreamCardVM[] = [
     ...demoLiveCards(),
     ...liveRows.map((s) =>
@@ -480,8 +537,8 @@ export async function getLivePageData(): Promise<LivePageData> {
           badges: badgeMap.get(host.id),
         },
         recordingUrl: s.recordingUrl ?? null,
-        // No peak-listener field in the schema yet — deterministic in demo, null in prod.
-        tunedInTotal: DEMO_MODE ? tunedInFor(s.id) : null,
+        // Real peak concurrent listeners (Stream.peakListenerCount) in prod; demo seed otherwise.
+        tunedInTotal: DEMO_MODE ? tunedInFor(s.id) : (s.peakListenerCount ?? null),
         heartCount: DEMO_MODE ? demoSeed(`h${s.id}`, 200, 6000) : engagement.get(s.id)?.hearts ?? 0,
         diamondCount: DEMO_MODE ? demoSeed(`d${s.id}`, 500, 11000) : engagement.get(s.id)?.diamonds ?? 0,
       };
@@ -508,7 +565,8 @@ export async function getLivePageData(): Promise<LivePageData> {
   // aggregate is a follow-up — DEMO shows content streams; prod leaves it empty.
   const following = DEMO_MODE ? byViewers.filter((c) => !c.isTokenLive) : [];
 
-  // "Trending clips": no Clip model exists yet — DEMO mock, [] in prod.
+  // "Trending clips": DEMO mock; prod reads real Clip rows (empty until clips are
+  // seeded or recorded — clip creation is gated on the video pipeline).
   const clips: ClipCardVM[] = DEMO_MODE
     ? MOCK_CLIPS.slice(0, 8).map((c) => ({
         id: c.id,
@@ -529,7 +587,7 @@ export async function getLivePageData(): Promise<LivePageData> {
           badges: demoBadges(c.authorUsername),
         },
       }))
-    : [];
+    : (await fetchClips()).map(toClipCard);
 
   return {
     failed,

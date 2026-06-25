@@ -135,6 +135,7 @@ model User {
   superChatsSent          SuperChat[]
   heartsSent              StreamHeart[]
   diamondsSent            StreamDiamond[]
+  clips                   Clip[]
   streamReminders         StreamReminder[]
   // Multi-account support — accounts THIS user has linked + accounts
   // that link to THIS user. Drives the mobile drawer's account switcher
@@ -586,6 +587,12 @@ model Stream {
   // Whether to record the space; recording URL set after end if true
   recordingEnabled        Boolean      @default(false)
   recordingUrl            String?
+  // Peak concurrent listeners observed during the stream (captured passively on
+  // /streams loads + at end). Null until first sampled; shown as a replay "tuned in".
+  peakListenerCount       Int?
+  // HLS playlist URL for a VIDEO stream's per-card preview, set by the LiveKit egress
+  // webhook (/api/streams/hls-ready). Null until egress is configured (ops).
+  hlsUrl                  String?
   // Privacy: when true, listeners must request access and the host must
   // approve before LiveKit tokens are issued for joining.
   requestAccessRequired   Boolean      @default(false)
@@ -685,6 +692,7 @@ model Stream {
   notifications     Notification[]
   hearts            StreamHeart[]
   diamonds          StreamDiamond[]
+  clips             Clip[]
   reminders         StreamReminder[]
   // Prediction markets that originated from this stream — set when
   // a host proposes a market from the live-room drawer. Optional on
@@ -891,6 +899,32 @@ model StreamDiamond {
   @@unique([streamId, senderId])
   @@index([streamId])
   @@index([senderId])
+}
+
+// Clips — short-form video saved from a stream (or uploaded), shown in the /streams
+// "Trending clips" row. videoUrl/thumbnailUrl point at the recorded media; streamId
+// links to the source stream when clipped from one. Clip CREATION (recording from a
+// live stream) is gated on the video pipeline; this is the model + read layer.
+model Clip {
+  id           String   @id @default(cuid())
+  title        String
+  description  String?
+  videoUrl     String
+  thumbnailUrl String?
+  durationSec  Int?
+  views        Int      @default(0)
+  authorId     String
+  // Source stream when the clip was cut from one; null for standalone uploads.
+  streamId     String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  author User    @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  stream Stream? @relation(fields: [streamId], references: [id], onDelete: SetNull)
+
+  @@index([authorId])
+  @@index([streamId])
+  @@index([createdAt])
 }
 
 // ──────────────────────────────────────────────────────────
