@@ -12,22 +12,18 @@
 // Body: { nonce: string }
 // Returns: { ok, outcome, assetId?, txSig?, refunded?, reason?, newBalance, scanId }
 //
-// Known v1 limitations (tracked follow-ups, not silently handled):
+// Crash-safety + concurrency (closed by the per-scan asset/signature reservation breadcrumb):
 //  - If the process dies AFTER the debit commits but BEFORE the award/refund, the row is left
-//    PENDING (user debited, undelivered). The reconciliation sweeper
-//    (GET/POST /api/diamonds/cron/reconcile-vault) refunds stale PENDING rows so no scan stays
-//    stranded. Residual: if the crash happened AFTER the cNFT was delivered on-chain but before
-//    the AWARDED write, the sweeper refunds anyway → the user keeps the diamond AND is refunded
-//    (a benign house-loss, never user harm). Closing that needs a per-scan asset/signature
-//    reservation breadcrumb (the documented asset-reservation follow-up).
-//  - Under high concurrency, two same-tier wins can pick the same on-chain asset (the
-//    candidate pool excludes only AWARDED rows, not in-flight PENDING ones). The chain
-//    enforces single ownership, so exactly one transfer lands; the other is refunded — a
-//    wasted win, never a double-award and never a phantom-award. This holds EVEN when both
-//    scans belong to the same user (identical winner wallet): awardDiamond confirms its own
-//    transaction SIGNATURE, not current asset ownership, so a leaf moved by the sibling scan
-//    is never mistaken for a successful delivery. A DB-level asset reservation (to avoid the
-//    wasted attempt entirely) is a follow-up.
+//    PENDING (user debited, undelivered). On a win this route reserves the candidate leaf and
+//    records each transfer signature BEFORE submit (reservedAssetId / reservedTxSigs). The
+//    reconciliation sweeper (GET/POST /api/diamonds/cron/reconcile-vault) then RECOVERS such a
+//    row: if one of its recorded sigs actually landed on-chain (cNFT delivered, AWARDED write
+//    never committed) it settles the row to AWARDED; otherwise it refunds and releases the
+//    reservation. This closes the former benign house-loss (deliver-then-crash → refund anyway).
+//  - Two concurrent same-tier wins can no longer pick the same on-chain leaf: reservedAssetId is
+//    UNIQUE, so the first scan to reserve a leaf claims it and awardDiamond hands the other the
+//    next candidate (no wasted transfer). awardDiamond also still confirms its own transaction
+//    SIGNATURE — not current ownership — so a sibling transfer is never mistaken for ours.
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth";
@@ -153,13 +149,51 @@ export async function POST(req: Request) {
 
   // 3) Win — deliver a real cNFT. Refund on out-of-stock / transfer failure.
   try {
-    const awardedRows = await prisma.diamondVaultScan.findMany({
-      where: { status: "AWARDED", assetId: { not: null } },
-      select: { assetId: true },
+    // Pre-filter leaves already AWARDED or reserved by another in-flight PENDING scan, so we
+    // don't even attempt a leaf a concurrent win is mid-claiming. (The reservation's unique
+    // index below is the hard guarantee; this snapshot is the cheap optimization.)
+    const heldRows = await prisma.diamondVaultScan.findMany({
+      where: {
+        OR: [
+          { status: "AWARDED", assetId: { not: null } },
+          { status: "PENDING", reservedAssetId: { not: null } },
+        ],
+      },
+      select: { assetId: true, reservedAssetId: true },
     });
-    const exclude = new Set(awardedRows.map((r) => r.assetId!).filter(Boolean));
+    const exclude = new Set<string>();
+    for (const r of heldRows) {
+      if (r.assetId) exclude.add(r.assetId);
+      if (r.reservedAssetId) exclude.add(r.reservedAssetId);
+    }
 
-    const result = await awardDiamond(dispenser, outcome as DiamondTier, winner, exclude);
+    const result = await awardDiamond(dispenser, outcome as DiamondTier, winner, exclude, {
+      // Claim a candidate leaf for THIS scan before its transfer is built. The unique index on
+      // reservedAssetId is the atomic gate: a concurrent scan that already reserved the same
+      // leaf makes this write throw (P2002) → false → awardDiamond tries the next candidate.
+      reserve: async (assetId) => {
+        try {
+          await prisma.diamondVaultScan.update({
+            where: { id: scanId },
+            data: { reservedAssetId: assetId },
+          });
+          return true;
+        } catch (e) {
+          if ((e as { code?: string }).code === "P2002") return false; // leaf already reserved
+          throw e; // a real DB error → bubble up → TRANSFER_FAILED refund
+        }
+      },
+      // Record every attempted transfer signature before submit. If this process dies after a
+      // cNFT delivers but before the AWARDED write, the reconciliation sweeper finds the landed
+      // tx by these sigs and recovers the row to AWARDED instead of refunding (closes the
+      // residual house-loss).
+      recordSig: async (sig) => {
+        await prisma.diamondVaultScan.update({
+          where: { id: scanId },
+          data: { reservedTxSigs: { push: sig } },
+        });
+      },
+    });
     if (!result) {
       return NextResponse.json({
         ok: true,
@@ -181,11 +215,12 @@ export async function POST(req: Request) {
       data: { status: "AWARDED", assetId: result.assetId, txSig: result.signature, settledAt: new Date() },
     });
     if (settled.count === 0) {
-      // Delivered on-chain but the row was already settled (refunded) out from under us — the
-      // user has the diamond AND was refunded (a benign house-loss). Log for ops; don't fight
-      // the settled row.
+      // The row left PENDING before our settle: either the reconciliation sweeper recovered it to
+      // AWARDED (the cNFT's sig landed → no loss) or refunded it (the rare deliver-then-stranded
+      // house-loss). Either way the cNFT is delivered and the row is terminal — don't fight it;
+      // log for ops to disambiguate.
       console.error(
-        "[vault/scan] delivered but row already settled — possible double-payout",
+        "[vault/scan] delivered, but row was already settled by the sweeper (recovered or refunded)",
         scanId,
         result.assetId,
         result.signature
