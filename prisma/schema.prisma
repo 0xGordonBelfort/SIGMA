@@ -1207,6 +1207,15 @@ model DiamondVaultScan {
   // The awarded cNFT (asset id) + the transferV2 signature, set on AWARDED.
   assetId   String?
   txSig     String?
+  // Reservation breadcrumb (closes the deliver-then-crash house-loss + concurrent same-tier
+  // wasted wins). Set on a win BEFORE the transfer submits; released (nulled) on refund.
+  //  - reservedAssetId @unique: the leaf THIS scan is claiming — the DB atomically prevents two
+  //    concurrent scans from ever claiming the same leaf (the 2nd reservation write fails).
+  //  - reservedTxSigs: every attempted transferV2 signature (recorded before each submit) so the
+  //    reconciliation sweeper can recover a stranded PENDING row whose cNFT delivered → AWARDED
+  //    instead of refunding it.
+  reservedAssetId String?  @unique
+  reservedTxSigs  String[] @default([])
   createdAt DateTime @default(now())
   settledAt DateTime?
 
