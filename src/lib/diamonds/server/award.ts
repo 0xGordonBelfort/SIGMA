@@ -78,15 +78,26 @@ export async function awardDiamond(
       limit: number;
     }): Promise<{ items: DasItem[] }>;
   };
-  const list = await dasRpc.getAssetsByGroup({
-    groupKey: "collection",
-    groupValue: publicKey(DIAMONDS_COLLECTION),
-    page: 1,
-    limit: 1000,
-  });
-  const cand = list.items.find(
-    (a) => a.ownership?.owner === owner && attr(a, "Tier").toLowerCase() === tier && !excludeAssetIds.has(a.id)
-  );
+  // Paginate the collection: at the full ~20k supply a tier's awardable leaf can sit beyond
+  // the first 1000-asset page, so a single-page read would falsely report OUT_OF_STOCK. Stop
+  // at the first match (one diamond is all a win needs) or when the collection is exhausted.
+  const PAGE_LIMIT = 1000;
+  const MAX_PAGES = 25; // 25 × 1000 = 25k ≥ the ~20k max supply (Gold 750 / Blue 4k / Green 15k)
+  let cand: DasItem | undefined;
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const list = await dasRpc.getAssetsByGroup({
+      groupKey: "collection",
+      groupValue: publicKey(DIAMONDS_COLLECTION),
+      page,
+      limit: PAGE_LIMIT,
+    });
+    cand = list.items.find(
+      (a) => a.ownership?.owner === owner && attr(a, "Tier").toLowerCase() === tier && !excludeAssetIds.has(a.id)
+    );
+    if (cand) break;
+    // Last page reached: an empty page, or a short page (fewer items than requested).
+    if (list.items.length === 0 || list.items.length < PAGE_LIMIT) break;
+  }
   if (!cand) return null;
 
   const { default: bs58 } = await import("bs58");
