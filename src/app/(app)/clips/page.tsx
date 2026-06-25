@@ -9,14 +9,51 @@
 import { Film, Scissors, Sparkles } from "lucide-react";
 import { Card } from "@/components/ui/Card";
 import { ClipsFeed } from "@/components/clips/ClipsFeed";
-import { MOCK_CLIPS } from "@/lib/mock-content";
+import { MOCK_CLIPS, type MockClip } from "@/lib/mock-content";
 import { DEMO_MODE } from "@/lib/demoMode";
+import { prisma } from "@/lib/prisma";
+
+// Real clips are read from the DB at request time.
+export const dynamic = "force-dynamic";
+
+function relTime(d: Date): string {
+  const s = Math.max(1, Math.floor((Date.now() - d.getTime()) / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h`;
+  const days = Math.floor(h / 24);
+  return days < 7 ? `${days}d` : `${Math.floor(days / 7)}w`;
+}
+
+/** Read real clips for the feed and shape them into the feed's MockClip VM. */
+async function realClips(): Promise<MockClip[]> {
+  const rows = await prisma.clip.findMany({
+    include: { author: { select: { username: true, displayName: true, avatarUrl: true } } },
+    orderBy: [{ views: "desc" }, { createdAt: "desc" }],
+    take: 30,
+  });
+  return rows.map((c) => ({
+    id: c.id,
+    title: c.title,
+    thumbnailUrl: c.thumbnailUrl ?? `https://picsum.photos/seed/clip-${c.id}/640/360`,
+    videoUrl: c.videoUrl,
+    durationSec: c.durationSec ?? 0,
+    views: c.views,
+    likes: 0,
+    authorUsername: c.author.username,
+    authorDisplayName: c.author.displayName ?? c.author.username,
+    authorAvatarUrl: c.author.avatarUrl ?? "",
+    postedRel: relTime(c.createdAt),
+  }));
+}
 
 export const metadata = {
   title: "Clips · Sigma",
 };
 
-export default function ClipsPage() {
+export default async function ClipsPage() {
   return (
     <div className="space-y-8">
       {/* Hero — same shape as /dex / /merch teasers so the page reads
@@ -117,7 +154,7 @@ export default function ClipsPage() {
         {/* Mock persona clips are demo-only — real content needs a clip
             schema/backend (not built yet). Gated so production /clips shows
             the honest empty state instead of fake users' videos. */}
-        <ClipsFeed clips={DEMO_MODE ? MOCK_CLIPS : []} />
+        <ClipsFeed clips={DEMO_MODE ? MOCK_CLIPS : await realClips()} />
       </section>
     </div>
   );
