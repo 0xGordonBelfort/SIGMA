@@ -220,12 +220,49 @@ async function resolveTokens(
   return { mintByStream, tokenByMint };
 }
 
+/** Real engagement totals per stream: summed StreamHeart + StreamDiamond counts,
+ *  batch-loaded with graceful degradation (0 on failure). Mirrors the other
+ *  resolve* helpers. */
+async function resolveEngagement(
+  streamIds: string[]
+): Promise<Map<string, { hearts: number; diamonds: number }>> {
+  const out = new Map<string, { hearts: number; diamonds: number }>();
+  if (!streamIds.length) return out;
+  for (const id of streamIds) out.set(id, { hearts: 0, diamonds: 0 });
+  try {
+    const [hearts, diamonds] = await Promise.all([
+      prisma.streamHeart.groupBy({
+        by: ["streamId"],
+        where: { streamId: { in: streamIds } },
+        _sum: { count: true },
+      }),
+      prisma.streamDiamond.groupBy({
+        by: ["streamId"],
+        where: { streamId: { in: streamIds } },
+        _sum: { count: true },
+      }),
+    ]);
+    for (const h of hearts) {
+      const e = out.get(h.streamId);
+      if (e) e.hearts = h._sum.count ?? 0;
+    }
+    for (const d of diamonds) {
+      const e = out.get(d.streamId);
+      if (e) e.diamonds = d._sum.count ?? 0;
+    }
+  } catch (err) {
+    console.error("[livePageData] engagement count resolution failed:", err);
+  }
+  return out;
+}
+
 function toLiveCard(
   s: LiveRow,
   listeners: Map<string, ListenerInfo>,
   mintByStream: Map<string, string>,
   tokenByMint: Map<string, LiveStreamToken>,
-  badgeMap: Map<string, UserBadge[]>
+  badgeMap: Map<string, UserBadge[]>,
+  engagement: Map<string, { hearts: number; diamonds: number }>
 ): LiveStreamCardVM {
   const host = s.hosts[0]?.user ?? s.creator;
   const mint = mintByStream.get(s.id);
@@ -251,9 +288,9 @@ function toLiveCard(
     isTokenLive: token != null || s.spaceType === "CREATOR",
     token,
     isBridge: s.roomName.startsWith("sigma-live-"),
-    // Real heart/diamond counts have no source yet → seeded in DEMO, 0 in prod.
-    heartCount: DEMO_MODE ? demoSeed(`h${s.id}`, 200, 6000) : undefined,
-    diamondCount: DEMO_MODE ? demoSeed(`d${s.id}`, 500, 11000) : undefined,
+    // DEMO seeds for the preview; prod uses real StreamHeart/StreamDiamond totals.
+    heartCount: DEMO_MODE ? demoSeed(`h${s.id}`, 200, 6000) : engagement.get(s.id)?.hearts ?? 0,
+    diamondCount: DEMO_MODE ? demoSeed(`d${s.id}`, 500, 11000) : engagement.get(s.id)?.diamonds ?? 0,
   };
 }
 
@@ -397,18 +434,22 @@ export async function getLivePageData(): Promise<LivePageData> {
     ])
   );
 
-  const [listeners, tokens, badgeMap] = await Promise.all([
+  const [listeners, tokens, badgeMap, engagement] = await Promise.all([
     resolveListenerData(liveRows),
     resolveTokens(liveRows),
     realHostIds.length
       ? getBadgesForUsers(realHostIds)
       : Promise.resolve(new Map<string, UserBadge[]>()),
+    resolveEngagement([
+      ...liveRows.map((s) => s.id),
+      ...recordingRows.map((s) => s.id),
+    ]),
   ]);
 
   const rawLiveCards: LiveStreamCardVM[] = [
     ...demoLiveCards(),
     ...liveRows.map((s) =>
-      toLiveCard(s, listeners, tokens.mintByStream, tokens.tokenByMint, badgeMap)
+      toLiveCard(s, listeners, tokens.mintByStream, tokens.tokenByMint, badgeMap, engagement)
     ),
   ];
 
@@ -441,8 +482,8 @@ export async function getLivePageData(): Promise<LivePageData> {
         recordingUrl: s.recordingUrl ?? null,
         // No peak-listener field in the schema yet — deterministic in demo, null in prod.
         tunedInTotal: DEMO_MODE ? tunedInFor(s.id) : null,
-        heartCount: DEMO_MODE ? demoSeed(`h${s.id}`, 200, 6000) : undefined,
-        diamondCount: DEMO_MODE ? demoSeed(`d${s.id}`, 500, 11000) : undefined,
+        heartCount: DEMO_MODE ? demoSeed(`h${s.id}`, 200, 6000) : engagement.get(s.id)?.hearts ?? 0,
+        diamondCount: DEMO_MODE ? demoSeed(`d${s.id}`, 500, 11000) : engagement.get(s.id)?.diamonds ?? 0,
       };
     }),
   ];
