@@ -23,6 +23,7 @@ import { ChevronLeft, ChevronRight, Coins, VolumeX } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { LivePill } from "./LivePill";
 import { HeroTokenChart } from "./HeroTokenChart";
+import { HlsVideo } from "./HlsVideo";
 import { cssUrl, formatCompactUsd, formatCount } from "@/lib/streams/format";
 import { cn } from "@/lib/utils";
 import type { LiveStreamCardVM } from "@/lib/streams/liveTypes";
@@ -127,7 +128,9 @@ export function LiveHero({ items = [] }: { items?: LiveStreamCardVM[] }) {
           <div className="hidden lg:flex lg:items-center lg:justify-center">
             <div className="relative aspect-video w-full max-w-[680px] overflow-hidden rounded-2xl bg-ink-900 shadow-[0_24px_70px_-20px_rgba(0,0,0,0.85)] ring-1 ring-white/10">
               {active.mode === "VIDEO" && active.videoUrl ? (
-                <video
+                <HlsVideo
+                  // Plays an HLS (.m3u8) egress preview via hls.js where needed,
+                  // and a plain .mp4 (demo) natively — one element, src-managed.
                   src={active.videoUrl}
                   poster={active.backgroundUrl ?? undefined}
                   autoPlay
