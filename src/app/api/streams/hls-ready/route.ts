@@ -1,10 +1,9 @@
-// POST /api/streams/hls-ready — egress webhook. Once LiveKit HLS egress is configured it
-// POSTs here when a stream's HLS playlist becomes available (and with hlsUrl=null on stream
-// end / egress stop) so /streams cards can play a per-card preview from Stream.hlsUrl.
+// POST /api/streams/hls-ready — INTERNAL manual setter for Stream.hlsUrl.
 //
-// STATUS: the handler is wired + auth'd; the LiveKit egress config that CALLS it is OPS-GATED
-// (enable RoomComposite -> HLS output + storage/CDN, then point the egress webhook at this
-// route). Until configured, Stream.hlsUrl stays null and cards fall back to their cover.
+// This is NOT the LiveKit egress receiver. LiveKit's SIGNED egress webhook is handled by
+// /api/livekit/webhook (WebhookReceiver-verified), which is what publishes/clears hlsUrl in
+// production. This route is a server-to-server bearer endpoint kept for manual/ops use and
+// internal tooling (e.g. backfilling or clearing an hlsUrl for a specific stream by hand).
 //
 // Auth: server-to-server bearer matching SIGMA_INTERNAL_TOKEN or CRON_SECRET (reuses the
 // internal-token pattern from the cron routes).
