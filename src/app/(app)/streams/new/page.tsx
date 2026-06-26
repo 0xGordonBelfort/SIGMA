@@ -4,6 +4,7 @@ import { useEffect, useState, useRef } from "react";
 import { useRouter } from "next/navigation";
 import {
   Camera,
+  Mic,
   Loader2,
   X,
   Radio,
@@ -60,6 +61,9 @@ export default function NewStreamPage() {
   const [description, setDescription] = useState("");
   const [backgroundUrl, setBackgroundUrl] = useState<string | null>(null);
   const [recordOption, setRecordOption] = useState<RecordOption>("LIVE_ONLY");
+  // Audio-first by default. Video sets Stream.mode=VIDEO, which lights up the
+  // LiveKit egress → HLS card preview (egress only runs for VIDEO spaces).
+  const [spaceMedia, setSpaceMedia] = useState<"AUDIO" | "VIDEO">("AUDIO");
 
   // Advanced options drawer — collapsed by default so the form
   // surface area on first paint is just the four core fields plus
@@ -316,7 +320,7 @@ export default function NewStreamPage() {
       body: JSON.stringify({
         title,
         description,
-        mode: "AUDIO",
+        mode: spaceMedia,
         backgroundUrl: backgroundUrl ?? undefined,
         recordingEnabled: recordOption === "LIVE_AND_RECORD",
         charityWalletAddress,
@@ -399,8 +403,9 @@ export default function NewStreamPage() {
         {mode === "NOW" ? "Go live" : "Schedule a space"}
       </h1>
       <p className="text-sm text-ink-400 mb-6">
-        Audio-first. Up to 4 hosts can speak; each can turn their camera on or
-        off at any time.
+        {spaceMedia === "VIDEO"
+          ? "Video space. Your camera streams live; up to 4 hosts can join, each with video or audio."
+          : "Audio-first. Up to 4 hosts can speak; each can turn their camera on or off at any time."}
       </p>
 
       <div className="space-y-5">
@@ -605,6 +610,29 @@ export default function NewStreamPage() {
             placeholder="A few words…"
             maxLength={500}
           />
+        </div>
+
+        {/* ── Space type (always visible) ────────────────────────── */}
+        <div>
+          <label className="text-sm text-ink-300 mb-2 block font-semibold">
+            Space type
+          </label>
+          <div className="grid grid-cols-2 gap-2">
+            <RecordChoice
+              active={spaceMedia === "AUDIO"}
+              onClick={() => setSpaceMedia("AUDIO")}
+              icon={<Mic size={16} />}
+              title="Audio space"
+              subtitle="Voice-first room. Hosts can still turn cameras on."
+            />
+            <RecordChoice
+              active={spaceMedia === "VIDEO"}
+              onClick={() => setSpaceMedia("VIDEO")}
+              icon={<Camera size={16} />}
+              title="Video space"
+              subtitle="Live video with an HLS preview on cards."
+            />
+          </div>
         </div>
 
         {/* ── Recording (always visible) ─────────────────────────── */}
