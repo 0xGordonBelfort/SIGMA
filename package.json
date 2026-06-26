@@ -49,6 +49,7 @@
     "bs58": "^6.0.0",
     "class-variance-authority": "^0.7.0",
     "clsx": "^2.1.1",
+    "hls.js": "^1.6.16",
     "lightweight-charts": "^4.2.3",
     "livekit-client": "^2.5.7",
     "livekit-server-sdk": "^2.7.2",
