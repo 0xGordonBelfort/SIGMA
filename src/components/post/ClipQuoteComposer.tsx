@@ -16,6 +16,7 @@ import { Loader2, Quote, X } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { cn } from "@/lib/utils";
+import { cssUrl } from "@/lib/streams/format";
 
 interface ClipQuoteSource {
   id: string;
@@ -160,7 +161,7 @@ export function ClipQuoteComposer({
               className="h-12 w-12 rounded-lg shrink-0 bg-cover bg-center bg-ink-800"
               style={
                 clip.thumbnailUrl
-                  ? { backgroundImage: `url(${clip.thumbnailUrl})` }
+                  ? { backgroundImage: cssUrl(clip.thumbnailUrl) }
                   : undefined
               }
               aria-hidden

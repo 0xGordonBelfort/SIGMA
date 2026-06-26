@@ -16,6 +16,7 @@
     "db:seed": "prisma db seed",
     "db:studio": "prisma studio",
     "devnet:topup": "tsx scripts/devnet-topup.ts",
+    "seed:clips": "tsx scripts/seed-clips.ts",
     "postinstall": "prisma generate"
   },
   "prisma": {
