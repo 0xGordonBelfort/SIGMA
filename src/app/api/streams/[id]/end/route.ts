@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { onStreamEnded } from "@/lib/max/bot-lifecycle";
+import { stopStreamEgress } from "@/lib/streams/egress";
 
 export async function POST(
   _: Request,
@@ -38,6 +39,10 @@ export async function POST(
   // already ran). Fire-and-forget for the same reason as the spawn
   // hook: the human side of "stream ended" shouldn't block on it.
   onStreamEnded(id).catch(() => {});
+
+  // Stop the live HLS egress (and clear hlsUrl). Same fire-and-forget
+  // rationale — a hung egress stop must not block the host ending the space.
+  stopStreamEgress(id).catch(() => {});
 
   return NextResponse.json({ ok: true });
 }

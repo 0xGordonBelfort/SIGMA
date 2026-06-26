@@ -6,6 +6,7 @@ import { requireUser } from "@/lib/auth";
 import { generateRoomName } from "@/lib/utils";
 import { fanoutGoLive } from "@/lib/notifications";
 import { onStreamLive } from "@/lib/max/bot-lifecycle";
+import { startStreamEgress } from "@/lib/streams/egress";
 import { isAgentCreator } from "@/lib/launchpad/agent";
 import { parsePinnedState } from "@/lib/pinned-state";
 import { syncStreamTokens } from "@/lib/stream/streamTokens";
@@ -245,6 +246,14 @@ export async function POST(req: Request) {
       streamId: stream.id,
       roomName: stream.roomName,
       coPilotEnabled: stream.coPilotEnabled,
+    }).catch(() => {});
+    // Start the live HLS egress for VIDEO spaces so /streams cards get a live
+    // per-card preview. No-op for AUDIO + when egress isn't provisioned.
+    // Fire-and-forget — egress must not block the room going LIVE.
+    startStreamEgress({
+      streamId: stream.id,
+      roomName: stream.roomName,
+      mode: stream.mode,
     }).catch(() => {});
   }
 

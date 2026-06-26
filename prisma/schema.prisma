@@ -593,6 +593,10 @@ model Stream {
   // HLS playlist URL for a VIDEO stream's per-card preview, set by the LiveKit egress
   // webhook (/api/streams/hls-ready). Null until egress is configured (ops).
   hlsUrl                  String?
+  // LiveKit egress id for the live HLS egress — set when egress starts on go-live,
+  // cleared on stop/end. Lets the egress webhook correlate events back to this stream
+  // and lets stop target the exact egress. @unique: one live egress per stream.
+  egressId                String?      @unique
   // Privacy: when true, listeners must request access and the host must
   // approve before LiveKit tokens are issued for joining.
   requestAccessRequired   Boolean      @default(false)
