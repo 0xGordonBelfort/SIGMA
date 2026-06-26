@@ -222,7 +222,12 @@ export async function loadStreamRoomData(
         ? "AUDIO"
         : mode === "trade"
           ? "TRADE"
-          : undefined;
+          : // No ?mode= param: fall back to the stream's own media mode so a
+            // VIDEO space lands on the STAGE (video) layout — which also fires
+            // the host "turn on camera" prompt — instead of the audio grid.
+            (stream as any).mode === "VIDEO"
+            ? "STAGE"
+            : undefined;
 
   return {
     streamId: stream.id,
