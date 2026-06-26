@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { fanoutGoLive } from "@/lib/notifications";
 import { onStreamLive } from "@/lib/max/bot-lifecycle";
+import { startStreamEgress, stopStreamEgress } from "@/lib/streams/egress";
 
 export async function GET(
   _: Request,
@@ -95,6 +96,9 @@ export async function PATCH(
       where: { id },
       data: { status: "ENDED", endedAt: new Date() },
     });
+    // Stop the live HLS egress (and clear hlsUrl). Idempotent + fire-and-forget
+    // — a hung egress stop must not block the host ending the space.
+    stopStreamEgress(id).catch(() => {});
     return NextResponse.json({ ok: true });
   }
 
@@ -165,10 +169,21 @@ export async function PATCH(
         { status: 409 }
       );
     }
-    const updated = await prisma.stream.update({
-      where: { id },
+    // Atomic SCHEDULED→LIVE so concurrent go-live requests (double-click,
+    // retry, multi-tab/device) can't BOTH fire the post/fanout/bot/egress side
+    // effects — only the request that actually flips the row proceeds. The
+    // earlier findUnique check above is just a fast 409; this is the real guard.
+    const transition = await prisma.stream.updateMany({
+      where: { id, status: "SCHEDULED" },
       data: { status: "LIVE", startedAt: new Date() },
     });
+    if (transition.count !== 1) {
+      return NextResponse.json({ error: "ALREADY_LIVE" }, { status: 409 });
+    }
+    const updated = await prisma.stream.findUnique({ where: { id } });
+    if (!updated) {
+      return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+    }
     // Auto-share to host's timeline at go-live. Idempotent: if a "share to
     // timeline" Post was already created at scheduling time we don't make a
     // second one. The scheduled card auto-rotates to the LIVE state since
@@ -202,6 +217,13 @@ export async function PATCH(
       streamId: id,
       roomName: updated.roomName,
       coPilotEnabled: updated.coPilotEnabled,
+    }).catch(() => {});
+    // Start the live HLS egress for VIDEO spaces (no-op for AUDIO / unprovisioned).
+    // Fire-and-forget — see the same hook in POST /api/streams.
+    startStreamEgress({
+      streamId: id,
+      roomName: updated.roomName,
+      mode: updated.mode,
     }).catch(() => {});
     return NextResponse.json({ stream: updated });
   }
