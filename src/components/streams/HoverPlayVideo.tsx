@@ -11,8 +11,26 @@
 // means a card costs no network until the user actually hovers; play() loads it
 // on demand. The poster shows until the video has decoded a frame, so the rest
 // state still looks like the thumbnail.
-import { forwardRef, useImperativeHandle, useRef, useState } from "react";
+//
+// HLS (.m3u8) sources — a live stream's egress preview — need hls.js where the
+// browser lacks native HLS. To keep the no-network-until-hover guarantee we DON'T
+// set a declarative src for HLS; instead we lazily attach (dynamic-importing
+// hls.js) on the FIRST hover-play and tear it down on unmount. Non-HLS sources
+// (.mp4 clips, the diamonds tier clips) keep the exact declarative-src behavior
+// as before — zero change for those callers.
+import {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from "react";
 import { Volume2, VolumeX } from "lucide-react";
+import {
+  attachHlsSource,
+  isHlsSource,
+  type HlsAttachment,
+} from "@/lib/streams/hlsVideo";
 
 /** Imperative handle the parent card calls on hover enter/leave. */
 export interface HoverPlayVideoHandle {
@@ -26,15 +44,52 @@ export const HoverPlayVideo = forwardRef<
 >(function HoverPlayVideo({ src, poster }, handleRef) {
   const ref = useRef<HTMLVideoElement>(null);
   const [muted, setMuted] = useState(true);
+  // Tracks a lazily-attached hls.js instance for HLS sources (null otherwise).
+  const attachmentRef = useRef<HlsAttachment | null>(null);
+  // Latest hover intent — guards the async attach in play() against an
+  // intervening pause() / unmount / src-change that resolves AFTER the dynamic
+  // hls.js import (which would otherwise orphan an instance or play an
+  // un-hovered card).
+  const wantPlayingRef = useRef(false);
+  const hls = isHlsSource(src);
+
+  // Tear down any hls.js instance when the card unmounts or the src changes,
+  // and cancel any in-flight attach so its late resolve detaches itself.
+  useEffect(() => {
+    return () => {
+      wantPlayingRef.current = false;
+      attachmentRef.current?.detach();
+      attachmentRef.current = null;
+    };
+  }, [src]);
 
   useImperativeHandle(
     handleRef,
     () => ({
-      play() {
+      async play() {
+        const v = ref.current;
+        if (!v) return;
+        wantPlayingRef.current = true;
+        // HLS: lazily attach on first hover (preserves preload="none" — no
+        // network until the user actually hovers). Non-HLS uses the declarative
+        // src below, so this is skipped entirely for .mp4.
+        if (hls && !attachmentRef.current) {
+          const attachment = await attachHlsSource(v, src);
+          // During the await (a dynamic hls.js import) the user may have hovered
+          // out / the card unmounted / src changed, or a concurrent play() may
+          // have already attached. Detach the redundant/orphaned instance rather
+          // than leaking it or playing on an un-hovered card.
+          if (!wantPlayingRef.current || attachmentRef.current) {
+            attachment.detach();
+            return;
+          }
+          attachmentRef.current = attachment;
+        }
         // play() can reject (autoplay policy, rapid hover in/out) — safe to ignore.
-        void ref.current?.play().catch(() => {});
+        void v.play().catch(() => {});
       },
       pause() {
+        wantPlayingRef.current = false;
         const v = ref.current;
         if (!v) return;
         v.pause();
@@ -44,7 +99,7 @@ export const HoverPlayVideo = forwardRef<
         setMuted(true);
       },
     }),
-    []
+    [hls, src]
   );
 
   const toggleSound = (e: React.MouseEvent) => {
@@ -63,7 +118,10 @@ export const HoverPlayVideo = forwardRef<
     <>
       <video
         ref={ref}
-        src={src}
+        // HLS sources are attached imperatively in play() (via hls.js); only
+        // non-HLS keeps a declarative src so .mp4 callers are byte-for-byte
+        // unchanged.
+        src={hls ? undefined : src}
         poster={poster ?? undefined}
         muted={muted}
         loop
