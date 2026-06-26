@@ -31,7 +31,8 @@
 //                                 app's media-upload creds)
 //   EGRESS_S3_SECRET            — egress storage secret
 //   EGRESS_HLS_PUBLIC_BASE      — public/CDN base URL the bucket is served from;
-//                                 the playlist URL = `${base}/${hlsPlaylistKey}`
+//                                 the live manifest URL the webhook publishes =
+//                                 `${base}/${hlsLivePlaylistKey}` (live.m3u8)
 //   EGRESS_S3_ENDPOINT          — optional, for S3-compatible stores (R2, MinIO…)
 //   EGRESS_S3_FORCE_PATH_STYLE  — optional "true" for path-style endpoints
 
