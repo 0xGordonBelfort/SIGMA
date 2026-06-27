@@ -347,6 +347,23 @@ function toLiveCard(
   };
 }
 
+/** A VIDEO card with no playable source — a ghost / not-yet-published live row
+ *  that would render only its cover with no player. AUDIO cards are never
+ *  "broken" (showing a cover is correct for them). */
+function isBrokenVideoCard(c: LiveStreamCardVM): boolean {
+  return c.mode === "VIDEO" && !c.videoUrl;
+}
+
+/** Rank two same-host live cards for the one-per-host pick: a card that can play
+ *  its medium beats a broken-video card; otherwise more viewers wins. (A tie
+ *  keeps the first card seen, and rawLiveCards is newest-first.) */
+function isBetterLiveCard(a: LiveStreamCardVM, b: LiveStreamCardVM): boolean {
+  const aBroken = isBrokenVideoCard(a);
+  const bBroken = isBrokenVideoCard(b);
+  if (aBroken !== bBroken) return !aBroken;
+  return a.viewerCount > b.viewerCount;
+}
+
 /** DEMO_MODE-only token-live examples (so the page shows token cards: market-cap
  *  chips, green sparklines, video). No real source — remove before shipping. */
 function demoTokenLives(): LiveStreamCardVM[] {
@@ -510,16 +527,22 @@ export async function getLivePageData(): Promise<LivePageData> {
     ),
   ];
 
-  // CRITICAL: one active live space per account. Dedupe by host id, keeping the
-  // most-viewed live for each host (list is viewer-sorted first).
-  const seenHosts = new Set<string>();
-  const liveCards = [...rawLiveCards]
-    .sort((a, b) => b.viewerCount - a.viewerCount)
-    .filter((c) => {
-      if (seenHosts.has(c.host.id)) return false;
-      seenHosts.add(c.host.id);
-      return true;
-    });
+  // CRITICAL: one active live space per account. Pick the BEST live card per host,
+  // then sort by viewers. "Best" prefers a card that can actually render its
+  // medium — i.e. NOT a VIDEO row missing its hlsUrl (a ghost / just-went-live row
+  // whose egress hasn't published yet) — then higher viewers, then newest
+  // (rawLiveCards is startedAt-desc). Going live now supersedes a host's other
+  // LIVE rows at write time (endOtherLiveStreamsForHost), but this keeps the read
+  // path correct if a stale row slips through, so the hero/card never gets stuck
+  // on a video stream that has nothing to play.
+  const bestByHost = new Map<string, LiveStreamCardVM>();
+  for (const c of rawLiveCards) {
+    const cur = bestByHost.get(c.host.id);
+    if (!cur || isBetterLiveCard(c, cur)) bestByHost.set(c.host.id, c);
+  }
+  const liveCards = [...bestByHost.values()].sort(
+    (a, b) => b.viewerCount - a.viewerCount
+  );
 
   const replays: ReplayCardVM[] = [
     ...demoReplayCards(),

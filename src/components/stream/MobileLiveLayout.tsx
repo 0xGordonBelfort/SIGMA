@@ -4645,6 +4645,8 @@ function VideoView({
   hostMicByIdentity,
   isCreator,
   isHost,
+  camOn,
+  toggleCam,
   onTitleChange,
   tapHeart,
   onOpenChat,
@@ -6131,12 +6133,34 @@ function VideoView({
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                setShowCamera((v) => !v);
+                if (isHost && toggleCam) {
+                  // Host: actually PUBLISH / unpublish the camera track (the real
+                  // LiveKit toggle), not just flip local tile visibility. This is
+                  // the same handler the "turn on camera" promotion prompt uses.
+                  void toggleCam();
+                } else {
+                  // Non-host viewer: local "show camera tile vs PFP" preference.
+                  setShowCamera((v) => !v);
+                }
               }}
               aria-label={
-                showCamera ? "Hide camera (show profile)" : "Show camera"
+                isHost
+                  ? camOn
+                    ? "Turn camera off"
+                    : "Turn camera on"
+                  : showCamera
+                    ? "Hide camera (show profile)"
+                    : "Show camera"
               }
-              title={showCamera ? "Hide camera" : "Show camera"}
+              title={
+                isHost
+                  ? camOn
+                    ? "Turn camera off"
+                    : "Turn camera on"
+                  : showCamera
+                    ? "Hide camera"
+                    : "Show camera"
+              }
               className="
                 absolute top-3 left-3 z-30 h-10 w-10 rounded-full
                 bg-black/70 backdrop-blur border border-white/30 text-white
@@ -6145,7 +6169,11 @@ function VideoView({
               "
               style={{ boxShadow: "0 4px 14px rgba(0,0,0,0.5)" }}
             >
-              {showCamera ? <Camera size={16} /> : <CameraOff size={16} />}
+              {(isHost ? camOn : showCamera) ? (
+                <Camera size={16} />
+              ) : (
+                <CameraOff size={16} />
+              )}
             </button>
           )}
 

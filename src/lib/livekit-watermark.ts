@@ -99,16 +99,30 @@ export async function acquireWatermarkedCameraTrack(
   video.srcObject = cameraStream;
   video.muted = true;
   video.playsInline = true;
-  // Calling .play() before metadata is loaded can throw on some
-  // browsers; await metadata so video.videoWidth/Height are valid
-  // when we size the canvas.
-  await new Promise<void>((resolve) => {
-    if (video.readyState >= 1) resolve();
-    else video.addEventListener("loadedmetadata", () => resolve(), { once: true });
+  // Kick playback BEFORE awaiting readiness. For a MediaStream on a DETACHED,
+  // non-autoplay <video>, Chrome may not fire 'loadedmetadata' until playback is
+  // actually requested — awaiting it first can hang forever, which would deadlock
+  // acquire() (and so the whole camera toggle: the await never settles, publish
+  // never runs, the catch/fallback never fires). So start play() first, then wait
+  // on metadata/playing/data OR a short timeout so this can never hang; the
+  // videoWidth/Height fallback below makes a timeout-resolve safe.
+  video.autoplay = true;
+  void video.play().catch(() => {
+    /* autoplay blocked is unlikely for a user-gesture-triggered getUserMedia
+       video, but ignore so the compositor still attempts to paint frames */
   });
-  await video.play().catch(() => {
-    /* autoplay blocked is unlikely for getUserMedia-sourced video,
-       but ignore so the compositor still attempts to paint frames */
+  await new Promise<void>((resolve) => {
+    if (video.readyState >= 1) return resolve();
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    video.addEventListener("loadedmetadata", finish, { once: true });
+    video.addEventListener("playing", finish, { once: true });
+    video.addEventListener("loadeddata", finish, { once: true });
+    setTimeout(finish, 1500);
   });
 
   const actualW = video.videoWidth || w;

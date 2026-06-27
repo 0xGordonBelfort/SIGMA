@@ -7,6 +7,7 @@ import { generateRoomName } from "@/lib/utils";
 import { fanoutGoLive } from "@/lib/notifications";
 import { onStreamLive } from "@/lib/max/bot-lifecycle";
 import { startStreamEgress } from "@/lib/streams/egress";
+import { endOtherLiveStreamsForHost } from "@/lib/streams/endStream";
 import { isAgentCreator } from "@/lib/launchpad/agent";
 import { parsePinnedState } from "@/lib/pinned-state";
 import { syncStreamTokens } from "@/lib/stream/streamTokens";
@@ -238,6 +239,14 @@ export async function POST(req: Request) {
 
   // FOLLOW_LIVE notification fanout — only when actually starting the space.
   if (data.goLive) {
+    // Enforce one live space per account: supersede any other still-LIVE stream
+    // for this host (stale/ghost rows) so the /streams dedupe can't surface one
+    // — e.g. a video row with no hlsUrl — instead of this new space. Awaited (a
+    // fast DB flip); its egress/bot teardown runs fire-and-forget inside.
+    await endOtherLiveStreamsForHost({
+      creatorId: user.id,
+      exceptStreamId: stream.id,
+    });
     fanoutGoLive({ creatorId: user.id, streamId: stream.id }).catch(() => {});
     // Spawn Max-bot if this stream went LIVE on creation AND
     // coPilotEnabled is true. Fire-and-forget — see the goLive
