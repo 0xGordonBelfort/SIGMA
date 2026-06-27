@@ -36,6 +36,8 @@ export function LiveHero({ items = [] }: { items?: LiveStreamCardVM[] }) {
   const active = items[safeIndex];
   const { token, isTokenLive, host } = active;
   const hostName = host.displayName ?? host.username;
+  // Resting still: a real video FRAME for VIDEO (thumbnailUrl), else the graphic.
+  const activeThumb = active.thumbnailUrl ?? active.backgroundUrl;
   const showMcap = isTokenLive && token?.marketCapUsd != null;
   const multi = items.length > 1;
   const go = (n: number) =>
@@ -53,8 +55,8 @@ export function LiveHero({ items = [] }: { items?: LiveStreamCardVM[] }) {
           <HlsVideo
             aria-hidden
             src={active.videoUrl}
-            // Show the cover while the video warms up so there's never a black flash.
-            poster={active.backgroundUrl ?? undefined}
+            // Show the still frame while the video warms up so there's never a black flash.
+            poster={activeThumb ?? undefined}
             autoPlay
             muted
             loop
@@ -157,7 +159,7 @@ export function LiveHero({ items = [] }: { items?: LiveStreamCardVM[] }) {
                   // Plays an HLS (.m3u8) egress preview via hls.js where needed,
                   // and a plain .mp4 (demo) natively — one element, src-managed.
                   src={active.videoUrl}
-                  poster={active.backgroundUrl ?? undefined}
+                  poster={activeThumb ?? undefined}
                   autoPlay
                   muted
                   loop
@@ -215,6 +217,8 @@ export function LiveHero({ items = [] }: { items?: LiveStreamCardVM[] }) {
         <div className="flex flex-wrap justify-center gap-3">
           {items.map((it, i) => {
             const isActive = i === safeIndex;
+            // VIDEO → a real frame (thumbnailUrl); AUDIO → the cover graphic.
+            const itThumb = it.thumbnailUrl ?? it.backgroundUrl;
             return (
               <button
                 key={it.id}
@@ -229,10 +233,10 @@ export function LiveHero({ items = [] }: { items?: LiveStreamCardVM[] }) {
                     : "opacity-60 ring-1 ring-ink-700 hover:opacity-100"
                 )}
               >
-                {it.backgroundUrl ? (
+                {itThumb ? (
                   <div
                     className="absolute inset-0 bg-cover bg-center"
-                    style={{ backgroundImage: cssUrl(it.backgroundUrl) }}
+                    style={{ backgroundImage: cssUrl(itThumb) }}
                   />
                 ) : (
                   <div className="absolute inset-0 bg-gradient-to-br from-ink-700 to-ink-900" />
