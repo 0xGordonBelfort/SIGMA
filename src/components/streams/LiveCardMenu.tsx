@@ -125,6 +125,7 @@ function LiveCardMenuActive({ stream }: { stream: StreamShareTarget }) {
         <ItemActionsMenu
           label={stream.title}
           actions={actions}
+          dense
         />
       </span>
       {quoteOpen && (

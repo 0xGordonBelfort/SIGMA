@@ -25,6 +25,7 @@ export function ItemActionsMenu({
   onPin,
   onSendDM,
   actions,
+  dense = false,
 }: {
   /** Describes the row for a11y, e.g. "$BONK" or "@nightshade". */
   label: string;
@@ -33,6 +34,10 @@ export function ItemActionsMenu({
   /** Custom action list. When provided it overrides the default
    *  Pin + Send-via-DM pair — the pinned bar passes Unpin here. */
   actions?: ItemAction[];
+  /** Tighten the dropdown to fit its (short) labels instead of the default
+   *  180px floor — used on the /streams cards where the wide menu left dead
+   *  space. Launchpad panels leave it off. */
+  dense?: boolean;
 }) {
   const resolvedActions: ItemAction[] =
     actions ??
@@ -90,7 +95,9 @@ export function ItemActionsMenu({
             <div
               role="menu"
               aria-label="Item options"
-              className="fixed z-[210] min-w-[180px] rounded-xl border border-ink-600 bg-ink-800 shadow-2xl py-1"
+              className={`fixed z-[210] rounded-xl border border-ink-600 bg-ink-800 shadow-2xl py-1 ${
+                dense ? "min-w-[7.5rem]" : "min-w-[180px]"
+              }`}
               style={{ top: pos.top, right: pos.right }}
               onClick={(e) => e.stopPropagation()}
             >
@@ -106,7 +113,7 @@ export function ItemActionsMenu({
                       action.onClick();
                       setOpen(false);
                     }}
-                    className="w-full text-left px-3 py-2 text-sm text-white hover:bg-ink-800 inline-flex items-center gap-2"
+                    className="w-full whitespace-nowrap text-left px-3 py-2 text-sm text-white hover:bg-ink-800 inline-flex items-center gap-2"
                   >
                     <Icon size={14} />
                     {action.label}
