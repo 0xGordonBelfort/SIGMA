@@ -620,57 +620,50 @@ export async function getLivePageData(): Promise<LivePageData> {
     : (await fetchClips()).map(toClipCard);
 
   // ── Featured (powers the cycling hero + its thumbnail strip) ──
-  // Prod: the top-by-viewers live set. DEMO: pin the operator's OWN real video
-  // content — live streams with a published hlsUrl PLUS recorded video replays —
-  // ahead of the demo cards, so it always shows in the hero/strip. (Demo cards'
-  // huge fake viewer counts would otherwise crowd real streams out, and replays
-  // never reach the live-only set at all.) Recorded replays are mapped to a
-  // featured card whose videoUrl is the recording, with isLive:false so the hero
-  // badges them REPLAY rather than LIVE.
+  // ALWAYS blend the operator's real recorded VIDEO replays in with the live
+  // cards so the multi-featured carousel works with REAL data, not just demo — a
+  // single live stream alone left the strip hidden (it only shows for ≥2 items).
+  // Order: real live first, then recorded video replays, then demo cards (which
+  // exist only in DEMO_MODE and are appended LAST so they never crowd out real
+  // content). Recorded replays are mapped to a featured card whose videoUrl is the
+  // recording, with isLive:false so the hero badges them REPLAY rather than LIVE.
   const realIds = new Set<string>([
     ...liveRows.map((s) => s.id),
     ...recordingRows.map((s) => s.id),
   ]);
-  let featured: LiveStreamCardVM[];
-  if (DEMO_MODE) {
-    const realLiveVideo = byViewers.filter(
-      (c) => realIds.has(c.id) && c.mode === "VIDEO" && !!c.videoUrl
-    );
-    const realReplayVideo: LiveStreamCardVM[] = recordingRows
-      .filter((s) => s.mode === "VIDEO" && !!s.recordingUrl)
-      .map((s) => {
-        const host = s.hosts[0]?.user ?? s.creator;
-        return {
-          id: s.id,
-          title: s.title,
-          backgroundUrl: s.backgroundUrl ?? null,
-          mode: "VIDEO" as const,
-          host: {
-            id: host.id,
-            username: host.username,
-            displayName: host.displayName ?? null,
-            avatarUrl: host.avatarUrl ?? null,
-            badges: badgeMap.get(host.id),
-          },
-          viewerCount: s.peakListenerCount ?? 0,
-          audienceSample: [],
-          startedAt: s.startedAt ? s.startedAt.toISOString() : null,
-          spaceType: s.spaceType,
-          isTokenLive: false,
-          token: null,
-          isBridge: false,
-          videoUrl: s.recordingUrl ?? undefined,
-          isLive: false,
-        };
-      });
-    const demoFeatured = byViewers.filter((c) => !realIds.has(c.id));
-    const seen = new Set<string>();
-    featured = [...realLiveVideo, ...realReplayVideo, ...demoFeatured]
-      .filter((c) => (seen.has(c.id) ? false : (seen.add(c.id), true)))
-      .slice(0, 6);
-  } else {
-    featured = byViewers.slice(0, 6);
-  }
+  const realReplayVideo: LiveStreamCardVM[] = recordingRows
+    .filter((s) => s.mode === "VIDEO" && !!s.recordingUrl)
+    .map((s) => {
+      const host = s.hosts[0]?.user ?? s.creator;
+      return {
+        id: s.id,
+        title: s.title,
+        backgroundUrl: s.backgroundUrl ?? null,
+        mode: "VIDEO" as const,
+        host: {
+          id: host.id,
+          username: host.username,
+          displayName: host.displayName ?? null,
+          avatarUrl: host.avatarUrl ?? null,
+          badges: badgeMap.get(host.id),
+        },
+        viewerCount: s.peakListenerCount ?? 0,
+        audienceSample: [],
+        startedAt: s.startedAt ? s.startedAt.toISOString() : null,
+        spaceType: s.spaceType,
+        isTokenLive: false,
+        token: null,
+        isBridge: false,
+        videoUrl: s.recordingUrl ?? undefined,
+        isLive: false,
+      };
+    });
+  const realLive = byViewers.filter((c) => realIds.has(c.id));
+  const demoLive = byViewers.filter((c) => !realIds.has(c.id));
+  const seenFeatured = new Set<string>();
+  const featured = [...realLive, ...realReplayVideo, ...demoLive]
+    .filter((c) => (seenFeatured.has(c.id) ? false : (seenFeatured.add(c.id), true)))
+    .slice(0, 6);
 
   return {
     failed,
