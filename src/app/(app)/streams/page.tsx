@@ -6,7 +6,7 @@
 // AppShell, which provides the DiamondRewardsProvider the card reactions use.
 //
 // Sections: Most Viewed, Creator Tokens (highest market cap), Top Content
-// Creators (highest following), Trending clips, Popular past streams. Creators +
+// Creators (by follower count), Trending clips, Popular past streams. Creators +
 // clips have no real source yet, so
 // they're DEMO-seeded by the assembler and empty (omitted) in prod. The
 // assembler enforces one-live-per-account (dedupe by host). Empty rows are
@@ -28,7 +28,7 @@ export default async function StreamsPage() {
   const featuredIds = new Set(data.featured.map((c) => c.id));
 
   // Order: Most Viewed → Creator Tokens (highest market cap) → Top Content
-  // Creators (highest following) → Trending clips → Popular past streams.
+  // Creators (by follower count) → Trending clips → Popular past streams.
   const rows: LiveRowData[] = [];
   const mostViewers = sectionItems("most-viewers").filter(
     (c) => !featuredIds.has(c.id)
