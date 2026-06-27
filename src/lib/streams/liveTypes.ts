@@ -55,6 +55,10 @@ export interface LiveStreamCardVM {
   token: LiveStreamToken | null;
   /** sigma-live-* bridge rooms have no real LiveKit room behind them. */
   isBridge: boolean;
+  /** False when this featured card is actually a RECORDED replay surfaced in the
+   *  hero/thumbnail strip (a DEMO preview aid), not a live broadcast — drives the
+   *  hero's LIVE vs REPLAY badge. Undefined/true = live. */
+  isLive?: boolean;
   /** Engagement totals for the card's reaction row. Optional — there is no
    *  persisted heart/diamond counter yet, so the real assembler leaves these
    *  undefined (the row then shows 0). The /dev preview seeds demo values. */

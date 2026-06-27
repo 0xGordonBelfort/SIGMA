@@ -19,7 +19,7 @@
 "use client";
 
 import { useState } from "react";
-import { ChevronLeft, ChevronRight, Coins, VolumeX } from "lucide-react";
+import { ChevronLeft, ChevronRight, Coins, Disc, VolumeX } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { LivePill } from "./LivePill";
 import { HeroTokenChart } from "./HeroTokenChart";
@@ -88,10 +88,19 @@ export function LiveHero({ items = [] }: { items?: LiveStreamCardVM[] }) {
           {/* LEFT — identity + stats (compact vertical rhythm, Pump.fun-style) */}
           <div className="flex min-w-0 flex-col gap-3">
             <div className="flex items-center gap-2.5">
-              <LivePill size="md" />
-              <span className="inline-flex items-center rounded-md bg-black/65 px-2.5 py-1 text-xs font-bold tabular-nums text-white backdrop-blur-md">
-                {formatCount(active.viewerCount)} viewers
-              </span>
+              {active.isLive === false ? (
+                <span className="inline-flex items-center gap-1 rounded-md border border-white/20 bg-black/65 px-2.5 py-1 text-xs font-extrabold uppercase tracking-wide text-white backdrop-blur-md">
+                  <Disc size={13} />
+                  Replay
+                </span>
+              ) : (
+                <LivePill size="md" />
+              )}
+              {active.isLive !== false && (
+                <span className="inline-flex items-center rounded-md bg-black/65 px-2.5 py-1 text-xs font-bold tabular-nums text-white backdrop-blur-md">
+                  {formatCount(active.viewerCount)} viewers
+                </span>
+              )}
               {isTokenLive && (
                 <span
                   className="inline-flex items-center rounded-full border border-green-400/50 bg-green-500/15 p-1 text-green-300 backdrop-blur-md"
@@ -229,7 +238,14 @@ export function LiveHero({ items = [] }: { items?: LiveStreamCardVM[] }) {
                   <div className="absolute inset-0 bg-gradient-to-br from-ink-700 to-ink-900" />
                 )}
                 <span className="absolute left-1.5 top-1.5">
-                  <LivePill />
+                  {it.isLive === false ? (
+                    <span className="inline-flex items-center gap-0.5 rounded border border-white/20 bg-black/70 px-1 py-0.5 text-[8px] font-extrabold uppercase tracking-wide text-white backdrop-blur-md">
+                      <Disc size={8} />
+                      Replay
+                    </span>
+                  ) : (
+                    <LivePill />
+                  )}
                 </span>
               </button>
             );
