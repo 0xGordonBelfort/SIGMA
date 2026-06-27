@@ -15,18 +15,18 @@
 // click.
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { MoreHorizontal, Quote, Repeat2, Send } from "lucide-react";
+import { MoreVertical, Quote, Repeat2, Send } from "lucide-react";
 import { ItemActionsMenu } from "@/components/launchpad/ItemActionsMenu";
 import { useShareDM } from "@/components/launchpad/useShareDM";
 import { QuoteStreamModal } from "./QuoteStreamModal";
-import type { LiveStreamCardVM } from "@/lib/streams/liveTypes";
+import type { StreamShareTarget } from "@/lib/streams/liveTypes";
 
 // Matches ItemActionsMenu's default trigger styling so the swap from this
 // placeholder to the real menu's trigger is visually seamless.
 const TRIGGER_CLASS =
   "shrink-0 h-7 w-7 inline-flex items-center justify-center rounded-full text-ink-400 hover:text-white hover:bg-white/5 transition";
 
-export function LiveCardMenu({ stream }: { stream: LiveStreamCardVM }) {
+export function LiveCardMenu({ stream }: { stream: StreamShareTarget }) {
   const [armed, setArmed] = useState(false);
 
   if (!armed) {
@@ -43,14 +43,14 @@ export function LiveCardMenu({ stream }: { stream: LiveStreamCardVM }) {
         title="More options"
         className={TRIGGER_CLASS}
       >
-        <MoreHorizontal size={15} />
+        <MoreVertical size={15} />
       </button>
     );
   }
   return <LiveCardMenuActive stream={stream} />;
 }
 
-function LiveCardMenuActive({ stream }: { stream: LiveStreamCardVM }) {
+function LiveCardMenuActive({ stream }: { stream: StreamShareTarget }) {
   const { shareViaDM, dmModal } = useShareDM();
   const [quoteOpen, setQuoteOpen] = useState(false);
   const [reposting, setReposting] = useState(false);

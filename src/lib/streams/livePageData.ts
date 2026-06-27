@@ -560,6 +560,13 @@ export async function getLivePageData(): Promise<LivePageData> {
           badges: badgeMap.get(host.id),
         },
         recordingUrl: s.recordingUrl ?? null,
+        mode: s.mode,
+        // Recording length for the clip editor's scrub bar (endedAt − startedAt).
+        durationSec:
+          s.startedAt && s.endedAt
+            ? Math.max(0, Math.round((s.endedAt.getTime() - s.startedAt.getTime()) / 1000))
+            : undefined,
+        endedAt: s.endedAt ? s.endedAt.toISOString() : null,
         // Real peak concurrent listeners (Stream.peakListenerCount) in prod; demo seed otherwise.
         tunedInTotal: DEMO_MODE ? tunedInFor(s.id) : (s.peakListenerCount ?? null),
         heartCount: DEMO_MODE ? demoSeed(`h${s.id}`, 200, 6000) : engagement.get(s.id)?.hearts ?? 0,

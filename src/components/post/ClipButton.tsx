@@ -68,11 +68,15 @@ interface ClipButtonProps {
    *  blue path here in practice — but it's exposed in case a
    *  future surface needs the blue look. */
   variant?: CreateClipPillVariant;
+  /** When true, render an always-compact 36×36 Σ-only square (no label) instead
+   *  of the full pill — for tight surfaces like the replay-card thumbnail. */
+  compact?: boolean;
 }
 
 export function ClipButton({
   space,
   variant = "green",
+  compact = false,
 }: ClipButtonProps) {
   const [open, setOpen] = useState(false);
   // Stays true after the first open so the editor remains MOUNTED
@@ -86,12 +90,14 @@ export function ClipButton({
     <>
       <CreateClipPill
         variant={variant}
-        // Mobile space cards drop the full pill in favor of a
-        // compact 36×36 Σ-icon square — the green pill was
-        // visually dominating timeline cards. The full pill
-        // returns at `lg+` desktop. The ClipViewerModal does NOT
-        // pass this flag (it uses <CreateClipPill> directly),
-        // so its hero pill is unaffected.
+        // `compact` (replay-card thumbnail) = always a 36×36 Σ square.
+        // Otherwise `compactOnMobile`: mobile space cards drop the full
+        // pill in favor of a compact 36×36 Σ-icon square — the green pill
+        // was visually dominating timeline cards — and the full pill
+        // returns at `lg+` desktop. The ClipViewerModal does NOT pass
+        // either flag (it uses <CreateClipPill> directly), so its hero
+        // pill is unaffected.
+        compact={compact}
         compactOnMobile
         onPointerEnter={() => void loadCreateClipModal()}
         onTouchStart={() => void loadCreateClipModal()}
