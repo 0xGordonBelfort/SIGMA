@@ -99,7 +99,7 @@ export function CreateClipPill({
         // `compactOnMobile` = square below `lg` and full 44px pill at `lg+`;
         // else always the full pill. (Compact hides the label + collapses gap.)
         compact
-          ? "h-9 w-9 rounded-lg gap-0 px-0 text-xs"
+          ? "h-8 w-8 rounded-lg gap-0 px-0 text-xs"
           : compactOnMobile
             ? "h-9 w-9 rounded-lg gap-0 px-0 text-xs lg:h-11 lg:w-auto lg:rounded-full lg:gap-2 lg:px-5 lg:text-sm"
             : "h-11 px-5 rounded-full gap-2 text-sm",
