@@ -64,6 +64,9 @@ export const LiveCard = memo(function LiveCard({
     : stream.host.displayName ?? stream.host.username;
 
   const hasVideo = stream.mode === "VIDEO" && !!stream.videoUrl;
+  // Resting thumbnail: a real video FRAME for VIDEO (thumbnailUrl), else the
+  // uploaded cover graphic — consistent with the hero/strip + replay cards.
+  const posterUrl = stream.thumbnailUrl ?? stream.backgroundUrl;
 
   // Open the live room directly in the right mode: Token Live → trade room,
   // content VIDEO → stage (video), audio-only → audio room.
@@ -97,7 +100,7 @@ export const LiveCard = memo(function LiveCard({
             <HoverPlayVideo
               ref={videoRef}
               src={stream.videoUrl!}
-              poster={stream.backgroundUrl}
+              poster={posterUrl}
             />
           ) : stream.backgroundUrl ? (
             <div
