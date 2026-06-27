@@ -42,34 +42,97 @@ export async function attachHlsSource(
 ): Promise<HlsAttachment> {
   if (!src) return NOOP;
 
-  // Native path: plain media, or a browser with built-in HLS (Safari/iOS).
-  // canPlayType returns "" (falsy) when the browser can't play HLS natively.
-  if (!isHlsSource(src) || video.canPlayType("application/vnd.apple.mpegurl")) {
+  // Non-HLS (.mp4 etc.): plain declarative source — works on every browser.
+  if (!isHlsSource(src)) {
     video.src = src;
     return { detach: () => clearVideo(video) };
   }
 
-  // HLS via hls.js (Chrome/Firefox/etc.). Lazy-import so the library only ships
-  // to clients that actually encounter a live HLS card.
+  // HLS source. Prefer hls.js (MSE) on every browser that SUPPORTS it — that's
+  // Chrome/Firefox/Edge, which have NO native HLS demuxer. We must NOT pick the
+  // native <video>.src path off canPlayType() first: it's only a non-authoritative
+  // hint, and Chrome returns a truthy "maybe" for the Apple HLS MIME WITHOUT
+  // actually being able to demux an .m3u8 — which silently left the player on its
+  // poster. Native HLS is the Safari/iOS fallback only (they have a real decoder).
   try {
     const { default: Hls } = await import("hls.js");
     if (Hls.isSupported()) {
-      // lowLatencyMode trims the live-edge delay for the preview; enableWorker
-      // keeps demuxing off the main thread so card hovers stay smooth.
+      // enableWorker keeps demuxing off the main thread so card hovers stay
+      // smooth. lowLatencyMode is a no-op on the standard (non-LL) playlists
+      // LiveKit egress writes, but harmless.
       const hls = new Hls({ enableWorker: true, lowLatencyMode: true });
+
+      // Egress warm-up: right after a host goes live, live.m3u8 can momentarily
+      // 404 or carry no segments yet. Rather than freeze on the poster until a
+      // manual page refresh, re-init against the source with linear backoff so
+      // the player self-heals the instant egress starts writing segments. Bounded
+      // so a genuinely-dead stream eventually gives up instead of hammering S3.
+      const MAX_RECOVERIES = 8;
+      let recoveries = 0;
+      let retryTimer: ReturnType<typeof setTimeout> | null = null;
+      const clearRetry = () => {
+        if (retryTimer) {
+          clearTimeout(retryTimer);
+          retryTimer = null;
+        }
+      };
+
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        // A successful (re)parse means we recovered — reset the budget and kick
+        // playback (the DOM autoPlay attribute alone doesn't start an MSE feed).
+        recoveries = 0;
+        void video.play().catch(() => {});
+      });
+
+      hls.on(Hls.Events.ERROR, (_event, data) => {
+        if (!data.fatal) return;
+        // Log every fatal error so a real failure (e.g. a CORS-blocked fetch)
+        // stays visible instead of silently freezing on the poster.
+        console.warn(
+          "[hlsVideo] fatal hls.js error:",
+          data.type,
+          data.details,
+          data.response?.code ?? ""
+        );
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+          hls.recoverMediaError();
+          return;
+        }
+        // NETWORK_ERROR (warming-up manifest/segment 404) or OTHER_ERROR: re-init
+        // with backoff. loadSource() re-fetches the manifest even when it never
+        // parsed — startLoad() alone can't recover a manifest that 404'd first.
+        if (recoveries >= MAX_RECOVERIES) {
+          console.warn(
+            `[hlsVideo] giving up after ${recoveries} recovery attempts`
+          );
+          hls.destroy();
+          return;
+        }
+        recoveries++;
+        const delay = Math.min(1000 * recoveries, 5000);
+        clearRetry();
+        retryTimer = setTimeout(() => {
+          hls.loadSource(src);
+          hls.startLoad();
+        }, delay);
+      });
+
       hls.loadSource(src);
       hls.attachMedia(video);
       return {
         detach: () => {
+          clearRetry();
           hls.destroy();
           clearVideo(video);
         },
       };
     }
-  } catch {
-    // hls.js failed to load — fall through to the native attempt below. Worst
-    // case the element stays on its poster (graceful, no crash).
+  } catch (err) {
+    console.warn("[hlsVideo] hls.js import/init failed:", err);
   }
+
+  // hls.js unsupported (or failed) → native HLS (Safari/iOS play it with a real
+  // built-in decoder). On a non-HLS-capable browser this just stays on the poster.
   video.src = src;
   return { detach: () => clearVideo(video) };
 }

@@ -13,6 +13,7 @@
 // omitted by StreamsView.
 import { getLivePageData } from "@/lib/streams/livePageData";
 import { StreamsView, type LiveRowData } from "@/components/streams/StreamsView";
+import { RefreshOnFocus } from "@/components/streams/RefreshOnFocus";
 
 export const dynamic = "force-dynamic";
 
@@ -46,12 +47,16 @@ export default async function StreamsPage() {
     rows.push({ key: "following", title: "Trending creators", items: following });
 
   return (
-    <StreamsView
-      featured={data.featured}
-      rows={rows}
-      clips={{ title: "Trending clips", items: data.clips }}
-      replays={{ title: "Popular past streams", items: data.replays }}
-      failed={data.failed}
-    />
+    <>
+      {/* Pick up an hlsUrl published while this page is open (no manual refresh). */}
+      <RefreshOnFocus />
+      <StreamsView
+        featured={data.featured}
+        rows={rows}
+        clips={{ title: "Trending clips", items: data.clips }}
+        replays={{ title: "Popular past streams", items: data.replays }}
+        failed={data.failed}
+      />
+    </>
   );
 }
