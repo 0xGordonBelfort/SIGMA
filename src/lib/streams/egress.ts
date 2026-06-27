@@ -84,6 +84,16 @@ export function hlsPublicUrl(streamId: string, hlsPublicBase: string): string {
   return `${hlsPublicBase.replace(/\/+$/, "")}/${hlsLivePlaylistKey(streamId)}`;
 }
 
+/**
+ * Public/CDN URL of the per-stream FINALIZED HLS recording — the VOD manifest
+ * egress writes when it ends. Recorded as Stream.recordingUrl on EGRESS_COMPLETE
+ * so a past stream becomes a playable Replay. Built from the same hlsPlaylistKey()
+ * the producer configures, so the URL provably matches what egress wrote.
+ */
+export function hlsRecordingUrl(streamId: string, hlsPublicBase: string): string {
+  return `${hlsPublicBase.replace(/\/+$/, "")}/${hlsPlaylistKey(streamId)}`;
+}
+
 // ──────────────────────────────────────────────────────────
 // Config + client
 // ──────────────────────────────────────────────────────────

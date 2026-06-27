@@ -42,6 +42,10 @@ interface CreateClipPillProps
    *  The ClipViewerModal leaves this off — the pill is the
    *  modal's hero CTA and stays a pill at every viewport size. */
   compactOnMobile?: boolean;
+  /** When true, the button is ALWAYS a compact 36×36 Σ-only rounded square (no
+   *  "Create Clip" label) at every viewport — for tight surfaces like the
+   *  /streams replay-card thumbnail. Takes precedence over `compactOnMobile`. */
+  compact?: boolean;
 }
 
 /** Tailwind-friendly recipes per variant. Kept in a map (not
@@ -75,6 +79,7 @@ const VARIANT_RECIPES: Record<
 export function CreateClipPill({
   variant = "blue",
   compactOnMobile = false,
+  compact = false,
   className,
   style,
   ...buttonProps
@@ -90,13 +95,14 @@ export function CreateClipPill({
         recipe.border,
         recipe.text,
         recipe.hoverBg,
-        // Size + shape: compact 36×36 rounded-square below `lg`,
-        // full 44px pill at `lg+`. Below-`lg` the label is hidden
-        // and the gap collapses; at `lg+` the row layout returns
-        // (Σ + "Create Clip" label).
-        compactOnMobile
-          ? "h-9 w-9 rounded-lg gap-0 px-0 text-xs lg:h-11 lg:w-auto lg:rounded-full lg:gap-2 lg:px-5 lg:text-sm"
-          : "h-11 px-5 rounded-full gap-2 text-sm",
+        // Size + shape: `compact` = always a 36×36 Σ-only square; else
+        // `compactOnMobile` = square below `lg` and full 44px pill at `lg+`;
+        // else always the full pill. (Compact hides the label + collapses gap.)
+        compact
+          ? "h-9 w-9 rounded-lg gap-0 px-0 text-xs"
+          : compactOnMobile
+            ? "h-9 w-9 rounded-lg gap-0 px-0 text-xs lg:h-11 lg:w-auto lg:rounded-full lg:gap-2 lg:px-5 lg:text-sm"
+            : "h-11 px-5 rounded-full gap-2 text-sm",
         className
       )}
       style={{
@@ -114,9 +120,13 @@ export function CreateClipPill({
       >
         Σ
       </span>
-      {/* Label hides on mobile when compact is on, returns at
-          `lg+`. Always rendered in non-compact mode. */}
-      <span className={compactOnMobile ? "hidden lg:inline" : "inline"}>
+      {/* Label: hidden always when `compact`; hidden on mobile (returns at `lg+`)
+          when `compactOnMobile`; otherwise always shown. */}
+      <span
+        className={
+          compact ? "hidden" : compactOnMobile ? "hidden lg:inline" : "inline"
+        }
+      >
         Create Clip
       </span>
     </button>

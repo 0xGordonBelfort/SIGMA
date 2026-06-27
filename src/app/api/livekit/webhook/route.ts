@@ -28,7 +28,7 @@
 import { NextResponse } from "next/server";
 import { WebhookReceiver, EgressStatus } from "livekit-server-sdk";
 import { prisma } from "@/lib/prisma";
-import { hlsPublicUrl } from "@/lib/streams/egress";
+import { hlsPublicUrl, hlsRecordingUrl } from "@/lib/streams/egress";
 
 // Uses node:crypto (JWT verification) + Prisma — Node runtime, never edge.
 export const runtime = "nodejs";
@@ -119,6 +119,23 @@ export async function POST(req: Request) {
   }
 
   if (DEAD_STATUSES.has(info.status)) {
+    // On a SUCCESSFUL finish the finalized VOD playlist now exists in S3 — record
+    // its URL so the past stream becomes a playable Replay (Σ clip + click-to-
+    // play). Only on EGRESS_COMPLETE (failed/aborted/limit/ending leave no
+    // reliable VOD), only when the host opted into recording (recordingEnabled),
+    // and only when a CDN base is configured. Built from the same hlsPlaylistKey
+    // the producer wrote, so the recorded URL provably matches the object.
+    const base = process.env.EGRESS_HLS_PUBLIC_BASE;
+    let recordingUrl: string | undefined;
+    if (info.status === EgressStatus.EGRESS_COMPLETE && base) {
+      const stream = await prisma.stream.findUnique({
+        where: { egressId },
+        select: { id: true, recordingEnabled: true },
+      });
+      if (stream?.recordingEnabled) {
+        recordingUrl = hlsRecordingUrl(stream.id, base);
+      }
+    }
     // Egress is terminal — clear hlsUrl so the card falls back to its cover,
     // AND clear egressId so a later reordered/replayed ACTIVE for this egress
     // can't re-publish a dead URL (it then falls through to the unmatched
@@ -126,9 +143,13 @@ export async function POST(req: Request) {
     // any straggler egress by roomName, not egressId.
     const res = await prisma.stream.updateMany({
       where: { egressId },
-      data: { hlsUrl: null, egressId: null },
+      data: {
+        hlsUrl: null,
+        egressId: null,
+        ...(recordingUrl ? { recordingUrl } : {}),
+      },
     });
-    return NextResponse.json({ ok: true, cleared: res.count });
+    return NextResponse.json({ ok: true, cleared: res.count, recorded: !!recordingUrl });
   }
 
   // STARTING (or any other transitional status) — nothing to publish yet.

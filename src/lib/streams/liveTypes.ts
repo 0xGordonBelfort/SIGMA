@@ -68,6 +68,19 @@ export interface LiveStreamCardVM {
   videoUrl?: string;
 }
 
+/** Minimal shape needed to SHARE a stream (Repost / Quote Post / Send via DM).
+ *  Both LiveStreamCardVM and ReplayCardVM satisfy it structurally, so the share
+ *  menu (LiveCardMenu) + quote composer (QuoteStreamModal) work on live cards
+ *  AND replay cards without each carrying the other's full VM. */
+export interface StreamShareTarget {
+  id: string;
+  title: string;
+  backgroundUrl: string | null;
+  host: { username: string; avatarUrl: string | null };
+  /** Surfaced token, when the stream has one (live token rooms). */
+  token?: { ticker: string; imageUrl: string | null } | null;
+}
+
 /** A past, recorded stream (the Replays row). */
 export interface ReplayCardVM {
   id: string;
@@ -82,6 +95,15 @@ export interface ReplayCardVM {
   };
   /** Direct recording URL when available; else null (still processing). */
   recordingUrl: string | null;
+  /** Stream medium — seeds the clip editor's mode-aware visuals. Optional;
+   *  defaults to AUDIO in the clip space when absent. */
+  mode?: "AUDIO" | "VIDEO";
+  /** Recording length in seconds (endedAt − startedAt) — drives the clip
+   *  editor's scrub bar + the card's duration badge. Undefined when unknown. */
+  durationSec?: number;
+  /** ISO timestamp the stream ended — drives the "streamed Nh ago" label.
+   *  null/undefined when unknown. */
+  endedAt?: string | null;
   /** DEMO-only deterministic "tuned in" total; null in prod (no peak field). */
   tunedInTotal: number | null;
   /** Engagement totals for the reaction row (DEMO-seeded; undefined → 0). */

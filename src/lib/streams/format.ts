@@ -26,6 +26,19 @@ export function formatCount(n: number): string {
   return String(n);
 }
 
+/** "0:42" / "12:34" / "1:02:03" — a recording's length (mm:ss, or h:mm:ss past
+ *  an hour). Past 24h (almost always bad/never-ended test data) it collapses to a
+ *  day count ("3d") rather than an absurd "412:00:00" badge. */
+export function formatDuration(totalSec: number): string {
+  const s = Math.max(0, Math.round(totalSec));
+  if (s >= 86_400) return `${Math.floor(s / 86_400)}d`;
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  const ss = String(sec).padStart(2, "0");
+  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
+}
+
 /** Build a safe CSS `url("…")` value: quotes the URL and backslash-escapes any
  *  embedded quotes/backslashes so real URLs containing parens, spaces, or quotes
  *  don't break the declaration (and can't smuggle extra CSS). */
