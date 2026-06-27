@@ -42,7 +42,10 @@ export default async function StreamsPage() {
       title: "Creator Tokens",
       items: tokenLives,
     });
-  const following = data.following.filter((c) => !featuredIds.has(c.id));
+  // Unlike the other shelves, Top Content Creators does NOT exclude the featured
+  // creator — it's a "top creators by followers" discovery row, so it should still
+  // show something when only one creator is live (who is also the hero).
+  const following = data.following;
   if (following.length)
     rows.push({ key: "following", title: "Top Content Creators", items: following });
 
