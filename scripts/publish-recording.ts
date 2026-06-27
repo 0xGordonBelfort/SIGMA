@@ -19,6 +19,7 @@
 //
 // Env (from .env): EGRESS_HLS_PUBLIC_BASE.
 import { PrismaClient } from "@prisma/client";
+import { generateThumbnail } from "./_thumbnail";
 
 const prisma = new PrismaClient();
 
@@ -82,7 +83,10 @@ async function main() {
   let ok = 0;
   for (const s of streams) {
     if (clear) {
-      await prisma.stream.update({ where: { id: s.id }, data: { recordingUrl: null } });
+      await prisma.stream.update({
+        where: { id: s.id },
+        data: { recordingUrl: null, thumbnailUrl: null },
+      });
       ok++;
       console.log(`[publish-recording] cleared ${s.id} "${s.title}"`);
       continue;
@@ -92,9 +96,19 @@ async function main() {
       console.log(`[publish-recording] SKIP ${s.id} "${s.title}" — no finalized playlist in S3 (egress never ran / not finished): ${url}`);
       continue;
     }
-    await prisma.stream.update({ where: { id: s.id }, data: { recordingUrl: url } });
+    // Auto-generate the card/hero thumbnail from the recording (best-effort), so a
+    // new recording is fully wired here without a separate `npm run gen-thumbs`.
+    const thumbUrl = await generateThumbnail(s.id, url);
+    await prisma.stream.update({
+      where: { id: s.id },
+      data: { recordingUrl: url, ...(thumbUrl ? { thumbnailUrl: thumbUrl } : {}) },
+    });
     ok++;
-    console.log(`[publish-recording] recorded ${s.id} "${s.title}" -> ${url}`);
+    console.log(
+      `[publish-recording] recorded ${s.id} "${s.title}" -> ${url}${
+        thumbUrl ? "  (+ thumbnail)" : "  (thumbnail skipped)"
+      }`
+    );
   }
   console.log(`[publish-recording] done: ${ok}/${streams.length} ${clear ? "cleared" : "recorded"}.`);
   await prisma.$disconnect();
