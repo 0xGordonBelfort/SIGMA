@@ -35,6 +35,9 @@ export const ReplayCard = memo(function ReplayCard({
   showReactions?: boolean;
 }) {
   const hasFile = !!replay.recordingUrl;
+  // Resting thumbnail: a real video FRAME for VIDEO replays (thumbnailUrl), else
+  // the uploaded cover graphic (AUDIO / not-yet-generated).
+  const posterUrl = replay.thumbnailUrl ?? replay.backgroundUrl;
   const [replayOpen, setReplayOpen] = useState(false);
   // Drives the hover preview imperatively (no re-render on hover), mirroring
   // LiveCard. Null/no-op when there's no recording (no HoverPlayVideo mounted).
@@ -79,7 +82,7 @@ export const ReplayCard = memo(function ReplayCard({
             <HoverPlayVideo
               ref={videoRef}
               src={replay.recordingUrl!}
-              poster={replay.backgroundUrl}
+              poster={posterUrl}
               // The Σ clip button owns the bottom-right corner — drop the hover
               // sound toggle to avoid a collision; full audio is in the modal.
               showSoundToggle={false}
@@ -192,7 +195,7 @@ export const ReplayCard = memo(function ReplayCard({
         <ReplayModal
           title={replay.title}
           recordingUrl={replay.recordingUrl!}
-          poster={replay.backgroundUrl}
+          poster={posterUrl}
           onClose={() => setReplayOpen(false)}
         />
       )}

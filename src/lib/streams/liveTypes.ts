@@ -70,6 +70,10 @@ export interface LiveStreamCardVM {
    *  exists in prod yet (needs HLS/LiveKit infra) — the /dev preview supplies a
    *  sample clip to demonstrate the behavior. */
   videoUrl?: string;
+  /** A still video FRAME (JPEG) for VIDEO streams — the resting card/strip
+   *  thumbnail, instead of the uploaded backgroundUrl graphic. Null for AUDIO and
+   *  until generated; the UI falls back to backgroundUrl. */
+  thumbnailUrl?: string | null;
 }
 
 /** Minimal shape needed to SHARE a stream (Repost / Quote Post / Send via DM).
@@ -99,6 +103,10 @@ export interface ReplayCardVM {
   };
   /** Direct recording URL when available; else null (still processing). */
   recordingUrl: string | null;
+  /** A still video FRAME (JPEG) for VIDEO replays — the resting card thumbnail,
+   *  instead of the uploaded backgroundUrl graphic. Null for AUDIO / until
+   *  generated; the card falls back to backgroundUrl. */
+  thumbnailUrl?: string | null;
   /** Stream medium — seeds the clip editor's mode-aware visuals. Optional;
    *  defaults to AUDIO in the clip space when absent. */
   mode?: "AUDIO" | "VIDEO";

@@ -306,6 +306,27 @@ async function resolveEngagement(
   return out;
 }
 
+/** Real follower counts per host (Follow rows where followingId = the host),
+ *  batch-loaded with graceful degradation (0 on failure). Ranks the "Top Content
+ *  Creators" row by real audience size. */
+async function resolveFollowerCounts(
+  hostIds: string[]
+): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  if (!hostIds.length) return out;
+  try {
+    const grouped = await prisma.follow.groupBy({
+      by: ["followingId"],
+      where: { followingId: { in: hostIds } },
+      _count: { followerId: true },
+    });
+    for (const g of grouped) out.set(g.followingId, g._count.followerId);
+  } catch (err) {
+    console.error("[livePageData] follower count resolution failed:", err);
+  }
+  return out;
+}
+
 function toLiveCard(
   s: LiveRow,
   listeners: Map<string, ListenerInfo>,
@@ -344,6 +365,8 @@ function toLiveCard(
     // Per-card HLS preview (prod): the LiveKit egress webhook fills Stream.hlsUrl;
     // undefined until egress is configured, so the card just shows its cover.
     videoUrl: s.hlsUrl ?? undefined,
+    // Still video frame for VIDEO cards (else the cover graphic).
+    thumbnailUrl: s.thumbnailUrl ?? null,
   };
 }
 
@@ -504,17 +527,19 @@ export async function getLivePageData(): Promise<LivePageData> {
     ])
   );
 
-  const [listeners, tokens, badgeMap, engagement] = await Promise.all([
-    resolveListenerData(liveRows),
-    resolveTokens(liveRows),
-    realHostIds.length
-      ? getBadgesForUsers(realHostIds)
-      : Promise.resolve(new Map<string, UserBadge[]>()),
-    resolveEngagement([
-      ...liveRows.map((s) => s.id),
-      ...recordingRows.map((s) => s.id),
-    ]),
-  ]);
+  const [listeners, tokens, badgeMap, engagement, followerCounts] =
+    await Promise.all([
+      resolveListenerData(liveRows),
+      resolveTokens(liveRows),
+      realHostIds.length
+        ? getBadgesForUsers(realHostIds)
+        : Promise.resolve(new Map<string, UserBadge[]>()),
+      resolveEngagement([
+        ...liveRows.map((s) => s.id),
+        ...recordingRows.map((s) => s.id),
+      ]),
+      resolveFollowerCounts(realHostIds),
+    ]);
 
   // Passive peak-listener capture (atomic GREATEST; awaited so it isn't orphaned —
   // the guard means ~0 writes once peaks stabilize).
@@ -560,6 +585,7 @@ export async function getLivePageData(): Promise<LivePageData> {
           badges: badgeMap.get(host.id),
         },
         recordingUrl: s.recordingUrl ?? null,
+        thumbnailUrl: s.thumbnailUrl ?? null,
         mode: s.mode,
         // Recording length for the clip editor's scrub bar (endedAt − startedAt).
         durationSec:
@@ -591,9 +617,14 @@ export async function getLivePageData(): Promise<LivePageData> {
       items: tokenLives,
     });
 
-  // "Trending creators": live content creators ranked by following. Real follower
-  // aggregate is a follow-up — DEMO shows content streams; prod leaves it empty.
-  const following = DEMO_MODE ? byViewers.filter((c) => !c.isTokenLive) : [];
+  // "Top Content Creators": live content (non-token) streams ranked by the host's
+  // REAL follower count (Follow rows). Works with real data now — not demo-gated.
+  const following = byViewers
+    .filter((c) => !c.isTokenLive)
+    .sort(
+      (a, b) =>
+        (followerCounts.get(b.host.id) ?? 0) - (followerCounts.get(a.host.id) ?? 0)
+    );
 
   // "Trending clips": DEMO mock; prod reads real Clip rows (empty until clips are
   // seeded or recorded — clip creation is gated on the video pipeline).
@@ -655,6 +686,7 @@ export async function getLivePageData(): Promise<LivePageData> {
         token: null,
         isBridge: false,
         videoUrl: s.recordingUrl ?? undefined,
+        thumbnailUrl: s.thumbnailUrl ?? null,
         isLive: false,
       };
     });
