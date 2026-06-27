@@ -44,8 +44,24 @@ export function LiveHero({ items = [] }: { items?: LiveStreamCardVM[] }) {
   return (
     <div className="space-y-3">
       <section className="relative overflow-hidden rounded-3xl border border-ink-800 bg-black">
-        {/* ── Blurred backdrop ── */}
-        {active.backgroundUrl ? (
+        {/* ── Blurred backdrop ──
+            VIDEO spaces show a blurred copy of the ACTUAL live video (not the
+            uploaded graphic) — a soft, ambient wash behind the clean framed player
+            on the right. AUDIO spaces (or a video with no live URL yet) fall back
+            to the uploaded cover graphic, then a gradient. */}
+        {active.mode === "VIDEO" && active.videoUrl ? (
+          <HlsVideo
+            aria-hidden
+            src={active.videoUrl}
+            // Show the cover while the video warms up so there's never a black flash.
+            poster={active.backgroundUrl ?? undefined}
+            autoPlay
+            muted
+            loop
+            playsInline
+            className="pointer-events-none absolute inset-0 h-full w-full scale-110 object-cover blur-2xl"
+          />
+        ) : active.backgroundUrl ? (
           <div
             aria-hidden
             // Light blur (Pump.fun-style — clearly the same image) + slight zoom to
