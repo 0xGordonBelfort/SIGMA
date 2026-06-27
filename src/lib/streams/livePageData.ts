@@ -619,10 +619,62 @@ export async function getLivePageData(): Promise<LivePageData> {
       }))
     : (await fetchClips()).map(toClipCard);
 
+  // ── Featured (powers the cycling hero + its thumbnail strip) ──
+  // Prod: the top-by-viewers live set. DEMO: pin the operator's OWN real video
+  // content — live streams with a published hlsUrl PLUS recorded video replays —
+  // ahead of the demo cards, so it always shows in the hero/strip. (Demo cards'
+  // huge fake viewer counts would otherwise crowd real streams out, and replays
+  // never reach the live-only set at all.) Recorded replays are mapped to a
+  // featured card whose videoUrl is the recording, with isLive:false so the hero
+  // badges them REPLAY rather than LIVE.
+  const realIds = new Set<string>([
+    ...liveRows.map((s) => s.id),
+    ...recordingRows.map((s) => s.id),
+  ]);
+  let featured: LiveStreamCardVM[];
+  if (DEMO_MODE) {
+    const realLiveVideo = byViewers.filter(
+      (c) => realIds.has(c.id) && c.mode === "VIDEO" && !!c.videoUrl
+    );
+    const realReplayVideo: LiveStreamCardVM[] = recordingRows
+      .filter((s) => s.mode === "VIDEO" && !!s.recordingUrl)
+      .map((s) => {
+        const host = s.hosts[0]?.user ?? s.creator;
+        return {
+          id: s.id,
+          title: s.title,
+          backgroundUrl: s.backgroundUrl ?? null,
+          mode: "VIDEO" as const,
+          host: {
+            id: host.id,
+            username: host.username,
+            displayName: host.displayName ?? null,
+            avatarUrl: host.avatarUrl ?? null,
+            badges: badgeMap.get(host.id),
+          },
+          viewerCount: s.peakListenerCount ?? 0,
+          audienceSample: [],
+          startedAt: s.startedAt ? s.startedAt.toISOString() : null,
+          spaceType: s.spaceType,
+          isTokenLive: false,
+          token: null,
+          isBridge: false,
+          videoUrl: s.recordingUrl ?? undefined,
+          isLive: false,
+        };
+      });
+    const demoFeatured = byViewers.filter((c) => !realIds.has(c.id));
+    const seen = new Set<string>();
+    featured = [...realLiveVideo, ...realReplayVideo, ...demoFeatured]
+      .filter((c) => (seen.has(c.id) ? false : (seen.add(c.id), true)))
+      .slice(0, 6);
+  } else {
+    featured = byViewers.slice(0, 6);
+  }
+
   return {
     failed,
-    // Top-by-viewers set powers the cycling hero + its thumbnail strip.
-    featured: byViewers.slice(0, 6),
+    featured,
     sections,
     following,
     clips,

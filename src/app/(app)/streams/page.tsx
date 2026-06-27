@@ -5,8 +5,8 @@
 // StreamsView (hero + titled rows + search + Go Live). Mounts inside the (app)
 // AppShell, which provides the DiamondRewardsProvider the card reactions use.
 //
-// Sections: Most viewers, Trending tokens (highest market cap), Trending
-// creators (highest following), Trending clips, Popular past streams. Creators +
+// Sections: Most Viewed, Creator Tokens (highest market cap), Top Content
+// Creators (highest following), Trending clips, Popular past streams. Creators +
 // clips have no real source yet, so
 // they're DEMO-seeded by the assembler and empty (omitted) in prod. The
 // assembler enforces one-live-per-account (dedupe by host). Empty rows are
@@ -24,27 +24,27 @@ export default async function StreamsPage() {
     data.sections.find((s) => s.key === key)?.items ?? [];
 
   // The hero already spotlights the top-by-viewers set, so drop those from the
-  // "Most viewers" shelf to avoid showing the same streams twice.
+  // "Most Viewed" shelf to avoid showing the same streams twice.
   const featuredIds = new Set(data.featured.map((c) => c.id));
 
-  // Order: Most viewers → Trending tokens (highest market cap) → Trending
-  // creators (highest following) → Trending clips → Popular past streams.
+  // Order: Most Viewed → Creator Tokens (highest market cap) → Top Content
+  // Creators (highest following) → Trending clips → Popular past streams.
   const rows: LiveRowData[] = [];
   const mostViewers = sectionItems("most-viewers").filter(
     (c) => !featuredIds.has(c.id)
   );
   if (mostViewers.length)
-    rows.push({ key: "most-viewers", title: "Most viewers", items: mostViewers });
+    rows.push({ key: "most-viewers", title: "Most Viewed", items: mostViewers });
   const tokenLives = sectionItems("token-lives");
   if (tokenLives.length)
     rows.push({
       key: "token-lives",
-      title: "Trending tokens",
+      title: "Creator Tokens",
       items: tokenLives,
     });
   const following = data.following.filter((c) => !featuredIds.has(c.id));
   if (following.length)
-    rows.push({ key: "following", title: "Trending creators", items: following });
+    rows.push({ key: "following", title: "Top Content Creators", items: following });
 
   return (
     <>
