@@ -601,9 +601,48 @@ export async function getLivePageData(): Promise<LivePageData> {
     }),
   ];
 
-  // ── Sections ── (liveCards is already viewer-sorted + deduped by host)
-  const byViewers = liveCards;
-  const tokenLives = liveCards
+  // Recorded VIDEO replays as cards (videoUrl = the recording, isLive:false →
+  // REPLAY badge), so "Most Viewed" is driven by real content — live streams AND
+  // your recorded videos — not just live streams.
+  const recordedVideoCards: LiveStreamCardVM[] = recordingRows
+    .filter((s) => s.mode === "VIDEO" && !!s.recordingUrl)
+    .map((s) => {
+      const host = s.hosts[0]?.user ?? s.creator;
+      return {
+        id: s.id,
+        title: s.title,
+        backgroundUrl: s.backgroundUrl ?? null,
+        mode: "VIDEO" as const,
+        host: {
+          id: host.id,
+          username: host.username,
+          displayName: host.displayName ?? null,
+          avatarUrl: host.avatarUrl ?? null,
+          badges: badgeMap.get(host.id),
+        },
+        viewerCount: s.peakListenerCount ?? 0,
+        audienceSample: [],
+        startedAt: s.startedAt ? s.startedAt.toISOString() : null,
+        spaceType: s.spaceType,
+        isTokenLive: false,
+        token: null,
+        isBridge: false,
+        videoUrl: s.recordingUrl ?? undefined,
+        thumbnailUrl: s.thumbnailUrl ?? null,
+        isLive: false,
+      };
+    });
+
+  // ── "Most Viewed" — the single ranking that drives the hero + the thumbnail
+  // strip AND the Most Viewed row: live (deduped per host) + recorded video, by
+  // current viewers; ties prefer a playable-video card so the hero shows real
+  // video, not a no-hlsUrl live stream's graphic. ──
+  const playableRank = (c: LiveStreamCardVM) =>
+    c.mode === "VIDEO" && !!c.videoUrl ? 1 : 0;
+  const byViewers = [...liveCards, ...recordedVideoCards].sort(
+    (a, b) => b.viewerCount - a.viewerCount || playableRank(b) - playableRank(a)
+  );
+  const tokenLives = byViewers
     .filter((c) => c.isTokenLive && c.token?.marketCapUsd != null)
     .sort((a, b) => b.token!.marketCapUsd! - a.token!.marketCapUsd!);
 
@@ -650,62 +689,8 @@ export async function getLivePageData(): Promise<LivePageData> {
       }))
     : (await fetchClips()).map(toClipCard);
 
-  // ── Featured (powers the cycling hero + its thumbnail strip) ──
-  // ALWAYS blend the operator's real recorded VIDEO replays in with the live
-  // cards so the multi-featured carousel works with REAL data, not just demo — a
-  // single live stream alone left the strip hidden (it only shows for ≥2 items).
-  // Order: real live first, then recorded video replays, then demo cards (which
-  // exist only in DEMO_MODE and are appended LAST so they never crowd out real
-  // content). Recorded replays are mapped to a featured card whose videoUrl is the
-  // recording, with isLive:false so the hero badges them REPLAY rather than LIVE.
-  const realIds = new Set<string>([
-    ...liveRows.map((s) => s.id),
-    ...recordingRows.map((s) => s.id),
-  ]);
-  const realReplayVideo: LiveStreamCardVM[] = recordingRows
-    .filter((s) => s.mode === "VIDEO" && !!s.recordingUrl)
-    .map((s) => {
-      const host = s.hosts[0]?.user ?? s.creator;
-      return {
-        id: s.id,
-        title: s.title,
-        backgroundUrl: s.backgroundUrl ?? null,
-        mode: "VIDEO" as const,
-        host: {
-          id: host.id,
-          username: host.username,
-          displayName: host.displayName ?? null,
-          avatarUrl: host.avatarUrl ?? null,
-          badges: badgeMap.get(host.id),
-        },
-        viewerCount: s.peakListenerCount ?? 0,
-        audienceSample: [],
-        startedAt: s.startedAt ? s.startedAt.toISOString() : null,
-        spaceType: s.spaceType,
-        isTokenLive: false,
-        token: null,
-        isBridge: false,
-        videoUrl: s.recordingUrl ?? undefined,
-        thumbnailUrl: s.thumbnailUrl ?? null,
-        isLive: false,
-      };
-    });
-  const realLive = byViewers.filter((c) => realIds.has(c.id));
-  const demoLive = byViewers.filter((c) => !realIds.has(c.id));
-  const seenFeatured = new Set<string>();
-  const pool = [...realLive, ...realReplayVideo, ...demoLive].filter((c) =>
-    seenFeatured.has(c.id) ? false : (seenFeatured.add(c.id), true)
-  );
-  // Lead the hero/strip with items that ACTUALLY have a playable video so the hero
-  // shows a real blurred video (the most recent recorded replay), not a live
-  // stream whose hlsUrl isn't published yet (which would only show its graphic).
-  // Items without playable video (e.g. a warming-up live stream) follow.
-  const hasPlayableVideo = (c: LiveStreamCardVM) =>
-    c.mode === "VIDEO" && !!c.videoUrl;
-  const featured = [
-    ...pool.filter(hasPlayableVideo),
-    ...pool.filter((c) => !hasPlayableVideo(c)),
-  ].slice(0, 6);
+  // Featured = the top of Most Viewed → the hero (item 0) + the thumbnail strip.
+  const featured = byViewers.slice(0, 6);
 
   return {
     failed,
