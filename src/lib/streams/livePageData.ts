@@ -693,9 +693,19 @@ export async function getLivePageData(): Promise<LivePageData> {
   const realLive = byViewers.filter((c) => realIds.has(c.id));
   const demoLive = byViewers.filter((c) => !realIds.has(c.id));
   const seenFeatured = new Set<string>();
-  const featured = [...realLive, ...realReplayVideo, ...demoLive]
-    .filter((c) => (seenFeatured.has(c.id) ? false : (seenFeatured.add(c.id), true)))
-    .slice(0, 6);
+  const pool = [...realLive, ...realReplayVideo, ...demoLive].filter((c) =>
+    seenFeatured.has(c.id) ? false : (seenFeatured.add(c.id), true)
+  );
+  // Lead the hero/strip with items that ACTUALLY have a playable video so the hero
+  // shows a real blurred video (the most recent recorded replay), not a live
+  // stream whose hlsUrl isn't published yet (which would only show its graphic).
+  // Items without playable video (e.g. a warming-up live stream) follow.
+  const hasPlayableVideo = (c: LiveStreamCardVM) =>
+    c.mode === "VIDEO" && !!c.videoUrl;
+  const featured = [
+    ...pool.filter(hasPlayableVideo),
+    ...pool.filter((c) => !hasPlayableVideo(c)),
+  ].slice(0, 6);
 
   return {
     failed,

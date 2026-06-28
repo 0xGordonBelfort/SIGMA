@@ -18,12 +18,13 @@
 // left nav and never spans under it.
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Coins, Disc, VolumeX } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { LivePill } from "./LivePill";
 import { HeroTokenChart } from "./HeroTokenChart";
 import { HlsVideo } from "./HlsVideo";
+import { HoverPlayVideo, type HoverPlayVideoHandle } from "./HoverPlayVideo";
 import { cssUrl, formatCompactUsd, formatCount } from "@/lib/streams/format";
 import { cn } from "@/lib/utils";
 import type { LiveStreamCardVM } from "@/lib/streams/liveTypes";
@@ -215,47 +216,78 @@ export function LiveHero({ items = [] }: { items?: LiveStreamCardVM[] }) {
           thumbnail + LIVE pill; no info below it (matches the reference). ── */}
       {multi && (
         <div className="flex flex-wrap justify-center gap-3">
-          {items.map((it, i) => {
-            const isActive = i === safeIndex;
-            // VIDEO → a real frame (thumbnailUrl); AUDIO → the cover graphic.
-            const itThumb = it.thumbnailUrl ?? it.backgroundUrl;
-            return (
-              <button
-                key={it.id}
-                type="button"
-                onClick={() => setIndex(i)}
-                aria-label={`Feature ${it.title}`}
-                aria-current={isActive ? "true" : undefined}
-                className={cn(
-                  "relative aspect-video w-[160px] shrink-0 overflow-hidden rounded-lg bg-ink-900 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black",
-                  isActive
-                    ? "ring-2 ring-white"
-                    : "opacity-60 ring-1 ring-ink-700 hover:opacity-100"
-                )}
-              >
-                {itThumb ? (
-                  <div
-                    className="absolute inset-0 bg-cover bg-center"
-                    style={{ backgroundImage: cssUrl(itThumb) }}
-                  />
-                ) : (
-                  <div className="absolute inset-0 bg-gradient-to-br from-ink-700 to-ink-900" />
-                )}
-                <span className="absolute left-1.5 top-1.5">
-                  {it.isLive === false ? (
-                    <span className="inline-flex items-center gap-0.5 rounded border border-white/20 bg-black/70 px-1 py-0.5 text-[8px] font-extrabold uppercase tracking-wide text-white backdrop-blur-md">
-                      <Disc size={8} />
-                      Replay
-                    </span>
-                  ) : (
-                    <LivePill />
-                  )}
-                </span>
-              </button>
-            );
-          })}
+          {items.map((it, i) => (
+            <HeroStripThumb
+              key={it.id}
+              item={it}
+              active={i === safeIndex}
+              onSelect={() => setIndex(i)}
+            />
+          ))}
         </div>
       )}
     </div>
+  );
+}
+
+/** One thumbnail in the hero's selector strip. Click selects it as the hero;
+ *  hovering hover-plays its video (the recording for replays) so the strip
+ *  previews real footage, not just a static frame. */
+function HeroStripThumb({
+  item,
+  active,
+  onSelect,
+}: {
+  item: LiveStreamCardVM;
+  active: boolean;
+  onSelect: () => void;
+}) {
+  const videoRef = useRef<HoverPlayVideoHandle>(null);
+  // VIDEO → a real frame (thumbnailUrl); AUDIO → the cover graphic.
+  const thumb = item.thumbnailUrl ?? item.backgroundUrl;
+  const hasVideo = item.mode === "VIDEO" && !!item.videoUrl;
+  return (
+    <button
+      type="button"
+      onClick={onSelect}
+      onMouseEnter={() => videoRef.current?.play()}
+      onMouseLeave={() => videoRef.current?.pause()}
+      aria-label={`Feature ${item.title}`}
+      aria-current={active ? "true" : undefined}
+      className={cn(
+        "group relative aspect-video w-[160px] shrink-0 overflow-hidden rounded-lg bg-ink-900 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black",
+        active
+          ? "ring-2 ring-white"
+          : "opacity-60 ring-1 ring-ink-700 hover:opacity-100"
+      )}
+    >
+      {hasVideo ? (
+        // Hover-plays the recording; poster = the still frame, so the rest state
+        // matches the static thumbnail. Sound toggle off (it's a tiny selector).
+        <HoverPlayVideo
+          ref={videoRef}
+          src={item.videoUrl!}
+          poster={thumb}
+          showSoundToggle={false}
+        />
+      ) : thumb ? (
+        <div
+          className="absolute inset-0 bg-cover bg-center"
+          style={{ backgroundImage: cssUrl(thumb) }}
+        />
+      ) : (
+        <div className="absolute inset-0 bg-gradient-to-br from-ink-700 to-ink-900" />
+      )}
+      <span className="absolute left-1.5 top-1.5">
+        {item.isLive === false ? (
+          <span className="inline-flex items-center gap-0.5 rounded border border-white/20 bg-black/70 px-1 py-0.5 text-[8px] font-extrabold uppercase tracking-wide text-white backdrop-blur-md">
+            <Disc size={8} />
+            Replay
+          </span>
+        ) : (
+          <LivePill />
+        )}
+      </span>
+    </button>
   );
 }
