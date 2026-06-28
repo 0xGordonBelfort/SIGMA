@@ -601,11 +601,13 @@ export async function getLivePageData(): Promise<LivePageData> {
     }),
   ];
 
-  // Recorded VIDEO replays as cards (videoUrl = the recording, isLive:false →
-  // REPLAY badge), so "Most Viewed" is driven by real content — live streams AND
-  // your recorded videos — not just live streams.
-  const recordedVideoCards: LiveStreamCardVM[] = recordingRows
-    .filter((s) => s.mode === "VIDEO" && !!s.recordingUrl)
+  // Ended VIDEO streams as cards, newest first (isLive:false → REPLAY badge).
+  // videoUrl = the recording when there is one, else undefined → the card/hero
+  // falls back to the uploaded graphic. The recorded subset (videoUrl set) drives
+  // "Most Viewed"; the full set lets the hero default to the operator's MOST
+  // RECENT stream even if that one never produced a recording (graphic only).
+  const endedVideoCards: LiveStreamCardVM[] = recordingRows
+    .filter((s) => s.mode === "VIDEO")
     .map((s) => {
       const host = s.hosts[0]?.user ?? s.creator;
       return {
@@ -631,7 +633,9 @@ export async function getLivePageData(): Promise<LivePageData> {
         thumbnailUrl: s.thumbnailUrl ?? null,
         isLive: false,
       };
-    });
+    })
+    .sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? ""));
+  const recordedVideoCards = endedVideoCards.filter((c) => !!c.videoUrl);
 
   // ── "Most Viewed" — the single ranking that drives the hero + the thumbnail
   // strip AND the Most Viewed row: live (deduped per host) + recorded video, by
@@ -689,20 +693,24 @@ export async function getLivePageData(): Promise<LivePageData> {
       }))
     : (await fetchClips()).map(toClipCard);
 
-  // Featured = the top of Most Viewed → the hero (item 0) + the thumbnail strip.
-  // With demo on, front the operator's OWN recent recorded videos so the hero
-  // defaults to their most recent real stream (newest first), not a high-viewer
-  // demo card; demo cards then fill the rest of the strip. (A stream with no
-  // recording has no video to show, so it can't lead the hero.)
+  // Featured = the hero (item 0) + the thumbnail strip. With demo on, the hero
+  // defaults to the operator's MOST RECENT stream — even if that one only has its
+  // uploaded graphic (no recording) — followed by their recorded videos, then demo
+  // cards fill the rest of the strip. endedVideoCards is newest-first, so [0] is
+  // the latest stream; recorded ones (which hover-play) come next.
   let featured: LiveStreamCardVM[];
-  if (DEMO_MODE && recordedVideoCards.length) {
-    const mineRecent = [...recordedVideoCards].sort(
-      (a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? "")
-    );
-    const mineIds = new Set(mineRecent.map((c) => c.id));
+  if (DEMO_MODE && endedVideoCards.length) {
+    const front: LiveStreamCardVM[] = [];
+    const seen = new Set<string>();
+    for (const c of [endedVideoCards[0], ...recordedVideoCards]) {
+      if (c && !seen.has(c.id)) {
+        seen.add(c.id);
+        front.push(c);
+      }
+    }
     featured = [
-      ...mineRecent,
-      ...byViewers.filter((c) => !mineIds.has(c.id)),
+      ...front,
+      ...byViewers.filter((c) => !seen.has(c.id)),
     ].slice(0, 6);
   } else {
     featured = byViewers.slice(0, 6);
