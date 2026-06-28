@@ -182,8 +182,8 @@ model User {
   // Sigma launchpad — back-relations for the two new tables at
   // the bottom of the schema. See TokenLaunch + GrindedMint
   // models for the full lifecycle (PENDING → LIVE → GRADUATED).
-  launchesCreated     TokenLaunch[]  @relation("LaunchesCreated")
-  claimedGrindedMints GrindedMint[]  @relation("ClaimedGrindedMints")
+  launchesCreated     TokenLaunch[]          @relation("LaunchesCreated")
+  claimedGrindedMints GrindedMint[]          @relation("ClaimedGrindedMints")
   // Launches whose Whitelist-Only Bonding Curve this user is allowed to
   // buy on. Resolved from the creator's @handle list at creation time.
   whitelistedLaunches LaunchWhitelistEntry[] @relation("WhitelistedLaunches")
@@ -303,7 +303,6 @@ model UserDockConfig {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
-
 
 // ──────────────────────────────────────────────────────────
 // ORGANIZATIONS — branded badge program ($99/mo + $9/seat)
@@ -434,14 +433,14 @@ enum ContentDisclosure {
 }
 
 model Post {
-  id           String   @id @default(cuid())
-  authorId     String
-  body         String?
-  type         PostType @default(TEXT)
+  id               String    @id @default(cuid())
+  authorId         String
+  body             String?
+  type             PostType  @default(TEXT)
   // For VIDEO posts, optional reference to a Stream (recap of a live stream)
-  streamId     String?
+  streamId         String?
   // Quote post — references the post being quoted
-  quotedPostId String?
+  quotedPostId     String?
   // Token Q-card — mint of a launch this post quotes (renders the
   // LaunchCueCard "Q-card" on the timeline). Not a DB relation: it
   // points at a FakeSigmaLaunch by mint, resolved client/shaper side.
@@ -450,10 +449,10 @@ model Post {
   // by the feed-score cron; global base score only (viewer-specific
   // boosts like follow-graph and held-token affinity are applied at
   // query time on top of this).
-  feedScore    Float    @default(0)
-  feedScoredAt DateTime?
+  feedScore        Float     @default(0)
+  feedScoredAt     DateTime?
   // Reply / comment thread — references the parent post
-  parentPostId String?
+  parentPostId     String?
 
   // Author moderation surface — the 3-dot menu writes to all of these.
   editedAt          DateTime?
@@ -1265,18 +1264,18 @@ model DiamondReward {
 //   AWARDED  — the cNFT transfer landed; assetId + txSig set
 //   REFUNDED — a win but out of stock / transfer failed → the 500 was credited back
 model DiamondVaultScan {
-  id        String   @id @default(cuid())
-  userId    String
+  id              String    @id @default(cuid())
+  userId          String
   // Client idempotency key (e.g. a uuid). Unique → a retry returns the same result.
-  nonce     String   @unique
+  nonce           String    @unique
   // Green Diamonds spent (the VAULT_COST at scan time).
-  cost      Int      @default(500)
+  cost            Int       @default(500)
   // "gold" | "blue" | "green" | "nothing".
-  outcome   String
-  status    String   @default("PENDING")
+  outcome         String
+  status          String    @default("PENDING")
   // The awarded cNFT (asset id) + the transferV2 signature, set on AWARDED.
-  assetId   String?
-  txSig     String?
+  assetId         String?
+  txSig           String?
   // Reservation breadcrumb (closes the deliver-then-crash house-loss + concurrent same-tier
   // wasted wins). Set on a win BEFORE the transfer submits; released (nulled) on refund.
   //  - reservedAssetId @unique: the leaf THIS scan is claiming — the DB atomically prevents two
@@ -1284,10 +1283,10 @@ model DiamondVaultScan {
   //  - reservedTxSigs: every attempted transferV2 signature (recorded before each submit) so the
   //    reconciliation sweeper can recover a stranded PENDING row whose cNFT delivered → AWARDED
   //    instead of refunding it.
-  reservedAssetId String?  @unique
-  reservedTxSigs  String[] @default([])
-  createdAt DateTime @default(now())
-  settledAt DateTime?
+  reservedAssetId String?   @unique
+  reservedTxSigs  String[]  @default([])
+  createdAt       DateTime  @default(now())
+  settledAt       DateTime?
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -1524,17 +1523,17 @@ model PredictionMarket {
 
   // Cached aggregates updated on every bet inside the bet route's
   // transaction. Computed columns would be cleaner long-term.
-  volumeUsdc Decimal @default(0) @db.Decimal(20, 6)
-  betCount   Int     @default(0)
+  volumeUsdc    Decimal @default(0) @db.Decimal(20, 6)
+  betCount      Int     @default(0)
   // Social-engagement counters — incremented atomically by the
   // engagement endpoint inside a Prisma transaction. Heart was
   // first (Social Issue 2 for the pinned-card chip); the rest
   // ship with Social Issue 1's full engagement row.
-  heartCount    Int @default(0)
-  replyCount    Int @default(0)
-  repostCount   Int @default(0)
-  bookmarkCount Int @default(0)
-  shareCount    Int @default(0)
+  heartCount    Int     @default(0)
+  replyCount    Int     @default(0)
+  repostCount   Int     @default(0)
+  bookmarkCount Int     @default(0)
+  shareCount    Int     @default(0)
 
   // Admin-configured market identifier — auto-assigned sequentially
   // at create-time, surfaced on every card as the #XXXX chip. Never
@@ -1588,7 +1587,7 @@ model PredictionMarket {
   // PRICE_PYTH config: program compares the Pyth price to the threshold.
   pythFeedId      String?
   comparator      PredictionComparator?
-  thresholdUsd    Decimal? @db.Decimal(20, 6)
+  thresholdUsd    Decimal?              @db.Decimal(20, 6)
   durationSeconds Int? // 300..86400 (5min..24h) — the create slider
 
   // Parimutuel pools, base units of `currency` (lamports / USDC 1e6).
@@ -1778,7 +1777,6 @@ model PredictionBet {
   @@index([marketId, side])
 }
 
-
 // ──────────────────────────────────────────────────────────
 // SIGMA LAUNCHPAD
 // ──────────────────────────────────────────────────────────
@@ -1828,7 +1826,7 @@ model GrindedMint {
   // Base58 public key — guaranteed to end with the configured suffix
   // (currently "sigma"). Unique so the pool can't double-serve the
   // same mint.
-  publicKey String @unique
+  publicKey String  @unique
   // Base64-encoded 64-byte secret key. The /api/mint/grinded route
   // returns this once and only once — the secretKey field is nulled
   // out on claim so a compromised row only leaks the empty slot.
@@ -1845,7 +1843,7 @@ model GrindedMint {
   // this row.
   claimedBy String?
   claimedAt DateTime?
-  claimer   User?    @relation("ClaimedGrindedMints", fields: [claimedBy], references: [id], onDelete: SetNull)
+  claimer   User?     @relation("ClaimedGrindedMints", fields: [claimedBy], references: [id], onDelete: SetNull)
 
   // Once the on-chain create tx confirms, the indexer worker writes
   // the signature here so we can audit "mint X claimed by user Y was
@@ -1882,7 +1880,7 @@ model TokenLaunch {
 
   // ── Identity (off-chain ↔ on-chain bridge) ──
   // Solana mint pubkey. Guaranteed to end with "sigma". Unique.
-  mint String @unique
+  mint           String  @unique
   // Creator's wallet address. Lives on the on-chain Market struct
   // too — we copy it here so /dex queries don't have to fan out to
   // RPC for every card. Populated by the indexer on the LIVE
@@ -1891,23 +1889,23 @@ model TokenLaunch {
   // Internal user id of the creator (when we can resolve the wallet
   // back to a Sigma user). Lets /profile show "launches by @creator".
   // Nullable when the wallet doesn't belong to a registered user.
-  createdById String?
-  createdBy   User?   @relation("LaunchesCreated", fields: [createdById], references: [id], onDelete: SetNull)
+  createdById    String?
+  createdBy      User?   @relation("LaunchesCreated", fields: [createdById], references: [id], onDelete: SetNull)
 
   // ── Token metadata (off-chain) ──
-  name        String
-  ticker      String
-  tagline     String
-  description String?
+  name            String
+  ticker          String
+  tagline         String
+  description     String?
   // S3 public URL of the token graphic. Uploaded via
   // /api/launchpad/upload before the metadata POST. Nullable so
   // pre-uploaded metadata-only writes don't fail (the form enforces
   // presence on submit, this is the schema's lower bound).
-  imageUrl    String?
+  imageUrl        String?
   // S3 public URL of the token's wide BANNER graphic (DexScreener-style
   // profile hover). Optional; uploaded via the same /api/launchpad/upload
   // route. null → surfaces render a handle-keyed gradient instead.
-  bannerUrl   String?
+  bannerUrl       String?
   // Renderer hint for `imageUrl` / `bannerUrl`: "image" | "gif" | "video".
   // Server-detected from the uploaded file's MIME type (tamper-proof) so
   // readers can pick <img> (image/gif) vs <video> (mp4). NULL is treated as
@@ -1929,16 +1927,16 @@ model TokenLaunch {
 
   // Timestamp when the create tx confirmed on chain. Null until the
   // indexer flips status → LIVE.
-  liveAt      DateTime?
+  liveAt         DateTime?
   // Auto-finalization timestamp. Null until graduation.
-  graduatedAt DateTime?
+  graduatedAt    DateTime?
   // Signature of the create_pump_max / create_fair_launch tx.
   // Indexed unique so duplicate create events from RPC retries don't
   // double-write the row.
-  createTxHash String? @unique
+  createTxHash   String?   @unique
   // Signature of the graduation tx (the buy that crossed the
   // threshold and inlined auto_finalize). Unique per launch.
-  graduateTxHash String? @unique
+  graduateTxHash String?   @unique
 
   // ── Cached aggregates (indexer-driven) ──
   // Latest known virtualSol from the on-chain Market account, in
@@ -1958,16 +1956,16 @@ model TokenLaunch {
   // Last-trade price in USD. Recomputed by the indexer using the
   // bonding curve + SOL/USD oracle on every buy/sell. Nullable for
   // presales (no trading == no price).
-  lastPriceUsd     Decimal? @db.Decimal(20, 12)
+  lastPriceUsd Decimal? @db.Decimal(20, 12)
   // 24h volume in USD — recomputed in a rolling window by the
   // indexer. Nullable for presales.
-  volume24hUsd     Decimal? @db.Decimal(20, 6)
+  volume24hUsd Decimal? @db.Decimal(20, 6)
   // Market cap snapshot — circulating * lastPriceUsd, recomputed on
   // every indexer pass. Cached so /dex doesn't have to do the
   // multiply on every card.
-  marketCapUsd     Decimal? @db.Decimal(20, 6)
+  marketCapUsd Decimal? @db.Decimal(20, 6)
   // 24h price change as a percentage.
-  change24hPct     Decimal? @db.Decimal(8, 4)
+  change24hPct Decimal? @db.Decimal(8, 4)
 
   // ── Degen Mode (creator opt-in, 24h) ──
   // Whether the creator enabled Degen Mode at creation. The choice is
@@ -2019,14 +2017,14 @@ model TokenLaunch {
   // whitelist/check gate enforce the allowlist at the PRODUCT layer
   // (UI + API) only. Hard on-chain enforcement requires the program to
   // gain an allowlist check (e.g. a merkle root on the Market account).
-  whitelistBondingCurve Boolean @default(false)
+  whitelistBondingCurve    Boolean   @default(false)
   // Hard cap on the bonding period, in days. The launch auto-graduates
   // at min(liveAt + bondingMaxDays, customGraduationAt) regardless of
   // curve progress. Defaults to 30 per spec.
-  bondingMaxDays Int @default(30)
+  bondingMaxDays           Int       @default(30)
   // Optional earlier graduation date chosen by the creator. Null = use
   // the bondingMaxDays hard cap alone.
-  customGraduationAt DateTime?
+  customGraduationAt       DateTime?
   // Stamped by /api/launchpad/cron/graduate when it fires the forced
   // graduation, so the seam fires at most once. Null until then.
   // (The actual on-chain finalize is a NON-EXECUTING seam today — see
@@ -2048,13 +2046,13 @@ model TokenLaunch {
   // authority the deployed `sigma` program doesn't expose yet. The
   // pause/buyback% state below IS persisted and authoritative — only
   // the fund-moving actions are stubbed.
-  agentDepositAddress String? @unique
+  agentDepositAddress   String?   @unique
   // Creator paused the agent's automated activity. Persisted + honored
   // by the (seam) runner so a paused agent does nothing.
-  agentPaused      Boolean @default(false)
+  agentPaused           Boolean   @default(false)
   // Share of received funds routed to buyback (0..100). The remainder
   // is the creator-withdrawable balance in the dashboard's framing.
-  agentBuybackPct  Int     @default(50)
+  agentBuybackPct       Int       @default(50)
   // Read-only ledger the indexer / agent runner would write; surfaced
   // in the dashboard Stats. Default 0 until a real run populates them.
   agentReceivedLamports BigInt    @default(0)
@@ -2064,8 +2062,11 @@ model TokenLaunch {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  trades          TokenTrade[]
+  trades           TokenTrade[]
   whitelistEntries LaunchWhitelistEntry[]
+  // The launch's token-gated community (1:1). Optional back-relation —
+  // auto-created on launch so every coin has a community at /c/[mint].
+  community        Community?
 
   // Hot paths:
   //   • /dex feed: status=LIVE, kind=FAIR_LAUNCH, sorted by volume24hUsd desc
@@ -2091,8 +2092,8 @@ model TokenLaunch {
 // The buy gate (/api/launchpad/whitelist/check) resolves the connected
 // wallet → User → username and checks for a matching row here.
 model LaunchWhitelistEntry {
-  id   String @id @default(cuid())
-  mint String
+  id     String      @id @default(cuid())
+  mint   String
   launch TokenLaunch @relation(fields: [mint], references: [mint], onDelete: Cascade)
 
   // Normalized @handle: lowercased, leading "@" stripped. Unique per
@@ -2100,8 +2101,8 @@ model LaunchWhitelistEntry {
   username String
   // Resolved User.id when the handle mapped to a registered user at
   // creation. Null when unknown-at-creation; re-resolvable by username.
-  userId String?
-  user   User?   @relation("WhitelistedLaunches", fields: [userId], references: [id], onDelete: SetNull)
+  userId   String?
+  user     User?   @relation("WhitelistedLaunches", fields: [userId], references: [id], onDelete: SetNull)
 
   createdAt DateTime @default(now())
 
@@ -2109,6 +2110,45 @@ model LaunchWhitelistEntry {
   @@index([mint])
   @@index([username])
   @@index([userId])
+}
+
+// The token-gated community attached to a launch. Exactly one per
+// TokenLaunch (1:1) — auto-created when a token is launched so every coin
+// has a home from day one. Reached at /c/[mint] (the launch's mint is the
+// canonical short-URL key); the old /communities/[mint] route redirects
+// here during the transition.
+//
+// Access is gated on holding the launch's own SPL token: a wallet must
+// hold >= minHoldRaw of `gateMint` to get past the wall (enforced at the
+// product layer via walletHoldsSplMint, mirroring the LiveKit join gate).
+// gateMint defaults at creation to the launch's mint (hold the coin → join
+// its community) but is stored explicitly so a creator could later gate on
+// a different token.
+model Community {
+  id String @id @default(cuid())
+
+  // 1:1 owner launch. The FK is @unique — the canonical Prisma one-to-one
+  // shape (mirrors UserDockConfig.userId). Cascade so deleting a launch
+  // tears down its community. Back-relation: `community Community?` on
+  // TokenLaunch.
+  launchId String      @unique
+  launch   TokenLaunch @relation(fields: [launchId], references: [id], onDelete: Cascade)
+
+  // ── Token-gate config ──
+  // SPL mint a wallet must hold to enter. Defaults at creation to the
+  // launch's own mint; its own column so gating can later point elsewhere.
+  gateMint   String
+  // Minimum holding required to pass the gate, in raw (base) units to match
+  // on-chain decimals. 0 == any holder (effectively open to holders).
+  minHoldRaw BigInt @default(0)
+
+  // ── Cached aggregates ──
+  // Member-count cache for cards/headers. Refreshed, not real-time; the
+  // authoritative membership lives elsewhere once joins are persisted.
+  memberCount Int @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 }
 
 // Lifecycle of a launch's Degen Mode mechanic, advanced by
