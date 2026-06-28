@@ -23,16 +23,13 @@ export default async function StreamsPage() {
   const sectionItems = (key: string) =>
     data.sections.find((s) => s.key === key)?.items ?? [];
 
-  // The hero already spotlights the top-by-viewers set, so drop those from the
-  // "Most Viewed" shelf to avoid showing the same streams twice.
-  const featuredIds = new Set(data.featured.map((c) => c.id));
-
   // Order: Most Viewed → Creator Tokens (highest market cap) → Top Content
   // Creators (by follower count) → Trending clips → Popular past streams.
+  // The hero's thumbnail strip is a compact SELECTOR of the top Most Viewed items;
+  // the Most Viewed ROW below is the full shelf of the same ranking, shown in full
+  // (not trimmed by what's in the strip) so it always appears.
   const rows: LiveRowData[] = [];
-  const mostViewers = sectionItems("most-viewers").filter(
-    (c) => !featuredIds.has(c.id)
-  );
+  const mostViewers = sectionItems("most-viewers");
   if (mostViewers.length)
     rows.push({ key: "most-viewers", title: "Most Viewed", items: mostViewers });
   const tokenLives = sectionItems("token-lives");
@@ -42,9 +39,8 @@ export default async function StreamsPage() {
       title: "Creator Tokens",
       items: tokenLives,
     });
-  // Unlike the other shelves, Top Content Creators does NOT exclude the featured
-  // creator — it's a "top creators by followers" discovery row, so it should still
-  // show something when only one creator is live (who is also the hero).
+  // Top Content Creators — live content (non-token) creators ranked by follower
+  // count; shown in full so it appears even with a single creator.
   const following = data.following;
   if (following.length)
     rows.push({ key: "following", title: "Top Content Creators", items: following });
