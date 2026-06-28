@@ -83,6 +83,10 @@ import { MaxStageChatDrawer } from "@/components/max/MaxStageChatDrawer";
 import { MaxOrb } from "@/components/max/MaxOrb";
 import { DexTokenList } from "./DexTokenList";
 import { BondingCurveBar, TokenBondingMetrics } from "./BondingCurveBar";
+// Real live-media players for the Full Video / Voice Chat tabs (the /streams
+// caller passes `liveSource`; launchpad callers don't, keeping the mock preview).
+import { LiveHlsPlayer } from "@/components/streams/LiveHlsPlayer";
+import { LiveKitAudioWrapper } from "@/components/streams/LiveKitAudioWrapper";
 import {
   EngagementCounters,
   EngagementFxLayer,
@@ -245,6 +249,18 @@ interface LaunchDetailModalProps {
    *  used for token-less content streams that have no chart/swap to trade.
    *  Defaults true (every existing caller has a token). */
   hasTradeView?: boolean;
+  /** Real live-media source for the Full Video + Voice Chat tabs, supplied by
+   *  the /streams page (StreamsView). Carries the real DB Stream id (for the
+   *  LiveKit listener token) + the egress HLS url (for the video tab). Omitted
+   *  by the launchpad right-rail callers, which keep the existing mock preview.
+   *    • streamId — real Stream.id → POST /api/streams/[id]/token
+   *    • hlsUrl   — Stream.hlsUrl (egress .m3u8); null until egress publishes
+   *    • isLive   — false for a recorded replay surfaced here (no live audio) */
+  liveSource?: {
+    streamId: string;
+    hlsUrl: string | null;
+    isLive: boolean;
+  };
 }
 
 export function LaunchDetailModal({
@@ -253,6 +269,7 @@ export function LaunchDetailModal({
   launch,
   initialViewMode = "trading",
   hasTradeView = true,
+  liveSource,
 }: LaunchDetailModalProps) {
   // ESC-to-close + body scroll-lock — same lifecycle every
   // modal in this codebase uses.
@@ -1125,6 +1142,7 @@ export function LaunchDetailModal({
                 bottomOverlayPx={chartOverlay ? CHART_OVERLAY_HEIGHT_PX : 0}
                 change24hUnderLive={chartOverlay ? launch.change24h : null}
                 priceUsdUnderLive={chartOverlay ? launch.priceUsd : null}
+                hlsUrl={liveSource?.hlsUrl ?? null}
               />
             </PinnedTokenDrawer>
           </div>
@@ -1220,6 +1238,7 @@ export function LaunchDetailModal({
                       bottomOverlayPx={chartOverlay ? CHART_OVERLAY_HEIGHT_PX : 0}
                       change24hUnderLive={chartOverlay ? launch.change24h : null}
                       priceUsdUnderLive={chartOverlay ? launch.priceUsd : null}
+                      hlsUrl={liveSource?.hlsUrl ?? null}
                     />
                   )}
                 </PinnedTokenDrawer>
@@ -1338,7 +1357,17 @@ export function LaunchDetailModal({
               // center absorbs `flex-1 min-h-0` and scrolls inside
               // itself; pinned Super Chats / Posts ride along with
               // the speaker grid.
-              <SigmaVoiceCenter launch={launch} isHost={isCreator} />
+              liveSource?.isLive ? (
+                // Real /streams live room → wrap the grid in LiveKitAudioWrapper
+                // so remote audio plays (the designed grid is unchanged; only the
+                // audio transport is added). Launchpad callers (no liveSource)
+                // keep the mock voice center.
+                <LiveKitAudioWrapper streamId={liveSource.streamId}>
+                  <SigmaVoiceCenter launch={launch} isHost={isCreator} />
+                </LiveKitAudioWrapper>
+              ) : (
+                <SigmaVoiceCenter launch={launch} isHost={isCreator} />
+              )
             ) : !isPresale && !launch.isLive ? (
               // ── NOT LIVE ──
               // The chart now lives UP in the media-area slot above
@@ -2521,6 +2550,7 @@ function StageHostTile({
   handleBottomPx,
   compact = false,
   handleVisible = true,
+  hlsUrl = null,
 }: {
   imageUrl: string | null;
   creator: string;
@@ -2528,20 +2558,29 @@ function StageHostTile({
   handleBottomPx?: number;
   compact?: boolean;
   handleVisible?: boolean;
+  /** Real egress HLS for the host tile (Full Video tab). When set, the live
+   *  video plays here instead of the static graphic; null → the graphic. */
+  hlsUrl?: string | null;
 }) {
   return (
     <div className="absolute inset-0 overflow-hidden">
-      {imageUrl ? (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img
-          src={imageUrl}
-          alt=""
-          aria-hidden
-          className="absolute inset-0 w-full h-full object-cover"
-        />
-      ) : (
-        <div className="absolute inset-0 bg-gradient-to-br from-ink-900 to-ink-950" />
-      )}
+      <LiveHlsPlayer
+        hlsUrl={hlsUrl}
+        poster={imageUrl}
+        fallback={
+          imageUrl ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={imageUrl}
+              alt=""
+              aria-hidden
+              className="absolute inset-0 w-full h-full object-cover"
+            />
+          ) : (
+            <div className="absolute inset-0 bg-gradient-to-br from-ink-900 to-ink-950" />
+          )
+        }
+      />
       {/* Bottom scrim — anchors the handle. */}
       <div
         aria-hidden
@@ -2637,6 +2676,7 @@ function LiveVideoPreview({
   bottomOverlayPx = 0,
   change24hUnderLive = null,
   priceUsdUnderLive = null,
+  hlsUrl = null,
 }: {
   imageUrl: string | null;
   ticker: string;
@@ -2676,6 +2716,10 @@ function LiveVideoPreview({
    *  bubble renders the price beneath the $TICKER + 24h row,
    *  matching VideoOverlayBubble's two-line layout exactly. */
   priceUsdUnderLive?: number | null;
+  /** Real egress HLS url for the host tile — plays live video in the Full Video
+   *  tab when set (the /streams caller threads it from liveSource); null keeps
+   *  the static graphic. Guests stay graphic (no per-guest media here). */
+  hlsUrl?: string | null;
 }) {
   // When the surrounding PinnedTokenDrawer is open, the floating
   // pinned panel takes the top of the video — so we hide EVERY
@@ -2813,6 +2857,7 @@ function LiveVideoPreview({
             handleBottomPx={handleBottomPx}
             compact={compactHandle}
             handleVisible={nameVisible(0) && !overlayActive}
+            hlsUrl={hlsUrl}
           />
         ) : (
           <div className="absolute inset-0 grid gap-0.5" style={gridStyle}>
@@ -2833,6 +2878,7 @@ function LiveVideoPreview({
                 handleBottomPx={handleBottomPx}
                 compact={compactHandle}
                 handleVisible={nameVisible(0) && !overlayActive}
+                hlsUrl={hlsUrl}
               />
             </div>
             {stageGuests.map((g, i) => (

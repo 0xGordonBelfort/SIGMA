@@ -75,12 +75,21 @@ export function StreamsView({
     launch: FakeSigmaLaunch;
     mode: DetailViewMode;
     hasTradeView: boolean;
+    liveSource: { streamId: string; hlsUrl: string | null; isLive: boolean };
   } | null>(null);
   const openRoom = useCallback((s: LiveStreamCardVM) => {
     setRoom({
       launch: streamToLaunch(s),
       mode: initialModeFor(s),
       hasTradeView: streamHasToken(s),
+      // Real-media seam for the Full Video (HLS) + Voice Chat (LiveKit) tabs:
+      // the real Stream id (→ listener token) + egress HLS url (null until it
+      // publishes). isLive is false for a recorded replay surfaced in the hero.
+      liveSource: {
+        streamId: s.id,
+        hlsUrl: s.videoUrl ?? null,
+        isLive: s.isLive !== false,
+      },
     });
   }, []);
 
@@ -207,6 +216,7 @@ export function StreamsView({
             launch={room.launch}
             initialViewMode={room.mode}
             hasTradeView={room.hasTradeView}
+            liveSource={room.liveSource}
           />
         </Suspense>
       )}
