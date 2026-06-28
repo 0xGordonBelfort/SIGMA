@@ -358,6 +358,10 @@ function toLiveCard(
     // Token-live = it surfaces a token OR the host is a verified token creator.
     isTokenLive: token != null || s.spaceType === "CREATOR",
     token,
+    // Read defensively: the column is db-pushed but the generated client may not
+    // carry it yet (prisma generate runs after db push). Defaults false.
+    showTradingViewDefault:
+      (s as { showTradingViewDefault?: boolean }).showTradingViewDefault ?? false,
     isBridge: s.roomName.startsWith("sigma-live-"),
     // DEMO seeds for the preview; prod uses real StreamHeart/StreamDiamond totals.
     heartCount: DEMO_MODE ? demoSeed(`h${s.id}`, 200, 6000) : engagement.get(s.id)?.hearts ?? 0,
@@ -428,6 +432,10 @@ function demoTokenLives(): LiveStreamCardVM[] {
         imageUrl: `https://picsum.photos/seed/token-${p.ticker}/100/100`,
         marketCapUsd: p.mcap,
       },
+      // Demo a mix: odd-numbered token lives open in Trading View by default,
+      // even ones run as a normal video/audio content stream (token present but
+      // the creator opted out of Trading-View-by-default).
+      showTradingViewDefault: n % 2 === 1,
       isBridge: false,
       heartCount: demoSeed(`h${id}`, 200, 6000),
       diamondCount: demoSeed(`d${id}`, 500, 11000),
@@ -467,6 +475,7 @@ function demoLiveCards(): LiveStreamCardVM[] {
     spaceType: "COMMUNITY",
     isTokenLive: false,
     token: null,
+    showTradingViewDefault: false,
     isBridge: false,
     heartCount: demoSeed(`h${f.id}`, 200, 6000),
     diamondCount: demoSeed(`d${f.id}`, 500, 11000),
@@ -628,6 +637,7 @@ export async function getLivePageData(): Promise<LivePageData> {
         spaceType: s.spaceType,
         isTokenLive: false,
         token: null,
+        showTradingViewDefault: false,
         isBridge: false,
         videoUrl: s.recordingUrl ?? undefined,
         thumbnailUrl: s.thumbnailUrl ?? null,

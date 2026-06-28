@@ -29,7 +29,14 @@ import { cssUrl, formatCompactUsd, formatCount } from "@/lib/streams/format";
 import { cn } from "@/lib/utils";
 import type { LiveStreamCardVM } from "@/lib/streams/liveTypes";
 
-export function LiveHero({ items = [] }: { items?: LiveStreamCardVM[] }) {
+export function LiveHero({
+  items = [],
+  onOpen,
+}: {
+  items?: LiveStreamCardVM[];
+  /** Opens the live room for the active (featured) stream. */
+  onOpen?: (s: LiveStreamCardVM) => void;
+}) {
   const [index, setIndex] = useState(0);
   if (!items.length) return null;
 
@@ -188,6 +195,18 @@ export function LiveHero({ items = [] }: { items?: LiveStreamCardVM[] }) {
             </div>
           </div>
         </div>
+
+        {/* Click-to-enter — a stretched target over the hero that opens the
+            active stream's room. z-[15] sits above the content (z-10) but below
+            the cycle arrows (z-20), so the arrows stay independently clickable. */}
+        {onOpen && (
+          <button
+            type="button"
+            onClick={() => onOpen(active)}
+            aria-label={`Open ${active.title}`}
+            className="absolute inset-0 z-[15] rounded-3xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white"
+          />
+        )}
 
         {/* ── Cycle arrows ── */}
         {multi && (

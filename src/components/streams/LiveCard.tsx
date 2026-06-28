@@ -9,18 +9,15 @@
 // Overlays: LIVE pill (top-left), market cap (top-right, token-live), viewers
 // (bottom-left).
 //
-// Click destination — the live room, opened directly into the right mode via
-// ?mode= so the user lands in the correct view from the start:
-//   • Token Live    → the Live Trading Room  (?mode=trade)
-//   • Content VIDEO → the standard video room (?mode=video → STAGE)
-//   • Audio-only    → the audio room         (?mode=audio)
-// (Demo __fake_* spaces have no real room → desktop modal via MiniLive.)
-// A stretched <Link> covers the thumbnail + footer; the sound toggle + the
-// reaction row stay independently clickable above/outside it.
+// Click destination — the canonical live room (LaunchDetailModal), opened via
+// the onOpen callback into the correct default view computed upstream
+// (streamToLaunch/initialModeFor): token + Show-Trading-View-by-default →
+// Trading View; otherwise a VIDEO stream → Full Video, an AUDIO stream → Voice
+// Chat. A stretched <button> covers the thumbnail + footer; the sound toggle +
+// the reaction row stay independently clickable above/outside it.
 //
 // Hover = lift ONLY (translate, no shadow/bg) so the footer blends with the page.
 import { memo, useRef } from "react";
-import Link from "next/link";
 import { Avatar } from "@/components/ui/Avatar";
 import { LivePill } from "./LivePill";
 import { CardTokenChart } from "./CardTokenChart";
@@ -29,22 +26,22 @@ import { HoverPlayVideo, type HoverPlayVideoHandle } from "./HoverPlayVideo";
 import { LiveCardMenu } from "./LiveCardMenu";
 import { useInView } from "./useInView";
 import { BadgeRow } from "@/components/org/BadgeIcon";
-import { useMiniLive } from "@/components/nav/MiniLiveContext";
-import { isKnownDemoSpaceId } from "@/components/nav/DesktopLiveRoomModal";
 import { cssUrl, formatCompactUsd, formatCount } from "@/lib/streams/format";
 import type { LiveStreamCardVM } from "@/lib/streams/liveTypes";
 
 export const LiveCard = memo(function LiveCard({
   stream,
   showReactions = true,
+  onOpen,
 }: {
   stream: LiveStreamCardVM;
   /** Render the Diamond + Heart reaction row. Default on; the real page can
    *  suppress it on surfaces where hearting shouldn't earn rewards. */
   showReactions?: boolean;
+  /** Opens the live room for this stream (the canonical LaunchDetailModal). */
+  onOpen?: (s: LiveStreamCardVM) => void;
 }) {
   const { token } = stream;
-  const { setModalSpaceId } = useMiniLive();
   // Hover-play is driven imperatively (no React state) so hovering a card never
   // re-renders its subtree — the parent just calls play()/pause() on the video.
   const videoRef = useRef<HoverPlayVideoHandle>(null);
@@ -68,18 +65,9 @@ export const LiveCard = memo(function LiveCard({
   // uploaded cover graphic — consistent with the hero/strip + replay cards.
   const posterUrl = stream.thumbnailUrl ?? stream.backgroundUrl;
 
-  // Open the live room directly in the right mode: Token Live → trade room,
-  // content VIDEO → stage (video), audio-only → audio room.
+  // Only used to flavor the click target's aria-label; the actual default view
+  // (Trading View vs Video/Voice) is decided upstream by initialModeFor.
   const isToken = stream.isTokenLive && !!token?.mint;
-  const mode = isToken ? "trade" : stream.mode === "VIDEO" ? "video" : "audio";
-  const href = `/streams/${stream.id}?mode=${mode}`;
-  const onCardClick = (e: React.MouseEvent) => {
-    // Demo (__fake_*) spaces have no real room — open the desktop modal instead.
-    if (!isToken && isKnownDemoSpaceId(stream.id)) {
-      e.preventDefault();
-      setModalSpaceId(stream.id);
-    }
-  };
 
   return (
     <div
@@ -168,11 +156,12 @@ export const LiveCard = memo(function LiveCard({
           </div>
         </div>
 
-        {/* Stretched click target over thumbnail + footer (z-10). The sound toggle
-            (z-30) sits above it and stays independently clickable. */}
-        <Link
-          href={href}
-          onClick={onCardClick}
+        {/* Stretched click target over thumbnail + footer (z-10). Opens the
+            live room modal. The sound toggle (z-30) + ⋯ menu (z-20) sit above it
+            and stay independently clickable. */}
+        <button
+          type="button"
+          onClick={() => onOpen?.(stream)}
           aria-label={
             isToken
               ? `${stream.title} — live trading room`
