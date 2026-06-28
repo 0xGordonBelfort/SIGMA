@@ -690,7 +690,23 @@ export async function getLivePageData(): Promise<LivePageData> {
     : (await fetchClips()).map(toClipCard);
 
   // Featured = the top of Most Viewed → the hero (item 0) + the thumbnail strip.
-  const featured = byViewers.slice(0, 6);
+  // With demo on, front the operator's OWN recent recorded videos so the hero
+  // defaults to their most recent real stream (newest first), not a high-viewer
+  // demo card; demo cards then fill the rest of the strip. (A stream with no
+  // recording has no video to show, so it can't lead the hero.)
+  let featured: LiveStreamCardVM[];
+  if (DEMO_MODE && recordedVideoCards.length) {
+    const mineRecent = [...recordedVideoCards].sort(
+      (a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? "")
+    );
+    const mineIds = new Set(mineRecent.map((c) => c.id));
+    featured = [
+      ...mineRecent,
+      ...byViewers.filter((c) => !mineIds.has(c.id)),
+    ].slice(0, 6);
+  } else {
+    featured = byViewers.slice(0, 6);
+  }
 
   return {
     failed,
