@@ -53,6 +53,10 @@ export interface LiveStreamCardVM {
   isTokenLive: boolean;
   /** The surfaced token (ticker + market cap), or null for content streams. */
   token: LiveStreamToken | null;
+  /** Creator opted into "Show Trading View by default" in Advanced Settings at
+   *  create time. Only meaningful when a token is surfaced; drives whether a card
+   *  click opens the room in Trading View vs Video/Audio. Defaults false. */
+  showTradingViewDefault: boolean;
   /** sigma-live-* bridge rooms have no real LiveKit room behind them. */
   isBridge: boolean;
   /** False when this featured card is actually a RECORDED replay surfaced in the

@@ -236,12 +236,23 @@ interface LaunchDetailModalProps {
   open: boolean;
   onClose: () => void;
   launch: FakeSigmaLaunch | null;
+  /** Which view the modal opens in (and resets to on each open). Defaults to
+   *  "trading" so existing token-card callers are unchanged. The /streams page
+   *  passes "video"/"voice" for content streams (and "trading" only for token
+   *  streams whose creator enabled Show-Trading-View-by-default). */
+  initialViewMode?: DetailViewMode;
+  /** When false, the Trading View option is hidden from the layout dropdown —
+   *  used for token-less content streams that have no chart/swap to trade.
+   *  Defaults true (every existing caller has a token). */
+  hasTradeView?: boolean;
 }
 
 export function LaunchDetailModal({
   open,
   onClose,
   launch,
+  initialViewMode = "trading",
+  hasTradeView = true,
 }: LaunchDetailModalProps) {
   // ESC-to-close + body scroll-lock — same lifecycle every
   // modal in this codebase uses.
@@ -284,7 +295,7 @@ export function LaunchDetailModal({
   //                 Self-contained; does NOT embed StreamRoom.
   // All three modes share the modal's permanent chrome (header,
   // top-right cluster, ActionBar at the bottom, right column).
-  const [viewMode, setViewMode] = useState<DetailViewMode>("trading");
+  const [viewMode, setViewMode] = useState<DetailViewMode>(initialViewMode);
 
   // Chart timeframe for the LIVE trading view. Lifted out of
   // LaunchMiniChart so the selector can sit on the ATH eyeline (next
@@ -904,17 +915,15 @@ export function LaunchDetailModal({
       />
     ) : undefined;
 
-  // Reset view mode each time the modal opens. Always defaults
-  // to "trading" — that's the canonical entry view when the
-  // modal is launched from a token cue card (the only entry
-  // point today). A future timeline/Live-tab entry point can
-  // pass a different initial mode via props; for now the
-  // token-card path is the only caller and Trading View is
-  // always the right first read.
+  // Reset view mode each time the modal opens, to the caller-supplied
+  // initialViewMode (default "trading"). Token cue cards leave it at
+  // "trading"; the /streams page passes "video"/"voice" for content
+  // streams and "trading" only for token streams whose creator enabled
+  // Show-Trading-View-by-default.
   useEffect(() => {
     if (!open) return;
-    setViewMode("trading");
-  }, [open]);
+    setViewMode(initialViewMode);
+  }, [open, initialViewMode]);
 
   if (!open || !launch || !mounted) return null;
 
@@ -1035,6 +1044,7 @@ export function LaunchDetailModal({
               setWidened((v) => !v);
               setLayoutMenuOpen(false);
             }}
+            hasTradeView={hasTradeView}
             viewMode={viewMode}
             onSetViewMode={(m) => {
               setViewMode(m);
@@ -4046,7 +4056,7 @@ function formatLaunchPrice(p: number): string {
  *    • trading — current default (metrics → video → ATH → chart)
  *    • video   — full-bleed live video, no other chrome
  *    • voice   — audio-space treatment (no video, Σ pulse) */
-type DetailViewMode = "trading" | "video" | "voice";
+export type DetailViewMode = "trading" | "video" | "voice";
 
 /** Single dropdown that consolidates the top-right cluster.
  *  One menu now covers:
@@ -4062,6 +4072,7 @@ function LayoutMenu({
   onClose,
   widened,
   onToggleWiden,
+  hasTradeView,
   viewMode,
   onSetViewMode,
 }: {
@@ -4070,6 +4081,8 @@ function LayoutMenu({
   onClose: () => void;
   widened: boolean;
   onToggleWiden: () => void;
+  /** When false, hide the Trading View option (token-less content streams). */
+  hasTradeView: boolean;
   viewMode: DetailViewMode;
   onSetViewMode: (m: DetailViewMode) => void;
 }) {
@@ -4143,16 +4156,18 @@ function LayoutMenu({
             View
           </div>
 
-          {/* Three view modes — always present, in order:
-                Trading View · Full Video · Voice Chat
-              Trading View is the default. All three modes keep the
-              modal's permanent ActionBar + right column visible. */}
-          <LayoutMenuItem
-            icon={<LineChart size={14} className="text-green-300" />}
-            label="Trading View"
-            active={viewMode === "trading"}
-            onClick={() => onSetViewMode("trading")}
-          />
+          {/* View modes, in order: Trading View · Full Video · Voice Chat.
+              Trading View is hidden for token-less content streams (no chart /
+              swap to trade); the other two modes keep the modal's permanent
+              ActionBar + right column visible. */}
+          {hasTradeView && (
+            <LayoutMenuItem
+              icon={<LineChart size={14} className="text-green-300" />}
+              label="Trading View"
+              active={viewMode === "trading"}
+              onClick={() => onSetViewMode("trading")}
+            />
+          )}
           <LayoutMenuItem
             icon={<Video size={14} className="text-green-300" />}
             label="Full Video"

@@ -8,7 +8,7 @@
 // gets it from AppShell; the /dev preview wraps this in DiamondRewardsProvider.
 "use client";
 
-import { useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useMemo, useState } from "react";
 import Link from "next/link";
 import { Mic, Search } from "lucide-react";
 import { LiveHero } from "./LiveHero";
@@ -16,11 +16,28 @@ import { LiveCard } from "./LiveCard";
 import { ClipCard } from "./ClipCard";
 import { ReplayCard } from "./ReplayCard";
 import { LiveRow } from "./LiveRow";
+import {
+  initialModeFor,
+  streamHasToken,
+  streamToLaunch,
+} from "./streamToLaunch";
+import type { DetailViewMode } from "@/components/launchpad/LaunchDetailModal";
+import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import type {
   ClipCardVM,
   LiveStreamCardVM,
   ReplayCardVM,
 } from "@/lib/streams/liveTypes";
+
+// Lazy-load the canonical live-room modal so its heavy chunk (the launchpad +
+// in-room layout, pulled transitively) is fetched only when a viewer actually
+// opens a room — not on first paint of the directory. Mirrors how
+// SharedLaunchRightRail lazy-mounts the same modal.
+const LaunchDetailModal = lazy(() =>
+  import("@/components/launchpad/LaunchDetailModal").then((m) => ({
+    default: m.LaunchDetailModal,
+  }))
+);
 
 /** A titled live-card section. `href` (optional) renders a "Show all" link. */
 export interface LiveRowData {
@@ -50,6 +67,22 @@ export function StreamsView({
 }) {
   const [q, setQ] = useState("");
   const norm = q.trim().toLowerCase();
+
+  // The live room a card/hero click opened — the canonical LaunchDetailModal,
+  // with its default view computed from the stream (token + creator's
+  // Show-Trading-View-by-default → Trading View; else Video/Voice). null = closed.
+  const [room, setRoom] = useState<{
+    launch: FakeSigmaLaunch;
+    mode: DetailViewMode;
+    hasTradeView: boolean;
+  } | null>(null);
+  const openRoom = useCallback((s: LiveStreamCardVM) => {
+    setRoom({
+      launch: streamToLaunch(s),
+      mode: initialModeFor(s),
+      hasTradeView: streamHasToken(s),
+    });
+  }, []);
 
   // Derived shelves are memoized on (source, query) so typing only recomputes
   // the filter when `norm` actually changes — and, paired with the memoized
@@ -125,12 +158,14 @@ export function StreamsView({
 
       <div className="space-y-10">
         {/* Hero — hidden while searching so results lead */}
-        {!norm && featured.length > 0 && <LiveHero items={featured} />}
+        {!norm && featured.length > 0 && (
+          <LiveHero items={featured} onOpen={openRoom} />
+        )}
 
         {filteredRows.map((r) => (
           <LiveRow key={r.key} title={r.title} showAllHref={r.href}>
             {r.items.map((s) => (
-              <LiveCard key={s.id} stream={s} />
+              <LiveCard key={s.id} stream={s} onOpen={openRoom} />
             ))}
           </LiveRow>
         ))}
@@ -159,6 +194,22 @@ export function StreamsView({
           </div>
         )}
       </div>
+
+      {/* Live-room modal — opened by a card/hero click. Lazy chunk, so it only
+          loads when a viewer actually enters a room. The default view is computed
+          per stream (token + Show-Trading-View-by-default → Trading View; else
+          Video/Voice). */}
+      {room && (
+        <Suspense fallback={null}>
+          <LaunchDetailModal
+            open
+            onClose={() => setRoom(null)}
+            launch={room.launch}
+            initialViewMode={room.mode}
+            hasTradeView={room.hasTradeView}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

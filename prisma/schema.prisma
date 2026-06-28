@@ -648,6 +648,13 @@ model Stream {
   // Spaces creator/community split alongside the derived creator-is-live check.
   spaceType StreamSpaceType @default(COMMUNITY)
 
+  // When true AND the stream surfaces a creator token, a /streams card/hero
+  // click opens the live room (LaunchDetailModal) in Trading View by default;
+  // otherwise it opens in Video (VIDEO streams) or Voice (AUDIO streams). Set
+  // from the "Show Trading View by default" toggle in the create form's Advanced
+  // Options (only offered when a token is tagged). No effect without a token.
+  showTradingViewDefault Boolean @default(false)
+
   // Synced layout state for late-joiner hydration. Holds the host's
   // current pinned-ticker bar, the actually-pinned subset, the
   // in-video ticker overlay, the active TRADE-mode token, the
