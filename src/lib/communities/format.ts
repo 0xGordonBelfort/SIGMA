@@ -29,3 +29,17 @@ export function formatTokenAmount(raw: string | bigint): string {
     maximumFractionDigits: COMMUNITY_TOKEN_DECIMALS,
   });
 }
+
+/** Compact count for cards: 12480 → "12.4K", 2_300_000 → "2.3M". */
+export function formatCompact(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return "0";
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(n >= 10_000 ? 0 : 1)}K`;
+  return Math.round(n).toLocaleString();
+}
+
+/** Compact USD for cards: 1_234_567 → "$1.2M". null / ≤0 → "—". */
+export function formatUsdCompact(n: number | null): string {
+  if (n == null || n <= 0) return "—";
+  return `$${formatCompact(n)}`;
+}
