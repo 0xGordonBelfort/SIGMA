@@ -57,11 +57,12 @@ export const terminalLinks = {
   /** Creator X/Twitter — prefer the stored URL, else derive from handle. */
   twitter: (handle: string, url?: string | null) =>
     url ?? `https://x.com/${handle}`,
-  /** Sigma in-app community page for a token — an INTERNAL route keyed by
-   *  the contract (mint) address, the canonical token identifier used
-   *  across the app. Every token maps 1:1 to its community via its mint,
-   *  so this always resolves to the correct token's community. */
-  community: (mint: string) => `/communities/${mint}`,
+  /** Sigma in-app community page for a token — the canonical short route
+   *  `/c/[mint]`, keyed by the contract (mint) address. Every token maps 1:1
+   *  to its community via its mint, so this always resolves to the correct
+   *  token's community. (The legacy `/communities/[mint]` route still 307-
+   *  redirects here, so old links keep working.) */
+  community: (mint: string) => `/c/${mint}`,
   /** Sigma in-app creator profile — an INTERNAL route keyed by the
    *  creator's handle (username). Used by the Creator hover card so the
    *  avatar / banner deep-link to the creator's full profile page. */
