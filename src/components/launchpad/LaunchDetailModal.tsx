@@ -1242,7 +1242,10 @@ export function LaunchDetailModal({
                       bottomOverlayPx={chartOverlay ? CHART_OVERLAY_HEIGHT_PX : 0}
                       change24hUnderLive={chartOverlay ? launch.change24h : null}
                       priceUsdUnderLive={chartOverlay ? launch.priceUsd : null}
-                      tab={viewMode}
+                      // Trading view's host preview is ALWAYS graphic-only —
+                      // hardcoded so the HLS player only ever loads on the Full
+                      // Video tab, never here.
+                      tab="trading"
                       liveSource={liveSource}
                     />
                   )}
