@@ -2,13 +2,16 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
+  Check,
   Info,
   LayoutGrid,
+  Loader2,
   Lock,
   MessageSquare,
-  ShieldCheck,
+  Plus,
   Trophy,
   Users,
 } from "lucide-react";
@@ -19,10 +22,10 @@ import { formatTokenAmount } from "@/lib/communities/format";
 // Per-community view at /c/[mint]. The TOKEN-GATE decision is made SERVER-SIDE
 // in the page (against the authenticated session's wallet) and passed in as
 // `allowed`; this component only renders the result. Non-holders get the gate
-// wall; holders get the community hub (banner + tabs). The hub is layout/shell
-// only — when the real gated DATA (chat messages, leaderboard rows) is wired
-// up it must be fetched from endpoints that re-run this server gate, never
-// shipped to the client and hidden behind a tab.
+// wall; holders get the community hub (banner + Join button + tabs). The hub
+// is layout/shell only — when the real gated DATA (chat messages, leaderboard
+// rows) is wired up it must be fetched from endpoints that re-run this server
+// gate, never shipped to the client and hidden behind a tab.
 
 type TabKey = "overview" | "chat" | "leaderboard" | "about";
 
@@ -39,6 +42,7 @@ const TABS: {
 ];
 
 export function CommunityPage({
+  mint,
   name,
   ticker,
   imageUrl,
@@ -48,7 +52,9 @@ export function CommunityPage({
   allowed,
   hasWallet,
   balanceRaw,
+  joined,
 }: {
+  mint: string;
   name: string;
   ticker: string;
   imageUrl: string | null;
@@ -58,12 +64,56 @@ export function CommunityPage({
   allowed: boolean;
   hasWallet: boolean;
   balanceRaw: string;
+  joined: boolean;
 }) {
+  const router = useRouter();
   const [tab, setTab] = useState<TabKey>("overview");
+  const [isMember, setIsMember] = useState(joined);
+  const [members, setMembers] = useState(memberCount);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  // `hasThreshold` keys off minHoldRaw (display), not the enforced floor, so a
-  // 0-threshold community shows "any amount" while the gate still requires a
-  // positive balance (see checkCommunityGate).
+  // Join / leave — optimistic, with rollback + a surfaced error on failure. The
+  // server is authoritative: it re-runs the gate (POST) and returns the true
+  // memberCount, which we adopt. On failure we refresh the route so a lost-gate
+  // 403 flips the page to the gate wall and the count re-syncs to server truth.
+  async function toggleMembership() {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    const joining = !isMember;
+    setIsMember(joining);
+    setMembers((m) => Math.max(0, m + (joining ? 1 : -1)));
+    const rollback = () => {
+      setIsMember(!joining);
+      setMembers((m) => Math.max(0, m + (joining ? -1 : 1)));
+    };
+    try {
+      const res = await fetch(
+        `/api/communities/${encodeURIComponent(mint)}/join`,
+        { method: joining ? "POST" : "DELETE" }
+      );
+      if (!res.ok) {
+        rollback();
+        setError(
+          res.status === 403
+            ? `You no longer hold enough $${ticker} to join.`
+            : "Couldn't update membership. Try again."
+        );
+        router.refresh();
+        return;
+      }
+      const data = await res.json();
+      setIsMember(!!data.joined);
+      if (typeof data.memberCount === "number") setMembers(data.memberCount);
+    } catch {
+      rollback();
+      setError("Couldn't update membership. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const hasThreshold = minHoldRaw !== "0";
   const requirement = hasThreshold
     ? `Hold ≥ ${formatTokenAmount(minHoldRaw)} $${ticker}`
@@ -79,6 +129,15 @@ export function CommunityPage({
       <ArrowLeft size={16} /> All communities
     </Link>
   );
+
+  const errorBanner = error ? (
+    <div
+      role="alert"
+      className="mt-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-sm text-amber-200"
+    >
+      {error}
+    </div>
+  ) : null;
 
   // ── Non-holder → token-gate wall ──
   if (!allowed) {
@@ -104,8 +163,8 @@ export function CommunityPage({
               {name} <span className="font-semibold text-ink-400">${ticker}</span>
             </h1>
             <p className="text-sm text-ink-400">
-              Community · {memberCount.toLocaleString()} member
-              {memberCount === 1 ? "" : "s"}
+              Community · {members.toLocaleString()} member
+              {members === 1 ? "" : "s"}
             </p>
           </div>
         </div>
@@ -142,7 +201,21 @@ export function CommunityPage({
               </div>
             )}
           </dl>
+
+          {/* Lapsed member (joined, then dropped below the threshold) can still
+              detach so they stop being counted. */}
+          {isMember && (
+            <button
+              type="button"
+              onClick={toggleMembership}
+              disabled={busy}
+              className="mt-4 text-sm font-semibold text-ink-400 underline-offset-2 transition hover:text-white hover:underline disabled:opacity-60"
+            >
+              {busy ? "Leaving…" : "You’re still a member — leave community"}
+            </button>
+          )}
         </Card>
+        {errorBanner}
       </div>
     );
   }
@@ -152,7 +225,7 @@ export function CommunityPage({
     <div className="mx-auto max-w-[1600px]">
       {backLink}
 
-      {/* Banner + identity */}
+      {/* Banner + identity + Join button */}
       <div className="overflow-hidden rounded-2xl border border-ink-700 bg-ink-800">
         <div className="relative h-32 sm:h-40">
           {imageUrl ? (
@@ -194,9 +267,9 @@ export function CommunityPage({
                 <span className="inline-flex items-center gap-1.5">
                   <Users size={15} className="text-green-300" />
                   <span className="font-semibold text-white">
-                    {memberCount.toLocaleString()}
+                    {members.toLocaleString()}
                   </span>{" "}
-                  member{memberCount === 1 ? "" : "s"}
+                  member{members === 1 ? "" : "s"}
                 </span>
                 <span className="inline-flex items-center gap-1.5">
                   <Lock size={14} /> {requirement}
@@ -204,12 +277,52 @@ export function CommunityPage({
               </div>
             </div>
 
-            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-green-500/15 px-3 py-1.5 text-xs font-bold text-green-300 ring-1 ring-inset ring-green-400/20">
-              <ShieldCheck size={14} /> Holder
-            </span>
+            <button
+              type="button"
+              onClick={toggleMembership}
+              disabled={busy}
+              aria-pressed={isMember}
+              aria-label={
+                isMember
+                  ? "Joined — activate to leave the community"
+                  : "Join community"
+              }
+              className={cn(
+                "group inline-flex shrink-0 items-center justify-center gap-1.5 rounded-full px-5 py-2 text-sm font-bold transition active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white disabled:opacity-60",
+                isMember
+                  ? "bg-ink-800 text-white ring-1 ring-inset ring-white/10 hover:bg-ink-700"
+                  : "bg-green-500 text-black hover:bg-green-400"
+              )}
+            >
+              {busy ? (
+                <>
+                  <Loader2 size={15} className="animate-spin" />
+                  {isMember ? "Joining…" : "Leaving…"}
+                </>
+              ) : isMember ? (
+                <>
+                  <Check
+                    size={15}
+                    className="group-hover:hidden group-focus-visible:hidden"
+                  />
+                  <span className="group-hover:hidden group-focus-visible:hidden">
+                    Joined
+                  </span>
+                  <span className="hidden group-hover:inline group-focus-visible:inline">
+                    Leave
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Plus size={15} /> Join community
+                </>
+              )}
+            </button>
           </div>
         </div>
       </div>
+
+      {errorBanner}
 
       {/* Tabs */}
       <div className="mt-6 overflow-x-auto">
@@ -248,13 +361,17 @@ export function CommunityPage({
         {tab === "overview" && (
           <div className="space-y-6">
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
-              <StatTile label="Members" value={memberCount.toLocaleString()} />
+              <StatTile label="Members" value={members.toLocaleString()} />
               <StatTile
                 label={`Your $${ticker}`}
                 value={formatTokenAmount(balanceRaw)}
                 accent
               />
-              <StatTile label="Access" value="Holder ✓" accent />
+              <StatTile
+                label="Membership"
+                value={isMember ? "Joined ✓" : "Holder"}
+                accent
+              />
             </div>
 
             <Card className="p-6">
@@ -300,9 +417,7 @@ export function CommunityPage({
                 </span>
               </AboutRow>
               <AboutRow label="Entry requirement">{requirement}</AboutRow>
-              <AboutRow label="Members">
-                {memberCount.toLocaleString()}
-              </AboutRow>
+              <AboutRow label="Members">{members.toLocaleString()}</AboutRow>
             </dl>
           </Card>
         )}

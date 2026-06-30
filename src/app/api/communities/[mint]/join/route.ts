@@ -1,0 +1,115 @@
+// POST   /api/communities/[mint]/join  → join (only if the session wallet passes the gate)
+// DELETE /api/communities/[mint]/join  → leave
+//
+// Both require auth and return { joined, memberCount }. Joining re-runs the
+// token gate server-side against the user's registered wallet — a row in
+// CommunityMembership therefore always means "passed the gate at join time".
+//
+// memberCount is kept correct with an ATOMIC +1 / -1 on the Community row,
+// applied ONLY when a membership row is actually inserted/deleted. Postgres
+// row-locks the Community row for the delta, so concurrent joins/leaves compose
+// without drift — unlike a count()-recompute, which under READ COMMITTED reads
+// a snapshot that misses other in-flight writes and silently drifts low.
+import { NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
+import { prisma } from "@/lib/prisma";
+import { getCurrentUser } from "@/lib/auth";
+import { checkCommunityAccessForUser } from "@/lib/communities/gate";
+
+export const dynamic = "force-dynamic";
+
+export async function POST(
+  _req: Request,
+  { params }: { params: Promise<{ mint: string }> }
+) {
+  const user = await getCurrentUser();
+  if (!user) return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+
+  const { mint } = await params;
+  const community = await prisma.community.findFirst({
+    where: { launch: { mint } },
+    select: { id: true, gateMint: true, minHoldRaw: true },
+  });
+  if (!community) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+
+  // Re-check the gate server-side: only holders may join (requirement #3).
+  const access = await checkCommunityAccessForUser({
+    userId: user.id,
+    gateMint: community.gateMint,
+    minHoldRaw: community.minHoldRaw,
+  });
+  if (!access.allowed) {
+    return NextResponse.json({ error: "GATE_NOT_MET" }, { status: 403 });
+  }
+
+  // Insert the membership and bump the count atomically. The +1 fires only on a
+  // real insert; a re-join by an existing member hits the unique constraint
+  // (P2002) → caught as an idempotent no-op, no double-count.
+  try {
+    const memberCount = await prisma.$transaction(async (tx) => {
+      await tx.communityMembership.create({
+        data: { communityId: community.id, userId: user.id },
+      });
+      const c = await tx.community.update({
+        where: { id: community.id },
+        data: { memberCount: { increment: 1 } },
+        select: { memberCount: true },
+      });
+      return c.memberCount;
+    });
+    return NextResponse.json({ joined: true, memberCount });
+  } catch (e) {
+    if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
+      const c = await prisma.community.findUnique({
+        where: { id: community.id },
+        select: { memberCount: true },
+      });
+      return NextResponse.json({ joined: true, memberCount: c?.memberCount ?? 0 });
+    }
+    console.error("[community-join] join failed", e);
+    return NextResponse.json({ error: "JOIN_FAILED" }, { status: 500 });
+  }
+}
+
+export async function DELETE(
+  _req: Request,
+  { params }: { params: Promise<{ mint: string }> }
+) {
+  const user = await getCurrentUser();
+  if (!user) return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+
+  const { mint } = await params;
+  const community = await prisma.community.findFirst({
+    where: { launch: { mint } },
+    select: { id: true },
+  });
+  if (!community) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+
+  // Leaving needs no gate. The -1 fires only when a row was actually removed
+  // (deleteMany count > 0), so a leave-when-not-a-member is a no-op and the
+  // count can't drift or go negative.
+  try {
+    const memberCount = await prisma.$transaction(async (tx) => {
+      const del = await tx.communityMembership.deleteMany({
+        where: { communityId: community.id, userId: user.id },
+      });
+      if (del.count === 0) {
+        const c = await tx.community.findUnique({
+          where: { id: community.id },
+          select: { memberCount: true },
+        });
+        return c?.memberCount ?? 0;
+      }
+      const c = await tx.community.update({
+        where: { id: community.id },
+        data: { memberCount: { decrement: 1 } },
+        select: { memberCount: true },
+      });
+      return c.memberCount;
+    });
+    return NextResponse.json({ joined: false, memberCount });
+  } catch (e) {
+    console.error("[community-join] leave failed", e);
+    return NextResponse.json({ error: "LEAVE_FAILED" }, { status: 500 });
+  }
+}
