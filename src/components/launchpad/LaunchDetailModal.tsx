@@ -83,10 +83,13 @@ import { MaxStageChatDrawer } from "@/components/max/MaxStageChatDrawer";
 import { MaxOrb } from "@/components/max/MaxOrb";
 import { DexTokenList } from "./DexTokenList";
 import { BondingCurveBar, TokenBondingMetrics } from "./BondingCurveBar";
-// Real live-media players for the Full Video / Voice Chat tabs (the /streams
-// caller passes `liveSource`; launchpad callers don't, keeping the mock preview).
-import { LiveHlsPlayer } from "@/components/streams/LiveHlsPlayer";
-import { LiveKitAudioWrapper } from "@/components/streams/LiveKitAudioWrapper";
+// Lazy per-tab live-media mount for the Full Video / Voice Chat tabs — keeps
+// hls.js / @livekit out of the modal bundle until the tab activates (the
+// /streams caller passes `liveSource`; launchpad callers don't → mock preview).
+import {
+  LiveStreamTabController,
+  type LiveStreamTab,
+} from "@/components/streams/LiveStreamTabController";
 import {
   EngagementCounters,
   EngagementFxLayer,
@@ -1142,7 +1145,8 @@ export function LaunchDetailModal({
                 bottomOverlayPx={chartOverlay ? CHART_OVERLAY_HEIGHT_PX : 0}
                 change24hUnderLive={chartOverlay ? launch.change24h : null}
                 priceUsdUnderLive={chartOverlay ? launch.priceUsd : null}
-                hlsUrl={liveSource?.hlsUrl ?? null}
+                tab={viewMode}
+                liveSource={liveSource}
               />
             </PinnedTokenDrawer>
           </div>
@@ -1238,7 +1242,8 @@ export function LaunchDetailModal({
                       bottomOverlayPx={chartOverlay ? CHART_OVERLAY_HEIGHT_PX : 0}
                       change24hUnderLive={chartOverlay ? launch.change24h : null}
                       priceUsdUnderLive={chartOverlay ? launch.priceUsd : null}
-                      hlsUrl={liveSource?.hlsUrl ?? null}
+                      tab={viewMode}
+                      liveSource={liveSource}
                     />
                   )}
                 </PinnedTokenDrawer>
@@ -1357,17 +1362,17 @@ export function LaunchDetailModal({
               // center absorbs `flex-1 min-h-0` and scrolls inside
               // itself; pinned Super Chats / Posts ride along with
               // the speaker grid.
-              liveSource?.isLive ? (
-                // Real /streams live room → wrap the grid in LiveKitAudioWrapper
-                // so remote audio plays (the designed grid is unchanged; only the
-                // audio transport is added). Launchpad callers (no liveSource)
-                // keep the mock voice center.
-                <LiveKitAudioWrapper streamId={liveSource.streamId}>
+              // The controller wraps the grid in LiveKitAudioWrapper for a real
+              // /streams live room (remote audio plays; the grid is unchanged)
+              // and lazy-loads @livekit only when this Voice tab activates.
+              // Launchpad callers (no liveSource) just get the mock grid.
+              <LiveStreamTabController
+                activeTab="voice"
+                liveSource={liveSource}
+                voiceChildren={
                   <SigmaVoiceCenter launch={launch} isHost={isCreator} />
-                </LiveKitAudioWrapper>
-              ) : (
-                <SigmaVoiceCenter launch={launch} isHost={isCreator} />
-              )
+                }
+              />
             ) : !isPresale && !launch.isLive ? (
               // ── NOT LIVE ──
               // The chart now lives UP in the media-area slot above
@@ -2550,7 +2555,8 @@ function StageHostTile({
   handleBottomPx,
   compact = false,
   handleVisible = true,
-  hlsUrl = null,
+  tab = "trading",
+  liveSource,
 }: {
   imageUrl: string | null;
   creator: string;
@@ -2558,29 +2564,38 @@ function StageHostTile({
   handleBottomPx?: number;
   compact?: boolean;
   handleVisible?: boolean;
-  /** Real egress HLS for the host tile (Full Video tab). When set, the live
-   *  video plays here instead of the static graphic; null → the graphic. */
-  hlsUrl?: string | null;
+  /** Current room tab — only "video" mounts the HLS player (via the controller),
+   *  so hls.js never loads on the trading-view host preview. */
+  tab?: LiveStreamTab;
+  /** Real media source (egress HLS) for the Full Video tab; null/undefined → the
+   *  static graphic. */
+  liveSource?: { streamId: string; hlsUrl: string | null; isLive: boolean };
 }) {
+  // The static graphic (token art / host PFP, else gradient) — the resting
+  // visual, and the "stream starting" fallback when there's no live video.
+  const graphic = imageUrl ? (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={imageUrl}
+      alt=""
+      aria-hidden
+      className="absolute inset-0 w-full h-full object-cover"
+    />
+  ) : (
+    <div className="absolute inset-0 bg-gradient-to-br from-ink-900 to-ink-950" />
+  );
   return (
     <div className="absolute inset-0 overflow-hidden">
-      <LiveHlsPlayer
-        hlsUrl={hlsUrl}
-        poster={imageUrl}
-        fallback={
-          imageUrl ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={imageUrl}
-              alt=""
-              aria-hidden
-              className="absolute inset-0 w-full h-full object-cover"
-            />
-          ) : (
-            <div className="absolute inset-0 bg-gradient-to-br from-ink-900 to-ink-950" />
-          )
-        }
-      />
+      {tab === "video" ? (
+        <LiveStreamTabController
+          activeTab="video"
+          liveSource={liveSource}
+          poster={imageUrl}
+          videoFallback={graphic}
+        />
+      ) : (
+        graphic
+      )}
       {/* Bottom scrim — anchors the handle. */}
       <div
         aria-hidden
@@ -2676,7 +2691,8 @@ function LiveVideoPreview({
   bottomOverlayPx = 0,
   change24hUnderLive = null,
   priceUsdUnderLive = null,
-  hlsUrl = null,
+  tab = "trading",
+  liveSource,
 }: {
   imageUrl: string | null;
   ticker: string;
@@ -2716,10 +2732,11 @@ function LiveVideoPreview({
    *  bubble renders the price beneath the $TICKER + 24h row,
    *  matching VideoOverlayBubble's two-line layout exactly. */
   priceUsdUnderLive?: number | null;
-  /** Real egress HLS url for the host tile — plays live video in the Full Video
-   *  tab when set (the /streams caller threads it from liveSource); null keeps
-   *  the static graphic. Guests stay graphic (no per-guest media here). */
-  hlsUrl?: string | null;
+  /** Current room tab — threaded to the host tile so HLS only mounts on the
+   *  Full Video tab (not the trading-view host preview). */
+  tab?: LiveStreamTab;
+  /** Real media source for the host tile's live video (Full Video tab). */
+  liveSource?: { streamId: string; hlsUrl: string | null; isLive: boolean };
 }) {
   // When the surrounding PinnedTokenDrawer is open, the floating
   // pinned panel takes the top of the video — so we hide EVERY
@@ -2857,7 +2874,8 @@ function LiveVideoPreview({
             handleBottomPx={handleBottomPx}
             compact={compactHandle}
             handleVisible={nameVisible(0) && !overlayActive}
-            hlsUrl={hlsUrl}
+            tab={tab}
+            liveSource={liveSource}
           />
         ) : (
           <div className="absolute inset-0 grid gap-0.5" style={gridStyle}>
@@ -2878,7 +2896,8 @@ function LiveVideoPreview({
                 handleBottomPx={handleBottomPx}
                 compact={compactHandle}
                 handleVisible={nameVisible(0) && !overlayActive}
-                hlsUrl={hlsUrl}
+                tab={tab}
+                liveSource={liveSource}
               />
             </div>
             {stageGuests.map((g, i) => (

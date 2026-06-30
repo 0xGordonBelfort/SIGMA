@@ -47,12 +47,14 @@ export function LiveStreamTabController({
   /** Video tab: still frame shown under the warming-up HLS player. */
   poster?: string | null;
   /** Video tab: rendered when there's no HLS source yet (the existing graphic
-   *  — a "stream starting" placeholder, never a broken <video>). */
-  videoFallback: ReactNode;
+   *  — a "stream starting" placeholder, never a broken <video>). Optional so the
+   *  voice call site doesn't have to pass it. */
+  videoFallback?: ReactNode;
   /** Video tab: overrides LiveHlsPlayer's default object-cover fill. */
   videoClassName?: string;
-  /** Voice tab: the SigmaVoiceCenter grid the real audio wraps. */
-  voiceChildren: ReactNode;
+  /** Voice tab: the SigmaVoiceCenter grid the real audio wraps. Optional so the
+   *  video call site doesn't have to pass it. */
+  voiceChildren?: ReactNode;
 }) {
   if (activeTab === "video") {
     return (
