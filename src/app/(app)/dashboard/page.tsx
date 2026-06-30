@@ -1,0 +1,134 @@
+// Creator Dashboard (/dashboard) — the creator's personal management hub for the
+// tokens they launched, their liquidity, Big Red Button settings, earnings, and
+// other creator tools. Separate from the Founder Dashboard (/admin, admin-gated)
+// and the Creator Studio (/studio, content/earnings).
+//
+// Thin server shell (same shape as /portfolio + /diamonds): resolve the viewer,
+// list the tokens they launched (TokenLaunch where createdById = user.id — the one
+// real read wired today), map to the view model, and hand it to the client
+// DashboardView. Falls back to the demo sample when the creator has no indexed
+// launches so the hub is always demonstrable. Earnings + the Big Red pot have no
+// consolidated read layer yet (demo, flagged), and the Big Red controls are
+// captured-intent only — the program isn't wired to the app. No funds move here.
+import { getCurrentUser } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { getDashboardDemo } from "@/lib/dashboard/demo";
+import type { CreatorLaunchVM, LaunchPhase } from "@/lib/dashboard/types";
+import { DashboardView } from "@/components/dashboard/DashboardView";
+
+export const dynamic = "force-dynamic";
+
+/** Bonding-curve graduation target (SOL) — mirrors GRADUATION_SOL_THRESHOLD. */
+const GRADUATION_SOL = 85;
+const LAMPORTS_PER_SOL = 1_000_000_000;
+
+/** Deterministic avatar tint from the mint, so a launch keeps a stable colour. */
+function tintFromMint(mint: string): string {
+  let h = 0;
+  for (let i = 0; i < mint.length; i++) h = (h * 31 + mint.charCodeAt(i)) >>> 0;
+  const palette = ["59,109,17", "24,95,165", "153,53,86", "186,117,23", "83,74,183"];
+  return palette[h % palette.length];
+}
+
+type LaunchRow = Awaited<ReturnType<typeof loadLaunches>>[number];
+
+function loadLaunches(userId: string) {
+  return prisma.tokenLaunch.findMany({
+    where: { createdById: userId, status: { not: "FAILED" } },
+    orderBy: { createdAt: "desc" },
+    take: 50,
+    select: {
+      mint: true,
+      name: true,
+      ticker: true,
+      kind: true,
+      status: true,
+      lastPriceUsd: true,
+      marketCapUsd: true,
+      volume24hUsd: true,
+      change24hPct: true,
+      holderCount: true,
+      raisedLamports: true,
+      degenMode: true,
+      whitelistBondingCurve: true,
+      goldenHour: true,
+      cashback: true,
+      tokenizedAgent: true,
+      bigRedButton: true,
+      bigRedMode: true,
+      bigRedTargetMcapUsd: true,
+    },
+  });
+}
+
+function mapLaunch(row: LaunchRow): CreatorLaunchVM {
+  // PENDING is a brief pre-indexer window; only a PUMP_MAX in it is a presale —
+  // a PENDING fair launch is just not-yet-confirmed, so read it as on-curve.
+  const phase: LaunchPhase =
+    row.status === "GRADUATED"
+      ? "graduated"
+      : row.status === "LIVE"
+        ? "live"
+        : row.kind === "PUMP_MAX"
+          ? "presale"
+          : "live";
+  const raisedSol = Number(row.raisedLamports) / LAMPORTS_PER_SOL;
+  const graduationPct =
+    phase === "graduated" ? null : Math.min(100, Math.round((raisedSol / GRADUATION_SOL) * 100));
+
+  return {
+    mint: row.mint,
+    ticker: row.ticker,
+    name: row.name,
+    colorRgb: tintFromMint(row.mint),
+    phase,
+    kind: row.kind === "PUMP_MAX" ? "PUMP_MAX" : "FAIR_LAUNCH",
+    priceUsd: row.lastPriceUsd != null ? Number(row.lastPriceUsd) : null,
+    marketCapUsd: row.marketCapUsd != null ? Number(row.marketCapUsd) : 0,
+    volume24hUsd: row.volume24hUsd != null ? Number(row.volume24hUsd) : 0,
+    change24hPct: row.change24hPct != null ? Number(row.change24hPct) : 0,
+    holderCount: row.holderCount,
+    graduationPct,
+    raisedSol,
+    graduationSol: GRADUATION_SOL,
+    features: {
+      degenMode: row.degenMode,
+      whitelist: row.whitelistBondingCurve,
+      goldenHour: row.goldenHour,
+      cashback: row.cashback,
+      tokenizedAgent: row.tokenizedAgent,
+      bigRed: row.bigRedButton,
+    },
+    bigRed: {
+      enabled: row.bigRedButton,
+      // No off-chain split field exists yet (the on-chain buyback_bps has no
+      // mirror); default to an even split as captured intent.
+      buybackPct: 50,
+      mode: row.bigRedMode === "TARGET_MCAP" ? "TARGET_MCAP" : "MANUAL",
+      targetMcapUsd: row.bigRedTargetMcapUsd != null ? Number(row.bigRedTargetMcapUsd) : null,
+      // No real pot data source yet.
+      potSol: 0,
+    },
+    // Live pool data (TVL / fee tier / LP) loads client-side via useSigmaDex; the
+    // server shell leaves it null and the panel shows the pool view by phase.
+    pool: null,
+  };
+}
+
+export default async function DashboardPage() {
+  const user = await getCurrentUser();
+  if (!user) return null;
+
+  const rows = await loadLaunches(user.id);
+  const demo = getDashboardDemo();
+
+  // Real launches when the creator has any; demo sample otherwise so the hub is
+  // always demonstrable. Earnings + Big Red pot stay demo (no read layer yet) and
+  // are flagged "Preview" in the UI regardless of this flag.
+  const data =
+    rows.length > 0
+      ? { ...demo, launches: rows.map(mapLaunch), demo: false }
+      : demo;
+
+  return <DashboardView data={data} />;
+}
