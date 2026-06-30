@@ -1,0 +1,182 @@
+"use client";
+
+// DashboardView — the client view for /dashboard, the creator's management hub.
+// Shares the Portfolio / Diamond page grammar: max-w column, header row (icon disc
+// + title + right control), KPI tiles, section tabs, active panel.
+//
+// The launches list is REAL when the server shell resolves the creator's tokens
+// (TokenLaunch where createdById = user.id); it falls back to the demo sample
+// otherwise, flagged "Preview data". Earnings + Big Red pot are demo until their
+// read layers land, and the Big Red controls are captured-intent only (the program
+// is not wired to the app yet). No funds move here.
+import { useMemo, useState } from "react";
+import Link from "next/link";
+import {
+  Activity,
+  BarChart3,
+  Coins,
+  LayoutDashboard,
+  Plus,
+  Rocket,
+} from "lucide-react";
+import { cn } from "@/lib/utils";
+import { formatUsd, formatCompactUsd, formatPct, deltaColor } from "@/lib/portfolio/format";
+import type { DashboardData } from "@/lib/dashboard/types";
+import { DashboardTabs, type DashboardTab } from "./DashboardTabs";
+import {
+  OverviewPanel,
+  TokensPanel,
+  EarningsPanel,
+  ToolsPanel,
+  PerTokenPanel,
+  BigRedPanel,
+  LiquidityPanel,
+} from "./DashboardPanels";
+
+export function DashboardView({ data }: { data: DashboardData }) {
+  const [tab, setTab] = useState<DashboardTab>("overview");
+  const [selected, setSelected] = useState<string>(
+    () => data.launches[0]?.mint ?? ""
+  );
+
+  const liveCount = data.launches.filter((l) => l.phase === "live").length;
+  const gradCount = data.launches.filter((l) => l.phase === "graduated").length;
+  const combinedMcap = useMemo(
+    () => data.launches.reduce((s, l) => s + l.marketCapUsd, 0),
+    [data.launches]
+  );
+  const combinedVol = useMemo(
+    () => data.launches.reduce((s, l) => s + l.volume24hUsd, 0),
+    [data.launches]
+  );
+  const mcapChange = useMemo(() => {
+    if (combinedMcap === 0) return 0;
+    return data.launches.reduce((s, l) => s + l.marketCapUsd * l.change24hPct, 0) / combinedMcap;
+  }, [data.launches, combinedMcap]);
+
+  const onManage = (mint: string) => {
+    setSelected(mint);
+    setTab("bigred");
+  };
+
+  return (
+    <div className="mx-auto max-w-[1600px]">
+      {/* ── Header row ── */}
+      <div className="mb-6 flex flex-wrap items-center gap-x-4 gap-y-3">
+        <div className="flex shrink-0 items-center gap-2.5">
+          <span className="grid h-9 w-9 place-items-center rounded-2xl bg-green-400/15 text-green-300">
+            <LayoutDashboard size={20} />
+          </span>
+          <h1 className="text-[22px] font-black tracking-[0.04em] text-white">
+            Creator Dashboard
+          </h1>
+        </div>
+        <Link
+          href="/launchpad"
+          className="ml-auto inline-flex h-10 items-center gap-1.5 rounded-2xl bg-green-400 px-4 text-[13px] font-bold text-green-950 transition-transform duration-150 will-change-transform hover:-translate-y-px active:scale-[0.97]"
+        >
+          <Plus size={16} /> Create token
+        </Link>
+      </div>
+
+      {/* ── KPI tiles ── */}
+      <div className="mb-6 grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+        <KpiTile
+          icon={<Rocket size={15} />}
+          label="Launches"
+          value={String(data.launches.length)}
+          sub={`${liveCount} live · ${gradCount} graduated`}
+        />
+        <KpiTile
+          icon={<Coins size={15} />}
+          label="Creator earnings"
+          value={formatUsd(data.earnings.total)}
+          valueClass="text-green-400"
+          sub="super chats + fees"
+          preview
+        />
+        <KpiTile
+          icon={<BarChart3 size={15} />}
+          label="Combined mcap"
+          value={formatCompactUsd(combinedMcap)}
+          sub={formatPct(mcapChange)}
+          subClass={deltaColor(mcapChange)}
+        />
+        <KpiTile
+          icon={<Activity size={15} />}
+          label="24h volume"
+          value={formatCompactUsd(combinedVol)}
+          sub="across tokens"
+        />
+      </div>
+
+      {/* ── Tabs ── */}
+      <div className="mb-6">
+        <DashboardTabs value={tab} onChange={setTab} />
+      </div>
+
+      {/* ── Active panel ── */}
+      {tab === "overview" && (
+        <OverviewPanel data={data} onTab={setTab} onManage={onManage} />
+      )}
+      {tab === "tokens" && <TokensPanel data={data} onManage={onManage} />}
+      {tab === "liquidity" && (
+        <PerTokenPanel
+          data={data}
+          selected={selected}
+          onSelect={setSelected}
+          render={(l) => <LiquidityPanel launch={l} preview={data.demo} />}
+        />
+      )}
+      {tab === "bigred" && (
+        <PerTokenPanel
+          data={data}
+          selected={selected}
+          onSelect={setSelected}
+          render={(l) => <BigRedPanel launch={l} preview={data.demo} />}
+        />
+      )}
+      {tab === "earnings" && <EarningsPanel data={data} />}
+      {tab === "tools" && <ToolsPanel />}
+    </div>
+  );
+}
+
+function KpiTile({
+  icon,
+  label,
+  value,
+  valueClass,
+  sub,
+  subClass,
+  preview,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  value: string;
+  valueClass?: string;
+  sub: string;
+  subClass?: string;
+  /** Flags a figure that has no real read layer yet (e.g. earnings). */
+  preview?: boolean;
+}) {
+  return (
+    <div className="rounded-2xl bg-ink-900/60 p-3.5">
+      <div className="flex items-center gap-1.5 text-[11px] text-ink-500">
+        {icon}
+        {label}
+        {preview ? (
+          <span className="ml-auto rounded-full border border-ink-700 px-1.5 py-px text-[9px] font-bold uppercase tracking-wider text-ink-500">
+            Preview
+          </span>
+        ) : null}
+      </div>
+      <div className={cn("mt-1.5 text-[22px] font-extrabold tabular-nums", valueClass ?? "text-white")}>
+        {value}
+      </div>
+      <div className={cn("mt-0.5 text-[11px] font-semibold", subClass ?? "text-ink-400")}>
+        {sub}
+      </div>
+    </div>
+  );
+}
