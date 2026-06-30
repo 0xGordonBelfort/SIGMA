@@ -1,25 +1,27 @@
+// Portfolio (/portfolio) — the user's wallet command centre: net worth, token
+// holdings, LP positions, diamond points + collectibles, and a unified activity
+// log. Separate from the creator Dashboard (/dashboard, token/liquidity/Big Red
+// management) and the Founder Dashboard (/admin, admin-gated) by design.
+//
+// Thin server shell (same shape as /diamonds): assemble the view model, hand it to
+// the client PortfolioView. The Green Diamond balance is the viewer's real persisted
+// count; the SOL / USDC balances + address come live from the wallet on the client.
+// The holdings / LP / activity sections are the demo fallback until their read layers
+// land (see lib/portfolio/demo). No funds move and no credentials are entered here —
+// those actions stay in the user's real wallet, per the app's safety rules.
 import { getCurrentUser } from "@/lib/auth";
+import { getPortfolioDemo } from "@/lib/portfolio/demo";
+import { PortfolioView } from "@/components/portfolio/PortfolioView";
 
 export const dynamic = "force-dynamic";
 
-// Portfolio — placeholder page for the new "Portfolio" left-nav item.
-// Wallet balances, positions, and transaction history will land here.
-// For now this is a stub so the route resolves; the live balance UI
-// still lives in the PortfolioPanel popover (footer wallet + Sigma
-// Terminal top-right). Per the app's safety rules, no funds move and
-// no credentials are entered here — those actions stay in the user's
-// real wallet.
 export default async function PortfolioPage() {
   const user = await getCurrentUser();
   if (!user) return null;
 
-  return (
-    <div>
-      <h1 className="text-2xl font-bold mb-4">Portfolio</h1>
-      <div className="px-6 py-16 text-center text-ink-400">
-        Your portfolio is coming soon. Balances, positions, and activity
-        will appear here.
-      </div>
-    </div>
-  );
+  // Real persisted Green Diamond balance; everything else is the demo fallback for
+  // now (the client overlays the live SOL / USDC balances from useSigmaWallet).
+  const data = { ...getPortfolioDemo(), greenDiamonds: user.greenDiamonds };
+
+  return <PortfolioView data={data} />;
 }

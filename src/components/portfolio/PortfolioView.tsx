@@ -1,0 +1,308 @@
+"use client";
+
+// PortfolioView — the client view for /portfolio. Shares the Diamond / Live page
+// layout grammar: a max-w column, a title + right-side control header row, then a
+// net-worth hero, KPI tiles, the section tabs, and the active panel beneath.
+//
+// Real where it's wired: the SOL / USDC balances + wallet address come live from
+// useSigmaWallet, and the Green Diamond balance is the viewer's real persisted
+// count (passed from the server shell). The holdings / LP / activity sections are
+// the demo fallback until their read layers land — flagged with a "Preview data"
+// chip per the agreed plan. No funds move here; Deposit hands off to the wallet.
+import { useMemo, useState } from "react";
+import {
+  ArrowDownLeft,
+  ArrowUpRight,
+  Check,
+  Copy,
+  Gem,
+  History,
+  RefreshCw,
+  TrendingDown,
+  TrendingUp,
+  Wallet,
+} from "lucide-react";
+import { cn } from "@/lib/utils";
+import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { formatSol } from "@/lib/diamonds/format";
+import { formatUsd, formatUsd2, formatPct, deltaColor } from "@/lib/portfolio/format";
+import type { PortfolioData } from "@/lib/portfolio/types";
+import { PortfolioTabs, type PortfolioTab } from "./PortfolioTabs";
+import {
+  OverviewPanel,
+  TokensPanel,
+  DiamondsPanel,
+  CollectiblesPanel,
+  LiquidityPanel,
+  ActivityPanel,
+} from "./PortfolioPanels";
+
+/** The four allocation buckets, in legend order, with their accent colours. */
+const ALLOC_COLORS = {
+  tokens: "74,222,128",
+  liquid: "96,165,250",
+  lp: "167,139,250",
+  diamonds: "251,191,36",
+} as const;
+
+export function PortfolioView({ data }: { data: PortfolioData }) {
+  const [tab, setTab] = useState<PortfolioTab>("overview");
+  const [copied, setCopied] = useState(false);
+  const wallet = useSigmaWallet();
+
+  const live = wallet.ready && wallet.solBalance != null;
+  const liquidSol = live ? wallet.solBalance! : data.liquid.solAmount;
+  const liquidUsd = live
+    ? wallet.solBalance! * data.solUsd + (wallet.usdcBalance ?? 0)
+    : data.liquid.solAmount * data.solUsd + data.liquid.usdcUsd;
+
+  const tokensUsd = useMemo(
+    () => data.tokens.reduce((s, t) => s + t.valueUsd, 0),
+    [data.tokens]
+  );
+  const tokenChange = useMemo(() => {
+    if (tokensUsd === 0) return 0;
+    return data.tokens.reduce((s, t) => s + t.valueUsd * t.change24hPct, 0) / tokensUsd;
+  }, [data.tokens, tokensUsd]);
+  const lpUsd = useMemo(
+    () => data.lpPositions.reduce((s, p) => s + p.valueUsd, 0),
+    [data.lpPositions]
+  );
+  const diamondsUsd = data.collectiblesValueUsd;
+  const total = liquidUsd + tokensUsd + lpUsd + diamondsUsd;
+
+  // Allocation segments (percent of net worth), legend order.
+  const segments = [
+    { key: "tokens" as const, label: "Tokens", usd: tokensUsd },
+    { key: "liquid" as const, label: "SOL/USDC", usd: liquidUsd },
+    { key: "lp" as const, label: "LP", usd: lpUsd },
+    { key: "diamonds" as const, label: "Diamonds", usd: diamondsUsd },
+  ].map((s) => ({ ...s, pct: total > 0 ? (s.usd / total) * 100 : 0 }));
+
+  const address = wallet.address;
+  const shortAddr = address
+    ? `${address.slice(0, 4)}…${address.slice(-4)}`
+    : "Not connected";
+
+  const copyAddr = async () => {
+    if (!address) return;
+    try {
+      await navigator.clipboard.writeText(address);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1400);
+    } catch {
+      /* clipboard blocked — no-op */
+    }
+  };
+
+  const up = data.change24hPct >= 0;
+
+  return (
+    <div className="mx-auto max-w-[1600px]">
+      {/* ── Header row: wordmark + live wallet chip ── */}
+      <div className="mb-6 flex flex-wrap items-center gap-x-4 gap-y-3">
+        <div className="flex shrink-0 items-center gap-2.5">
+          <span className="grid h-9 w-9 place-items-center rounded-2xl bg-green-400/15 text-green-300">
+            <Wallet size={20} />
+          </span>
+          <h1 className="text-[22px] font-black tracking-[0.04em] text-white">Portfolio</h1>
+        </div>
+        <div className="ml-auto flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={copyAddr}
+            disabled={!address}
+            className="inline-flex h-10 items-center gap-2 rounded-2xl bg-ink-800 px-3.5 text-[13px] font-semibold text-ink-300 ring-1 ring-inset ring-white/5 transition-colors hover:bg-ink-700 disabled:cursor-default disabled:opacity-70"
+          >
+            <Wallet size={15} className="text-ink-400" />
+            <span className="tabular-nums">{shortAddr}</span>
+            {copied ? (
+              <Check size={14} className="text-green-400" />
+            ) : (
+              <Copy size={14} className="text-ink-400" />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => void wallet.refresh()}
+            aria-label="Refresh balances"
+            className="grid h-10 w-10 place-items-center rounded-2xl bg-ink-800 text-ink-300 ring-1 ring-inset ring-white/5 transition-colors hover:bg-ink-700"
+          >
+            <RefreshCw size={16} />
+          </button>
+        </div>
+      </div>
+
+      {/* ── Net-worth hero ── */}
+      <div className="mb-3 rounded-2xl border border-white/[0.08] bg-ink-800 p-5">
+        <div className="flex flex-wrap items-start justify-between gap-6">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2.5">
+              <span className="text-[11px] font-bold uppercase tracking-[0.18em] text-ink-500">
+                Net worth
+              </span>
+              {data.demo ? (
+                <span className="rounded-full border border-ink-700 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-ink-500">
+                  Preview data
+                </span>
+              ) : null}
+            </div>
+            <div className="mt-1 flex items-baseline gap-3">
+              <span className="text-[34px] font-extrabold leading-none tabular-nums text-white">
+                {formatUsd2(total)}
+              </span>
+              <span
+                className={cn(
+                  "inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-bold",
+                  up
+                    ? "bg-green-400/14 text-green-400"
+                    : "bg-rose-400/14 text-rose-400"
+                )}
+              >
+                {up ? <TrendingUp size={13} /> : <TrendingDown size={13} />}
+                {formatPct(data.change24hPct)} · 24h
+              </span>
+            </div>
+          </div>
+
+          {/* Allocation + quick actions */}
+          <div className="min-w-[230px] flex-1">
+            <div className="mb-1.5 text-[11px] text-ink-500">Allocation</div>
+            <div className="flex h-2.5 overflow-hidden rounded-full bg-ink-900">
+              {segments.map((s) => (
+                <div
+                  key={s.key}
+                  style={{ width: `${s.pct}%`, background: `rgb(${ALLOC_COLORS[s.key]})` }}
+                />
+              ))}
+            </div>
+            <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-ink-400">
+              {segments.map((s) => (
+                <span key={s.key} className="inline-flex items-center gap-1.5">
+                  <span
+                    className="h-2 w-2 rounded-full"
+                    style={{ background: `rgb(${ALLOC_COLORS[s.key]})` }}
+                  />
+                  {s.label} {Math.round(s.pct)}%
+                </span>
+              ))}
+            </div>
+            <div className="mt-3.5 flex gap-2">
+              <HeroAction
+                icon={<ArrowDownLeft size={15} />}
+                label="Deposit"
+                onClick={() => void wallet.fundWallet()}
+              />
+              <HeroAction icon={<ArrowUpRight size={15} />} label="Withdraw" />
+              <HeroAction icon={<History size={15} />} label="History" onClick={() => setTab("activity")} />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* ── KPI tiles ── */}
+      <div className="mb-6 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+        <KpiTile
+          label="Liquid · SOL+USDC"
+          value={formatUsd(liquidUsd)}
+          sub={`${formatSol(liquidSol)} SOL`}
+          subClass="text-green-400"
+        />
+        <KpiTile
+          label="Token holdings"
+          value={formatUsd(tokensUsd)}
+          sub={formatPct(tokenChange)}
+          subClass={deltaColor(tokenChange)}
+        />
+        <KpiTile
+          label="LP positions"
+          value={formatUsd(lpUsd)}
+          sub={`${data.lpPositions.length} pools`}
+          subClass="text-ink-400"
+        />
+        <KpiTile
+          label="Green Diamonds"
+          value={data.greenDiamonds.toLocaleString()}
+          valueIcon={<Gem size={17} />}
+          valueClass="text-green-400"
+          sub="points"
+          subClass="text-ink-400"
+        />
+        <KpiTile
+          label="Collectibles"
+          value={`${data.collectibles.length} NFTs`}
+          sub={`floor ${formatSol(data.collectiblesFloorSol)} ◎`}
+          subClass="text-amber-400"
+        />
+      </div>
+
+      {/* ── Tabs ── */}
+      <div className="mb-6">
+        <PortfolioTabs value={tab} onChange={setTab} />
+      </div>
+
+      {/* ── Active panel ── */}
+      {tab === "overview" && <OverviewPanel data={data} onTab={setTab} />}
+      {tab === "tokens" && <TokensPanel data={data} />}
+      {tab === "diamonds" && <DiamondsPanel data={data} />}
+      {tab === "collectibles" && <CollectiblesPanel data={data} />}
+      {tab === "liquidity" && <LiquidityPanel data={data} />}
+      {tab === "activity" && <ActivityPanel data={data} />}
+    </div>
+  );
+}
+
+function HeroAction({
+  icon,
+  label,
+  onClick,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  onClick?: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-ink-900/70 px-3 py-2 text-[12px] font-bold text-white ring-1 ring-inset ring-white/5 transition-colors hover:bg-ink-700"
+    >
+      {icon}
+      {label}
+    </button>
+  );
+}
+
+function KpiTile({
+  label,
+  value,
+  valueIcon,
+  valueClass,
+  sub,
+  subClass,
+}: {
+  label: string;
+  value: string;
+  valueIcon?: React.ReactNode;
+  valueClass?: string;
+  sub: string;
+  subClass?: string;
+}) {
+  return (
+    <div className="rounded-2xl bg-ink-900/60 p-3.5">
+      <div className="truncate text-[11px] text-ink-500">{label}</div>
+      <div
+        className={cn(
+          "mt-1 flex items-center gap-1 text-[19px] font-extrabold tabular-nums",
+          valueClass ?? "text-white"
+        )}
+      >
+        {valueIcon}
+        {value}
+      </div>
+      <div className={cn("mt-0.5 text-[11px] font-semibold", subClass ?? "text-ink-400")}>
+        {sub}
+      </div>
+    </div>
+  );
+}

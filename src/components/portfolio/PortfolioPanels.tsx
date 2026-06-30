@@ -1,0 +1,602 @@
+"use client";
+
+// PortfolioPanels — the presentational bodies for each Portfolio tab plus the
+// small primitives they share (token avatar, phase badge, holding / LP / activity
+// rows, collectible card). Kept presentational: every panel takes a PortfolioData
+// slice and renders it, so swapping the demo fallback for a real assembler later
+// touches only the data layer, not these components.
+//
+// House grammar throughout: rounded-2xl ink-800 cards, hairline white/8 borders,
+// translate-only hover lift, tabular-nums on every figure. The collectible media
+// reuses the real TierDiamondVideo so a portfolio diamond plays the same clip it
+// does on the Market.
+import { useMemo, useState } from "react";
+import Link from "next/link";
+import {
+  ArrowDownLeft,
+  ArrowUpRight,
+  ArrowRight,
+  Droplets,
+  Gem,
+  Minus,
+  Plus,
+  Radar,
+} from "lucide-react";
+import { cn } from "@/lib/utils";
+import { TierDiamondVideo } from "@/components/diamonds/TierDiamondVideo";
+import { TIERS, TIER_LIST, serialTag, type DiamondTier } from "@/lib/diamonds/tiers";
+import { formatSol } from "@/lib/diamonds/format";
+import { formatUsd, formatPct, deltaColor } from "@/lib/portfolio/format";
+import type {
+  PortfolioData,
+  TokenHoldingVM,
+  TokenPhase,
+  LpPositionVM,
+  ActivityVM,
+  ActivityKind,
+} from "@/lib/portfolio/types";
+import type { PortfolioTab } from "./PortfolioTabs";
+
+/* ── Shared primitives ─────────────────────────────────────────────── */
+
+function TokenAvatar({
+  ticker,
+  colorRgb,
+  logoUrl,
+  size = 30,
+}: {
+  ticker: string;
+  colorRgb: string;
+  logoUrl: string | null;
+  size?: number;
+}) {
+  if (logoUrl) {
+    // eslint-disable-next-line @next/next/no-img-element
+    return (
+      <img
+        src={logoUrl}
+        alt=""
+        width={size}
+        height={size}
+        className="shrink-0 rounded-full object-cover"
+      />
+    );
+  }
+  return (
+    <span
+      aria-hidden
+      className="grid shrink-0 place-items-center rounded-full text-[11px] font-bold text-white"
+      style={{ width: size, height: size, background: `rgb(${colorRgb})` }}
+    >
+      {ticker.slice(0, 3)}
+    </span>
+  );
+}
+
+const PHASE_META: Record<TokenPhase, { label: string; rgb: string }> = {
+  presale: { label: "presale", rgb: "167,139,250" },
+  live: { label: "live", rgb: "251,191,36" },
+  graduated: { label: "graduated", rgb: "74,222,128" },
+};
+
+function PhaseBadge({ phase }: { phase: TokenPhase }) {
+  const m = PHASE_META[phase];
+  return (
+    <span
+      className="rounded-md px-1.5 py-px text-[10px] font-bold"
+      style={{
+        color: `rgb(${m.rgb})`,
+        border: `1px solid rgba(${m.rgb},0.3)`,
+      }}
+    >
+      {m.label}
+    </span>
+  );
+}
+
+/** "Demo" chip for sections backed by the fallback rather than real positions. */
+function DemoChip() {
+  return (
+    <span className="rounded-full border border-ink-700 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-ink-500">
+      Preview data
+    </span>
+  );
+}
+
+function SectionHeader({
+  title,
+  demo,
+  action,
+}: {
+  title: string;
+  demo?: boolean;
+  action?: React.ReactNode;
+}) {
+  return (
+    <div className="mb-3 flex items-center justify-between gap-3">
+      <div className="flex items-center gap-2.5">
+        <h2 className="text-lg font-bold text-white">{title}</h2>
+        {demo ? <DemoChip /> : null}
+      </div>
+      {action}
+    </div>
+  );
+}
+
+const CARD = "rounded-2xl border border-white/[0.08] bg-ink-800";
+const ROW_HOVER =
+  "transition-colors duration-150 hover:bg-white/[0.03]";
+
+/* ── Token holding row ─────────────────────────────────────────────── */
+
+export function TokenRow({ holding }: { holding: TokenHoldingVM }) {
+  return (
+    <div className={cn("flex items-center gap-3 px-4 py-3", ROW_HOVER)}>
+      <TokenAvatar
+        ticker={holding.ticker}
+        colorRgb={holding.colorRgb}
+        logoUrl={holding.logoUrl}
+      />
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-1.5 text-[13px] font-bold text-white">
+          <span className="truncate">${holding.ticker}</span>
+          <PhaseBadge phase={holding.phase} />
+        </div>
+        <div className="truncate text-[11px] text-ink-500">{holding.balanceLabel}</div>
+      </div>
+      <div className="text-right">
+        <div className="text-[13px] font-bold tabular-nums text-white">
+          {formatUsd(holding.valueUsd)}
+        </div>
+        <div className={cn("text-[11px] font-semibold", deltaColor(holding.change24hPct))}>
+          {formatPct(holding.change24hPct)}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ── LP position row ───────────────────────────────────────────────── */
+
+function PairAvatars({ colorRgb }: { colorRgb: string }) {
+  return (
+    <div className="flex shrink-0">
+      <span
+        className="h-6 w-6 rounded-full"
+        style={{ background: `rgb(${colorRgb})` }}
+      />
+      <span className="-ml-2 h-6 w-6 rounded-full border-2 border-ink-800 bg-violet-400" />
+    </div>
+  );
+}
+
+export function LpRow({
+  pos,
+  withActions,
+}: {
+  pos: LpPositionVM;
+  withActions?: boolean;
+}) {
+  return (
+    <div className={cn("flex items-center gap-3 px-4 py-3", ROW_HOVER)}>
+      <PairAvatars colorRgb={pos.colorRgb} />
+      <div className="min-w-0 flex-1">
+        <div className="text-[13px] font-bold text-white">{pos.ticker} / SOL</div>
+        <div className="text-[11px] text-ink-500">
+          Share {pos.sharePct.toFixed(2)}% · {formatUsd(pos.feesEarnedUsd)} fees
+        </div>
+      </div>
+      <div className="text-right">
+        <div className="text-[13px] font-bold tabular-nums text-white">
+          {formatUsd(pos.valueUsd)}
+        </div>
+        <div className="text-[11px] font-semibold text-green-400">
+          APR {pos.aprPct.toFixed(1)}%
+        </div>
+      </div>
+      {withActions ? (
+        <div className="ml-1 flex items-center gap-1.5">
+          <button
+            type="button"
+            aria-label="Add liquidity"
+            className="grid h-8 w-8 place-items-center rounded-xl bg-ink-700/70 text-white transition-colors hover:bg-ink-700"
+          >
+            <Plus size={15} />
+          </button>
+          <button
+            type="button"
+            aria-label="Remove liquidity"
+            className="grid h-8 w-8 place-items-center rounded-xl bg-ink-700/70 text-white transition-colors hover:bg-ink-700"
+          >
+            <Minus size={15} />
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/* ── Activity row ──────────────────────────────────────────────────── */
+
+const ACTIVITY_ICON: Record<
+  ActivityKind,
+  { icon: typeof ArrowDownLeft; rgb: string }
+> = {
+  buy: { icon: ArrowDownLeft, rgb: "74,222,128" },
+  sell: { icon: ArrowUpRight, rgb: "251,113,133" },
+  add_liquidity: { icon: Droplets, rgb: "167,139,250" },
+  remove_liquidity: { icon: Droplets, rgb: "251,113,133" },
+  vault_scan: { icon: Radar, rgb: "251,191,36" },
+  diamond_buy: { icon: Gem, rgb: "96,165,250" },
+  diamond_sell: { icon: Gem, rgb: "251,113,133" },
+};
+
+export function ActivityRow({ item }: { item: ActivityVM }) {
+  const meta = ACTIVITY_ICON[item.kind];
+  const Icon = meta.icon;
+  return (
+    <div className={cn("flex items-center gap-3 px-4 py-3", ROW_HOVER)}>
+      <span
+        className="grid h-8 w-8 shrink-0 place-items-center rounded-full"
+        style={{ background: `rgba(${meta.rgb},0.14)`, color: `rgb(${meta.rgb})` }}
+      >
+        <Icon size={16} />
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-[13px] font-bold text-white">{item.title}</div>
+        <div className="truncate text-[11px] text-ink-500">{item.subtitle}</div>
+      </div>
+      <div className="text-right">
+        {item.amountLabel ? (
+          <div className="text-[12px] font-bold tabular-nums text-white">
+            {item.amountLabel}
+          </div>
+        ) : null}
+        <div className="text-[11px] text-ink-500">{item.at}</div>
+      </div>
+    </div>
+  );
+}
+
+/* ── Collectible card (reuses the real tier clip) ──────────────────── */
+
+export function CollectibleCard({
+  tier,
+  serial,
+}: {
+  tier: DiamondTier;
+  serial: number;
+}) {
+  const meta = TIERS[tier];
+  return (
+    <div
+      className="group overflow-hidden rounded-2xl border transition-transform duration-150 ease-out will-change-transform hover:-translate-y-0.5"
+      style={{ borderColor: `rgba(${meta.rgb},0.3)` }}
+    >
+      <div className="aspect-square" style={{ background: meta.cardBg }}>
+        <TierDiamondVideo tier={meta} gemSize={52} />
+      </div>
+      <div className="flex items-center justify-between gap-2 px-3 py-2.5">
+        <div>
+          <div className="text-[12px] font-bold" style={{ color: `rgb(${meta.rgb})` }}>
+            {meta.short}
+          </div>
+          <div className="text-[11px] tabular-nums text-ink-500">{serialTag(serial)}</div>
+        </div>
+        <Link
+          href="/diamonds"
+          className="rounded-lg bg-ink-700/70 px-2.5 py-1 text-[11px] font-bold text-white transition-colors hover:bg-ink-700"
+        >
+          List
+        </Link>
+      </div>
+    </div>
+  );
+}
+
+/* ── Panels ────────────────────────────────────────────────────────── */
+
+export function OverviewPanel({
+  data,
+  onTab,
+}: {
+  data: PortfolioData;
+  onTab: (t: PortfolioTab) => void;
+}) {
+  const topTokens = data.tokens.slice(0, 3);
+  const topLp = data.lpPositions.slice(0, 2);
+  const recent = data.activity.slice(0, 4);
+  return (
+    <div className="space-y-8">
+      {/* Top holdings */}
+      <section>
+        <SectionHeader
+          title="Top holdings"
+          demo={data.demo}
+          action={
+            <button
+              type="button"
+              onClick={() => onTab("tokens")}
+              className="inline-flex items-center gap-1 text-[13px] font-semibold text-green-400 hover:text-green-300"
+            >
+              View all <ArrowRight size={14} />
+            </button>
+          }
+        />
+        <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
+          {topTokens.map((t) => (
+            <TokenRow key={t.mint} holding={t} />
+          ))}
+        </div>
+      </section>
+
+      {/* LP + recent activity */}
+      <div className="grid gap-6 lg:grid-cols-2">
+        <section>
+          <SectionHeader
+            title="LP positions"
+            action={
+              <button
+                type="button"
+                onClick={() => onTab("liquidity")}
+                className="inline-flex items-center gap-1 text-[13px] font-semibold text-green-400 hover:text-green-300"
+              >
+                Manage <ArrowRight size={14} />
+              </button>
+            }
+          />
+          <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
+            {topLp.map((p) => (
+              <LpRow key={p.poolId} pos={p} />
+            ))}
+          </div>
+        </section>
+        <section>
+          <SectionHeader
+            title="Recent activity"
+            action={
+              <button
+                type="button"
+                onClick={() => onTab("activity")}
+                className="inline-flex items-center gap-1 text-[13px] font-semibold text-green-400 hover:text-green-300"
+              >
+                View all <ArrowRight size={14} />
+              </button>
+            }
+          />
+          <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
+            {recent.map((a) => (
+              <ActivityRow key={a.id} item={a} />
+            ))}
+          </div>
+        </section>
+      </div>
+
+      {/* Diamonds & collectibles strip */}
+      <section>
+        <SectionHeader title="Diamonds & collectibles" />
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <GreenDiamondCard greenDiamonds={data.greenDiamonds} />
+          {data.collectibles.slice(0, 3).map((c) => (
+            <CollectibleCard key={c.id} tier={c.tier} serial={c.serial} />
+          ))}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+export function TokensPanel({ data }: { data: PortfolioData }) {
+  return (
+    <section>
+      <SectionHeader
+        title="Token holdings"
+        demo={data.demo}
+        action={
+          <span className="text-sm font-semibold text-ink-400">
+            {data.tokens.length} tokens
+          </span>
+        }
+      />
+      <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
+        {data.tokens.map((t) => (
+          <TokenRow key={t.mint} holding={t} />
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function GreenDiamondCard({ greenDiamonds }: { greenDiamonds: number }) {
+  return (
+    <div className="flex flex-col rounded-2xl border border-green-400/25 bg-ink-800 p-4">
+      <div className="text-[11px] font-semibold uppercase tracking-wider text-ink-500">
+        Green Diamonds
+      </div>
+      <div className="mt-1 flex items-center gap-1.5 text-2xl font-extrabold tabular-nums text-green-400">
+        <Gem size={20} />
+        {greenDiamonds.toLocaleString()}
+      </div>
+      <div className="mb-3 mt-0.5 text-[11px] text-ink-500">
+        Platform points · earned through activity
+      </div>
+      <Link
+        href="/diamonds"
+        className="mt-auto inline-flex items-center justify-center gap-1.5 rounded-xl bg-green-400 px-3 py-2 text-[13px] font-bold text-green-950 transition-transform duration-150 will-change-transform hover:-translate-y-px active:scale-[0.97]"
+      >
+        <Radar size={15} /> Scan the Vault
+      </Link>
+    </div>
+  );
+}
+
+export function DiamondsPanel({ data }: { data: PortfolioData }) {
+  return (
+    <div className="grid gap-6 lg:grid-cols-[1fr_1.4fr]">
+      <GreenDiamondCard greenDiamonds={data.greenDiamonds} />
+      <div className="rounded-2xl border border-white/[0.08] bg-ink-800 p-5">
+        <div className="flex items-center gap-2 text-[15px] font-bold text-white">
+          <Radar size={18} className="text-green-400" /> The Vault
+        </div>
+        <p className="mt-1.5 max-w-md text-[13px] leading-relaxed text-ink-400">
+          Spend 500 Green Diamonds per scan for a chance to reveal a rare
+          collectible. Wins are delivered as real cNFTs to your wallet.
+        </p>
+        <div className="mt-4 grid grid-cols-3 gap-2.5">
+          {TIER_LIST.map((t) => (
+            <div
+              key={t.tier}
+              className="rounded-xl border px-3 py-2.5 text-center"
+              style={{ borderColor: `rgba(${t.rgb},0.3)` }}
+            >
+              <div className="text-[11px] font-bold" style={{ color: `rgb(${t.rgb})` }}>
+                {t.short}
+              </div>
+              <div className="text-[15px] font-extrabold tabular-nums text-white">
+                {t.tier === "gold" ? "2%" : t.tier === "blue" ? "10%" : "38%"}
+              </div>
+            </div>
+          ))}
+        </div>
+        <Link
+          href="/diamonds"
+          className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-ink-700 px-4 py-2 text-[13px] font-bold text-white transition-transform duration-150 will-change-transform hover:-translate-y-px active:scale-[0.97]"
+        >
+          Open the Vault <ArrowRight size={15} />
+        </Link>
+      </div>
+    </div>
+  );
+}
+
+export function CollectiblesPanel({ data }: { data: PortfolioData }) {
+  const [filter, setFilter] = useState<DiamondTier | "all">("all");
+  const visible = useMemo(
+    () =>
+      filter === "all"
+        ? data.collectibles
+        : data.collectibles.filter((c) => c.tier === filter),
+    [data.collectibles, filter]
+  );
+
+  const FILTERS: { key: DiamondTier | "all"; label: string }[] = [
+    { key: "all", label: "All" },
+    { key: "gold", label: "Gold" },
+    { key: "blue", label: "Blue" },
+    { key: "green", label: "Green" },
+  ];
+
+  return (
+    <section>
+      <SectionHeader
+        title="Your collectibles"
+        action={
+          <span className="text-sm font-semibold text-ink-400">
+            {data.collectibles.length} owned · floor {formatSol(data.collectiblesFloorSol)} ◎
+          </span>
+        }
+      />
+      <div className="mb-4 inline-flex items-center gap-1 rounded-2xl border border-ink-700 bg-ink-850 p-1">
+        {FILTERS.map((f) => {
+          const active = f.key === filter;
+          const rgb = f.key === "all" ? null : TIERS[f.key].rgb;
+          return (
+            <button
+              key={f.key}
+              type="button"
+              onClick={() => setFilter(f.key)}
+              className={cn(
+                "h-8 rounded-xl px-3.5 text-[13px] font-bold transition-colors",
+                active ? "text-white" : "text-ink-400 hover:text-white"
+              )}
+              style={
+                active
+                  ? rgb
+                    ? { background: `rgba(${rgb},0.16)`, boxShadow: `inset 0 0 0 1px rgba(${rgb},0.45)` }
+                    : { background: "#34343C" }
+                  : undefined
+              }
+            >
+              {f.label}
+            </button>
+          );
+        })}
+      </div>
+      {visible.length > 0 ? (
+        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+          {visible.map((c) => (
+            <CollectibleCard key={c.id} tier={c.tier} serial={c.serial} />
+          ))}
+        </div>
+      ) : (
+        <EmptyState
+          icon={<Gem size={22} />}
+          title="No collectibles in this tier"
+          body="Win rare diamonds in The Vault, then they show up here."
+        />
+      )}
+    </section>
+  );
+}
+
+export function LiquidityPanel({ data }: { data: PortfolioData }) {
+  const totalValue = data.lpPositions.reduce((s, p) => s + p.valueUsd, 0);
+  const totalFees = data.lpPositions.reduce((s, p) => s + p.feesEarnedUsd, 0);
+  return (
+    <section>
+      <SectionHeader
+        title="Liquidity positions"
+        demo={data.demo}
+        action={
+          <span className="text-sm font-semibold text-ink-400">
+            {formatUsd(totalValue)} · {formatUsd(totalFees)} fees
+          </span>
+        }
+      />
+      {data.lpPositions.length > 0 ? (
+        <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
+          {data.lpPositions.map((p) => (
+            <LpRow key={p.poolId} pos={p} withActions />
+          ))}
+        </div>
+      ) : (
+        <EmptyState
+          icon={<Droplets size={22} />}
+          title="No liquidity positions"
+          body="Add liquidity to a graduated pool to start earning fees."
+        />
+      )}
+    </section>
+  );
+}
+
+export function ActivityPanel({ data }: { data: PortfolioData }) {
+  return (
+    <section>
+      <SectionHeader title="Activity" demo={data.demo} />
+      <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
+        {data.activity.map((a) => (
+          <ActivityRow key={a.id} item={a} />
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function EmptyState({
+  icon,
+  title,
+  body,
+}: {
+  icon: React.ReactNode;
+  title: string;
+  body: string;
+}) {
+  return (
+    <div className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-ink-800 bg-ink-900/40 py-16 text-center">
+      <span className="text-ink-500">{icon}</span>
+      <div className="text-sm font-bold text-white">{title}</div>
+      <div className="max-w-xs text-[13px] text-ink-500">{body}</div>
+    </div>
+  );
+}
