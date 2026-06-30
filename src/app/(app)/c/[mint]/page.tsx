@@ -1,16 +1,16 @@
 // Per-community route (/c/[mint]) — the canonical short URL for a token's
-// community. Thin server shell that ALSO runs the token-gate: it resolves the
-// launch + its 1:1 community by mint, then checks the AUTHENTICATED session's
-// registered wallet(s) against the community's gateMint SERVER-SIDE. The gate
-// decision is computed here (never from a client-supplied address), so a
-// visitor can't impersonate a holder, and gated content is never sent to a
-// non-holder. notFound() for an unknown mint. Communities are auto-created on
-// launch; we back-fill on read (upsert) so launches that predate the feature
-// still get a reachable /c/[mint].
+// community. Thin server shell that ALSO runs the token-gate + resolves
+// membership: it resolves the launch + its 1:1 community by mint, checks the
+// AUTHENTICATED session's registered wallet(s) against gateMint SERVER-SIDE
+// (never a client-supplied address), and looks up whether the user already
+// joined. The decision + membership state are passed to the client
+// CommunityPage. notFound() for an unknown mint. Communities are auto-created
+// on launch; we back-fill on read (upsert) so launches that predate the
+// feature still get a reachable /c/[mint].
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
-import { checkCommunityGate } from "@/lib/communities/gate";
+import { checkCommunityAccessForUser } from "@/lib/communities/gate";
 import { CommunityPage } from "@/components/communities/CommunityPage";
 
 export const dynamic = "force-dynamic";
@@ -31,63 +31,53 @@ export default async function TokenCommunityPage({
       ticker: true,
       imageUrl: true,
       community: {
-        select: { gateMint: true, minHoldRaw: true, memberCount: true },
+        select: { id: true, gateMint: true, minHoldRaw: true, memberCount: true },
       },
     },
   });
   if (!launch) notFound();
 
-  // Back-fill on read for launches that predate auto-create (idempotent on the
-  // unique launchId). Gate defaults to holding the coin itself.
   const community =
     launch.community ??
     (await prisma.community.upsert({
       where: { launchId: launch.id },
       create: { launchId: launch.id, gateMint: launch.mint },
       update: {},
-      select: { gateMint: true, minHoldRaw: true, memberCount: true },
+      select: { id: true, gateMint: true, minHoldRaw: true, memberCount: true },
     }));
 
-  // Resolve the viewer's registered wallet(s) from the authenticated session
-  // (the (app) layout already enforced auth). We check holdings against THESE
-  // — never a client-supplied address — so the gate can't be impersonated.
+  // Gate decision + membership, both server-side against the session.
   const user = await getCurrentUser();
-  const account = user
-    ? await prisma.user.findUnique({
-        where: { id: user.id },
-        select: { embeddedWalletAddress: true, walletAddress: true },
+  const access = user
+    ? await checkCommunityAccessForUser({
+        userId: user.id,
+        gateMint: community.gateMint,
+        minHoldRaw: community.minHoldRaw,
       })
-    : null;
-  const wallets = [account?.embeddedWalletAddress, account?.walletAddress].filter(
-    (w): w is string => !!w
-  );
+    : { allowed: false, balanceRaw: "0", hasWallet: false };
 
-  // Pass if ANY registered wallet holds enough; surface the best balance for
-  // the wall. No wallet on record → blocked with a connect prompt.
-  let allowed = false;
-  let bestBalanceRaw = 0n;
-  for (const wallet of wallets) {
-    const gate = await checkCommunityGate({
-      wallet,
-      gateMint: community.gateMint,
-      minHoldRaw: community.minHoldRaw,
-    });
-    const bal = BigInt(gate.balanceRaw);
-    if (bal > bestBalanceRaw) bestBalanceRaw = bal;
-    if (gate.allowed) allowed = true;
-  }
+  const joined =
+    user != null &&
+    (await prisma.communityMembership.findUnique({
+      where: {
+        communityId_userId: { communityId: community.id, userId: user.id },
+      },
+      select: { id: true },
+    })) != null;
 
   return (
     <CommunityPage
+      mint={launch.mint}
       name={launch.name}
       ticker={launch.ticker}
       imageUrl={launch.imageUrl}
       gateMint={community.gateMint}
       minHoldRaw={community.minHoldRaw.toString()}
       memberCount={community.memberCount}
-      allowed={allowed}
-      hasWallet={wallets.length > 0}
-      balanceRaw={bestBalanceRaw.toString()}
+      allowed={access.allowed}
+      hasWallet={access.hasWallet}
+      balanceRaw={access.balanceRaw}
+      joined={joined}
     />
   );
 }

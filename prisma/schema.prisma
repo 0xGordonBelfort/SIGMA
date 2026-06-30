@@ -182,11 +182,13 @@ model User {
   // Sigma launchpad — back-relations for the two new tables at
   // the bottom of the schema. See TokenLaunch + GrindedMint
   // models for the full lifecycle (PENDING → LIVE → GRADUATED).
-  launchesCreated     TokenLaunch[]          @relation("LaunchesCreated")
-  claimedGrindedMints GrindedMint[]          @relation("ClaimedGrindedMints")
+  launchesCreated      TokenLaunch[]          @relation("LaunchesCreated")
+  claimedGrindedMints  GrindedMint[]          @relation("ClaimedGrindedMints")
   // Launches whose Whitelist-Only Bonding Curve this user is allowed to
   // buy on. Resolved from the creator's @handle list at creation time.
-  whitelistedLaunches LaunchWhitelistEntry[] @relation("WhitelistedLaunches")
+  whitelistedLaunches  LaunchWhitelistEntry[] @relation("WhitelistedLaunches")
+  // Token-gated communities this user has joined.
+  communityMemberships CommunityMembership[]
 
   // 📣 Callouts — calls this user made + the Diamond-Point rewards
   // they earned (base + multiplier bonuses). See Callout +
@@ -2142,13 +2144,34 @@ model Community {
   // on-chain decimals. 0 == any holder (effectively open to holders).
   minHoldRaw BigInt @default(0)
 
-  // ── Cached aggregates ──
-  // Member-count cache for cards/headers. Refreshed, not real-time; the
-  // authoritative membership lives elsewhere once joins are persisted.
-  memberCount Int @default(0)
+  // ── Membership ──
+  members     CommunityMembership[]
+  // Cached member count, kept in sync with `members` via an ATOMIC +1/-1 inside
+  // the join/leave transaction — applied only when a row is actually inserted/
+  // deleted, so it composes under concurrency (row lock) and can't drift.
+  memberCount Int                   @default(0)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+}
+
+// A user's membership in a token-gated community. One row per (community,
+// user). Created on Join — but ONLY after the server re-checks the token gate
+// (holding gateMint), so a row here always means "passed the gate at join
+// time". Community.memberCount is kept in sync via an atomic delta in the same
+// transaction (incremented on insert, decremented on delete). Cascades both sides.
+model CommunityMembership {
+  id          String    @id @default(cuid())
+  communityId String
+  community   Community @relation(fields: [communityId], references: [id], onDelete: Cascade)
+  userId      String
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt   DateTime  @default(now())
+
+  // One membership per user per community; the composite also indexes
+  // communityId (leading column) for membership lookups by community.
+  @@unique([communityId, userId])
+  @@index([userId])
 }
 
 // Lifecycle of a launch's Degen Mode mechanic, advanced by

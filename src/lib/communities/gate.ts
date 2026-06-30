@@ -1,5 +1,6 @@
 import { PublicKey } from "@solana/web3.js";
 import { connection } from "@/lib/solana";
+import { prisma } from "@/lib/prisma";
 
 export interface CommunityGateResult {
   allowed: boolean;
@@ -70,4 +71,39 @@ export async function checkCommunityGate(opts: {
       requiredRaw: requiredRaw.toString(),
     };
   }
+}
+
+// Resolve a signed-in user's registered wallet(s) and check the community gate
+// against them — any wallet passing = allowed. THE single source of truth for
+// "can this user access this community", used by both the /c/[mint] page (to
+// render the gate vs hub) and the join endpoint (to authorize a Join), so the
+// gate is enforced identically. Wallets come from the User record, never from
+// client input.
+export async function checkCommunityAccessForUser(opts: {
+  userId: string;
+  gateMint: string;
+  minHoldRaw: bigint;
+}): Promise<{ allowed: boolean; balanceRaw: string; hasWallet: boolean }> {
+  const account = await prisma.user.findUnique({
+    where: { id: opts.userId },
+    select: { embeddedWalletAddress: true, walletAddress: true },
+  });
+  const wallets = [account?.embeddedWalletAddress, account?.walletAddress].filter(
+    (w): w is string => !!w
+  );
+
+  let allowed = false;
+  let best = 0n;
+  for (const wallet of wallets) {
+    const gate = await checkCommunityGate({
+      wallet,
+      gateMint: opts.gateMint,
+      minHoldRaw: opts.minHoldRaw,
+    });
+    const bal = BigInt(gate.balanceRaw);
+    if (bal > best) best = bal;
+    if (gate.allowed) allowed = true;
+  }
+
+  return { allowed, balanceRaw: best.toString(), hasWallet: wallets.length > 0 };
 }
