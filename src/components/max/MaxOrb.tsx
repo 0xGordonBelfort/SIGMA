@@ -357,8 +357,8 @@ function ParticleLayer({
       const phase = t - T_SLOW_END;
       const precess =
         v *
-        (0.7 * Math.sin(phase * 1.1) +
-          0.35 * Math.sin(phase * 2.7 + 1.3));
+        (0.8 * Math.sin(phase * 2.0) +
+          0.4 * Math.sin(phase * 4.3 + 1.3));
       const noise =
         er *
         (0.45 * Math.sin(phase * 5.3 + 0.8) +
@@ -372,8 +372,8 @@ function ParticleLayer({
       const phase = t - T_SLOW_END;
       const precess =
         v *
-        (1.0 * Math.sin(phase * 0.85 + 0.4) +
-          0.5 * Math.sin(phase * 1.9 - 0.7));
+        (1.1 * Math.sin(phase * 1.7 + 0.4) +
+          0.55 * Math.sin(phase * 3.5 - 0.7));
       const noise =
         er *
         (0.5 * Math.sin(phase * 6.7 + 1.1) +
@@ -464,8 +464,11 @@ function ParticleLayer({
     // are eventually overwritten as the buffer wraps. The
     // visible canvas is rebuilt from this buffer every frame.
     const SUBSTEPS = 10;
-    const TRAIL_FRAMES = 36; // ~0.6 s of trail at 60 fps
-    const BUFFER_LEN = TRAIL_FRAMES * SUBSTEPS; // 360
+    // ~1.7 s of trail — long enough that the rapidly-precessing orbit
+    // accumulates into a visible molecular/wireframe SHELL at any instant,
+    // not just a swinging ring. (Was 36 / ~0.6 s.)
+    const TRAIL_FRAMES = 100;
+    const BUFFER_LEN = TRAIL_FRAMES * SUBSTEPS; // 1000
     const FIELDS = 4;
     const trail = new Float32Array(BUFFER_LEN * FIELDS);
     let trailHead = 0;
@@ -567,7 +570,10 @@ function ParticleLayer({
         const scale = trail[base + 3];
         const age = (trailCount - 1 - k) / denom;
         // Smooth age curve — newest 1.0, ~midway 0.35, oldest 0.
-        const ageAlpha = Math.pow(1 - age, 1.4);
+        // Gentler age falloff (was 1.4) so the long trail stays lit along its
+        // whole length — the accumulated shell reads solid, not a bright head
+        // with a quick-fading tail.
+        const ageAlpha = Math.pow(1 - age, 0.7);
         const finalAlpha = brightness * ageAlpha * introFade;
         if (finalAlpha < 0.008) continue;
         ctx.globalAlpha = finalAlpha;
