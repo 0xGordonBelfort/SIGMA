@@ -235,6 +235,10 @@ async function handleMarketCreated(
       name: `Token ${ev.mint.slice(0, 8)}`,
       ticker: "TOKEN",
       tagline: "Awaiting metadata",
+      // Auto-create the 1:1 community when a launch first appears via the
+      // on-chain create with no prior metadata POST. Only on INSERT — the
+      // update branch above patches an existing row, which already has one.
+      community: { create: { gateMint: ev.mint } },
     },
   });
 
@@ -282,6 +286,9 @@ async function handleTrade(ev: TradeEvent, txHash: string, slot: number) {
         name: `Token ${ev.mint.slice(0, 8)}`,
         ticker: "TOKEN",
         tagline: "Bootstrapped from chain",
+        // Auto-create the 1:1 community on the crash-recovery bootstrap path
+        // too, so every launch row gets one regardless of entry point.
+        community: { create: { gateMint: ev.mint } },
       },
     });
   }
