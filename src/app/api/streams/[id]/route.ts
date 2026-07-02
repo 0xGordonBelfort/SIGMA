@@ -90,7 +90,14 @@ export async function PATCH(
   if (stream.creatorId !== user.id)
     return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
 
-  const body = PatchSchema.parse(await req.json());
+  // Malformed or invalid bodies are the client's fault — surface a 400
+  // instead of letting the ZodError bubble up as an opaque 500.
+  let body: z.infer<typeof PatchSchema>;
+  try {
+    body = PatchSchema.parse(await req.json());
+  } catch {
+    return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+  }
 
   if (body.action === "end") {
     await prisma.stream.update({

@@ -36,7 +36,14 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
   }
 
-  const data = CreateSchema.parse(await req.json());
+  // Malformed or invalid bodies are the client's fault — surface a 400
+  // instead of letting the ZodError bubble up as an opaque 500.
+  let data: z.infer<typeof CreateSchema>;
+  try {
+    data = CreateSchema.parse(await req.json());
+  } catch {
+    return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+  }
   // Normalize the code text — uppercase for consistency, no leading/
   // trailing whitespace. Lookups will lowercase before comparing so case
   // doesn't matter on the redeemer's side.

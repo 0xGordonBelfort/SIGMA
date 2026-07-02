@@ -86,7 +86,14 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
 
-  const { userId } = CreateSchema.parse(await req.json());
+  // Malformed or invalid bodies are the client's fault — surface a 400
+  // instead of letting the ZodError bubble up as an opaque 500.
+  let userId: string;
+  try {
+    ({ userId } = CreateSchema.parse(await req.json()));
+  } catch {
+    return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+  }
   if (userId === user.id) {
     return NextResponse.json({ error: "Cannot DM yourself" }, { status: 400 });
   }

@@ -74,7 +74,15 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
 
-  const { signature, walletAddress } = Schema.parse(await req.json());
+  // Malformed or invalid bodies are the client's fault — surface a 400
+  // instead of letting the ZodError bubble up as an opaque 500.
+  let parsed: z.infer<typeof Schema>;
+  try {
+    parsed = Schema.parse(await req.json());
+  } catch {
+    return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+  }
+  const { signature, walletAddress } = parsed;
 
   // Idempotency
   const dupe = await prisma.payment.findUnique({ where: { externalId: signature } });
