@@ -1,0 +1,712 @@
+/**
+ * Big Red Button V2 — Anchor integration tests.
+ * Program under test: programs/sigma-launchpad-bigred (a fork of sigma-launchpad).
+ *
+ * ── THE AUDITED DEX IS NEVER TOUCHED ────────────────────────────────────────
+ * Big Red CPIs the DEX (seed_pool / swap / add_liquidity), and the real DEX only
+ * trusts the ORIGINAL launchpad's id as the seed_pool caller. Rather than edit or
+ * redeploy `programs/sigma-dex`, the firing tests run against a TEST-ONLY DUPLICATE
+ * — `programs/sigma-dex-testonly` — which is byte-identical EXCEPT its
+ * LAUNCHPAD_PROGRAM_ID trusts the bigred fork. The duplicate keeps the real DEX's
+ * declare_id and reuses its deploy keypair, so on the local validator it loads at
+ * the exact address the fork CPIs. The audited `programs/sigma-dex` is left 100%
+ * untouched and is NOT deployed in tests.
+ *
+ * ── HOW TO RUN ──────────────────────────────────────────────────────────────
+ * Prereqs (one-time):
+ *   1. `cp target/deploy/sigma_dex-keypair.json target/deploy/sigma_dex_testonly-keypair.json`
+ *      (already done by the setup — pins the duplicate to the real DEX address).
+ *   2. `anchor build` (generates IDLs for sigma_launchpad_bigred + sigma_dex_testonly;
+ *      after that you can swap the `as Program<any>` casts for the generated types).
+ *   3. Anchor.toml [programs.localnet] must list (the real sigma_dex is intentionally
+ *      NOT listed → not deployed):
+ *         sigma_launchpad_bigred = "61YCj5j4wqKVjCxDxtLoDBm6odBjLxawSe12N5iATUzW"
+ *         sigma_dex_testonly      = "yF5dQ4Jh6zYZJG7Nfi6tfQJ1ohvSAqMzG4nXqdfvLfb"
+ *
+ * Two waves (mirrors the testing plan):
+ *   • ACCRUAL / CONFIG / RECLAIM — touch only the launchpad. Run as-is:
+ *         anchor test
+ *   • FIRING (graduate → migrate → execute_big_red) — needs the test-DEX duplicate.
+ *     The fork keeps its own id; nothing about the real DEX changes. Enable with:
+ *         BIGRED_FIRING=1 anchor test
+ *     (Local validator airdrop is unlimited, so reaching the ~85 SOL graduation
+ *     threshold is cheap.)
+ * ────────────────────────────────────────────────────────────────────────────
+ */
+import * as anchor from "@coral-xyz/anchor";
+import { Program, BN } from "@coral-xyz/anchor";
+import {
+  PublicKey,
+  Keypair,
+  SystemProgram,
+  LAMPORTS_PER_SOL,
+  ComputeBudgetProgram,
+  SYSVAR_RENT_PUBKEY,
+} from "@solana/web3.js";
+import {
+  TOKEN_PROGRAM_ID,
+  ASSOCIATED_TOKEN_PROGRAM_ID,
+  getAssociatedTokenAddressSync,
+  getAccount,
+  createAssociatedTokenAccountIdempotent,
+} from "@solana/spl-token";
+import { assert } from "chai";
+
+// Run the firing suites only when the test-DEX duplicate is deployed (see header).
+const RUN_FIRING = process.env.BIGRED_FIRING === "1";
+const firingDescribe = RUN_FIRING ? describe : describe.skip;
+
+const provider = anchor.AnchorProvider.env();
+anchor.setProvider(provider);
+const connection = provider.connection;
+
+const launchpad = anchor.workspace.SigmaLaunchpadBigred as Program<any>;
+// DEX program handle (IDL + program id yF5dQ4Jh). Anchor emits one IDL per program
+// id, and the test-only duplicate shares the real DEX's id, so we reference SigmaDex
+// here — the interface is identical. The BYTECODE deployed at that address on the
+// local validator is the TEST-ONLY duplicate `sigma_dex_testonly` (Anchor.toml
+// [programs.localnet]), which trusts the fork. The audited sigma-dex is never
+// deployed or touched.
+const dex = anchor.workspace.SigmaDex as Program<any>;
+
+// Fee constants mirrored from the program (programs/sigma-launchpad-bigred/src/constants.rs).
+const TRADE_FEE_BPS = 130;
+const CREATOR_FEE_BPS = 45;
+const BPS = 10_000;
+const MIN_MANUAL_REFIRE = 100_000_000; // 0.1 SOL
+
+// Shared actors.
+const keeper = Keypair.generate(); // == launchpad config.authority (keeper path)
+const treasury = Keypair.generate().publicKey;
+const dexTreasury = Keypair.generate().publicKey;
+
+// ── PDA helpers ─────────────────────────────────────────────────────────────
+const seed = (s: string) => Buffer.from(s);
+const pda = (seeds: (Buffer | Uint8Array)[], programId: PublicKey) =>
+  PublicKey.findProgramAddressSync(seeds, programId)[0];
+
+const lpConfig = () => pda([seed("config")], launchpad.programId);
+const marketPda = (mint: PublicKey) => pda([seed("market"), mint.toBuffer()], launchpad.programId);
+const vaultTokenPda = (mint: PublicKey) => pda([seed("vault"), mint.toBuffer()], launchpad.programId);
+const vaultAuthPda = (mint: PublicKey) =>
+  pda([seed("vault"), mint.toBuffer(), seed("auth")], launchpad.programId);
+const bigRedVaultPda = (mint: PublicKey) => pda([seed("bigred"), mint.toBuffer()], launchpad.programId);
+const contributionPda = (market: PublicKey, user: PublicKey) =>
+  pda([seed("contribution"), market.toBuffer(), user.toBuffer()], launchpad.programId);
+
+const dexConfig = () => pda([seed("config")], dex.programId);
+const poolPda = (mint: PublicKey) => pda([seed("pool"), mint.toBuffer()], dex.programId);
+const lpMintPda = (mint: PublicKey) => pda([seed("lp_mint"), mint.toBuffer()], dex.programId);
+
+// ── small utilities ─────────────────────────────────────────────────────────
+const sol = (n: number) => new BN(n * LAMPORTS_PER_SOL);
+
+async function airdrop(pubkey: PublicKey, amountSol: number) {
+  const sig = await connection.requestAirdrop(pubkey, amountSol * LAMPORTS_PER_SOL);
+  await connection.confirmTransaction(sig, "confirmed");
+}
+
+async function tokenBal(ata: PublicKey): Promise<bigint> {
+  try {
+    return (await getAccount(connection, ata)).amount;
+  } catch {
+    return 0n;
+  }
+}
+
+const ataOf = (mint: PublicKey, owner: PublicKey, allowOffCurve = false) =>
+  getAssociatedTokenAddressSync(mint, owner, allowOffCurve);
+
+// ── flow helpers ────────────────────────────────────────────────────────────
+
+/** Fresh FairLaunch market (the only mode Big Red supports). */
+async function createLaunch(creator: Keypair) {
+  const mint = Keypair.generate();
+  await launchpad.methods
+    .createLaunch({ fairLaunch: {} }, Array(32).fill(0))
+    .accountsPartial({
+      config: lpConfig(),
+      market: marketPda(mint.publicKey),
+      mint: mint.publicKey,
+      vaultToken: vaultTokenPda(mint.publicKey),
+      vault: vaultAuthPda(mint.publicKey),
+      creator: creator.publicKey,
+      tokenProgram: TOKEN_PROGRAM_ID,
+      systemProgram: SystemProgram.programId,
+      rent: SYSVAR_RENT_PUBKEY,
+    })
+    .signers([creator, mint])
+    .rpc();
+  return mint.publicKey;
+}
+
+async function configureBigRed(
+  creator: Keypair,
+  mint: PublicKey,
+  enabled: boolean,
+  buybackBps: number,
+  targetSol: BN
+) {
+  return launchpad.methods
+    .configureBigRed(enabled, buybackBps, targetSol)
+    .accountsPartial({
+      market: marketPda(mint),
+      bigRedVault: bigRedVaultPda(mint),
+      creator: creator.publicKey,
+      systemProgram: SystemProgram.programId,
+    })
+    .signers([creator])
+    .rpc();
+}
+
+/** One curve buy. Creates the buyer's token ATA if needed, passes the Big Red vault. */
+async function buy(buyer: Keypair, mint: PublicKey, solIn: BN) {
+  const userToken = await createAssociatedTokenAccountIdempotent(connection, buyer, mint, buyer.publicKey);
+  const market = marketPda(mint);
+  return launchpad.methods
+    .buy(solIn, new BN(0), [])
+    .accountsPartial({
+      config: lpConfig(),
+      market,
+      vaultToken: vaultTokenPda(mint),
+      vault: vaultAuthPda(mint),
+      user: buyer.publicKey,
+      userToken,
+      treasury,
+      contribution: contributionPda(market, buyer.publicKey),
+      bigRedVault: bigRedVaultPda(mint),
+      tokenProgram: TOKEN_PROGRAM_ID,
+      systemProgram: SystemProgram.programId,
+    })
+    .signers([buyer])
+    .rpc();
+}
+
+/** Buy in 10-SOL steps until the curve reaches the graduation threshold. */
+async function buyUntilGraduatable(buyer: Keypair, mint: PublicKey) {
+  const cfg = await launchpad.account.config.fetch(lpConfig());
+  const threshold = new BN(cfg.graduationSolThreshold);
+  for (let i = 0; i < 12; i++) {
+    const m = await launchpad.account.market.fetch(marketPda(mint));
+    if (new BN(m.realSolReserves).gte(threshold)) return;
+    await buy(buyer, mint, sol(10));
+  }
+}
+
+/** graduate → init_pool → migrate, leaving a graduated DEX pool ready to fire. */
+async function graduateAndMigrate(payer: Keypair, mint: PublicKey) {
+  const market = marketPda(mint);
+  await launchpad.methods
+    .graduate()
+    .accountsPartial({ config: lpConfig(), market, treasury, signer: payer.publicKey })
+    .signers([payer])
+    .rpc();
+
+  const pool = poolPda(mint);
+  const poolToken = ataOf(mint, pool, true);
+  await dex.methods
+    .initPool()
+    .accountsPartial({
+      config: dexConfig(),
+      pool,
+      tokenMint: mint,
+      lpMint: lpMintPda(mint),
+      poolToken,
+      payer: payer.publicKey,
+      tokenProgram: TOKEN_PROGRAM_ID,
+      associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+      systemProgram: SystemProgram.programId,
+      rent: SYSVAR_RENT_PUBKEY,
+    })
+    .signers([payer])
+    .rpc();
+
+  await launchpad.methods
+    .migrate()
+    .accountsPartial({
+      config: lpConfig(),
+      market,
+      mint,
+      vault: vaultAuthPda(mint),
+      vaultToken: vaultTokenPda(mint),
+      dexProgram: dex.programId,
+      dexConfig: dexConfig(),
+      pool,
+      poolToken,
+      tokenProgram: TOKEN_PROGRAM_ID,
+    })
+    .rpc();
+}
+
+/** Full execute_big_red account set, with optional overrides for negative tests. */
+function execAccounts(
+  mint: PublicKey,
+  creator: PublicKey,
+  cranker: PublicKey,
+  overrides: Record<string, PublicKey> = {}
+) {
+  const pool = poolPda(mint);
+  return {
+    config: lpConfig(),
+    market: marketPda(mint),
+    mint,
+    creator,
+    bigRedVault: bigRedVaultPda(mint),
+    cranker,
+    dexProgram: dex.programId,
+    dexConfig: dexConfig(),
+    pool,
+    poolToken: ataOf(mint, pool, true),
+    lpMint: lpMintPda(mint),
+    dexTreasury,
+    creatorToken: ataOf(mint, creator),
+    vaultToken: ataOf(mint, bigRedVaultPda(mint), true),
+    vaultLp: ataOf(lpMintPda(mint), bigRedVaultPda(mint), true),
+    creatorLp: ataOf(lpMintPda(mint), creator),
+    tokenProgram: TOKEN_PROGRAM_ID,
+    associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+    systemProgram: SystemProgram.programId,
+    ...overrides,
+  };
+}
+
+/** Call execute_big_red as `cranker`, with the compute budget bumped for 3 CPIs. */
+async function executeBigRed(cranker: Keypair, mint: PublicKey, creator: PublicKey) {
+  return launchpad.methods
+    .executeBigRed()
+    .accountsPartial(execAccounts(mint, creator, cranker.publicKey))
+    .preInstructions([ComputeBudgetProgram.setComputeUnitLimit({ units: 400_000 })])
+    .signers([cranker])
+    .rpc();
+}
+
+/** Same call but with adversarial account overrides (and an explicit signer). */
+async function executeBigRedRaw(
+  signer: Keypair,
+  mint: PublicKey,
+  creator: PublicKey,
+  overrides: Record<string, PublicKey>
+) {
+  return launchpad.methods
+    .executeBigRed()
+    .accountsPartial(execAccounts(mint, creator, signer.publicKey, overrides))
+    .preInstructions([ComputeBudgetProgram.setComputeUnitLimit({ units: 400_000 })])
+    .signers([signer])
+    .rpc();
+}
+
+/** Flip a graduated pool to LARGE tier (keeper-only on the DEX). */
+async function setLargeTier(mint: PublicKey) {
+  return dex.methods
+    .setPoolTier(true)
+    .accountsPartial({
+      config: dexConfig(),
+      pool: poolPda(mint),
+      tokenMint: mint,
+      authority: keeper.publicKey,
+    })
+    .signers([keeper])
+    .rpc();
+}
+
+async function expectReject(p: Promise<unknown>, label: string) {
+  let threw = false;
+  try {
+    await p;
+  } catch {
+    threw = true;
+  }
+  assert.isTrue(threw, label);
+}
+
+// ── one-time program config ──────────────────────────────────────────────────
+before(async () => {
+  // Ensure the provider wallet (config payer) and keeper are funded on the fresh validator.
+  await airdrop(provider.wallet.publicKey, 100);
+  await airdrop(keeper.publicKey, 5);
+
+  // Singletons — safe to run once on a fresh validator.
+  await launchpad.methods
+    .initializeConfig(keeper.publicKey, treasury, TRADE_FEE_BPS, 0)
+    .accountsPartial({
+      config: lpConfig(),
+      payer: provider.wallet.publicKey,
+      systemProgram: SystemProgram.programId,
+    })
+    .rpc();
+
+  await dex.methods
+    .initializeConfig(keeper.publicKey, dexTreasury, 125)
+    .accountsPartial({
+      config: dexConfig(),
+      payer: provider.wallet.publicKey,
+      systemProgram: SystemProgram.programId,
+    })
+    .rpc();
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// WAVE 1 — accrual / config / reclaim (no DEX, runs under the fork's own id)
+// ═══════════════════════════════════════════════════════════════════════════
+describe("Big Red V2 — accrual, config & reclaim", () => {
+  it("redirects exactly the 0.45% creator slice into the vault on a buy", async () => {
+    const creator = Keypair.generate();
+    const buyer = Keypair.generate();
+    await airdrop(creator.publicKey, 5);
+    await airdrop(buyer.publicKey, 30);
+
+    const mint = await createLaunch(creator);
+    await configureBigRed(creator, mint, true, 7000, sol(1));
+
+    const vault = bigRedVaultPda(mint);
+    const before = await connection.getBalance(vault);
+
+    const solIn = sol(10);
+    await buy(buyer, mint, solIn);
+
+    const after = await connection.getBalance(vault);
+    const expectedSlice = solIn.muln(CREATOR_FEE_BPS).divn(BPS).toNumber();
+    assert.equal(after - before, expectedSlice, "vault grew by exactly the 0.45% slice");
+  });
+
+  it("disabled market: nothing accrues to the vault (baseline byte-identical)", async () => {
+    const creator = Keypair.generate();
+    const buyer = Keypair.generate();
+    await airdrop(creator.publicKey, 5);
+    await airdrop(buyer.publicKey, 30);
+
+    const mint = await createLaunch(creator); // never configured → disabled
+    await buy(buyer, mint, sol(10));
+
+    // Vault PDA was never funded; balance stays 0.
+    assert.equal(await connection.getBalance(bigRedVaultPda(mint)), 0);
+  });
+
+  it("rejects configure from a non-creator (has_one)", async () => {
+    const creator = Keypair.generate();
+    const stranger = Keypair.generate();
+    await airdrop(creator.publicKey, 5);
+    await airdrop(stranger.publicKey, 5);
+    const mint = await createLaunch(creator);
+
+    let threw = false;
+    try {
+      await configureBigRed(stranger, mint, true, 5000, sol(1));
+    } catch {
+      threw = true;
+    }
+    assert.isTrue(threw, "stranger must not be able to configure Big Red");
+  });
+
+  it("reclaim returns the pot to the creator while disabled / not graduated", async () => {
+    const creator = Keypair.generate();
+    const buyer = Keypair.generate();
+    await airdrop(creator.publicKey, 5);
+    await airdrop(buyer.publicKey, 30);
+
+    const mint = await createLaunch(creator);
+    await configureBigRed(creator, mint, true, 7000, sol(1));
+    await buy(buyer, mint, sol(10));
+    await configureBigRed(creator, mint, false, 7000, sol(1)); // disable → reclaimable
+
+    const creatorBefore = await connection.getBalance(creator.publicKey);
+    await reclaimBigRed(creator, mint, false);
+    const creatorAfter = await connection.getBalance(creator.publicKey);
+    assert.isAbove(creatorAfter, creatorBefore, "creator recovered the vault pot");
+  });
+
+  it("reclaim works on a graduated-but-not-migrated launch (#2 — !migrated gate)", async () => {
+    const creator = Keypair.generate();
+    const buyer = Keypair.generate();
+    await airdrop(creator.publicKey, 5);
+    await airdrop(buyer.publicKey, 150);
+
+    const mint = await createLaunch(creator);
+    await configureBigRed(creator, mint, true, 7000, sol(1));
+    await buyUntilGraduatable(buyer, mint);
+    // graduate WITHOUT migrate → status=Graduated, migrated=false, still enabled.
+    await launchpad.methods
+      .graduate()
+      .accountsPartial({ config: lpConfig(), market: marketPda(mint), treasury, signer: buyer.publicKey })
+      .signers([buyer])
+      .rpc();
+
+    // Old gate (enabled && Graduated) would block; the new !migrated disjunct allows it.
+    const before = await connection.getBalance(creator.publicKey);
+    await reclaimBigRed(creator, mint, false);
+    assert.isAbove(await connection.getBalance(creator.publicKey), before, "reclaimed without the disable dance");
+  });
+
+  it("update_config rejects trade_fee_bps below the creator slice (#5)", async () => {
+    await expectReject(
+      launchpad.methods
+        .updateConfig(null, 30, null, null)
+        .accountsPartial({ config: lpConfig(), authority: keeper.publicKey })
+        .signers([keeper])
+        .rpc(),
+      "trade_fee_bps below CREATOR_FEE_BPS must be rejected"
+    );
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// WAVE 2 — end-to-end firing (needs the original-id deploy; BIGRED_FIRING=1)
+// ═══════════════════════════════════════════════════════════════════════════
+firingDescribe("Big Red V2 — end-to-end firing", () => {
+  it("HAPPY PATH: accrue → graduate → migrate → AUTO fire delivers to the creator", async () => {
+    const creator = Keypair.generate();
+    const buyer = Keypair.generate();
+    const cranker = Keypair.generate(); // random, permissionless AUTO cranker
+    await airdrop(creator.publicKey, 5);
+    await airdrop(buyer.publicKey, 150);
+    await airdrop(cranker.publicKey, 5);
+
+    // 1. launch + opt in (70% buyback / 30% liquidity, low target so AUTO arms post-migrate)
+    const mint = await createLaunch(creator);
+    await configureBigRed(creator, mint, true, 7000, sol(1));
+
+    // 2. accrue the creator slice across the curve, up to graduation
+    await buyUntilGraduatable(buyer, mint);
+    const potBefore = await connection.getBalance(bigRedVaultPda(mint));
+    assert.isAbove(potBefore, 0, "vault accrued a pot from the curve");
+
+    // 3. graduate + seed the DEX pool
+    await graduateAndMigrate(cranker, mint);
+    const pool = await dex.account.pool.fetch(poolPda(mint));
+    assert.isTrue(pool.graduated, "pool graduated");
+    assert.isTrue(new PublicKey(pool.creator).equals(creator.publicKey), "pool.creator == launch creator");
+
+    // 4. AUTO fire by a random cranker
+    const creatorTok = ataOf(mint, creator.publicKey);
+    const creatorLp = ataOf(lpMintPda(mint), creator.publicKey);
+    await executeBigRed(cranker, mint, creator.publicKey);
+
+    // 5. assert the split landed with the CREATOR, and the one-shot latched
+    assert.isAbove(Number(await tokenBal(creatorTok)), 0, "LEG A bought tokens → creator");
+    assert.isAbove(Number(await tokenBal(creatorLp)), 0, "LEG B LP → creator");
+    const m = await launchpad.account.market.fetch(marketPda(mint));
+    assert.isTrue(m.bigRedAutoFired, "AUTO one-shot latch set");
+  });
+
+  it("AUTO fires at most once — a second permissionless crank is rejected", async () => {
+    const { mint, creator } = await freshFiredReady(7000);
+    const cranker = Keypair.generate();
+    await airdrop(cranker.publicKey, 5);
+
+    await executeBigRed(cranker, mint, creator.publicKey); // first AUTO ok
+    let threw = false;
+    try {
+      await executeBigRed(cranker, mint, creator.publicKey); // latched → falls to manual-auth → Unauthorized
+    } catch {
+      threw = true;
+    }
+    assert.isTrue(threw, "second permissionless AUTO must be rejected");
+  });
+
+  it("MANUAL fires repeatedly for the creator; a stranger is rejected", async () => {
+    // target = 0 → AUTO disabled, so every fire is the MANUAL (creator/keeper) path.
+    const { mint, creator } = await freshFiredReady(7000, new BN(0));
+    await executeBigRed(creator, mint, creator.publicKey); // manual fire #1 (creator == keeper)
+
+    // Refill and fire again MANUALLY (creator). top_up keeps the pot above MIN_MANUAL_REFIRE.
+    await topUp(creator, mint, new BN(MIN_MANUAL_REFIRE * 2));
+    await executeBigRed(creator, mint, creator.publicKey); // manual fire #2
+
+    // A stranger cannot manual-fire.
+    const stranger = Keypair.generate();
+    await airdrop(stranger.publicKey, 5);
+    await topUp(stranger, mint, new BN(MIN_MANUAL_REFIRE * 2));
+    let threw = false;
+    try {
+      await executeBigRed(stranger, mint, creator.publicKey);
+    } catch {
+      threw = true;
+    }
+    assert.isTrue(threw, "stranger manual fire must be rejected");
+  });
+
+  it("SPLIT: buyback_bps = 10000 → tokens only, no LP", async () => {
+    const { mint, creator } = await freshFiredReady(10_000);
+    const cranker = Keypair.generate();
+    await airdrop(cranker.publicKey, 5);
+    await executeBigRed(cranker, mint, creator.publicKey);
+    assert.isAbove(Number(await tokenBal(ataOf(mint, creator.publicKey))), 0, "got tokens");
+    assert.equal(Number(await tokenBal(ataOf(lpMintPda(mint), creator.publicKey))), 0, "no LP at 100% buyback");
+  });
+
+  it("SPLIT: buyback_bps = 0 → LP only, no buyback tokens", async () => {
+    const { mint, creator } = await freshFiredReady(0);
+    const cranker = Keypair.generate();
+    await airdrop(cranker.publicKey, 5);
+    await executeBigRed(cranker, mint, creator.publicKey);
+    assert.isAbove(Number(await tokenBal(ataOf(lpMintPda(mint), creator.publicKey))), 0, "got LP");
+    assert.equal(
+      Number(await tokenBal(ataOf(mint, creator.publicKey))),
+      0,
+      "LEG A skipped at 0% buyback → no buyback tokens"
+    );
+  });
+
+  it("SIZE CAP: a large top_up only deploys ~0.5% of pool depth per fire (rest carries forward)", async () => {
+    const { mint, creator } = await freshFiredReady(7000);
+    const cranker = Keypair.generate();
+    await airdrop(cranker.publicKey, 25); // enough to fund a 20-SOL top_up
+    await topUp(cranker, mint, sol(20)); // pot >> 0.5% of pool depth
+    const vault = bigRedVaultPda(mint);
+    const before = await connection.getBalance(vault);
+    await executeBigRed(cranker, mint, creator.publicKey);
+    const after = await connection.getBalance(vault);
+    const pool = await dex.account.pool.fetch(poolPda(mint));
+    const cap = new BN(pool.solReserves).muln(50).divn(BPS).toNumber(); // 0.5%
+    assert.isAtMost(before - after, cap + 50_000, "fire deployed at most the depth cap");
+    assert.isAbove(after, 0, "remainder carried forward in the vault");
+  });
+
+  it("reclaim sweeps SPL token residue out of the vault after a fire (#1)", async () => {
+    const { mint, creator } = await freshFiredReady(7000);
+    const cranker = Keypair.generate();
+    await airdrop(cranker.publicKey, 5);
+    await executeBigRed(cranker, mint, creator.publicKey); // AUTO fires (latches); LEG B may leave surplus tokens in the vault
+
+    // Disable to make the vault reclaimable. target_sol MUST be 0 here — the AUTO
+    // latch is set, so configure rejects a non-zero target (BigRedAutoAlreadyFired).
+    await configureBigRed(creator, mint, false, 7000, new BN(0));
+    await reclaimBigRed(creator, mint, true); // sweep SOL + token residue
+
+    const vaultTok = ataOf(mint, bigRedVaultPda(mint), true);
+    assert.equal(Number(await tokenBal(vaultTok)), 0, "vault token residue swept to the creator");
+  });
+
+  describe("NEGATIVE — output redirection & account substitution are closed", () => {
+    it("cranker cannot redirect LEG A tokens to their own ATA", async () => {
+      const { mint, creator } = await freshFiredReady(7000);
+      const attacker = Keypair.generate();
+      await airdrop(attacker.publicKey, 5);
+      await expectReject(
+        executeBigRedRaw(attacker, mint, creator.publicKey, {
+          creatorToken: ataOf(mint, attacker.publicKey), // ← not the creator's ATA
+        }),
+        "redirected creator_token must be rejected (associated_token::authority = creator)"
+      );
+    });
+
+    it("cranker cannot redirect LEG B LP to their own ATA", async () => {
+      const { mint, creator } = await freshFiredReady(7000);
+      const attacker = Keypair.generate();
+      await airdrop(attacker.publicKey, 5);
+      await expectReject(
+        executeBigRedRaw(attacker, mint, creator.publicKey, {
+          creatorLp: ataOf(lpMintPda(mint), attacker.publicKey), // ← not the creator's LP ATA
+        }),
+        "redirected creator_lp must be rejected"
+      );
+    });
+
+    it("rejects a pool not derived from market.mint (seed binding)", async () => {
+      const { mint, creator } = await freshFiredReady(7000);
+      const cranker = Keypair.generate();
+      await airdrop(cranker.publicKey, 5);
+      await expectReject(
+        executeBigRedRaw(cranker, mint, creator.publicKey, {
+          pool: poolPda(Keypair.generate().publicKey), // pool for a different mint
+        }),
+        "a pool bound to a different mint must be rejected"
+      );
+    });
+
+    it("rejects a Big Red vault not derived from market.mint", async () => {
+      const { mint, creator } = await freshFiredReady(7000);
+      const cranker = Keypair.generate();
+      await airdrop(cranker.publicKey, 5);
+      await expectReject(
+        executeBigRedRaw(cranker, mint, creator.publicKey, {
+          bigRedVault: bigRedVaultPda(Keypair.generate().publicKey),
+        }),
+        "a vault bound to a different mint must be rejected"
+      );
+    });
+
+    // NOTE: the `require!(deployed)` no-op-fire guard is intentionally NOT tested:
+    // MIN_BIGRED_POT (0.01) and MIN_MANUAL_REFIRE (0.1) both far exceed 2×MIN_BUY
+    // (0.002), so any fire that clears the pot floor deploys at least one leg.
+    // It's defensive depth, unreachable through normal config.
+  });
+
+  describe("LARGE-tier gate — a size cap can't protect thin-fee pools", () => {
+    it("permissionless AUTO is rejected once the pool is LARGE; keeper MANUAL still works", async () => {
+      const { mint, creator } = await freshFiredReady(7000);
+      await setLargeTier(mint);
+
+      const cranker = Keypair.generate();
+      await airdrop(cranker.publicKey, 5);
+      await expectReject(
+        executeBigRed(cranker, mint, creator.publicKey),
+        "permissionless AUTO must be rejected for a LARGE-tier pool"
+      );
+
+      // The keeper (== config.authority) can still fire it via the MANUAL path.
+      await topUp(keeper, mint, new BN(MIN_MANUAL_REFIRE * 2));
+      await executeBigRed(keeper, mint, creator.publicKey);
+      assert.isAbove(
+        Number(await tokenBal(ataOf(mint, creator.publicKey))),
+        0,
+        "keeper MANUAL fire delivered to the creator"
+      );
+    });
+  });
+});
+
+// ── firing-suite helpers ─────────────────────────────────────────────────────
+
+/** Reclaim the vault to the creator. withSpl=true also sweeps the token residue. */
+async function reclaimBigRed(creator: Keypair, mint: PublicKey, withSpl: boolean) {
+  const vault = bigRedVaultPda(mint);
+  return launchpad.methods
+    .reclaimBigRed()
+    .accountsPartial({
+      market: marketPda(mint),
+      mint,
+      bigRedVault: vault,
+      creator: creator.publicKey,
+      vaultToken: withSpl ? ataOf(mint, vault, true) : null,
+      creatorToken: withSpl ? ataOf(mint, creator.publicKey) : null,
+      vaultLp: null,
+      creatorLp: null,
+      tokenProgram: TOKEN_PROGRAM_ID,
+      associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+      systemProgram: SystemProgram.programId,
+    })
+    .signers([creator])
+    .rpc();
+}
+
+async function topUp(payer: Keypair, mint: PublicKey, amount: BN) {
+  return launchpad.methods
+    .topUpBigRed(amount)
+    .accountsPartial({
+      market: marketPda(mint),
+      bigRedVault: bigRedVaultPda(mint),
+      payer: payer.publicKey,
+      systemProgram: SystemProgram.programId,
+    })
+    .signers([payer])
+    .rpc();
+}
+
+/**
+ * Spin up a launch that is accrued, graduated, migrated and ready to fire.
+ * `targetSol` arms the AUTO trigger; pass new BN(0) to disable AUTO so every
+ * fire takes the MANUAL (keeper/creator) path.
+ */
+async function freshFiredReady(buybackBps: number, targetSol: BN = sol(1)) {
+  const creator = Keypair.generate();
+  const buyer = Keypair.generate();
+  await airdrop(creator.publicKey, 5);
+  await airdrop(buyer.publicKey, 150);
+
+  const mint = await createLaunch(creator);
+  await configureBigRed(creator, mint, true, buybackBps, targetSol);
+  await buyUntilGraduatable(buyer, mint);
+  await graduateAndMigrate(buyer, mint);
+  return { mint, creator, buyer };
+}
