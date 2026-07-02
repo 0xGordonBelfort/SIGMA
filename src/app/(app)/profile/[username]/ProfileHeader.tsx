@@ -10,6 +10,10 @@ import { Avatar } from "@/components/ui/Avatar";
 import { WalletMenu } from "@/components/profile/WalletMenu";
 import { PrimaryWalletCard } from "@/components/wallet/PrimaryWalletCard";
 import {
+  ProfileCommunities,
+  type ProfileCommunity,
+} from "@/components/profile/ProfileCommunities";
+import {
   CalendarDays,
   MessageCircle,
   Loader2,
@@ -20,7 +24,12 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatPoints } from "@/lib/points";
+import { formatCount } from "@/lib/streams/format";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
+import {
+  EditProfileModal,
+  type EditableProfile,
+} from "@/components/profile/EditProfileModal";
 
 type NotifyOn = "NONE" | "POSTS" | "POSTS_AND_REPLIES";
 
@@ -65,6 +74,10 @@ interface UserSummary {
   mutualCount: number;
   /** Engagement points — earned across posts, likes, reposts, etc. */
   points: number;
+  /** Token-gated communities this user promotes on their profile (x.com
+   *  style, shown under the bio). Empty until the communities workstream
+   *  wires the real source; demo-seeded for design review. */
+  communities: ProfileCommunity[];
 }
 
 export function ProfileHeader({
@@ -75,6 +88,16 @@ export function ProfileHeader({
   isOwner: boolean;
 }) {
   const [bannerUrl, setBannerUrl] = useState(user.bannerUrl);
+  // Editable identity fields — local copies so an Edit Profile save
+  // reflects instantly without waiting for the RSC refresh (useState
+  // initial values won't re-sync from props after router.refresh()).
+  const [profile, setProfile] = useState({
+    displayName: user.displayName,
+    bio: user.bio,
+    websiteUrl: user.websiteUrl,
+    avatarUrl: user.avatarUrl,
+  });
+  const [editOpen, setEditOpen] = useState(false);
   const [startingDm, setStartingDm] = useState(false);
   const [following, setFollowing] = useState(user.viewerFollows);
   const [followersCount, setFollowersCount] = useState(user.followersCount);
@@ -167,15 +190,15 @@ export function ProfileHeader({
   });
 
   // Render the website with a tidy display label
-  const websiteDisplay = user.websiteUrl
-    ? user.websiteUrl.replace(/^https?:\/\//i, "").replace(/\/$/, "")
+  const websiteDisplay = profile.websiteUrl
+    ? profile.websiteUrl.replace(/^https?:\/\//i, "").replace(/\/$/, "")
     : null;
 
   return (
     <div>
       <ProfileBanner
         bannerUrl={bannerUrl}
-        avatarUrl={user.avatarUrl}
+        avatarUrl={profile.avatarUrl}
         username={user.username}
         editable={isOwner}
         onBannerChange={setBannerUrl}
@@ -187,7 +210,7 @@ export function ProfileHeader({
             {/* Display name + larger badges with breathing room */}
             <h1 className="text-xl font-bold flex items-center gap-2 flex-wrap">
               <span className="truncate">
-                {user.displayName ?? user.username}
+                {profile.displayName || user.username}
               </span>
               {user.badges && user.badges.length > 0 && (
                 <BadgeRow badges={user.badges} size={24} />
@@ -197,11 +220,13 @@ export function ProfileHeader({
           </div>
 
           {isOwner ? (
-            <Link href="/settings">
-              <Button variant="secondary" size="sm">
-                Edit profile
-              </Button>
-            </Link>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setEditOpen(true)}
+            >
+              Edit profile
+            </Button>
           ) : (
             <div className="flex items-center gap-2">
               {/* Notification bell — only meaningful when following */}
@@ -298,9 +323,14 @@ export function ProfileHeader({
           )}
         </div>
 
-        {user.bio && (
-          <p className="mt-3 text-white whitespace-pre-wrap">{user.bio}</p>
+        {profile.bio && (
+          <p className="mt-3 text-white whitespace-pre-wrap">{profile.bio}</p>
         )}
+
+        {/* Promoted communities — x.com-style chips the user features on
+            their profile, directly under the bio and above the wallet
+            identity card. */}
+        <ProfileCommunities communities={user.communities} isOwner={isOwner} />
 
         {/* Sigma Wallet — the primary, prominently-placed wallet on
             every profile. Sits right after the bio and *above* the
@@ -326,9 +356,9 @@ export function ProfileHeader({
           <span className="inline-flex items-center gap-1">
             <CalendarDays size={14} /> Joined {joined}
           </span>
-          {user.websiteUrl && websiteDisplay && (
+          {profile.websiteUrl && websiteDisplay && (
             <a
-              href={user.websiteUrl}
+              href={profile.websiteUrl}
               target="_blank"
               rel="noopener noreferrer nofollow"
               className="inline-flex items-center gap-1 text-blue-400 hover:underline"
@@ -464,35 +494,64 @@ export function ProfileHeader({
           </Link>
         )}
 
-        {/* All five profile stats — evenly spaced, all clickable */}
-        <div className="mt-4 grid grid-cols-5 border-t border-b border-ink-600 divide-x divide-ink-600">
-          <StatLink
+        {/* All five profile stats — uniform rounded tiles in the wallet
+            panel's quick-action language (recessed ink-950 face, hairline
+            border, green-tinted hover), all clickable. */}
+        <div className="mt-4 grid grid-cols-5 gap-1.5 sm:gap-2">
+          <StatTile
             href={`/profile/${user.username}/following`}
             value={user.followingCount}
             label="Following"
           />
-          <StatLink
+          <StatTile
             href={`/profile/${user.username}/followers`}
             value={followersCount}
             label="Followers"
           />
-          <StatLink
+          <StatTile
             href={`/profile/${user.username}#posts`}
             value={user.postCount}
             label="Posts"
           />
-          <StatLink
+          <StatTile
             href={`/profile/${user.username}/streams`}
             value={user.streamCount}
             label="Streams"
           />
-          <StatLink
+          <StatTile
             href={`/profile/${user.username}/referrals`}
             value={user.referralCount}
             label="Referrals"
           />
         </div>
       </div>
+
+      {isOwner && editOpen && (
+        <EditProfileModal
+          username={user.username}
+          initial={{
+            displayName: profile.displayName,
+            bio: profile.bio,
+            websiteUrl: profile.websiteUrl,
+            avatarUrl: profile.avatarUrl,
+            bannerUrl,
+          }}
+          onClose={() => setEditOpen(false)}
+          onSaved={(next: EditableProfile) => {
+            setProfile({
+              displayName: next.displayName,
+              bio: next.bio,
+              websiteUrl: next.websiteUrl,
+              avatarUrl: next.avatarUrl,
+            });
+            setBannerUrl(next.bannerUrl);
+            setEditOpen(false);
+            // Re-render the RSC tree so the rest of the page (post bylines,
+            // avatars in the timeline) picks up the new identity too.
+            router.refresh();
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -616,7 +675,13 @@ function InlineBellMenu({
   );
 }
 
-function StatLink({
+/**
+ * One profile stat as a wallet-portfolio-style tile — the same recessed
+ * rounded-rectangle recipe as PortfolioPanel's quick-action grid
+ * (rounded-xl bg-ink-950 border-ink-700/70 → green-tinted border on
+ * hover), with the value stacked over an uppercase label.
+ */
+function StatTile({
   href,
   value,
   label,
@@ -628,12 +693,13 @@ function StatLink({
   return (
     <Link
       href={href}
-      className="flex flex-col items-center justify-center py-2.5 hover:bg-ink-800/50 transition"
+      title={`${value.toLocaleString()} ${label.toLowerCase()}`}
+      className="group flex flex-col items-center justify-center gap-0.5 rounded-xl border border-ink-700/70 bg-ink-950 px-1 py-2.5 sm:py-3 text-center transition-all duration-150 ease-out hover:border-green-400/40 hover:bg-ink-800 hover:-translate-y-px active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black"
     >
-      <span className="text-base sm:text-lg font-bold text-white leading-tight">
-        {value}
+      <span className="text-base sm:text-lg font-extrabold tabular-nums leading-tight text-white">
+        {formatCount(value)}
       </span>
-      <span className="text-[10px] sm:text-xs text-ink-400 uppercase tracking-wide font-semibold">
+      <span className="w-full truncate text-[9px] sm:text-[11px] font-semibold uppercase tracking-wide sm:tracking-wider text-ink-400 transition-colors group-hover:text-green-300">
         {label}
       </span>
     </Link>
