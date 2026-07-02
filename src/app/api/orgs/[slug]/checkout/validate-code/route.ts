@@ -29,7 +29,14 @@ export async function POST(
     return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
   }
 
-  const { code } = Schema.parse(await req.json());
+  // Malformed or invalid bodies are the client's fault — surface a 400
+  // instead of letting the ZodError bubble up as an opaque 500.
+  let code: string;
+  try {
+    ({ code } = Schema.parse(await req.json()));
+  } catch {
+    return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+  }
   const whitelisted = await isUserOrgWhitelisted(user.id);
   if (whitelisted) {
     // Whitelist trumps everything — no point spending a discount.

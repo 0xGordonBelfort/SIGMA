@@ -136,7 +136,15 @@ export async function PATCH(
   }
 
   const { slug } = await params;
-  const { txHash, discountCode } = ConfirmSchema.parse(await req.json());
+  // Malformed or invalid bodies are the client's fault — surface a 400
+  // instead of letting the ZodError bubble up as an opaque 500.
+  let confirmBody: z.infer<typeof ConfirmSchema>;
+  try {
+    confirmBody = ConfirmSchema.parse(await req.json());
+  } catch {
+    return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+  }
+  const { txHash, discountCode } = confirmBody;
 
   const org = await prisma.organization.findUnique({
     where: { slug },

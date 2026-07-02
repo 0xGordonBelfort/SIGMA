@@ -133,7 +133,14 @@ export async function PATCH(
   if (!target)
     return NextResponse.json({ error: "USER_NOT_FOUND" }, { status: 404 });
 
-  const { notifyOn } = PatchSchema.parse(await req.json());
+  // Malformed or invalid bodies are the client's fault — surface a 400
+  // instead of letting the ZodError bubble up as an opaque 500.
+  let notifyOn: z.infer<typeof PatchSchema>["notifyOn"];
+  try {
+    ({ notifyOn } = PatchSchema.parse(await req.json()));
+  } catch {
+    return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+  }
   const updated = await prisma.follow
     .update({
       where: {

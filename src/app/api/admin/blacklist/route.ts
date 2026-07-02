@@ -35,7 +35,15 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
   }
 
-  const { handle, reason } = AddSchema.parse(await req.json());
+  // Malformed or invalid bodies are the client's fault — surface a 400
+  // instead of letting the ZodError bubble up as an opaque 500.
+  let parsed: z.infer<typeof AddSchema>;
+  try {
+    parsed = AddSchema.parse(await req.json());
+  } catch {
+    return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+  }
+  const { handle, reason } = parsed;
   const normalized = handle.trim().toLowerCase().replace(/^@/, "");
 
   if (!normalized)

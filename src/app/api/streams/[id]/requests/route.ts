@@ -39,7 +39,14 @@ export async function POST(
   }
 
   const { id } = await params;
-  const { kind } = PostSchema.parse(await req.json());
+  // Malformed or invalid bodies are the client's fault — surface a 400
+  // instead of letting the ZodError bubble up as an opaque 500.
+  let kind: z.infer<typeof PostSchema>["kind"];
+  try {
+    ({ kind } = PostSchema.parse(await req.json()));
+  } catch {
+    return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+  }
 
   // Cancel any prior pending of this kind first (idempotency)
   await prisma.speakRequest.updateMany({

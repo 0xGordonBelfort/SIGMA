@@ -52,7 +52,14 @@ export async function POST(
   if (org.ownerId !== user.id)
     return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
 
-  const { username } = AddSchema.parse(await req.json());
+  // Malformed or invalid bodies are the client's fault — surface a 400
+  // instead of letting the ZodError bubble up as an opaque 500.
+  let username: string;
+  try {
+    ({ username } = AddSchema.parse(await req.json()));
+  } catch {
+    return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+  }
   const target = await prisma.user.findUnique({ where: { username } });
   if (!target)
     return NextResponse.json({ error: "USER_NOT_FOUND" }, { status: 404 });

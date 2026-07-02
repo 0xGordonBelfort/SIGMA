@@ -44,7 +44,14 @@ export async function PATCH(
     );
   }
 
-  const { action } = PatchSchema.parse(await req.json());
+  // Malformed or invalid bodies are the client's fault — surface a 400
+  // instead of letting the ZodError bubble up as an opaque 500.
+  let action: z.infer<typeof PatchSchema>["action"];
+  try {
+    ({ action } = PatchSchema.parse(await req.json()));
+  } catch {
+    return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+  }
   const updated = await prisma.user.update({
     where: { id },
     data:

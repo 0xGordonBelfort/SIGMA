@@ -31,7 +31,14 @@ export async function POST(
   if (stream.hosts.length >= 4)
     return NextResponse.json({ error: "MAX_HOSTS_REACHED" }, { status: 400 });
 
-  const { userId } = Schema.parse(await req.json());
+  // Malformed or invalid bodies are the client's fault — surface a 400
+  // instead of letting the ZodError bubble up as an opaque 500.
+  let userId: string;
+  try {
+    ({ userId } = Schema.parse(await req.json()));
+  } catch {
+    return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+  }
   if (userId === me.id)
     return NextResponse.json({ error: "Cannot invite yourself" }, { status: 400 });
 
