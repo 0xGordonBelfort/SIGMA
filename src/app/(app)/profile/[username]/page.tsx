@@ -59,14 +59,28 @@ export default async function ProfilePage({
     prisma.user.findUnique({
       where: { username },
       include: {
-        ownedStreams: { orderBy: { createdAt: "desc" }, take: 5 },
-        referrals: { include: { referred: true } },
+        // Relation counts only — the old `ownedStreams: { take: 5 }`
+        // include silently capped the Streams stat at 5.
+        _count: { select: { ownedStreams: true, referrals: true } },
       },
     }),
   ]);
   if (!user) notFound();
 
   const isOwner = me?.id === user.id;
+
+  // Promoted communities shown under the bio (x.com style). The real source —
+  // which token-gated communities a user features on their profile — needs the
+  // communities workstream wired server-side (Community model + a promoted-
+  // communities relation). Until then, seed a few under DEMO_MODE so the design
+  // is reviewable; production renders an empty section (owner sees "Add").
+  const promotedCommunities = DEMO_MODE
+    ? [
+        { mint: "So1aRideVault1111111111111111111111111111", name: "Solana Riders", imageUrl: null, ticker: "RIDE", memberCount: 12840 },
+        { mint: "SigmaDegen222222222222222222222222222222222", name: "Sigma Degens", imageUrl: null, ticker: "SIGMA", memberCount: 3120 },
+        { mint: "MatrixGreen3333333333333333333333333333333", name: "Matrix Green", imageUrl: null, ticker: "MATRX", memberCount: 874 },
+      ]
+    : [];
 
   // Build the tab-specific Prisma where clause. The "posts" tab pins the
   // author's pinned post to the top — fetched in the Promise.all below and
@@ -256,9 +270,12 @@ export default async function ProfilePage({
           bitcoinAddress: user.bitcoinAddress,
           ethereumAddress: user.ethereumAddress,
           dogecoinAddress: (user as any).dogecoinAddress ?? null,
+          // Sigma Wallet card — ProfileHeader always supported this prop
+          // but the page never passed it, so the card never rendered.
+          embeddedWalletAddress: user.embeddedWalletAddress ?? null,
           createdAt: user.createdAt.toISOString(),
-          referralCount: user.referrals.length,
-          streamCount: user.ownedStreams.length,
+          referralCount: user._count.referrals,
+          streamCount: user._count.ownedStreams,
           postCount,
           badges: ownerBadges,
           followersCount,
@@ -268,6 +285,7 @@ export default async function ProfilePage({
           mutualFollowers,
           mutualCount,
           points,
+          communities: promotedCommunities,
         }}
         isOwner={isOwner}
       />
