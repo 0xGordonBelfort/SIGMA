@@ -519,24 +519,36 @@ export function MaxAIModal({ open, onClose }: MaxAIModalProps) {
         }),
       });
       if (!res.ok) {
-        // Try to extract a friendly error message from the body —
-        // the API returns `{ error: string }` on 4xx/5xx. Fall
-        // back to a generic line in Max's voice if parsing fails.
-        let errorBody: string | null = null;
+        // Try to extract a friendly, human-readable line from the
+        // body — the API returns `{ error, message? }` on 4xx/5xx.
+        // Prefer the in-voice `message` (e.g. the 429 rate-limit
+        // response carries "Slow down — Max can't keep up…") and
+        // never surface the raw `error` CODE ("RATE_LIMITED") to
+        // the chat bubble. If the body has no `message` we fall
+        // back per-status: a friendly breather line for 429, a
+        // generic tripped-up line otherwise.
+        let humanMessage: string | null = null;
         try {
-          const j = (await res.json()) as { error?: string };
-          if (j?.error) errorBody = j.error;
+          const j = (await res.json()) as {
+            error?: string;
+            message?: string;
+          };
+          if (typeof j?.message === "string" && j.message.trim()) {
+            humanMessage = j.message;
+          }
         } catch {
-          /* swallow — handled below */
+          /* swallow — handled by the fallback below */
         }
+        const fallback =
+          res.status === 429
+            ? "I need a breather — try again in a moment."
+            : "Something tripped on my end. Give it another try in a sec.";
         setMessages((prev) => [
           ...prev,
           {
             id: `m-err-${Date.now()}`,
             role: "max",
-            body:
-              errorBody ??
-              "Something tripped on my end. Give it another try in a sec.",
+            body: humanMessage ?? fallback,
             ts: Date.now(),
           },
         ]);
