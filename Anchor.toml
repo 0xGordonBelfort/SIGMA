@@ -9,6 +9,11 @@ skip-lint = false
 
 [programs.localnet]
 prediction_escrow = "HFdqwhtv6f4wFqWVyjS6Vx933TCvz1y3MXCZPQrLeLq1"
+# Big Red V2 tests. The real `sigma_dex` is intentionally NOT listed here so it is
+# never deployed — the firing tests use the test-only duplicate `sigma_dex_testonly`,
+# which loads at the real DEX's address (reusing its keypair) and trusts the fork.
+sigma_launchpad_bigred = "61YCj5j4wqKVjCxDxtLoDBm6odBjLxawSe12N5iATUzW"
+sigma_dex_testonly = "yF5dQ4Jh6zYZJG7Nfi6tfQJ1ohvSAqMzG4nXqdfvLfb"
 
 [programs.devnet]
 prediction_escrow = "HFdqwhtv6f4wFqWVyjS6Vx933TCvz1y3MXCZPQrLeLq1"
@@ -21,7 +26,8 @@ cluster = "devnet"
 wallet = "~/.config/solana/id.json"
 
 [scripts]
-test = "yarn run ts-mocha -p ./tsconfig.json -t 1000000 tests/**/*.ts"
+# yarn isn't installed → use npx; dedicated CommonJS tsconfig (root is Next.js config).
+test = "npx ts-mocha -p ./tsconfig.test.json -t 1000000 tests/**/*.ts"
 
 # NOTE: the program id above is a PLACEHOLDER. Generate the real keypair with
 #   anchor keys sync   (after `anchor build` creates target/deploy/*.json)

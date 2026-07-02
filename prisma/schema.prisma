@@ -593,6 +593,11 @@ model Stream {
   // HLS playlist URL for a VIDEO stream's per-card preview, set by the LiveKit egress
   // webhook (/api/streams/hls-ready). Null until egress is configured (ops).
   hlsUrl                  String?
+  // A still video frame (JPEG in S3) used as the card/hero thumbnail for VIDEO
+  // streams instead of the uploaded backgroundUrl graphic. Generated from the
+  // recording by scripts/generate-thumbnails.ts (ffmpeg→S3). Null for AUDIO and
+  // until generated. AUDIO streams keep using backgroundUrl.
+  thumbnailUrl            String?
   // LiveKit egress id for the live HLS egress — set when egress starts on go-live,
   // cleared on stop/end. Lets the egress webhook correlate events back to this stream
   // and lets stop target the exact egress. @unique: one live egress per stream.
@@ -642,6 +647,13 @@ model Stream {
   // creator of the tagged token (isAgentCreator). Drives the launchpad Live
   // Spaces creator/community split alongside the derived creator-is-live check.
   spaceType StreamSpaceType @default(COMMUNITY)
+
+  // When true AND the stream surfaces a creator token, a /streams card/hero
+  // click opens the live room (LaunchDetailModal) in Trading View by default;
+  // otherwise it opens in Video (VIDEO streams) or Voice (AUDIO streams). Set
+  // from the "Show Trading View by default" toggle in the create form's Advanced
+  // Options (only offered when a token is tagged). No effect without a token.
+  showTradingViewDefault Boolean @default(false)
 
   // Synced layout state for late-joiner hydration. Holds the host's
   // current pinned-ticker bar, the actually-pinned subset, the

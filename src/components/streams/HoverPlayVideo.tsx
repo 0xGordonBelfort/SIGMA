@@ -40,8 +40,16 @@ export interface HoverPlayVideoHandle {
 
 export const HoverPlayVideo = forwardRef<
   HoverPlayVideoHandle,
-  { src: string; poster?: string | null }
->(function HoverPlayVideo({ src, poster }, handleRef) {
+  {
+    src: string;
+    poster?: string | null;
+    /** Show the muted/unmute toggle on hover. Off for surfaces that own the
+     *  bottom-right corner with another control (e.g. the replay card's Σ clip
+     *  button) — the preview just plays muted and the full audio lives behind the
+     *  card's click target. Default on (live cards / clips). */
+    showSoundToggle?: boolean;
+  }
+>(function HoverPlayVideo({ src, poster, showSoundToggle = true }, handleRef) {
   const ref = useRef<HTMLVideoElement>(null);
   const [muted, setMuted] = useState(true);
   // Tracks a lazily-attached hls.js instance for HLS sources (null otherwise).
@@ -133,14 +141,16 @@ export const HoverPlayVideo = forwardRef<
         aria-hidden
         className="absolute inset-0 h-full w-full object-cover"
       />
-      <button
-        type="button"
-        onClick={toggleSound}
-        aria-label={muted ? "Unmute preview" : "Mute preview"}
-        className="absolute bottom-2 right-2 z-30 grid h-8 w-8 place-items-center rounded-full bg-black/65 text-white opacity-0 ring-1 ring-white/15 backdrop-blur-md transition hover:bg-black/80 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white group-hover:opacity-100"
-      >
-        {muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
-      </button>
+      {showSoundToggle && (
+        <button
+          type="button"
+          onClick={toggleSound}
+          aria-label={muted ? "Unmute preview" : "Mute preview"}
+          className="absolute bottom-2 right-2 z-30 grid h-8 w-8 place-items-center rounded-full bg-black/65 text-white opacity-0 ring-1 ring-white/15 backdrop-blur-md transition hover:bg-black/80 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white group-hover:opacity-100"
+        >
+          {muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
+        </button>
+      )}
     </>
   );
 });

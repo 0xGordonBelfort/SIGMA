@@ -6,6 +6,7 @@ import { requireUser } from "@/lib/auth";
 import { fanoutGoLive } from "@/lib/notifications";
 import { onStreamLive } from "@/lib/max/bot-lifecycle";
 import { startStreamEgress, stopStreamEgress } from "@/lib/streams/egress";
+import { endOtherLiveStreamsForHost } from "@/lib/streams/endStream";
 
 export async function GET(
   _: Request,
@@ -184,6 +185,11 @@ export async function PATCH(
     if (!updated) {
       return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
     }
+    // Enforce one live space per account — supersede any other still-LIVE stream
+    // for this host (stale/ghost rows) so the /streams dedupe can't surface one
+    // with no hlsUrl instead of this space. Awaited (fast DB flip); the
+    // egress/bot teardown runs fire-and-forget inside.
+    await endOtherLiveStreamsForHost({ creatorId: user.id, exceptStreamId: id });
     // Auto-share to host's timeline at go-live. Idempotent: if a "share to
     // timeline" Post was already created at scheduling time we don't make a
     // second one. The scheduled card auto-rotates to the LIVE state since

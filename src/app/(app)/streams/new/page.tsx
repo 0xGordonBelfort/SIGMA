@@ -9,6 +9,7 @@ import {
   X,
   Radio,
   Disc,
+  CandlestickChart,
   Share2,
   Calendar,
   Lock,
@@ -116,6 +117,13 @@ export default function NewStreamPage() {
   // create POST body or the PUT /api/streams/{id}/copilot endpoint.
   const [coPilotEnabled, setCoPilotEnabled] = useState(false);
   const [coPilotContext, setCoPilotContext] = useState("");
+
+  // "Show Trading View by default" — only offered when a token is tagged. When
+  // on, a /streams card/hero click opens this room straight into Trading View
+  // (the live chart + swap + bonding curve); off → it opens as a normal
+  // video/audio content stream, so a token creator can run a podcast without
+  // forcing the trading UI on viewers.
+  const [showTradingViewDefault, setShowTradingViewDefault] = useState(false);
 
   // ── Live Space tagging (pre-fill from a token's Live Spaces "+") ──
   // When opened from the launchpad, the URL carries the token to tag +
@@ -350,6 +358,9 @@ export default function NewStreamPage() {
               spaceType,
               tagMint: taggedToken.mint,
               tagTicker: taggedToken.ticker,
+              // Only meaningful with a tagged token: open the room in Trading
+              // View by default vs as a normal video/audio content stream.
+              showTradingViewDefault,
             }
           : {}),
       }),
@@ -1044,6 +1055,33 @@ export default function NewStreamPage() {
                   </div>
                 </div>
               </label>
+
+              {/* ── Show Trading View by default ──────────────────
+                  Only meaningful when a token is tagged — a content
+                  stream has no chart/swap to trade. When on, a click
+                  on this room's card/hero opens straight into Trading
+                  View; off → it opens as a normal video/audio stream. */}
+              {taggedToken && (
+                <label className="flex items-center gap-3 px-3 py-2.5 rounded-xl border border-ink-600 hover:bg-ink-800/40 transition cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={showTradingViewDefault}
+                    onChange={(e) => setShowTradingViewDefault(e.target.checked)}
+                    className="h-4 w-4 accent-white"
+                  />
+                  <CandlestickChart size={14} className="text-green-300" />
+                  <div className="text-sm">
+                    <div className="text-white font-semibold">
+                      Show Trading View by default
+                    </div>
+                    <div className="text-xs text-ink-400">
+                      Opens this room straight into the live chart + swap for $
+                      {taggedToken.ticker}. Off → it opens as a normal video/audio
+                      stream.
+                    </div>
+                  </div>
+                </label>
+              )}
 
               {/* ── Co-Pilot (Max AI) ─────────────────────────────
                   Toggle + conditional context textarea. When the
