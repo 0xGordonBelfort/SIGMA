@@ -242,9 +242,10 @@ export function TradingViewCandles({
           ? "#68738D"
           : "rgba(255,255,255,0.55)",
         fontSize: 10,
-        // TODO(licensing): restore attribution before production — the
-        // Lightweight Charts license requires the visible logo.
-        attributionLogo: false,
+        // Licensing: the Lightweight Charts license requires the visible
+        // attribution logo — restored (was temporarily disabled during the
+        // design pass, along with CSS hide rules in globals.css, now removed).
+        attributionLogo: true,
       },
       grid: minimal
         ? {

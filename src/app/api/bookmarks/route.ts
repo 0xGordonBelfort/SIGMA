@@ -52,7 +52,14 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
-  const { postId } = BodySchema.parse(await req.json());
+  // Malformed or invalid bodies are the client's fault — surface a 400
+  // instead of letting the ZodError bubble up as an opaque 500.
+  let postId: string;
+  try {
+    ({ postId } = BodySchema.parse(await req.json()));
+  } catch {
+    return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+  }
   await prisma.bookmark.upsert({
     where: { userId_postId: { userId: user.id, postId } },
     update: {},
@@ -68,7 +75,14 @@ export async function DELETE(req: Request) {
   } catch {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
-  const { postId } = BodySchema.parse(await req.json());
+  // Malformed or invalid bodies are the client's fault — surface a 400
+  // instead of letting the ZodError bubble up as an opaque 500.
+  let postId: string;
+  try {
+    ({ postId } = BodySchema.parse(await req.json()));
+  } catch {
+    return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+  }
   await prisma.bookmark
     .delete({ where: { userId_postId: { userId: user.id, postId } } })
     .catch(() => {});

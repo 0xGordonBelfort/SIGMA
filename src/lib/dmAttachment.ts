@@ -20,8 +20,15 @@ export const PnlCardAttachmentSchema = z.object({
   name: z.string().min(1).max(60),
   username: z.string().min(1).max(60),
   avatarUrl: z.string().nullable().optional(),
-  /** Where the card links to when tapped. */
-  url: z.string().min(1).max(500),
+  /** Where the card links to when tapped. Hard-constrained to http(s) so a
+   *  crafted attachment can't smuggle a javascript:/data: URL into the card
+   *  bubble's <a href>. Rows stored before this tightening fail safeParse and
+   *  simply render without a card — the renderer double-checks too. */
+  url: z
+    .string()
+    .max(500)
+    .url()
+    .refine((u) => /^https?:\/\//i.test(u), "URL must be http(s)"),
 });
 
 // A discriminated union in spirit — only one attachment kind for now, but the

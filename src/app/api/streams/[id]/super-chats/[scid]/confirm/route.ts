@@ -30,7 +30,14 @@ export async function POST(
   }
 
   const { id: streamId, scid } = await params;
-  const { txHash } = ConfirmSchema.parse(await req.json());
+  // Malformed or invalid bodies are the client's fault — surface a 400
+  // instead of letting the ZodError bubble up as an opaque 500.
+  let txHash: string;
+  try {
+    ({ txHash } = ConfirmSchema.parse(await req.json()));
+  } catch {
+    return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+  }
 
   const sc = await prisma.superChat.findUnique({ where: { id: scid } });
   if (!sc || sc.streamId !== streamId) {

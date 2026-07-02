@@ -49,7 +49,14 @@ export async function POST(req: Request) {
     }
   }
 
-  const body = Schema.parse(await req.json());
+  // Malformed or invalid bodies are the client's fault — surface a 400
+  // instead of letting the ZodError bubble up as an opaque 500.
+  let body: z.infer<typeof Schema>;
+  try {
+    body = Schema.parse(await req.json());
+  } catch {
+    return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+  }
   const sub = await prisma.subscription.findUnique({
     where: { id: body.subscriptionId },
     include: { user: { select: { id: true } } },
