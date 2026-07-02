@@ -564,7 +564,10 @@ function PnlCardBubble({
   // non-clickable card instead of a live link (and never crash the thread).
   const safeUrl = /^https?:\/\//i.test(card.url) ? card.url : null;
   const frameClass = cn(
-    "group block w-[80%] max-w-[300px] overflow-hidden rounded-2xl border bg-ink-950 transition",
+    // Fixed comfortable width (not a % of the already-capped message wrapper —
+    // that double-constraint squeezed the card and clipped the headline
+    // figure); max-w-full lets it shrink to fit a very narrow column.
+    "group block w-[280px] max-w-full overflow-hidden rounded-2xl border bg-ink-950 transition",
     fromMe ? "rounded-br-sm" : "rounded-bl-sm",
     isLiq ? "border-sky-400/25" : "border-green-400/25",
     safeUrl && "hover:-translate-y-px",
