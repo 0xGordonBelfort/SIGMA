@@ -55,26 +55,13 @@ html, body {
 ::-webkit-scrollbar-thumb { background: #2F3336; border-radius: 3px; }
 ::-webkit-scrollbar-thumb:hover { background: #536471; }
 
-/* TradingView Lightweight Charts attribution logo — TEMPORARILY
-   hidden during the design pass. The primary hide is the
-   `attributionLogo: false` option passed to `createChart` in
-   TradeViewLayout.tsx, but the library has historically rendered
-   the badge under a few different selectors across versions
-   (`#tv-attr-logo`, `.tv-lightweight-charts__attribution-logo`,
-   anchors pointing back to tradingview.com). These rules catch
-   the rest so the badge stays gone on every chart instance —
-   right rail mini chart, detail modal, live spaces modals,
-   everything. RESTORE the attribution (remove these rules + the
-   option override) before going live — required by the
-   Lightweight Charts license. */
-#tv-attr-logo,
-.tv-lightweight-charts__attribution-logo,
-.tv-lightweight-charts a[href*="tradingview.com"] {
-  display: none !important;
-  visibility: hidden !important;
-  opacity: 0 !important;
-  pointer-events: none !important;
-}
+/* TradingView Lightweight Charts attribution logo — REQUIRED by the
+   Lightweight Charts license and RESTORED. This block previously
+   force-hid the badge (`#tv-attr-logo`, the versioned attribution
+   class, tradingview.com anchors) during the design pass; those
+   rules are gone and the `attributionLogo` option in
+   TradingViewCandles.tsx is back on, so the badge now renders on
+   every chart instance. Do NOT re-add hide rules for it here. */
 
 /* Floating emoji reaction animation — used on profile tiles in live spaces */
 @keyframes sigma-float-up {
