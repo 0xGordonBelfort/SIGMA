@@ -63,12 +63,22 @@ export default function ProfileLoading() {
           <div className="h-3.5 w-3/4 rounded-full bg-ink-800" />
         </div>
 
-        {/* Joined date + metric row (following / followers / posts). */}
+        {/* Joined date + meta row (website / wallet / PTS pill). */}
         <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2">
           <div className="h-3.5 w-28 rounded-full bg-ink-800" />
           <div className="h-3.5 w-20 rounded-full bg-ink-800" />
           <div className="h-3.5 w-20 rounded-full bg-ink-800" />
           <div className="h-3.5 w-16 rounded-full bg-ink-800" />
+        </div>
+
+        {/* Stats row — mirrors the five wallet-style stat tiles. */}
+        <div className="mt-4 grid grid-cols-5 gap-1.5 sm:gap-2">
+          {Array.from({ length: 5 }).map((_, i) => (
+            <div
+              key={i}
+              className="h-[54px] rounded-xl border border-ink-700/70 bg-ink-800 sm:h-[64px]"
+            />
+          ))}
         </div>
       </div>
 

@@ -28,6 +28,7 @@ import { formatSol } from "@/lib/diamonds/format";
 import { formatUsd, formatUsd2, formatPct, deltaColor } from "@/lib/portfolio/format";
 import type { PortfolioData } from "@/lib/portfolio/types";
 import { PortfolioTabs, type PortfolioTab } from "./PortfolioTabs";
+import { PortfolioShareMenu } from "./PortfolioShareMenu";
 import {
   OverviewPanel,
   TokensPanel,
@@ -45,7 +46,16 @@ const ALLOC_COLORS = {
   diamonds: "251,191,36",
 } as const;
 
-export function PortfolioView({ data }: { data: PortfolioData }) {
+export function PortfolioView({
+  data,
+  bannerUrl,
+}: {
+  data: PortfolioData;
+  /** The viewer's profile banner — painted behind the net-worth hero at
+   *  ~65% opacity so every Portfolio page feels personal to the account.
+   *  Null → the hero keeps its flat ink-800 surface. */
+  bannerUrl?: string | null;
+}) {
   const [tab, setTab] = useState<PortfolioTab>("overview");
   const [copied, setCopied] = useState(false);
   const wallet = useSigmaWallet();
@@ -97,6 +107,18 @@ export function PortfolioView({ data }: { data: PortfolioData }) {
 
   const up = data.change24hPct >= 0;
 
+  // Shareable snapshot for the hero ⋯ menu (Post / Quote / Send via DM).
+  const shareSummary = {
+    netWorthUsd: total,
+    change24hPct: data.change24hPct,
+    segments: segments.map((s) => ({
+      label: s.label,
+      pct: s.pct,
+      rgb: ALLOC_COLORS[s.key],
+    })),
+    isDemo: data.demo,
+  };
+
   return (
     <div className="mx-auto max-w-[1600px]">
       {/* ── Header row: wordmark + live wallet chip ── */}
@@ -133,9 +155,30 @@ export function PortfolioView({ data }: { data: PortfolioData }) {
         </div>
       </div>
 
-      {/* ── Net-worth hero ── */}
-      <div className="mb-3 rounded-2xl border border-white/[0.08] bg-ink-800 p-5">
-        <div className="flex flex-wrap items-start justify-between gap-6">
+      {/* ── Net-worth hero ── personalized: the viewer's profile banner
+          bleeds edge-to-edge behind the metrics + allocation bar at ~65%
+          opacity, under a diagonal ink scrim that keeps the numbers legible.
+          No banner → the flat ink-800 surface is unchanged. */}
+      <div className="relative mb-3 overflow-hidden rounded-2xl border border-white/[0.08] bg-ink-800">
+        {bannerUrl && (
+          <>
+            <div
+              aria-hidden
+              className="pointer-events-none absolute inset-0 bg-cover bg-center opacity-[0.55]"
+              style={{ backgroundImage: `url("${bannerUrl}")` }}
+            />
+            <div
+              aria-hidden
+              className="pointer-events-none absolute inset-0 bg-gradient-to-br from-ink-900/92 via-ink-900/70 to-ink-900/88"
+            />
+          </>
+        )}
+        {/* Share ⋯ — push these stats to the feed or a DM. Pinned to the
+            hero's top-right, above the banner scrim. */}
+        <div className="absolute right-3 top-3 z-10">
+          <PortfolioShareMenu summary={shareSummary} />
+        </div>
+        <div className="relative flex flex-wrap items-start justify-between gap-6 p-5">
           <div className="min-w-0">
             <div className="flex items-center gap-2.5">
               <span className="text-[11px] font-bold uppercase tracking-[0.18em] text-ink-500">

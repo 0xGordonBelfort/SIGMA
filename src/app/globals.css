@@ -871,11 +871,66 @@ html, body {
   to   { transform: scaleX(1); }
 }
 
+/* ── Vault scanner visual-polish pass ─────────────────────────────
+   Depth-grid drift, scanning radar sweep, win shockwave + light rays,
+   ambient motes, rail-tick flicker, and the loss power-down pulse.
+   Every one is guarded for reduced motion in the block below. */
+@keyframes sigma-vault-grid-drift {
+  from { transform: translateY(0); }
+  to   { transform: translateY(30px); }
+}
+.animate-vault-grid { animation: sigma-vault-grid-drift 6s linear infinite; }
+
+@keyframes sigma-vault-radar {
+  from { transform: rotate(0deg); }
+  to   { transform: rotate(360deg); }
+}
+.animate-vault-radar { animation: sigma-vault-radar 3.6s linear infinite; }
+
+@keyframes sigma-vault-shockwave {
+  0%   { transform: scale(0.25); opacity: 0.7; }
+  100% { transform: scale(1.7); opacity: 0; }
+}
+.animate-vault-shockwave { animation: sigma-vault-shockwave 0.85s cubic-bezier(0.2, 0.7, 0.3, 1) forwards; }
+
+@keyframes sigma-vault-rays {
+  0%   { transform: scale(0.6) rotate(0deg); opacity: 0; }
+  30%  { opacity: 0.85; }
+  100% { transform: scale(1) rotate(24deg); opacity: 0.5; }
+}
+.animate-vault-rays { animation: sigma-vault-rays 1.1s ease-out both; }
+
+@keyframes sigma-vault-mote {
+  0%   { transform: translateY(8px); opacity: 0; }
+  30%  { opacity: 0.65; }
+  70%  { opacity: 0.65; }
+  100% { transform: translateY(-16px); opacity: 0; }
+}
+.animate-vault-mote { animation: sigma-vault-mote linear infinite; }
+
+@keyframes sigma-vault-tick {
+  0%, 100% { opacity: 0.22; }
+  50%      { opacity: 0.9; }
+}
+.animate-vault-tick { animation: sigma-vault-tick 1.5s ease-in-out infinite; }
+
+@keyframes sigma-vault-deenergize {
+  0%   { transform: scale(1); opacity: 0.55; }
+  100% { transform: scale(1.5); opacity: 0; }
+}
+.animate-vault-deenergize { animation: sigma-vault-deenergize 0.7s ease-out forwards; }
+
 @media (prefers-reduced-motion: reduce) {
   .animate-vault-beam, .animate-vault-reveal { animation: none; }
   /* the flash's resting state is invisible — keep it that way (animation:none
      alone would revert it to opacity 1, leaving a permanent tint). */
   .animate-vault-flash { animation: none; opacity: 0; }
+  /* Polish-pass motion: looping ambience simply stops; one-shot bursts (which
+     rest at opacity 0) are held invisible so they don't flash a static frame. */
+  .animate-vault-grid, .animate-vault-radar, .animate-vault-mote,
+  .animate-vault-tick { animation: none; }
+  .animate-vault-shockwave, .animate-vault-rays,
+  .animate-vault-deenergize { animation: none; opacity: 0; }
 }
 
 /* Vault scan terminal: typewriter caret blink, verdict fade-up, and the footer's

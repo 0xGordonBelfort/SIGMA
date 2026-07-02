@@ -502,21 +502,36 @@ export function DiamondVault({
         className={`relative flex flex-1 flex-col overflow-hidden rounded-2xl border border-green-400/30 bg-ink-950 ${CARD_HOVER}`}
         style={{ boxShadow: "0 0 0 1px rgba(74,222,128,0.06), inset 0 0 120px rgba(0,0,0,0.5)" }}
       >
-        {/* grid + radial glow */}
+        {/* depth grid — radially masked so it fades toward the edges (reads as a
+            3D chamber volume, not a flat panel) with a slow downward drift. The
+            drift element is oversized (-inset-10) so its translate never bares an
+            edge; the 30px grid × 30px drift loops seamlessly. */}
+        <div aria-hidden className="absolute inset-0 overflow-hidden opacity-60">
+          <div
+            className={reducedMotion ? "absolute -inset-10" : "absolute -inset-10 animate-vault-grid"}
+            style={{
+              backgroundImage:
+                "linear-gradient(rgba(74,222,128,0.07) 1px, transparent 1px), linear-gradient(90deg, rgba(74,222,128,0.06) 1px, transparent 1px)",
+              backgroundSize: "30px 30px",
+              maskImage: "radial-gradient(72% 66% at 50% 45%, #000 38%, transparent 100%)",
+              WebkitMaskImage: "radial-gradient(72% 66% at 50% 45%, #000 38%, transparent 100%)",
+            }}
+          />
+        </div>
+        {/* top-down chamber light — a soft key light from above for volume. */}
         <div
           aria-hidden
-          className="absolute inset-0 opacity-50"
-          style={{
-            backgroundImage:
-              "linear-gradient(rgba(74,222,128,0.06) 1px, transparent 1px), linear-gradient(90deg, rgba(74,222,128,0.06) 1px, transparent 1px)",
-            backgroundSize: "30px 30px",
-          }}
+          className="absolute inset-0"
+          style={{ background: "linear-gradient(180deg, rgba(74,222,128,0.055), transparent 32%)" }}
         />
+        {/* tier radial glow (idle green → tier colour on win → muted on loss) */}
         <div
           aria-hidden
           className="absolute inset-0"
           style={{ background: `radial-gradient(48% 44% at 50% 42%, rgba(${activeRgb},0.13), transparent 70%)` }}
         />
+        {/* ambient motes drifting in the chamber (idle + scanning) */}
+        {(phase === "idle" || scanning) && <VaultMotes reduced={reducedMotion} />}
 
         {/* corner brackets */}
         <span aria-hidden className="absolute left-2.5 top-2.5 h-4 w-4 border-l-2 border-t-2 border-green-400/60" />
@@ -525,36 +540,93 @@ export function DiamondVault({
         <span aria-hidden className="absolute bottom-2.5 right-2.5 h-4 w-4 border-b-2 border-r-2 border-green-400/60" />
 
         {/* HUD top bar */}
-        <div className="relative flex items-center justify-between border-b border-green-400/15 px-[26px] pb-2.5 pt-[28px] font-mono text-[10px] uppercase tracking-[0.2em] text-green-300/80">
+        <div className="relative flex items-center justify-between border-b border-green-400/15 px-[26px] py-3.5 font-mono text-[10px] uppercase tracking-[0.2em] text-green-300/80">
           <span className="inline-flex items-center gap-1.5">
-            <ScanLine size={12} />
+            <ScanLine size={12} className={scanning ? "animate-pulse" : ""} />
             Scan Chamber
           </span>
-          <span>
+          <span className="inline-flex items-center gap-1.5">
+            {scanning && (
+              <span
+                aria-hidden
+                className="inline-block h-1.5 w-1.5 rounded-full bg-green-400 animate-pulse"
+                style={{ boxShadow: "0 0 8px 1px rgba(74,222,128,0.9)" }}
+              />
+            )}
             {phase === "idle" ? "STATUS: READY" : scanning ? "STATUS: SCANNING" : "STATUS: COMPLETE"}
           </span>
         </div>
 
         {/* scan stage (large + dominant) */}
-        <div className="relative h-[340px] overflow-hidden lg:h-auto lg:flex-1 [--vault-beam-travel:330px] lg:[--vault-beam-travel:560px]">
-          {/* measurement rails (desktop) */}
+        <div className="relative min-h-[380px] overflow-hidden lg:h-auto lg:min-h-0 lg:flex-1 [--vault-beam-travel:370px] lg:[--vault-beam-travel:560px]">
+          {/* measurement rails (desktop) — ticks flicker in sequence while scanning,
+              as if reading live values off the specimen. */}
           <div aria-hidden className="absolute inset-y-12 left-5 hidden flex-col justify-between lg:flex">
             {RAIL_TICKS.map((i) => (
-              <span key={i} className="bg-green-400/25" style={{ height: 1, width: i % 5 === 0 ? 16 : 8 }} />
+              <span
+                key={i}
+                className={scanning && !reducedMotion ? "bg-green-400/25 animate-vault-tick" : "bg-green-400/25"}
+                style={{ height: 1, width: i % 5 === 0 ? 16 : 8, animationDelay: `${i * 0.12}s` }}
+              />
             ))}
           </div>
           <div aria-hidden className="absolute inset-y-12 right-5 hidden flex-col items-end justify-between lg:flex">
             {RAIL_TICKS.map((i) => (
-              <span key={i} className="bg-green-400/25" style={{ height: 1, width: i % 5 === 0 ? 16 : 8 }} />
+              <span
+                key={i}
+                className={scanning && !reducedMotion ? "bg-green-400/25 animate-vault-tick" : "bg-green-400/25"}
+                style={{ height: 1, width: i % 5 === 0 ? 16 : 8, animationDelay: `${(RAIL_TICKS.length - i) * 0.12}s` }}
+              />
             ))}
           </div>
 
+          {/* win-only: tier-coloured light rays radiating from BEHIND the specimen
+              (drawn before the diamond so it sits behind the reveal video). The
+              masked centre hole keeps the diamond itself clean. */}
+          {phase === "result" && result && result !== "nothing" && !reducedMotion && (
+            <div aria-hidden className="pointer-events-none absolute inset-0 grid place-items-center">
+              <div
+                key={`rays-${result}`}
+                className="animate-vault-rays h-[440px] w-[440px]"
+                style={{
+                  background: `repeating-conic-gradient(from 0deg at 50% 50%, rgba(${activeRgb},0.5) 0deg, rgba(${activeRgb},0) 7deg 20deg)`,
+                  maskImage: "radial-gradient(circle, transparent 16%, #000 30%, transparent 70%)",
+                  WebkitMaskImage: "radial-gradient(circle, transparent 16%, #000 30%, transparent 70%)",
+                }}
+              />
+            </div>
+          )}
+
           {/* the diamond + targeting reticle */}
           <div className="absolute inset-0 flex items-center justify-center">
-            <div aria-hidden className="absolute left-1/2 top-1/2 hidden h-56 w-56 -translate-x-1/2 -translate-y-1/2 lg:block xl:h-72 xl:w-72">
+            {/* targeting reticle — tightens (scales in) and brightens as the scan
+                locks onto the specimen, releasing at reveal. */}
+            <div
+              aria-hidden
+              className="absolute left-1/2 top-1/2 hidden h-56 w-56 lg:block xl:h-72 xl:w-72"
+              style={{
+                transform: `translate(-50%,-50%) scale(${scanning ? 0.9 : 1})`,
+                transition: "transform 600ms cubic-bezier(0.2,0.8,0.2,1)",
+              }}
+            >
               {["left-0 top-0 border-l-2 border-t-2", "right-0 top-0 border-r-2 border-t-2", "bottom-0 left-0 border-b-2 border-l-2", "bottom-0 right-0 border-b-2 border-r-2"].map((c) => (
-                <span key={c} className={`absolute ${c} h-7 w-7`} style={{ borderColor: `rgba(${activeRgb},0.45)` }} />
+                <span
+                  key={c}
+                  className={`absolute ${c} h-7 w-7`}
+                  style={{ borderColor: `rgba(${activeRgb},${scanning ? 0.8 : 0.45})`, transition: "border-color 400ms ease-out" }}
+                />
               ))}
+              {/* rotating radar sweep inside the reticle during the scan */}
+              {scanning && !reducedMotion && (
+                <div
+                  className="animate-vault-radar absolute inset-0 rounded-full"
+                  style={{
+                    background: `conic-gradient(from 0deg, transparent 0deg, rgba(${activeRgb},0.16) 40deg, transparent 80deg)`,
+                    maskImage: "radial-gradient(circle, #000 62%, transparent 63%)",
+                    WebkitMaskImage: "radial-gradient(circle, #000 62%, transparent 63%)",
+                  }}
+                />
+              )}
             </div>
 
             <div
@@ -620,6 +692,27 @@ export function DiamondVault({
               className="animate-vault-flash pointer-events-none absolute inset-0"
               style={{ background: `radial-gradient(circle at 50% 45%, rgba(${activeRgb},0.6), transparent 60%)` }}
             />
+          )}
+
+          {/* reveal impact — a WIN fires a tier-coloured shockwave ring expanding
+              from the specimen; a LOSS releases a single muted de-energising pulse
+              so it still reads as a finished, deliberate beat (not a dead stop). */}
+          {phase === "result" && result && !reducedMotion && (
+            <div aria-hidden className="pointer-events-none absolute inset-0 grid place-items-center">
+              {result !== "nothing" ? (
+                <div
+                  key={`shock-${result}`}
+                  className="animate-vault-shockwave h-44 w-44 rounded-full"
+                  style={{ border: `2px solid rgba(${activeRgb},0.85)`, boxShadow: `0 0 26px 5px rgba(${activeRgb},0.45)` }}
+                />
+              ) : (
+                <div
+                  key="deenergize"
+                  className="animate-vault-deenergize h-40 w-40 rounded-full"
+                  style={{ border: `2px solid rgba(${activeRgb},0.6)` }}
+                />
+              )}
+            </div>
           )}
 
           {/* result reveal — split headline up in the open space above the reticle:
@@ -1201,7 +1294,58 @@ function HoldPotentialMeter({ phase, pct, rgb }: { phase: Phase; pct: number; rg
             style={{ left: `calc(${current}% - 2px)`, boxShadow: "0 0 10px 1px rgba(255,255,255,0.9)" }}
           />
         )}
+        {/* segment dividers — reads as a measured instrument, not a plain fill */}
+        <div aria-hidden className="pointer-events-none absolute inset-0">
+          {Array.from({ length: 9 }, (_, i) => (
+            <span
+              key={i}
+              className="absolute inset-y-0 w-px"
+              style={{ left: `${(i + 1) * 10}%`, background: "rgba(8,18,12,0.5)" }}
+            />
+          ))}
+        </div>
       </div>
+    </div>
+  );
+}
+
+/* ─── Vault ambient motes ───────────────────────────────────────
+ * A few slow-drifting green particles inside the chamber — subtle life
+ * during idle + scanning. Reduced-motion renders them static + faint. */
+function VaultMotes({ reduced }: { reduced: boolean }) {
+  // Deterministic positions so they don't reshuffle each render.
+  const motes = Array.from({ length: 9 }, (_, i) => {
+    const s1 = Math.abs((Math.sin(i * 12.9898) * 43758.5453) % 1);
+    const s2 = Math.abs((Math.sin(i * 78.233) * 12543.21) % 1);
+    const s3 = Math.abs((Math.sin(i * 39.425) * 26251.4) % 1);
+    // Rounded so the SSR + client strings are byte-identical (no hydration diff).
+    return {
+      left: Number((12 + s1 * 76).toFixed(2)),
+      top: Number((18 + s2 * 64).toFixed(2)),
+      size: Number((2 + s3 * 2.5).toFixed(2)),
+      dur: Number((5 + s2 * 5).toFixed(2)),
+      delay: Number((s1 * 5).toFixed(2)),
+    };
+  });
+  return (
+    <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden">
+      {motes.map((m, i) => (
+        <span
+          key={i}
+          className={reduced ? "absolute rounded-full" : "animate-vault-mote absolute rounded-full"}
+          style={{
+            left: `${m.left}%`,
+            top: `${m.top}%`,
+            width: m.size,
+            height: m.size,
+            background: "rgba(134,239,172,0.8)",
+            boxShadow: "0 0 6px 1px rgba(74,222,128,0.7)",
+            opacity: reduced ? 0.3 : undefined,
+            animationDuration: `${m.dur}s`,
+            animationDelay: `${m.delay}s`,
+          }}
+        />
+      ))}
     </div>
   );
 }
