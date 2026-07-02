@@ -31,7 +31,7 @@ import { requireUser } from "@/lib/auth";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { Avatar } from "@/components/ui/Avatar";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
-import { formatRelative } from "@/lib/utils";
+import { cn, formatRelative } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
 
@@ -95,25 +95,95 @@ export default async function NotificationsPage() {
       new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
   );
 
+  const unreadCount = withMocks.filter((n) => !n.read).length;
+  const groups = groupByTime(withMocks);
+
   return (
-    <div className="space-y-1">
-      <h1 className="text-3xl font-extrabold tracking-tight flex items-center gap-2 mb-6">
-        <Bell size={26} /> Notifications
-      </h1>
+    <div className="mx-auto max-w-[680px]">
+      {/* Header — same grammar as the Portfolio / Communities pages: a green
+          rounded glyph tile + black wordmark, with a live unread pill. */}
+      <div className="mb-6 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <span className="grid h-9 w-9 place-items-center rounded-2xl bg-green-400/15 text-green-300">
+            <Bell size={19} />
+          </span>
+          <h1 className="text-[22px] font-black tracking-[0.04em] text-white">
+            Notifications
+          </h1>
+        </div>
+        {unreadCount > 0 ? (
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-green-400/12 px-3 py-1 text-[12px] font-bold text-green-300 ring-1 ring-inset ring-green-400/25">
+            <span
+              className="h-1.5 w-1.5 rounded-full bg-green-400"
+              style={{ boxShadow: "0 0 6px rgba(74,222,128,0.9)" }}
+            />
+            {unreadCount} new
+          </span>
+        ) : (
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-ink-800 px-3 py-1 text-[12px] font-semibold text-ink-400 ring-1 ring-inset ring-white/5">
+            <CheckCircle2 size={13} /> All caught up
+          </span>
+        )}
+      </div>
 
       {withMocks.length === 0 ? (
-        <div className="rounded-2xl border border-ink-600 px-6 py-16 text-center text-ink-400 text-sm">
-          You're all caught up — no notifications yet.
+        <div className="rounded-2xl border border-ink-700 bg-ink-900/40 px-6 py-20 text-center">
+          <span className="mx-auto mb-3 grid h-12 w-12 place-items-center rounded-2xl bg-ink-800 text-ink-500">
+            <Bell size={22} />
+          </span>
+          <p className="text-sm font-semibold text-white">You&rsquo;re all caught up</p>
+          <p className="mt-1 text-[13px] text-ink-500">
+            New likes, replies, super chats and rewards will show up here.
+          </p>
         </div>
       ) : (
-        <div className="rounded-2xl border border-ink-600 divide-y divide-ink-700 overflow-hidden">
-          {withMocks.map((n) => (
-            <NotificationRow key={n.id} n={n} />
-          ))}
+        <div className="space-y-6">
+          {GROUP_ORDER.map((g) =>
+            groups[g].length ? (
+              <section key={g}>
+                <h2 className="mb-2 px-1 text-[11px] font-bold uppercase tracking-[0.18em] text-ink-500">
+                  {GROUP_LABEL[g]}
+                </h2>
+                <div className="overflow-hidden rounded-2xl border border-ink-700/70 bg-ink-800">
+                  <div className="divide-y divide-ink-700/60">
+                    {groups[g].map((n) => (
+                      <NotificationRow key={n.id} n={n} />
+                    ))}
+                  </div>
+                </div>
+              </section>
+            ) : null
+          )}
         </div>
       )}
     </div>
   );
+}
+
+type TimeGroup = "today" | "week" | "earlier";
+const GROUP_ORDER: TimeGroup[] = ["today", "week", "earlier"];
+const GROUP_LABEL: Record<TimeGroup, string> = {
+  today: "Today",
+  week: "This week",
+  earlier: "Earlier",
+};
+function groupByTime(
+  rows: NotificationRowData[]
+): Record<TimeGroup, NotificationRowData[]> {
+  const now = Date.now();
+  const dayMs = 86_400_000;
+  const out: Record<TimeGroup, NotificationRowData[]> = {
+    today: [],
+    week: [],
+    earlier: [],
+  };
+  for (const n of rows) {
+    const age = now - new Date(n.createdAt).getTime();
+    if (age < dayMs) out.today.push(n);
+    else if (age < 7 * dayMs) out.week.push(n);
+    else out.earlier.push(n);
+  }
+  return out;
 }
 
 interface NotificationRowData {
@@ -161,133 +231,180 @@ interface NotificationRowProps {
 }
 
 function NotificationRow({ n }: NotificationRowProps) {
-  const { Icon, color, summary, href } = decorate(n);
+  const { Icon, rgb, summary, href, chip } = decorate(n);
   const ago = formatRelative(new Date(n.createdAt));
+  const preview =
+    n.post?.body ?? n.stream?.title ?? n.callout?.subjectName ?? null;
 
   return (
     <Link
       href={href}
-      className={
-        "flex items-start gap-3 px-4 py-3 hover:bg-ink-800/50 transition " +
-        (n.read ? "" : "bg-ink-900/40")
-      }
+      className={cn(
+        "group relative flex items-start gap-3 px-4 py-3.5 transition-colors hover:bg-ink-700/40",
+        !n.read && "bg-ink-900/45"
+      )}
     >
-      <div className={"mt-0.5 " + color}>
-        <Icon size={20} />
-      </div>
+      {/* Unread accent rail — tinted to the notification's own color. */}
+      {!n.read && (
+        <span
+          aria-hidden
+          className="absolute inset-y-1.5 left-0 w-[3px] rounded-full"
+          style={{ background: `rgb(${rgb})`, boxShadow: `0 0 8px rgba(${rgb},0.6)` }}
+        />
+      )}
+
+      {/* Type glyph in a tinted rounded tile (KPI-tile grammar). */}
+      <span
+        className="mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-2xl"
+        style={{ background: `rgba(${rgb},0.14)`, color: `rgb(${rgb})` }}
+      >
+        <Icon size={17} />
+      </span>
+
       <Avatar
         src={n.actor.avatarUrl}
         alt={n.actor.username}
-        size={36}
+        size={38}
         className="!rounded-xl shrink-0"
       />
-      <div className="flex-1 min-w-0">
-        <div className="text-sm">
-          <span className="font-bold">
+
+      <div className="min-w-0 flex-1">
+        <div className="text-[13.5px] leading-snug">
+          <span className="font-bold text-white">
             {n.actor.displayName ?? n.actor.username}
           </span>{" "}
           <span className="text-ink-300">{summary}</span>
         </div>
-        {n.post?.body && (
-          <div className="text-xs text-ink-400 truncate mt-0.5">
-            &ldquo;{n.post.body.slice(0, 120)}
-            {n.post.body.length > 120 ? "…" : ""}&rdquo;
+        {preview && (
+          <div className="mt-0.5 truncate text-[12px] text-ink-500">
+            {n.post?.body ? `“${preview.slice(0, 120)}${preview.length > 120 ? "…" : ""}”` : preview}
           </div>
         )}
-        {n.stream && (
-          <div className="text-xs text-ink-400 truncate mt-0.5">
-            {n.stream.title}
-          </div>
-        )}
-        {n.callout?.subjectName && (
-          <div className="text-xs text-ink-400 truncate mt-0.5">
-            {n.callout.subjectName}
-          </div>
-        )}
-        <div className="text-[11px] text-ink-500 mt-0.5">{ago}</div>
+        <div className="mt-1 text-[11px] font-medium text-ink-500">{ago}</div>
       </div>
-      {!n.read && (
-        <span
-          className="mt-2 h-2 w-2 rounded-full bg-green-400 shrink-0"
-          style={{
-            boxShadow:
-              "0 0 6px rgba(74, 222, 128, 0.85), 0 0 12px rgba(74, 222, 128, 0.5)",
-          }}
-        />
+
+      {/* Dopamine value chip (super chat / token buy / points / resolution). */}
+      {chip ? (
+        <div className="mt-0.5 shrink-0">{chip}</div>
+      ) : (
+        !n.read && (
+          <span
+            className="mt-2 h-2 w-2 shrink-0 rounded-full bg-green-400"
+            style={{
+              boxShadow:
+                "0 0 6px rgba(74, 222, 128, 0.85), 0 0 12px rgba(74, 222, 128, 0.5)",
+            }}
+          />
+        )
       )}
     </Link>
   );
 }
 
-function decorate(n: NotificationRowData) {
+/** Celebratory value pill for the high-dopamine events. */
+function ValueChip({
+  rgb,
+  children,
+  glyph,
+}: {
+  rgb: string;
+  children: React.ReactNode;
+  glyph?: React.ReactNode;
+}) {
+  return (
+    <span
+      className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-extrabold tabular-nums"
+      style={{
+        background: `rgba(${rgb},0.15)`,
+        color: `rgb(${rgb})`,
+        boxShadow: `0 0 10px rgba(${rgb},0.28)`,
+      }}
+    >
+      {glyph}
+      {children}
+    </span>
+  );
+}
+
+interface Decorated {
+  Icon: (props: { size?: number }) => React.ReactNode;
+  /** Accent colour "r,g,b" — tints the glyph tile, unread rail + chips. */
+  rgb: string;
+  summary: string;
+  href: string;
+  /** Celebratory value pill for high-dopamine events. */
+  chip?: React.ReactNode;
+}
+
+function decorate(n: NotificationRowData): Decorated {
   switch (n.type) {
     case "LIKE":
       return {
         Icon: Heart,
-        color: "text-pink-400",
+        rgb: "244,114,182",
         summary: "liked your post.",
         href: n.post ? `/posts/${n.post.id}` : "/feed",
       };
     case "REPLY":
       return {
         Icon: MessageCircle,
-        color: "text-blue-400",
+        rgb: "96,165,250",
         summary: "replied to your post.",
         href: n.post ? `/posts/${n.post.id}` : "/feed",
       };
     case "REPOST":
       return {
         Icon: Repeat2,
-        color: "text-green-400",
+        rgb: "74,222,128",
         summary: "reposted your post.",
         href: n.post ? `/posts/${n.post.id}` : "/feed",
       };
     case "QUOTE":
       return {
         Icon: Quote,
-        color: "text-violet-400",
+        rgb: "167,139,250",
         summary: "quoted your post.",
         href: n.post ? `/posts/${n.post.id}` : "/feed",
       };
     case "SHARE":
       return {
         Icon: Share2,
-        color: "text-cyan-400",
+        rgb: "34,211,238",
         summary: "shared your post.",
         href: n.post ? `/posts/${n.post.id}` : "/feed",
       };
     case "MENTION":
       return {
         Icon: AtSign,
-        color: "text-amber-400",
+        rgb: "251,191,36",
         summary: "mentioned you.",
         href: n.post ? `/posts/${n.post.id}` : "/feed",
       };
     case "FOLLOW_LIVE":
       return {
         Icon: Radio,
-        color: "text-red-400",
+        rgb: "248,113,113",
         summary: "started a live space.",
         href: n.stream ? `/streams/${n.stream.id}` : "/feed",
       };
     case "REMINDER_POST":
       return {
         Icon: Bell,
-        color: "text-white",
+        rgb: "148,163,184",
         summary: "just posted — you have reminders on.",
         href: n.post ? `/posts/${n.post.id}` : `/profile/${n.actor.username}`,
       };
     case "NEW_FOLLOWER":
       return {
         Icon: UserPlus,
-        color: "text-white",
+        rgb: "125,211,252",
         summary: "started following you.",
         href: `/profile/${n.actor.username}`,
       };
     case "CALLOUT":
       return {
         Icon: Megaphone,
-        color: "text-green-400",
+        rgb: "74,222,128",
         summary: n.callout?.subjectName
           ? `just called ${n.callout.subjectName}.`
           : "just made a call.",
@@ -299,46 +416,63 @@ function decorate(n: NotificationRowData) {
     case "SUPER_CHAT":
       return {
         Icon: Award,
-        color: "text-green-400",
-        summary: n.meta?.amountUsd
-          ? `sent a $${n.meta.amountUsd} super chat.`
-          : "sent a super chat.",
+        rgb: "74,222,128",
+        summary: "sent you a super chat.",
         href: n.stream ? `/streams/${n.stream.id}` : "/feed",
+        chip: n.meta?.amountUsd ? (
+          <ValueChip rgb="74,222,128">${n.meta.amountUsd}</ValueChip>
+        ) : undefined,
       };
     case "TOKEN_BUY":
       return {
         Icon: Coins,
-        color: "text-green-300",
-        summary:
-          n.meta?.tokenAmount && n.meta?.tokenTicker
-            ? `bought ${n.meta.tokenAmount} $${n.meta.tokenTicker}.`
-            : "bought your token.",
+        rgb: "134,239,172",
+        summary: n.meta?.tokenTicker
+          ? `aped your $${n.meta.tokenTicker}.`
+          : "bought your token.",
         href: "/launchpad",
+        chip: n.meta?.tokenAmount ? (
+          <ValueChip rgb="134,239,172">+{n.meta.tokenAmount}</ValueChip>
+        ) : undefined,
       };
-    case "MARKET_RESOLVED":
+    case "MARKET_RESOLVED": {
+      const win = n.meta?.outcome?.toUpperCase() === "YES";
       return {
         Icon: CheckCircle2,
-        color: "text-blue-300",
-        summary: n.meta?.outcome
-          ? `your market resolved ${n.meta.outcome}.`
-          : "your market resolved.",
+        rgb: win ? "74,222,128" : "96,165,250",
+        summary: "your market resolved.",
         href: "/prediction-markets",
+        chip: n.meta?.outcome ? (
+          <ValueChip
+            rgb={win ? "74,222,128" : "248,113,113"}
+            glyph={<CheckCircle2 size={12} />}
+          >
+            {n.meta.outcome}
+          </ValueChip>
+        ) : undefined,
       };
+    }
     case "POINTS_EARNED":
       return {
         Icon: ({ size }: { size?: number }) => (
-          <DiamondGlyph size={size ?? 18} className="text-green-300" />
+          <DiamondGlyph size={size ?? 18} />
         ),
-        color: "text-green-300",
-        summary: n.meta?.pointsAmount
-          ? `you earned ${n.meta.pointsAmount.toLocaleString()} diamonds.`
-          : "you earned diamonds.",
+        rgb: "74,222,128",
+        summary: "you earned diamonds.",
         href: "/parlor",
+        chip: n.meta?.pointsAmount ? (
+          <ValueChip
+            rgb="74,222,128"
+            glyph={<DiamondGlyph size={12} />}
+          >
+            +{n.meta.pointsAmount.toLocaleString()}
+          </ValueChip>
+        ) : undefined,
       };
     case "SUBSCRIPTION_RENEWAL_DUE":
       return {
         Icon: Bell,
-        color: "text-amber-300",
+        rgb: "251,191,36",
         summary:
           "your Sigma membership renews in 24h — confirm payment to keep access.",
         href: "/settings",
@@ -346,7 +480,7 @@ function decorate(n: NotificationRowData) {
     case "SUBSCRIPTION_PAYMENT_FAILED":
       return {
         Icon: Bell,
-        color: "text-red-400",
+        rgb: "248,113,113",
         summary:
           "subscription payment failed — pay within 24h to avoid a freeze.",
         href: "/settings",
@@ -354,7 +488,7 @@ function decorate(n: NotificationRowData) {
     default:
       return {
         Icon: Bell,
-        color: "text-ink-300",
+        rgb: "148,163,184",
         summary: "did something.",
         href: "/feed",
       };
