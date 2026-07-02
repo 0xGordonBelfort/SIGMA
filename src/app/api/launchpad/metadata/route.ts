@@ -308,6 +308,11 @@ export async function POST(req: Request) {
         goldenHour: !!body.goldenHour,
         whitelistBondingCurve: whitelistOn,
         customGraduationAt: whitelistOn ? customGraduationAt : null,
+        // Auto-create the launch's token-gated community (1:1) so every new
+        // coin has a home at /c/[mint] from creation. Nested create fires
+        // only on INSERT (not the PENDING-retry update branch below), so we
+        // never double-create; the gate defaults to holding the coin itself.
+        community: { create: { gateMint: body.mint } },
       },
       update: {
         kind: body.kind as TokenLaunchKind,
