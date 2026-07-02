@@ -40,7 +40,9 @@ export default async function StreamsPage() {
       items: tokenLives,
     });
   // Top Content Creators — live content (non-token) creators ranked by follower
-  // count; shown in full so it appears even with a single creator.
+  // count. NOTE: StreamsView de-dups across shelves (first shelf wins), so this
+  // row only surfaces streams that didn't already display in Most Viewed — with
+  // a single sparse creator it can legitimately de-dup to empty and be omitted.
   const following = data.following;
   if (following.length)
     rows.push({ key: "following", title: "Top Content Creators", items: following });

@@ -151,7 +151,8 @@ export interface ClipCardVM {
 
 /** A horizontal carousel: a titled, ordered list of live cards. */
 export interface LiveSection {
-  /** Stable key for React + "Show all" routing. */
+  /** Stable key for React; will also key the future full-category routes
+   *  (the "Show all" affordance was removed until those pages exist). */
   key: string;
   title: string;
   items: LiveStreamCardVM[];
