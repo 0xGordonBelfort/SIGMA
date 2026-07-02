@@ -1,0 +1,104 @@
+// Instant fallback for /portfolio (the wallet command centre). Next.js
+// renders this synchronously as the Suspense fallback while the server
+// shell (page.tsx → getCurrentUser + view-model assembly) resolves —
+// force-dynamic, so a sidebar click otherwise freezes the previous screen.
+//
+// Mirrors PortfolioView's silhouette top-to-bottom: header row (icon disc
+// + title copied 1:1, wallet-chip + refresh ghosts), the net-worth hero
+// (big value + allocation bar + quick actions), the 5-tile KPI grid, the
+// section-tab pill strip, then a panel placeholder — all in the page's
+// real max-w-[1600px] column so nothing shifts on swap.
+//
+// Pure presentational JSX, no client JS — ships in the initial chunk.
+import { Wallet } from "lucide-react";
+
+/** One KPI-tile placeholder — same shell as PortfolioView's KpiTile
+ *  (rounded-2xl bg-ink-900/60 p-3.5, label / value / sub stack). */
+function KpiTileSkeleton() {
+  return (
+    <div className="rounded-2xl bg-ink-900/60 p-3.5">
+      <div className="h-2.5 w-20 rounded-full bg-ink-800" />
+      <div className="mt-2 h-5 w-24 rounded-lg bg-ink-800" />
+      <div className="mt-1.5 h-2.5 w-14 rounded-full bg-ink-800" />
+    </div>
+  );
+}
+
+export default function PortfolioLoading() {
+  return (
+    <div className="mx-auto max-w-[1600px]">
+      {/* ── Header row: wordmark copied 1:1, wallet chip + refresh ghosts. ── */}
+      <div className="mb-6 flex flex-wrap items-center gap-x-4 gap-y-3">
+        <div className="flex shrink-0 items-center gap-2.5">
+          <span className="grid h-9 w-9 place-items-center rounded-2xl bg-green-400/15 text-green-300">
+            <Wallet size={20} />
+          </span>
+          <h1 className="text-[22px] font-black tracking-[0.04em] text-white">
+            Portfolio
+          </h1>
+        </div>
+        <div className="ml-auto flex items-center gap-2.5 animate-pulse">
+          <div className="h-10 w-40 rounded-2xl bg-ink-800" />
+          <div className="h-10 w-10 rounded-2xl bg-ink-800" />
+        </div>
+      </div>
+
+      {/* ── Net-worth hero — same bordered shell + two-cluster layout. ── */}
+      <div className="mb-3 rounded-2xl border border-white/[0.08] bg-ink-800 p-5 animate-pulse">
+        <div className="flex flex-wrap items-start justify-between gap-6">
+          <div className="min-w-0">
+            <div className="h-3 w-24 rounded-full bg-ink-700" />
+            <div className="mt-2.5 flex items-baseline gap-3">
+              <div className="h-9 w-48 rounded-lg bg-ink-700" />
+              <div className="h-6 w-24 rounded-full bg-ink-700" />
+            </div>
+          </div>
+          {/* Allocation bar + legend + quick actions. */}
+          <div className="min-w-[230px] flex-1">
+            <div className="h-3 w-16 rounded-full bg-ink-700" />
+            <div className="mt-2 h-2.5 rounded-full bg-ink-900" />
+            <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
+              {Array.from({ length: 4 }).map((_, i) => (
+                <div key={i} className="h-2.5 w-16 rounded-full bg-ink-700" />
+              ))}
+            </div>
+            <div className="mt-3.5 flex gap-2">
+              {Array.from({ length: 3 }).map((_, i) => (
+                <div key={i} className="h-9 flex-1 rounded-xl bg-ink-900/70" />
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* ── KPI tiles — same 2/3/5 responsive grid. ── */}
+      <div className="mb-6 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5 animate-pulse">
+        {Array.from({ length: 5 }).map((_, i) => (
+          <KpiTileSkeleton key={i} />
+        ))}
+      </div>
+
+      {/* ── Section tabs — same pill-strip shell as PortfolioTabs. ── */}
+      <div className="mb-6">
+        <div className="inline-flex items-center gap-1 rounded-2xl border border-ink-700 bg-ink-850 p-1 animate-pulse">
+          <div className="h-9 w-24 rounded-xl bg-ink-700" />
+          <div className="h-9 w-20 rounded-xl bg-ink-800" />
+          <div className="h-9 w-24 rounded-xl bg-ink-800" />
+          <div className="h-9 w-28 rounded-xl bg-ink-800" />
+          <div className="h-9 w-24 rounded-xl bg-ink-800" />
+          <div className="h-9 w-20 rounded-xl bg-ink-800" />
+        </div>
+      </div>
+
+      {/* ── Active-panel placeholder — heading + list rows. ── */}
+      <div className="space-y-3 animate-pulse">
+        <div className="h-6 w-40 rounded-full bg-ink-800" />
+        {Array.from({ length: 4 }).map((_, i) => (
+          <div key={i} className="h-16 rounded-2xl bg-ink-900/60" />
+        ))}
+      </div>
+
+      <span className="sr-only">Loading your portfolio…</span>
+    </div>
+  );
+}
