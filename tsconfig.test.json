@@ -1,0 +1,17 @@
+{
+  "// note": "Dedicated config for Anchor ts-mocha tests. The root tsconfig.json is the Next.js app config (moduleResolution 'bundler', jsx, next plugin) which ts-node cannot execute. Keep this CommonJS + node resolution for the test runner.",
+  "compilerOptions": {
+    "types": ["mocha", "node", "chai"],
+    "lib": ["es2020"],
+    "module": "commonjs",
+    "target": "es2020",
+    "esModuleInterop": true,
+    "moduleResolution": "node",
+    "resolveJsonModule": true,
+    "allowJs": true,
+    "skipLibCheck": true,
+    "strict": false,
+    "noImplicitAny": false
+  },
+  "include": ["tests/**/*.ts"]
+}

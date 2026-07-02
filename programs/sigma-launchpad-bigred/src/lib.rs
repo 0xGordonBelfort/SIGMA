@@ -1,0 +1,1436 @@
+//! Sigma launchpad (Big Red V2) — pump.fun-style bonding curve + two presale
+//! modes, with graduation to the Sigma DEX, EXTENDED with the Big Red automated
+//! buyback + liquidity feature. See SIGMA_LAUNCHPAD_SPEC.md.
+//!
+//! ── FORK NOTE ──────────────────────────────────────────────────────────────
+//! This program is a faithful copy of `sigma-launchpad` (the original Fable 5
+//! contract), kept byte-for-byte for the base flows so the diff is purely the
+//! Big Red additions. The original program is NEVER modified. New program id,
+//! crate name (`sigma-launchpad-bigred`), and lib (`sigma_launchpad_bigred`).
+//!
+//! ── DEPLOY NOTE (Big Red firing loop) ───────────────────────────────────────
+//! `sigma-dex` hardcodes the ORIGINAL launchpad's id as the only authorized
+//! `seed_pool` (graduation) caller, so this fork's own `migrate` cannot graduate
+//! its launches into the DEX, and `execute_big_red` (which requires a graduated
+//! pool) cannot fire on fork-native tokens. Fee ACCRUAL into the vault works
+//! regardless. To run the full loop, deploy this bytecode AT the original
+//! launchpad's program id (a V2 in-place upgrade) and set `declare_id!` to that
+//! id at deploy time. Deferred for now — keep the distinct devnet id below.
+//!
+//! ── FIRST DRAFT — untested, for devnet. Needs audit + legal before mainnet. ──
+//! SOL custody: curve SOL lives as lamports on the Market PDA (program-owned;
+//! `real_sol_reserves` tracks the debitable amount above rent). Tokens live in a
+//! vault token account whose authority is the Vault PDA ["vault", mint]; the
+//! program signs token transfers out with the vault seeds. The mint's authority
+//! is set to None after the fixed supply is minted (no further inflation).
+//!
+//! Graduation is finalize-and-reserve: it locks the curve, reserves the LP SOL +
+//! tokens, and emits `Graduated`. The actual pool open is a CPI into the Sigma
+//! DEX program (built next) — wired via the `migrate` seam.
+
+use anchor_lang::prelude::*;
+use anchor_lang::system_program;
+use anchor_spl::associated_token::AssociatedToken;
+use anchor_spl::token::{
+    self, Mint, Token, TokenAccount, MintTo, Transfer as SplTransfer, SetAuthority,
+};
+use anchor_spl::token::spl_token::instruction::AuthorityType;
+use sigma_dex::program::SigmaDex;
+
+pub mod big_red;
+pub mod constants;
+pub mod curve;
+pub mod errors;
+pub mod events;
+pub mod state;
+
+use constants::*;
+use errors::LaunchpadError;
+use events::*;
+use state::*;
+
+declare_id!("61YCj5j4wqKVjCxDxtLoDBm6odBjLxawSe12N5iATUzW"); // bigred fork — distinct devnet keypair
+
+#[program]
+pub mod sigma_launchpad_bigred {
+    use super::*;
+
+    pub fn initialize_config(
+        ctx: Context<InitializeConfig>,
+        authority: Pubkey,
+        platform_treasury: Pubkey,
+        trade_fee_bps: u16,
+        graduation_fee_bps: u16,
+    ) -> Result<()> {
+        require!(
+            trade_fee_bps <= MAX_FEE_BPS && graduation_fee_bps <= MAX_FEE_BPS,
+            LaunchpadError::FeeTooHigh
+        );
+        // Big Red redirects the CREATOR_FEE_BPS slice of the trade fee; if the
+        // total fee were below that, the .min(fee) clamp would route 100% to the
+        // creator vault and starve the treasury. Require 0 (no fee) or >= slice.
+        require!(
+            trade_fee_bps == 0 || trade_fee_bps >= CREATOR_FEE_BPS,
+            LaunchpadError::FeeBelowCreatorSlice
+        );
+        let c = &mut ctx.accounts.config;
+        c.authority = authority;
+        c.platform_treasury = platform_treasury;
+        c.trade_fee_bps = trade_fee_bps;
+        c.graduation_fee_bps = graduation_fee_bps;
+        c.init_virtual_sol = INIT_VIRTUAL_SOL;
+        c.init_virtual_token = INIT_VIRTUAL_TOKEN;
+        c.curve_tokens = CURVE_TOKENS;
+        c.lp_reserved_tokens = LP_RESERVED_TOKENS;
+        c.graduation_sol_threshold = GRADUATION_SOL_THRESHOLD;
+        c.presale_fixed_target = PRESALE_FIXED_TARGET_LAMPORTS;
+        c.paused = false;
+        c.launch_count = 0;
+        c.bump = ctx.bumps.config;
+        Ok(())
+    }
+
+    pub fn update_config(
+        ctx: Context<UpdateConfig>,
+        platform_treasury: Option<Pubkey>,
+        trade_fee_bps: Option<u16>,
+        graduation_fee_bps: Option<u16>,
+        paused: Option<bool>,
+    ) -> Result<()> {
+        let c = &mut ctx.accounts.config;
+        if let Some(v) = platform_treasury {
+            c.platform_treasury = v;
+        }
+        if let Some(v) = trade_fee_bps {
+            c.trade_fee_bps = v;
+        }
+        if let Some(v) = graduation_fee_bps {
+            c.graduation_fee_bps = v;
+        }
+        if let Some(v) = paused {
+            c.paused = v;
+        }
+        require!(
+            c.trade_fee_bps <= MAX_FEE_BPS && c.graduation_fee_bps <= MAX_FEE_BPS,
+            LaunchpadError::FeeTooHigh
+        );
+        // See initialize_config: keep the total trade fee at or above the Big Red
+        // creator slice so the treasury is never starved by the redirect.
+        require!(
+            c.trade_fee_bps == 0 || c.trade_fee_bps >= CREATOR_FEE_BPS,
+            LaunchpadError::FeeBelowCreatorSlice
+        );
+        Ok(())
+    }
+
+    /// Create a launch (any of the three modes). Mints the fixed supply into the
+    /// vault, locks the mint, and seeds the bonding curve.
+    pub fn create_launch(
+        ctx: Context<CreateLaunch>,
+        mode: LaunchMode,
+        whitelist_root: [u8; 32],
+    ) -> Result<()> {
+        require!(!ctx.accounts.config.paused, LaunchpadError::Paused);
+        let cfg = &ctx.accounts.config;
+
+        // Mint the full supply into the vault token account, then lock the mint.
+        let mint_key = ctx.accounts.mint.key();
+        let market_seeds: &[&[u8]] =
+            &[MARKET_SEED, mint_key.as_ref(), &[ctx.bumps.market]];
+        token::mint_to(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.to_account_info(),
+                MintTo {
+                    mint: ctx.accounts.mint.to_account_info(),
+                    to: ctx.accounts.vault_token.to_account_info(),
+                    authority: ctx.accounts.market.to_account_info(),
+                },
+                &[market_seeds],
+            ),
+            TOTAL_SUPPLY,
+        )?;
+        // Revoke mint authority → fixed supply forever.
+        token::set_authority(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.to_account_info(),
+                SetAuthority {
+                    current_authority: ctx.accounts.market.to_account_info(),
+                    account_or_mint: ctx.accounts.mint.to_account_info(),
+                },
+                &[market_seeds],
+            ),
+            AuthorityType::MintTokens,
+            None,
+        )?;
+
+        let m = &mut ctx.accounts.market;
+        m.mint = mint_key;
+        m.creator = ctx.accounts.creator.key();
+        m.launch_mode = mode;
+        m.virtual_sol = cfg.init_virtual_sol;
+        m.virtual_token = cfg.init_virtual_token;
+        m.real_sol_reserves = 0;
+        m.real_token_reserves = cfg.curve_tokens; // tokens sellable on the curve
+        m.lp_reserved_tokens = cfg.lp_reserved_tokens;
+        m.fixed_raise_target =
+            if matches!(mode, LaunchMode::PresaleFixed) {
+                cfg.presale_fixed_target
+            } else {
+                0
+            };
+        m.total_contributed = 0;
+        m.whitelist_root =
+            if matches!(mode, LaunchMode::PresaleWhitelist) {
+                whitelist_root
+            } else {
+                [0u8; 32]
+            };
+        m.status = MarketStatus::Active;
+        m.finalized = false;
+        m.migrated = false;
+        m.lp_reserved_sol = 0;
+        m.vault_bump = ctx.bumps.vault;
+        m.bump = ctx.bumps.market;
+
+        // Big Red V2 — off until the creator opts in via configure_big_red.
+        m.big_red_enabled = false;
+        m.big_red_buyback_bps = 0;
+        m.big_red_target_sol = 0;
+        m.big_red_auto_fired = false;
+
+        let cfg_mut = &mut ctx.accounts.config;
+        cfg_mut.launch_count = cfg_mut.launch_count.checked_add(1).ok_or(LaunchpadError::MathOverflow)?;
+
+        emit!(MarketCreated {
+            mint: mint_key,
+            creator: m.creator,
+            launch_mode: mode,
+            virtual_sol: m.virtual_sol,
+            virtual_token: m.virtual_token,
+        });
+        Ok(())
+    }
+
+    /// Buy: curve buy (FairLaunch / PresaleWhitelist) OR a fixed-raise
+    /// contribution (PresaleFixed). `proof` is required for PresaleWhitelist.
+    pub fn buy(
+        ctx: Context<Buy>,
+        sol_in: u64,
+        min_tokens_out: u64,
+        proof: Vec<[u8; 32]>,
+    ) -> Result<()> {
+        require!(!ctx.accounts.config.paused, LaunchpadError::Paused);
+        let trade_fee_bps = ctx.accounts.config.trade_fee_bps;
+        let mode = ctx.accounts.market.launch_mode;
+        {
+            let m = &ctx.accounts.market;
+            require!(m.status == MarketStatus::Active && !m.finalized, LaunchpadError::NotActive);
+        }
+        require!(sol_in >= MIN_BUY_LAMPORTS, LaunchpadError::TradeTooSmall);
+
+        // ── Fixed-raise presale: a capped contribution, not a curve trade. ──
+        if matches!(mode, LaunchMode::PresaleFixed) {
+            let (target, contributed) = {
+                let m = &ctx.accounts.market;
+                (m.fixed_raise_target, m.total_contributed)
+            };
+            require!(contributed < target, LaunchpadError::RaiseCapReached);
+            let remaining = target - contributed;
+            let amount = sol_in.min(remaining);
+            // Move SOL to the market PDA (curve/raise vault).
+            system_program::transfer(
+                CpiContext::new(
+                    ctx.accounts.system_program.to_account_info(),
+                    system_program::Transfer {
+                        from: ctx.accounts.user.to_account_info(),
+                        to: ctx.accounts.market.to_account_info(),
+                    },
+                ),
+                amount,
+            )?;
+            let pos = &mut ctx.accounts.contribution;
+            pos.market = ctx.accounts.market.key();
+            pos.user = ctx.accounts.user.key();
+            pos.amount = pos.amount.checked_add(amount).ok_or(LaunchpadError::MathOverflow)?;
+            pos.bump = ctx.bumps.contribution;
+
+            let m = &mut ctx.accounts.market;
+            m.total_contributed = m.total_contributed.checked_add(amount).ok_or(LaunchpadError::MathOverflow)?;
+            m.real_sol_reserves = m.real_sol_reserves.checked_add(amount).ok_or(LaunchpadError::MathOverflow)?;
+            emit!(PresaleContributed {
+                mint: m.mint,
+                contributor: pos.user,
+                amount,
+                total_contributed: m.total_contributed,
+            });
+            return Ok(());
+        }
+
+        // ── Whitelist gate ──
+        if matches!(mode, LaunchMode::PresaleWhitelist) {
+            let m = &ctx.accounts.market;
+            let leaf = curve::whitelist_leaf(&ctx.accounts.user.key());
+            require!(
+                curve::verify_merkle(&m.whitelist_root, leaf, &proof),
+                LaunchpadError::NotWhitelisted
+            );
+        }
+
+        // ── Curve buy ──
+        let (virtual_sol, virtual_token, curve_tokens_left) = {
+            let m = &ctx.accounts.market;
+            (m.virtual_sol, m.virtual_token, m.real_token_reserves)
+        };
+        let fee = curve::fee_cut(sol_in, trade_fee_bps)?;
+        let sol_for_curve = sol_in.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
+        let mut tokens_out = curve::buy_tokens_out(virtual_sol, virtual_token, sol_for_curve)?;
+        if tokens_out > curve_tokens_left {
+            tokens_out = curve_tokens_left; // never over-sell the curve
+        }
+        require!(tokens_out > 0, LaunchpadError::InsufficientCurveTokens);
+        require!(tokens_out >= min_tokens_out, LaunchpadError::SlippageExceeded);
+
+        // SOL in: curve → market PDA, fee → treasury.
+        system_program::transfer(
+            CpiContext::new(
+                ctx.accounts.system_program.to_account_info(),
+                system_program::Transfer {
+                    from: ctx.accounts.user.to_account_info(),
+                    to: ctx.accounts.market.to_account_info(),
+                },
+            ),
+            sol_for_curve,
+        )?;
+        if fee > 0 {
+            // Big Red V2: when enabled, the creator slice (CREATOR_FEE_BPS of the
+            // SAME base as `fee`) is redirected from the treasury into the
+            // launch's ["bigred", mint] vault. `.min(fee)` keeps it a true
+            // remainder so creator_slice + treasury_cut == fee for ANY
+            // trade_fee_bps (never underflows, never double-pays). Disabled =>
+            // creator_slice = 0 => byte-identical to the original (all → treasury).
+            let creator_slice = if ctx.accounts.market.big_red_enabled {
+                curve::fee_cut(sol_in, CREATOR_FEE_BPS)?.min(fee)
+            } else {
+                0
+            };
+            let treasury_cut = fee.checked_sub(creator_slice).ok_or(LaunchpadError::MathOverflow)?;
+            if creator_slice > 0 {
+                let vault = ctx
+                    .accounts
+                    .big_red_vault
+                    .as_ref()
+                    .ok_or(LaunchpadError::BigRedVaultMissing)?;
+                system_program::transfer(
+                    CpiContext::new(
+                        ctx.accounts.system_program.to_account_info(),
+                        system_program::Transfer {
+                            from: ctx.accounts.user.to_account_info(),
+                            to: vault.to_account_info(),
+                        },
+                    ),
+                    creator_slice,
+                )?;
+            }
+            if treasury_cut > 0 {
+                system_program::transfer(
+                    CpiContext::new(
+                        ctx.accounts.system_program.to_account_info(),
+                        system_program::Transfer {
+                            from: ctx.accounts.user.to_account_info(),
+                            to: ctx.accounts.treasury.to_account_info(),
+                        },
+                    ),
+                    treasury_cut,
+                )?;
+            }
+        }
+
+        // Tokens out: vault_token → user, signed by the vault PDA.
+        let mint_key = ctx.accounts.market.mint;
+        let vault_seeds: &[&[u8]] = &[VAULT_SEED, mint_key.as_ref(), b"auth", &[ctx.accounts.market.vault_bump]];
+        token::transfer(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.to_account_info(),
+                SplTransfer {
+                    from: ctx.accounts.vault_token.to_account_info(),
+                    to: ctx.accounts.user_token.to_account_info(),
+                    authority: ctx.accounts.vault.to_account_info(),
+                },
+                &[vault_seeds],
+            ),
+            tokens_out,
+        )?;
+
+        let m = &mut ctx.accounts.market;
+        m.virtual_sol = m.virtual_sol.checked_add(sol_for_curve).ok_or(LaunchpadError::MathOverflow)?;
+        m.virtual_token = m.virtual_token.checked_sub(tokens_out).ok_or(LaunchpadError::MathOverflow)?;
+        m.real_sol_reserves = m.real_sol_reserves.checked_add(sol_for_curve).ok_or(LaunchpadError::MathOverflow)?;
+        m.real_token_reserves = m.real_token_reserves.checked_sub(tokens_out).ok_or(LaunchpadError::MathOverflow)?;
+        emit!(TradeEvent {
+            mint: m.mint,
+            trader: ctx.accounts.user.key(),
+            is_buy: true,
+            sol_amount: sol_in,
+            token_amount: tokens_out,
+            virtual_sol: m.virtual_sol,
+            virtual_token: m.virtual_token,
+            real_sol_reserves: m.real_sol_reserves,
+        });
+        Ok(())
+    }
+
+    /// Sell tokens back to the curve (FairLaunch / PresaleWhitelist only).
+    pub fn sell(ctx: Context<Sell>, tokens_in: u64, min_sol_out: u64) -> Result<()> {
+        require!(!ctx.accounts.config.paused, LaunchpadError::Paused);
+        let trade_fee_bps = ctx.accounts.config.trade_fee_bps;
+        {
+            let m = &ctx.accounts.market;
+            require!(m.status == MarketStatus::Active && !m.finalized, LaunchpadError::NotActive);
+            require!(!matches!(m.launch_mode, LaunchMode::PresaleFixed), LaunchpadError::SellDisabled);
+        }
+        require!(tokens_in > 0, LaunchpadError::TradeTooSmall);
+
+        let (virtual_sol, virtual_token) = {
+            let m = &ctx.accounts.market;
+            (m.virtual_sol, m.virtual_token)
+        };
+        let sol_out_gross = curve::sell_sol_out(virtual_sol, virtual_token, tokens_in)?;
+        let fee = curve::fee_cut(sol_out_gross, trade_fee_bps)?;
+        let sol_out = sol_out_gross.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
+        require!(sol_out >= min_sol_out, LaunchpadError::SlippageExceeded);
+        {
+            let m = &ctx.accounts.market;
+            require!(sol_out_gross <= m.real_sol_reserves, LaunchpadError::MathOverflow);
+        }
+
+        // Tokens in: user → vault_token (signed by user).
+        token::transfer(
+            CpiContext::new(
+                ctx.accounts.token_program.to_account_info(),
+                SplTransfer {
+                    from: ctx.accounts.user_token.to_account_info(),
+                    to: ctx.accounts.vault_token.to_account_info(),
+                    authority: ctx.accounts.user.to_account_info(),
+                },
+            ),
+            tokens_in,
+        )?;
+
+        // SOL out: market PDA → user, fee → treasury (direct lamport debit).
+        debit_market(&ctx.accounts.market, &ctx.accounts.user.to_account_info(), sol_out)?;
+        if fee > 0 {
+            // Big Red V2: same remainder-safe creator-slice redirect as `buy`,
+            // here on the SELL fee base (sol_out_gross). Disabled => all → treasury.
+            let creator_slice = if ctx.accounts.market.big_red_enabled {
+                curve::fee_cut(sol_out_gross, CREATOR_FEE_BPS)?.min(fee)
+            } else {
+                0
+            };
+            let treasury_cut = fee.checked_sub(creator_slice).ok_or(LaunchpadError::MathOverflow)?;
+            if creator_slice > 0 {
+                let vault = ctx
+                    .accounts
+                    .big_red_vault
+                    .as_ref()
+                    .ok_or(LaunchpadError::BigRedVaultMissing)?;
+                debit_market(&ctx.accounts.market, &vault.to_account_info(), creator_slice)?;
+            }
+            if treasury_cut > 0 {
+                debit_market(&ctx.accounts.market, &ctx.accounts.treasury, treasury_cut)?;
+            }
+        }
+
+        let m = &mut ctx.accounts.market;
+        m.virtual_token = m.virtual_token.checked_add(tokens_in).ok_or(LaunchpadError::MathOverflow)?;
+        m.virtual_sol = m.virtual_sol.checked_sub(sol_out_gross).ok_or(LaunchpadError::MathOverflow)?;
+        m.real_sol_reserves = m.real_sol_reserves.checked_sub(sol_out_gross).ok_or(LaunchpadError::MathOverflow)?;
+        m.real_token_reserves = m.real_token_reserves.checked_add(tokens_in).ok_or(LaunchpadError::MathOverflow)?;
+        emit!(TradeEvent {
+            mint: m.mint,
+            trader: ctx.accounts.user.key(),
+            is_buy: false,
+            sol_amount: sol_out,
+            token_amount: tokens_in,
+            virtual_sol: m.virtual_sol,
+            virtual_token: m.virtual_token,
+            real_sol_reserves: m.real_sol_reserves,
+        });
+        Ok(())
+    }
+
+    /// Graduate — permissionless once the threshold (curve) or cap (fixed) is
+    /// met. Locks the curve, reserves LP SOL + tokens, emits `Graduated`.
+    /// (Pool open = the Sigma DEX `migrate` CPI, wired once that program lands.)
+    pub fn graduate(ctx: Context<Graduate>) -> Result<()> {
+        let (mode, real_sol, total_contrib, threshold, target, grad_fee_bps) = {
+            let m = &ctx.accounts.market;
+            require!(m.status == MarketStatus::Active, LaunchpadError::AlreadyGraduated);
+            (
+                m.launch_mode,
+                m.real_sol_reserves,
+                m.total_contributed,
+                ctx.accounts.config.graduation_sol_threshold,
+                m.fixed_raise_target,
+                ctx.accounts.config.graduation_fee_bps,
+            )
+        };
+        let raised = if matches!(mode, LaunchMode::PresaleFixed) {
+            require!(total_contrib >= target, LaunchpadError::NotGraduatable);
+            total_contrib
+        } else {
+            require!(real_sol >= threshold, LaunchpadError::NotGraduatable);
+            real_sol
+        };
+
+        let grad_fee = curve::fee_cut(raised, grad_fee_bps)?;
+        if grad_fee > 0 {
+            debit_market(&ctx.accounts.market, &ctx.accounts.treasury, grad_fee)?;
+        }
+        let lp_sol = raised.checked_sub(grad_fee).ok_or(LaunchpadError::MathOverflow)?;
+
+        let m = &mut ctx.accounts.market;
+        m.lp_reserved_sol = lp_sol;
+        m.status = MarketStatus::Graduated;
+        m.finalized = true;
+        emit!(Graduated {
+            mint: m.mint,
+            total_sol: raised,
+            lp_sol,
+            lp_tokens: m.lp_reserved_tokens,
+        });
+        Ok(())
+    }
+
+    /// PRESALE_FIXED: a contributor claims their pro-rata curve tokens after the
+    /// presale graduates.
+    pub fn claim_presale(ctx: Context<ClaimPresale>) -> Result<()> {
+        let (mode, status, total_contributed, curve_pool) = {
+            let m = &ctx.accounts.market;
+            (m.launch_mode, m.status, m.total_contributed, m.real_token_reserves)
+        };
+        require!(matches!(mode, LaunchMode::PresaleFixed), LaunchpadError::WrongMode);
+        require!(status == MarketStatus::Graduated, LaunchpadError::PresaleNotGraduated);
+        let pos = &ctx.accounts.contribution;
+        require!(!pos.claimed, LaunchpadError::AlreadyClaimed);
+        require!(pos.amount > 0, LaunchpadError::NothingToClaim);
+
+        // Pro-rata of the curve token pool (LP-reserved stays for the DEX).
+        let allocation = (pos.amount as u128)
+            .checked_mul(curve_pool as u128)
+            .ok_or(LaunchpadError::MathOverflow)?
+            .checked_div(total_contributed.max(1) as u128)
+            .ok_or(LaunchpadError::MathOverflow)?;
+        let allocation = u64::try_from(allocation).map_err(|_| LaunchpadError::MathOverflow)?;
+
+        let mint_key = ctx.accounts.market.mint;
+        let vault_seeds: &[&[u8]] = &[VAULT_SEED, mint_key.as_ref(), b"auth", &[ctx.accounts.market.vault_bump]];
+        token::transfer(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.to_account_info(),
+                SplTransfer {
+                    from: ctx.accounts.vault_token.to_account_info(),
+                    to: ctx.accounts.user_token.to_account_info(),
+                    authority: ctx.accounts.vault.to_account_info(),
+                },
+                &[vault_seeds],
+            ),
+            allocation,
+        )?;
+        ctx.accounts.contribution.claimed = true;
+        Ok(())
+    }
+
+    /// Migrate a graduated market's reserved liquidity into the Sigma DEX. Moves
+    /// the LP SOL (market PDA → pool PDA) + LP tokens (vault → pool vault), then
+    /// CPIs the DEX `seed_pool` to snapshot them as locked liquidity. One-shot.
+    /// (The DEX pool must already be `init_pool`'d — the client does that first.)
+    pub fn migrate(ctx: Context<Migrate>) -> Result<()> {
+        let (lp_sol, lp_tokens, mint_key, vault_bump, market_bump, creator) = {
+            let m = &ctx.accounts.market;
+            require!(m.status == MarketStatus::Graduated, LaunchpadError::NotGraduatable);
+            require!(!m.migrated, LaunchpadError::AlreadyGraduated);
+            require!(m.lp_reserved_sol > 0, LaunchpadError::NothingToClaim);
+            (m.lp_reserved_sol, m.lp_reserved_tokens, m.mint, m.vault_bump, m.bump, m.creator)
+        };
+
+        // 1. Move LP tokens: launchpad vault → DEX pool vault (signed by vault PDA).
+        let vault_seeds: &[&[u8]] = &[VAULT_SEED, mint_key.as_ref(), b"auth", &[vault_bump]];
+        token::transfer(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.to_account_info(),
+                SplTransfer {
+                    from: ctx.accounts.vault_token.to_account_info(),
+                    to: ctx.accounts.pool_token.to_account_info(),
+                    authority: ctx.accounts.vault.to_account_info(),
+                },
+                &[vault_seeds],
+            ),
+            lp_tokens,
+        )?;
+
+        // 2. Move LP SOL: market PDA → DEX pool PDA (direct lamport transfer;
+        //    the launchpad owns the market PDA, crediting the pool is allowed).
+        {
+            let market_ai = ctx.accounts.market.to_account_info();
+            let pool_ai = ctx.accounts.pool.to_account_info();
+            let m_after = market_ai.lamports().checked_sub(lp_sol).ok_or(LaunchpadError::MathOverflow)?;
+            **market_ai.try_borrow_mut_lamports()? = m_after;
+            **pool_ai.try_borrow_mut_lamports()? = pool_ai
+                .lamports()
+                .checked_add(lp_sol)
+                .ok_or(LaunchpadError::MathOverflow)?;
+        }
+
+        // 3. CPI the DEX to snapshot the seeded reserves + lock the LP.
+        let market_seeds: &[&[u8]] = &[MARKET_SEED, mint_key.as_ref(), &[market_bump]];
+        sigma_dex::cpi::seed_pool(
+            CpiContext::new_with_signer(
+                ctx.accounts.dex_program.to_account_info(),
+                sigma_dex::cpi::accounts::SeedPool {
+                    config: ctx.accounts.dex_config.to_account_info(),
+                    pool: ctx.accounts.pool.to_account_info(),
+                    token_mint: ctx.accounts.mint.to_account_info(),
+                    pool_token: ctx.accounts.pool_token.to_account_info(),
+                    authority: ctx.accounts.market.to_account_info(),
+                },
+                &[market_seeds],
+            ),
+            lp_sol,
+            lp_tokens,
+            creator,
+        )?;
+
+        let m = &mut ctx.accounts.market;
+        m.migrated = true;
+        m.lp_reserved_sol = 0;
+        Ok(())
+    }
+
+    // ────────────────────────────────────────────────────────────────────────
+    // Big Red V2 — automated buyback + two-sided liquidity (FORK-ONLY).
+    // ────────────────────────────────────────────────────────────────────────
+
+    /// Creator opts a launch into (or out of) Big Red, sets the buyback slider
+    /// (bps) and the AUTO market-cap-proxy threshold. On first enable it funds
+    /// the system-owned vault to its rent floor so it persists as a SOL custody
+    /// PDA. NEVER clears the terminal AUTO latch.
+    pub fn configure_big_red(
+        ctx: Context<ConfigureBigRed>,
+        enabled: bool,
+        buyback_bps: u16,
+        target_sol: u64,
+    ) -> Result<()> {
+        require!(buyback_bps <= 10_000, LaunchpadError::BigRedBadConfig);
+        // Fixed-raise presales charge no trade fee, so the vault could never
+        // accrue from the curve — disallow enabling Big Red there (avoids an
+        // inert, one-shot-burning config).
+        require!(
+            !enabled || !matches!(ctx.accounts.market.launch_mode, LaunchMode::PresaleFixed),
+            LaunchpadError::BigRedWrongMode
+        );
+        // The AUTO trigger is a terminal one-shot. Once it has fired, refuse a new
+        // non-zero target_sol so configure can't advertise an AUTO threshold that
+        // will never honor (MANUAL stays available regardless).
+        require!(
+            !(ctx.accounts.market.big_red_auto_fired && target_sol != 0),
+            LaunchpadError::BigRedAutoAlreadyFired
+        );
+
+        if enabled {
+            // Make the system-owned vault rent-exempt so it persists between the
+            // accrual (curve) phase and the fire (post-graduation) phase.
+            let rent_min = Rent::get()?.minimum_balance(0);
+            let have = ctx.accounts.big_red_vault.lamports();
+            if have < rent_min {
+                system_program::transfer(
+                    CpiContext::new(
+                        ctx.accounts.system_program.to_account_info(),
+                        system_program::Transfer {
+                            from: ctx.accounts.creator.to_account_info(),
+                            to: ctx.accounts.big_red_vault.to_account_info(),
+                        },
+                    ),
+                    rent_min - have,
+                )?;
+            }
+        }
+
+        let m = &mut ctx.accounts.market;
+        m.big_red_enabled = enabled;
+        m.big_red_buyback_bps = buyback_bps;
+        m.big_red_target_sol = target_sol;
+        // big_red_auto_fired is intentionally untouched — the AUTO latch is terminal.
+        emit!(BigRedConfigured {
+            mint: m.mint,
+            creator: m.creator,
+            enabled,
+            buyback_bps,
+            target_sol,
+        });
+        Ok(())
+    }
+
+    /// Permissionless secondary funding: deposit extra SOL into a launch's Big
+    /// Red vault (e.g. to refuel post-graduation, where curve fees no longer
+    /// accrue). Pure System transfer — the pot is ALWAYS derived from the vault's
+    /// lamports, so there is no stored counter that could desync.
+    pub fn top_up_big_red(ctx: Context<TopUpBigRed>, amount: u64) -> Result<()> {
+        require!(amount > 0, LaunchpadError::TradeTooSmall);
+        system_program::transfer(
+            CpiContext::new(
+                ctx.accounts.system_program.to_account_info(),
+                system_program::Transfer {
+                    from: ctx.accounts.payer.to_account_info(),
+                    to: ctx.accounts.big_red_vault.to_account_info(),
+                },
+            ),
+            amount,
+        )?;
+        Ok(())
+    }
+
+    /// Fire Big Red. Spends up to a depth-capped slice of the vault on:
+    ///   LEG A — a pure buyback delivered to the creator as tokens
+    ///           (`big_red_buyback_bps` of the pot), and
+    ///   LEG B — a buy + two-sided LP add whose LP is delivered to the creator
+    ///           (the complement, `10_000 - big_red_buyback_bps`).
+    /// AUTO path is permissionless and fires AT MOST ONCE per token, once the
+    /// pool's SOL reserves cross `big_red_target_sol` — but ONLY for STANDARD-tier
+    /// pools (a LARGE-tier pool's thin fee can't be protected by the size cap, so
+    /// it requires a MANUAL fire). MANUAL path requires the creator (or config
+    /// authority) and is repeatable, gated by a minimum re-accumulated pot.
+    ///
+    /// Anti-sandwich: the per-fire size is capped to MAX_BIGRED_POOL_FRACTION_BPS
+    /// of pool depth so the buyback's own impact stays under the STANDARD
+    /// round-trip fee. `min_out`/`min_lp` are derived on-chain (never caller-set)
+    /// purely to stop a `min_out = 0` fill — they are NOT a front-run defense.
+    ///
+    /// Atomicity: one instruction; a revert in any leg rolls back the whole fire,
+    /// and the AUTO latch is written only after a fire that actually deployed
+    /// funds. Within LEG B the buy and the LP-add are best-effort — if the post-buy
+    /// pairing rounds to zero the LP-add is skipped and the surplus token/SOL
+    /// stays in the vault to be swept by the next fire (no loss, no strand).
+    pub fn execute_big_red(ctx: Context<ExecuteBigRed>) -> Result<()> {
+        let (enabled, buyback_bps, target_sol, auto_fired, creator_key, mint_key) = {
+            let m = &ctx.accounts.market;
+            (
+                m.big_red_enabled,
+                m.big_red_buyback_bps,
+                m.big_red_target_sol,
+                m.big_red_auto_fired,
+                m.creator,
+                m.mint,
+            )
+        };
+        require!(enabled, LaunchpadError::BigRedDisabled);
+
+        // Typed snapshot of the DEX pool (consumed as UncheckedAccount; see read_pool).
+        let pool0 = read_pool(&ctx.accounts.pool.to_account_info())?;
+        require!(pool0.graduated, LaunchpadError::BigRedPoolNotReady);
+
+        // Pot = lamports above the vault's rent floor, clamped to a small
+        // fraction of pool depth (MAX_BIGRED_POOL_FRACTION_BPS). For a STANDARD
+        // pool that keeps the buyback's OWN price impact under the DEX round-trip
+        // fee, so an atomic sandwich is not profitable. LARGE-tier pools (thin
+        // fee) are NOT protected by the cap and are keeper-gated below. Excess
+        // over the cap carries forward in the vault for the next fire.
+        let rent_min = Rent::get()?.minimum_balance(0);
+        let raw_pot = ctx.accounts.big_red_vault.lamports().saturating_sub(rent_min);
+        let depth_cap = big_red::mul_div(
+            pool0.sol_reserves,
+            MAX_BIGRED_POOL_FRACTION_BPS as u64,
+            BPS_DENOMINATOR,
+        )?;
+        let pot = raw_pot.min(depth_cap);
+
+        // Trigger / authorization. The permissionless AUTO path is restricted to
+        // STANDARD-tier pools: a LARGE-tier pool's DEX fee is too thin for the
+        // size cap to make a sandwich unprofitable, so LARGE pools must be fired
+        // by the creator/keeper (MANUAL).
+        let large_cap = pool0.large_cap;
+        let threshold_met = target_sol > 0 && pool0.sol_reserves >= target_sol;
+        let is_keeper = ctx.accounts.cranker.key() == creator_key
+            || ctx.accounts.cranker.key() == ctx.accounts.config.authority;
+        let manual = if !auto_fired && threshold_met && !large_cap {
+            // AUTO — permissionless, one-shot per token, STANDARD-tier only.
+            require!(pot >= MIN_BIGRED_POT_LAMPORTS, LaunchpadError::BigRedUnderfunded);
+            false
+        } else {
+            // MANUAL — creator/keeper, repeatable, anti-spam floor doubles as the
+            // re-arm gate. Also the only path for LARGE-tier pools.
+            require!(is_keeper, LaunchpadError::Unauthorized);
+            require!(
+                pot >= MIN_BIGRED_MANUAL_REFIRE_LAMPORTS,
+                LaunchpadError::BigRedUnderfunded
+            );
+            true
+        };
+
+        let buyback_sol = big_red::mul_div(pot, buyback_bps as u64, BPS_DENOMINATOR)?;
+        let liquidity_sol = pot.checked_sub(buyback_sol).ok_or(LaunchpadError::MathOverflow)?;
+
+        let vault_bump = ctx.bumps.big_red_vault;
+        let seeds: &[&[u8]] = &[BIG_RED_SEED, mint_key.as_ref(), &[vault_bump]];
+
+        // Track ACTUAL deployment so the AUTO one-shot latch is only consumed by a
+        // fire that moved funds, and the event reports the real spend (not the
+        // pre-deploy budget). `spent` accumulates lamports that actually left the
+        // vault; `deployed` guards the no-op-fire case.
+        let mut spent: u64 = 0;
+        let mut deployed = false;
+
+        // ── LEG A: pure buyback → creator's token ATA ──
+        if buyback_sol >= MIN_BUY_LAMPORTS {
+            let (sr, tr) = (pool0.sol_reserves, pool0.token_reserves);
+            let quote = big_red::expected_buy_out(buyback_sol, sr, tr, large_cap)?;
+            let min_out = big_red::floor_with_band(quote)?;
+            sigma_dex::cpi::swap(
+                CpiContext::new_with_signer(
+                    ctx.accounts.dex_program.to_account_info(),
+                    sigma_dex::cpi::accounts::Swap {
+                        config: ctx.accounts.dex_config.to_account_info(),
+                        pool: ctx.accounts.pool.to_account_info(),
+                        token_mint: ctx.accounts.mint.to_account_info(),
+                        pool_token: ctx.accounts.pool_token.to_account_info(),
+                        user: ctx.accounts.big_red_vault.to_account_info(),
+                        user_token: ctx.accounts.creator_token.to_account_info(),
+                        treasury: ctx.accounts.dex_treasury.to_account_info(),
+                        creator: Some(ctx.accounts.creator.to_account_info()),
+                        referrer: None,
+                        token_program: ctx.accounts.token_program.to_account_info(),
+                        system_program: ctx.accounts.system_program.to_account_info(),
+                    },
+                    &[seeds],
+                ),
+                buyback_sol,
+                min_out,
+                true,
+            )?;
+            spent = spent.checked_add(buyback_sol).ok_or(LaunchpadError::MathOverflow)?;
+            deployed = true;
+        }
+
+        // ── LEG B: buy + two-sided LP → creator's LP ATA ──
+        let mut lp_to_creator: u64 = 0;
+        if liquidity_sol > 0 {
+            let lp_buy_sol = liquidity_sol / 2;
+            let lp_rest = liquidity_sol
+                .checked_sub(lp_buy_sol)
+                .ok_or(LaunchpadError::MathOverflow)?;
+            if lp_buy_sol >= MIN_BUY_LAMPORTS && lp_rest > 0 {
+                // Refresh reserves after LEG A and quote the lp-buy.
+                let pool1 = read_pool(&ctx.accounts.pool.to_account_info())?;
+                let (sr, tr) = (pool1.sol_reserves, pool1.token_reserves);
+                let quote = big_red::expected_buy_out(lp_buy_sol, sr, tr, large_cap)?;
+                let min_out = big_red::floor_with_band(quote)?;
+                sigma_dex::cpi::swap(
+                    CpiContext::new_with_signer(
+                        ctx.accounts.dex_program.to_account_info(),
+                        sigma_dex::cpi::accounts::Swap {
+                            config: ctx.accounts.dex_config.to_account_info(),
+                            pool: ctx.accounts.pool.to_account_info(),
+                            token_mint: ctx.accounts.mint.to_account_info(),
+                            pool_token: ctx.accounts.pool_token.to_account_info(),
+                            user: ctx.accounts.big_red_vault.to_account_info(),
+                            user_token: ctx.accounts.vault_token.to_account_info(),
+                            treasury: ctx.accounts.dex_treasury.to_account_info(),
+                            creator: Some(ctx.accounts.creator.to_account_info()),
+                            referrer: None,
+                            token_program: ctx.accounts.token_program.to_account_info(),
+                            system_program: ctx.accounts.system_program.to_account_info(),
+                        },
+                        &[seeds],
+                    ),
+                    lp_buy_sol,
+                    min_out,
+                    true,
+                )?;
+                spent = spent.checked_add(lp_buy_sol).ok_or(LaunchpadError::MathOverflow)?;
+                deployed = true;
+
+                // Size the SOL side so the matched token amount never exceeds what
+                // we actually bought (no ExcessTokenInput revert). Any surplus
+                // token/SOL stays in the vault and is swept into the next fire.
+                let pool2 = read_pool(&ctx.accounts.pool.to_account_info())?;
+                ctx.accounts.vault_token.reload()?;
+                let (sr2, tr2) = (pool2.sol_reserves, pool2.token_reserves);
+                let available_tokens = ctx.accounts.vault_token.amount;
+                let sol_pair_cap = big_red::mul_div(available_tokens, sr2, tr2)?;
+                let sol_in = lp_rest.min(sol_pair_cap);
+                if sol_in > 0 && available_tokens > 0 {
+                    let token_in = sigma_dex::math::token_for_sol(sol_in, sr2, tr2)
+                        .map_err(|_| LaunchpadError::MathOverflow)?;
+                    let lp_supply = pool2.lp_supply;
+                    if token_in > 0 {
+                        let lp_quote = sigma_dex::math::lp_to_mint(
+                            sol_in,
+                            token_in,
+                            sr2,
+                            tr2,
+                            lp_supply,
+                            sigma_dex::constants::MIN_LIQUIDITY_LOCK,
+                        )
+                        .map_err(|_| LaunchpadError::MathOverflow)?;
+                        let min_lp = big_red::floor_with_band(lp_quote)?;
+                        sigma_dex::cpi::add_liquidity(
+                            CpiContext::new_with_signer(
+                                ctx.accounts.dex_program.to_account_info(),
+                                sigma_dex::cpi::accounts::ModifyLiquidity {
+                                    config: ctx.accounts.dex_config.to_account_info(),
+                                    pool: ctx.accounts.pool.to_account_info(),
+                                    token_mint: ctx.accounts.mint.to_account_info(),
+                                    lp_mint: ctx.accounts.lp_mint.to_account_info(),
+                                    pool_token: ctx.accounts.pool_token.to_account_info(),
+                                    user: ctx.accounts.big_red_vault.to_account_info(),
+                                    user_token: ctx.accounts.vault_token.to_account_info(),
+                                    user_lp: ctx.accounts.vault_lp.to_account_info(),
+                                    token_program: ctx.accounts.token_program.to_account_info(),
+                                    associated_token_program: ctx
+                                        .accounts
+                                        .associated_token_program
+                                        .to_account_info(),
+                                    system_program: ctx.accounts.system_program.to_account_info(),
+                                },
+                                &[seeds],
+                            ),
+                            sol_in,
+                            available_tokens,
+                            min_lp,
+                        )?;
+                        spent = spent.checked_add(sol_in).ok_or(LaunchpadError::MathOverflow)?;
+
+                        // Sweep ALL minted LP (incl. any prior-round residue) to
+                        // the creator's LP ATA. Vault signs.
+                        ctx.accounts.vault_lp.reload()?;
+                        lp_to_creator = ctx.accounts.vault_lp.amount;
+                        if lp_to_creator > 0 {
+                            token::transfer(
+                                CpiContext::new_with_signer(
+                                    ctx.accounts.token_program.to_account_info(),
+                                    SplTransfer {
+                                        from: ctx.accounts.vault_lp.to_account_info(),
+                                        to: ctx.accounts.creator_lp.to_account_info(),
+                                        authority: ctx.accounts.big_red_vault.to_account_info(),
+                                    },
+                                    &[seeds],
+                                ),
+                                lp_to_creator,
+                            )?;
+                        }
+                    }
+                }
+            }
+        }
+
+        // A fire must actually deploy funds — otherwise an extreme slider /
+        // dust pot could let a cranker burn the AUTO one-shot (or waste a tx)
+        // on a no-op. Reverting here keeps the pot and the latch intact.
+        require!(deployed, LaunchpadError::BigRedUnderfunded);
+
+        // Latch (AUTO only) + event. Written AFTER the CPIs so any revert rolls
+        // the flag back too (no fired-but-undeployed strand).
+        if !manual {
+            ctx.accounts.market.big_red_auto_fired = true;
+        }
+        emit!(BigRedFired {
+            mint: mint_key,
+            creator: creator_key,
+            manual,
+            // Real lamports deployed this fire (residue carries forward), not the
+            // pre-deploy budget.
+            pot_spent: spent,
+            buyback_sol,
+            liquidity_sol,
+            lp_to_creator,
+        });
+        Ok(())
+    }
+
+    /// Creator-only escape hatch: reclaim the vault's spendable lamports AND any
+    /// stranded SPL token / LP residue back to the creator when Big Red is
+    /// disabled OR no live DEX pool exists (`!migrated`), so `execute_big_red`
+    /// can never deploy the pot. Gated on `migrated` (the real "a DEX pool exists"
+    /// signal) rather than the launchpad's local `status`, so a graduated-but-not-
+    /// migrated launch can reclaim directly without the disable dance. Leaves the
+    /// vault rent-exempt. The SPL accounts are OPTIONAL — omit them when there is
+    /// no token/LP residue to sweep (e.g. a never-fired launch).
+    pub fn reclaim_big_red(ctx: Context<ReclaimBigRed>) -> Result<()> {
+        require!(
+            !ctx.accounts.market.big_red_enabled
+                || ctx.accounts.market.status != MarketStatus::Graduated
+                || !ctx.accounts.market.migrated,
+            LaunchpadError::BigRedNotReclaimable
+        );
+
+        let mint_key = ctx.accounts.market.mint;
+        let vault_bump = ctx.bumps.big_red_vault;
+        let seeds: &[&[u8]] = &[BIG_RED_SEED, mint_key.as_ref(), &[vault_bump]];
+        let vault_ai = ctx.accounts.big_red_vault.to_account_info();
+
+        // Sweep surplus tokens left in the vault token ATA by LEG B buys.
+        if let (Some(vt), Some(dest)) =
+            (ctx.accounts.vault_token.as_ref(), ctx.accounts.creator_token.as_ref())
+        {
+            if vt.amount > 0 {
+                token::transfer(
+                    CpiContext::new_with_signer(
+                        ctx.accounts.token_program.to_account_info(),
+                        SplTransfer {
+                            from: vt.to_account_info(),
+                            to: dest.to_account_info(),
+                            authority: vault_ai.clone(),
+                        },
+                        &[seeds],
+                    ),
+                    vt.amount,
+                )?;
+            }
+        }
+        // Sweep any LP residue (rare — LEG B normally forwards all LP to the
+        // creator each fire). LP mint is a DEX PDA not modeled here; the signed
+        // transfer authenticates the source and SPL enforces matching mints, and
+        // we require the destination to be creator-owned.
+        if let (Some(vl), Some(dest)) =
+            (ctx.accounts.vault_lp.as_ref(), ctx.accounts.creator_lp.as_ref())
+        {
+            require!(dest.owner == ctx.accounts.creator.key(), LaunchpadError::WrongTokenAccounts);
+            if vl.amount > 0 {
+                token::transfer(
+                    CpiContext::new_with_signer(
+                        ctx.accounts.token_program.to_account_info(),
+                        SplTransfer {
+                            from: vl.to_account_info(),
+                            to: dest.to_account_info(),
+                            authority: vault_ai.clone(),
+                        },
+                        &[seeds],
+                    ),
+                    vl.amount,
+                )?;
+            }
+        }
+
+        // Sweep spendable lamports (above rent) last.
+        let rent_min = Rent::get()?.minimum_balance(0);
+        let amount = vault_ai.lamports().saturating_sub(rent_min);
+        if amount > 0 {
+            system_program::transfer(
+                CpiContext::new_with_signer(
+                    ctx.accounts.system_program.to_account_info(),
+                    system_program::Transfer {
+                        from: vault_ai.clone(),
+                        to: ctx.accounts.creator.to_account_info(),
+                    },
+                    &[seeds],
+                ),
+                amount,
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/* ── Helper: debit curve SOL from the program-owned Market PDA ───────────── */
+
+fn debit_market<'info>(
+    market: &Account<'info, Market>,
+    dest: &AccountInfo<'info>,
+    amount: u64,
+) -> Result<()> {
+    if amount == 0 {
+        return Ok(());
+    }
+    // Curve SOL on the PDA = rent + real_sol_reserves; debiting against the
+    // tracked reserves never dips into rent.
+    let mi = market.to_account_info();
+    let after = mi.lamports().checked_sub(amount).ok_or(LaunchpadError::MathOverflow)?;
+    // Defense-in-depth (mirrors the DEX's debit_pool): never let a lamport debit
+    // drop the program-owned Market PDA below rent-exemption, regardless of any
+    // reserve-accounting drift in the callers.
+    let rent_min = Rent::get()?.minimum_balance(mi.data_len());
+    require!(after >= rent_min, LaunchpadError::BelowRentExempt);
+    **mi.try_borrow_mut_lamports()? = after;
+    **dest.try_borrow_mut_lamports()? = dest
+        .lamports()
+        .checked_add(amount)
+        .ok_or(LaunchpadError::MathOverflow)?;
+    Ok(())
+}
+
+/* ── Helper: read a typed snapshot of the Sigma DEX pool ─────────────────────
+ * `execute_big_red` consumes the DEX pool as an UncheckedAccount (so the foreign
+ * `Pool`/`Config` type names can't collide with the launchpad's own in the IDL),
+ * then deserializes a snapshot here to read its reserves/tier. The account is
+ * seed-bound to market.mint under the DEX program, and `try_deserialize` checks
+ * the account discriminator, so a non-pool account is rejected. Returns an OWNED
+ * copy and releases the data borrow, so subsequent CPIs can re-borrow it. */
+fn read_pool(ai: &AccountInfo) -> Result<sigma_dex::state::Pool> {
+    // Self-defending owner check so the helper is safe even if a future caller
+    // passes an account that isn't seed-bound to the DEX program. A PDA of
+    // sigma_dex::ID can only be owned by the DEX, so this closes any spoofed-pool
+    // vector independent of the caller's account constraints.
+    require!(ai.owner == &sigma_dex::ID, LaunchpadError::BigRedPoolNotReady);
+    let data = ai.try_borrow_data()?;
+    let mut slice: &[u8] = &data;
+    sigma_dex::state::Pool::try_deserialize(&mut slice)
+        .map_err(|_| LaunchpadError::BigRedPoolNotReady.into())
+}
+
+/* ── Accounts ───────────────────────────────────────────────────────────── */
+
+#[derive(Accounts)]
+pub struct InitializeConfig<'info> {
+    #[account(init, payer = payer, space = 8 + Config::INIT_SPACE, seeds = [CONFIG_SEED], bump)]
+    pub config: Account<'info, Config>,
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct UpdateConfig<'info> {
+    #[account(mut, seeds = [CONFIG_SEED], bump = config.bump, has_one = authority)]
+    pub config: Account<'info, Config>,
+    pub authority: Signer<'info>,
+}
+
+#[derive(Accounts)]
+pub struct CreateLaunch<'info> {
+    #[account(mut, seeds = [CONFIG_SEED], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + Market::INIT_SPACE,
+        seeds = [MARKET_SEED, mint.key().as_ref()],
+        bump
+    )]
+    pub market: Account<'info, Market>,
+    /// New SPL mint (client supplies a fresh keypair). Authority = market PDA,
+    /// revoked after the supply is minted.
+    #[account(
+        init,
+        payer = creator,
+        mint::decimals = TOKEN_DECIMALS,
+        mint::authority = market,
+    )]
+    pub mint: Account<'info, Mint>,
+    /// Vault token account holding the full supply. Authority = Vault PDA.
+    #[account(
+        init,
+        payer = creator,
+        seeds = [VAULT_SEED, mint.key().as_ref()],
+        bump,
+        token::mint = mint,
+        token::authority = vault,
+    )]
+    pub vault_token: Account<'info, TokenAccount>,
+    /// CHECK: Vault PDA — token-account authority + signer seed only (no data).
+    #[account(seeds = [VAULT_SEED, mint.key().as_ref(), b"auth"], bump)]
+    pub vault: UncheckedAccount<'info>,
+    #[account(mut)]
+    pub creator: Signer<'info>,
+    pub token_program: Program<'info, Token>,
+    pub system_program: Program<'info, System>,
+    pub rent: Sysvar<'info, Rent>,
+}
+
+#[derive(Accounts)]
+pub struct Buy<'info> {
+    #[account(seeds = [CONFIG_SEED], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    #[account(mut, seeds = [MARKET_SEED, market.mint.as_ref()], bump = market.bump)]
+    pub market: Account<'info, Market>,
+    #[account(mut, seeds = [VAULT_SEED, market.mint.as_ref()], bump)]
+    pub vault_token: Account<'info, TokenAccount>,
+    /// CHECK: Vault PDA authority (signer seeds).
+    #[account(seeds = [VAULT_SEED, market.mint.as_ref(), b"auth"], bump = market.vault_bump)]
+    pub vault: UncheckedAccount<'info>,
+    #[account(mut)]
+    pub user: Signer<'info>,
+    #[account(mut)]
+    pub user_token: Account<'info, TokenAccount>,
+    /// CHECK: must equal config.platform_treasury (verified in handler? — add
+    /// constraint). Fee recipient.
+    #[account(mut, address = config.platform_treasury)]
+    pub treasury: AccountInfo<'info>,
+    /// PRESALE_FIXED only — per-contributor record.
+    #[account(
+        init_if_needed,
+        payer = user,
+        space = 8 + Contribution::INIT_SPACE,
+        seeds = [CONTRIBUTION_SEED, market.key().as_ref(), user.key().as_ref()],
+        bump
+    )]
+    pub contribution: Account<'info, Contribution>,
+    /// Big Red vault — present (and seed-checked) only when this launch has Big
+    /// Red enabled; the redirected creator slice is credited here. Optional so
+    /// non-Big-Red callers need not pass it (disabled path is unchanged).
+    #[account(mut, seeds = [BIG_RED_SEED, market.mint.as_ref()], bump)]
+    pub big_red_vault: Option<SystemAccount<'info>>,
+    pub token_program: Program<'info, Token>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct Sell<'info> {
+    #[account(seeds = [CONFIG_SEED], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    #[account(mut, seeds = [MARKET_SEED, market.mint.as_ref()], bump = market.bump)]
+    pub market: Account<'info, Market>,
+    #[account(mut, seeds = [VAULT_SEED, market.mint.as_ref()], bump)]
+    pub vault_token: Account<'info, TokenAccount>,
+    #[account(mut)]
+    pub user: Signer<'info>,
+    #[account(mut)]
+    pub user_token: Account<'info, TokenAccount>,
+    /// CHECK: fee recipient = config.platform_treasury.
+    #[account(mut, address = config.platform_treasury)]
+    pub treasury: AccountInfo<'info>,
+    /// Big Red vault — credited the redirected creator slice when enabled.
+    /// Optional; absent on the disabled path.
+    #[account(mut, seeds = [BIG_RED_SEED, market.mint.as_ref()], bump)]
+    pub big_red_vault: Option<SystemAccount<'info>>,
+    pub token_program: Program<'info, Token>,
+}
+
+#[derive(Accounts)]
+pub struct Graduate<'info> {
+    #[account(seeds = [CONFIG_SEED], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    #[account(mut, seeds = [MARKET_SEED, market.mint.as_ref()], bump = market.bump)]
+    pub market: Account<'info, Market>,
+    /// CHECK: fee recipient = config.platform_treasury.
+    #[account(mut, address = config.platform_treasury)]
+    pub treasury: AccountInfo<'info>,
+    pub signer: Signer<'info>,
+}
+
+#[derive(Accounts)]
+pub struct ClaimPresale<'info> {
+    #[account(mut, seeds = [MARKET_SEED, market.mint.as_ref()], bump = market.bump)]
+    pub market: Account<'info, Market>,
+    #[account(mut, seeds = [VAULT_SEED, market.mint.as_ref()], bump)]
+    pub vault_token: Account<'info, TokenAccount>,
+    /// CHECK: Vault PDA authority (signer seeds).
+    #[account(seeds = [VAULT_SEED, market.mint.as_ref(), b"auth"], bump = market.vault_bump)]
+    pub vault: UncheckedAccount<'info>,
+    #[account(
+        mut,
+        seeds = [CONTRIBUTION_SEED, market.key().as_ref(), user.key().as_ref()],
+        bump = contribution.bump,
+        has_one = user,
+    )]
+    pub contribution: Account<'info, Contribution>,
+    #[account(mut)]
+    pub user: Signer<'info>,
+    #[account(mut)]
+    pub user_token: Account<'info, TokenAccount>,
+    pub token_program: Program<'info, Token>,
+}
+
+#[derive(Accounts)]
+pub struct Migrate<'info> {
+    #[account(seeds = [CONFIG_SEED], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    #[account(mut, seeds = [MARKET_SEED, mint.key().as_ref()], bump = market.bump)]
+    pub market: Account<'info, Market>,
+    pub mint: Account<'info, Mint>,
+    /// CHECK: launchpad vault authority PDA (signs the token move).
+    #[account(seeds = [VAULT_SEED, mint.key().as_ref(), b"auth"], bump = market.vault_bump)]
+    pub vault: UncheckedAccount<'info>,
+    /// Launchpad token vault holding the LP-reserved tokens.
+    #[account(mut, seeds = [VAULT_SEED, mint.key().as_ref()], bump)]
+    pub vault_token: Account<'info, TokenAccount>,
+    // ── Sigma DEX side (pool must already be init_pool'd by the client) ──
+    pub dex_program: Program<'info, SigmaDex>,
+    /// CHECK: DEX config PDA — validated by the DEX seed_pool CPI.
+    pub dex_config: UncheckedAccount<'info>,
+    /// CHECK: DEX pool PDA — validated by the DEX seed_pool CPI; receives LP SOL.
+    #[account(mut)]
+    pub pool: UncheckedAccount<'info>,
+    /// CHECK: DEX pool token vault — validated by the DEX seed_pool CPI.
+    #[account(mut)]
+    pub pool_token: UncheckedAccount<'info>,
+    pub token_program: Program<'info, Token>,
+}
+
+/* ── Big Red V2 accounts ────────────────────────────────────────────────── */
+
+#[derive(Accounts)]
+pub struct ConfigureBigRed<'info> {
+    #[account(
+        mut,
+        seeds = [MARKET_SEED, market.mint.as_ref()],
+        bump = market.bump,
+        has_one = creator,
+    )]
+    pub market: Account<'info, Market>,
+    /// Big Red SOL vault — system-owned, dataless PDA ["bigred", mint].
+    #[account(mut, seeds = [BIG_RED_SEED, market.mint.as_ref()], bump)]
+    pub big_red_vault: SystemAccount<'info>,
+    #[account(mut)]
+    pub creator: Signer<'info>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct TopUpBigRed<'info> {
+    #[account(seeds = [MARKET_SEED, market.mint.as_ref()], bump = market.bump)]
+    pub market: Account<'info, Market>,
+    #[account(mut, seeds = [BIG_RED_SEED, market.mint.as_ref()], bump)]
+    pub big_red_vault: SystemAccount<'info>,
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct ExecuteBigRed<'info> {
+    // Heap-box the deserialized accounts: 19 accounts on the BPF stack overflow
+    // the 4 KB frame in the generated `try_accounts`, so Box each typed account.
+    #[account(seeds = [CONFIG_SEED], bump = config.bump)]
+    pub config: Box<Account<'info, Config>>,
+    #[account(
+        mut,
+        seeds = [MARKET_SEED, market.mint.as_ref()],
+        bump = market.bump,
+        has_one = creator,
+        has_one = mint,
+    )]
+    pub market: Box<Account<'info, Market>>,
+    /// The launch mint — bound to market via has_one; derives all DEX PDAs.
+    pub mint: Box<Account<'info, Mint>>,
+    /// CHECK: creator wallet — swap creator-fee recipient + ATA authority,
+    /// bound to market.creator via the market `has_one = creator`.
+    #[account(mut)]
+    pub creator: UncheckedAccount<'info>,
+
+    /// Big Red SOL vault — funds + signs the CPIs (system-owned dataless PDA).
+    #[account(mut, seeds = [BIG_RED_SEED, market.mint.as_ref()], bump)]
+    pub big_red_vault: SystemAccount<'info>,
+    /// The cranker. Permissionless for AUTO; must be creator/keeper for MANUAL.
+    /// Pays rent for any ATA created here so the vault's pot stays intact.
+    #[account(mut)]
+    pub cranker: Signer<'info>,
+
+    // ── Sigma DEX (read-only consumed; every account bound to market.mint) ──
+    pub dex_program: Program<'info, SigmaDex>,
+    /// CHECK: DEX config PDA — bound by seeds + re-validated by the DEX CPIs.
+    /// Kept UncheckedAccount (not Account<sigma_dex::state::Config>) so the DEX's
+    /// `Config` type name doesn't collide with the launchpad's own in the IDL.
+    #[account(
+        seeds = [sigma_dex::constants::CONFIG_SEED],
+        bump,
+        seeds::program = sigma_dex::ID,
+    )]
+    pub dex_config: UncheckedAccount<'info>,
+    /// CHECK: DEX pool PDA — bound by seeds, deserialized by hand in the handler
+    /// (read_pool) and re-validated by the DEX CPIs. UncheckedAccount for the same
+    /// IDL reason as dex_config.
+    #[account(
+        mut,
+        seeds = [sigma_dex::constants::POOL_SEED, market.mint.as_ref()],
+        bump,
+        seeds::program = sigma_dex::ID,
+    )]
+    pub pool: UncheckedAccount<'info>,
+    #[account(
+        mut,
+        associated_token::mint = mint,
+        associated_token::authority = pool,
+    )]
+    pub pool_token: Box<Account<'info, TokenAccount>>,
+    #[account(
+        mut,
+        seeds = [sigma_dex::constants::LP_MINT_SEED, market.mint.as_ref()],
+        bump,
+        seeds::program = sigma_dex::ID,
+    )]
+    pub lp_mint: Box<Account<'info, Mint>>,
+    /// CHECK: DEX house-fee recipient. The DEX swap CPI enforces it equals the
+    /// DEX config.treasury, so it cannot be redirected by the cranker.
+    #[account(mut)]
+    pub dex_treasury: UncheckedAccount<'info>,
+
+    // ── Output ATAs (cranker-funded so the vault never pays ATA rent) ──
+    /// LEG A destination — bought tokens go straight to the creator.
+    #[account(
+        init_if_needed,
+        payer = cranker,
+        associated_token::mint = mint,
+        associated_token::authority = creator,
+    )]
+    pub creator_token: Box<Account<'info, TokenAccount>>,
+    /// LEG B working token account — the vault's token ATA (lp-buy dest + the
+    /// add_liquidity token source).
+    #[account(
+        init_if_needed,
+        payer = cranker,
+        associated_token::mint = mint,
+        associated_token::authority = big_red_vault,
+    )]
+    pub vault_token: Box<Account<'info, TokenAccount>>,
+    /// LEG B LP — add_liquidity mints here (pre-created so the DEX init_if_needed
+    /// is a no-op and the vault pays nothing).
+    #[account(
+        init_if_needed,
+        payer = cranker,
+        associated_token::mint = lp_mint,
+        associated_token::authority = big_red_vault,
+    )]
+    pub vault_lp: Box<Account<'info, TokenAccount>>,
+    /// LEG B final destination — the creator's LP ATA.
+    #[account(
+        init_if_needed,
+        payer = cranker,
+        associated_token::mint = lp_mint,
+        associated_token::authority = creator,
+    )]
+    pub creator_lp: Box<Account<'info, TokenAccount>>,
+
+    pub token_program: Program<'info, Token>,
+    pub associated_token_program: Program<'info, AssociatedToken>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct ReclaimBigRed<'info> {
+    #[account(
+        seeds = [MARKET_SEED, market.mint.as_ref()],
+        bump = market.bump,
+        has_one = creator,
+        has_one = mint,
+    )]
+    pub market: Box<Account<'info, Market>>,
+    /// The launch mint — binds the vault/creator token ATAs for the residue sweep.
+    pub mint: Box<Account<'info, Mint>>,
+    #[account(mut, seeds = [BIG_RED_SEED, market.mint.as_ref()], bump)]
+    pub big_red_vault: SystemAccount<'info>,
+    #[account(mut)]
+    pub creator: Signer<'info>,
+
+    // ── Optional SPL residue sweep (post-fire). Omit all when there is none. ──
+    /// Vault's token ATA — surplus tokens from LEG B buys not consumed by add_liquidity.
+    #[account(mut, associated_token::mint = mint, associated_token::authority = big_red_vault)]
+    pub vault_token: Option<Box<Account<'info, TokenAccount>>>,
+    /// Creator's token ATA — residue destination (created on demand at creator's expense).
+    #[account(
+        init_if_needed,
+        payer = creator,
+        associated_token::mint = mint,
+        associated_token::authority = creator,
+    )]
+    pub creator_token: Option<Box<Account<'info, TokenAccount>>>,
+    /// Vault's LP ATA — LP residue from a partial add_liquidity (rare). LP mint is
+    /// a DEX PDA not modeled here; the signed transfer + SPL same-mint check
+    /// authenticate it, and the handler requires creator_lp be creator-owned.
+    #[account(mut)]
+    pub vault_lp: Option<Box<Account<'info, TokenAccount>>>,
+    #[account(mut)]
+    pub creator_lp: Option<Box<Account<'info, TokenAccount>>>,
+
+    pub token_program: Program<'info, Token>,
+    pub associated_token_program: Program<'info, AssociatedToken>,
+    pub system_program: Program<'info, System>,
+}
