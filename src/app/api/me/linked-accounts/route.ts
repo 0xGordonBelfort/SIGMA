@@ -78,7 +78,14 @@ export async function POST(req: Request) {
     );
   }
 
-  const body = PostSchema.parse(await req.json());
+  // Malformed or invalid bodies are the client's fault — surface a 400
+  // instead of letting the ZodError bubble up as an opaque 500.
+  let body: z.infer<typeof PostSchema>;
+  try {
+    body = PostSchema.parse(await req.json());
+  } catch {
+    return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+  }
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const anon = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
   if (!url || !anon) {

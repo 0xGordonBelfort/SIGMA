@@ -30,9 +30,9 @@
 //     key isn't set in the env yet, the router's keyword shell
 //     keeps Max responsive. (#2 priority — UX continuity.)
 //
-// Auth: requires a signed-in viewer. Rate limiting still TODO
-// (see the prior route doc); becomes urgent now that we're paying
-// per-token for replies.
+// Auth: requires a signed-in viewer. Rate limited per user via an
+// in-memory sliding window (see the limiter block below) — matters
+// because we pay per-token for every LLM reply.
 
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
@@ -66,6 +66,67 @@ interface ChatRequestBody {
 const MAX_MESSAGE_LEN = 2000;
 const MAX_HISTORY_ENTRIES = 40;
 const MAX_SPACE_CONTEXT_LEN = 500;
+
+/* ── Rate limiting ───────────────────────────────────────────────
+ * In-memory guard against spam / runaway clients hammering the
+ * LLM — every reply costs real per-token money, so this is the
+ * spend bound, not just an abuse control. Keyed by userId (the
+ * route is auth-gated, so every caller has one). Sliding window:
+ * at most RATE_MAX_PER_WINDOW messages per RATE_WINDOW_MS; over
+ * the cap returns 429 RATE_LIMITED with `retryAfterMs`.
+ *
+ * Mirrors the stage-chat limiter at
+ * /api/streams/[id]/max-stage-chat (minus its dedupe half — 1:1
+ * chat has no SpeechRecognition double-fire problem). Resets on
+ * cold start and is per-process — a multi-instance deployment
+ * needs a shared store (Redis) behind the same check; acceptable
+ * trade-off for v1 if abuse becomes a problem.
+ *
+ * Why not the DB-count pattern from /api/clips: Max chat is never
+ * persisted (no MaxChatMessage table — see the stage-chat route's
+ * "no DB persistence in v1" note), so there's nothing to count
+ * against without adding a table just for the limiter. */
+const RATE_WINDOW_MS = 5 * 60_000;
+const RATE_MAX_PER_WINDOW = 20;
+const rateBuckets = new Map<string, number[]>();
+
+function checkRateLimit(
+  userId: string
+): { ok: true } | { ok: false; retryAfterMs: number } {
+  const now = Date.now();
+
+  // Opportunistic eviction — without this the Map grows one entry
+  // per distinct user forever (an idle user's bucket lingers long
+  // after their last call). On each hit we sweep out buckets whose
+  // NEWEST timestamp is already older than the window: those can't
+  // hold any fresh entries, so dropping them is lossless. This is
+  // cheap at our scale (a handful of concurrent chatters) and keeps
+  // memory bounded to roughly the active-user set. Still per-process
+  // and cold-start-resetting — a multi-instance deployment needs a
+  // shared store (Redis) behind the same check.
+  for (const [id, stamps] of rateBuckets) {
+    const newest = stamps[stamps.length - 1];
+    if (newest === undefined || now - newest >= RATE_WINDOW_MS) {
+      rateBuckets.delete(id);
+    }
+  }
+
+  // Sliding window — drop timestamps older than RATE_WINDOW_MS,
+  // then check the count. Filtering on every hit also keeps each
+  // bucket bounded at RATE_MAX_PER_WINDOW entries.
+  const fresh = (rateBuckets.get(userId) ?? []).filter(
+    (t) => now - t < RATE_WINDOW_MS
+  );
+  if (fresh.length >= RATE_MAX_PER_WINDOW) {
+    const oldest = fresh[0];
+    return { ok: false, retryAfterMs: RATE_WINDOW_MS - (now - oldest) };
+  }
+
+  // Commit — record the new timestamp.
+  fresh.push(now);
+  rateBuckets.set(userId, fresh);
+  return { ok: true };
+}
 
 function bad(status: number, error: string) {
   return NextResponse.json({ error }, { status });
@@ -130,6 +191,24 @@ export async function POST(req: Request) {
       typeof body.spaceContext === "string"
         ? body.spaceContext.slice(0, MAX_SPACE_CONTEXT_LEN).trim()
         : undefined;
+
+    // ── Rate limit gate ─────────────────────────────────────────
+    // After validation (malformed requests don't burn quota) but
+    // BEFORE the lore load + LLM call — the whole point is to
+    // bound per-token spend. Policy in the limiter block above.
+    // `message` stays in Max's voice so the client can render it
+    // inline as a normal chat bubble instead of an error toast.
+    const gate = checkRateLimit(user.id);
+    if (!gate.ok) {
+      return NextResponse.json(
+        {
+          error: "RATE_LIMITED",
+          retryAfterMs: gate.retryAfterMs,
+          message: `Slow down — Max can't keep up. Try again in ${Math.ceil(gate.retryAfterMs / 1000)}s.`,
+        },
+        { status: 429 }
+      );
+    }
 
     // ── Lore load (isolated; never fatal) ───────────────────────
     let lore: MaxLoreEntry[] = [];

@@ -10,6 +10,7 @@ import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { getBadgesForUsers } from "@/lib/badges";
 import { parsePinnedState } from "@/lib/pinned-state";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { FAKE_SIGMA_LAUNCHES } from "@/components/launchpad/fakeLaunches";
 import type { FakePumpFunToken } from "@/lib/fake-pumpfun-tokens";
 import type { StreamRoomProps } from "@/components/stream/StreamRoom";
@@ -26,16 +27,51 @@ function findBridgeLaunch(id: string) {
 
 // Auto-seed a Stream row for known per-token live ids on every load
 // so the room lands on a real row (and the LiveKit token endpoint
-// finds it) instead of a 404. The current viewer is cast as the
-// synthesized stream's creator — fine for the dev flow; production
-// replaces this with real per-creator Stream rows.
+// finds it) instead of a 404.
+//
+// SECURITY — creatorId is a privilege grant, not a display field:
+// the row's creator can end the space and gets host publish rights.
+// Casting the CURRENT VIEWER as creator (the original dev shortcut)
+// means the first wallet to open a token's live room hijacks it. So
+// in REAL production (demo off) we resolve the TokenLaunch's REAL
+// createdById for the seed, and when the launch has no registered
+// creator we skip the seed entirely — the loader then returns null
+// exactly as it does for any missing stream row, so no viewer is
+// ever credited. The viewer-as-creator shortcut survives ONLY
+// outside production, under an explicit SIGMA_DEV_BRIDGE_ROOMS=1
+// override, OR when demo mode is on — because dev DBs (and demo
+// deployments) usually lack real TokenLaunch rows to resolve
+// against. Demo builds run NODE_ENV=production but key off
+// NEXT_PUBLIC_DEMO_MODE, and bridge/fixture rooms are inherently
+// fake data (FAKE_SIGMA_LAUNCHES mints with no TokenLaunch row), so
+// crediting the viewer inside a demo build is harmless — without
+// this the fixture rooms would go dark ("live space isn't
+// available") in every demo prod build.
 async function ensureSigmaLaunchStream(
   id: string,
   userId: string
 ): Promise<void> {
   const launch = findBridgeLaunch(id);
   if (!launch) return;
+
+  const devBridgeAllowed =
+    process.env.NODE_ENV !== "production" ||
+    process.env.SIGMA_DEV_BRIDGE_ROOMS === "1" ||
+    DEMO_MODE;
+
   try {
+    let creatorId = userId;
+    if (!devBridgeAllowed) {
+      const tokenLaunch = await prisma.tokenLaunch.findUnique({
+        where: { mint: launch.mint },
+        select: { createdById: true },
+      });
+      // No resolvable creator → refuse to synthesize the row rather
+      // than hand room ownership to whoever walked in first.
+      if (!tokenLaunch?.createdById) return;
+      creatorId = tokenLaunch.createdById;
+    }
+
     await prisma.stream.upsert({
       where: { id },
       create: {
@@ -44,7 +80,7 @@ async function ensureSigmaLaunchStream(
         mode: "AUDIO",
         status: "LIVE",
         roomName: id,
-        creatorId: userId,
+        creatorId,
         backgroundUrl: launch.imageUrl ?? null,
       },
       update: {},

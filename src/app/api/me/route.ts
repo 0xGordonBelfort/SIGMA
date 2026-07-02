@@ -29,9 +29,13 @@ const PatchSchema = z.object({
       (v) => v === null || v === undefined || v === "" || /^https?:\/\//i.test(v),
       "Website must start with http:// or https://"
     ),
-  avatarUrl: z.string().url().nullable().optional(),
-  bannerUrl: z.string().url().nullable().optional(),
-  founderBadgeUrl: z.string().url().nullable().optional(),
+  // Image fields accept "" as an explicit "clear this" sentinel — the
+  // profile editor sends an empty string to remove an image, and the
+  // PATCH loop below coerces "" → null so a bare z.string().url() doesn't
+  // reject the clear.
+  avatarUrl: z.string().url().or(z.literal("")).nullable().optional(),
+  bannerUrl: z.string().url().or(z.literal("")).nullable().optional(),
+  founderBadgeUrl: z.string().url().or(z.literal("")).nullable().optional(),
   // Embedded Sigma Wallet — Privy-provisioned. Settable so the
   // client can backfill the address after late wallet creation
   // (e.g. an account that completed Supabase signup before Privy
@@ -96,7 +100,14 @@ export async function PATCH(req: Request) {
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
 
-  const body = PatchSchema.parse(await req.json());
+  // Malformed or invalid bodies are the client's fault — surface a 400
+  // instead of letting the ZodError bubble up as an opaque 500.
+  let body: z.infer<typeof PatchSchema>;
+  try {
+    body = PatchSchema.parse(await req.json());
+  } catch {
+    return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+  }
 
   // Username change requires extra validation
   if (body.username !== undefined && body.username !== user.username) {
@@ -122,13 +133,17 @@ export async function PATCH(req: Request) {
 
   const data: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(body)) {
-    // Coerce empty strings on wallet fields to null (clears them)
+    // Coerce empty strings on wallet + URL/image fields to null (clears them)
     if (
       (k === "embeddedWalletAddress" ||
         k === "walletAddress" ||
         k === "bitcoinAddress" ||
         k === "ethereumAddress" ||
-        k === "websiteUrl") &&
+        k === "dogecoinAddress" ||
+        k === "websiteUrl" ||
+        k === "avatarUrl" ||
+        k === "bannerUrl" ||
+        k === "founderBadgeUrl") &&
       v === ""
     ) {
       data[k] = null;

@@ -183,6 +183,25 @@ export function ConversationThread({
               m.attachment && m.attachment.type === "pnl_card"
                 ? m.attachment
                 : null;
+            const hasText = Boolean(m.body?.trim());
+            // Render resilience: an older attachment-only DM whose attachment no
+            // longer passes the tightened http(s)-only schema arrives here as
+            // attachment:null with empty text. Rather than paint an empty
+            // bubble, show a subtle muted placeholder so the message isn't
+            // silently swallowed. (Truly empty messages can't be sent — the
+            // composer guards against body+attachment both being blank.)
+            if (!hasText && !card) {
+              return (
+                <div
+                  key={m.id}
+                  className={cn("flex", fromMe ? "justify-end" : "justify-start")}
+                >
+                  <div className="max-w-[75%] rounded-2xl bg-ink-800/60 px-3.5 py-2 text-[13px] italic leading-snug text-ink-500 ring-1 ring-inset ring-white/[0.04]">
+                    Unsupported attachment
+                  </div>
+                </div>
+              );
+            }
             return (
               <div
                 key={m.id}
@@ -336,80 +355,93 @@ function PnlCardBubble({
       ? "text-sky-300"
       : "text-green-400"
     : "text-rose-400";
-  return (
-    <a
-      href={card.url}
-      target="_blank"
-      rel="noopener noreferrer"
-      className={cn(
-        "group block w-[80%] max-w-[300px] overflow-hidden rounded-2xl border bg-ink-950 transition hover:-translate-y-px",
-        fromMe ? "rounded-br-sm" : "rounded-bl-sm",
-        isLiq
-          ? "border-sky-400/25 hover:border-sky-400/50"
-          : "border-green-400/25 hover:border-green-400/50"
-      )}
-    >
-      <div className="relative p-3.5">
-        <div
-          aria-hidden
-          className="pointer-events-none absolute inset-0"
-          style={{
-            background: `radial-gradient(120% 95% at 82% 8%, ${glow}, transparent 60%)`,
-          }}
-        />
-        <div className="relative">
-          {/* Identity */}
-          <div className="flex items-center gap-2">
-            <Avatar
-              src={card.avatarUrl ?? null}
-              alt={card.username}
-              size={30}
-              className="!rounded-lg shrink-0"
-            />
-            <div className="min-w-0 flex-1">
-              <div className="truncate text-[13px] font-extrabold text-white">
-                {card.name}
-              </div>
-              <div className="truncate text-[11px] text-ink-400">
-                @{card.username}
-              </div>
+  // Defense-in-depth: never hand a non-http(s) URL (javascript:, data:, …) to
+  // the <a href>. The schema rejects these at write time now, but attachments
+  // stored before the tightening still flow through here — degrade to a
+  // non-clickable card instead of a live link (and never crash the thread).
+  const safeUrl = /^https?:\/\//i.test(card.url) ? card.url : null;
+  const frameClass = cn(
+    "group block w-[80%] max-w-[300px] overflow-hidden rounded-2xl border bg-ink-950 transition",
+    fromMe ? "rounded-br-sm" : "rounded-bl-sm",
+    isLiq ? "border-sky-400/25" : "border-green-400/25",
+    safeUrl && "hover:-translate-y-px",
+    safeUrl && (isLiq ? "hover:border-sky-400/50" : "hover:border-green-400/50")
+  );
+  const body = (
+    <div className="relative p-3.5">
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-0"
+        style={{
+          background: `radial-gradient(120% 95% at 82% 8%, ${glow}, transparent 60%)`,
+        }}
+      />
+      <div className="relative">
+        {/* Identity */}
+        <div className="flex items-center gap-2">
+          <Avatar
+            src={card.avatarUrl ?? null}
+            alt={card.username}
+            size={30}
+            className="!rounded-lg shrink-0"
+          />
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[13px] font-extrabold text-white">
+              {card.name}
+            </div>
+            <div className="truncate text-[11px] text-ink-400">
+              @{card.username}
             </div>
           </div>
+        </div>
 
-          {/* Headline figures */}
-          <div className="mt-3">
-            <div className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
-              {card.title}
-            </div>
-            <div
-              className={cn(
-                "text-[26px] font-black leading-none tabular-nums",
-                valueColor
-              )}
-            >
-              {card.primary}
-            </div>
-            {card.secondary && (
-              <div className={cn("mt-1 text-[13px] font-extrabold", valueColor)}>
-                {card.secondary}
-              </div>
+        {/* Headline figures */}
+        <div className="mt-3">
+          <div className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
+            {card.title}
+          </div>
+          <div
+            className={cn(
+              "text-[26px] font-black leading-none tabular-nums",
+              valueColor
             )}
+          >
+            {card.primary}
           </div>
-
-          {/* Footer */}
-          <div className="mt-3 flex items-center justify-between">
-            <div className="flex items-center gap-1.5">
-              <SigmaMark size={18} stroke={accent} glyphFill={accent} title="Sigma" />
-              <span className="text-[12px] font-black" style={{ color: accent }}>
-                Sigma
-              </span>
+          {card.secondary && (
+            <div className={cn("mt-1 text-[13px] font-extrabold", valueColor)}>
+              {card.secondary}
             </div>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="mt-3 flex items-center justify-between">
+          <div className="flex items-center gap-1.5">
+            <SigmaMark size={18} stroke={accent} glyphFill={accent} title="Sigma" />
+            <span className="text-[12px] font-black" style={{ color: accent }}>
+              Sigma
+            </span>
+          </div>
+          {safeUrl && (
             <span className="text-[11px] font-bold text-ink-400 transition group-hover:text-white">
               View →
             </span>
-          </div>
+          )}
         </div>
       </div>
+    </div>
+  );
+  return safeUrl ? (
+    <a
+      href={safeUrl}
+      target="_blank"
+      rel="noopener noreferrer"
+      className={frameClass}
+    >
+      {body}
     </a>
+  ) : (
+    <div className={frameClass}>{body}</div>
   );
 }

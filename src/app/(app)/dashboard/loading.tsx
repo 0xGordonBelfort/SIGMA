@@ -1,0 +1,96 @@
+// Instant fallback for /dashboard (the Creator Dashboard). Next.js renders
+// this synchronously as the Suspense fallback while the server shell
+// (page.tsx → getCurrentUser + the creator's TokenLaunch query) resolves —
+// force-dynamic, so a sidebar click otherwise freezes the previous screen.
+//
+// Mirrors DashboardView's silhouette: header row (icon disc + title +
+// the real "Create token" link, copied 1:1 like streams' Go Live so it's
+// pinned AND clickable during the load), the 4-tile KPI grid, the
+// section-tab pill strip, then a launches-panel placeholder — all in the
+// page's real max-w-[1600px] column so nothing shifts on swap.
+//
+// Pure presentational JSX, no client JS — ships in the initial chunk.
+import Link from "next/link";
+import { LayoutDashboard, Plus } from "lucide-react";
+
+/** One KPI-tile placeholder — same shell as DashboardView's KpiTile
+ *  (rounded-2xl bg-ink-900/60 p-3.5, label / value / sub stack). */
+function KpiTileSkeleton() {
+  return (
+    <div className="rounded-2xl bg-ink-900/60 p-3.5">
+      <div className="h-2.5 w-24 rounded-full bg-ink-800" />
+      <div className="mt-2 h-5 w-20 rounded-lg bg-ink-800" />
+      <div className="mt-1.5 h-2.5 w-28 rounded-full bg-ink-800" />
+    </div>
+  );
+}
+
+/** One launch-row placeholder — avatar disc + name/metric lines + a
+ *  trailing action ghost, matching the overview panel's launch cards. */
+function LaunchRowSkeleton() {
+  return (
+    <div className="flex items-center gap-3 rounded-2xl bg-ink-900/60 p-3.5">
+      <div className="h-10 w-10 shrink-0 rounded-full bg-ink-800" />
+      <div className="min-w-0 flex-1 space-y-1.5">
+        <div className="h-3 w-32 rounded-full bg-ink-800" />
+        <div className="h-2.5 w-48 rounded-full bg-ink-800" />
+      </div>
+      <div className="h-8 w-20 shrink-0 rounded-xl bg-ink-800" />
+    </div>
+  );
+}
+
+export default function DashboardLoading() {
+  return (
+    <div className="mx-auto max-w-[1600px]">
+      {/* ── Header row: copied 1:1 from DashboardView (icon disc + title +
+          Create token link) so it stays pinned when the real page lands. ── */}
+      <div className="mb-6 flex flex-wrap items-center gap-x-4 gap-y-3">
+        <div className="flex shrink-0 items-center gap-2.5">
+          <span className="grid h-9 w-9 place-items-center rounded-2xl bg-green-400/15 text-green-300">
+            <LayoutDashboard size={20} />
+          </span>
+          <h1 className="text-[22px] font-black tracking-[0.04em] text-white">
+            Creator Dashboard
+          </h1>
+        </div>
+        <Link
+          href="/launchpad"
+          className="ml-auto inline-flex h-10 items-center gap-1.5 rounded-2xl bg-green-400 px-4 text-[13px] font-bold text-green-950 transition-transform duration-150 will-change-transform hover:-translate-y-px active:scale-[0.97]"
+        >
+          <Plus size={16} /> Create token
+        </Link>
+      </div>
+
+      {/* ── KPI tiles — same 2/4 responsive grid. ── */}
+      <div className="mb-6 grid grid-cols-2 gap-2.5 lg:grid-cols-4 animate-pulse">
+        {Array.from({ length: 4 }).map((_, i) => (
+          <KpiTileSkeleton key={i} />
+        ))}
+      </div>
+
+      {/* ── Section tabs — same pill-strip shell as DashboardTabs
+          (Overview / Tokens / Liquidity / Big Red / Earnings / Tools). ── */}
+      <div className="mb-6">
+        <div className="inline-flex items-center gap-1 rounded-2xl border border-ink-700 bg-ink-850 p-1 animate-pulse">
+          <div className="h-9 w-24 rounded-xl bg-ink-700" />
+          <div className="h-9 w-20 rounded-xl bg-ink-800" />
+          <div className="h-9 w-24 rounded-xl bg-ink-800" />
+          <div className="h-9 w-24 rounded-xl bg-ink-800" />
+          <div className="h-9 w-24 rounded-xl bg-ink-800" />
+          <div className="h-9 w-16 rounded-xl bg-ink-800" />
+        </div>
+      </div>
+
+      {/* ── Active-panel placeholder — launches list silhouette. ── */}
+      <div className="space-y-3 animate-pulse">
+        <div className="h-6 w-40 rounded-full bg-ink-800" />
+        {Array.from({ length: 4 }).map((_, i) => (
+          <LaunchRowSkeleton key={i} />
+        ))}
+      </div>
+
+      <span className="sr-only">Loading your creator dashboard…</span>
+    </div>
+  );
+}

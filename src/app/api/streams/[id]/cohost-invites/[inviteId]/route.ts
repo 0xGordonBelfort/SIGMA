@@ -23,7 +23,14 @@ export async function POST(
   }
 
   const { id, inviteId } = await params;
-  const { action } = Schema.parse(await req.json());
+  // Malformed or invalid bodies are the client's fault — surface a 400
+  // instead of letting the ZodError bubble up as an opaque 500.
+  let action: z.infer<typeof Schema>["action"];
+  try {
+    ({ action } = Schema.parse(await req.json()));
+  } catch {
+    return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+  }
 
   const invite = await prisma.coHostInvite.findUnique({
     where: { id: inviteId },

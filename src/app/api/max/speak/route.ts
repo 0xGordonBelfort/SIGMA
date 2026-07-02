@@ -11,16 +11,19 @@
 // same line (e.g. the awakening greeting on every modal open)
 // don't re-bill the ElevenLabs API.
 //
-// AUTH / ABUSE NOTE: this route is currently OPEN. Any visitor
-// to the Sigma site can POST arbitrary text and consume your
-// ElevenLabs quota. The MAX_TEXT_LENGTH cap is the only
-// mitigation right now — for production traffic, wire this
-// through your existing auth middleware so only logged-in
-// users can call it, and consider a per-user / per-IP rate
-// limit. (Out of scope for this change; flagging so it doesn't
-// get forgotten.)
+// AUTH: signed-in users only. Synthesis bills real ElevenLabs
+// quota per character, so anonymous visitors must not be able
+// to POST arbitrary text at it — the gate below mirrors the
+// sibling `/api/max/chat` route (getCurrentUser; 401 when
+// signed out, 503 when the auth lookup itself fails). The
+// MAX_TEXT_LENGTH cap bounds what a single authed request can
+// burn per call; the per-user sliding-window limiter (see the
+// limiter block below) bounds how MANY calls an authed user can
+// make — otherwise a signed-in client could burn unbounded
+// ElevenLabs quota by looping POSTs of never-cached text.
 
 import { NextResponse, type NextRequest } from "next/server";
+import { getCurrentUser } from "@/lib/auth";
 
 /** George — premium British male stock voice from ElevenLabs'
  *  default library. Stable, documented, licensed for commercial
@@ -64,9 +67,86 @@ const MAX_TEXT_LENGTH = 500;
 const audioCache = new Map<string, ArrayBuffer>();
 const MAX_CACHE_ENTRIES = 32;
 
+/* ── Rate limiting ───────────────────────────────────────────────
+ * In-memory guard against an authed client looping POSTs of
+ * never-cached text and burning ElevenLabs quota — synthesis bills
+ * per character, so this is the spend bound, not just an abuse
+ * control. Keyed by userId (the route is auth-gated, so every
+ * caller has one). Sliding window: at most RATE_MAX_PER_WINDOW
+ * synth requests per RATE_WINDOW_MS; over the cap returns 429
+ * RATE_LIMITED with `retryAfterMs`.
+ *
+ * Mirrors the sibling /api/max/chat limiter's shape. The window is
+ * a touch more generous (30 vs chat's 20) because the greeting
+ * re-warm and short repeated lines are cache HITs that never reach
+ * the gate — only genuine MISSes matter, and a real UX session
+ * generates only a handful of distinct lines.
+ *
+ * Resets on cold start and is per-process — a multi-instance
+ * deployment needs a shared store (Redis) behind the same check;
+ * acceptable trade-off for v1 if abuse becomes a problem. */
+const RATE_WINDOW_MS = 5 * 60_000;
+const RATE_MAX_PER_WINDOW = 30;
+const rateBuckets = new Map<string, number[]>();
+
+function checkRateLimit(
+  userId: string
+): { ok: true } | { ok: false; retryAfterMs: number } {
+  const now = Date.now();
+
+  // Opportunistic eviction — without this the Map grows one entry
+  // per distinct user forever. On each hit we sweep out buckets
+  // whose NEWEST timestamp is already older than the window: those
+  // can't hold any fresh entries, so dropping them is lossless and
+  // keeps memory bounded to roughly the active-user set.
+  for (const [id, stamps] of rateBuckets) {
+    const newest = stamps[stamps.length - 1];
+    if (newest === undefined || now - newest >= RATE_WINDOW_MS) {
+      rateBuckets.delete(id);
+    }
+  }
+
+  // Sliding window — drop timestamps older than RATE_WINDOW_MS,
+  // then check the count. Filtering on every hit also keeps each
+  // bucket bounded at RATE_MAX_PER_WINDOW entries.
+  const fresh = (rateBuckets.get(userId) ?? []).filter(
+    (t) => now - t < RATE_WINDOW_MS
+  );
+  if (fresh.length >= RATE_MAX_PER_WINDOW) {
+    const oldest = fresh[0];
+    return { ok: false, retryAfterMs: RATE_WINDOW_MS - (now - oldest) };
+  }
+
+  // Commit — record the new timestamp.
+  fresh.push(now);
+  rateBuckets.set(userId, fresh);
+  return { ok: true };
+}
+
 export const runtime = "nodejs";
 
 export async function POST(req: NextRequest): Promise<Response> {
+  // ── Auth gate ───────────────────────────────────────────────
+  // First thing, before touching env or the body: anonymous
+  // callers learn nothing (not even whether the voice service
+  // is configured) and can't burn ElevenLabs quota. Same shape
+  // as /api/max/chat — a *lookup failure* (Supabase down) is a
+  // 503, not a 401, so a signed-in user isn't mislabeled as
+  // signed-out during an auth-service blip.
+  let user;
+  try {
+    user = await getCurrentUser();
+  } catch (authErr) {
+    console.error("[/api/max/speak] auth lookup failed:", authErr);
+    return NextResponse.json(
+      { error: "AUTH_UNAVAILABLE" },
+      { status: 503 }
+    );
+  }
+  if (!user) {
+    return NextResponse.json({ error: "UNAUTHENTICATED" }, { status: 401 });
+  }
+
   const apiKey = process.env.ELEVENLABS_API_KEY;
   // Log key presence WITHOUT leaking the key itself. Length and
   // a 4-char prefix is enough to confirm "yes a key is loaded
@@ -127,6 +207,20 @@ export async function POST(req: NextRequest): Promise<Response> {
         "X-Voice-Cache": "HIT",
       },
     });
+  }
+
+  // ── Rate limit gate ─────────────────────────────────────────
+  // Only cache MISSes reach here — cache HITs above are free
+  // (no upstream call, no billing) so they intentionally don't
+  // count against the window. This gate bounds how many genuine
+  // ElevenLabs synth calls one authed user can trigger. Policy in
+  // the limiter block above.
+  const gate = checkRateLimit(user.id);
+  if (!gate.ok) {
+    return NextResponse.json(
+      { error: "RATE_LIMITED", retryAfterMs: gate.retryAfterMs },
+      { status: 429 }
+    );
   }
 
   console.log("[/api/max/speak] cache MISS — calling ElevenLabs", {

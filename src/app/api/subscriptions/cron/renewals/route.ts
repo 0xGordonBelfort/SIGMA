@@ -48,7 +48,16 @@ async function isCronAuthorized(req: Request): Promise<boolean> {
   return !!me && isAdminUser(me);
 }
 
+// ⚠️ DISABLED 2026-07-01 — the $18 access gate was retired (the app is
+// free to enter), so renewal prompts and grace-period freezes must not
+// fire. The lifecycle logic below is intentionally KEPT (not deleted)
+// in case the $18 product's return as a cosmetic badge ever needs it;
+// the vercel.json cron entry was removed alongside this kill switch.
+const CRON_DISABLED: boolean = true;
+
 async function runRenewals() {
+  if (CRON_DISABLED) return NextResponse.json({ disabled: true });
+
   const now = new Date();
   const tPlus24h = new Date(now.getTime() + ONE_DAY_MS);
 

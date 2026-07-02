@@ -92,7 +92,14 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
 
-  const body = CreateSchema.parse(await req.json());
+  // Malformed or invalid bodies are the client's fault — surface a 400
+  // instead of letting the ZodError bubble up as an opaque 500.
+  let body: z.infer<typeof CreateSchema>;
+  try {
+    body = CreateSchema.parse(await req.json());
+  } catch {
+    return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+  }
   // Quote posts may have empty body + no media (the quoted post itself is
   // content). Stream-share posts are similarly content-bearing on their own.
   const isQuote = !!body.quotedPostId || !!body.quotedLaunchMint;
