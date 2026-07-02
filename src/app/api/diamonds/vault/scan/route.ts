@@ -40,6 +40,14 @@ export const runtime = "nodejs";
 
 const Schema = z.object({ nonce: z.string().min(8).max(128) });
 
+// Abuse-control: cap scans per user per window (mirrors the clips-route DB-count pattern).
+// Each scan burns Green + can trigger a real on-chain transfer, so a hammering client (or a
+// scripted wallet) gets bounded before it can grind the dispenser / RNG. The count reads the
+// existing DiamondVaultScan ledger — no new table, and a rolled-back debit never writes a row,
+// so only real scans consume budget.
+const SCAN_LIMIT = 10;
+const SCAN_WINDOW_MINUTES = 10;
+
 async function balanceOf(userId: string): Promise<number> {
   const u = await prisma.user.findUnique({ where: { id: userId }, select: { greenDiamonds: true } });
   return u?.greenDiamonds ?? 0;
@@ -98,6 +106,23 @@ export async function POST(req: Request) {
     });
   }
 
+  // Fast-path rate limit BEFORE the debit: a cheap read that rejects most over-limit callers
+  // without ever opening a transaction. This is NOT authoritative — N parallel requests with
+  // distinct nonces can all read a stale count here and slip past — so the real guard is the
+  // in-transaction count below (serialized by the debit's row lock). Sits after the nonce dedupe
+  // on purpose: replaying an already-recorded scan returns the stored result and shouldn't be
+  // blocked (it isn't a new scan). Counts ledger rows in the window, so rejected/rolled-back
+  // attempts (insufficient balance, nonce race) don't eat the budget.
+  const recentScans = await prisma.diamondVaultScan.count({
+    where: { userId: user.id, createdAt: { gt: new Date(Date.now() - SCAN_WINDOW_MINUTES * 60 * 1000) } },
+  });
+  if (recentScans >= SCAN_LIMIT) {
+    return NextResponse.json(
+      { error: "RATE_LIMITED", retryAfterMinutes: SCAN_WINDOW_MINUTES },
+      { status: 429 }
+    );
+  }
+
   const winner = user.embeddedWalletAddress ?? user.walletAddress;
   if (!winner) return NextResponse.json({ error: "NO_WALLET" }, { status: 400 });
 
@@ -114,6 +139,18 @@ export async function POST(req: Request) {
         data: { greenDiamonds: { decrement: VAULT_COST } },
       });
       if (debit.count === 0) throw new Error("INSUFFICIENT");
+
+      // Authoritative rate limit: counting AFTER the debit's conditional updateMany is what makes
+      // it correct. That updateMany takes a write lock on the user row, so concurrent scans for the
+      // same user serialize here — each later tx blocks until the earlier one commits, then sees its
+      // committed ledger row in this count. (The pre-tx fast-path can't guarantee this: parallel
+      // requests read the same stale count before any of them writes.) If we're at/over the window
+      // limit, throw a sentinel so the whole tx ROLLS BACK — the debit is reverted and no ledger row
+      // is written, so a rate-limited attempt costs no Green and doesn't consume budget.
+      const recentInTx = await tx.diamondVaultScan.count({
+        where: { userId: user!.id, createdAt: { gt: new Date(Date.now() - SCAN_WINDOW_MINUTES * 60 * 1000) } },
+      });
+      if (recentInTx >= SCAN_LIMIT) throw new Error("RATE_LIMITED");
 
       const rolled = scanResult();
       const row = await tx.diamondVaultScan.create({
@@ -134,6 +171,14 @@ export async function POST(req: Request) {
   } catch (e) {
     if (e instanceof Error && e.message === "INSUFFICIENT") {
       return NextResponse.json({ error: "INSUFFICIENT_DIAMONDS" }, { status: 400 });
+    }
+    // The authoritative in-tx rate guard tripped: the debit rolled back, so this attempt cost no
+    // Green and wrote no row. Same shape as the fast-path 429.
+    if (e instanceof Error && e.message === "RATE_LIMITED") {
+      return NextResponse.json(
+        { error: "RATE_LIMITED", retryAfterMinutes: SCAN_WINDOW_MINUTES },
+        { status: 429 }
+      );
     }
     // Unique-constraint race on `nonce` (a concurrent duplicate) rolls back the whole tx
     // (the debit is reverted) — surface a retry.
