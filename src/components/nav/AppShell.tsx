@@ -326,7 +326,7 @@ function MainColumn({
         // sub-1440px rendering is unchanged), centered reading column
         // beside the dock above it. Keep the breakpoint in sync with
         // the dock <aside> in AppShell.
-        <div className="w-full min-[1440px]:max-w-[620px] min-[1440px]:mx-auto">
+        <div className="w-full min-[1440px]:max-w-[680px] min-[1440px]:mx-auto">
           {content}
         </div>
       ) : (
