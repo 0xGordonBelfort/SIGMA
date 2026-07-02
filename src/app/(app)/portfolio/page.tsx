@@ -23,5 +23,5 @@ export default async function PortfolioPage() {
   // now (the client overlays the live SOL / USDC balances from useSigmaWallet).
   const data = { ...getPortfolioDemo(), greenDiamonds: user.greenDiamonds };
 
-  return <PortfolioView data={data} />;
+  return <PortfolioView data={data} bannerUrl={user.bannerUrl} />;
 }
