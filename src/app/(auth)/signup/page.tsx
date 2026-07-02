@@ -90,11 +90,12 @@ function SignupInner() {
   const params = useSearchParams();
   const ref = params.get("ref") ?? "";
 
-  // Branding tagline is now a fixed string ("$18 a month · created
-  // for creators, by creators."), but we still detect platform here
-  // so we can surface the small "$26.99 on mobile" disclosure note
-  // beneath the tagline for iOS / Android wrapper users (App Store
-  // policy compliance — see MOBILE_UPSELL_MESSAGE in `lib/pricing.ts`).
+  // Sigma is free to join — the branding tagline just reflects that.
+  // We still detect platform so the small disclosure beneath the
+  // tagline can reassure iOS / Android wrapper users that signup
+  // costs nothing (the old "$26.99 on mobile" note applied to the
+  // retired mandatory-subscription gate and no longer belongs here;
+  // Membership is now an optional cosmetic badge bought later).
   const platform = usePlatform();
   const showMobileUpsell = isMobileAppPlatform(platform);
 
@@ -271,8 +272,19 @@ function SignupInner() {
         }),
       });
       if (!bootRes.ok) {
+        // A 409 ALREADY_BOOTSTRAPPED means the Prisma row + handle were
+        // already claimed on an earlier attempt — most likely the user
+        // hit Continue, the request succeeded server-side, and they
+        // retried after a client-side blip. The account exists and is
+        // usable, so treat it as success and fall through to /feed
+        // rather than dead-ending on a raw error. Note we key strictly
+        // off the SCREAMING_CODE in `error`, NOT the 409 status alone —
+        // bootstrap also 409s on genuine conflicts ("Username already
+        // taken", wallet-already-linked) that MUST still surface.
         const data = await bootRes.json().catch(() => ({}));
-        throw new Error(data.error ?? "Failed to set up account");
+        if (data.error !== "ALREADY_BOOTSTRAPPED") {
+          throw new Error(data.error ?? "Failed to set up account");
+        }
       }
 
       // Profile fields go through PATCH /api/me which already supports
@@ -291,23 +303,19 @@ function SignupInner() {
         });
         if (!patchRes.ok) {
           // Don't hard-fail signup if the cosmetic patch fails — the
-          // user has a valid account and handle. Surface the error
-          // but still route them through to /welcome.
+          // user has a valid account and handle. Surface the error to
+          // the console but still drop them into the app.
           console.warn("[signup] cosmetic profile patch failed", await patchRes.text());
         }
       }
 
-      // Hand off to the subscription gate (third step of signup). The
-      // user must pick either the Sigma Membership tier ($18/mo) or
-      // the Organization tier ($99/mo) before the (app) layout will
-      // let them into the rest of the product. Carry the @handle and
-      // any affiliate referrer through so the subscribe screen can
-      // greet them by name and pre-fill the optional referral input.
-      router.replace(
-        `/subscribe?handle=${encodeURIComponent(username)}${
-          ref ? `&ref=${encodeURIComponent(ref)}` : ""
-        }`
-      );
+      // Signup is complete — drop the user straight into the product.
+      // There is no longer a mandatory subscription gate: the old $18
+      // access wall was retired and the (app) layout lets everyone in
+      // for free. Sigma Membership is now an OPTIONAL cosmetic badge the
+      // user can buy later from Settings → Subscribe (the checkout rails
+      // in SubscribeContent stay, they're just no longer a signup step).
+      router.replace("/feed");
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -380,11 +388,10 @@ function AccountStep({
   error,
   onSubmit,
 }: {
-  // The tagline is now a fixed brand string ("$18 a month · created
-  // for creators, by creators."), so we no longer plumb a dynamic
-  // price down here. iOS/Android wrapper users still get the
-  // separate mobile-pricing disclosure rendered below the tagline
-  // via `showMobileUpsell`.
+  // The tagline is now a free-to-join brand string ("Free to join ·
+  // created for creators, by creators."), so there's no price to plumb
+  // down here. iOS/Android wrapper users still get a small "signup is
+  // free" reassurance rendered below the tagline via `showMobileUpsell`.
   showMobileUpsell: boolean;
   email: string;
   setEmail: (v: string) => void;
@@ -408,19 +415,20 @@ function AccountStep({
           Sigma
         </h1>
         <p className="text-sm text-ink-400">
-          $18 a month • created for creators, by creators.
+          Free to join • created for creators, by creators.
         </p>
-        {/* Native iOS / Android wrapper users see why mobile is pricier;
-            mobile *web* and desktop don't render this. Two short lines
-            so it doesn't crowd the form below. */}
+        {/* Native iOS / Android wrapper users get a short reassurance
+            that signing up costs nothing; mobile *web* and desktop
+            don't render this. Two short lines so it doesn't crowd the
+            form below. */}
         {showMobileUpsell && (
           <p className="text-[11px] text-ink-500 leading-relaxed pt-1 max-w-xs mx-auto">
-            Subscribe with USDC on the website for{" "}
-            <span className="text-white font-semibold">$18/month</span>.
+            Signing up is{" "}
+            <span className="text-white font-semibold">completely free</span>.
             <br />
-            Mobile price is{" "}
-            <span className="text-white font-semibold">$26.99</span> to cover
-            Apple/Google fees.
+            Sigma Membership is an{" "}
+            <span className="text-white font-semibold">optional</span> badge you
+            can add later.
           </p>
         )}
       </div>

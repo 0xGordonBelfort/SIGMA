@@ -1,4 +1,3 @@
-import { headers } from "next/headers";
 import { AppShell } from "@/components/nav/AppShell";
 import { TerminalModeProvider } from "@/components/nav/TerminalModeContext";
 import { CalloutRewardToaster } from "@/components/launchpad/CalloutRewardToaster";
@@ -9,27 +8,6 @@ import { computePointsForUser } from "@/lib/points";
 import { prisma } from "@/lib/prisma";
 import { redirect } from "next/navigation";
 import { unstable_cache } from "next/cache";
-
-/**
- * Routes inside (app) that should NOT redirect to /subscribe even
- * when the viewer has no active subscription. Most are part of the
- * "complete your subscription" flow itself:
- *
- *   • /orgs/new      — the Organization tier checkout entry point
- *   • /orgs          — browse, mostly informational
- *   • /welcome       — post-subscription welcome screen
- *   • /settings      — the user can manage account / email here
- *                      even before completing a subscription
- *
- * Everything else under (app) requires the user to have completed
- * one of the two subscription tiers (or be an admin/founder).
- */
-const SUBSCRIPTION_GATE_EXEMPT_PREFIXES = [
-  "/orgs/new",
-  "/orgs",
-  "/welcome",
-  "/settings",
-];
 
 // 30s-cached wrappers for the shell chrome ONLY (drawer-header PTS pill +
 // viewer badges). Profile pages, the points API and the gift flow keep
@@ -56,37 +34,14 @@ export default async function AppLayout({
   const user = await getCurrentUser();
   if (!user) redirect("/login");
 
-  // ── Subscription gate ────────────────────────────────────────
-  // Users must have either an active Sigma membership OR an active
-  // owned organization to access the main app. If they have neither,
-  // bounce them to /subscribe — except on the gate-exempt routes
-  // listed above (so they can complete org setup, browse orgs, see
-  // the welcome screen, or fix their email/account in Settings).
-  // Admins and founders always pass.
-  if (!isAdminUser(user)) {
-    const pathname = (await headers()).get("x-pathname") ?? "";
-    const isExempt = SUBSCRIPTION_GATE_EXEMPT_PREFIXES.some((p) =>
-      pathname.startsWith(p)
-    );
-    if (!isExempt) {
-      const [hasMembership, hasOwnedActiveOrg] = await Promise.all([
-        prisma.subscription.findFirst({
-          where: {
-            userId: user.id,
-            status: { in: ["ACTIVE", "GRACE_PERIOD", "PAST_DUE"] as any },
-          },
-          select: { id: true },
-        }),
-        prisma.organization.findFirst({
-          where: { ownerId: user.id, status: "ACTIVE" },
-          select: { id: true },
-        }),
-      ]);
-      if (!hasMembership && !hasOwnedActiveOrg) {
-        redirect(`/subscribe?handle=${encodeURIComponent(user.username)}`);
-      }
-    }
-  }
+  // ── Access gate RETIRED 2026-07-01 ───────────────────────────
+  // The $18 subscription gate that used to live here (redirect to
+  // /subscribe unless the viewer had an ACTIVE/GRACE_PERIOD/PAST_DUE
+  // membership, an active owned org, or admin/founder status) was
+  // removed by product decision: the app is free to enter. The $18
+  // product returns later as a COSMETIC BADGE, so the Stripe/USDC
+  // checkout rails (/subscribe + /api/subscriptions/**) live on for
+  // that — only enforcement is gone. Auth above still applies.
 
   // Everything below only feeds the shell chrome and depends solely on
   // user.id, so it runs as ONE parallel join (previously four sequential
