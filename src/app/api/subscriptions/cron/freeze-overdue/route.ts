@@ -33,7 +33,16 @@ async function isCronAuthorized(req: Request): Promise<boolean> {
   return !!me && isAdminUser(me);
 }
 
+// ⚠️ DISABLED 2026-07-01 — the $18 access gate was retired (the app is
+// free to enter), so nobody may be frozen for a lapsed subscription.
+// The enforcement logic below is intentionally KEPT (not deleted) in
+// case the $18 product's return as a cosmetic badge ever needs it; the
+// vercel.json cron entry was removed alongside this kill switch.
+const CRON_DISABLED: boolean = true;
+
 async function runFreezeOverdue() {
+  if (CRON_DISABLED) return NextResponse.json({ disabled: true });
+
   const now = new Date();
   // Pull subs whose grace window already closed. We use a safe page
   // size in case the queue ever backs up.
