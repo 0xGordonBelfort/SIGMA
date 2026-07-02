@@ -2,7 +2,7 @@
 
 // Single DM thread — fetches messages, subscribes to Supabase Realtime
 // for new messages, renders + composer.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, Send, Loader2, X } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
@@ -24,6 +24,8 @@ interface Message {
     displayName: string | null;
     avatarUrl: string | null;
   };
+  /** Optimistic (not yet server-confirmed) — rendered dimmed. */
+  pending?: boolean;
 }
 
 interface Other {
@@ -54,6 +56,11 @@ export function ConversationThread({
   const [pendingCard, setPendingCard] = useState<DMAttachment | null>(null);
   const supabase = createClient();
   const scrollRef = useRef<HTMLDivElement>(null);
+  // Synchronous in-flight guard + monotonic counter — immune to the async
+  // `sending` state so a rapid double-submit can't pass the guard twice or
+  // mint a colliding temp id (Date.now() can repeat within a millisecond).
+  const inFlightRef = useRef(false);
+  const tempSeq = useRef(0);
 
   // Pick up a card handed off from the Share sheet (one-shot).
   useEffect(() => {
@@ -82,7 +89,15 @@ export function ConversationThread({
         const m = payload.payload as Message;
         setMessages((prev) => {
           if (prev.some((x) => x.id === m.id)) return prev;
-          return [...prev, m];
+          // The sender receives an echo of its OWN message, and the broadcast
+          // can beat the awaited POST response. Swallow the matching optimistic
+          // temp row here so the message never renders twice, even transiently
+          // (the POST reconcile then finds the confirmed row already present).
+          const rest =
+            m.sender.id === currentUserId
+              ? prev.filter((x) => !(x.pending && x.body === m.body))
+              : prev;
+          return [...rest, m];
         });
       })
       .subscribe();
@@ -90,7 +105,7 @@ export function ConversationThread({
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [conversationId, supabase]);
+  }, [conversationId, supabase, currentUserId]);
 
   // Auto-scroll on new message
   useEffect(() => {
@@ -104,10 +119,36 @@ export function ConversationThread({
     e.preventDefault();
     const body = draft.trim();
     const attachment = pendingCard;
-    if ((!body && !attachment) || sending) return;
+    if ((!body && !attachment) || inFlightRef.current) return;
+    inFlightRef.current = true;
+
+    // Optimistic: show the message instantly (dimmed) and reconcile with the
+    // server's row when it lands; roll back + restore the draft on failure.
+    const tempId = `temp-${++tempSeq.current}-${Date.now()}`;
+    const optimistic: Message = {
+      id: tempId,
+      body,
+      attachment: attachment ?? null,
+      createdAt: new Date().toISOString(),
+      sender: {
+        id: currentUserId,
+        username: "",
+        displayName: null,
+        avatarUrl: null,
+      },
+      pending: true,
+    };
+    setMessages((m) => [...m, optimistic]);
     setSending(true);
     setDraft("");
     setPendingCard(null);
+
+    const rollback = () => {
+      setMessages((m) => m.filter((x) => x.id !== tempId));
+      setDraft((d) => d || body);
+      if (attachment) setPendingCard((c) => c ?? attachment);
+    };
+
     try {
       const res = await fetch(`/api/conversations/${conversationId}/messages`, {
         method: "POST",
@@ -117,24 +158,39 @@ export function ConversationThread({
           ...(attachment ? { attachment } : {}),
         }),
       });
+      if (!res.ok) {
+        rollback();
+        return;
+      }
       const data = await res.json();
       if (data.message) {
-        setMessages((m) =>
-          m.some((x) => x.id === data.message.id) ? m : [...m, data.message]
-        );
+        // Swap the temp row for the confirmed one (dedupe if realtime beat us).
+        setMessages((m) => {
+          const rest = m.filter((x) => x.id !== tempId);
+          return rest.some((x) => x.id === data.message.id)
+            ? rest
+            : [...rest, data.message];
+        });
+      } else {
+        rollback();
       }
+    } catch {
+      rollback();
     } finally {
+      inFlightRef.current = false;
       setSending(false);
     }
   }
 
+  const threadItems = useMemo(() => buildThreadItems(messages), [messages]);
+
   return (
     <div className="flex flex-col h-full">
       {/* Thread header */}
-      <header className="sticky top-0 z-10 flex h-14 items-center gap-3 border-b border-ink-800 bg-ink-900/85 px-3 backdrop-blur-md">
+      <header className="sticky top-0 z-10 flex h-14 items-center gap-2 border-b border-ink-800 bg-ink-900/85 px-3 backdrop-blur-md">
         <Link
           href="/messages"
-          className="lg:hidden h-9 w-9 rounded-full hover:bg-ink-700 inline-flex items-center justify-center"
+          className="lg:hidden inline-flex h-9 w-9 items-center justify-center rounded-full text-ink-300 transition hover:bg-white/10 hover:text-white"
           aria-label="Back"
         >
           <ArrowLeft size={18} />
@@ -142,23 +198,24 @@ export function ConversationThread({
         {initialOther && (
           <Link
             href={`/profile/${initialOther.username}`}
-            className="flex items-center gap-2 min-w-0 hover:underline"
+            className="group -mx-1 flex min-w-0 items-center gap-2.5 rounded-xl px-1 py-1 transition-colors hover:bg-white/[0.04]"
           >
             <Avatar
               src={initialOther.avatarUrl}
               alt={initialOther.username}
-              size={32}
+              size={36}
+              className="!rounded-xl"
             />
             <div className="min-w-0">
-              <div className="font-bold text-sm truncate flex items-center gap-1">
-                <span>
+              <div className="flex items-center gap-1 truncate text-[14px] font-bold text-white">
+                <span className="truncate group-hover:underline">
                   {initialOther.displayName ?? initialOther.username}
                 </span>
                 {initialOther.badges && initialOther.badges.length > 0 && (
-                  <BadgeRow badges={initialOther.badges} size={12} />
+                  <BadgeRow badges={initialOther.badges} size={13} />
                 )}
               </div>
-              <div className="text-xs text-ink-400 truncate">
+              <div className="truncate text-[12px] text-ink-500">
                 @{initialOther.username}
               </div>
             </div>
@@ -167,85 +224,31 @@ export function ConversationThread({
       </header>
 
       {/* Messages */}
-      <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-4 space-y-2">
+      <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-4">
         {loading ? (
-          <div className="flex justify-center pt-8">
-            <Loader2 size={18} className="animate-spin text-ink-400" />
-          </div>
+          <ThreadSkeleton />
         ) : messages.length === 0 ? (
-          <div className="text-center text-ink-400 text-sm pt-8">
-            No messages yet. Say hi.
+          <div className="pt-10 text-center text-sm text-ink-500">
+            No messages yet. Say hi 👋
           </div>
         ) : (
-          messages.map((m) => {
-            const fromMe = m.sender.id === currentUserId;
-            const card =
-              m.attachment && m.attachment.type === "pnl_card"
-                ? m.attachment
-                : null;
-            const hasText = Boolean(m.body?.trim());
-            // Render resilience: an older attachment-only DM whose attachment no
-            // longer passes the tightened http(s)-only schema arrives here as
-            // attachment:null with empty text. Rather than paint an empty
-            // bubble, show a subtle muted placeholder so the message isn't
-            // silently swallowed. (Truly empty messages can't be sent — the
-            // composer guards against body+attachment both being blank.)
-            if (!hasText && !card) {
-              return (
-                <div
-                  key={m.id}
-                  className={cn("flex", fromMe ? "justify-end" : "justify-start")}
-                >
-                  <div className="max-w-[75%] rounded-2xl bg-ink-800/60 px-3.5 py-2 text-[13px] italic leading-snug text-ink-500 ring-1 ring-inset ring-white/[0.04]">
-                    Unsupported attachment
-                  </div>
-                </div>
-              );
-            }
-            return (
-              <div
-                key={m.id}
-                className={cn(
-                  "flex",
-                  fromMe ? "justify-end" : "justify-start"
-                )}
-              >
-                {card ? (
-                  <div
-                    className={cn(
-                      "flex max-w-[80%] flex-col gap-1",
-                      fromMe ? "items-end" : "items-start"
-                    )}
-                  >
-                    {m.body?.trim() && (
-                      <div
-                        className={cn(
-                          "max-w-full rounded-2xl px-3.5 py-2 text-[14.5px] leading-snug shadow-sm",
-                          fromMe
-                            ? "rounded-br-md bg-green-500 text-black"
-                            : "rounded-bl-md bg-ink-800 text-white ring-1 ring-inset ring-white/[0.06]"
-                        )}
-                      >
-                        <p className="whitespace-pre-wrap break-words">{m.body}</p>
-                      </div>
-                    )}
-                    <PnlCardBubble card={card} fromMe={fromMe} />
-                  </div>
-                ) : (
-                  <div
-                    className={cn(
-                      "max-w-[75%] rounded-2xl px-3.5 py-2 text-[14.5px] leading-snug shadow-sm",
-                      fromMe
-                        ? "rounded-br-md bg-green-500 text-black"
-                        : "rounded-bl-md bg-ink-800 text-white ring-1 ring-inset ring-white/[0.06]"
-                    )}
-                  >
-                    <p className="whitespace-pre-wrap break-words">{m.body}</p>
-                  </div>
-                )}
-              </div>
-            );
-          })
+          <div className="flex flex-col">
+            {threadItems.map((it, i) =>
+              it.kind === "divider" ? (
+                <DayDivider key={it.key} label={it.label} />
+              ) : (
+                <MessageBubbleRow
+                  key={it.m.id}
+                  m={it.m}
+                  fromMe={it.m.sender.id === currentUserId}
+                  // Suppress the group top-margin right after a divider — the
+                  // divider's own my-3 already provides the gap.
+                  newGroup={it.newGroup && threadItems[i - 1]?.kind !== "divider"}
+                  groupEnd={it.groupEnd}
+                />
+              )
+            )}
+          </div>
         )}
       </div>
 
@@ -279,6 +282,206 @@ export function ConversationThread({
           </button>
         </div>
       </form>
+    </div>
+  );
+}
+
+/* ── Thread grouping: day dividers + consecutive-message grouping ─────── */
+
+const GROUP_GAP_MS = 5 * 60_000;
+
+interface DividerItem {
+  kind: "divider";
+  key: string;
+  label: string;
+}
+interface MsgItem {
+  kind: "msg";
+  m: Message;
+  newGroup: boolean;
+  groupEnd: boolean;
+}
+type ThreadItem = DividerItem | MsgItem;
+
+function dayKey(iso: string): string {
+  const d = new Date(iso);
+  return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+}
+function dayLabel(iso: string): string {
+  const d = new Date(iso);
+  const now = new Date();
+  const same = (a: Date, b: Date) =>
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate();
+  const yest = new Date(now);
+  yest.setDate(now.getDate() - 1);
+  if (same(d, now)) return "Today";
+  if (same(d, yest)) return "Yesterday";
+  return d.toLocaleDateString(undefined, {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+  });
+}
+function formatTime(iso: string): string {
+  return new Date(iso).toLocaleTimeString(undefined, {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+/** Fold a flat message list into render items: a day-divider before the first
+ *  message of each calendar day, and per-message grouping flags so consecutive
+ *  same-sender messages (within GROUP_GAP_MS) render tight, with the timestamp
+ *  only on the last of a run. */
+function buildThreadItems(messages: Message[]): ThreadItem[] {
+  const items: ThreadItem[] = [];
+  let lastDay = "";
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    const prev = messages[i - 1];
+    const next = messages[i + 1];
+    const day = dayKey(m.createdAt);
+    if (day !== lastDay) {
+      items.push({
+        kind: "divider",
+        key: `d-${day}-${i}`,
+        label: dayLabel(m.createdAt),
+      });
+      lastDay = day;
+    }
+    const t = new Date(m.createdAt).getTime();
+    const groupedWithPrev =
+      !!prev &&
+      prev.sender.id === m.sender.id &&
+      dayKey(prev.createdAt) === day &&
+      t - new Date(prev.createdAt).getTime() < GROUP_GAP_MS;
+    const groupedWithNext =
+      !!next &&
+      next.sender.id === m.sender.id &&
+      dayKey(next.createdAt) === day &&
+      new Date(next.createdAt).getTime() - t < GROUP_GAP_MS;
+    items.push({
+      kind: "msg",
+      m,
+      newGroup: !groupedWithPrev,
+      groupEnd: !groupedWithNext,
+    });
+  }
+  return items;
+}
+
+function DayDivider({ label }: { label: string }) {
+  return (
+    <div className="my-3 flex items-center justify-center">
+      <span className="rounded-full bg-ink-800 px-3 py-1 text-[11px] font-bold uppercase tracking-[0.12em] text-ink-500 ring-1 ring-inset ring-white/[0.04]">
+        {label}
+      </span>
+    </div>
+  );
+}
+
+function TextBubble({ body, fromMe }: { body: string; fromMe: boolean }) {
+  return (
+    <div
+      className={cn(
+        "max-w-full rounded-2xl px-3.5 py-2 text-[14.5px] leading-snug shadow-sm",
+        fromMe
+          ? "rounded-br-md bg-green-500 text-black"
+          : "rounded-bl-md bg-ink-800 text-white ring-1 ring-inset ring-white/[0.06]"
+      )}
+    >
+      <p className="whitespace-pre-wrap break-words">{body}</p>
+    </div>
+  );
+}
+
+function MessageBubbleRow({
+  m,
+  fromMe,
+  newGroup,
+  groupEnd,
+}: {
+  m: Message;
+  fromMe: boolean;
+  newGroup: boolean;
+  groupEnd: boolean;
+}) {
+  const card =
+    m.attachment && m.attachment.type === "pnl_card" ? m.attachment : null;
+  const hasText = Boolean(m.body?.trim());
+
+  // Legacy attachment-only DM whose attachment no longer passes the tightened
+  // http(s)-only schema arrives as attachment:null + empty body — show a muted
+  // placeholder rather than an empty bubble.
+  if (!hasText && !card) {
+    return (
+      <div
+        className={cn(
+          "flex",
+          fromMe ? "justify-end" : "justify-start",
+          newGroup ? "mt-3" : "mt-0.5"
+        )}
+      >
+        <div className="max-w-[75%] rounded-2xl bg-ink-800/60 px-3.5 py-2 text-[13px] italic leading-snug text-ink-500 ring-1 ring-inset ring-white/[0.04]">
+          Unsupported attachment
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={cn(
+        "flex flex-col",
+        fromMe ? "items-end" : "items-start",
+        newGroup ? "mt-3" : "mt-0.5",
+        m.pending && "opacity-60"
+      )}
+    >
+      <div
+        className={cn(
+          "flex max-w-[80%] flex-col gap-1",
+          fromMe ? "items-end" : "items-start"
+        )}
+      >
+        {hasText && <TextBubble body={m.body} fromMe={fromMe} />}
+        {card && <PnlCardBubble card={card} fromMe={fromMe} />}
+      </div>
+      {groupEnd && (
+        <span className="mt-1 px-1 text-[10.5px] font-medium text-ink-400">
+          {m.pending ? "Sending…" : formatTime(m.createdAt)}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/** Bubble-shaped skeleton while the thread loads (replaces the old spinner). */
+function ThreadSkeleton() {
+  const rows = [
+    { me: false, w: "56%" },
+    { me: false, w: "40%" },
+    { me: true, w: "48%" },
+    { me: false, w: "64%" },
+    { me: true, w: "34%" },
+    { me: true, w: "52%" },
+    { me: false, w: "44%" },
+  ];
+  return (
+    <div className="flex animate-pulse flex-col gap-2 pt-2">
+      {rows.map((r, i) => (
+        <div key={i} className={cn("flex", r.me ? "justify-end" : "justify-start")}>
+          <div
+            className={cn(
+              "h-9 rounded-2xl bg-ink-800",
+              r.me ? "rounded-br-md" : "rounded-bl-md"
+            )}
+            style={{ width: r.w }}
+          />
+        </div>
+      ))}
     </div>
   );
 }
@@ -361,7 +564,10 @@ function PnlCardBubble({
   // non-clickable card instead of a live link (and never crash the thread).
   const safeUrl = /^https?:\/\//i.test(card.url) ? card.url : null;
   const frameClass = cn(
-    "group block w-[80%] max-w-[300px] overflow-hidden rounded-2xl border bg-ink-950 transition",
+    // Fixed comfortable width (not a % of the already-capped message wrapper —
+    // that double-constraint squeezed the card and clipped the headline
+    // figure); max-w-full lets it shrink to fit a very narrow column.
+    "group block w-[280px] max-w-full overflow-hidden rounded-2xl border bg-ink-950 transition",
     fromMe ? "rounded-br-sm" : "rounded-bl-sm",
     isLiq ? "border-sky-400/25" : "border-green-400/25",
     safeUrl && "hover:-translate-y-px",
