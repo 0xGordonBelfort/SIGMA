@@ -5,7 +5,7 @@
 
 import { useState } from "react";
 import { usePathname } from "next/navigation";
-import { PenSquare, Search } from "lucide-react";
+import { MessagesSquare, PenSquare, Search } from "lucide-react";
 import { ConversationList } from "./ConversationList";
 import { NewMessageModal } from "./NewMessageModal";
 
@@ -20,13 +20,20 @@ export function MessagesSidebar() {
   return (
     <div className="flex h-full flex-col">
       <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-ink-800 bg-ink-900/85 px-4 backdrop-blur-md">
-        <h1 className="text-xl font-black tracking-tight text-white">Messages</h1>
+        <div className="flex items-center gap-2.5">
+          <span className="grid h-8 w-8 place-items-center rounded-2xl bg-green-400/15 text-green-300">
+            <MessagesSquare size={17} />
+          </span>
+          <h1 className="text-[19px] font-black tracking-[0.03em] text-white">
+            Messages
+          </h1>
+        </div>
         <button
           type="button"
           onClick={() => setComposeOpen(true)}
           aria-label="New message"
           title="New message"
-          className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-white/[0.06] text-ink-200 transition hover:bg-white/10 hover:text-white"
+          className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-green-400/12 text-green-300 ring-1 ring-inset ring-green-400/25 transition hover:bg-green-400/20 hover:text-green-200 active:scale-95"
         >
           <PenSquare size={16} />
         </button>

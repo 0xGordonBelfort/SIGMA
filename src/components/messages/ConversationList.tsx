@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, UserBadge } from "@/components/org/BadgeIcon";
 import { formatRelative, cn } from "@/lib/utils";
-import { Loader2, MessageCircle } from "lucide-react";
+import { MessageCircle } from "lucide-react";
 
 interface Conversation {
   id: string;
@@ -51,8 +51,16 @@ export function ConversationList({
 
   if (loading) {
     return (
-      <div className="flex justify-center py-8">
-        <Loader2 size={18} className="animate-spin text-ink-400" />
+      <div className="py-1">
+        {Array.from({ length: 7 }).map((_, i) => (
+          <div key={i} className="flex items-center gap-3 px-3 py-2.5">
+            <div className="h-[46px] w-[46px] shrink-0 rounded-full bg-ink-800 animate-pulse" />
+            <div className="min-w-0 flex-1 space-y-2">
+              <div className="h-3.5 w-2/5 rounded-full bg-ink-800 animate-pulse" />
+              <div className="h-3 w-4/5 rounded-full bg-ink-800 animate-pulse" />
+            </div>
+          </div>
+        ))}
       </div>
     );
   }
