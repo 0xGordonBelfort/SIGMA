@@ -306,6 +306,27 @@ async function resolveEngagement(
   return out;
 }
 
+/** Real follower counts per host (Follow rows where followingId = the host),
+ *  batch-loaded with graceful degradation (0 on failure). Ranks the "Top Content
+ *  Creators" row by real audience size. */
+async function resolveFollowerCounts(
+  hostIds: string[]
+): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  if (!hostIds.length) return out;
+  try {
+    const grouped = await prisma.follow.groupBy({
+      by: ["followingId"],
+      where: { followingId: { in: hostIds } },
+      _count: { followerId: true },
+    });
+    for (const g of grouped) out.set(g.followingId, g._count.followerId);
+  } catch (err) {
+    console.error("[livePageData] follower count resolution failed:", err);
+  }
+  return out;
+}
+
 function toLiveCard(
   s: LiveRow,
   listeners: Map<string, ListenerInfo>,
@@ -337,6 +358,10 @@ function toLiveCard(
     // Token-live = it surfaces a token OR the host is a verified token creator.
     isTokenLive: token != null || s.spaceType === "CREATOR",
     token,
+    // Read defensively: the column is db-pushed but the generated client may not
+    // carry it yet (prisma generate runs after db push). Defaults false.
+    showTradingViewDefault:
+      (s as { showTradingViewDefault?: boolean }).showTradingViewDefault ?? false,
     isBridge: s.roomName.startsWith("sigma-live-"),
     // DEMO seeds for the preview; prod uses real StreamHeart/StreamDiamond totals.
     heartCount: DEMO_MODE ? demoSeed(`h${s.id}`, 200, 6000) : engagement.get(s.id)?.hearts ?? 0,
@@ -344,7 +369,26 @@ function toLiveCard(
     // Per-card HLS preview (prod): the LiveKit egress webhook fills Stream.hlsUrl;
     // undefined until egress is configured, so the card just shows its cover.
     videoUrl: s.hlsUrl ?? undefined,
+    // Still video frame for VIDEO cards (else the cover graphic).
+    thumbnailUrl: s.thumbnailUrl ?? null,
   };
+}
+
+/** A VIDEO card with no playable source — a ghost / not-yet-published live row
+ *  that would render only its cover with no player. AUDIO cards are never
+ *  "broken" (showing a cover is correct for them). */
+function isBrokenVideoCard(c: LiveStreamCardVM): boolean {
+  return c.mode === "VIDEO" && !c.videoUrl;
+}
+
+/** Rank two same-host live cards for the one-per-host pick: a card that can play
+ *  its medium beats a broken-video card; otherwise more viewers wins. (A tie
+ *  keeps the first card seen, and rawLiveCards is newest-first.) */
+function isBetterLiveCard(a: LiveStreamCardVM, b: LiveStreamCardVM): boolean {
+  const aBroken = isBrokenVideoCard(a);
+  const bBroken = isBrokenVideoCard(b);
+  if (aBroken !== bBroken) return !aBroken;
+  return a.viewerCount > b.viewerCount;
 }
 
 /** DEMO_MODE-only token-live examples (so the page shows token cards: market-cap
@@ -388,6 +432,10 @@ function demoTokenLives(): LiveStreamCardVM[] {
         imageUrl: `https://picsum.photos/seed/token-${p.ticker}/100/100`,
         marketCapUsd: p.mcap,
       },
+      // Demo a mix: odd-numbered token lives open in Trading View by default,
+      // even ones run as a normal video/audio content stream (token present but
+      // the creator opted out of Trading-View-by-default).
+      showTradingViewDefault: n % 2 === 1,
       isBridge: false,
       heartCount: demoSeed(`h${id}`, 200, 6000),
       diamondCount: demoSeed(`d${id}`, 500, 11000),
@@ -427,6 +475,7 @@ function demoLiveCards(): LiveStreamCardVM[] {
     spaceType: "COMMUNITY",
     isTokenLive: false,
     token: null,
+    showTradingViewDefault: false,
     isBridge: false,
     heartCount: demoSeed(`h${f.id}`, 200, 6000),
     diamondCount: demoSeed(`d${f.id}`, 500, 11000),
@@ -487,17 +536,19 @@ export async function getLivePageData(): Promise<LivePageData> {
     ])
   );
 
-  const [listeners, tokens, badgeMap, engagement] = await Promise.all([
-    resolveListenerData(liveRows),
-    resolveTokens(liveRows),
-    realHostIds.length
-      ? getBadgesForUsers(realHostIds)
-      : Promise.resolve(new Map<string, UserBadge[]>()),
-    resolveEngagement([
-      ...liveRows.map((s) => s.id),
-      ...recordingRows.map((s) => s.id),
-    ]),
-  ]);
+  const [listeners, tokens, badgeMap, engagement, followerCounts] =
+    await Promise.all([
+      resolveListenerData(liveRows),
+      resolveTokens(liveRows),
+      realHostIds.length
+        ? getBadgesForUsers(realHostIds)
+        : Promise.resolve(new Map<string, UserBadge[]>()),
+      resolveEngagement([
+        ...liveRows.map((s) => s.id),
+        ...recordingRows.map((s) => s.id),
+      ]),
+      resolveFollowerCounts(realHostIds),
+    ]);
 
   // Passive peak-listener capture (atomic GREATEST; awaited so it isn't orphaned —
   // the guard means ~0 writes once peaks stabilize).
@@ -510,16 +561,22 @@ export async function getLivePageData(): Promise<LivePageData> {
     ),
   ];
 
-  // CRITICAL: one active live space per account. Dedupe by host id, keeping the
-  // most-viewed live for each host (list is viewer-sorted first).
-  const seenHosts = new Set<string>();
-  const liveCards = [...rawLiveCards]
-    .sort((a, b) => b.viewerCount - a.viewerCount)
-    .filter((c) => {
-      if (seenHosts.has(c.host.id)) return false;
-      seenHosts.add(c.host.id);
-      return true;
-    });
+  // CRITICAL: one active live space per account. Pick the BEST live card per host,
+  // then sort by viewers. "Best" prefers a card that can actually render its
+  // medium — i.e. NOT a VIDEO row missing its hlsUrl (a ghost / just-went-live row
+  // whose egress hasn't published yet) — then higher viewers, then newest
+  // (rawLiveCards is startedAt-desc). Going live now supersedes a host's other
+  // LIVE rows at write time (endOtherLiveStreamsForHost), but this keeps the read
+  // path correct if a stale row slips through, so the hero/card never gets stuck
+  // on a video stream that has nothing to play.
+  const bestByHost = new Map<string, LiveStreamCardVM>();
+  for (const c of rawLiveCards) {
+    const cur = bestByHost.get(c.host.id);
+    if (!cur || isBetterLiveCard(c, cur)) bestByHost.set(c.host.id, c);
+  }
+  const liveCards = [...bestByHost.values()].sort(
+    (a, b) => b.viewerCount - a.viewerCount
+  );
 
   const replays: ReplayCardVM[] = [
     ...demoReplayCards(),
@@ -537,6 +594,14 @@ export async function getLivePageData(): Promise<LivePageData> {
           badges: badgeMap.get(host.id),
         },
         recordingUrl: s.recordingUrl ?? null,
+        thumbnailUrl: s.thumbnailUrl ?? null,
+        mode: s.mode,
+        // Recording length for the clip editor's scrub bar (endedAt − startedAt).
+        durationSec:
+          s.startedAt && s.endedAt
+            ? Math.max(0, Math.round((s.endedAt.getTime() - s.startedAt.getTime()) / 1000))
+            : undefined,
+        endedAt: s.endedAt ? s.endedAt.toISOString() : null,
         // Real peak concurrent listeners (Stream.peakListenerCount) in prod; demo seed otherwise.
         tunedInTotal: DEMO_MODE ? tunedInFor(s.id) : (s.peakListenerCount ?? null),
         heartCount: DEMO_MODE ? demoSeed(`h${s.id}`, 200, 6000) : engagement.get(s.id)?.hearts ?? 0,
@@ -545,9 +610,53 @@ export async function getLivePageData(): Promise<LivePageData> {
     }),
   ];
 
-  // ── Sections ── (liveCards is already viewer-sorted + deduped by host)
-  const byViewers = liveCards;
-  const tokenLives = liveCards
+  // Ended VIDEO streams as cards, newest first (isLive:false → REPLAY badge).
+  // videoUrl = the recording when there is one, else undefined → the card/hero
+  // falls back to the uploaded graphic. The recorded subset (videoUrl set) drives
+  // "Most Viewed"; the full set lets the hero default to the operator's MOST
+  // RECENT stream even if that one never produced a recording (graphic only).
+  const endedVideoCards: LiveStreamCardVM[] = recordingRows
+    .filter((s) => s.mode === "VIDEO")
+    .map((s) => {
+      const host = s.hosts[0]?.user ?? s.creator;
+      return {
+        id: s.id,
+        title: s.title,
+        backgroundUrl: s.backgroundUrl ?? null,
+        mode: "VIDEO" as const,
+        host: {
+          id: host.id,
+          username: host.username,
+          displayName: host.displayName ?? null,
+          avatarUrl: host.avatarUrl ?? null,
+          badges: badgeMap.get(host.id),
+        },
+        viewerCount: s.peakListenerCount ?? 0,
+        audienceSample: [],
+        startedAt: s.startedAt ? s.startedAt.toISOString() : null,
+        spaceType: s.spaceType,
+        isTokenLive: false,
+        token: null,
+        showTradingViewDefault: false,
+        isBridge: false,
+        videoUrl: s.recordingUrl ?? undefined,
+        thumbnailUrl: s.thumbnailUrl ?? null,
+        isLive: false,
+      };
+    })
+    .sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? ""));
+  const recordedVideoCards = endedVideoCards.filter((c) => !!c.videoUrl);
+
+  // ── "Most Viewed" — the single ranking that drives the hero + the thumbnail
+  // strip AND the Most Viewed row: live (deduped per host) + recorded video, by
+  // current viewers; ties prefer a playable-video card so the hero shows real
+  // video, not a no-hlsUrl live stream's graphic. ──
+  const playableRank = (c: LiveStreamCardVM) =>
+    c.mode === "VIDEO" && !!c.videoUrl ? 1 : 0;
+  const byViewers = [...liveCards, ...recordedVideoCards].sort(
+    (a, b) => b.viewerCount - a.viewerCount || playableRank(b) - playableRank(a)
+  );
+  const tokenLives = byViewers
     .filter((c) => c.isTokenLive && c.token?.marketCapUsd != null)
     .sort((a, b) => b.token!.marketCapUsd! - a.token!.marketCapUsd!);
 
@@ -561,9 +670,14 @@ export async function getLivePageData(): Promise<LivePageData> {
       items: tokenLives,
     });
 
-  // "Trending creators": live content creators ranked by following. Real follower
-  // aggregate is a follow-up — DEMO shows content streams; prod leaves it empty.
-  const following = DEMO_MODE ? byViewers.filter((c) => !c.isTokenLive) : [];
+  // "Top Content Creators": live content (non-token) streams ranked by the host's
+  // REAL follower count (Follow rows). Works with real data now — not demo-gated.
+  const following = byViewers
+    .filter((c) => !c.isTokenLive)
+    .sort(
+      (a, b) =>
+        (followerCounts.get(b.host.id) ?? 0) - (followerCounts.get(a.host.id) ?? 0)
+    );
 
   // "Trending clips": DEMO mock; prod reads real Clip rows (empty until clips are
   // seeded or recorded — clip creation is gated on the video pipeline).
@@ -589,10 +703,32 @@ export async function getLivePageData(): Promise<LivePageData> {
       }))
     : (await fetchClips()).map(toClipCard);
 
+  // Featured = the hero (item 0) + the thumbnail strip. With demo on, the hero
+  // defaults to the operator's MOST RECENT stream — even if that one only has its
+  // uploaded graphic (no recording) — followed by their recorded videos, then demo
+  // cards fill the rest of the strip. endedVideoCards is newest-first, so [0] is
+  // the latest stream; recorded ones (which hover-play) come next.
+  let featured: LiveStreamCardVM[];
+  if (DEMO_MODE && endedVideoCards.length) {
+    const front: LiveStreamCardVM[] = [];
+    const seen = new Set<string>();
+    for (const c of [endedVideoCards[0], ...recordedVideoCards]) {
+      if (c && !seen.has(c.id)) {
+        seen.add(c.id);
+        front.push(c);
+      }
+    }
+    featured = [
+      ...front,
+      ...byViewers.filter((c) => !seen.has(c.id)),
+    ].slice(0, 6);
+  } else {
+    featured = byViewers.slice(0, 6);
+  }
+
   return {
     failed,
-    // Top-by-viewers set powers the cycling hero + its thumbnail strip.
-    featured: byViewers.slice(0, 6),
+    featured,
     sections,
     following,
     clips,

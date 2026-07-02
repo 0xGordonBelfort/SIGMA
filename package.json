@@ -17,6 +17,11 @@
     "db:studio": "prisma studio",
     "devnet:topup": "tsx scripts/devnet-topup.ts",
     "seed:clips": "tsx scripts/seed-clips.ts",
+    "publish-hls": "tsx scripts/publish-hls.ts",
+    "publish-recording": "tsx scripts/publish-recording.ts",
+    "gen-thumbs": "tsx scripts/generate-thumbnails.ts",
+    "start-egress": "tsx scripts/start-egress.ts",
+    "end-streams": "tsx scripts/end-stale-streams.ts",
     "postinstall": "prisma generate"
   },
   "prisma": {

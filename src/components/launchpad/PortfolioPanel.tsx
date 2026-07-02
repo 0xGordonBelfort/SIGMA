@@ -65,7 +65,7 @@ export function PortfolioPanel({
   /** Full referral link; truncated for display, copied in full. When
    *  absent the bubble shows an em dash with copy disabled. */
   referralUrl?: string | null;
-  /** When true, render the "Dashboard" link (→ /portfolio) above the
+  /** When true, render the "Dashboard" link (→ /dashboard) above the
    *  Referrals CTA. Only the left-nav footer wallet panel passes this;
    *  the Sigma Terminal top-right portfolio popover omits it so the
    *  Dashboard shortcut stays scoped to the nav wallet menu. */
@@ -212,15 +212,16 @@ export function PortfolioPanel({
         />
       </div>
 
-      {/* Dashboard — links to the full Portfolio page. Sits directly
-          above the Referrals CTA. Secondary (ghost) treatment so the
-          green Referrals button stays the primary action; the
-          translucent-white fill keeps it legible on the charcoal
-          panel regardless of the surface tone. Footer-only (gated on
-          `showDashboard`) — the Terminal top-right popover omits it. */}
+      {/* Dashboard — links to the creator Dashboard (/dashboard), the
+          management hub for launched tokens, liquidity, Big Red, and
+          earnings. Sits directly above the Referrals CTA. Secondary
+          (ghost) treatment so the green Referrals button stays the
+          primary action; the translucent-white fill keeps it legible on
+          the charcoal panel regardless of the surface tone. Footer-only
+          (gated on `showDashboard`) — the Terminal top-right popover omits it. */}
       {showDashboard && (
         <Link
-          href="/portfolio"
+          href="/dashboard"
           aria-label="Dashboard"
           className="mt-3 w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-white/[0.05] border border-ink-700 hover:bg-white/[0.09] hover:border-green-400/40 text-white font-bold text-[14px] tracking-tight transition-all duration-150 ease-out active:scale-[0.98] hover:-translate-y-px"
         >

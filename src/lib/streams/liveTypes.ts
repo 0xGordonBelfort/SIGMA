@@ -53,8 +53,16 @@ export interface LiveStreamCardVM {
   isTokenLive: boolean;
   /** The surfaced token (ticker + market cap), or null for content streams. */
   token: LiveStreamToken | null;
+  /** Creator opted into "Show Trading View by default" in Advanced Settings at
+   *  create time. Only meaningful when a token is surfaced; drives whether a card
+   *  click opens the room in Trading View vs Video/Audio. Defaults false. */
+  showTradingViewDefault: boolean;
   /** sigma-live-* bridge rooms have no real LiveKit room behind them. */
   isBridge: boolean;
+  /** False when this featured card is actually a RECORDED replay surfaced in the
+   *  hero/thumbnail strip (a DEMO preview aid), not a live broadcast — drives the
+   *  hero's LIVE vs REPLAY badge. Undefined/true = live. */
+  isLive?: boolean;
   /** Engagement totals for the card's reaction row. Optional — there is no
    *  persisted heart/diamond counter yet, so the real assembler leaves these
    *  undefined (the row then shows 0). The /dev preview seeds demo values. */
@@ -66,6 +74,23 @@ export interface LiveStreamCardVM {
    *  exists in prod yet (needs HLS/LiveKit infra) — the /dev preview supplies a
    *  sample clip to demonstrate the behavior. */
   videoUrl?: string;
+  /** A still video FRAME (JPEG) for VIDEO streams — the resting card/strip
+   *  thumbnail, instead of the uploaded backgroundUrl graphic. Null for AUDIO and
+   *  until generated; the UI falls back to backgroundUrl. */
+  thumbnailUrl?: string | null;
+}
+
+/** Minimal shape needed to SHARE a stream (Repost / Quote Post / Send via DM).
+ *  Both LiveStreamCardVM and ReplayCardVM satisfy it structurally, so the share
+ *  menu (LiveCardMenu) + quote composer (QuoteStreamModal) work on live cards
+ *  AND replay cards without each carrying the other's full VM. */
+export interface StreamShareTarget {
+  id: string;
+  title: string;
+  backgroundUrl: string | null;
+  host: { username: string; avatarUrl: string | null };
+  /** Surfaced token, when the stream has one (live token rooms). */
+  token?: { ticker: string; imageUrl: string | null } | null;
 }
 
 /** A past, recorded stream (the Replays row). */
@@ -82,6 +107,19 @@ export interface ReplayCardVM {
   };
   /** Direct recording URL when available; else null (still processing). */
   recordingUrl: string | null;
+  /** A still video FRAME (JPEG) for VIDEO replays — the resting card thumbnail,
+   *  instead of the uploaded backgroundUrl graphic. Null for AUDIO / until
+   *  generated; the card falls back to backgroundUrl. */
+  thumbnailUrl?: string | null;
+  /** Stream medium — seeds the clip editor's mode-aware visuals. Optional;
+   *  defaults to AUDIO in the clip space when absent. */
+  mode?: "AUDIO" | "VIDEO";
+  /** Recording length in seconds (endedAt − startedAt) — drives the clip
+   *  editor's scrub bar + the card's duration badge. Undefined when unknown. */
+  durationSec?: number;
+  /** ISO timestamp the stream ended — drives the "streamed Nh ago" label.
+   *  null/undefined when unknown. */
+  endedAt?: string | null;
   /** DEMO-only deterministic "tuned in" total; null in prod (no peak field). */
   tunedInTotal: number | null;
   /** Engagement totals for the reaction row (DEMO-seeded; undefined → 0). */
@@ -113,7 +151,8 @@ export interface ClipCardVM {
 
 /** A horizontal carousel: a titled, ordered list of live cards. */
 export interface LiveSection {
-  /** Stable key for React + "Show all" routing. */
+  /** Stable key for React; will also key the future full-category routes
+   *  (the "Show all" affordance was removed until those pages exist). */
   key: string;
   title: string;
   items: LiveStreamCardVM[];

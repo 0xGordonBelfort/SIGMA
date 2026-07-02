@@ -1,0 +1,23 @@
+[package]
+name = "sigma-launchpad-bigred"
+version = "0.1.0"
+description = "Sigma launchpad (Big Red V2) — fork of sigma-launchpad adding the Big Red automated buyback + liquidity feature. The original sigma-launchpad is left untouched."
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "sigma_launchpad_bigred"
+
+[features]
+default = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-idl = []
+no-log-ix-name = []
+idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build"]
+
+[dependencies]
+anchor-lang = { version = "0.31.1", features = ["init-if-needed"] }
+anchor-spl = "0.31.1"
+# Cross-program CPI: graduation seeds the pool on the Sigma DEX.
+sigma-dex = { path = "../sigma-dex", features = ["cpi"] }

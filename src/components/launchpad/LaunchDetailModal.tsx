@@ -83,6 +83,13 @@ import { MaxStageChatDrawer } from "@/components/max/MaxStageChatDrawer";
 import { MaxOrb } from "@/components/max/MaxOrb";
 import { DexTokenList } from "./DexTokenList";
 import { BondingCurveBar, TokenBondingMetrics } from "./BondingCurveBar";
+// Lazy per-tab live-media mount for the Full Video / Voice Chat tabs — keeps
+// hls.js / @livekit out of the modal bundle until the tab activates (the
+// /streams caller passes `liveSource`; launchpad callers don't → mock preview).
+import {
+  LiveStreamTabController,
+  type LiveStreamTab,
+} from "@/components/streams/LiveStreamTabController";
 import {
   EngagementCounters,
   EngagementFxLayer,
@@ -236,12 +243,36 @@ interface LaunchDetailModalProps {
   open: boolean;
   onClose: () => void;
   launch: FakeSigmaLaunch | null;
+  /** Which view the modal opens in (and resets to on each open). Defaults to
+   *  "trading" so existing token-card callers are unchanged. The /streams page
+   *  passes "video"/"voice" for content streams (and "trading" only for token
+   *  streams whose creator enabled Show-Trading-View-by-default). */
+  initialViewMode?: DetailViewMode;
+  /** When false, the Trading View option is hidden from the layout dropdown —
+   *  used for token-less content streams that have no chart/swap to trade.
+   *  Defaults true (every existing caller has a token). */
+  hasTradeView?: boolean;
+  /** Real live-media source for the Full Video + Voice Chat tabs, supplied by
+   *  the /streams page (StreamsView). Carries the real DB Stream id (for the
+   *  LiveKit listener token) + the egress HLS url (for the video tab). Omitted
+   *  by the launchpad right-rail callers, which keep the existing mock preview.
+   *    • streamId — real Stream.id → POST /api/streams/[id]/token
+   *    • hlsUrl   — Stream.hlsUrl (egress .m3u8); null until egress publishes
+   *    • isLive   — false for a recorded replay surfaced here (no live audio) */
+  liveSource?: {
+    streamId: string;
+    hlsUrl: string | null;
+    isLive: boolean;
+  };
 }
 
 export function LaunchDetailModal({
   open,
   onClose,
   launch,
+  initialViewMode = "trading",
+  hasTradeView = true,
+  liveSource,
 }: LaunchDetailModalProps) {
   // ESC-to-close + body scroll-lock — same lifecycle every
   // modal in this codebase uses.
@@ -284,7 +315,7 @@ export function LaunchDetailModal({
   //                 Self-contained; does NOT embed StreamRoom.
   // All three modes share the modal's permanent chrome (header,
   // top-right cluster, ActionBar at the bottom, right column).
-  const [viewMode, setViewMode] = useState<DetailViewMode>("trading");
+  const [viewMode, setViewMode] = useState<DetailViewMode>(initialViewMode);
 
   // Chart timeframe for the LIVE trading view. Lifted out of
   // LaunchMiniChart so the selector can sit on the ATH eyeline (next
@@ -904,17 +935,15 @@ export function LaunchDetailModal({
       />
     ) : undefined;
 
-  // Reset view mode each time the modal opens. Always defaults
-  // to "trading" — that's the canonical entry view when the
-  // modal is launched from a token cue card (the only entry
-  // point today). A future timeline/Live-tab entry point can
-  // pass a different initial mode via props; for now the
-  // token-card path is the only caller and Trading View is
-  // always the right first read.
+  // Reset view mode each time the modal opens, to the caller-supplied
+  // initialViewMode (default "trading"). Token cue cards leave it at
+  // "trading"; the /streams page passes "video"/"voice" for content
+  // streams and "trading" only for token streams whose creator enabled
+  // Show-Trading-View-by-default.
   useEffect(() => {
     if (!open) return;
-    setViewMode("trading");
-  }, [open]);
+    setViewMode(initialViewMode);
+  }, [open, initialViewMode]);
 
   if (!open || !launch || !mounted) return null;
 
@@ -1035,6 +1064,7 @@ export function LaunchDetailModal({
               setWidened((v) => !v);
               setLayoutMenuOpen(false);
             }}
+            hasTradeView={hasTradeView}
             viewMode={viewMode}
             onSetViewMode={(m) => {
               setViewMode(m);
@@ -1115,6 +1145,8 @@ export function LaunchDetailModal({
                 bottomOverlayPx={chartOverlay ? CHART_OVERLAY_HEIGHT_PX : 0}
                 change24hUnderLive={chartOverlay ? launch.change24h : null}
                 priceUsdUnderLive={chartOverlay ? launch.priceUsd : null}
+                tab={viewMode}
+                liveSource={liveSource}
               />
             </PinnedTokenDrawer>
           </div>
@@ -1210,6 +1242,11 @@ export function LaunchDetailModal({
                       bottomOverlayPx={chartOverlay ? CHART_OVERLAY_HEIGHT_PX : 0}
                       change24hUnderLive={chartOverlay ? launch.change24h : null}
                       priceUsdUnderLive={chartOverlay ? launch.priceUsd : null}
+                      // Trading view's host preview is ALWAYS graphic-only —
+                      // hardcoded so the HLS player only ever loads on the Full
+                      // Video tab, never here.
+                      tab="trading"
+                      liveSource={liveSource}
                     />
                   )}
                 </PinnedTokenDrawer>
@@ -1328,7 +1365,17 @@ export function LaunchDetailModal({
               // center absorbs `flex-1 min-h-0` and scrolls inside
               // itself; pinned Super Chats / Posts ride along with
               // the speaker grid.
-              <SigmaVoiceCenter launch={launch} isHost={isCreator} />
+              // The controller wraps the grid in LiveKitAudioWrapper for a real
+              // /streams live room (remote audio plays; the grid is unchanged)
+              // and lazy-loads @livekit only when this Voice tab activates.
+              // Launchpad callers (no liveSource) just get the mock grid.
+              <LiveStreamTabController
+                activeTab="voice"
+                liveSource={liveSource}
+                voiceChildren={
+                  <SigmaVoiceCenter launch={launch} isHost={isCreator} />
+                }
+              />
             ) : !isPresale && !launch.isLive ? (
               // ── NOT LIVE ──
               // The chart now lives UP in the media-area slot above
@@ -2511,6 +2558,8 @@ function StageHostTile({
   handleBottomPx,
   compact = false,
   handleVisible = true,
+  tab = "trading",
+  liveSource,
 }: {
   imageUrl: string | null;
   creator: string;
@@ -2518,19 +2567,37 @@ function StageHostTile({
   handleBottomPx?: number;
   compact?: boolean;
   handleVisible?: boolean;
+  /** Current room tab — only "video" mounts the HLS player (via the controller),
+   *  so hls.js never loads on the trading-view host preview. */
+  tab?: LiveStreamTab;
+  /** Real media source (egress HLS) for the Full Video tab; null/undefined → the
+   *  static graphic. */
+  liveSource?: { streamId: string; hlsUrl: string | null; isLive: boolean };
 }) {
+  // The static graphic (token art / host PFP, else gradient) — the resting
+  // visual, and the "stream starting" fallback when there's no live video.
+  const graphic = imageUrl ? (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={imageUrl}
+      alt=""
+      aria-hidden
+      className="absolute inset-0 w-full h-full object-cover"
+    />
+  ) : (
+    <div className="absolute inset-0 bg-gradient-to-br from-ink-900 to-ink-950" />
+  );
   return (
     <div className="absolute inset-0 overflow-hidden">
-      {imageUrl ? (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img
-          src={imageUrl}
-          alt=""
-          aria-hidden
-          className="absolute inset-0 w-full h-full object-cover"
+      {tab === "video" ? (
+        <LiveStreamTabController
+          activeTab="video"
+          liveSource={liveSource}
+          poster={imageUrl}
+          videoFallback={graphic}
         />
       ) : (
-        <div className="absolute inset-0 bg-gradient-to-br from-ink-900 to-ink-950" />
+        graphic
       )}
       {/* Bottom scrim — anchors the handle. */}
       <div
@@ -2627,6 +2694,8 @@ function LiveVideoPreview({
   bottomOverlayPx = 0,
   change24hUnderLive = null,
   priceUsdUnderLive = null,
+  tab = "trading",
+  liveSource,
 }: {
   imageUrl: string | null;
   ticker: string;
@@ -2666,6 +2735,11 @@ function LiveVideoPreview({
    *  bubble renders the price beneath the $TICKER + 24h row,
    *  matching VideoOverlayBubble's two-line layout exactly. */
   priceUsdUnderLive?: number | null;
+  /** Current room tab — threaded to the host tile so HLS only mounts on the
+   *  Full Video tab (not the trading-view host preview). */
+  tab?: LiveStreamTab;
+  /** Real media source for the host tile's live video (Full Video tab). */
+  liveSource?: { streamId: string; hlsUrl: string | null; isLive: boolean };
 }) {
   // When the surrounding PinnedTokenDrawer is open, the floating
   // pinned panel takes the top of the video — so we hide EVERY
@@ -2803,6 +2877,8 @@ function LiveVideoPreview({
             handleBottomPx={handleBottomPx}
             compact={compactHandle}
             handleVisible={nameVisible(0) && !overlayActive}
+            tab={tab}
+            liveSource={liveSource}
           />
         ) : (
           <div className="absolute inset-0 grid gap-0.5" style={gridStyle}>
@@ -2823,6 +2899,8 @@ function LiveVideoPreview({
                 handleBottomPx={handleBottomPx}
                 compact={compactHandle}
                 handleVisible={nameVisible(0) && !overlayActive}
+                tab={tab}
+                liveSource={liveSource}
               />
             </div>
             {stageGuests.map((g, i) => (
@@ -4046,7 +4124,7 @@ function formatLaunchPrice(p: number): string {
  *    • trading — current default (metrics → video → ATH → chart)
  *    • video   — full-bleed live video, no other chrome
  *    • voice   — audio-space treatment (no video, Σ pulse) */
-type DetailViewMode = "trading" | "video" | "voice";
+export type DetailViewMode = "trading" | "video" | "voice";
 
 /** Single dropdown that consolidates the top-right cluster.
  *  One menu now covers:
@@ -4062,6 +4140,7 @@ function LayoutMenu({
   onClose,
   widened,
   onToggleWiden,
+  hasTradeView,
   viewMode,
   onSetViewMode,
 }: {
@@ -4070,6 +4149,8 @@ function LayoutMenu({
   onClose: () => void;
   widened: boolean;
   onToggleWiden: () => void;
+  /** When false, hide the Trading View option (token-less content streams). */
+  hasTradeView: boolean;
   viewMode: DetailViewMode;
   onSetViewMode: (m: DetailViewMode) => void;
 }) {
@@ -4143,16 +4224,18 @@ function LayoutMenu({
             View
           </div>
 
-          {/* Three view modes — always present, in order:
-                Trading View · Full Video · Voice Chat
-              Trading View is the default. All three modes keep the
-              modal's permanent ActionBar + right column visible. */}
-          <LayoutMenuItem
-            icon={<LineChart size={14} className="text-green-300" />}
-            label="Trading View"
-            active={viewMode === "trading"}
-            onClick={() => onSetViewMode("trading")}
-          />
+          {/* View modes, in order: Trading View · Full Video · Voice Chat.
+              Trading View is hidden for token-less content streams (no chart /
+              swap to trade); the other two modes keep the modal's permanent
+              ActionBar + right column visible. */}
+          {hasTradeView && (
+            <LayoutMenuItem
+              icon={<LineChart size={14} className="text-green-300" />}
+              label="Trading View"
+              active={viewMode === "trading"}
+              onClick={() => onSetViewMode("trading")}
+            />
+          )}
           <LayoutMenuItem
             icon={<Video size={14} className="text-green-300" />}
             label="Full Video"

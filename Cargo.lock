@@ -1433,7 +1433,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "sigma-dex-testonly"
+version = "0.1.0"
+dependencies = [
+ "anchor-lang",
+ "anchor-spl",
+]
+
+[[package]]
 name = "sigma-launchpad"
+version = "0.1.0"
+dependencies = [
+ "anchor-lang",
+ "anchor-spl",
+ "sigma-dex",
+]
+
+[[package]]
+name = "sigma-launchpad-bigred"
 version = "0.1.0"
 dependencies = [
  "anchor-lang",

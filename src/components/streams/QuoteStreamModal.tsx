@@ -10,13 +10,14 @@ import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { LivePill } from "./LivePill";
-import type { LiveStreamCardVM } from "@/lib/streams/liveTypes";
+import type { StreamShareTarget } from "@/lib/streams/liveTypes";
 
 export function QuoteStreamModal({
   stream,
   onClose,
 }: {
-  stream: LiveStreamCardVM;
+  // Minimal share shape — works for both live cards and replay cards.
+  stream: StreamShareTarget;
   onClose: () => void;
 }) {
   const [body, setBody] = useState("");
