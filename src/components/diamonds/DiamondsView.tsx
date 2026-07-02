@@ -146,6 +146,16 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
       const j = (await r.json().catch(() => ({}))) as Record<string, unknown>;
       if (!r.ok) {
         restore();
+        // Surface a friendly line, never a raw error CODE. The scan
+        // endpoint's 429 returns `{ error: "RATE_LIMITED" }` (no human
+        // copy), so translate that to a scanner-voice message; any other
+        // failure keeps its server `error` string, falling back to a
+        // generic line. This message renders in the Vault's error panel.
+        if (r.status === 429) {
+          throw new Error(
+            "The Vault needs a moment — you're scanning too fast. Try again shortly."
+          );
+        }
         throw new Error(typeof j.error === "string" ? j.error : "Scan failed");
       }
       if (typeof j.newBalance === "number") setBalance(j.newBalance);
