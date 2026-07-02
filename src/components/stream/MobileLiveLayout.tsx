@@ -169,6 +169,11 @@ import { MaxOrb } from "@/components/max/MaxOrb";
 import { isMaxAI } from "@/lib/max/identity";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { VerifiedCheck } from "@/components/verification/VerifiedCheck";
+import {
+  DecksDrawer,
+  type DeckLoadTarget,
+  type DeckMarket,
+} from "@/components/stream/decks/DecksDrawer";
 
 /* ── Public types ─────────────────────────────────────────────────── */
 
@@ -811,6 +816,32 @@ export function MobileLiveLayout(props: MobileLiveLayoutProps) {
   // Pump.Max Presale Cards and Prediction Market Cards. Opened from
   // the chart-icon button on the far right of the action bar.
   const [presalePanelOpen, setPresalePanelOpen] = useState(false);
+  // Decks — the right-drawer command deck (compact DEX + prediction markets).
+  // Opened from the rightmost action-bar button; a pinned ticker/market tap
+  // sets `decksLoadTarget` so the deck opens straight to that item.
+  const [decksOpen, setDecksOpen] = useState(false);
+  const [decksLoadTarget, setDecksLoadTarget] = useState<DeckLoadTarget>(null);
+  // Prediction markets pinned to the room from Decks (host action). Local for
+  // this frontend pass — cross-viewer broadcast lands with the escrow backend.
+  const [deckPinnedMarkets, setDeckPinnedMarkets] = useState<DeckMarket[]>([]);
+  // Left-drawer chat mode. Audience → "public"; host/co-host/speaker → "stage"
+  // by default (Max-managed), with an in-drawer toggle to public. Set on open.
+  const [chatMode, setChatMode] = useState<"stage" | "public">("public");
+  // Role-aware left-drawer opener — the bottom-nav Chat button + every in-view
+  // chat affordance route through this so a host lands in Stage Chat and an
+  // audience member in public Chat, both inside the same drawer (togglable).
+  const openChatDrawer = () => {
+    setChatMode(props.isHost ? "stage" : "public");
+    setChatOpen(true);
+  };
+  const openTokenInDecks = (token: FakePumpFunToken) => {
+    // Clear any stale chat-ticker focus so a LATER Chat-button open lands on the
+    // role-aware Stage/Public chat, not the ticker tab (this path opens Decks,
+    // not the chat drawer, so the chat drawer's onClose never clears it).
+    setTickerFocus(null);
+    setDecksLoadTarget({ kind: "token", token });
+    setDecksOpen(true);
+  };
   // Requests panel — opens from the 3-dot menu's "Requests" item.
   // Renders the full list of pending speak/video requests with
   // accept/decline controls per row. Host-side surface; listeners
@@ -1702,11 +1733,14 @@ export function MobileLiveLayout(props: MobileLiveLayoutProps) {
             onOpenHandOffLeave={
               isCurrentHost ? () => setTransferPickerMode("handoff") : undefined
             }
-            onOpenChat={() => setChatOpen(true)}
+            onOpenChat={openChatDrawer}
             selfReactionEmoji={selfReactionEmoji}
             onTickerTap={(token) => {
-              setTickerFocus(token);
-              setChatOpen(true);
+              // Pin-in-chat → loads in Decks: tapping a pinned ticker opens the
+              // Decks drawer straight to that token's DEX view (chart + trade),
+              // instead of the old chat ticker tab. (openTokenInDecks clears any
+              // stale tickerFocus so a later Chat open isn't hijacked.)
+              openTokenInDecks(token);
             }}
             pendingRequestsCount={(props.speakRequests ?? []).length}
             onOpenRequests={() => setRequestsPanelOpen(true)}
@@ -1750,10 +1784,13 @@ export function MobileLiveLayout(props: MobileLiveLayoutProps) {
             onOpenHandOffLeave={
               isCurrentHost ? () => setTransferPickerMode("handoff") : undefined
             }
-            onOpenChat={() => setChatOpen(true)}
+            onOpenChat={openChatDrawer}
             onTickerTap={(token) => {
-              setTickerFocus(token);
-              setChatOpen(true);
+              // Pin-in-chat → loads in Decks: tapping a pinned ticker opens the
+              // Decks drawer straight to that token's DEX view (chart + trade),
+              // instead of the old chat ticker tab. (openTokenInDecks clears any
+              // stale tickerFocus so a later Chat open isn't hijacked.)
+              openTokenInDecks(token);
             }}
             pendingRequestsCount={(props.speakRequests ?? []).length}
             onOpenRequests={() => setRequestsPanelOpen(true)}
@@ -1808,7 +1845,7 @@ export function MobileLiveLayout(props: MobileLiveLayoutProps) {
             {...props}
             bodyMode={bodyMode}
             setBodyMode={setBodyMode}
-            onOpenChat={() => setChatOpen(true)}
+            onOpenChat={openChatDrawer}
             onTapHost={openHostInfo}
           />
         )}
@@ -1817,7 +1854,7 @@ export function MobileLiveLayout(props: MobileLiveLayoutProps) {
             {...props}
             bodyMode={bodyMode}
             setBodyMode={setBodyMode}
-            onOpenChat={() => setChatOpen(true)}
+            onOpenChat={openChatDrawer}
             onTapHost={openHostInfo}
           />
         )}
@@ -1835,10 +1872,11 @@ export function MobileLiveLayout(props: MobileLiveLayoutProps) {
           toggleSpeakRequest={props.toggleSpeakRequest}
           busy={props.busy}
           viewMode={viewMode}
-          onOpenChat={() => setChatOpen(true)}
+          onOpenChat={openChatDrawer}
           onOpenSuperChat={() => setSuperChatOpen(true)}
           onOpenCreateClip={() => setClipPhase("recording")}
           onOpenPresale={() => setPresalePanelOpen(true)}
+          onOpenDecks={() => setDecksOpen(true)}
           onEmojiReact={onEmojiReact}
           // When any of the bottom-sheet drawers (chat + ticker
           // OR presale + predictions) is open, the Σ Super-Chat
@@ -1848,7 +1886,7 @@ export function MobileLiveLayout(props: MobileLiveLayoutProps) {
           // continue to follow their own auto-hide-after-4s
           // logic independently — only Σ is gated on
           // drawer-open state.
-          anyDrawerOpen={chatOpen || presalePanelOpen}
+          anyDrawerOpen={chatOpen || presalePanelOpen || decksOpen}
         />
       )}
 
@@ -2016,6 +2054,40 @@ export function MobileLiveLayout(props: MobileLiveLayoutProps) {
         />
       )}
 
+      {/* Decks — the right-drawer command deck (compact DEX browse/chart/
+          buy·sell + prediction markets view/trade/create/pin). Always
+          mounted (not full-screen) so it slides up/down; `open` drives it.
+          A pinned ticker tap sets `decksLoadTarget` to open it on that token.
+          DEX execution + market settlement light up when the on-chain
+          programs deploy — the deck is fully wired to the real trade hook. */}
+      {!props.isFullScreen && (
+        <DecksDrawer
+          open={decksOpen}
+          onClose={() => {
+            setDecksOpen(false);
+            setDecksLoadTarget(null);
+          }}
+          isHost={props.isHost}
+          pinnedTokens={props.pinnedTickers ?? []}
+          pinnedMarkets={deckPinnedMarkets}
+          loadTarget={decksLoadTarget}
+          onPinToken={(t) =>
+            props.setPinnedTickers?.([
+              ...(props.pinnedTickers ?? []).filter(
+                (x) => x.address !== t.address
+              ),
+              t,
+            ])
+          }
+          onPinMarket={(m) =>
+            setDeckPinnedMarkets((prev) => [
+              m,
+              ...prev.filter((x) => x.id !== m.id),
+            ])
+          }
+        />
+      )}
+
       {/* Presale contribute modal — opened from on-video presale
           overlay bubble taps. Same `PumpMaxActionModal` the main
           /pump-max feed uses; renders at the live-room root so
@@ -2095,6 +2167,8 @@ export function MobileLiveLayout(props: MobileLiveLayoutProps) {
         pinnedSuperChats={props.spoof?.pinnedSuperChats}
         pinnedPosts={props.spoof?.pinnedPosts}
         isHost={props.isHost}
+        chatMode={chatMode}
+        onSetChatMode={setChatMode}
         myRequestPending={props.myRequestPending}
         onRequestToJoinVideo={props.toggleSpeakRequest}
         busy={props.busy}
@@ -2921,6 +2995,7 @@ export function ActionBar({
   onOpenSuperChat,
   onOpenCreateClip,
   onOpenPresale,
+  onOpenDecks,
   onEmojiReact,
   reactionEmojis,
   anyDrawerOpen,
@@ -2944,9 +3019,15 @@ export function ActionBar({
    *  "Create Clip" option. Visual-only countdown; real recording
    *  is a follow-up. */
   onOpenCreateClip: () => void;
-  /** Opens the Presale + Predictions panel — wired to the chart-
-   *  icon button on the far right of the bar. */
+  /** Opens the Presale + Predictions panel. (No longer wired to a
+   *  bar button — the rightmost slot now opens Decks — but kept so the
+   *  panel remains reachable programmatically.) */
   onOpenPresale: () => void;
+  /** Opens the Decks command deck (compact DEX + prediction markets) —
+   *  wired to the rightmost action-bar button for everyone. Optional so
+   *  other ActionBar hosts (e.g. LaunchDetailModal) fall back to the
+   *  presale panel until they adopt Decks. */
+  onOpenDecks?: () => void;
   /** Called with the picked emoji from the Plus menu's emoji
    *  picker. Drives the existing flutter-across-screen reaction. */
   onEmojiReact: (emoji: string) => void;
@@ -3223,7 +3304,8 @@ export function ActionBar({
           />
         </span>
 
-        {/* Presale — rightmost. */}
+        {/* Decks — rightmost. The right-drawer command deck (compact DEX +
+            prediction markets) for hosts and audience alike. */}
         <span
           className={cn(
             "transition-opacity duration-300",
@@ -3233,8 +3315,8 @@ export function ActionBar({
           )}
         >
           <RoundIconButton
-            label="Open presale & predictions"
-            onClick={onOpenPresale}
+            label={onOpenDecks ? "Open Decks" : "Open presale & predictions"}
+            onClick={onOpenDecks ?? onOpenPresale}
             icon={<BarChart3 size={16} />}
             size="sm"
           />
@@ -13493,6 +13575,8 @@ export function ChatDrawer({
   pinnedSuperChats,
   pinnedPosts,
   isHost,
+  chatMode,
+  onSetChatMode,
   myRequestPending,
   onRequestToJoinVideo,
   busy,
@@ -13524,6 +13608,11 @@ export function ChatDrawer({
   pinnedSuperChats?: SpoofSuperChat[];
   pinnedPosts?: SpoofPinnedPost[];
   isHost: boolean;
+  /** Left-drawer chat mode. Hosts/co-hosts/speakers default to "stage" (the
+   *  Max-managed stage chat) and can toggle to "public"; audience is always
+   *  "public" (the toggle is host-only). */
+  chatMode?: "stage" | "public";
+  onSetChatMode?: (m: "stage" | "public") => void;
   myRequestPending: boolean;
   onRequestToJoinVideo: () => void | Promise<void>;
   busy?: boolean;
@@ -13890,6 +13979,40 @@ export function ChatDrawer({
         <div className="flex items-center justify-center pt-2 pb-1">
           <div className="h-1 w-10 rounded-full bg-ink-600" />
         </div>
+
+        {/* Stage / Public chat toggle — host-side only. Hosts, co-hosts and
+            speakers land in Stage Chat (Max-managed) by default and can flip
+            to the public room chat; the audience never sees this (they only
+            have public chat). The two surfaces share this drawer; wiring
+            Stage to its own Max-managed channel (vs the public channel) is the
+            backend seam — the role-based drawer logic + toggle are complete. */}
+        {isHost && onSetChatMode && (
+          <div className="flex justify-center px-3 pb-1.5">
+            <div
+              role="radiogroup"
+              aria-label="Chat mode"
+              className="inline-flex rounded-full border border-ink-700 bg-ink-900/80 p-0.5"
+            >
+              {(["stage", "public"] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  role="radio"
+                  aria-checked={(chatMode ?? "stage") === m}
+                  onClick={() => onSetChatMode(m)}
+                  className={cn(
+                    "rounded-full px-3.5 py-1 text-[12px] font-bold transition",
+                    (chatMode ?? "stage") === m
+                      ? "bg-green-500 text-black"
+                      : "text-ink-400 hover:text-white"
+                  )}
+                >
+                  {m === "stage" ? "Stage Chat" : "Public"}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Pending speak / video request notification — host-side
             only, and visible only when the Chat tab is active.
