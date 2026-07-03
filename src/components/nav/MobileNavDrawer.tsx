@@ -85,6 +85,7 @@ export function MobileNavDrawer({
   badges = [],
   linkedAccounts = [],
   embeddedWalletAddress = null,
+  referralUrl = null,
 }: {
   open: boolean;
   onClose: () => void;
@@ -110,6 +111,9 @@ export function MobileNavDrawer({
    *  externally-connected wallet (Connect Wallet flow) overrides
    *  it via localStorage in `<AccountSwitcherFooter>`. */
   embeddedWalletAddress?: string | null;
+  /** The user's shareable referral link — passed through to the footer's
+   *  wallet panel. */
+  referralUrl?: string | null;
 }) {
   const pathname = usePathname();
   const unread = useUnreadNotifications();
@@ -572,6 +576,7 @@ export function MobileNavDrawer({
             viewerDisplayName={displayName}
             viewerAvatarUrl={avatarUrl}
             embeddedWalletAddress={embeddedWalletAddress}
+            referralUrl={referralUrl}
             onSwitched={() => {
               // After a successful switch, full-page reload so server
               // components pick up the new session cookies.
