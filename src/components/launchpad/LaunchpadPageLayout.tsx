@@ -63,6 +63,7 @@ import { CreatorTokenCard } from "./CreatorTokenCard";
 import { SharedLaunchRightRail } from "./SharedLaunchRightRail";
 import { TerminalBoard } from "./TerminalBoard";
 import { DexScreener } from "./DexScreener";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { TerminalBottomBar, type TerminalViewer } from "./TerminalBottomBar";
 import {
   LiquiditySection,
@@ -684,18 +685,38 @@ export function LaunchpadPageLayout({
             // Redesigned DEX tab: second nav bar + full-width screener table.
             // The top search bar is context-aware: on the DEX tab its query
             // filters this table (threaded via searchQuery).
-            <DexScreener
-              searchQuery={searchQuery}
-              onOpen={openToken}
-              onOpenLiquidity={() => openLiquidity("all")}
-              onAddLiquidity={(mint) => {
-                // Same deep-link the token-view Add Liquidity uses: opens the
-                // liquidity view + auto-pops the Add modal for this token's pool.
-                router.push(`/launchpad?tab=${activeTab}&liquidityPool=${mint}`, {
-                  scroll: false,
-                });
-              }}
-            />
+            //
+            // The screener is fabricated (fake TRUMP/WIF/BONK-style rows with a
+            // no-op Instant Buy). Outside demo mode — the real beta — show an
+            // honest placeholder until the screener is wired to live on-chain
+            // data rather than impersonating tokens that aren't on the platform.
+            DEMO_MODE ? (
+              <DexScreener
+                searchQuery={searchQuery}
+                onOpen={openToken}
+                onOpenLiquidity={() => openLiquidity("all")}
+                onAddLiquidity={(mint) => {
+                  // Same deep-link the token-view Add Liquidity uses: opens the
+                  // liquidity view + auto-pops the Add modal for this token's pool.
+                  router.push(`/launchpad?tab=${activeTab}&liquidityPool=${mint}`, {
+                    scroll: false,
+                  });
+                }}
+              />
+            ) : (
+              <div className="min-h-0 flex-1 flex items-center justify-center p-10 text-center">
+                <div className="max-w-sm">
+                  <div className="text-sm font-semibold text-ink-200 mb-1">
+                    DEX screener coming online
+                  </div>
+                  <div className="text-xs text-ink-400">
+                    The live screener populates once on-chain trading is running
+                    on DevNet. Browse launches on the other Terminal tabs
+                    meanwhile.
+                  </div>
+                </div>
+              </div>
+            )
           ) : (
             <div className="min-h-0 flex-1 pt-2">
               <TerminalBoard

@@ -20,6 +20,7 @@ import { usePinnedItems } from "./pinnedItems";
 import { useTokenQuote } from "./useTokenQuote";
 import { useShareDM } from "./useShareDM";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
+import { DEMO_MODE } from "@/lib/demoMode";
 
 interface MockHolder {
   rank: number;
@@ -32,13 +33,28 @@ interface MockHolder {
 }
 
 export function HoldersList({ launch }: { launch: FakeSigmaLaunch }) {
+  // The holder cohort is fabricated (fake @handles / wallets). Generate it
+  // only in demo mode; a real beta renders an honest placeholder (below)
+  // until on-chain holder indexing lands rather than impersonating holders.
   const holders = useMemo(
-    () => generateMockHolders(launch.mint, 24, launch.marketCapUsd),
+    () =>
+      DEMO_MODE ? generateMockHolders(launch.mint, 24, launch.marketCapUsd) : [],
     [launch.mint, launch.marketCapUsd]
   );
   const { openQuote, repost, composer } = useTokenQuote();
   const { pin } = usePinnedItems();
   const { shareViaDM, dmModal } = useShareDM();
+
+  if (holders.length === 0) {
+    return (
+      <div className="h-full flex items-center justify-center px-6 py-10 text-center">
+        <div className="text-xs text-ink-400 max-w-[16rem]">
+          Holder data comes online once on-chain indexing is live for this
+          token.
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="h-full overflow-y-auto">
