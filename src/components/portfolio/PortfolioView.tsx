@@ -27,7 +27,13 @@ import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { formatSol } from "@/lib/diamonds/format";
 import { formatUsd, formatUsd2, formatPct, deltaColor } from "@/lib/portfolio/format";
-import type { PortfolioData, TokenHoldingVM } from "@/lib/portfolio/types";
+import type {
+  PortfolioData,
+  TokenHoldingVM,
+  LpPositionVM,
+  ActivityVM,
+  CollectibleVM,
+} from "@/lib/portfolio/types";
 import { PortfolioTabs, type PortfolioTab } from "./PortfolioTabs";
 import { PortfolioShareMenu } from "./PortfolioShareMenu";
 import {
@@ -73,32 +79,62 @@ export function PortfolioView({
     ? wallet.solBalance! * solUsd + (wallet.usdcBalance ?? 0)
     : data.liquid.solAmount * solUsd + data.liquid.usdcUsd;
 
-  // Real Sigma token holdings for the connected wallet (null = not loaded yet →
-  // fall back to the demo sample). Enumerated on-chain by /api/portfolio/holdings
-  // and resolved against TokenLaunch rows — empty is a valid real result.
-  const [realTokens, setRealTokens] = useState<TokenHoldingVM[] | null>(null);
+  // Real read layers for the connected wallet (null = not loaded yet → demo
+  // sample). Holdings + LP are enumerated on-chain, activity from the indexed
+  // trades, collectibles from the DAS index; empty is a valid real result. All
+  // four load together so the whole page flips from sample → real at once.
+  const [real, setReal] = useState<null | {
+    tokens: TokenHoldingVM[];
+    lpPositions: LpPositionVM[];
+    activity: ActivityVM[];
+    collectibles: CollectibleVM[];
+  }>(null);
   useEffect(() => {
     if (!wallet.ready || !wallet.address) {
-      setRealTokens(null);
+      setReal(null);
       return;
     }
     let cancelled = false;
-    void fetch(`/api/portfolio/holdings?owner=${wallet.address}`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((j) => {
-        if (!cancelled && j && Array.isArray(j.tokens)) setRealTokens(j.tokens);
-      })
-      .catch(() => {
-        /* leave demo fallback in place on error */
+    const owner = wallet.address;
+    const get = (p: string) =>
+      fetch(`/api/portfolio/${p}?owner=${owner}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null);
+    void Promise.all([
+      get("holdings"),
+      get("lp"),
+      get("activity"),
+      get("collectibles"),
+    ]).then(([h, l, a, c]) => {
+      if (cancelled) return;
+      setReal({
+        tokens: Array.isArray(h?.tokens) ? h.tokens : [],
+        lpPositions: Array.isArray(l?.lpPositions) ? l.lpPositions : [],
+        activity: Array.isArray(a?.activity) ? a.activity : [],
+        collectibles: Array.isArray(c?.collectibles) ? c.collectibles : [],
       });
+    });
     return () => {
       cancelled = true;
     };
   }, [wallet.ready, wallet.address]);
 
-  // Effective view data: real holdings replace the demo tokens once loaded.
-  const tokens = realTokens ?? data.tokens;
-  const viewData: PortfolioData = realTokens ? { ...data, tokens: realTokens } : data;
+  // Effective view data: the real read layers replace the demo sample once
+  // loaded. Collectibles aren't USD-valued yet (needs a diamond floor feed), so
+  // on the real path they don't contribute to net worth.
+  const viewData: PortfolioData = real
+    ? {
+        ...data,
+        tokens: real.tokens,
+        lpPositions: real.lpPositions,
+        activity: real.activity,
+        collectibles: real.collectibles,
+        collectiblesValueUsd: 0,
+        collectiblesFloorSol: 0,
+        demo: false,
+      }
+    : data;
+  const tokens = viewData.tokens;
 
   const tokensUsd = useMemo(
     () => tokens.reduce((s, t) => s + t.valueUsd, 0),
@@ -109,10 +145,10 @@ export function PortfolioView({
     return tokens.reduce((s, t) => s + t.valueUsd * t.change24hPct, 0) / tokensUsd;
   }, [tokens, tokensUsd]);
   const lpUsd = useMemo(
-    () => data.lpPositions.reduce((s, p) => s + p.valueUsd, 0),
-    [data.lpPositions]
+    () => viewData.lpPositions.reduce((s, p) => s + p.valueUsd, 0),
+    [viewData.lpPositions]
   );
-  const diamondsUsd = data.collectiblesValueUsd;
+  const diamondsUsd = viewData.collectiblesValueUsd;
   const total = liquidUsd + tokensUsd + lpUsd + diamondsUsd;
 
   // Allocation segments (percent of net worth), legend order.
@@ -320,15 +356,11 @@ export function PortfolioView({
 
       {/* ── Active panel ── */}
       {tab === "overview" && <OverviewPanel data={viewData} onTab={setTab} />}
-      {tab === "tokens" && (
-        <TokensPanel
-          data={realTokens ? { ...data, tokens: realTokens, demo: false } : data}
-        />
-      )}
-      {tab === "diamonds" && <DiamondsPanel data={data} />}
-      {tab === "collectibles" && <CollectiblesPanel data={data} />}
-      {tab === "liquidity" && <LiquidityPanel data={data} />}
-      {tab === "activity" && <ActivityPanel data={data} />}
+      {tab === "tokens" && <TokensPanel data={viewData} />}
+      {tab === "diamonds" && <DiamondsPanel data={viewData} />}
+      {tab === "collectibles" && <CollectiblesPanel data={viewData} />}
+      {tab === "liquidity" && <LiquidityPanel data={viewData} />}
+      {tab === "activity" && <ActivityPanel data={viewData} />}
     </div>
   );
 }
