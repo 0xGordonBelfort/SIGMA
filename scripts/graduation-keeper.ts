@@ -102,11 +102,15 @@ function loadIdl(file: string, envName: string): { idl: any; programId: PublicKe
 
 async function main() {
   const payer = loadKeeper();
-  // Prefer the Big Red fork IDL when present (it is the deployed bytecode);
-  // graduate/init_pool/migrate are identical to the original either way.
-  const launchpadIdlFile = fs.existsSync(
-    path.join(repo, "target/idl/sigma_launchpad_bigred.json")
-  )
+  // Use the IDL that matches the DEPLOYED launchpad: the Big Red fork only when
+  // NEXT_PUBLIC_LAUNCHPAD_BIGRED=1 (same seam as the client), otherwise the
+  // original. graduate/init_pool/migrate are identical between them, but the
+  // IDL's `address` differs (the fork declares its own id), so picking the
+  // wrong one derives PDAs under the wrong program unless an env id overrides.
+  const useBigred =
+    process.env.NEXT_PUBLIC_LAUNCHPAD_BIGRED === "1" &&
+    fs.existsSync(path.join(repo, "target/idl/sigma_launchpad_bigred.json"));
+  const launchpadIdlFile = useBigred
     ? "sigma_launchpad_bigred.json"
     : "sigma_launchpad.json";
   const { idl: launchpadIdl, programId: LAUNCHPAD_ID } = loadIdl(
@@ -151,6 +155,11 @@ async function main() {
     [Buffer.from("config")],
     DEX_ID
   );
+  // graduate() enforces `treasury == config.platform_treasury` (address
+  // constraint), so pass the configured treasury — NOT the keeper wallet.
+  const lpCfg: any = await lpAccounts.config.fetch(lpConfig);
+  const platformTreasury: PublicKey = lpCfg.platformTreasury;
+  console.log("  Treasury:  ", platformTreasury.toBase58());
 
   // Candidate mints: explicit CLI list, else every LIVE/GRADUATED launch in the
   // DB (GRADUATED too, so a launch stuck mid-sequence — graduated on-chain but
@@ -257,7 +266,7 @@ async function main() {
           .accounts({
             config: lpConfig,
             market,
-            treasury: payer.publicKey,
+            treasury: platformTreasury,
             signer: payer.publicKey,
           })
           .rpc();
