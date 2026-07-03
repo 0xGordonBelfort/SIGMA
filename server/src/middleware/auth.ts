@@ -6,9 +6,11 @@ export function requireInternalKey(req: Request, res: Response, next: NextFuncti
   const key = req.header("x-internal-key");
   const expected = process.env.INTERNAL_API_KEY ?? process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!expected) {
-    // No key configured — allow (dev only). Log a warning.
-    console.warn("[sigma-realtime] INTERNAL_API_KEY not set; allowing request");
-    return next();
+    // Fail closed: without a configured secret we cannot authenticate the
+    // caller, so refuse rather than allow publish-capable LiveKit token
+    // minting. INTERNAL_API_KEY must be set wherever this sidecar runs.
+    console.error("[sigma-realtime] INTERNAL_API_KEY not set; refusing request");
+    return res.status(503).json({ error: "INTERNAL_KEY_NOT_CONFIGURED" });
   }
   if (key !== expected) {
     return res.status(401).json({ error: "UNAUTHORIZED" });
