@@ -103,6 +103,16 @@ export default async function TestAudioSpacePage() {
   const user = await getCurrentUser();
   if (!user) redirect("/login");
 
+  // Dev-only harness: this page writes a real LIVE Stream row and hard-casts
+  // the current viewer as its creator/host. Left open, any signed-in visitor
+  // mints a fake live room in the public directory and steals host of the
+  // shared row. Gate to admins so it stays a developer tool.
+  const admin = await prisma.user.findUnique({
+    where: { id: user.id },
+    select: { isAdmin: true },
+  });
+  if (!admin?.isAdmin) redirect("/streams");
+
   // Provision the real Stream row before rendering. This is what
   // makes chat POSTs succeed in this route — `ChatMessage.streamId`
   // has an FK constraint to `Stream.id`, so without this insert
