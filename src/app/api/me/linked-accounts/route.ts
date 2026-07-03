@@ -26,6 +26,39 @@ function linkedModel() {
   return m && typeof m.findMany === "function" ? m : null;
 }
 
+/* ── Attempt limiter ──────────────────────────────────────────────
+ * POST validates arbitrary email+password against Supabase, so without
+ * a cap it is a server-side credential-stuffing oracle (and originates
+ * from our own IP, risking Supabase per-IP auth throttling of ALL
+ * users). Cap link attempts per signed-in owner. In-memory sliding
+ * window mirrors the Max chat limiter; per-process + cold-start-
+ * resetting — a multi-instance deploy needs a shared store (Redis). */
+const LINK_WINDOW_MS = 10 * 60_000;
+const LINK_MAX_PER_WINDOW = 5;
+const linkAttempts = new Map<string, number[]>();
+
+function checkLinkRateLimit(
+  ownerId: string
+): { ok: true } | { ok: false; retryAfterMs: number } {
+  const now = Date.now();
+  // Opportunistic eviction of stale buckets (bounded memory).
+  for (const [id, stamps] of linkAttempts) {
+    const newest = stamps[stamps.length - 1];
+    if (newest === undefined || now - newest >= LINK_WINDOW_MS) {
+      linkAttempts.delete(id);
+    }
+  }
+  const fresh = (linkAttempts.get(ownerId) ?? []).filter(
+    (t) => now - t < LINK_WINDOW_MS
+  );
+  if (fresh.length >= LINK_MAX_PER_WINDOW) {
+    return { ok: false, retryAfterMs: LINK_WINDOW_MS - (now - fresh[0]) };
+  }
+  fresh.push(now);
+  linkAttempts.set(ownerId, fresh);
+  return { ok: true };
+}
+
 export async function GET() {
   let me;
   try {
@@ -75,6 +108,15 @@ export async function POST(req: Request) {
     return NextResponse.json(
       { error: "LINKED_ACCOUNTS_NOT_AVAILABLE" },
       { status: 503 }
+    );
+  }
+
+  // Throttle password-check attempts per owner before touching Supabase.
+  const limit = checkLinkRateLimit(me.id);
+  if (!limit.ok) {
+    return NextResponse.json(
+      { error: "RATE_LIMITED", retryAfterMs: limit.retryAfterMs },
+      { status: 429 }
     );
   }
 
