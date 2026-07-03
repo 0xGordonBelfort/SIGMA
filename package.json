@@ -22,6 +22,7 @@
     "gen-thumbs": "tsx scripts/generate-thumbnails.ts",
     "start-egress": "tsx scripts/start-egress.ts",
     "end-streams": "tsx scripts/end-stale-streams.ts",
+    "graduate:keeper": "tsx scripts/graduation-keeper.ts",
     "postinstall": "prisma generate"
   },
   "prisma": {
