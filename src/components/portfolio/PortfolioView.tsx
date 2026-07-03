@@ -9,7 +9,7 @@
 // count (passed from the server shell). The holdings / LP / activity sections are
 // the demo fallback until their read layers land — flagged with a "Preview data"
 // chip per the agreed plan. No funds move here; Deposit hands off to the wallet.
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -24,9 +24,10 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { formatSol } from "@/lib/diamonds/format";
 import { formatUsd, formatUsd2, formatPct, deltaColor } from "@/lib/portfolio/format";
-import type { PortfolioData } from "@/lib/portfolio/types";
+import type { PortfolioData, TokenHoldingVM } from "@/lib/portfolio/types";
 import { PortfolioTabs, type PortfolioTab } from "./PortfolioTabs";
 import { PortfolioShareMenu } from "./PortfolioShareMenu";
 import {
@@ -59,21 +60,54 @@ export function PortfolioView({
   const [tab, setTab] = useState<PortfolioTab>("overview");
   const [copied, setCopied] = useState(false);
   const wallet = useSigmaWallet();
+  const { price: livePrice } = useSolUsd();
+
+  // Value SOL at the LIVE oracle price; fall back to the demo reference only
+  // when the oracle is unreachable (never price a real balance at the fake
+  // $152 that lib/portfolio/demo.ts carries for its sample figures).
+  const solUsd = livePrice ?? data.solUsd;
 
   const live = wallet.ready && wallet.solBalance != null;
   const liquidSol = live ? wallet.solBalance! : data.liquid.solAmount;
   const liquidUsd = live
-    ? wallet.solBalance! * data.solUsd + (wallet.usdcBalance ?? 0)
-    : data.liquid.solAmount * data.solUsd + data.liquid.usdcUsd;
+    ? wallet.solBalance! * solUsd + (wallet.usdcBalance ?? 0)
+    : data.liquid.solAmount * solUsd + data.liquid.usdcUsd;
+
+  // Real Sigma token holdings for the connected wallet (null = not loaded yet →
+  // fall back to the demo sample). Enumerated on-chain by /api/portfolio/holdings
+  // and resolved against TokenLaunch rows — empty is a valid real result.
+  const [realTokens, setRealTokens] = useState<TokenHoldingVM[] | null>(null);
+  useEffect(() => {
+    if (!wallet.ready || !wallet.address) {
+      setRealTokens(null);
+      return;
+    }
+    let cancelled = false;
+    void fetch(`/api/portfolio/holdings?owner=${wallet.address}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        if (!cancelled && j && Array.isArray(j.tokens)) setRealTokens(j.tokens);
+      })
+      .catch(() => {
+        /* leave demo fallback in place on error */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [wallet.ready, wallet.address]);
+
+  // Effective view data: real holdings replace the demo tokens once loaded.
+  const tokens = realTokens ?? data.tokens;
+  const viewData: PortfolioData = realTokens ? { ...data, tokens: realTokens } : data;
 
   const tokensUsd = useMemo(
-    () => data.tokens.reduce((s, t) => s + t.valueUsd, 0),
-    [data.tokens]
+    () => tokens.reduce((s, t) => s + t.valueUsd, 0),
+    [tokens]
   );
   const tokenChange = useMemo(() => {
     if (tokensUsd === 0) return 0;
-    return data.tokens.reduce((s, t) => s + t.valueUsd * t.change24hPct, 0) / tokensUsd;
-  }, [data.tokens, tokensUsd]);
+    return tokens.reduce((s, t) => s + t.valueUsd * t.change24hPct, 0) / tokensUsd;
+  }, [tokens, tokensUsd]);
   const lpUsd = useMemo(
     () => data.lpPositions.reduce((s, p) => s + p.valueUsd, 0),
     [data.lpPositions]
@@ -285,8 +319,12 @@ export function PortfolioView({
       </div>
 
       {/* ── Active panel ── */}
-      {tab === "overview" && <OverviewPanel data={data} onTab={setTab} />}
-      {tab === "tokens" && <TokensPanel data={data} />}
+      {tab === "overview" && <OverviewPanel data={viewData} onTab={setTab} />}
+      {tab === "tokens" && (
+        <TokensPanel
+          data={realTokens ? { ...data, tokens: realTokens, demo: false } : data}
+        />
+      )}
       {tab === "diamonds" && <DiamondsPanel data={data} />}
       {tab === "collectibles" && <CollectiblesPanel data={data} />}
       {tab === "liquidity" && <LiquidityPanel data={data} />}

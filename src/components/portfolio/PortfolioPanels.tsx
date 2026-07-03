@@ -398,11 +398,21 @@ export function TokensPanel({ data }: { data: PortfolioData }) {
           </span>
         }
       />
-      <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
-        {data.tokens.map((t) => (
-          <TokenRow key={t.mint} holding={t} />
-        ))}
-      </div>
+      {data.tokens.length === 0 ? (
+        <div className={cn(CARD, "px-6 py-10 text-center")}>
+          <div className="text-sm font-semibold text-white">No token holdings yet</div>
+          <div className="mt-1 text-xs text-ink-400">
+            Sigma tokens you buy will show up here. Explore launches on the{" "}
+            <span className="text-green-400">Terminal</span>.
+          </div>
+        </div>
+      ) : (
+        <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
+          {data.tokens.map((t) => (
+            <TokenRow key={t.mint} holding={t} />
+          ))}
+        </div>
+      )}
     </section>
   );
 }
