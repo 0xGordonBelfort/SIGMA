@@ -52,6 +52,7 @@ import { SigmaMark } from "@/components/ui/SigmaMark";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { useUnreadNotifications } from "@/components/notifications/UnreadBadge";
+import { useUnreadMessages } from "@/components/messages/useUnreadMessages";
 import {
   AccountSwitcherFooter,
   type LinkedAccountRow,
@@ -100,6 +101,8 @@ interface NavItem {
   badge?: "coming-soon";
   /** When true, decorate the icon with the unread-notifications badge. */
   showUnread?: boolean;
+  /** When true, decorate the row with the unread-DMs badge. */
+  showUnreadMessages?: boolean;
 }
 
 export function LeftSidebar({
@@ -117,6 +120,7 @@ export function LeftSidebar({
 }: LeftSidebarProps) {
   const pathname = usePathname();
   const unread = useUnreadNotifications();
+  const unreadMessages = useUnreadMessages();
   // Liquidity mode flips brand-green accents → blue. The Sigma-Terminal Σ
   // glyph is painted via an inline SVG fill (CSS class overrides can't reach
   // it), so swap its color here.
@@ -169,7 +173,12 @@ export function LeftSidebar({
     { href: "/diamonds", label: "Marketplace", icon: Gem },
     // Direct Messages — promoted to a top-level nav item (was
     // previously tucked inside the Settings dropdown).
-    { href: "/messages", label: "Direct Messages", icon: MessageCircle },
+    {
+      href: "/messages",
+      label: "Direct Messages",
+      icon: MessageCircle,
+      showUnreadMessages: true,
+    },
     { href: "/communities", label: "Communities", icon: Users },
     // Content + community.
     { href: "/clips", label: "Clips", icon: Film },
@@ -294,14 +303,21 @@ export function LeftSidebar({
                   {/* Notification count — moved OUT of the icon (it used
                       to overlay the bell, which read awkwardly) to a
                       pill at the end of the row, right of the label. */}
-                  {item.showUnread && unread > 0 && (
-                    <span
-                      className="ml-2 shrink-0 min-w-[18px] h-[18px] px-1 rounded-full bg-white text-black text-[10px] font-extrabold inline-flex items-center justify-center tabular-nums shadow"
-                      aria-label={`${unread} unread`}
-                    >
-                      {unread > 99 ? "99+" : unread}
-                    </span>
-                  )}
+                  {(() => {
+                    const badgeCount = item.showUnread
+                      ? unread
+                      : item.showUnreadMessages
+                        ? unreadMessages
+                        : 0;
+                    return badgeCount > 0 ? (
+                      <span
+                        className="ml-2 shrink-0 min-w-[18px] h-[18px] px-1 rounded-full bg-white text-black text-[10px] font-extrabold inline-flex items-center justify-center tabular-nums shadow"
+                        aria-label={`${badgeCount} unread`}
+                      >
+                        {badgeCount > 99 ? "99+" : badgeCount}
+                      </span>
+                    ) : null;
+                  })()}
                   {item.badge === "coming-soon" && (
                     <span
                       className="text-[8px] uppercase font-bold tracking-wide px-1 py-px rounded-full border border-green-400 text-green-400 bg-transparent leading-none"
