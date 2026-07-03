@@ -33,11 +33,23 @@ export async function GET(
     return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
   }
 
-  // Mark as read
-  await prisma.conversationParticipant.update({
-    where: { conversationId_userId: { conversationId: id, userId: user.id } },
-    data: { lastReadAt: new Date() },
-  });
+  // Mark the thread read, and clear any DM bell notifications for it so the
+  // badge count reflects reality once you've opened the conversation.
+  await Promise.all([
+    prisma.conversationParticipant.update({
+      where: { conversationId_userId: { conversationId: id, userId: user.id } },
+      data: { lastReadAt: new Date() },
+    }),
+    prisma.notification.updateMany({
+      where: {
+        recipientId: user.id,
+        conversationId: id,
+        type: "MESSAGE",
+        read: false,
+      },
+      data: { read: true },
+    }),
+  ]);
 
   const other = conv.participants.find((p) => p.userId !== user.id)?.user ?? null;
 

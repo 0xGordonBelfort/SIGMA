@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { createClient } from "@/lib/supabase/client";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, UserBadge } from "@/components/org/BadgeIcon";
 import { formatRelative, cn } from "@/lib/utils";
@@ -30,15 +31,41 @@ export function ConversationList({
 }) {
   const [convos, setConvos] = useState<Conversation[]>([]);
   const [loading, setLoading] = useState(true);
+  const [viewerId, setViewerId] = useState<string | null>(null);
+
+  const load = useCallback(
+    () =>
+      fetch("/api/conversations")
+        .then((r) => r.json())
+        .then((d) => {
+          setConvos(d.conversations ?? []);
+          if (d.viewerId) setViewerId(d.viewerId);
+          setLoading(false);
+        })
+        .catch(() => setLoading(false)),
+    []
+  );
 
   useEffect(() => {
-    fetch("/api/conversations")
-      .then((r) => r.json())
-      .then((d) => {
-        setConvos(d.conversations ?? []);
-        setLoading(false);
-      });
-  }, []);
+    void load();
+  }, [load]);
+
+  // Realtime inbox: refresh when any of the viewer's threads gets a new
+  // message. The send route broadcasts to inbox:{viewerId}, so the list
+  // reorders + unread dots update live without a reload.
+  useEffect(() => {
+    if (!viewerId) return;
+    const supabase = createClient();
+    const channel = supabase
+      .channel(`inbox:${viewerId}`)
+      .on("broadcast", { event: "update" }, () => {
+        void load();
+      })
+      .subscribe();
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [viewerId, load]);
 
   const q = query?.trim().toLowerCase() ?? "";
   const visible = q
