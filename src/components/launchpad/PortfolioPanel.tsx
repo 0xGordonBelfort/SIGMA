@@ -16,6 +16,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -24,11 +25,14 @@ import {
   Copy,
   CreditCard,
   Eye,
+  EyeOff,
   Gift,
   LayoutDashboard,
   Repeat,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 function shortAddr(a: string): string {
   if (a.length <= 9) return a;
@@ -79,10 +83,39 @@ export function PortfolioPanel({
 }) {
   const [copied, setCopied] = useState(false);
   const [refCopied, setRefCopied] = useState(false);
+  const [hidden, setHidden] = useState(false);
+  const router = useRouter();
+
+  // Live on-chain balance for the signed-in Sigma (Privy embedded) wallet.
+  // Reads straight from the RPC via useSigmaWallet — no indexer needed. Values
+  // are null until the wallet is ready / signed in, in which case we show "—"
+  // rather than a fake zero.
+  const wallet = useSigmaWallet();
+  const { price: solUsd } = useSolUsd();
+  // The footer passes the resolved address (external > embedded); the Terminal
+  // instance passes none, so fall back to the live embedded-wallet address so
+  // both mounts show the real address rather than an em dash.
+  const shownAddress = address ?? wallet.address;
+  const solBalance = wallet.solBalance;
+  const usdValue =
+    solBalance != null
+      ? solBalance * (solUsd ?? 0) + (wallet.usdcBalance ?? 0)
+      : null;
+  const solLabel =
+    solBalance == null
+      ? "—"
+      : `${solBalance.toLocaleString(undefined, { maximumFractionDigits: 4 })} SOL`;
+  const usdLabel =
+    usdValue == null
+      ? "—"
+      : `$${usdValue.toLocaleString(undefined, {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        })}`;
 
   const copyAddr = () => {
-    if (!address) return;
-    void navigator.clipboard?.writeText(address).then(() => {
+    if (!shownAddress) return;
+    void navigator.clipboard?.writeText(shownAddress).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1400);
     });
@@ -114,7 +147,9 @@ export function PortfolioPanel({
         <div className="flex items-center gap-1.5 text-ink-400">
           <button
             type="button"
-            aria-label="Swap"
+            aria-label="Swap on the DEX"
+            title="Swap"
+            onClick={() => router.push("/dex")}
             className={cn(
               "inline-flex h-6 w-6 items-center justify-center rounded-md hover:text-white hover:bg-white/[0.06]",
               SNAP
@@ -124,21 +159,24 @@ export function PortfolioPanel({
           </button>
           <button
             type="button"
-            aria-label="Hide balance"
+            aria-label={hidden ? "Show balance" : "Hide balance"}
+            title={hidden ? "Show balance" : "Hide balance"}
+            aria-pressed={hidden}
+            onClick={() => setHidden((h) => !h)}
             className={cn(
               "inline-flex h-6 w-6 items-center justify-center rounded-md hover:text-white hover:bg-white/[0.06]",
               SNAP
             )}
           >
-            <Eye size={14} />
+            {hidden ? <EyeOff size={14} /> : <Eye size={14} />}
           </button>
         </div>
       </div>
       <div className="mt-1 text-[30px] font-black leading-none text-white tabular-nums">
-        0 SOL
+        {hidden ? "••••" : solLabel}
       </div>
       <div className="mt-1.5 text-[12px] text-ink-400">
-        $0.00 <span className="text-ink-500">Available</span>
+        {hidden ? "••••" : usdLabel} <span className="text-ink-500">Available</span>
       </div>
 
       {/* Bubble eyeline row — wallet address (left) on the SAME
@@ -151,7 +189,7 @@ export function PortfolioPanel({
           <button
             type="button"
             onClick={copyAddr}
-            disabled={!address}
+            disabled={!shownAddress}
             aria-label="Copy wallet address"
             className={cn(
               "inline-flex max-w-full items-center gap-1.5 px-2.5 h-7 rounded-full bg-green-400/10 border border-green-400/30 text-[12px] font-semibold text-green-300 hover:bg-green-400/20 hover:border-green-400/50",
@@ -159,7 +197,7 @@ export function PortfolioPanel({
             )}
           >
             <span className="tabular-nums">
-              {address ? shortAddr(address) : "—"}
+              {shownAddress ? shortAddr(shownAddress) : "—"}
             </span>
             {copied ? <Check size={12} /> : <Copy size={12} />}
           </button>
@@ -194,21 +232,28 @@ export function PortfolioPanel({
           icon={<ArrowDownLeft size={16} />}
           title="Deposit"
           sub="Crypto transfer"
+          onClick={() => void wallet.fundWallet()}
+          disabled={!wallet.ready}
         />
         <PortfolioAction
           icon={<ArrowUpRight size={16} />}
           title="Withdraw"
-          sub="Send to wallet"
+          sub="Coming soon"
+          disabled
+          hint="Withdrawals are done from your wallet — this UI never moves funds."
         />
         <PortfolioAction
           icon={<CreditCard size={16} />}
           title="Buy crypto"
           sub="Card / bank"
+          onClick={() => void wallet.fundWallet()}
+          disabled={!wallet.ready}
         />
         <PortfolioAction
           icon={<Clock size={16} />}
           title="History"
           sub="All activity"
+          onClick={() => router.push("/portfolio")}
         />
       </div>
 
@@ -234,14 +279,14 @@ export function PortfolioPanel({
           the left-nav "+ Create" button's proportions + brand treatment
           (full width, h-11, rounded-xl, solid green, black extrabold
           label, green glow + hover lift). */}
-      <button
-        type="button"
+      <Link
+        href="/settings"
         aria-label="Referrals"
         className="mt-3 w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-green-500 hover:bg-green-400 text-black font-extrabold text-[15px] tracking-tight transition-all duration-150 ease-out active:scale-[0.98] hover:-translate-y-px shadow-[0_10px_28px_-12px_rgba(74,222,128,0.7)]"
       >
         <Gift size={18} strokeWidth={2.75} />
         <span>Referrals</span>
-      </button>
+      </Link>
 
       {/* Account actions — only rendered when the caller supplies them
           (the left-nav footer wallet dropdown). Divided off from the
@@ -258,17 +303,28 @@ function PortfolioAction({
   icon,
   title,
   sub,
+  onClick,
+  disabled,
+  hint,
 }: {
   icon: React.ReactNode;
   title: string;
   sub: string;
+  onClick?: () => void;
+  disabled?: boolean;
+  hint?: string;
 }) {
   return (
     <button
       type="button"
+      onClick={onClick}
+      disabled={disabled}
+      title={hint}
       className={cn(
-        "flex flex-col items-start gap-2 rounded-xl bg-ink-950 border border-ink-700/70 p-3 text-left hover:border-green-400/40 hover:bg-ink-800",
-        SNAP
+        "flex flex-col items-start gap-2 rounded-xl bg-ink-950 border border-ink-700/70 p-3 text-left",
+        disabled
+          ? "opacity-50 cursor-not-allowed"
+          : ["hover:border-green-400/40 hover:bg-ink-800", SNAP]
       )}
     >
       <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-green-400/10 border border-green-400/25 text-green-300">
