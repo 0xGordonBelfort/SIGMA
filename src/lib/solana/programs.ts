@@ -113,6 +113,19 @@ const PARSED_ADMIN = tryParsePubkey(
  *  before relying on it. */
 export const SIGMA_PROGRAM_ID = PARSED_SIGMA ?? SENTINEL_PUBKEY;
 
+/** True when the deployed launchpad program is the Big Red V2 fork, whose
+ *  `buy` / `sell` contexts carry one extra optional `big_red_vault` account.
+ *
+ *  MUST be flipped in LOCKSTEP with deploying the fork's bytecode at the
+ *  launchpad program id: the original program has NO such account, so sending
+ *  the extra slot to it mis-aligns the account list and every buy/sell fails
+ *  (and vice-versa — the fork REQUIRES the slot). This flag is the seam that
+ *  makes the in-place V2 upgrade a clean one-shot: deploy the fork, set
+ *  NEXT_PUBLIC_LAUNCHPAD_BIGRED=1. Instruction data + discriminators are
+ *  unchanged (the `buy`/`sell` names and args are identical), so ONLY the
+ *  account list differs between the two bytecodes. */
+export const LAUNCHPAD_BIGRED = process.env.NEXT_PUBLIC_LAUNCHPAD_BIGRED === "1";
+
 /** Hardcoded program ID for `sigma-predictions` (binary prediction
  *  markets with virtual curves). Separate program because the
  *  account layout doesn't overlap and admin-gating logic differs. */
@@ -218,6 +231,17 @@ export function deriveSigmaContribution(
 ): [PublicKey, number] {
   return PublicKey.findProgramAddressSync(
     [Buffer.from("contribution"), market.toBuffer(), user.toBuffer()],
+    SIGMA_PROGRAM_ID
+  );
+}
+
+/** Derive the Big Red vault PDA — the SystemAccount that receives the
+ *  redirected creator fee slice on a Big-Red-enabled launch. Seeds =
+ *  ["bigred", mint] (BIG_RED_SEED in the fork's constants.rs). Only meaningful
+ *  when the deployed program is the Big Red V2 fork (see LAUNCHPAD_BIGRED). */
+export function deriveBigRedVault(mint: PublicKey): [PublicKey, number] {
+  return PublicKey.findProgramAddressSync(
+    [Buffer.from("bigred"), mint.toBuffer()],
     SIGMA_PROGRAM_ID
   );
 }
@@ -431,6 +455,36 @@ export function buildCreateLaunchInstruction(args: {
   });
 }
 
+/** The optional `big_red_vault` account slot for buy/sell on the Big Red V2
+ *  fork, in the exact ordinal position the fork's `#[derive(Accounts)]`
+ *  expects (buy: after `contribution`; sell: after `treasury`).
+ *
+ *  Returns:
+ *    • []                         — when the deployed program is the ORIGINAL
+ *      launchpad (LAUNCHPAD_BIGRED off): the slot must be ABSENT or the account
+ *      list mis-aligns.
+ *    • [ Some(PDA, writable) ]    — when this launch has Big Red enabled: the
+ *      real ["bigred", mint] vault the handler credits the redirected creator
+ *      slice into.
+ *    • [ None (program-id) ]      — Big Red disabled (every launch until a
+ *      creator turns it on): Anchor encodes an absent optional account as the
+ *      program id itself.
+ *
+ *  A false negative (None for an actually-enabled launch) fails the tx cleanly
+ *  with the fork's `BigRedVaultMissing` rather than losing funds, so the flag
+ *  is safe to default off. */
+function bigRedVaultKeys(
+  mint: PublicKey,
+  bigRedEnabled: boolean | undefined
+): { pubkey: PublicKey; isSigner: boolean; isWritable: boolean }[] {
+  if (!LAUNCHPAD_BIGRED) return [];
+  if (bigRedEnabled) {
+    const [vault] = deriveBigRedVault(mint);
+    return [{ pubkey: vault, isSigner: false, isWritable: true }];
+  }
+  return [{ pubkey: SIGMA_PROGRAM_ID, isSigner: false, isWritable: false }];
+}
+
 /** sigma_launchpad::buy(sol_in: u64, min_tokens_out: u64, proof: Vec<[u8;32]>).
  *  Curve buy (FairLaunch / PresaleWhitelist) or fixed-raise contribution
  *  (PresaleFixed). `proof` is only consumed for PresaleWhitelist — pass
@@ -445,6 +499,10 @@ export function buildBuyInstruction(args: {
   solIn: bigint;
   minTokensOut: bigint;
   proof?: Uint8Array[];
+  /** Big Red V2 fork only: does THIS launch have Big Red enabled? When true a
+   *  writable ["bigred", mint] vault is added; ignored unless the deployed
+   *  program is the fork (LAUNCHPAD_BIGRED). Defaults to disabled. */
+  bigRedEnabled?: boolean;
 }): TransactionInstruction {
   const [config] = deriveSigmaConfig();
   const [market] = deriveSigmaMarket(args.mint);
@@ -462,6 +520,7 @@ export function buildBuyInstruction(args: {
       { pubkey: args.userToken, isSigner: false, isWritable: true },
       { pubkey: args.treasury, isSigner: false, isWritable: true },
       { pubkey: contribution, isSigner: false, isWritable: true },
+      ...bigRedVaultKeys(args.mint, args.bigRedEnabled),
       { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
     ],
@@ -484,6 +543,8 @@ export function buildSellInstruction(args: {
   treasury: PublicKey;
   tokensIn: bigint;
   minSolOut: bigint;
+  /** Big Red V2 fork only — see buildBuyInstruction. Defaults to disabled. */
+  bigRedEnabled?: boolean;
 }): TransactionInstruction {
   const [config] = deriveSigmaConfig();
   const [market] = deriveSigmaMarket(args.mint);
@@ -497,6 +558,7 @@ export function buildSellInstruction(args: {
       { pubkey: args.user, isSigner: true, isWritable: true },
       { pubkey: args.userToken, isSigner: false, isWritable: true },
       { pubkey: args.treasury, isSigner: false, isWritable: true },
+      ...bigRedVaultKeys(args.mint, args.bigRedEnabled),
       { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
     ],
     data: Buffer.from(
