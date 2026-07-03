@@ -17,10 +17,26 @@ function looksLikeMint(s: string): boolean {
   return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(s);
 }
 
+// Public projection for user objects surfaced on the unauthenticated
+// directory. Never expand this to email / wallet addresses / referralCode /
+// greenDiamonds / isAdmin — those are private and this route has no auth.
+const PUBLIC_USER_SELECT = {
+  id: true,
+  username: true,
+  displayName: true,
+  avatarUrl: true,
+  bannerUrl: true,
+  isCreator: true,
+  isSystemAI: true,
+} as const;
+
 export async function GET() {
   const streams = await prisma.stream.findMany({
     where: { status: "LIVE" },
-    include: { creator: true, hosts: { include: { user: true } } },
+    include: {
+      creator: { select: PUBLIC_USER_SELECT },
+      hosts: { include: { user: { select: PUBLIC_USER_SELECT } } },
+    },
     orderBy: { startedAt: "desc" },
     take: 50,
   });

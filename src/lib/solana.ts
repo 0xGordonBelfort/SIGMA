@@ -24,11 +24,25 @@ export async function verifyUsdcPayment(opts: {
 }): Promise<boolean> {
   if (!TREASURY_ADDRESS) throw new Error("SOLANA_TREASURY_ADDRESS not configured");
 
+  // Bind the payment to the claiming user. Without a payer wallet we cannot
+  // prove the transfer originated from them, so fail closed. This is what
+  // stops a public treasury-crediting signature from being presented by a
+  // *different* account as proof of their own payment.
+  const payer = opts.fromWallet?.trim();
+  if (!payer) return false;
+
   const tx: ParsedTransactionWithMeta | null = await connection.getParsedTransaction(
     opts.signature,
     { maxSupportedTransactionVersion: 0 }
   );
   if (!tx || tx.meta?.err) return false;
+
+  // The payer must have signed the transaction — otherwise anyone could
+  // replay someone else's on-chain payment as their own.
+  const signedByPayer = tx.transaction.message.accountKeys.some(
+    (k) => k.signer && k.pubkey.toBase58() === payer
+  );
+  if (!signedByPayer) return false;
 
   const treasuryStr = TREASURY_ADDRESS.toBase58();
   const expectedAtomic = BigInt(Math.round(opts.expectedUsdc * 1_000_000)); // USDC has 6 decimals
