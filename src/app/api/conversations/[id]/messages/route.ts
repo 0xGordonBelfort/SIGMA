@@ -5,6 +5,7 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { supabaseAdmin } from "@/lib/supabase/server";
+import { createNotification } from "@/lib/notifications";
 import { DMAttachmentSchema, parseDMAttachment } from "@/lib/dmAttachment";
 
 async function assertParticipant(conversationId: string, userId: string) {
@@ -131,6 +132,12 @@ export async function POST(
       where: { id },
       data: { updatedAt: new Date() },
     }),
+    // Advance the sender's own read cursor so their thread never shows as
+    // unread to themselves right after sending.
+    prisma.conversationParticipant.update({
+      where: { conversationId_userId: { conversationId: id, userId: user.id } },
+      data: { lastReadAt: new Date() },
+    }),
   ]);
 
   const shaped = {
@@ -146,6 +153,32 @@ export async function POST(
     .channel(`dm:${id}`)
     .send({ type: "broadcast", event: "message", payload: shaped })
     .catch(() => {});
+
+  // Ring the bell for every recipient — createNotification creates the row AND
+  // realtime-bumps their notifications badge (which now covers DMs). The same
+  // per-user broadcast is what makes the inbox list update live. No longer a
+  // silent DM.
+  await Promise.all(
+    others.map((o) =>
+      createNotification({
+        recipientId: o.userId,
+        actorId: user.id,
+        type: "MESSAGE",
+        conversationId: id,
+      })
+    )
+  ).catch(() => {});
+
+  // Nudge every participant's inbox (incl. the sender) so the conversation
+  // list reorders + unread state updates live, without a reload.
+  await Promise.all(
+    [user.id, ...others.map((o) => o.userId)].map((uid) =>
+      supabaseAdmin
+        .channel(`inbox:${uid}`)
+        .send({ type: "broadcast", event: "update", payload: { conversationId: id } })
+        .catch(() => {})
+    )
+  );
 
   return NextResponse.json({ message: shaped });
 }

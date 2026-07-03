@@ -44,10 +44,13 @@ export async function GET() {
     const other = c.participants.find((p) => p.userId !== user.id)?.user;
     const last = c.messages[0];
     const myParticipant = c.participants.find((p) => p.userId === user.id);
+    // Unread only when the newest message is from the OTHER person and is
+    // newer than my read cursor (or I've never opened the thread). Your own
+    // sent message must never mark your own thread unread.
     const unread =
-      last && myParticipant?.lastReadAt
-        ? last.createdAt > myParticipant.lastReadAt
-        : !!last && !myParticipant?.lastReadAt;
+      !!last &&
+      last.senderId !== user.id &&
+      (!myParticipant?.lastReadAt || last.createdAt > myParticipant.lastReadAt);
     return {
       id: c.id,
       other: other
@@ -71,7 +74,7 @@ export async function GET() {
     };
   });
 
-  return NextResponse.json({ conversations: shaped });
+  return NextResponse.json({ conversations: shaped, viewerId: user.id });
 }
 
 const CreateSchema = z.object({

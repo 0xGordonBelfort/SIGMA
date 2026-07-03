@@ -25,6 +25,7 @@ interface CreateNotificationInput {
   postId?: string | null;
   streamId?: string | null;
   calloutId?: string | null;
+  conversationId?: string | null;
 }
 
 /** Map a NotificationType to the User pref column that governs it. */
@@ -36,6 +37,8 @@ const PREF_COLUMN: Record<NotificationType, keyof PrefShape | null> = {
   MENTION: "notifMentions",
   FOLLOW_LIVE: "notifFollowsLive",
   NEW_FOLLOWER: "notifNewFollower",
+  // Direct messages always notify (no global pref) — mirror CALLOUT.
+  MESSAGE: null,
   // REMINDER_POST is gated by Follow.notifyOn, not a global pref — always on
   // when the per-account reminder is set.
   REMINDER_POST: null,
@@ -79,6 +82,7 @@ export async function createNotification(input: CreateNotificationInput) {
       postId: input.postId ?? null,
       streamId: input.streamId ?? null,
       calloutId: input.calloutId ?? null,
+      conversationId: input.conversationId ?? null,
     },
   });
 
