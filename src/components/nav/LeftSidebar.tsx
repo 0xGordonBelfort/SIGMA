@@ -88,6 +88,9 @@ interface LeftSidebarProps {
    *  externally-connected wallet (Connect Wallet flow) overrides it
    *  via localStorage in `<AccountSwitcherFooter>`. */
   embeddedWalletAddress?: string | null;
+  /** The user's shareable referral link — passed straight through to the
+   *  footer's wallet panel. */
+  referralUrl?: string | null;
 }
 
 interface NavItem {
@@ -110,6 +113,7 @@ export function LeftSidebar({
   badges = [],
   linkedAccounts = [],
   embeddedWalletAddress = null,
+  referralUrl = null,
 }: LeftSidebarProps) {
   const pathname = usePathname();
   const unread = useUnreadNotifications();
@@ -392,6 +396,7 @@ export function LeftSidebar({
           viewerDisplayName={displayName}
           viewerAvatarUrl={avatarUrl}
           embeddedWalletAddress={embeddedWalletAddress}
+          referralUrl={referralUrl}
           onSwitched={() => {
             if (typeof window !== "undefined") window.location.reload();
           }}

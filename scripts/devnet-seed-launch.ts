@@ -1,0 +1,138 @@
+/**
+ * devnet-seed-launch.ts — create ONE real launch on devnet + a few trades so the
+ * Terminal board and Portfolio have actual on-chain activity to show. Mirrors
+ * the app's create flow: writes the TokenLaunch DB row (as the metadata POST
+ * does) then does the on-chain create_launch + buys/sell. The running indexer
+ * picks up the MarketCreated/TradeEvent logs → flips status LIVE, writes
+ * TokenTrade rows, and the aggregate sweep computes price/volume.
+ *
+ *   SOLANA_RPC_URL=<devnet> tsx scripts/devnet-seed-launch.ts
+ */
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import * as anchor from "@coral-xyz/anchor";
+import { PrismaClient } from "@prisma/client";
+import {
+  Connection,
+  Keypair,
+  LAMPORTS_PER_SOL,
+  PublicKey,
+  SystemProgram,
+  SYSVAR_RENT_PUBKEY,
+  Transaction,
+} from "@solana/web3.js";
+import {
+  TOKEN_PROGRAM_ID,
+  getAssociatedTokenAddressSync,
+  getAccount,
+  createAssociatedTokenAccountInstruction,
+} from "@solana/spl-token";
+
+const RPC = process.env.SOLANA_RPC_URL ?? "https://api.devnet.solana.com";
+const repo = path.resolve(__dirname, "..");
+const connection = new Connection(RPC, "confirmed");
+const prisma = new PrismaClient();
+const TREASURY = new PublicKey("62A2G4cXpUvoTPaxSyPNnNouMGuR3T7mDVz5tu1uGPEf");
+const LAUNCHPAD_ID = new PublicKey("3oh7iNomCCoDbWnu9HxQxxKFhLduPihVKYnE2PT7C6jN");
+const sol = (n: number) => Math.round(n * LAMPORTS_PER_SOL);
+
+// The launch to seed.
+const NAME = "Sigma Genesis";
+const TICKER = "SGEN";
+const TAGLINE = "First real launch on the Sigma DevNet.";
+
+async function main() {
+  const payer = Keypair.fromSecretKey(
+    Uint8Array.from(JSON.parse(fs.readFileSync(path.join(os.homedir(), ".config/solana/id.json"), "utf8")))
+  );
+  const provider = new anchor.AnchorProvider(connection, new anchor.Wallet(payer), { commitment: "confirmed" });
+  anchor.setProvider(provider);
+  const idl = JSON.parse(fs.readFileSync(path.join(repo, "target/idl/sigma_launchpad.json"), "utf8"));
+  idl.address = LAUNCHPAD_ID.toBase58();
+  const launchpad = new anchor.Program(idl, provider);
+
+  const owner = await prisma.user.findFirst({
+    where: { username: { not: "" } },
+    select: { id: true, username: true },
+    orderBy: { createdAt: "asc" },
+  });
+  console.log("owner:", owner?.username, "| buyer:", payer.publicKey.toBase58());
+
+  const [lpConfig] = PublicKey.findProgramAddressSync([Buffer.from("config")], LAUNCHPAD_ID);
+  const mintKp = Keypair.generate();
+  const mint = mintKp.publicKey;
+  const mintStr = mint.toBase58();
+  const [market] = PublicKey.findProgramAddressSync([Buffer.from("market"), mint.toBuffer()], LAUNCHPAD_ID);
+  const [vaultToken] = PublicKey.findProgramAddressSync([Buffer.from("vault"), mint.toBuffer()], LAUNCHPAD_ID);
+  const [vaultAuth] = PublicKey.findProgramAddressSync(
+    [Buffer.from("vault"), mint.toBuffer(), Buffer.from("auth")], LAUNCHPAD_ID
+  );
+
+  // 1. DB row (PENDING) — the indexer flips it to LIVE on the create event.
+  await prisma.tokenLaunch.create({
+    data: {
+      mint: mintStr,
+      name: NAME,
+      ticker: TICKER,
+      tagline: TAGLINE,
+      kind: "FAIR_LAUNCH",
+      status: "PENDING",
+      ...(owner ? { createdById: owner.id } : {}),
+      community: { create: { gateMint: mintStr } },
+    },
+  });
+  console.log(`✓ DB row created (PENDING) mint=${mintStr}`);
+
+  // 2. On-chain create_launch.
+  await launchpad.methods
+    .createLaunch({ fairLaunch: {} }, Array(32).fill(0))
+    .accounts({
+      config: lpConfig, market, mint, vaultToken, vault: vaultAuth, creator: payer.publicKey,
+      tokenProgram: TOKEN_PROGRAM_ID, systemProgram: SystemProgram.programId, rent: SYSVAR_RENT_PUBKEY,
+    })
+    .signers([mintKp])
+    .rpc();
+  console.log("✓ on-chain create_launch");
+
+  // 3. Buyer ATA + a few trades (2 buys + 1 sell) to generate real volume/price.
+  const buyerToken = getAssociatedTokenAddressSync(mint, payer.publicKey);
+  const [contribution] = PublicKey.findProgramAddressSync(
+    [Buffer.from("contribution"), market.toBuffer(), payer.publicKey.toBuffer()], LAUNCHPAD_ID
+  );
+  await provider.sendAndConfirm(
+    new Transaction().add(createAssociatedTokenAccountInstruction(payer.publicKey, buyerToken, payer.publicKey, mint)), []
+  );
+  const buy = async (amtSol: number) => {
+    await launchpad.methods
+      .buy(new anchor.BN(sol(amtSol)), new anchor.BN(0), [])
+      .accounts({
+        config: lpConfig, market, vaultToken, vault: vaultAuth, user: payer.publicKey, userToken: buyerToken,
+        treasury: TREASURY, contribution, tokenProgram: TOKEN_PROGRAM_ID, systemProgram: SystemProgram.programId,
+      })
+      .rpc();
+    console.log(`  ✓ buy ${amtSol} SOL`);
+  };
+  await buy(1.0);
+  await buy(0.6);
+
+  // one sell (half of a portion) for a two-sided trade history
+  const bal = Number((await getAccount(connection, buyerToken)).amount);
+  await launchpad.methods
+    .sell(new anchor.BN(Math.floor(bal * 0.2)), new anchor.BN(0))
+    .accounts({
+      config: lpConfig, market, vaultToken, user: payer.publicKey, userToken: buyerToken,
+      treasury: TREASURY, tokenProgram: TOKEN_PROGRAM_ID,
+    })
+    .rpc();
+  console.log("  ✓ sell 20%");
+
+  const held = Number((await getAccount(connection, buyerToken)).amount);
+  console.log(`\n✓ seeded. mint=${mintStr}`);
+  console.log(`  buyer (${payer.publicKey.toBase58()}) holds ${(held / 1e6).toLocaleString()} ${TICKER}`);
+  console.log("  the running indexer should now flip status→LIVE, write 3 trades, and price it on the next sweep.");
+}
+
+main()
+  .catch((e) => { console.error("SEED FAILED:", e); process.exitCode = 1; })
+  .finally(() => prisma.$disconnect());

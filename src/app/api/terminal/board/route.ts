@@ -34,6 +34,8 @@ const BOARD_INCLUDE = {
     },
   },
   _count: { select: { trades: true } },
+  // 1:1 auto-created community — drives the card's community chip + /c/[mint] link.
+  community: { select: { memberCount: true, minHoldRaw: true } },
 } satisfies Prisma.TokenLaunchInclude;
 
 type BoardRow = Prisma.TokenLaunchGetPayload<{ include: typeof BOARD_INCLUDE }>;
@@ -154,7 +156,12 @@ function serializeBoardToken(
       pairUsdc: row.pairUsdc,
     },
 
-    community: null,
+    community: row.community
+      ? {
+          members: row.community.memberCount,
+          minHold: Number(row.community.minHoldRaw),
+        }
+      : null,
     priceSeries: null,
     userLiquidityUsd: null,
   };
