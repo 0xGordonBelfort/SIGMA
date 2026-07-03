@@ -48,6 +48,21 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "CONFIRM_MISMATCH" }, { status: 400 });
   }
 
+  // Block deletion while a real-value Vault award is in flight. A PENDING
+  // scan may hold a reserved cNFT mid-delivery; deleting the user cascades
+  // its DiamondVaultScan ledger (reservedAssetId / reservedTxSigs) away and
+  // orphans the asset with no breadcrumb for the reconcile sweeper. Ask the
+  // user to wait — PENDING scans settle or refund within the sweeper window.
+  const pendingScans = await prisma.diamondVaultScan.count({
+    where: { userId: user.id, status: "PENDING" },
+  });
+  if (pendingScans > 0) {
+    return NextResponse.json(
+      { error: "VAULT_SCAN_IN_PROGRESS" },
+      { status: 409 }
+    );
+  }
+
   // (a) Stop live Stripe billing first.
   const stripeSubs = await prisma.subscription.findMany({
     where: {

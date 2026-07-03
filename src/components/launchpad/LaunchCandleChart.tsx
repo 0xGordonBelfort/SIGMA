@@ -31,6 +31,7 @@ import type {
 } from "@/components/charts/TradingViewCandles";
 import { ChartTimeframeTabs } from "./LaunchMiniChart";
 import { FAKE_SIGMA_LAUNCHES } from "./fakeLaunches";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { cn } from "@/lib/utils";
 import type { ChartRange } from "@/lib/launchpad/useTokenChart";
 
@@ -219,6 +220,15 @@ export function LaunchCandleChart({
           isolation: "isolate",
         }}
       >
+        {/* Candles are synthetic (the real per-mint chart API is wired in a
+            later pass). Outside demo mode — i.e. the real beta — label the
+            chart as simulated so a tester never mistakes the shape for live
+            market data. pointer-events-none so it never blocks interaction. */}
+        {!DEMO_MODE && (
+          <div className="absolute left-2 top-2 z-[60] pointer-events-none rounded-md bg-black/60 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-amber-300/90 backdrop-blur-sm">
+            Simulated
+          </div>
+        )}
         <TradingViewCandles
           seed={mint}
           up={up}

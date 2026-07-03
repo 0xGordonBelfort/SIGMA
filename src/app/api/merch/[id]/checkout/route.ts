@@ -23,6 +23,18 @@ export async function POST(
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
 
+  // Money-safety gate: one-time merch payments are not yet recorded — the
+  // Stripe webhook handles only subscriptions, there is no MerchOrder model,
+  // and the USDC fulfilment/confirm path is a TODO. Accepting money here would
+  // take funds with no order record, so checkout is disabled unless explicitly
+  // enabled. Flip MERCH_CHECKOUT_ENABLED=1 once fulfilment is wired.
+  if (process.env.MERCH_CHECKOUT_ENABLED !== "1") {
+    return NextResponse.json(
+      { error: "MERCH_CHECKOUT_DISABLED" },
+      { status: 503 }
+    );
+  }
+
   const { id } = await params;
   // Malformed or invalid bodies are the client's fault — surface a 400
   // instead of letting the ZodError bubble up as an opaque 500.

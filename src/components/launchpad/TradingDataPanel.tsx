@@ -29,6 +29,7 @@ import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { useTokenQuote } from "./useTokenQuote";
 import { useShareDM } from "./useShareDM";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
+import { DEMO_MODE } from "@/lib/demoMode";
 
 type DataView = "trades" | "holders" | "callouts";
 
@@ -201,14 +202,27 @@ export function RecentTradesBody({
 }) {
   const { price: liveSolUsd } = useSolUsd();
   const solUsd = liveSolUsd ?? TRADE_SOL_USD;
+  // Recent trades are fabricated + deterministic per mint — demo only. A real
+  // beta shows an honest placeholder (below) until the indexer feeds real
+  // trades rather than inventing them beside real buy/sell controls.
   const trades = useMemo(
-    () => seededRecentTrades(launch.mint, 30, solUsd),
+    () => (DEMO_MODE ? seededRecentTrades(launch.mint, 30, solUsd) : []),
     [launch.mint, solUsd]
   );
   const { openQuote, repost, composer } = useTokenQuote();
   const { pin } = usePinnedItems();
   const { shareViaDM, dmModal } = useShareDM();
   const cards = variant === "cards";
+  if (trades.length === 0) {
+    return (
+      <div className="h-full flex items-center justify-center px-6 py-10 text-center">
+        <div className="text-xs text-ink-400 max-w-[16rem]">
+          Live trades appear here once on-chain indexing is running for this
+          token.
+        </div>
+      </div>
+    );
+  }
   return (
     <div className={cn("h-full overflow-y-auto", cards && "px-3 py-3")}>
       {trades.map((t) => {
