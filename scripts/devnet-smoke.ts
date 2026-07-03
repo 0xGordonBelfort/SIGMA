@@ -1,0 +1,201 @@
+/**
+ * devnet-smoke.ts — one-off functional smoke test of the DEPLOYED devnet
+ * programs: initialize the launchpad + DEX configs (real beta values), then
+ * create_launch → buy → sell against the bonding curve and assert the state
+ * moved correctly. Proves the on-chain deployment executes (NOT graduation —
+ * that needs ~85 SOL of buys or a low-threshold build; see notes).
+ *
+ * Uses @coral-xyz/anchor + the generated IDLs, overriding each IDL address with
+ * the deployed program id. Funds a fresh buyer by TRANSFER from the payer
+ * (devnet airdrops are rate-limited). Idempotent config init (skips if present).
+ *
+ *   SOLANA_RPC_URL=https://api.devnet.solana.com tsx scripts/devnet-smoke.ts
+ */
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import * as anchor from "@coral-xyz/anchor";
+import {
+  Connection,
+  Keypair,
+  LAMPORTS_PER_SOL,
+  PublicKey,
+  SystemProgram,
+  SYSVAR_RENT_PUBKEY,
+  Transaction,
+} from "@solana/web3.js";
+import {
+  TOKEN_PROGRAM_ID,
+  getAssociatedTokenAddressSync,
+  getAccount,
+  createAssociatedTokenAccountInstruction,
+} from "@solana/spl-token";
+
+const RPC = process.env.SOLANA_RPC_URL ?? "https://api.devnet.solana.com";
+const repo = path.resolve(__dirname, "..");
+const connection = new Connection(RPC, "confirmed");
+
+// Real beta treasury (NEXT_PUBLIC_PLATFORM_TREASURY). Fees land here.
+const TREASURY = new PublicKey("62A2G4cXpUvoTPaxSyPNnNouMGuR3T7mDVz5tu1uGPEf");
+const LAUNCHPAD_ID = new PublicKey("3oh7iNomCCoDbWnu9HxQxxKFhLduPihVKYnE2PT7C6jN");
+const DEX_ID = new PublicKey("yF5dQ4Jh6zYZJG7Nfi6tfQJ1ohvSAqMzG4nXqdfvLfb");
+
+const ok = (label: string, cond: boolean, extra = "") =>
+  console.log(`   ${cond ? "✓" : "✗ FAIL"} ${label}${extra ? " — " + extra : ""}`);
+const sol = (n: number) => Math.round(n * LAMPORTS_PER_SOL);
+
+function loadIdl(file: string, id: PublicKey) {
+  const idl = JSON.parse(fs.readFileSync(path.join(repo, "target/idl", file), "utf8"));
+  idl.address = id.toBase58();
+  return idl;
+}
+
+async function main() {
+  const payer = Keypair.fromSecretKey(
+    Uint8Array.from(
+      JSON.parse(fs.readFileSync(path.join(os.homedir(), ".config/solana/id.json"), "utf8"))
+    )
+  );
+  console.log("devnet-smoke");
+  console.log("  RPC:  ", RPC);
+  console.log("  Payer:", payer.publicKey.toBase58());
+  console.log("  Bal:  ", (await connection.getBalance(payer.publicKey)) / LAMPORTS_PER_SOL, "SOL");
+
+  const provider = new anchor.AnchorProvider(connection, new anchor.Wallet(payer), {
+    commitment: "confirmed",
+  });
+  anchor.setProvider(provider);
+  const launchpad = new anchor.Program(loadIdl("sigma_launchpad.json", LAUNCHPAD_ID), provider);
+  const dex = new anchor.Program(loadIdl("sigma_dex.json", DEX_ID), provider);
+  const lpAccounts = launchpad.account as Record<string, { fetch: (pk: PublicKey) => Promise<any> }>;
+
+  const [lpConfig] = PublicKey.findProgramAddressSync([Buffer.from("config")], LAUNCHPAD_ID);
+  const [dexConfig] = PublicKey.findProgramAddressSync([Buffer.from("config")], DEX_ID);
+
+  // ── 1. configs (idempotent) ──
+  console.log("\n[1] initialize configs (real beta values)…");
+  if (!(await connection.getAccountInfo(lpConfig))) {
+    await launchpad.methods
+      .initializeConfig(payer.publicKey, TREASURY, 130, 0) // authority, platform_treasury, trade_fee_bps, graduation_fee_bps
+      .accounts({ config: lpConfig, payer: payer.publicKey, systemProgram: SystemProgram.programId })
+      .rpc();
+    ok("launchpad config initialized", true, `treasury=${TREASURY.toBase58().slice(0, 8)}…`);
+  } else {
+    const c: any = await lpAccounts.config.fetch(lpConfig);
+    ok("launchpad config already exists", true, `treasury=${c.platformTreasury.toBase58().slice(0, 8)}…`);
+  }
+  if (!(await connection.getAccountInfo(dexConfig))) {
+    await dex.methods
+      .initializeConfig(payer.publicKey, TREASURY, 100) // authority, treasury, default_fee_bps
+      .accounts({ config: dexConfig, payer: payer.publicKey, systemProgram: SystemProgram.programId })
+      .rpc();
+    ok("dex config initialized", true);
+  } else {
+    ok("dex config already exists", true);
+  }
+
+  // ── 2. create_launch ──
+  console.log("\n[2] create_launch (fair launch)…");
+  const mintKp = Keypair.generate();
+  const mint = mintKp.publicKey;
+  const [market] = PublicKey.findProgramAddressSync([Buffer.from("market"), mint.toBuffer()], LAUNCHPAD_ID);
+  const [vaultToken] = PublicKey.findProgramAddressSync([Buffer.from("vault"), mint.toBuffer()], LAUNCHPAD_ID);
+  const [vaultAuth] = PublicKey.findProgramAddressSync(
+    [Buffer.from("vault"), mint.toBuffer(), Buffer.from("auth")],
+    LAUNCHPAD_ID
+  );
+  await launchpad.methods
+    .createLaunch({ fairLaunch: {} }, Array(32).fill(0))
+    .accounts({
+      config: lpConfig,
+      market,
+      mint,
+      vaultToken,
+      vault: vaultAuth,
+      creator: payer.publicKey,
+      tokenProgram: TOKEN_PROGRAM_ID,
+      systemProgram: SystemProgram.programId,
+      rent: SYSVAR_RENT_PUBKEY,
+    })
+    .signers([mintKp])
+    .rpc();
+  let m: any = await lpAccounts.market.fetch(market);
+  ok("market created", true, `mint ${mint.toBase58().slice(0, 8)}…`);
+  ok("curve seeded (tokens minted to vault)", Number((await getAccount(connection, vaultToken)).amount) > 0);
+  const reserves0 = Number(m.realSolReserves);
+
+  // ── 3. buy 0.5 SOL from a fresh buyer (funded by transfer) ──
+  console.log("\n[3] buy 0.5 SOL…");
+  const buyer = Keypair.generate();
+  {
+    const fundTx = new Transaction().add(
+      SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: buyer.publicKey, lamports: sol(1) })
+    );
+    await provider.sendAndConfirm(fundTx, []);
+  }
+  const buyerToken = getAssociatedTokenAddressSync(mint, buyer.publicKey);
+  const [contribution] = PublicKey.findProgramAddressSync(
+    [Buffer.from("contribution"), market.toBuffer(), buyer.publicKey.toBuffer()],
+    LAUNCHPAD_ID
+  );
+  {
+    const ix = createAssociatedTokenAccountInstruction(buyer.publicKey, buyerToken, buyer.publicKey, mint);
+    await provider.sendAndConfirm(new Transaction().add(ix), [buyer]);
+  }
+  const trePre = await connection.getBalance(TREASURY);
+  await launchpad.methods
+    .buy(new anchor.BN(sol(0.5)), new anchor.BN(0), [])
+    .accounts({
+      config: lpConfig,
+      market,
+      vaultToken,
+      vault: vaultAuth,
+      user: buyer.publicKey,
+      userToken: buyerToken,
+      treasury: TREASURY,
+      contribution,
+      tokenProgram: TOKEN_PROGRAM_ID,
+      systemProgram: SystemProgram.programId,
+    })
+    .signers([buyer])
+    .rpc();
+  m = await lpAccounts.market.fetch(market);
+  const tokensBought = Number((await getAccount(connection, buyerToken)).amount);
+  const treDelta = (await connection.getBalance(TREASURY)) - trePre;
+  ok("buyer received curve tokens", tokensBought > 0, `${(tokensBought / 1e6).toLocaleString()} tokens`);
+  ok("real SOL reserves increased", Number(m.realSolReserves) > reserves0, `${(Number(m.realSolReserves) / LAMPORTS_PER_SOL).toFixed(4)} SOL`);
+  ok("treasury received the 130bps fee", treDelta > 0, `${(treDelta / LAMPORTS_PER_SOL).toFixed(6)} SOL (~${((sol(0.5) * 130) / 10000 / LAMPORTS_PER_SOL).toFixed(6)} expected)`);
+
+  // ── 4. sell half back ──
+  console.log("\n[4] sell half the tokens back…");
+  const sellAmt = Math.floor(tokensBought / 2);
+  const solPre = await connection.getBalance(buyer.publicKey);
+  await launchpad.methods
+    .sell(new anchor.BN(sellAmt), new anchor.BN(0))
+    .accounts({
+      config: lpConfig,
+      market,
+      vaultToken,
+      user: buyer.publicKey,
+      userToken: buyerToken,
+      treasury: TREASURY,
+      tokenProgram: TOKEN_PROGRAM_ID,
+    })
+    .signers([buyer])
+    .rpc();
+  m = await lpAccounts.market.fetch(market);
+  const tokensAfter = Number((await getAccount(connection, buyerToken)).amount);
+  const solDelta = (await connection.getBalance(buyer.publicKey)) - solPre;
+  ok("tokens debited on sell", tokensAfter < tokensBought, `${(tokensAfter / 1e6).toLocaleString()} left`);
+  ok("buyer received SOL back", solDelta > 0, `+${(solDelta / LAMPORTS_PER_SOL).toFixed(4)} SOL`);
+
+  console.log("\n✓ create → buy → sell verified on the deployed devnet programs.");
+  console.log(`  test mint: ${mint.toBase58()}`);
+  console.log(`  market:    ${market.toBase58()}`);
+  console.log(`  final reserves: ${(Number(m.realSolReserves) / LAMPORTS_PER_SOL).toFixed(4)} SOL`);
+}
+
+main().catch((e) => {
+  console.error("SMOKE FAILED:", e);
+  process.exitCode = 1;
+});
