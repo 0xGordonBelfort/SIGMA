@@ -2238,6 +2238,8 @@ model TokenTrade {
 
   // Hot path: chart query for one mint, last N events.
   @@index([mint, createdAt])
+  // Portfolio activity feed: a wallet's trades, newest-first.
+  @@index([traderAddress, createdAt])
 }
 
 enum TradeSide {

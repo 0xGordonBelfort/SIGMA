@@ -584,11 +584,19 @@ export function ActivityPanel({ data }: { data: PortfolioData }) {
   return (
     <section>
       <SectionHeader title="Activity" demo={data.demo} />
-      <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
-        {data.activity.map((a) => (
-          <ActivityRow key={a.id} item={a} />
-        ))}
-      </div>
+      {data.activity.length === 0 ? (
+        <EmptyState
+          icon={<Radar size={22} />}
+          title="No activity yet"
+          body="Your trades, liquidity moves, and Vault scans will show up here."
+        />
+      ) : (
+        <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
+          {data.activity.map((a) => (
+            <ActivityRow key={a.id} item={a} />
+          ))}
+        </div>
+      )}
     </section>
   );
 }
