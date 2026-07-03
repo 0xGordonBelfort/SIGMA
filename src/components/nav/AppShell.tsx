@@ -66,6 +66,7 @@ export function AppShell({
   viewerBadges,
   linkedAccounts,
   embeddedWalletAddress,
+  referralUrl,
   showFollowFounderPrompt,
   children,
 }: {
@@ -108,6 +109,11 @@ export function AppShell({
    *  An external wallet connected via the ⋯ → Connect Wallet flow
    *  overrides this display via shared localStorage. */
   embeddedWalletAddress?: string | null;
+  /** The signed-in user's shareable referral link
+   *  (`${NEXT_PUBLIC_APP_URL}/signup?ref=<code>`). Threaded to the same nav
+   *  footers as the wallet address, where the wallet panel renders + copies it.
+   *  Null when the user has no referral code. */
+  referralUrl?: string | null;
   /** Whether to render the prompt banner — set in (app)/layout.tsx */
   showFollowFounderPrompt?: boolean;
   children: React.ReactNode;
@@ -191,6 +197,7 @@ export function AppShell({
           badges={viewerBadges}
           linkedAccounts={linkedAccounts ?? []}
           embeddedWalletAddress={embeddedWalletAddress ?? null}
+          referralUrl={referralUrl ?? null}
         />
 
         {/* ── MAIN CONTENT — single full-width column ───────────────
@@ -248,6 +255,7 @@ export function AppShell({
           badges={viewerBadges ?? []}
           linkedAccounts={linkedAccounts ?? []}
           embeddedWalletAddress={embeddedWalletAddress ?? null}
+          referralUrl={referralUrl ?? null}
         />
 
         {/* Mount-gated on composeOpen: the modal resets its own state

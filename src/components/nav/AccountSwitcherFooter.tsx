@@ -105,6 +105,9 @@ export interface AccountSwitcherFooterProps {
    *  external wallet via the ⋯ menu, the connected address takes
    *  precedence and is shown instead. */
   embeddedWalletAddress?: string | null;
+  /** The signed-in user's shareable referral link — rendered + copied by the
+   *  wallet PortfolioPanel. Null when the user has no referral code. */
+  referralUrl?: string | null;
   /** Fired after a successful linked-account switch. Typical caller:
    *  reload the page so server components pick up the new session. */
   onSwitched?: () => void;
@@ -117,6 +120,7 @@ export function AccountSwitcherFooter({
   viewerDisplayName,
   viewerAvatarUrl,
   embeddedWalletAddress,
+  referralUrl,
   onSwitched,
 }: AccountSwitcherFooterProps) {
   const router = useRouter();
@@ -324,17 +328,12 @@ export function AccountSwitcherFooter({
   //      MetaMask) → its address + chain logo (full chain info).
   //   2. Privy embedded wallet → its address, no chain logo (the
   //      embedded wallet is implicit so we don't need to label it).
-  //   3. Design fallback when neither is plumbed in yet — a
-  //      placeholder Solana-shape address so the tile still
-  //      defaults to the connected (green) appearance. Production
-  //      users always hit case (1) or (2); this avoids a
-  //      "blue/Connect" cold-start state when the prop hasn't been
-  //      threaded down by an upstream layout.
-  const FALLBACK_EMBEDDED_PLACEHOLDER = "8jHJ4hVz9...Ty3fR";
-  const displayedAddress =
-    connectedWallet?.address ??
-    embeddedWalletAddress ??
-    FALLBACK_EMBEDDED_PLACEHOLDER;
+  //   3. Neither present → null. The address chip shows an em dash with
+  //      copy disabled — never a fake placeholder address. (The real
+  //      embedded wallet is now threaded from the layout, so signed-in
+  //      users with a provisioned Privy wallet always hit case 1 or 2.)
+  const displayedAddress: string | null =
+    connectedWallet?.address ?? embeddedWalletAddress ?? null;
   // Chain logo renders only for EXTERNAL connections so users can
   // see Phantom / MetaMask explicitly. Embedded / placeholder both
   // show just the address (no chain badge).
@@ -550,7 +549,7 @@ export function AccountSwitcherFooter({
                 }}
                 aria-haspopup="dialog"
                 aria-expanded={portfolioOpen}
-                aria-label={`Portfolio — wallet ${displayedAddress}`}
+                aria-label={`Portfolio — wallet ${displayedAddress ?? "not connected"}`}
                 title="Open portfolio"
                 className={cn(
                   "min-w-0 -ml-1.5 inline-flex items-center gap-1.5 px-1.5 h-7 rounded-md transition-all duration-150 ease-out active:scale-95",
@@ -565,7 +564,7 @@ export function AccountSwitcherFooter({
                   <MetaMaskLogo size={11} />
                 ) : null}
                 <span className="truncate text-[12px] font-mono font-semibold tabular-nums leading-none">
-                  {shortenWalletAddress(displayedAddress)}
+                  {displayedAddress ? shortenWalletAddress(displayedAddress) : "—"}
                 </span>
                 <Copy size={12} className="shrink-0 opacity-70" />
               </button>
@@ -590,6 +589,7 @@ export function AccountSwitcherFooter({
                         above it. Footer dropdown only. */}
                     <PortfolioPanel
                       address={displayedAddress}
+                      referralUrl={referralUrl}
                       className="pt-[21px]"
                       showDashboard
                       accountMenu={accountMenu}

@@ -137,6 +137,13 @@ export default async function AppLayout({
       embeddedWalletAddress={
         (user as { embeddedWalletAddress?: string | null }).embeddedWalletAddress ?? null
       }
+      referralUrl={
+        (user as { referralCode?: string | null }).referralCode
+          ? `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/signup?ref=${
+              (user as { referralCode?: string | null }).referralCode
+            }`
+          : null
+      }
       showFollowFounderPrompt={showFollowFounderPrompt}
     >
       {children}
