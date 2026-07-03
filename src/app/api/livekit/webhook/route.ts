@@ -82,6 +82,22 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "INVALID_SIGNATURE" }, { status: 401 });
   }
 
+  // Room lifecycle: when a room finishes (host closed the tab and the room
+  // passed its empty-timeout, or all participants left), end any still-LIVE
+  // stream bound to it. This is the ghost-room fix — AUDIO rooms have no
+  // egress, so the egress COMPLETE branch below never fires for them, and
+  // without this an abandoned room lingers forever as a LIVE row in the
+  // directory. Clear hlsUrl too; egressId is intentionally left so a trailing
+  // EGRESS_COMPLETE can still record the VOD (that handler keys on egressId,
+  // not status).
+  if (evt.event === "room_finished" && evt.room?.name) {
+    const res = await prisma.stream.updateMany({
+      where: { roomName: evt.room.name, status: "LIVE" },
+      data: { status: "ENDED", endedAt: new Date(), hlsUrl: null },
+    });
+    return NextResponse.json({ ok: true, roomFinished: res.count });
+  }
+
   // We only translate egress events. Anything without egress info (room_*,
   // participant_*, track_*, ingress_*) is acknowledged so LiveKit doesn't retry.
   const info = evt.egressInfo;
