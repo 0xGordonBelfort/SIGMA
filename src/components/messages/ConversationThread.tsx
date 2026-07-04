@@ -4,7 +4,7 @@
 // for new messages, renders + composer.
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, Send, Loader2, X } from "lucide-react";
+import { ArrowLeft, Send, Loader2, Users, X } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, UserBadge } from "@/components/org/BadgeIcon";
@@ -40,12 +40,19 @@ interface Props {
   conversationId: string;
   currentUserId: string;
   initialOther: Other | null;
+  isGroup?: boolean;
+  title?: string | null;
+  /** All non-viewer participants (groups have several). */
+  others?: Other[];
 }
 
 export function ConversationThread({
   conversationId,
   currentUserId,
   initialOther,
+  isGroup = false,
+  title = null,
+  others = [],
 }: Props) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [draft, setDraft] = useState("");
@@ -195,31 +202,49 @@ export function ConversationThread({
         >
           <ArrowLeft size={18} />
         </Link>
-        {initialOther && (
-          <Link
-            href={`/profile/${initialOther.username}`}
-            className="group -mx-1 flex min-w-0 items-center gap-2.5 rounded-xl px-1 py-1 transition-colors hover:bg-white/[0.04]"
-          >
-            <Avatar
-              src={initialOther.avatarUrl}
-              alt={initialOther.username}
-              size={36}
-              className="!rounded-xl"
-            />
+        {isGroup ? (
+          <div className="-mx-1 flex min-w-0 items-center gap-2.5 px-1 py-1">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-green-500/10 text-green-300 ring-1 ring-inset ring-green-400/25">
+              <Users size={20} />
+            </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-1 truncate text-[14px] font-bold text-white">
-                <span className="truncate group-hover:underline">
-                  {initialOther.displayName ?? initialOther.username}
-                </span>
-                {initialOther.badges && initialOther.badges.length > 0 && (
-                  <BadgeRow badges={initialOther.badges} size={13} />
-                )}
+              <div className="truncate text-[14px] font-bold text-white">
+                {title?.trim() ||
+                  others.map((o) => o.displayName ?? o.username).join(", ") ||
+                  "Group"}
               </div>
               <div className="truncate text-[12px] text-ink-500">
-                @{initialOther.username}
+                {others.length + 1} members
               </div>
             </div>
-          </Link>
+          </div>
+        ) : (
+          initialOther && (
+            <Link
+              href={`/profile/${initialOther.username}`}
+              className="group -mx-1 flex min-w-0 items-center gap-2.5 rounded-xl px-1 py-1 transition-colors hover:bg-white/[0.04]"
+            >
+              <Avatar
+                src={initialOther.avatarUrl}
+                alt={initialOther.username}
+                size={36}
+                className="!rounded-xl"
+              />
+              <div className="min-w-0">
+                <div className="flex items-center gap-1 truncate text-[14px] font-bold text-white">
+                  <span className="truncate group-hover:underline">
+                    {initialOther.displayName ?? initialOther.username}
+                  </span>
+                  {initialOther.badges && initialOther.badges.length > 0 && (
+                    <BadgeRow badges={initialOther.badges} size={13} />
+                  )}
+                </div>
+                <div className="truncate text-[12px] text-ink-500">
+                  @{initialOther.username}
+                </div>
+              </div>
+            </Link>
+          )
         )}
       </header>
 
