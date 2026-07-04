@@ -1128,10 +1128,21 @@ enum PaymentMethod {
   SOLANA
 }
 
+// What a Subscription row actually buys. The original $18 all-access gate
+// (ACCESS) is retired as a login wall, but historical rows keep their kind;
+// GREEN_MATRIX is the $18/mo personal "Matrix" badge subscription — hollow
+// matrix-green checkmark next to the username + 2x Diamond rewards (see
+// src/lib/badges.ts and src/lib/subscriptionPerks.ts).
+enum SubscriptionKind {
+  ACCESS
+  GREEN_MATRIX
+}
+
 model Subscription {
   id         String             @id @default(cuid())
   userId     String
   status     SubscriptionStatus @default(ACTIVE)
+  kind       SubscriptionKind   @default(ACCESS)
   method     PaymentMethod
   // Stripe subscription id OR Solana payment series id
   externalId String?            @unique
@@ -1156,6 +1167,9 @@ model Subscription {
   payments Payment[]
 
   @@index([userId, status])
+  // Fast "does this user have a live GREEN_MATRIX sub?" probe — the badge
+  // and Diamond-multiplier paths hit this on every render batch.
+  @@index([userId, kind, status])
   @@index([status, gracePeriodEndsAt])
 }
 
