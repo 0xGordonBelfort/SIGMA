@@ -47,8 +47,7 @@ export function CountdownClock({
   /** Cell size. "md" is the original full-width treatment; "sm"
    *  shrinks the cells (smaller digits, less padding, tighter gap)
    *  so the countdown can sit inside a compact card next to other
-   *  same-height cards (e.g. the profile standing card in the
-   *  Parlor modal's narrow phone-frame layout). */
+   *  same-height cards. */
   size?: "md" | "sm";
 } = {}) {
   const [parts, setParts] = useState<Parts>(() => diff(new Date()));
@@ -154,6 +153,13 @@ function Cell({
       }
     >
       <div
+        // The digits are seeded from diff(new Date()) during SSR and
+        // recomputed at hydration — a second boundary can tick between
+        // the two, so the server/client first paints may disagree by
+        // one digit. That's expected (the 1s interval corrects it
+        // immediately), so suppress the hydration warning rather than
+        // flash a placeholder on every load.
+        suppressHydrationWarning
         className={
           "font-extrabold tabular-nums tracking-wider leading-none " +
           (isSm ? "text-2xl" : "text-3xl sm:text-4xl") +
