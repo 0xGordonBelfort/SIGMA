@@ -1,7 +1,8 @@
 // Points engine — single source of truth for engagement scoring.
 //
-// Adjust the POINTS table and every surface (profile, leaderboard, /parlor
-// playbook) updates automatically because they all read from this file.
+// Adjust the POINTS table and every surface (profile, /leaderboard
+// standing + playbook) updates automatically because they all read from
+// this file.
 //
 // Points are computed from existing rows (no separate Points table). When you
 // like, post, repost, etc., the count of those rows is what produces your
@@ -257,7 +258,7 @@ async function computeGatedEngagementPoints(
 }
 
 // Listed in the order requested by product — "originate → amplify → react →
-// recruit". The compact playbook on /parlor renders these as-is.
+// recruit". The compact playbook on /leaderboard renders these as-is.
 export const POINTS_PLAYBOOK: { action: string; value: number; description: string }[] = [
   {
     action: "Create a post",

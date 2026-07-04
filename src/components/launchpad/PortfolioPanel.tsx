@@ -8,11 +8,15 @@
 //             truncated referral link and a copy control.
 // A 2×2 grid of quick actions sits full-width beneath the header.
 //
-// SAFETY: the quick actions + referrals controls are presentational
-// placeholders only. Per the app's rules this UI never enters
-// credentials or moves funds — deposit / withdraw / buy must be
-// performed by the user in their actual wallet. Referral attribution +
-// payout wiring is a future task; the link here is for sharing only.
+// SAFETY: fund movement here is real but never touches key material.
+//   • Deposit / Buy crypto — hand off to Privy's funding flow
+//     (`wallet.fundWallet()`); Privy owns the payment UX end-to-end.
+//   • Withdraw — opens <WithdrawModal />, a real user-signed on-chain
+//     transfer (SOL or USDC) that signs through the SAME window-scoped
+//     SigmaWalletBridge signer the trade paths use. This component
+//     never sees a private key — it only opens the modal.
+// The Referrals CTA links to /referrals (a tiny redirect page that
+// resolves the signed-in user's /profile/{username}/referrals).
 
 import { useState } from "react";
 import Link from "next/link";
@@ -33,6 +37,7 @@ import {
 import { cn } from "@/lib/utils";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import { WithdrawModal } from "@/components/wallet/WithdrawModal";
 
 function shortAddr(a: string): string {
   if (a.length <= 9) return a;
@@ -84,6 +89,7 @@ export function PortfolioPanel({
   const [copied, setCopied] = useState(false);
   const [refCopied, setRefCopied] = useState(false);
   const [hidden, setHidden] = useState(false);
+  const [withdrawOpen, setWithdrawOpen] = useState(false);
   const router = useRouter();
 
   // Live on-chain balance for the signed-in Sigma (Privy embedded) wallet.
@@ -235,12 +241,26 @@ export function PortfolioPanel({
           onClick={() => void wallet.fundWallet()}
           disabled={!wallet.ready}
         />
+        {/* Withdraw — REAL on-chain send (SOL or USDC) via the same
+            bridge signer the trade paths use. Enabled once the wallet
+            is ready AND holds something withdrawable; the modal owns
+            all validation / confirm / signing UX. */}
         <PortfolioAction
           icon={<ArrowUpRight size={16} />}
           title="Withdraw"
-          sub="Coming soon"
-          disabled
-          hint="Withdrawals are done from your wallet — this UI never moves funds."
+          sub="SOL / USDC"
+          onClick={() => setWithdrawOpen(true)}
+          disabled={
+            !wallet.ready ||
+            ((wallet.solBalance ?? 0) <= 0 && (wallet.usdcBalance ?? 0) <= 0)
+          }
+          hint={
+            !wallet.ready
+              ? "Sign in to withdraw."
+              : (wallet.solBalance ?? 0) <= 0 && (wallet.usdcBalance ?? 0) <= 0
+                ? "Nothing to withdraw yet — fund your wallet first."
+                : undefined
+          }
         />
         <PortfolioAction
           icon={<CreditCard size={16} />}
@@ -280,7 +300,7 @@ export function PortfolioPanel({
           (full width, h-11, rounded-xl, solid green, black extrabold
           label, green glow + hover lift). */}
       <Link
-        href="/settings"
+        href="/referrals"
         aria-label="Referrals"
         className="mt-3 w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-green-500 hover:bg-green-400 text-black font-extrabold text-[15px] tracking-tight transition-all duration-150 ease-out active:scale-[0.98] hover:-translate-y-px shadow-[0_10px_28px_-12px_rgba(74,222,128,0.7)]"
       >
@@ -295,6 +315,12 @@ export function PortfolioPanel({
       {accountMenu && (
         <div className="mt-3 pt-3 border-t border-ink-700">{accountMenu}</div>
       )}
+
+      {/* Withdraw modal — portals itself to document.body, so it
+          renders correctly from BOTH mounts (the footer panel is
+          itself portaled; nested body portals are the house pattern
+          for modals launched from popovers). */}
+      {withdrawOpen && <WithdrawModal onClose={() => setWithdrawOpen(false)} />}
     </div>
   );
 }

@@ -33,7 +33,6 @@ import {
   Mic,
   PenSquare,
   Settings,
-  Building2,
   BarChart3,
   Bell,
   Rocket,
@@ -49,6 +48,7 @@ import {
   Gem,
 } from "lucide-react";
 import { SigmaMark } from "@/components/ui/SigmaMark";
+import { HollowCheckSeal } from "@/components/icons/HollowCheckSeal";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { useUnreadNotifications } from "@/components/notifications/UnreadBadge";
@@ -584,7 +584,7 @@ function OrganizationsIconButton({ pathname }: { pathname: string }) {
           : "border-green-400/50 bg-green-400/10 text-green-400 hover:border-green-300 hover:bg-green-400/20"
       )}
     >
-      <Building2 size={18} strokeWidth={active ? 2.5 : 2} />
+      <HollowCheckSeal size={18} strokeWidth={active ? 2.5 : 2} />
     </Link>
   );
 }
