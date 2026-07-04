@@ -372,7 +372,7 @@ export function ProfileHeader({
               1. Notification bell (toggle POSTS / POSTS_AND_REPLIES)
               2. Direct message envelope (links to DM conversation)
               3. Copy-to-clipboard icon next to the Solana wallet address
-              4. Parachute + glowing green points (links to /parlor) */}
+              4. Parachute + glowing green points (links to /leaderboard) */}
           <div className="ml-auto inline-flex items-center gap-2">
             {!isOwner && (
               <>
@@ -429,7 +429,7 @@ export function ProfileHeader({
               />
             )}
             <Link
-              href="/parlor"
+              href="/leaderboard"
               title={`${points.toLocaleString()} PTS`}
               aria-label={`${points.toLocaleString()} PTS`}
               className="inline-flex items-center gap-1.5 hover:opacity-90 transition"

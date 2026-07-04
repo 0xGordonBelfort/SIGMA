@@ -470,7 +470,7 @@ function decorate(n: NotificationRowData): Decorated {
         ),
         rgb: "74,222,128",
         summary: "you earned diamonds.",
-        href: "/parlor",
+        href: "/leaderboard",
         chip: n.meta?.pointsAmount ? (
           <ValueChip
             rgb="74,222,128"
