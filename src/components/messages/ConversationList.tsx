@@ -8,18 +8,36 @@ import { BadgeRow, UserBadge } from "@/components/org/BadgeIcon";
 import { formatRelative, cn } from "@/lib/utils";
 import { MessageCircle } from "lucide-react";
 
+interface ConvUser {
+  id: string;
+  username: string;
+  displayName: string | null;
+  avatarUrl: string | null;
+  badges?: UserBadge[];
+}
 interface Conversation {
   id: string;
-  other: {
-    id: string;
-    username: string;
-    displayName: string | null;
-    avatarUrl: string | null;
-    badges?: UserBadge[];
-  } | null;
+  isGroup: boolean;
+  title: string | null;
+  others: ConvUser[];
   lastMessage: { body: string; createdAt: string; fromMe: boolean } | null;
   updatedAt: string;
   unread: boolean;
+}
+
+/** Display name for a thread: group title (or a "A, B +N" fallback), else the
+ *  other person. */
+function convName(c: Conversation): string {
+  if (c.isGroup) {
+    if (c.title?.trim()) return c.title;
+    const names = c.others.map((o) => o.displayName ?? o.username);
+    if (names.length === 0) return "Group";
+    return names.length <= 3
+      ? names.join(", ")
+      : `${names.slice(0, 2).join(", ")} +${names.length - 2}`;
+  }
+  const o = c.others[0];
+  return o?.displayName ?? o?.username ?? "Unknown";
 }
 
 export function ConversationList({
@@ -69,10 +87,11 @@ export function ConversationList({
 
   const q = query?.trim().toLowerCase() ?? "";
   const visible = q
-    ? convos.filter(
-        (c) =>
-          (c.other?.displayName ?? "").toLowerCase().includes(q) ||
-          (c.other?.username ?? "").toLowerCase().includes(q)
+    ? convos.filter((c) =>
+        [convName(c), ...c.others.map((o) => `${o.displayName ?? ""} ${o.username}`)]
+          .join(" ")
+          .toLowerCase()
+          .includes(q)
       )
     : convos;
 
@@ -137,21 +156,34 @@ export function ConversationList({
           {activeId === c.id && (
             <span className="absolute left-0 top-1/2 h-7 w-[3px] -translate-y-1/2 rounded-r-full bg-green-400" />
           )}
-          <Avatar
-            src={c.other?.avatarUrl}
-            alt={c.other?.username ?? "?"}
-            size={46}
-          />
+          {c.isGroup ? (
+            <div className="relative h-[46px] w-[46px] shrink-0">
+              <div className="absolute left-0 top-0">
+                <Avatar src={c.others[0]?.avatarUrl} alt="" size={30} />
+              </div>
+              <div className="absolute bottom-0 right-0 rounded-full ring-2 ring-ink-950">
+                <Avatar src={c.others[1]?.avatarUrl} alt="" size={30} />
+              </div>
+            </div>
+          ) : (
+            <Avatar
+              src={c.others[0]?.avatarUrl}
+              alt={c.others[0]?.username ?? "?"}
+              size={46}
+            />
+          )}
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
               <span className="truncate font-bold text-[14.5px] text-white">
-                {c.other?.displayName ?? c.other?.username ?? "Unknown"}
+                {convName(c)}
               </span>
-              {c.other?.badges && c.other.badges.length > 0 && (
-                <BadgeRow badges={c.other.badges} size={13} />
+              {!c.isGroup && c.others[0]?.badges && c.others[0].badges.length > 0 && (
+                <BadgeRow badges={c.others[0].badges} size={13} />
               )}
               <span className="truncate text-[13px] text-ink-500">
-                @{c.other?.username}
+                {c.isGroup
+                  ? `${c.others.length + 1} members`
+                  : `@${c.others[0]?.username}`}
               </span>
               <span className="ml-auto shrink-0 pl-1 text-[12px] text-ink-500">
                 {c.lastMessage && formatRelative(c.lastMessage.createdAt)}

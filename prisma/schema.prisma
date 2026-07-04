@@ -369,8 +369,14 @@ model OrganizationMember {
 // ──────────────────────────────────────────────────────────
 model Conversation {
   id        String   @id @default(cuid())
-  // Deterministic key for 1:1 dedup — sorted userIds joined with ":"
-  pairKey   String   @unique
+  // 1:1 dedup key (sorted userIds joined with ":"). NULL for GROUP chats,
+  // which are never deduped — Postgres treats NULLs as distinct in a unique
+  // index, so many groups coexist with pairKey = NULL.
+  pairKey   String?  @unique
+  // Group chat = 3+ participants with an optional name. 1:1s render as the
+  // other user; groups render `title` (or a "You, A, B" fallback).
+  isGroup   Boolean  @default(false)
+  title     String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
