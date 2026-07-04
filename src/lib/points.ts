@@ -12,6 +12,10 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { fetchSolUsd } from "@/lib/launchpad/solUsdOracle";
+import {
+  getDiamondMultiplier,
+  getDiamondMultipliers,
+} from "@/lib/subscriptionPerks";
 
 export const POINTS = {
   CREATE_POST: 3,
@@ -331,7 +335,13 @@ export const POINTS_PLAYBOOK: { action: string; value: number; description: stri
   },
 ];
 
-export async function computePointsForUser(userId: string): Promise<number> {
+export async function computePointsForUser(
+  userId: string,
+  // { applyMultiplier: false } → multiplier-free total. REQUIRED for the
+  // halving snapshot / any redemption math — see the RECORDED LIMITATION
+  // note on the return expression. All live-balance callers omit it.
+  opts?: { applyMultiplier?: boolean }
+): Promise<number> {
   // PointGift is awarded by admins (canGiftPoints = true) via the
   // POST /api/points/gift endpoint. Each row stores an `amount`
   // that gets summed straight into the recipient's balance — no
@@ -366,6 +376,8 @@ export async function computePointsForUser(userId: string): Promise<number> {
     // The user's Solana wallets — used to match their on-chain trades for the
     // trading-rewards term below.
     userWallets,
+    // 1 or 2 — see the multiplier note on the return expression.
+    diamondMultiplier,
   ] = await Promise.all([
     // Original top-level posts (not replies, not quote posts)
     prisma.post.count({
@@ -415,6 +427,13 @@ export async function computePointsForUser(userId: string): Promise<number> {
       where: { id: userId },
       select: { embeddedWalletAddress: true, walletAddress: true },
     }),
+    // 2x Diamond multiplier for badge subscribers (Matrix sub / org owner /
+    // org seat) — fetched in the same parallel batch, applied ONCE at the
+    // end. Skipped entirely (hard 1, zero queries) when the caller asked
+    // for a multiplier-free total.
+    opts?.applyMultiplier === false
+      ? Promise.resolve(1)
+      : getDiamondMultiplier(userId),
   ]);
 
   // ── Trading rewards — 4 diamonds per $1 of BUY volume + 1 diamond per $1
@@ -455,23 +474,45 @@ export async function computePointsForUser(userId: string): Promise<number> {
   const giftsReceived = giftsReceivedAgg?._sum?.amount ?? 0;
   const calloutPoints = calloutRewardsAgg?._sum?.amount ?? 0;
 
+  // ── SUBSCRIBER 2x MULTIPLIER — applied exactly ONCE, to the final
+  // total, never inside per-metric math (no double application). This
+  // deliberately doubles EVERYTHING in the balance while subscribed —
+  // including admin point gifts and callout-ledger amounts — because the
+  // product promise is a flat "2x Diamond rewards while subscribed", not
+  // "2x on engagement only".
+  //
+  // ⚠ RECORDED LIMITATION (badge-revenue review, needs product sign-off):
+  // because the engine recomputes lifetime totals from scratch with no
+  // time dimension, the 2x is RETROACTIVE — subscribing doubles a user's
+  // ENTIRE historical balance and lapsing halves it back. That means a
+  // single $18 month timed to the halving snapshot would double a
+  // multi-year balance for the redemption. Coverage-window gating was
+  // considered and rejected here: the frozen subscriptionPerks contract is
+  // deliberately current-status ("covered NOW → 2x", batched, max 3
+  // queries), so windowing would need a different contract. The exploit
+  // is instead closed at the snapshot boundary: any halving-snapshot /
+  // redemption code MUST call computePointsForUser(s) with
+  // { applyMultiplier: false } to read multiplier-free totals. The
+  // retroactive shape is the documented behavior for LIVE balances only
+  // (display, leaderboard rank) — never for redemption math. ──
   return (
-    posts * POINTS.CREATE_POST +
-    likes * POINTS.LIKE +
-    comments * POINTS.COMMENT +
-    reposts * POINTS.REPOST +
-    quotePosts * POINTS.QUOTE_POST +
-    referrals * POINTS.REFERRAL +
-    Math.floor(heartsSent / 25) * POINTS.HEARTS_SENT_PER_25 +
-    giftsReceived +
-    calloutPoints +
-    // ── Gated + capped engagement: reward splitting (creator side) for
-    // likes / reposts / quotes / replies received, hearts received on own
-    // streams, and prediction-market engagement — quality-gated on the
-    // engager and capped per UTC day (see ANTI-FARM GUARDS). ──
-    (gatedEngagement.get(userId) ?? 0) +
-    // Trading rewards — 4 diamonds per $1 of trade volume.
-    tradingDiamonds
+    (posts * POINTS.CREATE_POST +
+      likes * POINTS.LIKE +
+      comments * POINTS.COMMENT +
+      reposts * POINTS.REPOST +
+      quotePosts * POINTS.QUOTE_POST +
+      referrals * POINTS.REFERRAL +
+      Math.floor(heartsSent / 25) * POINTS.HEARTS_SENT_PER_25 +
+      giftsReceived +
+      calloutPoints +
+      // ── Gated + capped engagement: reward splitting (creator side) for
+      // likes / reposts / quotes / replies received, hearts received on own
+      // streams, and prediction-market engagement — quality-gated on the
+      // engager and capped per UTC day (see ANTI-FARM GUARDS). ──
+      (gatedEngagement.get(userId) ?? 0) +
+      // Trading rewards — 4 diamonds per $1 of trade volume.
+      tradingDiamonds) *
+    diamondMultiplier
   );
 }
 
@@ -480,7 +521,11 @@ export async function computePointsForUser(userId: string): Promise<number> {
  * Used by the leaderboard.
  */
 export async function computePointsForUsers(
-  userIds: string[]
+  userIds: string[],
+  // { applyMultiplier: false } → multiplier-free totals. REQUIRED for the
+  // halving snapshot / any redemption math — see the RECORDED LIMITATION
+  // note in computePointsForUser. All live-balance callers omit it.
+  opts?: { applyMultiplier?: boolean }
 ): Promise<Map<string, number>> {
   if (userIds.length === 0) return new Map();
   const giftsClient = (prisma as any).pointGift;
@@ -503,6 +548,10 @@ export async function computePointsForUsers(
     gatedEngagement,
     // Wallets per user — to match on-chain trades for the trading-rewards term.
     usersWithWallets,
+    // Subscriber 2x multipliers — batched to a FIXED 3 queries for the
+    // whole call (never per-user), so leaderboard-scale batches pay the
+    // same query budget as a single profile.
+    diamondMultipliers,
   ] = await Promise.all([
     prisma.post.groupBy({
       by: ["authorId"],
@@ -561,6 +610,12 @@ export async function computePointsForUsers(
       where: { id: { in: userIds } },
       select: { id: true, embeddedWalletAddress: true, walletAddress: true },
     }),
+    // 2x Diamond multiplier per user (Matrix sub / org owner / org seat).
+    // Skipped entirely (empty map → everyone defaults to 1, zero queries)
+    // when the caller asked for multiplier-free totals.
+    opts?.applyMultiplier === false
+      ? Promise.resolve(new Map<string, number>())
+      : getDiamondMultipliers(userIds),
   ]);
   const giftsByRecipient = giftsByRecipientRaw as Array<{
     recipientId: string;
@@ -640,6 +695,18 @@ export async function computePointsForUsers(
     for (const [uid, raw] of diamondsByUser) {
       add(uid, Math.floor(raw));
     }
+  }
+
+  // ── SUBSCRIBER 2x MULTIPLIER — applied exactly ONCE, to each user's
+  // final total (after every additive term above, gifts and callouts
+  // included), never inside per-metric math. Same flat "2x while
+  // subscribed" semantic as computePointsForUser, so profile and
+  // leaderboard stay in exact agreement. (Retroactive over the lifetime
+  // balance — see the RECORDED LIMITATION note in computePointsForUser:
+  // halving-snapshot/redemption code MUST pass { applyMultiplier: false }
+  // rather than read these live totals.) ──
+  for (const [uid, total] of map) {
+    map.set(uid, total * (diamondMultipliers.get(uid) ?? 1));
   }
 
   return map;
