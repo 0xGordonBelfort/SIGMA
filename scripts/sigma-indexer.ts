@@ -51,6 +51,7 @@
 
 import { Connection, PublicKey } from "@solana/web3.js";
 import { PrismaClient } from "@prisma/client";
+import bs58 from "bs58";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -62,6 +63,11 @@ import {
   instructionDiscriminator,
   SIGMA_PROGRAM_ID,
 } from "../src/lib/solana/programs";
+// sigma-dex (post-graduation AMM) — a SEPARATE program with its own id
+// (NEXT_PUBLIC_SIGMA_DEX_PROGRAM_ID, read at import like the launchpad id;
+// the runbook passes env explicitly). deriveDexPool gives us the pool PDA
+// for a launch mint, which is how we map SwapEvent.pool back to a mint.
+import { DEX_PROGRAM_ID, deriveDexPool } from "../src/lib/solana/dexPrograms";
 import { decodeMarketAccount } from "../src/lib/solana/marketDecode";
 import { runAggregateSweep } from "../src/lib/launchpad/aggregateSweep";
 import { runJanitor } from "../src/lib/launchpad/janitor";
@@ -77,6 +83,14 @@ const WS_URL =
 
 const SLOT_CACHE_PATH = process.env.INDEXER_SLOT_CACHE ??
   path.join("/tmp", "sigma-indexer.slot");
+// The sigma-dex leg keeps its OWN persisted cursor. The launchpad and DEX
+// legs are independent event streams: a single shared cursor lets whichever
+// leg is busier drag the cursor past slots the other leg never processed,
+// so a restart's catch-up (`slot < startSlot → skip`) would permanently
+// drop those txs (missed DexSwap volume/referral rows, or missed
+// TokenTrade history — the 5-minute sweep reconciles reserves, not rows).
+const DEX_SLOT_CACHE_PATH = process.env.INDEXER_DEX_SLOT_CACHE ??
+  `${SLOT_CACHE_PATH}.dex`;
 
 const connection = new Connection(RPC_URL, {
   commitment: "confirmed",
@@ -88,6 +102,18 @@ const connection = new Connection(RPC_URL, {
 const EVENT_MARKET_CREATED = eventDiscriminator("MarketCreated");
 const EVENT_TRADE = eventDiscriminator("TradeEvent");
 const EVENT_GRADUATED = eventDiscriminator("Graduated");
+// sigma-dex event — same sha256("event:<Name>")[0..8] scheme, different program.
+const EVENT_DEX_SWAP = eventDiscriminator("SwapEvent");
+// sigma_dex::swap instruction discriminator — used to locate the swap
+// instruction(s) inside a fetched transaction for referrer extraction.
+const IX_DEX_SWAP = instructionDiscriminator("swap");
+// Position of the OPTIONAL `referrer` account in the Swap accounts struct
+// (programs/sigma-dex/src/lib.rs `Swap` / buildSwapInstruction keys):
+//   0 config, 1 pool, 2 token_mint, 3 pool_token, 4 user, 5 user_token,
+//   6 treasury, 7 creator (optional), 8 referrer (optional),
+//   9 token_program, 10 system_program.
+// Anchor encodes a `None` optional account as the PROGRAM ID at that slot.
+const SWAP_REFERRER_ACCOUNT_INDEX = 8;
 
 /* ── Bytes helpers ──────────────────────────────────────────── */
 
@@ -357,9 +383,419 @@ async function handleGraduated(
   });
 }
 
+/* ── sigma-dex swap indexing ─────────────────────────────────── */
+//
+// Second leg of the worker: subscribes to the sigma-dex AMM program and
+// materializes SwapEvent emits into the DexSwap table. This is what makes
+// referral volume/earnings (/api/wallet/referrals-summary) and per-token
+// DEX volume REAL. Fully independent of the launchpad leg above — nothing
+// in this section touches TokenLaunch/TokenTrade writes.
+
+/** Decoded sigma-dex SwapEvent (programs/sigma-dex/src/events.rs). */
+export interface DexSwapEventDecoded {
+  pool: string;
+  trader: string;
+  /** true = SOL→token (buy), false = token→SOL (sell). */
+  solToToken: boolean;
+  amountIn: bigint;
+  amountOut: bigint;
+  solReserves: bigint;
+  tokenReserves: bigint;
+  // Fee breakdown, lamports (SOL-denominated) — appended fields in the
+  // Rust struct, so they sit after token_reserves in the borsh layout.
+  creatorFee: bigint;
+  referralFee: bigint;
+  houseFee: bigint;
+  lpFee: bigint;
+}
+
+/** Borsh layout after the 8-byte discriminator, mirroring the Rust field
+ *  order exactly: pool(32) + trader(32) + sol_to_token(1) + amount_in(8)
+ *  + amount_out(8) + sol_reserves(8) + token_reserves(8) + creator_fee(8)
+ *  + referral_fee(8) + house_fee(8) + lp_fee(8) = 129 bytes. */
+export function decodeSwapEvent(buf: Buffer): DexSwapEventDecoded | null {
+  if (!eqDisc(buf, EVENT_DEX_SWAP)) return null;
+  if (buf.length < 8 + 129) return null;
+  return {
+    pool: readPubkey(buf, 8),
+    trader: readPubkey(buf, 40),
+    solToToken: buf[72] === 1,
+    amountIn: readU64LE(buf, 73),
+    amountOut: readU64LE(buf, 81),
+    solReserves: readU64LE(buf, 89),
+    tokenReserves: readU64LE(buf, 97),
+    creatorFee: readU64LE(buf, 105),
+    referralFee: readU64LE(buf, 113),
+    houseFee: readU64LE(buf, 121),
+    lpFee: readU64LE(buf, 129),
+  };
+}
+
+/** Same "Program data:" walk as parseEventsFromLogs, but routed only
+ *  through the SwapEvent discriminator AND scoped to the sigma-dex
+ *  program's own invoke frames. The scoping is a security boundary:
+ *  without it, ANY program in the tx could `sol_log_data` a fabricated
+ *  129-byte payload matching the SwapEvent discriminator and forge
+ *  volume/referral-earnings rows. We replay the runtime's invoke stack
+ *  from the log lines ("Program X invoke [n]" pushes, "Program X
+ *  success/failed" pops — the same walk Anchor's EventParser does) and
+ *  only decode data lines emitted while sigma-dex is the active frame.
+ *  The array ORDER is load-bearing: the i-th SwapEvent pairs with the
+ *  i-th `swap` invocation in EXECUTION order (resolveSwapReferrers
+ *  enumerates top-level + inner instructions to match), and its
+ *  position becomes DexSwap.eventIndex. */
+export function parseSwapEventsFromLogs(logs: string[]): DexSwapEventDecoded[] {
+  const dexId = DEX_PROGRAM_ID.toBase58();
+  const out: DexSwapEventDecoded[] = [];
+  const stack: string[] = [];
+  for (const line of logs) {
+    const invoke = /^Program (\w{32,44}) invoke \[\d+\]$/.exec(line);
+    if (invoke) {
+      stack.push(invoke[1]);
+      continue;
+    }
+    if (/^Program \w{32,44} (?:success$|failed)/.test(line)) {
+      stack.pop();
+      continue;
+    }
+    if (!line.startsWith("Program data: ")) continue;
+    // Attribute the data line to the innermost live frame — emit! runs
+    // inside the emitting program's own invocation.
+    if (stack[stack.length - 1] !== dexId) continue;
+    const b64 = line.slice("Program data: ".length).trim();
+    try {
+      const buf = Buffer.from(b64, "base64");
+      const ev = decodeSwapEvent(buf);
+      if (ev) out.push(ev);
+    } catch {
+      // Malformed base64 or short buffer — skip silently, same
+      // resilience contract as the launchpad parser.
+    }
+  }
+  return out;
+}
+
+/* ── Pool → mint resolution ── */
+//
+// SwapEvent carries the pool PDA, not the launch mint the app keys on.
+// The pool is deterministically ["pool", mint] under the DEX program, so
+// we derive the PDA for every TokenLaunch mint once at startup into a
+// Map, and lazily rebuild when an unknown pool shows up (a launch can
+// graduate — and get its pool seeded — while the worker is running).
+
+/** Pure derivation: mint list → Map<poolBase58, mintBase58>. */
+export function buildDexPoolMap(mints: string[]): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const mint of mints) {
+    try {
+      const [pool] = deriveDexPool(new PublicKey(mint));
+      map.set(pool.toBase58(), mint);
+    } catch {
+      // A malformed mint string in the DB must not kill the worker.
+    }
+  }
+  return map;
+}
+
+let dexPoolToMint = new Map<string, string>();
+// Throttle the lazy rebuild — foreign/unknown-pool txs must not turn
+// into a DB full-scan per event.
+let dexPoolMapRefreshedAt = 0;
+const DEX_POOL_MAP_REFRESH_MIN_MS = 30_000;
+
+async function refreshDexPoolMap(): Promise<void> {
+  const launches = await prisma.tokenLaunch.findMany({ select: { mint: true } });
+  dexPoolToMint = buildDexPoolMap(launches.map((l) => l.mint));
+  dexPoolMapRefreshedAt = Date.now();
+}
+
+// Pools that already forced a rebuild and STILL didn't resolve — almost
+// certainly not one of our launches. Remembered with a TTL so repeated
+// swaps on a foreign pool can't turn into a DB rebuild per event, while a
+// BRAND-NEW pool (a launch's first DEX swap landing seconds after the last
+// rebuild) bypasses the 30s throttle and resolves immediately instead of
+// being dropped inside the throttle window.
+const dexPoolMissedAt = new Map<string, number>();
+const DEX_POOL_MISS_TTL_MS = 5 * 60_000;
+
+/** Map a pool PDA back to its launch mint; on a miss, rebuild the map in
+ *  case the launch appeared after startup. The 30s throttle only applies
+ *  to pools that a rebuild ALREADY failed to resolve recently — a
+ *  first-sighting miss always refreshes. */
+async function resolveDexPoolMint(pool: string): Promise<string | null> {
+  const hit = dexPoolToMint.get(pool);
+  if (hit) return hit;
+  const now = Date.now();
+  const lastMiss = dexPoolMissedAt.get(pool);
+  const throttleElapsed =
+    now - dexPoolMapRefreshedAt >= DEX_POOL_MAP_REFRESH_MIN_MS;
+  const firstSighting =
+    lastMiss === undefined || now - lastMiss >= DEX_POOL_MISS_TTL_MS;
+  if (throttleElapsed || firstSighting) {
+    await refreshDexPoolMap();
+    const resolved = dexPoolToMint.get(pool);
+    if (resolved) {
+      dexPoolMissedAt.delete(pool);
+      return resolved;
+    }
+  }
+  dexPoolMissedAt.set(pool, now);
+  // Bound the miss cache — evict the oldest insertion once it grows.
+  if (dexPoolMissedAt.size > 512) {
+    const oldest = dexPoolMissedAt.keys().next().value;
+    if (oldest !== undefined) dexPoolMissedAt.delete(oldest);
+  }
+  return null;
+}
+
+/* ── Referrer extraction ── */
+//
+// SwapEvent does NOT carry the referrer pubkey — only referral_fee. The
+// wallet actually paid lives in the swap INSTRUCTION's optional accounts,
+// so when referral_fee > 0 we fetch the transaction and read account
+// index SWAP_REFERRER_ACCOUNT_INDEX (8) of each `swap` instruction.
+// Anchor encodes an omitted optional account as the program id itself.
+
+/** getTransaction with a small bounded retry. The live onLogs handler
+ *  fires at `confirmed`, but some RPC backends briefly return null from
+ *  getTransaction at the same commitment (WS-vs-HTTP node race) — without
+ *  the retry a paid referral would be written with a null referrer. */
+async function getTransactionWithRetry(signature: string) {
+  for (let attempt = 1; ; attempt++) {
+    const tx = await connection.getTransaction(signature, {
+      commitment: "confirmed",
+      maxSupportedTransactionVersion: 0,
+    });
+    if (tx || attempt >= 3) return tx;
+    await new Promise((r) => setTimeout(r, 500 * attempt));
+  }
+}
+
+/** Fetch the tx and return the referrer wallet (or null for Anchor-None)
+ *  for EVERY `swap` invocation — top-level AND CPI (inner) — in execution
+ *  order, so index i pairs with the i-th SwapEvent from the logs even
+ *  when a foreign program CPI-wraps a swap in the same tx as a direct
+ *  one (zipping only top-level ixs would credit the wrong wallet).
+ *  Execution order = each top-level instruction followed by its inner
+ *  instructions (meta.innerInstructions groups, flattened in order);
+ *  sigma-dex never CPIs into itself, so this enumeration matches the
+ *  order the swap frames emitted their events.
+ *  Returns null when the tx could not be fetched at all — the caller
+ *  distinguishes "unresolved" (retryable) from "no referrer". */
+async function resolveSwapReferrers(
+  signature: string
+): Promise<(string | null)[] | null> {
+  const tx = await getTransactionWithRetry(signature);
+  if (!tx) return null;
+  const keys = tx.transaction.message.getAccountKeys({
+    accountKeysFromLookups: tx.meta?.loadedAddresses ?? undefined,
+  });
+  const out: (string | null)[] = [];
+  const pushIfSwap = (
+    programIdIndex: number,
+    accountIdxs: readonly number[],
+    data: Buffer
+  ) => {
+    const programId = keys.get(programIdIndex);
+    if (!programId?.equals(DEX_PROGRAM_ID)) return;
+    if (!eqDisc(data, IX_DEX_SWAP)) return;
+    const refIdx = accountIdxs[SWAP_REFERRER_ACCOUNT_INDEX];
+    const referrer = refIdx !== undefined ? keys.get(refIdx) : undefined;
+    out.push(
+      // Program id at the slot = Anchor `None` (no referrer supplied).
+      !referrer || referrer.equals(DEX_PROGRAM_ID) ? null : referrer.toBase58()
+    );
+  };
+  // Inner instructions grouped by their parent top-level index. Inner ix
+  // data is base58 in the RPC response (top-level is already bytes).
+  const innerByParent = new Map<
+    number,
+    { programIdIndex: number; accounts: number[]; data: string }[]
+  >();
+  for (const group of tx.meta?.innerInstructions ?? []) {
+    innerByParent.set(group.index, group.instructions);
+  }
+  tx.transaction.message.compiledInstructions.forEach((ix, i) => {
+    pushIfSwap(ix.programIdIndex, ix.accountKeyIndexes, Buffer.from(ix.data));
+    for (const inner of innerByParent.get(i) ?? []) {
+      pushIfSwap(
+        inner.programIdIndex,
+        inner.accounts,
+        Buffer.from(bs58.decode(inner.data))
+      );
+    }
+  });
+  return out;
+}
+
+/* ── DEX tx processor ── */
+
+async function processDexTx(signature: string, slot: number, logs: string[]) {
+  const events = parseSwapEventsFromLogs(logs);
+  if (events.length === 0) return;
+
+  // Solana truncates a tx's log buffer past the limit — and getTransaction
+  // returns the SAME truncated meta.logMessages, so a replay can't recover
+  // events lost after the cut either. Surface it loudly (manual backfill
+  // from instruction data is possible) and keep the cursor pinned below.
+  const truncated = logs.some((l) => l.startsWith("Log truncated"));
+  if (truncated) {
+    console.error(
+      `[indexer] dex tx ${signature} logs are TRUNCATED — SwapEvents after the cut are unrecoverable from logs; manual backfill may be required`
+    );
+  }
+
+  // One tx fetch covers every swap in the tx — only paid when at least
+  // one event actually routed a referral slice (referral_fee == 0 means
+  // the share folded to the House and referrerAddress is null by rule).
+  // `null` ≠ [] here: null means "could not resolve" (fetch failed or
+  // event/instruction counts diverged) — paid-referral rows then land
+  // with a null referrer AND the cursor stays put, so a restart's
+  // catch-up replays the tx and the upsert's update branch backfills.
+  let referrers: (string | null)[] | null = [];
+  if (events.some((ev) => ev.referralFee > 0n)) {
+    try {
+      referrers = await resolveSwapReferrers(signature);
+    } catch (e) {
+      console.error(`[indexer] dex referrer fetch ${signature} failed:`, e);
+      referrers = null;
+    }
+    // Zip guard: index-pairing is only sound when the instruction walk
+    // found exactly one `swap` invocation per event. A mismatch (e.g.
+    // truncation ate an event) could credit fees to the WRONG wallet —
+    // store null for every row instead of guessing.
+    if (referrers && referrers.length !== events.length) {
+      console.warn(
+        `[indexer] dex tx ${signature}: ${events.length} SwapEvents vs ${referrers.length} swap instructions — storing null referrers rather than guessing`
+      );
+      referrers = null;
+    }
+  }
+
+  let fullyHandled = !truncated;
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i];
+    try {
+      const mint = await resolveDexPoolMint(ev.pool);
+      if (!mint) {
+        // Not one of our launches — skip rather than write an orphan row.
+        // fullyHandled stays false so the cursor doesn't advance past a
+        // tx whose events never landed (a restart can then repair it).
+        console.warn(
+          `[indexer] dex swap for unknown pool ${ev.pool} sig=${signature}; skipping`
+        );
+        fullyHandled = false;
+        continue;
+      }
+      const referrerAddress =
+        ev.referralFee > 0n ? (referrers ? referrers[i] ?? null : null) : null;
+      if (ev.referralFee > 0n && referrerAddress === null) {
+        console.warn(
+          `[indexer] dex swap ${signature}#${i} paid referral_fee=${ev.referralFee} but no referrer resolved from the tx`
+        );
+        // Row lands (volume/fees are real) but the referrer is missing —
+        // hold the cursor so a catch-up replay can backfill it.
+        fullyHandled = false;
+      }
+      await prisma.dexSwap.upsert({
+        // Composite key — a tx with multiple swap instructions produces
+        // one row per event; replays hit the same key.
+        where: { txSig_eventIndex: { txSig: signature, eventIndex: i } },
+        create: {
+          txSig: signature,
+          eventIndex: i,
+          mint,
+          pool: ev.pool,
+          traderAddress: ev.trader,
+          solToToken: ev.solToToken,
+          // GROSS SOL leg on BOTH sides, so buy and sell volume are
+          // symmetric. The event's amount_in on a buy is already gross
+          // (fees are skimmed FROM it); amount_out on a sell is the
+          // trader's NET (out_gross - all fees), so add the fee legs
+          // back to recover out_gross. Storing net sells would make a
+          // round-trip undercount its sell side by the fee take.
+          solLamports: ev.solToToken
+            ? ev.amountIn
+            : ev.amountOut + ev.creatorFee + ev.referralFee + ev.houseFee + ev.lpFee,
+          // Token side: output on a buy, input on a sell.
+          tokensRaw: ev.solToToken ? ev.amountOut : ev.amountIn,
+          referralLamports: ev.referralFee,
+          creatorLamports: ev.creatorFee,
+          houseLamports: ev.houseFee,
+          lpLamports: ev.lpFee,
+          referrerAddress,
+          slot: BigInt(slot),
+        },
+        // Replays are no-ops EXCEPT for the referrer: a row first written
+        // while the tx fetch was failing carries null, and a later replay
+        // that resolves the wallet fills it in (the value is deterministic
+        // from the tx, so re-writing an already-set referrer is harmless).
+        update: { referrerAddress: referrerAddress ?? undefined },
+      });
+    } catch (e) {
+      console.error(`[indexer] dex swap handler ${signature}#${i} failed:`, e);
+      // Keep processing the tx's remaining events — same partial-success
+      // policy as the launchpad processTx.
+      fullyHandled = false;
+    }
+  }
+  // Advance the DEX leg's OWN cursor (never the shared launchpad one), and
+  // only when every event landed completely: the catch-up skip check is a
+  // strict `slot < startSlot`, so an incompletely-handled tx left at or
+  // above the cursor gets replayed on the next restart.
+  if (fullyHandled) {
+    lastProcessedDexSlot = Math.max(lastProcessedDexSlot, slot);
+    writeSlotCache(DEX_SLOT_CACHE_PATH, lastProcessedDexSlot);
+  }
+}
+
+/** DEX-side catch-up, mirroring catchUpFromSlot: walk the DEX program's
+ *  signatures newest-first until we pass the cached slot, replaying each
+ *  tx through processDexTx (idempotent upserts make overlap safe). The
+ *  launchpad leg has the 5-minute sweep as a second safety net; the DEX
+ *  leg has only this + the WS auto-reconnect, so it matters more here. */
+async function catchUpDexFromSlot(startSlot: number) {
+  console.log(`[indexer] dex catching up from slot ${startSlot}…`);
+  let before: string | undefined = undefined;
+  let pageCount = 0;
+  while (true) {
+    pageCount++;
+    if (pageCount > 50) {
+      console.warn("[indexer] dex catch-up walked >50 pages; stopping.");
+      break;
+    }
+    const sigs = await connection.getSignaturesForAddress(
+      DEX_PROGRAM_ID,
+      { before, limit: 1000 },
+      "confirmed"
+    );
+    if (sigs.length === 0) break;
+    let hitStart = false;
+    for (const s of sigs.reverse()) {
+      if (s.slot < startSlot) {
+        hitStart = true;
+        continue;
+      }
+      if (s.err) continue; // tx failed on-chain
+      const tx = await connection.getTransaction(s.signature, {
+        commitment: "confirmed",
+        maxSupportedTransactionVersion: 0,
+      });
+      if (!tx?.meta?.logMessages) continue;
+      await processDexTx(s.signature, s.slot, tx.meta.logMessages);
+    }
+    if (hitStart) break;
+    before = sigs[0]?.signature;
+    if (!before) break;
+  }
+  console.log("[indexer] dex catch-up done.");
+}
+
 /* ── Main loop ───────────────────────────────────────────────── */
 
-let lastProcessedSlot = readSlotCache();
+let lastProcessedSlot = readSlotCache(SLOT_CACHE_PATH);
+// DEX leg's own cursor — see DEX_SLOT_CACHE_PATH for why it's separate.
+let lastProcessedDexSlot = readSlotCache(DEX_SLOT_CACHE_PATH);
 
 async function processTx(signature: string, slot: number, logs: string[]) {
   const events = parseEventsFromLogs(logs);
@@ -380,7 +816,7 @@ async function processTx(signature: string, slot: number, logs: string[]) {
     }
   }
   lastProcessedSlot = Math.max(lastProcessedSlot, slot);
-  writeSlotCache(lastProcessedSlot);
+  writeSlotCache(SLOT_CACHE_PATH, lastProcessedSlot);
 }
 
 async function catchUpFromSlot(startSlot: number) {
@@ -467,6 +903,48 @@ async function main() {
   );
   console.log(`[indexer] subscribed onLogs subId=${subId}`);
 
+  // ── sigma-dex leg ──
+  // Same sentinel convention as the launchpad guard above, but warn-only:
+  // an unset NEXT_PUBLIC_SIGMA_DEX_PROGRAM_ID must not take down launchpad
+  // indexing (the DEX may simply not be deployed yet on this cluster).
+  if (DEX_PROGRAM_ID.equals(PublicKey.default)) {
+    console.warn(
+      "[indexer] NEXT_PUBLIC_SIGMA_DEX_PROGRAM_ID is unset or invalid — DEX swap indexing disabled; launchpad indexing continues."
+    );
+  } else {
+    // Prime pool→mint before any event can arrive, so the common path
+    // never touches the DB for resolution.
+    await refreshDexPoolMap();
+    console.log(
+      `[indexer] dex program=${DEX_PROGRAM_ID.toBase58()} poolMap=${dexPoolToMint.size} pools lastDexSlot=${lastProcessedDexSlot}`
+    );
+    // The DEX catch-up starts from the DEX leg's OWN cursor — never from
+    // `lastProcessedSlot`, which the launchpad catch-up/subscription above
+    // has already advanced to the launchpad tip by this point (using it
+    // would skip every DEX swap from an outage window).
+    if (lastProcessedDexSlot > 0) {
+      try {
+        await catchUpDexFromSlot(lastProcessedDexSlot);
+      } catch (e) {
+        console.error("[indexer] dex catch-up failed (continuing live):", e);
+      }
+    }
+    const dexSubId = connection.onLogs(
+      DEX_PROGRAM_ID,
+      async (logInfo, ctx) => {
+        const { signature, err } = logInfo;
+        if (err) return; // tx failed on-chain
+        try {
+          await processDexTx(signature, ctx.slot, logInfo.logs);
+        } catch (e) {
+          console.error(`[indexer] processDexTx ${signature} failed:`, e);
+        }
+      },
+      "confirmed"
+    );
+    console.log(`[indexer] subscribed dex onLogs subId=${dexSubId}`);
+  }
+
   // Periodic full sweep — every 5 minutes:
   //   1. Reconcile virtual reserves from on-chain Market accounts
   //      (catches gaps from missed WS events).
@@ -516,9 +994,9 @@ async function main() {
   await new Promise(() => {});
 }
 
-function readSlotCache(): number {
+function readSlotCache(cachePath: string): number {
   try {
-    const s = fs.readFileSync(SLOT_CACHE_PATH, "utf8").trim();
+    const s = fs.readFileSync(cachePath, "utf8").trim();
     const n = Number(s);
     return Number.isFinite(n) ? n : 0;
   } catch {
@@ -526,15 +1004,20 @@ function readSlotCache(): number {
   }
 }
 
-function writeSlotCache(slot: number) {
+function writeSlotCache(cachePath: string, slot: number) {
   try {
-    fs.writeFileSync(SLOT_CACHE_PATH, String(slot), "utf8");
+    fs.writeFileSync(cachePath, String(slot), "utf8");
   } catch {
     /* ignore — cache is an optimization, not a correctness store */
   }
 }
 
-main().catch((e) => {
-  console.error("[indexer] fatal:", e);
-  process.exit(1);
-});
+// Harness escape hatch: decode-verification scripts import this module for
+// the exported SwapEvent decoder / pool-map builder without spinning up the
+// live worker. Unset (the normal case) → identical behavior to before.
+if (process.env.INDEXER_HARNESS !== "1") {
+  main().catch((e) => {
+    console.error("[indexer] fatal:", e);
+    process.exit(1);
+  });
+}

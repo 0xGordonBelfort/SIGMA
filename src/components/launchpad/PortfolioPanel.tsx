@@ -15,19 +15,27 @@
 //     transfer (SOL or USDC) that signs through the SAME window-scoped
 //     SigmaWalletBridge signer the trade paths use. This component
 //     never sees a private key — it only opens the modal.
-// The Referrals CTA links to /referrals (a tiny redirect page that
-// resolves the signed-in user's /profile/{username}/referrals).
+// IN-PANEL TABS: the "Dashboard" and "Referrals" buttons no longer
+// navigate away — they switch the panel to compact in-panel views
+// (PanelDashboardTab / PanelReferralsTab, both REAL data). Each tab
+// header keeps a ChevronLeft back affordance plus an "Open full page"
+// link to /dashboard or /referrals for the full experience. The tab
+// components mount lazily on first open (never on hover of the wallet
+// view) and stay mounted-but-hidden afterwards so their fetched data
+// is cached for the life of the panel.
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   ArrowDownLeft,
   ArrowUpRight,
   Check,
+  ChevronLeft,
   Clock,
   Copy,
   CreditCard,
+  ExternalLink,
   Eye,
   EyeOff,
   Gift,
@@ -38,6 +46,12 @@ import { cn } from "@/lib/utils";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { WithdrawModal } from "@/components/wallet/WithdrawModal";
+import { PanelDashboardTab } from "@/components/wallet/PanelDashboardTab";
+import { PanelReferralsTab } from "@/components/wallet/PanelReferralsTab";
+
+/** Which in-panel view is showing. "wallet" is the classic panel;
+ *  "dashboard" / "referrals" are the compact in-panel tabs. */
+type PanelView = "wallet" | "dashboard" | "referrals";
 
 function shortAddr(a: string): string {
   if (a.length <= 9) return a;
@@ -90,6 +104,32 @@ export function PortfolioPanel({
   const [refCopied, setRefCopied] = useState(false);
   const [hidden, setHidden] = useState(false);
   const [withdrawOpen, setWithdrawOpen] = useState(false);
+  // In-panel tab state. `visited` remembers which tabs have been opened
+  // this panel session — a tab mounts on FIRST open (lazy fetch) and
+  // then stays mounted (display:none) when the user flips back, so its
+  // data is cached in state and never refetched while the panel lives.
+  const [view, setView] = useState<PanelView>("wallet");
+  const [visited, setVisited] = useState<{
+    dashboard: boolean;
+    referrals: boolean;
+  }>({ dashboard: false, referrals: false });
+  // Anti-self-close guard for the footer mount: that popover is
+  // bottom-anchored and closes ~160ms after mouseleave, so if a tab view
+  // renders SHORTER than the wallet view (empty dashboard ≈ 190px, a
+  // referrals error state even less), the panel's top edge drops below
+  // the cursor the instant the view switches (or a skeleton collapses)
+  // and the popover dismisses itself — Retry buttons close before they
+  // can be clicked. We snapshot the wallet view's height at the moment a
+  // tab opens (it's still visible then) and pin it as the tab wrappers'
+  // min-height so the panel never shrinks out from under the pointer.
+  const walletViewRef = useRef<HTMLDivElement | null>(null);
+  const [tabMinHeight, setTabMinHeight] = useState<number | null>(null);
+  const openTab = (v: "dashboard" | "referrals") => {
+    const h = walletViewRef.current?.offsetHeight;
+    if (h && h > 0) setTabMinHeight(h);
+    setVisited((p) => (p[v] ? p : { ...p, [v]: true }));
+    setView(v);
+  };
   const router = useRouter();
 
   // Live on-chain balance for the signed-in Sigma (Privy embedded) wallet.
@@ -144,6 +184,11 @@ export function PortfolioPanel({
         className
       )}
     >
+      {/* ── WALLET VIEW ─────────────────────────────────────────────
+          The classic panel content, untouched. Hidden (not unmounted)
+          while a tab view shows so its local state — hide-balance,
+          copied ticks — survives the round trip. */}
+      <div ref={walletViewRef} className={cn(view !== "wallet" && "hidden")}>
       {/* Balance — spans the full width; the swap/hide controls sit in
           the top-right corner. */}
       <div className="flex items-start justify-between">
@@ -277,36 +322,39 @@ export function PortfolioPanel({
         />
       </div>
 
-      {/* Dashboard — links to the creator Dashboard (/dashboard), the
-          management hub for launched tokens, liquidity, Big Red, and
-          earnings. Sits directly above the Referrals CTA. Secondary
-          (ghost) treatment so the green Referrals button stays the
-          primary action; the translucent-white fill keeps it legible on
-          the charcoal panel regardless of the surface tone. Footer-only
-          (gated on `showDashboard`) — the Terminal top-right popover omits it. */}
+      {/* Dashboard — opens the in-panel Creator Dashboard tab (created
+          tokens + LP positions, each shareable to the timeline). Same
+          secondary (ghost) treatment as before so the green Referrals
+          button stays the primary action; the translucent-white fill
+          keeps it legible on the charcoal panel regardless of the
+          surface tone. Footer-only (gated on `showDashboard`) — the
+          Terminal top-right popover omits it. */}
       {showDashboard && (
-        <Link
-          href="/dashboard"
+        <button
+          type="button"
+          onClick={() => openTab("dashboard")}
           aria-label="Dashboard"
           className="mt-3 w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-white/[0.05] border border-ink-700 hover:bg-white/[0.09] hover:border-green-400/40 text-white font-bold text-[14px] tracking-tight transition-all duration-150 ease-out active:scale-[0.98] hover:-translate-y-px"
         >
           <LayoutDashboard size={18} strokeWidth={2.25} />
           <span>Dashboard</span>
-        </Link>
+        </button>
       )}
 
-      {/* Referrals CTA — pinned at the bottom of the dropdown. Matches
-          the left-nav "+ Create" button's proportions + brand treatment
-          (full width, h-11, rounded-xl, solid green, black extrabold
-          label, green glow + hover lift). */}
-      <Link
-        href="/referrals"
+      {/* Referrals CTA — pinned at the bottom of the dropdown; opens
+          the in-panel Referrals tab (totals, link, referred list).
+          Matches the left-nav "+ Create" button's proportions + brand
+          treatment (full width, h-11, rounded-xl, solid green, black
+          extrabold label, green glow + hover lift). */}
+      <button
+        type="button"
+        onClick={() => openTab("referrals")}
         aria-label="Referrals"
         className="mt-3 w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-green-500 hover:bg-green-400 text-black font-extrabold text-[15px] tracking-tight transition-all duration-150 ease-out active:scale-[0.98] hover:-translate-y-px shadow-[0_10px_28px_-12px_rgba(74,222,128,0.7)]"
       >
         <Gift size={18} strokeWidth={2.75} />
         <span>Referrals</span>
-      </Link>
+      </button>
 
       {/* Account actions — only rendered when the caller supplies them
           (the left-nav footer wallet dropdown). Divided off from the
@@ -315,12 +363,86 @@ export function PortfolioPanel({
       {accountMenu && (
         <div className="mt-3 pt-3 border-t border-ink-700">{accountMenu}</div>
       )}
+      </div>
+
+      {/* ── DASHBOARD TAB ───────────────────────────────────────────
+          Mounted on first open (lazy fetch), then kept alive hidden so
+          the loaded rows are cached. Footer mount only (showDashboard). */}
+      {showDashboard && visited.dashboard && (
+        <div
+          className={cn(view !== "dashboard" && "hidden")}
+          style={tabMinHeight != null ? { minHeight: tabMinHeight } : undefined}
+        >
+          <PanelTabHeader
+            title="Dashboard"
+            href="/dashboard"
+            onBack={() => setView("wallet")}
+          />
+          {/* EMBEDDED wallet only — never `shownAddress`: the footer's
+              displayed address prefers a linked external wallet (even an
+              0x… Ethereum one), but DEX liquidity is added by the embedded
+              SigmaWalletBridge signer, so LP reads must target it. */}
+          <PanelDashboardTab walletAddress={wallet.address ?? null} />
+        </div>
+      )}
+
+      {/* ── REFERRALS TAB — available from BOTH mounts. ───────────── */}
+      {visited.referrals && (
+        <div
+          className={cn(view !== "referrals" && "hidden")}
+          style={tabMinHeight != null ? { minHeight: tabMinHeight } : undefined}
+        >
+          <PanelTabHeader
+            title="Referrals"
+            href="/referrals"
+            onBack={() => setView("wallet")}
+          />
+          <PanelReferralsTab />
+        </div>
+      )}
 
       {/* Withdraw modal — portals itself to document.body, so it
           renders correctly from BOTH mounts (the footer panel is
           itself portaled; nested body portals are the house pattern
           for modals launched from popovers). */}
       {withdrawOpen && <WithdrawModal onClose={() => setWithdrawOpen(false)} />}
+    </div>
+  );
+}
+
+/** Header row for the in-panel tab views: a ChevronLeft back affordance
+ *  to the wallet view, the tab title, and an "Open full page" link out
+ *  to the tab's full-size route (/dashboard or /referrals). */
+function PanelTabHeader({
+  title,
+  href,
+  onBack,
+}: {
+  title: string;
+  href: string;
+  onBack: () => void;
+}) {
+  return (
+    <div className="mb-3 flex items-center gap-1.5 border-b border-ink-700 pb-2.5">
+      <button
+        type="button"
+        onClick={onBack}
+        aria-label="Back to wallet"
+        className={cn(
+          "inline-flex h-6 w-6 items-center justify-center rounded-md text-ink-400 hover:text-white hover:bg-white/[0.06]",
+          SNAP
+        )}
+      >
+        <ChevronLeft size={16} />
+      </button>
+      <span className="text-[13px] font-bold text-white">{title}</span>
+      <Link
+        href={href}
+        className="ml-auto inline-flex items-center gap-1 text-[11px] font-semibold text-ink-400 transition-colors hover:text-green-300"
+      >
+        Open full page
+        <ExternalLink size={11} />
+      </Link>
     </div>
   );
 }
