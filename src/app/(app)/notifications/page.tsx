@@ -18,6 +18,7 @@ import {
   CheckCircle2,
   Coins,
   Heart,
+  Mail,
   Megaphone,
   MessageCircle,
   Quote,
@@ -89,6 +90,7 @@ export default async function NotificationsPage() {
     post: n.post,
     stream: n.stream,
     callout: n.callout,
+    conversationId: n.conversationId,
   }));
   const withMocks = [...dbRows, ...(DEMO_MODE ? MOCK_NOTIFICATIONS : [])].sort(
     (a, b) =>
@@ -213,6 +215,8 @@ interface NotificationRowData {
     subjectKind: "TOKEN" | "MARKET";
     subjectName: string | null;
   } | null;
+  /** Set for MESSAGE notifications — links to the DM thread. */
+  conversationId?: string | null;
   /** Optional carrier for amounts/labels that mock-only types
    *  (super chat, token buy, points earned, market resolved) need
    *  to render. Real DB notifications don't set this. */
@@ -400,6 +404,13 @@ function decorate(n: NotificationRowData): Decorated {
         rgb: "125,211,252",
         summary: "started following you.",
         href: `/profile/${n.actor.username}`,
+      };
+    case "MESSAGE":
+      return {
+        Icon: Mail,
+        rgb: "74,222,128",
+        summary: "sent you a message.",
+        href: n.conversationId ? `/messages/${n.conversationId}` : "/messages",
       };
     case "CALLOUT":
       return {

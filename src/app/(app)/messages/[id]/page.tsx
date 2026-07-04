@@ -2,7 +2,7 @@
 import { notFound, redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
-import { getBadgesForUser } from "@/lib/badges";
+import { getBadgesForUsers } from "@/lib/badges";
 import { ConversationThread } from "@/components/messages/ConversationThread";
 
 export const dynamic = "force-dynamic";
@@ -31,15 +31,31 @@ export default async function ThreadPage({
   if (!conv) notFound();
   if (!conv.participants.some((p) => p.userId === me.id)) notFound();
 
-  // Mark read
-  await prisma.conversationParticipant.update({
-    where: { conversationId_userId: { conversationId: id, userId: me.id } },
-    data: { lastReadAt: new Date() },
-  });
+  // Mark the thread read + clear its DM bell notifications.
+  await Promise.all([
+    prisma.conversationParticipant.update({
+      where: { conversationId_userId: { conversationId: id, userId: me.id } },
+      data: { lastReadAt: new Date() },
+    }),
+    prisma.notification.updateMany({
+      where: {
+        recipientId: me.id,
+        conversationId: id,
+        type: "MESSAGE",
+        read: false,
+      },
+      data: { read: true },
+    }),
+  ]);
 
-  const other =
-    conv.participants.find((p) => p.userId !== me.id)?.user ?? null;
-  const otherBadges = other ? await getBadgesForUser(other.id) : [];
+  const others = conv.participants
+    .filter((p) => p.userId !== me.id)
+    .map((p) => p.user);
+  const badgeMap = await getBadgesForUsers(others.map((o) => o.id));
+  const othersWithBadges = others.map((o) => ({
+    ...o,
+    badges: badgeMap.get(o.id) ?? [],
+  }));
 
   // The 3-column shell (messages/layout.tsx) already provides the column box +
   // height, so the thread just fills it.
@@ -48,7 +64,10 @@ export default async function ThreadPage({
       <ConversationThread
         conversationId={id}
         currentUserId={me.id}
-        initialOther={other ? { ...other, badges: otherBadges } : null}
+        initialOther={conv.isGroup ? null : othersWithBadges[0] ?? null}
+        isGroup={conv.isGroup}
+        title={conv.title}
+        others={othersWithBadges}
       />
     </div>
   );

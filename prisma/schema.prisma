@@ -369,13 +369,20 @@ model OrganizationMember {
 // ──────────────────────────────────────────────────────────
 model Conversation {
   id        String   @id @default(cuid())
-  // Deterministic key for 1:1 dedup — sorted userIds joined with ":"
-  pairKey   String   @unique
+  // 1:1 dedup key (sorted userIds joined with ":"). NULL for GROUP chats,
+  // which are never deduped — Postgres treats NULLs as distinct in a unique
+  // index, so many groups coexist with pairKey = NULL.
+  pairKey   String?  @unique
+  // Group chat = 3+ participants with an optional name. 1:1s render as the
+  // other user; groups render `title` (or a "You, A, B" fallback).
+  isGroup   Boolean  @default(false)
+  title     String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   participants ConversationParticipant[]
   messages     DirectMessage[]
+  notifications Notification[]
 
   @@index([updatedAt])
 }
@@ -1000,6 +1007,9 @@ enum NotificationType {
   FOLLOW_LIVE
   REMINDER_POST
   NEW_FOLLOWER
+  // A new direct message arrived. actor = sender; conversationId links to the
+  // thread. Always delivered (no global pref).
+  MESSAGE
   // Fan-out to a caller's followers when they 📣 call a token/market.
   CALLOUT
   // Sent when a USDC subscription charge fails — opens the grace-period
@@ -1024,6 +1034,8 @@ model Notification {
   // Set for CALLOUT notifications — links to the call so the feed can
   // render "<actor> just called <subjectName>".
   calloutId   String?
+  // Set for MESSAGE notifications — links to the DM thread (/messages/[id]).
+  conversationId String?
   read        Boolean          @default(false)
   createdAt   DateTime         @default(now())
 
@@ -1031,6 +1043,7 @@ model Notification {
   actor     User     @relation("NotificationActor", fields: [actorId], references: [id], onDelete: Cascade)
   post      Post?    @relation(fields: [postId], references: [id], onDelete: Cascade)
   stream    Stream?  @relation(fields: [streamId], references: [id], onDelete: Cascade)
+  conversation Conversation? @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   callout   Callout? @relation(fields: [calloutId], references: [id], onDelete: Cascade)
 
   @@index([recipientId, createdAt])
