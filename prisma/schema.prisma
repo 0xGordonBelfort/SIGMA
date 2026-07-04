@@ -2260,6 +2260,71 @@ enum TradeSide {
   SELL
 }
 
+// Post-graduation AMM swaps on the sigma-dex program, written by the
+// DEX leg of scripts/sigma-indexer.ts from on-chain SwapEvent emits.
+// This is the source of truth for REAL referral volume/earnings
+// (/api/wallet/referrals-summary) and per-token DEX volume
+// (/api/wallet/creator-summary) — no demo numbers anywhere.
+model DexSwap {
+  id String @id @default(cuid())
+
+  // Tx signature + the event's position within the tx. A single tx can
+  // carry multiple swap instructions (each emitting one SwapEvent), so
+  // the composite key — not txSig alone — is what makes replays
+  // idempotent without collapsing distinct swaps.
+  txSig      String
+  eventIndex Int
+
+  // Launch mint the pool trades — resolved off-chain by deriving
+  // deriveDexPool(mint) for every TokenLaunch and matching the event's
+  // pool PDA (SwapEvent carries the pool, not the mint).
+  mint String
+  // Pool PDA (["pool", mint] under the DEX program) — stored verbatim
+  // for on-chain cross-checks and so unresolved pools are debuggable.
+  pool String
+
+  // Trader wallet, straight from the event.
+  traderAddress String
+
+  // true = SOL→token (buy), false = token→SOL (sell).
+  solToToken Boolean
+
+  // The SOL side of the swap in lamports: amount_in when solToToken,
+  // amount_out when not. Referral "volume" aggregates sum this.
+  solLamports BigInt
+  // The token side (raw base units): amount_out when solToToken,
+  // amount_in when not.
+  tokensRaw   BigInt
+
+  // Fee breakdown from the event (lamports, SOL-denominated).
+  referralLamports BigInt
+  creatorLamports  BigInt
+  houseLamports    BigInt
+  lpLamports       BigInt
+
+  // Wallet the referral slice was actually paid to — pulled from the
+  // swap instruction's optional `referrer` account (index 8) in the
+  // fetched tx. Null when referral_fee == 0 (no/self/invalid referrer:
+  // the program folds the slice to the House).
+  referrerAddress String?
+
+  // Slot the tx landed in (from the onLogs context) — null on decode
+  // paths that don't carry it.
+  slot BigInt?
+
+  createdAt DateTime @default(now())
+
+  // Idempotent replays: RPC retries / catch-up re-emits hit this key
+  // and become upsert no-ops.
+  @@unique([txSig, eventIndex])
+  // Portfolio/activity: a wallet's DEX swaps.
+  @@index([traderAddress])
+  // Referral earnings/volume rollups by referrer wallet.
+  @@index([referrerAddress])
+  // Per-token DEX volume, newest-first.
+  @@index([mint, createdAt])
+}
+
 // ──────────────────────────────────────────────────────────
 // CALLOUTS — the 📣 Call feature
 // ──────────────────────────────────────────────────────────
