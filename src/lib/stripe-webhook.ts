@@ -1,0 +1,451 @@
+// Stripe webhook event processing — the single place subscription money
+// becomes database state. Handles:
+//
+//   • checkout.session.completed → bind a fresh subscription:
+//       - kind "org_subscription" → flip the Organization ACTIVE, capture
+//         base/seat item ids (gold check + Δ seats derive from org status).
+//       - kind "GREEN_MATRIX"     → upsert the $18/mo personal Matrix badge
+//         Subscription row (hollow green check + 2x Diamonds).
+//       - legacy metadata.userId  → the retired $18 ACCESS membership.
+//   • invoice.paid → record Payment + affiliate payout, roll the billing
+//     window forward (this is what keeps badges/multipliers alive monthly).
+//   • customer.subscription.deleted/updated → status downgrades.
+//
+// Factored OUT of /api/webhooks/stripe/route.ts so the logic is unit-drivable
+// without a signed payload: the route verifies the Stripe signature and hands
+// the parsed event here; harnesses/scripts can call processStripeEvent with a
+// synthetic event directly. Signature verification stays in the route — this
+// module must assume the event is already authenticated.
+import { stripe, affiliateCutCents } from "@/lib/stripe";
+import { prisma } from "@/lib/prisma";
+import type Stripe from "stripe";
+
+/**
+ * Map a Stripe subscription status onto our SubscriptionStatus enum.
+ * Only the four statuses with a clear analogue map; anything else
+ * (incomplete, paused…) returns null so callers leave the row's status
+ * untouched rather than guessing. GRACE_PERIOD is owned by the USDC
+ * flow and is never produced from Stripe state.
+ *
+ * This mapping is what makes webhook handlers safe against Stripe's
+ * explicit non-guarantee of event ordering + up-to-3-days of retries:
+ * a redelivered invoice.paid that arrives AFTER the user canceled must
+ * write CANCELED (the live truth we just retrieved), never a hardcoded
+ * ACTIVE that would resurrect the badge + 2x multiplier forever.
+ */
+function mapStripeStatus(
+  status: Stripe.Subscription.Status
+): "ACTIVE" | "PAST_DUE" | "CANCELED" | "EXPIRED" | null {
+  switch (status) {
+    case "active":
+    case "trialing":
+      return "ACTIVE";
+    case "past_due":
+      return "PAST_DUE";
+    case "canceled":
+      return "CANCELED";
+    case "unpaid":
+      return "EXPIRED";
+    default:
+      return null;
+  }
+}
+
+/**
+ * One-live-Matrix-sub-per-user backstop, enforced at the point money
+ * actually binds to state. The checkout routes' 409 guard is check-then-
+ * act only — concurrent POSTs (no DB row exists until this webhook
+ * fires) or two Checkout tabs held open (sessions stay payable ~24h)
+ * can both complete, producing two distinct Stripe subscriptions and
+ * silently double-billing $18/mo for one badge.
+ *
+ * Called after every GREEN_MATRIX upsert: keep the OLDEST live row
+ * (first-subscribed wins) and cancel every newer duplicate at Stripe +
+ * mark its row CANCELED. The resulting customer.subscription.deleted
+ * webhook re-writes CANCELED — harmlessly idempotent. Refunding the
+ * duplicate's already-paid invoice stays a dashboard/support action
+ * (the two sessions may sit on different Stripe customers, so a
+ * proration credit wouldn't reliably reach the survivor).
+ */
+async function enforceSingleLiveMatrixSub(userId: string): Promise<void> {
+  const live = await prisma.subscription.findMany({
+    where: {
+      userId,
+      kind: "GREEN_MATRIX",
+      status: { in: ["ACTIVE", "GRACE_PERIOD"] },
+    },
+    orderBy: { createdAt: "asc" },
+    select: { id: true, externalId: true, method: true },
+  });
+  if (live.length <= 1) return;
+  for (const dupe of live.slice(1)) {
+    if (dupe.method === "STRIPE" && dupe.externalId) {
+      // May already be canceled at Stripe (e.g. webhook redelivery) —
+      // never let that block marking the row.
+      await stripe.subscriptions.cancel(dupe.externalId).catch(() => {});
+    }
+    await prisma.subscription.update({
+      where: { id: dupe.id },
+      data: { status: "CANCELED", canceledAt: new Date() },
+    });
+  }
+}
+
+export async function processStripeEvent(event: Stripe.Event): Promise<void> {
+  switch (event.type) {
+    case "checkout.session.completed": {
+      const session = event.data.object as Stripe.Checkout.Session;
+      const subId = session.subscription as string;
+      const kind = session.metadata?.kind;
+      if (!subId) break;
+
+      const stripeSub = await stripe.subscriptions.retrieve(subId);
+
+      // Org subscription path — bind subscription to org, capture price item ids
+      if (kind === "org_subscription") {
+        const orgId = session.metadata?.orgId;
+        if (!orgId) break;
+
+        const baseItem = stripeSub.items.data.find(
+          (i) => i.price.id === process.env.STRIPE_PRICE_ID_ORG_BASE
+        );
+        const seatItem = stripeSub.items.data.find(
+          (i) => i.price.id === process.env.STRIPE_PRICE_ID_ORG_SEAT
+        );
+
+        await prisma.organization.update({
+          where: { id: orgId },
+          data: {
+            status: "ACTIVE",
+            stripeSubscriptionId: subId,
+            stripeCustomerId: stripeSub.customer as string,
+            baseSubscriptionItem: baseItem?.id ?? null,
+            seatSubscriptionItem: seatItem?.id ?? null,
+            currentPeriodEnd: new Date(stripeSub.current_period_end * 1000),
+          },
+        });
+        break;
+      }
+
+      // Matrix badge path — the $18/mo GREEN_MATRIX personal tier. We set
+      // { sigmaUserId, kind } on BOTH the Checkout session metadata and
+      // subscription_data.metadata at session-creation time, so attribution
+      // works from whichever object a given event hands us.
+      if (kind === "GREEN_MATRIX" || stripeSub.metadata?.kind === "GREEN_MATRIX") {
+        const sigmaUserId =
+          session.metadata?.sigmaUserId || stripeSub.metadata?.sigmaUserId;
+        if (!sigmaUserId) break;
+
+        // Upsert keyed on the Stripe subscription id (externalId @unique) —
+        // webhook retries and duplicate deliveries collapse into one row.
+        // Status comes from the subscription we JUST retrieved, never a
+        // hardcoded ACTIVE: a redelivered session event that lands after
+        // the user canceled must not resurrect the badge. When Stripe's
+        // status has no analogue (mapped === null, e.g. "incomplete"),
+        // update leaves the existing status alone and create assumes
+        // ACTIVE (checkout just completed — payment settled).
+        const mapped = mapStripeStatus(stripeSub.status);
+        await prisma.subscription.upsert({
+          where: { externalId: subId },
+          update: {
+            ...(mapped ? { status: mapped } : {}),
+            kind: "GREEN_MATRIX",
+            currentPeriodStart: new Date(stripeSub.current_period_start * 1000),
+            currentPeriodEnd: new Date(stripeSub.current_period_end * 1000),
+            ...(mapped === "ACTIVE"
+              ? { gracePeriodEndsAt: null, canceledAt: null }
+              : {}),
+            ...(mapped === "CANCELED" ? { canceledAt: new Date() } : {}),
+          },
+          create: {
+            userId: sigmaUserId,
+            kind: "GREEN_MATRIX",
+            method: "STRIPE",
+            externalId: subId,
+            status: mapped ?? "ACTIVE",
+            currentPeriodStart: new Date(stripeSub.current_period_start * 1000),
+            currentPeriodEnd: new Date(stripeSub.current_period_end * 1000),
+          },
+        });
+        // Duplicate-subscription backstop — see enforceSingleLiveMatrixSub.
+        await enforceSingleLiveMatrixSub(sigmaUserId);
+        // Deliberately NO notification here: NotificationType has no
+        // "subscription activated" value and we don't invent enum members
+        // from a webhook. The ?matrix=success flag on the success_url is
+        // the user-facing confirmation; the badge itself appears on the
+        // next render via getBadgesForUsers.
+        break;
+      }
+
+      // Personal $18 subscription path (legacy ACCESS metadata shape)
+      const userId = session.metadata?.userId;
+      if (!userId) break;
+
+      await prisma.subscription.upsert({
+        where: { externalId: subId },
+        update: {
+          status: "ACTIVE",
+          currentPeriodStart: new Date(stripeSub.current_period_start * 1000),
+          currentPeriodEnd: new Date(stripeSub.current_period_end * 1000),
+        },
+        create: {
+          userId,
+          method: "STRIPE",
+          externalId: subId,
+          status: "ACTIVE",
+          currentPeriodStart: new Date(stripeSub.current_period_start * 1000),
+          currentPeriodEnd: new Date(stripeSub.current_period_end * 1000),
+        },
+      });
+      break;
+    }
+
+    case "invoice.paid": {
+      const invoice = event.data.object as Stripe.Invoice;
+      const subId = invoice.subscription as string;
+      if (!subId) break;
+
+      // ── Org subscription path ────────────────────────────────
+      // Org billings flow through here on every renewal. Update
+      // the org status, then ALSO record a Payment + an
+      // AffiliatePayout at the org rate (20%) so the org owner's
+      // referrer gets paid out monthly just like the membership
+      // path below. Without this branch, org subs would have
+      // paid out $0 to affiliates — a bug, since the marketing
+      // copy promises the same lifetime split for both tiers.
+      const org = await prisma.organization.findUnique({
+        where: { stripeSubscriptionId: subId },
+      });
+      if (org) {
+        const stripeSub = await stripe.subscriptions.retrieve(subId);
+        await prisma.organization.update({
+          where: { id: org.id },
+          data: {
+            status: "ACTIVE",
+            currentPeriodEnd: new Date(stripeSub.current_period_end * 1000),
+          },
+        });
+
+        // Record the Payment against the org owner (Payment.userId
+        // requires a User; subscriptionId is optional and stays null
+        // since org subs don't have a personal Subscription row).
+        const orgPayment = await prisma.payment.upsert({
+          where: { externalId: invoice.id! },
+          update: { status: "succeeded" },
+          create: {
+            userId: org.ownerId,
+            amountUsdCents: invoice.amount_paid,
+            method: "STRIPE",
+            externalId: invoice.id!,
+            status: "succeeded",
+          },
+        });
+
+        // Affiliate payout (20% — AFFILIATE_PERCENTAGE_ORG in
+        // src/lib/stripe.ts). $99 * 0.20 = $19.80 → 1980¢, marketed
+        // as "$20/mo to the referrer".
+        const orgAffiliate = await prisma.affiliate.findUnique({
+          where: { referredId: org.ownerId },
+        });
+        if (orgAffiliate) {
+          await prisma.affiliatePayout.upsert({
+            where: { id: `${orgPayment.id}-affiliate` },
+            update: {},
+            create: {
+              id: `${orgPayment.id}-affiliate`,
+              affiliateId: orgAffiliate.id,
+              paymentId: orgPayment.id,
+              payeeId: orgAffiliate.referrerId,
+              amountUsdCents: affiliateCutCents(invoice.amount_paid, "org"),
+              method: "STRIPE",
+              status: "pending",
+            },
+          });
+        }
+        break;
+      }
+
+      // ── Personal subscription path (GREEN_MATRIX + legacy ACCESS) ──
+      // Matched by externalId — deliberately kind-agnostic so both the
+      // Matrix badge sub and historical ACCESS rows renew the same way.
+      //
+      // Retrieve the Stripe subscription FIRST: it is both the status
+      // authority (see mapStripeStatus — never hardcode ACTIVE on a
+      // possibly-redelivered event) and the carrier of the
+      // { sigmaUserId, kind } metadata the checkout route stamps into
+      // subscription_data, which lets us self-heal the ordering race
+      // where the first invoice.paid lands BEFORE (or instead of)
+      // checkout.session.completed. Without that recovery the route
+      // ACKs 200, Stripe never redelivers, and the month-1 Payment +
+      // 702¢ affiliate payout are lost forever.
+      const stripeSub = await stripe.subscriptions.retrieve(subId);
+      const mapped = mapStripeStatus(stripeSub.status);
+      let sub = await prisma.subscription.findUnique({
+        where: { externalId: subId },
+      });
+      if (!sub) {
+        if (
+          stripeSub.metadata?.kind === "GREEN_MATRIX" &&
+          stripeSub.metadata?.sigmaUserId
+        ) {
+          // checkout.session.completed hasn't landed yet — create the
+          // row from the subscription's own metadata (same shape the
+          // session handler writes; upsert keyed on externalId so the
+          // late-arriving session event collapses into this row).
+          sub = await prisma.subscription.upsert({
+            where: { externalId: subId },
+            update: {},
+            create: {
+              userId: stripeSub.metadata.sigmaUserId,
+              kind: "GREEN_MATRIX",
+              method: "STRIPE",
+              externalId: subId,
+              status: mapped ?? "ACTIVE",
+              currentPeriodStart: new Date(
+                stripeSub.current_period_start * 1000
+              ),
+              currentPeriodEnd: new Date(stripeSub.current_period_end * 1000),
+            },
+          });
+          // Duplicate-subscription backstop — same rule as the session
+          // handler, since this path can also mint a new live row.
+          await enforceSingleLiveMatrixSub(sub.userId);
+        } else {
+          // No row AND no Matrix metadata — an org sub is handled above,
+          // so this is a subscription we can't attribute. Nothing to do.
+          break;
+        }
+      } else {
+        // Roll the billing window forward. Status mirrors the live
+        // Stripe subscription (mapped === null leaves it untouched);
+        // grace/renewal flags clear ONLY on a genuinely-active sub —
+        // badges.ts and subscriptionPerks.ts honor ACTIVE/GRACE_PERIOD
+        // rows and the freeze cron watches gracePeriodEndsAt.
+        // (renewalPromptedAt clears per its schema contract: reset on
+        // every successful renewal.)
+        await prisma.subscription.update({
+          where: { id: sub.id },
+          data: {
+            ...(mapped ? { status: mapped } : {}),
+            currentPeriodStart: new Date(stripeSub.current_period_start * 1000),
+            currentPeriodEnd: new Date(stripeSub.current_period_end * 1000),
+            ...(mapped === "ACTIVE"
+              ? { gracePeriodEndsAt: null, renewalPromptedAt: null }
+              : {}),
+            ...(mapped === "CANCELED" ? { canceledAt: new Date() } : {}),
+          },
+        });
+      }
+
+      const payment = await prisma.payment.upsert({
+        where: { externalId: invoice.id! },
+        update: { status: "succeeded" },
+        create: {
+          userId: sub.userId,
+          subscriptionId: sub.id,
+          amountUsdCents: invoice.amount_paid,
+          method: "STRIPE",
+          externalId: invoice.id!,
+          status: "succeeded",
+        },
+      });
+
+      // Affiliate payout (39% — AFFILIATE_PERCENTAGE in src/lib/stripe.ts).
+      // $18 * 0.39 = $7.02 → 702¢, marketed as "$7/mo to the referrer".
+      const affiliate = await prisma.affiliate.findUnique({
+        where: { referredId: sub.userId },
+      });
+      if (affiliate) {
+        await prisma.affiliatePayout.upsert({
+          where: { id: `${payment.id}-affiliate` },
+          update: {},
+          create: {
+            id: `${payment.id}-affiliate`,
+            affiliateId: affiliate.id,
+            paymentId: payment.id,
+            payeeId: affiliate.referrerId,
+            amountUsdCents: affiliateCutCents(invoice.amount_paid, "membership"),
+            method: "STRIPE",
+            status: "pending",
+          },
+        });
+      }
+      break;
+    }
+
+    case "customer.subscription.deleted": {
+      const sub = event.data.object as Stripe.Subscription;
+      // Personal subscription (kind-agnostic externalId match — covers
+      // GREEN_MATRIX and legacy ACCESS rows alike)
+      await prisma.subscription
+        .update({
+          where: { externalId: sub.id },
+          data: { status: "CANCELED", canceledAt: new Date() },
+        })
+        .catch(() => {});
+      // Org subscription
+      await prisma.organization
+        .update({
+          where: { stripeSubscriptionId: sub.id },
+          data: { status: "CANCELED" },
+        })
+        .catch(() => {});
+      break;
+    }
+
+    case "customer.subscription.updated": {
+      const sub = event.data.object as Stripe.Subscription;
+      // Reflect status changes (past_due, etc.) on the org row
+      await prisma.organization
+        .update({
+          where: { stripeSubscriptionId: sub.id },
+          data: {
+            status:
+              sub.status === "active"
+                ? "ACTIVE"
+                : sub.status === "past_due"
+                  ? "PAST_DUE"
+                  : sub.status === "canceled"
+                    ? "CANCELED"
+                    : "PENDING_PAYMENT",
+            currentPeriodEnd: new Date(sub.current_period_end * 1000),
+          },
+        })
+        .catch(() => {});
+      // Personal subscription row (same kind-agnostic externalId match as
+      // the deleted handler). Only the four Stripe statuses with a clear
+      // SubscriptionStatus analogue map; anything else (trialing, paused,
+      // incomplete…) leaves the row untouched rather than guessing —
+      // GRACE_PERIOD in particular is owned by the USDC flow and must not
+      // be stomped from here.
+      const mapped =
+        sub.status === "active"
+          ? ("ACTIVE" as const)
+          : sub.status === "past_due"
+            ? ("PAST_DUE" as const)
+            : sub.status === "canceled"
+              ? ("CANCELED" as const)
+              : sub.status === "unpaid"
+                ? ("EXPIRED" as const)
+                : null;
+      if (mapped) {
+        await prisma.subscription
+          .update({
+            where: { externalId: sub.id },
+            data: {
+              status: mapped,
+              ...(mapped === "ACTIVE"
+                ? {
+                    currentPeriodEnd: new Date(sub.current_period_end * 1000),
+                    gracePeriodEndsAt: null,
+                  }
+                : {}),
+              ...(mapped === "CANCELED" ? { canceledAt: new Date() } : {}),
+            },
+          })
+          .catch(() => {});
+      }
+      break;
+    }
+  }
+}
