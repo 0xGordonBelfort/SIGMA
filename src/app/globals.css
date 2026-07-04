@@ -583,6 +583,25 @@ html, body {
   /* purely decorative "live" sweep (bonding-curve bar + Vault hold-potential meter) */
   .sigma-bond-shimmer { animation: none; opacity: 0; }
 }
+/* ─── Points figure shimmer (Diamond Leaderboard standing card) ────
+   Slow green glow pulse on the big points figure so the number reads
+   as "alive" next to the halving countdown. Referenced by the
+   .points-shimmer class on /leaderboard's StandingCard. */
+@keyframes points-shimmer {
+  0%, 100% { text-shadow: 0 0 8px rgba(74, 222, 128, 0.35); }
+  50% {
+    text-shadow:
+      0 0 18px rgba(74, 222, 128, 0.85),
+      0 0 34px rgba(74, 222, 128, 0.35);
+  }
+}
+.points-shimmer {
+  animation: points-shimmer 2600ms ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  /* purely decorative glow pulse — the static shadow keeps the look */
+  .points-shimmer { animation: none; }
+}
 @keyframes sigma-bond-reward {
   0%   { transform: translateY(6px) scale(0.6); opacity: 0; }
   14%  { transform: translateY(0) scale(1.12);  opacity: 1; }

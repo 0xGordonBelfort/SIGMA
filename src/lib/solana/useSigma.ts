@@ -796,7 +796,11 @@ declare global {
   var __sigmaWalletSigner__: WindowSigner | null | undefined;
 }
 
-function readWindowSigner(): WindowSigner | null {
+/** Read the currently-published wallet signer (or null when signed out /
+ *  Privy not ready). Exported so other transaction surfaces (e.g. the
+ *  wallet Withdraw modal) can sign through the SAME bridge as trades
+ *  instead of inventing their own key plumbing. */
+export function readWindowSigner(): WindowSigner | null {
   if (typeof globalThis === "undefined") return null;
   return globalThis.__sigmaWalletSigner__ ?? null;
 }

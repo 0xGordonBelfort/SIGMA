@@ -1,6 +1,7 @@
 "use client";
 
-// Search box on the parlor — find a user's rank + points by @handle.
+// Search box on the Diamond Leaderboard — find a user's rank + points
+// by @handle (debounced hit against /api/points/search).
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Search, Loader2 } from "lucide-react";
@@ -20,20 +21,32 @@ export function RankSearch() {
   const [q, setQ] = useState("");
   const [results, setResults] = useState<SearchResult[]>([]);
   const [loading, setLoading] = useState(false);
+  // Distinguishes "the search itself broke" from "you're not on the
+  // board" — an empty-results message on a failed request would assert
+  // a data-truth claim we never established.
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     if (!q.trim()) {
       setResults([]);
+      setFailed(false);
       return;
     }
     setLoading(true);
+    setFailed(false);
     const t = setTimeout(async () => {
       try {
         const res = await fetch(
           `/api/points/search?q=${encodeURIComponent(q)}`
         );
+        if (!res.ok) throw new Error(`search failed (${res.status})`);
         const data = await res.json();
         setResults(data.results ?? []);
+      } catch {
+        // Network blip / non-JSON 500 — show the error state instead
+        // of a misleading "No matches".
+        setResults([]);
+        setFailed(true);
       } finally {
         setLoading(false);
       }
@@ -62,7 +75,13 @@ export function RankSearch() {
         </div>
       )}
 
-      {!loading && q.trim() && results.length === 0 && (
+      {!loading && failed && (
+        <div className="text-center text-red-400 py-6 text-sm">
+          Search failed — try again.
+        </div>
+      )}
+
+      {!loading && !failed && q.trim() && results.length === 0 && (
         <div className="text-center text-ink-400 py-6 text-sm">
           No matches for "{q}".
         </div>

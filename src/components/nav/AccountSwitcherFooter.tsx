@@ -11,7 +11,7 @@
 //   2. Account-action row:
 //        • LEFT  : ⋯ menu (Add another account, Connect Wallet, Sign out)
 //                  + linked-account avatars (small overlapping stack)
-//        • RIGHT : 💎 PTS pill (engagement points → /parlor)
+//        • RIGHT : 💎 PTS pill (engagement points → /leaderboard)
 //   3. Wallet row:
 //        • LEFT  : Green Σ icon (links to /feed)
 //        • RIGHT : Truncated wallet address (e.g. "7xK9…3f2P").
@@ -59,7 +59,6 @@ import { useTerminalMode } from "./TerminalModeContext";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { PhantomLogo, MetaMaskLogo } from "@/components/wallet/WalletLogos";
 import { formatPoints } from "@/lib/points";
-import { ParlorModal } from "./ParlorModal";
 import {
   WALLET_STORAGE_KEY,
   type WalletConnection,
@@ -94,9 +93,10 @@ export interface AccountSwitcherFooterProps {
   linkedAccounts: LinkedAccountRow[];
   /** Engagement points — rendered as a green diamond pill on the right. */
   points: number;
-  /** Viewer identity — used to render the "Your standing" card at the
-   *  top of the Points Parlor modal that opens when the user taps the
-   *  green PTS pill. */
+  /** Viewer identity — kept in the prop contract for the footer's
+   *  callers (LeftSidebar / MobileNavDrawer). Previously fed the
+   *  Points Parlor modal's "Your standing" card; the parlor is now
+   *  consolidated into the /leaderboard page the PTS pill routes to. */
   viewerUsername: string;
   viewerDisplayName?: string | null;
   viewerAvatarUrl?: string | null;
@@ -155,11 +155,9 @@ export function AccountSwitcherFooter({
   const [addOpen, setAddOpen] = useState(false);
   const [walletPickerOpen, setWalletPickerOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
-  // Points Parlor modal — opened by tapping the green PTS pill.
-  // Replaces the previous "navigate to /parlor" behavior so the
-  // sidebar stays out of the way and the parlor reads as a quick-
-  // glance overlay rather than a full-page route change.
-  const [parlorOpen, setParlorOpen] = useState(false);
+  // The green PTS pill routes to /leaderboard (Diamond Leaderboard +
+  // halving countdown). It previously opened the Points Parlor modal
+  // in place; the parlor was consolidated into that page.
   // External-wallet connection (Phantom / MetaMask) read from the
   // shared `WALLET_STORAGE_KEY`. When non-null, it overrides the
   // embedded-wallet display so the user sees the address they
@@ -599,12 +597,12 @@ export function AccountSwitcherFooter({
                 )}
             </div>
 
-            {/* PTS pill — opens the Points Parlor modal in place. */}
+            {/* PTS pill — routes to the Diamond Leaderboard page. */}
             <button
               ref={pointsPillRef}
               type="button"
-              onClick={() => setParlorOpen(true)}
-              aria-label={`${livePoints.toLocaleString()} PTS — open Points Parlor`}
+              onClick={() => router.push("/leaderboard")}
+              aria-label={`${livePoints.toLocaleString()} PTS — open Diamond Leaderboard`}
               title={`${livePoints.toLocaleString()} PTS`}
               // Fixed width = the two square utility buttons below combined
               // (2 × 36px tiles + 8px gap = 80px → w-20), so the points
@@ -656,18 +654,6 @@ export function AccountSwitcherFooter({
         />
       )}
 
-      {/* Points Parlor modal — opened by the green PTS pill above.
-          Replaces the previous /parlor navigation. The pill button
-          flips parlorOpen; the modal portals itself to <body> so it
-          sits above every other surface (live room modal, etc.). */}
-      <ParlorModal
-        open={parlorOpen}
-        onClose={() => setParlorOpen(false)}
-        points={points}
-        username={viewerUsername}
-        displayName={viewerDisplayName}
-        avatarUrl={viewerAvatarUrl}
-      />
     </>
   );
 }
