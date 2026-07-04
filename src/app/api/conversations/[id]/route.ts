@@ -51,9 +51,18 @@ export async function GET(
     }),
   ]);
 
-  const other = conv.participants.find((p) => p.userId !== user.id)?.user ?? null;
+  const others = conv.participants
+    .filter((p) => p.userId !== user.id)
+    .map((p) => p.user);
 
   return NextResponse.json({
-    conversation: { id: conv.id, other },
+    conversation: {
+      id: conv.id,
+      isGroup: conv.isGroup,
+      title: conv.title,
+      others,
+      // Back-compat single "other" for 1:1 consumers.
+      other: others[0] ?? null,
+    },
   });
 }

@@ -7,7 +7,7 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
-import { Loader2, Search as SearchIcon, Users, X } from "lucide-react";
+import { ArrowLeft, Check, Loader2, Search as SearchIcon, Users, X } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { cn } from "@/lib/utils";
@@ -41,6 +41,10 @@ export function NewMessageModal({ onClose }: { onClose: () => void }) {
   const [searching, setSearching] = useState(false);
   const [creating, setCreating] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Group-creation mode: multi-select people + an optional name.
+  const [groupMode, setGroupMode] = useState(false);
+  const [selected, setSelected] = useState<Person[]>([]);
+  const [groupTitle, setGroupTitle] = useState("");
 
   useEffect(() => setMounted(true), []);
 
@@ -127,6 +131,39 @@ export function NewMessageModal({ onClose }: { onClose: () => void }) {
     setCreating(null);
   }
 
+  function toggleSelect(u: Person) {
+    setSelected((s) =>
+      s.some((x) => x.id === u.id) ? s.filter((x) => x.id !== u.id) : [...s, u]
+    );
+  }
+
+  async function createGroup() {
+    if (creating || selected.length < 2) return;
+    setCreating("__group__");
+    setError(null);
+    try {
+      const res = await fetch("/api/conversations", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          userIds: selected.map((s) => s.id),
+          title: groupTitle.trim() || undefined,
+        }),
+      });
+      const data = await res.json();
+      const id: string | undefined = data?.conversation?.id;
+      if (res.ok && id) {
+        onClose();
+        router.push(`/messages/${id}`);
+        return;
+      }
+    } catch {
+      /* fall through to the shared error state */
+    }
+    setError("Couldn't create the group. Try again.");
+    setCreating(null);
+  }
+
   const searchMode = q.trim().length > 0;
   const list = searchMode ? results : people;
 
@@ -147,7 +184,25 @@ export function NewMessageModal({ onClose }: { onClose: () => void }) {
       >
         {/* Header */}
         <div className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-ink-800 px-4">
-          <h2 className="text-[16px] font-black text-white">New Message</h2>
+          <div className="flex min-w-0 items-center gap-2">
+            {groupMode && (
+              <button
+                type="button"
+                onClick={() => {
+                  setGroupMode(false);
+                  setSelected([]);
+                  setGroupTitle("");
+                }}
+                aria-label="Back"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full text-ink-400 transition hover:bg-white/10 hover:text-white"
+              >
+                <ArrowLeft size={18} />
+              </button>
+            )}
+            <h2 className="text-[16px] font-black text-white">
+              {groupMode ? "New Group" : "New Message"}
+            </h2>
+          </div>
           <button
             type="button"
             onClick={onClose}
@@ -174,10 +229,11 @@ export function NewMessageModal({ onClose }: { onClose: () => void }) {
           </div>
         </div>
 
-        {/* Create Group (browse mode only) */}
-        {!searchMode && (
+        {/* Create Group entry (browse mode) */}
+        {!groupMode && !searchMode && (
           <button
             type="button"
+            onClick={() => setGroupMode(true)}
             className="mt-3 flex w-full shrink-0 items-center gap-3 px-4 py-2.5 text-left transition hover:bg-white/[0.04]"
           >
             <span className="flex h-11 w-11 items-center justify-center rounded-full bg-green-500/15 text-green-300 ring-1 ring-inset ring-green-400/25">
@@ -185,6 +241,34 @@ export function NewMessageModal({ onClose }: { onClose: () => void }) {
             </span>
             <span className="text-[14px] font-bold text-white">Create Group</span>
           </button>
+        )}
+
+        {/* Group name + selected chips */}
+        {groupMode && (
+          <div className="shrink-0 space-y-2 px-4 pt-3">
+            <input
+              value={groupTitle}
+              onChange={(e) => setGroupTitle(e.target.value)}
+              maxLength={80}
+              placeholder="Group name (optional)"
+              aria-label="Group name"
+              className="h-10 w-full rounded-full border border-ink-700 bg-ink-900 px-3.5 text-[13.5px] text-white placeholder:text-ink-500 transition-colors focus:border-green-400/45 focus:outline-none"
+            />
+            {selected.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {selected.map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => toggleSelect(s)}
+                    className="inline-flex items-center gap-1 rounded-full bg-green-500/15 px-2 py-1 text-[12px] font-semibold text-green-200 ring-1 ring-inset ring-green-400/25 transition hover:bg-green-500/25"
+                  >
+                    @{s.username} <X size={11} />
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         )}
 
         {error && (
@@ -209,28 +293,70 @@ export function NewMessageModal({ onClose }: { onClose: () => void }) {
               {searchMode ? `No people match “${q}”.` : "Search for someone to message."}
             </div>
           ) : (
-            list.map((u) => (
-              <button
-                key={u.id}
-                type="button"
-                onClick={() => openDM(u)}
-                disabled={!!creating}
-                className="flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-left transition hover:bg-white/[0.05] disabled:opacity-60"
-              >
-                <Avatar src={u.avatarUrl} alt={u.username} size={42} />
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-[14px] font-bold text-white">
-                    {u.displayName ?? u.username}
+            list.map((u) => {
+              const isSelected = selected.some((s) => s.id === u.id);
+              return (
+                <button
+                  key={u.id}
+                  type="button"
+                  onClick={() => (groupMode ? toggleSelect(u) : openDM(u))}
+                  disabled={!!creating && !groupMode}
+                  className={cn(
+                    "flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-left transition hover:bg-white/[0.05] disabled:opacity-60",
+                    isSelected && "bg-green-500/[0.06]"
+                  )}
+                >
+                  <Avatar src={u.avatarUrl} alt={u.username} size={42} />
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[14px] font-bold text-white">
+                      {u.displayName ?? u.username}
+                    </div>
+                    <div className="truncate text-[12.5px] text-ink-400">@{u.username}</div>
                   </div>
-                  <div className="truncate text-[12.5px] text-ink-400">@{u.username}</div>
-                </div>
-                {creating === u.id && (
-                  <Loader2 size={16} className={cn("shrink-0 animate-spin text-ink-400")} />
-                )}
-              </button>
-            ))
+                  {groupMode ? (
+                    <span
+                      className={cn(
+                        "flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition",
+                        isSelected
+                          ? "border-green-400 bg-green-400 text-black"
+                          : "border-ink-600"
+                      )}
+                    >
+                      {isSelected && <Check size={13} strokeWidth={3} />}
+                    </span>
+                  ) : (
+                    creating === u.id && (
+                      <Loader2 size={16} className={cn("shrink-0 animate-spin text-ink-400")} />
+                    )
+                  )}
+                </button>
+              );
+            })
           )}
         </div>
+
+        {/* Group create footer */}
+        {groupMode && (
+          <div className="shrink-0 border-t border-ink-800 p-3">
+            <button
+              type="button"
+              onClick={createGroup}
+              disabled={selected.length < 2 || creating === "__group__"}
+              className="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-green-500 text-[15px] font-extrabold text-black transition hover:bg-green-400 active:scale-[0.98] disabled:opacity-50 disabled:hover:bg-green-500"
+            >
+              {creating === "__group__" ? (
+                <Loader2 size={16} className="animate-spin" />
+              ) : (
+                `Create Group${selected.length >= 2 ? ` (${selected.length})` : ""}`
+              )}
+            </button>
+            {selected.length < 2 && (
+              <p className="mt-1.5 text-center text-[11.5px] text-ink-500">
+                Select at least 2 people.
+              </p>
+            )}
+          </div>
+        )}
       </div>
     </div>,
     document.body
