@@ -3,19 +3,27 @@
 // Visibility rules (single source of truth — every render path goes through
 // this function):
 //
-//   FOUNDER  → gold check + the founder's custom uploaded badge.
-//              Only granted when User.email matches FOUNDER_EMAIL exactly.
-//              isAdmin alone is NOT enough (admins can be moderators without
-//              being the founder).
-//   ORG      → organization membership badge.
-//              Only granted when BOTH the OrganizationMember and the
-//              Organization itself are status: "ACTIVE" — i.e. the org has
-//              paid for the badge program. Inactive / unpaid orgs render
-//              no badges on their members.
+//   FOUNDER      → gold check + the founder's custom uploaded badge.
+//                  Only granted when User.email matches FOUNDER_EMAIL exactly.
+//                  isAdmin alone is NOT enough (admins can be moderators
+//                  without being the founder).
+//   ORG owner    → gold check ($99/mo org base subscription). Granted to the
+//                  Organization.ownerId of every ACTIVE org, alongside the
+//                  org's custom image badge.
+//   DELTA        → Δ team-seat mark ($9/seat/mo). Granted when BOTH the
+//                  OrganizationMember and the Organization itself are
+//                  status: "ACTIVE" — i.e. the org has paid for the badge
+//                  program AND the seat. Members keep the org's custom image
+//                  badge next to the Δ; they do NOT get the gold check (that
+//                  is owner-only). Inactive / unpaid orgs render no badges
+//                  on their members.
+//   GREEN_MATRIX → hollow matrix-green checkmark ($18/mo personal Matrix
+//                  subscription). Granted while the user has a Subscription
+//                  of kind GREEN_MATRIX in ACTIVE or GRACE_PERIOD status.
 //
-// All other users render no badges. There is no third "verified" path —
-// individual subscriptions don't unlock checkmarks on Sigma; you either
-// founded the platform or paid into an organization's badge program.
+// All other users render no badges. (The old rule that individual
+// subscriptions never unlock checkmarks is repealed — the Matrix tier is
+// exactly that; see the badge-revenue directive.)
 import { prisma } from "@/lib/prisma";
 import type { UserBadge } from "@/components/org/BadgeIcon";
 import { FOUNDER_EMAIL } from "@/lib/admin";
@@ -25,8 +33,10 @@ export async function getBadgesForUsers(
 ): Promise<Map<string, UserBadge[]>> {
   if (userIds.length === 0) return new Map();
 
-  // Pull org memberships + the user rows themselves (so we can see who's the founder)
-  const [memberships, users] = await Promise.all([
+  // One batched query per badge source — org memberships, owned orgs,
+  // live Matrix subscriptions, and the user rows themselves (so we can
+  // see who's the founder). Never per-user loops.
+  const [memberships, ownedOrgs, matrixSubs, users] = await Promise.all([
     prisma.organizationMember.findMany({
       where: {
         userId: { in: userIds },
@@ -36,9 +46,21 @@ export async function getBadgesForUsers(
       select: {
         userId: true,
         organization: {
-          select: { slug: true, name: true, badgeUrl: true },
+          select: { slug: true, name: true, badgeUrl: true, ownerId: true },
         },
       },
+    }),
+    prisma.organization.findMany({
+      where: { ownerId: { in: userIds }, status: "ACTIVE" },
+      select: { slug: true, name: true, badgeUrl: true, ownerId: true },
+    }),
+    prisma.subscription.findMany({
+      where: {
+        userId: { in: userIds },
+        kind: "GREEN_MATRIX",
+        status: { in: ["ACTIVE", "GRACE_PERIOD"] },
+      },
+      select: { userId: true },
     }),
     prisma.user.findMany({
       where: { id: { in: userIds } },
@@ -72,16 +94,52 @@ export async function getBadgesForUsers(
     }
   }
 
-  // Org membership badges — no gold check on individual members
+  // Org OWNER badges — the $99 base subscription buys the gold check for
+  // the org AND its owner. Rendered as gold check + the org's image badge.
+  for (const o of ownedOrgs) {
+    const arr = map.get(o.ownerId) ?? [];
+    arr.push({
+      kind: "ORG",
+      orgSlug: o.slug,
+      orgName: o.name,
+      badgeUrl: o.badgeUrl,
+      goldCheck: true,
+    });
+    map.set(o.ownerId, arr);
+  }
+
+  // Org membership badges — paid $9 seats get the Δ team mark plus the
+  // org's custom image badge. No gold check on members (owner-only).
+  // Per the frozen badge contract, EVERY ACTIVE member of an ACTIVE org
+  // gets the Δ — including an owner who also holds a paid member seat
+  // (their seat is billed like anyone else's, so the Δ renders next to
+  // their gold check rather than being silently swallowed).
   for (const m of memberships) {
     const arr = map.get(m.userId) ?? [];
     arr.push({
-      kind: "ORG",
+      kind: "DELTA",
       orgSlug: m.organization.slug,
       orgName: m.organization.name,
       badgeUrl: m.organization.badgeUrl,
     });
     map.set(m.userId, arr);
+  }
+
+  // Matrix subscriber badges — the $18/mo personal tier's hollow
+  // matrix-green checkmark. Pure seal, no image.
+  for (const s of matrixSubs) {
+    const arr = map.get(s.userId) ?? [];
+    // A user can hold several GREEN_MATRIX rows across renew cycles in
+    // theory; one badge is enough.
+    if (!arr.some((b) => b.kind === "GREEN_MATRIX")) {
+      arr.push({
+        kind: "GREEN_MATRIX",
+        orgSlug: "_matrix",
+        orgName: "Matrix subscriber",
+        badgeUrl: null,
+      });
+    }
+    map.set(s.userId, arr);
   }
 
   return map;

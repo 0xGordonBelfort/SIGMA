@@ -28,6 +28,7 @@ import { useTerminalMode } from "./TerminalModeContext";
 import { isDockPath } from "@/components/dock/constants";
 import { cn } from "@/lib/utils";
 import type { PostCardData } from "@/components/post/PostCard";
+import type { UserBadge } from "@/components/org/BadgeIcon";
 
 // Both modals are dynamic-imported so their (heavy) module graphs —
 // CreatePostModal pulls PostCard → clip editor, DesktopLiveRoomModal
@@ -82,16 +83,12 @@ export function AppShell({
   /** Engagement points balance — rendered next to the followers count
    *  in the mobile drawer header (with the parachute icon). */
   points?: number;
-  /** Badges the viewer has earned — gold checkmark (founder) +
-   *  affiliate org badges. Rendered inline next to the display name
-   *  in the mobile drawer header. Empty when the user has none. */
-  viewerBadges?: {
-    kind?: "ORG" | "FOUNDER";
-    orgSlug: string;
-    orgName: string;
-    badgeUrl: string | null;
-    goldCheck?: boolean;
-  }[];
+  /** Badges the viewer has earned — gold checkmark (founder / org owner),
+   *  Δ org seats, Matrix seal. Rendered inline next to the display name
+   *  in the mobile drawer header. Empty when the user has none. Typed via
+   *  the shared UserBadge so new BadgeKind values flow through without
+   *  this inline copy drifting (it previously duplicated the union). */
+  viewerBadges?: UserBadge[];
   /** Linked accounts for the mobile drawer's account-switcher footer.
    *  Each entry is one row from LinkedAccount + minimal user fields. */
   linkedAccounts?: {

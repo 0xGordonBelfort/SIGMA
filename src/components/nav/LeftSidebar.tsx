@@ -51,6 +51,7 @@ import { SigmaMark } from "@/components/ui/SigmaMark";
 import { HollowCheckSeal } from "@/components/icons/HollowCheckSeal";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
+import { BadgesModal } from "@/components/org/BadgesModal";
 import { useUnreadNotifications } from "@/components/notifications/UnreadBadge";
 import { useUnreadMessages } from "@/components/messages/useUnreadMessages";
 import {
@@ -562,30 +563,42 @@ function CreateMenu() {
 }
 
 /** Bottom-left Organizations tile — a small, square green icon button that
- *  links to /orgs. Pulled out of the main scrolling nav list and paired
- *  beside the Settings gear so the two form a tidy row of square controls
- *  directly under the diamond-points (PTS) pill. Shares the gear's exact
- *  36×36 green-tile treatment + active-route highlight for a consistent
- *  matched pair. */
+ *  opens the Badges & Subscriptions modal (the three-tier badge storefront:
+ *  Matrix / Team Delta / Gold; /orgs stays reachable from the modal's
+ *  footer). Pulled out of the main scrolling nav list and paired beside the
+ *  Settings gear so the two form a tidy row of square controls directly
+ *  under the diamond-points (PTS) pill. Shares the gear's exact 36×36
+ *  green-tile treatment for a consistent matched pair; the active highlight
+ *  keys off modal-open OR the /orgs route family. Follows the MaxAIModal
+ *  precedent (local open state + portal overlay).
+ *  [Authorized frozen-nav exception — this tile's Link→button swap only.] */
 function OrganizationsIconButton({ pathname }: { pathname: string }) {
-  const active = pathname.startsWith("/orgs");
+  const [open, setOpen] = useState(false);
+  const active = open || pathname.startsWith("/orgs");
   return (
-    <Link
-      href="/orgs"
-      aria-label="Organizations"
-      title="Organizations"
-      aria-current={active ? "page" : undefined}
-      className={cn(
-        // Same small square rounded green tile as the Settings gear so the
-        // two icons read as a matched pair.
-        "h-9 w-9 inline-flex items-center justify-center rounded-lg border transition-all duration-150 ease-out active:scale-95",
-        active
-          ? "border-green-300 bg-green-400/20 text-green-300"
-          : "border-green-400/50 bg-green-400/10 text-green-400 hover:border-green-300 hover:bg-green-400/20"
-      )}
-    >
-      <HollowCheckSeal size={18} strokeWidth={active ? 2.5 : 2} />
-    </Link>
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        aria-label="Organizations"
+        title="Organizations"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-current={pathname.startsWith("/orgs") ? "page" : undefined}
+        className={cn(
+          // Same small square rounded green tile as the Settings gear so the
+          // two icons read as a matched pair.
+          "h-9 w-9 inline-flex items-center justify-center rounded-lg border transition-all duration-150 ease-out active:scale-95",
+          active
+            ? "border-green-300 bg-green-400/20 text-green-300"
+            : "border-green-400/50 bg-green-400/10 text-green-400 hover:border-green-300 hover:bg-green-400/20"
+        )}
+      >
+        <HollowCheckSeal size={18} strokeWidth={active ? 2.5 : 2} />
+      </button>
+      {/* Portals to <body> so it sits above the sidebar (MaxAIModal pattern). */}
+      <BadgesModal open={open} onClose={() => setOpen(false)} />
+    </>
   );
 }
 
