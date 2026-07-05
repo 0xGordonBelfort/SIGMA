@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Template for the Sigma INDEXER launchd agent.
+
+  DO NOT put real secrets here. Tokens like __REPO_DIR__ and __SOLANA_RPC_URL__ are
+  filled by scripts/ops/install-launchd.sh from the untracked repo-root .env,
+  and the REAL plist is written to ~/Library/LaunchAgents/ (OUTSIDE the repo).
+  This template stays in git with placeholders only.
+
+  The indexer reads env at IMPORT time (no dotenv), so every value it needs is
+  injected here via EnvironmentVariables.
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.sigma.indexer</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>__NPM_BIN__</string>
+    <string>run</string>
+    <string>indexer</string>
+  </array>
+
+  <key>WorkingDirectory</key>
+  <string>__REPO_DIR__</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>__PATH__</string>
+    <key>NEXT_PUBLIC_SIGMA_PROGRAM_ID</key>
+    <string>__NEXT_PUBLIC_SIGMA_PROGRAM_ID__</string>
+    <key>NEXT_PUBLIC_SIGMA_DEX_PROGRAM_ID</key>
+    <string>__NEXT_PUBLIC_SIGMA_DEX_PROGRAM_ID__</string>
+    <key>SOLANA_RPC_URL</key>
+    <string>__SOLANA_RPC_URL__</string>
+    <key>SOLANA_WS_URL</key>
+    <string>__SOLANA_WS_URL__</string>
+    <key>DATABASE_URL</key>
+    <string>__DATABASE_URL__</string>
+    <key>DIRECT_URL</key>
+    <string>__DIRECT_URL__</string>
+  </dict>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>KeepAlive</key>
+  <true/>
+
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+
+  <key>StandardOutPath</key>
+  <string>__REPO_DIR__/logs/indexer.log</string>
+  <key>StandardErrorPath</key>
+  <string>__REPO_DIR__/logs/indexer.log</string>
+</dict>
+</plist>
