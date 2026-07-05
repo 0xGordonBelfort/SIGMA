@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+#
+# run-sidecars.sh — zero-dependency supervisor for the two Sigma sidecars.
+#
+#   1. INDEXER  — `npm run indexer` (tsx scripts/sigma-indexer.ts)
+#                 Reads process.env DIRECTLY (NO dotenv) and reads the program
+#                 ids at IMPORT time, so we must inject env BEFORE the process
+#                 starts. We source the repo-root .env AND re-export the two
+#                 NEXT_PUBLIC_SIGMA_* ids explicitly (belt-and-suspenders).
+#   2. REALTIME — `npm run dev` inside server/ (tsx watch src/index.ts).
+#                 It does `import "dotenv/config"` from ITS cwd, so it loads
+#                 server/.env on its own. We run it with cwd=server/ and do NOT
+#                 inject the root .env into it (server/.env is its source of
+#                 truth: PORT / LIVEKIT / SUPABASE / ELEVENLABS live there).
+#
+# Each sidecar runs in its own crash-restart loop with capped exponential
+# backoff (1s→2s→…→30s cap; the counter resets after a healthy run >60s).
+# Foreground process: Ctrl-C (SIGINT) / SIGTERM kills BOTH children cleanly.
+#
+# NOTE: git tracks the executable bit. After creating/editing this file run:
+#         chmod +x scripts/ops/run-sidecars.sh
+#       (the package.json alias `npm run sidecars` invokes it via `bash …`,
+#        so it works even if the +x bit is lost.)
+#
+set -uo pipefail
+
+# ---- resolve repo root (this file lives at <root>/scripts/ops/) -------------
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
+SERVER_DIR="$ROOT_DIR/server"
+LOG_DIR="$ROOT_DIR/logs"
+ROOT_ENV="$ROOT_DIR/.env"
+
+INDEXER_LOG="$LOG_DIR/indexer.log"
+REALTIME_LOG="$LOG_DIR/realtime.log"
+
+# Program ids required at import time by the indexer (belt-and-suspenders even
+# if .env already defines them — these are PUBLIC ids, not secrets).
+SIGMA_PROGRAM_ID_DEFAULT="3oh7iNomCCoDbWnu9HxQxxKFhLduPihVKYnE2PT7C6jN"
+SIGMA_DEX_PROGRAM_ID_DEFAULT="yF5dQ4Jh6zYZJG7Nfi6tfQJ1ohvSAqMzG4nXqdfvLfb"
+
+REALTIME_PORT="${PORT:-4000}"
+
+mkdir -p "$LOG_DIR"
+
+ts()   { date "+%Y-%m-%dT%H:%M:%S%z"; }
+info() { printf '%s [supervisor] %s\n' "$(ts)" "$*"; }
+warn() { printf '%s [supervisor] WARN: %s\n' "$(ts)" "$*" >&2; }
+
+# ---- load repo-root .env into THIS shell's environment ---------------------
+# The indexer inherits our env; this is how its Helius RPC/WS secrets + program
+# ids reach it. We never echo values. `set -a` auto-exports everything sourced.
+if [[ -f "$ROOT_ENV" ]]; then
+  set -a
+  # shellcheck disable=SC1090
+  source "$ROOT_ENV"
+  set +a
+  info "sourced root .env"
+else
+  warn "no repo-root .env at $ROOT_ENV — indexer will fall back to MAINNET RPC and may fail its program-id guard"
+fi
+
+# Explicit re-export of the program ids (import-time read safety net).
+export NEXT_PUBLIC_SIGMA_PROGRAM_ID="${NEXT_PUBLIC_SIGMA_PROGRAM_ID:-$SIGMA_PROGRAM_ID_DEFAULT}"
+export NEXT_PUBLIC_SIGMA_DEX_PROGRAM_ID="${NEXT_PUBLIC_SIGMA_DEX_PROGRAM_ID:-$SIGMA_DEX_PROGRAM_ID_DEFAULT}"
+
+# ---- child pid bookkeeping + clean shutdown --------------------------------
+CHILD_PIDS=()
+
+shutdown() {
+  warn "signal received — stopping sidecars…"
+  # Guard: "${arr[@]}" on an empty array errors under `set -u` in bash 3.2.
+  if (( ${#CHILD_PIDS[@]} > 0 )); then
+    # Each loop subshell installs its own trap (see supervise()) that kills the
+    # actual node/tsx grandchild it launched, so signalling the subshell here
+    # tears down the whole tree — no orphaned indexer/tsx left behind.
+    for pid in "${CHILD_PIDS[@]}"; do
+      kill -TERM "$pid" 2>/dev/null || true
+    done
+    # Give them a moment, then hard-kill any stragglers in our process group.
+    sleep 2
+    for pid in "${CHILD_PIDS[@]}"; do
+      kill -KILL "$pid" 2>/dev/null || true
+    done
+  fi
+  info "all sidecars stopped."
+  exit 0
+}
+trap shutdown SIGINT SIGTERM
+
+# ---- generic crash-restart loop with capped exponential backoff ------------
+# $1 = label, $2 = logfile, $3 = working dir, rest = command
+supervise() {
+  local label="$1"; shift
+  local logfile="$1"; shift
+  local workdir="$1"; shift
+  local backoff=1
+  local max_backoff=30
+  local start end
+  local child=""
+
+  # This subshell owns the real node/tsx grandchild. The parent supervisor's
+  # shutdown() signals THIS subshell (its pid is in CHILD_PIDS); this trap then
+  # tears the grandchild down and exits, so nothing is orphaned on Ctrl-C.
+  cleanup() {
+    if [[ -n "$child" ]]; then
+      kill -TERM "$child" 2>/dev/null || true
+      # Give it a moment to exit on its own, then hard-kill any straggler.
+      for _ in 1 2 3 4 5 6 7 8 9 10; do
+        kill -0 "$child" 2>/dev/null || break
+        sleep 0.2
+      done
+      kill -KILL "$child" 2>/dev/null || true
+    fi
+    exit 0
+  }
+  trap cleanup SIGINT SIGTERM
+
+  while true; do
+    printf '%s [supervisor] starting %s\n' "$(ts)" "$label" | tee -a "$logfile"
+    start=$(date +%s)
+
+    # Run the child; merge stdout+stderr into the logfile. `exec` collapses the
+    # subshell so $child is the actual node/tsx pid (killable by cleanup()).
+    ( cd "$workdir" && exec "$@" ) >>"$logfile" 2>&1 &
+    child=$!
+    wait "$child"
+    local code=$?
+
+    end=$(date +%s)
+    local ran=$(( end - start ))
+
+    printf '%s [supervisor] %s exited (code=%s) after %ss\n' \
+      "$(ts)" "$label" "$code" "$ran" | tee -a "$logfile"
+
+    # Healthy run (>60s) resets backoff to the floor.
+    if (( ran > 60 )); then
+      backoff=1
+    fi
+
+    printf '%s [supervisor] restarting %s in %ss…\n' \
+      "$(ts)" "$label" "$backoff" | tee -a "$logfile"
+    sleep "$backoff"
+
+    # Cap the backoff.
+    backoff=$(( backoff * 2 ))
+    (( backoff > max_backoff )) && backoff=$max_backoff
+  done
+}
+
+# ---- double-start guards ---------------------------------------------------
+INDEXER_RUNNING=0
+REALTIME_RUNNING=0
+
+if pgrep -f "scripts/sigma-indexer.ts" >/dev/null 2>&1; then
+  INDEXER_RUNNING=1
+  warn "an indexer (scripts/sigma-indexer.ts) is already running — SKIPPING it (only ONE indexer instance should run)."
+fi
+
+if lsof -nP -iTCP:"$REALTIME_PORT" -sTCP:LISTEN >/dev/null 2>&1; then
+  REALTIME_RUNNING=1
+  warn "something is already listening on :$REALTIME_PORT — SKIPPING realtime (only ONE realtime instance should run)."
+fi
+
+# ---- startup banner --------------------------------------------------------
+cat <<BANNER
+
+  ┌──────────────────────────────────────────────────────────────┐
+  │  Sigma sidecar supervisor                                     │
+  ├──────────────────────────────────────────────────────────────┤
+  │  indexer   -> $( ((INDEXER_RUNNING)) && echo "SKIPPED (already running)" || echo "launching" )
+  │  realtime  -> $( ((REALTIME_RUNNING)) && echo "SKIPPED (:$REALTIME_PORT busy)" || echo "launching on :$REALTIME_PORT" )
+  ├──────────────────────────────────────────────────────────────┤
+  │  tail logs:   tail -f logs/indexer.log logs/realtime.log      │
+  │  stop:        Ctrl-C  (kills BOTH children cleanly)           │
+  └──────────────────────────────────────────────────────────────┘
+
+BANNER
+
+if (( INDEXER_RUNNING && REALTIME_RUNNING )); then
+  warn "both sidecars already running — nothing to supervise. Exiting."
+  exit 0
+fi
+
+# ---- launch supervised loops ----------------------------------------------
+if (( ! INDEXER_RUNNING )); then
+  supervise "indexer" "$INDEXER_LOG" "$ROOT_DIR" \
+    npm run --silent indexer &
+  _pid=$!
+  CHILD_PIDS+=("$_pid")
+  info "indexer supervisor pid=$_pid → $INDEXER_LOG"
+fi
+
+if (( ! REALTIME_RUNNING )); then
+  # cwd = server/ so the realtime's `import "dotenv/config"` loads server/.env.
+  supervise "realtime" "$REALTIME_LOG" "$SERVER_DIR" \
+    npm run --silent dev &
+  _pid=$!
+  CHILD_PIDS+=("$_pid")
+  info "realtime supervisor pid=$_pid → $REALTIME_LOG"
+fi
+
+info "supervising ${#CHILD_PIDS[@]} sidecar(s). Ctrl-C to stop."
+
+# Wait on all loop subshells. `wait` returns when signalled → trap runs.
+wait

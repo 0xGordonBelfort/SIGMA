@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Template for the Sigma REALTIME launchd agent.
+
+  DO NOT put real secrets here. __REPO_DIR__ / __NPM_BIN__ / __PATH__ are filled
+  by scripts/ops/install-launchd.sh and the REAL plist is written to
+  ~/Library/LaunchAgents/ (OUTSIDE the repo). This template stays in git with
+  placeholders only.
+
+  Realtime loads its OWN secrets via `import "dotenv/config"` from server/.env
+  (its WorkingDirectory), so NO secret env vars are injected here — only PATH.
+  PORT defaults to 4000 inside server/.env.
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.sigma.realtime</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>__NPM_BIN__</string>
+    <string>run</string>
+    <string>dev</string>
+  </array>
+
+  <!-- cwd = server/ so `import "dotenv/config"` finds server/.env -->
+  <key>WorkingDirectory</key>
+  <string>__REPO_DIR__/server</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>__PATH__</string>
+  </dict>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>KeepAlive</key>
+  <true/>
+
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+
+  <key>StandardOutPath</key>
+  <string>__REPO_DIR__/logs/realtime.log</string>
+  <key>StandardErrorPath</key>
+  <string>__REPO_DIR__/logs/realtime.log</string>
+</dict>
+</plist>

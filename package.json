@@ -24,6 +24,10 @@
     "end-streams": "tsx scripts/end-stale-streams.ts",
     "graduate:keeper": "tsx scripts/graduation-keeper.ts",
     "indexer": "tsx scripts/sigma-indexer.ts",
+    "sidecars": "bash scripts/ops/run-sidecars.sh",
+    "sidecars:install": "bash scripts/ops/install-launchd.sh",
+    "sidecars:uninstall": "bash scripts/ops/uninstall-launchd.sh",
+    "sidecars:status": "bash scripts/ops/status.sh",
     "postinstall": "prisma generate"
   },
   "prisma": {

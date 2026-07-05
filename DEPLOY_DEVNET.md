@@ -102,6 +102,11 @@ existed only via `db push`; the new migration
 
 ## 5. Run the sidecars (Vercel can't; they need a persistent host + a signer)
 
+> **Keep them alive across crashes AND reboots:** see **[OPS.md](./OPS.md)** for
+> the supervisor (`npm run sidecars`) and the launchd agents
+> (`npm run sidecars:install`, survives reboot). The manual commands below are
+> the underlying one-shots.
+
 - **Indexer** — writes trades/prices/graduation state; without it the board,
   charts, and portfolio show `$0`. Point it at **devnet** RPC/WS.
   ```bash
