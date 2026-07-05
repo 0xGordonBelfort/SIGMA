@@ -7,8 +7,9 @@
 //   • Every reply MUST sound like Max (see personality.ts). No
 //     "I'd be happy to help!" filler. No "as an AI" disclaimers.
 //   • Replies favor concrete specificity (named tickers, named
-//     spaces) when the router has mock data; "I don't have that
-//     handy" when it doesn't.
+//     spaces) — sourced from REAL platform data (lib/max/
+//     platform-data.ts) — and say "nothing live right now" when
+//     the platform is genuinely quiet. Never a fixture name.
 //   • Length: short by default (1-3 sentences). Longer is fine
 //     when the question genuinely deserves it (how-to, overview).
 //   • Inline markdown supported by the renderer: **bold**,
@@ -35,38 +36,26 @@
 
 import { MAX_FALLBACK_REPLY } from "@/components/max/personality";
 // Pulls from the client-safe types module rather than `./lore`
-// directly. router.ts is currently only invoked from server-side
-// routes, but keeping its imports on the client-safe seam means
-// it can be reused anywhere in the future without dragging Prisma
-// into a client bundle.
+// directly for the lore seam. NOTE: since the real-data wiring
+// (2026-07) the router ALSO imports platform-data (→ prisma), so
+// it is now server-only in practice — which matches reality: its
+// only callers are the max chat/stage-chat routes and respond.ts,
+// all server-side.
 import {
   CATEGORY_META,
   type MaxLoreEntry,
 } from "@/lib/max/lore-types";
-
-/* ─── Mock platform data ────────────────────────────────────────────
- * Stand-in fixtures so Max can name actual things in his replies
- * even before the data layer wires up live counts. When the real
- * data ships, swap these arrays for prisma queries inside the
- * route handler. The router itself doesn't care where the data
- * comes from. */
-const MOCK_LIVE_SPACES = [
-  { host: "@junodelta", title: "Pump.Max launch math: how the haircut works" },
-  { host: "@kirawave", title: "Lo-fi listening session — open mic for tracks" },
-  { host: "@shippingdaily", title: "What we shipped this week: drawer carousel + Co-Pilot" },
-];
-
-const MOCK_TRENDING_PRESALES = [
-  { ticker: "$DELTA", raised: 42.3, of: 60 },
-  { ticker: "$WAVE", raised: 18.7, of: 60 },
-  { ticker: "$SHIP", raised: 9.1, of: 60 },
-];
-
-const MOCK_TOP_LEADERBOARD = [
-  { handle: "@junodelta", points: 18420 },
-  { handle: "@ariascout", points: 12104 },
-  { handle: "@kirawave", points: 8763 },
-];
+// Real platform data — replaces the old MOCK_LIVE_SPACES /
+// MOCK_TRENDING_PRESALES / MOCK_TOP_LEADERBOARD fixtures. Each
+// fetcher is bounded (top 5), TTL-cached in-module (45s), and
+// returns [] on both "genuinely nothing" and DB failure (logged
+// there) — the matchers below phrase [] honestly instead of ever
+// inventing a name.
+import {
+  getLiveSpacesForMax,
+  getTrendingLaunchesForMax,
+  getLeaderboardForMax,
+} from "@/lib/max/platform-data";
 
 /* ─── Public API ────────────────────────────────────────────────── */
 
@@ -84,10 +73,14 @@ export interface RouteOptions {
   lore?: MaxLoreEntry[];
 }
 
-export function routeReply(
+// Async since the real-data wiring: the live/trending/leaderboard
+// matchers hit Prisma (through platform-data's 45s cache). Callers
+// were already in async contexts (route handlers + respond.ts) —
+// they just await now.
+export async function routeReply(
   userMessage: string,
   opts: RouteOptions = {}
-): string {
+): Promise<string> {
   const text = userMessage.trim();
   if (!text) return MAX_FALLBACK_REPLY;
 
@@ -96,14 +89,16 @@ export function routeReply(
   // Try each matcher in order — first hit wins. Order matters:
   // greetings and meta-about-Max first; the lore matcher slots
   // BEFORE the broader pattern matchers because admin-curated
-  // facts should always win over generic mock-data answers.
-  const matchers: Array<(t: string, raw: string) => string | null> = [
+  // facts should always win over generic data-backed answers.
+  const matchers: Array<
+    (t: string, raw: string) => string | null | Promise<string | null>
+  > = [
     matchGreeting,
     matchThanks,
     matchAboutMax,
     (t, raw) => matchLore(t, raw, lore),
     matchWhatsLive,
-    matchTrendingPresales,
+    matchTrendingLaunches,
     matchPointsRank,
     matchPlatformOverview,
     matchHowDoI,
@@ -111,7 +106,7 @@ export function routeReply(
     (t, raw) => matchCoPilotContextNote(t, raw, opts.spaceContext),
   ];
   for (const m of matchers) {
-    const reply = m(lower, text);
+    const reply = await m(lower, text);
     if (reply) return reply;
   }
   return matchFallback(text);
@@ -210,68 +205,158 @@ function matchAboutMax(t: string): string | null {
   return null;
 }
 
-function matchWhatsLive(t: string): string | null {
+async function matchWhatsLive(t: string): Promise<string | null> {
   if (
     /\b(live|live\s+(space|now|right\s+now|rooms?)|what(?:'?s| is)\s+(live|happening|on|going on)|active\s+rooms?|who(?:'?s| is)\s+(live|hosting))\b/.test(
       t
     )
   ) {
-    const list = MOCK_LIVE_SPACES.map(
-      (s) => `• **${s.host}** — *${s.title}*`
-    ).join("\n");
+    const spaces = await getLiveSpacesForMax();
+    // null = the DB blinked (platform-data logged it). Don't claim
+    // the stage is empty when we simply couldn't see it.
+    if (spaces === null) {
+      return "Can't see the live board right now — connection blinked on my end. Give it a sec and ask me again.";
+    }
+    // Honest emptiness — genuinely no live rows. Never name a room
+    // that doesn't exist.
+    if (spaces.length === 0) {
+      return "No live rooms right now — the stage is wide open. Hit **Live → Go Live** and I'll hype it.";
+    }
+    const list = spaces
+      .map((s) => {
+        const tunedIn =
+          s.listeners != null && s.listeners > 0
+            ? ` — \`${s.listeners.toLocaleString()} tuned in\``
+            : "";
+        return `• **@${s.host}** — *${s.title}*${tunedIn}`;
+      })
+      .join("\n");
     return [
-      "Three rooms worth dropping into right now:",
+      spaces.length === 1
+        ? "One room live right now:"
+        : `${spaces.length} rooms live right now:`,
       "",
       list,
       "",
-      "I'd start with **@junodelta**'s room — that one always has the sharpest crypto crowd. Tap any card on the feed to join.",
+      "Tap any card on the live feed to drop in.",
     ].join("\n");
   }
   return null;
 }
 
-function matchTrendingPresales(t: string): string | null {
+async function matchTrendingLaunches(t: string): Promise<string | null> {
   if (
     /\b(trend(ing)?|hot|pump\.?max|presales?|raises?|drops?|launches?|new tokens?)\b/.test(
       t
     )
   ) {
-    const list = MOCK_TRENDING_PRESALES.map(
-      (p) =>
-        `• **${p.ticker}** — \`${p.raised.toFixed(
-          1
-        )} / ${p.of} SOL\` (${Math.round((p.raised / p.of) * 100)}% filled)`
-    ).join("\n");
+    const launches = await getTrendingLaunchesForMax();
+    // null = DB failure (logged) — degraded, not "board is empty".
+    if (launches === null) {
+      return "Can't pull the board right now — my line to the data blinked. Give it a sec and ask me again.";
+    }
+    if (launches.length === 0) {
+      return "Board's empty — no launches trading right now. First mover advantage is sitting right there: spin one up in the **Terminal** and it's instantly the top of my list.";
+    }
+    // Real indexer numbers only. A row can predate its first
+    // aggregate sweep — print what exists, skip what doesn't.
+    const list = launches
+      .map((l) => {
+        const stats = [
+          l.priceUsd != null ? fmtUsdPrice(l.priceUsd) : null,
+          l.marketCapUsd != null ? `${fmtUsdCompact(l.marketCapUsd)} mcap` : null,
+          l.volume24hUsd != null
+            ? `${fmtUsdCompact(l.volume24hUsd)} 24h vol`
+            : null,
+        ].filter(Boolean);
+        const tail =
+          stats.length > 0
+            ? ` — \`${stats.join(" · ")}\``
+            : " — *fresh on the curve, no indexer numbers yet*";
+        return `• **$${l.ticker}** (${l.name})${tail}`;
+      })
+      .join("\n");
     return [
-      "Top three raises by velocity in the last hour:",
+      launches.length === 1
+        ? "One launch on the board right now:"
+        : `Top ${launches.length} launches by 24h volume:`,
       "",
       list,
       "",
-      "**$DELTA** is the closest to filling — watch that one. Open the Pump.Max tab in any live space drawer to contribute.",
+      "Open the **Terminal** for charts + the full board, or the token drawer in any live space to trade.",
     ].join("\n");
   }
   return null;
 }
 
-function matchPointsRank(t: string): string | null {
+async function matchPointsRank(t: string): Promise<string | null> {
   if (
     /\b(points?|rank|leaderboard|standing|airdrop|halving|parlor|how (much|many) points|earn points)\b/.test(
       t
     )
   ) {
-    const top = MOCK_TOP_LEADERBOARD.map(
-      (u, i) => `  ${i + 1}. ${u.handle} — \`${u.points.toLocaleString()}\``
-    ).join("\n");
+    const rows = await getLeaderboardForMax();
+    const intro =
+      "Points are how Sigma decides airdrop allocation at the next Bitcoin halving (April 2028). Every action on the platform earns them.";
+    const outro =
+      "Fastest ways to climb: hosting live spaces, getting pinned, referring active users. Open the green PTS pill in the bottom-left for the full Playbook + your current rank.";
+    if (rows === null) {
+      // DB blip (logged in platform-data) — still teach the
+      // mechanics, but say we can't see the board rather than
+      // claiming it's empty.
+      return [
+        intro,
+        "",
+        "Can't see the board right now — give me a sec and ask again for the current top spots.",
+        "",
+        outro,
+      ].join("\n");
+    }
+    if (rows.length === 0) {
+      // Genuinely empty board — still teach the mechanics, just
+      // don't invent a top three.
+      return [
+        intro,
+        "",
+        "The board's a clean slate right now — nobody's banked points yet, so everything you earn today is pure head start.",
+        "",
+        outro,
+      ].join("\n");
+    }
+    const top = rows
+      .map(
+        (u, i) =>
+          `  ${i + 1}. @${u.username} — \`${u.points.toLocaleString()}\``
+      )
+      .join("\n");
     return [
-      "Points are how Sigma decides airdrop allocation at the next Bitcoin halving (April 2028). Every action on the platform earns them.",
+      intro,
       "",
-      "**Top three right now:**",
+      `**Top ${rows.length === 1 ? "spot" : rows.length} right now:**`,
       top,
       "",
-      "Fastest ways to climb: hosting live spaces, getting pinned, referring active users. Open the green PTS pill in the bottom-left for the full Playbook + your current rank.",
+      outro,
     ].join("\n");
   }
   return null;
+}
+
+/* ─── USD formatting for launch stats ──────────────────────────────
+ * Compact, chat-friendly renderings of the indexer's real numbers.
+ * Micro-cap token prices need sub-cent precision ($0.000042), while
+ * mcap/volume read best abbreviated ($1.2M / $45.3K). */
+function fmtUsdPrice(n: number): string {
+  if (n >= 1) return `$${n.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
+  if (n <= 0) return "$0";
+  // Sub-$1: keep 2 significant digits without scientific notation.
+  return `$${n.toFixed(Math.max(2, -Math.floor(Math.log10(n)) + 1))}`;
+}
+
+function fmtUsdCompact(n: number): string {
+  if (n >= 1_000_000_000) return `$${(n / 1_000_000_000).toFixed(1)}B`;
+  if (n >= 1_000_000) return `$${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `$${(n / 1_000).toFixed(1)}K`;
+  return `$${n.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
 }
 
 function matchPlatformOverview(t: string): string | null {
