@@ -20,10 +20,18 @@
 //
 // `compact` prop tightens spacing + drops the giant glow text-shadow
 // for inline rendering in cramped surfaces (the right rail).
+//
+// PAPER TRADING — this form posts EXCLUSIVELY to the play-money AMM
+// ledger at /api/prediction-markets/bet, so its paper labeling is
+// intrinsic to the surface (not a per-market conditional): every
+// market that reaches this form is a paper market by construction.
+// On-chain (escrow) markets route to the wallet-signed
+// ParimutuelBetSheet instead and never mount this component.
 
 import { useEffect, useMemo, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { PaperBadge, PaperExplainerLine } from "./PaperBadge";
 
 /* ── Re-exported types ─────────────────────────────────────────
  * Mirrors of the modal's types — kept here so consumers can import
@@ -260,9 +268,12 @@ export function PredictionBuyForm({
         </div>
       </div>
 
-      {/* Number input */}
+      {/* Number input — PaperBadge sits AT the stake entry so the
+          play-money nature is visible exactly where the $ amount is
+          typed, not just in a distant header. */}
       <label className="flex items-center gap-2 text-[10px] uppercase tracking-wider font-bold text-ink-400">
         <span>Stake</span>
+        <PaperBadge />
         <span className="text-ink-500">·</span>
         <input
           type="number"
@@ -318,12 +329,16 @@ export function PredictionBuyForm({
           </span>
         </span>
         <span className="text-ink-300">
-          <span className="text-ink-400 mr-1.5">Max payout</span>
+          <span className="text-ink-400 mr-1.5">Max payout (paper)</span>
           <span className="font-bold text-white tabular-nums">
             ${maxPayout.toFixed(2)}
           </span>
         </span>
       </div>
+
+      {/* One explainer line per surface — the badge above marks the
+          input; this spells out what "paper" means before confirm. */}
+      <PaperExplainerLine className="text-center" />
 
       {error && (
         <p className="text-[12px] text-red-300 leading-relaxed text-center">
@@ -343,8 +358,8 @@ export function PredictionBuyForm({
       >
         {submitting && <Loader2 size={14} className="animate-spin" />}
         {submitting
-          ? "Placing bet…"
-          : `Place Bet · $${stake.toLocaleString()}`}
+          ? "Placing paper bet…"
+          : `Place Paper Bet · $${stake.toLocaleString()}`}
       </button>
     </div>
   );
@@ -377,6 +392,8 @@ function friendlyError(
       return "That outcome can't be matched to the market.";
     case "PRICE_INVALID":
       return "Price is in a bad state — try again in a moment.";
+    case "RATE_LIMITED":
+      return "Paper-bet limit reached for this hour — try again in a bit.";
     case "VALIDATION":
       return "Something about that stake didn't pass validation.";
     default:

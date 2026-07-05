@@ -35,6 +35,9 @@ import {
 } from "./ParimutuelActions";
 import { computeOdds } from "@/lib/parimutuel";
 import { useEscrow } from "@/lib/escrow/useEscrow";
+import { mirrorEscrowBet } from "@/lib/escrow/mirrorBet";
+import { isPaperMarket } from "@/lib/predictions/marketMode";
+import { PaperBadge } from "./PaperBadge";
 import {
   firstNewsItem,
   formatNewsAge,
@@ -226,6 +229,11 @@ export function LivePredictionCard({
   // USDC pools (not AMM prices) and YES/NO route to the wallet-signed
   // ParimutuelBetSheet. `pmSide` tracks which side's sheet is open.
   const isParimutuel = market.engine === "PARIMUTUEL";
+  // Paper (play-money AMM) vs on-chain escrow — keyed off
+  // escrowAddress via the shared helper so escrow-backed rows keep
+  // their real presentation and paper rows read as paper wherever
+  // the card renders a $ figure.
+  const isPaper = isPaperMarket(market);
   const pmFeeBps =
     (market.platformFeeBps ?? 400) + (market.creatorFeeBps ?? 100);
   const pmOdds = useMemo(
@@ -256,17 +264,16 @@ export function LivePredictionCard({
         amount: BigInt(intent.stakeRaw),
         currency: intent.currency,
       });
-      await fetch("/api/predictions/escrow/bets", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          escrowAddress: market.escrowAddress,
-          side: intent.side,
-          stakeRaw: intent.stakeRaw,
-          signature: res.signature,
-          userWallet: escrow.walletAddress,
-        }),
-      }).catch(() => {});
+      // The on-chain leg has already executed — mirrorEscrowBet retries
+      // transient failures and otherwise throws a "bet IS placed, don't
+      // re-submit" error the sheet surfaces (never a silent divergence).
+      await mirrorEscrowBet({
+        escrowAddress: market.escrowAddress,
+        side: intent.side,
+        stakeRaw: intent.stakeRaw,
+        signature: res.signature,
+        userWallet: escrow.walletAddress,
+      });
     },
     [market.escrowAddress, escrow]
   );
@@ -566,6 +573,9 @@ export function LivePredictionCard({
               (right), all on one tidy line pinned to the bottom. */}
           <div className="mt-auto pt-3 flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 min-w-0 text-[11px] tabular-nums text-ink-400">
+              {/* Paper chip beside the $ volume — the one place the
+                  compact tile renders a ledger figure. */}
+              {isPaper && <PaperBadge />}
               <span className="font-bold text-ink-200">
                 {formatUsdc(market.volumeUsdc)}
               </span>
@@ -997,9 +1007,13 @@ export function LivePredictionCard({
         ) : market.marketType === "SPORTS" ? (
           <SportsOutcomesBlock
             outcomes={effectiveOutcomes}
-            onBet={(o) =>
-              onBetIntent ? onBetIntent(o.id) : setBetOutcomeId(o.id)
-            }
+            // Route through the shared parimutuel-first dispatcher so a
+            // SPORTS-typed escrow market can never fall into the paper
+            // AMM form. Side is POSITIONAL (first outcome = YES) to
+            // match the card's own `[yes, no]` convention — sports
+            // labels are team names, so label-matching "yes" would
+            // misroute every click.
+            onBet={(o) => routeBet(o.id === yes?.id ? "YES" : "NO", o.id)}
           />
         ) : market.marketType === "CRYPTO_MICRO" ? (
           <CryptoMicroBlock outcomes={effectiveOutcomes} />
@@ -1029,6 +1043,9 @@ export function LivePredictionCard({
             repost counts intentionally absent from cards: they
             live in the pinned-rail engagement row + expanded modal. */}
         <div className="flex items-center gap-1.5 text-[11px] tabular-nums">
+          {/* Paper chip beside the $ volume — the banner card's one
+              ledger figure. Escrow markets skip it (real money). */}
+          {isPaper && <PaperBadge />}
           <span className="font-bold text-white">
             {formatUsdc(market.volumeUsdc)}
           </span>
@@ -1058,7 +1075,10 @@ export function LivePredictionCard({
           <div className="rounded-lg border border-blue-400/45 bg-blue-500/12 px-2.5 py-1.5 text-[11px] text-blue-200 inline-flex items-center gap-1.5">
             <Check size={12} />
             <span className="font-bold">
-              Bet placed — ${successBanner.stake.toLocaleString()} on{" "}
+              {/* Success copy stays honest: fills from the AMM modal
+                  are paper-ledger entries, never real-money fills. */}
+              {isPaper ? "Paper bet placed" : "Bet placed"} — $
+              {successBanner.stake.toLocaleString()} on{" "}
               {successBanner.outcomeLabel} for{" "}
               {successBanner.shares.toFixed(2)} shares.
             </span>

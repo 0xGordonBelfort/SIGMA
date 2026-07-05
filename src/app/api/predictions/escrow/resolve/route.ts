@@ -10,6 +10,7 @@ import { Connection, PublicKey } from "@solana/web3.js";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { decodeMarket, MarketStatus, WinningSide } from "@/lib/escrow/programs";
+import { verifyEscrowTxTouches } from "@/lib/escrow/verifyTx";
 
 const RPC = process.env.SOLANA_RPC_URL ?? "https://api.devnet.solana.com";
 
@@ -57,6 +58,21 @@ export async function POST(req: Request) {
       { error: "NOT_RESOLVED_ONCHAIN", message: "Market still open on-chain." },
       { status: 409 }
     );
+  }
+
+  // resolveTxHash is display-only (Solscan link) but must not be forgeable:
+  // when the client sent one, it has to reference a successful `resolve` on
+  // THIS market. State itself is already mirrored from the Market PDA above.
+  if (signature) {
+    const check = await verifyEscrowTxTouches(connection, signature, ["resolve"], [
+      marketPda,
+    ]);
+    if (!check.ok) {
+      return NextResponse.json(
+        { error: check.error, message: check.message },
+        { status: check.status }
+      );
+    }
   }
 
   const voided = m.status === MarketStatus.VOIDED;

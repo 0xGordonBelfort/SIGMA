@@ -43,7 +43,13 @@ interface TopTraderResponse {
 export async function GET() {
   try {
     const bets = await prisma.predictionBet.findMany({
-      where: { market: { status: "OPEN" } },
+      // PAPER rows only: the consuming UI hard-labels this list
+      // "Paper P&L" (play money, no funds move), and the escrow
+      // bets mirror writes REAL on-chain stakes into PredictionBet
+      // (with stakeUsdc holding raw token counts, not dollars).
+      // Scoping to escrowAddress:null markets keeps the label true
+      // and keeps token-denominated stakes out of $ aggregation.
+      where: { market: { status: "OPEN", escrowAddress: null } },
       include: {
         user: {
           select: {
