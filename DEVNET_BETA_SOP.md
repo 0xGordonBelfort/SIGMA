@@ -100,7 +100,15 @@ already exists in `/api/clips` (20/hr/author). Extract it into a shared helper
 `/api/posts/**` + bookmarks. Keep limits generous (this is beta, not prod).
 Est: 0.5 day.
 
-### 1.4 Sidecar keep-alive
+### 1.4 ✅ DONE (branch beta/wave3-sidecar-keepalive, 2026-07-05) — sidecar keep-alive
+Shipped: scripts/ops/run-sidecars.sh supervisor (npm run sidecars — backoff
+restarts, double-start guards, orphan-free teardown) + launchd templates with
+npm run sidecars:install for reboot survival (real plists rendered outside the
+repo; no secrets in git) + OPS.md. Live-proven: found the indexer already
+silently dead and revived both sidecars with slot-cursor catch-up. The
+supervisor is RUNNING now; for reboot-proofing run: npm run sidecars:install.
+
+### ~~1.4~~ (original) Sidecar keep-alive
 The indexer + Express realtime server die with the terminal. Minimum viable:
 pm2 (or launchd plists) for both + a `README-OPS` section; nice-to-have:
 Dockerfiles. Without this, trades/graduations silently stop indexing after any
