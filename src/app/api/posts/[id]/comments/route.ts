@@ -4,6 +4,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { createNotification } from "@/lib/notifications";
+import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 
 export async function GET(
   _: Request,
@@ -49,6 +50,10 @@ export async function POST(
   } catch {
     return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
   }
+
+  // Rate limit after auth + cheap validation, before the DB writes.
+  const gate = rateLimit(`comment:${me.id}`, SOCIAL_LIMITS.comment);
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   // Enforce the parent post's replyAudience setting before creating the
   // reply. Authors can always reply to themselves regardless of the gate.

@@ -17,6 +17,7 @@ import {
 } from "@/lib/posts";
 import { buildForYouPage } from "@/lib/feed/scoring";
 import { createNotification, fanoutNewPost } from "@/lib/notifications";
+import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 
 export async function GET(req: Request) {
   const url = new URL(req.url);
@@ -110,6 +111,12 @@ export async function POST(req: Request) {
       { status: 400 }
     );
   }
+
+  // Rate limit AFTER auth (we need the userId for the key) + AFTER
+  // cheap validation (malformed requests don't burn quota), BEFORE
+  // the DB write. Bounds durable-post spam.
+  const gate = rateLimit(`post:create:${user.id}`, SOCIAL_LIMITS.postCreate);
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   const hasVideo = body.media.some((m) => m.kind === "video");
   const hasImage = body.media.some((m) => m.kind === "image");
