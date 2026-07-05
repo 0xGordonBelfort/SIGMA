@@ -4,6 +4,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { createNotification } from "@/lib/notifications";
+import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 
 async function resolveTarget(username: string) {
   return prisma.user.findUnique({
@@ -28,6 +29,12 @@ export async function POST(
   if (!target) return NextResponse.json({ error: "USER_NOT_FOUND" }, { status: 404 });
   if (target.id === me.id)
     return NextResponse.json({ error: "Cannot follow yourself" }, { status: 400 });
+
+  // Rate limit the follow ACTION (shared with DELETE) — bounds rapid
+  // follow/unfollow flip-flop, never 429s an honest single toggle.
+  // After auth + cheap validation (target exists, not self), before writes.
+  const gate = rateLimit(`follow:${me.id}`, SOCIAL_LIMITS.follow);
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   // Blocks refuse follows in BOTH directions.
   const blocked = await prisma.block.findFirst({
@@ -101,6 +108,10 @@ export async function DELETE(
   const { username } = await params;
   const target = await resolveTarget(username);
   if (!target) return NextResponse.json({ error: "USER_NOT_FOUND" }, { status: 404 });
+
+  // Same action bucket as POST — unfollow is the other half of the toggle.
+  const gate = rateLimit(`follow:${me.id}`, SOCIAL_LIMITS.follow);
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   await prisma.follow
     .delete({

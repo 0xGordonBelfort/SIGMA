@@ -14,6 +14,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { createNotification } from "@/lib/notifications";
+import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 
 // 9-emoji whitelist — same set the long-press picker shows on mobile.
 // Anything outside this list falls back to ❤️ so a malformed client
@@ -88,6 +89,13 @@ export async function POST(
   }
   const emoji = normalizeEmoji(parsed.emoji);
 
+  // Rate limit the like ACTION (not net state) — a rapid unlike/relike
+  // flip-flop shares this generous per-minute bucket with DELETE, so an
+  // honest single toggle never 429s. After auth + cheap validation,
+  // before the DB write.
+  const gate = rateLimit(`like:${me.id}`, SOCIAL_LIMITS.like);
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
+
   // Detect first-time-like so we only notify once per (liker, post)
   // pair, regardless of how many times they swap emoji.
   const existing = await prisma.like.findUnique({
@@ -134,6 +142,11 @@ export async function DELETE(
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
   const { id } = await params;
+
+  // Same action bucket as POST — unlike is the other half of the toggle.
+  const gate = rateLimit(`like:${me.id}`, SOCIAL_LIMITS.like);
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
+
   await prisma.like
     .delete({ where: { userId_postId: { userId: me.id, postId: id } } })
     .catch(() => {});

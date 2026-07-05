@@ -5,6 +5,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
+import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 
 // Edit window for the body — server-side guard. The 3-dot menu also hides the
 // option past this window, but never trust the client.
@@ -77,6 +78,13 @@ export async function PATCH(
 
   switch (body.action) {
     case "edit": {
+      // Rate limit durable body edits — replayable spam vector, direct
+      // analog to postCreate. Distinct `post:edit:` prefix so it never
+      // collides with the create bucket. Menu-toggle actions below
+      // (pin/highlight/etc.) are idempotent state flips, not covered.
+      const gate = rateLimit(`post:edit:${user.id}`, SOCIAL_LIMITS.postEdit);
+      if (!gate.ok) return rateLimited(gate.retryAfterMs);
+
       const age = Date.now() - post.createdAt.getTime();
       if (age > EDIT_WINDOW_MS) {
         return NextResponse.json(
