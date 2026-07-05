@@ -4,6 +4,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { createNotification } from "@/lib/notifications";
+import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 
 export async function POST(
   _: Request,
@@ -16,6 +17,12 @@ export async function POST(
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
   const { id } = await params;
+
+  // Rate limit the repost ACTION (shared with DELETE) — bounds rapid
+  // flip-flop, never 429s an honest single toggle.
+  const gate = rateLimit(`repost:${me.id}`, SOCIAL_LIMITS.repost);
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
+
   const existing = await prisma.repost.findUnique({
     where: { userId_postId: { userId: me.id, postId: id } },
   });
@@ -53,6 +60,11 @@ export async function DELETE(
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
   const { id } = await params;
+
+  // Same action bucket as POST — un-repost is the other half of the toggle.
+  const gate = rateLimit(`repost:${me.id}`, SOCIAL_LIMITS.repost);
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
+
   await prisma.repost
     .delete({ where: { userId_postId: { userId: me.id, postId: id } } })
     .catch(() => {});

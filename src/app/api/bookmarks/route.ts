@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
+import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 
 const BodySchema = z.object({ postId: z.string().min(1) });
 
@@ -60,6 +61,11 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
   }
+  // Rate limit the bookmark ACTION (shared with DELETE) — bounds rapid
+  // flip-flop, never 429s an honest single toggle.
+  const gate = rateLimit(`bookmark:${user.id}`, SOCIAL_LIMITS.bookmark);
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
+
   await prisma.bookmark.upsert({
     where: { userId_postId: { userId: user.id, postId } },
     update: {},
@@ -83,6 +89,10 @@ export async function DELETE(req: Request) {
   } catch {
     return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
   }
+  // Same action bucket as POST — un-bookmark is the other half of the toggle.
+  const gate = rateLimit(`bookmark:${user.id}`, SOCIAL_LIMITS.bookmark);
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
+
   await prisma.bookmark
     .delete({ where: { userId_postId: { userId: user.id, postId } } })
     .catch(() => {});

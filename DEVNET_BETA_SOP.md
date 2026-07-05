@@ -86,7 +86,14 @@ volume/positions render. (a) is cleaner; check how many AMM-only markets exist
 before choosing. Also: the escrow mirror still accepts a client-supplied field
 it should read on-chain (see recheck money-paths notes). Est: 1 day.
 
-### 1.3 Rate limiting on social writes
+### 1.3 ✅ DONE (branch beta/wave3-rate-limits, 2026-07-05) — social write rate limiting
+Shipped: src/lib/rateLimit.ts shared in-memory sliding-window limiter + house
+429 helper, applied to posts(create/edit)/comments/like/repost/bookmark/follow/
+block (toggles share one action bucket; reads untouched). Prediction bet was
+already limited in §1.2. Single-process caveat documented; swap to Redis for
+multi-instance deploy.
+
+### ~~1.3~~ (original) Rate limiting on social writes
 Zero throttling on posts/comments/likes/reposts/bookmarks. House pattern
 already exists in `/api/clips` (20/hr/author). Extract it into a shared helper
 (`src/lib/rateLimit.ts` if none exists) and apply to every write route under
