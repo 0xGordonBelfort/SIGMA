@@ -50,9 +50,16 @@ acting on it.
 
 ---
 
-## 1. P0 — remaining beta blockers (4 of 11 left, in this order)
+## 1. P0 — remaining beta blockers (3 of 11 left, in this order)
 
-### 1.1 Max AI must stop answering from fixtures
+### 1.1 ✅ DONE (branch beta/wave3-max-truth, 2026-07-05) — Max AI fixtures
+Shipped: src/lib/max/platform-data.ts (3 real fetchers, 45s promise-cache,
+per-host dedupe) + shared src/lib/points-leaderboard.ts; MOCK_ constants
+deleted; degraded-DB state says "can't see the board" (never false-empty).
+Follow-ups noted, not blocking: matchFallback's "once I'm wired…" copy is
+stale; per-$TICKER lookup is an easy add; matchHowDoI copy unaudited.
+
+### ~~1.1~~ (original) Max AI must stop answering from fixtures
 `src/lib/max/router.ts:53/59/65` — `MOCK_LIVE_SPACES`, `MOCK_TRENDING_PRESALES`,
 `MOCK_TOP_LEADERBOARD` still feed answers (used ~:219/:239+). All three now have
 real sources: live rooms (`prisma.stream` LIVE rows / the streams list route),
