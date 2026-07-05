@@ -367,10 +367,12 @@ export async function POST(
   if (!reply) {
     try {
       reply =
-        routeReply(body, {
-          spaceContext: stream.coPilotContext ?? undefined,
-          lore,
-        })?.trim() || null;
+        (
+          await routeReply(body, {
+            spaceContext: stream.coPilotContext ?? undefined,
+            lore,
+          })
+        )?.trim() || null;
     } catch (routerErr) {
       console.error(
         `[max-stage-chat] router fallback FAILED stream=${streamId}:`,
