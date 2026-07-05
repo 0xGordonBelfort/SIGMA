@@ -1,5 +1,14 @@
 // POST /api/prediction-markets/bet
 //
+// PAPER TRADING ledger — this route is the play-money AMM for
+// markets WITHOUT an escrowAddress. No funds are debited or paid
+// out; "USDC" amounts are practice balances only. The response
+// carries mode:"PAPER" so clients can't misread a fill as real.
+// Markets WITH an escrowAddress (or engine PARIMUTUEL) settle
+// on-chain through the /api/predictions/escrow/* mirror — this
+// route ENFORCES that with a 409 NOT_A_PAPER_MARKET guard inside
+// the transaction, so paper money can never touch a real market.
+//
 // Records a binary stake against a single outcome and recomputes
 // both outcomes' currentPrice based on the new stake distribution.
 // Single Prisma transaction so the bet row, the per-outcome volume
@@ -28,6 +37,11 @@ import { supabaseAdmin } from "@/lib/supabase/server";
 
 const MIN_STAKE_USDC = 1;
 const MAX_STAKE_USDC = 10_000;
+// Per-user bet cap (mirrors the /api/clips per-author hourly cap
+// pattern — a DB count over the last hour, no extra limiter state).
+// Generous: this is play money, so the cap only bounds runaway
+// loops / scripted spam, not real usage.
+const BET_LIMIT_PER_HOUR = 30;
 const VIRTUAL_LIQUIDITY = 500; // Higher value = smoother price curve on small bets
 const PRICE_MIN = 0.01;
 const PRICE_MAX = 0.99;
@@ -86,6 +100,42 @@ export async function POST(req: Request) {
     );
   }
 
+  // ── Rate limit gate ──────────────────────────────────────────
+  // Anti-spam: cap paper bets per user per hour. Same shape as the
+  // /api/clips creation cap — count the caller's rows in the last
+  // hour and 429 past the threshold.
+  try {
+    const recentBets = await prisma.predictionBet.count({
+      where: {
+        userId: user.id,
+        createdAt: { gt: new Date(Date.now() - 60 * 60 * 1000) },
+        // Paper rows only — escrow-mirrored bets carry a
+        // depositTxHash and must not burn down the play-money
+        // allowance (real on-chain trading has no paper cap).
+        depositTxHash: null,
+      },
+    });
+    if (recentBets >= BET_LIMIT_PER_HOUR) {
+      return NextResponse.json(
+        {
+          error: "RATE_LIMITED",
+          message: `Paper-bet limit reached (${BET_LIMIT_PER_HOUR}/hour). Try again in a bit.`,
+          retryAfterMinutes: 60,
+        },
+        { status: 429 }
+      );
+    }
+  } catch (err) {
+    console.error(
+      "[prediction-markets/bet] rate-limit count failed:",
+      err instanceof Error ? err.message : err
+    );
+    return NextResponse.json(
+      { error: "INTERNAL", message: "Failed to place bet." },
+      { status: 500 }
+    );
+  }
+
   // ── Atomic bet placement ─────────────────────────────────────
   try {
     const result = await prisma.$transaction(async (tx) => {
@@ -94,6 +144,13 @@ export async function POST(req: Request) {
         include: { outcomes: true },
       });
       if (!market) return { kind: "error" as const, code: "MARKET_NOT_FOUND" };
+      // Enforce the header contract: escrow (parimutuel) markets
+      // settle on-chain via /api/predictions/escrow/* and must NEVER
+      // take paper money — a paper bet here would inflate the real
+      // market's volume, overwrite its outcome prices, and render
+      // fake activity on a real-money surface.
+      if (market.escrowAddress !== null || market.engine === "PARIMUTUEL")
+        return { kind: "error" as const, code: "NOT_A_PAPER_MARKET" };
       if (market.status !== "OPEN")
         return { kind: "error" as const, code: "MARKET_CLOSED" };
       if (market.closesAt.getTime() <= Date.now())
@@ -229,6 +286,7 @@ export async function POST(req: Request) {
     if (result.kind === "error") {
       const statusMap: Record<string, number> = {
         MARKET_NOT_FOUND: 404,
+        NOT_A_PAPER_MARKET: 409,
         MARKET_CLOSED: 409,
         MARKET_PAST_CLOSE: 409,
         OUTCOME_NOT_FOUND: 400,
@@ -275,8 +333,12 @@ export async function POST(req: Request) {
 
     // Strip the internal _broadcast field before responding so
     // it never reaches the wire format clients consume.
+    // mode:"PAPER" is explicit so no client can misread this
+    // DB-ledger AMM bet as a real-money fill — markets with an
+    // on-chain escrow settle through /api/predictions/escrow/*
+    // instead and never hit this route.
     const { _broadcast: _ignored, ...publicResult } = result;
-    return NextResponse.json({ ok: true, ...publicResult });
+    return NextResponse.json({ ok: true, mode: "PAPER", ...publicResult });
   } catch (err) {
     console.error(
       "[prediction-markets/bet] tx failed:",

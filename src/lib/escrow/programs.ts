@@ -46,7 +46,7 @@ export type CurrencyStr = "SOL" | "USDC";
 
 /* ── Instruction discriminators (from IDL) ──────────────────────────────── */
 
-const IX = {
+export const IX = {
   initialize_config: [208, 127, 21, 1, 194, 190, 196, 70],
   update_config: [29, 158, 252, 191, 10, 83, 219, 99],
   create_market: [103, 226, 97, 235, 200, 188, 251, 254],

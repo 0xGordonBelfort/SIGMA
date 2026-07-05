@@ -14,6 +14,7 @@ import { prisma } from "@/lib/prisma";
 import {
   deriveMarket,
   decodeMarket,
+  fetchConfig,
   Currency as CurrencyEnum,
   Resolution as ResolutionEnum,
 } from "@/lib/escrow/programs";
@@ -70,7 +71,18 @@ export async function POST(req: Request) {
   // ── Re-read the on-chain market (source of truth) ──
   const [marketPda] = deriveMarket(marketId);
   const connection = new Connection(RPC, "confirmed");
-  const acc = await connection.getAccountInfo(marketPda, "confirmed");
+  let acc, config;
+  try {
+    [acc, config] = await Promise.all([
+      connection.getAccountInfo(marketPda, "confirmed"),
+      fetchConfig(connection),
+    ]);
+  } catch {
+    return NextResponse.json(
+      { error: "VERIFICATION_UNAVAILABLE" },
+      { status: 502 }
+    );
+  }
   if (!acc) {
     return NextResponse.json(
       { error: "MARKET_NOT_ONCHAIN", message: "Market PDA not found yet." },
@@ -80,6 +92,23 @@ export async function POST(req: Request) {
   const m = decodeMarket(acc.data);
   if (!m) {
     return NextResponse.json({ error: "MARKET_DECODE_FAILED" }, { status: 500 });
+  }
+
+  // Only the on-chain creator may mirror the market (they author the OFF-chain
+  // metadata — question/image). Without this, anyone watching the chain could
+  // claim someone else's market with forged copy and become its DB "creator".
+  const creatorB58 = m.creator.toBase58();
+  const myWallets = [user.embeddedWalletAddress, user.walletAddress].filter(
+    (w): w is string => typeof w === "string" && w.length > 0
+  );
+  if (!myWallets.includes(creatorB58)) {
+    return NextResponse.json(
+      {
+        error: "NOT_ONCHAIN_CREATOR",
+        message: "Your account's wallets do not match the market's on-chain creator.",
+      },
+      { status: 403 }
+    );
   }
 
   const escrowAddress = marketPda.toBase58();
@@ -123,8 +152,10 @@ export async function POST(req: Request) {
         durationSeconds,
         poolYesRaw: m.poolYes,
         poolNoRaw: m.poolNo,
-        platformFeeBps: 400,
-        creatorFeeBps: 100,
+        // Fee bps come from the on-chain Config (what resolve/claim will
+        // actually charge), not hardcoded constants that could drift.
+        platformFeeBps: config?.platformFeeBps ?? 400,
+        creatorFeeBps: config?.creatorFeeBps ?? 100,
         escrowAddress,
         escrowBump: m.bump,
         pythFeedId:

@@ -44,6 +44,8 @@ import {
 import { MarketChatNewsPanel } from "./MarketChatNewsPanel";
 import { MarketEngagementRow } from "./MarketEngagementRow";
 import { MarketQuoteComposer } from "./MarketQuoteComposer";
+import { isPaperMarket } from "@/lib/predictions/marketMode";
+import { PaperBadge, PaperExplainerLine } from "./PaperBadge";
 
 export interface ExpandedMarketModalProps {
   market: LivePredictionCardData;
@@ -273,10 +275,18 @@ export function ExpandedMarketModal({
             </h2>
             <div className="mt-2 flex items-end gap-3">
               <BigLeadDisplay yesPct={yesPct} noPct={noPct} />
-              <div className="text-[10px] text-ink-400 tabular-nums pb-1">
-                {formatUsdc(market.volumeUsdc)} volume
+              <div className="flex items-center gap-1.5 text-[10px] text-ink-400 tabular-nums pb-1">
+                {/* Paper chip beside the header's $ volume — one
+                    badge + one explainer for the whole modal; the
+                    trade form + top-traders below inherit the
+                    context. Escrow markets render clean. */}
+                {isPaperMarket(market) && <PaperBadge />}
+                <span>{formatUsdc(market.volumeUsdc)} volume</span>
               </div>
             </div>
+            {isPaperMarket(market) && (
+              <PaperExplainerLine className="mt-1.5" />
+            )}
           </header>
 
           {/* Upper scroll region — chart + trade + top traders.
@@ -325,6 +335,11 @@ export function ExpandedMarketModal({
             />
             <InlineTrade
               marketId={market.id}
+              // Full market so InlineTrade keys paper-vs-escrow off
+              // engine/escrowAddress — a parimutuel market expanded
+              // here gets the wallet-signed sheet (as it does in the
+              // right rail), never the paper AMM form.
+              market={market}
               outcomes={localOutcomes}
               onSuccess={(result) => {
                 setLocalOutcomes(

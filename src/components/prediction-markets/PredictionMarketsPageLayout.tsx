@@ -36,6 +36,8 @@ import {
 import { PredictionPageRightRail } from "./PredictionPageRightRail";
 import { CreatePredictionComposer } from "./CreatePredictionComposer";
 import { ExpandedMarketModal } from "./ExpandedMarketModal";
+import { isPaperMarket } from "@/lib/predictions/marketMode";
+import { PaperBadge, PaperExplainerLine } from "./PaperBadge";
 import { cn } from "@/lib/utils";
 
 export function PredictionMarketsPageLayout({
@@ -217,7 +219,13 @@ export function PredictionMarketsPageLayout({
     // page is meant to be browsed top-to-bottom; the drawer is the
     // one-card-at-a-time surface.
     <>
-      <PageChrome searchQuery={searchQuery} onSearchChange={setSearchQuery} />
+      <PageChrome
+        searchQuery={searchQuery}
+        onSearchChange={setSearchQuery}
+        // One page-level explainer when any paper (no-escrow AMM)
+        // markets are in the list — per-card badges mark the rows.
+        hasPaperMarkets={markets.some(isPaperMarket)}
+      />
       {/* Card grid */}
       <div
         className={cn(
@@ -312,17 +320,23 @@ export function PredictionMarketsPageLayout({
 function PageChrome({
   searchQuery,
   onSearchChange,
+  hasPaperMarkets = false,
 }: {
   searchQuery: string;
   onSearchChange: (q: string) => void;
+  /** True when the list contains paper (no-escrow AMM) markets —
+   *  shows the page-level paper-trading explainer under the title. */
+  hasPaperMarkets?: boolean;
 }) {
   return (
     <div className="sticky top-0 z-20 -mx-4 border-b border-ink-700/60 bg-ink-800 px-4 pb-3 pt-3">
       <div className="mb-2.5 flex items-center justify-between">
-        <h1 className="text-[15px] font-extrabold tracking-tight text-white">
+        <h1 className="text-[15px] font-extrabold tracking-tight text-white inline-flex items-center gap-2">
           Predictions
+          {hasPaperMarkets && <PaperBadge label="Paper trading" />}
         </h1>
       </div>
+      {hasPaperMarkets && <PaperExplainerLine className="mb-2.5 -mt-1.5" />}
       {/* Search — clean Sigma pill */}
       <div className="flex h-10 items-center gap-2 rounded-full border border-ink-700 bg-ink-900 px-4 transition-colors focus-within:border-blue-400/55">
         <Search size={15} className="shrink-0 text-ink-500" />

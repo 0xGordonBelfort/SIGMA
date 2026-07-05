@@ -11,6 +11,7 @@ import { Connection, PublicKey } from "@solana/web3.js";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { decodePosition } from "@/lib/escrow/programs";
+import { verifyEscrowTxTouches } from "@/lib/escrow/verifyTx";
 
 const RPC = process.env.SOLANA_RPC_URL ?? "https://api.devnet.solana.com";
 
@@ -33,8 +34,9 @@ export async function POST(req: Request) {
     typeof body.escrowAddress === "string" ? body.escrowAddress : "";
   const side = body.side === "NO" ? "NO" : "YES";
   const signature = typeof body.signature === "string" ? body.signature : null;
+  let marketPda: PublicKey;
   try {
-    new PublicKey(escrowAddress);
+    marketPda = new PublicKey(escrowAddress);
   } catch {
     return NextResponse.json({ error: "BAD_ESCROW_ADDRESS" }, { status: 400 });
   }
@@ -70,29 +72,33 @@ export async function POST(req: Request) {
     }
   }
 
+  // Deterministic order matters twice below: pdaList[0] feeds the tx
+  // verification, and the claimTxHash stamp targets a single stable row
+  // — an unordered findMany can enumerate differently on a retry.
   const bets = await prisma.predictionBet.findMany({
     where: { marketId: market.id, userId: user.id, side },
-    select: { id: true, betPda: true },
+    select: { id: true, betPda: true, claimTxHash: true },
+    orderBy: { createdAt: "asc" },
   });
   if (bets.length === 0) {
     return NextResponse.json({ error: "BET_NOT_FOUND" }, { status: 404 });
   }
 
   // The bettor's wallet/stake come from the stored Position PDA, never from
-  // the request. Every row being settled must be `claimed` on chain.
+  // the request. Every position being settled must be `claimed` on chain.
+  // Multiple bet rows can share one Position PDA (repeat same-side bets), so
+  // fetch/verify per unique PDA, not per row.
   const connection = new Connection(RPC, "confirmed");
-  const stakes = new Map<string, bigint>();
-  for (const bet of bets) {
-    if (!bet.betPda) {
-      return NextResponse.json(
-        { error: "NOT_CLAIMED_ONCHAIN" },
-        { status: 402 }
-      );
-    }
+  const pdaList = [...new Set(bets.map((b) => b.betPda ?? ""))];
+  if (pdaList.some((p) => p === "")) {
+    return NextResponse.json({ error: "NOT_CLAIMED_ONCHAIN" }, { status: 402 });
+  }
+  const positionAmounts = new Map<string, bigint>();
+  for (const pda of pdaList) {
     let pos: ReturnType<typeof decodePosition>;
     try {
       const acc = await connection.getAccountInfo(
-        new PublicKey(bet.betPda),
+        new PublicKey(pda),
         "confirmed"
       );
       pos = acc ? decodePosition(acc.data) : null;
@@ -108,7 +114,25 @@ export async function POST(req: Request) {
         { status: 402 }
       );
     }
-    stakes.set(bet.id, pos.amount);
+    positionAmounts.set(pda, pos.amount);
+  }
+
+  // The claim tx hash is display-only (Solscan link) but must not be
+  // forgeable: if the client sent one, it has to reference a successful
+  // claim/claim_refund on THIS market touching one of the caller's positions.
+  if (signature) {
+    const check = await verifyEscrowTxTouches(
+      connection,
+      signature,
+      ["claim", "claim_refund"],
+      [marketPda, new PublicKey(pdaList[0]!)]
+    );
+    if (!check.ok) {
+      return NextResponse.json(
+        { error: check.error, message: check.message },
+        { status: check.status }
+      );
+    }
   }
 
   // Payout math mirrors the on-chain resolve/claim (programs/prediction-escrow
@@ -123,11 +147,26 @@ export async function POST(req: Request) {
   const winningPool = side === "YES" ? market.poolYesRaw : market.poolNoRaw;
 
   const settledAt = new Date();
+  // claimTxHash is @unique. On an idempotent retry of an already-settled
+  // claim the signature may already be stamped on one of the caller's rows
+  // — stamp THAT row again (a no-op) instead of whichever row enumerates
+  // first, otherwise the unique constraint fires (P2002), the transaction
+  // rolls back, and a legitimate retry 500s instead of settling cleanly.
+  const sigTargetId = signature
+    ? bets.find((b) => b.claimTxHash === signature)?.id ?? bets[0]!.id
+    : null;
+  // One on-chain claim pays the whole accumulated Position once — stamp the
+  // position-level payout on the FIRST row of each PDA and 0 on the rest so
+  // summing rows never inflates the recorded payout.
+  const paidPdas = new Set<string>();
   try {
     await prisma.$transaction([
-      ...bets.map((bet, i) => {
-        const stake = stakes.get(bet.id) ?? 0n;
-        const payout = market.voided
+      ...bets.map((bet) => {
+        const pda = bet.betPda!;
+        const first = !paidPdas.has(pda);
+        paidPdas.add(pda);
+        const stake = positionAmounts.get(pda) ?? 0n;
+        const positionPayout = market.voided
           ? stake // refund = full stake, no fee
           : winningPool > 0n
             ? (stake * distributable) / winningPool
@@ -135,10 +174,12 @@ export async function POST(req: Request) {
         return prisma.predictionBet.update({
           where: { id: bet.id },
           data: {
-            // claimTxHash is @unique — stamp it on the first row only (the
-            // single on-chain claim settles the whole accumulated position).
-            claimTxHash: i === 0 ? (signature ?? undefined) : undefined,
-            payoutRaw: payout,
+            // claimTxHash is @unique — stamp it on exactly one row (the
+            // single on-chain claim settles the whole accumulated position):
+            // the row already holding this signature on a retry, else the
+            // oldest row.
+            claimTxHash: bet.id === sigTargetId ? signature! : undefined,
+            payoutRaw: first ? positionPayout : 0n,
             status: market.voided ? "REFUNDED" : "WON",
             settledAt,
           },
