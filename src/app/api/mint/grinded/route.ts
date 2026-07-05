@@ -4,13 +4,16 @@
 //
 // Why pre-grinded?
 // ----------------
-// The on-chain `sigma` program checks that every mint's base58 ends
-// with "sigma" (a vanity marker that proves the token launched on
-// our platform). Grinding a sigma-suffix keypair costs ~10–60s of
-// CPU per attempt, which is way too slow to do inline in the user's
-// browser at submit time. We grind them in a background worker
-// (`scripts/grind-sigma-mints.ts`, separate task) and drop the JSON
-// into the GrindedMint table. This route is the consumer.
+// Every launch mint's base58 ends in a case-variant of "sigma"
+// (e.g. "...SiGma") — a vanity marker that brands the token as
+// launched on our platform. Grinding one costs ~41M keypair
+// attempts even with the case-insensitive match (~20-25 min of
+// single-core CPU at ~30k keygen/s; a couple of minutes wall-clock
+// across several parallel grinder processes), which is far too slow
+// to do inline in the user's browser at submit time. We grind them
+// in a background worker (`scripts/grind-sigma-mints.ts`, separate
+// task) and drop the JSON into the GrindedMint table. This route is
+// the consumer.
 //
 // Security
 // --------
