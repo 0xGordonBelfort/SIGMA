@@ -59,6 +59,22 @@ export function ClipsFeed({ clips }: Props) {
   // in the corner) sets this; closing the modal nulls it again.
   const [expandedClipId, setExpandedClipId] = useState<string | null>(null);
 
+  // Honest empty state — outside demo mode the Clip table starts empty
+  // (clip creation is gated on the recording pipeline), and rendering
+  // the full-height black feed shell with nothing inside reads as a
+  // broken player. Show a compact placeholder instead.
+  if (clips.length === 0) {
+    return (
+      <div className="w-full max-w-[420px] mx-auto rounded-2xl border border-ink-700 bg-black/40 px-6 py-16 text-center">
+        <p className="text-sm font-semibold text-ink-200 mb-1">No clips yet</p>
+        <p className="text-xs text-ink-400 max-w-[16rem] mx-auto">
+          Clips land here once creators record Spaces and cut highlights
+          from them.
+        </p>
+      </div>
+    );
+  }
+
   return (
     <>
       <section

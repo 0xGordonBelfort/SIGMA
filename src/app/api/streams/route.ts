@@ -11,24 +11,12 @@ import { endOtherLiveStreamsForHost } from "@/lib/streams/endStream";
 import { isAgentCreator } from "@/lib/launchpad/agent";
 import { parsePinnedState } from "@/lib/pinned-state";
 import { syncStreamTokens } from "@/lib/stream/streamTokens";
+import { PUBLIC_USER_SELECT } from "@/lib/streams/publicUser";
 
 // Solana mints are base58, 32–44 chars. Guard before we index a tag.
 function looksLikeMint(s: string): boolean {
   return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(s);
 }
-
-// Public projection for user objects surfaced on the unauthenticated
-// directory. Never expand this to email / wallet addresses / referralCode /
-// greenDiamonds / isAdmin — those are private and this route has no auth.
-const PUBLIC_USER_SELECT = {
-  id: true,
-  username: true,
-  displayName: true,
-  avatarUrl: true,
-  bannerUrl: true,
-  isCreator: true,
-  isSystemAI: true,
-} as const;
 
 export async function GET() {
   const streams = await prisma.stream.findMany({
