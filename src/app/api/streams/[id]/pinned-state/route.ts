@@ -50,7 +50,11 @@ const TokenSchema = z
     priceUsd: z.number(),
     change24h: z.number(),
     marketCapUsd: z.number(),
-    athUsd: z.number(),
+    /** Nullable: REAL Sigma launches carry `athUsd: null` (no indexer
+     *  tracks their price history yet — see FakePumpFunToken.athUsd),
+     *  and hosts can pin/overlay/trade real launches, so a strict
+     *  z.number() here would 400 every pin of a real token. */
+    athUsd: z.number().nullable(),
   })
   .passthrough();
 

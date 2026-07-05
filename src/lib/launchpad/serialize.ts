@@ -31,6 +31,19 @@ export interface LaunchCardData {
   change24h: number;
   marketCapUsd: number;
   volumeUsd24h: number;
+  /** Always null for real rows — the indexer has no ATH aggregate yet.
+   *  Explicit null (vs undefined) tells honest card surfaces to HIDE
+   *  the ATH readout rather than derive a placeholder (the undefined
+   *  legacy-fixture path). See FakeSigmaLaunch.athUsd. */
+  athUsd: null;
+  /** Always null for real rows — no diamond-reward pipeline exists for
+   *  launches yet, so the cue card hides its 💎 chip instead of
+   *  rendering the fixture-era hash-seeded number as if it were real. */
+  diamondReward: null;
+  /** Always null for real rows — no per-mint heart aggregate is
+   *  indexed; the cue card hides its ♥ chip and real engagement
+   *  hydrates via MarketEngagementRow's GET /engagement instead. */
+  heartCount: null;
   holders: number;
   raisedSol: number | null;
   graduationSol: number;
@@ -74,6 +87,13 @@ export function serializeForCard(row: TokenLaunch): LaunchCardData {
     change24h: row.change24hPct ? Number(row.change24hPct) : 0,
     marketCapUsd: row.marketCapUsd ? Number(row.marketCapUsd) : 0,
     volumeUsd24h: row.volume24hUsd ? Number(row.volume24hUsd) : 0,
+    // No ATH aggregate in the indexer yet — explicit null so cards
+    // hide the readout instead of fabricating a plausible number.
+    athUsd: null,
+    // Same honesty contract for the cue card's engagement chips —
+    // null hides them; the fixture hash-seeds stay fixture-only.
+    diamondReward: null,
+    heartCount: null,
     holders: row.holderCount,
     raisedSol:
       row.kind === "PUMP_MAX" ? Number(row.raisedLamports) / 1e9 : null,

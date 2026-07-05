@@ -474,7 +474,12 @@ function PresaleFinancialLine({ launch }: { launch: FakeSigmaLaunch }) {
           <span className="text-ink-600">·</span>
           {formatAge(launch.launchedAt)}
         </span>
-        <EngagementCluster mint={launch.mint} ticker={launch.ticker} />
+        <EngagementCluster
+          mint={launch.mint}
+          ticker={launch.ticker}
+          diamondReward={launch.diamondReward}
+          heartCount={launch.heartCount}
+        />
       </div>
     </div>
   );
@@ -487,22 +492,26 @@ function LiveFinancialLine({
   launch: FakeSigmaLaunch;
   compact: boolean;
 }) {
-  // Resolve ATH — when not provided on the launch row, derive a
-  // deterministic placeholder from priceUsd + change24h so cards
-  // never render a blank ATH. We assume current price has
-  // retraced from a higher point when change24h is negative, and
-  // the ATH is just above current when change24h is positive.
-  const ath = resolveAth(launch);
-  const athAtCurrent = launch.priceUsd >= ath * 0.99;
+  // Resolve ATH — tri-state per FakeSigmaLaunch.athUsd:
+  //   • athUsd === null (REAL TokenLaunch rows via serializeForCard)
+  //     → the indexer has no ATH source yet, so we HIDE the ATH
+  //     readout entirely rather than fabricate a number.
+  //   • athUsd number / undefined (fixtures) → legacy behavior:
+  //     explicit value, or a deterministic placeholder derived from
+  //     priceUsd + change24h so demo cards never render blank.
+  const ath = launch.athUsd === null ? null : resolveAth(launch);
+  const athAtCurrent = ath !== null && launch.priceUsd >= ath * 0.99;
   // ATH market cap — translate the ATH PRICE into a market-cap
   // figure by scaling current marketCap by (ath / current price).
   // Mirrors the right-rail header treatment so the same number
   // appears across all surfaces, just bigger here. Falls back to
   // the current market cap when current price is zero/unknown.
   const athMcap =
-    launch.priceUsd > 0
-      ? launch.marketCapUsd * (ath / launch.priceUsd)
-      : launch.marketCapUsd;
+    ath === null
+      ? null
+      : launch.priceUsd > 0
+        ? launch.marketCapUsd * (ath / launch.priceUsd)
+        : launch.marketCapUsd;
   return (
     <div className="flex items-end justify-between gap-2">
       <div className="min-w-0">
@@ -538,29 +547,43 @@ function LiveFinancialLine({
           <span className="text-ink-400">
             Vol <span className="text-ink-200">${formatCompact(launch.volumeUsd24h)}</span>
           </span>
-          <span className="text-ink-600">·</span>
-          <span className="text-ink-400">
-            ATH{" "}
-            <span
-              className="text-green-300 font-bold"
-              style={{ textShadow: "0 0 6px rgba(74,222,128,0.6)" }}
-            >
-              ${formatCompact(athMcap)}
-            </span>
-            {athAtCurrent && (
-              <span
-                className="ml-1 text-green-300"
-                title="At all-time high"
-                aria-label="At all-time high"
-              >
-                ↑
+          {/* ATH — only when we actually have (or may derive) one.
+              Real TokenLaunch rows carry athUsd === null (no indexer
+              ATH source yet) → the whole segment is omitted so we
+              never print an invented figure. */}
+          {athMcap !== null && (
+            <>
+              <span className="text-ink-600">·</span>
+              <span className="text-ink-400">
+                ATH{" "}
+                <span
+                  className="text-green-300 font-bold"
+                  style={{ textShadow: "0 0 6px rgba(74,222,128,0.6)" }}
+                >
+                  ${formatCompact(athMcap)}
+                </span>
+                {athAtCurrent && (
+                  <span
+                    className="ml-1 text-green-300"
+                    title="At all-time high"
+                    aria-label="At all-time high"
+                  >
+                    ↑
+                  </span>
+                )}
               </span>
-            )}
-          </span>
+            </>
+          )}
         </div>
       </div>
-      {/* Bottom-right engagement cluster — [💎 +200] [♥ 248]. */}
-      <EngagementCluster mint={launch.mint} ticker={launch.ticker} />
+      {/* Bottom-right engagement cluster — [💎 +200] [♥ 248].
+          Hidden entirely for real TokenLaunch rows (null/null). */}
+      <EngagementCluster
+        mint={launch.mint}
+        ticker={launch.ticker}
+        diamondReward={launch.diamondReward}
+        heartCount={launch.heartCount}
+      />
     </div>
   );
 }
@@ -588,51 +611,70 @@ function resolveAth(launch: FakeSigmaLaunch): number {
  *  cue card (both Live and Presale). Reads as one balanced
  *  "social + reward" signal pair. Click targets stay passive
  *  (pointer-events-none on the wrapper) so the parent card's
- *  select handler captures the click. */
+ *  select handler captures the click.
+ *
+ *  Chip values follow the launch's tri-state contract (see
+ *  FakeSigmaLaunch.diamondReward / heartCount — same pattern as
+ *  athUsd): explicit number renders as-is, undefined (fixture
+ *  rows) falls back to the deterministic resolve* seeds, and null
+ *  (REAL TokenLaunch rows via serializeForCard) HIDES the chip —
+ *  we never present a hash-fabricated reward/like count as real. */
 function EngagementCluster({
   mint,
   ticker,
+  diamondReward,
+  heartCount,
 }: {
   mint: string;
   ticker: string;
+  diamondReward?: number | null;
+  heartCount?: number | null;
 }) {
-  const diamonds = resolveDiamondReward(mint);
-  const hearts = resolveHeartCount(mint);
+  const diamonds =
+    diamondReward === null ? null : diamondReward ?? resolveDiamondReward(mint);
+  const hearts =
+    heartCount === null ? null : heartCount ?? resolveHeartCount(mint);
+  // Real rows carry null for both — no cluster at all, honest empty.
+  if (diamonds === null && hearts === null) return null;
   return (
     <div className="pointer-events-none flex items-center gap-1.5 shrink-0">
       {/* Diamond chip — uses shared resolveDiamondReward math so
           the launchpad surface stays in sync with the predictions
           page's reward signaling. */}
-      <span
-        className="inline-flex items-center gap-1 px-2 h-7 rounded-md bg-black/60 backdrop-blur-md border border-green-400/55 text-green-300 tabular-nums"
-        style={{ textShadow: "0 0 5px rgba(74,222,128,0.6)" }}
-        title={`Earn ${diamonds} diamonds for trading ${ticker}`}
-        aria-label={`Diamond reward: +${diamonds}`}
-      >
-        <DiamondGlyph size={11} className="text-green-300 shrink-0" />
-        <span className="text-[11px] font-extrabold leading-none">
-          +{diamonds}
+      {diamonds !== null && (
+        <span
+          className="inline-flex items-center gap-1 px-2 h-7 rounded-md bg-black/60 backdrop-blur-md border border-green-400/55 text-green-300 tabular-nums"
+          style={{ textShadow: "0 0 5px rgba(74,222,128,0.6)" }}
+          title={`Earn ${diamonds} diamonds for trading ${ticker}`}
+          aria-label={`Diamond reward: +${diamonds}`}
+        >
+          <DiamondGlyph size={11} className="text-green-300 shrink-0" />
+          <span className="text-[11px] font-extrabold leading-none">
+            +{diamonds}
+          </span>
         </span>
-      </span>
+      )}
       {/* Hearts chip — same dark-glass backing with a rose ring
           so the engagement pair reads as one chip family. Heart
           icon filled (not outlined) so the social signal pops at
           card-glance reading distance. */}
-      <span
-        className="inline-flex items-center gap-1 px-2 h-7 rounded-md bg-black/60 backdrop-blur-md border border-rose-400/40 text-rose-200 tabular-nums"
-        title={`${hearts} likes`}
-        aria-label={`${hearts} likes`}
-      >
-        <Heart
-          size={11}
-          className="text-rose-300 shrink-0"
-          fill="currentColor"
-          strokeWidth={0}
-        />
-        <span className="text-[11px] font-extrabold leading-none">
-          {formatCompact(hearts)}
+      {hearts !== null && (
+        <span
+          className="inline-flex items-center gap-1 px-2 h-7 rounded-md bg-black/60 backdrop-blur-md border border-rose-400/40 text-rose-200 tabular-nums"
+          title={`${hearts} likes`}
+          aria-label={`${hearts} likes`}
+        >
+          <Heart
+            size={11}
+            className="text-rose-300 shrink-0"
+            fill="currentColor"
+            strokeWidth={0}
+          />
+          <span className="text-[11px] font-extrabold leading-none">
+            {formatCompact(hearts)}
+          </span>
         </span>
-      </span>
+      )}
     </div>
   );
 }

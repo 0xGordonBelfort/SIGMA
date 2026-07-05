@@ -19,10 +19,15 @@ export interface FakePumpFunToken {
   change24h: number;
   /** Market cap in USD — small social-proof line under the price. */
   marketCapUsd: number;
-  /** All-time high in USD. Always >= `priceUsd`; surfaces in the
-   *  ticker overlay box on the live-room video so the audience can
-   *  see how far the token has retraced from its peak. */
-  athUsd: number;
+  /** All-time high in USD. Fixture rows carry a real number (always
+   *  >= `priceUsd`); REAL Sigma launches carry `null` because nothing
+   *  indexes their price history yet. Consumers must HIDE their ATH
+   *  readout on `null` rather than invent a figure — the same
+   *  no-ATH-source policy as FakeSigmaLaunch.athUsd → serializeForCard
+   *  (`athUsd: null`) → LaunchCueCard hiding the stat. When present,
+   *  surfaces in the live-room chart pill so the audience can see how
+   *  far the token has retraced from its peak. */
+  athUsd: number | null;
 }
 
 export const FAKE_PUMPFUN_TOKENS: FakePumpFunToken[] = [
