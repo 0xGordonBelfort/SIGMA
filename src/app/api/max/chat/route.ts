@@ -258,7 +258,7 @@ export async function POST(req: Request) {
           console.error("[/api/max/chat] LLM call failed:", llmErr);
         }
         try {
-          reply = routeReply(message, { spaceContext, lore });
+          reply = await routeReply(message, { spaceContext, lore });
         } catch (routerErr) {
           console.error("[/api/max/chat] router also failed:", routerErr);
           reply = LAST_RESORT_REPLY;
@@ -271,7 +271,7 @@ export async function POST(req: Request) {
       // loaded lore via its keyword matcher, so admin facts still
       // surface in shell mode.
       try {
-        reply = routeReply(message, { spaceContext, lore });
+        reply = await routeReply(message, { spaceContext, lore });
       } catch (routerErr) {
         console.error("[/api/max/chat] router failed:", routerErr);
         reply = LAST_RESORT_REPLY;

@@ -24,55 +24,22 @@
 //     7 PM ET — same math the parlor used).
 
 import Link from "next/link";
-import { unstable_cache } from "next/cache";
 import { Trophy } from "lucide-react";
-import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
-import { computePointsForUsers, formatPoints } from "@/lib/points";
+import { formatPoints } from "@/lib/points";
+// The ranked scan lives in the shared lib now (Max AI's router
+// answers leaderboard questions from the same query) — this page
+// keeps the 60s-cached flavor it has always used.
+import {
+  getRankedLeaderboard,
+  type RankedUser,
+} from "@/lib/points-leaderboard";
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { CountdownClock } from "./CountdownClock";
 
 export const dynamic = "force-dynamic";
-
-type RankedUser = {
-  id: string;
-  username: string;
-  displayName: string | null;
-  avatarUrl: string | null;
-  points: number;
-};
-
-// Global leaderboard — identical for every viewer, and the UI label
-// promises "Updates every minute", so cache the all-users points scan
-// for 60s instead of recomputing it on every request. Errors thrown
-// inside aren't cached, so the page's resilient fallback still works.
-// (Same query + cache window the old /parlor page used; only the
-// cache key changed with the route.)
-const getRankedLeaderboard = unstable_cache(
-  async (): Promise<RankedUser[]> => {
-    const allUsers = await prisma.user.findMany({
-      select: {
-        id: true,
-        username: true,
-        displayName: true,
-        avatarUrl: true,
-      },
-    });
-    const pointsMap = await computePointsForUsers(
-      allUsers.map((u) => u.id)
-    );
-    return allUsers
-      .map((u) => ({ ...u, points: pointsMap.get(u.id) ?? 0 }))
-      .sort(
-        (a, b) =>
-          b.points - a.points || a.username.localeCompare(b.username)
-      );
-  },
-  ["leaderboard-ranked"],
-  { revalidate: 60 }
-);
 
 export default async function LeaderboardPage() {
   const me = await getCurrentUser();
