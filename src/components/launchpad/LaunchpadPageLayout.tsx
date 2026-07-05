@@ -39,6 +39,7 @@ import {
   Layers,
   LayoutGrid,
   List,
+  Loader2,
   Repeat,
   Search,
   SlidersHorizontal,
@@ -196,6 +197,66 @@ export function LaunchpadPageLayout({
         : null,
     [tokenMint, entryCache]
   );
+
+  // Cold deep-link resolver — ?token=<mint> arriving from ANOTHER page
+  // (feed Q-cards, shared links, refreshes) has an empty entryCache,
+  // and getTerminalEntryByMint only knows the DEV fixture pool, so a
+  // REAL TokenLaunch mint would previously fall through to the board
+  // silently. Resolve it against /api/launchpad/[mint] (Prisma-backed,
+  // serializeForCard shape) and map through terminalEntryFromLaunch —
+  // the SAME adapter the trending carousel already uses for real
+  // presale rows, and exactly what a board-card click would have
+  // cached. Distinguishes loading / not-found / error so the user
+  // always sees an honest state instead of a quiet board landing.
+  const [deepLinkStatus, setDeepLinkStatus] = useState<
+    "loading" | "notFound" | "error" | null
+  >(null);
+  useEffect(() => {
+    // Already resolvable (cached click or fixture mint) — nothing to do.
+    if (!tokenMint || entryCache[tokenMint] || getTerminalEntryByMint(tokenMint)) {
+      setDeepLinkStatus(null);
+      return;
+    }
+    let cancelled = false;
+    setDeepLinkStatus("loading");
+    (async () => {
+      try {
+        const res = await fetch(
+          `/api/launchpad/${encodeURIComponent(tokenMint)}`,
+          { cache: "no-store" }
+        );
+        if (res.status === 404) {
+          if (!cancelled) setDeepLinkStatus("notFound");
+          return;
+        }
+        if (!res.ok) throw new Error(`launch lookup ${res.status}`);
+        const body = (await res.json()) as { launch?: FakeSigmaLaunch };
+        if (cancelled) return;
+        if (!body.launch) {
+          setDeepLinkStatus("notFound");
+          return;
+        }
+        const launch = body.launch;
+        // Bucket from lifecycle phase — mirrors the board's grouping.
+        const bucket =
+          launch.phase === "graduated"
+            ? "graduated"
+            : launch.phase === "live"
+              ? "mid"
+              : "new";
+        setEntryCache((prev) => ({
+          ...prev,
+          [launch.mint]: terminalEntryFromLaunch(launch, bucket),
+        }));
+        setDeepLinkStatus(null);
+      } catch {
+        if (!cancelled) setDeepLinkStatus("error");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [tokenMint, entryCache]);
 
   // NOTE: the "Sigma Predictions" tab no longer keeps any local state
   // here. It renders the full <PredictionMarketsPageLayout /> (the exact
@@ -477,6 +538,43 @@ export function LaunchpadPageLayout({
           }}
         />
       </Suspense>
+    );
+  }
+
+  /* ── Cold deep-link states (?token set, entry not resolved yet) ── */
+  // Rendered while the by-mint fetch is in flight, or when the mint
+  // genuinely doesn't exist. Without this gate a real-launch deep link
+  // silently fell through to the board.
+  if (tokenMint && !activeTokenEntry) {
+    return (
+      <div className="flex flex-col items-center justify-center gap-3 py-32 px-6 text-center">
+        {deepLinkStatus === "notFound" || deepLinkStatus === "error" ? (
+          <>
+            <div className="text-white text-base font-extrabold">
+              {deepLinkStatus === "notFound"
+                ? "Token not found"
+                : "Couldn't load this token"}
+            </div>
+            <div className="text-ink-400 text-sm max-w-sm break-all">
+              {deepLinkStatus === "notFound"
+                ? `No Sigma launch exists for ${tokenMint}. It may have been removed.`
+                : "Something went wrong fetching the launch — try again shortly."}
+            </div>
+            <button
+              type="button"
+              onClick={closeToken}
+              className="mt-2 h-10 px-5 rounded-xl bg-ink-800 border border-ink-600 text-white text-sm font-bold hover:bg-ink-700 transition"
+            >
+              Back to the board
+            </button>
+          </>
+        ) : (
+          <>
+            <Loader2 size={22} className="animate-spin text-ink-400" />
+            <div className="text-ink-400 text-sm">Loading token…</div>
+          </>
+        )}
+      </div>
     );
   }
 

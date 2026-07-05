@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import Image from "next/image";
+import { useRouter } from "next/navigation";
 import { useState } from "react";
 import {
   Bookmark,
@@ -204,6 +205,13 @@ export function PostCard({
   const quotedLaunch = post.quotedLaunch ?? null;
   const quotedMarket = post.quotedMarket ?? null;
   const isQcard = !embedded && !!(quotedLaunch || quotedMarket);
+
+  // Whole-Q-card click → the token's full-page trading view. Same
+  // canonical URL LaunchpadPageLayout itself navigates with
+  // (?token=<mint> drives the Padre-style TokenTradingView). A div
+  // onClick (not a <Link>) so the cue card's inner star button can
+  // stopPropagation without triggering a native anchor navigation.
+  const router = useRouter();
 
   const [liked, setLiked] = useState(initial.liked);
   const [reactionEmoji, setReactionEmoji] = useState<string | null>(
@@ -454,7 +462,25 @@ export function PostCard({
           {isQcard && (
             <div className="mt-3">
               {quotedLaunch ? (
-                <div className="h-[280px] rounded-2xl overflow-hidden border border-ink-700">
+                <div
+                  role="link"
+                  tabIndex={0}
+                  aria-label={`Open ${quotedLaunch.ticker} on the launchpad`}
+                  onClick={() =>
+                    router.push(`/launchpad?token=${quotedLaunch.mint}`)
+                  }
+                  onKeyDown={(e) => {
+                    // Only act on Enter pressed ON the wrapper itself —
+                    // inner controls (the cue card's star button) stop
+                    // click propagation but their Enter KEYDOWN bubbles
+                    // here, and acting on it would toggle the favorite
+                    // AND navigate in the same keypress.
+                    if (e.key === "Enter" && e.target === e.currentTarget) {
+                      router.push(`/launchpad?token=${quotedLaunch.mint}`);
+                    }
+                  }}
+                  className="h-[280px] rounded-2xl overflow-hidden border border-ink-700 cursor-pointer"
+                >
                   <LaunchCueCard launch={quotedLaunch} compact />
                 </div>
               ) : quotedMarket ? (
