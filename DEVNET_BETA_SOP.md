@@ -69,7 +69,15 @@ pattern). Replace each mock with the real query **or** make Max decline the
 topic honestly. Do NOT touch the speech/orb work (that's a later phase, see
 `project_sigma_max_vision` memory). Est: 0.5–1 day.
 
-### 1.2 Prediction-market AMM path takes fake money silently
+### 1.2 ✅ DONE (branch beta/wave3-pm-gating, 2026-07-05) — prediction-market honesty
+Shipped: all 20 markets are paper AMM (0 escrow) so escrow-only gating was
+impossible → paper markets now labeled everywhere (isPaperMarket + PaperBadge),
+paper bet route returns mode:PAPER + rate-limited + rejects escrow markets. Also
+CLOSED real escrow-mirror vulns (client-trusted signature/userWallet/amount →
+all chain-derived + verified; betPda-unique dropped, migration APPLIED + client
+regenerated). This also satisfies the prediction-market slice of §1.3.
+
+### ~~1.2~~ (original) Prediction-market AMM path takes fake money silently
 `/api/prediction-markets/bet` moves no funds and records fabricated USDC volume,
 unlabeled; the REAL parimutuel escrow path (`ParimutuelBetSheet`, markets with
 `escrowAddress`) runs in parallel. For beta, either (a) gate betting to
