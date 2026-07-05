@@ -13,15 +13,25 @@
 //
 // Performance
 // -----------
-// Each base58 character is ~5.9 bits of entropy; matching a 5-char
-// suffix takes ~2^29 attempts (~5e8 keypairs). That's heavy. We run
-// the grind in a tight loop on the main thread; CPU-bound, no I/O
-// until we hit a match. With Node's ed25519 keypair gen at ~30k/s
-// per core, one match every ~5 hours is a reasonable expectation.
+// The match is CASE-INSENSITIVE (we lowercase the pubkey before the
+// endsWith check), which is what makes grinding tractable. For the
+// default "sigma" suffix, base58 has both cases of s/g/m/a but only
+// lowercase i (uppercase I is excluded from the alphabet), so 16
+// case-variants of the suffix match: expected cost is 58^5 / 16
+// ≈ 41M attempts per hit. With Node's ed25519 keypair gen at ~30k/s
+// per core that's ~20-25 minutes per match per core. (A case-
+// SENSITIVE match would be 58^5 ≈ 6.6e8 attempts — roughly 6 CPU-
+// hours per hit — which is why we don't do that.) The grind runs in
+// a tight loop on the main thread; CPU-bound, no I/O until a match.
+//
+// Consequence of case-insensitivity: the stored mint address ends in
+// a case-VARIANT of the suffix (e.g. "...SiGma" or "...sigMA"), not
+// necessarily the exact lowercase string.
 //
 // In production we run multiple instances of this script in
-// parallel (one per CPU core) and the DB-side `publicKey` unique
-// constraint deduplicates collisions.
+// parallel (one per CPU core — strongly recommended; 8 cores brings
+// a hit down to ~3 minutes wall-clock) and the DB-side `publicKey`
+// unique constraint deduplicates collisions.
 //
 // Security
 // --------
@@ -43,9 +53,14 @@ if (!Number.isFinite(TARGET) || TARGET <= 0 || TARGET > 5000) {
   console.error("--target must be a positive integer ≤ 5000");
   process.exit(1);
 }
-if (!/^[1-9A-HJ-NP-Za-km-z]{1,8}$/.test(SUFFIX)) {
+// SUFFIX is already lowercased and matched case-insensitively against the
+// pubkey, so validate against the case-FOLDED matchable alphabet, not raw
+// base58: every lowercase letter a–z is grindable ('l' via uppercase 'L',
+// 'i' via lowercase 'i', 'o' via lowercase 'o' — only their excluded case
+// twins are gone), and of the digits only '0' is impossible.
+if (!/^[1-9a-z]{1,8}$/.test(SUFFIX)) {
   console.error(
-    "--suffix must be 1–8 base58 characters (no 0, O, I, l)"
+    "--suffix must be 1–8 characters, matched case-insensitively against base58 (letters a–z and digits 1–9; digit 0 is impossible)"
   );
   process.exit(1);
 }
@@ -76,7 +91,10 @@ async function main() {
     const kp = Keypair.generate();
     attempts++;
     const pk = kp.publicKey.toBase58();
-    if (pk.endsWith(SUFFIX)) {
+    // Case-insensitive suffix match — SUFFIX is already lowercased at
+    // parse time; see the Performance block for why (16x cheaper for
+    // "sigma" than an exact-case match).
+    if (pk.toLowerCase().endsWith(SUFFIX)) {
       // Insert the row. The unique constraint on publicKey would
       // throw on collision (cosmically unlikely but worth catching).
       try {

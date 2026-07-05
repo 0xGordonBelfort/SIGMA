@@ -117,8 +117,12 @@ export async function POST(req: Request) {
   if (!body.mint || !MINT_BASE58_REGEX.test(body.mint)) {
     issues.push("mint must be a valid base58 Solana address (32–44 chars)");
   }
-  if (!body.mint?.endsWith("sigma")) {
-    issues.push("mint must end with 'sigma' (use /api/mint/grinded)");
+  // Case-insensitive: the grinder (scripts/grind-sigma-mints.ts)
+  // matches suffix case-variants ("...SiGma", "...sigMA", …) because
+  // an exact-case grind is ~16x more CPU per hit. Accept the same set
+  // here or every claimed mint with a variant suffix gets rejected.
+  if (!body.mint?.toLowerCase().endsWith("sigma")) {
+    issues.push("mint must end with 'sigma' (any case; use /api/mint/grinded)");
   }
   if (body.kind !== "FAIR_LAUNCH" && body.kind !== "PUMP_MAX") {
     issues.push("kind must be FAIR_LAUNCH or PUMP_MAX");
