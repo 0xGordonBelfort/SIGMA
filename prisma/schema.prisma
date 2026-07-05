@@ -1797,7 +1797,10 @@ model PredictionBet {
   currency      PredictionCurrency?
   stakeRaw      BigInt? // base units (lamports / USDC 1e6)
   depositTxHash String?             @unique // on-chain deposit sig (Solscan, idempotency)
-  betPda        String?             @unique // per-bet escrow PDA / position
+  // Position PDA (market, user, side) — SHARED across repeat same-side bets,
+  // so indexed but NOT unique (idempotency lives on depositTxHash above).
+  // Uniqueness dropped in 20260705000000_drop_betpda_unique.
+  betPda        String?
   payoutRaw     BigInt? // computed at resolve
   claimTxHash   String?             @unique // set when the winner claims (Solscan)
 
@@ -1814,6 +1817,7 @@ model PredictionBet {
   @@index([userId, status])
   @@index([marketId, outcomeId])
   @@index([marketId, side])
+  @@index([betPda])
 }
 
 // ──────────────────────────────────────────────────────────

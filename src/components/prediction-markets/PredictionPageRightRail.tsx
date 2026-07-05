@@ -53,6 +53,12 @@ import {
   ParimutuelResolveControl,
 } from "./ParimutuelActions";
 import { useEscrow } from "@/lib/escrow/useEscrow";
+import { mirrorEscrowBet } from "@/lib/escrow/mirrorBet";
+import {
+  isPaperMarket,
+  PAPER_PNL_NOTE,
+} from "@/lib/predictions/marketMode";
+import { PaperBadge, PaperExplainerLine } from "./PaperBadge";
 import { PredictionPriceChart } from "./PredictionPriceChart";
 import { CryptoMicroLiveChart } from "./CryptoMicroLiveChart";
 import { MarketChatNewsPanel } from "./MarketChatNewsPanel";
@@ -189,12 +195,19 @@ function DefaultModeContent() {
   return (
     <div className="p-4 space-y-4">
       <header className="space-y-1">
-        <h2 className="text-[16px] font-extrabold text-white leading-tight">
+        {/* "Paper P&L" chip — /traders/top filters its aggregation to
+            markets WITHOUT an escrowAddress, so this list is the
+            play-money AMM ledger only. (Escrow bets ARE mirrored into
+            PredictionBet by /api/predictions/escrow/bets — the server
+            filter, not this comment, is what keeps them out.) */}
+        <h2 className="text-[16px] font-extrabold text-white leading-tight flex items-center gap-2">
           Today's top traders
+          <PaperBadge label="Paper P&L" />
         </h2>
         <p className="text-[11px] text-ink-400 leading-snug">
           Highest-volume contributors across every open market.
         </p>
+        <PaperExplainerLine text={PAPER_PNL_NOTE} />
       </header>
 
       <div className="space-y-1">
@@ -463,9 +476,15 @@ function PinnedDetailSection({
           {market.question}
         </h2>
         <BigLeadDisplay yesPct={yesPct} noPct={noPct} />
-        <div className="text-[11px] text-ink-400 tabular-nums">
-          {formatUsdc(market.volumeUsdc)} volume
+        <div className="flex items-center gap-1.5 text-[11px] text-ink-400 tabular-nums">
+          {/* Paper chip beside the header's $ volume — one badge +
+              one explainer line for the whole detail surface; the
+              inline trade form below carries its own stake-level
+              labeling. Escrow markets render clean (real money). */}
+          {isPaperMarket(market) && <PaperBadge />}
+          <span>{formatUsdc(market.volumeUsdc)} volume</span>
         </div>
+        {isPaperMarket(market) && <PaperExplainerLine />}
       </header>
 
       {/* Bonding curve → $69K graduation, directly above the chart
@@ -591,17 +610,16 @@ export function InlineTrade({
         amount: BigInt(intent.stakeRaw),
         currency: intent.currency,
       });
-      await fetch("/api/predictions/escrow/bets", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          escrowAddress,
-          side: intent.side,
-          stakeRaw: intent.stakeRaw,
-          signature: res.signature,
-          userWallet: escrow.walletAddress,
-        }),
-      }).catch(() => {});
+      // The on-chain leg has already executed — mirrorEscrowBet retries
+      // transient failures and otherwise throws a "bet IS placed, don't
+      // re-submit" error the sheet surfaces (never a silent divergence).
+      await mirrorEscrowBet({
+        escrowAddress,
+        side: intent.side,
+        stakeRaw: intent.stakeRaw,
+        signature: res.signature,
+        userWallet: escrow.walletAddress,
+      });
     },
     [market?.escrowAddress, escrow]
   );
@@ -674,8 +692,14 @@ export function InlineTrade({
     return (
       <div className="rounded-xl border border-ink-700 bg-ink-950/60 p-3 space-y-3">
         <div className="flex items-center justify-between">
-          <span className="text-[11px] uppercase font-extrabold tracking-wider text-ink-300">
+          {/* This branch is the AMM (paper-ledger) form — escrow
+              markets returned above via the parimutuel branch, so
+              everything that reaches here is paper by construction.
+              The form body carries the badge at the stake input +
+              the explainer line. */}
+          <span className="text-[11px] uppercase font-extrabold tracking-wider text-ink-300 inline-flex items-center gap-1.5">
             Place bet
+            <PaperBadge />
           </span>
           <button
             type="button"
@@ -727,7 +751,9 @@ export function InlineTrade({
       </div>
       {successBanner && (
         <div className="rounded-lg border border-blue-400/45 bg-blue-500/12 px-2.5 py-1.5 text-[11px] text-blue-200 text-center font-bold">
-          Bet placed — ${successBanner.stake.toLocaleString()} on{" "}
+          {/* Fills from this branch come from the paper AMM ledger —
+              say so, so a practice fill never reads as a real one. */}
+          Paper bet placed — ${successBanner.stake.toLocaleString()} on{" "}
           {successBanner.side}
         </div>
       )}

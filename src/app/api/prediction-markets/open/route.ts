@@ -87,7 +87,14 @@ export async function GET() {
     // include user + outcome for the side/avatar lookups in the
     // aggregation step. Cap is purely defensive — the simulator
     // can run for hours and stay well under it.
-    const marketIds = rows.map((m) => m.id);
+    // Previews are PAPER-only: escrow markets' mirrored bets store
+    // raw token counts (lamports-scale SOL/USDC) in stakeUsdc, so
+    // aggregating them here would render token counts as dollars in
+    // the topTraders / recentActivity strips. Escrow cards simply
+    // show empty previews until a currency-aware preview exists.
+    const marketIds = rows
+      .filter((m) => m.escrowAddress == null)
+      .map((m) => m.id);
     const bets = marketIds.length
       ? await prisma.predictionBet.findMany({
           where: { marketId: { in: marketIds } },
@@ -217,6 +224,21 @@ export async function GET() {
           order: o.order,
           points: seriesByOutcome.get(o.id) ?? [],
         })),
+        // ── Engine passthrough — mirrors getOpenPredictionMarkets()
+        // so clients fetching cards from this route can key the
+        // paper-vs-on-chain presentation off isPaperMarket()
+        // (escrowAddress) instead of guessing. Without these fields
+        // a future escrow-backed row would render mislabeled as
+        // paper on /open consumers (live-room tabs, presale drawer).
+        engine: m.engine === "PARIMUTUEL" ? "PARIMUTUEL" : "AMM",
+        currency: m.currency ?? null,
+        escrowAddress: m.escrowAddress ?? null,
+        poolYesRaw: m.poolYesRaw != null ? m.poolYesRaw.toString() : null,
+        poolNoRaw: m.poolNoRaw != null ? m.poolNoRaw.toString() : null,
+        platformFeeBps: m.platformFeeBps,
+        creatorFeeBps: m.creatorFeeBps,
+        winningSide: m.winningSide ?? null,
+        voided: m.voided,
       };
     });
 
