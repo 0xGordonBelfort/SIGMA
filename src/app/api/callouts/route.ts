@@ -15,6 +15,7 @@ import {
 } from "@/lib/launchpad/callouts";
 import { fanoutCallout } from "@/lib/notifications";
 import { FAKE_SIGMA_LAUNCHES } from "@/components/launchpad/fakeLaunches";
+import { DEMO_MODE } from "@/lib/demoMode";
 
 const Schema = z.object({
   subjectKind: z.enum(["TOKEN", "MARKET"]),
@@ -61,8 +62,10 @@ export async function POST(req: Request) {
   }
 
   // Resolve the called-at market cap (the 1× baseline). Real indexed
-  // TokenLaunch data wins; fall back to the static mock catalog in
-  // dev. Prediction markets don't carry an MC → 0.
+  // TokenLaunch data wins; the static mock catalog only backfills in
+  // DEMO_MODE (fixture mints have no TokenLaunch row) — with demo off
+  // an unknown mint honestly records 0 rather than a fixture number.
+  // Prediction markets don't carry an MC → 0.
   let calledAtMarketCapUsd = 0;
   if (body.subjectKind === "TOKEN") {
     const launch = await prisma.tokenLaunch
@@ -73,7 +76,7 @@ export async function POST(req: Request) {
       .catch(() => null);
     if (launch?.marketCapUsd != null) {
       calledAtMarketCapUsd = Number(launch.marketCapUsd);
-    } else {
+    } else if (DEMO_MODE) {
       const mock = FAKE_SIGMA_LAUNCHES.find((l) => l.mint === body.subjectId);
       calledAtMarketCapUsd = mock?.marketCapUsd ?? 0;
     }

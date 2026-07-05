@@ -31,6 +31,8 @@ import {
   FAKE_SIGMA_LAUNCHES,
   type FakeSigmaLaunch,
 } from "@/components/launchpad/fakeLaunches";
+import { serializeForCard } from "@/lib/launchpad/serialize";
+import { DEMO_MODE } from "@/lib/demoMode";
 
 /** Attribution for a feed entry that surfaced via someone's repost —
  *  drives the "X reposted" line above the card. */
@@ -154,8 +156,12 @@ export interface ShapedPost {
     roomName: string;
   } | null;
   quotedPost: ShapedPost | null;
-  /** Token Q-card — resolved from `quotedLaunchMint` against the launch
-   *  dataset. PostCard renders it as a LaunchCueCard "Q-card". */
+  /** Token Q-card — resolved from `quotedLaunchMint` against REAL
+   *  TokenLaunch rows (batched findMany → serializeForCard, the same
+   *  adapter /launchpad + /dex use), so quoting a real launch renders
+   *  a populated card. Demo mode additionally falls back to the
+   *  FAKE_SIGMA_LAUNCHES fixtures for fixture mints. PostCard renders
+   *  it as a LaunchCueCard "Q-card". */
   quotedLaunch: FakeSigmaLaunch | null;
 }
 
@@ -326,10 +332,47 @@ export async function shapePosts(
       // Don't recurse infinitely on quote chains
       quotedPostId: null,
       streamId: null,
+      // Q-cards are suppressed in embedded quote renders (PostCard's
+      // `isQcard = !embedded && …`), so don't burn a tokenLaunch
+      // batch resolving launches the UI will never show.
+      quotedLaunchMint: null,
     })),
     me
   );
   const quotedById = new Map(shapedQuoted.map((q) => [q.id, q]));
+
+  // Resolve quoted token launches (Q-cards) — BATCHED: collect every
+  // quotedLaunchMint in the page, one tokenLaunch.findMany, then map
+  // rows through serializeForCard (the same TokenLaunch →
+  // FakeSigmaLaunch-shape adapter /launchpad + /dex use) so the feed
+  // never does a per-post lookup and real launches render populated
+  // cards. Mints with no TokenLaunch row shape to null (honest empty —
+  // PostCard simply renders no card); in DEMO_MODE only, unresolved
+  // mints additionally fall back to the fixture catalog so the seeded
+  // demo Q-cards keep rendering.
+  const quotedLaunchMints = [
+    ...new Set(
+      rows
+        .map((p) => p.quotedLaunchMint)
+        .filter((m: any): m is string => !!m)
+    ),
+  ];
+  const launchByMint = new Map<string, FakeSigmaLaunch>();
+  if (quotedLaunchMints.length) {
+    const launchRows = await prisma.tokenLaunch.findMany({
+      where: { mint: { in: quotedLaunchMints } },
+    });
+    for (const row of launchRows) {
+      launchByMint.set(row.mint, serializeForCard(row));
+    }
+    if (DEMO_MODE) {
+      for (const mint of quotedLaunchMints) {
+        if (launchByMint.has(mint)) continue; // real row always wins
+        const fixture = FAKE_SIGMA_LAUNCHES.find((l) => l.mint === mint);
+        if (fixture) launchByMint.set(mint, fixture);
+      }
+    }
+  }
 
   // Badge lookups (authors of top-level posts only — quoted authors get badges in their own shape)
   const badgeMap = await getBadgesForUsers(rows.map((p) => p.author.id));
@@ -432,7 +475,7 @@ export async function shapePosts(
         : null,
       quotedPost: p.quotedPostId ? quotedById.get(p.quotedPostId) ?? null : null,
       quotedLaunch: p.quotedLaunchMint
-        ? FAKE_SIGMA_LAUNCHES.find((l) => l.mint === p.quotedLaunchMint) ?? null
+        ? launchByMint.get(p.quotedLaunchMint) ?? null
         : null,
     };
   });

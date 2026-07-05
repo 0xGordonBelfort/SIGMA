@@ -77,10 +77,31 @@ export interface FakeSigmaLaunch {
   /** 24h trading volume in USD. */
   volumeUsd24h: number;
   /** All-time-high price in USD. Surfaced as a small glow-green
-   *  chip on the cue card next to volume. When missing, the card
-   *  derives a deterministic placeholder from priceUsd + change24h
-   *  so cards never render a blank ATH. */
-  athUsd?: number;
+   *  chip on the cue card next to volume. Tri-state:
+   *    • number    — real/explicit ATH, rendered as-is.
+   *    • undefined — legacy fixture rows; the card derives a
+   *                  deterministic placeholder from priceUsd +
+   *                  change24h so demo cards never render blank.
+   *    • null      — REAL TokenLaunch rows (serializeForCard): the
+   *                  indexer has no ATH column yet, so honest
+   *                  surfaces HIDE the ATH readout instead of
+   *                  fabricating one. */
+  athUsd?: number | null;
+  /** Diamond-reward chip value on the cue card. Same tri-state
+   *  contract as athUsd:
+   *    • number    — explicit reward, rendered as-is.
+   *    • undefined — legacy fixture rows; the card derives a
+   *                  deterministic seed via resolveDiamondReward.
+   *    • null      — REAL TokenLaunch rows (serializeForCard): no
+   *                  reward pipeline exists yet, so honest surfaces
+   *                  HIDE the chip instead of hashing up a number. */
+  diamondReward?: number | null;
+  /** Hearts (likes) chip value on the cue card. Tri-state mirror of
+   *  diamondReward: number = explicit, undefined = fixture rows seed
+   *  via resolveHeartCount, null = REAL rows → hide the chip (no
+   *  per-mint heart aggregate is indexed yet; real engagement
+   *  hydrates through MarketEngagementRow's GET /engagement). */
+  heartCount?: number | null;
   /** Total holder count — fed into the bubble map's bubble size. */
   holders: number;
   /** SOL raised so far (Sigma Presales) — null for fair launches. */

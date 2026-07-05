@@ -118,7 +118,10 @@ function isToken(v: unknown): v is FakePumpFunToken {
     typeof o.priceUsd === "number" &&
     typeof o.change24h === "number" &&
     typeof o.marketCapUsd === "number" &&
-    typeof o.athUsd === "number"
+    // athUsd is nullable — REAL Sigma launches persist `null` (no
+    // ATH indexer yet; consumers hide the readout). Rejecting null
+    // here would silently DROP every pinned real token on rehydrate.
+    (typeof o.athUsd === "number" || o.athUsd === null)
   );
 }
 
