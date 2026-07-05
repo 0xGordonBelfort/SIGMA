@@ -7,17 +7,21 @@ import { fanoutGoLive } from "@/lib/notifications";
 import { onStreamLive } from "@/lib/max/bot-lifecycle";
 import { startStreamEgress, stopStreamEgress } from "@/lib/streams/egress";
 import { endOtherLiveStreamsForHost } from "@/lib/streams/endStream";
+import { PUBLIC_USER_SELECT } from "@/lib/streams/publicUser";
 
 export async function GET(
   _: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
+  // This route is UNAUTHENTICATED (viewers hit it before joining a room), so
+  // user rows must go through PUBLIC_USER_SELECT — never `creator: true` /
+  // `user: true`, which would leak email / wallets / greenDiamonds / isAdmin.
   const stream = await prisma.stream.findUnique({
     where: { id },
     include: {
-      creator: true,
-      hosts: { include: { user: true } },
+      creator: { select: PUBLIC_USER_SELECT },
+      hosts: { include: { user: { select: PUBLIC_USER_SELECT } } },
       coHostInvites: {
         where: { status: "PENDING" },
         include: {

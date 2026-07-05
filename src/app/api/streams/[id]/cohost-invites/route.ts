@@ -47,24 +47,35 @@ export async function POST(
   if (alreadyHost)
     return NextResponse.json({ error: "ALREADY_HOST" }, { status: 400 });
 
-  // Cancel any existing pending invite for this stream+user
-  await prisma.coHostInvite.updateMany({
-    where: { streamId: id, invitedUserId: userId, status: "PENDING" },
-    data: { status: "CANCELED", respondedAt: new Date() },
-  });
-
-  const invite = await prisma.coHostInvite.create({
-    data: {
+  // ONE row per (stream, invitee) — a re-invite revives the same row back to
+  // PENDING with a fresh createdAt instead of stacking a new row next to the
+  // old terminal one (the old status-in-unique design crashed with P2002 on
+  // repeat invite→decline cycles). Idempotent: re-inviting while already
+  // PENDING just refreshes the timestamp/inviter.
+  //
+  // Deliberately NO relation `include` here: any nested read disqualifies
+  // Prisma's native `INSERT ... ON CONFLICT DO UPDATE` and silently falls
+  // back to the emulated find-then-create upsert, whose create branch races
+  // under a double-clicked Invite (first-ever row) and throws the very P2002
+  // this redesign exists to kill. Verified against this schema: no include →
+  // one atomic ON CONFLICT statement. The broadcast below only needs the
+  // inviter (= the authenticated caller) and the stream title (already
+  // loaded by the findUnique above), so nothing is lost.
+  const invite = await prisma.coHostInvite.upsert({
+    where: {
+      streamId_invitedUserId: { streamId: id, invitedUserId: userId },
+    },
+    update: {
+      invitedById: me.id,
+      status: "PENDING",
+      createdAt: new Date(),
+      respondedAt: null,
+    },
+    create: {
       streamId: id,
       invitedById: me.id,
       invitedUserId: userId,
       status: "PENDING",
-    },
-    include: {
-      invitedBy: {
-        select: { id: true, username: true, displayName: true, avatarUrl: true },
-      },
-      stream: { select: { id: true, title: true, mode: true } },
     },
   });
 
@@ -77,8 +88,16 @@ export async function POST(
       payload: {
         id: invite.id,
         streamId: invite.streamId,
-        streamTitle: invite.stream.title,
-        invitedBy: invite.invitedBy,
+        // Title comes from the findUnique above; the inviter IS the
+        // authenticated caller — same fields the old relation include
+        // selected, without forfeiting the atomic upsert.
+        streamTitle: stream.title,
+        invitedBy: {
+          id: me.id,
+          username: me.username,
+          displayName: me.displayName,
+          avatarUrl: me.avatarUrl,
+        },
       },
     })
     .catch(() => {});

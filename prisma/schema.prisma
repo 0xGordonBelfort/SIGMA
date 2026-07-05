@@ -227,8 +227,14 @@ model SpeakRequest {
   stream Stream @relation(fields: [streamId], references: [id], onDelete: Cascade)
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  // A user can have only one pending request per kind per stream
-  @@unique([streamId, userId, kind, status])
+  // ONE row per (stream, user, kind) — status mutates in place. A re-raise
+  // upserts the same row back to PENDING; cancel/dismiss/promote just flip
+  // status. (Status used to be part of this unique, which made the SECOND
+  // raise→cancel cycle collide with the first cycle's terminal row: P2002.)
+  // EXCEPTION: in a private space a kind=SPEAK PROMOTED row IS the durable
+  // access grant (token route), so the requests POST refuses to downgrade
+  // it back to PENDING (409 ALREADY_APPROVED) instead of upserting over it.
+  @@unique([streamId, userId, kind])
   @@index([streamId, status])
 }
 
@@ -807,7 +813,11 @@ model CoHostInvite {
   invitedBy   User   @relation("CoHostInviteSent", fields: [invitedById], references: [id], onDelete: Cascade)
   invitedUser User   @relation("CoHostInviteReceived", fields: [invitedUserId], references: [id], onDelete: Cascade)
 
-  @@unique([streamId, invitedUserId, status], name: "unique_pending_invite")
+  // ONE row per (stream, invitee) — status mutates in place. A re-invite
+  // upserts the same row back to PENDING; accept/decline/cancel/expire just
+  // flip status. (Status used to be part of this unique, which made repeat
+  // invite→decline cycles collide with the prior terminal row: P2002.)
+  @@unique([streamId, invitedUserId])
   @@index([invitedUserId, status])
   @@index([streamId, status])
 }
