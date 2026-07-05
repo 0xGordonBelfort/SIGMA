@@ -69,11 +69,16 @@ export function launchToPredictionShape(
     // to resolveDiamondReward(id) which we ALSO call directly on
     // the cue card. Same number both places.
     diamondReward: null,
-    // Holder count is the closest "engagement" proxy we have. The
-    // chat panel reads this for the footer chip below the message
-    // list; real heart counts will replace it when the engagement
-    // pipeline ships for token mints.
-    heartCount: launch.holders,
+    // Cold-render heart seed. Tri-state via launch.heartCount (same
+    // contract as athUsd — see FakeSigmaLaunch):
+    //   • null (REAL TokenLaunch rows) → seed 0: holders labeled as
+    //     likes was a real number under a WRONG label; the engagement
+    //     row hydrates the true count from GET /engagement on mount.
+    //   • number → explicit, pass through.
+    //   • undefined (legacy fixtures) → keep the holders proxy so
+    //     demo cards don't go blank.
+    heartCount:
+      launch.heartCount === null ? 0 : launch.heartCount ?? launch.holders,
     replyCount: 0,
     repostCount: 0,
     bookmarkCount: 0,
