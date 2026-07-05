@@ -23,6 +23,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Heart, Loader2, TrendingUp } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { DEMO_MODE } from "@/lib/demoMode";
 import {
   PredictionBetModal,
   type BetSuccessOutcome,
@@ -1352,6 +1353,9 @@ function OutcomeChip({
  *  block below. Mock data per category — slot drops in real
  *  pipeline data when it ships. */
 function CardNewsSnippet({ category }: { category: string }) {
+  // Fabricated headline with a real-outlet byline (see mockNews.ts) —
+  // demo mode only; never rendered as real content with demo off.
+  if (!DEMO_MODE) return null;
   const item = firstNewsItem(category);
   if (!item) return null;
   return (
