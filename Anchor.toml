@@ -14,9 +14,11 @@ prediction_escrow = "HFdqwhtv6f4wFqWVyjS6Vx933TCvz1y3MXCZPQrLeLq1"
 # which loads at the real DEX's address (reusing its keypair) and trusts the fork.
 sigma_launchpad_bigred = "61YCj5j4wqKVjCxDxtLoDBm6odBjLxawSe12N5iATUzW"
 sigma_dex_testonly = "yF5dQ4Jh6zYZJG7Nfi6tfQJ1ohvSAqMzG4nXqdfvLfb"
+bounty_escrow = "Darz1GtwmhviyFZ1d6iDn97Yj3QhdFmdC4jBu1GtEyK2"
 
 [programs.devnet]
 prediction_escrow = "HFdqwhtv6f4wFqWVyjS6Vx933TCvz1y3MXCZPQrLeLq1"
+bounty_escrow = "Darz1GtwmhviyFZ1d6iDn97Yj3QhdFmdC4jBu1GtEyK2"
 
 [registry]
 url = "https://api.apr.dev"

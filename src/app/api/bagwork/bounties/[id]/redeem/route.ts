@@ -74,7 +74,7 @@ export async function POST(
     if (body.signature === b.depositTxSig || body.signature === b.refundTxSig) {
       return NextResponse.json({ error: "SIGNATURE_REUSED" }, { status: 400 });
     }
-    const verified = await verifyBountyProgramTx(body.signature, id);
+    const verified = await verifyBountyProgramTx(body.signature, id, "redeem");
     if (!verified.ok) {
       return NextResponse.json(
         { error: verified.error, message: verified.message },
