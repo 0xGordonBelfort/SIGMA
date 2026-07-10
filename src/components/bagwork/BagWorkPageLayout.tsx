@@ -1,0 +1,344 @@
+"use client";
+
+// Bag Work — client page shell. Owns tab/filter/search state, dispatches
+// bounty actions to the API + refetches, hosts the post/abandon/submit
+// modals, and registers the Top Earners rail into the AppShell right slot
+// (useRightRailOverride), exactly like PredictionMarketsPageLayout.
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import { Search, X, Plus, Lock } from "lucide-react";
+import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext";
+import { cn } from "@/lib/utils";
+import { formatUsd } from "@/lib/bagwork/format";
+import type { BagWorkEligibility, BountyCurrency, BountyVM, HighestOpenVM, RecentPayoutVM, TopEarnerVM } from "@/lib/bagwork/types";
+import { BagWorkHero, type HeroStat } from "./BagWorkHero";
+import { BagWorkRightRail } from "./BagWorkRightRail";
+import { BountyCard, type BountyActionKind } from "./BountyCard";
+import { BountyActionModal, type ActionModalMode, type ActionModalPayload } from "./BountyActionModal";
+import { PostBountyModal } from "./PostBountyModal";
+import { SubmissionsModal } from "./SubmissionsModal";
+
+type Tab = "available" | "mine";
+type CurrencyFilter = "all" | BountyCurrency;
+
+const SUCCESS: Partial<Record<BountyActionKind, string>> = {
+  claim: "You're on it — your clock is running",
+  redeem: "Share redeemed",
+  cancel: "Bounty canceled",
+};
+
+const ERR: Record<string, string> = {
+  ALREADY_CLAIMED_BY_YOU: "You already have a live claim here.",
+  SLOTS_FULL: "All winner slots are taken.",
+  NOT_FUNDED: "This bounty isn't funded yet.",
+  NOT_OPEN: "This bounty is closed.",
+  OWN_BOUNTY: "You can't claim your own bounty.",
+  NO_ACTIVE_CLAIM: "You don't have an active claim here.",
+  NO_LIVE_CLAIM: "You don't have a live claim here.",
+  NOT_POSTER: "Only the poster can do that.",
+  NOT_APPROVED: "Your submission isn't approved yet.",
+  CLAIMS_IN_FLIGHT: "Workers are on this bounty — it can't be canceled now.",
+  ESCROW_NOT_DEPLOYED: "Payout needs the bounty-escrow program deployed.",
+  UNAUTHORIZED: "Sign in to do that.",
+  RATE_LIMITED: "Slow down a moment, then try again.",
+};
+
+function prettyErr(data: { error?: string; message?: string }): string {
+  if (data.error && ERR[data.error]) return ERR[data.error];
+  return data.message ?? data.error ?? "Something went wrong.";
+}
+
+function SegTab({ active, onClick, label, count }: { active: boolean; onClick: () => void; label: string; count: number }) {
+  return (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={active}
+      onClick={onClick}
+      className={cn(
+        "h-9 rounded-xl px-4 text-sm font-bold transition-all duration-150 ease-out will-change-transform hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
+        active
+          ? "bg-ink-700 text-white shadow-[0_1px_0_rgba(255,255,255,0.04)]"
+          : "text-ink-400 hover:bg-ink-800/40 hover:text-white"
+      )}
+    >
+      {label}
+      <span className="ml-1.5 tabular-nums opacity-55">{count}</span>
+    </button>
+  );
+}
+
+function Chip({ active, onClick, label }: { active: boolean; onClick: () => void; label: string }) {
+  return (
+    <button
+      type="button"
+      aria-pressed={active}
+      onClick={onClick}
+      className={cn(
+        "inline-flex h-9 items-center gap-1.5 rounded-xl px-3.5 text-sm font-bold transition-all duration-150 ease-out will-change-transform hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
+        active
+          ? "bg-ink-700 text-white shadow-[0_1px_0_rgba(255,255,255,0.04)]"
+          : "text-ink-400 hover:bg-ink-800/40 hover:text-white"
+      )}
+    >
+      {label}
+    </button>
+  );
+}
+
+export function BagWorkPageLayout({
+  initialAvailable,
+  initialMine,
+  earners,
+  highestOpen,
+  recentPayouts,
+  eligibility,
+}: {
+  initialAvailable: BountyVM[];
+  initialMine: BountyVM[];
+  earners: TopEarnerVM[];
+  highestOpen: HighestOpenVM[];
+  recentPayouts: RecentPayoutVM[];
+  eligibility: BagWorkEligibility;
+}) {
+  const [available, setAvailable] = useState(initialAvailable);
+  const [mine, setMine] = useState(initialMine);
+  const [tab, setTab] = useState<Tab>("available");
+  const [currency, setCurrency] = useState<CurrencyFilter>("all");
+  const [search, setSearch] = useState("");
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [postOpen, setPostOpen] = useState(false);
+  const [reviewing, setReviewing] = useState<BountyVM | null>(null);
+  const [action, setAction] = useState<{ mode: ActionModalMode; bounty: BountyVM } | null>(null);
+  const [flash, setFlash] = useState<{ msg: string; kind: "ok" | "err" } | null>(null);
+
+  const flashMsg = useCallback((msg: string, kind: "ok" | "err" = "ok") => {
+    setFlash({ msg, kind });
+    window.setTimeout(() => setFlash(null), 2400);
+  }, []);
+
+  const openPost = useCallback(() => setPostOpen(true), []);
+
+  const refetch = useCallback(async () => {
+    try {
+      const res = await fetch("/api/bagwork/bounties", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = (await res.json()) as { available: BountyVM[]; mine: BountyVM[] };
+      setAvailable(data.available ?? []);
+      setMine(data.mine ?? []);
+    } catch {
+      /* keep current state on transient failure */
+    }
+  }, []);
+
+  // Register the Top Earners rail into the AppShell right slot.
+  const { setRightRail } = useRightRailOverride();
+  useEffect(() => {
+    setRightRail(
+      <div className="hidden xl:flex shrink-0 w-[432px] sticky top-0 h-screen p-4 pl-2">
+        <BagWorkRightRail
+          earners={earners}
+          highestOpen={highestOpen}
+          recentPayouts={recentPayouts}
+          eligibility={eligibility}
+        />
+      </div>
+    );
+    return () => setRightRail(null);
+  }, [setRightRail, earners, highestOpen, recentPayouts, eligibility]);
+
+  async function doSimpleAction(kind: BountyActionKind, bounty: BountyVM) {
+    setBusyId(bounty.id);
+    try {
+      const res = await fetch(`/api/bagwork/bounties/${bounty.id}/${kind}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(prettyErr(data));
+      flashMsg(SUCCESS[kind] ?? "Done");
+      await refetch();
+    } catch (e) {
+      flashMsg(e instanceof Error ? e.message : "Failed", "err");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  function onAction(kind: BountyActionKind, bounty: BountyVM) {
+    if (bounty.demo) {
+      flashMsg("Sample bounty — post a real one to try this.", "err");
+      return;
+    }
+    if (kind === "review") {
+      setReviewing(bounty);
+      return;
+    }
+    if (kind === "abandon" || kind === "submit") {
+      setAction({ mode: kind, bounty });
+      return;
+    }
+    void doSimpleAction(kind, bounty);
+  }
+
+  async function confirmModal(payload: ActionModalPayload) {
+    if (!action) return;
+    const endpoint = action.mode; // "abandon" | "submit"
+    const res = await fetch(`/api/bagwork/bounties/${action.bounty.id}/${endpoint}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(prettyErr(data)); // surfaced inside the modal
+    flashMsg(action.mode === "abandon" ? "Bounty reopened" : "Submitted for review");
+    setAction(null);
+    await refetch();
+  }
+
+  const source = tab === "available" ? available : mine;
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return source.filter((b) => {
+      if (currency !== "all" && b.reward.currency !== currency) return false;
+      if (q && !(`${b.title} ${b.description} ${b.poster.username}`.toLowerCase().includes(q))) return false;
+      return true;
+    });
+  }, [source, currency, search]);
+
+  const openCount = available.filter((b) => b.status === "OPEN").length;
+  const paidCount = earners.reduce((s, e) => s + e.completed, 0);
+  const stats = useMemo(() => {
+    // Multi-winner: "in progress" counts WORKERS (live + submitted claims)
+    // across the board, not bounty rows.
+    const inProgress = available.reduce((s, b) => s + b.activeClaims + b.submittedClaims, 0);
+    const openUsd = available
+      .filter((b) => b.status === "OPEN")
+      .reduce((s, b) => s + (b.reward.usd ?? 0), 0);
+    return { live: openCount, inProgress, openUsd, paid: paidCount };
+  }, [available, openCount, paidCount]);
+
+  const heroStats: HeroStat[] = [
+    { label: "Live", value: stats.live.toLocaleString("en-US") },
+    { label: "Unclaimed pool", value: stats.openUsd > 0 ? formatUsd(stats.openUsd) : "—", money: true },
+    { label: "In progress", value: stats.inProgress.toLocaleString("en-US") },
+    { label: "Paid out", value: stats.paid.toLocaleString("en-US") },
+  ];
+
+  return (
+    <div className="mx-auto w-full max-w-[1180px] pb-12">
+      <BagWorkHero stats={heroStats} />
+
+      {/* Toolbar */}
+      <div className="mt-5 flex flex-wrap items-center gap-3">
+        <div role="tablist" aria-label="Bounty view" className="inline-flex items-center gap-1 rounded-2xl border border-ink-700 bg-ink-850 p-1">
+          <SegTab active={tab === "available"} onClick={() => setTab("available")} label="Available bounties" count={available.length} />
+          <SegTab active={tab === "mine"} onClick={() => setTab("mine")} label="My bounties" count={mine.length} />
+        </div>
+
+        <div role="group" aria-label="Filter by currency" className="inline-flex items-center gap-1 rounded-2xl border border-ink-700 bg-ink-850 p-1">
+          <Chip active={currency === "all"} onClick={() => setCurrency("all")} label="All" />
+          <Chip active={currency === "SOL"} onClick={() => setCurrency("SOL")} label="◎ SOL" />
+          <Chip active={currency === "USDC"} onClick={() => setCurrency("USDC")} label="$ USDC" />
+          <Chip active={currency === "TOKEN"} onClick={() => setCurrency("TOKEN")} label="◆ Coins" />
+        </div>
+
+        <div className="ml-auto flex items-center gap-3">
+          <div className="flex h-11 w-56 items-center gap-2 rounded-2xl border border-ink-700 bg-ink-800 px-3.5 transition-colors focus-within:border-white/25 sm:w-80 lg:w-96">
+            <Search size={15} className="shrink-0 text-ink-500" aria-hidden />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search bounties…"
+              aria-label="Search bounties"
+              className="min-w-0 flex-1 bg-transparent text-sm text-white placeholder:text-ink-500 focus:outline-none"
+            />
+            {search ? (
+              <button type="button" onClick={() => setSearch("")} aria-label="Clear search" className="grid h-5 w-5 shrink-0 place-items-center rounded-full text-ink-400 transition hover:bg-white/5 hover:text-white">
+                <X size={13} />
+              </button>
+            ) : null}
+          </div>
+
+          {eligibility.ok ? (
+            <button
+              type="button"
+              onClick={openPost}
+              className="inline-flex h-11 items-center gap-1.5 rounded-2xl bg-green-500 px-4 text-sm font-extrabold uppercase tracking-wide text-black transition-all duration-150 ease-out will-change-transform hover:-translate-y-px hover:bg-green-400 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+            >
+              <Plus size={16} strokeWidth={2.6} /> Create bounty
+            </button>
+          ) : (
+            <Link
+              href="/subscribe"
+              className="inline-flex h-11 items-center gap-1.5 rounded-2xl bg-ink-800 px-4 text-sm font-extrabold uppercase tracking-wide text-ink-300 ring-1 ring-inset ring-white/5 transition-all duration-150 ease-out hover:-translate-y-px hover:bg-ink-700 hover:text-white"
+            >
+              <Lock size={14} /> Create bounty
+            </Link>
+          )}
+        </div>
+      </div>
+
+      {/* Grid */}
+      <div className="mt-5">
+        {filtered.length === 0 ? (
+          <div className="rounded-2xl border border-ink-700 bg-ink-900/40 px-6 py-16 text-center">
+            <p className="text-sm font-bold text-white">
+              {tab === "mine" ? "You haven't posted or claimed anything yet" : "No bounties match your filters"}
+            </p>
+            <p className="mt-1 text-[13px] text-ink-400">
+              {tab === "mine"
+                ? "Claim one from the board, or post the first bounty."
+                : "Try a different currency, clear your search, or check back soon."}
+            </p>
+          </div>
+        ) : (
+          <div className="grid gap-x-4 gap-y-6 [grid-template-columns:repeat(auto-fill,minmax(300px,1fr))]">
+            {filtered.map((b) => (
+              <BountyCard key={b.id} bounty={b} busy={busyId === b.id} onAction={onAction} />
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Flash toast */}
+      {flash ? (
+        <div className="fixed left-1/2 top-4 z-[90] -translate-x-1/2">
+          <div
+            className={cn(
+              "rounded-full px-4 py-2 text-[13px] font-bold shadow-[0_12px_30px_-8px_rgba(0,0,0,0.8)] ring-1 ring-inset backdrop-blur-md",
+              flash.kind === "ok"
+                ? "bg-green-500/15 text-green-200 ring-green-400/40"
+                : "bg-rose-500/15 text-rose-200 ring-rose-400/40"
+            )}
+          >
+            {flash.msg}
+          </div>
+        </div>
+      ) : null}
+
+      {/* Modals */}
+      {postOpen ? (
+        <PostBountyModal onClose={() => setPostOpen(false)} onCreated={() => void refetch()} />
+      ) : null}
+      {reviewing ? (
+        <SubmissionsModal
+          bounty={reviewing}
+          onClose={() => setReviewing(null)}
+          onChanged={() => void refetch()}
+        />
+      ) : null}
+      {action ? (
+        <BountyActionModal
+          mode={action.mode}
+          bounty={action.bounty}
+          onClose={() => setAction(null)}
+          onConfirm={confirmModal}
+        />
+      ) : null}
+    </div>
+  );
+}
