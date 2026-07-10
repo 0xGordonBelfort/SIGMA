@@ -35,7 +35,14 @@ export async function POST(req: Request) {
   const [bounty, poster] = await Promise.all([
     prisma.bounty.findUnique({
       where: { id: body.bountyId },
-      select: { id: true, posterUserId: true, escrowStatus: true },
+      select: {
+        id: true,
+        posterUserId: true,
+        escrowStatus: true,
+        rewardRaw: true,
+        rewardMint: true,
+        winners: true,
+      },
     }),
     prisma.user.findUnique({
       where: { id: user.id },
@@ -51,7 +58,16 @@ export async function POST(req: Request) {
   const posterWallet = poster?.embeddedWalletAddress ?? poster?.walletAddress;
   if (!posterWallet) return NextResponse.json({ error: "NO_WALLET" }, { status: 400 });
 
-  const verified = await verifyBountyDeposit(body.signature, { posterWallet, bountyId: bounty.id });
+  // Full instruction-decode verify: exact amount (base units), winner count
+  // and mint must match the DB row — an under-funded or mis-configured
+  // deposit can never flip this bounty FUNDED.
+  const verified = await verifyBountyDeposit(body.signature, {
+    posterWallet,
+    bountyId: bounty.id,
+    amountRaw: bounty.rewardRaw,
+    winners: bounty.winners,
+    mint: bounty.rewardMint,
+  });
   if (!verified.ok) {
     return NextResponse.json({ error: verified.error, message: verified.message }, { status: verified.status });
   }

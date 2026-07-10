@@ -91,6 +91,12 @@ export interface BountyVM {
   activeClaims: number;
   /** APPROVED-but-not-yet-redeemed claims — these block poster cancel. */
   approvedClaims: number;
+  /** True when the reward really sits in the on-chain escrow (verified
+   *  deposit) — redeem/cancel then sign the program instruction first. */
+  onChainEscrow: boolean;
+  /** The poster's wallet (embedded → legacy) — the on-chain bounty.poster;
+   *  redeem needs it (closed-ticket rent returns there). Public on-chain. */
+  posterWallet: string | null;
   /** Claims SUBMITTED and awaiting the poster's review. */
   submittedClaims: number;
 

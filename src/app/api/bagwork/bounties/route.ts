@@ -47,6 +47,9 @@ const CreateSchema = z.object({
 
 const MIN_AMOUNT: Record<BountyCurrency, number> = { SOL: 0.01, USDC: 1, TOKEN: 0 };
 
+// On-chain escrow refund deadline (see programs/bounty-escrow): 90 days.
+const BAGWORK_REFUND_DEADLINE_SECS = 90 * 24 * 60 * 60;
+
 // POST /api/bagwork/bounties — create a bounty (paid subscribers/founders).
 // Reward is SOL / USDC / any SPL token; funded into escrow (or FUNDED directly
 // under DEMO_MODE with no deployed escrow program).
@@ -209,6 +212,11 @@ export async function POST(req: Request) {
       mint, // null = native SOL
       decimals,
       symbol,
+      winners: body.winners,
+      // On-chain refund deadline (program-required, <= 1 year): after this the
+      // poster's refund turns permissionless and the authority may arbitrate.
+      // Policy default: 90 days from creation.
+      refundAfter: Math.floor(Date.now() / 1000) + BAGWORK_REFUND_DEADLINE_SECS,
     },
   });
 }
