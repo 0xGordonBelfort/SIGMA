@@ -511,6 +511,23 @@ function Actions({
   }
 
   if (vc) {
+    // Listing closed (all slots paid / canceled) while this worker's claim
+    // is still live: the pipeline is dead — no submit, no review coming —
+    // but abandoning must stay reachable so the claim doesn't sit until the
+    // cron expires it. (statusMeta already shows the terminal state.)
+    if (bounty.status !== "OPEN" && (vc.status === "ACTIVE" || vc.status === "SUBMITTED")) {
+      return (
+        <>
+          <AbandonIcon busy={busy} onClick={act("abandon")} />
+          <span
+            className={cn(BTN, NEUTRAL, "cursor-default")}
+            title="This bounty closed before your claim finished — no more slots can be won"
+          >
+            Bounty closed
+          </span>
+        </>
+      );
+    }
     if (canSubmit(bounty)) {
       return (
         <>

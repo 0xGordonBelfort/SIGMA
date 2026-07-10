@@ -50,13 +50,27 @@ export function BountyActionModal({
 
   async function confirm() {
     if (!canConfirm || busy) return;
+    // Pre-validate the proof link: the server requires a strict absolute
+    // URL (zod .url()). Forgive a missing scheme by assuming https://, but
+    // fail inline — never ship a body the route is guaranteed to reject.
+    let submissionUrl: string | undefined;
+    if (!abandon && url.trim()) {
+      const raw = url.trim();
+      const candidate = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`;
+      try {
+        submissionUrl = new URL(candidate).toString();
+      } catch {
+        setError("That link isn't a valid URL — e.g. https://drive.google.com/…");
+        return;
+      }
+    }
     setBusy(true);
     setError(null);
     try {
       await onConfirm(
         abandon
           ? { reason: reason.trim() }
-          : { submissionUrl: url.trim() || undefined, submissionNote: note.trim() || undefined }
+          : { submissionUrl, submissionNote: note.trim() || undefined }
       );
     } catch (e) {
       setError(e instanceof Error ? e.message : "Something went wrong.");

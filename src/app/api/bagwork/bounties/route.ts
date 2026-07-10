@@ -29,7 +29,9 @@ const CreateSchema = z.object({
   winners: z.number().int().min(1).max(50).default(1),
   featuredMint: z.string().min(32).max(64).optional(),
   claimWindowHours: z.number().int().min(1).max(720),
-  listingExpiresAt: z.string().datetime().optional(),
+  // listingExpiresAt intentionally NOT accepted: nothing enforces listing
+  // expiry yet (no board filter, no cron sweep) — re-add alongside the
+  // enforcement, not before.
   reward: z.object({
     currency: z.enum(["SOL", "USDC", "TOKEN"]),
     mint: z.string().min(32).max(64).nullable().optional(),
@@ -174,7 +176,6 @@ export async function POST(req: Request) {
         rewardTokenImage: tokenImage,
         rewardUsd,
         claimWindowSecs: body.claimWindowHours * 3600,
-        listingExpiresAt: body.listingExpiresAt ? new Date(body.listingExpiresAt) : null,
         status: "OPEN",
         escrowStatus: !configured && DEMO_MODE ? "FUNDED" : "UNFUNDED",
       },

@@ -109,7 +109,16 @@ export function SubmissionsModal({
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(
-          data.error === "SLOTS_FULL" ? "All winner slots are taken." : data.message ?? data.error ?? "Approve failed."
+          ({
+            SLOTS_FULL: "All winner slots are taken.",
+            NOT_OPEN: "This bounty is closed.",
+            NOT_POSTER: "Only the poster can approve.",
+            CLAIM_NOT_FOUND: "That claim no longer exists.",
+            NOT_SUBMITTED: "That submission was withdrawn or already handled.",
+            CLAIM_RACE: "That submission changed underneath you — refresh.",
+            RATE_LIMITED: "Slow down a moment, then try again.",
+            INVALID_BODY: "That approval didn't validate — refresh and retry.",
+          } as Record<string, string>)[data.error as string] ?? data.message ?? data.error ?? "Approve failed."
         );
       }
       onChanged();
