@@ -187,6 +187,8 @@ export function PostBountyModal({ onClose, onCreated }: { onClose: () => void; o
           poster,
           bountyId: data.bountyId,
           amountRaw: BigInt(data.escrow.rewardRaw),
+          winners: Number(data.escrow.winners ?? winners),
+          refundAfter: Number(data.escrow.refundAfter),
           mint,
           posterToken: mint ? getAssociatedTokenAddressSync(mint, poster) : undefined,
         });

@@ -1,9 +1,22 @@
 # Bounty Escrow — program spec (`programs/bounty-escrow`)
 
-Status: **NOT YET BUILT.** This is the spec for the follow-up, reviewed Anchor
-program that backs Bag Work custody. The app already integrates against the
-interface below via `src/lib/bagwork/escrow.ts` (gated behind
-`NEXT_PUBLIC_BAGWORK_ESCROW_PROGRAM_ID`).
+Status: **FIRST DRAFT BUILT (2026-07-11)** — `programs/bounty-escrow` compiles
+clean (Anchor 0.31.1 / Agave 4.0.3, program id
+`Darz1GtwmhviyFZ1d6iDn97Yj3QhdFmdC4jBu1GtEyK2`), one adversarial audit done +
+fixes applied. NOT deployed; the app still gates on
+`NEXT_PUBLIC_BAGWORK_ESCROW_PROGRAM_ID` (unset). Approval model **(b) on-chain
+`approve_claim`** was chosen (redeem is claimer-initiated in the app, so the
+chain must record who's approved). Trust model: every bounty carries a
+REQUIRED `refund_after` deadline (≤ 1yr) — before it the poster alone controls
+approvals; after it `refund` is permissionless (poster-only destination) and
+the Squads authority may arbitrate for vanished posters. Added beyond the
+original table: `revoke_claim` (unblock a stuck ticket after a 7-day grace),
+`close_bounty` (reclaim dust/rent), `initialize_config` gated to the program
+upgrade authority. Next: localnet tests for the Option-mint account sets, then
+regenerate `src/lib/bagwork/escrow.ts` from the IDL (see the audit's seam list).
+
+Original interface spec below (the account table is now superseded by the
+built IDL at `target/idl/bounty_escrow.json`).
 
 ## Why a new program
 
