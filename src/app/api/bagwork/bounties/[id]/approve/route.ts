@@ -3,6 +3,7 @@ import { z } from "zod";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
+import { isBagworkEscrowConfigured, verifyClaimTicketOnChain } from "@/lib/bagwork/escrow";
 
 export const dynamic = "force-dynamic";
 
@@ -36,6 +37,40 @@ export async function POST(
 
   const gate = rateLimit(`bagwork:approve:${user.id}`, { max: 60, windowMs: 60_000 });
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
+
+  // ── On-chain gate (outside the DB transaction — it's a network read) ──
+  // When this bounty's funds really sit in escrow (verified depositTxSig),
+  // the DB may only mirror an approval whose ClaimTicket EXISTS on-chain:
+  // the poster signs approve_claim client-side first (SubmissionsModal),
+  // then this route confirms chain truth before flipping APPROVED.
+  const pre = await prisma.bounty.findUnique({
+    where: { id },
+    select: { depositTxSig: true },
+  });
+  if (pre?.depositTxSig && isBagworkEscrowConfigured()) {
+    const claimPre = await prisma.bountyClaim.findUnique({
+      where: { id: body.claimId },
+      select: {
+        bountyId: true,
+        claimer: { select: { embeddedWalletAddress: true, walletAddress: true } },
+      },
+    });
+    if (!claimPre || claimPre.bountyId !== id) {
+      return NextResponse.json({ error: "CLAIM_NOT_FOUND" }, { status: 404 });
+    }
+    const claimerWallet =
+      claimPre.claimer.embeddedWalletAddress ?? claimPre.claimer.walletAddress;
+    if (!claimerWallet) {
+      return NextResponse.json(
+        { error: "CLAIMER_NO_WALLET", message: "This winner has no wallet to receive the payout." },
+        { status: 409 }
+      );
+    }
+    const ticket = await verifyClaimTicketOnChain(id, claimerWallet);
+    if (!ticket.ok) {
+      return NextResponse.json({ error: ticket.error, message: ticket.message }, { status: ticket.status });
+    }
+  }
 
   try {
     const result = await prisma.$transaction(async (tx) => {

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
 import { isAdminUser } from "@/lib/admin";
 import { prisma } from "@/lib/prisma";
+import { isBagworkEscrowConfigured } from "@/lib/bagwork/escrow";
 
 export const dynamic = "force-dynamic";
 
@@ -23,7 +24,7 @@ export async function GET(
 
   const bounty = await prisma.bounty.findUnique({
     where: { id },
-    select: { posterUserId: true, winners: true, winnersApproved: true, winnersPaid: true },
+    select: { posterUserId: true, winners: true, winnersApproved: true, winnersPaid: true, depositTxSig: true },
   });
   if (!bounty) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
   if (bounty.posterUserId !== user.id && !isAdminUser(user as { isAdmin?: boolean; email?: string })) {
@@ -42,7 +43,16 @@ export async function GET(
       submittedAt: true,
       submissionUrl: true,
       submissionNote: true,
-      claimer: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+      claimer: {
+        select: {
+          id: true,
+          username: true,
+          displayName: true,
+          avatarUrl: true,
+          embeddedWalletAddress: true,
+          walletAddress: true,
+        },
+      },
     },
   });
 
@@ -51,6 +61,10 @@ export async function GET(
     winners: bounty.winners,
     winnersApproved: bounty.winnersApproved,
     winnersPaid: bounty.winnersPaid,
+    // True only when this bounty's funds really sit in the on-chain escrow —
+    // the modal then routes Approve through the poster-signed approve_claim
+    // instruction before the DB mirror.
+    onChainEscrow: isBagworkEscrowConfigured() && !!bounty.depositTxSig,
     claims: rows.map((c) => ({
       id: c.id,
       status: c.status,
@@ -59,7 +73,14 @@ export async function GET(
       submittedAt: c.submittedAt?.toISOString() ?? null,
       submissionUrl: c.submissionUrl,
       submissionNote: c.submissionNote,
-      claimer: c.claimer,
+      claimer: {
+        id: c.claimer.id,
+        username: c.claimer.username,
+        displayName: c.claimer.displayName,
+        avatarUrl: c.claimer.avatarUrl,
+      },
+      // The wallet the ClaimTicket must be pinned to (embedded → legacy).
+      claimerWallet: c.claimer.embeddedWalletAddress ?? c.claimer.walletAddress ?? null,
     })),
   });
 }
