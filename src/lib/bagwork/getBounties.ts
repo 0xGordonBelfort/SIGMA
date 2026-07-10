@@ -26,7 +26,14 @@ import type { UserBadge } from "@/components/org/BadgeIcon";
 const FEED_PAGE_SIZE = 100;
 
 type BadgeMap = Map<string, UserBadge[]>;
-type UserSel = { id: string; username: string; displayName: string | null; avatarUrl: string | null };
+type UserSel = {
+  id: string;
+  username: string;
+  displayName: string | null;
+  avatarUrl: string | null;
+  embeddedWalletAddress?: string | null;
+  walletAddress?: string | null;
+};
 
 function userVM(u: UserSel): BountyUserVM {
   return { id: u.id, username: u.username, displayName: u.displayName, avatarUrl: u.avatarUrl };
@@ -63,6 +70,7 @@ interface Row {
   claimWindowSecs: number;
   completedAt: Date | null;
   listingExpiresAt: Date | null;
+  depositTxSig: string | null;
   heartCount: number;
   createdAt: Date;
   posterUserId: string;
@@ -125,6 +133,8 @@ function toVM(r: Row, viewerId: string | null, badges: BadgeMap, solUsd: number 
     completedAt: r.completedAt?.toISOString() ?? null,
     listingExpiresAt: r.listingExpiresAt?.toISOString() ?? null,
     createdAt: r.createdAt.toISOString(),
+    onChainEscrow: !!r.depositTxSig,
+    posterWallet: r.poster.embeddedWalletAddress ?? r.poster.walletAddress ?? null,
     viewerIsPoster: !!viewerId && r.posterUserId === viewerId,
     hearts: r.heartCount,
     diamonds: r.heartCount,
@@ -135,7 +145,14 @@ export async function getBounties(
   viewerId: string | null
 ): Promise<{ available: BountyVM[]; mine: BountyVM[] }> {
   const userSelect = {
-    select: { id: true, username: true, displayName: true, avatarUrl: true },
+    select: {
+      id: true,
+      username: true,
+      displayName: true,
+      avatarUrl: true,
+      embeddedWalletAddress: true,
+      walletAddress: true,
+    },
   };
   try {
     const [rows, solUsd] = await Promise.all([

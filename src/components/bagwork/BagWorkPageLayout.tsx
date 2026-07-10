@@ -8,9 +8,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { Search, X, Plus, Lock } from "lucide-react";
+import { PublicKey } from "@solana/web3.js";
 import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext";
 import { cn } from "@/lib/utils";
 import { formatUsd } from "@/lib/bagwork/format";
+import { ixRedeem, ixRefund, sendBountyTx, isBagworkEscrowConfigured } from "@/lib/bagwork/escrow";
 import type { BagWorkEligibility, BountyCurrency, BountyVM, HighestOpenVM, RecentPayoutVM, TopEarnerVM } from "@/lib/bagwork/types";
 import { BagWorkHero, type HeroStat } from "./BagWorkHero";
 import { BagWorkRightRail } from "./BagWorkRightRail";
@@ -161,13 +163,64 @@ export function BagWorkPageLayout({
     return () => setRightRail(null);
   }, [setRightRail, earners, highestOpen, recentPayouts, eligibility]);
 
+  /** For on-chain-funded bounties, redeem/cancel must move the money on the
+   *  program FIRST (worker-signed redeem / poster-signed refund); the API
+   *  then verifies the signature (discriminator + PDA) and mirrors the DB.
+   *  Returns the body for the follow-up POST. */
+  async function onChainStep(kind: BountyActionKind, bounty: BountyVM): Promise<string> {
+    if (!(bounty.onChainEscrow && isBagworkEscrowConfigured()) || (kind !== "redeem" && kind !== "cancel")) {
+      return "{}";
+    }
+    const signer = (globalThis as { __sigmaWalletSigner__?: { address: string } | null })
+      .__sigmaWalletSigner__;
+    if (!signer) throw new Error("Connect your wallet to sign this transaction.");
+    const mint = bounty.reward.mint ? new PublicKey(bounty.reward.mint) : null;
+    const me = new PublicKey(signer.address);
+
+    let signature: string;
+    if (kind === "redeem") {
+      // Worker pulls their share: the program pays ONLY the approved ticket's
+      // claimer, so the signer must be the wallet the poster approved.
+      if (!bounty.posterWallet) throw new Error("This bounty's poster has no wallet on file.");
+      try {
+        signature = await sendBountyTx(
+          [
+            ixRedeem({
+              bountyId: bounty.id,
+              claimer: me,
+              poster: new PublicKey(bounty.posterWallet),
+              payer: me,
+              mint,
+            }),
+          ],
+          signer.address
+        );
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        if (/AccountNotInitialized|could not find account/i.test(msg)) {
+          throw new Error("No on-chain approval found for your wallet yet — ask the poster to re-approve.");
+        }
+        throw e;
+      }
+    } else {
+      // Poster reclaims custody: the program refunds ONLY bounty.poster,
+      // which is exactly the signing wallet here.
+      signature = await sendBountyTx(
+        [ixRefund({ bountyId: bounty.id, caller: me, poster: me, mint })],
+        signer.address
+      );
+    }
+    return JSON.stringify({ signature });
+  }
+
   async function doSimpleAction(kind: BountyActionKind, bounty: BountyVM) {
     setBusyId(bounty.id);
     try {
+      const body = await onChainStep(kind, bounty);
       const res = await fetch(`/api/bagwork/bounties/${bounty.id}/${kind}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: "{}",
+        body,
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(prettyErr(data));
