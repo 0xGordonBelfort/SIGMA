@@ -62,10 +62,13 @@ export async function POST(
   });
   if (!claim) return NextResponse.json({ error: "NOT_APPROVED" }, { status: 409 });
 
-  const configured = isBagworkEscrowConfigured();
+  // On-chain settle is gated on REAL custody (depositTxSig), matching the
+  // client's onChainEscrow flag — a DEMO_MODE-funded row (no deposit sig)
+  // stays DB-only even after the program is deployed.
+  const onChainFunded = isBagworkEscrowConfigured() && !!b.depositTxSig;
   let payoutTxSig: string | null = null;
 
-  if (configured) {
+  if (onChainFunded) {
     if (!body.signature) {
       return NextResponse.json({ error: "SIGNATURE_REQUIRED" }, { status: 400 });
     }
@@ -74,7 +77,16 @@ export async function POST(
     if (body.signature === b.depositTxSig || body.signature === b.refundTxSig) {
       return NextResponse.json({ error: "SIGNATURE_REUSED" }, { status: 400 });
     }
-    const verified = await verifyBountyProgramTx(body.signature, id);
+    // Bind the (public) signature to THIS caller's on-chain ticket so a
+    // co-winner can't replay another winner's confirmed redeem sig here.
+    const redeemer = await prisma.user.findUnique({
+      where: { id: user.id },
+      select: { embeddedWalletAddress: true, walletAddress: true },
+    });
+    const claimerWallet = redeemer?.embeddedWalletAddress ?? redeemer?.walletAddress;
+    if (!claimerWallet) return NextResponse.json({ error: "NO_WALLET" }, { status: 400 });
+
+    const verified = await verifyBountyProgramTx(body.signature, id, "redeem", { claimerWallet });
     if (!verified.ok) {
       return NextResponse.json(
         { error: verified.error, message: verified.message },

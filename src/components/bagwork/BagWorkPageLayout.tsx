@@ -8,9 +8,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { Search, X, Plus, Lock } from "lucide-react";
+import { PublicKey } from "@solana/web3.js";
 import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext";
 import { cn } from "@/lib/utils";
 import { formatUsd } from "@/lib/bagwork/format";
+import { ixRedeem, ixRefund, sendBountyTx, isBagworkEscrowConfigured } from "@/lib/bagwork/escrow";
 import type { BagWorkEligibility, BountyCurrency, BountyVM, HighestOpenVM, RecentPayoutVM, TopEarnerVM } from "@/lib/bagwork/types";
 import { BagWorkHero, type HeroStat } from "./BagWorkHero";
 import { BagWorkRightRail } from "./BagWorkRightRail";
@@ -51,6 +53,7 @@ const ERR: Record<string, string> = {
   NOT_FOUND: "That bounty no longer exists.",
   SIGNATURE_REQUIRED: "The payout transaction signature is missing.",
   SIGNATURE_REUSED: "That transaction was already used.",
+  SIGNATURE_NOT_YOURS: "That transaction settled a different winner's share — refresh and try again.",
   DB_NOT_READY: "The bounty board isn't provisioned yet.",
   UNAUTHORIZED: "Sign in to do that.",
   RATE_LIMITED: "Slow down a moment, then try again.",
@@ -161,16 +164,96 @@ export function BagWorkPageLayout({
     return () => setRightRail(null);
   }, [setRightRail, earners, highestOpen, recentPayouts, eligibility]);
 
+  /** For on-chain-funded bounties, redeem/cancel must move the money on the
+   *  program FIRST (worker-signed redeem / poster-signed refund); the API
+   *  then verifies the signature (discriminator + PDA + caller-bind) and
+   *  mirrors the DB. Returns the body for the follow-up POST.
+   *
+   *  Crash-safety: the confirmed signature is persisted BEFORE it's returned
+   *  and re-used on a retry instead of re-signing — a redeem/refund closes
+   *  its ticket/vault, so re-signing would fail on-chain and a fresh
+   *  re-approval could double-pay. The stash is cleared once the DB mirrors. */
+  async function onChainStep(kind: BountyActionKind, bounty: BountyVM): Promise<string> {
+    if (!(bounty.onChainEscrow && isBagworkEscrowConfigured()) || (kind !== "redeem" && kind !== "cancel")) {
+      return "{}";
+    }
+    const stashKey = `sigma:bagwork:${kind}:${bounty.id}`;
+    try {
+      const pending = window.localStorage.getItem(stashKey);
+      if (pending) return JSON.stringify({ signature: pending }); // resume a landed-but-unmirrored tx
+    } catch {
+      /* localStorage unavailable — sign fresh */
+    }
+
+    const signer = (globalThis as { __sigmaWalletSigner__?: { address: string } | null })
+      .__sigmaWalletSigner__;
+    if (!signer) throw new Error("Connect your wallet to sign this transaction.");
+    const mint = bounty.reward.mint ? new PublicKey(bounty.reward.mint) : null;
+    const me = new PublicKey(signer.address);
+
+    let signature: string;
+    if (kind === "redeem") {
+      // Worker pulls their share: the program pays ONLY the approved ticket's
+      // claimer, so the signer must be the wallet the poster approved.
+      if (!bounty.posterWallet) throw new Error("This bounty's poster has no wallet on file.");
+      try {
+        signature = await sendBountyTx(
+          [
+            ixRedeem({
+              bountyId: bounty.id,
+              claimer: me,
+              poster: new PublicKey(bounty.posterWallet),
+              payer: me,
+              mint,
+            }),
+          ],
+          signer.address
+        );
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        if (/AccountNotInitialized|could not find account/i.test(msg)) {
+          throw new Error("No on-chain approval found for your wallet — the poster needs to approve you first.");
+        }
+        throw e;
+      }
+    } else {
+      // Poster reclaims custody: the program refunds ONLY bounty.poster,
+      // which is exactly the signing wallet here.
+      signature = await sendBountyTx(
+        [ixRefund({ bountyId: bounty.id, caller: me, poster: me, mint })],
+        signer.address
+      );
+    }
+    try {
+      window.localStorage.setItem(stashKey, signature); // money moved — never re-sign
+    } catch {
+      /* best effort */
+    }
+    return JSON.stringify({ signature });
+  }
+
   async function doSimpleAction(kind: BountyActionKind, bounty: BountyVM) {
     setBusyId(bounty.id);
     try {
+      const body = await onChainStep(kind, bounty);
       const res = await fetch(`/api/bagwork/bounties/${bounty.id}/${kind}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: "{}",
+        body,
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(prettyErr(data));
+      // A resubmitted signature whose DB flip already landed (ALREADY_SETTLED)
+      // is the success end-state, not a failure — the money moved and the row
+      // is settled; clear the stash and refetch quietly.
+      const alreadyDone = !res.ok && data.error === "ALREADY_SETTLED";
+      if (!res.ok && !alreadyDone) throw new Error(prettyErr(data));
+      if (kind === "redeem" || kind === "cancel") {
+        try {
+          window.localStorage.removeItem(`sigma:bagwork:${kind}:${bounty.id}`);
+        } catch {
+          /* ignore */
+        }
+      }
       flashMsg(SUCCESS[kind] ?? "Done");
       await refetch();
     } catch (e) {

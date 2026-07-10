@@ -172,6 +172,8 @@ function toVM(seed: Seed): BountyVM {
     completedAt: seed.status === "COMPLETED" ? ago(3 * HOUR) : null,
     listingExpiresAt: null,
     createdAt: ago(5 * HOUR),
+    onChainEscrow: false,
+    posterWallet: null,
     viewerIsPoster: !!seed.viewerIsPoster,
     hearts: heartCount(seed.id),
     diamonds: diamondReward(seed.id),
