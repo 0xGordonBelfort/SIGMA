@@ -531,6 +531,57 @@ export async function verifyBountyDeposit(
   }
 }
 
+export type TicketVerify =
+  | { ok: true }
+  | { ok: false; status: number; error: string; message: string };
+
+/**
+ * Server-side check that the ON-CHAIN approval ticket exists for
+ * (bounty, claimer) — stronger than verifying a signature: it reads the
+ * current chain state, so there is no replay surface and no schema change.
+ * The approve route calls this before flipping a claim APPROVED on a
+ * really-funded bounty, keeping the DB a strict mirror of custody truth.
+ */
+export async function verifyClaimTicketOnChain(
+  bountyId: string,
+  claimerWallet: string
+): Promise<TicketVerify> {
+  if (!isBagworkEscrowConfigured()) {
+    return {
+      ok: false,
+      status: 503,
+      error: "ESCROW_NOT_DEPLOYED",
+      message: "The bounty-escrow program is not deployed on this cluster.",
+    };
+  }
+  let connection: Connection;
+  try {
+    connection = getConnection();
+  } catch {
+    return { ok: false, status: 502, error: "RPC_UNAVAILABLE", message: "Could not reach the RPC." };
+  }
+  try {
+    const ticket = deriveClaimTicket(bountyId, new PublicKey(claimerWallet));
+    const info = await connection.getAccountInfo(ticket, "confirmed");
+    if (!info || !info.owner.equals(BAGWORK_ESCROW_PROGRAM_ID)) {
+      return {
+        ok: false,
+        status: 409,
+        error: "TICKET_NOT_ONCHAIN",
+        message: "The on-chain approval hasn't landed yet — sign the approval transaction first.",
+      };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 502,
+      error: "VERIFY_FAILED",
+      message: err instanceof Error ? err.message : "Verification error.",
+    };
+  }
+}
+
 export type ProgramTxVerify =
   | { ok: true; signature: string }
   | { ok: false; status: number; error: string; message: string };

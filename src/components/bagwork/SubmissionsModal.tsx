@@ -6,8 +6,10 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { X, ArrowUpRight, Check, Loader2, Trophy } from "lucide-react";
+import { PublicKey } from "@solana/web3.js";
 import { CircleAvatar } from "./CircleAvatar";
 import { cn } from "@/lib/utils";
+import { ixApproveClaim, sendBountyTx } from "@/lib/bagwork/escrow";
 import type { BountyVM, BountyClaimStatus } from "@/lib/bagwork/types";
 
 interface ClaimRow {
@@ -19,6 +21,12 @@ interface ClaimRow {
   submissionUrl: string | null;
   submissionNote: string | null;
   claimer: { id: string; username: string; displayName: string | null; avatarUrl: string | null };
+  /** The wallet the on-chain ClaimTicket gets pinned to (embedded → legacy). */
+  claimerWallet: string | null;
+}
+
+function readWindowSigner(): { address: string } | null {
+  return (globalThis as { __sigmaWalletSigner__?: { address: string } | null }).__sigmaWalletSigner__ ?? null;
 }
 
 const STATUS_CHIP: Record<string, string> = {
@@ -61,6 +69,10 @@ export function SubmissionsModal({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  // True when this bounty's funds really sit in the on-chain escrow — the
+  // Approve click then signs approve_claim (poster) BEFORE the DB mirror.
+  const [onChainEscrow, setOnChainEscrow] = useState(false);
+  const [signing, setSigning] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -72,6 +84,7 @@ export function SubmissionsModal({
       setClaims(data.claims ?? []);
       setWinners(data.winners ?? bounty.winners);
       setApprovedCount(data.winnersApproved ?? 0);
+      setOnChainEscrow(!!data.onChainEscrow);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Couldn't load submissions.");
     } finally {
@@ -101,6 +114,36 @@ export function SubmissionsModal({
     setBusyId(claimId);
     setError(null);
     try {
+      // ── On-chain approval first (poster signs approve_claim) ──
+      // The ClaimTicket this mints is what makes the worker's later redeem
+      // payable; the server refuses to mirror APPROVED without it. Signing
+      // twice is harmless: the second tx fails on the existing ticket PDA
+      // and we fall through to the DB mirror.
+      if (onChainEscrow && !bounty.demo) {
+        const row = claims.find((c) => c.id === claimId);
+        const signer = readWindowSigner();
+        if (!signer) throw new Error("Connect your wallet to sign the approval.");
+        if (!row?.claimerWallet) {
+          throw new Error("This winner hasn't connected a wallet yet — they need one to receive the payout.");
+        }
+        setSigning(true);
+        try {
+          const ix = ixApproveClaim({
+            approver: new PublicKey(signer.address),
+            bountyId: bounty.id,
+            claimer: new PublicKey(row.claimerWallet),
+          });
+          await sendBountyTx([ix], signer.address);
+        } catch (txErr) {
+          // A ticket that already exists (retry after a failed DB mirror) is
+          // fine — the server verifies chain state, not this signature.
+          const msg = txErr instanceof Error ? txErr.message : String(txErr);
+          if (!/already in use|custom program error: 0x0\b/i.test(msg)) throw txErr;
+        } finally {
+          setSigning(false);
+        }
+      }
+
       const res = await fetch(`/api/bagwork/bounties/${bounty.id}/approve`, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -118,6 +161,9 @@ export function SubmissionsModal({
             CLAIM_RACE: "That submission changed underneath you — refresh.",
             RATE_LIMITED: "Slow down a moment, then try again.",
             INVALID_BODY: "That approval didn't validate — refresh and retry.",
+            TICKET_NOT_ONCHAIN: "The on-chain approval hasn't landed yet — try again in a moment.",
+            CLAIMER_NO_WALLET: "This winner has no wallet to receive the payout.",
+            ESCROW_NOT_DEPLOYED: "Escrow program unavailable — approval can't settle right now.",
           } as Record<string, string>)[data.error as string] ?? data.message ?? data.error ?? "Approve failed."
         );
       }
@@ -126,6 +172,7 @@ export function SubmissionsModal({
     } catch (e) {
       setError(e instanceof Error ? e.message : "Approve failed.");
     } finally {
+      setSigning(false);
       setBusyId(null);
     }
   }
@@ -214,7 +261,7 @@ export function SubmissionsModal({
                           className="inline-flex h-7 items-center gap-1 rounded-lg bg-green-500 px-2.5 text-[11.5px] font-bold text-black transition-all duration-150 will-change-transform hover:-translate-y-px hover:bg-green-400 active:scale-[0.97] disabled:opacity-50 disabled:pointer-events-none"
                         >
                           {busyId === c.id ? <Loader2 size={12} className="animate-spin" /> : <Check size={12} strokeWidth={3} />}
-                          Approve
+                          {busyId === c.id && signing ? "Signing…" : "Approve"}
                         </button>
                       ) : null}
                     </div>
