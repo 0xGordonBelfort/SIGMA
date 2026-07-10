@@ -41,11 +41,17 @@ Claim:   claim ▶ ACTIVE ──submit──▶ SUBMITTED ──approve──▶
 Rules:
 - **Multiple winners**: `winners` (1–50) is set at creation. The FULL pool is
   escrowed once; each approved claim redeems an equal share
-  (`rewardRaw / winners`). `winnersApproved`/`winnersPaid` gate the slots
+  (`rewardRaw / winners`). The share is snapshotted onto the claim row at
+  CLAIM time via BigInt floor division — leaderboards/payout feeds sum
+  `claim.rewardRaw` directly. **Dust policy**: the remainder
+  (`rewardRaw % winners`, at most `winners - 1` base units) stays in the
+  vault and returns to the poster through the escrow's refund/close path.
+  `winnersApproved`/`winnersPaid` gate the slots
   atomically (`SLOTS_FULL` on over-approval). When `winnersPaid == winners`,
   the bounty COMPLETES and the escrow fully RELEASES.
 - **Claims are unlimited** — anyone may claim + submit while slots remain
-  (that's the race). One live claim per user per bounty
+  (that's the race). One live claim per user per bounty; a REDEEMED (paid)
+  claimer can't rejoin the same bounty (`ALREADY_WON`)
   (`ALREADY_CLAIMED_BY_YOU`).
 - **Every claimer gets their own work window**: claiming stamps
   `expiresAt = now + claimWindowSecs` on THEIR claim. The card's action button
