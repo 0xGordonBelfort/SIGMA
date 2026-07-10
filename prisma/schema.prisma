@@ -196,6 +196,11 @@ model User {
   callouts       Callout[]       @relation("UserCallouts")
   calloutRewards CalloutReward[] @relation("UserCalloutRewards")
 
+  // 💼 Bag Work — bounty marketplace
+  bountiesPosted Bounty[]      @relation("BountyPoster")
+  bountyClaims   BountyClaim[] @relation("BountyClaimant")
+  bountyHearts   BountyHeart[] @relation("UserBountyHearts")
+
   @@index([username])
   @@index([walletAddress])
 }
@@ -2423,4 +2428,195 @@ model CalloutReward {
   // Summed per-user by computePointsForUser.
   @@index([userId])
   @@index([calloutId])
+}
+
+// ──────────────────────────────────────────────────────────
+// 💼 BAG WORK — SOL/USDC bounty marketplace
+//
+// A paid subscriber ($18 Matrix / $99 Gold org / a team Δ seat —
+// see canPostBounty in src/lib/bagwork/entitlement.ts) posts a
+// bounty and funds its reward into an on-chain escrow vault at
+// creation time (escrowStatus UNFUNDED → FUNDED once the deposit
+// tx is verified). One worker claims it at a time (enforced via a
+// txn on status:OPEN + the @unique activeClaimId pointer); the
+// claim opens a work window (claimExpiresAt). The worker submits
+// proof → poster approves → worker redeems (escrow releases the
+// full reward to the worker; escrowStatus RELEASED). Abandon
+// (reason required) or a missed work window drops it back to OPEN
+// and bumps reopenCount. Poster/admin may cancel while OPEN, which
+// refunds the escrow to the poster (escrowStatus REFUNDED).
+//
+// Money is stored the on-chain way: `currency` enum + `rewardRaw`
+// BigInt base units (lamports for SOL, 1e6 micros for USDC), with
+// an optional Decimal display mirror. BountyClaim is an append-only
+// ledger (audit + Top Earners aggregation over REDEEMED rows).
+// ──────────────────────────────────────────────────────────
+
+enum BountyCurrency {
+  SOL
+  USDC
+  TOKEN // any SPL token (platform meme coin or arbitrary mint) — see rewardMint
+}
+
+// Multi-winner model: the per-worker pipeline (claim → submit → approve →
+// redeem) lives on BountyClaim. The bounty itself only tracks the LISTING:
+// OPEN (accepting claims while winner slots remain) → COMPLETED (all slots
+// paid) | CANCELED. CLAIMED/SUBMITTED/APPROVED/EXPIRED remain in the enum
+// for claim-status parity + historic rows but are no longer bounty states.
+enum BountyStatus {
+  OPEN // listed + claimable (once escrowStatus == FUNDED)
+  CLAIMED // (legacy — pipeline now lives on BountyClaim)
+  SUBMITTED // (legacy)
+  APPROVED // (legacy)
+  COMPLETED // all winner slots redeemed — terminal
+  EXPIRED // (legacy)
+  CANCELED // poster/admin canceled — terminal (escrow refunded)
+}
+
+enum BountyEscrowStatus {
+  UNFUNDED // created but the deposit tx is not yet confirmed
+  FUNDED // reward is held in the on-chain bounty-escrow vault
+  RELEASED // reward paid out to the worker on redeem
+  REFUNDED // reward returned to the poster on cancel/expire
+}
+
+enum BountyClaimStatus {
+  ACTIVE // the live claim (matches Bounty.activeClaimId)
+  SUBMITTED
+  APPROVED
+  REDEEMED // reward collected — counts toward Top Earners
+  ABANDONED // released early by the worker, with a reason
+  EXPIRED // work window elapsed without delivery
+}
+
+model Bounty {
+  id String @id @default(cuid())
+
+  posterUserId String
+  poster       User   @relation("BountyPoster", fields: [posterUserId], references: [id], onDelete: Cascade)
+
+  title       String
+  description String
+
+  // Optional cue-card graphic (S3 url) + concrete deliverables checklist.
+  graphicUrl   String?
+  deliverables String[] @default([])
+  winners      Int      @default(1) // how many submissions can win + split
+  // "Feature on a coin" — attach the bounty to a platform TokenLaunch mint.
+  featuredMint String?
+
+  // ── Reward ──
+  // currency is the discriminator: SOL (native), USDC, or TOKEN (any SPL).
+  // For TOKEN, rewardMint/rewardSymbol/rewardDecimals describe the token;
+  // rewardRaw is always base units of that token (10^rewardDecimals).
+  currency          BountyCurrency
+  rewardRaw         BigInt // base units (10^rewardDecimals of the reward token)
+  rewardDecimals    Int      @default(9) // 9=SOL, 6=USDC, 6=platform tokens
+  rewardMint        String? // null for native SOL; mint address otherwise
+  rewardSymbol      String   @default("SOL")
+  rewardTokenName   String?
+  rewardTokenImage  String?
+  rewardUsd         Decimal? @db.Decimal(20, 6) // optional USD mirror if known
+
+  status       BountyStatus       @default(OPEN)
+  escrowStatus BountyEscrowStatus @default(UNFUNDED)
+
+  // How long each worker gets to deliver once THEY claim (seconds) — every
+  // claimer runs their own independent work window.
+  claimWindowSecs Int       @default(86400)
+  // Optional overall listing close (independent of any single claim).
+  listingExpiresAt DateTime?
+  // Bumped each time a claim is abandoned or expires (engagement stat).
+  reopenCount     Int       @default(0)
+  // Hearts received (1 heart = 1 green diamond minted to the poster).
+  heartCount      Int       @default(0)
+
+  // ── Multi-winner slot accounting ──
+  // `winners` (above) is the slot count set at creation. Approvals consume
+  // slots (gate: winnersApproved < winners); each approved claim redeems
+  // rewardRaw / winners; when winnersPaid == winners the bounty COMPLETES
+  // and the escrow is fully RELEASED. Claims themselves are UNLIMITED —
+  // anyone may claim + submit while slots remain (one live claim per user).
+  winnersApproved Int @default(0)
+  winnersPaid     Int @default(0)
+
+  // ── On-chain bounty-escrow references (base58 / tx signatures) ──
+  escrowVault  String? // the bounty vault PDA
+  depositTxSig String? @unique
+  releaseTxSig String? @unique // final (slot-completing) release
+  refundTxSig  String? @unique
+
+  // Set when the last winner slot is paid (or the bounty is closed).
+  completedAt DateTime?
+
+  claims BountyClaim[] @relation("BountyClaims")
+  heartsRel BountyHeart[] @relation("BountyHearts")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([status, escrowStatus, createdAt])
+  @@index([posterUserId, status])
+}
+
+model BountyClaim {
+  id String @id @default(cuid())
+
+  bountyId String
+  bounty   Bounty @relation("BountyClaims", fields: [bountyId], references: [id], onDelete: Cascade)
+
+  claimerUserId String
+  claimer       User   @relation("BountyClaimant", fields: [claimerUserId], references: [id], onDelete: Cascade)
+
+  status   BountyClaimStatus @default(ACTIVE)
+  currency BountyCurrency
+  rewardRaw      BigInt
+  rewardDecimals Int      @default(9)
+  rewardMint     String?
+  rewardSymbol   String   @default("SOL")
+  rewardUsd      Decimal? @db.Decimal(20, 6)
+
+  claimedAt DateTime  @default(now())
+  expiresAt DateTime
+
+  submittedAt    DateTime?
+  submissionUrl  String?
+  submissionNote String?
+  approvedAt     DateTime?
+  redeemedAt     DateTime?
+  payoutTxSig    String?
+
+  abandonReason String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([claimerUserId, status])
+  @@index([bountyId, status])
+  @@index([bountyId, claimerUserId, status])
+  @@index([status, expiresAt])
+}
+
+// One row per heart. Once per hour per user per bounty, enforced IN-DB by
+// the @@unique on hourBucket (floor(epochMs / 1h)) so concurrent requests
+// can't race the cooldown — each heart mints 1 real green diamond to the
+// bounty's poster, so this must be airtight. The latest-row timestamp check
+// in the route is a friendlier rolling-window pre-check on top.
+model BountyHeart {
+  id String @id @default(cuid())
+
+  bountyId String
+  bounty   Bounty @relation("BountyHearts", fields: [bountyId], references: [id], onDelete: Cascade)
+
+  userId String
+  user   User   @relation("UserBountyHearts", fields: [userId], references: [id], onDelete: Cascade)
+
+  // floor(Date.now() / 3_600_000) — the hard 1-per-hour wall.
+  hourBucket Int
+
+  createdAt DateTime @default(now())
+
+  @@unique([bountyId, userId, hourBucket])
+  @@index([bountyId, userId, createdAt])
+  @@index([userId, createdAt])
 }

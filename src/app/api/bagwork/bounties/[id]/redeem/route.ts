@@ -1,0 +1,135 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { requireUser } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { rateLimit, rateLimited } from "@/lib/rateLimit";
+import { DEMO_MODE } from "@/lib/demoMode";
+import { isBagworkEscrowConfigured, verifyBountyProgramTx } from "@/lib/bagwork/escrow";
+
+export const dynamic = "force-dynamic";
+
+const RedeemSchema = z.object({
+  // Present once the bounty-escrow program is deployed: the confirmed release
+  // tx signature for THIS winner's share (client-signed per the program spec).
+  signature: z.string().min(32).max(120).optional(),
+});
+
+// POST /api/bagwork/bounties/[id]/redeem — a winner collects THEIR share.
+// MULTI-WINNER: each approved claim redeems rewardRaw / winners; the claim
+// flips APPROVED → REDEEMED (counts toward Top Earners) and winnersPaid
+// increments. When the LAST slot is paid the bounty COMPLETES and the escrow
+// is fully RELEASED. payoutTxSig is @unique per claim so a signature can't
+// settle two shares; the bounty's own deposit/refund sigs are rejected.
+export async function POST(
+  req: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  let user;
+  try {
+    user = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+  const { id } = await params;
+
+  let body: z.infer<typeof RedeemSchema>;
+  try {
+    body = RedeemSchema.parse(await req.json().catch(() => ({})));
+  } catch {
+    return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+  }
+
+  const gate = rateLimit(`bagwork:redeem:${user.id}`, { max: 20, windowMs: 60_000 });
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
+
+  const b = await prisma.bounty.findUnique({
+    where: { id },
+    select: {
+      status: true,
+      escrowStatus: true,
+      winners: true,
+      depositTxSig: true,
+      refundTxSig: true,
+    },
+  });
+  if (!b) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  if (b.status !== "OPEN") return NextResponse.json({ error: "NOT_OPEN" }, { status: 409 });
+  if (b.escrowStatus !== "FUNDED") return NextResponse.json({ error: "NOT_FUNDED" }, { status: 409 });
+
+  const claim = await prisma.bountyClaim.findFirst({
+    where: { bountyId: id, claimerUserId: user.id, status: "APPROVED" },
+    select: { id: true },
+  });
+  if (!claim) return NextResponse.json({ error: "NOT_APPROVED" }, { status: 409 });
+
+  const configured = isBagworkEscrowConfigured();
+  let payoutTxSig: string | null = null;
+
+  if (configured) {
+    if (!body.signature) {
+      return NextResponse.json({ error: "SIGNATURE_REQUIRED" }, { status: 400 });
+    }
+    // A bounty's own deposit/refund signatures are public — they must never
+    // double as "release proof" (the per-column @unique doesn't catch this).
+    if (body.signature === b.depositTxSig || body.signature === b.refundTxSig) {
+      return NextResponse.json({ error: "SIGNATURE_REUSED" }, { status: 400 });
+    }
+    const verified = await verifyBountyProgramTx(body.signature, id);
+    if (!verified.ok) {
+      return NextResponse.json(
+        { error: verified.error, message: verified.message },
+        { status: verified.status }
+      );
+    }
+    payoutTxSig = verified.signature;
+  } else if (!DEMO_MODE) {
+    return NextResponse.json(
+      {
+        error: "ESCROW_NOT_DEPLOYED",
+        message: "Payout is unavailable until the bounty-escrow program is deployed.",
+      },
+      { status: 503 }
+    );
+  }
+
+  const now = new Date();
+  try {
+    const completed = await prisma.$transaction(async (tx) => {
+      // Settle THIS claim (guarded — a concurrent redeem of the same claim loses).
+      const flipped = await tx.bountyClaim.updateMany({
+        where: { id: claim.id, status: "APPROVED" },
+        data: { status: "REDEEMED", redeemedAt: now, payoutTxSig },
+      });
+      if (flipped.count === 0) throw new Error("ALREADY_SETTLED");
+
+      const updated = await tx.bounty.update({
+        where: { id },
+        data: { winnersPaid: { increment: 1 } },
+        select: { winnersPaid: true, winners: true },
+      });
+
+      // Last slot paid → the listing completes and the escrow is fully released.
+      if (updated.winnersPaid >= updated.winners) {
+        await tx.bounty.update({
+          where: { id },
+          data: {
+            status: "COMPLETED",
+            escrowStatus: "RELEASED",
+            completedAt: now,
+            releaseTxSig: payoutTxSig,
+          },
+        });
+        return true;
+      }
+      return false;
+    });
+    return NextResponse.json({ ok: true, payoutTxSig, bountyCompleted: completed });
+  } catch (err) {
+    if (err instanceof Error && err.message === "ALREADY_SETTLED") {
+      return NextResponse.json({ error: "ALREADY_SETTLED" }, { status: 409 });
+    }
+    // Unique violation on payoutTxSig → this signature already settled a share.
+    console.error("[bagwork/redeem] settle failed:", err instanceof Error ? err.message : err);
+    return NextResponse.json({ error: "ALREADY_SETTLED" }, { status: 409 });
+  }
+}

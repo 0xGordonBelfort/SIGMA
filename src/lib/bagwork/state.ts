@@ -1,0 +1,101 @@
+// Bag Work — pure state-machine helpers (isomorphic; no server imports).
+//
+// MULTI-WINNER model: the bounty row is just the LISTING (OPEN → COMPLETED |
+// CANCELED). Every worker runs their OWN pipeline on a BountyClaim:
+//
+//   claim → ACTIVE → submit → SUBMITTED → approve → APPROVED → redeem → REDEEMED
+//   ACTIVE/SUBMITTED → abandon(reason) → ABANDONED
+//   ACTIVE → work window elapses → keeper → EXPIRED
+//
+// Claims are unlimited (one live claim per user per bounty); approvals consume
+// winner slots (winnersApproved < winners); each redeem pays rewardRaw/winners
+// and the bounty COMPLETES when winnersPaid == winners. The client uses these
+// to decide which actions to show; the API re-checks authoritatively.
+
+import type { BountyStatus, BountyVM } from "./types";
+
+/** Board = open listings only (per-worker states live on claims now). */
+export const ACTIVE_BOARD_STATUSES: BountyStatus[] = ["OPEN"];
+
+export function isFunded(b: Pick<BountyVM, "escrowStatus">): boolean {
+  return b.escrowStatus === "FUNDED";
+}
+
+/** Winner slots still unclaimed by an approval. */
+export function slotsLeft(b: Pick<BountyVM, "winners" | "winnersApproved">): number {
+  return Math.max(0, b.winners - b.winnersApproved);
+}
+
+export function isClaimable(
+  b: Pick<BountyVM, "status" | "escrowStatus" | "winners" | "winnersApproved">
+): boolean {
+  return b.status === "OPEN" && b.escrowStatus === "FUNDED" && slotsLeft(b) > 0;
+}
+
+/** Anyone but the poster can claim while slots remain — even if others
+ *  already have (that's the point). One live claim per user. */
+export function canClaim(b: BountyVM): boolean {
+  return isClaimable(b) && !b.viewerIsPoster && !b.viewerClaim;
+}
+
+export function canSubmit(b: BountyVM): boolean {
+  return b.viewerClaim?.status === "ACTIVE" && b.status === "OPEN";
+}
+
+/** Poster has submissions waiting AND slots left to award. */
+export function canReview(b: BountyVM): boolean {
+  return b.viewerIsPoster && b.submittedClaims > 0 && slotsLeft(b) > 0;
+}
+
+export function canRedeem(b: BountyVM): boolean {
+  return b.viewerClaim?.status === "APPROVED" && b.escrowStatus === "FUNDED";
+}
+
+export function canAbandon(b: BountyVM): boolean {
+  const s = b.viewerClaim?.status;
+  return s === "ACTIVE" || s === "SUBMITTED";
+}
+
+/** Cancel only while nothing is in flight — no worker gets stiffed. */
+export function canCancel(b: BountyVM): boolean {
+  return (
+    b.viewerIsPoster &&
+    b.status === "OPEN" &&
+    b.activeClaims === 0 &&
+    b.submittedClaims === 0 &&
+    b.winnersApproved === 0
+  );
+}
+
+export type StatusTone = "open" | "claimed" | "review" | "approved" | "done" | "expired" | "canceled";
+
+/** Viewer-aware status: your own claim state wins; otherwise the listing. */
+export function statusMeta(b: BountyVM): { label: string; tone: StatusTone } {
+  const vc = b.viewerClaim;
+  if (vc) {
+    switch (vc.status) {
+      case "ACTIVE":
+        return { label: "Claimed by you", tone: "claimed" };
+      case "SUBMITTED":
+        return { label: "In review", tone: "review" };
+      case "APPROVED":
+        return { label: "Approved", tone: "approved" };
+      case "REDEEMED":
+        return { label: "Paid", tone: "done" };
+      default:
+        break;
+    }
+  }
+  switch (b.status) {
+    case "OPEN":
+      return slotsLeft(b) < b.winners
+        ? { label: `${b.winnersApproved}/${b.winners} won`, tone: "open" }
+        : { label: "Open", tone: "open" };
+    case "COMPLETED":
+      return { label: "Completed", tone: "done" };
+    case "CANCELED":
+      return { label: "Canceled", tone: "canceled" };
+    default:
+      return { label: b.status, tone: "open" };
+  }
+}
