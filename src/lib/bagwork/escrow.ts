@@ -405,9 +405,12 @@ export async function sendBountyTx(
 
 /** Locate this program's instruction in a confirmed tx and return its raw
  *  data + ordered account keys. Works on parsed txs: unknown programs come
- *  back as PartiallyDecodedInstruction { programId, accounts, data(base58) }. */
+ *  back as PartiallyDecodedInstruction { programId, accounts, data(base58) }.
+ *  When `wantDisc` is given, returns the FIRST ix whose discriminator matches
+ *  (so a batched multi-instruction tx can't slip a different call past us). */
 function findProgramInstruction(
-  tx: NonNullable<Awaited<ReturnType<Connection["getParsedTransaction"]>>>
+  tx: NonNullable<Awaited<ReturnType<Connection["getParsedTransaction"]>>>,
+  wantDisc?: Buffer
 ): { data: Buffer; accounts: PublicKey[] } | null {
   const all = [
     ...tx.transaction.message.instructions,
@@ -416,11 +419,14 @@ function findProgramInstruction(
   for (const ix of all) {
     if (!("data" in ix)) continue; // parsed (known-program) ix — not ours
     if (ix.programId.toBase58() !== BAGWORK_ESCROW_PROGRAM_ID.toBase58()) continue;
+    let data: Buffer;
     try {
-      return { data: Buffer.from(bs58.decode(ix.data)), accounts: ix.accounts };
+      data = Buffer.from(bs58.decode(ix.data));
     } catch {
-      return null;
+      continue;
     }
+    if (wantDisc && !(data.length >= 8 && data.subarray(0, 8).equals(wantDisc))) continue;
+    return { data, accounts: ix.accounts };
   }
   return null;
 }
@@ -590,15 +596,21 @@ export type ProgramTxVerify =
  * Confirmed-tx check for settle signatures, discriminator-aware: the tx must
  * have landed, carry an instruction of THIS program whose discriminator
  * matches the expected kind (redeem vs refund — so a refund signature can't
- * settle a share and vice versa), and reference THIS bounty's escrow PDA.
- * Recipient correctness is enforced ON-CHAIN (redeem can only pay the
- * ticket's claimer; refund only the poster), so callers pair this with their
- * DB-state guards + @unique signature storage.
+ * settle a share and vice versa), and references THIS bounty's escrow PDA in
+ * the CANONICAL slot (account #0), not just anywhere.
+ *
+ * `bind` ties the (public) signature to the specific caller so a co-winner
+ * can't replay someone else's confirmed redeem sig into their own settle:
+ *   • redeem — `bind.claimerWallet` must equal the tx's ticket account (#1 =
+ *     the ClaimTicket PDA for this bounty+claimer) AND its claimer account
+ *     (#3). A stranger's redeem sig carries a different ticket → rejected.
+ *   • refund — `bind.posterWallet` must equal the poster account (#2).
  */
 export async function verifyBountyProgramTx(
   signature: string,
   bountyId: string,
-  kind: "redeem" | "refund"
+  kind: "redeem" | "refund",
+  bind?: { claimerWallet?: string; posterWallet?: string }
 ): Promise<ProgramTxVerify> {
   if (!isBagworkEscrowConfigured()) {
     return {
@@ -622,20 +634,42 @@ export async function verifyBountyProgramTx(
     if (!tx) return { ok: false, status: 400, error: "TX_NOT_FOUND", message: "Transaction not found." };
     if (tx.meta?.err) return { ok: false, status: 400, error: "TX_FAILED", message: "Transaction failed on-chain." };
 
-    const ix = findProgramInstruction(tx);
+    // Match the ix by discriminator (a refund sig can't pose as a redeem).
+    const ix = findProgramInstruction(tx, IX_DISC[kind]);
     if (!ix)
-      return { ok: false, status: 400, error: "WRONG_PROGRAM", message: "Signature does not reference bounty-escrow." };
-    if (ix.data.length < 8 || !ix.data.subarray(0, 8).equals(IX_DISC[kind]))
       return {
         ok: false,
         status: 400,
         error: "WRONG_INSTRUCTION",
-        message: `Signature is not a ${kind} transaction.`,
+        message: `Signature does not carry a bounty-escrow ${kind} instruction.`,
       };
 
+    // Bounty PDA is account #0 for BOTH redeem and refund — pin it there.
     const escrowPda = deriveBountyEscrow(bountyId).toBase58();
-    if (!ix.accounts.some((k) => k.toBase58() === escrowPda))
+    if (ix.accounts[0]?.toBase58() !== escrowPda)
       return { ok: false, status: 400, error: "WRONG_BOUNTY", message: "Signature does not reference this bounty's escrow." };
+
+    if (kind === "redeem" && bind?.claimerWallet) {
+      // Ticket = account #1, claimer = account #3 (see ixRedeem).
+      const ticket = deriveClaimTicket(bountyId, new PublicKey(bind.claimerWallet)).toBase58();
+      if (ix.accounts[1]?.toBase58() !== ticket || ix.accounts[3]?.toBase58() !== bind.claimerWallet)
+        return {
+          ok: false,
+          status: 400,
+          error: "SIGNATURE_NOT_YOURS",
+          message: "That payout signature settled a different winner's share.",
+        };
+    }
+    if (kind === "refund" && bind?.posterWallet) {
+      // Poster = account #2 (see ixRefund).
+      if (ix.accounts[2]?.toBase58() !== bind.posterWallet)
+        return {
+          ok: false,
+          status: 400,
+          error: "SIGNATURE_NOT_YOURS",
+          message: "That refund signature returned funds to a different poster.",
+        };
+    }
 
     return { ok: true, signature };
   } catch (err) {

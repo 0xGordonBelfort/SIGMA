@@ -48,6 +48,7 @@ export async function POST(
       posterUserId: true,
       depositTxSig: true,
       releaseTxSig: true,
+      poster: { select: { embeddedWalletAddress: true, walletAddress: true } },
       _count: {
         select: {
           claims: { where: { status: { in: ["ACTIVE", "SUBMITTED", "APPROVED"] } } },
@@ -67,22 +68,27 @@ export async function POST(
     );
   }
 
-  const configured = isBagworkEscrowConfigured();
+  // On-chain refund is gated on REAL custody (depositTxSig) — a DEMO_MODE row
+  // (FUNDED with no deposit sig) cancels DB-only even after deploy.
+  const onChainFunded = isBagworkEscrowConfigured() && !!b.depositTxSig;
   let refundTxSig: string | null = null;
   const needsRefund = b.escrowStatus === "FUNDED";
 
-  if (needsRefund && configured) {
+  if (needsRefund && onChainFunded) {
     if (!body.signature) return NextResponse.json({ error: "SIGNATURE_REQUIRED" }, { status: 400 });
     // The bounty's public deposit/release sigs must never double as refund proof.
     if (body.signature === b.depositTxSig || body.signature === b.releaseTxSig) {
       return NextResponse.json({ error: "SIGNATURE_REUSED" }, { status: 400 });
     }
-    const verified = await verifyBountyProgramTx(body.signature, id, "refund");
+    // Bind the refund sig to this bounty's poster (the program's only allowed
+    // refund destination) so a stray refund tx can't stand in as proof.
+    const posterWallet = b.poster.embeddedWalletAddress ?? b.poster.walletAddress ?? undefined;
+    const verified = await verifyBountyProgramTx(body.signature, id, "refund", { posterWallet });
     if (!verified.ok) {
       return NextResponse.json({ error: verified.error, message: verified.message }, { status: verified.status });
     }
     refundTxSig = verified.signature;
-  } else if (needsRefund && !configured && !DEMO_MODE) {
+  } else if (needsRefund && !onChainFunded && !DEMO_MODE) {
     return NextResponse.json(
       { error: "ESCROW_NOT_DEPLOYED", message: "Refund is unavailable until the escrow program is deployed." },
       { status: 503 }
