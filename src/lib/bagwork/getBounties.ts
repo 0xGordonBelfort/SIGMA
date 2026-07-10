@@ -76,6 +76,7 @@ function toVM(r: Row, viewerId: string | null, badges: BadgeMap, solUsd: number 
 
   const activeClaims = r.claims.filter((c) => c.status === "ACTIVE").length;
   const submittedClaims = r.claims.filter((c) => c.status === "SUBMITTED").length;
+  const approvedClaims = r.claims.filter((c) => c.status === "APPROVED").length;
 
   // The viewer's most-advanced live claim (REDEEMED > APPROVED > SUBMITTED > ACTIVE).
   const RANK: Record<string, number> = { REDEEMED: 4, APPROVED: 3, SUBMITTED: 2, ACTIVE: 1 };
@@ -118,6 +119,7 @@ function toVM(r: Row, viewerId: string | null, badges: BadgeMap, solUsd: number 
     winnersPaid: r.winnersPaid,
     activeClaims,
     submittedClaims,
+    approvedClaims,
     viewerClaim,
     claimWindowSecs: r.claimWindowSecs,
     completedAt: r.completedAt?.toISOString() ?? null,

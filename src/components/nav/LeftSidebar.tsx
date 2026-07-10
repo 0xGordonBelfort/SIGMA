@@ -46,6 +46,7 @@ import {
   Megaphone,
   Wallet,
   Gem,
+  Briefcase,
 } from "lucide-react";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { HollowCheckSeal } from "@/components/icons/HollowCheckSeal";
@@ -172,6 +173,10 @@ export function LeftSidebar({
     { href: "/portfolio", label: "Portfolio", icon: Wallet },
     // Marketplace — secondary market for earned reward diamonds.
     { href: "/diamonds", label: "Marketplace", icon: Gem },
+    // Bag Work — the SOL/USDC/meme-coin bounty board. Sits at the end
+    // of the crypto/earning block (Terminal → Portfolio → Marketplace →
+    // Bag Work) so the earn surfaces read as one group.
+    { href: "/bag-work", label: "Bag Work", icon: Briefcase },
     // Direct Messages — promoted to a top-level nav item (was
     // previously tucked inside the Settings dropdown).
     {

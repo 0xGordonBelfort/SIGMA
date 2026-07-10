@@ -2584,7 +2584,9 @@ model BountyClaim {
   submissionNote String?
   approvedAt     DateTime?
   redeemedAt     DateTime?
-  payoutTxSig    String?
+  // @unique is load-bearing: the redeem route maps its P2002 to
+  // ALREADY_SETTLED so one release signature can never settle two shares.
+  payoutTxSig    String?   @unique
 
   abandonReason String?
 

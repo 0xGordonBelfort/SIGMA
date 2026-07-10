@@ -67,6 +67,7 @@ interface Seed {
   winnersPaid?: number;
   activeClaims?: number;
   submittedClaims?: number;
+  approvedClaims?: number;
   viewerClaim?: ViewerClaimVM | null;
   featuredMint?: string | null;
   viewerIsPoster?: boolean;
@@ -165,6 +166,7 @@ function toVM(seed: Seed): BountyVM {
     winnersPaid: seed.winnersPaid ?? 0,
     activeClaims: seed.activeClaims ?? 0,
     submittedClaims: seed.submittedClaims ?? 0,
+    approvedClaims: seed.approvedClaims ?? (seed.viewerClaim?.status === "APPROVED" ? 1 : 0),
     viewerClaim: seed.viewerClaim ?? null,
     claimWindowSecs: DAY / 1000,
     completedAt: seed.status === "COMPLETED" ? ago(3 * HOUR) : null,

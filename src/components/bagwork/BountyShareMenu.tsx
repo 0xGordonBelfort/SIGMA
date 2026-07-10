@@ -161,7 +161,11 @@ function BountyQuoteModal({
     setSending(true);
     setError(null);
     try {
-      const text = `${body.trim() ? `${body.trim()}\n\n` : ""}${shareLine(bounty)}\n${boardUrl()}`;
+      // /api/posts caps body at 500 chars — budget the comment around the
+      // appended share line + URL so the combined post can never overflow.
+      const tail = `${shareLine(bounty)}\n${boardUrl()}`;
+      const comment = body.trim().slice(0, Math.max(0, 500 - tail.length - 2));
+      const text = `${comment ? `${comment}\n\n` : ""}${tail}`;
       const res = await fetch("/api/posts", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -198,7 +202,7 @@ function BountyQuoteModal({
             autoFocus
             value={body}
             onChange={(e) => setBody(e.target.value)}
-            maxLength={500}
+            maxLength={320}
             rows={3}
             placeholder="Add a comment…"
             className="w-full resize-none rounded-xl border border-ink-700 bg-ink-800 px-3 py-2 text-sm text-white placeholder:text-ink-400 focus:border-white/25 focus:outline-none"

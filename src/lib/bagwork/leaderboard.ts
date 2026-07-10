@@ -89,11 +89,11 @@ export async function getTopBountyEarners(limit = 8): Promise<TopEarnerVM[]> {
     if (DEMO_MODE) return demoTopEarners().slice(0, limit);
     return [];
   } catch (err) {
-    console.warn(
-      "[bagwork] getTopBountyEarners failed (falling back to demo):",
-      err instanceof Error ? err.message : err
-    );
-    return demoTopEarners().slice(0, limit);
+    // Same rule as getBounties: never swap in fake people/money outside
+    // demo mode — a DB failure must read as an empty rail.
+    console.warn("[bagwork] getTopBountyEarners failed:", err instanceof Error ? err.message : err);
+    if (DEMO_MODE) return demoTopEarners().slice(0, limit);
+    return [];
   }
 }
 
@@ -123,7 +123,8 @@ export async function getHighestOpenBounties(limit = 3): Promise<HighestOpenVM[]
     if (DEMO_MODE) return demoHighestOpen().slice(0, limit);
     return [];
   } catch {
-    return demoHighestOpen().slice(0, limit);
+    if (DEMO_MODE) return demoHighestOpen().slice(0, limit);
+    return [];
   }
 }
 
@@ -162,6 +163,7 @@ export async function getRecentPayouts(limit = 5): Promise<RecentPayoutVM[]> {
     if (DEMO_MODE) return demoRecentPayouts().slice(0, limit);
     return [];
   } catch {
-    return demoRecentPayouts().slice(0, limit);
+    if (DEMO_MODE) return demoRecentPayouts().slice(0, limit);
+    return [];
   }
 }

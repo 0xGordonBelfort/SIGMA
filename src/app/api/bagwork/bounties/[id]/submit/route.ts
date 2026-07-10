@@ -44,8 +44,15 @@ export async function POST(
   if (bounty.status !== "OPEN") return NextResponse.json({ error: "NOT_OPEN" }, { status: 409 });
 
   // Guarded flip on the caller's own ACTIVE claim — atomic, race-safe.
+  // The work window is HARD: an expired claim can never flip to SUBMITTED,
+  // regardless of whether the reopen cron has swept it yet.
   const flipped = await prisma.bountyClaim.updateMany({
-    where: { bountyId: id, claimerUserId: user.id, status: "ACTIVE" },
+    where: {
+      bountyId: id,
+      claimerUserId: user.id,
+      status: "ACTIVE",
+      expiresAt: { gt: new Date() },
+    },
     data: {
       status: "SUBMITTED",
       submittedAt: new Date(),

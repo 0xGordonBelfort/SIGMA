@@ -89,6 +89,8 @@ export interface BountyVM {
   winnersPaid: number;
   /** Claims currently ACTIVE (working) on this bounty. */
   activeClaims: number;
+  /** APPROVED-but-not-yet-redeemed claims — these block poster cancel. */
+  approvedClaims: number;
   /** Claims SUBMITTED and awaiting the poster's review. */
   submittedClaims: number;
 

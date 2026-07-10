@@ -51,15 +51,39 @@ export async function POST(
       if (b.posterUserId === user.id) return { error: "OWN_BOUNTY", status: 403 as const };
       if (b.winnersApproved >= b.winners) return { error: "SLOTS_FULL", status: 409 as const };
 
+      // One win per user per bounty: a REDEEMED (paid) claimer can't rejoin,
+      // and a live claim in any pre-payout state blocks a second one.
       const existing = await tx.bountyClaim.findFirst({
         where: {
           bountyId: id,
           claimerUserId: user.id,
-          status: { in: ["ACTIVE", "SUBMITTED", "APPROVED"] },
+          status: { in: ["ACTIVE", "SUBMITTED", "APPROVED", "REDEEMED"] },
         },
-        select: { id: true },
+        select: { id: true, status: true },
       });
-      if (existing) return { error: "ALREADY_CLAIMED_BY_YOU", status: 409 as const };
+      if (existing) {
+        return {
+          error: existing.status === "REDEEMED" ? "ALREADY_WON" : "ALREADY_CLAIMED_BY_YOU",
+          status: 409 as const,
+        };
+      }
+
+      // Take the bounty's row lock so a concurrent cancel can't commit a
+      // CANCELED/REFUNDED listing while this claim inserts (the plain read
+      // above doesn't lock under READ COMMITTED). Count 0 = lost the race.
+      const still = await tx.bounty.updateMany({
+        where: { id, status: "OPEN", escrowStatus: "FUNDED" },
+        data: { updatedAt: new Date() },
+      });
+      if (still.count === 0) return { error: "NOT_OPEN", status: 409 as const };
+
+      // The claim snapshots the claimer's SHARE (pool / winners), not the
+      // pool — leaderboards and redeem sum claim.rewardRaw as the payout.
+      // Integer floor division: any dust (rewardRaw % winners) stays in the
+      // vault and returns to the poster with the escrow's refund/close path.
+      const winners = BigInt(Math.max(1, b.winners));
+      const shareRaw = b.rewardRaw / winners;
+      const shareUsd = b.rewardUsd != null ? Number(b.rewardUsd) / b.winners : null;
 
       const expiresAt = new Date(Date.now() + b.claimWindowSecs * 1000);
       const claim = await tx.bountyClaim.create({
@@ -68,11 +92,11 @@ export async function POST(
           claimerUserId: user.id,
           status: "ACTIVE",
           currency: b.currency,
-          rewardRaw: b.rewardRaw,
+          rewardRaw: shareRaw,
           rewardDecimals: b.rewardDecimals,
           rewardMint: b.rewardMint,
           rewardSymbol: b.rewardSymbol,
-          rewardUsd: b.rewardUsd,
+          rewardUsd: shareUsd,
           expiresAt,
         },
         select: { id: true },
