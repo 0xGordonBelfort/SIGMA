@@ -41,6 +41,9 @@ import {
   MonitorUp,
   ChevronRight,
   X,
+  Maximize2,
+  Minimize2,
+  Zap,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 // The shared lightweight-charts chart (candles/line + EMA/RSI indicators)
@@ -125,6 +128,10 @@ export function ContentSlot({
   activeAd,
   onAdEnded,
   onOpenDeck,
+  fullscreen = false,
+  onToggleFullscreen,
+  fastChatOpen = false,
+  onToggleFastChat,
 }: {
   mode: ContentMode;
   /** Token backing the Chart / Video + Chart modes (null → fallback seed). */
@@ -179,6 +186,19 @@ export function ContentSlot({
   /** Clicking a pinned/overlay bubble deep-links into the Decks (DEX) drawer at
    *  the matching tab + item — the frictionless "engage/buy" path. */
   onOpenDeck?: (target: DeckTarget) => void;
+  /** Theater/fullscreen mode — the video board expands to fill the whole room
+   *  frame (which itself fills the viewport). Overlays (Fast Chat + pinned
+   *  bubbles) reflow because they are positioned as fractions of the board. */
+  fullscreen?: boolean;
+  /** Toggle fullscreen (the hover-reveal expand button, bottom-right of video). */
+  onToggleFullscreen?: () => void;
+  /** Whether the Kick-style Fast Chat overlay is shown on the video (toggled by
+   *  the + button in the Live Chat drawer header). */
+  fastChatOpen?: boolean;
+  /** Toggle Fast Chat — surfaced as a control INSIDE the video in fullscreen, so
+   *  the overlay can be turned on/off without leaving fullscreen (the drawer's +
+   *  is covered by the expanded video). */
+  onToggleFastChat?: () => void;
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
   // The open 3-dot menu (with the position to anchor it next to the tapped
@@ -205,11 +225,18 @@ export function ContentSlot({
     setOverlays((prev) => {
       const capped = prev.length >= MAX_VIDEO_OVERLAYS ? prev.slice(1) : prev;
       // Cascade each new bubble down-right a touch so stacked overlays don't
-      // land exactly on top of one another.
-      const step = (capped.length % 6) * 16;
+      // land exactly on top of one another. Positions are FRACTIONS of the board
+      // (0..1) so a bubble keeps its relative spot when the video goes fullscreen.
+      const step = capped.length % 6;
       return [
         ...capped,
-        { key, item, x: 10 + step, y: 10 + step, minimized: false },
+        {
+          key,
+          item,
+          x: 0.03 + step * 0.05,
+          y: 0.05 + step * 0.05,
+          minimized: false,
+        },
       ];
     });
   };
@@ -244,14 +271,19 @@ export function ContentSlot({
   };
 
   return (
-    <div className="px-4 pt-3 shrink-0">
+    <div
+      className={fullscreen ? "absolute inset-0 z-[55]" : "px-4 pt-3 shrink-0"}
+    >
       <div
         ref={panelRef}
-        className="relative w-full rounded-xl overflow-hidden"
+        className={cn(
+          "group/panel relative w-full overflow-hidden",
+          fullscreen ? "h-full rounded-none" : "rounded-xl"
+        )}
         style={{
-          height: PANEL_HEIGHT_PX,
+          height: fullscreen ? "100%" : PANEL_HEIGHT_PX,
           background: INK_900,
-          border: `1px solid ${INK_700}80`, // ink-700 @ ~50%
+          border: fullscreen ? "none" : `1px solid ${INK_700}80`, // ink-700 @ ~50%
         }}
       >
         {mode === "video" &&
@@ -323,6 +355,7 @@ export function ContentSlot({
               key={ov.key}
               data={ov}
               panelRef={panelRef}
+              scale={fullscreen ? 1.3 : 1}
               hidden={!!incomingSuperChat || !!overlaySuperChat}
               onMove={(x, y) =>
                 setOverlays((prev) =>
@@ -355,6 +388,64 @@ export function ContentSlot({
               }}
             />
           ))}
+
+        {/* Kick-style Fast Chat — a transparent, continuously-scrolling chat
+            overlay on the video, toggled by the + in the Live Chat header. It is
+            draggable + resizable and positioned as a FRACTION of the board, so
+            it reflows automatically when the video expands to fullscreen. Hidden
+            (kept mounted) while the pull-down content drawer covers the video. */}
+        {fastChatOpen && (
+          <FastChatOverlay
+            panelRef={panelRef}
+            fullscreen={fullscreen}
+            hidden={drawerOpen}
+          />
+        )}
+
+        {/* Bottom-right control cluster. Not fullscreen: just the expand button,
+            revealed on hover (pointer-events gated OFF while invisible so a blind
+            corner click can't sneak into fullscreen with a drawer open behind).
+            Fullscreen: a Fast Chat toggle sits above the collapse button so the
+            Kick-style overlay can be turned on/off WITHOUT leaving fullscreen
+            (the drawer's + is buried under the expanded video). */}
+        <div className="absolute bottom-2 right-2 z-30 flex flex-col items-end gap-1.5">
+          {fullscreen && onToggleFastChat && (
+            <button
+              type="button"
+              onClick={onToggleFastChat}
+              aria-label="Toggle Fast Chat overlay"
+              aria-pressed={fastChatOpen}
+              title={fastChatOpen ? "Hide Fast Chat" : "Show Fast Chat"}
+              className={cn(
+                "h-8 w-8 rounded-lg inline-flex items-center justify-center backdrop-blur-sm transition active:scale-95",
+                fastChatOpen
+                  ? "bg-green-500 text-black shadow-[0_0_10px_rgba(74,222,128,0.5)]"
+                  : "bg-black/55 text-white/85 hover:bg-black/75 hover:text-white"
+              )}
+            >
+              <Zap size={16} fill={fastChatOpen ? "currentColor" : "none"} />
+            </button>
+          )}
+          {onToggleFullscreen && (
+            <button
+              type="button"
+              onClick={onToggleFullscreen}
+              aria-label={
+                fullscreen ? "Exit fullscreen" : "Expand to fullscreen"
+              }
+              aria-pressed={fullscreen}
+              title={fullscreen ? "Exit fullscreen" : "Fullscreen"}
+              className={cn(
+                "h-8 w-8 rounded-lg inline-flex items-center justify-center bg-black/55 text-white/85 backdrop-blur-sm transition hover:bg-black/75 hover:text-white active:scale-95 focus-visible:opacity-100 focus-visible:pointer-events-auto",
+                fullscreen
+                  ? "opacity-100"
+                  : "opacity-0 pointer-events-none group-hover/panel:opacity-100 group-hover/panel:pointer-events-auto"
+              )}
+            >
+              {fullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+            </button>
+          )}
+        </div>
 
         {/* Pull-down drawer with the Super Chat + Pinned pagers. */}
         <ContentDrawer
@@ -808,6 +899,8 @@ type OverlayItem =
 type ActiveOverlay = {
   key: number;
   item: OverlayItem;
+  /** Top-left position as a FRACTION of the board (0..1) — so a dragged bubble
+   *  keeps its relative spot when the video expands to fullscreen. */
   x: number;
   y: number;
   minimized: boolean;
@@ -952,6 +1045,235 @@ function useTapActivate(activate?: () => void) {
   };
 }
 
+/* ── Fast Chat (Kick-style) ──────────────────────────────────────────────
+   A transparent, continuously-scrolling chat overlay ON the video, toggled by
+   the + in the Live Chat drawer header. Distinct from the drawer chat: no
+   avatars, bright colored handles, compact rows with a legibility shadow + a
+   soft top fade. Draggable (header) + resizable (corner grip); its box is stored
+   as a FRACTION of the board so it reflows automatically when the video expands
+   to fullscreen. Messages are a mock stream (real room chat is a follow-up). */
+const FAST_CHAT_LINES: { user: string; text: string }[] = [
+  { user: "degenmike", text: "LFG 🚀" },
+  { user: "sol_sarah", text: "this room actually cooking" },
+  { user: "ape_ant", text: "wen moon ser" },
+  { user: "vibecheck", text: "chart is clean af" },
+  { user: "0xnova", text: "aped the dip 😤" },
+  { user: "frog_fren", text: "gm gm ☀️" },
+  { user: "maxi_max", text: "buyback incoming?" },
+  { user: "liquidity_lucy", text: "adding LP now 💧" },
+  { user: "bagholder", text: "up only from here" },
+  { user: "pixel_pat", text: "🔥🔥🔥" },
+  { user: "chad_cheng", text: "who's the dev" },
+  { user: "green_candles", text: "diamond hands 💎🙌" },
+  { user: "night_owl", text: "still bullish tbh" },
+  { user: "the_intern", text: "sending it" },
+  { user: "wagmi_wendy", text: "we so back" },
+];
+const FAST_CHAT_COLORS = [
+  "#4ade80",
+  "#60a5fa",
+  "#f472b6",
+  "#fbbf24",
+  "#a78bfa",
+  "#34d399",
+  "#f87171",
+  "#22d3ee",
+  "#fb923c",
+  "#c084fc",
+];
+function fastChatColor(user: string): string {
+  let h = 0;
+  for (let i = 0; i < user.length; i++) h = (h * 31 + user.charCodeAt(i)) >>> 0;
+  return FAST_CHAT_COLORS[h % FAST_CHAT_COLORS.length];
+}
+type FastMsg = { id: number; user: string; text: string };
+
+function FastChatOverlay({
+  panelRef,
+  fullscreen,
+  hidden,
+}: {
+  panelRef: RefObject<HTMLDivElement | null>;
+  fullscreen: boolean;
+  hidden?: boolean;
+}) {
+  // Box as fractions of the board (0..1) → reflows on fullscreen for free.
+  const [box, setBox] = useState({ fx: 0.04, fy: 0.24, fw: 0.52, fh: 0.58 });
+  const [msgs, setMsgs] = useState<FastMsg[]>(() =>
+    FAST_CHAT_LINES.slice(0, 6).map((l, i) => ({ id: i, ...l }))
+  );
+  const nextId = useRef(FAST_CHAT_LINES.length);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  // Auto-stick to the newest message ONLY while the user is already at the
+  // bottom; if they scroll up to re-read, pause the auto-scroll until they
+  // return to the bottom (the standard live-chat scrollback behaviour).
+  const stick = useRef(true);
+
+  // Continuously stream new messages; cap the buffer, then stick to the newest.
+  useEffect(() => {
+    const iv = window.setInterval(() => {
+      setMsgs((prev) => {
+        const src = FAST_CHAT_LINES[nextId.current % FAST_CHAT_LINES.length];
+        const id = (nextId.current += 1);
+        const next = [...prev, { id, ...src }];
+        return next.length > 40 ? next.slice(next.length - 40) : next;
+      });
+    }, 1300);
+    return () => window.clearInterval(iv);
+  }, []);
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+  }, [msgs]);
+  const onScroll = () => {
+    const el = scrollRef.current;
+    if (el)
+      stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+  };
+
+  // Drag (header) + resize (corner grip) — both update the fractional box.
+  const gesture = useRef<{
+    mode: "drag" | "resize" | null;
+    startX: number;
+    startY: number;
+    box: typeof box;
+  }>({ mode: null, startX: 0, startY: 0, box });
+
+  const onDown =
+    (mode: "drag" | "resize") => (e: ReactPointerEvent<HTMLElement>) => {
+      if (e.button !== 0) return;
+      // Ignore a second pointer while a gesture is already live (e.g. a stray
+      // touch on the resize grip mid-drag) so the single shared gesture ref
+      // can't be clobbered and send the box jumping.
+      if (gesture.current.mode) return;
+      e.stopPropagation();
+      gesture.current = { mode, startX: e.clientX, startY: e.clientY, box };
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
+    };
+  const onGestureMove = (e: ReactPointerEvent<HTMLElement>) => {
+    const g = gesture.current;
+    const panel = panelRef.current;
+    if (!g.mode || !panel) return;
+    const p = panel.getBoundingClientRect();
+    const dxF = (e.clientX - g.startX) / p.width;
+    const dyF = (e.clientY - g.startY) / p.height;
+    if (g.mode === "drag") {
+      const fx = Math.max(0, Math.min(g.box.fx + dxF, 1 - g.box.fw));
+      const fy = Math.max(0, Math.min(g.box.fy + dyF, 1 - g.box.fh));
+      setBox((b) => ({ ...b, fx, fy }));
+    } else {
+      const fw = Math.max(0.3, Math.min(g.box.fw + dxF, 1 - g.box.fx));
+      const fh = Math.max(0.22, Math.min(g.box.fh + dyF, 1 - g.box.fy));
+      setBox((b) => ({ ...b, fw, fh }));
+    }
+  };
+  const onGestureUp = (e: ReactPointerEvent<HTMLElement>) => {
+    gesture.current.mode = null;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const fontPx = fullscreen ? 15 : 12;
+
+  return (
+    <div
+      className={cn(
+        "absolute z-[15] flex flex-col overflow-hidden rounded-xl transition-opacity duration-300",
+        hidden && "opacity-0 pointer-events-none"
+      )}
+      style={{
+        left: `${box.fx * 100}%`,
+        top: `${box.fy * 100}%`,
+        width: `${box.fw * 100}%`,
+        height: `${box.fh * 100}%`,
+        // Kick vibe — nearly transparent; only a whisper of frost so it reads on
+        // bright video without looking like the solid drawer chat.
+        background:
+          "linear-gradient(180deg, rgba(9,9,11,0.05) 0%, rgba(9,9,11,0.16) 100%)",
+        boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.06)",
+        backdropFilter: "blur(1px)",
+        WebkitBackdropFilter: "blur(1px)",
+      }}
+    >
+      {/* Drag handle / header. */}
+      <div
+        onPointerDown={onDown("drag")}
+        onPointerMove={onGestureMove}
+        onPointerUp={onGestureUp}
+        onPointerCancel={onGestureUp}
+        className="flex shrink-0 items-center gap-1.5 px-2 py-1 cursor-grab active:cursor-grabbing touch-none select-none"
+        style={{ background: "rgba(9,9,11,0.4)" }}
+      >
+        <Zap size={12} className="text-green-300" fill="currentColor" />
+        <span className="text-[9px] font-extrabold uppercase tracking-[0.14em] text-white/80">
+          Fast Chat
+        </span>
+        <span className="ml-auto flex items-center gap-1">
+          <span className="h-1.5 w-1.5 rounded-full bg-green-400 animate-pulse" />
+          <span className="text-[8.5px] font-bold uppercase tracking-wider text-green-300">
+            Live
+          </span>
+        </span>
+      </div>
+
+      {/* Scrolling messages — transparent, no avatars, bright handles. */}
+      <div
+        ref={scrollRef}
+        onScroll={onScroll}
+        className="relative flex-1 min-h-0 overflow-y-auto px-2 py-1 space-y-0.5 [&::-webkit-scrollbar]:hidden"
+        style={{
+          scrollbarWidth: "none",
+          maskImage:
+            "linear-gradient(180deg, transparent 0, #000 20px, #000 100%)",
+          WebkitMaskImage:
+            "linear-gradient(180deg, transparent 0, #000 20px, #000 100%)",
+        }}
+      >
+        {msgs.map((m) => (
+          <div
+            key={m.id}
+            className="leading-snug break-words"
+            style={{
+              fontSize: fontPx,
+              textShadow:
+                "0 1px 2px rgba(0,0,0,0.95), 0 0 2px rgba(0,0,0,0.85)",
+            }}
+          >
+            <span
+              className="font-extrabold"
+              style={{ color: fastChatColor(m.user) }}
+            >
+              {m.user}
+            </span>
+            <span className="text-white/95">: {m.text}</span>
+          </div>
+        ))}
+      </div>
+
+      {/* Resize grip — bottom-right corner (the diagonal hatch cue). */}
+      <div
+        onPointerDown={onDown("resize")}
+        onPointerMove={onGestureMove}
+        onPointerUp={onGestureUp}
+        onPointerCancel={onGestureUp}
+        className="absolute bottom-0 right-0 h-4 w-4 cursor-nwse-resize touch-none"
+        style={{
+          background:
+            "linear-gradient(135deg, transparent 55%, rgba(255,255,255,0.5) 55%, rgba(255,255,255,0.5) 63%, transparent 63%, transparent 74%, rgba(255,255,255,0.5) 74%, rgba(255,255,255,0.5) 82%, transparent 82%)",
+        }}
+        aria-hidden
+      />
+    </div>
+  );
+}
+
 /* The bubble pinned on top of the video after choosing "Overlay". */
 /* A single overlay pinned over the video — a compact bubble the host can DRAG
    anywhere in the panel. Hovering reveals Minimize + Close; minimized collapses
@@ -961,6 +1283,7 @@ function DraggableOverlay({
   data,
   panelRef,
   hidden,
+  scale = 1,
   onMove,
   onToggleMinimize,
   onClose,
@@ -969,6 +1292,9 @@ function DraggableOverlay({
   data: ActiveOverlay;
   panelRef: RefObject<HTMLDivElement | null>;
   hidden?: boolean;
+  /** Size multiplier — bubbles grow in fullscreen so they stay legible. */
+  scale?: number;
+  /** Move handler — receives the new top-left as FRACTIONS of the board (0..1). */
   onMove: (x: number, y: number) => void;
   onToggleMinimize: () => void;
   onClose: () => void;
@@ -1024,8 +1350,10 @@ function DraggableOverlay({
     const panel = panelRef.current;
     if (!el || !panel) return;
     const p = panel.getBoundingClientRect();
-    const w = el.offsetWidth;
-    const h = el.offsetHeight;
+    // Visual size (offset* is the pre-transform layout size; multiply by the
+    // fullscreen scale so the clamp keeps the SCALED bubble fully in-frame).
+    const w = el.offsetWidth * scale;
+    const h = el.offsetHeight * scale;
     const nx = Math.max(
       4,
       Math.min(e.clientX - p.left - drag.current.grabX, p.width - w - 4)
@@ -1034,7 +1362,8 @@ function DraggableOverlay({
       4,
       Math.min(e.clientY - p.top - drag.current.grabY, p.height - h - 4)
     );
-    onMove(nx, ny);
+    // Store as a fraction of the board so the position survives a resize.
+    onMove(nx / p.width, ny / p.height);
   };
   const endDrag = (e: ReactPointerEvent) => {
     const wasActive = drag.current.active;
@@ -1049,6 +1378,28 @@ function DraggableOverlay({
     // pinned item, or expand a Super Chat). A real drag just repositioned it.
     if (wasActive && !wasMoved) onActivate?.();
   };
+
+  // Keep the bubble fully in-frame when the fullscreen scale changes (and on
+  // mount, which also clamps the initial cascade position): a scaled-up bubble
+  // near an edge would otherwise overflow the panel's overflow-hidden and hide
+  // its close/minimize controls. Re-clamp the stored fraction with the SAME
+  // scaled-size math as the drag handler. Deps intentionally only [scale] so a
+  // normal drag (which already clamps) never re-triggers this.
+  useEffect(() => {
+    const el = ref.current;
+    const panel = panelRef.current;
+    if (!el || !panel) return;
+    const p = panel.getBoundingClientRect();
+    if (!p.width || !p.height) return;
+    const w = el.offsetWidth * scale;
+    const h = el.offsetHeight * scale;
+    const maxX = Math.max(0, (p.width - w - 4) / p.width);
+    const maxY = Math.max(0, (p.height - h - 4) / p.height);
+    const cx = Math.min(x, maxX);
+    const cy = Math.min(y, maxY);
+    if (cx !== x || cy !== y) onMove(cx, cy);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scale]);
 
   const avatar = (
     <div
@@ -1073,7 +1424,13 @@ function DraggableOverlay({
         "group absolute z-20 pointer-events-auto touch-none select-none cursor-grab active:cursor-grabbing transition-opacity duration-300",
         hidden && "opacity-0 pointer-events-none"
       )}
-      style={{ left: x, top: y, maxWidth: "74%" }}
+      style={{
+        left: `${x * 100}%`,
+        top: `${y * 100}%`,
+        maxWidth: "74%",
+        transform: scale !== 1 ? `scale(${scale})` : undefined,
+        transformOrigin: "top left",
+      }}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={endDrag}

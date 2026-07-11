@@ -428,6 +428,22 @@ export function NewLiveRoomPreview({
   // Bottom Decks drawer (DEX / Swap / Creator Tokens / Pre-Sales / Predictions),
   // opened by the far-right action-bar button.
   const [decksOpen, setDecksOpen] = useState(false);
+  // Fullscreen / theater mode — the room frame fills the viewport and the video
+  // board expands to fill it. Overlays (Fast Chat + pinned bubbles) reflow
+  // because they are positioned as fractions of the board.
+  const [fullscreen, setFullscreen] = useState(false);
+  // Kick-style Fast Chat overlay on the video — toggled by the + in the Live
+  // Chat drawer header; lives here so it survives the drawer opening/closing.
+  const [fastChatOpen, setFastChatOpen] = useState(false);
+  // Esc exits fullscreen (matches the platform expectation for expanded video).
+  useEffect(() => {
+    if (!fullscreen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setFullscreen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [fullscreen]);
   // A deep-link target for the Decks drawer — set when the viewer clicks a
   // pinned/overlay bubble on the video (a FRESH object per click so re-clicking
   // the same item re-applies). Drives instant "engage/buy" during the stream.
@@ -1003,12 +1019,23 @@ export function NewLiveRoomPreview({
       </div>
 
       {/* 520px dark phone frame. Applies the containing-block trick so
-          the absolute TopBar / ActionBar resolve inside it. */}
+          the absolute TopBar / ActionBar resolve inside it. In fullscreen the
+          frame fixes to the viewport (no transformed ancestor above it), so it
+          truly fills the screen; the video board (absolute inset-0 inside)
+          then fills the frame and every overlay reflows with it. */}
       <div
-        className="relative w-full max-w-[520px] mx-auto rounded-3xl overflow-hidden border border-ink-600 shadow-[0_24px_60px_rgba(0,0,0,0.7),0_0_0_1px_rgba(74,222,128,0.15)]"
+        className={
+          "overflow-hidden border border-ink-600 " +
+          (fullscreen
+            ? "fixed inset-0 z-[90] rounded-none"
+            : "relative w-full max-w-[520px] mx-auto rounded-3xl shadow-[0_24px_60px_rgba(0,0,0,0.7),0_0_0_1px_rgba(74,222,128,0.15)]")
+        }
         style={{
           background: "#18181B",
-          height: "min(880px, 92vh)",
+          // In fullscreen, inset-0 (top/right/bottom/left:0) sizes the frame to
+          // the viewport WITHOUT the 100vw scrollbar-gutter overflow that would
+          // clip the right edge on classic (non-overlay) scrollbars.
+          height: fullscreen ? undefined : "min(880px, 92vh)",
           transform: "translateZ(0)",
           contain: "layout style paint",
           isolation: "isolate",
@@ -1091,6 +1118,21 @@ export function NewLiveRoomPreview({
             onToggleHostCamera={() => toggleTileCamera(currentHost.userId)}
             drawerOpen={drawerOpen}
             onToggleDrawer={toggleDrawer}
+            fullscreen={fullscreen}
+            onToggleFullscreen={() =>
+              setFullscreen((v) => {
+                const next = !v;
+                // Entering fullscreen closes the bottom drawers so neither is
+                // left stranded (invisible + unusable) behind the expanded video.
+                if (next) {
+                  setChatDrawerOpen(false);
+                  setDecksOpen(false);
+                }
+                return next;
+              })
+            }
+            fastChatOpen={fastChatOpen}
+            onToggleFastChat={() => setFastChatOpen((v) => !v)}
             recordingOverlay={
               clipPhase === "recording" ? (
                 <ClipRecBubble
@@ -1131,6 +1173,8 @@ export function NewLiveRoomPreview({
             <ChatDrawer
               open={chatDrawerOpen}
               onClose={() => setChatDrawerOpen(false)}
+              fastChatOn={fastChatOpen}
+              onToggleFastChat={() => setFastChatOpen((v) => !v)}
               currentUser={{
                 username: viewer.username,
                 avatarUrl: viewer.avatarUrl,

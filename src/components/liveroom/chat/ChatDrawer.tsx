@@ -189,11 +189,18 @@ export function ChatDrawer({
   onToggleVideo,
   onToggleMute,
   onRemoveFromStage,
+  fastChatOn = false,
+  onToggleFastChat,
 }: {
   open: boolean;
   onClose: () => void;
   /** The signed-in viewer — used as the author of optimistic sends. */
   currentUser: CurrentUser;
+  /** Whether the Kick-style Fast Chat overlay is currently shown on the video —
+   *  drives the highlighted state of the Live Chat header + button. */
+  fastChatOn?: boolean;
+  /** Toggle the Fast Chat overlay (the + button in the Live Chat header). */
+  onToggleFastChat?: () => void;
   /** Host OR co-host — sees the Requests tab and can post to Stage chat. */
   isHost: boolean;
   /** Host / co-host / speaker (+ Max) — sees the Stage tab. */
@@ -272,23 +279,27 @@ export function ChatDrawer({
           </button>
           {tab === "live" && (
             <div
-              className="absolute left-3 top-1/2 -translate-y-1/2 flex items-center gap-2 min-w-0"
+              className="absolute left-2.5 top-1/2 -translate-y-1/2 flex items-center gap-2 min-w-0"
               style={{ maxWidth: "calc(50% - 44px)" }}
             >
-              <span
-                className="shrink-0 inline-flex items-center justify-center"
-                style={{
-                  filter: "drop-shadow(0 0 6px rgba(74,222,128,0.55))",
-                }}
+              {/* + = toggle the Kick-style Fast Chat overlay on the video. Stays
+                  highlighted (green) while the overlay is active. Replaces the
+                  old Σ logo that used to sit here. */}
+              <button
+                type="button"
+                onClick={onToggleFastChat}
+                aria-label="Toggle Fast Chat overlay"
+                aria-pressed={fastChatOn}
+                title={fastChatOn ? "Hide Fast Chat" : "Show Fast Chat"}
+                className={cn(
+                  "shrink-0 h-7 w-7 rounded-lg inline-flex items-center justify-center border transition",
+                  fastChatOn
+                    ? "bg-green-500 text-black border-green-400 shadow-[0_0_10px_rgba(74,222,128,0.55)]"
+                    : "bg-ink-800 text-green-300 border-ink-700 hover:bg-ink-700 hover:text-white"
+                )}
               >
-                <SigmaMark
-                  size={20}
-                  fill="transparent"
-                  stroke="transparent"
-                  glyphFill="#4ade80"
-                  title="Sigma"
-                />
-              </span>
+                <Plus size={16} />
+              </button>
               <div className="text-[13px] font-extrabold text-white leading-none truncate">
                 Live Chat
               </div>
@@ -368,9 +379,15 @@ export function ChatDrawer({
         </div>
 
         {/* Tab content. */}
-        {tab === "live" && <LiveChatTab currentUser={currentUser} />}
+        {tab === "live" && (
+          <LiveChatTab currentUser={currentUser} open={open} />
+        )}
         {tab === "stage" && canSeeStage && (
-          <StageChatTab currentUser={currentUser} canPost={isHost} />
+          <StageChatTab
+            currentUser={currentUser}
+            canPost={isHost}
+            open={open}
+          />
         )}
         {tab === "requests" && isHost && (
           <RequestsTab
@@ -394,19 +411,57 @@ export function ChatDrawer({
 
 /* ── Live Chat tab (Kik-style rows + composer) ───────────────────────── */
 
-function LiveChatTab({ currentUser }: { currentUser: CurrentUser }) {
+function LiveChatTab({
+  currentUser,
+  open,
+}: {
+  currentUser: CurrentUser;
+  open: boolean;
+}) {
   const [messages, setMessages] = useState<LiveMsg[]>(SEED_LIVE);
   const [draft, setDraft] = useState("");
   const [reply, setReply] = useState<{
     username: string;
     bodySnippet: string;
   } | null>(null);
+  // A single shared per-message ⋮ menu (Post / Quote Post / Send via DM / Pin /
+  // Overlay) — same infra as the Stage tab: one state so opening one closes any
+  // other, anchored in panel coordinates + rendered at panel level so it is
+  // never clipped by the messages scroller.
+  const [msgMenu, setMsgMenu] = useState<{
+    id: string;
+    style: CSSProperties;
+  } | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const el = scrollRef.current;
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   }, [messages.length]);
+  // The tab stays mounted when the drawer closes (it only slides away), so clear
+  // any open menu on close — otherwise it reappears stale, anchored to an
+  // outdated rect, on reopen.
+  useEffect(() => {
+    if (!open) setMsgMenu(null);
+  }, [open]);
+
+  const openMsgMenuAt = (id: string, rect: DOMRect) => {
+    const panel = panelRef.current;
+    const menuH = 240;
+    let style: CSSProperties = { right: 8, top: 8 };
+    if (panel) {
+      const p = panel.getBoundingClientRect();
+      const openUp = rect.bottom + menuH > p.bottom;
+      style = {
+        right: Math.max(6, p.right - rect.right),
+        top: openUp
+          ? Math.max(6, rect.top - p.top - menuH - 4)
+          : rect.bottom - p.top + 4,
+      };
+    }
+    setMsgMenu({ id, style });
+  };
 
   const send = () => {
     const body = draft.trim();
@@ -427,7 +482,7 @@ function LiveChatTab({ currentUser }: { currentUser: CurrentUser }) {
   };
 
   return (
-    <>
+    <div ref={panelRef} className="relative flex-1 min-h-0 flex flex-col">
       <div
         ref={scrollRef}
         className="flex-1 min-h-0 overflow-y-auto px-2 py-1 space-y-2"
@@ -468,21 +523,28 @@ function LiveChatTab({ currentUser }: { currentUser: CurrentUser }) {
                 {m.body}
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() =>
-                setReply({
-                  username: m.username,
-                  bodySnippet:
-                    m.body.length > 60 ? `${m.body.slice(0, 60)}…` : m.body,
-                })
-              }
-              aria-label={`Reply to @${m.username}`}
-              title="Reply"
-              className="shrink-0 self-center h-7 w-7 rounded-full inline-flex items-center justify-center text-ink-400 hover:text-white hover:bg-ink-800 transition opacity-60 hover:opacity-100"
-            >
-              <MessageCircle size={14} />
-            </button>
+            {/* Trailing controls: quick Reply + the per-message ⋮ menu. */}
+            <div className="shrink-0 self-center flex items-center">
+              <button
+                type="button"
+                onClick={() =>
+                  setReply({
+                    username: m.username,
+                    bodySnippet:
+                      m.body.length > 60 ? `${m.body.slice(0, 60)}…` : m.body,
+                  })
+                }
+                aria-label={`Reply to @${m.username}`}
+                title="Reply"
+                className="h-7 w-7 rounded-full inline-flex items-center justify-center text-ink-400 hover:text-white hover:bg-ink-800 transition opacity-60 hover:opacity-100"
+              >
+                <MessageCircle size={14} />
+              </button>
+              <MsgMenuButton
+                active={msgMenu?.id === m.id}
+                onOpen={(rect) => openMsgMenuAt(m.id, rect)}
+              />
+            </div>
           </div>
         ))}
       </div>
@@ -494,7 +556,10 @@ function LiveChatTab({ currentUser }: { currentUser: CurrentUser }) {
         reply={reply}
         onCancelReply={() => setReply(null)}
       />
-    </>
+      {msgMenu && (
+        <ChatMsgMenu style={msgMenu.style} onClose={() => setMsgMenu(null)} />
+      )}
+    </div>
   );
 }
 
@@ -534,11 +599,12 @@ function MsgMenuButton({
   );
 }
 
-// The single per-message action menu (Repost / Quote Post / Send via DM / Pin /
-// Overlay), styled to match ContentSlot's CardActionSheet. Anchored via `style`
-// (panel coordinates) and rendered OUTSIDE the scroll container so it is never
-// clipped. Actions are preview no-ops (the real engines live in the room).
-function StageMsgMenu({
+// The single per-message action menu (Post / Quote Post / Send via DM / Pin /
+// Overlay), styled to match ContentSlot's CardActionSheet + the Decks drawer's
+// card menu. Anchored via `style` (panel coordinates) and rendered OUTSIDE the
+// scroll container so it is never clipped. Shared by the Live + Stage chat tabs.
+// Actions are preview no-ops (the real engines live in the room).
+function ChatMsgMenu({
   style,
   onClose,
 }: {
@@ -546,7 +612,7 @@ function StageMsgMenu({
   onClose: () => void;
 }) {
   const items: { icon: typeof Repeat2; label: string }[] = [
-    { icon: Repeat2, label: "Repost" },
+    { icon: Repeat2, label: "Post" },
     { icon: Quote, label: "Quote Post" },
     { icon: Send, label: "Send via DM" },
     { icon: Pin, label: "Pin" },
@@ -589,9 +655,11 @@ function StageMsgMenu({
 function StageChatTab({
   currentUser,
   canPost,
+  open,
 }: {
   currentUser: CurrentUser;
   canPost: boolean;
+  open: boolean;
 }) {
   const [messages, setMessages] = useState<StageMsg[]>(SEED_STAGE);
   const [draft, setDraft] = useState("");
@@ -617,6 +685,11 @@ function StageChatTab({
     const el = scrollRef.current;
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   }, [messages.length, listening]);
+  // Clear any open ⋮ menu when the drawer closes (the tab stays mounted), so it
+  // never reappears stale on reopen.
+  useEffect(() => {
+    if (!open) setMsgMenu(null);
+  }, [open]);
 
   // Anchor the action menu next to the tapped ⋯ button, in panel coordinates,
   // flipping up or down based on available room (same math as ContentSlot's
@@ -925,7 +998,7 @@ function StageChatTab({
 
       {/* Single shared per-message ⋯ menu, anchored in panel coordinates. */}
       {msgMenu && (
-        <StageMsgMenu style={msgMenu.style} onClose={() => setMsgMenu(null)} />
+        <ChatMsgMenu style={msgMenu.style} onClose={() => setMsgMenu(null)} />
       )}
     </div>
   );
