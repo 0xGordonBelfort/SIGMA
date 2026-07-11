@@ -113,6 +113,7 @@ const DIAMOND_MARKET = demoDiamondMarket();
 const CARD_ACTION_CONFIRM: Record<string, string> = {
   Post: "Posted",
   "Quote Post": "Quote posted",
+  React: "Opening Clip Studio…",
   "Send via DM": "Sent via DM",
   Pin: "Pinned to room",
   Overlay: "Added as overlay",
@@ -1427,6 +1428,10 @@ function CardActionMenu({
   const items: { icon: typeof Repeat2; label: string }[] = [
     { icon: Repeat2, label: "Post" },
     { icon: Quote, label: "Quote Post" },
+    // Camera reaction over the card (Clip Studio green-screen/PiP). The
+    // drawer's actions are preview stubs; real launcher wiring arrives
+    // with the main-branch merge (ReactStudioLauncher lands there).
+    { icon: PictureInPicture2, label: "React" },
     { icon: Send, label: "Send via DM" },
     { icon: Pin, label: "Pin" },
   ];
