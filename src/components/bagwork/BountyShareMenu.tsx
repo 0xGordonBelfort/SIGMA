@@ -3,19 +3,22 @@
 // Bag Work — the per-card three-dot share menu. Reuses the platform's real
 // share primitives: ItemActionsMenu (portaled kebab dropdown), useShareDM (the
 // DM share sheet), and the QuoteStreamModal composer pattern. Actions:
-// Post · Quote Post · Send via DM · Share to Live Room.
+// Post · Quote Post · React · Send via DM · Share to Live Room.
 //
 // Lazy-mounted like LiveCardMenu: the grid renders a cheap trigger button, and
 // only the first click arms the full menu machinery (keeps a big board light).
 
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { MoreVertical, PenSquare, Quote, Send, Radio, X } from "lucide-react";
+import { MoreVertical, PenSquare, Quote, PictureInPicture2, Send, Radio, X } from "lucide-react";
 import { ItemActionsMenu } from "@/components/launchpad/ItemActionsMenu";
 import { useShareDM } from "@/components/launchpad/useShareDM";
+import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
 import { Avatar } from "@/components/ui/Avatar";
 import { currencyGlyph } from "@/lib/bagwork/format";
 import type { BountyVM } from "@/lib/bagwork/types";
+import type { ReactionSourceClip } from "@/lib/clip-studio";
+import { makeReactionSource } from "@/lib/reaction-sources";
 
 const TRIGGER_CLASS =
   "shrink-0 h-7 w-7 inline-flex items-center justify-center rounded-full text-ink-400 transition hover:bg-white/5 hover:text-white";
@@ -52,6 +55,9 @@ export function BountyShareMenu({ bounty }: { bounty: BountyVM }) {
 function ActiveMenu({ bounty }: { bounty: BountyVM }) {
   const { shareViaDM, dmModal } = useShareDM();
   const [quoteOpen, setQuoteOpen] = useState(false);
+  // Clip Studio in reaction mode over this bounty (state-held: the studio
+  // keys its reset on this reference).
+  const [reactSource, setReactSource] = useState<ReactionSourceClip | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const wrapRef = useRef<HTMLSpanElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -107,9 +113,26 @@ function ActiveMenu({ bounty }: { bounty: BountyVM }) {
     }
   }
 
+  function openReact() {
+    setReactSource(
+      makeReactionSource({
+        id: bounty.id,
+        title: bounty.title,
+        thumbnailUrl: bounty.graphicUrl,
+        postText: shareLine(bounty),
+        author: {
+          username: bounty.poster.username,
+          displayName: bounty.poster.displayName,
+          avatarUrl: bounty.poster.avatarUrl,
+        },
+      })
+    );
+  }
+
   const actions = [
     { label: "Post", icon: PenSquare, onClick: postToFeed },
     { label: "Quote Post", icon: Quote, onClick: () => setQuoteOpen(true) },
+    { label: "React", icon: PictureInPicture2, onClick: openReact },
     { label: "Send via DM", icon: Send, onClick: sendDM },
     { label: "Pin to Live Room", icon: Radio, onClick: pinToRoom },
   ];
@@ -120,6 +143,7 @@ function ActiveMenu({ bounty }: { bounty: BountyVM }) {
         <ItemActionsMenu label={bounty.title} actions={actions} dense />
       </span>
       {quoteOpen ? <BountyQuoteModal bounty={bounty} onClose={() => setQuoteOpen(false)} onDone={() => flash("Quote posted")} /> : null}
+      <ReactStudioLauncher source={reactSource} onClose={() => setReactSource(null)} />
       {dmModal}
       {notice
         ? createPortal(

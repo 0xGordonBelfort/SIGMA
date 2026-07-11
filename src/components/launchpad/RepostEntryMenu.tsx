@@ -15,17 +15,21 @@
 
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Quote, Repeat2 } from "lucide-react";
+import { PictureInPicture2, Quote, Repeat2 } from "lucide-react";
 
 export function RepostEntryMenu({
   label,
   onRepost,
   onQuote,
+  onReact,
 }: {
   /** Describes the entry for a11y, e.g. "@nightshade" or "holder #3". */
   label: string;
   onRepost: () => void;
   onQuote: () => void;
+  /** Opens the Clip Studio in reaction mode over this entry's token
+   *  (camera green-screen/PiP — same system as clip reactions). */
+  onReact?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [mounted, setMounted] = useState(false);
@@ -105,6 +109,21 @@ export function RepostEntryMenu({
                 <Quote size={14} />
                 Quote post
               </button>
+              {onReact && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onReact();
+                    setOpen(false);
+                  }}
+                  className="w-full text-left px-3 py-2 text-sm text-white hover:bg-ink-800 inline-flex items-center gap-2"
+                >
+                  <PictureInPicture2 size={14} />
+                  React
+                </button>
+              )}
             </div>
           </>,
           document.body

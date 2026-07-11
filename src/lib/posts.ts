@@ -426,6 +426,9 @@ export async function shapePosts(
         kind: m.kind,
         width: m.width,
         height: m.height,
+        // Video length (persisted at create) — drives the Clip Studio's
+        // trim window when reacting to a video post.
+        durationSec: m.durationSec ?? null,
       })),
       counts: {
         likes: p._count?.likes ?? 0,

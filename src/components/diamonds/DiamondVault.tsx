@@ -17,11 +17,14 @@
 // Honors prefers-reduced-motion (beam/flash/reveal animations no-op; flow still runs).
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Coins, Gem, Info, PenSquare, Plus, Quote, RotateCcw, ScanLine, Share2, X, type LucideIcon } from "lucide-react";
+import { Coins, Gem, Info, PenSquare, PictureInPicture2, Plus, Quote, RotateCcw, ScanLine, Share2, X, type LucideIcon } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { DiamondProfileCard } from "./DiamondProfileCard";
 import { DiamondActionsMenu, SHARE_MENU_ITEMS } from "./DiamondActionsMenu";
+import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
+import { makeReactionSource } from "@/lib/reaction-sources";
+import type { ReactionSourceClip } from "@/lib/clip-studio";
 import { formatCount } from "@/lib/streams/format";
 import { TIERS, TIER_LIST, type DiamondTier } from "@/lib/diamonds/tiers";
 import {
@@ -200,7 +203,7 @@ const RESULT_ICON_BTN =
 const BUBBLE = `rounded-2xl border border-green-400/15 bg-gradient-to-b from-ink-800/70 to-ink-900 p-4 ${CARD_HOVER}`;
 
 // The three-dot DiamondActionsMenu + its item lists (REVEAL_MENU_ITEMS = Post / Repost /
-// Send via DM; SHARE_MENU_ITEMS = Post / Quote Post / Send via DM) live in
+// Send via DM; SHARE_MENU_ITEMS = Post / Quote Post / React / Send via DM) live in
 // ./DiamondActionsMenu, shared with the Marketplace listing cards.
 
 export function DiamondVault({
@@ -223,8 +226,11 @@ export function DiamondVault({
   const [result, setResult] = useState<VaultOutcome | null>(null);
   const [reveals, setReveals] = useState<Reveal[]>(SEED_REVEALS);
   const [floorRange, setFloorRange] = useState<FloorRange>("24H");
-  const [postOpen, setPostOpen] = useState(false); // the Post → Post / Quote Post modal
+  const [postOpen, setPostOpen] = useState(false); // the Post → Post / Quote Post / React modal
   const [confirmOpen, setConfirmOpen] = useState(false); // "Are you sure?" before a scan
+  // PostModal "React" → Clip Studio in reaction mode over the scan result
+  // (state-held so the source reference stays stable while the studio is open).
+  const [reactSource, setReactSource] = useState<ReactionSourceClip | null>(null);
   const resultRef = useRef<VaultOutcome | null>(null);
   const onResultRef = useRef(onResult);
   onResultRef.current = onResult;
@@ -374,6 +380,24 @@ export function DiamondVault({
     } catch {
       /* unsupported context — no-op */
     }
+  };
+
+  // PostModal "React" → Clip Studio over the scan result: a win reacts over the
+  // tier's animated NFT clip, a miss over the share line as a quote card.
+  const onReactToResult = () => {
+    if (!result) return;
+    setReactSource(
+      makeReactionSource({
+        id: `vault-scan-${result}`,
+        title: result === "nothing" ? "Sigma Vault scan" : `${TIERS[result].label} — Vault scan`,
+        videoUrl: result === "nothing" ? null : `${TIERS[result].video}.mp4`,
+        postText:
+          result === "nothing"
+            ? "I ran a Sigma Vault scan — no anomaly detected this time."
+            : `I just secured a ${TIERS[result].label} in the Sigma Vault.`,
+        author: { username: "you" },
+      })
+    );
   };
 
   const activeRgb = rgbFor(phase, result);
@@ -946,7 +970,10 @@ export function DiamondVault({
         {chamberBubble}
         {recentBubble}
       </div>
-      <PostModal open={postOpen} onClose={() => setPostOpen(false)} />
+      <PostModal open={postOpen} onClose={() => setPostOpen(false)} onReact={onReactToResult} />
+      {/* Clip Studio in reaction mode — opened from the Post modal's React
+          option. Lazy: nothing mounts until the first open. */}
+      <ReactStudioLauncher source={reactSource} onClose={() => setReactSource(null)} />
       <VaultScanConfirmModal
         open={confirmOpen}
         cost={cost}
@@ -971,15 +998,26 @@ function PanelTitle({ children }: { children: ReactNode }) {
   );
 }
 
-// "Post" result action → a small modal offering Post or Quote Post. Matches the
+// "Post" result action → a small modal offering Post, Quote Post or React. Matches the
 // app's modal vocabulary (portal, blurred backdrop, pop-in card, Escape + scroll
-// lock). FRONT-END ONLY: both options are stubs (close) until the posting flow lands.
+// lock). FRONT-END ONLY: Post / Quote Post are stubs (close) until the posting flow
+// lands; React really opens the Clip Studio over the result (via onReact).
 const POST_OPTIONS: { icon: LucideIcon; label: string; sub: string }[] = [
   { icon: PenSquare, label: "Post", sub: "Share it straight to your feed" },
   { icon: Quote, label: "Quote Post", sub: "Add your own commentary" },
+  { icon: PictureInPicture2, label: "React", sub: "Camera reaction — green screen / PiP" },
 ];
 
-function PostModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+function PostModal({
+  open,
+  onClose,
+  onReact,
+}: {
+  open: boolean;
+  onClose: () => void;
+  /** The React option — opens the Clip Studio in reaction mode over the scan result. */
+  onReact: () => void;
+}) {
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -1025,7 +1063,10 @@ function PostModal({ open, onClose }: { open: boolean; onClose: () => void }) {
             <button
               key={o.label}
               type="button"
-              onClick={onClose}
+              onClick={() => {
+                onClose();
+                if (o.label === "React") onReact();
+              }}
               className="flex items-center gap-3 rounded-xl border border-ink-700 bg-ink-850 px-3.5 py-3 text-left transition hover:border-white/20 hover:bg-ink-800 active:scale-[0.99]"
             >
               <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-white/5 text-green-300">
@@ -1368,6 +1409,20 @@ const RANGE_POINTS: Record<FloorRange, number> = { "1H": 6, "6H": 10, "24H": 16 
 function FloorChart({ range }: { range: FloorRange }) {
   const n = RANGE_POINTS[range];
   const lines = TIER_LIST.map((t) => ({ tier: t.tier, rgb: t.rgb, short: t.short, data: FLOOR_24H[t.tier].slice(-n) }));
+  // Share menu "React" → Clip Studio in reaction mode over the current floors,
+  // rendered as a quote card (state-held so the source reference stays stable).
+  const [reactSource, setReactSource] = useState<ReactionSourceClip | null>(null);
+  const onReact = () =>
+    setReactSource(
+      makeReactionSource({
+        id: "diamond-floor-chart",
+        title: "Diamond floor prices",
+        postText: `Diamond floors (${range}) — ${lines
+          .map((l) => `${l.short} ${l.data[l.data.length - 1].toFixed(1)} SOL`)
+          .join(" · ")}`,
+        author: { username: "you" },
+      })
+    );
   const W = 220;
   const H = 80;
   const all = lines.flatMap((l) => l.data);
@@ -1385,7 +1440,7 @@ function FloorChart({ range }: { range: FloorRange }) {
         <span className="font-mono text-[9px] uppercase tracking-[0.18em] text-ink-500">
           Floor Price · Speculative
         </span>
-        <DiamondActionsMenu items={SHARE_MENU_ITEMS} />
+        <DiamondActionsMenu items={SHARE_MENU_ITEMS} onReact={onReact} />
       </div>
       {/* tier legend — a small tier-coloured diamond per line */}
       <div className="mt-1.5 flex items-center gap-3">
@@ -1431,6 +1486,9 @@ function FloorChart({ range }: { range: FloorRange }) {
           );
         })}
       </div>
+      {/* Clip Studio in reaction mode — opened from the share menu's React
+          item. Lazy: nothing mounts until the first open. */}
+      <ReactStudioLauncher source={reactSource} onClose={() => setReactSource(null)} />
     </div>
   );
 }

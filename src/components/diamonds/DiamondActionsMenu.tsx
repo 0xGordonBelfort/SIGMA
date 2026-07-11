@@ -6,10 +6,11 @@
 // Send via DM). The dropdown is PORTALED to body at z-[300] so it sits above any hover-card
 // popover (an in-flow dropdown would be trapped under it by the row's stacking context),
 // and the trigger stopPropagation()s so it doesn't fire a parent row's click / card link.
-// FRONT-END ONLY: the item handlers are stubs until the social wiring lands.
+// FRONT-END ONLY: the item handlers are stubs until the social wiring lands — except
+// "React", which fires the consumer's onReact (Clip Studio in reaction mode) for real.
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { MoreVertical, PenSquare, Quote, Repeat2, Send, type LucideIcon } from "lucide-react";
+import { MoreVertical, PenSquare, PictureInPicture2, Quote, Repeat2, Send, type LucideIcon } from "lucide-react";
 
 export type DiamondMenuItem = { label: string; icon: LucideIcon };
 
@@ -24,12 +25,21 @@ export const REVEAL_MENU_ITEMS: DiamondMenuItem[] = [
 export const SHARE_MENU_ITEMS: DiamondMenuItem[] = [
   { label: "Post", icon: PenSquare },
   { label: "Quote Post", icon: Quote },
+  { label: "React", icon: PictureInPicture2 },
   { label: "Send via DM", icon: Send },
 ];
 
 const MENU_W = 160;
 
-export function DiamondActionsMenu({ items = REVEAL_MENU_ITEMS }: { items?: DiamondMenuItem[] }) {
+export function DiamondActionsMenu({
+  items = REVEAL_MENU_ITEMS,
+  onReact,
+}: {
+  items?: DiamondMenuItem[];
+  /** Fired by the "React" item (SHARE variant) — opens the Clip Studio in
+   *  reaction mode over the consumer's subject. */
+  onReact?: () => void;
+}) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   const ref = useRef<HTMLDivElement>(null);
@@ -91,7 +101,10 @@ export function DiamondActionsMenu({ items = REVEAL_MENU_ITEMS }: { items?: Diam
                 key={it.label}
                 type="button"
                 role="menuitem"
-                onClick={() => setOpen(false)}
+                onClick={() => {
+                  setOpen(false);
+                  if (it.label === "React") onReact?.();
+                }}
                 className="inline-flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-white transition hover:bg-ink-700"
               >
                 <it.icon size={14} />

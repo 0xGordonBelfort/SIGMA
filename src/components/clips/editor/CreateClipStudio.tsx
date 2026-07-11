@@ -688,8 +688,12 @@ export function CreateClipStudio({
   const selectedSticker = stickers.find((s) => s.id === selectedStickerId) ?? null;
 
   /** The media that fills the canvas. Reaction wins, then the recorded take,
-   *  then the static space background (legacy order of precedence). */
-  const baseVideoUrl = reaction ? reaction.source.videoUrl : recordedVideoUrl;
+   *  then the static space background (legacy order of precedence).
+   *  Reaction sources may be video-less (image/text posts, token cards) —
+   *  the static-background / quote-card branches take over downstream. */
+  const baseVideoUrl = reaction
+    ? (reaction.source.videoUrl ?? null)
+    : recordedVideoUrl;
 
   /* --------------------------- camera helpers -------------------------- */
 
@@ -948,17 +952,24 @@ export function CreateClipStudio({
     []
   );
 
-  // Esc-to-close + body scroll lock (parity).
+  // Esc-to-close + body scroll lock (parity). CAPTURE phase + stop the
+  // event: the studio often opens ABOVE host modals that register their own
+  // document-level Escape→close (ExpandedMarketModal, LaunchDetailModal,
+  // popovers…) — one keypress must close ONLY the topmost layer (this
+  // studio), not eject the user from the surface underneath.
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onClose();
+      }
     };
-    window.addEventListener("keydown", onKey);
+    document.addEventListener("keydown", onKey, true);
     const prev = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => {
-      window.removeEventListener("keydown", onKey);
+      document.removeEventListener("keydown", onKey, true);
       document.body.style.overflow = prev;
     };
   }, [open, onClose]);
@@ -1159,15 +1170,19 @@ export function CreateClipStudio({
     // Clip.editPayload for the future encode worker. Any failure at either
     // step — unauthed preview, offline, S3 unconfigured — degrades to the
     // legacy stubbed close; posting never blocks the UX.
-    const masterUrl = reaction
-      ? reaction.source.videoUrl
+    const sourceUrl = reaction
+      ? (reaction.source.videoUrl ?? null)
       : (recordedVideoUrl ?? space.audioPreviewUrl ?? null);
     const isHttp = (u: string | null | undefined): u is string =>
       !!u && /^https?:\/\//i.test(u);
     const thumb = reaction?.source.thumbnailUrl ?? space.backgroundUrl;
     const takeBlob = reaction ? takeBlobRef.current : null;
-    const request = isHttp(masterUrl)
+    // Video-less reaction sources (image/text posts) can still persist a
+    // Clip when a camera take exists — the uploaded take becomes the
+    // master until the encode worker renders the composite.
+    const request = isHttp(sourceUrl) || takeBlob
       ? (async () => {
+          let uploadedTakeUrl: string | null = null;
           if (takeBlob && payload.reaction) {
             try {
               const form = new FormData();
@@ -1185,7 +1200,8 @@ export function CreateClipStudio({
                 const { publicUrl } = (await up.json()) as {
                   publicUrl?: string;
                 };
-                payload.reaction.takeUrl = publicUrl ?? null;
+                uploadedTakeUrl = publicUrl ?? null;
+                payload.reaction.takeUrl = uploadedTakeUrl;
               } else if (process.env.NODE_ENV !== "production") {
                 console.debug(
                   `[clip-studio] take upload ${up.status} — posting without takeUrl`
@@ -1199,6 +1215,16 @@ export function CreateClipStudio({
               }
             }
           }
+          const masterUrl = isHttp(sourceUrl) ? sourceUrl : uploadedTakeUrl;
+          if (!isHttp(masterUrl)) {
+            if (process.env.NODE_ENV !== "production") {
+              console.debug(
+                "[clip-studio] no http master URL — payload only",
+                payload
+              );
+            }
+            return;
+          }
           const res = await fetch("/api/clips", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -1206,7 +1232,12 @@ export function CreateClipStudio({
               title: (caption.trim() || space.title || "Sigma clip").slice(0, 200),
               videoUrl: masterUrl,
               thumbnailUrl: isHttp(thumb) ? thumb : undefined,
-              durationSec: Math.max(1, Math.round(clipLength)),
+              // When the take IS the master (video-less source), the clip's
+              // real length is the take length, not the synthetic trim window.
+              durationSec: Math.max(
+                1,
+                Math.round(isHttp(sourceUrl) ? clipLength : recSec || clipLength)
+              ),
               editPayload: payload,
             }),
           });
@@ -1466,7 +1497,16 @@ export function CreateClipStudio({
         {/* ------------------------------ tool dock --------------------- */}
         <div className="border-t border-ink-700/60">
           <div className="flex gap-1 overflow-x-auto no-scrollbar px-3 py-2">
-            {TOOLS.filter((t) => !t.audioOnly || (isAudio && !reaction)).map((t) => {
+            {TOOLS.filter((t) => {
+              if (t.audioOnly && !(isAudio && !reaction)) return false;
+              // Voice FX audition plays the source audio — meaningless for
+              // video-less reaction subjects (would audition a stock sample
+              // against a silent camera take).
+              if (t.id === "fx" && reaction && !reaction.source.videoUrl) {
+                return false;
+              }
+              return true;
+            }).map((t) => {
               const ActiveIcon = t.icon;
               const active = tool === t.id;
               return (
@@ -1689,7 +1729,19 @@ export function CreateClipStudio({
             <button
               type="button"
               onClick={handlePost}
-              disabled={posting || clipLength <= 0}
+              // Video-less reaction sources (text/image posts, cards) have
+              // nothing to persist without a camera take — gate the CTA so
+              // the post can't silently vanish into the stubbed close.
+              disabled={
+                posting ||
+                clipLength <= 0 ||
+                (!!reaction && !reaction.source.videoUrl && !takeUrl)
+              }
+              title={
+                !!reaction && !reaction.source.videoUrl && !takeUrl
+                  ? "Record a camera take first — it becomes the reaction video"
+                  : undefined
+              }
               className="w-full h-12 rounded-xl bg-green-500 hover:bg-green-400 active:bg-green-600 text-white font-extrabold text-sm tracking-wide transition flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
               style={{
                 boxShadow:
@@ -1827,6 +1879,43 @@ function StudioPreview(props: StudioPreviewProps) {
             filter: filterPreset.filter,
           }}
         />
+      ) : reaction?.source.postText ? (
+        // Text-only reaction source (e.g. reacting to a text post): the
+        // body renders as a quote card on a dark canvas — the encode
+        // worker rasterizes the same card as the base layer.
+        <div
+          aria-hidden
+          className="absolute inset-0 flex items-center justify-center px-10 transition-[filter] duration-300 ease-out"
+          style={{
+            background:
+              "radial-gradient(120% 120% at 50% 20%, #1d1d22 0%, #101013 58%, #0a0a0c 100%)",
+            filter: filterPreset.filter,
+          }}
+        >
+          <blockquote className="max-w-[420px] text-center">
+            <span
+              className="block text-[26px] font-black leading-none text-green-400/50 select-none"
+              style={{ textShadow: "0 0 12px rgba(74,222,128,0.35)" }}
+            >
+              “
+            </span>
+            <p
+              className="text-[19px] font-extrabold leading-snug text-white/95 break-words"
+              style={{
+                display: "-webkit-box",
+                WebkitLineClamp: 6,
+                WebkitBoxOrient: "vertical",
+                overflow: "hidden",
+                textShadow: "0 1px 8px rgba(0,0,0,0.6)",
+              }}
+            >
+              {reaction.source.postText}
+            </p>
+            <footer className="mt-3 text-[12px] font-bold text-ink-300">
+              @{reaction.source.author.username}
+            </footer>
+          </blockquote>
+        </div>
       ) : null}
 
       {/* filter overlay wash */}
@@ -3572,14 +3661,20 @@ function ReactPanel({
             @{reaction.source.author.username}
           </span>
         </span>
-        <button
-          type="button"
-          aria-label="Remove reaction source"
-          onClick={onExit}
-          className="h-7 w-7 shrink-0 rounded-lg border border-ink-600 text-ink-300 hover:text-white hover:border-ink-400 transition inline-flex items-center justify-center"
-        >
-          <X size={12} strokeWidth={3} />
-        </button>
+        {/* Removing the source only makes sense when there's a catalog to
+            pick another from. Launcher-mounted studios (React from a menu)
+            are single-subject — removing would strand the editor over a
+            synthesized empty space. */}
+        {catalog.length > 0 && (
+          <button
+            type="button"
+            aria-label="Remove reaction source"
+            onClick={onExit}
+            className="h-7 w-7 shrink-0 rounded-lg border border-ink-600 text-ink-300 hover:text-white hover:border-ink-400 transition inline-flex items-center justify-center"
+          >
+            <X size={12} strokeWidth={3} />
+          </button>
+        )}
       </div>
 
       <div className="grid grid-cols-3 p-1 rounded-xl bg-ink-900/60 border border-ink-700/60 gap-0.5">

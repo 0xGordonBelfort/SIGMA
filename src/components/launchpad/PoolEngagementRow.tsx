@@ -19,9 +19,12 @@
 
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Heart, Quote, Repeat2, X } from "lucide-react";
+import { Heart, PictureInPicture2, Quote, Repeat2, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
+import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
+import { makeReactionSource } from "@/lib/reaction-sources";
+import type { ReactionSourceClip } from "@/lib/clip-studio";
 import { seedHearts, seedShares } from "./EngagementCounters";
 import {
   clearRepost,
@@ -64,6 +67,11 @@ export function PoolEngagementRow({
   const [menuOpen, setMenuOpen] = useState(false);
   const [quoteOpen, setQuoteOpen] = useState(false);
   const [quoteText, setQuoteText] = useState("");
+  // Clip Studio reaction source — state-held so the reference stays stable
+  // while the studio is open.
+  const [reactSource, setReactSource] = useState<ReactionSourceClip | null>(
+    null
+  );
 
   const baseHearts = seedHearts(poolId);
   const baseShares = seedShares(poolId);
@@ -124,6 +132,28 @@ export function PoolEngagementRow({
     if (setRepost(poolId, id)) flyDiamond();
     setQuoteOpen(false);
     setQuoteText("");
+  };
+
+  // React → Clip Studio in reaction mode; the pool's stat line renders as a
+  // quote-card base (camera green-screen/PiP on top). buildRepost is pure —
+  // it only assembles the payload, so it doubles as the subject snapshot.
+  const doReact = () => {
+    setMenuOpen(false);
+    const p = buildRepost("repost");
+    setReactSource(
+      makeReactionSource({
+        id: `pool-${poolId}`,
+        title: `$${p.ticker}-SOL pool`,
+        postText: `$${p.ticker}-SOL · ${(p.feeBps / 100).toFixed(
+          2
+        )}% fee · ${p.apr.toFixed(1)}% APR · $${fmtCompact(p.tvlUsd)} TVL`,
+        author: {
+          username: p.ticker.toLowerCase(),
+          displayName: `$${p.ticker}-SOL Pool`,
+          avatarUrl: p.imageUrl,
+        },
+      })
+    );
   };
 
   return (
@@ -234,6 +264,17 @@ export function PoolEngagementRow({
                 </button>
               </>
             )}
+            <button
+              type="button"
+              role="menuitem"
+              onClick={(e) => {
+                e.stopPropagation();
+                doReact();
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] font-semibold text-ink-200 transition-colors hover:bg-white/[0.06] hover:text-white"
+            >
+              <PictureInPicture2 size={14} /> React
+            </button>
           </div>
         )}
       </div>
@@ -293,6 +334,13 @@ export function PoolEngagementRow({
           </div>,
           document.body
         )}
+
+      {/* Clip Studio in reaction mode — opened from the repost menu's
+          React action. Lazy: nothing mounts until the first open. */}
+      <ReactStudioLauncher
+        source={reactSource}
+        onClose={() => setReactSource(null)}
+      />
     </div>
   );
 }

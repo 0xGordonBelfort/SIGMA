@@ -6,6 +6,8 @@
 //   • openQuote(launch) → opens CreatePostModal pre-set to quote the
 //     token, so posting creates a real token Q-card on the timeline.
 //   • repost(launch)    → fires an immediate empty-comment Q-card.
+//   • openReact(launch) → opens the Clip Studio in reaction mode over
+//     the token (camera green-screen/PiP over its banner/art).
 //
 // The composer is portaled to <body> inside a high-z layer so it sits
 // ABOVE the launch detail modal (z-[200] + paint containment), which
@@ -13,6 +15,9 @@
 
 import { lazy, Suspense, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
+import type { ReactionSourceClip } from "@/lib/clip-studio";
+import { makeReactionSource } from "@/lib/reaction-sources";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
 // Lazy so the post composer isn't pulled into the initial bundle of
@@ -26,11 +31,29 @@ const CreatePostModal = lazy(() =>
 
 export function useTokenQuote() {
   const [quoteLaunch, setQuoteLaunch] = useState<FakeSigmaLaunch | null>(null);
+  const [reactSource, setReactSource] = useState<ReactionSourceClip | null>(
+    null
+  );
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
 
   function openQuote(launch: FakeSigmaLaunch) {
     setQuoteLaunch(launch);
+  }
+
+  // Token → reaction source: banner/art as the static base (falls back to
+  // the tagline as a quote card), state-held so the reference stays stable
+  // while the studio is open.
+  function openReact(launch: FakeSigmaLaunch) {
+    setReactSource(
+      makeReactionSource({
+        id: launch.mint,
+        title: `$${launch.ticker} — ${launch.name}`,
+        thumbnailUrl: launch.bannerUrl ?? launch.imageUrl ?? launch.logoUrl,
+        postText: launch.tagline ?? launch.name,
+        author: { username: launch.creator },
+      })
+    );
   }
 
   async function repost(launch: FakeSigmaLaunch) {
@@ -49,9 +72,10 @@ export function useTokenQuote() {
     }
   }
 
-  const composer =
-    mounted && quoteLaunch
-      ? createPortal(
+  const composer = mounted ? (
+    <>
+      {quoteLaunch &&
+        createPortal(
           <div className="fixed inset-0 z-[220]">
             <Suspense fallback={null}>
               <CreatePostModal
@@ -62,8 +86,15 @@ export function useTokenQuote() {
             </Suspense>
           </div>,
           document.body
-        )
-      : null;
+        )}
+      {/* Clip Studio in reaction mode — portals itself to <body>, lazy
+          until the first open. */}
+      <ReactStudioLauncher
+        source={reactSource}
+        onClose={() => setReactSource(null)}
+      />
+    </>
+  ) : null;
 
-  return { openQuote, repost, composer };
+  return { openQuote, repost, openReact, composer };
 }

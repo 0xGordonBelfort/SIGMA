@@ -243,7 +243,7 @@ export function TrendingTokensList() {
         .slice(0, 12),
     []
   );
-  const { openQuote, repost, composer } = useTokenQuote();
+  const { openQuote, repost, openReact, composer } = useTokenQuote();
   const { pin } = usePinnedItems();
   const { shareViaDM, dmModal } = useShareDM();
 
@@ -315,6 +315,7 @@ export function TrendingTokensList() {
                 label={`$${t.ticker}`}
                 onRepost={() => repost(t)}
                 onQuote={() => openQuote(t)}
+                onReact={() => openReact(t)}
               />
               <ItemActionsMenu
                 label={`$${t.ticker}`}

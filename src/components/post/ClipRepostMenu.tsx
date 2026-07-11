@@ -9,6 +9,9 @@
 //   • "Quote"     — closes the menu and signals the caller to open
 //                   a quote composer where the user can write a
 //                   caption before reposting.
+//   • "React"     — (optional) closes the menu and signals the
+//                   caller to open the Clip Studio in reaction mode
+//                   over this clip.
 //
 // Visual matches the other engagement-rail buttons
 // (`<ActionButton>` style: 40px circular icon cell on top, count
@@ -21,7 +24,7 @@
 // Escape both close it.
 
 import { useEffect, useRef, useState } from "react";
-import { Quote, Repeat2 } from "lucide-react";
+import { PictureInPicture2, Quote, Repeat2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 interface Props {
@@ -29,6 +32,7 @@ interface Props {
   count: number;
   onRepost: () => void;
   onQuote: () => void;
+  onReact?: () => void;
 }
 
 export function ClipRepostMenu({
@@ -36,6 +40,7 @@ export function ClipRepostMenu({
   count,
   onRepost,
   onQuote,
+  onReact,
 }: Props) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -93,7 +98,10 @@ export function ClipRepostMenu({
         <div
           role="menu"
           aria-label="Repost options"
-          className="absolute z-40 -top-[88px] right-0 w-44 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1 animate-sigma-fade-in"
+          className={cn(
+            "absolute z-40 right-0 w-44 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1 animate-sigma-fade-in",
+            onReact ? "-top-[124px]" : "-top-[88px]"
+          )}
         >
           <button
             type="button"
@@ -121,6 +129,21 @@ export function ClipRepostMenu({
             <Quote size={14} />
             Quote clip
           </button>
+          {onReact && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={(e) => {
+                e.stopPropagation();
+                setOpen(false);
+                onReact();
+              }}
+              className="w-full text-left px-3 py-2 text-sm text-white hover:bg-ink-800 inline-flex items-center gap-2"
+            >
+              <PictureInPicture2 size={14} />
+              React
+            </button>
+          )}
         </div>
       )}
     </div>

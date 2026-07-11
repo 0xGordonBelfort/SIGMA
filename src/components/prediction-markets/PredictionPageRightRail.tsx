@@ -31,6 +31,7 @@ import {
   ChevronLeft,
   Loader2,
   Maximize2,
+  PictureInPicture2,
   Quote,
   Repeat2,
   TrendingUp,
@@ -63,6 +64,9 @@ import { PredictionPriceChart } from "./PredictionPriceChart";
 import { CryptoMicroLiveChart } from "./CryptoMicroLiveChart";
 import { MarketChatNewsPanel } from "./MarketChatNewsPanel";
 import { MarketQuoteComposer } from "./MarketQuoteComposer";
+import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
+import { reactionSourceFromMarket } from "@/lib/reaction-sources";
+import type { ReactionSourceClip } from "@/lib/clip-studio";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { seededBondingPct } from "@/components/launchpad/CreatorTokenCard";
 
@@ -291,6 +295,12 @@ function PinnedDetailSection({
   const [reposted, setReposted] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [quoteOpen, setQuoteOpen] = useState(false);
+  // Clip Studio in reaction mode over the pinned market (actions
+  // menu → React). State-held so the source stays referentially
+  // stable while the studio is open.
+  const [reactSource, setReactSource] = useState<ReactionSourceClip | null>(
+    null
+  );
   const [flash, setFlash] = useState<string | null>(null);
   const menuRootRef = useRef<HTMLDivElement>(null);
 
@@ -329,6 +339,10 @@ function PinnedDetailSection({
   function handleQuotePost() {
     setMenuOpen(false);
     setQuoteOpen(true);
+  }
+  function handleReact() {
+    setMenuOpen(false);
+    setReactSource(reactionSourceFromMarket(market));
   }
   function handleQuoteSubmit(caption: string) {
     setReposted(true);
@@ -457,6 +471,15 @@ function PinnedDetailSection({
                     <Quote size={14} />
                     Quote post
                   </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={handleReact}
+                    className="w-full text-left px-3 py-2 text-sm text-white hover:bg-ink-800 inline-flex items-center gap-2"
+                  >
+                    <PictureInPicture2 size={14} />
+                    React
+                  </button>
                   <div className="my-1 border-t border-ink-700/60" />
                   <button
                     type="button"
@@ -551,9 +574,18 @@ function PinnedDetailSection({
         market={market}
         onSubmit={handleQuoteSubmit}
       />
+
+      {/* Clip Studio in reaction mode — opened from the actions
+          menu's React item. Lazy: nothing mounts until the first
+          open. */}
+      <ReactStudioLauncher
+        source={reactSource}
+        onClose={() => setReactSource(null)}
+      />
     </div>
   );
 }
+
 
 /* ── SECTION 2 — Chat / News dual-mode panel ──────────────────
  *

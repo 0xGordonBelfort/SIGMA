@@ -25,7 +25,7 @@
 // instead of disappearing as the user scrolls the chart.
 
 import { useEffect, useRef, useState } from "react";
-import { Quote, Repeat2, Share2, X } from "lucide-react";
+import { PictureInPicture2, Quote, Repeat2, Share2, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { LivePredictionCardData } from "./LivePredictionCard";
 import { PredictionPriceChart } from "./PredictionPriceChart";
@@ -44,6 +44,9 @@ import {
 import { MarketChatNewsPanel } from "./MarketChatNewsPanel";
 import { MarketEngagementRow } from "./MarketEngagementRow";
 import { MarketQuoteComposer } from "./MarketQuoteComposer";
+import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
+import { reactionSourceFromMarket } from "@/lib/reaction-sources";
+import type { ReactionSourceClip } from "@/lib/clip-studio";
 import { isPaperMarket } from "@/lib/predictions/marketMode";
 import { PaperBadge, PaperExplainerLine } from "./PaperBadge";
 
@@ -90,6 +93,12 @@ export function ExpandedMarketModal({
   const [reposted, setReposted] = useState(false);
   const [repostMenuOpen, setRepostMenuOpen] = useState(false);
   const [quoteOpen, setQuoteOpen] = useState(false);
+  // Clip Studio in reaction mode over this market (repost menu →
+  // React). State-held so the source stays referentially stable
+  // while the studio is open.
+  const [reactSource, setReactSource] = useState<ReactionSourceClip | null>(
+    null
+  );
   const [flash, setFlash] = useState<string | null>(null);
   const repostBtnRef = useRef<HTMLDivElement>(null);
 
@@ -144,6 +153,10 @@ export function ExpandedMarketModal({
   function handleQuotePost() {
     setRepostMenuOpen(false);
     setQuoteOpen(true);
+  }
+  function handleReact() {
+    setRepostMenuOpen(false);
+    setReactSource(reactionSourceFromMarket(market));
   }
   function handleQuoteSubmit(caption: string) {
     // Caller-side optimistic update — flip reposted true so the
@@ -244,6 +257,15 @@ export function ExpandedMarketModal({
                   >
                     <Quote size={14} />
                     Quote post
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={handleReact}
+                    className="w-full text-left px-3 py-2 text-sm text-white hover:bg-ink-800 inline-flex items-center gap-2"
+                  >
+                    <PictureInPicture2 size={14} />
+                    React
                   </button>
                 </div>
               )}
@@ -409,6 +431,14 @@ export function ExpandedMarketModal({
         market={market}
         onSubmit={handleQuoteSubmit}
       />
+
+      {/* Clip Studio in reaction mode — opened from the repost menu's
+          React action. Lazy: nothing mounts until the first open. */}
+      <ReactStudioLauncher
+        source={reactSource}
+        onClose={() => setReactSource(null)}
+      />
     </>
   );
 }
+

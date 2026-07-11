@@ -16,9 +16,12 @@ import { Check, Gem } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow } from "@/components/org/BadgeIcon";
 import { DiamondActionsMenu, SHARE_MENU_ITEMS } from "./DiamondActionsMenu";
+import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
 import { formatSol } from "@/lib/diamonds/format";
+import { makeReactionSource } from "@/lib/reaction-sources";
 import { TIERS, serialTag, type TierMeta } from "@/lib/diamonds/tiers";
 import type { DiamondBundleVM } from "@/lib/diamonds/types";
+import type { ReactionSourceClip } from "@/lib/clip-studio";
 
 // Gate the per-card clip to the viewport (rootMargin pre-arms ~200px before scroll-in) so
 // off-screen cards never decode — the grid can hold many listings but only three tiny clips
@@ -123,6 +126,12 @@ export const DiamondBundleCard = memo(function DiamondBundleCard({
   const { seller, tier } = bundle;
   const t = TIERS[tier];
   const ac = (a: number) => `rgba(${t.rgb},${a})`;
+  // Clip Studio in reaction mode over this listing (share menu → React).
+  // The tier's animated NFT clip plays as the base when it loads; the
+  // share line is the quote-card fallback.
+  const [reactSource, setReactSource] = useState<ReactionSourceClip | null>(
+    null
+  );
 
   return (
     <div className="group min-w-0 transition-transform duration-200 ease-out hover:-translate-y-1.5">
@@ -194,7 +203,24 @@ export const DiamondBundleCard = memo(function DiamondBundleCard({
           {/* share menu — sits above the stretched card link (z-10) so it's clickable, and
               its trigger stopPropagation()s so it never fires the listing navigation. */}
           <div className="relative z-10 shrink-0">
-            <DiamondActionsMenu items={SHARE_MENU_ITEMS} />
+            <DiamondActionsMenu
+              items={SHARE_MENU_ITEMS}
+              onReact={() =>
+                setReactSource(
+                  makeReactionSource({
+                    id: bundle.id,
+                    title: `${t.label} ${serialTag(bundle.serial)}`,
+                    videoUrl: `${t.video}.mp4`,
+                    postText: `${t.label} ${serialTag(bundle.serial)} · ${formatSol(bundle.priceSol)} SOL ask`,
+                    author: {
+                      username: seller.username,
+                      displayName: seller.displayName,
+                      avatarUrl: seller.avatarUrl,
+                    },
+                  })
+                )
+              }
+            />
           </div>
         </div>
 
@@ -255,6 +281,13 @@ export const DiamondBundleCard = memo(function DiamondBundleCard({
           </button>
         )}
       </div>
+
+      {/* Clip Studio in reaction mode — share menu → React. Lazy until
+          the first open, so the grid's many cards pay no cost. */}
+      <ReactStudioLauncher
+        source={reactSource}
+        onClose={() => setReactSource(null)}
+      />
     </div>
   );
 });

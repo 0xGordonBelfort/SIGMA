@@ -41,7 +41,7 @@ export function HoldersList({ launch }: { launch: FakeSigmaLaunch }) {
       DEMO_MODE ? generateMockHolders(launch.mint, 24, launch.marketCapUsd) : [],
     [launch.mint, launch.marketCapUsd]
   );
-  const { openQuote, repost, composer } = useTokenQuote();
+  const { openQuote, repost, openReact, composer } = useTokenQuote();
   const { pin } = usePinnedItems();
   const { shareViaDM, dmModal } = useShareDM();
 
@@ -136,6 +136,7 @@ export function HoldersList({ launch }: { launch: FakeSigmaLaunch }) {
                 label={handle ?? shortWallet}
                 onRepost={() => repost(launch)}
                 onQuote={() => openQuote(launch)}
+                onReact={() => openReact(launch)}
               />
               <ItemActionsMenu
                 label={handle ?? shortWallet}

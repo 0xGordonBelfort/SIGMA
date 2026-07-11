@@ -122,13 +122,24 @@ export const MAX_TEXT_LENGTH = 80;
 /* Reaction (green screen / PiP)                                       */
 /* ------------------------------------------------------------------ */
 
-/** The clip being reacted to. Maps 1:1 from a prisma `Clip` row or a
- *  `MockClip` VM — pass whichever the caller has. */
+/** The SUBJECT being reacted to. Originally a clip (prisma `Clip` row /
+ *  `MockClip` VM); now any reactable subject — posts, tokens, markets,
+ *  streams — via the adapters in src/lib/reaction-sources.ts.
+ *
+ *  Base-layer resolution in the studio:
+ *    videoUrl set        → the video plays as the base (trim drives it)
+ *    else thumbnailUrl   → static image base (the audio-space path)
+ *    else postText       → dark canvas with the text rendered as a
+ *                          quote card (text-only posts)
+ *  All three may be present; the first available wins. */
 export interface ReactionSourceClip {
   id: string;
   title: string;
-  videoUrl: string;
+  videoUrl?: string | null;
   thumbnailUrl?: string | null;
+  /** Text rendered as the quote-card base when there is no video/image
+   *  (e.g. reacting to a text-only post). */
+  postText?: string | null;
   durationSec?: number | null;
   author: {
     username: string;
