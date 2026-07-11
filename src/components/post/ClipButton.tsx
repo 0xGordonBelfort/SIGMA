@@ -36,9 +36,13 @@ import {
 // Same pattern as MobileLiveLayout / LaunchDetailModal. The shared
 // loader doubles as a prefetch hook: pointerenter / touchstart on the
 // pill warms the chunk so the editor opens without a perceptible wait.
-const loadCreateClipModal = () => import("./CreateClipModal");
+// V2: the Clip Studio editor (full CreateClipModal parity + reactions,
+// speed, filters rail, text/stickers, volume — clips/editor/). The legacy
+// editor remains only on the live-room surfaces until liveroom-v2 lands.
+const loadCreateClipModal = () =>
+  import("@/components/clips/editor/CreateClipStudio");
 const CreateClipModal = lazy(() =>
-  loadCreateClipModal().then((m) => ({ default: m.CreateClipModal }))
+  loadCreateClipModal().then((m) => ({ default: m.CreateClipStudio }))
 );
 
 export interface ClipButtonSpace {
