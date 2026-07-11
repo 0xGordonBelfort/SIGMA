@@ -104,9 +104,21 @@ export async function POST(req: Request) {
       editPayload: (body.editPayload ?? undefined) as
         | Prisma.InputJsonValue
         | undefined,
+      // Queue the render (scripts/encode-clips.ts): studio posts carry an
+      // edit payload and start PENDING; the clip stays playable off its
+      // master in the meantime. Plain uploads have nothing to render.
+      renderStatus: body.editPayload ? "PENDING" : null,
       authorId: me.id,
     },
-    select: { id: true, title: true, videoUrl: true, thumbnailUrl: true, views: true, createdAt: true },
+    select: {
+      id: true,
+      title: true,
+      videoUrl: true,
+      thumbnailUrl: true,
+      views: true,
+      createdAt: true,
+      renderStatus: true,
+    },
   });
 
   return NextResponse.json({ ok: true, clip }, { status: 201 });

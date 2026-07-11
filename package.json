@@ -17,6 +17,7 @@
     "db:studio": "prisma studio",
     "devnet:topup": "tsx scripts/devnet-topup.ts",
     "seed:clips": "tsx scripts/seed-clips.ts",
+    "encode:clips": "tsx scripts/encode-clips.ts",
     "publish-hls": "tsx scripts/publish-hls.ts",
     "publish-recording": "tsx scripts/publish-recording.ts",
     "gen-thumbs": "tsx scripts/generate-thumbnails.ts",
