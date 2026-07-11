@@ -17,7 +17,13 @@
 // (chart + metrics, or the Add Liquidity screen for a pool) INSIDE the drawer.
 // Vertical SNAP scrolling (2 cards per row) — no parallax. MOCK: no real trade.
 
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import {
   CandlestickChart,
   ArrowLeftRight,
@@ -35,7 +41,7 @@ import {
   Send,
   Pin,
   PictureInPicture2,
-  Clock,
+  Heart,
   Zap,
   Plus,
   Gem,
@@ -558,7 +564,11 @@ export function DecksDrawer({
           ) : tab === "swap" ? (
             <SwapPanel />
           ) : tab === "liquidity" ? (
-            <LiquidityPanel query={query} onOpen={openDetail} />
+            <LiquidityPanel
+              query={query}
+              onOpen={openDetail}
+              onMenu={openCardMenuAt}
+            />
           ) : tab === "creator" ? (
             <CardGridPanel
               launches={DEX_TOKENS}
@@ -905,22 +915,483 @@ function ChangePill({ change }: { change: number }) {
   );
 }
 
-function BondingBar({ pct, tone }: { pct: number; tone: "green" | "blue" }) {
+/* ── Dense cue-card grammar (ported from the locked Docking Station design) ──
+   The app-wide "pump.fun-minimal" cue card: a borderless 5:3 art tile carrying a
+   7-segment LCD + state pill (+ live sparkline), then a text stack — title · ⋮,
+   $ticker, a hero metric, a 16px creator chip, and the ◆ / ♥ engagement row.
+   The four DEX card types (Creator Tokens · Pre-Sales · Liquidity Pools ·
+   Prediction Markets) all speak this grammar; only the accent + hero differ. The
+   Diamond Marketplace cards are intentionally NOT part of this — they keep the
+   video-tile design finalized separately. */
+
+// 7-segment LCD renderer (skewed, ghosted). Digits + "%" + "," per the artifact.
+const LCD_SEGS: Record<string, [number, number, number, number]> = {
+  A: [10, 0, 36, 14],
+  B: [42, 8, 14, 38],
+  C: [42, 54, 14, 38],
+  D: [10, 86, 36, 14],
+  E: [0, 54, 14, 38],
+  F: [0, 8, 14, 38],
+  G: [10, 43, 36, 14],
+};
+const LCD_DIGITS: Record<string, string> = {
+  "0": "ABCDEF",
+  "1": "BC",
+  "2": "ABGED",
+  "3": "ABCDG",
+  "4": "FGBC",
+  "5": "AFGCD",
+  "6": "AFGEDC",
+  "7": "ABC",
+  "8": "ABCDEFG",
+  "9": "ABCFGD",
+};
+function SevenSeg({
+  value,
+  height,
+  color,
+  ghost = true,
+}: {
+  value: string;
+  height: number;
+  color: string;
+  ghost?: boolean;
+}) {
+  const parts: ReactNode[] = [];
+  let x = 0;
+  let k = 0;
+  const gap = 16;
+  const seg = (xx: number, keys: string, alpha: number) => {
+    for (const key of keys) {
+      const s = LCD_SEGS[key];
+      parts.push(
+        <rect
+          key={k++}
+          x={xx + s[0]}
+          y={s[1]}
+          width={s[2]}
+          height={s[3]}
+          rx={7}
+          opacity={alpha < 1 ? alpha : undefined}
+        />
+      );
+    }
+  };
+  for (const ch of value) {
+    if (LCD_DIGITS[ch]) {
+      if (ghost) seg(x, "ABCDEFG", 0.09);
+      seg(x, LCD_DIGITS[ch], 1);
+      x += 56 + gap;
+    } else if (ch === "%") {
+      parts.push(
+        <circle
+          key={k++}
+          cx={x + 12}
+          cy={14}
+          r={11}
+          fill="none"
+          stroke={color}
+          strokeWidth={10}
+        />,
+        <circle
+          key={k++}
+          cx={x + 46}
+          cy={86}
+          r={11}
+          fill="none"
+          stroke={color}
+          strokeWidth={10}
+        />,
+        <line
+          key={k++}
+          x1={x + 52}
+          y1={2}
+          x2={x + 6}
+          y2={98}
+          stroke={color}
+          strokeWidth={10}
+          strokeLinecap="round"
+        />
+      );
+      x += 58 + gap;
+    } else if (ch === ",") {
+      parts.push(
+        <rect key={k++} x={x} y={90} width={13} height={24} rx={6.5} />
+      );
+      x += 13 + gap;
+    }
+  }
   return (
-    <div className="h-1 flex-1 rounded-full bg-ink-700 overflow-hidden">
-      <div
-        className="h-full rounded-full"
-        style={{
-          width: `${pct}%`,
-          background:
-            tone === "blue"
-              ? "linear-gradient(90deg, rgba(59,130,246,0.9), rgba(96,165,250,0.7))"
-              : "linear-gradient(90deg, rgba(34,197,94,0.9), rgba(134,239,172,0.7))",
-        }}
-      />
+    <svg
+      viewBox={`-16 -6 ${x + 22} 126`}
+      height={height}
+      style={{ overflow: "visible", display: "block" }}
+      aria-hidden
+    >
+      <g transform="skewX(-6)" fill={color}>
+        {parts}
+      </g>
+    </svg>
+  );
+}
+
+// Seeded RNG → deterministic art (SSR-safe: the canvas only paints client-side).
+function seedFrom(str: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+function mulberry32(a: number) {
+  return function () {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const MOTIFS = ["sigma", "rings", "wave", "pixels", "grid"] as const;
+type Motif = (typeof MOTIFS)[number];
+function motifFor(seed: string): Motif {
+  return MOTIFS[seedFrom(seed) % MOTIFS.length];
+}
+// Art hue is per-type (green / teal / sky / indigo) with a small per-item jitter
+// so no two neighbours share the exact same wash. The LCD + pill accents are set
+// separately (they don't follow the art hue).
+function hueFor(seed: string, base: number): number {
+  return base + (seedFrom(seed + "h") % 22) - 11;
+}
+
+// The borderless motif art tile — a direct port of the artifact's `paintArt`.
+function paintArt(
+  canvas: HTMLCanvasElement,
+  seed: string,
+  hue: number,
+  motif: Motif
+) {
+  const W = (canvas.width = 480);
+  const H = (canvas.height = 288);
+  const g = canvas.getContext("2d");
+  if (!g) return;
+  const rnd = mulberry32(seedFrom(seed + "-dock"));
+  const col = (s: number, l: number, a: number) =>
+    `hsla(${hue},${s}%,${l}%,${a})`;
+  const base = g.createLinearGradient(0, 0, 0, H);
+  base.addColorStop(0, `hsl(${hue},12%,10%)`);
+  base.addColorStop(1, `hsl(${hue},9%,6%)`);
+  g.fillStyle = base;
+  g.fillRect(0, 0, W, H);
+  const glow = g.createRadialGradient(
+    W * 0.5,
+    H * 0.42,
+    10,
+    W * 0.5,
+    H * 0.42,
+    W * 0.55
+  );
+  glow.addColorStop(0, col(60, 45, 0.12));
+  glow.addColorStop(1, "transparent");
+  g.fillStyle = glow;
+  g.fillRect(0, 0, W, H);
+
+  if (motif === "grid") {
+    g.strokeStyle = col(70, 50, 0.42);
+    g.lineWidth = 1.4;
+    const hor = H * 0.46;
+    for (let i = 0; i <= 14; i++) {
+      const x = W * 0.5 + (i - 7) * (W / 7);
+      g.beginPath();
+      g.moveTo(W * 0.5 + (i - 7) * 16, hor);
+      g.lineTo(x, H);
+      g.stroke();
+    }
+    for (let j = 0; j < 9; j++) {
+      const y = hor + Math.pow(j / 8, 1.8) * (H - hor);
+      g.globalAlpha = 0.22 + j * 0.07;
+      g.beginPath();
+      g.moveTo(0, y);
+      g.lineTo(W, y);
+      g.stroke();
+    }
+    g.globalAlpha = 1;
+    const sun = g.createLinearGradient(0, hor - 90, 0, hor);
+    sun.addColorStop(0, col(75, 58, 0.8));
+    sun.addColorStop(1, col(75, 40, 0.12));
+    g.fillStyle = sun;
+    g.beginPath();
+    g.arc(W * 0.5, hor, H * 0.28, Math.PI, 0);
+    g.fill();
+    g.fillStyle = `hsl(${hue},12%,8%)`;
+    for (let s = 0; s < 4; s++)
+      g.fillRect(W * 0.5 - H * 0.3, hor - 14 - s * 18, H * 0.6, 6 + s);
+  } else if (motif === "rings") {
+    g.strokeStyle = col(65, 50, 0.42);
+    for (let r = H * 0.1; r < W * 0.62; r += H * 0.15) {
+      g.lineWidth = 1.4;
+      g.globalAlpha = 0.14 + 0.42 * (1 - r / (W * 0.62));
+      g.beginPath();
+      g.arc(W * 0.5, H * 0.5, r, 0, Math.PI * 2);
+      g.stroke();
+    }
+    g.globalAlpha = 1;
+    for (let b = 0; b < 6; b++) {
+      const a = rnd() * Math.PI * 2;
+      const d = H * 0.15 + rnd() * H * 0.45;
+      g.fillStyle = col(75, 60, 0.8);
+      g.shadowColor = col(75, 58, 0.7);
+      g.shadowBlur = 7;
+      g.beginPath();
+      g.arc(
+        W * 0.5 + Math.cos(a) * d,
+        H * 0.5 + Math.sin(a) * d,
+        3,
+        0,
+        Math.PI * 2
+      );
+      g.fill();
+      g.shadowBlur = 0;
+    }
+  } else if (motif === "wave") {
+    for (let w = 0; w < 4; w++) {
+      g.strokeStyle = col(68, 52, 0.18 + w * 0.15);
+      g.lineWidth = 1.6 + w * 0.6;
+      g.shadowColor = col(75, 52, 0.4);
+      g.shadowBlur = w === 3 ? 7 : 0;
+      g.beginPath();
+      const amp = H * 0.07 + w * H * 0.05;
+      const ph = rnd() * 6;
+      const yb = H * (0.28 + w * 0.15);
+      for (let x = 0; x <= W; x += 6) {
+        const y =
+          yb +
+          Math.sin(x / 62 + ph) * amp +
+          Math.sin(x / 24 + ph * 2) * amp * 0.3;
+        x === 0 ? g.moveTo(x, y) : g.lineTo(x, y);
+      }
+      g.stroke();
+      g.shadowBlur = 0;
+    }
+  } else if (motif === "pixels") {
+    const cell = Math.round(H / 14);
+    for (let y = 0; y < H; y += cell)
+      for (let x = 0; x < W; x += cell) {
+        const r = rnd();
+        if (r > 0.82) {
+          g.fillStyle = col(60, 16 + rnd() * 18, 0.7);
+          g.fillRect(x + 1, y + 1, cell - 2, cell - 2);
+        }
+        if (r > 0.968) {
+          g.fillStyle = col(75, 52, 0.85);
+          g.shadowColor = col(75, 52, 0.7);
+          g.shadowBlur = 9;
+          g.fillRect(x + 1, y + 1, cell - 2, cell - 2);
+          g.shadowBlur = 0;
+        }
+      }
+  } else {
+    // sigma
+    g.textAlign = "center";
+    g.textBaseline = "middle";
+    g.strokeStyle = col(65, 48, 0.15);
+    g.lineWidth = 3;
+    g.font = `900 ${H * 1.05}px Inter,system-ui,sans-serif`;
+    g.strokeText("Σ", W * 0.76, H * 0.56);
+    g.fillStyle = col(70, 50, 0.8);
+    g.shadowColor = col(75, 52, 0.6);
+    g.shadowBlur = 24;
+    g.font = `900 ${H * 0.62}px Inter,system-ui,sans-serif`;
+    g.fillText("Σ", W * 0.38, H * 0.54);
+    g.shadowBlur = 0;
+  }
+  for (let i = 0; i < 120; i++) {
+    g.fillStyle = `rgba(255,255,255,${rnd() * 0.05})`;
+    g.fillRect(rnd() * W, rnd() * H, 1.6, 1.6);
+  }
+  const vg = g.createRadialGradient(
+    W * 0.5,
+    H * 0.5,
+    H * 0.34,
+    W * 0.5,
+    H * 0.5,
+    W * 0.62
+  );
+  vg.addColorStop(0, "rgba(0,0,0,0)");
+  vg.addColorStop(1, "rgba(0,0,0,.42)");
+  g.fillStyle = vg;
+  g.fillRect(0, 0, W, H);
+}
+
+function MotifArt({
+  seed,
+  hue,
+  motif,
+  className,
+}: {
+  seed: string;
+  hue: number;
+  motif: Motif;
+  className?: string;
+}) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    if (ref.current) paintArt(ref.current, seed, hue, motif);
+  }, [seed, hue, motif]);
+  return (
+    <canvas
+      ref={ref}
+      aria-hidden
+      className={cn("absolute inset-0 h-full w-full", className)}
+    />
+  );
+}
+
+// The state / identity pill (top-right of the art) — LIVE · PRESALE · POOL.
+function CuePill({
+  tone,
+  label,
+  live,
+}: {
+  tone: "green" | "blue" | "sky";
+  label: string;
+  live?: boolean;
+}) {
+  const color =
+    tone === "blue"
+      ? "text-blue-300"
+      : tone === "sky"
+        ? "text-sky-300"
+        : "text-green-300";
+  const dot = tone === "blue" ? "bg-blue-400" : "bg-green-400";
+  return (
+    <span
+      className={cn(
+        "absolute right-1.5 top-1.5 inline-flex items-center gap-1 rounded-md bg-black/65 px-1.5 py-0.5 text-[8.5px] font-bold uppercase tracking-[0.08em] backdrop-blur-md",
+        color
+      )}
+    >
+      {tone === "sky" ? (
+        <Droplet size={9} />
+      ) : (
+        <span
+          className={cn(
+            "h-[5px] w-[5px] rounded-full",
+            dot,
+            live && "animate-pulse"
+          )}
+        />
+      )}
+      {label}
+    </span>
+  );
+}
+
+// The bond-% / odds LCD, glow-matched to its accent, pinned bottom-right of art.
+function CueLcd({
+  value,
+  accent,
+}: {
+  value: string;
+  accent: "green" | "blue" | "red";
+}) {
+  const color =
+    accent === "blue"
+      ? "rgba(96,165,250,.62)"
+      : accent === "red"
+        ? "rgba(248,113,113,.62)"
+        : "rgba(74,222,128,.62)";
+  const glow =
+    accent === "blue"
+      ? "rgba(96,165,250,.3)"
+      : accent === "red"
+        ? "rgba(248,113,113,.3)"
+        : "rgba(74,222,128,.3)";
+  return (
+    <div
+      className="pointer-events-none absolute bottom-[5px] right-1.5 flex items-end"
+      style={{
+        filter: `drop-shadow(0 0 6px ${glow}) drop-shadow(0 1px 3px rgba(0,0,0,.8))`,
+      }}
+    >
+      <SevenSeg value={value} height={20} color={color} />
     </div>
   );
 }
+
+// 16px square-rounded creator chip — painted letter avatar, matching the artifact.
+function CueAvatar({ name, hue }: { name: string; hue: number }) {
+  return (
+    <span
+      className="relative block h-4 w-4 shrink-0 overflow-hidden rounded-[4px]"
+      style={{
+        background: `linear-gradient(135deg, hsl(${hue},22%,18%), hsl(${hue},18%,9%))`,
+      }}
+    >
+      <span
+        className="absolute inset-0 grid place-items-center text-[9px] font-black leading-none"
+        style={{ color: `hsla(${hue},65%,62%,.95)` }}
+      >
+        {(name[0] ?? "?").toUpperCase()}
+      </span>
+    </span>
+  );
+}
+
+// The ◆ (diamonds) / ♥ (hearts) engagement row that closes every cue card.
+function CueStats({ hearts, diamonds }: { hearts: number; diamonds: number }) {
+  return (
+    <div className="mt-[7px] flex items-center justify-between gap-1.5">
+      <span
+        className="inline-flex items-center gap-1 text-[11px] font-bold text-green-300"
+        title={`${fmtCount(diamonds)} diamonds`}
+      >
+        <Gem size={11} />
+        {fmtCount(diamonds)}
+      </span>
+      <span
+        className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-300"
+        title={`${fmtCount(hearts)} hearts`}
+      >
+        <Heart size={11} fill="currentColor" />
+        {fmtCount(hearts)}
+      </span>
+    </div>
+  );
+}
+
+// The inline ⋮ menu button that sits in the card's title row (reports its rect so
+// the shared panel-anchored menu opens beside it, never clipped by the scroller).
+function InlineMenuButton({ onMenu }: { onMenu: (rect: DOMRect) => void }) {
+  return (
+    <button
+      type="button"
+      aria-label="Card options"
+      onClick={(e) => {
+        e.stopPropagation();
+        onMenu(e.currentTarget.getBoundingClientRect());
+      }}
+      className="grid h-5 w-5 shrink-0 place-items-center rounded-md bg-white/[0.03] text-ink-400 transition hover:bg-white/10 hover:text-white active:scale-95"
+      style={{ boxShadow: "inset 0 0 0 1px rgba(255,255,255,.1)" }}
+    >
+      <MoreVertical size={13} />
+    </button>
+  );
+}
+
+// Compact count formatter (4600 → 4.6K) for the ◆ / ♥ stats.
+function fmtCount(n: number): string {
+  if (n < 1000) return String(n);
+  const k = n / 1000;
+  if (k >= 9.95) return `${Math.round(k)}K`;
+  return `${k.toFixed(1).replace(/\.0$/, "")}K`;
+}
+// Deterministic engagement counts from the token's own numbers (SSR-stable).
+const heartsFor = (l: FakeSigmaLaunch) =>
+  Math.max(24, Math.round(l.marketCapUsd / 2600));
+const diamondsFor = (l: FakeSigmaLaunch) =>
+  Math.max(8, Math.round(l.volumeUsd24h / 1400));
 
 // The ⋯ trigger, rendered on every card. Reports its rect so the shared menu
 // anchors next to it.
@@ -1140,7 +1611,7 @@ function CardGridPanel({
         {rows.map((pair, i) => (
           <div
             key={i}
-            className="snap-start snap-always grid grid-cols-2 gap-1.5 pb-1.5"
+            className="grid snap-start snap-always grid-cols-2 gap-x-2.5 pb-3.5"
           >
             {pair.map((l) => (
               <TokenCard
@@ -1174,90 +1645,93 @@ function TokenCard({
   onOpen: (s: Subject) => void;
   onMenu: (rect: DOMRect) => void;
 }) {
+  const isPresale = tone === "blue";
   const pct = bondingPct(launch);
+  const hue = hueFor(launch.ticker, isPresale ? 168 : 142);
+  const motif = motifFor(launch.ticker);
+  const open = () => onOpen({ kind: "token", launch, tone });
   return (
     <div
       role="button"
       tabIndex={0}
-      onClick={() => onOpen({ kind: "token", launch, tone })}
-      className="group relative flex h-full w-full flex-col rounded-xl overflow-hidden bg-ink-800 ring-1 ring-inset ring-white/5 cursor-pointer hover:ring-white/15 transition text-left"
+      onClick={open}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          open();
+        }
+      }}
+      className="group relative min-w-0 cursor-pointer text-left transition-transform duration-150 hover:-translate-y-0.5"
     >
-      {/* Graph area — same 5:3 hero as the Prediction cards so Creator /
-          Pre-Sales cards render at the exact same size. */}
-      <div className="relative w-full aspect-[5/3] overflow-hidden">
-        <TokenGraphic launch={launch} className="w-full h-full" fontSize={56} />
-        {/* media wash so the ticker/sparkline read on any art. */}
-        <div
-          className="absolute inset-0 pointer-events-none"
-          style={{
-            background:
-              "linear-gradient(0deg, rgba(9,9,11,0.75) 0%, rgba(0,0,0,0) 55%)",
-          }}
+      {/* Borderless 5:3 art tile — motif art + spark + state pill + bond LCD. */}
+      <div className="relative aspect-[5/3] overflow-hidden rounded-[10px] bg-black">
+        <MotifArt
+          seed={launch.ticker}
+          hue={hue}
+          motif={motif}
+          className="transition-transform duration-300 group-hover:scale-[1.03]"
         />
-        {launch.isLive && (
-          <span
-            className={cn(
-              "absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-md bg-black/65 backdrop-blur-sm text-[8px] font-extrabold uppercase tracking-wider",
-              tone === "blue" ? "text-sky-300" : "text-green-300"
-            )}
-          >
-            ● Live
-          </span>
-        )}
-        <div className="absolute top-1 right-1">
-          <CardMenuButton onMenu={onMenu} />
-        </div>
-        {/* Sparkline along the lower edge (green tokens only; presales lead
-            with their blue bonding progress instead). */}
-        {tone === "green" && launch.chartSeries.length > 1 && (
-          <div className="absolute inset-x-0 bottom-0 h-9 pointer-events-none">
+        {/* Live price spark (creator tokens; presales lead with SOL-raised). */}
+        {!isPresale && launch.chartSeries.length > 1 && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[34%] opacity-90">
             <Sparkline
               points={launch.chartSeries}
               className="h-full w-full"
-              strokeWidth={1.6}
+              strokeWidth={2}
             />
           </div>
         )}
+        {isPresale ? (
+          <CuePill tone="blue" label="Presale" live />
+        ) : launch.isLive ? (
+          <CuePill tone="green" label="Live" live />
+        ) : null}
+        <CueLcd value={`${pct}%`} accent={isPresale ? "blue" : "green"} />
       </div>
 
-      {/* Body — ORIGINAL layout + bonding bar (thin bar + %, no border). The
-          body is pinned to the same min-height as the Prediction card body
-          (2-line question + h-9 buttons + vol row ≈ 124px); combined with the
-          shared 5:3 graphic that makes Creator / Pre-Sales cards resolve to the
-          exact same outer size as the Prediction cards. The bonding curve is
-          anchored to the bottom (mt-auto) so the extra room reads as padding. */}
-      <div className="px-2 pt-2 pb-3 flex flex-col gap-1 min-h-[124px]">
-        <div className="flex items-center justify-between gap-1.5">
-          <span className="text-[13px] font-extrabold text-white truncate">
-            ${launch.ticker}
-          </span>
-          <span className="text-[12px] shrink-0">
-            <ChangePill change={launch.change24h} />
+      {/* Title · ⋮ */}
+      <div className="mt-[7px] flex min-w-0 items-center gap-1.5">
+        <span
+          className={cn(
+            "min-w-0 flex-1 truncate text-[12.5px] font-bold leading-[1.3] text-white transition-colors",
+            isPresale
+              ? "group-hover:text-blue-300"
+              : "group-hover:text-green-300"
+          )}
+        >
+          {launch.name}
+        </span>
+        <InlineMenuButton onMenu={onMenu} />
+      </div>
+      {/* $ticker */}
+      <div className="mt-px truncate text-[10.5px] font-medium text-ink-400">
+        ${launch.ticker}
+      </div>
+      {/* Hero metric — MC (creator) or SOL raised toward target (presale). */}
+      {isPresale ? (
+        <div className="mt-1 text-[14px] font-extrabold tabular-nums text-white">
+          {Math.round(launch.raisedSol ?? 0)} /{" "}
+          {Math.round(launch.graduationSol)}
+          <span className="ml-[3px] text-[9px] font-semibold tracking-wide text-ink-500">
+            SOL RAISED
           </span>
         </div>
-        <div className="flex items-baseline gap-1.5">
-          <span className="text-[18px] font-extrabold text-white tabular-nums leading-none">
-            {fmtCompactUsd(launch.marketCapUsd)}
-          </span>
-          <span className="text-[10px] font-bold uppercase tracking-wide text-ink-500">
+      ) : (
+        <div className="mt-1 text-[14px] font-extrabold tabular-nums text-white">
+          {fmtCompactUsd(launch.marketCapUsd)}
+          <span className="ml-[3px] text-[9px] font-semibold tracking-wide text-ink-500">
             MC
           </span>
         </div>
-        <div className="text-[10px] text-ink-400 truncate">
-          by @{launch.creator}
-        </div>
-        <div className="mt-auto flex items-center gap-2">
-          <BondingBar pct={pct} tone={tone} />
-          <span
-            className={cn(
-              "shrink-0 text-[10px] font-bold tabular-nums",
-              tone === "blue" ? "text-sky-300" : "text-green-300"
-            )}
-          >
-            {pct}%
-          </span>
-        </div>
+      )}
+      {/* Creator chip */}
+      <div className="mt-1.5 flex min-w-0 items-center gap-1.5">
+        <CueAvatar name={launch.creator} hue={hue} />
+        <span className="min-w-0 truncate text-[10.5px] font-semibold text-ink-300">
+          @{launch.creator}
+        </span>
       </div>
+      <CueStats hearts={heartsFor(launch)} diamonds={diamondsFor(launch)} />
     </div>
   );
 }
@@ -1277,7 +1751,7 @@ function PredictionsPanel({
       {rows.map((pair, i) => (
         <div
           key={i}
-          className="snap-start snap-always grid grid-cols-2 gap-1.5 pb-1.5"
+          className="grid snap-start snap-always grid-cols-2 gap-x-2.5 pb-3.5"
         >
           {pair.map((m) => (
             <PredictionCard
@@ -1302,59 +1776,91 @@ function PredictionCard({
   onOpen: (s: Subject) => void;
   onMenu: (rect: DOMRect) => void;
 }) {
+  const yesWin = market.yesPct >= 50;
+  const hue = hueFor(market.id, 220);
+  const motif = motifFor(market.id);
+  const open = () => onOpen({ kind: "market", market });
   return (
     <div
       role="button"
       tabIndex={0}
-      onClick={() => onOpen({ kind: "market", market })}
-      className="group relative flex h-full w-full flex-col rounded-xl overflow-hidden bg-ink-800 ring-1 ring-inset ring-white/5 cursor-pointer hover:ring-white/15 transition"
+      onClick={open}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          open();
+        }
+      }}
+      className="group relative min-w-0 cursor-pointer text-left transition-transform duration-150 hover:-translate-y-0.5"
     >
-      {/* Hero. */}
-      <div
-        className="relative w-full aspect-[5/3] overflow-hidden bg-ink-950"
-        style={{
-          background:
-            "radial-gradient(circle at 50% 38%, rgba(74,222,128,0.16), rgba(0,0,0,0) 60%)",
-        }}
-      >
-        <span className="absolute top-1.5 left-1.5 inline-flex items-center px-1.5 py-0.5 rounded-md bg-black/65 backdrop-blur-sm text-ink-100 text-[8px] font-extrabold tracking-wider uppercase">
-          {market.category}
-        </span>
+      {/* Borderless 5:3 art tile — motif art + odds spark + odds LCD (green when
+          YES is winning, red when NO). */}
+      <div className="relative aspect-[5/3] overflow-hidden rounded-[10px] bg-black">
+        <MotifArt
+          seed={market.id}
+          hue={hue}
+          motif={motif}
+          className="transition-transform duration-300 group-hover:scale-[1.03]"
+        />
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[34%] opacity-90">
+          <Sparkline
+            points={market.series}
+            className="h-full w-full"
+            strokeWidth={2}
+          />
+        </div>
         {market.fresh && (
-          <span className="absolute top-1.5 right-9 text-[8px] uppercase tracking-widest font-extrabold text-green-300 bg-green-500/15 border border-green-400/40 rounded px-1 py-px leading-none">
+          <span className="absolute left-1.5 top-1.5 inline-flex items-center rounded-md bg-black/65 px-1.5 py-0.5 text-[8.5px] font-bold uppercase tracking-[0.08em] text-green-300 backdrop-blur-md">
             New
           </span>
         )}
-        <div className="absolute top-1 right-1">
-          <CardMenuButton onMenu={onMenu} />
-        </div>
-        <div className="absolute inset-x-0 bottom-0 h-9 pointer-events-none">
-          <Sparkline points={market.series} className="h-full w-full" />
-        </div>
+        <CueLcd value={`${market.yesPct}%`} accent={yesWin ? "green" : "red"} />
       </div>
 
-      {/* Body — a touch more bottom room so the Vol/closes row breathes. */}
-      <div className="px-2 pt-2 pb-3 flex flex-col gap-2 flex-1">
-        <div className="text-[13px] font-bold text-white leading-snug line-clamp-2">
+      {/* Two-line question · ⋮ */}
+      <div className="mt-[7px] flex min-w-0 items-start gap-1.5">
+        <span className="min-w-0 flex-1 text-[12.5px] font-bold leading-[1.3] text-white line-clamp-2 transition-colors group-hover:text-green-300">
           {market.question}
-        </div>
-        <div className="mt-auto grid grid-cols-2 gap-1.5">
-          <span className="flex h-9 items-center justify-center gap-1 rounded-lg border border-green-400/45 bg-green-500/15 text-green-300 font-extrabold text-[12px]">
-            Yes
-            <span className="tabular-nums">{market.yesPct}%</span>
-          </span>
-          <span className="flex h-9 items-center justify-center gap-1 rounded-lg border border-rose-400/45 bg-rose-500/15 text-rose-300 font-extrabold text-[12px]">
-            No
-            <span className="tabular-nums">{100 - market.yesPct}%</span>
-          </span>
-        </div>
-        <div className="flex items-center justify-between text-[10px] text-ink-500 tabular-nums">
-          <span>Vol {fmtCompactUsd(market.volumeUsd)}</span>
-          <span className="inline-flex items-center gap-1">
-            <Clock size={10} /> {market.closesIn}
-          </span>
-        </div>
+        </span>
+        <InlineMenuButton onMenu={onMenu} />
       </div>
+      <div className="mt-px truncate text-[10.5px] font-medium text-ink-400">
+        {market.category} · {fmtCompactUsd(market.volumeUsd)} TVL · ends{" "}
+        {market.closesIn}
+      </div>
+      {/* Paper-bet YES / NO — each flips to its price on hover ($0.68 / $0.32). */}
+      <div className="mt-1.5 flex gap-1.5">
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            open();
+          }}
+          className="group/yes flex-none rounded-[7px] bg-blue-500/[0.12] px-3 py-[3px] text-[10px] font-extrabold tabular-nums text-blue-300 transition hover:bg-blue-500/20"
+        >
+          <span className="group-hover/yes:hidden">YES</span>
+          <span className="hidden group-hover/yes:inline">
+            $0.{market.yesPct}
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            open();
+          }}
+          className="group/no flex-none rounded-[7px] bg-orange-500/[0.12] px-3 py-[3px] text-[10px] font-extrabold tabular-nums text-orange-300 transition hover:bg-orange-500/20"
+        >
+          <span className="group-hover/no:hidden">NO</span>
+          <span className="hidden group-hover/no:inline">
+            $0.{100 - market.yesPct}
+          </span>
+        </button>
+      </div>
+      <CueStats
+        hearts={Math.max(24, Math.round(market.volumeUsd / 90))}
+        diamonds={Math.max(8, Math.round(market.volumeUsd / 420))}
+      />
     </div>
   );
 }
@@ -1365,9 +1871,11 @@ function PredictionCard({
 function LiquidityPanel({
   query,
   onOpen,
+  onMenu,
 }: {
   query: string;
   onOpen: (s: Subject) => void;
+  onMenu: (rect: DOMRect) => void;
 }) {
   const q = query.trim().toLowerCase();
   const shown = POOLS.filter(
@@ -1377,11 +1885,19 @@ function LiquidityPanel({
       p.launch.name.toLowerCase().includes(q) ||
       p.quote.toLowerCase().includes(q)
   );
+  const rows = chunk2(shown);
   return (
     <div className="flex-1 min-h-0 flex flex-col">
-      <div className="flex-1 min-h-0 overflow-y-auto px-3 pt-2 pb-4 space-y-2">
-        {shown.map((p) => (
-          <LiquidityRow key={p.id} pool={p} onOpen={onOpen} />
+      <div className="flex-1 min-h-0 overflow-y-auto snap-y snap-mandatory scroll-pt-2 px-3 pt-2 pb-4">
+        {rows.map((pair, i) => (
+          <div
+            key={i}
+            className="grid snap-start snap-always grid-cols-2 gap-x-2.5 pb-3.5"
+          >
+            {pair.map((p) => (
+              <PoolCard key={p.id} pool={p} onOpen={onOpen} onMenu={onMenu} />
+            ))}
+          </div>
         ))}
         {shown.length === 0 && (
           <div className="pt-8 text-center text-[12px] text-ink-500">
@@ -1393,17 +1909,22 @@ function LiquidityPanel({
   );
 }
 
-// DEX-tab-style pool ROW: square rounded graphic + pair / TVL / APR + a green
-// "Add Liquidity" button. Tapping the row (or the button) opens the in-drawer
-// Add Liquidity screen for that pool.
-function LiquidityRow({
+// Liquidity Pool cue card — dense grammar (sky accent). No spark/LCD/hero-ticker
+// (a pool has no bonding curve or price line); the fee · APR line + TVL hero +
+// provider chip carry it. Tapping opens the in-drawer Add Liquidity screen.
+function PoolCard({
   pool,
   onOpen,
+  onMenu,
 }: {
   pool: DeckPool;
   onOpen: (s: Subject) => void;
+  onMenu: (rect: DOMRect) => void;
 }) {
   const { launch, quote } = pool;
+  const seed = `${launch.ticker}-pool`;
+  const hue = hueFor(seed, 198);
+  const motif = motifFor(seed);
   const open = () => onOpen({ kind: "pool", pool });
   return (
     <div
@@ -1416,55 +1937,44 @@ function LiquidityRow({
           open();
         }
       }}
-      className="w-full flex items-center gap-2.5 rounded-2xl border border-white/[0.07] bg-ink-800 p-2 cursor-pointer hover:border-white/20 transition text-left"
+      className="group relative min-w-0 cursor-pointer text-left transition-transform duration-150 hover:-translate-y-0.5"
     >
-      {/* Square rounded graphic + quote-asset chip. */}
-      <div className="relative shrink-0">
-        <TokenGraphic
-          launch={launch}
-          className="w-[52px] h-[52px] rounded-xl ring-1 ring-inset ring-white/10"
-          fontSize={26}
+      <div className="relative aspect-[5/3] overflow-hidden rounded-[10px] bg-black">
+        <MotifArt
+          seed={seed}
+          hue={hue}
+          motif={motif}
+          className="transition-transform duration-300 group-hover:scale-[1.03]"
         />
-        <span className="absolute -bottom-1 -right-1 h-5 w-5 rounded-full inline-flex items-center justify-center text-[9px] font-black bg-black/80 ring-1 ring-white/15 text-white">
-          {quote === "SOL" ? "◎" : "$"}
+        <CuePill tone="sky" label="Pool" />
+      </div>
+
+      {/* Pair · ⋮ */}
+      <div className="mt-[7px] flex min-w-0 items-center gap-1.5">
+        <span className="min-w-0 flex-1 truncate text-[12.5px] font-bold leading-[1.3] text-white transition-colors group-hover:text-sky-300">
+          ${launch.ticker} <span className="text-ink-500">/ {quote}</span>
+        </span>
+        <InlineMenuButton onMenu={onMenu} />
+      </div>
+      <div className="mt-px truncate text-[10.5px] font-medium text-ink-400">
+        {pool.feePct}% fee · APR {pool.aprPct}%
+      </div>
+      <div className="mt-1 text-[14px] font-extrabold tabular-nums text-white">
+        {fmtCompactUsd(pool.tvlUsd)}
+        <span className="ml-[3px] text-[9px] font-semibold tracking-wide text-ink-500">
+          TVL
         </span>
       </div>
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-1.5">
-          <span className="text-[13px] font-extrabold text-white truncate">
-            ${launch.ticker}
-            <span className="text-ink-500"> / {quote}</span>
-          </span>
-          <span className="shrink-0 inline-flex items-center gap-0.5 text-[8px] font-extrabold uppercase tracking-wider text-teal-200 bg-teal-500/15 border border-teal-400/40 rounded px-1 py-px leading-none">
-            <Droplet size={8} /> Pool
-          </span>
-        </div>
-        <div className="mt-0.5 flex items-baseline gap-1.5">
-          <span className="text-[16px] font-extrabold text-white tabular-nums leading-none">
-            {fmtCompactUsd(pool.tvlUsd)}
-          </span>
-          <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
-            TVL
-          </span>
-        </div>
-        <div className="text-[10px] tabular-nums truncate">
-          <span className="font-bold text-teal-300">{pool.aprPct}% APR</span>
-          <span className="text-ink-500"> · {pool.feePct}% fee</span>
-        </div>
+      <div className="mt-1.5 flex min-w-0 items-center gap-1.5">
+        <CueAvatar name={launch.creator} hue={hue} />
+        <span className="min-w-0 truncate text-[10.5px] font-semibold text-ink-300">
+          @{launch.creator}
+        </span>
       </div>
-      {/* Minimal "teardrop + Add" button (right). */}
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          open();
-        }}
-        aria-label="Add liquidity"
-        className="shrink-0 inline-flex items-center gap-1 whitespace-nowrap rounded-xl bg-green-500 text-black font-extrabold text-[12px] px-3 h-9 hover:bg-green-400 active:scale-95 transition"
-      >
-        <Droplet size={13} />
-        Add
-      </button>
+      <CueStats
+        hearts={heartsFor(launch)}
+        diamonds={Math.max(6, Math.round(pool.volume24hUsd / 2200))}
+      />
     </div>
   );
 }
