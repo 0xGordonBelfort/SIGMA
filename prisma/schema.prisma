@@ -960,6 +960,13 @@ model Clip {
   // encode worker reads this to render the final MP4; videoUrl holds the
   // un-encoded master until then. Null for legacy/plain uploads.
   editPayload  Json?
+  // Render lifecycle (scripts/encode-clips.ts): PENDING → RENDERING →
+  // READY | FAILED. Null = plain upload, nothing to render. On READY the
+  // worker points videoUrl at the rendered MP4 (the original master is
+  // preserved inside editPayload._render.masterUrl).
+  renderStatus String?
+  renderError  String?
+  renderedAt   DateTime?
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
@@ -969,6 +976,7 @@ model Clip {
   @@index([authorId])
   @@index([streamId])
   @@index([createdAt])
+  @@index([renderStatus])
 }
 
 // ──────────────────────────────────────────────────────────
