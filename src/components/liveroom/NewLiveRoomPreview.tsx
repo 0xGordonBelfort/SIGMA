@@ -501,6 +501,17 @@ export function NewLiveRoomPreview({
   const [currentHostId, setCurrentHostId] = useState(viewer.userId);
   // Host Info modal (with the hand-off flow).
   const [hostInfoOpen, setHostInfoOpen] = useState(false);
+  // Whether the viewer follows the host — toggled by the Follow button in the
+  // Host Info modal (audience only).
+  const [followingHost, setFollowingHost] = useState(false);
+  // Demo host profile figures surfaced in the Host Info modal (diamond PTS
+  // total + receive wallets). Local so Fast Refresh always re-evaluates it.
+  const HOST_INFO_DEMO = {
+    points: 128_400,
+    walletAddress: "8sX2kQ9mVnQ4rT7pZ1cLbW3hJ6yD5fA2gN0uE8sHkRq",
+    ethereumAddress: "0x7A3fD2c9E4b1A6d80F5c2B9e1D4a7C3f8B6E0a29",
+    charityWalletAddress: "So1anaG1veF0rGoodC4useV4u1tPubKey11111111111",
+  };
   // The host's camera for the solo VideoPanel (shown when nobody else is on
   // video) reads the SAME source of truth as their grid tile — cameraOnIds —
   // so toggling it in either view stays in sync across the solo↔grid switch.
@@ -1328,11 +1339,21 @@ export function NewLiveRoomPreview({
           open={hostInfoOpen}
           onClose={() => setHostInfoOpen(false)}
           host={currentHost}
-          isCurrentHost={isCurrentHost}
+          // Host controls show ONLY when the viewer is the acting host (the
+          // Host role AND the current host); audience members never see them.
+          isCurrentHost={isHost && isCurrentHost}
+          isCreator={isCreator}
           coHosts={coHosts}
           onTransfer={(userId) => handOff(userId, "transfer")}
           onHandOffLeave={(userId) => handOff(userId, "handoff")}
           onLeave={onLeaveSpace}
+          points={HOST_INFO_DEMO.points}
+          referralCode={`SIGMA-${currentHost.username.toUpperCase()}`}
+          walletAddress={HOST_INFO_DEMO.walletAddress}
+          ethereumAddress={HOST_INFO_DEMO.ethereumAddress}
+          charityWalletAddress={HOST_INFO_DEMO.charityWalletAddress}
+          isFollowing={followingHost}
+          onToggleFollow={() => setFollowingHost((v) => !v)}
         />
 
         {/* Audience quick-invite — opened by tapping a listener's avatar. */}
