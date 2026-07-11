@@ -50,7 +50,8 @@ import { BadgeRow } from "@/components/org/BadgeIcon";
 import { ClipQuoteComposer } from "./ClipQuoteComposer";
 import { ClipReactionButton } from "./ClipReactionButton";
 import { ClipRepostMenu } from "./ClipRepostMenu";
-import { CreateClipModal } from "./CreateClipModal";
+// V2 Clip Studio (drop-in prop superset of the legacy CreateClipModal).
+import { CreateClipStudio as CreateClipModal } from "@/components/clips/editor/CreateClipStudio";
 import { CreateClipPill } from "./CreateClipPill";
 import { InteractiveCommentsSheet } from "@/components/comments/InteractiveCommentsSheet";
 import type { ReactionEmoji } from "./ReactionButton";

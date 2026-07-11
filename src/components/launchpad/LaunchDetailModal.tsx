@@ -139,11 +139,11 @@ import {
 import { AgentDashboardModal } from "./AgentDashboardModal";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
-// Clip editor — same lazy-loaded modal the live room uses (large
-// module, only fetched when the user actually opens the clip flow).
+// Clip editor — the V2 Clip Studio (drop-in prop superset of the legacy
+// CreateClipModal; large module, only fetched when the clip flow opens).
 const CreateClipModal = lazy(() =>
-  import("@/components/post/CreateClipModal").then((m) => ({
-    default: m.CreateClipModal,
+  import("@/components/clips/editor/CreateClipStudio").then((m) => ({
+    default: m.CreateClipStudio,
   }))
 );
 
