@@ -1,0 +1,2070 @@
+"use client";
+
+// DecksDrawer — the Live Room v2 right-side "Decks" command deck (preview).
+//
+// One drawer, sized/styled to match ChatDrawer EXACTLY (absolute inset-0 z-30,
+// translateY slide, charcoal blurred scrim, small square-rounded h-8 w-8 icon
+// tabs). Six tabs: DEX · Swap · Liquidity Pools · Creator Tokens · Pre-Sales ·
+// Predictions.
+//
+// Cards REPLICATE the app's existing designs (pump.fun-style square graph cards
+// = CreatorTokenCard; prediction cue cards = LivePredictionCard; DEX rows =
+// TerminalTokenRow) using the REAL `fakeLaunches` fixtures + the real Sparkline
+// + square-rounded Avatar, so the look is consistent. Every card carries a
+// 3-dot VERTICAL menu (Post / Quote Post / Send via DM / Pin / Overlay),
+// anchored in panel coordinates (ContentSlot.openMenuAt technique) so it is
+// never clipped by the scroll container. Tapping a card opens a detail view
+// (chart + metrics, or the Add Liquidity screen for a pool) INSIDE the drawer.
+// Vertical SNAP scrolling (2 cards per row) — no parallax. MOCK: no real trade.
+
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import {
+  CandlestickChart,
+  ArrowLeftRight,
+  Droplet,
+  Rocket,
+  Ticket,
+  TrendingUp,
+  TrendingDown,
+  Search,
+  ArrowDown,
+  ChevronLeft,
+  MoreVertical,
+  Repeat2,
+  Quote,
+  Send,
+  Pin,
+  PictureInPicture2,
+  Clock,
+  Zap,
+  Plus,
+  Gem,
+  X,
+  Link2,
+  Image as ImageIcon,
+  Check,
+  Loader2,
+} from "lucide-react";
+import { cn } from "@/lib/utils";
+import { Sparkline } from "@/components/streams/Sparkline";
+import {
+  liveFairLaunches,
+  activePresales,
+  type FakeSigmaLaunch,
+} from "@/components/launchpad/fakeLaunches";
+// Diamond Marketplace — reuse the REAL demo market + buy modal + purchase hook
+// (demo branch = pure local state, no wallet/on-chain) so the in-drawer Buy
+// triggers the same purchase execution flow as /diamonds.
+import { demoDiamondMarket } from "@/lib/diamonds/demo";
+import type { DiamondBundleVM } from "@/lib/diamonds/types";
+import {
+  DiamondAccountProvider,
+  useDiamondAccount,
+} from "@/components/diamonds/DiamondAccountProvider";
+import { TIERS, serialTag } from "@/lib/diamonds/tiers";
+import { formatSol, platformFee, sellerProceeds } from "@/lib/diamonds/format";
+import { Avatar } from "@/components/ui/Avatar";
+
+type Tab =
+  "dex" | "swap" | "liquidity" | "creator" | "presales" | "predictions";
+
+const TABS: { id: Tab; label: string; icon: typeof CandlestickChart }[] = [
+  { id: "dex", label: "DEX", icon: CandlestickChart },
+  { id: "swap", label: "Swap", icon: ArrowLeftRight },
+  { id: "liquidity", label: "Liquidity Pools", icon: Droplet },
+  { id: "creator", label: "Creator Tokens", icon: Rocket },
+  { id: "presales", label: "Pre-Sales", icon: Ticket },
+  { id: "predictions", label: "Predictions", icon: TrendingUp },
+];
+
+/* ── Fixtures ─────────────────────────────────────────────────────────── */
+
+const DEX_TOKENS = liveFairLaunches();
+const PRESALES = activePresales();
+// The real demo Diamond Marketplace (12 collectibles + market stats). Client-safe
+// (types-only import); the drawer's ◆ tab renders these + the real buy flow.
+const DIAMOND_MARKET = demoDiamondMarket();
+
+interface DeckMarket {
+  id: string;
+  question: string;
+  category: string;
+  yesPct: number; // 0..100
+  volumeUsd: number;
+  closesIn: string;
+  series: number[]; // yes-probability history for the sparkline
+  fresh?: boolean;
+}
+const MARKETS: DeckMarket[] = [
+  {
+    id: "m-sol",
+    question: "Will $SIGMA cross $3M market cap today?",
+    category: "Crypto",
+    yesPct: 63,
+    volumeUsd: 8400,
+    closesIn: "2h 40m",
+    series: [48, 51, 49, 55, 58, 54, 60, 63],
+  },
+  {
+    id: "m-host",
+    question: "Does the host hit 2,000 listeners this stream?",
+    category: "Stream",
+    yesPct: 38,
+    volumeUsd: 2100,
+    closesIn: "58m",
+    fresh: true,
+    series: [50, 47, 44, 46, 41, 39, 40, 38],
+  },
+  {
+    id: "m-price",
+    question: "SOL above $160 by Friday close?",
+    category: "Crypto",
+    yesPct: 71,
+    volumeUsd: 14900,
+    closesIn: "2d 6h",
+    series: [60, 62, 65, 63, 68, 70, 69, 71],
+  },
+  {
+    id: "m-launch",
+    question: "Will a token graduate on stream tonight?",
+    category: "Launchpad",
+    yesPct: 55,
+    volumeUsd: 5200,
+    closesIn: "4h 10m",
+    series: [45, 48, 52, 50, 53, 54, 56, 55],
+  },
+];
+
+interface DeckPool {
+  id: string;
+  launch: FakeSigmaLaunch; // the token side of the pair
+  quote: "SOL" | "USDC"; // the paired asset
+  tvlUsd: number;
+  volume24hUsd: number;
+  aprPct: number;
+  feePct: number; // fee tier
+}
+// Pools reuse the real fair-launch tokens, each paired with SOL or USDC. TVL /
+// APR / volume are derived deterministically from the token's own numbers (no
+// RNG — stays SSR-stable).
+const POOLS: DeckPool[] = liveFairLaunches()
+  .slice(0, 8)
+  .map((l, i) => {
+    const tvlUsd = Math.max(5000, Math.round(l.marketCapUsd * 0.28));
+    const feePct = i % 3 === 0 ? 0.3 : i % 3 === 1 ? 1 : 0.05;
+    const apr = ((l.volumeUsd24h * (feePct / 100) * 365) / tvlUsd) * 100;
+    return {
+      id: `pool-${l.mint}`,
+      launch: l,
+      quote: i % 2 === 0 ? ("SOL" as const) : ("USDC" as const),
+      tvlUsd,
+      volume24hUsd: l.volumeUsd24h,
+      aprPct: Math.min(280, Math.max(6, Math.round(apr))),
+      feePct,
+    };
+  });
+
+/* ── Formatting ───────────────────────────────────────────────────────── */
+
+function fmtCompactUsd(n: number): string {
+  if (n >= 1_000_000_000) return `$${(n / 1e9).toFixed(2)}B`;
+  if (n >= 1_000_000) return `$${(n / 1e6).toFixed(1)}M`;
+  if (n >= 1_000) return `$${Math.round(n / 1e3)}K`;
+  return `$${Math.round(n)}`;
+}
+function fmtPrice(n: number): string {
+  if (!n) return "—";
+  if (n < 0.01) return `$${n.toPrecision(2)}`;
+  return `$${n.toFixed(n < 1 ? 4 : 2)}`;
+}
+function bondingPct(l: FakeSigmaLaunch): number {
+  if (l.phase === "presale" && l.raisedSol != null && l.graduationSol > 0) {
+    return Math.min(100, Math.round((l.raisedSol / l.graduationSol) * 100));
+  }
+  // Fair launches bond toward the ~$69K graduation target.
+  return Math.min(100, Math.round((l.marketCapUsd / 69_000) * 100));
+}
+function chunk2<T>(arr: T[]): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < arr.length; i += 2) out.push(arr.slice(i, i + 2));
+  return out;
+}
+
+/* ── A tapped subject (drives the in-drawer detail view). ─────────────── */
+
+type Subject =
+  | { kind: "token"; launch: FakeSigmaLaunch; tone: "green" | "blue" }
+  | { kind: "market"; market: DeckMarket }
+  | { kind: "pool"; pool: DeckPool };
+
+/* ── Drawer shell ─────────────────────────────────────────────────────── */
+
+export function DecksDrawer({
+  open,
+  onClose,
+}: {
+  open: boolean;
+  onClose: () => void;
+}) {
+  const [tab, setTab] = useState<Tab>("dex");
+  const [detail, setDetail] = useState<Subject | null>(null);
+  // Shared search query — lives in the header row (on the same line as the tab
+  // icons) and filters whichever content tab is active. Reset on tab change so a
+  // leftover query never hides the new tab's cards.
+  const [query, setQuery] = useState("");
+  // The + action icon (FIRST in the tab row) opens a small popup: Create Token
+  // (a modal) or Link Token (the in-drawer token picker view). The ◆ icon (LAST)
+  // opens the Diamond Marketplace IN the drawer (no navigation).
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const [createTokenOpen, setCreateTokenOpen] = useState(false);
+  const [linkView, setLinkView] = useState(false);
+  const [diamondsView, setDiamondsView] = useState(false);
+  // Reset the + overlays / sub-views when the drawer closes so nothing reappears
+  // over the deck on reopen (the drawer stays mounted; only `open` toggles).
+  useEffect(() => {
+    if (!open) {
+      setCreateTokenOpen(false);
+      setPlusMenuOpen(false);
+      setLinkView(false);
+      setDiamondsView(false);
+      setDetail(null);
+      setQuery("");
+    }
+  }, [open]);
+
+  // The header search shows on the content tabs that filter by it (not Swap /
+  // Predictions, and not while a sub-view — detail / Link Token / Diamonds — is open).
+  const showSearch =
+    !detail &&
+    !linkView &&
+    !diamondsView &&
+    (tab === "dex" ||
+      tab === "liquidity" ||
+      tab === "creator" ||
+      tab === "presales");
+  const searchPlaceholder =
+    tab === "dex"
+      ? "Search ticker, name, or contract…"
+      : tab === "liquidity"
+        ? "Search liquidity pools…"
+        : tab === "creator"
+          ? "Search creator tokens…"
+          : "Search pre-sales…";
+
+  // Single shared 3-dot menu, anchored in panel coordinates (never clipped).
+  const panelRef = useRef<HTMLDivElement>(null);
+  const [cardMenu, setCardMenu] = useState<{ style: CSSProperties } | null>(
+    null
+  );
+  const openCardMenuAt = (rect: DOMRect) => {
+    const panel = panelRef.current;
+    const menuH = 214;
+    let style: CSSProperties = { right: 8, top: 8 };
+    if (panel) {
+      const p = panel.getBoundingClientRect();
+      const openUp = rect.bottom + menuH > p.bottom;
+      style = {
+        right: Math.max(6, p.right - rect.right),
+        top: openUp
+          ? Math.max(6, rect.top - p.top - menuH - 4)
+          : rect.bottom - p.top + 4,
+      };
+    }
+    setCardMenu({ style });
+  };
+
+  const openDetail = (s: Subject) => setDetail(s);
+  const goSwap = () => {
+    setDetail(null);
+    setTab("swap");
+  };
+
+  return (
+    <div
+      className="absolute inset-0 z-30 overflow-hidden"
+      aria-hidden={!open}
+      style={{ pointerEvents: open ? "auto" : "none" }}
+    >
+      <div
+        className="absolute inset-0 flex flex-col"
+        style={{
+          transform: open ? "translateY(0)" : "translateY(100%)",
+          transition: "transform 320ms cubic-bezier(0.4, 0, 0.2, 1)",
+        }}
+      >
+        {/* Charcoal blurred gradient scrim — matches ChatDrawer. */}
+        <div
+          className="absolute inset-0 pointer-events-none"
+          aria-hidden
+          style={{
+            zIndex: -1,
+            background:
+              "linear-gradient(0deg, rgba(24,24,27,0.92) 0%, rgba(24,24,27,0.58) 100%)",
+            backdropFilter: "blur(6px)",
+            WebkitBackdropFilter: "blur(6px)",
+          }}
+        />
+
+        {/* Header — grab handle strip, then the single tab row spanning the
+            width: + (Create / Link Token popup) · the six content tabs · ◆
+            (Diamond Marketplace). The + is FIRST, the ◆ is LAST. */}
+        <div className="relative shrink-0 px-2.5 pt-2 pb-2">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close decks"
+            className="mx-auto mb-2 block py-0.5 cursor-pointer"
+          >
+            <span className="block h-1 w-10 rounded-full bg-white/35" />
+          </button>
+          <div
+            className={cn(
+              "flex items-center gap-1",
+              !showSearch && "justify-center"
+            )}
+          >
+            {/* + — FIRST. Opens the Create Token / Link Token popup. */}
+            <div className="relative shrink-0">
+              <button
+                type="button"
+                onClick={() => setPlusMenuOpen((v) => !v)}
+                aria-label="Create or link a token"
+                aria-expanded={plusMenuOpen}
+                aria-haspopup="menu"
+                title="Create or link a token"
+                className={cn(
+                  "h-[38px] w-[38px] rounded-lg inline-flex items-center justify-center border transition",
+                  plusMenuOpen
+                    ? "bg-ink-700 text-green-200 border-green-400/50"
+                    : "bg-ink-800 text-green-300 border-ink-700 hover:bg-ink-700"
+                )}
+              >
+                <Plus size={20} />
+              </button>
+              {plusMenuOpen && (
+                <PlusMenu
+                  onClose={() => setPlusMenuOpen(false)}
+                  onCreateToken={() => {
+                    setPlusMenuOpen(false);
+                    setCreateTokenOpen(true);
+                  }}
+                  onLinkToken={() => {
+                    setPlusMenuOpen(false);
+                    setDetail(null);
+                    setLinkView(true);
+                  }}
+                />
+              )}
+            </div>
+            {/* The six content tabs. */}
+            {TABS.map((t) => {
+              const isActive = !linkView && !diamondsView && tab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => {
+                    setDetail(null);
+                    setLinkView(false);
+                    setDiamondsView(false);
+                    setTab(t.id);
+                    setQuery("");
+                  }}
+                  aria-label={t.label}
+                  aria-pressed={isActive}
+                  title={t.label}
+                  className={cn(
+                    "relative h-[38px] w-[38px] shrink-0 rounded-lg inline-flex items-center justify-center border transition",
+                    isActive
+                      ? "bg-green-500 text-black border-green-400"
+                      : "bg-ink-800 text-ink-300 border-ink-700 hover:text-white"
+                  )}
+                >
+                  <t.icon size={19} />
+                </button>
+              );
+            })}
+            {/* ◆ — LAST. Opens the Diamond Marketplace IN the drawer (no nav). */}
+            <button
+              type="button"
+              onClick={() => {
+                setDetail(null);
+                setLinkView(false);
+                setDiamondsView(true);
+              }}
+              aria-label="Diamond Marketplace"
+              aria-pressed={diamondsView}
+              title="Diamond Marketplace"
+              className={cn(
+                "h-[38px] w-[38px] shrink-0 rounded-lg inline-flex items-center justify-center border transition",
+                diamondsView
+                  ? "bg-green-500 text-black border-green-400"
+                  : "bg-ink-800 text-green-300 border-ink-700 hover:bg-ink-700 hover:text-white"
+              )}
+            >
+              <Gem size={18} />
+            </button>
+            {/* Shared search — SAME row as the icons, fills the remaining width.
+                Removing the per-panel search rows gives the cue cards more
+                vertical room. */}
+            {showSearch && (
+              <div className="flex-1 min-w-0 pl-0.5">
+                <SearchField
+                  value={query}
+                  onChange={setQuery}
+                  placeholder={searchPlaceholder}
+                  dense
+                />
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Body (positioned so the card menu can anchor to it). */}
+        <div ref={panelRef} className="relative flex-1 min-h-0 flex flex-col">
+          {detail ? (
+            detail.kind === "pool" ? (
+              <AddLiquidityView
+                pool={detail.pool}
+                onBack={() => setDetail(null)}
+              />
+            ) : (
+              <DetailView
+                subject={detail}
+                onBack={() => setDetail(null)}
+                onTrade={goSwap}
+              />
+            )
+          ) : linkView ? (
+            <LinkTokenPanel
+              onBack={() => setLinkView(false)}
+              onSelect={() => setLinkView(false)}
+            />
+          ) : diamondsView ? (
+            <DiamondsPanel />
+          ) : tab === "dex" ? (
+            <DexPanel
+              query={query}
+              onOpen={openDetail}
+              onMenu={openCardMenuAt}
+            />
+          ) : tab === "swap" ? (
+            <SwapPanel />
+          ) : tab === "liquidity" ? (
+            <LiquidityPanel query={query} onOpen={openDetail} />
+          ) : tab === "creator" ? (
+            <CardGridPanel
+              launches={DEX_TOKENS}
+              tone="green"
+              query={query}
+              onOpen={openDetail}
+              onMenu={openCardMenuAt}
+            />
+          ) : tab === "presales" ? (
+            <CardGridPanel
+              launches={PRESALES}
+              tone="blue"
+              query={query}
+              onOpen={openDetail}
+              onMenu={openCardMenuAt}
+            />
+          ) : (
+            <PredictionsPanel onOpen={openDetail} onMenu={openCardMenuAt} />
+          )}
+
+          {cardMenu && (
+            <CardActionMenu
+              style={cardMenu.style}
+              onClose={() => setCardMenu(null)}
+            />
+          )}
+        </div>
+
+        {/* Create Token modal — opened by the + action icon; covers the drawer. */}
+        {createTokenOpen && (
+          <CreateTokenModal onClose={() => setCreateTokenOpen(false)} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ── Create Token modal (preview) — opened by the + action icon ───────── */
+
+function CreateTokenModal({ onClose }: { onClose: () => void }) {
+  const [name, setName] = useState("");
+  const [ticker, setTicker] = useState("");
+  const [desc, setDesc] = useState("");
+  const inputCls =
+    "w-full h-10 rounded-xl bg-ink-950 border border-ink-700 px-3 text-[13px] text-white placeholder:text-ink-500 focus:outline-none focus:border-green-400/60 transition";
+  const labelCls =
+    "text-[11px] font-bold uppercase tracking-wide text-ink-500 mb-1 block";
+  return (
+    <div className="absolute inset-0 z-[60] overflow-hidden">
+      <div
+        className="absolute inset-0 bg-black/65 backdrop-blur-sm"
+        onClick={onClose}
+        aria-hidden
+      />
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Create token"
+        className="absolute inset-x-0 bottom-0 flex max-h-[94%] flex-col rounded-t-3xl border-t border-white/10 bg-ink-900"
+      >
+        <div className="shrink-0 px-4 pt-2 pb-3">
+          <div className="mx-auto mb-2 h-1 w-10 rounded-full bg-white/25" />
+          <div className="flex items-center gap-2.5">
+            <span className="h-9 w-9 shrink-0 rounded-xl inline-flex items-center justify-center bg-green-500/15 text-green-300">
+              <Rocket size={18} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="text-[15px] font-extrabold text-white leading-tight">
+                Create Token
+              </div>
+              <div className="text-[11px] text-ink-400 leading-tight">
+                Launch a new token right from the room.
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close"
+              className="h-8 w-8 shrink-0 rounded-full inline-flex items-center justify-center text-ink-300 hover:text-white hover:bg-ink-800 transition"
+            >
+              <X size={18} />
+            </button>
+          </div>
+        </div>
+        <div className="flex-1 min-h-0 overflow-y-auto px-4 pb-3 space-y-3">
+          <button
+            type="button"
+            className="w-full aspect-[3/1] rounded-2xl border border-dashed border-ink-600 bg-ink-950/50 flex flex-col items-center justify-center gap-1 text-ink-500 hover:border-green-400/60 hover:text-ink-300 transition"
+          >
+            <ImageIcon size={20} />
+            <span className="text-[12px] font-semibold">Add token image</span>
+          </button>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className={labelCls}>Name</label>
+              <input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Sigma Coin"
+                className={inputCls}
+              />
+            </div>
+            <div>
+              <label className={labelCls}>Ticker</label>
+              <input
+                value={ticker}
+                onChange={(e) => setTicker(e.target.value.toUpperCase())}
+                placeholder="SIGMA"
+                className={cn(inputCls, "tabular-nums")}
+              />
+            </div>
+          </div>
+          <div>
+            <label className={labelCls}>Description</label>
+            <textarea
+              value={desc}
+              onChange={(e) => setDesc(e.target.value)}
+              placeholder="What is this token about?"
+              rows={3}
+              className="w-full rounded-xl bg-ink-950 border border-ink-700 px-3 py-2 text-[13px] text-white placeholder:text-ink-500 focus:outline-none focus:border-green-400/60 transition resize-none"
+            />
+          </div>
+        </div>
+        <div className="shrink-0 px-4 pt-2 pb-3 border-t border-white/5">
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-full h-12 rounded-2xl bg-green-500 text-black font-extrabold text-sm inline-flex items-center justify-center gap-2 hover:bg-green-400 active:scale-[0.99] transition"
+            style={{ boxShadow: "0 0 16px rgba(74,222,128,0.4)" }}
+          >
+            <Rocket size={15} fill="currentColor" />
+            Create Token
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ── + popup — Create Token · Link Token ──────────────────────────────── */
+
+function PlusMenu({
+  onClose,
+  onCreateToken,
+  onLinkToken,
+}: {
+  onClose: () => void;
+  onCreateToken: () => void;
+  onLinkToken: () => void;
+}) {
+  return (
+    <>
+      {/* Outside-click backdrop. */}
+      <div className="fixed inset-0 z-40" onClick={onClose} aria-hidden />
+      <div
+        role="menu"
+        className="absolute top-full left-0 mt-1 z-50 min-w-[172px] rounded-xl border border-white/15 shadow-2xl py-1"
+        style={{ background: "#242429" }}
+      >
+        <button
+          type="button"
+          role="menuitem"
+          onClick={onCreateToken}
+          className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-ink-100 hover:bg-white/10 transition text-left"
+        >
+          <Rocket size={15} className="text-green-300 shrink-0" />
+          Create Token
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          onClick={onLinkToken}
+          className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-ink-100 hover:bg-white/10 transition text-left"
+        >
+          <Link2 size={15} className="text-green-300 shrink-0" />
+          Link Token
+        </button>
+      </div>
+    </>
+  );
+}
+
+/* ── Link Token — in-drawer picker (DEX-tab style), opened from the + popup ─ */
+
+function LinkTokenPanel({
+  onBack,
+  onSelect,
+}: {
+  onBack: () => void;
+  onSelect: () => void;
+}) {
+  const [q, setQ] = useState("");
+  const shown = DEX_TOKENS.filter(
+    (t) =>
+      !q ||
+      t.ticker.toLowerCase().includes(q.toLowerCase()) ||
+      t.name.toLowerCase().includes(q.toLowerCase())
+  );
+  return (
+    <div className="flex-1 min-h-0 flex flex-col">
+      {/* Back header. */}
+      <div className="shrink-0 flex items-center gap-2 px-2 pt-1 pb-1">
+        <button
+          type="button"
+          onClick={onBack}
+          aria-label="Back"
+          className="h-8 w-8 rounded-full inline-flex items-center justify-center text-ink-300 hover:text-white hover:bg-ink-800 transition"
+        >
+          <ChevronLeft size={18} />
+        </button>
+        <div className="min-w-0 flex-1">
+          <div className="text-[14px] font-extrabold text-white truncate leading-tight">
+            Link a token
+          </div>
+          <div className="text-[11px] text-ink-400 truncate leading-tight">
+            Attach a token to the room.
+          </div>
+        </div>
+      </div>
+      <div className="shrink-0 px-3 pt-1 pb-2">
+        <SearchField
+          value={q}
+          onChange={setQ}
+          placeholder="Search token or ticker…"
+        />
+      </div>
+      <div className="flex-1 min-h-0 overflow-y-auto px-3 pb-3 space-y-2">
+        {shown.map((t) => (
+          <button
+            key={t.mint}
+            type="button"
+            onClick={onSelect}
+            className="w-full flex items-center gap-2.5 rounded-2xl border border-white/[0.07] bg-ink-800 p-2 cursor-pointer hover:border-white/20 transition text-left"
+          >
+            <TokenGraphic
+              launch={t}
+              className="shrink-0 w-[46px] h-[46px] rounded-xl ring-1 ring-inset ring-white/10"
+              fontSize={22}
+            />
+            <div className="min-w-0 flex-1">
+              <div className="text-[13px] font-extrabold text-white truncate">
+                ${t.ticker}
+              </div>
+              <div className="text-[11px] text-ink-400 truncate">{t.name}</div>
+            </div>
+            <div className="shrink-0 text-right">
+              <div className="text-[13px] font-extrabold text-white tabular-nums leading-none">
+                {fmtCompactUsd(t.marketCapUsd)}
+              </div>
+              <div className="text-[9px] text-ink-500 uppercase tracking-wide">
+                MC
+              </div>
+            </div>
+            <span className="shrink-0 inline-flex items-center rounded-lg bg-green-500/15 text-green-300 border border-green-400/40 text-[11px] font-extrabold px-2.5 h-8">
+              Link
+            </span>
+          </button>
+        ))}
+        {shown.length === 0 && (
+          <div className="pt-8 text-center text-[12px] text-ink-500">
+            No tokens found.
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ── Shared bits ──────────────────────────────────────────────────────── */
+
+const TINTS = [
+  { bg: "#22c55e22", fg: "#4ade80" },
+  { bg: "#a855f722", fg: "#c084fc" },
+  { bg: "#f59e0b22", fg: "#fbbf24" },
+  { bg: "#06b6d422", fg: "#22d3ee" },
+  { bg: "#ec489922", fg: "#f472b6" },
+  { bg: "#3b82f622", fg: "#60a5fa" },
+];
+
+function TokenGraphic({
+  launch,
+  className,
+  fontSize = 40,
+}: {
+  launch: FakeSigmaLaunch;
+  className?: string;
+  fontSize?: number;
+}) {
+  const tint = TINTS[launch.ticker.charCodeAt(0) % TINTS.length];
+  return (
+    <div
+      className={cn(
+        "overflow-hidden bg-ink-900 inline-flex items-center justify-center",
+        className
+      )}
+    >
+      {launch.imageUrl ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={launch.imageUrl}
+          alt={launch.ticker}
+          className="w-full h-full object-cover"
+        />
+      ) : (
+        <span
+          className="select-none leading-none"
+          style={{ fontSize, background: tint.bg, color: tint.fg }}
+        >
+          {launch.emoji}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function ChangePill({ change }: { change: number }) {
+  const up = change >= 0;
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center gap-0.5 font-bold tabular-nums",
+        up ? "text-green-400" : "text-rose-400"
+      )}
+    >
+      {up ? <TrendingUp size={13} /> : <TrendingDown size={13} />}
+      {up ? "+" : ""}
+      {change.toFixed(1)}%
+    </span>
+  );
+}
+
+function BondingBar({ pct, tone }: { pct: number; tone: "green" | "blue" }) {
+  return (
+    <div className="h-1 flex-1 rounded-full bg-ink-700 overflow-hidden">
+      <div
+        className="h-full rounded-full"
+        style={{
+          width: `${pct}%`,
+          background:
+            tone === "blue"
+              ? "linear-gradient(90deg, rgba(59,130,246,0.9), rgba(96,165,250,0.7))"
+              : "linear-gradient(90deg, rgba(34,197,94,0.9), rgba(134,239,172,0.7))",
+        }}
+      />
+    </div>
+  );
+}
+
+// The ⋯ trigger, rendered on every card. Reports its rect so the shared menu
+// anchors next to it.
+function CardMenuButton({ onMenu }: { onMenu: (rect: DOMRect) => void }) {
+  return (
+    <button
+      type="button"
+      aria-label="Card options"
+      onClick={(e) => {
+        e.stopPropagation();
+        onMenu(e.currentTarget.getBoundingClientRect());
+      }}
+      className="h-7 w-7 rounded-full inline-flex items-center justify-center bg-black/55 backdrop-blur-sm text-white/85 hover:text-white hover:bg-black/75 transition"
+    >
+      <MoreVertical size={15} />
+    </button>
+  );
+}
+
+// The single shared card menu (Post / Quote Post / Send via DM / Pin /
+// Overlay). Preview no-ops.
+function CardActionMenu({
+  style,
+  onClose,
+}: {
+  style: CSSProperties;
+  onClose: () => void;
+}) {
+  const items: { icon: typeof Repeat2; label: string }[] = [
+    { icon: Repeat2, label: "Post" },
+    { icon: Quote, label: "Quote Post" },
+    { icon: Send, label: "Send via DM" },
+    { icon: Pin, label: "Pin" },
+  ];
+  return (
+    <>
+      <div className="absolute inset-0 z-40" onClick={onClose} aria-hidden />
+      <div
+        role="menu"
+        className="absolute z-50 min-w-[188px] rounded-xl border border-white/15 shadow-2xl py-1"
+        style={{ ...style, background: "#242429" }}
+      >
+        {items.map(({ icon: Icon, label }) => (
+          <button
+            key={label}
+            type="button"
+            role="menuitem"
+            onClick={onClose}
+            className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-ink-100 hover:bg-white/10 transition text-left"
+          >
+            <Icon size={15} className="text-ink-300 shrink-0" />
+            {label}
+          </button>
+        ))}
+        <div className="my-1 mx-2 h-px bg-white/10" aria-hidden />
+        <button
+          type="button"
+          role="menuitem"
+          onClick={onClose}
+          className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-green-300 hover:bg-green-500/10 transition text-left"
+        >
+          <PictureInPicture2 size={15} className="text-green-300 shrink-0" />
+          Overlay
+        </button>
+      </div>
+    </>
+  );
+}
+
+function SearchField({
+  value,
+  onChange,
+  placeholder,
+  dense,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  placeholder: string;
+  /** Header variant: 38px tall to line up with the tab icons. */
+  dense?: boolean;
+}) {
+  return (
+    <div className="relative">
+      <Search
+        size={15}
+        className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-500"
+      />
+      <input
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        className={cn(
+          "w-full rounded-full bg-ink-950 border border-ink-700 pl-9 pr-3 text-[13px] text-white placeholder:text-ink-500 focus:outline-none focus:border-green-400/60 transition",
+          dense ? "h-[38px]" : "h-10"
+        )}
+      />
+    </div>
+  );
+}
+
+/* ── DEX — search + rows (Market Cap most prominent) ──────────────────── */
+
+function DexPanel({
+  query,
+  onOpen,
+  onMenu,
+}: {
+  query: string;
+  onOpen: (s: Subject) => void;
+  onMenu: (rect: DOMRect) => void;
+}) {
+  const q = query.trim().toLowerCase();
+  const rows = DEX_TOKENS.filter(
+    (t) =>
+      !q ||
+      t.ticker.toLowerCase().includes(q) ||
+      t.name.toLowerCase().includes(q)
+  );
+  return (
+    <div className="flex-1 min-h-0 flex flex-col">
+      <div className="flex-1 min-h-0 overflow-y-auto px-3 pt-2 pb-4 space-y-2">
+        {rows.map((t) => (
+          <div
+            key={t.mint}
+            role="button"
+            tabIndex={0}
+            onClick={() => onOpen({ kind: "token", launch: t, tone: "green" })}
+            className="w-full flex items-center gap-2.5 rounded-2xl border border-white/[0.07] bg-ink-800 p-2 cursor-pointer hover:border-white/20 transition"
+          >
+            <TokenGraphic
+              launch={t}
+              className="shrink-0 w-[52px] h-[52px] rounded-xl ring-1 ring-inset ring-white/10"
+              fontSize={26}
+            />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[13px] font-extrabold text-white truncate">
+                  ${t.ticker}
+                </span>
+                {t.isLive && (
+                  <span className="text-[8px] font-extrabold uppercase tracking-wider text-green-300 bg-green-500/15 border border-green-400/40 rounded px-1 py-px leading-none">
+                    Live
+                  </span>
+                )}
+              </div>
+              <div className="text-[11px] text-ink-400 truncate">{t.name}</div>
+              {/* Market Cap = the most prominent number. */}
+              <div className="mt-0.5 flex items-baseline gap-1.5">
+                <span className="text-[16px] font-extrabold text-white tabular-nums leading-none">
+                  {fmtCompactUsd(t.marketCapUsd)}
+                </span>
+                <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
+                  MC
+                </span>
+              </div>
+            </div>
+            <div className="shrink-0 flex flex-col items-end gap-0.5">
+              <span className="text-[12px] font-bold text-ink-200 tabular-nums">
+                {fmtPrice(t.priceUsd)}
+              </span>
+              <span className="text-[11px]">
+                <ChangePill change={t.change24h} />
+              </span>
+            </div>
+            <CardMenuButton onMenu={onMenu} />
+          </div>
+        ))}
+        {rows.length === 0 && (
+          <div className="pt-8 text-center text-[12px] text-ink-500">
+            No tokens match “{query}”.
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ── Creator Tokens / Pre-Sales — 2-wide snap grid of square cards ────── */
+
+function CardGridPanel({
+  launches,
+  tone,
+  query,
+  onOpen,
+  onMenu,
+}: {
+  launches: FakeSigmaLaunch[];
+  tone: "green" | "blue";
+  query: string;
+  onOpen: (s: Subject) => void;
+  onMenu: (rect: DOMRect) => void;
+}) {
+  const q = query.trim().toLowerCase();
+  const shown = launches.filter(
+    (t) =>
+      !q ||
+      t.ticker.toLowerCase().includes(q) ||
+      t.name.toLowerCase().includes(q)
+  );
+  const rows = chunk2(shown);
+  return (
+    <div className="flex-1 min-h-0 flex flex-col">
+      {/* Vertical snap scrolling — each gesture lands on a whole pair of cards
+          (snap-always = scroll-snap-stop, scroll-pt matches the top pad so the
+          first row aligns cleanly; no half-cards left resting at the top). The
+          per-panel search row moved to the header, freeing this vertical space
+          so the cards get a comfortable cushion above + below. */}
+      <div className="flex-1 min-h-0 overflow-y-auto snap-y snap-mandatory scroll-pt-2 px-3 pt-2 pb-4">
+        {rows.map((pair, i) => (
+          <div
+            key={i}
+            className="snap-start snap-always grid grid-cols-2 gap-1.5 pb-1.5"
+          >
+            {pair.map((l) => (
+              <TokenCard
+                key={l.mint}
+                launch={l}
+                tone={tone}
+                onOpen={onOpen}
+                onMenu={onMenu}
+              />
+            ))}
+          </div>
+        ))}
+        {shown.length === 0 && (
+          <div className="pt-8 text-center text-[12px] text-ink-500">
+            Nothing here yet.
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function TokenCard({
+  launch,
+  tone,
+  onOpen,
+  onMenu,
+}: {
+  launch: FakeSigmaLaunch;
+  tone: "green" | "blue";
+  onOpen: (s: Subject) => void;
+  onMenu: (rect: DOMRect) => void;
+}) {
+  const pct = bondingPct(launch);
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={() => onOpen({ kind: "token", launch, tone })}
+      className="group relative flex h-full w-full flex-col rounded-xl overflow-hidden bg-ink-800 ring-1 ring-inset ring-white/5 cursor-pointer hover:ring-white/15 transition text-left"
+    >
+      {/* Graph area — same 5:3 hero as the Prediction cards so Creator /
+          Pre-Sales cards render at the exact same size. */}
+      <div className="relative w-full aspect-[5/3] overflow-hidden">
+        <TokenGraphic launch={launch} className="w-full h-full" fontSize={56} />
+        {/* media wash so the ticker/sparkline read on any art. */}
+        <div
+          className="absolute inset-0 pointer-events-none"
+          style={{
+            background:
+              "linear-gradient(0deg, rgba(9,9,11,0.75) 0%, rgba(0,0,0,0) 55%)",
+          }}
+        />
+        {launch.isLive && (
+          <span
+            className={cn(
+              "absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-md bg-black/65 backdrop-blur-sm text-[8px] font-extrabold uppercase tracking-wider",
+              tone === "blue" ? "text-sky-300" : "text-green-300"
+            )}
+          >
+            ● Live
+          </span>
+        )}
+        <div className="absolute top-1 right-1">
+          <CardMenuButton onMenu={onMenu} />
+        </div>
+        {/* Sparkline along the lower edge (green tokens only; presales lead
+            with their blue bonding progress instead). */}
+        {tone === "green" && launch.chartSeries.length > 1 && (
+          <div className="absolute inset-x-0 bottom-0 h-9 pointer-events-none">
+            <Sparkline
+              points={launch.chartSeries}
+              className="h-full w-full"
+              strokeWidth={1.6}
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Body — ORIGINAL layout + bonding bar (thin bar + %, no border). The
+          body is pinned to the same min-height as the Prediction card body
+          (2-line question + h-9 buttons + vol row ≈ 124px); combined with the
+          shared 5:3 graphic that makes Creator / Pre-Sales cards resolve to the
+          exact same outer size as the Prediction cards. The bonding curve is
+          anchored to the bottom (mt-auto) so the extra room reads as padding. */}
+      <div className="px-2 pt-2 pb-3 flex flex-col gap-1 min-h-[124px]">
+        <div className="flex items-center justify-between gap-1.5">
+          <span className="text-[13px] font-extrabold text-white truncate">
+            ${launch.ticker}
+          </span>
+          <span className="text-[12px] shrink-0">
+            <ChangePill change={launch.change24h} />
+          </span>
+        </div>
+        <div className="flex items-baseline gap-1.5">
+          <span className="text-[18px] font-extrabold text-white tabular-nums leading-none">
+            {fmtCompactUsd(launch.marketCapUsd)}
+          </span>
+          <span className="text-[10px] font-bold uppercase tracking-wide text-ink-500">
+            MC
+          </span>
+        </div>
+        <div className="text-[10px] text-ink-400 truncate">
+          by @{launch.creator}
+        </div>
+        <div className="mt-auto flex items-center gap-2">
+          <BondingBar pct={pct} tone={tone} />
+          <span
+            className={cn(
+              "shrink-0 text-[10px] font-bold tabular-nums",
+              tone === "blue" ? "text-sky-300" : "text-green-300"
+            )}
+          >
+            {pct}%
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ── Predictions — 2-wide snap grid of cue cards ──────────────────────── */
+
+function PredictionsPanel({
+  onOpen,
+  onMenu,
+}: {
+  onOpen: (s: Subject) => void;
+  onMenu: (rect: DOMRect) => void;
+}) {
+  const rows = chunk2(MARKETS);
+  return (
+    <div className="flex-1 min-h-0 overflow-y-auto snap-y snap-mandatory scroll-pt-2 px-3 pt-2 pb-4">
+      {rows.map((pair, i) => (
+        <div
+          key={i}
+          className="snap-start snap-always grid grid-cols-2 gap-1.5 pb-1.5"
+        >
+          {pair.map((m) => (
+            <PredictionCard
+              key={m.id}
+              market={m}
+              onOpen={onOpen}
+              onMenu={onMenu}
+            />
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function PredictionCard({
+  market,
+  onOpen,
+  onMenu,
+}: {
+  market: DeckMarket;
+  onOpen: (s: Subject) => void;
+  onMenu: (rect: DOMRect) => void;
+}) {
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={() => onOpen({ kind: "market", market })}
+      className="group relative flex h-full w-full flex-col rounded-xl overflow-hidden bg-ink-800 ring-1 ring-inset ring-white/5 cursor-pointer hover:ring-white/15 transition"
+    >
+      {/* Hero. */}
+      <div
+        className="relative w-full aspect-[5/3] overflow-hidden bg-ink-950"
+        style={{
+          background:
+            "radial-gradient(circle at 50% 38%, rgba(74,222,128,0.16), rgba(0,0,0,0) 60%)",
+        }}
+      >
+        <span className="absolute top-1.5 left-1.5 inline-flex items-center px-1.5 py-0.5 rounded-md bg-black/65 backdrop-blur-sm text-ink-100 text-[8px] font-extrabold tracking-wider uppercase">
+          {market.category}
+        </span>
+        {market.fresh && (
+          <span className="absolute top-1.5 right-9 text-[8px] uppercase tracking-widest font-extrabold text-green-300 bg-green-500/15 border border-green-400/40 rounded px-1 py-px leading-none">
+            New
+          </span>
+        )}
+        <div className="absolute top-1 right-1">
+          <CardMenuButton onMenu={onMenu} />
+        </div>
+        <div className="absolute inset-x-0 bottom-0 h-9 pointer-events-none">
+          <Sparkline points={market.series} className="h-full w-full" />
+        </div>
+      </div>
+
+      {/* Body — a touch more bottom room so the Vol/closes row breathes. */}
+      <div className="px-2 pt-2 pb-3 flex flex-col gap-2 flex-1">
+        <div className="text-[13px] font-bold text-white leading-snug line-clamp-2">
+          {market.question}
+        </div>
+        <div className="mt-auto grid grid-cols-2 gap-1.5">
+          <span className="flex h-9 items-center justify-center gap-1 rounded-lg border border-green-400/45 bg-green-500/15 text-green-300 font-extrabold text-[12px]">
+            Yes
+            <span className="tabular-nums">{market.yesPct}%</span>
+          </span>
+          <span className="flex h-9 items-center justify-center gap-1 rounded-lg border border-rose-400/45 bg-rose-500/15 text-rose-300 font-extrabold text-[12px]">
+            No
+            <span className="tabular-nums">{100 - market.yesPct}%</span>
+          </span>
+        </div>
+        <div className="flex items-center justify-between text-[10px] text-ink-500 tabular-nums">
+          <span>Vol {fmtCompactUsd(market.volumeUsd)}</span>
+          <span className="inline-flex items-center gap-1">
+            <Clock size={10} /> {market.closesIn}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ── Liquidity Pools — DEX-tab-style ROWS (square graphic + info + a green
+      Add Liquidity button); tapping a row → the in-drawer Add Liquidity. ──── */
+
+function LiquidityPanel({
+  query,
+  onOpen,
+}: {
+  query: string;
+  onOpen: (s: Subject) => void;
+}) {
+  const q = query.trim().toLowerCase();
+  const shown = POOLS.filter(
+    (p) =>
+      !q ||
+      p.launch.ticker.toLowerCase().includes(q) ||
+      p.launch.name.toLowerCase().includes(q) ||
+      p.quote.toLowerCase().includes(q)
+  );
+  return (
+    <div className="flex-1 min-h-0 flex flex-col">
+      <div className="flex-1 min-h-0 overflow-y-auto px-3 pt-2 pb-4 space-y-2">
+        {shown.map((p) => (
+          <LiquidityRow key={p.id} pool={p} onOpen={onOpen} />
+        ))}
+        {shown.length === 0 && (
+          <div className="pt-8 text-center text-[12px] text-ink-500">
+            No pools found.
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// DEX-tab-style pool ROW: square rounded graphic + pair / TVL / APR + a green
+// "Add Liquidity" button. Tapping the row (or the button) opens the in-drawer
+// Add Liquidity screen for that pool.
+function LiquidityRow({
+  pool,
+  onOpen,
+}: {
+  pool: DeckPool;
+  onOpen: (s: Subject) => void;
+}) {
+  const { launch, quote } = pool;
+  const open = () => onOpen({ kind: "pool", pool });
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={open}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          open();
+        }
+      }}
+      className="w-full flex items-center gap-2.5 rounded-2xl border border-white/[0.07] bg-ink-800 p-2 cursor-pointer hover:border-white/20 transition text-left"
+    >
+      {/* Square rounded graphic + quote-asset chip. */}
+      <div className="relative shrink-0">
+        <TokenGraphic
+          launch={launch}
+          className="w-[52px] h-[52px] rounded-xl ring-1 ring-inset ring-white/10"
+          fontSize={26}
+        />
+        <span className="absolute -bottom-1 -right-1 h-5 w-5 rounded-full inline-flex items-center justify-center text-[9px] font-black bg-black/80 ring-1 ring-white/15 text-white">
+          {quote === "SOL" ? "◎" : "$"}
+        </span>
+      </div>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-1.5">
+          <span className="text-[13px] font-extrabold text-white truncate">
+            ${launch.ticker}
+            <span className="text-ink-500"> / {quote}</span>
+          </span>
+          <span className="shrink-0 inline-flex items-center gap-0.5 text-[8px] font-extrabold uppercase tracking-wider text-teal-200 bg-teal-500/15 border border-teal-400/40 rounded px-1 py-px leading-none">
+            <Droplet size={8} /> Pool
+          </span>
+        </div>
+        <div className="mt-0.5 flex items-baseline gap-1.5">
+          <span className="text-[16px] font-extrabold text-white tabular-nums leading-none">
+            {fmtCompactUsd(pool.tvlUsd)}
+          </span>
+          <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
+            TVL
+          </span>
+        </div>
+        <div className="text-[10px] tabular-nums truncate">
+          <span className="font-bold text-teal-300">{pool.aprPct}% APR</span>
+          <span className="text-ink-500"> · {pool.feePct}% fee</span>
+        </div>
+      </div>
+      {/* Green Add Liquidity button (right). */}
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          open();
+        }}
+        className="shrink-0 inline-flex items-center gap-1 whitespace-nowrap rounded-xl bg-green-500 text-black font-extrabold text-[11px] px-2.5 h-9 hover:bg-green-400 active:scale-95 transition"
+      >
+        <Droplet size={12} />
+        Add Liquidity
+      </button>
+    </div>
+  );
+}
+
+/* ── Add Liquidity (in-drawer) — pool stats + deposit pair + CTA ───────── */
+
+function AddLiquidityView({
+  pool,
+  onBack,
+}: {
+  pool: DeckPool;
+  onBack: () => void;
+}) {
+  const { launch, quote } = pool;
+  const [amtA, setAmtA] = useState("");
+  const [amtB, setAmtB] = useState("");
+  return (
+    <div className="flex-1 min-h-0 flex flex-col">
+      {/* Back header. */}
+      <div className="shrink-0 flex items-center gap-2 px-2 pt-1 pb-2">
+        <button
+          type="button"
+          onClick={onBack}
+          aria-label="Back"
+          className="h-8 w-8 rounded-full inline-flex items-center justify-center text-ink-300 hover:text-white hover:bg-ink-800 transition"
+        >
+          <ChevronLeft size={18} />
+        </button>
+        <div className="min-w-0 flex-1">
+          <div className="text-[14px] font-extrabold text-white truncate leading-tight">
+            Add Liquidity
+          </div>
+          <div className="text-[11px] text-ink-400 truncate leading-tight">
+            ${launch.ticker} / {quote} · {pool.feePct}% fee
+          </div>
+        </div>
+      </div>
+
+      <div className="flex-1 min-h-0 overflow-y-auto px-3 pb-3 space-y-3">
+        {/* Pool stats. */}
+        <div className="grid grid-cols-3 gap-2">
+          <Metric label="TVL" value={fmtCompactUsd(pool.tvlUsd)} />
+          <Metric label="APR" value={`${pool.aprPct}%`} tone="green" />
+          <Metric label="24h vol" value={fmtCompactUsd(pool.volume24hUsd)} />
+        </div>
+
+        {/* Deposit pair. */}
+        <div className="rounded-2xl border border-ink-700 bg-ink-950 p-3 space-y-2">
+          <div className="text-[10px] uppercase tracking-widest text-ink-500 font-bold">
+            Deposit
+          </div>
+          <div className="rounded-xl bg-ink-900 border border-ink-800 px-3 py-2.5">
+            <div className="flex items-center gap-2">
+              <input
+                value={amtA}
+                onChange={(e) => setAmtA(e.target.value)}
+                inputMode="decimal"
+                placeholder="0.0"
+                className="flex-1 min-w-0 bg-transparent text-[22px] font-extrabold text-white tabular-nums focus:outline-none placeholder:text-ink-600"
+              />
+              <span className="shrink-0 inline-flex items-center gap-1.5 rounded-full bg-ink-800 border border-ink-700 pl-1 pr-2.5 py-1">
+                <span className="h-5 w-5 rounded-full inline-flex items-center justify-center text-[10px] font-black bg-green-500/25 text-green-200">
+                  {launch.emoji}
+                </span>
+                <span className="text-[12px] font-bold text-white">
+                  {launch.ticker}
+                </span>
+              </span>
+            </div>
+            <div className="mt-1 text-[10px] text-ink-500">
+              Balance 0 {launch.ticker}
+            </div>
+          </div>
+          <div className="flex justify-center -my-1">
+            <span className="h-7 w-7 rounded-full inline-flex items-center justify-center bg-ink-800 border border-ink-700 text-ink-200 text-[15px] font-black leading-none">
+              +
+            </span>
+          </div>
+          <div className="rounded-xl bg-ink-900 border border-ink-800 px-3 py-2.5">
+            <div className="flex items-center gap-2">
+              <input
+                value={amtB}
+                onChange={(e) => setAmtB(e.target.value)}
+                inputMode="decimal"
+                placeholder="0.0"
+                className="flex-1 min-w-0 bg-transparent text-[22px] font-extrabold text-white tabular-nums focus:outline-none placeholder:text-ink-600"
+              />
+              <span className="shrink-0 inline-flex items-center gap-1.5 rounded-full bg-ink-800 border border-ink-700 pl-1 pr-2.5 py-1">
+                <span className="h-5 w-5 rounded-full inline-flex items-center justify-center text-[10px] font-black bg-violet-500/25 text-violet-200">
+                  {quote === "SOL" ? "◎" : "$"}
+                </span>
+                <span className="text-[12px] font-bold text-white">
+                  {quote}
+                </span>
+              </span>
+            </div>
+            <div className="mt-1 text-[10px] text-ink-500">
+              Balance {quote === "SOL" ? "0.35 SOL" : "40 USDC"}
+            </div>
+          </div>
+        </div>
+
+        {/* Summary. */}
+        <div className="rounded-2xl border border-ink-800 bg-ink-950/60 px-3 py-2.5 space-y-1.5">
+          <div className="flex items-center justify-between text-[11px] text-ink-400">
+            <span>Pool share</span>
+            <span className="tabular-nums text-ink-200">~0.00%</span>
+          </div>
+          <div className="flex items-center justify-between text-[11px] text-ink-400">
+            <span>LP tokens</span>
+            <span className="tabular-nums text-ink-200">—</span>
+          </div>
+          <div className="flex items-center justify-between text-[11px] text-ink-400">
+            <span>Fee tier</span>
+            <span className="tabular-nums text-ink-200">{pool.feePct}%</span>
+          </div>
+        </div>
+      </div>
+
+      {/* CTA. */}
+      <div className="shrink-0 px-3 pt-2 pb-3 border-t border-white/5">
+        <button
+          type="button"
+          className="w-full h-12 rounded-2xl bg-teal-400 text-black font-extrabold text-sm inline-flex items-center justify-center gap-2 hover:bg-teal-300 active:scale-[0.99] transition"
+          style={{ boxShadow: "0 0 16px rgba(45,212,191,0.4)" }}
+        >
+          <Droplet size={15} fill="currentColor" />
+          Add Liquidity
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/* ── Detail view (in-drawer) — chart + metrics + Trade → Swap ─────────── */
+
+function DetailView({
+  subject,
+  onBack,
+  onTrade,
+}: {
+  // Pools route to AddLiquidityView, so this view only handles token / market.
+  subject: Exclude<Subject, { kind: "pool" }>;
+  onBack: () => void;
+  onTrade: () => void;
+}) {
+  const isToken = subject.kind === "token";
+  const title = isToken ? `$${subject.launch.ticker}` : subject.market.question;
+  const series = isToken ? subject.launch.chartSeries : subject.market.series;
+  const tone = isToken ? subject.tone : "green";
+
+  return (
+    <div className="flex-1 min-h-0 flex flex-col">
+      {/* Back header. */}
+      <div className="shrink-0 flex items-center gap-2 px-2 pt-1 pb-2">
+        <button
+          type="button"
+          onClick={onBack}
+          aria-label="Back"
+          className="h-8 w-8 rounded-full inline-flex items-center justify-center text-ink-300 hover:text-white hover:bg-ink-800 transition"
+        >
+          <ChevronLeft size={18} />
+        </button>
+        <div className="min-w-0 flex-1">
+          <div className="text-[14px] font-extrabold text-white truncate leading-tight">
+            {title}
+          </div>
+          <div className="text-[11px] text-ink-400 truncate leading-tight">
+            {isToken ? subject.launch.name : subject.market.category}
+          </div>
+        </div>
+      </div>
+
+      <div className="flex-1 min-h-0 overflow-y-auto px-3 pb-3 space-y-3">
+        {/* Chart. */}
+        <div className="rounded-2xl border border-ink-700 bg-ink-950/70 p-3">
+          {series.length > 1 ? (
+            <Sparkline
+              points={series}
+              className="h-40 w-full"
+              strokeWidth={2}
+            />
+          ) : (
+            <div className="h-40 grid place-items-center text-[12px] text-ink-500">
+              Chart coming online…
+            </div>
+          )}
+        </div>
+
+        {/* Metrics. */}
+        {isToken ? (
+          <div className="grid grid-cols-2 gap-2">
+            <Metric
+              label="Market cap"
+              value={fmtCompactUsd(subject.launch.marketCapUsd)}
+              big
+            />
+            <Metric
+              label="24h"
+              value={`${subject.launch.change24h >= 0 ? "+" : ""}${subject.launch.change24h.toFixed(1)}%`}
+              tone={subject.launch.change24h >= 0 ? "green" : "rose"}
+              big
+            />
+            <Metric label="Price" value={fmtPrice(subject.launch.priceUsd)} />
+            <Metric
+              label="24h volume"
+              value={fmtCompactUsd(subject.launch.volumeUsd24h)}
+            />
+            <Metric
+              label="Holders"
+              value={subject.launch.holders.toLocaleString()}
+            />
+            <Metric label="Bonding" value={`${bondingPct(subject.launch)}%`} />
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 gap-2">
+            <Metric
+              label="Yes"
+              value={`${subject.market.yesPct}%`}
+              tone="green"
+              big
+            />
+            <Metric
+              label="No"
+              value={`${100 - subject.market.yesPct}%`}
+              tone="rose"
+              big
+            />
+            <Metric
+              label="Volume"
+              value={fmtCompactUsd(subject.market.volumeUsd)}
+            />
+            <Metric label="Closes in" value={subject.market.closesIn} />
+          </div>
+        )}
+      </div>
+
+      {/* Trade → Swap. */}
+      <div className="shrink-0 px-3 pt-2 pb-3 border-t border-white/5">
+        <button
+          type="button"
+          onClick={onTrade}
+          className={cn(
+            "w-full h-12 rounded-2xl font-extrabold text-sm inline-flex items-center justify-center gap-2 active:scale-[0.99] transition",
+            tone === "blue"
+              ? "bg-sky-500 text-black hover:bg-sky-400"
+              : "bg-green-500 text-black hover:bg-green-400"
+          )}
+          style={{
+            boxShadow:
+              tone === "blue"
+                ? "0 0 16px rgba(56,189,248,0.4)"
+                : "0 0 16px rgba(74,222,128,0.4)",
+          }}
+        >
+          <Zap size={15} fill="currentColor" />
+          Trade{isToken ? ` $${subject.launch.ticker}` : ""}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function Metric({
+  label,
+  value,
+  big,
+  tone,
+}: {
+  label: string;
+  value: string;
+  big?: boolean;
+  tone?: "green" | "rose";
+}) {
+  return (
+    <div className="rounded-xl border border-ink-800 bg-ink-950 px-3 py-2">
+      <div className="text-[10px] font-bold uppercase tracking-wide text-ink-500">
+        {label}
+      </div>
+      <div
+        className={cn(
+          "font-extrabold tabular-nums leading-tight mt-0.5",
+          big ? "text-[18px]" : "text-[14px]",
+          tone === "green"
+            ? "text-green-400"
+            : tone === "rose"
+              ? "text-rose-400"
+              : "text-white"
+        )}
+      >
+        {value}
+      </div>
+    </div>
+  );
+}
+
+/* ── Swap ─────────────────────────────────────────────────────────────── */
+
+function SwapPanel() {
+  const [from, setFrom] = useState("1.0");
+  return (
+    <div className="flex-1 min-h-0 overflow-y-auto px-3 pt-1 pb-3 space-y-2">
+      <div className="rounded-2xl border border-ink-700 bg-ink-950 p-3 space-y-2">
+        <div className="rounded-xl bg-ink-900 border border-ink-800 px-3 py-2.5">
+          <div className="text-[10px] uppercase tracking-widest text-ink-500 font-bold mb-1">
+            You pay
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              value={from}
+              onChange={(e) => setFrom(e.target.value)}
+              inputMode="decimal"
+              className="flex-1 min-w-0 bg-transparent text-[22px] font-extrabold text-white tabular-nums focus:outline-none"
+            />
+            <span className="shrink-0 inline-flex items-center gap-1.5 rounded-full bg-ink-800 border border-ink-700 pl-1 pr-2.5 py-1">
+              <span className="h-5 w-5 rounded-full inline-flex items-center justify-center text-[10px] font-black bg-violet-500/25 text-violet-200">
+                ◎
+              </span>
+              <span className="text-[12px] font-bold text-white">SOL</span>
+            </span>
+          </div>
+          <div className="mt-1 text-[10px] text-ink-500">Balance 0.35 SOL</div>
+        </div>
+        <div className="flex justify-center -my-1">
+          <span className="h-7 w-7 rounded-full inline-flex items-center justify-center bg-ink-800 border border-ink-700 text-ink-200">
+            <ArrowDown size={14} />
+          </span>
+        </div>
+        <div className="rounded-xl bg-ink-900 border border-ink-800 px-3 py-2.5">
+          <div className="text-[10px] uppercase tracking-widest text-ink-500 font-bold mb-1">
+            You receive
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="flex-1 min-w-0 text-[22px] font-extrabold text-green-300 tabular-nums">
+              71,428
+            </div>
+            <span className="shrink-0 inline-flex items-center gap-1.5 rounded-full bg-ink-800 border border-ink-700 pl-1 pr-2.5 py-1">
+              <span className="h-5 w-5 rounded-full inline-flex items-center justify-center text-[10px] font-black bg-green-500/25 text-green-200">
+                Σ
+              </span>
+              <span className="text-[12px] font-bold text-white">SIGMA</span>
+            </span>
+          </div>
+          <div className="mt-1 text-[10px] text-ink-500">≈ $150.00</div>
+        </div>
+      </div>
+      <div className="flex items-center justify-between px-1 text-[11px] text-ink-400">
+        <span>Rate</span>
+        <span className="tabular-nums text-ink-200">1 SOL ≈ 71,428 SIGMA</span>
+      </div>
+      <div className="flex items-center justify-between px-1 text-[11px] text-ink-400">
+        <span>Slippage</span>
+        <span className="tabular-nums text-ink-200">0.5%</span>
+      </div>
+      <button
+        type="button"
+        className="w-full h-12 rounded-2xl bg-green-500 text-black font-extrabold text-sm hover:bg-green-400 active:scale-[0.99] transition"
+        style={{ boxShadow: "0 0 16px rgba(74,222,128,0.4)" }}
+      >
+        Swap
+      </button>
+    </div>
+  );
+}
+
+/* ── Diamond Marketplace (in-drawer) — real demo NFTs + real buy flow ──────
+   Opened by the ◆ icon. Renders the REAL demoDiamondMarket() collectibles as a
+   2-wide grid of NFT cards (art + metrics + a Buy button BELOW each). Buy swaps
+   the drawer body to an in-drawer confirmation SCREEN for that NFT (NOT a
+   full-screen modal) whose confirm runs the REAL purchase execution
+   (useDiamondAccount().buy → demo branch = local SOL debit + mark owned). The
+   whole thing is wrapped in its own DiamondAccountProvider (onchainLive=false),
+   which useDiamondAccount requires, so no wallet / RPC / env is touched. */
+function DiamondsPanel() {
+  return (
+    <DiamondAccountProvider
+      initialSolBalance={DIAMOND_MARKET.solBalance}
+      onchainLive={false}
+    >
+      <DiamondsMarket />
+    </DiamondAccountProvider>
+  );
+}
+
+function DiamondsMarket() {
+  const { spendFor, isOwned, buy } = useDiamondAccount();
+  const [buyTarget, setBuyTarget] = useState<DiamondBundleVM | null>(null);
+
+  // Buy → an in-drawer confirmation SCREEN for that NFT (replaces the grid,
+  // stays inside the same drawer — no full-screen modal / body portal).
+  if (buyTarget) {
+    return (
+      <DiamondBuyView
+        key={buyTarget.id}
+        bundle={buyTarget}
+        spend={spendFor(buyTarget)}
+        onConfirm={() => buy(buyTarget)}
+        onBack={() => setBuyTarget(null)}
+      />
+    );
+  }
+
+  const rows = chunk2(DIAMOND_MARKET.bundles);
+  const s = DIAMOND_MARKET.stats;
+  return (
+    <div className="flex-1 min-h-0 flex flex-col">
+      {/* Market metrics header. */}
+      <div className="shrink-0 grid grid-cols-3 gap-2 px-3 pt-2 pb-1.5">
+        <Metric label="Floor" value={`${formatSol(s.floorSol)} SOL`} />
+        <Metric
+          label="24h vol"
+          value={`${formatSol(s.volume24hSol)} SOL`}
+          tone="green"
+        />
+        <Metric label="Listings" value={s.listings.toLocaleString()} />
+      </div>
+      {/* NFT grid — 2-wide snap scroll; Buy button sits below each card. */}
+      <div className="flex-1 min-h-0 overflow-y-auto snap-y snap-mandatory scroll-pt-2 px-3 pt-1 pb-4">
+        {rows.map((pair, i) => (
+          <div
+            key={i}
+            className="snap-start snap-always grid grid-cols-2 gap-1.5 pb-1.5"
+          >
+            {pair.map((b) => (
+              <NftCard
+                key={b.id}
+                bundle={b}
+                owned={isOwned(b.id)}
+                onBuy={() => setBuyTarget(b)}
+              />
+            ))}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/* In-drawer purchase confirmation for ONE collectible — replaces the grid while
+   buying. Mirrors DiamondBuyModal's logic (SOL price breakdown, 10% fee split,
+   affordability gate, confirm → busy → success) but rendered as a drawer
+   sub-view (back header + scroll body + bottom CTA), so the flow never leaves
+   the drawer. Confirm runs the REAL purchase execution passed in from the
+   provider; on success it marks the piece owned (grid card reads "Owned"). */
+function DiamondBuyView({
+  bundle,
+  spend,
+  onConfirm,
+  onBack,
+}: {
+  bundle: DiamondBundleVM;
+  spend: {
+    solBalance: number;
+    walletConnected: boolean;
+    balanceLoading: boolean;
+    feeBufferSol: number;
+  };
+  onConfirm: () => void | Promise<void>;
+  onBack: () => void;
+}) {
+  const t = TIERS[bundle.tier];
+  const rgb = `rgb(${t.rgb})`;
+  const price = bundle.priceSol;
+  const fee = platformFee(price);
+  const sellerGets = sellerProceeds(price);
+  const needed = price + spend.feeBufferSol;
+  const balanceKnown = spend.walletConnected && !spend.balanceLoading;
+  const canAfford = balanceKnown && spend.solBalance >= needed;
+
+  const [purchased, setPurchased] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const confirm = async () => {
+    if (!canAfford || purchased || busy) return;
+    setError(null);
+    setBusy(true);
+    try {
+      await onConfirm();
+      setPurchased(true);
+    } catch (e) {
+      setError(
+        e instanceof Error ? e.message : "Purchase failed. Please try again."
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="flex-1 min-h-0 flex flex-col">
+      {/* Back header. */}
+      <div className="shrink-0 flex items-center gap-2 px-2 pt-1 pb-2">
+        <button
+          type="button"
+          onClick={onBack}
+          aria-label="Back"
+          className="h-8 w-8 rounded-full inline-flex items-center justify-center text-ink-300 hover:text-white hover:bg-ink-800 transition"
+        >
+          <ChevronLeft size={18} />
+        </button>
+        <div className="min-w-0 flex-1">
+          <div className="text-[14px] font-extrabold text-white truncate leading-tight">
+            {purchased ? "Purchased" : "Confirm purchase"}
+          </div>
+          <div className="text-[11px] text-ink-400 truncate leading-tight">
+            {t.label} · {serialTag(bundle.serial)}
+          </div>
+        </div>
+      </div>
+
+      <div className="flex-1 min-h-0 overflow-y-auto px-3 pb-3 space-y-3">
+        {/* Collectible art. */}
+        <div className="flex flex-col items-center pt-1">
+          <div
+            className="relative grid h-[104px] w-[104px] place-items-center overflow-hidden rounded-2xl"
+            style={{
+              background: t.cardBg,
+              boxShadow: `inset 0 0 24px ${rgb}22`,
+            }}
+          >
+            <Gem size={60} fill="currentColor" style={{ color: rgb }} />
+            {purchased && (
+              <span
+                className="absolute -bottom-1 -right-1 grid h-8 w-8 place-items-center rounded-full text-black ring-4 ring-ink-900"
+                style={{ background: rgb }}
+              >
+                <Check size={16} strokeWidth={3} />
+              </span>
+            )}
+          </div>
+          <div className="mt-2.5 text-center">
+            <div className="text-[16px] font-extrabold text-white leading-tight">
+              {t.label}
+            </div>
+            <div className="mt-0.5 inline-flex items-center gap-1.5 text-[11px] text-ink-400">
+              <span className="tabular-nums" style={{ color: rgb }}>
+                {serialTag(bundle.serial)}
+              </span>
+              <span className="text-ink-600">·</span>
+              from
+              <Avatar
+                src={bundle.seller.avatarUrl}
+                alt={bundle.seller.username}
+                size={16}
+                className="ring-1 ring-ink-700"
+              />
+              <span className="font-semibold text-ink-200">
+                @{bundle.seller.username}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {purchased ? (
+          <div className="rounded-2xl border border-ink-800 bg-ink-950/60 px-3 py-3 text-center">
+            <div className="text-[14px] font-extrabold" style={{ color: rgb }}>
+              Purchased!
+            </div>
+            <p className="mt-1 text-[12px] text-ink-300">
+              {t.label} {serialTag(bundle.serial)} is now in your collection.
+            </p>
+          </div>
+        ) : (
+          <>
+            {/* Price breakdown — buyer pays the full ask; seller nets it minus
+                the 10% platform fee. */}
+            <div className="rounded-2xl border border-ink-800 bg-ink-950/60 px-3 py-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[13px] font-semibold text-ink-200">
+                  You pay
+                </span>
+                <span className="text-[15px] font-extrabold tabular-nums text-white">
+                  {formatSol(price)}{" "}
+                  <span className="text-ink-400 font-bold">SOL</span>
+                </span>
+              </div>
+              <div className="h-px bg-white/5" />
+              <div className="flex items-center justify-between text-[12px]">
+                <span className="text-ink-400">Seller receives</span>
+                <span className="tabular-nums font-semibold text-ink-300">
+                  {formatSol(sellerGets)} SOL
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-[12px]">
+                <span className="text-ink-400">Platform fee (10%)</span>
+                <span className="tabular-nums font-semibold text-ink-300">
+                  {formatSol(fee)} SOL
+                </span>
+              </div>
+            </div>
+
+            {/* Balance / affordability. */}
+            <div className="flex items-center justify-between px-1 text-[12px]">
+              <span className="text-ink-400">Your SOL balance</span>
+              {spend.balanceLoading ? (
+                <span className="inline-flex items-center gap-1.5 font-bold text-ink-400">
+                  <Loader2 size={12} className="animate-spin" /> Checking…
+                </span>
+              ) : (
+                <span
+                  className={cn(
+                    "tabular-nums font-bold",
+                    canAfford ? "text-ink-200" : "text-rose-400"
+                  )}
+                >
+                  {formatSol(spend.solBalance)} SOL
+                </span>
+              )}
+            </div>
+            {balanceKnown && !canAfford && (
+              <p className="px-1 text-[12px] font-semibold text-rose-400">
+                {needed - spend.solBalance < 0.01
+                  ? "You need a little more SOL to complete this purchase."
+                  : `You need ${formatSol(needed - spend.solBalance)} more SOL to buy this.`}
+              </p>
+            )}
+            {error && (
+              <p className="px-1 text-center text-[12px] font-semibold text-rose-400">
+                {error}
+              </p>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* CTA. */}
+      <div className="shrink-0 px-3 pt-2 pb-3 border-t border-white/5">
+        {purchased ? (
+          <button
+            type="button"
+            onClick={onBack}
+            className="w-full h-12 rounded-2xl font-extrabold text-sm text-black active:scale-[0.99] transition"
+            style={{ background: rgb, boxShadow: `0 0 16px ${rgb}66` }}
+          >
+            Done
+          </button>
+        ) : canAfford ? (
+          <button
+            type="button"
+            onClick={confirm}
+            disabled={busy}
+            className="w-full h-12 rounded-2xl font-extrabold text-sm text-black active:scale-[0.99] transition disabled:cursor-wait disabled:opacity-70"
+            style={{ background: rgb, boxShadow: `0 0 16px ${rgb}66` }}
+          >
+            {busy ? "Confirming…" : "Confirm purchase"}
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled
+            className="w-full h-12 rounded-2xl bg-ink-800 text-sm font-extrabold text-rose-300/80 ring-1 ring-inset ring-rose-500/30 cursor-not-allowed"
+          >
+            Insufficient SOL
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function NftCard({
+  bundle,
+  owned,
+  onBuy,
+}: {
+  bundle: DiamondBundleVM;
+  owned: boolean;
+  onBuy: () => void;
+}) {
+  const t = TIERS[bundle.tier];
+  const rgb = `rgb(${t.rgb})`;
+  return (
+    <div className="flex h-full w-full flex-col overflow-hidden rounded-xl bg-ink-800 ring-1 ring-inset ring-white/5">
+      {/* Art — tier-toned square with the tier gem. */}
+      <div
+        className="relative w-full aspect-square overflow-hidden"
+        style={{ background: t.cardBg }}
+      >
+        <div className="absolute inset-0 grid place-items-center">
+          <Gem size={46} fill="currentColor" style={{ color: rgb }} />
+        </div>
+        <span
+          className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-md bg-black/55 backdrop-blur-sm text-[8px] font-extrabold uppercase tracking-wider"
+          style={{ color: rgb }}
+        >
+          {t.short}
+        </span>
+        {owned && (
+          <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-black/60 text-[8px] font-extrabold uppercase tracking-wider text-white">
+            Owned
+          </span>
+        )}
+      </div>
+      {/* Metrics — tier label + edition, seller, SOL price. */}
+      <div className="flex flex-col gap-0.5 px-2 pt-2">
+        <div className="flex items-center justify-between gap-1">
+          <span className="text-[12px] font-extrabold text-white truncate">
+            {t.label}
+          </span>
+          <span className="shrink-0 text-[10px] font-bold text-ink-400 tabular-nums">
+            {serialTag(bundle.serial)}
+          </span>
+        </div>
+        <div className="flex items-center gap-1.5 min-w-0 text-[11px] text-ink-400">
+          <Avatar
+            src={bundle.seller.avatarUrl}
+            alt={bundle.seller.username}
+            size={14}
+            className="shrink-0 ring-1 ring-ink-700"
+          />
+          <span className="truncate">@{bundle.seller.username}</span>
+        </div>
+        <div className="mt-0.5 flex items-baseline gap-1">
+          <span className="text-[15px] font-extrabold text-white tabular-nums leading-none">
+            {formatSol(bundle.priceSol)}
+          </span>
+          <span className="text-[10px] font-bold uppercase tracking-wide text-ink-500">
+            SOL
+          </span>
+        </div>
+      </div>
+      {/* Buy — BELOW the NFT. Triggers the real purchase flow (owned → locked). */}
+      <button
+        type="button"
+        onClick={onBuy}
+        disabled={owned}
+        className="mx-2 mb-2 mt-2 h-9 shrink-0 rounded-lg text-[12px] font-extrabold text-black transition active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-ink-700 disabled:text-ink-400"
+        style={owned ? undefined : { background: rgb }}
+      >
+        {owned ? "Owned" : "Buy"}
+      </button>
+    </div>
+  );
+}

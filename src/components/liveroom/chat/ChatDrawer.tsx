@@ -1,0 +1,1305 @@
+"use client";
+
+// ChatDrawer — the bottom chat drawer for the Live Room v2 preview.
+//
+// Slides UP from the bottom, overlaying the speaker-grid region (its parent is
+// a `relative` wrapper around SpeakerGrid), stopping just above the top speaker
+// row with a small cushion (the grid's own pt-3). A charcoal, blurred gradient
+// scrim dims the speakers behind it — mirroring the TOP ContentDrawer's scrim
+// (rgba(24,24,27,·) + blur(6px)), just anchored to the bottom.
+//
+// Three tabs:
+//   • Live Chat — all users, Kik-style rows (small square-rounded PFP left of
+//     each message). Replicated from the old FakeChatList row.
+//   • Stage Chat — hosts / co-hosts / speakers + Max AI only. Replicated from
+//     the old MaxStageChatDrawer rows (Max orb + two-tone name; role chips).
+//   • Requests — hosts / co-hosts only. Two sections: Current Stage (top) with
+//     per-person icon controls (Speaker / Co-Host / Video / Mute / Remove,
+//     independent flags) and Incoming Requests (below; Accept = add as Speaker,
+//     or Decline). Replicated from the old RequestsPanel + stage management.
+//
+// This is the MOCK preview: chat is local optimistic-append (no fetch), Max's
+// reply is a canned local echo, and the mic is visual-only. Requests + accepts
+// are owned by the parent (they promote into the real speaker grid / video).
+
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
+import {
+  Send,
+  MessageCircle,
+  X,
+  Mic,
+  MicOff,
+  Hand,
+  ChevronDown,
+  AudioLines,
+  Star,
+  Video,
+  Plus,
+  UserMinus,
+  MoreVertical,
+  Repeat2,
+  Quote,
+  Pin,
+  PictureInPicture2,
+} from "lucide-react";
+import { cn } from "@/lib/utils";
+import { AuthorAvatar } from "@/components/ui/AuthorAvatar";
+import { Avatar } from "@/components/ui/Avatar";
+import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
+import type { MobileHost } from "@/components/stream/MobileLiveLayout";
+import { MaxOrb } from "@/components/max/MaxOrb";
+import { MaxIdentityName } from "@/components/max/MaxIdentityName";
+import { VerifiedCheck } from "@/components/verification/VerifiedCheck";
+import { SigmaMark } from "@/components/ui/SigmaMark";
+
+/* ── Shared types ─────────────────────────────────────────────────────── */
+
+// The audience "wants to speak / join video" request (old SpeakRequest shape).
+export interface SpeakRequest {
+  userId: string;
+  username: string;
+  displayName: string | null;
+  avatarUrl: string | null;
+  kind: "speak" | "video";
+  requestedAt: number;
+  /** Org badges (gold check + Δ) — rendered next to the @handle like a profile. */
+  badges?: UserBadge[];
+}
+
+/** Room-side accept limits. The old code only ever capped co-hosts (creator +
+ *  3 = 4 total hosts); the 8-speaker cap is new per the room design. */
+export const MAX_SPEAKERS = 8;
+export const MAX_COHOSTS = 3;
+// The video grid renders the host + up to 3 guests (4 tiles = the 1/2/3/4
+// layout ceiling), so at most 3 listeners can be accepted for video.
+export const MAX_VIDEO_GUESTS = 3;
+
+// An on-stage participant (not the host). Speaker is the base; Co-Host, Video,
+// and Muted are INDEPENDENT flags — any combination is valid and each can be
+// toggled at any time from the Current Stage section.
+export interface StageParticipant {
+  host: MobileHost;
+  cohost: boolean;
+  video: boolean;
+  muted: boolean;
+}
+
+// Live (public) chat message — the old SpoofChatMessage shape.
+interface LiveMsg {
+  id: string;
+  username: string;
+  avatarUrl: string | null;
+  body: string;
+  isSystemAI?: boolean;
+  badges?: UserBadge[];
+  replyTo?: { username: string; bodySnippet: string };
+}
+
+// Stage chat message — the old StageMessage shape (trimmed to preview needs).
+interface StageMsg {
+  id: string;
+  kind: "user" | "max";
+  body: string;
+  senderUsername?: string;
+  senderDisplayName?: string | null;
+  senderAvatarUrl?: string | null;
+  role?: "host" | "cohost" | "speaker" | "listener";
+  badges?: UserBadge[];
+  viaSTT?: boolean;
+  private?: boolean;
+}
+
+type Tab = "live" | "stage" | "requests";
+
+type CurrentUser = {
+  username: string;
+  avatarUrl: string | null;
+  badges?: UserBadge[];
+};
+
+/* ── Seed fixtures (mock) ─────────────────────────────────────────────── */
+
+const SEED_LIVE: LiveMsg[] = [
+  { id: "l1", username: "ivy", avatarUrl: null, body: "gm degens ☀️" },
+  { id: "l2", username: "kai", avatarUrl: null, body: "wen next milestone" },
+  {
+    id: "l3",
+    username: "devon",
+    avatarUrl: null,
+    body: "chart looking clean ngl",
+  },
+  {
+    id: "l4",
+    username: "lea",
+    avatarUrl: null,
+    body: "this room is cooking 🔥",
+    replyTo: { username: "devon", bodySnippet: "chart looking clean ngl" },
+  },
+];
+
+const SEED_STAGE: StageMsg[] = [
+  {
+    id: "s1",
+    kind: "user",
+    body: "Max, summarize the last 5 min for anyone just joining?",
+    senderUsername: "devon",
+    senderDisplayName: "Devon",
+    senderAvatarUrl: null,
+    role: "cohost",
+  },
+  {
+    id: "s2",
+    kind: "max",
+    body: "On it — the host walked through the buyback design, MC crossed $2M, and two co-hosts joined to talk liquidity. Ask me to go deeper on any of it.",
+  },
+  {
+    id: "s3",
+    kind: "user",
+    body: "psst — keep the next drop quiet until we're ready to announce",
+    senderUsername: "ivy",
+    senderDisplayName: "Ivy",
+    senderAvatarUrl: null,
+    role: "speaker",
+    private: true,
+  },
+];
+
+/* ── Component ────────────────────────────────────────────────────────── */
+
+export function ChatDrawer({
+  open,
+  onClose,
+  currentUser,
+  isHost,
+  canSeeStage,
+  requests,
+  stage,
+  speakerCount,
+  cohostCount,
+  videoCount,
+  onAccept,
+  onDecline,
+  onToggleCohost,
+  onToggleVideo,
+  onToggleMute,
+  onRemoveFromStage,
+}: {
+  open: boolean;
+  onClose: () => void;
+  /** The signed-in viewer — used as the author of optimistic sends. */
+  currentUser: CurrentUser;
+  /** Host OR co-host — sees the Requests tab and can post to Stage chat. */
+  isHost: boolean;
+  /** Host / co-host / speaker (+ Max) — sees the Stage tab. */
+  canSeeStage: boolean;
+  /** Pending incoming requests from listeners. */
+  requests: SpeakRequest[];
+  /** Everyone currently on stage (not the host) with their independent flags. */
+  stage: StageParticipant[];
+  speakerCount: number;
+  cohostCount: number;
+  videoCount: number;
+  /** Accept an incoming request → adds them as a Speaker only. */
+  onAccept: (userId: string) => void;
+  onDecline: (userId: string) => void;
+  /** Toggle a stage participant's flags (promote/demote, video, mute). */
+  onToggleCohost: (userId: string) => void;
+  onToggleVideo: (userId: string) => void;
+  onToggleMute: (userId: string) => void;
+  onRemoveFromStage: (userId: string) => void;
+}) {
+  const [tab, setTab] = useState<Tab>("live");
+
+  // Keep the active tab legal as roles change (e.g. host → audience).
+  useEffect(() => {
+    if (tab === "requests" && !isHost) setTab("live");
+    if (tab === "stage" && !canSeeStage) setTab("live");
+  }, [tab, isHost, canSeeStage]);
+
+  const tabs: { id: Tab; label: string; show: boolean }[] = [
+    { id: "live", label: "Live Chat", show: true },
+    { id: "stage", label: "Stage Chat", show: canSeeStage },
+    { id: "requests", label: "Requests", show: isHost },
+  ];
+
+  return (
+    <div
+      className="absolute inset-0 z-30 overflow-hidden"
+      aria-hidden={!open}
+      style={{ pointerEvents: open ? "auto" : "none" }}
+    >
+      <div
+        className="absolute inset-0 flex flex-col"
+        style={{
+          transform: open ? "translateY(0)" : "translateY(100%)",
+          transition: "transform 320ms cubic-bezier(0.4, 0, 0.2, 1)",
+        }}
+      >
+        {/* Charcoal, blurred gradient scrim BEHIND the drawer content — dims
+            the speakers underneath, same treatment as the top ContentDrawer,
+            just weighted darker toward the bottom for composer readability. */}
+        <div
+          className="absolute inset-0 pointer-events-none"
+          aria-hidden
+          style={{
+            zIndex: -1,
+            background:
+              "linear-gradient(0deg, rgba(24,24,27,0.92) 0%, rgba(24,24,27,0.58) 100%)",
+            backdropFilter: "blur(6px)",
+            WebkitBackdropFilter: "blur(6px)",
+          }}
+        />
+
+        {/* Header — grab handle centered (tap to close); the three tabs are
+            small square-rounded ICON buttons pinned to the top-right corner.
+            On the Stage tab, the Max-AI identity sits in the top-LEFT corner on
+            the same eye line as the tab icons (its own banner row is gone, so
+            the stage messages start right below this header). */}
+        <div className="relative shrink-0 flex items-center justify-end gap-1.5 px-2 pt-2 pb-2">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close chat"
+            className="absolute left-1/2 top-2 -translate-x-1/2 py-1 cursor-pointer"
+          >
+            <span className="block h-1 w-10 rounded-full bg-white/35" />
+          </button>
+          {tab === "live" && (
+            <div
+              className="absolute left-3 top-1/2 -translate-y-1/2 flex items-center gap-2 min-w-0"
+              style={{ maxWidth: "calc(50% - 44px)" }}
+            >
+              <span
+                className="shrink-0 inline-flex items-center justify-center"
+                style={{
+                  filter: "drop-shadow(0 0 6px rgba(74,222,128,0.55))",
+                }}
+              >
+                <SigmaMark
+                  size={20}
+                  fill="transparent"
+                  stroke="transparent"
+                  glyphFill="#4ade80"
+                  title="Sigma"
+                />
+              </span>
+              <div className="text-[13px] font-extrabold text-white leading-none truncate">
+                Live Chat
+              </div>
+            </div>
+          )}
+          {tab === "stage" && (
+            <div
+              className="absolute left-3 top-1/2 -translate-y-1/2 flex items-center gap-2 min-w-0"
+              style={{ maxWidth: "calc(50% - 44px)" }}
+            >
+              <span
+                className="shrink-0 inline-flex items-center justify-center"
+                style={{
+                  filter: "brightness(1.25) saturate(2.4) contrast(1.25)",
+                }}
+              >
+                <MaxOrb size={20} glow breathing />
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="text-[12px] font-extrabold text-white leading-none truncate">
+                  Stage chat with MAX{" "}
+                  <span
+                    className="text-green-300"
+                    style={{
+                      textShadow:
+                        "0 0 6px rgba(74,222,128,0.85), 0 0 14px rgba(74,222,128,0.45)",
+                    }}
+                  >
+                    AI
+                  </span>
+                </div>
+                <div className="text-[10px] text-ink-400 leading-none mt-1 truncate">
+                  Shared with every stage member.
+                </div>
+              </div>
+            </div>
+          )}
+          {tabs
+            .filter((t) => t.show)
+            .map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setTab(t.id)}
+                aria-label={t.label}
+                aria-pressed={tab === t.id}
+                title={t.label}
+                className={cn(
+                  "relative h-8 w-8 rounded-lg inline-flex items-center justify-center border transition",
+                  tab === t.id
+                    ? "bg-green-500 text-black border-green-400"
+                    : "bg-ink-800 text-ink-300 border-ink-700 hover:text-white"
+                )}
+              >
+                {t.id === "live" && <MessageCircle size={16} />}
+                {t.id === "stage" && (
+                  <SigmaMark
+                    size={16}
+                    fill="transparent"
+                    stroke="transparent"
+                    glyphFill="currentColor"
+                    title="Sigma"
+                  />
+                )}
+                {t.id === "requests" && <Hand size={16} />}
+                {/* Pending-count pip — only while NOT on the Requests tab (so a
+                    green badge doesn't blend into the active green icon). */}
+                {t.id === "requests" &&
+                  requests.length > 0 &&
+                  tab !== "requests" && (
+                    <span className="absolute -top-1 -right-1 inline-flex items-center justify-center h-4 min-w-[16px] px-1 rounded-full bg-green-500 text-black text-[9px] font-extrabold tabular-nums ring-1 ring-ink-900">
+                      {requests.length}
+                    </span>
+                  )}
+              </button>
+            ))}
+        </div>
+
+        {/* Tab content. */}
+        {tab === "live" && <LiveChatTab currentUser={currentUser} />}
+        {tab === "stage" && canSeeStage && (
+          <StageChatTab currentUser={currentUser} canPost={isHost} />
+        )}
+        {tab === "requests" && isHost && (
+          <RequestsTab
+            requests={requests}
+            stage={stage}
+            speakerCount={speakerCount}
+            cohostCount={cohostCount}
+            videoCount={videoCount}
+            onAccept={onAccept}
+            onDecline={onDecline}
+            onToggleCohost={onToggleCohost}
+            onToggleVideo={onToggleVideo}
+            onToggleMute={onToggleMute}
+            onRemoveFromStage={onRemoveFromStage}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ── Live Chat tab (Kik-style rows + composer) ───────────────────────── */
+
+function LiveChatTab({ currentUser }: { currentUser: CurrentUser }) {
+  const [messages, setMessages] = useState<LiveMsg[]>(SEED_LIVE);
+  const [draft, setDraft] = useState("");
+  const [reply, setReply] = useState<{
+    username: string;
+    bodySnippet: string;
+  } | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+  }, [messages.length]);
+
+  const send = () => {
+    const body = draft.trim();
+    if (!body) return;
+    setMessages((m) => [
+      ...m,
+      {
+        id: `local-${m.length}-${body.length}`,
+        username: currentUser.username,
+        avatarUrl: currentUser.avatarUrl,
+        badges: currentUser.badges,
+        body,
+        replyTo: reply ?? undefined,
+      },
+    ]);
+    setDraft("");
+    setReply(null);
+  };
+
+  return (
+    <>
+      <div
+        ref={scrollRef}
+        className="flex-1 min-h-0 overflow-y-auto px-2 py-1 space-y-2"
+      >
+        {messages.map((m) => (
+          <div key={m.id} className="group flex items-start gap-2">
+            <span className="shrink-0 rounded-lg overflow-hidden">
+              <AuthorAvatar
+                user={{
+                  username: m.username,
+                  avatarUrl: m.avatarUrl,
+                  isSystemAI: false,
+                }}
+                size={28}
+              />
+            </span>
+            <div className="flex-1 min-w-0">
+              {m.replyTo && (
+                <div className="mb-0.5 flex items-center gap-1 text-[10px] text-ink-400 leading-tight truncate">
+                  <span aria-hidden>↳</span>
+                  <span className="font-semibold text-ink-300">
+                    @{m.replyTo.username}
+                  </span>
+                  <span className="text-ink-500 truncate">
+                    {m.replyTo.bodySnippet}
+                  </span>
+                </div>
+              )}
+              <div className="flex items-center gap-1 text-[11px] font-bold text-white">
+                <span className="truncate">@{m.username}</span>
+                {m.badges && m.badges.length > 0 && (
+                  <span className="inline-flex items-center shrink-0">
+                    <BadgeRow badges={m.badges} size={11} max={2} />
+                  </span>
+                )}
+              </div>
+              <div className="text-[12px] text-ink-100 leading-snug">
+                {m.body}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                setReply({
+                  username: m.username,
+                  bodySnippet:
+                    m.body.length > 60 ? `${m.body.slice(0, 60)}…` : m.body,
+                })
+              }
+              aria-label={`Reply to @${m.username}`}
+              title="Reply"
+              className="shrink-0 self-center h-7 w-7 rounded-full inline-flex items-center justify-center text-ink-400 hover:text-white hover:bg-ink-800 transition opacity-60 hover:opacity-100"
+            >
+              <MessageCircle size={14} />
+            </button>
+          </div>
+        ))}
+      </div>
+      <Composer
+        draft={draft}
+        setDraft={setDraft}
+        onSend={send}
+        placeholder={reply ? `Reply to @${reply.username}…` : "Send a message…"}
+        reply={reply}
+        onCancelReply={() => setReply(null)}
+      />
+    </>
+  );
+}
+
+/* ── Stage Chat tab (Max AI + on-stage members) ──────────────────────── */
+
+// Per-message ⋯ menu — same options as the content-card action sheet
+// (Repost / Quote Post / Send via DM / Pin / Overlay). Self-contained open
+// state; opens upward so recent messages (near the composer) stay unclipped.
+// Actions are preview no-ops (real repost/DM/pin/overlay need the room engines).
+// The ⋯ trigger on each stage message. Reports its on-screen rect to the
+// parent so the SINGLE shared menu can anchor next to it (open up / down
+// depending on room) — mirroring ContentSlot's openMenuAt so it is never
+// clipped by the messages' overflow-y-auto scroller.
+function MsgMenuButton({
+  active,
+  onOpen,
+}: {
+  active: boolean;
+  onOpen: (rect: DOMRect) => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={(e) => onOpen(e.currentTarget.getBoundingClientRect())}
+      aria-haspopup="menu"
+      aria-expanded={active}
+      aria-label="Message options"
+      className={cn(
+        "h-7 w-7 shrink-0 -mr-1 rounded-full inline-flex items-center justify-center transition",
+        active
+          ? "bg-ink-700 text-white"
+          : "text-ink-400 hover:text-white hover:bg-ink-800"
+      )}
+    >
+      <MoreVertical size={16} />
+    </button>
+  );
+}
+
+// The single per-message action menu (Repost / Quote Post / Send via DM / Pin /
+// Overlay), styled to match ContentSlot's CardActionSheet. Anchored via `style`
+// (panel coordinates) and rendered OUTSIDE the scroll container so it is never
+// clipped. Actions are preview no-ops (the real engines live in the room).
+function StageMsgMenu({
+  style,
+  onClose,
+}: {
+  style: CSSProperties;
+  onClose: () => void;
+}) {
+  const items: { icon: typeof Repeat2; label: string }[] = [
+    { icon: Repeat2, label: "Repost" },
+    { icon: Quote, label: "Quote Post" },
+    { icon: Send, label: "Send via DM" },
+    { icon: Pin, label: "Pin" },
+  ];
+  return (
+    <>
+      <div className="absolute inset-0 z-40" onClick={onClose} aria-hidden />
+      <div
+        role="menu"
+        className="absolute z-50 min-w-[184px] rounded-xl border border-white/15 shadow-2xl py-1"
+        style={{ ...style, background: "#242429" }}
+      >
+        {items.map(({ icon: Icon, label }) => (
+          <button
+            key={label}
+            type="button"
+            role="menuitem"
+            onClick={onClose}
+            className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-ink-100 hover:bg-white/10 transition text-left"
+          >
+            <Icon size={15} className="text-ink-300 shrink-0" />
+            {label}
+          </button>
+        ))}
+        <div className="my-1 mx-2 h-px bg-white/10" aria-hidden />
+        <button
+          type="button"
+          role="menuitem"
+          onClick={onClose}
+          className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-green-300 hover:bg-green-500/10 transition text-left"
+        >
+          <PictureInPicture2 size={15} className="text-green-300 shrink-0" />
+          Overlay
+        </button>
+      </div>
+    </>
+  );
+}
+
+function StageChatTab({
+  currentUser,
+  canPost,
+}: {
+  currentUser: CurrentUser;
+  canPost: boolean;
+}) {
+  const [messages, setMessages] = useState<StageMsg[]>(SEED_STAGE);
+  const [draft, setDraft] = useState("");
+  // Old stage-chat mechanic: each message is Public (Max replies) or Private
+  // (stage-only, rendered blue, Max stays silent).
+  const [visibility, setVisibility] = useState<"public" | "private">("public");
+  const [visMenuOpen, setVisMenuOpen] = useState(false);
+  // Mic = Max speech-to-speech. Real STT/TTS lives in the room (useStageVoice
+  // + speakText); the preview toggles a listening state so the flow reads.
+  const [listening, setListening] = useState(false);
+  // A single shared per-message ⋯ menu: which message it belongs to + where to
+  // anchor it (panel coordinates). One state ⇒ opening one closes any other in
+  // a single click, and rendering it at the panel level dodges the scroll clip.
+  const [msgMenu, setMsgMenu] = useState<{
+    id: string;
+    style: CSSProperties;
+  } | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const isPrivate = visibility === "private";
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+  }, [messages.length, listening]);
+
+  // Anchor the action menu next to the tapped ⋯ button, in panel coordinates,
+  // flipping up or down based on available room (same math as ContentSlot's
+  // openMenuAt) so it is never clipped by the messages scroller.
+  const openMsgMenuAt = (id: string, rect: DOMRect) => {
+    const panel = panelRef.current;
+    const menuH = 200;
+    let style: CSSProperties = { right: 8, top: 8 };
+    if (panel) {
+      const p = panel.getBoundingClientRect();
+      const openUp = rect.bottom + menuH > p.bottom;
+      style = {
+        right: Math.max(6, p.right - rect.right),
+        top: openUp
+          ? Math.max(6, rect.top - p.top - menuH - 4)
+          : rect.bottom - p.top + 4,
+      };
+    }
+    setMsgMenu({ id, style });
+  };
+
+  const send = () => {
+    const body = draft.trim();
+    if (!body) return;
+    const base = messages.length;
+    const priv = isPrivate;
+    const viaSTT = listening;
+    setMessages((m) => [
+      ...m,
+      {
+        id: `su-${base}`,
+        kind: "user",
+        body,
+        senderUsername: currentUser.username,
+        senderDisplayName: currentUser.username,
+        senderAvatarUrl: currentUser.avatarUrl,
+        role: "host",
+        badges: currentUser.badges,
+        private: priv,
+        viaSTT,
+      },
+    ]);
+    setDraft("");
+    // Max replies ONLY to public messages — private notes stay stage-only
+    // (in the real room this is the /max-stage-chat LLM + speakText TTS).
+    if (!priv) {
+      setMessages((m) => [
+        ...m,
+        {
+          id: `sm-${base}`,
+          kind: "max",
+          body: "Got it — every stage member can see this. Want me to pin the key point or say it aloud to the room?",
+        },
+      ]);
+    }
+  };
+
+  return (
+    <div ref={panelRef} className="relative flex-1 min-h-0 flex flex-col">
+      {/* The Max-AI identity now lives in the drawer's top-left header (same eye
+          line as the tab icons), so the messages begin right at the top here. */}
+      <div
+        ref={scrollRef}
+        className="flex-1 min-h-0 overflow-y-auto px-3 pt-2 pb-2 space-y-3"
+      >
+        {messages.map((m) =>
+          m.kind === "max" ? (
+            <div key={m.id} className="relative flex items-start gap-2 pr-2">
+              <span
+                className="shrink-0 inline-flex items-center justify-center"
+                style={{
+                  filter: "brightness(1.25) saturate(2.4) contrast(1.25)",
+                }}
+              >
+                <MaxOrb size={32} glow breathing />
+              </span>
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-1.5 text-[11px] font-bold leading-tight">
+                  <MaxIdentityName className="text-[11px] font-extrabold leading-tight" />
+                  <VerifiedCheck size={16} title="Sigma — verified Co-Pilot" />
+                  <DeltaChip title="Sigma" />
+                  <span className="text-[11px] font-normal text-white/55 ml-1.5">
+                    @maxai
+                  </span>
+                </div>
+                <div className="text-[14px] text-ink-100 leading-snug whitespace-pre-wrap break-words">
+                  {m.body}
+                </div>
+              </div>
+              <MsgMenuButton
+                active={msgMenu?.id === m.id}
+                onOpen={(rect) => openMsgMenuAt(m.id, rect)}
+              />
+            </div>
+          ) : (
+            <div key={m.id} className="relative flex items-start gap-2 pr-2">
+              <Avatar
+                src={m.senderAvatarUrl ?? undefined}
+                alt={m.senderDisplayName ?? m.senderUsername ?? "user"}
+                size={32}
+                className="shrink-0"
+              />
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-1.5 text-[11px] font-bold leading-tight">
+                  <span className="truncate text-white font-extrabold">
+                    {m.senderDisplayName ?? m.senderUsername}
+                  </span>
+                  {m.role === "host" && (
+                    <VerifiedCheck size={16} title="Host" />
+                  )}
+                  {m.role === "cohost" && <DeltaChip title="Co-host" />}
+                  {m.badges && m.badges.length > 0 && (
+                    <BadgeRow badges={m.badges} size={14} max={2} />
+                  )}
+                  <span className="text-[11px] font-normal text-white/55 ml-1.5 truncate">
+                    @{m.senderUsername}
+                  </span>
+                  {m.viaSTT && (
+                    <span className="inline-flex items-center text-green-300/70 shrink-0">
+                      <Mic size={10} />
+                    </span>
+                  )}
+                  {m.private && (
+                    <span
+                      className="inline-flex items-center text-[9px] uppercase tracking-widest font-extrabold text-blue-300 ml-1"
+                      style={{ textShadow: "0 0 4px rgba(96,165,250,0.65)" }}
+                    >
+                      Private
+                    </span>
+                  )}
+                </div>
+                <div
+                  className={cn(
+                    "text-[14px] leading-snug whitespace-pre-wrap break-words",
+                    m.private ? "text-blue-300" : "text-ink-100"
+                  )}
+                  style={
+                    m.private
+                      ? { textShadow: "0 0 6px rgba(96,165,250,0.35)" }
+                      : undefined
+                  }
+                >
+                  {m.body}
+                </div>
+              </div>
+              <MsgMenuButton
+                active={msgMenu?.id === m.id}
+                onOpen={(rect) => openMsgMenuAt(m.id, rect)}
+              />
+            </div>
+          )
+        )}
+
+        {/* Speech-to-speech listening indicator — shown while the mic is on. */}
+        {listening && (
+          <div className="flex items-center gap-2 pr-2">
+            <Avatar
+              src={currentUser.avatarUrl ?? undefined}
+              alt={currentUser.username}
+              size={24}
+              className="shrink-0"
+            />
+            <span className="text-[11px] font-extrabold uppercase tracking-wider text-green-300">
+              Listening · @{currentUser.username}
+            </span>
+            <span className="flex items-center gap-1">
+              {[0, 1, 2].map((i) => (
+                <span
+                  key={i}
+                  className="h-1.5 w-1.5 rounded-full bg-green-400 animate-pulse"
+                  style={{ animationDelay: `${i * 180}ms` }}
+                />
+              ))}
+            </span>
+          </div>
+        )}
+      </div>
+
+      {canPost ? (
+        <div className="shrink-0 border-t border-zinc-800 bg-ink-800 px-2 py-2">
+          <div className="flex items-center gap-2">
+            {/* Public / Private dropdown — Private = stage-only, blue, no Max. */}
+            <div className="relative shrink-0">
+              <button
+                type="button"
+                onClick={() => setVisMenuOpen((v) => !v)}
+                aria-haspopup="menu"
+                aria-expanded={visMenuOpen}
+                className={cn(
+                  "h-11 px-2.5 rounded-full border inline-flex items-center gap-1 text-[12px] font-bold transition",
+                  isPrivate
+                    ? "border-blue-400/60 text-blue-300 bg-blue-500/10"
+                    : "border-zinc-700 text-ink-200 bg-zinc-800 hover:text-white"
+                )}
+              >
+                {isPrivate ? "Private" : "Public"}
+                <ChevronDown size={13} />
+              </button>
+              {visMenuOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-10"
+                    onClick={() => setVisMenuOpen(false)}
+                    aria-hidden
+                  />
+                  <div
+                    role="menu"
+                    className="absolute bottom-full mb-1 left-0 z-20 min-w-[176px] rounded-lg border border-ink-700 bg-ink-800 shadow-2xl py-1"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setVisibility("public");
+                        setVisMenuOpen(false);
+                      }}
+                      className="w-full text-left px-3 py-1.5 hover:bg-ink-700 transition"
+                    >
+                      <div className="text-[12px] font-bold text-white">
+                        Public
+                      </div>
+                      <div className="text-[10px] text-ink-400">
+                        Everyone on stage · Max replies
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setVisibility("private");
+                        setVisMenuOpen(false);
+                      }}
+                      className="w-full text-left px-3 py-1.5 hover:bg-ink-700 transition"
+                    >
+                      <div className="text-[12px] font-bold text-blue-300">
+                        Private
+                      </div>
+                      <div className="text-[10px] text-ink-400">
+                        Stage-only · Max stays silent
+                      </div>
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+            {/* Mic — toggle Max AI speech-to-speech voice mode on/off
+                (green glow + listening indicator while active). */}
+            <button
+              type="button"
+              onClick={() => setListening((v) => !v)}
+              aria-pressed={listening}
+              aria-label={
+                listening ? "Turn off Max voice mode" : "Talk to Max (voice)"
+              }
+              title="Talk to Max — speech to speech"
+              className={cn(
+                "h-11 w-11 shrink-0 rounded-full inline-flex items-center justify-center border transition",
+                listening
+                  ? "bg-green-500/25 border-green-400 text-green-100"
+                  : "bg-zinc-800 border-zinc-700 text-ink-300 hover:text-white"
+              )}
+              style={
+                listening
+                  ? {
+                      boxShadow:
+                        "0 0 8px rgba(74,222,128,0.55), 0 0 16px rgba(74,222,128,0.3)",
+                    }
+                  : undefined
+              }
+            >
+              <Mic size={18} />
+            </button>
+            <input
+              type="text"
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") send();
+              }}
+              placeholder={
+                isPrivate ? "Private note to the stage…" : "Ask Max…"
+              }
+              className={cn(
+                "flex-1 h-11 rounded-full border px-4 text-white text-sm placeholder:text-zinc-400 focus:outline-none transition",
+                isPrivate
+                  ? "bg-blue-500/10 border-blue-400/50 focus:border-blue-300"
+                  : "bg-zinc-800 border-zinc-700 focus:border-white"
+              )}
+            />
+            <button
+              type="button"
+              aria-label="Send message"
+              disabled={!draft.trim()}
+              onClick={send}
+              className="h-11 w-11 shrink-0 rounded-full bg-white text-black inline-flex items-center justify-center hover:bg-zinc-100 active:scale-95 transition disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              <Send size={18} />
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="shrink-0 px-3 py-3 text-center text-[11px] text-ink-400 border-t border-white/10">
+          Only hosts, co-hosts, and speakers can post to stage chat.
+        </div>
+      )}
+
+      {/* Single shared per-message ⋯ menu, anchored in panel coordinates. */}
+      {msgMenu && (
+        <StageMsgMenu style={msgMenu.style} onClose={() => setMsgMenu(null)} />
+      )}
+    </div>
+  );
+}
+
+/* ── Requests tab (host / co-host only) ──────────────────────────────── */
+
+function RequestsTab({
+  requests,
+  stage,
+  speakerCount,
+  cohostCount,
+  videoCount,
+  onAccept,
+  onDecline,
+  onToggleCohost,
+  onToggleVideo,
+  onToggleMute,
+  onRemoveFromStage,
+}: {
+  requests: SpeakRequest[];
+  stage: StageParticipant[];
+  speakerCount: number;
+  cohostCount: number;
+  videoCount: number;
+  onAccept: (userId: string) => void;
+  onDecline: (userId: string) => void;
+  onToggleCohost: (userId: string) => void;
+  onToggleVideo: (userId: string) => void;
+  onToggleMute: (userId: string) => void;
+  onRemoveFromStage: (userId: string) => void;
+}) {
+  const sorted = [...requests].sort((a, b) => b.requestedAt - a.requestedAt);
+  const speakersFull = speakerCount >= MAX_SPEAKERS;
+  const cohostsFull = cohostCount >= MAX_COHOSTS;
+  const videoFull = videoCount >= MAX_VIDEO_GUESTS;
+
+  return (
+    <div className="flex-1 min-h-0 overflow-y-auto">
+      {/* ── Section 1 — Current Stage (top) ───────────────────────────── */}
+      <div className="flex items-center justify-between px-3 pt-1 pb-1.5">
+        <span className="text-[11px] uppercase tracking-widest font-extrabold text-ink-300">
+          Current Stage
+        </span>
+        <span className="text-[10px] tabular-nums font-bold text-ink-400">
+          {speakerCount}/{MAX_SPEAKERS} spk · {cohostCount}/{MAX_COHOSTS} co ·{" "}
+          {videoCount}/{MAX_VIDEO_GUESTS} vid
+        </span>
+      </div>
+      {stage.length === 0 ? (
+        <div className="px-4 pb-3 text-center text-[12px] text-ink-500 italic">
+          No one on stage yet.
+        </div>
+      ) : (
+        <ul className="pb-1">
+          {stage.map((p) => (
+            <li
+              key={p.host.userId}
+              className="px-3 py-2 flex items-center gap-2 border-b border-white/5"
+            >
+              <Avatar
+                src={p.host.avatarUrl}
+                alt={p.host.username}
+                size={32}
+                className="shrink-0 ring-1 ring-white/15"
+              />
+              <div className="flex-1 min-w-0 flex items-center gap-1.5">
+                <span className="text-[13px] font-bold text-white truncate">
+                  @{p.host.username}
+                </span>
+                {p.host.badges && p.host.badges.length > 0 && (
+                  <BadgeRow badges={p.host.badges} size={12} max={2} />
+                )}
+              </div>
+              {/* Compact icon controls — all on one line; active = highlighted. */}
+              <div className="flex items-center gap-1 shrink-0">
+                {/* Speaker — the base role (always active). Tap to take them
+                    off the stage (demote back to the audience). */}
+                <StageIcon
+                  active
+                  label="Speaker — tap to remove from stage"
+                  onClick={() => onRemoveFromStage(p.host.userId)}
+                >
+                  <AudioLines size={14} />
+                </StageIcon>
+                {/* Co-Host — promote / demote. */}
+                <StageIcon
+                  active={p.cohost}
+                  disabled={!p.cohost && cohostsFull}
+                  label={
+                    p.cohost
+                      ? "Demote to Speaker"
+                      : cohostsFull
+                        ? `Co-Host (max ${MAX_COHOSTS})`
+                        : "Promote to Co-Host"
+                  }
+                  onClick={() => onToggleCohost(p.host.userId)}
+                >
+                  <Star size={14} />
+                </StageIcon>
+                {/* Video — add / remove; a small + hint when off. */}
+                <StageIcon
+                  active={p.video}
+                  disabled={!p.video && videoFull}
+                  plus={!p.video && !videoFull}
+                  label={
+                    p.video
+                      ? "Remove from video"
+                      : videoFull
+                        ? `Video (max ${MAX_VIDEO_GUESTS})`
+                        : "Add to video"
+                  }
+                  onClick={() => onToggleVideo(p.host.userId)}
+                >
+                  <Video size={14} />
+                </StageIcon>
+                {/* Mute — shows the muted state (red). */}
+                <StageIcon
+                  active={p.muted}
+                  danger
+                  label={p.muted ? "Unmute mic" : "Mute mic"}
+                  onClick={() => onToggleMute(p.host.userId)}
+                >
+                  {p.muted ? <MicOff size={14} /> : <Mic size={14} />}
+                </StageIcon>
+                {/* Remove from stage entirely. */}
+                <StageIcon
+                  active={false}
+                  destructive
+                  label="Remove from stage"
+                  onClick={() => onRemoveFromStage(p.host.userId)}
+                >
+                  <UserMinus size={14} />
+                </StageIcon>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {/* ── Section 2 — Incoming Requests (below) ─────────────────────── */}
+      <div className="flex items-center justify-between px-3 pt-3 pb-1.5 border-t border-white/10">
+        <span className="text-[11px] uppercase tracking-widest font-extrabold text-ink-300">
+          Incoming Requests
+        </span>
+        {sorted.length > 0 && (
+          <span className="text-[11px] tabular-nums font-bold text-green-300">
+            {sorted.length}
+          </span>
+        )}
+      </div>
+      {sorted.length === 0 ? (
+        <div className="px-4 pb-4 text-center text-[12px] text-ink-500 italic">
+          No pending requests.
+        </div>
+      ) : (
+        <ul className="pb-2">
+          {sorted.map((r) => (
+            <li
+              key={r.userId}
+              className="px-3 py-2 flex items-center gap-2.5 border-b border-white/5"
+            >
+              <Avatar
+                src={r.avatarUrl}
+                alt={r.username}
+                size={38}
+                className="shrink-0 ring-1 ring-white/20"
+              />
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span
+                    aria-hidden
+                    className="inline-block h-2 w-2 rounded-full bg-green-400 shrink-0"
+                    style={{
+                      boxShadow:
+                        "0 0 6px rgba(74, 222, 128, 0.85), 0 0 12px rgba(74, 222, 128, 0.45)",
+                    }}
+                  />
+                  <span className="text-[13px] font-bold text-white truncate">
+                    @{r.username}
+                  </span>
+                  {r.badges && r.badges.length > 0 && (
+                    <BadgeRow badges={r.badges} size={12} max={2} />
+                  )}
+                </div>
+                <div className="text-[11px] text-ink-400 truncate">
+                  {r.kind === "video"
+                    ? "wants to join video"
+                    : "wants to speak"}
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onDecline(r.userId)}
+                  className="h-8 px-2.5 rounded-md border border-ink-600 text-ink-200 text-[11px] font-bold uppercase tracking-wider hover:bg-ink-800 transition"
+                >
+                  Decline
+                </button>
+                {/* Accept = add as a Speaker only; role changes happen above. */}
+                <button
+                  type="button"
+                  disabled={speakersFull}
+                  onClick={() => onAccept(r.userId)}
+                  title={
+                    speakersFull
+                      ? `Stage full (max ${MAX_SPEAKERS})`
+                      : "Accept as Speaker"
+                  }
+                  className="h-8 px-2.5 rounded-md bg-green-500 hover:bg-green-400 text-black text-[11px] font-extrabold uppercase tracking-wider transition disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  Accept
+                </button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/* ── Shared bits ─────────────────────────────────────────────────────── */
+
+// The canonical green Σ "Delta" chip (host co-host / Max marker).
+function DeltaChip({ title }: { title: string }) {
+  return (
+    <span
+      aria-label={title}
+      title={title}
+      className="shrink-0 inline-flex items-center justify-center bg-black ring-1 ring-green-400 text-green-300 leading-none"
+      style={{
+        width: 16,
+        height: 16,
+        borderRadius: 3,
+        boxShadow:
+          "0 0 5px rgba(74,222,128,0.5), inset 0 0 3px rgba(74,222,128,0.2)",
+      }}
+    >
+      <SigmaMark
+        size={12}
+        fill="transparent"
+        stroke="transparent"
+        glyphFill="currentColor"
+        title={title}
+      />
+    </span>
+  );
+}
+
+// Compact square-rounded icon toggle for the Current Stage controls. Active =
+// highlighted (green, or red when `danger`, e.g. Mute). `plus` shows a small +
+// pip — the "add" affordance (Video, when off).
+function StageIcon({
+  children,
+  active,
+  danger,
+  destructive,
+  disabled,
+  plus,
+  onClick,
+  label,
+}: {
+  children: ReactNode;
+  active: boolean;
+  danger?: boolean;
+  /** A one-shot action (Remove) — ink, red on hover; not a toggle. */
+  destructive?: boolean;
+  disabled?: boolean;
+  plus?: boolean;
+  onClick: () => void;
+  label: string;
+}) {
+  return (
+    <span className="group relative shrink-0 inline-flex">
+      <button
+        type="button"
+        onClick={onClick}
+        disabled={disabled}
+        aria-label={label}
+        aria-pressed={destructive ? undefined : active}
+        className={cn(
+          "relative h-7 w-7 rounded-lg inline-flex items-center justify-center border transition disabled:opacity-40 disabled:cursor-not-allowed",
+          destructive
+            ? "bg-ink-800 border-ink-700 text-ink-400 hover:bg-red-600 hover:text-white hover:border-red-600"
+            : active
+              ? danger
+                ? "bg-rose-500/20 border-rose-500/60 text-rose-300"
+                : "bg-green-500/25 border-green-400 text-green-100"
+              : "bg-ink-800 border-ink-700 text-ink-400 hover:text-white hover:border-white/30"
+        )}
+      >
+        {children}
+        {plus && (
+          <span
+            aria-hidden
+            className="absolute -top-1 -right-1 h-3 w-3 rounded-full bg-green-500 text-black inline-flex items-center justify-center ring-1 ring-ink-900"
+          >
+            <Plus size={9} strokeWidth={3} />
+          </span>
+        )}
+      </button>
+      {/* Hover tooltip — instant, above the icon. */}
+      <span className="pointer-events-none absolute bottom-full left-1/2 mb-1.5 -translate-x-1/2 whitespace-nowrap rounded-md bg-black/90 px-2 py-1 text-[10px] font-semibold text-white opacity-0 shadow-lg transition group-hover:opacity-100 z-50">
+        {label}
+      </span>
+    </span>
+  );
+}
+
+function Composer({
+  draft,
+  setDraft,
+  onSend,
+  placeholder,
+  reply,
+  onCancelReply,
+}: {
+  draft: string;
+  setDraft: (v: string) => void;
+  onSend: () => void;
+  placeholder: string;
+  reply?: { username: string; bodySnippet: string } | null;
+  onCancelReply?: () => void;
+}) {
+  return (
+    <div className="shrink-0">
+      {reply && (
+        <div className="mx-3 mb-2 flex items-start gap-2 rounded-2xl border border-zinc-700 bg-ink-800 px-3 py-2">
+          <div className="flex-1 min-w-0">
+            <div className="text-[10px] uppercase tracking-widest font-bold text-zinc-400">
+              Replying to @{reply.username}
+            </div>
+            <div className="mt-0.5 text-[12px] text-zinc-300 leading-snug truncate">
+              {reply.bodySnippet}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onCancelReply}
+            aria-label="Cancel reply"
+            className="shrink-0 h-7 w-7 rounded-full inline-flex items-center justify-center text-zinc-300 hover:text-white hover:bg-zinc-800 transition"
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
+      <div
+        role="form"
+        aria-label="Send a chat message"
+        className="flex items-center gap-2 px-3 py-3 border-t border-zinc-800 bg-ink-800"
+      >
+        <input
+          type="text"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") onSend();
+          }}
+          placeholder={placeholder}
+          autoCapitalize="sentences"
+          autoCorrect="on"
+          className="flex-1 h-11 rounded-full bg-zinc-800 border border-zinc-700 px-4 text-white text-sm placeholder:text-zinc-400 focus:outline-none focus:border-white transition"
+        />
+        <button
+          type="button"
+          aria-label="Send message"
+          disabled={!draft.trim()}
+          onClick={onSend}
+          className="h-11 w-11 shrink-0 rounded-full bg-white text-black inline-flex items-center justify-center hover:bg-zinc-100 active:scale-95 transition disabled:opacity-40 disabled:cursor-not-allowed"
+        >
+          <Send size={18} />
+        </button>
+      </div>
+    </div>
+  );
+}

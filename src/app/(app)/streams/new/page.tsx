@@ -25,6 +25,8 @@ import { Input, Textarea } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/lib/utils";
 import { MaxAvatar } from "@/components/max/MaxAvatar";
+import { CustomOverlaysField } from "@/components/liveroom/overlays/CustomOverlaysField";
+import { LiveAdsField } from "@/components/liveroom/ads/LiveAdsField";
 
 type RecordOption = "LIVE_ONLY" | "LIVE_AND_RECORD";
 type Mode = "NOW" | "SCHEDULE";
@@ -286,10 +288,7 @@ export default function NewStreamPage() {
     // Validate the token gate config client-side so the user gets a
     // clear error before we hit the API.
     if (tokenGateEnabled) {
-      if (
-        tokenGateChain !== "SOLANA_NFT" &&
-        tokenGateChain !== "SOLANA_SPL"
-      ) {
+      if (tokenGateChain !== "SOLANA_NFT" && tokenGateChain !== "SOLANA_SPL") {
         setError(
           "Only Solana gating is live right now — pick Solana NFT or SPL Token."
         );
@@ -306,9 +305,7 @@ export default function NewStreamPage() {
       if (tokenGateChain === "SOLANA_SPL") {
         const min = Number(tokenGateMinAmount);
         if (!min || min <= 0) {
-          setError(
-            "Set a minimum token balance (e.g. 100, 500, 1000000)."
-          );
+          setError("Set a minimum token balance (e.g. 100, 500, 1000000).");
           return;
         }
       }
@@ -700,6 +697,14 @@ export default function NewStreamPage() {
 
           {advancedOpen && (
             <div className="border-t border-ink-700 px-4 py-4 space-y-5">
+              {/* ── Custom Overlays — preload branded overlays that become
+                     selectable Presets in the live room's ⋯ → Overlays menu. */}
+              <CustomOverlaysField />
+
+              {/* ── Advertisements — upload video/image ads playable in the
+                     live room (⋯ → Advertisements + the green top-bar dot). */}
+              <LiveAdsField />
+
               {/* ── Schedule for later ──────────────────────────── */}
               <div>
                 <label className="flex items-center gap-3 px-3 py-2.5 rounded-xl border border-ink-600 hover:bg-ink-800/40 transition cursor-pointer">
@@ -717,8 +722,8 @@ export default function NewStreamPage() {
                       Schedule for later
                     </div>
                     <div className="text-xs text-ink-400">
-                      Pick a future date and time. Otherwise the space goes
-                      live immediately.
+                      Pick a future date and time. Otherwise the space goes live
+                      immediately.
                     </div>
                   </div>
                 </label>
@@ -954,8 +959,8 @@ export default function NewStreamPage() {
                           <span className="text-white font-semibold">
                             Note —
                           </span>{" "}
-                          viewers must hold at least one NFT from this mint
-                          in their connected Solana wallet to join. Verified
+                          viewers must hold at least one NFT from this mint in
+                          their connected Solana wallet to join. Verified
                           against the live RPC at join time.
                         </p>
                       </div>
@@ -992,9 +997,9 @@ export default function NewStreamPage() {
                             <span className="text-white font-semibold">
                               Note —
                             </span>{" "}
-                            works for meme coins, alt coins, and utility
-                            tokens. Viewers must hold at least this amount of
-                            the token in their connected Solana wallet.
+                            works for meme coins, alt coins, and utility tokens.
+                            Viewers must hold at least this amount of the token
+                            in their connected Solana wallet.
                           </p>
                         </div>
                       </>
@@ -1066,7 +1071,9 @@ export default function NewStreamPage() {
                   <input
                     type="checkbox"
                     checked={showTradingViewDefault}
-                    onChange={(e) => setShowTradingViewDefault(e.target.checked)}
+                    onChange={(e) =>
+                      setShowTradingViewDefault(e.target.checked)
+                    }
                     className="h-4 w-4 accent-white"
                   />
                   <CandlestickChart size={14} className="text-green-300" />
@@ -1076,8 +1083,8 @@ export default function NewStreamPage() {
                     </div>
                     <div className="text-xs text-ink-400">
                       Opens this room straight into the live chart + swap for $
-                      {taggedToken.ticker}. Off → it opens as a normal video/audio
-                      stream.
+                      {taggedToken.ticker}. Off → it opens as a normal
+                      video/audio stream.
                     </div>
                   </div>
                 </label>
@@ -1336,8 +1343,8 @@ function CoPilotSection({
             </span>
           </div>
           <div className="text-xs text-ink-400">
-            Max joins as a co-host with the green diamond avatar — can
-            answer questions, summarize, fact-check.
+            Max joins as a co-host with the green diamond avatar — can answer
+            questions, summarize, fact-check.
           </div>
         </div>
       </label>
