@@ -955,6 +955,11 @@ model Clip {
   authorId     String
   // Source stream when the clip was cut from one; null for standalone uploads.
   streamId     String?
+  // Clip Studio render job: the full StudioExportPayload (trim / speed /
+  // filter / FX / layers / reaction / token) captured at post time. The
+  // encode worker reads this to render the final MP4; videoUrl holds the
+  // un-encoded master until then. Null for legacy/plain uploads.
+  editPayload  Json?
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 

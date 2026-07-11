@@ -6,6 +6,7 @@
 // GET /api/clips — list recent clips (most-viewed first), for lightweight clients.
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import type { Prisma } from "@prisma/client";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 
@@ -26,7 +27,16 @@ const PostSchema = z.object({
   description: z.string().max(2000).nullish(),
   // Source stream when clipped from one; optional.
   streamId: z.string().min(1).nullish(),
+  // Clip Studio render job (StudioExportPayload) — stored as-is on
+  // Clip.editPayload for the encode worker. Shape is intentionally loose
+  // here (the studio's TypeScript owns it); size is the only server-side
+  // concern, bounded below alongside the JSON body parse.
+  editPayload: z.record(z.unknown()).nullish(),
 });
+
+// editPayload ceiling — a StudioExportPayload is a few KB; anything near
+// this is abuse, not an editor state.
+const EDIT_PAYLOAD_MAX_BYTES = 64 * 1024;
 
 // Per-author creation cap (mirrors the callouts cooldown / hearts batch-clamp abuse-control
 // patterns) — bounds spam. Creation is authed + attributable, so a modest hourly cap suffices.
@@ -74,6 +84,13 @@ export async function POST(req: Request) {
     if (!stream) return NextResponse.json({ error: "STREAM_NOT_FOUND" }, { status: 404 });
   }
 
+  if (
+    body.editPayload &&
+    JSON.stringify(body.editPayload).length > EDIT_PAYLOAD_MAX_BYTES
+  ) {
+    return NextResponse.json({ error: "EDIT_PAYLOAD_TOO_LARGE" }, { status: 400 });
+  }
+
   const clip = await prisma.clip.create({
     data: {
       title: body.title,
@@ -82,6 +99,11 @@ export async function POST(req: Request) {
       durationSec: body.durationSec ?? null,
       description: body.description ?? null,
       streamId: body.streamId ?? null,
+      // Render job for the encode worker (Clip Studio posts); null for
+      // plain uploads. videoUrl is the un-encoded master until it runs.
+      editPayload: (body.editPayload ?? undefined) as
+        | Prisma.InputJsonValue
+        | undefined,
       authorId: me.id,
     },
     select: { id: true, title: true, videoUrl: true, thumbnailUrl: true, views: true, createdAt: true },
