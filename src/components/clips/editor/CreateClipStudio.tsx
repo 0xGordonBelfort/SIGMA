@@ -613,6 +613,9 @@ export function CreateClipStudio({
   const [camStatus, setCamStatus] = useState<CamStatus>("idle");
   const [recording, setRecording] = useState(false);
   const [recSec, setRecSec] = useState(0);
+  /** Blob URL of the last recorded camera take (real MediaRecorder capture
+   *  when the camera is live; null when the take was timer-only). */
+  const [takeUrl, setTakeUrl] = useState<string | null>(null);
 
   const [caption, setCaption] = useState("");
   const [postDest, setPostDest] = useState<ClipPostDestination>("BOTH");
@@ -646,6 +649,10 @@ export function CreateClipStudio({
   const openRef = useRef(open);
   openRef.current = open;
   const recTimerRef = useRef<number | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  // Mirror of takeUrl so unmount cleanup can revoke without effect deps.
+  const takeUrlRef = useRef<string | null>(null);
+  takeUrlRef.current = takeUrl;
   const frameRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
@@ -691,11 +698,27 @@ export function CreateClipStudio({
     setCamStatus("idle");
   }, []);
 
+  const clearTake = useCallback(() => {
+    setTakeUrl((url) => {
+      if (url) URL.revokeObjectURL(url);
+      return null;
+    });
+  }, []);
+
   const stopRecording = useCallback(() => {
     if (recTimerRef.current !== null) {
       window.clearInterval(recTimerRef.current);
       recTimerRef.current = null;
     }
+    // Stopping the recorder fires onstop → the take blob lands in takeUrl.
+    if (recorderRef.current && recorderRef.current.state !== "inactive") {
+      try {
+        recorderRef.current.stop();
+      } catch {
+        /* recorder already torn down */
+      }
+    }
+    recorderRef.current = null;
     setRecording(false);
   }, []);
 
@@ -726,10 +749,12 @@ export function CreateClipStudio({
   }, []);
 
   const startRecording = useCallback(() => {
-    // Timed take over the source clip. Real frame capture is intentionally
-    // stubbed — the app has no MediaRecorder pipeline anywhere yet; the
-    // elapsed take length ships in the export payload like every other
-    // recorder stub in the app.
+    // Timed take over the source clip. When the camera is live the take is
+    // REALLY captured via MediaRecorder (webm) and replayable in the cam
+    // layer; without a camera the take stays timer-only. Either way the
+    // recorded blob is local until the upload pipeline lands — the export
+    // payload carries recordedSec + hasRecordedTake.
+    clearTake();
     setRecSec(0);
     setRecording(true);
     if (recTimerRef.current !== null) window.clearInterval(recTimerRef.current);
@@ -738,11 +763,41 @@ export function CreateClipStudio({
       // (updaters can be double-invoked; side effects here would run twice).
       setRecSec((s) => Math.min(REACTION_MAX_SEC, s + 1));
     }, 1000);
-  }, []);
+
+    const stream = camStreamRef.current;
+    if (!stream || typeof MediaRecorder === "undefined") return;
+    const mime = [
+      "video/webm;codecs=vp9",
+      "video/webm;codecs=vp8",
+      "video/webm",
+    ].find((m) => MediaRecorder.isTypeSupported(m));
+    if (!mime) return;
+    try {
+      const recorder = new MediaRecorder(stream, { mimeType: mime });
+      const chunks: Blob[] = [];
+      recorder.ondataavailable = (e) => {
+        if (e.data.size > 0) chunks.push(e.data);
+      };
+      recorder.onstop = () => {
+        if (!chunks.length) return;
+        const url = URL.createObjectURL(new Blob(chunks, { type: mime }));
+        // clearTake at the top of the next startRecording revokes this.
+        setTakeUrl((prev) => {
+          if (prev) URL.revokeObjectURL(prev);
+          return url;
+        });
+      };
+      recorder.start(1000);
+      recorderRef.current = recorder;
+    } catch {
+      recorderRef.current = null; // capture unsupported — timer-only take
+    }
+  }, [clearTake]);
 
   const exitReaction = useCallback(() => {
     stopRecording();
     stopCamera();
+    clearTake();
     setReaction(null);
     setRecSec(0);
     // Retarget the trim window to the restored space media (totalSec snaps
@@ -756,7 +811,7 @@ export function CreateClipStudio({
         : Math.min(DEFAULT_CLIP_LENGTH_SEC, spaceTotalSec)
     );
     setSpeed(DEFAULT_STUDIO_SPEED);
-  }, [stopCamera, stopRecording, recordedVideoUrl, spaceTotalSec]);
+  }, [stopCamera, stopRecording, clearTake, recordedVideoUrl, spaceTotalSec]);
 
   const enterReaction = useCallback((source: ReactionSourceClip) => {
     setReaction({
@@ -828,6 +883,10 @@ export function CreateClipStudio({
     setCamStatus("idle");
     setRecording(false);
     setRecSec(0);
+    setTakeUrl((url) => {
+      if (url) URL.revokeObjectURL(url);
+      return null;
+    });
     setCaption("");
     setPostDest("BOTH");
     setPosting(false);
@@ -861,6 +920,14 @@ export function CreateClipStudio({
       // preview harness does): release hardware AND kill the audition.
       camGenRef.current += 1;
       camStreamRef.current?.getTracks().forEach((t) => t.stop());
+      if (recorderRef.current && recorderRef.current.state !== "inactive") {
+        try {
+          recorderRef.current.stop();
+        } catch {
+          /* already gone */
+        }
+      }
+      if (takeUrlRef.current) URL.revokeObjectURL(takeUrlRef.current);
       if (recTimerRef.current !== null) window.clearInterval(recTimerRef.current);
       if (audioStopTimerRef.current !== null) {
         window.clearTimeout(audioStopTimerRef.current);
@@ -1068,23 +1135,68 @@ export function CreateClipStudio({
             layout: reaction.layout,
             camPlacement: reaction.camPlacement,
             recordedSec: recSec,
+            hasRecordedTake: !!takeUrl,
           }
         : null,
       token: token ? { mint: token.mint, ticker: token.ticker } : null,
       caption,
       destination: postDest,
     };
-    // The future wire-up POSTs this to /api/clips for the encode worker.
-    // Transport is stubbed exactly like the legacy editor (1.2s roundtrip).
-    if (process.env.NODE_ENV !== "production") {
-      console.debug("[clip-studio] export payload", payload);
-    }
+
+    // Persist for real when the master media is addressable: the Clip row is
+    // created immediately (videoUrl = the un-encoded master) and the full
+    // editor state rides along as the render job (Clip.editPayload) for the
+    // future encode worker. Anything non-http (blob takes, imageless audio
+    // spaces) or any failure (unauthed preview, offline) degrades to the
+    // legacy stubbed close — posting never blocks the UX.
+    const masterUrl = reaction
+      ? reaction.source.videoUrl
+      : (recordedVideoUrl ?? space.audioPreviewUrl ?? null);
+    const isHttp = (u: string | null | undefined): u is string =>
+      !!u && /^https?:\/\//i.test(u);
+    const thumb = reaction?.source.thumbnailUrl ?? space.backgroundUrl;
+    const request = isHttp(masterUrl)
+      ? fetch("/api/clips", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: (caption.trim() || space.title || "Sigma clip").slice(0, 200),
+            videoUrl: masterUrl,
+            thumbnailUrl: isHttp(thumb) ? thumb : undefined,
+            durationSec: Math.max(1, Math.round(clipLength)),
+            editPayload: payload,
+          }),
+        })
+          .then((res) => {
+            if (process.env.NODE_ENV !== "production") {
+              console.debug(
+                res.ok
+                  ? "[clip-studio] clip persisted with render payload"
+                  : `[clip-studio] POST /api/clips ${res.status} — stubbed close`
+              );
+            }
+          })
+          .catch(() => {
+            if (process.env.NODE_ENV !== "production") {
+              console.debug("[clip-studio] POST unreachable — stubbed close");
+            }
+          })
+      : Promise.resolve(
+          process.env.NODE_ENV !== "production"
+            ? console.debug("[clip-studio] no http master URL — payload only", payload)
+            : undefined
+        );
+    // Keep the legacy 1.2s posting rhythm as the FLOOR so the celebration
+    // reads, but never close before the request settles.
+    const minDelay = new Promise<void>((r) => {
+      window.setTimeout(r, 1200);
+    });
     setPosting(true);
     setBurstKey((k) => k + 1); // diamond celebration over the CTA
-    window.setTimeout(() => {
+    void Promise.allSettled([request, minDelay]).then(() => {
       setPosting(false);
       onClose();
-    }, 1200);
+    });
   }, [
     posting,
     clipLength,
@@ -1110,6 +1222,11 @@ export function CreateClipStudio({
     stickers,
     reaction,
     recSec,
+    takeUrl,
+    recordedVideoUrl,
+    space.audioPreviewUrl,
+    space.backgroundUrl,
+    space.title,
     token,
     caption,
     postDest,
@@ -1281,6 +1398,7 @@ export function CreateClipStudio({
             camStatus={camStatus}
             camStreamRef={camStreamRef}
             viewerAvatarUrl={viewerAvatarUrl}
+            takeUrl={takeUrl}
             onCamMove={(p) =>
               setReaction((r) => (r ? { ...r, camPlacement: p } : r))
             }
@@ -1448,6 +1566,7 @@ export function CreateClipStudio({
                   camStatus={camStatus}
                   recording={recording}
                   recSec={recSec}
+                  hasTake={!!takeUrl}
                   onPick={enterReaction}
                   onExit={exitReaction}
                   onLayout={(layout) =>
@@ -1618,6 +1737,7 @@ interface StudioPreviewProps {
   recording: boolean;
   recSec: number;
   onStopRecording: () => void;
+  takeUrl: string | null;
 }
 
 function StudioPreview(props: StudioPreviewProps) {
@@ -1855,6 +1975,8 @@ function StudioPreview(props: StudioPreviewProps) {
           camStatus={props.camStatus}
           camStreamRef={props.camStreamRef}
           viewerAvatarUrl={props.viewerAvatarUrl}
+          takeUrl={props.takeUrl}
+          recording={props.recording}
         />
       )}
 
@@ -1942,6 +2064,8 @@ function ReactionCamLayer({
   camStatus,
   camStreamRef,
   viewerAvatarUrl,
+  takeUrl,
+  recording,
 }: {
   frameRef: React.RefObject<HTMLDivElement | null>;
   layout: ReactionLayout;
@@ -1950,6 +2074,9 @@ function ReactionCamLayer({
   camStatus: CamStatus;
   camStreamRef: React.RefObject<MediaStream | null>;
   viewerAvatarUrl: string | null;
+  /** Recorded take (blob URL) — replayed in the layer between takes. */
+  takeUrl: string | null;
+  recording: boolean;
 }) {
   // srcObject can't be set declaratively — ref callback wires the stream.
   const attachStream = useCallback(
@@ -1988,7 +2115,26 @@ function ReactionCamLayer({
           : {}),
       }}
     >
-      {camStatus === "live" ? (
+      {takeUrl && !recording ? (
+        // Recorded take replay. The raw capture is unmirrored; mirror the
+        // replay so it matches what the live preview showed while recording.
+        <>
+          <video
+            key={takeUrl}
+            src={takeUrl}
+            autoPlay
+            loop
+            muted
+            playsInline
+            aria-hidden
+            className="h-full w-full object-cover"
+            style={{ transform: "scaleX(-1)" }}
+          />
+          <span className="absolute top-1.5 left-1.5 rounded bg-black/70 px-1.5 py-0.5 text-[8px] font-extrabold uppercase tracking-widest text-green-300 pointer-events-none">
+            Take
+          </span>
+        </>
+      ) : camStatus === "live" ? (
         <video
           ref={attachStream}
           autoPlay
@@ -3282,6 +3428,7 @@ function ReactPanel({
   camStatus,
   recording,
   recSec,
+  hasTake,
   onPick,
   onExit,
   onLayout,
@@ -3294,6 +3441,7 @@ function ReactPanel({
   camStatus: CamStatus;
   recording: boolean;
   recSec: number;
+  hasTake: boolean;
   onPick: (c: ReactionSourceClip) => void;
   onExit: () => void;
   onLayout: (l: ReactionLayout) => void;
@@ -3454,6 +3602,13 @@ function ReactPanel({
           </button>
         )}
       </div>
+      {hasTake && !recording && (
+        <p className="flex items-center gap-1.5 text-[11px] font-bold text-green-300 leading-snug">
+          <Check size={12} strokeWidth={3} />
+          Take saved · {formatClipSeconds(recSec)} — it replays in your camera
+          layer; recording again replaces it.
+        </p>
+      )}
       <PanelHint>
         Drag your camera on the canvas · pinch to resize. Takes cap at{" "}
         {formatClipSeconds(REACTION_MAX_SEC)}.

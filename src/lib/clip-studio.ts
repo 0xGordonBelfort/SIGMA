@@ -233,6 +233,10 @@ export interface StudioExportPayload {
     layout: ReactionLayout;
     camPlacement: StudioPlacement;
     recordedSec: number;
+    /** True when a real MediaRecorder take was captured client-side. The
+     *  take itself is a local blob until the upload pipeline lands — the
+     *  encode worker treats recordedSec as authoritative either way. */
+    hasRecordedTake: boolean;
   };
   token: { mint: string; ticker: string } | null;
   caption: string;

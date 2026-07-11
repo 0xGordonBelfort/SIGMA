@@ -21,11 +21,12 @@
 // is intentionally untouched — the timeline reads as posts, this
 // feed reads as TikTok.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Bookmark,
   MessageCircle,
   Maximize2,
+  PictureInPicture2,
   Volume2,
   VolumeX,
 } from "lucide-react";
@@ -35,13 +36,31 @@ import { ClipQuoteComposer } from "@/components/post/ClipQuoteComposer";
 import { ClipReactionButton } from "@/components/post/ClipReactionButton";
 import { ClipRepostMenu } from "@/components/post/ClipRepostMenu";
 import { ClipViewerModal } from "@/components/post/ClipViewerModal";
+import { CreateClipStudio } from "@/components/clips/editor/CreateClipStudio";
 import { InteractiveCommentsSheet } from "@/components/comments/InteractiveCommentsSheet";
 import type { ReactionEmoji } from "@/components/post/ReactionButton";
+import type { ReactionSourceClip } from "@/lib/clip-studio";
 import {
   formatViewCount,
   type MockClip,
 } from "@/lib/mock-content";
 import { cn } from "@/lib/utils";
+
+/** MockClip → the studio's reaction-source shape. */
+function toReactionSource(clip: MockClip): ReactionSourceClip {
+  return {
+    id: clip.id,
+    title: clip.title,
+    videoUrl: clip.videoUrl,
+    thumbnailUrl: clip.thumbnailUrl,
+    durationSec: clip.durationSec,
+    author: {
+      username: clip.authorUsername,
+      displayName: clip.authorDisplayName,
+      avatarUrl: clip.authorAvatarUrl,
+    },
+  };
+}
 
 interface Props {
   clips: MockClip[];
@@ -99,6 +118,7 @@ export function ClipsFeed({ clips }: Props) {
           <ClipFeedItem
             key={clip.id}
             clip={clip}
+            reel={clips}
             onExpand={() => setExpandedClipId(clip.id)}
           />
         ))}
@@ -126,9 +146,12 @@ export function ClipsFeed({ clips }: Props) {
 
 function ClipFeedItem({
   clip,
+  reel,
   onExpand,
 }: {
   clip: MockClip;
+  /** The full reel — feeds the Clip Studio's reaction catalog. */
+  reel: MockClip[];
   /** Called when the user wants to escalate the inline preview to
    *  the big desktop ClipViewerModal. Wired to a small expand
    *  button in the top-right corner of the item — we don't open
@@ -165,6 +188,18 @@ function ClipFeedItem({
   /** Quote composer open state. Opens when the user picks "Quote
    *  clip" from the repost menu. */
   const [quoteOpen, setQuoteOpen] = useState(false);
+  // Clip Studio in reaction mode — this clip becomes the base layer
+  // and the viewer's camera composites over it (rail "React" action).
+  const [reactOpen, setReactOpen] = useState(false);
+
+  // Stable identities: the studio's reset-on-open keys on the
+  // reactionTo reference, and the 5s chrome fade re-renders this item
+  // while the editor is open.
+  const reactionSource = useMemo(() => toReactionSource(clip), [clip]);
+  const reactionCatalog = useMemo(
+    () => reel.filter((c) => c.id !== clip.id).map(toReactionSource),
+    [reel, clip.id]
+  );
 
   // Live counts that bump on toggle so the UI feels real on click.
   const [likeCount, setLikeCount] = useState(clip.likes);
@@ -382,6 +417,13 @@ function ClipFeedItem({
           onQuote={() => setQuoteOpen(true)}
         />
         <ActionButton
+          label="React"
+          active={reactOpen}
+          activeColor="text-green-300"
+          onClick={() => setReactOpen(true)}
+          icon={<PictureInPicture2 size={22} />}
+        />
+        <ActionButton
           label="Bookmark"
           count={bookmarked ? 8 : 7}
           active={bookmarked}
@@ -395,6 +437,31 @@ function ClipFeedItem({
           }
         />
       </div>
+
+      {/* Clip Studio in reaction mode — this clip is the base layer,
+          the viewer's camera composites over it. Opened from the
+          rail's React action; memoized reactionTo keeps the studio's
+          reset-on-open stable across the 5s chrome-fade re-renders. */}
+      <CreateClipStudio
+        open={reactOpen}
+        onClose={() => setReactOpen(false)}
+        space={{
+          id: clip.id,
+          title: clip.title,
+          backgroundUrl: clip.thumbnailUrl,
+          mode: "AUDIO",
+          durationSec: clip.durationSec,
+          audioPreviewUrl: clip.videoUrl,
+          host: {
+            username: clip.authorUsername,
+            displayName: clip.authorDisplayName,
+            avatarUrl: clip.authorAvatarUrl,
+            badges: clip.authorBadges,
+          },
+        }}
+        reactionTo={reactOpen ? reactionSource : null}
+        reactionCatalog={reactionCatalog}
+      />
 
       {/* Comment drawer — always mounted; slides up from the bottom
           on a 300ms transform when `commentsOpen` is true. The
@@ -476,7 +543,9 @@ function ActionButton({
   onClick,
 }: {
   icon: React.ReactNode;
-  count: number;
+  /** Metric under the icon. Omit for verb actions (React) — the label
+   *  renders there instead, TikTok "Share"-style. */
+  count?: number;
   label: string;
   active: boolean;
   /** Tailwind text-color class applied when `active` is true. Falls
@@ -510,7 +579,7 @@ function ActionButton({
         )}
         style={{ textShadow: "0 1px 3px rgba(0,0,0,0.7)" }}
       >
-        {formatViewCount(count)}
+        {typeof count === "number" ? formatViewCount(count) : label}
       </span>
     </button>
   );

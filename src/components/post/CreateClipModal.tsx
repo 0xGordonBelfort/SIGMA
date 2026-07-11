@@ -2318,7 +2318,16 @@ function ScrubBar({
         />
         {/* Start handle. Uses .sigma-clip-scrub-handle from
             globals.css to swap the native thumb for a 16px white
-            disc with a green ring. */}
+            disc with a green ring.
+
+            Each input's HIT AREA is clipped to its own side of the
+            midpoint between the handles: stacked full-width ranges
+            otherwise let the last input in DOM capture every press —
+            the start thumb was unreachable by mouse and native
+            jump-to-click could collapse the window. (pointer-events
+            on the thumb pseudo is NOT honored by Chromium, so
+            clip-path is the cross-engine fix — same recipe as the
+            Clip Studio timeline.) Keyboard focus is unaffected. */}
         <input
           type="range"
           min={0}
@@ -2331,6 +2340,9 @@ function ScrubBar({
           }}
           aria-label="Clip start"
           className="sigma-clip-scrub-handle absolute inset-0 w-full"
+          style={{
+            clipPath: `inset(0 ${(100 - (startPct + endPct) / 2).toFixed(2)}% 0 0)`,
+          }}
         />
         {/* End handle */}
         <input
@@ -2345,6 +2357,9 @@ function ScrubBar({
           }}
           aria-label="Clip end"
           className="sigma-clip-scrub-handle absolute inset-0 w-full"
+          style={{
+            clipPath: `inset(0 0 0 ${((startPct + endPct) / 2).toFixed(2)}%)`,
+          }}
         />
       </div>
 

@@ -36,11 +36,12 @@
 //     existing CreateClipModal scoped to the active clip.
 //   • Comment drawer slides up from the bottom on tap.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Bookmark,
   MessageCircle,
+  PictureInPicture2,
   Volume2,
   VolumeX,
   X,
@@ -55,8 +56,25 @@ import { CreateClipStudio as CreateClipModal } from "@/components/clips/editor/C
 import { CreateClipPill } from "./CreateClipPill";
 import { InteractiveCommentsSheet } from "@/components/comments/InteractiveCommentsSheet";
 import type { ReactionEmoji } from "./ReactionButton";
+import type { ReactionSourceClip } from "@/lib/clip-studio";
 import { formatViewCount, type MockClip } from "@/lib/mock-content";
 import { cn } from "@/lib/utils";
+
+/** MockClip → the studio's reaction-source shape. */
+function toReactionSource(clip: MockClip): ReactionSourceClip {
+  return {
+    id: clip.id,
+    title: clip.title,
+    videoUrl: clip.videoUrl,
+    thumbnailUrl: clip.thumbnailUrl,
+    durationSec: clip.durationSec,
+    author: {
+      username: clip.authorUsername,
+      displayName: clip.authorDisplayName,
+      avatarUrl: clip.authorAvatarUrl,
+    },
+  };
+}
 
 interface Props {
   open: boolean;
@@ -183,7 +201,7 @@ export function ClipViewerModal({
           }
         >
           {clips.map((clip) => (
-            <ClipViewerItem key={clip.id} clip={clip} />
+            <ClipViewerItem key={clip.id} clip={clip} reel={clips} />
           ))}
         </div>
       </div>
@@ -198,7 +216,14 @@ export function ClipViewerModal({
  * but adds the Create Clip CTA the modal needs.
  * ──────────────────────────────────────────────────────────────── */
 
-function ClipViewerItem({ clip }: { clip: MockClip }) {
+function ClipViewerItem({
+  clip,
+  reel,
+}: {
+  clip: MockClip;
+  /** The full reel — feeds the studio's reaction catalog. */
+  reel: MockClip[];
+}) {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
 
@@ -229,9 +254,19 @@ function ClipViewerItem({ clip }: { clip: MockClip }) {
 
   // Comment drawer (slides up from bottom of the item).
   const [commentsOpen, setCommentsOpen] = useState(false);
-  // CreateClipModal (opens layered above the viewer when user taps
-  // the Σ Create Clip CTA).
-  const [editorOpen, setEditorOpen] = useState(false);
+  // Clip Studio (opens layered above the viewer): "clip" = the Σ CTA
+  // (edit this clip's source), "react" = the rail's React action (this
+  // clip becomes the base layer, your camera composites over it).
+  const [editorMode, setEditorMode] = useState<null | "clip" | "react">(null);
+
+  // Stable identities — the studio's reset-on-open effect keys on the
+  // reactionTo reference, so it must NOT be rebuilt per render (the 5s
+  // chrome fade re-renders this item while the editor is open).
+  const reactionSource = useMemo(() => toReactionSource(clip), [clip]);
+  const reactionCatalog = useMemo(
+    () => reel.filter((c) => c.id !== clip.id).map(toReactionSource),
+    [reel, clip.id]
+  );
 
   // Keep the live <video> mute property synced with state.
   useEffect(() => {
@@ -441,6 +476,13 @@ function ClipViewerItem({ clip }: { clip: MockClip }) {
           onQuote={() => setQuoteOpen(true)}
         />
         <ActionButton
+          label="React"
+          active={editorMode === "react"}
+          activeColor="text-green-300"
+          onClick={() => setEditorMode("react")}
+          icon={<PictureInPicture2 size={22} />}
+        />
+        <ActionButton
           label="Bookmark"
           count={bookmarked ? 8 : 7}
           active={bookmarked}
@@ -469,7 +511,7 @@ function ClipViewerItem({ clip }: { clip: MockClip }) {
           className="pointer-events-auto"
           onClick={(e) => {
             e.stopPropagation();
-            setEditorOpen(true);
+            setEditorMode("clip");
           }}
         />
       </div>
@@ -516,13 +558,15 @@ function ClipViewerItem({ clip }: { clip: MockClip }) {
         />
       </div>
 
-      {/* CreateClipModal — opens above the viewer when the Σ CTA
-          is tapped. The MockClip is mapped into the SpaceForClip
-          shape the editor expects (id, title, backgroundUrl, mode,
-          durationSec, host, audioPreviewUrl, badges). */}
+      {/* Clip Studio — opens above the viewer from the Σ CTA (edit this
+          clip) or the rail's React action (react OVER this clip: it
+          becomes the base layer + the camera composites on top). The
+          MockClip is mapped into the SpaceForClip shape the editor
+          expects; reactionTo/reactionCatalog are memoized above so the
+          studio's reset-on-open never refires mid-session. */}
       <CreateClipModal
-        open={editorOpen}
-        onClose={() => setEditorOpen(false)}
+        open={editorMode !== null}
+        onClose={() => setEditorMode(null)}
         space={{
           id: clip.id,
           title: clip.title,
@@ -537,6 +581,8 @@ function ClipViewerItem({ clip }: { clip: MockClip }) {
             badges: clip.authorBadges,
           },
         }}
+        reactionTo={editorMode === "react" ? reactionSource : null}
+        reactionCatalog={reactionCatalog}
       />
 
       {/* Quote composer — opens when the user picks "Quote clip"
@@ -581,7 +627,9 @@ function ActionButton({
   onClick,
 }: {
   icon: React.ReactNode;
-  count: number;
+  /** Metric under the icon. Omit for verb actions (React) — the label
+   *  renders there instead, TikTok "Share"-style. */
+  count?: number;
   label: string;
   active: boolean;
   activeColor?: string;
@@ -613,7 +661,7 @@ function ActionButton({
         )}
         style={{ textShadow: "0 1px 3px rgba(0,0,0,0.7)" }}
       >
-        {formatViewCount(count)}
+        {typeof count === "number" ? formatViewCount(count) : label}
       </span>
     </button>
   );

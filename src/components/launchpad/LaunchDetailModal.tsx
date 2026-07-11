@@ -1646,6 +1646,16 @@ export function LaunchDetailModal({
                   }}
                   viewerAvatarUrl={null}
                   recordedVideoUrl={recordedVideoUrl}
+                  // Real token context — the launch IS the room's token, so
+                  // the editor gets the $TICK bonding chip + payload mint.
+                  token={{
+                    mint: launch.mint,
+                    ticker: launch.ticker,
+                    marketCapUsd: launch.marketCapUsd,
+                    priceUsd: launch.priceUsd,
+                    change24h: launch.change24h,
+                    phase: launch.phase,
+                  }}
                 />
               </Suspense>
             )}

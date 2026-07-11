@@ -115,9 +115,10 @@ const CreatePostModal = lazy(() =>
     default: m.CreatePostModal,
   }))
 );
+// V2 Clip Studio (drop-in prop superset of the legacy CreateClipModal).
 const CreateClipModal = lazy(() =>
-  import("@/components/post/CreateClipModal").then((m) => ({
-    default: m.CreateClipModal,
+  import("@/components/clips/editor/CreateClipStudio").then((m) => ({
+    default: m.CreateClipStudio,
   }))
 );
 const CreatePresaleModal = lazy(() =>

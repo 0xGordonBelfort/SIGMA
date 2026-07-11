@@ -25,6 +25,7 @@
 // regardless of who originally hosted the room.
 
 import { lazy, Suspense, useState } from "react";
+import type { StudioTokenContext } from "@/lib/clip-studio";
 import {
   CreateClipPill,
   type CreateClipPillVariant,
@@ -61,6 +62,11 @@ export interface ClipButtonSpace {
     displayName: string | null;
     avatarUrl: string | null;
   };
+  /** Token identity of the source room, when the parent surface has one
+   *  (token-live streams, launchpad rooms). Renders the $TICK bonding
+   *  chip in the editor header and stamps the mint into the export
+   *  payload. Omit for content spaces. */
+  token?: StudioTokenContext | null;
 }
 
 interface ClipButtonProps {
@@ -131,6 +137,7 @@ export function ClipButton({
               durationSec: space.durationSec,
               host: space.host,
             }}
+            token={space.token ?? null}
           />
         </Suspense>
       )}
