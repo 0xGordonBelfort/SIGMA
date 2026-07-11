@@ -1820,6 +1820,8 @@ function PredictionCard({
   onOpen: (s: Subject) => void;
   onMenu: (rect: DOMRect) => void;
 }) {
+  const hue = hueFor(market.id, 220);
+  const motif = motifFor(market.id);
   const open = () => onOpen({ kind: "market", market });
   const bet = (e: ReactMouseEvent) => {
     e.stopPropagation();
@@ -1839,30 +1841,40 @@ function PredictionCard({
           open();
         }
       }}
-      className="group relative flex h-full min-w-0 cursor-pointer flex-col gap-2 rounded-xl bg-ink-900/55 p-2.5 text-left ring-1 ring-inset ring-white/[0.07] transition hover:-translate-y-0.5 hover:ring-white/15"
+      className="group relative flex h-full min-w-0 cursor-pointer flex-col text-left transition-transform duration-150 hover:-translate-y-0.5"
     >
-      {/* The QUESTION is the focus. */}
-      <div className="flex min-w-0 items-start gap-1.5">
-        <span className="min-w-0 flex-1 text-[13px] font-bold leading-snug text-white line-clamp-3 transition-colors group-hover:text-green-300">
+      {/* Borderless 5:3 graphic tile — same media grammar as the other DEX cards.
+          The confusing odds chart + big % LCD are gone; just the art. */}
+      <div className="relative aspect-[5/3] overflow-hidden rounded-[10px] bg-black">
+        <MotifArt
+          seed={market.id}
+          hue={hue}
+          motif={motif}
+          className="transition-transform duration-300 group-hover:scale-[1.03]"
+        />
+        {market.fresh && (
+          <span className="absolute left-1.5 top-1.5 inline-flex items-center rounded-md bg-black/65 px-1.5 py-0.5 text-[8.5px] font-bold uppercase tracking-[0.08em] text-green-300 backdrop-blur-md">
+            New
+          </span>
+        )}
+      </div>
+
+      {/* Question · ⋮ */}
+      <div className="mt-[7px] flex min-w-0 items-start gap-1.5">
+        <span className="min-w-0 flex-1 text-[12.5px] font-bold leading-[1.3] text-white line-clamp-2 transition-colors group-hover:text-green-300">
           {market.question}
         </span>
         <InlineMenuButton onMenu={onMenu} />
       </div>
-      {/* Small meta line — category · volume · closes. */}
-      <div className="flex min-w-0 items-center gap-1.5 text-[10px] text-ink-400">
-        {market.fresh && (
-          <span className="shrink-0 rounded bg-green-500/15 px-1 py-px text-[8.5px] font-bold uppercase tracking-wider text-green-300">
-            New
-          </span>
-        )}
-        <span className="truncate">
-          {market.category} · {fmtCompactUsd(market.volumeUsd)} · ends{" "}
-          {market.closesIn}
-        </span>
+      {/* Meta — category · volume · closes. */}
+      <div className="mt-px truncate text-[10.5px] font-medium text-ink-400">
+        {market.category} · {fmtCompactUsd(market.volumeUsd)} · ends{" "}
+        {market.closesIn}
       </div>
-      {/* The two colour-matched outcomes with their current price (pinned to the
-          bottom so paired cards line up). */}
-      <div className="mt-auto grid grid-cols-2 gap-1.5 pt-0.5">
+      {/* The two colour-matched outcomes with their current PRICE — the big % is
+          replaced by the actual $ price (blue Yes / orange No). Pinned to the
+          bottom so paired cards line up. */}
+      <div className="mt-auto grid grid-cols-2 gap-1.5 pt-2">
         <OutcomeButton label="Yes" price={yesPrice} tone="yes" onClick={bet} />
         <OutcomeButton label="No" price={noPrice} tone="no" onClick={bet} />
       </div>
