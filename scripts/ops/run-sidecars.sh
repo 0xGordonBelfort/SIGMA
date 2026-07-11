@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# run-sidecars.sh — zero-dependency supervisor for the two Sigma sidecars.
+# run-sidecars.sh — zero-dependency supervisor for the Sigma sidecars.
 #
 #   1. INDEXER  — `npm run indexer` (tsx scripts/sigma-indexer.ts)
 #                 Reads process.env DIRECTLY (NO dotenv) and reads the program
@@ -12,10 +12,15 @@
 #                 server/.env on its own. We run it with cwd=server/ and do NOT
 #                 inject the root .env into it (server/.env is its source of
 #                 truth: PORT / LIVEKIT / SUPABASE / ELEVENLABS live there).
+#   3. ENCODER  — `npm run encode:clips -- --watch` (tsx scripts/encode-clips.ts).
+#                 Renders Clip Studio posts (renderStatus=PENDING) to final
+#                 MP4s. Loads .env itself via PrismaClient, so no import-time
+#                 env injection needed; needs ffmpeg/ffprobe on PATH (launchd
+#                 agents get /opt/homebrew/bin via install-launchd.sh).
 #
 # Each sidecar runs in its own crash-restart loop with capped exponential
 # backoff (1s→2s→…→30s cap; the counter resets after a healthy run >60s).
-# Foreground process: Ctrl-C (SIGINT) / SIGTERM kills BOTH children cleanly.
+# Foreground process: Ctrl-C (SIGINT) / SIGTERM kills ALL children cleanly.
 #
 # NOTE: git tracks the executable bit. After creating/editing this file run:
 #         chmod +x scripts/ops/run-sidecars.sh
@@ -33,6 +38,7 @@ ROOT_ENV="$ROOT_DIR/.env"
 
 INDEXER_LOG="$LOG_DIR/indexer.log"
 REALTIME_LOG="$LOG_DIR/realtime.log"
+ENCODER_LOG="$LOG_DIR/encode-clips.log"
 
 # Program ids required at import time by the indexer (belt-and-suspenders even
 # if .env already defines them — these are PUBLIC ids, not secrets).
@@ -151,6 +157,7 @@ supervise() {
 # ---- double-start guards ---------------------------------------------------
 INDEXER_RUNNING=0
 REALTIME_RUNNING=0
+ENCODER_RUNNING=0
 
 if pgrep -f "scripts/sigma-indexer.ts" >/dev/null 2>&1; then
   INDEXER_RUNNING=1
@@ -162,6 +169,13 @@ if lsof -nP -iTCP:"$REALTIME_PORT" -sTCP:LISTEN >/dev/null 2>&1; then
   warn "something is already listening on :$REALTIME_PORT — SKIPPING realtime (only ONE realtime instance should run)."
 fi
 
+# The encoder's PENDING→RENDERING claims are atomic, so doubles are safe for
+# data — but one machine only needs one ffmpeg queue.
+if pgrep -f "scripts/encode-clips.ts" >/dev/null 2>&1; then
+  ENCODER_RUNNING=1
+  warn "an encoder (scripts/encode-clips.ts) is already running — SKIPPING it (one render queue per machine)."
+fi
+
 # ---- startup banner --------------------------------------------------------
 cat <<BANNER
 
@@ -170,15 +184,16 @@ cat <<BANNER
   ├──────────────────────────────────────────────────────────────┤
   │  indexer   -> $( ((INDEXER_RUNNING)) && echo "SKIPPED (already running)" || echo "launching" )
   │  realtime  -> $( ((REALTIME_RUNNING)) && echo "SKIPPED (:$REALTIME_PORT busy)" || echo "launching on :$REALTIME_PORT" )
+  │  encoder   -> $( ((ENCODER_RUNNING)) && echo "SKIPPED (already running)" || echo "launching" )
   ├──────────────────────────────────────────────────────────────┤
-  │  tail logs:   tail -f logs/indexer.log logs/realtime.log      │
-  │  stop:        Ctrl-C  (kills BOTH children cleanly)           │
+  │  tail logs:   tail -f logs/{indexer,realtime,encode-clips}.log │
+  │  stop:        Ctrl-C  (kills ALL children cleanly)            │
   └──────────────────────────────────────────────────────────────┘
 
 BANNER
 
-if (( INDEXER_RUNNING && REALTIME_RUNNING )); then
-  warn "both sidecars already running — nothing to supervise. Exiting."
+if (( INDEXER_RUNNING && REALTIME_RUNNING && ENCODER_RUNNING )); then
+  warn "all sidecars already running — nothing to supervise. Exiting."
   exit 0
 fi
 
@@ -198,6 +213,14 @@ if (( ! REALTIME_RUNNING )); then
   _pid=$!
   CHILD_PIDS+=("$_pid")
   info "realtime supervisor pid=$_pid → $REALTIME_LOG"
+fi
+
+if (( ! ENCODER_RUNNING )); then
+  supervise "encoder" "$ENCODER_LOG" "$ROOT_DIR" \
+    npm run --silent encode:clips -- --watch &
+  _pid=$!
+  CHILD_PIDS+=("$_pid")
+  info "encoder supervisor pid=$_pid → $ENCODER_LOG"
 fi
 
 info "supervising ${#CHILD_PIDS[@]} sidecar(s). Ctrl-C to stop."

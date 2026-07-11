@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# status.sh — quick health snapshot of both sidecars (npm run sidecars:status).
+# status.sh — quick health snapshot of the sidecars (npm run sidecars:status).
 #
 set -uo pipefail
 
@@ -22,8 +22,15 @@ else
   echo "  STATUS: nothing on :$PORT"
 fi
 
+echo "── encoder (scripts/encode-clips.ts) ──"
+if pgrep -fl "scripts/encode-clips.ts" 2>/dev/null; then
+  echo "  STATUS: RUNNING"
+else
+  echo "  STATUS: not running"
+fi
+
 echo "── last log lines ──"
-for f in indexer realtime; do
+for f in indexer realtime encode-clips; do
   log="$ROOT_DIR/logs/$f.log"
   echo "  ┄ $f.log ┄"
   if [[ -f "$log" ]]; then
