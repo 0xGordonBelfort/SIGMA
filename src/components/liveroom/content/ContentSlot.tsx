@@ -27,6 +27,7 @@ import {
   type ReactNode,
   type RefObject,
   type PointerEvent as ReactPointerEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import {
   Video,
@@ -79,6 +80,7 @@ import { Sparkline } from "@/components/streams/Sparkline";
 // Host advertisement player — plays full-panel over the video board.
 import { AdPlayerOverlay } from "../ads/AdPlayerOverlay";
 import type { LiveAd } from "@/lib/liveroom/useLiveAds";
+import type { DeckTarget } from "../decks/deckTarget";
 
 export type ContentMode =
   "video" | "chart" | "videochart" | "streamer" | "streamer2";
@@ -122,6 +124,7 @@ export function ContentSlot({
   onOverlayDone,
   activeAd,
   onAdEnded,
+  onOpenDeck,
 }: {
   mode: ContentMode;
   /** Token backing the Chart / Video + Chart modes (null → fallback seed). */
@@ -173,6 +176,9 @@ export function ContentSlot({
   /** Fired when the ad finishes (video ended / image window elapsed / Skip) so
    *  the parent can clear `activeAd` and return to the live feed. */
   onAdEnded?: () => void;
+  /** Clicking a pinned/overlay bubble deep-links into the Decks (DEX) drawer at
+   *  the matching tab + item — the frictionless "engage/buy" path. */
+  onOpenDeck?: (target: DeckTarget) => void;
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
   // The open 3-dot menu (with the position to anchor it next to the tapped
@@ -187,6 +193,13 @@ export function ContentSlot({
   // hide during a Super Chat slide). Capped at MAX_VIDEO_OVERLAYS.
   const [overlays, setOverlays] = useState<ActiveOverlay[]>([]);
   const overlayCounter = useRef(0);
+  // The Super Chat currently expanded into the full-message modal (clicking a
+  // Super Chat card / overlay opens it; the modal's Σ reads it aloud).
+  const [expandedSuperChat, setExpandedSuperChat] = useState<{
+    username: string;
+    amountUsd: number;
+    message: string;
+  } | null>(null);
   const addOverlay = (item: OverlayItem) => {
     const key = (overlayCounter.current += 1);
     setOverlays((prev) => {
@@ -326,6 +339,20 @@ export function ContentSlot({
               onClose={() =>
                 setOverlays((prev) => prev.filter((o) => o.key !== ov.key))
               }
+              onActivate={() => {
+                // Clicking (not dragging) an overlay: a Super Chat opens the
+                // full-message modal; a pinned item deep-links into the Decks
+                // drawer so the viewer can engage/buy instantly.
+                if (ov.item.kind === "superchat") {
+                  setExpandedSuperChat({
+                    username: ov.item.sc.username,
+                    amountUsd: ov.item.sc.amountUsd,
+                    message: ov.item.sc.message,
+                  });
+                } else {
+                  onOpenDeck?.(pinnedToTarget(ov.item.item));
+                }
+              }}
             />
           ))}
 
@@ -339,6 +366,8 @@ export function ContentSlot({
           dismissed={dismissed}
           receivedSuperChats={receivedSuperChats}
           onReadSuperChat={onReadSuperChat}
+          onExpandSuperChat={setExpandedSuperChat}
+          onOpenDeck={onOpenDeck}
         />
 
         {/* Public "someone else sent a Super Chat" notification — slides across
@@ -413,6 +442,143 @@ export function ContentSlot({
             onEnded={() => onAdEnded?.()}
           />
         )}
+
+        {/* Super Chat expand modal — the full, untruncated message. Its Σ logo
+            (top-right) reads it aloud; clicking the card/overlay only opens this. */}
+        {expandedSuperChat && (
+          <SuperChatExpandModal
+            sc={expandedSuperChat}
+            onClose={() => setExpandedSuperChat(null)}
+            onRead={onReadSuperChat}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ── Super Chat expand modal — full message, in-panel ─────────────────────
+   Clicking a Super Chat (drawer card or on-video overlay) opens this small
+   modal with the FULL, untruncated message. The Σ logo (top-right) is the ONLY
+   thing that triggers Max AI to read it aloud — clicking the message itself
+   never speaks. Scoped to the ContentSlot panel (no body portal). */
+function SuperChatExpandModal({
+  sc,
+  onClose,
+  onRead,
+}: {
+  sc: { username: string; amountUsd: number; message: string };
+  onClose: () => void;
+  onRead?: (sc: {
+    username: string;
+    amountUsd: number;
+    message: string;
+  }) => void;
+}) {
+  return (
+    <div
+      className="absolute inset-0 z-[55] flex items-center justify-center p-3"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Super Chat"
+    >
+      <div
+        className="absolute inset-0 bg-black/65 backdrop-blur-sm"
+        onClick={onClose}
+        aria-hidden
+      />
+      <div
+        className="relative flex max-h-[88%] w-full max-w-[300px] flex-col overflow-hidden rounded-2xl border"
+        style={{
+          background: "rgba(10,14,11,0.98)",
+          borderColor: "rgba(74,222,128,0.4)",
+          boxShadow: "0 12px 40px rgba(0,0,0,0.6)",
+        }}
+      >
+        <div className="flex shrink-0 items-center gap-2.5 px-3 pt-3 pb-2">
+          <div
+            className="flex shrink-0 items-center justify-center overflow-hidden"
+            style={{
+              width: 34,
+              height: 34,
+              borderRadius: 9,
+              background: "#122117",
+              boxShadow: "inset 0 0 0 1px rgba(74,222,128,0.35)",
+            }}
+          >
+            <span style={{ fontSize: 14, fontWeight: 800, color: "#86efac" }}>
+              {sc.username.slice(0, 1).toUpperCase()}
+            </span>
+          </div>
+          <div className="min-w-0 flex-1">
+            <div
+              className="tabular-nums"
+              style={{ fontSize: 15, fontWeight: 800, color: "#86efac" }}
+            >
+              ${sc.amountUsd.toFixed(2)}
+            </div>
+            <div className="truncate text-[11px] text-ink-400">
+              @{sc.username}
+            </div>
+          </div>
+          {/* Σ read-aloud — the ONLY voice trigger. */}
+          {onRead && (
+            <button
+              type="button"
+              onClick={() => onRead(sc)}
+              aria-label="Read this Super Chat aloud with Max AI"
+              title="Read aloud with Max AI"
+              className="shrink-0 inline-flex items-center justify-center transition active:scale-90 hover:brightness-125"
+              style={{
+                width: 26,
+                height: 26,
+                borderRadius: 7,
+                background: "#000",
+                color: "#86efac",
+                boxShadow:
+                  "0 0 0 1.5px #4ade80, 0 0 8px rgba(74,222,128,0.5), inset 0 0 4px rgba(74,222,128,0.25)",
+              }}
+            >
+              <svg
+                viewBox="0 0 100 100"
+                width={16}
+                height={16}
+                style={{ display: "block" }}
+                aria-hidden
+              >
+                <text
+                  x={50}
+                  y={48}
+                  textAnchor="middle"
+                  dominantBaseline="central"
+                  fontSize={100}
+                  fontWeight={900}
+                  fontFamily="Inter, sans-serif"
+                  fill="currentColor"
+                >
+                  Σ
+                </text>
+              </svg>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="shrink-0 inline-flex h-7 w-7 items-center justify-center rounded-full text-ink-300 transition hover:bg-white/10 hover:text-white"
+          >
+            <X size={16} />
+          </button>
+        </div>
+        {/* Full, untruncated message. */}
+        <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3.5 pt-1">
+          <p
+            className="whitespace-pre-wrap break-words text-[13px] leading-relaxed"
+            style={{ color: INK_300 }}
+          >
+            {sc.message}
+          </p>
+        </div>
       </div>
     </div>
   );
@@ -733,6 +899,59 @@ function pinnedOverlayText(item: PinnedItem): {
   }
 }
 
+/* Map a pinned item → the Decks-drawer deep link a click on it should open, so
+   the viewer lands straight on the tradeable item (token chart, presales, etc.). */
+function pinnedToTarget(item: PinnedItem): DeckTarget {
+  // Bare ticker from a "$TICK" / "GRIND-SOL" style title.
+  const strip = (s: string) => s.replace(/^\$/, "").split(/[-/ ]/)[0].trim();
+  switch (item.kind) {
+    case "token":
+      return { kind: "token", ticker: item.ticker };
+    case "presale":
+      return { kind: "presale", ticker: strip(item.title) };
+    case "pool":
+      return { kind: "pool", ticker: strip(item.title) };
+    case "market":
+      return { kind: "prediction" };
+    case "max":
+    case "post":
+      // No specific token → open the Creator Tokens tab to browse/trade.
+      return { kind: "token" };
+  }
+}
+
+/* A "clickable card" that lives inside a horizontal drag-scroll Carousel: a
+   real click activates, but a mouse drag-swipe (pointer moved > 6px) must NOT —
+   otherwise finishing a swipe would spuriously fire the click. Also gives the
+   card keyboard activation (Enter/Space) for its role="button". Spread the
+   returned handlers onto the card body. */
+function useTapActivate(activate?: () => void) {
+  const g = useRef({ x: 0, y: 0, moved: false });
+  return {
+    onPointerDown: (e: ReactPointerEvent) => {
+      g.current = { x: e.clientX, y: e.clientY, moved: false };
+    },
+    onPointerMove: (e: ReactPointerEvent) => {
+      if (
+        !g.current.moved &&
+        Math.abs(e.clientX - g.current.x) + Math.abs(e.clientY - g.current.y) >
+          6
+      ) {
+        g.current.moved = true;
+      }
+    },
+    onClick: () => {
+      if (activate && !g.current.moved) activate();
+    },
+    onKeyDown: (e: ReactKeyboardEvent) => {
+      if (activate && (e.key === "Enter" || e.key === " ")) {
+        e.preventDefault();
+        activate();
+      }
+    },
+  };
+}
+
 /* The bubble pinned on top of the video after choosing "Overlay". */
 /* A single overlay pinned over the video — a compact bubble the host can DRAG
    anywhere in the panel. Hovering reveals Minimize + Close; minimized collapses
@@ -745,6 +964,7 @@ function DraggableOverlay({
   onMove,
   onToggleMinimize,
   onClose,
+  onActivate,
 }: {
   data: ActiveOverlay;
   panelRef: RefObject<HTMLDivElement | null>;
@@ -752,6 +972,8 @@ function DraggableOverlay({
   onMove: (x: number, y: number) => void;
   onToggleMinimize: () => void;
   onClose: () => void;
+  /** A click (press without a drag) — opens the deep-link / Super Chat modal. */
+  onActivate?: () => void;
 }) {
   const { item, x, y, minimized } = data;
   const green = item.kind === "superchat";
@@ -759,10 +981,13 @@ function DraggableOverlay({
   const name = green ? item.sc.username : (pin as NonNullable<typeof pin>).name;
 
   const ref = useRef<HTMLDivElement>(null);
-  const drag = useRef<{ active: boolean; grabX: number; grabY: number }>({
+  const drag = useRef({
     active: false,
     grabX: 0,
     grabY: 0,
+    moved: false,
+    downX: 0,
+    downY: 0,
   });
 
   const onPointerDown = (e: ReactPointerEvent) => {
@@ -773,6 +998,9 @@ function DraggableOverlay({
       active: true,
       grabX: e.clientX - r.left,
       grabY: e.clientY - r.top,
+      moved: false,
+      downX: e.clientX,
+      downY: e.clientY,
     };
     try {
       el.setPointerCapture(e.pointerId);
@@ -782,6 +1010,16 @@ function DraggableOverlay({
   };
   const onPointerMove = (e: ReactPointerEvent) => {
     if (!drag.current.active) return;
+    // Past a small threshold this becomes a DRAG (not a click) — start moving.
+    if (
+      !drag.current.moved &&
+      Math.abs(e.clientX - drag.current.downX) +
+        Math.abs(e.clientY - drag.current.downY) >
+        4
+    ) {
+      drag.current.moved = true;
+    }
+    if (!drag.current.moved) return;
     const el = ref.current;
     const panel = panelRef.current;
     if (!el || !panel) return;
@@ -799,12 +1037,17 @@ function DraggableOverlay({
     onMove(nx, ny);
   };
   const endDrag = (e: ReactPointerEvent) => {
+    const wasActive = drag.current.active;
+    const wasMoved = drag.current.moved;
     drag.current.active = false;
     try {
       ref.current?.releasePointerCapture(e.pointerId);
     } catch {
       /* ignore */
     }
+    // A press with no meaningful movement is a CLICK → activate (deep-link the
+    // pinned item, or expand a Super Chat). A real drag just repositioned it.
+    if (wasActive && !wasMoved) onActivate?.();
   };
 
   const avatar = (
@@ -837,9 +1080,11 @@ function DraggableOverlay({
       onPointerCancel={endDrag}
     >
       {minimized ? (
-        // Minimized — a small avatar pill; click (no drag) to restore.
+        // Minimized — a small avatar pill; click to restore (stopPropagation on
+        // pointerdown so it never starts a drag / fires the activate click).
         <button
           type="button"
+          onPointerDown={(e) => e.stopPropagation()}
           onClick={onToggleMinimize}
           aria-label="Expand overlay"
           title="Expand"
@@ -1152,6 +1397,7 @@ function PinnedBubble({
   onOpenMenu,
   menuLabel = "Pinned item options",
   rightAction,
+  onActivate,
 }: {
   art: ReactNode;
   mid: ReactNode;
@@ -1166,14 +1412,24 @@ function PinnedBubble({
   menuLabel?: string;
   /** Replaces the ⋮ entirely (the chart-pin card's × unpin). */
   rightAction?: ReactNode;
+  /** Clicking the bubble body deep-links into the Decks drawer (the ⋮ / × still
+   *  stopPropagation so they never trigger this). */
+  onActivate?: () => void;
 }) {
   const [hover, setHover] = useState(false);
+  const tap = useTapActivate(onActivate);
   return (
     <div className="snap-start snap-always shrink-0 w-full">
       <div
         onMouseEnter={() => setHover(true)}
         onMouseLeave={() => setHover(false)}
-        className="relative flex items-center overflow-hidden"
+        {...tap}
+        role={onActivate ? "button" : undefined}
+        tabIndex={onActivate ? 0 : undefined}
+        className={cn(
+          "relative flex items-center overflow-hidden",
+          onActivate && "cursor-pointer"
+        )}
         style={{
           height,
           borderRadius: 12,
@@ -1222,9 +1478,10 @@ function PinnedBubble({
               <button
                 type="button"
                 aria-label={menuLabel}
-                onClick={(e) =>
-                  onOpenMenu(e.currentTarget.getBoundingClientRect())
-                }
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenMenu(e.currentTarget.getBoundingClientRect());
+                }}
                 className="inline-flex items-center justify-center text-ink-500 hover:text-white transition"
                 style={{ width: 20, height: 20 }}
               >
@@ -1396,12 +1653,18 @@ function LetterArt({ name }: { name: string }) {
 function PinnedItemBubble({
   item,
   onOpenMenu,
+  onOpenDeck,
 }: {
   item: PinnedItem;
   onOpenMenu?: (item: OverlayItem, rect: DOMRect) => void;
+  /** Clicking the card deep-links into the Decks drawer at the matching item. */
+  onOpenDeck?: (target: DeckTarget) => void;
 }) {
   const open = onOpenMenu
     ? (rect: DOMRect) => onOpenMenu({ kind: "pinned", item }, rect)
+    : undefined;
+  const activate = onOpenDeck
+    ? () => onOpenDeck(pinnedToTarget(item))
     : undefined;
   switch (item.kind) {
     case "token": {
@@ -1411,6 +1674,7 @@ function PinnedItemBubble({
           height={101}
           art={<TokenArt />}
           onOpenMenu={open}
+          onActivate={activate}
           corner={<IdentityPill type="creator" />}
           mid={
             <>
@@ -1471,6 +1735,7 @@ function PinnedItemBubble({
         <PinnedBubble
           art={<PresaleArt />}
           onOpenMenu={open}
+          onActivate={activate}
           mid={
             <>
               <TitleLine pill="presale">{item.title}</TitleLine>
@@ -1498,6 +1763,7 @@ function PinnedItemBubble({
         <PinnedBubble
           art={<PoolArt />}
           onOpenMenu={open}
+          onActivate={activate}
           mid={
             <>
               <TitleLine pill="pool">{item.title}</TitleLine>
@@ -1536,6 +1802,7 @@ function PinnedItemBubble({
         <PinnedBubble
           art={<MarketArt />}
           onOpenMenu={open}
+          onActivate={activate}
           mid={
             <>
               <TitleLine pill="market" size={11.5} weight={700} clamp2>
@@ -1560,6 +1827,7 @@ function PinnedItemBubble({
         <PinnedBubble
           art={<MaxArt />}
           onOpenMenu={open}
+          onActivate={activate}
           mid={
             <>
               <TitleLine pill="max" size={11.5} weight={700} clamp2>
@@ -1584,6 +1852,7 @@ function PinnedItemBubble({
         <PinnedBubble
           art={<LetterArt name={item.username} />}
           onOpenMenu={open}
+          onActivate={activate}
           mid={
             <>
               <TitleLine pill="post">{item.displayName}</TitleLine>
@@ -1602,6 +1871,7 @@ function SuperChatCard({
   sc,
   onOpenMenu,
   onRead,
+  onExpand,
 }: {
   sc: (typeof DRAWER_SUPERCHATS)[number];
   onOpenMenu?: (item: OverlayItem, rect: DOMRect) => void;
@@ -1611,11 +1881,34 @@ function SuperChatCard({
     amountUsd: number;
     message: string;
   }) => void;
+  /** Clicking the card BODY opens the full-message modal (NOT the voice — that's
+   *  the Σ logo only). */
+  onExpand?: (sc: {
+    username: string;
+    amountUsd: number;
+    message: string;
+  }) => void;
 }) {
+  const tap = useTapActivate(
+    onExpand
+      ? () =>
+          onExpand({
+            username: sc.username,
+            amountUsd: sc.amountUsd,
+            message: sc.message,
+          })
+      : undefined
+  );
   return (
     <div className="snap-start snap-always shrink-0 w-full">
       <div
-        className="relative flex items-center overflow-hidden"
+        {...tap}
+        role={onExpand ? "button" : undefined}
+        tabIndex={onExpand ? 0 : undefined}
+        className={cn(
+          "relative flex items-center overflow-hidden",
+          onExpand && "cursor-pointer"
+        )}
         style={{
           height: 70, // 52 × 1.35 per user — height only, contents unchanged
           borderRadius: 12,
@@ -1791,12 +2084,13 @@ function SuperChatCard({
         <button
           type="button"
           aria-label="Super chat options"
-          onClick={(e) =>
+          onClick={(e) => {
+            e.stopPropagation();
             onOpenMenu?.(
               { kind: "superchat", sc },
               e.currentTarget.getBoundingClientRect()
-            )
-          }
+            );
+          }}
           className="absolute inline-flex items-center justify-center rounded text-ink-500 hover:text-white hover:bg-white/10 transition"
           style={{ bottom: 4, right: 6, width: 20, height: 20, zIndex: 2 }}
         >
@@ -1812,14 +2106,18 @@ function SuperChatCard({
 function ChartPinCard({
   ticker,
   onUnpin,
+  onActivate,
 }: {
   ticker: string;
   onUnpin: () => void;
+  /** Clicking the card jumps to that ticker's chart in the DEX drawer. */
+  onActivate?: () => void;
 }) {
   return (
     <PinnedBubble
       art={<TokenArt label={ticker.slice(0, 1).toUpperCase()} />}
       corner={<IdentityPill type="creator" />}
+      onActivate={onActivate}
       mid={
         <>
           <TitleLine>${ticker}</TitleLine>
@@ -1830,7 +2128,10 @@ function ChartPinCard({
         <button
           type="button"
           aria-label={`Unpin ${ticker} chart`}
-          onClick={onUnpin}
+          onClick={(e) => {
+            e.stopPropagation();
+            onUnpin();
+          }}
           className="relative shrink-0 -mr-1 inline-flex items-center justify-center rounded-md text-ink-500 hover:text-white transition"
           style={{ width: 20, height: 28 }}
         >
@@ -2048,6 +2349,8 @@ function ContentDrawer({
   dismissed = [],
   receivedSuperChats = [],
   onReadSuperChat,
+  onExpandSuperChat,
+  onOpenDeck,
 }: {
   open: boolean;
   onToggle?: () => void;
@@ -2065,6 +2368,14 @@ function ContentDrawer({
     amountUsd: number;
     message: string;
   }) => void;
+  /** Clicking a Super Chat card body → open the full-message modal. */
+  onExpandSuperChat?: (sc: {
+    username: string;
+    amountUsd: number;
+    message: string;
+  }) => void;
+  /** Clicking a pinned card / chart → deep-link into the Decks drawer. */
+  onOpenDeck?: (target: DeckTarget) => void;
 }) {
   // Received Super Chats sit NEWEST-first ahead of the mock seed; mapped to the
   // drawer card shape (the seed carries a `warn` flag).
@@ -2149,6 +2460,7 @@ function ContentDrawer({
                   sc={sc}
                   onOpenMenu={onOpenMenu}
                   onRead={onReadSuperChat}
+                  onExpand={onExpandSuperChat}
                 />
               ))}
             </Carousel>
@@ -2167,6 +2479,7 @@ function ContentDrawer({
                   key={`chart-${t}`}
                   ticker={t}
                   onUnpin={() => onUnpinChart?.(t)}
+                  onActivate={() => onOpenDeck?.({ kind: "ticker", ticker: t })}
                 />
               ))}
               {pinnedItems.map((item) => (
@@ -2174,6 +2487,7 @@ function ContentDrawer({
                   key={item.id}
                   item={item}
                   onOpenMenu={onOpenMenu}
+                  onOpenDeck={onOpenDeck}
                 />
               ))}
             </Carousel>
