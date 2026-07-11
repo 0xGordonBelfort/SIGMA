@@ -257,6 +257,8 @@ export function DecksDrawer({
   // opens the Diamond Marketplace IN the drawer (no navigation).
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [createTokenOpen, setCreateTokenOpen] = useState(false);
+  const [createPresaleOpen, setCreatePresaleOpen] = useState(false);
+  const [createPredictionOpen, setCreatePredictionOpen] = useState(false);
   const [linkView, setLinkView] = useState(false);
   const [diamondsView, setDiamondsView] = useState(false);
   // Reset the + overlays / sub-views when the drawer closes so nothing reappears
@@ -264,6 +266,8 @@ export function DecksDrawer({
   useEffect(() => {
     if (!open) {
       setCreateTokenOpen(false);
+      setCreatePresaleOpen(false);
+      setCreatePredictionOpen(false);
       setPlusMenuOpen(false);
       setLinkView(false);
       setDiamondsView(false);
@@ -462,6 +466,14 @@ export function DecksDrawer({
                     setPlusMenuOpen(false);
                     setCreateTokenOpen(true);
                   }}
+                  onCreatePreSale={() => {
+                    setPlusMenuOpen(false);
+                    setCreatePresaleOpen(true);
+                  }}
+                  onCreatePrediction={() => {
+                    setPlusMenuOpen(false);
+                    setCreatePredictionOpen(true);
+                  }}
                   onLinkToken={() => {
                     setPlusMenuOpen(false);
                     setDetail(null);
@@ -614,9 +626,17 @@ export function DecksDrawer({
           </div>
         )}
 
-        {/* Create Token modal — opened by the + action icon; covers the drawer. */}
+        {/* Creation sheets — opened by the + action icon; cover the drawer. */}
         {createTokenOpen && (
           <CreateTokenModal onClose={() => setCreateTokenOpen(false)} />
+        )}
+        {createPresaleOpen && (
+          <CreatePreSaleModal onClose={() => setCreatePresaleOpen(false)} />
+        )}
+        {createPredictionOpen && (
+          <CreatePredictionModal
+            onClose={() => setCreatePredictionOpen(false)}
+          />
         )}
       </div>
     </div>
@@ -625,14 +645,58 @@ export function DecksDrawer({
 
 /* ── Create Token modal (preview) — opened by the + action icon ───────── */
 
-function CreateTokenModal({ onClose }: { onClose: () => void }) {
-  const [name, setName] = useState("");
-  const [ticker, setTicker] = useState("");
-  const [desc, setDesc] = useState("");
-  const inputCls =
-    "w-full h-10 rounded-xl bg-ink-950 border border-ink-700 px-3 text-[13px] text-white placeholder:text-ink-500 focus:outline-none focus:border-green-400/60 transition";
-  const labelCls =
-    "text-[11px] font-bold uppercase tracking-wide text-ink-500 mb-1 block";
+// Shared field styles for the in-drawer creation sheets.
+const CREATE_INPUT_CLS =
+  "w-full h-10 rounded-xl bg-ink-950 border border-ink-700 px-3 text-[13px] text-white placeholder:text-ink-500 focus:outline-none focus:border-green-400/60 transition";
+const CREATE_LABEL_CLS =
+  "text-[11px] font-bold uppercase tracking-wide text-ink-500 mb-1 block";
+
+type CreateAccent = "green" | "blue" | "orange";
+const CREATE_ACCENT: Record<
+  CreateAccent,
+  { chip: string; btn: string; glow: string }
+> = {
+  green: {
+    chip: "bg-green-500/15 text-green-300",
+    btn: "bg-green-500 text-black hover:bg-green-400",
+    glow: "0 0 16px rgba(74,222,128,0.4)",
+  },
+  blue: {
+    chip: "bg-blue-500/15 text-blue-300",
+    btn: "bg-blue-500 text-black hover:bg-blue-400",
+    glow: "0 0 16px rgba(96,165,250,0.4)",
+  },
+  orange: {
+    chip: "bg-orange-500/15 text-orange-300",
+    btn: "bg-orange-500 text-black hover:bg-orange-400",
+    glow: "0 0 16px rgba(251,146,60,0.4)",
+  },
+};
+
+// A generic in-drawer creation bottom-sheet — the shared shell behind Create
+// Token / Pre-Sale / Prediction. Covers the drawer (absolute inset-0 z-60) with
+// a header (icon + title + subtitle + close), a scrollable field body, and a
+// sticky accent CTA. Submit is a preview no-op (just closes).
+function CreateSheet({
+  title,
+  subtitle,
+  icon,
+  accent,
+  ctaLabel,
+  ctaIcon,
+  onClose,
+  children,
+}: {
+  title: string;
+  subtitle: string;
+  icon: ReactNode;
+  accent: CreateAccent;
+  ctaLabel: string;
+  ctaIcon: ReactNode;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const a = CREATE_ACCENT[accent];
   return (
     <div className="absolute inset-0 z-[60] overflow-hidden">
       <div
@@ -643,21 +707,26 @@ function CreateTokenModal({ onClose }: { onClose: () => void }) {
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Create token"
+        aria-label={title}
         className="absolute inset-x-0 bottom-0 flex max-h-[94%] flex-col rounded-t-3xl border-t border-white/10 bg-ink-900"
       >
         <div className="shrink-0 px-4 pt-2 pb-3">
           <div className="mx-auto mb-2 h-1 w-10 rounded-full bg-white/25" />
           <div className="flex items-center gap-2.5">
-            <span className="h-9 w-9 shrink-0 rounded-xl inline-flex items-center justify-center bg-green-500/15 text-green-300">
-              <Rocket size={18} />
+            <span
+              className={cn(
+                "h-9 w-9 shrink-0 rounded-xl inline-flex items-center justify-center",
+                a.chip
+              )}
+            >
+              {icon}
             </span>
             <div className="min-w-0 flex-1">
               <div className="text-[15px] font-extrabold text-white leading-tight">
-                Create Token
+                {title}
               </div>
               <div className="text-[11px] text-ink-400 leading-tight">
-                Launch a new token right from the room.
+                {subtitle}
               </div>
             </div>
             <button
@@ -671,57 +740,218 @@ function CreateTokenModal({ onClose }: { onClose: () => void }) {
           </div>
         </div>
         <div className="flex-1 min-h-0 overflow-y-auto px-4 pb-3 space-y-3">
-          <button
-            type="button"
-            className="w-full aspect-[3/1] rounded-2xl border border-dashed border-ink-600 bg-ink-950/50 flex flex-col items-center justify-center gap-1 text-ink-500 hover:border-green-400/60 hover:text-ink-300 transition"
-          >
-            <ImageIcon size={20} />
-            <span className="text-[12px] font-semibold">Add token image</span>
-          </button>
-          <div className="grid grid-cols-2 gap-2">
-            <div>
-              <label className={labelCls}>Name</label>
-              <input
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Sigma Coin"
-                className={inputCls}
-              />
-            </div>
-            <div>
-              <label className={labelCls}>Ticker</label>
-              <input
-                value={ticker}
-                onChange={(e) => setTicker(e.target.value.toUpperCase())}
-                placeholder="SIGMA"
-                className={cn(inputCls, "tabular-nums")}
-              />
-            </div>
-          </div>
-          <div>
-            <label className={labelCls}>Description</label>
-            <textarea
-              value={desc}
-              onChange={(e) => setDesc(e.target.value)}
-              placeholder="What is this token about?"
-              rows={3}
-              className="w-full rounded-xl bg-ink-950 border border-ink-700 px-3 py-2 text-[13px] text-white placeholder:text-ink-500 focus:outline-none focus:border-green-400/60 transition resize-none"
-            />
-          </div>
+          {children}
         </div>
         <div className="shrink-0 px-4 pt-2 pb-3 border-t border-white/5">
           <button
             type="button"
             onClick={onClose}
-            className="w-full h-12 rounded-2xl bg-green-500 text-black font-extrabold text-sm inline-flex items-center justify-center gap-2 hover:bg-green-400 active:scale-[0.99] transition"
-            style={{ boxShadow: "0 0 16px rgba(74,222,128,0.4)" }}
+            className={cn(
+              "w-full h-12 rounded-2xl font-extrabold text-sm inline-flex items-center justify-center gap-2 active:scale-[0.99] transition",
+              a.btn
+            )}
+            style={{ boxShadow: a.glow }}
           >
-            <Rocket size={15} fill="currentColor" />
-            Create Token
+            {ctaIcon}
+            {ctaLabel}
           </button>
         </div>
       </div>
     </div>
+  );
+}
+
+function CreateTokenModal({ onClose }: { onClose: () => void }) {
+  const [name, setName] = useState("");
+  const [ticker, setTicker] = useState("");
+  const [desc, setDesc] = useState("");
+  return (
+    <CreateSheet
+      title="Create Token"
+      subtitle="Launch a new token right from the room."
+      icon={<Rocket size={18} />}
+      accent="green"
+      ctaLabel="Create Token"
+      ctaIcon={<Rocket size={15} fill="currentColor" />}
+      onClose={onClose}
+    >
+      <button
+        type="button"
+        className="w-full aspect-[3/1] rounded-2xl border border-dashed border-ink-600 bg-ink-950/50 flex flex-col items-center justify-center gap-1 text-ink-500 hover:border-green-400/60 hover:text-ink-300 transition"
+      >
+        <ImageIcon size={20} />
+        <span className="text-[12px] font-semibold">Add token image</span>
+      </button>
+      <div className="grid grid-cols-2 gap-2">
+        <div>
+          <label className={CREATE_LABEL_CLS}>Name</label>
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Sigma Coin"
+            className={CREATE_INPUT_CLS}
+          />
+        </div>
+        <div>
+          <label className={CREATE_LABEL_CLS}>Ticker</label>
+          <input
+            value={ticker}
+            onChange={(e) => setTicker(e.target.value.toUpperCase())}
+            placeholder="SIGMA"
+            className={cn(CREATE_INPUT_CLS, "tabular-nums")}
+          />
+        </div>
+      </div>
+      <div>
+        <label className={CREATE_LABEL_CLS}>Description</label>
+        <textarea
+          value={desc}
+          onChange={(e) => setDesc(e.target.value)}
+          placeholder="What is this token about?"
+          rows={3}
+          className="w-full rounded-xl bg-ink-950 border border-ink-700 px-3 py-2 text-[13px] text-white placeholder:text-ink-500 focus:outline-none focus:border-green-400/60 transition resize-none"
+        />
+      </div>
+    </CreateSheet>
+  );
+}
+
+function CreatePreSaleModal({ onClose }: { onClose: () => void }) {
+  const [name, setName] = useState("");
+  const [ticker, setTicker] = useState("");
+  const [target, setTarget] = useState("");
+  const [duration, setDuration] = useState("24h");
+  return (
+    <CreateSheet
+      title="Create Pre-Sale"
+      subtitle="Raise SOL toward a launch target before you go live."
+      icon={<Ticket size={18} />}
+      accent="blue"
+      ctaLabel="Create Pre-Sale"
+      ctaIcon={<Ticket size={15} />}
+      onClose={onClose}
+    >
+      <div className="grid grid-cols-2 gap-2">
+        <div>
+          <label className={CREATE_LABEL_CLS}>Name</label>
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Anchor Harbor"
+            className={CREATE_INPUT_CLS}
+          />
+        </div>
+        <div>
+          <label className={CREATE_LABEL_CLS}>Ticker</label>
+          <input
+            value={ticker}
+            onChange={(e) => setTicker(e.target.value.toUpperCase())}
+            placeholder="ANCR"
+            className={cn(CREATE_INPUT_CLS, "tabular-nums")}
+          />
+        </div>
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        <div>
+          <label className={CREATE_LABEL_CLS}>Target (SOL)</label>
+          <input
+            value={target}
+            onChange={(e) => setTarget(e.target.value.replace(/[^\d.]/g, ""))}
+            placeholder="1000"
+            inputMode="decimal"
+            className={cn(CREATE_INPUT_CLS, "tabular-nums")}
+          />
+        </div>
+        <div>
+          <label className={CREATE_LABEL_CLS}>Duration</label>
+          <select
+            value={duration}
+            onChange={(e) => setDuration(e.target.value)}
+            className={cn(CREATE_INPUT_CLS, "appearance-none")}
+          >
+            <option value="12h">12 hours</option>
+            <option value="24h">24 hours</option>
+            <option value="3d">3 days</option>
+            <option value="7d">7 days</option>
+          </select>
+        </div>
+      </div>
+    </CreateSheet>
+  );
+}
+
+function CreatePredictionModal({ onClose }: { onClose: () => void }) {
+  const [question, setQuestion] = useState("");
+  const [category, setCategory] = useState("Crypto");
+  const [closesIn, setClosesIn] = useState("24h");
+  return (
+    <CreateSheet
+      title="Create Prediction"
+      subtitle="Open a YES / NO market for the room to trade."
+      icon={<TrendingUp size={18} />}
+      accent="orange"
+      ctaLabel="Create Prediction"
+      ctaIcon={<TrendingUp size={15} />}
+      onClose={onClose}
+    >
+      <div>
+        <label className={CREATE_LABEL_CLS}>Question</label>
+        <textarea
+          value={question}
+          onChange={(e) => setQuestion(e.target.value)}
+          placeholder="Will $SIGMA cross $3M market cap today?"
+          rows={2}
+          className="w-full rounded-xl bg-ink-950 border border-ink-700 px-3 py-2 text-[13px] text-white placeholder:text-ink-500 focus:outline-none focus:border-orange-400/60 transition resize-none"
+        />
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        <div>
+          <label className={CREATE_LABEL_CLS}>Category</label>
+          <select
+            value={category}
+            onChange={(e) => setCategory(e.target.value)}
+            className={cn(CREATE_INPUT_CLS, "appearance-none")}
+          >
+            <option>Crypto</option>
+            <option>Stream</option>
+            <option>Launchpad</option>
+            <option>Sports</option>
+          </select>
+        </div>
+        <div>
+          <label className={CREATE_LABEL_CLS}>Closes in</label>
+          <select
+            value={closesIn}
+            onChange={(e) => setClosesIn(e.target.value)}
+            className={cn(CREATE_INPUT_CLS, "appearance-none")}
+          >
+            <option value="1h">1 hour</option>
+            <option value="24h">24 hours</option>
+            <option value="3d">3 days</option>
+            <option value="7d">7 days</option>
+          </select>
+        </div>
+      </div>
+      {/* Both sides open at even odds — the market moves as the room trades. */}
+      <div className="grid grid-cols-2 gap-2">
+        <div className="rounded-xl border border-blue-400/35 bg-blue-500/[0.12] px-3 py-2 text-center">
+          <div className="text-[10px] font-extrabold uppercase tracking-wide text-blue-300">
+            Yes
+          </div>
+          <div className="text-[15px] font-extrabold tabular-nums text-blue-300">
+            $0.50
+          </div>
+        </div>
+        <div className="rounded-xl border border-orange-400/35 bg-orange-500/[0.12] px-3 py-2 text-center">
+          <div className="text-[10px] font-extrabold uppercase tracking-wide text-orange-300">
+            No
+          </div>
+          <div className="text-[15px] font-extrabold tabular-nums text-orange-300">
+            $0.50
+          </div>
+        </div>
+      </div>
+    </CreateSheet>
   );
 }
 
@@ -730,39 +960,68 @@ function CreateTokenModal({ onClose }: { onClose: () => void }) {
 function PlusMenu({
   onClose,
   onCreateToken,
+  onCreatePreSale,
+  onCreatePrediction,
   onLinkToken,
 }: {
   onClose: () => void;
   onCreateToken: () => void;
+  onCreatePreSale: () => void;
+  onCreatePrediction: () => void;
   onLinkToken: () => void;
 }) {
+  const items: {
+    label: string;
+    icon: typeof Rocket;
+    color: string;
+    onClick: () => void;
+  }[] = [
+    {
+      label: "Create Token",
+      icon: Rocket,
+      color: "text-green-300",
+      onClick: onCreateToken,
+    },
+    {
+      label: "Create Pre-Sale",
+      icon: Ticket,
+      color: "text-blue-300",
+      onClick: onCreatePreSale,
+    },
+    {
+      label: "Create Prediction",
+      icon: TrendingUp,
+      color: "text-orange-300",
+      onClick: onCreatePrediction,
+    },
+    {
+      label: "Link Token",
+      icon: Link2,
+      color: "text-green-300",
+      onClick: onLinkToken,
+    },
+  ];
   return (
     <>
       {/* Outside-click backdrop. */}
       <div className="fixed inset-0 z-40" onClick={onClose} aria-hidden />
       <div
         role="menu"
-        className="absolute top-full left-0 mt-1 z-50 min-w-[172px] rounded-xl border border-white/15 shadow-2xl py-1"
+        className="absolute top-full left-0 mt-1 z-50 min-w-[184px] rounded-xl border border-white/15 shadow-2xl py-1"
         style={{ background: "#242429" }}
       >
-        <button
-          type="button"
-          role="menuitem"
-          onClick={onCreateToken}
-          className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-ink-100 hover:bg-white/10 transition text-left"
-        >
-          <Rocket size={15} className="text-green-300 shrink-0" />
-          Create Token
-        </button>
-        <button
-          type="button"
-          role="menuitem"
-          onClick={onLinkToken}
-          className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-ink-100 hover:bg-white/10 transition text-left"
-        >
-          <Link2 size={15} className="text-green-300 shrink-0" />
-          Link Token
-        </button>
+        {items.map(({ label, icon: Icon, color, onClick }) => (
+          <button
+            key={label}
+            type="button"
+            role="menuitem"
+            onClick={onClick}
+            className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-ink-100 hover:bg-white/10 transition text-left"
+          >
+            <Icon size={15} className={cn("shrink-0", color)} />
+            {label}
+          </button>
+        ))}
       </div>
     </>
   );
@@ -1526,53 +1785,78 @@ function DexPanel({
   );
   return (
     <div className="flex-1 min-h-0 flex flex-col">
-      <div className="flex-1 min-h-0 overflow-y-auto px-3 pt-2 pb-4 space-y-2">
-        {rows.map((t) => (
-          <div
-            key={t.mint}
-            role="button"
-            tabIndex={0}
-            onClick={() => onOpen({ kind: "token", launch: t, tone: "green" })}
-            className="w-full flex items-center gap-2.5 rounded-2xl border border-white/[0.07] bg-ink-800 p-2 cursor-pointer hover:border-white/20 transition"
-          >
-            <TokenGraphic
-              launch={t}
-              className="shrink-0 w-[52px] h-[52px] rounded-xl ring-1 ring-inset ring-white/10"
-              fontSize={26}
-            />
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5">
-                <span className="text-[13px] font-extrabold text-white truncate">
-                  ${t.ticker}
-                </span>
-                {t.isLive && (
-                  <span className="text-[8px] font-extrabold uppercase tracking-wider text-green-300 bg-green-500/15 border border-green-400/40 rounded px-1 py-px leading-none">
-                    Live
+      {/* Exactly TWO cards visible — each card is half the viewport height
+          (minus half the gap) with snap, so a third never peeks at the bottom. */}
+      <div className="flex-1 min-h-0 overflow-y-auto snap-y snap-mandatory scroll-pt-2 px-3 py-2 space-y-2.5">
+        {rows.map((t) => {
+          const up = t.change24h >= 0;
+          return (
+            <div
+              key={t.mint}
+              role="button"
+              tabIndex={0}
+              onClick={() =>
+                onOpen({ kind: "token", launch: t, tone: "green" })
+              }
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  onOpen({ kind: "token", launch: t, tone: "green" });
+                }
+              }}
+              className="h-[calc(50%-5px)] w-full flex snap-start items-center gap-3 rounded-2xl border border-white/[0.07] bg-ink-800 px-3 cursor-pointer hover:border-white/20 transition"
+            >
+              <TokenGraphic
+                launch={t}
+                className="shrink-0 w-[68px] h-[68px] rounded-2xl ring-1 ring-inset ring-white/10"
+                fontSize={34}
+              />
+              <div className="min-w-0 flex-1">
+                {/* Name is the biggest, most prominent text; $TICKER to its
+                    right in smaller gray on the same line. */}
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-[18px] font-extrabold text-white truncate leading-tight">
+                    {t.name}
                   </span>
-                )}
+                  <span className="shrink-0 text-[13px] font-semibold text-ink-400 tabular-nums">
+                    ${t.ticker}
+                  </span>
+                  {t.isLive && (
+                    <span className="shrink-0 text-[8px] font-extrabold uppercase tracking-wider text-green-300 bg-green-500/15 border border-green-400/40 rounded px-1 py-px leading-none">
+                      Live
+                    </span>
+                  )}
+                </div>
+                {/* Market Cap on its own line below the name/ticker. */}
+                <div className="mt-1.5 flex items-baseline gap-1.5">
+                  <span className="text-[15px] font-extrabold text-white tabular-nums leading-none">
+                    {fmtCompactUsd(t.marketCapUsd)}
+                  </span>
+                  <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
+                    MC
+                  </span>
+                </div>
               </div>
-              <div className="text-[11px] text-ink-400 truncate">{t.name}</div>
-              {/* Market Cap = the most prominent number. */}
-              <div className="mt-0.5 flex items-baseline gap-1.5">
-                <span className="text-[16px] font-extrabold text-white tabular-nums leading-none">
-                  {fmtCompactUsd(t.marketCapUsd)}
+              {/* Price + % — far right, big and prominent. */}
+              <div className="shrink-0 flex flex-col items-end gap-1">
+                <span className="text-[19px] font-extrabold text-white tabular-nums leading-none">
+                  {fmtPrice(t.priceUsd)}
                 </span>
-                <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
-                  MC
+                <span
+                  className={cn(
+                    "inline-flex items-center gap-0.5 text-[15px] font-extrabold tabular-nums leading-none",
+                    up ? "text-green-400" : "text-rose-400"
+                  )}
+                >
+                  {up ? <TrendingUp size={16} /> : <TrendingDown size={16} />}
+                  {up ? "+" : ""}
+                  {t.change24h.toFixed(1)}%
                 </span>
               </div>
+              <CardMenuButton onMenu={onMenu} />
             </div>
-            <div className="shrink-0 flex flex-col items-end gap-0.5">
-              <span className="text-[12px] font-bold text-ink-200 tabular-nums">
-                {fmtPrice(t.priceUsd)}
-              </span>
-              <span className="text-[11px]">
-                <ChangePill change={t.change24h} />
-              </span>
-            </div>
-            <CardMenuButton onMenu={onMenu} />
-          </div>
-        ))}
+          );
+        })}
         {rows.length === 0 && (
           <div className="pt-8 text-center text-[12px] text-ink-500">
             No tokens match “{query}”.
@@ -1613,11 +1897,11 @@ function CardGridPanel({
           first row aligns cleanly; no half-cards left resting at the top). The
           per-panel search row moved to the header, freeing this vertical space
           so the cards get a comfortable cushion above + below. */}
-      <div className="flex-1 min-h-0 overflow-y-auto snap-y snap-mandatory scroll-pt-2 px-3 pt-2 pb-4">
+      <div className="flex-1 min-h-0 overflow-y-auto snap-y snap-mandatory px-3">
         {rows.map((pair, i) => (
           <div
             key={i}
-            className="grid snap-start snap-always grid-cols-2 gap-x-2.5 pb-3.5"
+            className="grid h-full snap-start snap-always grid-cols-2 content-center gap-x-2.5"
           >
             {pair.map((l) => (
               <TokenCard
@@ -1909,11 +2193,11 @@ function LiquidityPanel({
   const rows = chunk2(shown);
   return (
     <div className="flex-1 min-h-0 flex flex-col">
-      <div className="flex-1 min-h-0 overflow-y-auto snap-y snap-mandatory scroll-pt-2 px-3 pt-2 pb-4">
+      <div className="flex-1 min-h-0 overflow-y-auto snap-y snap-mandatory px-3">
         {rows.map((pair, i) => (
           <div
             key={i}
-            className="grid snap-start snap-always grid-cols-2 gap-x-2.5 pb-3.5"
+            className="grid h-full snap-start snap-always grid-cols-2 content-center gap-x-2.5"
           >
             {pair.map((p) => (
               <PoolCard key={p.id} pool={p} onOpen={onOpen} onMenu={onMenu} />
