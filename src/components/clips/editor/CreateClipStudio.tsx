@@ -653,6 +653,8 @@ export function CreateClipStudio({
   // Mirror of takeUrl so unmount cleanup can revoke without effect deps.
   const takeUrlRef = useRef<string | null>(null);
   takeUrlRef.current = takeUrl;
+  // The raw recorded blob — uploaded at post time (/api/clips/upload).
+  const takeBlobRef = useRef<Blob | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
@@ -699,6 +701,7 @@ export function CreateClipStudio({
   }, []);
 
   const clearTake = useCallback(() => {
+    takeBlobRef.current = null;
     setTakeUrl((url) => {
       if (url) URL.revokeObjectURL(url);
       return null;
@@ -780,7 +783,11 @@ export function CreateClipStudio({
       };
       recorder.onstop = () => {
         if (!chunks.length) return;
-        const url = URL.createObjectURL(new Blob(chunks, { type: mime }));
+        const blob = new Blob(chunks, { type: mime });
+        // The raw blob is kept for the post-time upload (/api/clips/upload);
+        // the object URL only drives the in-layer replay.
+        takeBlobRef.current = blob;
+        const url = URL.createObjectURL(blob);
         // clearTake at the top of the next startRecording revokes this.
         setTakeUrl((prev) => {
           if (prev) URL.revokeObjectURL(prev);
@@ -883,6 +890,7 @@ export function CreateClipStudio({
     setCamStatus("idle");
     setRecording(false);
     setRecSec(0);
+    takeBlobRef.current = null;
     setTakeUrl((url) => {
       if (url) URL.revokeObjectURL(url);
       return null;
@@ -1136,6 +1144,7 @@ export function CreateClipStudio({
             camPlacement: reaction.camPlacement,
             recordedSec: recSec,
             hasRecordedTake: !!takeUrl,
+            takeUrl: null, // filled after the upload settles, below
           }
         : null,
       token: token ? { mint: token.mint, ticker: token.ticker } : null,
@@ -1143,44 +1152,76 @@ export function CreateClipStudio({
       destination: postDest,
     };
 
-    // Persist for real when the master media is addressable: the Clip row is
-    // created immediately (videoUrl = the un-encoded master) and the full
-    // editor state rides along as the render job (Clip.editPayload) for the
-    // future encode worker. Anything non-http (blob takes, imageless audio
-    // spaces) or any failure (unauthed preview, offline) degrades to the
-    // legacy stubbed close — posting never blocks the UX.
+    // Persist for real when the master media is addressable: the recorded
+    // camera take (if any) is uploaded first (/api/clips/upload → public
+    // URL, stamped into the render job), then the Clip row is created
+    // (videoUrl = the un-encoded master) with the full editor state as
+    // Clip.editPayload for the future encode worker. Any failure at either
+    // step — unauthed preview, offline, S3 unconfigured — degrades to the
+    // legacy stubbed close; posting never blocks the UX.
     const masterUrl = reaction
       ? reaction.source.videoUrl
       : (recordedVideoUrl ?? space.audioPreviewUrl ?? null);
     const isHttp = (u: string | null | undefined): u is string =>
       !!u && /^https?:\/\//i.test(u);
     const thumb = reaction?.source.thumbnailUrl ?? space.backgroundUrl;
+    const takeBlob = reaction ? takeBlobRef.current : null;
     const request = isHttp(masterUrl)
-      ? fetch("/api/clips", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            title: (caption.trim() || space.title || "Sigma clip").slice(0, 200),
-            videoUrl: masterUrl,
-            thumbnailUrl: isHttp(thumb) ? thumb : undefined,
-            durationSec: Math.max(1, Math.round(clipLength)),
-            editPayload: payload,
-          }),
-        })
-          .then((res) => {
-            if (process.env.NODE_ENV !== "production") {
-              console.debug(
-                res.ok
-                  ? "[clip-studio] clip persisted with render payload"
-                  : `[clip-studio] POST /api/clips ${res.status} — stubbed close`
+      ? (async () => {
+          if (takeBlob && payload.reaction) {
+            try {
+              const form = new FormData();
+              form.append(
+                "file",
+                new File([takeBlob], "take.webm", {
+                  type: takeBlob.type || "video/webm",
+                })
               );
+              const up = await fetch("/api/clips/upload", {
+                method: "POST",
+                body: form,
+              });
+              if (up.ok) {
+                const { publicUrl } = (await up.json()) as {
+                  publicUrl?: string;
+                };
+                payload.reaction.takeUrl = publicUrl ?? null;
+              } else if (process.env.NODE_ENV !== "production") {
+                console.debug(
+                  `[clip-studio] take upload ${up.status} — posting without takeUrl`
+                );
+              }
+            } catch {
+              if (process.env.NODE_ENV !== "production") {
+                console.debug(
+                  "[clip-studio] take upload unreachable — posting without takeUrl"
+                );
+              }
             }
-          })
-          .catch(() => {
-            if (process.env.NODE_ENV !== "production") {
-              console.debug("[clip-studio] POST unreachable — stubbed close");
-            }
-          })
+          }
+          const res = await fetch("/api/clips", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              title: (caption.trim() || space.title || "Sigma clip").slice(0, 200),
+              videoUrl: masterUrl,
+              thumbnailUrl: isHttp(thumb) ? thumb : undefined,
+              durationSec: Math.max(1, Math.round(clipLength)),
+              editPayload: payload,
+            }),
+          });
+          if (process.env.NODE_ENV !== "production") {
+            console.debug(
+              res.ok
+                ? "[clip-studio] clip persisted with render payload"
+                : `[clip-studio] POST /api/clips ${res.status} — stubbed close`
+            );
+          }
+        })().catch(() => {
+          if (process.env.NODE_ENV !== "production") {
+            console.debug("[clip-studio] POST unreachable — stubbed close");
+          }
+        })
       : Promise.resolve(
           process.env.NODE_ENV !== "production"
             ? console.debug("[clip-studio] no http master URL — payload only", payload)
