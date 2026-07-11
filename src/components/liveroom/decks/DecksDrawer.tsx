@@ -23,6 +23,7 @@ import {
   useState,
   type CSSProperties,
   type ReactNode,
+  type MouseEvent as ReactMouseEvent,
 } from "react";
 import {
   CandlestickChart,
@@ -1772,6 +1773,44 @@ function PredictionsPanel({
   );
 }
 
+// Prediction cue card — deliberately NOT the media-tile grammar of the token
+// cards. A prediction has no logo/chart to show; the confusing odds chart + big
+// LCD % are gone. The card is just the QUESTION and the two colour-matched
+// outcomes with their CURRENT PRICE (blue Yes / orange No) — the price is the
+// probability, shown the way a trader reads it. This is the platform-standard
+// clean prediction card. Tapping anywhere (or an outcome) opens the market.
+function OutcomeButton({
+  label,
+  price,
+  tone,
+  onClick,
+}: {
+  label: string;
+  price: string;
+  tone: "yes" | "no";
+  onClick: (e: ReactMouseEvent) => void;
+}) {
+  const c =
+    tone === "yes"
+      ? "border-blue-400/35 bg-blue-500/[0.13] text-blue-300 hover:bg-blue-500/25"
+      : "border-orange-400/35 bg-orange-500/[0.13] text-orange-300 hover:bg-orange-500/25";
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn(
+        "flex items-center justify-between rounded-lg border px-2.5 py-2 transition active:scale-[0.98]",
+        c
+      )}
+    >
+      <span className="text-[11px] font-extrabold uppercase tracking-wide">
+        {label}
+      </span>
+      <span className="text-[15px] font-extrabold tabular-nums">{price}</span>
+    </button>
+  );
+}
+
 function PredictionCard({
   market,
   onOpen,
@@ -1781,10 +1820,14 @@ function PredictionCard({
   onOpen: (s: Subject) => void;
   onMenu: (rect: DOMRect) => void;
 }) {
-  const yesWin = market.yesPct >= 50;
-  const hue = hueFor(market.id, 220);
-  const motif = motifFor(market.id);
   const open = () => onOpen({ kind: "market", market });
+  const bet = (e: ReactMouseEvent) => {
+    e.stopPropagation();
+    open();
+  };
+  // Outcome share price = implied probability, shown as the "current price".
+  const yesPrice = `$${(market.yesPct / 100).toFixed(2)}`;
+  const noPrice = `$${((100 - market.yesPct) / 100).toFixed(2)}`;
   return (
     <div
       role="button"
@@ -1796,71 +1839,32 @@ function PredictionCard({
           open();
         }
       }}
-      className="group relative min-w-0 cursor-pointer text-left transition-transform duration-150 hover:-translate-y-0.5"
+      className="group relative flex h-full min-w-0 cursor-pointer flex-col gap-2 rounded-xl bg-ink-900/55 p-2.5 text-left ring-1 ring-inset ring-white/[0.07] transition hover:-translate-y-0.5 hover:ring-white/15"
     >
-      {/* Borderless 5:3 art tile — motif art + odds spark + odds LCD (green when
-          YES is winning, red when NO). */}
-      <div className="relative aspect-[5/3] overflow-hidden rounded-[10px] bg-black">
-        <MotifArt
-          seed={market.id}
-          hue={hue}
-          motif={motif}
-          className="transition-transform duration-300 group-hover:scale-[1.03]"
-        />
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[34%] opacity-90">
-          <Sparkline
-            points={market.series}
-            className="h-full w-full"
-            strokeWidth={2}
-          />
-        </div>
-        {market.fresh && (
-          <span className="absolute left-1.5 top-1.5 inline-flex items-center rounded-md bg-black/65 px-1.5 py-0.5 text-[8.5px] font-bold uppercase tracking-[0.08em] text-green-300 backdrop-blur-md">
-            New
-          </span>
-        )}
-        <CueLcd value={`${market.yesPct}%`} accent={yesWin ? "green" : "red"} />
-      </div>
-
-      {/* Two-line question · ⋮ */}
-      <div className="mt-[7px] flex min-w-0 items-start gap-1.5">
-        <span className="min-w-0 flex-1 text-[12.5px] font-bold leading-[1.3] text-white line-clamp-2 transition-colors group-hover:text-green-300">
+      {/* The QUESTION is the focus. */}
+      <div className="flex min-w-0 items-start gap-1.5">
+        <span className="min-w-0 flex-1 text-[13px] font-bold leading-snug text-white line-clamp-3 transition-colors group-hover:text-green-300">
           {market.question}
         </span>
         <InlineMenuButton onMenu={onMenu} />
       </div>
-      <div className="mt-px truncate text-[10.5px] font-medium text-ink-400">
-        {market.category} · {fmtCompactUsd(market.volumeUsd)} TVL · ends{" "}
-        {market.closesIn}
+      {/* Small meta line — category · volume · closes. */}
+      <div className="flex min-w-0 items-center gap-1.5 text-[10px] text-ink-400">
+        {market.fresh && (
+          <span className="shrink-0 rounded bg-green-500/15 px-1 py-px text-[8.5px] font-bold uppercase tracking-wider text-green-300">
+            New
+          </span>
+        )}
+        <span className="truncate">
+          {market.category} · {fmtCompactUsd(market.volumeUsd)} · ends{" "}
+          {market.closesIn}
+        </span>
       </div>
-      {/* Paper-bet YES / NO — each flips to its price on hover ($0.68 / $0.32). */}
-      <div className="mt-1.5 flex gap-1.5">
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            open();
-          }}
-          className="group/yes flex-none rounded-[7px] bg-blue-500/[0.12] px-3 py-[3px] text-[10px] font-extrabold tabular-nums text-blue-300 transition hover:bg-blue-500/20"
-        >
-          <span className="group-hover/yes:hidden">YES</span>
-          <span className="hidden group-hover/yes:inline">
-            $0.{market.yesPct}
-          </span>
-        </button>
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            open();
-          }}
-          className="group/no flex-none rounded-[7px] bg-orange-500/[0.12] px-3 py-[3px] text-[10px] font-extrabold tabular-nums text-orange-300 transition hover:bg-orange-500/20"
-        >
-          <span className="group-hover/no:hidden">NO</span>
-          <span className="hidden group-hover/no:inline">
-            $0.{100 - market.yesPct}
-          </span>
-        </button>
+      {/* The two colour-matched outcomes with their current price (pinned to the
+          bottom so paired cards line up). */}
+      <div className="mt-auto grid grid-cols-2 gap-1.5 pt-0.5">
+        <OutcomeButton label="Yes" price={yesPrice} tone="yes" onClick={bet} />
+        <OutcomeButton label="No" price={noPrice} tone="no" onClick={bet} />
       </div>
       <CueStats
         hearts={Math.max(24, Math.round(market.volumeUsd / 90))}
