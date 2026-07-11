@@ -1104,10 +1104,6 @@ function FastChatOverlay({
   );
   const nextId = useRef(FAST_CHAT_LINES.length);
   const scrollRef = useRef<HTMLDivElement>(null);
-  // Auto-stick to the newest message ONLY while the user is already at the
-  // bottom; if they scroll up to re-read, pause the auto-scroll until they
-  // return to the bottom (the standard live-chat scrollback behaviour).
-  const stick = useRef(true);
 
   // Continuously stream new messages; cap the buffer, then stick to the newest.
   useEffect(() => {
@@ -1121,30 +1117,29 @@ function FastChatOverlay({
     }, 1300);
     return () => window.clearInterval(iv);
   }, []);
+  // Ambient ticker — always stick to the newest (the body has no user scroll,
+  // so there is nothing to fight; it just streams).
   useEffect(() => {
     const el = scrollRef.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
+    if (el) el.scrollTop = el.scrollHeight;
   }, [msgs]);
-  const onScroll = () => {
-    const el = scrollRef.current;
-    if (el)
-      stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
-  };
 
-  // Drag (header) + resize (corner grip) — both update the fractional box.
+  // Move (drag the body) + resize (the top-left grip, anchored to the box's
+  // bottom-right corner). Both update the fractional box via one gesture ref.
+  const MIN_W = 0.26;
+  const MIN_H = 0.16;
   const gesture = useRef<{
-    mode: "drag" | "resize" | null;
+    mode: "move" | "resize" | null;
     startX: number;
     startY: number;
     box: typeof box;
   }>({ mode: null, startX: 0, startY: 0, box });
 
   const onDown =
-    (mode: "drag" | "resize") => (e: ReactPointerEvent<HTMLElement>) => {
+    (mode: "move" | "resize") => (e: ReactPointerEvent<HTMLElement>) => {
       if (e.button !== 0) return;
-      // Ignore a second pointer while a gesture is already live (e.g. a stray
-      // touch on the resize grip mid-drag) so the single shared gesture ref
-      // can't be clobbered and send the box jumping.
+      // Ignore a second pointer while a gesture is already live so the single
+      // shared gesture ref can't be clobbered and send the box jumping.
       if (gesture.current.mode) return;
       e.stopPropagation();
       gesture.current = { mode, startX: e.clientX, startY: e.clientY, box };
@@ -1161,14 +1156,17 @@ function FastChatOverlay({
     const p = panel.getBoundingClientRect();
     const dxF = (e.clientX - g.startX) / p.width;
     const dyF = (e.clientY - g.startY) / p.height;
-    if (g.mode === "drag") {
+    if (g.mode === "move") {
       const fx = Math.max(0, Math.min(g.box.fx + dxF, 1 - g.box.fw));
       const fy = Math.max(0, Math.min(g.box.fy + dyF, 1 - g.box.fh));
       setBox((b) => ({ ...b, fx, fy }));
     } else {
-      const fw = Math.max(0.3, Math.min(g.box.fw + dxF, 1 - g.box.fx));
-      const fh = Math.max(0.22, Math.min(g.box.fh + dyF, 1 - g.box.fy));
-      setBox((b) => ({ ...b, fw, fh }));
+      // Top-left grip: keep the bottom-right corner fixed, move the top-left.
+      const brX = g.box.fx + g.box.fw;
+      const brY = g.box.fy + g.box.fh;
+      const fx = Math.max(0, Math.min(g.box.fx + dxF, brX - MIN_W));
+      const fy = Math.max(0, Math.min(g.box.fy + dyF, brY - MIN_H));
+      setBox({ fx, fy, fw: brX - fx, fh: brY - fy });
     }
   };
   const onGestureUp = (e: ReactPointerEvent<HTMLElement>) => {
@@ -1183,57 +1181,34 @@ function FastChatOverlay({
   const fontPx = fullscreen ? 15 : 12;
 
   return (
+    // No border, no background, no header — just transparent chat text. The whole
+    // box is grab-to-move; the top-left grip resizes it. Sits light in the corner.
     <div
+      onPointerDown={onDown("move")}
+      onPointerMove={onGestureMove}
+      onPointerUp={onGestureUp}
+      onPointerCancel={onGestureUp}
       className={cn(
-        "absolute z-[15] flex flex-col overflow-hidden rounded-xl transition-opacity duration-300",
-        hidden && "opacity-0 pointer-events-none"
+        "group/fc absolute z-[15] cursor-grab touch-none select-none overflow-hidden transition-opacity duration-300 active:cursor-grabbing",
+        hidden && "pointer-events-none opacity-0"
       )}
       style={{
         left: `${box.fx * 100}%`,
         top: `${box.fy * 100}%`,
         width: `${box.fw * 100}%`,
         height: `${box.fh * 100}%`,
-        // Kick vibe — nearly transparent; only a whisper of frost so it reads on
-        // bright video without looking like the solid drawer chat.
-        background:
-          "linear-gradient(180deg, rgba(9,9,11,0.05) 0%, rgba(9,9,11,0.16) 100%)",
-        boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.06)",
-        backdropFilter: "blur(1px)",
-        WebkitBackdropFilter: "blur(1px)",
       }}
     >
-      {/* Drag handle / header. */}
-      <div
-        onPointerDown={onDown("drag")}
-        onPointerMove={onGestureMove}
-        onPointerUp={onGestureUp}
-        onPointerCancel={onGestureUp}
-        className="flex shrink-0 items-center gap-1.5 px-2 py-1 cursor-grab active:cursor-grabbing touch-none select-none"
-        style={{ background: "rgba(9,9,11,0.4)" }}
-      >
-        <Zap size={12} className="text-green-300" fill="currentColor" />
-        <span className="text-[9px] font-extrabold uppercase tracking-[0.14em] text-white/80">
-          Fast Chat
-        </span>
-        <span className="ml-auto flex items-center gap-1">
-          <span className="h-1.5 w-1.5 rounded-full bg-green-400 animate-pulse" />
-          <span className="text-[8.5px] font-bold uppercase tracking-wider text-green-300">
-            Live
-          </span>
-        </span>
-      </div>
-
-      {/* Scrolling messages — transparent, no avatars, bright handles. */}
+      {/* Scrolling messages — fully transparent, no avatars, bright handles, a
+          soft top fade. Body-drag moves the whole overlay (no manual scroll). */}
       <div
         ref={scrollRef}
-        onScroll={onScroll}
-        className="relative flex-1 min-h-0 overflow-y-auto px-2 py-1 space-y-0.5 [&::-webkit-scrollbar]:hidden"
+        className="h-full overflow-hidden py-1 pl-2.5 pr-2 space-y-0.5"
         style={{
-          scrollbarWidth: "none",
           maskImage:
-            "linear-gradient(180deg, transparent 0, #000 20px, #000 100%)",
+            "linear-gradient(180deg, transparent 0, #000 22px, #000 100%)",
           WebkitMaskImage:
-            "linear-gradient(180deg, transparent 0, #000 20px, #000 100%)",
+            "linear-gradient(180deg, transparent 0, #000 22px, #000 100%)",
         }}
       >
         {msgs.map((m) => (
@@ -1242,8 +1217,7 @@ function FastChatOverlay({
             className="leading-snug break-words"
             style={{
               fontSize: fontPx,
-              textShadow:
-                "0 1px 2px rgba(0,0,0,0.95), 0 0 2px rgba(0,0,0,0.85)",
+              textShadow: "0 1px 2px rgba(0,0,0,0.95), 0 0 3px rgba(0,0,0,0.9)",
             }}
           >
             <span
@@ -1257,18 +1231,21 @@ function FastChatOverlay({
         ))}
       </div>
 
-      {/* Resize grip — bottom-right corner (the diagonal hatch cue). */}
+      {/* Subtle resize grip — top-left corner. Dips brighter on hover; drag to
+          resize (bottom-right stays put). */}
       <div
         onPointerDown={onDown("resize")}
         onPointerMove={onGestureMove}
         onPointerUp={onGestureUp}
         onPointerCancel={onGestureUp}
-        className="absolute bottom-0 right-0 h-4 w-4 cursor-nwse-resize touch-none"
+        title="Drag to resize"
+        aria-label="Resize Fast Chat"
+        className="absolute left-0 top-0 h-[15px] w-[15px] cursor-nwse-resize touch-none opacity-45 transition-opacity duration-150 group-hover/fc:opacity-90"
         style={{
           background:
-            "linear-gradient(135deg, transparent 55%, rgba(255,255,255,0.5) 55%, rgba(255,255,255,0.5) 63%, transparent 63%, transparent 74%, rgba(255,255,255,0.5) 74%, rgba(255,255,255,0.5) 82%, transparent 82%)",
+            "linear-gradient(315deg, transparent 56%, rgba(255,255,255,0.7) 56%, rgba(255,255,255,0.7) 64%, transparent 64%, transparent 75%, rgba(255,255,255,0.7) 75%, rgba(255,255,255,0.7) 83%, transparent 83%)",
+          filter: "drop-shadow(0 0 2px rgba(0,0,0,0.9))",
         }}
-        aria-hidden
       />
     </div>
   );
