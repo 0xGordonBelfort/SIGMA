@@ -25,12 +25,14 @@ import {
   useState,
   type CSSProperties,
   type ReactNode,
+  type RefObject,
+  type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
   Video,
   VideoOff,
-  MoreHorizontal,
   MoreVertical,
+  Minus,
   PinOff,
   Send,
   PictureInPicture2,
@@ -179,7 +181,25 @@ export function ContentSlot({
     item: OverlayItem;
     style: CSSProperties;
   } | null>(null);
-  const [overlay, setOverlay] = useState<OverlayItem | null>(null);
+  // Overlays pinned on top of the video via a card's "Overlay" action. Multiple
+  // are supported + STACK; each is a compact, draggable bubble with its own
+  // position + minimized state (managed here so drag/minimize survive a temporary
+  // hide during a Super Chat slide). Capped at MAX_VIDEO_OVERLAYS.
+  const [overlays, setOverlays] = useState<ActiveOverlay[]>([]);
+  const overlayCounter = useRef(0);
+  const addOverlay = (item: OverlayItem) => {
+    const key = (overlayCounter.current += 1);
+    setOverlays((prev) => {
+      const capped = prev.length >= MAX_VIDEO_OVERLAYS ? prev.slice(1) : prev;
+      // Cascade each new bubble down-right a touch so stacked overlays don't
+      // land exactly on top of one another.
+      const step = (capped.length % 6) * 16;
+      return [
+        ...capped,
+        { key, item, x: 10 + step, y: 10 + step, minimized: false },
+      ];
+    });
+  };
   // Ids removed from the pagers via the ⋮ menu's Unpin action.
   const [dismissed, setDismissed] = useState<string[]>([]);
   // Charts pinned (by ticker) via the chart's pin dot → shown in the drawer's
@@ -277,11 +297,37 @@ export function ContentSlot({
           />
         )}
 
-        {/* Bubble pinned on top of the video via the "Overlay" menu action;
-            shown while the drawer is closed. */}
-        {overlay && !drawerOpen && (
-          <OverlayBubble item={overlay} onClose={() => setOverlay(null)} />
-        )}
+        {/* Overlays pinned on top of the video via a card's "Overlay" action —
+            compact, DRAGGABLE bubbles that STACK. Hidden while the drawer is
+            open. While a Super Chat is sliding across the top (or typing as the
+            overlay), every bubble fades out so it's out of the way, then fades
+            back once the Super Chat finishes. They live inside the video panel,
+            so a screenshot captures them (real recording/clip compositing into
+            the outgoing stream is a production follow-up). */}
+        {!drawerOpen &&
+          overlays.map((ov) => (
+            <DraggableOverlay
+              key={ov.key}
+              data={ov}
+              panelRef={panelRef}
+              hidden={!!incomingSuperChat || !!overlaySuperChat}
+              onMove={(x, y) =>
+                setOverlays((prev) =>
+                  prev.map((o) => (o.key === ov.key ? { ...o, x, y } : o))
+                )
+              }
+              onToggleMinimize={() =>
+                setOverlays((prev) =>
+                  prev.map((o) =>
+                    o.key === ov.key ? { ...o, minimized: !o.minimized } : o
+                  )
+                )
+              }
+              onClose={() =>
+                setOverlays((prev) => prev.filter((o) => o.key !== ov.key))
+              }
+            />
+          ))}
 
         {/* Pull-down drawer with the Super Chat + Pinned pagers. */}
         <ContentDrawer
@@ -297,8 +343,8 @@ export function ContentSlot({
 
         {/* Public "someone else sent a Super Chat" notification — slides across
             the top of the video, then shrinks up into the drawer. Suppressed
-            while the drawer is OPEN (same convention as OverlayBubble) so it
-            doesn't overlap the drawer header + the freshly-filed card. Also
+            while the drawer is OPEN (same convention as the overlay bubbles) so
+            it doesn't overlap the drawer header + the freshly-filed card. Also
             suppressed while the typewriter overlay is active for a chat, so the
             two treatments never stack on top of each other at the same spot —
             "Show as Overlay" replaces the slide-in for that chat. Its Σ logo
@@ -326,7 +372,7 @@ export function ContentSlot({
             style={cardMenu.style}
             onClose={() => setCardMenu(null)}
             onOverlay={() => {
-              setOverlay(cardMenu.item);
+              addOverlay(cardMenu.item);
               setCardMenu(null);
               if (drawerOpen) onToggleDrawer?.();
             }}
@@ -591,6 +637,18 @@ type OverlayItem =
   | { kind: "superchat"; sc: (typeof DRAWER_SUPERCHATS)[number] }
   | { kind: "pinned"; item: PinnedItem };
 
+// A card overlaid on the video — a compact draggable bubble with its own
+// position (px from the panel's top-left) + minimized state. Multiple stack.
+type ActiveOverlay = {
+  key: number;
+  item: OverlayItem;
+  x: number;
+  y: number;
+  minimized: boolean;
+};
+// Cap so the video is never fully buried; adding past the cap drops the oldest.
+const MAX_VIDEO_OVERLAYS = 6;
+
 /* ⋮ / ⋯ action sheet — the LOCKED pinned-item menu set: Overlay · Unpin ·
    Send via DM (the census ItemActionsMenu options — NOT the Post/Quote set).
    Rendered at PANEL level (a sibling of the bubbles, never inside the
@@ -676,83 +734,192 @@ function pinnedOverlayText(item: PinnedItem): {
 }
 
 /* The bubble pinned on top of the video after choosing "Overlay". */
-function OverlayBubble({
-  item,
+/* A single overlay pinned over the video — a compact bubble the host can DRAG
+   anywhere in the panel. Hovering reveals Minimize + Close; minimized collapses
+   to a small avatar pill (click to restore). `hidden` fades it out (kept mounted
+   so its position/minimized state survive) while a Super Chat owns the top. */
+function DraggableOverlay({
+  data,
+  panelRef,
+  hidden,
+  onMove,
+  onToggleMinimize,
   onClose,
 }: {
-  item: OverlayItem;
+  data: ActiveOverlay;
+  panelRef: RefObject<HTMLDivElement | null>;
+  hidden?: boolean;
+  onMove: (x: number, y: number) => void;
+  onToggleMinimize: () => void;
   onClose: () => void;
 }) {
+  const { item, x, y, minimized } = data;
   const green = item.kind === "superchat";
   const pin = green ? null : pinnedOverlayText(item.item);
   const name = green ? item.sc.username : (pin as NonNullable<typeof pin>).name;
+
+  const ref = useRef<HTMLDivElement>(null);
+  const drag = useRef<{ active: boolean; grabX: number; grabY: number }>({
+    active: false,
+    grabX: 0,
+    grabY: 0,
+  });
+
+  const onPointerDown = (e: ReactPointerEvent) => {
+    const el = ref.current;
+    if (!el || e.button !== 0) return;
+    const r = el.getBoundingClientRect();
+    drag.current = {
+      active: true,
+      grabX: e.clientX - r.left,
+      grabY: e.clientY - r.top,
+    };
+    try {
+      el.setPointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+  };
+  const onPointerMove = (e: ReactPointerEvent) => {
+    if (!drag.current.active) return;
+    const el = ref.current;
+    const panel = panelRef.current;
+    if (!el || !panel) return;
+    const p = panel.getBoundingClientRect();
+    const w = el.offsetWidth;
+    const h = el.offsetHeight;
+    const nx = Math.max(
+      4,
+      Math.min(e.clientX - p.left - drag.current.grabX, p.width - w - 4)
+    );
+    const ny = Math.max(
+      4,
+      Math.min(e.clientY - p.top - drag.current.grabY, p.height - h - 4)
+    );
+    onMove(nx, ny);
+  };
+  const endDrag = (e: ReactPointerEvent) => {
+    drag.current.active = false;
+    try {
+      ref.current?.releasePointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const avatar = (
+    <div
+      className="shrink-0 bg-ink-700 flex items-center justify-center overflow-hidden"
+      style={{
+        width: 26,
+        height: 26,
+        borderRadius: 7,
+        border: `2px solid ${green ? "#4ade80" : "#536471"}`,
+      }}
+    >
+      <span className="text-white font-bold" style={{ fontSize: 11 }}>
+        {name.slice(0, 1).toUpperCase()}
+      </span>
+    </div>
+  );
+
   return (
-    <div className="absolute top-2 inset-x-2 z-20">
-      <div
-        className="relative rounded-xl border px-2.5 py-2 flex items-center gap-2.5 backdrop-blur-sm"
-        style={
-          green
-            ? {
-                background: "rgba(74,222,128,0.2)",
-                borderColor: "rgba(74,222,128,0.6)",
-              }
-            : {
-                background: "rgba(0,0,0,0.72)",
-                borderColor: "rgba(83,100,113,0.7)",
-              }
-        }
-      >
-        <div
-          className="shrink-0 bg-ink-700 flex items-center justify-center overflow-hidden"
-          style={{
-            width: 30,
-            height: 30,
-            borderRadius: 8,
-            border: `2px solid ${green ? "#4ade80" : "#536471"}`,
-          }}
-        >
-          <span className="text-white font-bold" style={{ fontSize: 12 }}>
-            {name.slice(0, 1).toUpperCase()}
-          </span>
-        </div>
-        <div className="flex-1 min-w-0">
-          {green ? (
-            <>
-              <div className="text-[11px] font-extrabold text-green-300 tabular-nums leading-tight">
-                ${item.sc.amountUsd.toFixed(2)}
-                <span className="text-green-200/80 font-semibold ml-1">
-                  · @{item.sc.username}
-                </span>
-              </div>
-              <div className="text-[11px] text-green-100 truncate leading-tight">
-                {item.sc.message}
-              </div>
-            </>
-          ) : (
-            <>
-              <div className="text-[11px] font-bold text-white truncate leading-tight">
-                {pin?.title}
-                {item.kind === "pinned" && item.item.kind === "post" && (
-                  <span className="text-ink-400 font-normal ml-1">
-                    @{item.item.username}
-                  </span>
-                )}
-              </div>
-              <div className="text-[11px] text-ink-200 truncate leading-tight">
-                {pin?.sub}
-              </div>
-            </>
-          )}
-        </div>
+    <div
+      ref={ref}
+      className={cn(
+        "group absolute z-20 pointer-events-auto touch-none select-none cursor-grab active:cursor-grabbing transition-opacity duration-300",
+        hidden && "opacity-0 pointer-events-none"
+      )}
+      style={{ left: x, top: y, maxWidth: "74%" }}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={endDrag}
+      onPointerCancel={endDrag}
+    >
+      {minimized ? (
+        // Minimized — a small avatar pill; click (no drag) to restore.
         <button
           type="button"
-          onClick={onClose}
-          aria-label="Remove overlay"
-          className="shrink-0 h-6 w-6 inline-flex items-center justify-center rounded-md text-white/70 hover:text-white hover:bg-white/10 transition"
+          onClick={onToggleMinimize}
+          aria-label="Expand overlay"
+          title="Expand"
+          className="block"
         >
-          <X size={14} aria-hidden />
+          {avatar}
         </button>
-      </div>
+      ) : (
+        <div
+          className="relative rounded-xl border px-2.5 py-1.5 flex items-center gap-2 backdrop-blur-sm"
+          style={
+            green
+              ? {
+                  background: "rgba(74,222,128,0.2)",
+                  borderColor: "rgba(74,222,128,0.6)",
+                }
+              : {
+                  background: "rgba(0,0,0,0.72)",
+                  borderColor: "rgba(83,100,113,0.7)",
+                }
+          }
+        >
+          {avatar}
+          <div className="flex-1 min-w-0">
+            {green ? (
+              <>
+                <div className="text-[11px] font-extrabold text-green-300 tabular-nums leading-tight">
+                  ${item.sc.amountUsd.toFixed(2)}
+                  <span className="text-green-200/80 font-semibold ml-1">
+                    · @{item.sc.username}
+                  </span>
+                </div>
+                <div className="text-[11px] text-green-100 truncate leading-tight">
+                  {item.sc.message}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="text-[11px] font-bold text-white truncate leading-tight">
+                  {pin?.title}
+                  {item.kind === "pinned" && item.item.kind === "post" && (
+                    <span className="text-ink-400 font-normal ml-1">
+                      @{item.item.username}
+                    </span>
+                  )}
+                </div>
+                <div className="text-[11px] text-ink-200 truncate leading-tight">
+                  {pin?.sub}
+                </div>
+              </>
+            )}
+          </div>
+
+          {/* Hover controls — minimize + close. Pinned to the top-right corner,
+              revealed on hover of the bubble. stopPropagation on pointerdown so
+              tapping a control never starts a drag. */}
+          <div className="absolute -top-2.5 -right-2.5 hidden group-hover:flex items-center gap-1">
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={onToggleMinimize}
+              aria-label="Minimize overlay"
+              title="Minimize"
+              className="h-5 w-5 inline-flex items-center justify-center rounded-full bg-black/80 ring-1 ring-white/20 text-white/85 hover:text-white transition"
+            >
+              <Minus size={12} aria-hidden />
+            </button>
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={onClose}
+              aria-label="Close overlay"
+              title="Close"
+              className="h-5 w-5 inline-flex items-center justify-center rounded-full bg-black/80 ring-1 ring-white/20 text-white/85 hover:text-white transition"
+            >
+              <X size={12} aria-hidden />
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -1619,7 +1786,8 @@ function SuperChatCard({
           </span>
         )}
 
-        {/* Horizontal ⋯ — bottom-right, above the message text. */}
+        {/* Vertical ⋮ — bottom-right, above the message text. Matches the
+            Pinned-item cards' ⋮ so both drawer pagers share one menu style. */}
         <button
           type="button"
           aria-label="Super chat options"
@@ -1630,9 +1798,9 @@ function SuperChatCard({
             )
           }
           className="absolute inline-flex items-center justify-center rounded text-ink-500 hover:text-white hover:bg-white/10 transition"
-          style={{ bottom: 4, right: 6, width: 24, height: 18, zIndex: 2 }}
+          style={{ bottom: 4, right: 6, width: 20, height: 20, zIndex: 2 }}
         >
-          <MoreHorizontal size={15} aria-hidden />
+          <MoreVertical size={15} aria-hidden />
         </button>
       </div>
     </div>
