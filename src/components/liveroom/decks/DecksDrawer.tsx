@@ -61,6 +61,7 @@ import {
   DiamondAccountProvider,
   useDiamondAccount,
 } from "@/components/diamonds/DiamondAccountProvider";
+import { TierDiamondVideo } from "@/components/diamonds/TierDiamondVideo";
 import { TIERS, serialTag } from "@/lib/diamonds/tiers";
 import { formatSol, platformFee, sellerProceeds } from "@/lib/diamonds/format";
 import { Avatar } from "@/components/ui/Avatar";
@@ -242,14 +243,8 @@ export function DecksDrawer({
       tab === "liquidity" ||
       tab === "creator" ||
       tab === "presales");
-  const searchPlaceholder =
-    tab === "dex"
-      ? "Search ticker, name, or contract…"
-      : tab === "liquidity"
-        ? "Search liquidity pools…"
-        : tab === "creator"
-          ? "Search creator tokens…"
-          : "Search pre-sales…";
+  // Short + clean so it never gets clipped in the dense header search field.
+  const searchPlaceholder = "Search";
 
   // Single shared 3-dot menu, anchored in panel coordinates (never clipped).
   const panelRef = useRef<HTMLDivElement>(null);
@@ -1322,17 +1317,18 @@ function LiquidityRow({
           <span className="text-ink-500"> · {pool.feePct}% fee</span>
         </div>
       </div>
-      {/* Green Add Liquidity button (right). */}
+      {/* Minimal "teardrop + Add" button (right). */}
       <button
         type="button"
         onClick={(e) => {
           e.stopPropagation();
           open();
         }}
-        className="shrink-0 inline-flex items-center gap-1 whitespace-nowrap rounded-xl bg-green-500 text-black font-extrabold text-[11px] px-2.5 h-9 hover:bg-green-400 active:scale-95 transition"
+        aria-label="Add liquidity"
+        className="shrink-0 inline-flex items-center gap-1 whitespace-nowrap rounded-xl bg-green-500 text-black font-extrabold text-[12px] px-3 h-9 hover:bg-green-400 active:scale-95 transition"
       >
-        <Droplet size={12} />
-        Add Liquidity
+        <Droplet size={13} />
+        Add
       </button>
     </div>
   );
@@ -1740,17 +1736,33 @@ function DiamondsMarket() {
   const s = DIAMOND_MARKET.stats;
   return (
     <div className="flex-1 min-h-0 flex flex-col">
-      {/* Market metrics header. */}
-      <div className="shrink-0 grid grid-cols-3 gap-2 px-3 pt-2 pb-1.5">
-        <Metric label="Floor" value={`${formatSol(s.floorSol)} SOL`} />
-        <Metric
-          label="24h vol"
-          value={`${formatSol(s.volume24hSol)} SOL`}
-          tone="green"
-        />
-        <Metric label="Listings" value={s.listings.toLocaleString()} />
+      {/* Slim market stats — ONE compact line so it doesn't push the NFT cards
+          down (the taller 3-tile header was cropping the cards' Buy area). */}
+      <div className="shrink-0 flex items-center justify-center gap-2 px-3 pt-2 pb-1.5 text-[11px] tabular-nums">
+        <span className="text-ink-400">
+          Floor{" "}
+          <span className="font-bold text-white">
+            {formatSol(s.floorSol)} SOL
+          </span>
+        </span>
+        <span className="text-ink-600">·</span>
+        <span className="text-ink-400">
+          Vol{" "}
+          <span className="font-bold text-green-300">
+            {formatSol(s.volume24hSol)} SOL
+          </span>
+        </span>
+        <span className="text-ink-600">·</span>
+        <span className="text-ink-400">
+          <span className="font-bold text-white">
+            {s.listings.toLocaleString()}
+          </span>{" "}
+          listings
+        </span>
       </div>
-      {/* NFT grid — 2-wide snap scroll; Buy button sits below each card. */}
+      {/* NFT grid — 2-wide snap scroll. Each card is the collectible's real tier
+          video; its metrics + Buy button reveal ON HOVER (overlaid on the card,
+          not below it), so nothing gets cut off. */}
       <div className="flex-1 min-h-0 overflow-y-auto snap-y snap-mandatory scroll-pt-2 px-3 pt-1 pb-4">
         {rows.map((pair, i) => (
           <div
@@ -1854,7 +1866,8 @@ function DiamondBuyView({
               boxShadow: `inset 0 0 24px ${rgb}22`,
             }}
           >
-            <Gem size={60} fill="currentColor" style={{ color: rgb }} />
+            {/* The collectible's real tier NFT video (gem fallback). */}
+            <TierDiamondVideo tier={t} gemSize={60} />
             {purchased && (
               <span
                 className="absolute -bottom-1 -right-1 grid h-8 w-8 place-items-center rounded-full text-black ring-4 ring-ink-900"
@@ -2006,65 +2019,75 @@ function NftCard({
   const t = TIERS[bundle.tier];
   const rgb = `rgb(${t.rgb})`;
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden rounded-xl bg-ink-800 ring-1 ring-inset ring-white/5">
-      {/* Art — tier-toned square with the tier gem. */}
-      <div
-        className="relative w-full aspect-square overflow-hidden"
-        style={{ background: t.cardBg }}
+    <div
+      className="group relative aspect-square w-full overflow-hidden rounded-xl ring-1 ring-inset ring-white/5"
+      style={{ background: t.cardBg }}
+    >
+      {/* The collectible's REAL tier NFT video fills the card (the animated
+          gem is the fallback under reduced motion / decode failure). */}
+      <TierDiamondVideo tier={t} gemSize={46} />
+
+      {/* Always-on minimal chrome — tier badge + owned. Clean by default. */}
+      <span
+        className="absolute top-1.5 left-1.5 z-10 px-1.5 py-0.5 rounded-md bg-black/55 backdrop-blur-sm text-[8px] font-extrabold uppercase tracking-wider"
+        style={{ color: rgb }}
       >
-        <div className="absolute inset-0 grid place-items-center">
-          <Gem size={46} fill="currentColor" style={{ color: rgb }} />
-        </div>
-        <span
-          className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-md bg-black/55 backdrop-blur-sm text-[8px] font-extrabold uppercase tracking-wider"
-          style={{ color: rgb }}
-        >
-          {t.short}
+        {t.short}
+      </span>
+      {owned && (
+        <span className="absolute top-1.5 right-1.5 z-10 px-1.5 py-0.5 rounded-md bg-black/60 text-[8px] font-extrabold uppercase tracking-wider text-white">
+          Owned
         </span>
-        {owned && (
-          <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-black/60 text-[8px] font-extrabold uppercase tracking-wider text-white">
-            Owned
-          </span>
-        )}
-      </div>
-      {/* Metrics — tier label + edition, seller, SOL price. */}
-      <div className="flex flex-col gap-0.5 px-2 pt-2">
+      )}
+
+      {/* Hover reveal — full metrics + Buy, OVERLAID on the card (never adds
+          height, so nothing is cut off). pointer-events are gated so the hidden
+          Buy isn't clickable while the card is clean. */}
+      <div
+        className="absolute inset-0 z-20 flex flex-col justify-end p-2 opacity-0 pointer-events-none transition-opacity duration-200 group-hover:opacity-100 group-hover:pointer-events-auto"
+        style={{
+          background:
+            "linear-gradient(0deg, rgba(0,0,0,0.92) 0%, rgba(0,0,0,0.55) 42%, rgba(0,0,0,0) 74%)",
+        }}
+      >
         <div className="flex items-center justify-between gap-1">
           <span className="text-[12px] font-extrabold text-white truncate">
             {t.label}
           </span>
-          <span className="shrink-0 text-[10px] font-bold text-ink-400 tabular-nums">
+          <span className="shrink-0 text-[10px] font-bold text-ink-300 tabular-nums">
             {serialTag(bundle.serial)}
           </span>
         </div>
-        <div className="flex items-center gap-1.5 min-w-0 text-[11px] text-ink-400">
+        <div className="mt-0.5 flex items-center gap-1.5 min-w-0">
           <Avatar
             src={bundle.seller.avatarUrl}
             alt={bundle.seller.username}
             size={14}
-            className="shrink-0 ring-1 ring-ink-700"
+            className="shrink-0 ring-1 ring-white/15"
           />
-          <span className="truncate">@{bundle.seller.username}</span>
-        </div>
-        <div className="mt-0.5 flex items-baseline gap-1">
-          <span className="text-[15px] font-extrabold text-white tabular-nums leading-none">
+          <span className="truncate text-[10px] text-ink-300">
+            @{bundle.seller.username}
+          </span>
+          <span className="ml-auto shrink-0 text-[13px] font-extrabold text-white tabular-nums leading-none">
             {formatSol(bundle.priceSol)}
-          </span>
-          <span className="text-[10px] font-bold uppercase tracking-wide text-ink-500">
-            SOL
+            <span className="ml-0.5 text-[9px] font-bold text-ink-400">
+              SOL
+            </span>
           </span>
         </div>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (!owned) onBuy();
+          }}
+          disabled={owned}
+          className="mt-1.5 h-8 w-full rounded-lg text-[12px] font-extrabold text-black transition active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-ink-700 disabled:text-ink-400"
+          style={owned ? undefined : { background: rgb }}
+        >
+          {owned ? "Owned" : "Buy"}
+        </button>
       </div>
-      {/* Buy — BELOW the NFT. Triggers the real purchase flow (owned → locked). */}
-      <button
-        type="button"
-        onClick={onBuy}
-        disabled={owned}
-        className="mx-2 mb-2 mt-2 h-9 shrink-0 rounded-lg text-[12px] font-extrabold text-black transition active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-ink-700 disabled:text-ink-400"
-        style={owned ? undefined : { background: rgb }}
-      >
-        {owned ? "Owned" : "Buy"}
-      </button>
     </div>
   );
 }
