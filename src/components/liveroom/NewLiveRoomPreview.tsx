@@ -1164,6 +1164,23 @@ export function NewLiveRoomPreview({
           </div>
         </div>
 
+        {/* Click-outside-to-close: while a bottom drawer (Chat / Decks) is open,
+            a transparent full-frame catcher closes it on any click OUTSIDE the
+            drawer. z-[25] sits below the drawers + action bar (z-30) and the top
+            bar (z-40) — so those stay interactive — but above the video/speaker
+            grid, so tapping the video/background dismisses the drawer. */}
+        {(chatDrawerOpen || decksOpen) && (
+          <button
+            type="button"
+            aria-label="Close drawer"
+            onClick={() => {
+              setChatDrawerOpen(false);
+              setDecksOpen(false);
+            }}
+            className="absolute inset-0 z-[25] cursor-default"
+          />
+        )}
+
         {/* Bottom action bar (absolute, transparent variant). */}
         <LiveActionBar
           isHost={isHost}
@@ -1175,15 +1192,17 @@ export function NewLiveRoomPreview({
           toggleSpeakRequest={toggleSpeakRequest}
           viewMode="AUDIO"
           onOpenChat={() => {
+            // Toggle: tapping Chat again while it's open closes it.
             setDecksOpen(false);
-            setChatDrawerOpen(true);
+            setChatDrawerOpen((v) => !v);
           }}
           onOpenSuperChat={() => setSuperChatOpen(true)}
           onOpenCreateClip={pickClipMode}
           onOpenPresale={noop}
           onOpenDecks={() => {
+            // Toggle: tapping Decks again while it's open closes it.
             setChatDrawerOpen(false);
-            setDecksOpen(true);
+            setDecksOpen((v) => !v);
           }}
           onEmojiReact={onEmojiReact}
           spamMode={spamMode}

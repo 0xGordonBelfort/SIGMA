@@ -103,6 +103,15 @@ const PRESALES = activePresales();
 // (types-only import); the drawer's ◆ tab renders these + the real buy flow.
 const DIAMOND_MARKET = demoDiamondMarket();
 
+// Past-tense confirmation copy for each card ⋮ action (shown in the toast).
+const CARD_ACTION_CONFIRM: Record<string, string> = {
+  Post: "Posted",
+  "Quote Post": "Quote posted",
+  "Send via DM": "Sent via DM",
+  Pin: "Pinned to room",
+  Overlay: "Added as overlay",
+};
+
 interface DeckMarket {
   id: string;
   question: string;
@@ -252,6 +261,8 @@ export function DecksDrawer({
       setDiamondsView(false);
       setDetail(null);
       setQuery("");
+      setCardMenu(null);
+      setToast(null);
     }
   }, [open]);
 
@@ -308,23 +319,25 @@ export function DecksDrawer({
 
   // The header search shows on the content tabs that filter by it (not Swap /
   // Predictions, and not while a sub-view — detail / Link Token / Diamonds — is open).
-  const showSearch =
-    !detail &&
-    !linkView &&
-    !diamondsView &&
-    (tab === "dex" ||
-      tab === "liquidity" ||
-      tab === "creator" ||
-      tab === "presales");
+  // Keep the search bar + all icons on the SAME row AT ALL TIMES so the top-nav
+  // layout is stable and never reflows when switching tabs. Only the Link Token
+  // sub-view hides it (that view has its own dedicated search field).
+  const showSearch = !linkView;
   // Short + clean so it never gets clipped in the dense header search field.
   const searchPlaceholder = "Search";
 
   // Single shared 3-dot menu, anchored in panel coordinates (never clipped).
+  // `onAction` (when present) makes the menu items fire real actions — used by
+  // the Diamond cards; cards that pass no handler keep the menu as a preview.
   const panelRef = useRef<HTMLDivElement>(null);
-  const [cardMenu, setCardMenu] = useState<{ style: CSSProperties } | null>(
-    null
-  );
-  const openCardMenuAt = (rect: DOMRect) => {
+  const [cardMenu, setCardMenu] = useState<{
+    style: CSSProperties;
+    onAction?: (action: string) => void;
+  } | null>(null);
+  const openCardMenuAt = (
+    rect: DOMRect,
+    onAction?: (action: string) => void
+  ) => {
     const panel = panelRef.current;
     const menuH = 214;
     let style: CSSProperties = { right: 8, top: 8 };
@@ -338,7 +351,32 @@ export function DecksDrawer({
           : rect.bottom - p.top + 4,
       };
     }
-    setCardMenu({ style });
+    setCardMenu({ style, onAction });
+  };
+
+  // Transient confirmation toast (bottom of the drawer) — fires when a card
+  // action runs so the host sees it took effect.
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showToast = (msg: string) => {
+    setToast(msg);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 1900);
+  };
+  // Clear a pending toast timer on unmount so it never fires after teardown.
+  useEffect(() => {
+    return () => {
+      if (toastTimer.current) clearTimeout(toastTimer.current);
+    };
+  }, []);
+
+  // Open the shared ⋮ menu for a Diamond NFT card, wiring every item to a real,
+  // acknowledged action (Post / Quote Post / Send via DM / Pin / Overlay).
+  const openDiamondMenu = (rect: DOMRect, bundle: DiamondBundleVM) => {
+    const label = `${TIERS[bundle.tier].short} ${serialTag(bundle.serial)}`;
+    openCardMenuAt(rect, (action) =>
+      showToast(`${CARD_ACTION_CONFIRM[action] ?? action} · ${label}`)
+    );
   };
 
   const openDetail = (s: Subject) => setDetail(s);
@@ -459,6 +497,7 @@ export function DecksDrawer({
                 setDetail(null);
                 setLinkView(false);
                 setDiamondsView(true);
+                setQuery("");
               }}
               aria-label="Diamond Marketplace"
               aria-pressed={diamondsView}
@@ -509,7 +548,7 @@ export function DecksDrawer({
               onSelect={() => setLinkView(false)}
             />
           ) : diamondsView ? (
-            <DiamondsPanel />
+            <DiamondsPanel onMenu={openDiamondMenu} />
           ) : tab === "dex" ? (
             <DexPanel
               query={query}
@@ -544,9 +583,24 @@ export function DecksDrawer({
             <CardActionMenu
               style={cardMenu.style}
               onClose={() => setCardMenu(null)}
+              onAction={cardMenu.onAction}
             />
           )}
         </div>
+
+        {/* Action confirmation toast — bottom-center, auto-dismisses. */}
+        {toast && (
+          <div
+            className="pointer-events-none absolute bottom-3 left-1/2 z-[70] -translate-x-1/2"
+            role="status"
+            aria-live="polite"
+          >
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-green-400/40 bg-ink-800/95 px-3.5 py-2 text-[12px] font-semibold text-white shadow-2xl backdrop-blur">
+              <Check size={14} className="text-green-300" />
+              {toast}
+            </span>
+          </div>
+        )}
 
         {/* Create Token modal — opened by the + action icon; covers the drawer. */}
         {createTokenOpen && (
@@ -891,9 +945,13 @@ function CardMenuButton({ onMenu }: { onMenu: (rect: DOMRect) => void }) {
 function CardActionMenu({
   style,
   onClose,
+  onAction,
 }: {
   style: CSSProperties;
   onClose: () => void;
+  /** Fires the tapped action's label (Post / Quote Post / …). When absent the
+   *  item just closes (preview cards without a wired action). */
+  onAction?: (action: string) => void;
 }) {
   const items: { icon: typeof Repeat2; label: string }[] = [
     { icon: Repeat2, label: "Post" },
@@ -901,6 +959,10 @@ function CardActionMenu({
     { icon: Send, label: "Send via DM" },
     { icon: Pin, label: "Pin" },
   ];
+  const run = (label: string) => {
+    onAction?.(label);
+    onClose();
+  };
   return (
     <>
       <div className="absolute inset-0 z-40" onClick={onClose} aria-hidden />
@@ -914,7 +976,7 @@ function CardActionMenu({
             key={label}
             type="button"
             role="menuitem"
-            onClick={onClose}
+            onClick={() => run(label)}
             className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-ink-100 hover:bg-white/10 transition text-left"
           >
             <Icon size={15} className="text-ink-300 shrink-0" />
@@ -925,7 +987,7 @@ function CardActionMenu({
         <button
           type="button"
           role="menuitem"
-          onClick={onClose}
+          onClick={() => run("Overlay")}
           className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-green-300 hover:bg-green-500/10 transition text-left"
         >
           <PictureInPicture2 size={15} className="text-green-300 shrink-0" />
@@ -1776,18 +1838,26 @@ function SwapPanel() {
    (useDiamondAccount().buy → demo branch = local SOL debit + mark owned). The
    whole thing is wrapped in its own DiamondAccountProvider (onchainLive=false),
    which useDiamondAccount requires, so no wallet / RPC / env is touched. */
-function DiamondsPanel() {
+function DiamondsPanel({
+  onMenu,
+}: {
+  onMenu: (rect: DOMRect, bundle: DiamondBundleVM) => void;
+}) {
   return (
     <DiamondAccountProvider
       initialSolBalance={DIAMOND_MARKET.solBalance}
       onchainLive={false}
     >
-      <DiamondsMarket />
+      <DiamondsMarket onMenu={onMenu} />
     </DiamondAccountProvider>
   );
 }
 
-function DiamondsMarket() {
+function DiamondsMarket({
+  onMenu,
+}: {
+  onMenu: (rect: DOMRect, bundle: DiamondBundleVM) => void;
+}) {
   const { spendFor, isOwned, buy } = useDiamondAccount();
   const [buyTarget, setBuyTarget] = useState<DiamondBundleVM | null>(null);
 
@@ -1848,6 +1918,7 @@ function DiamondsMarket() {
                 bundle={b}
                 owned={isOwned(b.id)}
                 onBuy={() => setBuyTarget(b)}
+                onMenu={(rect) => onMenu(rect, b)}
               />
             ))}
           </div>
@@ -2084,10 +2155,13 @@ function NftCard({
   bundle,
   owned,
   onBuy,
+  onMenu,
 }: {
   bundle: DiamondBundleVM;
   owned: boolean;
   onBuy: () => void;
+  /** Opens the ⋮ actions menu (Post / Quote Post / Send via DM / Pin / Overlay). */
+  onMenu: (rect: DOMRect) => void;
 }) {
   const t = TIERS[bundle.tier];
   const rgb = `rgb(${t.rgb})`;
@@ -2107,11 +2181,16 @@ function NftCard({
       >
         {t.short}
       </span>
-      {owned && (
-        <span className="absolute top-1.5 right-1.5 z-10 px-1.5 py-0.5 rounded-md bg-black/60 text-[8px] font-extrabold uppercase tracking-wider text-white">
-          Owned
-        </span>
-      )}
+      {/* Top-right — Owned badge (if any) + the ⋮ actions menu, overlaid on the
+          graphic (always visible, z-30 above the hover overlay). */}
+      <div className="absolute top-1.5 right-1.5 z-30 flex items-center gap-1">
+        {owned && (
+          <span className="px-1.5 py-0.5 rounded-md bg-black/60 text-[8px] font-extrabold uppercase tracking-wider text-white">
+            Owned
+          </span>
+        )}
+        <CardMenuButton onMenu={onMenu} />
+      </div>
 
       {/* Hover reveal — full metrics + Buy, OVERLAID on the card (never adds
           height, so nothing is cut off). pointer-events are gated so the hidden
