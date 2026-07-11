@@ -48,6 +48,7 @@ import {
   Megaphone,
   MessageCircle,
   MoreVertical,
+  PictureInPicture2,
   Quote,
   Repeat2,
   Send,
@@ -424,7 +425,7 @@ export function TerminalTokenRow({
   // Repost / Quote Post go through the shared token-quote pipeline (real
   // POST /api/posts Q-cards); Message reuses the share-via-DM modal.
   const favorites = useLocalFavorites();
-  const { openQuote, repost, composer } = useTokenQuote();
+  const { openQuote, repost, openReact, composer } = useTokenQuote();
   const { shareViaDM, dmModal } = useShareDM();
 
   // ── Heart → Diamond reward interaction ──────────────────────────
@@ -553,6 +554,10 @@ export function TerminalTokenRow({
   const onQuotePost = () => {
     setMenuOpen(false);
     openQuote(launch);
+  };
+  const onReact = () => {
+    setMenuOpen(false);
+    openReact(launch);
   };
   const onMessage = () => {
     setMenuOpen(false);
@@ -1035,6 +1040,7 @@ export function TerminalTokenRow({
                       <MenuItem icon={<Megaphone size={13} />} label="Call Out" onClick={onCallOut} />
                       <MenuItem icon={<Repeat2 size={13} />} label="Repost" onClick={onRepost} />
                       <MenuItem icon={<Quote size={13} />} label="Quote Post" onClick={onQuotePost} />
+                      <MenuItem icon={<PictureInPicture2 size={13} />} label="React" onClick={onReact} />
                       <MenuItem icon={<Bookmark size={13} />} label="Bookmark" onClick={() => setMenuOpen(false)} />
                       <MenuItem icon={<MessageCircle size={13} />} label="Message" onClick={onMessage} />
                       <MenuItem icon={<Star size={13} />} label="Add to Watchlist" onClick={onWatchlist} />

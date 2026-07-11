@@ -1,17 +1,20 @@
 "use client";
 
 // Bag Work — kebab share menu for a PERSON row (Top Earners / Recent
-// payouts): Post · Quote Post · Send via DM · Pin to Live Room. Same
+// payouts): Post · Quote Post · React · Send via DM · Pin to Live Room. Same
 // primitives as BountyShareMenu (ItemActionsMenu + useShareDM + a quote
 // composer), lazy-armed so rail rows stay cheap. Safe inside a <Link>:
 // every trigger stops propagation.
 
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { MoreVertical, PenSquare, Quote, Send, Radio, X } from "lucide-react";
+import { MoreVertical, PenSquare, Quote, PictureInPicture2, Send, Radio, X } from "lucide-react";
 import { ItemActionsMenu } from "@/components/launchpad/ItemActionsMenu";
 import { useShareDM } from "@/components/launchpad/useShareDM";
+import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
 import { Avatar } from "@/components/ui/Avatar";
+import type { ReactionSourceClip } from "@/lib/clip-studio";
+import { makeReactionSource } from "@/lib/reaction-sources";
 
 // Mirrors ItemActionsMenu's own trigger (h-7 w-7, icon 15, ink-400) so the
 // swap from unarmed → armed causes zero layout shift in the rail row.
@@ -57,6 +60,9 @@ export function UserShareMenu({ user }: { user: ShareUser }) {
 function ActiveMenu({ user }: { user: ShareUser }) {
   const { shareViaDM, dmModal } = useShareDM();
   const [quoteOpen, setQuoteOpen] = useState(false);
+  // Clip Studio in reaction mode over this earner (state-held: the studio
+  // keys its reset on this reference).
+  const [reactSource, setReactSource] = useState<ReactionSourceClip | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const wrapRef = useRef<HTMLSpanElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -111,9 +117,21 @@ function ActiveMenu({ user }: { user: ShareUser }) {
     }
   }
 
+  function openReact() {
+    setReactSource(
+      makeReactionSource({
+        id: `bagwork-user-${user.username}`,
+        title: `@${user.username}`,
+        postText: shareLine(user),
+        author: { username: user.username, avatarUrl: user.avatarUrl },
+      })
+    );
+  }
+
   const actions = [
     { label: "Post", icon: PenSquare, onClick: postToFeed },
     { label: "Quote Post", icon: Quote, onClick: () => setQuoteOpen(true) },
+    { label: "React", icon: PictureInPicture2, onClick: openReact },
     { label: "Send via DM", icon: Send, onClick: sendDM },
     { label: "Pin to Live Room", icon: Radio, onClick: pinToRoom },
   ];
@@ -131,6 +149,7 @@ function ActiveMenu({ user }: { user: ShareUser }) {
         <ItemActionsMenu label={`@${user.username}`} actions={actions} dense />
       </span>
       {quoteOpen ? <UserQuoteModal user={user} onClose={() => setQuoteOpen(false)} onDone={() => flash("Quote posted")} /> : null}
+      <ReactStudioLauncher source={reactSource} onClose={() => setReactSource(null)} />
       {dmModal}
       {notice
         ? createPortal(

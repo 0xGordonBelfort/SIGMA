@@ -39,6 +39,7 @@ import {
   MoreVertical,
   Music2,
   Newspaper,
+  PictureInPicture2,
   PieChart,
   Plus,
   Quote,
@@ -67,6 +68,9 @@ import {
 import { useLiquidityWatchlist } from "./liquidityWatchlist";
 import { type ShareDMPayload, type ShareDMRecipient } from "./useShareDM";
 import { stashPendingShare } from "@/lib/pendingShare";
+import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
+import { makeReactionSource } from "@/lib/reaction-sources";
+import type { ReactionSourceClip } from "@/lib/clip-studio";
 import { Avatar } from "@/components/ui/Avatar";
 import { useRouter } from "next/navigation";
 
@@ -172,6 +176,15 @@ export function TerminalBottomBar({
   const [pinned, setPinned] = useState<DrawerKey | null>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const active = pinned ?? hovered;
+
+  // Clip Studio reaction source (PnL drawers' React action). HOISTED here —
+  // the launcher must outlive the drawers: BottomDrawer hard-unmounts its
+  // children on close, and its outside-pointerdown / hover-leave close paths
+  // fire on the first interaction with the full-screen studio. Living at the
+  // bar level, the studio survives the drawer closing beneath it.
+  const [reactSource, setReactSource] = useState<ReactionSourceClip | null>(
+    null
+  );
 
   // PnL card: hide the token ticker so a user can share PnL without revealing
   // which token it came from. Lifted here so the header dropdown (in the
@@ -317,7 +330,11 @@ export function TerminalBottomBar({
         <PnlModeToggle tab={pnlTab} onTab={setPnlTab} />
         <div className="min-h-0 flex-1">
           {pnlTab === "tokens" ? (
-            <PnlDrawer viewer={viewer} hideTicker={pnlHideTicker} />
+            <PnlDrawer
+              viewer={viewer}
+              hideTicker={pnlHideTicker}
+              onReact={setReactSource}
+            />
           ) : (
             <LiquidityPnlDrawer
               viewer={viewer}
@@ -325,6 +342,7 @@ export function TerminalBottomBar({
                 closeAll();
                 onOpenLiquidity?.("positions");
               }}
+              onReact={setReactSource}
             />
           )}
         </div>
@@ -338,6 +356,13 @@ export function TerminalBottomBar({
       <BottomDrawer open={active === "news"} icon={<Newspaper size={14} />} title="News" {...drawerProps}>
         <NewsDrawer />
       </BottomDrawer>
+
+      {/* Clip Studio in reaction mode (PnL React) — mounted at the bar
+          level so it survives the drawer's close/unmount cycle. */}
+      <ReactStudioLauncher
+        source={reactSource}
+        onClose={() => setReactSource(null)}
+      />
     </>
   );
 }
@@ -1291,9 +1316,13 @@ function PnlHeaderControls({
 function PnlDrawer({
   viewer,
   hideTicker,
+  onReact,
 }: {
   viewer?: TerminalViewer | null;
   hideTicker?: boolean;
+  /** Hands the React subject UP to TerminalBottomBar's launcher — the
+   *  drawer unmounts on close, so the studio can't live down here. */
+  onReact: (source: ReactionSourceClip) => void;
 }) {
   // Presentational. Save / Post are safe stubs (posting to For You would
   // require explicit confirmation + a real pipeline). Profile data is the
@@ -1470,10 +1499,30 @@ function PnlDrawer({
                   setPostMenu(false);
                 }}
               />
+              <MenuItem
+                icon={<PictureInPicture2 size={13} />}
+                label="React"
+                onClick={() => {
+                  setPostMenu(false);
+                  onReact(
+                    makeReactionSource({
+                      id: sel === null ? "terminal-pnl-portfolio" : `terminal-pnl-${PNL_POSITIONS[sel].ticker}`,
+                      title: sel === null ? "My Sigma PnL" : `My $${PNL_POSITIONS[sel].ticker} PnL`,
+                      postText: `My ${sel === null ? "Portfolio" : `$${PNL_POSITIONS[sel].ticker}`} PnL on Sigma 📈 — ${up ? "+" : ""}${cur.sol.toFixed(1)} SOL (${up ? "+" : ""}${cur.pct.toFixed(1)}%)`,
+                      author: {
+                        username: viewer?.username ?? "you",
+                        displayName: name,
+                        avatarUrl,
+                      },
+                    })
+                  );
+                }}
+              />
             </div>
           )}
         </div>
       </div>
+
     </div>
   );
 }
@@ -1638,9 +1687,13 @@ function ActionButton({
 function LiquidityPnlDrawer({
   viewer,
   onOpenPositions,
+  onReact,
 }: {
   viewer?: TerminalViewer | null;
   onOpenPositions: () => void;
+  /** Hands the React subject UP to TerminalBottomBar's launcher — the
+   *  drawer unmounts on close, so the studio can't live down here. */
+  onReact: (source: ReactionSourceClip) => void;
 }) {
   const [saved, setSaved] = useState(false);
   const [posted, setPosted] = useState<null | "repost" | "quote">(null);
@@ -1955,10 +2008,33 @@ function LiquidityPnlDrawer({
                   setPostMenu(false);
                 }}
               />
+              <MenuItem
+                icon={<PictureInPicture2 size={13} />}
+                label="React"
+                onClick={() => {
+                  setPostMenu(false);
+                  onReact(
+                    makeReactionSource({
+                      id: posSel === null ? "terminal-liquidity-pnl-portfolio" : `terminal-liquidity-pnl-${footerLabel}`,
+                      title: posSel === null ? "My Liquidity PnL" : `My ${footerLabel} PnL`,
+                      postText:
+                        posSel === null
+                          ? `My Liquidity PnL on Sigma 💧 — ${fmtCompactUsd(cardValue)} across ${positions.length} pools (${summary.weightedApr.toFixed(1)}% avg APR)`
+                          : `My ${footerLabel} liquidity on Sigma 💧 — ${fmtCompactUsd(cardValue)} (${posSel.apr.toFixed(1)}% APR)`,
+                      author: {
+                        username: viewer?.username ?? "you",
+                        displayName: name,
+                        avatarUrl,
+                      },
+                    })
+                  );
+                }}
+              />
             </div>
           )}
         </div>
       </div>
+
     </div>
   );
 }

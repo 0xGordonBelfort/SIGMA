@@ -1,39 +1,53 @@
 "use client";
 
-// Global "create post" modal. Triggered via the global QuoteCompose context —
-// `openCompose` (the left-nav "Create Post" item + mobile bottom-nav Σ button)
-// for a fresh post, or `openQuoteModal` for quote-replies.
+// Global "create post" modal — the Clip Studio-generation redesign.
 //
-// Close behavior:
-//   - Tapping the bordered Sigma button (top-left) follows the same
-//     dirty-check as the backdrop click. If the body is empty AND no
-//     media is attached the modal closes immediately. Otherwise an
-//     inline confirmation sheet slides up offering two outcomes:
-//       Delete post   → discard everything and close
-//       Save to drafts → persist as a draft via /api/drafts (see TODO)
+// Triggered via the global QuoteCompose context — `openCompose` (the
+// left-nav "Create Post" item + mobile bottom-nav Σ button) for a fresh
+// post, or `openQuoteModal` for quote-replies.
 //
-// Drafts backend isn't implemented yet — `saveDraft()` only stubs the
-// call. When the API ships (Prisma `Post.isDraft` flag or a dedicated
-// Draft table), wire the fetch where the comment indicates.
+// Layout follows the Clip Studio grammar: slim header (Σ close + title/
+// context + audience chip) → composer canvas (textarea, quoted embeds,
+// media grid) → tool dock (Image · Video · React-when-quoting) → footer
+// (Save to Drafts ghost + glowing Σ Post CTA). Every mechanic of the
+// previous modal is preserved:
+//   • dirty-check close → confirmation sheet (Save to drafts / Delete /
+//     Cancel); drafts backend still stubbed (see saveDraft TODO)
+//   • audience picker (Everyone / Clips / Communities) rides the payload
+//   • up to 4 media, uploaded via /api/upload/post-media, then
+//     POST /api/posts { body, media, quotedPostId, quotedLaunchMint,
+//     audience } → onCreated → close → feed reload
+//   • quote modes: quotedPost (embedded PostCard) / quotedLaunch
+//     (LaunchCueCard Q-card); draft prefill via initialDraft
+//
+// New in this generation:
+//   • React dock action (quote-post mode only): opens the Clip Studio in
+//     reaction mode over the quoted post — camera green-screen/PiP, the
+//     same system clips use — instead of a text quote.
+//   • Fixed: quote-only submits (no text/media) were allowed by
+//     validation but blocked by the CTA's disabled rule.
 
 import { useEffect, useRef, useState } from "react";
 import {
   ChevronDown,
-  ImagePlus,
   Film,
   Globe2,
+  ImagePlus,
   Loader2,
-  Quote,
+  PictureInPicture2,
   Save,
   Trash2,
   Users,
   X,
 } from "lucide-react";
-import { Button } from "@/components/ui/Button";
 import { PostCard, PostCardData } from "@/components/post/PostCard";
+import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { LaunchCueCard } from "@/components/launchpad/LaunchCueCard";
+import { reactionSourceFromPost } from "@/lib/reaction-sources";
+import type { ReactionSourceClip } from "@/lib/clip-studio";
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
+import { cn } from "@/lib/utils";
 
 interface CreatePostModalProps {
   open: boolean;
@@ -56,6 +70,9 @@ interface PendingMedia {
   preview: string;
   kind: "image" | "video";
 }
+
+const BODY_MAX = 500;
+const MEDIA_MAX = 4;
 
 /**
  * Where the post gets published.
@@ -114,6 +131,12 @@ export function CreatePostModal({
   const [audience, setAudience] = useState<PostAudience>("EVERYONE");
   const [audienceOpen, setAudienceOpen] = useState(false);
   const audienceRootRef = useRef<HTMLDivElement>(null);
+  // Clip Studio in reaction mode over the quoted post (React dock tile).
+  // State-held so the source reference stays stable while the studio is
+  // open (its reset-on-open keys on the reactionTo reference).
+  const [reactSource, setReactSource] = useState<ReactionSourceClip | null>(
+    null
+  );
 
   // Click-outside / Esc closes the audience dropdown.
   useEffect(() => {
@@ -145,6 +168,7 @@ export function CreatePostModal({
       setConfirmOpen(false);
       setAudience("EVERYONE");
       setAudienceOpen(false);
+      setReactSource(null);
     } else if (initialDraft) {
       // Editing an existing draft → prefill the body. Media is not yet
       // round-tripped through drafts (see TODO in saveDraft).
@@ -154,9 +178,13 @@ export function CreatePostModal({
 
   if (!open) return null;
 
+  const isQuote = !!(quotedPost || quotedLaunch);
   // True whenever the user has typed anything OR attached media. Drives
   // the close-confirmation flow — empty composers close cleanly.
   const isDirty = body.trim().length > 0 || media.length > 0;
+  // Quote posts are content-bearing on their own — an empty comment is a
+  // valid submit for those (matches the server's content rule).
+  const canSubmit = isDirty || isQuote;
 
   /** Single entry point for every "close" gesture (Sigma button or
    *  backdrop click). Empty composer closes immediately; otherwise the
@@ -218,7 +246,7 @@ export function CreatePostModal({
     if (!files) return;
     const next: PendingMedia[] = [];
     for (const file of Array.from(files)) {
-      if (media.length + next.length >= 4) break;
+      if (media.length + next.length >= MEDIA_MAX) break;
       const kind: "image" | "video" = file.type.startsWith("video/")
         ? "video"
         : "image";
@@ -231,15 +259,17 @@ export function CreatePostModal({
     setMedia((m) => m.filter((_, i) => i !== idx));
   }
 
+  function pickMedia(accept: "image/*" | "video/*") {
+    if (fileRef.current) {
+      fileRef.current.accept = accept;
+      fileRef.current.click();
+    }
+  }
+
   async function submit() {
     // Quote posts (a quoted post OR a token Q-card) are content-bearing
     // on their own, so an empty comment is allowed for those.
-    if (
-      !body.trim() &&
-      media.length === 0 &&
-      !quotedPost &&
-      !quotedLaunch
-    ) {
+    if (!canSubmit) {
       return setError("Add some text or media.");
     }
     setSubmitting(true);
@@ -299,162 +329,115 @@ export function CreatePostModal({
     }
   }
 
+  const selectedAudience =
+    AUDIENCE_OPTIONS.find((o) => o.id === audience) ?? AUDIENCE_OPTIONS[0];
+  const SelectedAudienceIcon = selectedAudience.icon;
+
   return (
     <div
       className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-start justify-center pt-10 px-4"
       onClick={(e) => e.target === e.currentTarget && attemptClose()}
     >
-      <div className="@container relative w-full max-w-xl bg-ink-800 border border-ink-600 rounded-2xl">
-        <div className="flex items-center justify-between p-3 border-b border-ink-600">
-          <div className="flex items-center gap-2 min-w-0">
-            {/* Bare SigmaMark — the wrapping circle/border frame is
-                gone, just the logo by itself at the same 36px size
-                the wrapping button used to occupy. Click still routes
-                through attemptClose() so the dirty-check confirmation
-                runs when there's unsaved content. */}
+      <div className="@container relative w-full max-w-xl rounded-3xl bg-ink-800 border border-ink-700 shadow-2xl overflow-hidden">
+        {/* ------------------------------ header ------------------------ */}
+        <div className="flex items-center justify-between gap-2 px-4 py-2.5 border-b border-ink-700/60 bg-ink-800/95">
+          <div className="flex items-center gap-2.5 min-w-0">
+            {/* Σ close — routes through attemptClose() so the dirty-check
+                confirmation runs when there's unsaved content. */}
             <button
               onClick={attemptClose}
-              className="inline-flex items-center justify-center transition hover:opacity-80 active:opacity-90"
+              className="shrink-0 inline-flex items-center justify-center transition hover:opacity-80 active:opacity-90"
               aria-label="Close"
               title="Close"
             >
-              <SigmaMark size={36} />
+              <SigmaMark size={32} />
             </button>
-
-            {/* Audience dropdown — picks where the post is published.
-                Defaults to "Everyone" (Timeline). Click → popover
-                with the three destinations. The selection rides
-                along in the submit payload as `audience`. */}
-            <div className="relative" ref={audienceRootRef}>
-              <button
-                type="button"
-                onClick={() => setAudienceOpen((v) => !v)}
-                aria-expanded={audienceOpen}
-                aria-haspopup="listbox"
-                className="inline-flex items-center gap-1.5 h-9 px-3 rounded-full border border-ink-500 hover:border-white text-white text-sm font-bold transition"
-              >
-                {(() => {
-                  const sel =
-                    AUDIENCE_OPTIONS.find((o) => o.id === audience) ??
-                    AUDIENCE_OPTIONS[0];
-                  const Icon = sel.icon;
-                  return (
-                    <>
-                      <Icon size={13} className="text-ink-300" />
-                      {sel.label}
-                      <ChevronDown size={13} className="text-ink-300" />
-                    </>
-                  );
-                })()}
-              </button>
-              {audienceOpen && (
-                <div
-                  role="listbox"
-                  className="absolute z-50 left-0 top-11 min-w-[240px] rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1.5"
-                >
-                  {AUDIENCE_OPTIONS.map((o) => {
-                    const Icon = o.icon;
-                    const active = o.id === audience;
-                    return (
-                      <button
-                        key={o.id}
-                        type="button"
-                        role="option"
-                        aria-selected={active}
-                        onClick={() => {
-                          setAudience(o.id);
-                          setAudienceOpen(false);
-                        }}
-                        className={
-                          "w-full text-left px-3 py-2.5 hover:bg-ink-800 transition flex items-start gap-2.5 " +
-                          (active ? "bg-ink-800/50" : "")
-                        }
-                      >
-                        <Icon
-                          size={15}
-                          className={active ? "text-white mt-0.5" : "text-ink-300 mt-0.5"}
-                        />
-                        <span className="min-w-0">
-                          <span className="block text-sm font-bold text-white">
-                            {o.label}
-                          </span>
-                          <span className="block text-[11px] text-ink-400 leading-snug mt-0.5">
-                            {o.hint}
-                          </span>
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+            <div className="min-w-0">
+              <h2 className="text-[15px] font-extrabold text-white tracking-tight truncate leading-tight">
+                {isQuote ? "Quote Post" : "Create Post"}
+              </h2>
+              <p className="text-[10px] text-ink-400 font-semibold truncate leading-tight">
+                {quotedLaunch
+                  ? `Quoting $${quotedLaunch.ticker}`
+                  : quotedPost
+                    ? `Quoting @${quotedPost.author.username}`
+                    : initialDraft
+                      ? "Editing draft"
+                      : "Share it with Sigma"}
+              </p>
             </div>
           </div>
 
-          {/* Save to Drafts (secondary, ghost) + Post (primary)
-              sit side-by-side on the right of the header so the
-              user can pick "publish now" vs "stash for later"
-              without leaving the composer. Save to Drafts shares
-              the same disabled rule as Post — saving an empty
-              draft would just create noise. */}
-          <div className="flex items-center gap-2">
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={saveDraft}
-              disabled={
-                savingDraft ||
-                submitting ||
-                (!body.trim() && media.length === 0)
-              }
+          {/* Audience chip — picks where the post is published. */}
+          <div className="relative shrink-0" ref={audienceRootRef}>
+            <button
+              type="button"
+              onClick={() => setAudienceOpen((v) => !v)}
+              aria-expanded={audienceOpen}
+              aria-haspopup="listbox"
+              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-ink-700 bg-ink-900/60 text-[12px] font-bold text-white hover:border-ink-500 transition"
             >
-              {savingDraft ? (
-                <>
-                  <Loader2 size={14} className="animate-spin" /> Saving…
-                </>
-              ) : (
-                "Save to Drafts"
-              )}
-            </Button>
-            <Button
-              size="sm"
-              onClick={submit}
-              disabled={
-                submitting ||
-                savingDraft ||
-                (!body.trim() && media.length === 0)
-              }
-            >
-              {submitting ? (
-                <>
-                  <Loader2 size={14} className="animate-spin" /> Posting…
-                </>
-              ) : (
-                "Post"
-              )}
-            </Button>
+              <SelectedAudienceIcon size={13} className="text-green-300" />
+              {selectedAudience.label}
+              <ChevronDown size={12} className="text-ink-400" />
+            </button>
+            {audienceOpen && (
+              <div
+                role="listbox"
+                className="absolute z-50 right-0 top-10 min-w-[240px] rounded-xl border border-ink-600 bg-ink-800 shadow-2xl py-1.5"
+              >
+                {AUDIENCE_OPTIONS.map((o) => {
+                  const Icon = o.icon;
+                  const active = o.id === audience;
+                  return (
+                    <button
+                      key={o.id}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      onClick={() => {
+                        setAudience(o.id);
+                        setAudienceOpen(false);
+                      }}
+                      className={cn(
+                        "w-full text-left px-3 py-2.5 hover:bg-white/[0.06] transition flex items-start gap-2.5",
+                        active && "bg-white/[0.04]"
+                      )}
+                    >
+                      <Icon
+                        size={15}
+                        className={cn(
+                          "mt-0.5",
+                          active ? "text-green-300" : "text-ink-300"
+                        )}
+                      />
+                      <span className="min-w-0">
+                        <span className="block text-sm font-bold text-white">
+                          {o.label}
+                        </span>
+                        <span className="block text-[11px] text-ink-400 leading-snug mt-0.5">
+                          {o.hint}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
 
-        <div className="p-4">
-          {(quotedPost || quotedLaunch) && (
-            <div className="mb-2 inline-flex items-center gap-1 text-xs text-ink-400">
-              <Quote size={12} />
-              {quotedLaunch
-                ? `Quoting $${quotedLaunch.ticker}`
-                : `Quoting @${quotedPost?.author.username}`}
-            </div>
-          )}
+        {/* ------------------------------ composer ---------------------- */}
+        <div className="px-4 pt-4 pb-2">
           <textarea
             value={body}
             onChange={(e) => setBody(e.target.value)}
             placeholder={
-              quotedPost || quotedLaunch
-                ? "Add a comment…"
-                : "What's happening on Sigma?"
+              isQuote ? "Add a comment…" : "What's happening on Sigma?"
             }
-            rows={quotedPost || quotedLaunch ? 3 : 4}
-            maxLength={500}
-            className="w-full bg-transparent text-white text-lg placeholder:text-ink-400 focus:outline-none resize-none"
+            rows={isQuote ? 3 : 4}
+            maxLength={BODY_MAX}
+            className="w-full bg-transparent text-white text-[17px] font-medium placeholder:text-ink-500 focus:outline-none resize-none"
           />
 
           {/* Quoted post embedded preview */}
@@ -469,71 +452,129 @@ export function CreatePostModal({
           {media.length > 0 && (
             <div className="mt-3 grid grid-cols-1 @[440px]:grid-cols-2 gap-2">
               {media.map((m, i) => (
-                <div key={i} className="relative rounded-xl overflow-hidden border border-ink-600 bg-ink-800 aspect-video">
+                <div
+                  key={i}
+                  className="relative rounded-xl overflow-hidden border border-ink-700 bg-ink-900 aspect-video"
+                >
                   {m.kind === "video" ? (
-                    <video src={m.preview} controls className="w-full h-full object-cover" />
+                    <video
+                      src={m.preview}
+                      controls
+                      className="w-full h-full object-cover"
+                    />
                   ) : (
                     // eslint-disable-next-line @next/next/no-img-element
-                    <img src={m.preview} alt="" className="w-full h-full object-cover" />
+                    <img
+                      src={m.preview}
+                      alt=""
+                      className="w-full h-full object-cover"
+                    />
                   )}
                   <button
                     type="button"
                     onClick={() => removeMedia(i)}
-                    className="absolute top-1 right-1 h-7 w-7 rounded-full bg-black/70 text-white inline-flex items-center justify-center hover:bg-black"
+                    className="absolute top-1.5 right-1.5 h-7 w-7 rounded-full bg-black/70 backdrop-blur border border-white/25 text-white inline-flex items-center justify-center hover:bg-black transition"
                     aria-label="Remove"
                   >
-                    <X size={14} />
+                    <X size={13} />
                   </button>
                 </div>
               ))}
             </div>
           )}
 
-          {error && <p className="mt-2 text-sm text-red-400">{error}</p>}
+          {error && (
+            <p className="mt-2 text-[12.5px] font-bold text-rose-300">
+              {error}
+            </p>
+          )}
         </div>
 
-        <div className="px-4 py-3 border-t border-ink-600 flex items-center justify-between">
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => {
-                if (fileRef.current) {
-                  fileRef.current.accept = "image/*";
-                  fileRef.current.click();
-                }
-              }}
-              className="h-9 w-9 rounded-full text-white hover:bg-ink-700 inline-flex items-center justify-center"
-              aria-label="Add image"
-              disabled={media.length >= 4}
-            >
-              <ImagePlus size={18} />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (fileRef.current) {
-                  fileRef.current.accept = "video/*";
-                  fileRef.current.click();
-                }
-              }}
-              className="h-9 w-9 rounded-full text-white hover:bg-ink-700 inline-flex items-center justify-center"
-              aria-label="Add video"
-              disabled={media.length >= 4}
-            >
-              <Film size={18} />
-            </button>
-            <input
-              ref={fileRef}
-              type="file"
-              multiple
-              hidden
-              onChange={(e) => {
-                handleFiles(e.target.files);
-                e.target.value = "";
-              }}
+        {/* ------------------------------ tool dock --------------------- */}
+        <div className="flex items-center gap-1 px-3 py-2 border-t border-ink-700/60">
+          <DockTile
+            label="Image"
+            icon={<ImagePlus size={16} />}
+            onClick={() => pickMedia("image/*")}
+            disabled={media.length >= MEDIA_MAX}
+          />
+          <DockTile
+            label="Video"
+            icon={<Film size={16} />}
+            onClick={() => pickMedia("video/*")}
+            disabled={media.length >= MEDIA_MAX}
+          />
+          {quotedPost && (
+            <DockTile
+              label="React"
+              icon={<PictureInPicture2 size={16} />}
+              title="React with your camera instead — green screen / PiP over this post"
+              onClick={() =>
+                setReactSource(reactionSourceFromPost(quotedPost))
+              }
             />
-          </div>
-          <span className="text-xs text-ink-400">{body.length}/500</span>
+          )}
+          <input
+            ref={fileRef}
+            type="file"
+            multiple
+            hidden
+            onChange={(e) => {
+              handleFiles(e.target.files);
+              e.target.value = "";
+            }}
+          />
+          <span
+            className={cn(
+              "ml-auto text-[11px] font-semibold tabular-nums pr-1",
+              body.length >= BODY_MAX - 20 ? "text-orange-300" : "text-ink-500"
+            )}
+          >
+            {body.length}/{BODY_MAX}
+          </span>
+        </div>
+
+        {/* ------------------------------ footer ------------------------ */}
+        <div className="flex items-center justify-end gap-2 px-4 py-3 border-t border-ink-700/60">
+          <button
+            type="button"
+            onClick={saveDraft}
+            disabled={savingDraft || submitting || !isDirty}
+            className="h-10 px-4 rounded-xl border border-ink-600 bg-ink-900/50 text-[13px] font-bold text-ink-200 hover:text-white hover:border-ink-400 transition inline-flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            {savingDraft ? (
+              <>
+                <Loader2 size={14} className="animate-spin" /> Saving…
+              </>
+            ) : (
+              <>
+                <Save size={14} /> Save to Drafts
+              </>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={submit}
+            disabled={submitting || savingDraft || !canSubmit}
+            className="h-10 px-6 rounded-xl bg-green-500 hover:bg-green-400 active:bg-green-600 text-white font-extrabold text-sm tracking-wide transition inline-flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+            style={{
+              boxShadow:
+                "0 0 18px rgba(34, 197, 94, 0.5), 0 0 36px rgba(34, 197, 94, 0.22)",
+            }}
+          >
+            {submitting ? (
+              <>
+                <Loader2 size={16} className="animate-spin" /> Posting…
+              </>
+            ) : (
+              <>
+                <span className="font-black leading-none" style={{ fontSize: 16 }}>
+                  Σ
+                </span>
+                Post
+              </>
+            )}
+          </button>
         </div>
 
         {/* Inline confirmation sheet — slides up over the modal content
@@ -542,18 +583,18 @@ export function CreatePostModal({
             Tap outside or Cancel returns to the composer. */}
         {confirmOpen && (
           <div
-            className="absolute inset-0 z-10 rounded-2xl bg-black/85 backdrop-blur-sm flex items-end sm:items-center justify-center p-4"
+            className="absolute inset-0 z-10 rounded-3xl bg-black/85 backdrop-blur-sm flex items-end sm:items-center justify-center p-4"
             onClick={(e) =>
               e.target === e.currentTarget && setConfirmOpen(false)
             }
           >
-            <div className="w-full max-w-sm rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl overflow-hidden">
+            <div className="w-full max-w-sm rounded-2xl border border-ink-600 bg-ink-900 shadow-2xl overflow-hidden">
               <div className="px-5 pt-5 pb-3">
-                <div className="text-base font-bold text-white">
+                <div className="text-base font-extrabold text-white tracking-tight">
                   Save your post?
                 </div>
                 <p className="text-[12px] text-ink-400 leading-relaxed mt-1">
-                  You can save what you've written as a draft and come
+                  You can save what you&apos;ve written as a draft and come
                   back to finish it later, or discard everything.
                 </p>
               </div>
@@ -562,12 +603,12 @@ export function CreatePostModal({
                   type="button"
                   onClick={saveDraft}
                   disabled={savingDraft}
-                  className="w-full px-5 py-3 text-left flex items-center gap-2.5 hover:bg-ink-800/60 transition disabled:opacity-50 border-b border-ink-700"
+                  className="w-full px-5 py-3 text-left flex items-center gap-2.5 hover:bg-white/[0.05] transition disabled:opacity-50 border-b border-ink-700"
                 >
                   {savingDraft ? (
                     <Loader2 size={14} className="animate-spin text-ink-300" />
                   ) : (
-                    <Save size={14} className="text-white" />
+                    <Save size={14} className="text-green-300" />
                   )}
                   <span className="text-sm font-bold text-white">
                     Save to drafts
@@ -576,17 +617,17 @@ export function CreatePostModal({
                 <button
                   type="button"
                   onClick={discard}
-                  className="w-full px-5 py-3 text-left flex items-center gap-2.5 hover:bg-red-500/10 transition border-b border-ink-700"
+                  className="w-full px-5 py-3 text-left flex items-center gap-2.5 hover:bg-rose-500/10 transition border-b border-ink-700"
                 >
-                  <Trash2 size={14} className="text-red-300" />
-                  <span className="text-sm font-bold text-red-300">
+                  <Trash2 size={14} className="text-rose-300" />
+                  <span className="text-sm font-bold text-rose-300">
                     Delete post
                   </span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setConfirmOpen(false)}
-                  className="w-full px-5 py-3 text-left text-sm text-ink-300 hover:bg-ink-800/60 transition"
+                  className="w-full px-5 py-3 text-left text-sm font-semibold text-ink-300 hover:bg-white/[0.05] transition"
                 >
                   Cancel
                 </button>
@@ -595,6 +636,47 @@ export function CreatePostModal({
           </div>
         )}
       </div>
+
+      {/* Clip Studio in reaction mode over the quoted post — opened from
+          the React dock tile. Renders above the composer (z-200) so the
+          user lands back here on close. */}
+      <ReactStudioLauncher
+        source={reactSource}
+        onClose={() => setReactSource(null)}
+      />
     </div>
+  );
+}
+
+/* Studio-dock-style tool tile: icon square + 9px uppercase label. */
+function DockTile({
+  label,
+  icon,
+  onClick,
+  disabled = false,
+  title,
+}: {
+  label: string;
+  icon: React.ReactNode;
+  onClick: () => void;
+  disabled?: boolean;
+  title?: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      aria-label={label}
+      title={title ?? label}
+      className="w-[52px] shrink-0 flex flex-col items-center gap-1 py-0.5 group disabled:opacity-40 disabled:cursor-not-allowed"
+    >
+      <span className="h-9 w-9 rounded-lg inline-flex items-center justify-center border bg-ink-800 text-ink-300 border-ink-700 transition group-hover:text-white group-hover:border-ink-500 group-enabled:group-active:scale-95">
+        {icon}
+      </span>
+      <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500 group-hover:text-ink-300 whitespace-nowrap">
+        {label}
+      </span>
+    </button>
   );
 }

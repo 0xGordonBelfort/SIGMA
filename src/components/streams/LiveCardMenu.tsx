@@ -1,11 +1,13 @@
 "use client";
 
 // LiveCardMenu — the ⋯ overflow menu in a live card's info area. Reuses the
-// shared ItemActionsMenu (portaled dropdown) with three real actions:
+// shared ItemActionsMenu (portaled dropdown) with four real actions:
 //   • Repost      → POST /api/posts { streamId } (stream-share to your feed)
 //   • Quote Post  → QuoteStreamModal → POST /api/posts { streamId, body }
+//   • React       → ReactStudioLauncher → Clip Studio in reaction mode over
+//                   the stream (recording/thumbnail as the base layer)
 //   • Send via DM → useShareDM() → recipient picker → /api/conversations message
-// All three hit the platform's existing post / conversations APIs.
+// The post/DM actions hit the platform's existing post / conversations APIs.
 //
 // Lazy-mounted: a live board can render dozens of cards, so until the user
 // actually opens a card's menu we render ONLY a cheap ⋯ trigger button — no
@@ -15,18 +17,37 @@
 // click.
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { MoreVertical, Quote, Repeat2, Send } from "lucide-react";
+import {
+  MoreVertical,
+  PictureInPicture2,
+  Quote,
+  Repeat2,
+  Send,
+} from "lucide-react";
 import { ItemActionsMenu } from "@/components/launchpad/ItemActionsMenu";
 import { useShareDM } from "@/components/launchpad/useShareDM";
+import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
+import { makeReactionSource } from "@/lib/reaction-sources";
+import type { ReactionSourceClip } from "@/lib/clip-studio";
 import { QuoteStreamModal } from "./QuoteStreamModal";
 import type { StreamShareTarget } from "@/lib/streams/liveTypes";
+
+// Both card VMs carry more than the share-target minimum; the React action
+// uses whatever richer visuals the caller's VM happens to have (replay
+// recording, video frame, duration) without forcing them into the type.
+type ReactableStream = StreamShareTarget & {
+  videoUrl?: string;
+  recordingUrl?: string | null;
+  thumbnailUrl?: string | null;
+  durationSec?: number;
+};
 
 // Matches ItemActionsMenu's default trigger styling so the swap from this
 // placeholder to the real menu's trigger is visually seamless.
 const TRIGGER_CLASS =
   "shrink-0 h-7 w-7 inline-flex items-center justify-center rounded-full text-ink-400 hover:text-white hover:bg-white/5 transition";
 
-export function LiveCardMenu({ stream }: { stream: StreamShareTarget }) {
+export function LiveCardMenu({ stream }: { stream: ReactableStream }) {
   const [armed, setArmed] = useState(false);
 
   if (!armed) {
@@ -50,9 +71,13 @@ export function LiveCardMenu({ stream }: { stream: StreamShareTarget }) {
   return <LiveCardMenuActive stream={stream} />;
 }
 
-function LiveCardMenuActive({ stream }: { stream: StreamShareTarget }) {
+function LiveCardMenuActive({ stream }: { stream: ReactableStream }) {
   const { shareViaDM, dmModal } = useShareDM();
   const [quoteOpen, setQuoteOpen] = useState(false);
+  // Clip Studio in reaction mode over THIS stream (menu → React).
+  const [reactSource, setReactSource] = useState<ReactionSourceClip | null>(
+    null
+  );
   const [reposting, setReposting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const wrapRef = useRef<HTMLSpanElement>(null);
@@ -111,9 +136,31 @@ function LiveCardMenuActive({ stream }: { stream: StreamShareTarget }) {
     });
   }
 
+  function react() {
+    // Replay recording (or a live card's sample video) plays as the base;
+    // else the video frame / uploaded background is the static base; else
+    // the title renders as the quote-card base so the canvas is never empty.
+    const thumb = stream.thumbnailUrl ?? stream.backgroundUrl;
+    setReactSource(
+      makeReactionSource({
+        id: stream.id,
+        title: stream.title,
+        videoUrl: stream.recordingUrl ?? stream.videoUrl ?? null,
+        thumbnailUrl: thumb,
+        postText: thumb ? null : stream.title,
+        durationSec: stream.durationSec ?? null,
+        author: {
+          username: stream.host.username,
+          avatarUrl: stream.host.avatarUrl,
+        },
+      })
+    );
+  }
+
   const actions = [
     { label: "Repost", icon: Repeat2, onClick: repost },
     { label: "Quote Post", icon: Quote, onClick: () => setQuoteOpen(true) },
+    { label: "React", icon: PictureInPicture2, onClick: react },
     { label: "Send via DM", icon: Send, onClick: sendDM },
   ];
 
@@ -132,6 +179,12 @@ function LiveCardMenuActive({ stream }: { stream: StreamShareTarget }) {
         <QuoteStreamModal stream={stream} onClose={() => setQuoteOpen(false)} />
       )}
       {dmModal}
+      {/* Clip Studio in reaction mode — lazy: nothing mounts until the first
+          React click. */}
+      <ReactStudioLauncher
+        source={reactSource}
+        onClose={() => setReactSource(null)}
+      />
       {/* Only mounts after a client click, so document.body is always ready. */}
       {notice &&
         createPortal(

@@ -37,6 +37,7 @@ import {
   Heart,
   List,
   Lock,
+  PictureInPicture2,
   Quote,
   Repeat2,
   Save,
@@ -1589,6 +1590,7 @@ interface RowHandlers {
   onAddLiquidity?: (mint: string) => void;
   repost: (launch: FakeSigmaLaunch) => void;
   openQuote: (launch: FakeSigmaLaunch) => void;
+  openReact: (launch: FakeSigmaLaunch) => void;
   pin: (item: PinnedItem) => void;
   shareViaDM: (payload: ShareDMPayload) => void;
   favorites: FavoritesApi;
@@ -2031,12 +2033,13 @@ function DexRowItem({
             </button>
           </FeeHoverPopover>
 
-          {/* Three-dot menu: Repost / Quote Post / DM */}
+          {/* Three-dot menu: Repost / Quote Post / React / DM */}
           <ItemActionsMenu
             label={`$${launch.ticker}`}
             actions={[
               { label: "Repost", icon: Repeat2, onClick: () => h.repost(launch) },
               { label: "Quote Post", icon: Quote, onClick: () => h.openQuote(launch) },
+              { label: "React", icon: PictureInPicture2, onClick: () => h.openReact(launch) },
               {
                 label: "Send via DM",
                 icon: Send,
@@ -2465,7 +2468,7 @@ export function DexScreener({
   // + the live SOL/USD oracle for the SOL-denominated price column.
   const sigma = useSigma();
   const { price: liveSolUsd } = useSolUsd();
-  const { openQuote, repost, composer } = useTokenQuote();
+  const { openQuote, repost, openReact, composer } = useTokenQuote();
   const { pin } = usePinnedItems();
   const { shareViaDM, dmModal } = useShareDM();
 
@@ -2517,6 +2520,7 @@ export function DexScreener({
     onAddLiquidity,
     repost,
     openQuote,
+    openReact,
     pin,
     shareViaDM,
     favorites,

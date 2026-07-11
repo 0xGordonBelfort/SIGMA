@@ -474,6 +474,7 @@ function ClipViewerItem({
             });
           }}
           onQuote={() => setQuoteOpen(true)}
+          onReact={() => setEditorMode("react")}
         />
         <ActionButton
           label="React"

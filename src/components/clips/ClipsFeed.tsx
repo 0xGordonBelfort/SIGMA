@@ -415,6 +415,7 @@ function ClipFeedItem({
             });
           }}
           onQuote={() => setQuoteOpen(true)}
+          onReact={() => setReactOpen(true)}
         />
         <ActionButton
           label="React"

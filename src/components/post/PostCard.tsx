@@ -23,6 +23,7 @@ import {
   Bell,
   Check,
   Loader2,
+  PictureInPicture2,
 } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, UserBadge } from "@/components/org/BadgeIcon";
@@ -35,6 +36,9 @@ import {
 } from "@/components/post/HostCameraPreview";
 import { ChartPlaceholder } from "@/components/stream/ChartPlaceholder";
 import { ClipButton } from "@/components/post/ClipButton";
+import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
+import { reactionSourceFromPost } from "@/lib/reaction-sources";
+import type { ReactionSourceClip } from "@/lib/clip-studio";
 import { LaunchCueCard } from "@/components/launchpad/LaunchCueCard";
 import { launchToPredictionShape } from "@/lib/launchpad/launchToPredictionShape";
 import {
@@ -124,6 +128,8 @@ export interface PostCardData {
     kind: "image" | "video" | string;
     width: number | null;
     height: number | null;
+    /** Video length in seconds when known (persisted at create). */
+    durationSec?: number | null;
   }[];
   counts?: {
     likes: number;
@@ -182,6 +188,13 @@ export function PostCard({
   const handleQuoteRequest =
     onQuoteRequested ??
     ((p: PostCardData) => quoteCtx?.openQuoteModal(p));
+
+  // Clip Studio in reaction mode over THIS post (repost menu → React).
+  // State-held so the source reference stays stable while the studio is
+  // open (its reset-on-open keys on the reactionTo reference).
+  const [reactSource, setReactSource] = useState<ReactionSourceClip | null>(
+    null
+  );
 
   // Optimistic engagement state
   const initial = post.viewer ?? {
@@ -580,6 +593,7 @@ export function PostCard({
                   count={repostCount}
                   onRepost={toggleRepost}
                   onQuote={() => handleQuoteRequest(post)}
+                  onReact={() => setReactSource(reactionSourceFromPost(post))}
                 />
                 {/* Long-press picker on mobile, single-tap = ❤️ everywhere.
                     Component owns its own emoji-picker overlay; we feed
@@ -628,6 +642,15 @@ export function PostCard({
           )}
         </div>
       </div>
+
+      {/* Clip Studio in reaction mode — opened from the repost menu's
+          React action. Lazy: nothing mounts until the first open. */}
+      {!embedded && (
+        <ReactStudioLauncher
+          source={reactSource}
+          onClose={() => setReactSource(null)}
+        />
+      )}
     </article>
   );
 }
@@ -711,11 +734,15 @@ function RepostMenu({
   count,
   onRepost,
   onQuote,
+  onReact,
 }: {
   reposted: boolean;
   count: number;
   onRepost: () => void;
   onQuote: () => void;
+  /** Opens the Clip Studio in reaction mode over this post (camera
+   *  green-screen/PiP — same system as clip reactions). */
+  onReact: () => void;
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -759,6 +786,16 @@ function RepostMenu({
             >
               <Quote size={14} />
               Quote post
+            </button>
+            <button
+              onClick={() => {
+                setOpen(false);
+                onReact();
+              }}
+              className="w-full text-left px-3 py-2 text-sm hover:bg-ink-800 inline-flex items-center gap-2"
+            >
+              <PictureInPicture2 size={14} />
+              React
             </button>
           </div>
         </>

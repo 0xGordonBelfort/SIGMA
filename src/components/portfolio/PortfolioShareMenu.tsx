@@ -21,6 +21,7 @@ import { useRouter } from "next/navigation";
 import {
   MoreVertical,
   PenSquare,
+  PictureInPicture2,
   Quote,
   Send,
   Loader2,
@@ -30,6 +31,9 @@ import {
 import { cn } from "@/lib/utils";
 import { formatUsd2, formatPct } from "@/lib/portfolio/format";
 import { useShareDM } from "@/components/launchpad/useShareDM";
+import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
+import { makeReactionSource } from "@/lib/reaction-sources";
+import type { ReactionSourceClip } from "@/lib/clip-studio";
 
 export interface PortfolioShareSummary {
   netWorthUsd: number;
@@ -59,6 +63,7 @@ export function PortfolioShareMenu({ summary }: { summary: PortfolioShareSummary
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   const [mode, setMode] = useState<ShareMode | null>(null);
+  const [reactSource, setReactSource] = useState<ReactionSourceClip | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const { shareViaDM, dmModal } = useShareDM();
@@ -89,6 +94,19 @@ export function PortfolioShareMenu({ summary }: { summary: PortfolioShareSummary
   const items: { label: string; icon: LucideIcon; onClick: () => void }[] = [
     { label: "Post to timeline", icon: PenSquare, onClick: () => setMode("post") },
     { label: "Quote post", icon: Quote, onClick: () => setMode("quote") },
+    {
+      label: "React",
+      icon: PictureInPicture2,
+      onClick: () =>
+        setReactSource(
+          makeReactionSource({
+            id: "portfolio-snapshot",
+            title: "My Sigma portfolio",
+            postText: summaryText(summary),
+            author: { username: "you" },
+          })
+        ),
+    },
     {
       label: "Send via DM",
       icon: Send,
@@ -151,6 +169,7 @@ export function PortfolioShareMenu({ summary }: { summary: PortfolioShareSummary
         />
       )}
       {dmModal}
+      <ReactStudioLauncher source={reactSource} onClose={() => setReactSource(null)} />
     </div>
   );
 }

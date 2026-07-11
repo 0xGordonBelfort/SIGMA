@@ -370,7 +370,7 @@ export function BountyCard({
       <div className="flex flex-1 flex-col px-0.5">
         <div className="flex items-start gap-1.5">
           <h3 className="min-w-0 flex-1 line-clamp-2 pr-8 text-[15px] font-extrabold leading-snug text-white">{bounty.title}</h3>
-          {/* Vertical three-dot menu — Post · Quote Post · Send via DM · Pin to Live Room */}
+          {/* Vertical three-dot menu — Post · Quote Post · React · Send via DM · Share to Live Room */}
           <span className="-mr-1 -mt-0.5 shrink-0">
             <BountyShareMenu bounty={bounty} />
           </span>

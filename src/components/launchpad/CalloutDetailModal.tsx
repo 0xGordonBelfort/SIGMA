@@ -10,10 +10,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
-import { Heart, Megaphone, Quote, Repeat2, X } from "lucide-react";
+import { Heart, Megaphone, PictureInPicture2, Quote, Repeat2, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
+import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
+import { makeReactionSource } from "@/lib/reaction-sources";
+import type { ReactionSourceClip } from "@/lib/clip-studio";
 import type { ChartCallout } from "@/lib/launchpad/chartCallouts";
 
 // Hearting a callout earns a diamond at most once per hour (matches the
@@ -103,6 +106,11 @@ export function CalloutPopover({
   const [menuOpen, setMenuOpen] = useState(false);
   const [quoteOpen, setQuoteOpen] = useState(false);
   const [quoteText, setQuoteText] = useState("");
+  // Clip Studio reaction source — state-held so the reference stays stable
+  // while the studio is open (survives the popover closing underneath it).
+  const [reactSource, setReactSource] = useState<ReactionSourceClip | null>(
+    null
+  );
 
   const heartKey = callout ? `sigma:callout-heart:${callout.id}` : "";
 
@@ -167,7 +175,17 @@ export function CalloutPopover({
     };
   }, [menuOpen]);
 
-  if (!callout) return null;
+  // The studio must outlive the popover: tapping into the (portaled) studio
+  // registers as an outside pointerdown and closes the card, so the launcher
+  // renders even when the callout is gone.
+  const reactLauncher = (
+    <ReactStudioLauncher
+      source={reactSource}
+      onClose={() => setReactSource(null)}
+    />
+  );
+
+  if (!callout) return reactLauncher;
 
   const up = callout.pnlUsd >= 0;
   const sinceCallPct =
@@ -225,6 +243,31 @@ export function CalloutPopover({
     }
     setQuoteOpen(false);
     setQuoteText("");
+  };
+  // React → Clip Studio in reaction mode; the callout renders as a
+  // quote-card base (camera green-screen/PiP on top). Close the callout
+  // card eagerly — it portals at z-[300], ABOVE the studio's z-[200], and
+  // would otherwise float over the canvas blocking clicks. The launcher
+  // survives the close (rendered on the !callout path too).
+  const doReact = () => {
+    setMenuOpen(false);
+    onClose();
+    setReactSource(
+      makeReactionSource({
+        id: `callout-${callout.id}`,
+        title: `@${callout.handle}'s ${token.ticker} callout`,
+        postText: `Called ${token.ticker} at ${fmtUsdCompact(
+          callout.calledAtMc
+        )} market cap · ${sinceCallPct >= 0 ? "+" : ""}${sinceCallPct.toFixed(
+          1
+        )}% since`,
+        author: {
+          username: callout.handle,
+          displayName: callout.name,
+          avatarUrl: callout.avatarUrl,
+        },
+      })
+    );
   };
 
   const goToProfile = () => {
@@ -459,6 +502,17 @@ export function CalloutPopover({
                     </button>
                   </>
                 )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    doReact();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] font-semibold text-ink-200 transition-colors hover:bg-white/[0.06] hover:text-white"
+                >
+                  <PictureInPicture2 size={14} /> React
+                </button>
               </div>
             )}
           </div>
@@ -547,6 +601,10 @@ export function CalloutPopover({
           </div>,
           document.body
         )}
+
+      {/* Clip Studio in reaction mode — opened from the repost menu's
+          React action. Lazy: nothing mounts until the first open. */}
+      {reactLauncher}
     </>
   );
 }

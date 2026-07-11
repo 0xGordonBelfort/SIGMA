@@ -37,7 +37,7 @@ export function CalloutsList({ launch }: { launch: FakeSigmaLaunch }) {
     () => generateMockCallouts(launch.mint, 18, launch.marketCapUsd),
     [launch.mint, launch.marketCapUsd]
   );
-  const { openQuote, repost, composer } = useTokenQuote();
+  const { openQuote, repost, openReact, composer } = useTokenQuote();
   const { pin } = usePinnedItems();
   const { shareViaDM, dmModal } = useShareDM();
 
@@ -101,6 +101,7 @@ export function CalloutsList({ launch }: { launch: FakeSigmaLaunch }) {
                   label={handle}
                   onRepost={() => repost(launch)}
                   onQuote={() => openQuote(launch)}
+                  onReact={() => openReact(launch)}
                 />
                 <ItemActionsMenu
                   label={handle}

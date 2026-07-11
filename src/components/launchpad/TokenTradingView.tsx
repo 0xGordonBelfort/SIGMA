@@ -93,6 +93,7 @@ import {
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { RepostEntryMenu } from "./RepostEntryMenu";
+import { useTokenQuote } from "./useTokenQuote";
 import {
   CreateCalloutComposer,
   type CalloutSubject,
@@ -533,6 +534,8 @@ function TopBar({
   // Repost — UI-only for now: one repost (with undo), reflected in the count.
   const [reposted, setReposted] = useState(false);
   const repostCount = 50 + ((seed >>> 9) % 1_950) + (reposted ? 1 : 0);
+  // React — real wiring: opens the Clip Studio in reaction mode over the token.
+  const { openReact, composer: reactComposer } = useTokenQuote();
 
   // Call — quick callout on this token via the standard composer (pre-scoped).
   // `called` flips the Call icon green once a callout is recorded.
@@ -961,6 +964,7 @@ function TopBar({
             label={`@${launch.creator}`}
             onRepost={() => setReposted((r) => !r)}
             onQuote={() => setReposted(true)}
+            onReact={() => openReact(launch)}
           />
 
           {/* Creator bubble — far right, full Buy-column width (320px). */}
@@ -992,6 +996,10 @@ function TopBar({
         onClose={() => setCallOpen(false)}
         subjects={[callSubject]}
       />
+
+      {/* Clip Studio in reaction mode — opened from the repost menu's
+          React action. Lazy: nothing mounts until the first open. */}
+      {reactComposer}
 
       {/* Bonding-curve milestone diamonds flying toward the balance. Portaled
           to <body> so they aren't clipped by the token-view's overflow-hidden

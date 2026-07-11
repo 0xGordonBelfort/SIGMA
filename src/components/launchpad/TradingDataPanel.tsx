@@ -209,7 +209,7 @@ export function RecentTradesBody({
     () => (DEMO_MODE ? seededRecentTrades(launch.mint, 30, solUsd) : []),
     [launch.mint, solUsd]
   );
-  const { openQuote, repost, composer } = useTokenQuote();
+  const { openQuote, repost, openReact, composer } = useTokenQuote();
   const { pin } = usePinnedItems();
   const { shareViaDM, dmModal } = useShareDM();
   const cards = variant === "cards";
@@ -301,6 +301,7 @@ export function RecentTradesBody({
               label={`${buy ? "buy" : "sell"} by @${t.username}`}
               onRepost={() => repost(launch)}
               onQuote={() => openQuote(launch)}
+              onReact={() => openReact(launch)}
             />
             <ItemActionsMenu
               label={`${buy ? "buy" : "sell"} by @${t.username}`}

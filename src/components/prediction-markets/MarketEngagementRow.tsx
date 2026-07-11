@@ -8,8 +8,9 @@
 //   • Reply      — opens / scrolls to the chat panel; records a
 //                  REPLY engagement event
 //   • Repost     — toggle, switches to emerald when active.
-//                  Dropdown opens "Repost" / "Quote post" — quote
-//                  hands off to MarketQuoteComposer.
+//                  Dropdown opens "Repost" / "Quote post" / "React"
+//                  — quote hands off to MarketQuoteComposer, react
+//                  opens the Clip Studio over the market.
 //   • Bookmark   — toggle, fills amber when active
 //   • Share      — fires navigator.share (or clipboard fallback)
 //                  + records a SHARE engagement event
@@ -37,6 +38,7 @@ import {
   Megaphone,
   MessageCircle,
   MoreHorizontal,
+  PictureInPicture2,
   Quote,
   Repeat2,
   Send,
@@ -55,6 +57,9 @@ import {
 } from "@/lib/launchpad/useCalloutCooldown";
 import type { LivePredictionCardData } from "./LivePredictionCard";
 import { MarketQuoteComposer } from "./MarketQuoteComposer";
+import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
+import { reactionSourceFromMarket } from "@/lib/reaction-sources";
+import type { ReactionSourceClip } from "@/lib/clip-studio";
 
 interface EngagementCounts {
   heartCount: number;
@@ -128,6 +133,12 @@ export function MarketEngagementRow({
   const [busy, setBusy] = useState<EngagementKind | null>(null);
   const [repostMenuOpen, setRepostMenuOpen] = useState(false);
   const [quoteOpen, setQuoteOpen] = useState(false);
+  // Clip Studio in reaction mode over THIS market (repost menu →
+  // React). State-held so the source stays referentially stable
+  // while the studio is open.
+  const [reactSource, setReactSource] = useState<ReactionSourceClip | null>(
+    null
+  );
   const [shareMenuOpen, setShareMenuOpen] = useState(false);
   const repostBtnRef = useRef<HTMLDivElement>(null);
   const shareBtnRef = useRef<HTMLDivElement>(null);
@@ -325,6 +336,10 @@ export function MarketEngagementRow({
   }
   function handleQuoteSubmit(caption: string) {
     postEngagement("QUOTE", { caption });
+  }
+  function handleReact() {
+    setRepostMenuOpen(false);
+    setReactSource(reactionSourceFromMarket(market));
   }
   function handleBookmark(e: React.MouseEvent) {
     stop(e);
@@ -532,6 +547,18 @@ export function MarketEngagementRow({
                 <Quote size={14} />
                 Quote post
               </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={(e) => {
+                  stop(e);
+                  handleReact();
+                }}
+                className="w-full text-left px-3 py-2 text-sm text-white hover:bg-ink-800 inline-flex items-center gap-2"
+              >
+                <PictureInPicture2 size={14} />
+                React
+              </button>
             </div>
           )}
         </div>
@@ -670,6 +697,13 @@ export function MarketEngagementRow({
         onSubmit={handleQuoteSubmit}
       />
 
+      {/* Clip Studio in reaction mode — opened from the repost menu's
+          React action. Lazy: nothing mounts until the first open. */}
+      <ReactStudioLauncher
+        source={reactSource}
+        onClose={() => setReactSource(null)}
+      />
+
       {/* 📣 Call feedback toast — bottom-center, above the modal
           (z-[260]). Confirms the award or surfaces the cooldown. */}
       {portalReady &&
@@ -761,6 +795,7 @@ function kindToCountKey(kind: EngagementKind): keyof EngagementCounts {
 function isToggleKind(k: string): k is "HEART" | "REPOST" | "BOOKMARK" {
   return k === "HEART" || k === "REPOST" || k === "BOOKMARK";
 }
+
 
 /** Same compact-count formatter pattern used elsewhere in the
  *  prediction-markets surface (heart counter on the pinned card,

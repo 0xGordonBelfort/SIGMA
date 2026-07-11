@@ -12,7 +12,7 @@
 //   • NO recording (still processing / never recorded) → static cover; clicking
 //     goes to the host's profile, since there's nothing to play yet.
 // Either way: a duration badge + "streamed Nh ago" + (when captured) tuned-in
-// count, and a ⋮ share menu (Repost / Quote Post / Send via DM) in the footer.
+// count, and a ⋮ share menu (Repost / Quote Post / React / Send via DM) in the footer.
 import { memo, useRef, useState } from "react";
 import Link from "next/link";
 import { Disc } from "lucide-react";
