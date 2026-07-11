@@ -65,6 +65,7 @@ import { TierDiamondVideo } from "@/components/diamonds/TierDiamondVideo";
 import { TIERS, serialTag } from "@/lib/diamonds/tiers";
 import { formatSol, platformFee, sellerProceeds } from "@/lib/diamonds/format";
 import { Avatar } from "@/components/ui/Avatar";
+import type { DeckTarget } from "./deckTarget";
 
 type Tab =
   "dex" | "swap" | "liquidity" | "creator" | "presales" | "predictions";
@@ -80,7 +81,23 @@ const TABS: { id: Tab; label: string; icon: typeof CandlestickChart }[] = [
 
 /* ── Fixtures ─────────────────────────────────────────────────────────── */
 
-const DEX_TOKENS = liveFairLaunches();
+const _fair = liveFairLaunches();
+// The room's flagship token. Pinned bubbles + the preview top-bar reference
+// "$SIGMA", but the live fair-launch fixtures don't include it — so a click
+// deep-link couldn't resolve its chart. Seed it here (cloned shape, relabeled)
+// so clicking a $SIGMA bubble lands straight on its chart + Trade button.
+const SIGMA_TOKEN: FakeSigmaLaunch = {
+  ..._fair[0],
+  mint: "sigma-room-flagship",
+  ticker: "SIGMA",
+  name: "Sigma",
+  emoji: "Σ",
+  creator: "max",
+  // Null the cloned photo so TokenGraphic renders the "Σ" glyph, not WIF's image.
+  imageUrl: null,
+  logoUrl: null,
+};
+const DEX_TOKENS = [SIGMA_TOKEN, ..._fair];
 const PRESALES = activePresales();
 // The real demo Diamond Marketplace (12 collectibles + market stats). Client-safe
 // (types-only import); the drawer's ◆ tab renders these + the real buy flow.
@@ -203,9 +220,14 @@ type Subject =
 export function DecksDrawer({
   open,
   onClose,
+  target,
 }: {
   open: boolean;
   onClose: () => void;
+  /** A deep-link set when the viewer clicks a pinned/overlay bubble on the video
+   *  — jumps the drawer straight to the matching tab (+ that token's chart). A
+   *  fresh object per click re-applies even for the same tab. */
+  target?: DeckTarget | null;
 }) {
   const [tab, setTab] = useState<Tab>("dex");
   const [detail, setDetail] = useState<Subject | null>(null);
@@ -232,6 +254,57 @@ export function DecksDrawer({
       setQuery("");
     }
   }, [open]);
+
+  // Deep-link: when a bubble on the video is clicked, jump straight to the
+  // matching tab (+ that token's chart), resetting any open sub-view/search.
+  // Runs once per fresh `target` object (a new click = a new object).
+  useEffect(() => {
+    if (!target) return;
+    setLinkView(false);
+    setDiamondsView(false);
+    setQuery("");
+    setDetail(null);
+    const findTok = (tk?: string) =>
+      tk
+        ? DEX_TOKENS.find((x) => x.ticker.toLowerCase() === tk.toLowerCase())
+        : undefined;
+    switch (target.kind) {
+      case "diamonds":
+        setDiamondsView(true);
+        break;
+      case "prediction":
+        setTab("predictions");
+        break;
+      case "presale":
+        setTab("presales");
+        break;
+      case "pool":
+        setTab("liquidity");
+        break;
+      case "token": {
+        setTab("creator");
+        const tok = findTok(target.ticker);
+        if (tok) setDetail({ kind: "token", launch: tok, tone: "green" });
+        break;
+      }
+      case "ticker": {
+        setTab("dex");
+        const tok =
+          findTok(target.ticker) ??
+          PRESALES.find(
+            (x) => x.ticker.toLowerCase() === target.ticker.toLowerCase()
+          );
+        if (tok)
+          setDetail({
+            kind: "token",
+            launch: tok,
+            tone: tok.phase === "presale" ? "blue" : "green",
+          });
+        break;
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [target]);
 
   // The header search shows on the content tabs that filter by it (not Swap /
   // Predictions, and not while a sub-view — detail / Link Token / Diamonds — is open).

@@ -30,6 +30,7 @@ import {
   type FloatingReaction,
 } from "./stage/ReactionsOverlay";
 import { DecksDrawer } from "./decks/DecksDrawer";
+import type { DeckTarget } from "./decks/deckTarget";
 import {
   ClipRecBubble,
   CLIP_MAX_SEC,
@@ -427,6 +428,15 @@ export function NewLiveRoomPreview({
   // Bottom Decks drawer (DEX / Swap / Creator Tokens / Pre-Sales / Predictions),
   // opened by the far-right action-bar button.
   const [decksOpen, setDecksOpen] = useState(false);
+  // A deep-link target for the Decks drawer — set when the viewer clicks a
+  // pinned/overlay bubble on the video (a FRESH object per click so re-clicking
+  // the same item re-applies). Drives instant "engage/buy" during the stream.
+  const [decksTarget, setDecksTarget] = useState<DeckTarget | null>(null);
+  const openDeckAt = (target: DeckTarget) => {
+    setChatDrawerOpen(false);
+    setDecksTarget(target);
+    setDecksOpen(true);
+  };
   // "Create Clip" flow: the Video/Screen mode is picked inside the Plus popover
   // → record (~2 min, bottom-right bubble) → review in the real editor.
   const [clipPhase, setClipPhase] = useState<"idle" | "recording" | "review">(
@@ -1067,6 +1077,7 @@ export function NewLiveRoomPreview({
             incomingSuperChat={incomingSuperChat}
             receivedSuperChats={receivedSuperChats}
             onReadSuperChat={readSuperChatNow}
+            onOpenDeck={openDeckAt}
             overlaySuperChat={overlaySuperChat}
             onOverlayDone={() => setOverlaySuperChat(null)}
             activeAd={activeAd}
@@ -1142,7 +1153,11 @@ export function NewLiveRoomPreview({
             {/* Decks drawer — slides up over the speakers just like the chat
                 drawer, opened by the far-right action-bar button. Its + menu now
                 owns the Link Token flow (the old ⋯-menu picker was removed). */}
-            <DecksDrawer open={decksOpen} onClose={() => setDecksOpen(false)} />
+            <DecksDrawer
+              open={decksOpen}
+              onClose={() => setDecksOpen(false)}
+              target={decksTarget}
+            />
             {/* Floating emoji reactions rise over the speaker PFPs (z-35, over
                 the drawers so a burst is always visible). */}
             <ReactionsOverlay reactions={floatingEmojis} />
