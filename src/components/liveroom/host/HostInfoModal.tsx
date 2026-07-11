@@ -104,7 +104,6 @@ export function HostInfoModal({
   points,
   referralCode,
   walletAddress,
-  ethereumAddress,
   charityWalletAddress,
   isFollowing = false,
   onToggleFollow,
@@ -132,8 +131,6 @@ export function HostInfoModal({
   referralCode?: string;
   /** Host's Solana receive wallet — copyable. */
   walletAddress?: string | null;
-  /** Host's Ethereum receive wallet — copyable (optional). */
-  ethereumAddress?: string | null;
   /** Per-space charity wallet — copyable; the creator can edit it (optional). */
   charityWalletAddress?: string | null;
   /** Whether the viewer already follows the host. */
@@ -307,21 +304,22 @@ export function HostInfoModal({
             </div>
 
             <div className="flex-1 overflow-y-auto px-4 py-4">
-              {/* Identity */}
+              {/* Identity — with the diamond-points (PTS) pill inline on the
+                  right so it no longer needs its own row. */}
               <div className="flex items-center gap-3">
                 <Avatar
                   src={host.avatarUrl}
                   alt={host.username}
-                  size={52}
-                  className="ring-1 ring-white/20"
+                  size={48}
+                  className="shrink-0 ring-1 ring-white/20"
                 />
-                <div className="min-w-0">
+                <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5">
                     <span className="truncate text-[16px] font-extrabold text-white">
                       {host.displayName ?? `@${host.username}`}
                     </span>
                     {host.badges && host.badges.length > 0 && (
-                      <BadgeRow badges={host.badges} size={16} max={3} />
+                      <BadgeRow badges={host.badges} size={15} max={3} />
                     )}
                   </div>
                   <div className="mt-0.5 flex items-center gap-1.5">
@@ -333,9 +331,25 @@ export function HostInfoModal({
                     </span>
                   </div>
                 </div>
+                {typeof points === "number" && (
+                  <span
+                    className="shrink-0 inline-flex items-center gap-1 rounded-full border border-green-400/60 bg-green-400/10 px-2 py-0.5 text-[11px] font-extrabold tabular-nums text-green-300"
+                    style={{
+                      textShadow:
+                        "0 0 4px rgba(74, 222, 128, 0.85), 0 0 8px rgba(74, 222, 128, 0.4)",
+                    }}
+                  >
+                    <DiamondGlyph size={11} glow={false} />
+                    {formatPoints(points)}
+                    <span className="ml-0.5 text-[9px] font-bold uppercase tracking-wider text-green-300/70">
+                      PTS
+                    </span>
+                  </span>
+                )}
               </div>
 
-              {/* Follow — audience only (you don't follow yourself). */}
+              {/* Follow — shown to everyone EXCEPT the current host (you don't
+                  follow yourself). Prominent green CTA so it can't be missed. */}
               {!isCurrentHost && (
                 <button
                   type="button"
@@ -345,7 +359,7 @@ export function HostInfoModal({
                     "mt-3 inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl text-[13px] font-extrabold transition",
                     isFollowing
                       ? "border border-ink-500 text-white hover:bg-ink-700/60"
-                      : "bg-green-500 text-black hover:bg-green-400"
+                      : "bg-green-500 text-black hover:bg-green-400 shadow-[0_0_14px_rgba(74,222,128,0.4)]"
                   )}
                 >
                   {isFollowing ? (
@@ -360,28 +374,7 @@ export function HostInfoModal({
                 </button>
               )}
 
-              {/* Diamond points (PTS) */}
-              {typeof points === "number" && (
-                <div className="mt-3">
-                  <span
-                    className="inline-flex items-center gap-1 rounded-full border border-green-400/60 bg-green-400/10 px-2 py-0.5 text-[11px] font-extrabold tabular-nums text-green-300"
-                    style={{
-                      textShadow:
-                        "0 0 4px rgba(74, 222, 128, 0.85), 0 0 8px rgba(74, 222, 128, 0.4)",
-                    }}
-                  >
-                    <DiamondGlyph size={11} glow={false} />
-                    {formatPoints(points)}
-                    <span className="ml-0.5 text-[9px] font-bold uppercase tracking-wider text-green-300/70">
-                      PTS
-                    </span>
-                  </span>
-                </div>
-              )}
-
-              <div className="-mx-4 my-3 border-t border-ink-700" />
-
-              <div className="flex flex-col gap-2.5">
+              <div className="mt-3 flex flex-col gap-2">
                 {/* Referral code */}
                 {referralCode && (
                   <CopyField label="Referral code" value={referralCode} />
@@ -406,15 +399,6 @@ export function HostInfoModal({
                     </>
                   )}
                 </div>
-
-                {/* Ethereum wallet (optional) */}
-                {ethereumAddress && (
-                  <CopyField
-                    label="Ethereum wallet"
-                    value={ethereumAddress}
-                    display={trunc(ethereumAddress)}
-                  />
-                )}
 
                 {/* Charity wallet */}
                 <div>
@@ -496,7 +480,7 @@ export function HostInfoModal({
 
               {/* Host controls — CURRENT HOST ONLY. Audience never sees these. */}
               {isCurrentHost && (
-                <div className="mt-4 flex flex-col gap-2 rounded-xl border border-ink-600 bg-black/40 px-3 py-3">
+                <div className="mt-3 flex flex-col gap-2 rounded-xl border border-ink-600 bg-black/40 px-3 py-3">
                   <div className="text-[10px] font-bold uppercase tracking-wider text-ink-400">
                     Host controls
                   </div>

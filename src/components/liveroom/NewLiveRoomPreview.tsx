@@ -509,7 +509,6 @@ export function NewLiveRoomPreview({
   const HOST_INFO_DEMO = {
     points: 128_400,
     walletAddress: "8sX2kQ9mVnQ4rT7pZ1cLbW3hJ6yD5fA2gN0uE8sHkRq",
-    ethereumAddress: "0x7A3fD2c9E4b1A6d80F5c2B9e1D4a7C3f8B6E0a29",
     charityWalletAddress: "So1anaG1veF0rGoodC4useV4u1tPubKey11111111111",
   };
   // The host's camera for the solo VideoPanel (shown when nobody else is on
@@ -1350,7 +1349,6 @@ export function NewLiveRoomPreview({
           points={HOST_INFO_DEMO.points}
           referralCode={`SIGMA-${currentHost.username.toUpperCase()}`}
           walletAddress={HOST_INFO_DEMO.walletAddress}
-          ethereumAddress={HOST_INFO_DEMO.ethereumAddress}
           charityWalletAddress={HOST_INFO_DEMO.charityWalletAddress}
           isFollowing={followingHost}
           onToggleFollow={() => setFollowingHost((v) => !v)}
