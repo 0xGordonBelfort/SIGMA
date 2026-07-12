@@ -3021,11 +3021,7 @@ function TokenMetricsPanel({ token }: { token: FakeSigmaLaunch }) {
             label="Website"
             href={token.socials?.website}
           />
-          <LinkChip
-            icon={Twitter}
-            label="Twitter"
-            href={token.socials?.twitter}
-          />
+          <LinkChip icon={Twitter} label="X" href={token.socials?.twitter} />
           <LinkChip
             icon={Send}
             label="Telegram"
@@ -3238,7 +3234,8 @@ function TokenCalloutsPanel({
   const callouts = deriveCallouts(token);
   return (
     <div className="h-full overflow-y-auto pr-0.5">
-      <div className="flex flex-col gap-1.5 pb-2">
+      {/* pt-2 gives the first callout breathing room below the tab icons. */}
+      <div className="flex flex-col gap-1.5 pt-2 pb-2">
         {callouts.map((c) => {
           const handle = `@${c.username}`;
           const up = c.multiple >= 1;
