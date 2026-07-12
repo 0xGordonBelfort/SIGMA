@@ -22,6 +22,7 @@ import {
   createContext,
   useContext,
   useEffect,
+  useId,
   useRef,
   useState,
   type CSSProperties,
@@ -56,7 +57,6 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Sparkline } from "@/components/streams/Sparkline";
-import { TokenAreaSparkline } from "@/components/launchpad/TokenAreaSparkline";
 import {
   liveFairLaunches,
   activePresales,
@@ -2496,6 +2496,162 @@ function AddLiquidityView({
   );
 }
 
+/* ── Interactive token line chart (in-drawer detail) ──────────────────────
+   The app's canonical green line + gradient-area chart, upgraded with a hover
+   crosshair + price tooltip and high/low + last-price axis labels — the same
+   green idiom used everywhere else, now with proper interactivity. Line + area
+   live in a stretched SVG; the crosshair / dot / tooltip are HTML overlays
+   positioned by percentage so they never distort. */
+function TokenLineChart({
+  points,
+  priceUsd,
+  change24h = 0,
+  fmt = fmtPrice,
+  height = 224,
+}: {
+  points: number[];
+  /** Anchors the $ scale so the LAST point == the token's price. Omit for
+   *  non-price series (e.g. a market's probability history). */
+  priceUsd?: number;
+  change24h?: number;
+  fmt?: (n: number) => string;
+  height?: number;
+}) {
+  const gid = `tlc-${useId().replace(/:/g, "")}`;
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+
+  if (!points || points.length < 2) {
+    return (
+      <div
+        className="grid place-items-center text-[12px] text-ink-500"
+        style={{ height }}
+      >
+        Chart coming online…
+      </div>
+    );
+  }
+
+  const W = 1000;
+  const H = 100;
+  const PAD = 10; // keep the line off the top/bottom edges
+  const min = Math.min(...points);
+  const max = Math.max(...points);
+  const span = Math.max(1e-9, max - min);
+  const xAt = (i: number) => (i / (points.length - 1)) * W;
+  const yAt = (v: number) => PAD + (1 - (v - min) / span) * (H - 2 * PAD);
+  const coords = points.map((p, i) => [xAt(i), yAt(p)] as const);
+  const line = coords
+    .map(([x, y], i) => (i === 0 ? `M ${x} ${y}` : `L ${x} ${y}`))
+    .join(" ");
+  const area = `${line} L ${W} ${H} L 0 ${H} Z`;
+
+  const lastVal = points[points.length - 1] || 1;
+  const valueAt = (i: number) =>
+    priceUsd != null ? (priceUsd * points[i]) / lastVal : points[i];
+  const up = change24h >= 0;
+
+  const setFromClientX = (clientX: number) => {
+    const rect = wrapRef.current?.getBoundingClientRect();
+    if (!rect || rect.width === 0) return;
+    const f = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+    setHoverIdx(Math.round(f * (points.length - 1)));
+  };
+
+  const hx = hoverIdx != null ? (coords[hoverIdx][0] / W) * 100 : 0;
+  const hy = hoverIdx != null ? (coords[hoverIdx][1] / H) * 100 : 0;
+
+  return (
+    <div
+      ref={wrapRef}
+      className="relative w-full select-none touch-none"
+      style={{ height }}
+      onMouseMove={(e) => setFromClientX(e.clientX)}
+      onMouseLeave={() => setHoverIdx(null)}
+      onTouchStart={(e) => setFromClientX(e.touches[0]!.clientX)}
+      onTouchMove={(e) => setFromClientX(e.touches[0]!.clientX)}
+      onTouchEnd={() => setHoverIdx(null)}
+    >
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        preserveAspectRatio="none"
+        className="absolute inset-0 h-full w-full"
+        aria-hidden
+      >
+        <defs>
+          <linearGradient id={gid} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="rgb(74,222,128)" stopOpacity="0.4" />
+            <stop offset="100%" stopColor="rgb(74,222,128)" stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        <path d={area} fill={`url(#${gid})`} />
+        <path
+          d={line}
+          fill="none"
+          stroke="rgb(74,222,128)"
+          strokeWidth={1.75}
+          strokeLinejoin="round"
+          strokeLinecap="round"
+          vectorEffect="non-scaling-stroke"
+          style={{ filter: "drop-shadow(0 0 4px rgba(74,222,128,0.55))" }}
+        />
+      </svg>
+
+      {/* Last price + 24h chip — top-left. */}
+      <div className="pointer-events-none absolute left-2 top-1.5 flex items-center gap-1.5">
+        <span className="text-[13px] font-extrabold tabular-nums text-white">
+          {fmt(priceUsd ?? valueAt(points.length - 1))}
+        </span>
+        <span
+          className={cn(
+            "text-[10px] font-extrabold tabular-nums",
+            up ? "text-green-300" : "text-rose-300"
+          )}
+        >
+          {up ? "+" : ""}
+          {change24h.toFixed(1)}%
+        </span>
+      </div>
+
+      {/* High / low axis labels — right edge. */}
+      <div className="pointer-events-none absolute right-1.5 top-1.5 text-[9px] font-bold tabular-nums text-ink-500">
+        {fmt(valueAt(points.indexOf(max)))}
+      </div>
+      <div className="pointer-events-none absolute bottom-1.5 right-1.5 text-[9px] font-bold tabular-nums text-ink-500">
+        {fmt(valueAt(points.indexOf(min)))}
+      </div>
+
+      {/* Hover crosshair + dot + tooltip. */}
+      {hoverIdx != null && (
+        <>
+          <div
+            className="pointer-events-none absolute bottom-0 top-0 w-px bg-white/25"
+            style={{ left: `${hx}%` }}
+          />
+          <div
+            className="pointer-events-none absolute h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full border border-black/40 bg-green-400"
+            style={{
+              left: `${hx}%`,
+              top: `${hy}%`,
+              boxShadow: "0 0 6px rgba(74,222,128,0.9)",
+            }}
+          />
+          <div
+            className="pointer-events-none absolute rounded-md border border-white/15 bg-ink-900/95 px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums text-white shadow-xl backdrop-blur"
+            style={{
+              left: `${Math.min(86, Math.max(14, hx))}%`,
+              top: `${hy}%`,
+              transform: "translate(-50%, -145%)",
+            }}
+          >
+            {fmt(valueAt(hoverIdx))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 /* ── Detail view (in-drawer) — chart + metrics + Trade → Swap ─────────── */
 
 function DetailView({
@@ -2528,21 +2684,23 @@ function DetailView({
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto px-3 pb-3 space-y-3">
-        {/* Chart — the app's canonical green line + gradient-area chart (the
-            same <TokenAreaSparkline/> the launch rail + detail modal draw), not
-            the bare stretched hairline sparkline. */}
-        <div className="rounded-2xl border border-ink-700 bg-ink-950/70 p-2">
-          {series.length > 1 ? (
-            <TokenAreaSparkline
-              points={series}
-              height={150}
-              className="h-40 w-full"
-            />
-          ) : (
-            <div className="h-40 grid place-items-center text-[12px] text-ink-500">
-              Chart coming online…
-            </div>
-          )}
+        {/* Chart — the app's canonical green line + gradient-area idiom, now
+            interactive (hover crosshair + price tooltip + high/low axis
+            labels), grown taller to fill the space under the drawer nav. */}
+        <div className="overflow-hidden rounded-2xl border border-ink-700 bg-ink-950/70">
+          <TokenLineChart
+            points={series}
+            priceUsd={isToken ? subject.launch.priceUsd : undefined}
+            change24h={
+              isToken
+                ? subject.launch.change24h
+                : series.length > 1
+                  ? series[series.length - 1] - series[0]
+                  : 0
+            }
+            fmt={isToken ? fmtPrice : (n) => `${Math.round(n)}%`}
+            height={230}
+          />
         </div>
 
         {/* Metrics. */}
