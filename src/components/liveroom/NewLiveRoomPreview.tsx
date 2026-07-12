@@ -1147,6 +1147,7 @@ export function NewLiveRoomPreview({
             }
             fastChatOpen={fastChatOpen}
             onToggleFastChat={() => setFastChatOpen((v) => !v)}
+            canToggleFastChat={isHost}
             recordingOverlay={
               clipPhase === "recording" ? (
                 <ClipRecBubble

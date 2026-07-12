@@ -133,6 +133,7 @@ export function ContentSlot({
   onToggleFullscreen,
   fastChatOpen = false,
   onToggleFastChat,
+  canToggleFastChat = true,
 }: {
   mode: ContentMode;
   /** Token backing the Chart / Video + Chart modes (null → fallback seed). */
@@ -200,6 +201,10 @@ export function ContentSlot({
    *  the overlay can be turned on/off without leaving fullscreen (the drawer's +
    *  is covered by the expanded video). */
   onToggleFastChat?: () => void;
+  /** Whether the viewer may toggle Fast Chat (host / co-host). Audience members
+   *  can SEE the overlay but not turn it on/off, so the fullscreen toggle is
+   *  hidden for them — mirrors the gated + button in the drawer header. */
+  canToggleFastChat?: boolean;
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
   // The open 3-dot menu (with the position to anchor it next to the tapped
@@ -417,7 +422,7 @@ export function ContentSlot({
             Kick-style overlay can be turned on/off WITHOUT leaving fullscreen
             (the drawer's + is buried under the expanded video). */}
         <div className="absolute top-2 right-2 z-30 flex flex-col items-end gap-1.5">
-          {fullscreen && onToggleFastChat && (
+          {fullscreen && onToggleFastChat && canToggleFastChat && (
             <button
               type="button"
               onClick={onToggleFastChat}

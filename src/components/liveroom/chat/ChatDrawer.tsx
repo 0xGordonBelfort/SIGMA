@@ -256,22 +256,27 @@ export function ChatDrawer({
             >
               {/* + = toggle the Kick-style Fast Chat overlay on the video. Stays
                   highlighted (green) while the overlay is active. Replaces the
-                  old Σ logo that used to sit here. */}
-              <button
-                type="button"
-                onClick={onToggleFastChat}
-                aria-label="Toggle Fast Chat overlay"
-                aria-pressed={fastChatOn}
-                title={fastChatOn ? "Hide Fast Chat" : "Show Fast Chat"}
-                className={cn(
-                  "shrink-0 h-7 w-7 rounded-lg inline-flex items-center justify-center border transition",
-                  fastChatOn
-                    ? "bg-green-500 text-black border-green-400 shadow-[0_0_10px_rgba(74,222,128,0.55)]"
-                    : "bg-ink-800 text-green-300 border-ink-700 hover:bg-ink-700 hover:text-white"
-                )}
-              >
-                <Plus size={16} />
-              </button>
+                  old Σ logo that used to sit here. HOST / CO-HOST ONLY — the
+                  overlay is a broadcast control, so audience members (isHost
+                  false) don't get the toggle; the "Live Chat" label still shows
+                  for everyone. */}
+              {isHost && (
+                <button
+                  type="button"
+                  onClick={onToggleFastChat}
+                  aria-label="Toggle Fast Chat overlay"
+                  aria-pressed={fastChatOn}
+                  title={fastChatOn ? "Hide Fast Chat" : "Show Fast Chat"}
+                  className={cn(
+                    "shrink-0 h-7 w-7 rounded-lg inline-flex items-center justify-center border transition",
+                    fastChatOn
+                      ? "bg-green-500 text-black border-green-400 shadow-[0_0_10px_rgba(74,222,128,0.55)]"
+                      : "bg-ink-800 text-green-300 border-ink-700 hover:bg-ink-700 hover:text-white"
+                  )}
+                >
+                  <Plus size={16} />
+                </button>
+              )}
               <div className="text-[13px] font-extrabold text-white leading-none truncate">
                 Live Chat
               </div>
