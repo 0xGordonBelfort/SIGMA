@@ -4045,12 +4045,17 @@ export function ChartSurface({
   onToggleChartPin,
   superChatActive = false,
   initialChartType = "candles",
+  hideSearch = false,
 }: {
   chart?: ChartToken | null;
   overlay?: boolean;
   /** Chart type the surface opens on. The DEX detail sheet passes "line" to get
    *  the green line chart; the room's Chart mode keeps the "candles" default. */
   initialChartType?: ChartType;
+  /** Hide the ticker-search field. The DEX detail sheet is bound to ONE token
+   *  (its metrics + Buy button), so it must not let you re-chart a different
+   *  symbol; the room's Chart mode keeps the search. */
+  hideSearch?: boolean;
   /** True only when this chart is the ACTIVE content mode (chart/videochart).
    *  When false the surface is mounted-but-hidden (inert), so a focus-loss on
    *  the ticker input is a hide artifact — not a user commit. */
@@ -4342,123 +4347,131 @@ export function ChartSurface({
             triggerClassName="opacity-100"
             menuClassName="opacity-100"
           />
-          <div
-            className="relative flex items-center gap-1.5 h-8 shrink-0 rounded-lg pl-2.5 pr-2.5 backdrop-blur-sm opacity-100"
-            style={{
-              background: "rgba(0,0,0,0.4)",
-              border: "1px solid rgba(255,255,255,0.15)",
-            }}
-          >
-            <Search size={13} className="shrink-0" style={{ color: MUTED }} />
-            <span
-              className="text-[13px] font-bold text-ink-400 select-none"
-              aria-hidden
+          {!hideSearch && (
+            <div
+              className="relative flex items-center gap-1.5 h-8 shrink-0 rounded-lg pl-2.5 pr-2.5 backdrop-blur-sm opacity-100"
+              style={{
+                background: "rgba(0,0,0,0.4)",
+                border: "1px solid rgba(255,255,255,0.15)",
+              }}
             >
-              $
-            </span>
-            <input
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              onFocus={() => setSearchFocused(true)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  // Enter picks the top match if one exists, else charts the
-                  // typed symbol as-is.
-                  if (searchMatches[0]) pickTicker(searchMatches[0].ticker);
-                  else applyTicker();
-                  (e.currentTarget as HTMLInputElement).blur();
-                }
-                if (e.key === "Escape") setSearchFocused(false);
-              }}
-              onBlur={() => {
-                applyTicker();
-                // Close the typeahead when focus leaves — picking a result uses
-                // onMouseDown+preventDefault so it fires BEFORE this blur, so a
-                // real pick still lands; a plain click-away just dismisses it
-                // (otherwise the committed draft self-matches and the dropdown
-                // would stay open over the chart).
-                setSearchFocused(false);
-              }}
-              maxLength={12}
-              aria-label="Search token"
-              title="Search any token across the DEX or Launchpad"
-              placeholder="Search"
-              className="bg-transparent outline-none text-[13px] font-bold uppercase text-white placeholder:text-ink-500 placeholder:normal-case"
-              style={{ width: "10ch" }}
-            />
-
-            {/* Typeahead results — any token across the DEX / Launchpad. */}
-            {searchMatches.length > 0 && (
-              <div
-                role="listbox"
-                className="absolute top-full right-0 mt-1.5 w-64 max-w-[70vw] rounded-xl border border-white/15 bg-ink-900/95 backdrop-blur-md shadow-2xl py-1 overflow-hidden z-[120]"
+              <Search size={13} className="shrink-0" style={{ color: MUTED }} />
+              <span
+                className="text-[13px] font-bold text-ink-400 select-none"
+                aria-hidden
               >
-                {searchMatches.map((l) => {
-                  const up = l.ticker.toUpperCase();
-                  return (
-                    <button
-                      key={l.ticker}
-                      type="button"
-                      role="option"
-                      aria-selected={up === ticker}
-                      // mousedown (not click) so the input's onBlur commit
-                      // doesn't fire before we pick the token.
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        pickTicker(l.ticker);
-                      }}
-                      className="w-full flex items-center gap-2 px-3 py-2 text-left hover:bg-white/10 transition"
-                    >
-                      <span className="text-[13px] font-extrabold text-white normal-case shrink-0">
-                        ${up}
-                      </span>
-                      <span className="flex-1 min-w-0 truncate text-[11px] font-medium text-ink-400 normal-case">
-                        {l.name}
-                      </span>
-                      <span
-                        className={cn(
-                          "text-[11px] font-bold tabular-nums shrink-0",
-                          l.change24h >= 0 ? "text-green-300" : "text-rose-300"
-                        )}
+                $
+              </span>
+              <input
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onFocus={() => setSearchFocused(true)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    // Enter picks the top match if one exists, else charts the
+                    // typed symbol as-is.
+                    if (searchMatches[0]) pickTicker(searchMatches[0].ticker);
+                    else applyTicker();
+                    (e.currentTarget as HTMLInputElement).blur();
+                  }
+                  if (e.key === "Escape") setSearchFocused(false);
+                }}
+                onBlur={() => {
+                  applyTicker();
+                  // Close the typeahead when focus leaves — picking a result uses
+                  // onMouseDown+preventDefault so it fires BEFORE this blur, so a
+                  // real pick still lands; a plain click-away just dismisses it
+                  // (otherwise the committed draft self-matches and the dropdown
+                  // would stay open over the chart).
+                  setSearchFocused(false);
+                }}
+                maxLength={12}
+                aria-label="Search token"
+                title="Search any token across the DEX or Launchpad"
+                placeholder="Search"
+                className="bg-transparent outline-none text-[13px] font-bold uppercase text-white placeholder:text-ink-500 placeholder:normal-case"
+                style={{ width: "10ch" }}
+              />
+
+              {/* Typeahead results — any token across the DEX / Launchpad. */}
+              {searchMatches.length > 0 && (
+                <div
+                  role="listbox"
+                  className="absolute top-full right-0 mt-1.5 w-64 max-w-[70vw] rounded-xl border border-white/15 bg-ink-900/95 backdrop-blur-md shadow-2xl py-1 overflow-hidden z-[120]"
+                >
+                  {searchMatches.map((l) => {
+                    const up = l.ticker.toUpperCase();
+                    return (
+                      <button
+                        key={l.ticker}
+                        type="button"
+                        role="option"
+                        aria-selected={up === ticker}
+                        // mousedown (not click) so the input's onBlur commit
+                        // doesn't fire before we pick the token.
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          pickTicker(l.ticker);
+                        }}
+                        className="w-full flex items-center gap-2 px-3 py-2 text-left hover:bg-white/10 transition"
                       >
-                        {l.change24h >= 0 ? "+" : ""}
-                        {l.change24h.toFixed(1)}%
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+                        <span className="text-[13px] font-extrabold text-white normal-case shrink-0">
+                          ${up}
+                        </span>
+                        <span className="flex-1 min-w-0 truncate text-[11px] font-medium text-ink-400 normal-case">
+                          {l.name}
+                        </span>
+                        <span
+                          className={cn(
+                            "text-[11px] font-bold tabular-nums shrink-0",
+                            l.change24h >= 0
+                              ? "text-green-300"
+                              : "text-rose-300"
+                          )}
+                        >
+                          {l.change24h >= 0 ? "+" : ""}
+                          {l.change24h.toFixed(1)}%
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
       {/* Pin-chart dot — bottom-right, on the volume-numbers line. Blue = not
-          pinned; glowing green = pinned into the drawer's Pinned pager. */}
-      <button
-        type="button"
-        onClick={() => onToggleChartPin?.(ticker)}
-        aria-label={
-          pinnedHere ? "Unpin chart from drawer" : "Pin chart to drawer"
-        }
-        aria-pressed={pinnedHere}
-        title={pinnedHere ? "Chart pinned to drawer" : "Pin chart to drawer"}
-        // Tight hit box (no padding) so it blocks as little of the chart's
-        // drag-to-rescale right price axis as possible in this corner.
-        className="absolute bottom-[11px] right-[11px] z-[110] leading-none pointer-events-auto"
-      >
-        <span
-          className="block rounded-full transition-all duration-200"
-          style={{
-            width: 8,
-            height: 8,
-            background: pinnedHere ? "#4ade80" : "#3b82f6",
-            boxShadow: pinnedHere
-              ? "0 0 5px rgba(74,222,128,0.95), 0 0 11px rgba(74,222,128,0.6)"
-              : "0 0 5px rgba(59,130,246,0.9), 0 0 11px rgba(59,130,246,0.55)",
-          }}
-        />
-      </button>
+          pinned; glowing green = pinned into the drawer's Pinned pager. Only
+          rendered when pinning is actually wired (the room), so the DEX detail
+          sheet doesn't show an inert dot. */}
+      {onToggleChartPin && (
+        <button
+          type="button"
+          onClick={() => onToggleChartPin(ticker)}
+          aria-label={
+            pinnedHere ? "Unpin chart from drawer" : "Pin chart to drawer"
+          }
+          aria-pressed={pinnedHere}
+          title={pinnedHere ? "Chart pinned to drawer" : "Pin chart to drawer"}
+          // Tight hit box (no padding) so it blocks as little of the chart's
+          // drag-to-rescale right price axis as possible in this corner.
+          className="absolute bottom-[11px] right-[11px] z-[110] leading-none pointer-events-auto"
+        >
+          <span
+            className="block rounded-full transition-all duration-200"
+            style={{
+              width: 8,
+              height: 8,
+              background: pinnedHere ? "#4ade80" : "#3b82f6",
+              boxShadow: pinnedHere
+                ? "0 0 5px rgba(74,222,128,0.95), 0 0 11px rgba(74,222,128,0.6)"
+                : "0 0 5px rgba(59,130,246,0.9), 0 0 11px rgba(59,130,246,0.55)",
+            }}
+          />
+        </button>
+      )}
     </div>
   );
 }

@@ -2537,6 +2537,7 @@ function DetailView({
               chart={chartToken}
               active
               initialChartType="line"
+              hideSearch
             />
           </div>
 
