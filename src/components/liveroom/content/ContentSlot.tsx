@@ -56,7 +56,15 @@ import {
   MessageSquare,
   ArrowUpRight,
   ArrowDownRight,
+  Repeat2,
+  Quote,
+  Pin,
+  Check,
 } from "lucide-react";
+import { pravatarFor } from "@/components/prediction-markets/MarketChatNewsPanel";
+import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
+import { calculateCalloutReward } from "@/lib/launchpad/callouts";
+import { formatPoints } from "@/lib/points";
 import { cn } from "@/lib/utils";
 // The shared lightweight-charts chart (candles/line + EMA/RSI indicators)
 // used across the app — rendered directly here so chartType + indicators
@@ -3014,57 +3022,212 @@ function TokenMetricsPanel({ token }: { token: FakeSigmaLaunch }) {
   );
 }
 
-// CALLOUTS tab — community shout-outs about the token.
-const CALLOUT_LINES = [
-  {
-    user: "whale_alerts",
-    body: "breaking out of the range — volume ripping 🚀",
-  },
-  { user: "sol_scanner", body: "fresh liquidity added, chart looks primed" },
-  { user: "degen_dana", body: "aped a bag, holders climbing fast 💎" },
-  {
-    user: "chart_chad",
-    body: "clean higher-low structure, watching for continuation",
-  },
-  { user: "alpha_ant", body: "dev doxxed + socials active, feels legit" },
+/* ── Shared 5-option ⋮ menu for the Callouts + Recent Trades rows ──────── */
+
+// The single per-row action menu — Post · Quote Post · Send via DM · Pin ·
+// Overlay (Overlay is the green broadcast action, set off by a divider, same
+// grammar as the room's other menus). Anchored in drawer coordinates + rendered
+// at drawer level so it's never clipped by the scrollers.
+const TOKEN_ROW_ACTIONS: {
+  key: string;
+  label: string;
+  icon: typeof Repeat2;
+}[] = [
+  { key: "post", label: "Post", icon: Repeat2 },
+  { key: "quote", label: "Quote Post", icon: Quote },
+  { key: "dm", label: "Send via DM", icon: Send },
+  { key: "pin", label: "Pin", icon: Pin },
 ];
-function TokenCalloutsPanel({ token }: { token: FakeSigmaLaunch }) {
-  const r = seededStream(token.mint + "callout", CALLOUT_LINES.length);
-  const items = CALLOUT_LINES.map((c, i) => ({
-    ...c,
-    mins: 1 + Math.round(r[i] * 58),
-  })).sort((a, b) => a.mins - b.mins);
+
+// The ⋮ trigger — reports its rect so the shared menu anchors beside it.
+function ItemMenuBtn({ onOpen }: { onOpen: (rect: DOMRect) => void }) {
+  return (
+    <button
+      type="button"
+      aria-label="Options"
+      aria-haspopup="menu"
+      onClick={(e) => {
+        e.stopPropagation();
+        onOpen(e.currentTarget.getBoundingClientRect());
+      }}
+      className="h-7 w-7 shrink-0 -mr-1 rounded-full inline-flex items-center justify-center text-ink-400 hover:text-white hover:bg-white/10 transition"
+    >
+      <MoreVertical size={15} />
+    </button>
+  );
+}
+
+function TokenItemMenu({
+  style,
+  onAction,
+  onClose,
+}: {
+  style: CSSProperties;
+  onAction: (key: string) => void;
+  onClose: () => void;
+}) {
+  return (
+    <>
+      <div className="absolute inset-0 z-40" onClick={onClose} aria-hidden />
+      <div
+        role="menu"
+        className="absolute z-50 min-w-[184px] rounded-xl border border-white/15 shadow-2xl py-1"
+        style={{ ...style, background: "#242429" }}
+      >
+        {TOKEN_ROW_ACTIONS.map(({ key, label, icon: Icon }) => (
+          <button
+            key={key}
+            type="button"
+            role="menuitem"
+            onClick={() => onAction(key)}
+            className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-ink-100 hover:bg-white/10 transition text-left"
+          >
+            <Icon size={15} className="text-ink-300 shrink-0" />
+            {label}
+          </button>
+        ))}
+        <div className="my-1 mx-2 h-px bg-white/10" aria-hidden />
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => onAction("overlay")}
+          className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-green-300 hover:bg-green-500/10 transition text-left"
+        >
+          <PictureInPicture2 size={15} className="text-green-300 shrink-0" />
+          Overlay
+        </button>
+      </div>
+    </>
+  );
+}
+
+// CALLOUTS tab — matches the app-wide CalloutsList card design (square-rounded
+// PFP · @handle · "called at $X MC · age" · multiplier badge · diamond reward),
+// with the room's 5-option ⋮ menu on the end.
+const CALLER_NAMES = [
+  "alphahunter",
+  "degenmike",
+  "moonfarmer",
+  "satoshiska",
+  "chartwizard",
+  "gigabrain",
+  "earlybird",
+  "solsniper",
+  "frogfather",
+  "wagmiqueen",
+];
+function deriveCallouts(token: FakeSigmaLaunch, count = 8) {
+  const r = seededStream(token.mint + "calls", count * 3);
+  let age = 0;
+  return Array.from({ length: count }, (_, i) => {
+    age += 120 + Math.floor(r[i] * 5400);
+    const depth = (i + 1) / count;
+    const calledAtMc = Math.max(
+      5_000,
+      token.marketCapUsd *
+        (0.05 + (1 - depth) * 0.85) *
+        (0.6 + r[i + count] * 0.8)
+    );
+    const multiple = Math.max(0.4, token.marketCapUsd / calledAtMc);
+    return {
+      id: `${token.mint}-call-${i}`,
+      username:
+        CALLER_NAMES[Math.floor(r[i + 2 * count] * CALLER_NAMES.length)],
+      calledAtMc,
+      multiple,
+      ageSec: age,
+    };
+  });
+}
+function fmtAge(sec: number): string {
+  if (sec < 60) return `${sec}s ago`;
+  const m = Math.floor(sec / 60);
+  if (m < 60) return `${m}m ago`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h ago`;
+  return `${Math.floor(h / 24)}d ago`;
+}
+
+function TokenCalloutsPanel({
+  token,
+  onOpenMenu,
+}: {
+  token: FakeSigmaLaunch;
+  onOpenMenu: (rect: DOMRect, label: string) => void;
+}) {
+  const callouts = deriveCallouts(token);
   return (
     <div className="h-full overflow-y-auto pr-0.5">
-      <SectionLabel>Callouts on ${token.ticker}</SectionLabel>
-      <div className="space-y-1.5">
-        {items.map((c) => (
-          <div
-            key={c.user}
-            className="rounded-lg border border-ink-700 bg-ink-950/60 px-2.5 py-2"
-          >
-            <div className="flex items-center gap-1.5">
-              <Megaphone size={11} className="text-green-300 shrink-0" />
-              <span className="text-[12px] font-extrabold text-white">
-                @{c.user}
-              </span>
-              <span className="ml-auto text-[10px] tabular-nums text-ink-500">
-                {c.mins}m
-              </span>
+      <div className="flex flex-col gap-1.5 pb-2">
+        {callouts.map((c) => {
+          const handle = `@${c.username}`;
+          const up = c.multiple >= 1;
+          const mult = c.multiple.toFixed(c.multiple >= 10 ? 0 : 1);
+          return (
+            <div
+              key={c.id}
+              className="rounded-xl border border-ink-800/70 bg-white/[0.02] hover:bg-white/[0.05] hover:border-ink-700 transition-colors px-2.5 py-2"
+            >
+              <div className="flex items-center gap-2">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={pravatarFor(c.username, 72)}
+                  alt=""
+                  aria-hidden
+                  loading="lazy"
+                  decoding="async"
+                  className="shrink-0 rounded-md object-cover bg-ink-900"
+                  style={{ width: 34, height: 34 }}
+                />
+                <div className="min-w-0 flex-1 flex flex-col leading-tight">
+                  <span className="text-[13px] font-extrabold text-white truncate">
+                    {handle}
+                  </span>
+                  <span className="text-[10px] text-ink-500 tabular-nums truncate mt-0.5">
+                    Called at {fmtUsdCompact(c.calledAtMc)} MC ·{" "}
+                    {fmtAge(c.ageSec)}
+                  </span>
+                </div>
+                <span
+                  className={cn(
+                    "shrink-0 text-[12px] font-extrabold tabular-nums px-1.5 py-0.5 rounded-md border",
+                    up
+                      ? "text-green-300 border-green-500/40 bg-green-500/10"
+                      : "text-rose-300 border-rose-500/40 bg-rose-500/10"
+                  )}
+                >
+                  {mult}×
+                </span>
+                <span
+                  title="Diamonds earned on this callout"
+                  className="inline-flex shrink-0 items-center gap-1 text-[11px] font-bold tabular-nums text-green-300/90"
+                >
+                  <DiamondGlyph size={12} />
+                  {formatPoints(calculateCalloutReward(c.multiple))}
+                </span>
+                <ItemMenuBtn onOpen={(rect) => onOpenMenu(rect, handle)} />
+              </div>
             </div>
-            <div className="text-[12px] text-ink-200 leading-snug mt-0.5">
-              {c.body}
-            </div>
-          </div>
-        ))}
+          );
+        })}
+      </div>
+      <div className="px-1 py-1.5 text-center text-[9px] uppercase font-extrabold tracking-[0.12em] text-ink-600">
+        {callouts.length} calls · ${token.ticker}
       </div>
     </div>
   );
 }
 
-// RECENT TRADES tab — a live-style buy/sell tape.
+// RECENT TRADES tab — a live-style buy/sell tape. Each row now leads with the
+// trader's square-rounded PFP and ends with the room's 5-option ⋮ menu.
 const TRADE_WALLET_SEEDS = ["t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7"];
-function TokenTradesPanel({ token }: { token: FakeSigmaLaunch }) {
+function TokenTradesPanel({
+  token,
+  onOpenMenu,
+}: {
+  token: FakeSigmaLaunch;
+  onOpenMenu: (rect: DOMRect, label: string) => void;
+}) {
   // Three independent seeded values per row (side / size / jitter) so trade size
   // isn't correlated with age.
   const n = TRADE_WALLET_SEEDS.length;
@@ -3088,35 +3251,50 @@ function TokenTradesPanel({ token }: { token: FakeSigmaLaunch }) {
         {trades.map((t, i) => (
           <div
             key={t.wallet + i}
-            className="flex items-center gap-2 px-2.5 py-1.5"
+            className="flex items-center gap-2 px-2 py-1.5"
           >
-            <span
-              className={cn(
-                "inline-flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider",
-                t.buy ? "text-green-300" : "text-rose-300"
-              )}
-            >
-              {t.buy ? (
-                <ArrowUpRight size={12} />
-              ) : (
-                <ArrowDownRight size={12} />
-              )}
-              {t.buy ? "Buy" : "Sell"}
-            </span>
-            <span className="font-mono text-[11px] text-ink-200">
-              {t.wallet}
-            </span>
-            <span className="ml-auto text-right">
-              <span className="block text-[11px] font-extrabold tabular-nums text-white leading-none">
+            {/* Trader PFP — square with rounded corners, on the left. */}
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={pravatarFor(t.wallet, 64)}
+              alt=""
+              aria-hidden
+              loading="lazy"
+              decoding="async"
+              className="shrink-0 rounded-md object-cover bg-ink-900"
+              style={{ width: 30, height: 30 }}
+            />
+            <div className="min-w-0 flex-1 leading-tight">
+              <span
+                className={cn(
+                  "inline-flex items-center gap-0.5 text-[10px] font-extrabold uppercase tracking-wider",
+                  t.buy ? "text-green-300" : "text-rose-300"
+                )}
+              >
+                {t.buy ? (
+                  <ArrowUpRight size={11} />
+                ) : (
+                  <ArrowDownRight size={11} />
+                )}
+                {t.buy ? "Buy" : "Sell"}
+              </span>
+              <span className="block font-mono text-[10px] text-ink-500 truncate">
+                {t.wallet} · {t.secs}s
+              </span>
+            </div>
+            <div className="text-right shrink-0 leading-none">
+              <span className="block text-[11px] font-extrabold tabular-nums text-white">
                 {t.sol} SOL
               </span>
-              <span className="block text-[9px] tabular-nums text-ink-500 leading-none mt-0.5">
+              <span className="block text-[9px] tabular-nums text-ink-500 mt-0.5">
                 {fmtUsdCompact(t.usd)}
               </span>
-            </span>
-            <span className="w-8 text-right text-[9px] tabular-nums text-ink-500">
-              {t.secs}s
-            </span>
+            </div>
+            <ItemMenuBtn
+              onOpen={(rect) =>
+                onOpenMenu(rect, `${t.buy ? "Buy" : "Sell"} · ${t.wallet}`)
+              }
+            />
           </div>
         ))}
       </div>
@@ -3175,8 +3353,67 @@ function ContentDrawer({
   // Token-linked tab strip (top-right). Only rendered when a token is attached;
   // "drawer" is the original Super Chats + Pinned view.
   const [drawerTab, setDrawerTab] = useState<DrawerTab>("drawer");
+  // Shared 5-option ⋮ menu for the Callouts / Recent Trades rows, anchored in
+  // drawer coordinates, plus a confirmation toast so every action reads as done.
+  const drawerRef = useRef<HTMLDivElement>(null);
+  const [itemMenu, setItemMenu] = useState<{
+    style: CSSProperties;
+    label: string;
+  } | null>(null);
+  const [drawerToast, setDrawerToast] = useState<string | null>(null);
+  const drawerToastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showDrawerToast = (msg: string) => {
+    setDrawerToast(msg);
+    if (drawerToastTimer.current) clearTimeout(drawerToastTimer.current);
+    drawerToastTimer.current = setTimeout(() => setDrawerToast(null), 1900);
+  };
+  const openItemMenuAt = (rect: DOMRect, label: string) => {
+    const root = drawerRef.current;
+    const menuH = 240;
+    let style: CSSProperties = { right: 8, top: 8 };
+    if (root) {
+      const p = root.getBoundingClientRect();
+      const openUp = rect.bottom + menuH > p.bottom;
+      style = {
+        right: Math.max(6, p.right - rect.right),
+        top: openUp
+          ? Math.max(6, rect.top - p.top - menuH - 4)
+          : rect.bottom - p.top + 4,
+      };
+    }
+    setItemMenu({ style, label });
+  };
+  const runItemAction = (key: string) => {
+    const label = itemMenu?.label ?? "";
+    const verb =
+      key === "post"
+        ? "Posted"
+        : key === "quote"
+          ? "Quoted"
+          : key === "dm"
+            ? "Sent via DM ·"
+            : key === "pin"
+              ? "Pinned"
+              : "Overlaid";
+    showDrawerToast(`${verb} ${label}`.trim());
+    setItemMenu(null);
+  };
+  // Clear the menu + toast when the drawer closes; clear the timer on unmount.
+  useEffect(() => {
+    if (!open) {
+      setItemMenu(null);
+      setDrawerToast(null);
+    }
+  }, [open]);
+  useEffect(
+    () => () => {
+      if (drawerToastTimer.current) clearTimeout(drawerToastTimer.current);
+    },
+    []
+  );
   return (
     <div
+      ref={drawerRef}
       className="absolute top-0 inset-x-0 z-30 overflow-hidden flex flex-col"
       style={{
         // COMPLETELY invisible until opened by the top-bar arrow: height 0 +
@@ -3273,9 +3510,9 @@ function ContentDrawer({
         {token && drawerTab === "metrics" ? (
           <TokenMetricsPanel token={token} />
         ) : token && drawerTab === "callouts" ? (
-          <TokenCalloutsPanel token={token} />
+          <TokenCalloutsPanel token={token} onOpenMenu={openItemMenuAt} />
         ) : token && drawerTab === "trades" ? (
-          <TokenTradesPanel token={token} />
+          <TokenTradesPanel token={token} onOpenMenu={openItemMenuAt} />
         ) : (
           <>
             {/* Super Chats — one card at a time, swipe left/right. */}
@@ -3329,6 +3566,30 @@ function ContentDrawer({
           </>
         )}
       </div>
+
+      {/* Shared ⋮ menu for the Callouts / Recent Trades rows (drawer-anchored,
+          rendered here so it's never clipped by the panel scrollers). */}
+      {itemMenu && (
+        <TokenItemMenu
+          style={itemMenu.style}
+          onAction={runItemAction}
+          onClose={() => setItemMenu(null)}
+        />
+      )}
+
+      {/* Action confirmation toast — bottom-center of the drawer. */}
+      {drawerToast && (
+        <div
+          className="pointer-events-none absolute bottom-3 left-1/2 z-[60] -translate-x-1/2"
+          role="status"
+          aria-live="polite"
+        >
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-green-400/40 bg-ink-800/95 px-3.5 py-2 text-[12px] font-semibold text-white shadow-2xl backdrop-blur">
+            <Check size={14} className="text-green-300" />
+            {drawerToast}
+          </span>
+        </div>
+      )}
     </div>
   );
 }
