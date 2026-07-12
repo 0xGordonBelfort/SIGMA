@@ -2530,7 +2530,14 @@ function DetailView({
               search) as the room's expanded chart view. Opens on the green line
               (initialChartType="line") and fills the space. */}
           <div className="relative flex-1 min-h-0">
-            <ChartSurface chart={chartToken} active initialChartType="line" />
+            {/* key by mint so switching tokens (incl. deep-links) remounts the
+                chart on the new symbol instead of keeping the prior ticker. */}
+            <ChartSurface
+              key={subject.launch.mint}
+              chart={chartToken}
+              active
+              initialChartType="line"
+            />
           </div>
 
           {/* Metrics — compact, scrollable strip under the chart. */}
