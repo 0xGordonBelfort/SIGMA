@@ -65,6 +65,7 @@ import { pravatarFor } from "@/components/prediction-markets/MarketChatNewsPanel
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { calculateCalloutReward } from "@/lib/launchpad/callouts";
 import { formatPoints } from "@/lib/points";
+import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { cn } from "@/lib/utils";
 // The shared lightweight-charts chart (candles/line + EMA/RSI indicators)
 // used across the app — rendered directly here so chartType + indicators
@@ -2751,8 +2752,22 @@ function fmtInt(n: number): string {
 // Derive the full metrics set from the token — real fields where the fixture
 // has them (mcap / volume / holders / socials / change), the rest seeded off
 // the mint so each token reads distinct but stable.
+// Known-holder @handles for the Top holders roster (paired with a seeded
+// pravatar + org badges). Dev / LP rows stay anonymous wallets.
+const HOLDER_HANDLES = [
+  "nightshade",
+  "voltage",
+  "kyber_blue",
+  "papa_solana",
+  "calypsa",
+  "marina_q",
+  "rookwave",
+  "delta_one",
+  "junipr",
+  "stormrider",
+];
 function deriveTokenMetrics(token: FakeSigmaLaunch) {
-  const r = seededStream(token.mint, 16);
+  const r = seededStream(token.mint, 34);
   const devPct = +(1 + r[0] * 7).toFixed(1); // 1.0–8.0%
   const devSold = r[1] > 0.62;
   const devSoldPct = devSold ? Math.round(15 + r[2] * 70) : 0;
@@ -2761,6 +2776,7 @@ function deriveTokenMetrics(token: FakeSigmaLaunch) {
   const clusters = Math.round(r[4] * 4); // 0–4
   const snipers = Math.round(r[5] * 22); // 0–22
   const liquidityUsd = Math.round(token.marketCapUsd * (0.08 + r[6] * 0.14));
+  const nameStart = Math.floor(r[14] * HOLDER_HANDLES.length);
   const topHolders = Array.from({ length: 6 }, (_, i) => {
     const pct = +Math.max(
       0.4,
@@ -2774,7 +2790,44 @@ function deriveTokenMetrics(token: FakeSigmaLaunch) {
           : pct > 4
             ? "Whale"
             : null;
-    return { wallet: fakeWallet(`${token.mint}-h${i}`), pct, tag };
+    // Identity: Dev / LP holders stay anon wallets; most others are known
+    // @handles with seeded org badges (gold check / Δ affiliate).
+    const named = tag !== "Dev" && tag !== "LP" && r[20 + i] > 0.22;
+    const username = named
+      ? HOLDER_HANDLES[(nameStart + i) % HOLDER_HANDLES.length]
+      : null;
+    const bs = r[26 + i]; // badge seed
+    const badges: UserBadge[] = named
+      ? [
+          ...(bs > 0.4
+            ? [
+                {
+                  orgSlug: "sigma",
+                  orgName: "Sigma",
+                  badgeUrl: null,
+                  goldCheck: true,
+                },
+              ]
+            : []),
+          ...(bs > 0.68
+            ? [
+                {
+                  kind: "DELTA" as const,
+                  orgSlug: "sigma",
+                  orgName: "Sigma",
+                  badgeUrl: null,
+                },
+              ]
+            : []),
+        ]
+      : [];
+    return {
+      wallet: fakeWallet(`${token.mint}-h${i}`),
+      pct,
+      tag,
+      username,
+      badges,
+    };
   });
   return {
     devPct,
@@ -2982,25 +3035,50 @@ function TokenMetricsPanel({ token }: { token: FakeSigmaLaunch }) {
         </div>
       </section>
 
-      {/* Top holders */}
+      {/* Top holders — each row: rank · square-rounded PFP · @handle (+ gold
+          check / Δ affiliate badges) · truncated wallet · % held. */}
       <section>
         <SectionLabel>Top holders</SectionLabel>
         <div className="rounded-lg border border-ink-700 bg-ink-950/60 divide-y divide-white/5">
           {m.topHolders.map((h, i) => (
             <div
               key={h.wallet + i}
-              className="flex items-center gap-2 px-2.5 py-1.5"
+              className="flex items-center gap-2 px-2 py-1.5"
+              title={`#${i + 1} · ${h.wallet}`}
             >
-              <span className="w-4 text-[10px] font-extrabold tabular-nums text-ink-500">
+              <span className="w-3.5 text-[10px] font-extrabold tabular-nums text-ink-500 text-right shrink-0">
                 {i + 1}
               </span>
-              <span className="font-mono text-[11px] text-ink-100">
-                {h.wallet}
-              </span>
-              {h.tag && (
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={pravatarFor(h.username ?? h.wallet, 64)}
+                alt=""
+                aria-hidden
+                loading="lazy"
+                decoding="async"
+                className="shrink-0 rounded-md object-cover bg-ink-900"
+                style={{ width: 26, height: 26 }}
+              />
+              <div className="min-w-0 flex-1 flex flex-col leading-tight">
+                <span className="flex items-center min-w-0 text-[12px] font-extrabold text-white">
+                  <span className="truncate">
+                    {h.username ? `@${h.username}` : h.wallet}
+                  </span>
+                  {h.badges.length > 0 && (
+                    <BadgeRow badges={h.badges} size={12} />
+                  )}
+                </span>
+                {h.username && (
+                  <span className="font-mono text-[10px] text-ink-500 truncate">
+                    {h.wallet}
+                    {h.tag ? ` · ${h.tag}` : ""}
+                  </span>
+                )}
+              </div>
+              {!h.username && h.tag && (
                 <span
                   className={cn(
-                    "text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded",
+                    "shrink-0 text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded",
                     h.tag === "Dev"
                       ? "bg-rose-500/15 text-rose-300"
                       : h.tag === "LP"
@@ -3011,7 +3089,7 @@ function TokenMetricsPanel({ token }: { token: FakeSigmaLaunch }) {
                   {h.tag}
                 </span>
               )}
-              <span className="ml-auto text-[11px] font-extrabold tabular-nums text-white">
+              <span className="shrink-0 text-[12px] font-extrabold tabular-nums text-white">
                 {h.pct}%
               </span>
             </div>
@@ -3118,6 +3196,9 @@ const CALLER_NAMES = [
 ];
 function deriveCallouts(token: FakeSigmaLaunch, count = 8) {
   const r = seededStream(token.mint + "calls", count * 3);
+  // Distinct callers: seeded start, then walk consecutively so 8 rows never show
+  // the same @handle twice (count < CALLER_NAMES.length).
+  const start = Math.floor(r[2 * count] * CALLER_NAMES.length);
   let age = 0;
   return Array.from({ length: count }, (_, i) => {
     age += 120 + Math.floor(r[i] * 5400);
@@ -3131,8 +3212,7 @@ function deriveCallouts(token: FakeSigmaLaunch, count = 8) {
     const multiple = Math.max(0.4, token.marketCapUsd / calledAtMc);
     return {
       id: `${token.mint}-call-${i}`,
-      username:
-        CALLER_NAMES[Math.floor(r[i + 2 * count] * CALLER_NAMES.length)],
+      username: CALLER_NAMES[(start + i) % CALLER_NAMES.length],
       calledAtMc,
       multiple,
       ageSec: age,
@@ -3405,6 +3485,11 @@ function ContentDrawer({
       setDrawerToast(null);
     }
   }, [open]);
+  // Close any open row menu when switching tabs so it can't dangle with a stale
+  // anchor / label over a different panel.
+  useEffect(() => {
+    setItemMenu(null);
+  }, [drawerTab]);
   useEffect(
     () => () => {
       if (drawerToastTimer.current) clearTimeout(drawerToastTimer.current);
