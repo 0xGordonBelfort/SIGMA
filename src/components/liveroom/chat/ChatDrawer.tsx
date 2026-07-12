@@ -314,6 +314,23 @@ export function ChatDrawer({
               </div>
             </div>
           )}
+          {/* Requests tab — "Current Stage" sits on the tabs' eyeline (top-left),
+              with the capacity counts as its subtitle, so the tab content starts
+              straight at the roster and no longer wastes a header row. */}
+          {tab === "requests" && (
+            <div
+              className="absolute left-3 top-1/2 -translate-y-1/2 min-w-0"
+              style={{ maxWidth: "calc(50% - 44px)" }}
+            >
+              <div className="text-[13px] font-extrabold text-white leading-none truncate">
+                Current Stage
+              </div>
+              <div className="text-[10px] tabular-nums font-bold text-ink-400 leading-none mt-1 truncate">
+                {speakerCount}/{MAX_SPEAKERS} spk · {cohostCount}/{MAX_COHOSTS}{" "}
+                co · {videoCount}/{MAX_VIDEO_GUESTS} vid
+              </div>
+            </div>
+          )}
           {tabs
             .filter((t) => t.show)
             .map((t) => (
@@ -1047,18 +1064,11 @@ function RequestsTab({
 
   return (
     <div className="flex-1 min-h-0 overflow-y-auto">
-      {/* ── Section 1 — Current Stage (top) ───────────────────────────── */}
-      <div className="flex items-center justify-between px-3 pt-1 pb-1.5">
-        <span className="text-[11px] uppercase tracking-widest font-extrabold text-ink-300">
-          Current Stage
-        </span>
-        <span className="text-[10px] tabular-nums font-bold text-ink-400">
-          {speakerCount}/{MAX_SPEAKERS} spk · {cohostCount}/{MAX_COHOSTS} co ·{" "}
-          {videoCount}/{MAX_VIDEO_GUESTS} vid
-        </span>
-      </div>
+      {/* ── Section 1 — Current Stage roster. Its "Current Stage" heading + the
+          capacity counts now live on the drawer header's eyeline (see the
+          requests-tab header block), so the roster starts here directly. ── */}
       {stage.length === 0 ? (
-        <div className="px-4 pb-3 text-center text-[12px] text-ink-500 italic">
+        <div className="px-4 py-3 text-center text-[12px] text-ink-500 italic">
           No one on stage yet.
         </div>
       ) : (

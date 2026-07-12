@@ -1217,6 +1217,7 @@ export function NewLiveRoomPreview({
               onClose={() => setDecksOpen(false)}
               target={decksTarget}
               isHost={isHost}
+              onHeart={() => floatEmoji("❤️", 1500)}
             />
             {/* Floating emoji reactions rise over the speaker PFPs (z-35, over
                 the drawers so a burst is always visible). */}

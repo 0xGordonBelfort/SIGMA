@@ -71,6 +71,8 @@ import {
 // The 1/2/3/4 video layout — rendered in Video mode once the host accepts
 // participants for video from the Requests tab.
 import { VideoStageGrid, type VideoParticipant } from "../stage/VideoStageGrid";
+// Full token universe (DEX + Launchpad) for the chart's ticker search typeahead.
+import { FAKE_SIGMA_LAUNCHES } from "@/components/launchpad/fakeLaunches";
 // Public "someone else sent a Super Chat" notification (slides across the top
 // of the video, then into the drawer).
 import {
@@ -336,6 +338,7 @@ export function ContentSlot({
             hostCameraOn={hostCameraOn}
             pinnedCharts={pinnedCharts}
             onToggleChartPin={toggleChartPin}
+            superChatActive={!!incomingSuperChat || !!overlaySuperChat}
           />
         </div>
 
@@ -3121,6 +3124,7 @@ function ChartSurface({
   hostCameraOn = false,
   pinnedCharts = [],
   onToggleChartPin,
+  superChatActive = false,
 }: {
   chart?: ChartToken | null;
   overlay?: boolean;
@@ -3134,12 +3138,37 @@ function ChartSurface({
   /** Tickers currently pinned to the drawer (drives the pin-dot color). */
   pinnedCharts?: string[];
   onToggleChartPin?: (ticker: string) => void;
+  /** A Super Chat is sliding/typing across the TOP of the video. While true the
+   *  top chart-control bar (tools + search) fades out so it doesn't collide
+   *  with the Super Chat on the same eyeline, then fades back when it clears. */
+  superChatActive?: boolean;
 }) {
   // Defaults to the room's attached token ticker.
   const defaultTicker = (chart?.ticker ?? "SIGMA").toUpperCase();
   // The currently-charted symbol + the (editable) ticker-field text.
   const [ticker, setTicker] = useState(defaultTicker);
   const [draft, setDraft] = useState(defaultTicker);
+  // Ticker-search typeahead: results matching the draft (by ticker OR name)
+  // across the whole DEX/Launchpad token universe, shown while the field is
+  // focused so the user can pick a real token instead of guessing a symbol.
+  const [searchFocused, setSearchFocused] = useState(false);
+  const searchMatches =
+    searchFocused && draft.trim()
+      ? FAKE_SIGMA_LAUNCHES.filter((l) => {
+          const q = draft.trim().toLowerCase();
+          return (
+            l.ticker.toLowerCase().includes(q) ||
+            l.name.toLowerCase().includes(q)
+          );
+        }).slice(0, 6)
+      : [];
+  // Commit a picked token from the typeahead — becomes the charted symbol.
+  const pickTicker = (t: string) => {
+    const up = t.toUpperCase();
+    setTicker(up);
+    setDraft(up);
+    setSearchFocused(false);
+  };
 
   // Mirror `active` into a ref, updated during render, so the ticker input's
   // onBlur can distinguish a REAL user blur (chart visible → commit the typed
@@ -3301,7 +3330,14 @@ function ChartSurface({
           menus render at full opacity (opacity-100) so they read clearly over
           any chart / video / timeframe. */}
       <div
-        className="absolute left-2 right-2 top-2 z-[110] flex items-center gap-1.5 pointer-events-none"
+        className={cn(
+          "absolute left-2 right-2 top-2 z-[110] flex items-center gap-1.5 pointer-events-none transition-opacity duration-300",
+          // A Super Chat owns the top eyeline while it slides/types — fade the
+          // whole control bar out (and make it inert) until it clears, then fade
+          // back in.
+          superChatActive && "opacity-0 pointer-events-none"
+        )}
+        inert={superChatActive}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Arrow toggle — far left, ALWAYS visible. Points right when collapsed
@@ -3384,7 +3420,7 @@ function ChartSurface({
             menuClassName="opacity-100"
           />
           <div
-            className="flex items-center gap-1.5 h-8 shrink-0 rounded-lg pl-2.5 pr-2.5 backdrop-blur-sm opacity-100"
+            className="relative flex items-center gap-1.5 h-8 shrink-0 rounded-lg pl-2.5 pr-2.5 backdrop-blur-sm opacity-100"
             style={{
               background: "rgba(0,0,0,0.4)",
               border: "1px solid rgba(255,255,255,0.15)",
@@ -3400,16 +3436,68 @@ function ChartSurface({
             <input
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
+              onFocus={() => setSearchFocused(true)}
               onKeyDown={(e) => {
-                if (e.key === "Enter") applyTicker();
+                if (e.key === "Enter") {
+                  // Enter picks the top match if one exists, else charts the
+                  // typed symbol as-is.
+                  if (searchMatches[0]) pickTicker(searchMatches[0].ticker);
+                  else applyTicker();
+                  (e.currentTarget as HTMLInputElement).blur();
+                }
+                if (e.key === "Escape") setSearchFocused(false);
               }}
               onBlur={applyTicker}
               maxLength={12}
-              aria-label="Chart ticker"
-              title="Type a ticker + Enter to load"
-              className="bg-transparent outline-none text-[13px] font-bold uppercase text-white placeholder:text-ink-500"
+              aria-label="Search token"
+              title="Search any token across the DEX or Launchpad"
+              placeholder="Search"
+              className="bg-transparent outline-none text-[13px] font-bold uppercase text-white placeholder:text-ink-500 placeholder:normal-case"
               style={{ width: "10ch" }}
             />
+
+            {/* Typeahead results — any token across the DEX / Launchpad. */}
+            {searchMatches.length > 0 && (
+              <div
+                role="listbox"
+                className="absolute top-full right-0 mt-1.5 w-64 max-w-[70vw] rounded-xl border border-white/15 bg-ink-900/95 backdrop-blur-md shadow-2xl py-1 overflow-hidden z-[120]"
+              >
+                {searchMatches.map((l) => {
+                  const up = l.ticker.toUpperCase();
+                  return (
+                    <button
+                      key={l.ticker}
+                      type="button"
+                      role="option"
+                      aria-selected={up === ticker}
+                      // mousedown (not click) so the input's onBlur commit
+                      // doesn't fire before we pick the token.
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        pickTicker(l.ticker);
+                      }}
+                      className="w-full flex items-center gap-2 px-3 py-2 text-left hover:bg-white/10 transition"
+                    >
+                      <span className="text-[13px] font-extrabold text-white normal-case shrink-0">
+                        ${up}
+                      </span>
+                      <span className="flex-1 min-w-0 truncate text-[11px] font-medium text-ink-400 normal-case">
+                        {l.name}
+                      </span>
+                      <span
+                        className={cn(
+                          "text-[11px] font-bold tabular-nums shrink-0",
+                          l.change24h >= 0 ? "text-green-300" : "text-rose-300"
+                        )}
+                      >
+                        {l.change24h >= 0 ? "+" : ""}
+                        {l.change24h.toFixed(1)}%
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       </div>

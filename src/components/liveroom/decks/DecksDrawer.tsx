@@ -1,6 +1,7 @@
 "use client";
 
 // DecksDrawer — the Live Room v2 right-side "Decks" command deck (preview).
+// (Cue-card ♥ is interactive; broadcast controls gated to host/co-host.)
 //
 // One drawer, sized/styled to match ChatDrawer EXACTLY (absolute inset-0 z-30,
 // translateY slide, charcoal blurred scrim, small square-rounded h-8 w-8 icon
@@ -18,6 +19,8 @@
 // Vertical SNAP scrolling (2 cards per row) — no parallax. MOCK: no real trade.
 
 import {
+  createContext,
+  useContext,
   useEffect,
   useRef,
   useState,
@@ -43,7 +46,6 @@ import {
   Pin,
   PictureInPicture2,
   Heart,
-  Zap,
   Plus,
   Gem,
   X,
@@ -240,6 +242,7 @@ export function DecksDrawer({
   onClose,
   target,
   isHost = false,
+  onHeart,
 }: {
   open: boolean;
   onClose: () => void;
@@ -251,6 +254,9 @@ export function DecksDrawer({
    *  audience members can still create their own token / pre-sale / prediction,
    *  but can't attach a token to the room. */
   isHost?: boolean;
+  /** Tapping a cue card's ♥ fires this — floats a heart up over the room and
+   *  gives the creator a diamond. Threaded to every card via DeckHeartContext. */
+  onHeart?: () => void;
 }) {
   const [tab, setTab] = useState<Tab>("dex");
   const [detail, setDetail] = useState<Subject | null>(null);
@@ -358,10 +364,16 @@ export function DecksDrawer({
   ) => {
     const panel = panelRef.current;
     const menuH = 214;
+    // The bottom action bar sits ON TOP of the drawer (it's a later sibling at
+    // the same z-layer), and the menu can't out-stack it from inside the
+    // drawer's z-30 context. So we reserve its band: near the bottom the menu
+    // opens UPWARD instead, keeping it fully in the content area and never
+    // clipped behind the nav.
+    const NAV_H = 76;
     let style: CSSProperties = { right: 8, top: 8 };
     if (panel) {
       const p = panel.getBoundingClientRect();
-      const openUp = rect.bottom + menuH > p.bottom;
+      const openUp = rect.bottom + menuH > p.bottom - NAV_H;
       style = {
         right: Math.max(6, p.right - rect.right),
         top: openUp
@@ -404,250 +416,252 @@ export function DecksDrawer({
   };
 
   return (
-    <div
-      className="absolute inset-0 z-30 overflow-hidden"
-      aria-hidden={!open}
-      style={{ pointerEvents: open ? "auto" : "none" }}
-    >
+    <DeckHeartContext.Provider value={onHeart ?? null}>
       <div
-        className="absolute inset-0 flex flex-col"
-        style={{
-          transform: open ? "translateY(0)" : "translateY(100%)",
-          transition: "transform 320ms cubic-bezier(0.4, 0, 0.2, 1)",
-        }}
+        className="absolute inset-0 z-30 overflow-hidden"
+        aria-hidden={!open}
+        style={{ pointerEvents: open ? "auto" : "none" }}
       >
-        {/* Charcoal blurred gradient scrim — matches ChatDrawer. */}
         <div
-          className="absolute inset-0 pointer-events-none"
-          aria-hidden
+          className="absolute inset-0 flex flex-col"
           style={{
-            zIndex: -1,
-            background:
-              "linear-gradient(0deg, rgba(24,24,27,0.92) 0%, rgba(24,24,27,0.58) 100%)",
-            backdropFilter: "blur(6px)",
-            WebkitBackdropFilter: "blur(6px)",
+            transform: open ? "translateY(0)" : "translateY(100%)",
+            transition: "transform 320ms cubic-bezier(0.4, 0, 0.2, 1)",
           }}
-        />
+        >
+          {/* Charcoal blurred gradient scrim — matches ChatDrawer. */}
+          <div
+            className="absolute inset-0 pointer-events-none"
+            aria-hidden
+            style={{
+              zIndex: -1,
+              background:
+                "linear-gradient(0deg, rgba(24,24,27,0.92) 0%, rgba(24,24,27,0.58) 100%)",
+              backdropFilter: "blur(6px)",
+              WebkitBackdropFilter: "blur(6px)",
+            }}
+          />
 
-        {/* Header — grab handle strip, then the single tab row spanning the
+          {/* Header — grab handle strip, then the single tab row spanning the
             width: + (Create / Link Token popup) · the six content tabs · ◆
             (Diamond Marketplace). The + is FIRST, the ◆ is LAST. */}
-        <div className="relative shrink-0 px-2.5 pt-2 pb-2">
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close decks"
-            className="mx-auto mb-2 block py-0.5 cursor-pointer"
-          >
-            <span className="block h-1 w-10 rounded-full bg-white/35" />
-          </button>
-          <div
-            className={cn(
-              "flex items-center gap-1",
-              !showSearch && "justify-center"
-            )}
-          >
-            {/* + — FIRST. Opens the Create Token / Link Token popup. */}
-            <div className="relative shrink-0">
-              <button
-                type="button"
-                onClick={() => setPlusMenuOpen((v) => !v)}
-                aria-label="Create or link a token"
-                aria-expanded={plusMenuOpen}
-                aria-haspopup="menu"
-                title="Create or link a token"
-                className={cn(
-                  "h-[38px] w-[38px] rounded-lg inline-flex items-center justify-center border transition",
-                  plusMenuOpen
-                    ? "bg-ink-700 text-green-200 border-green-400/50"
-                    : "bg-ink-800 text-green-300 border-ink-700 hover:bg-ink-700"
-                )}
-              >
-                <Plus size={20} />
-              </button>
-              {plusMenuOpen && (
-                <PlusMenu
-                  onClose={() => setPlusMenuOpen(false)}
-                  onCreateToken={() => {
-                    setPlusMenuOpen(false);
-                    setCreateTokenOpen(true);
-                  }}
-                  onCreatePreSale={() => {
-                    setPlusMenuOpen(false);
-                    setCreatePresaleOpen(true);
-                  }}
-                  onCreatePrediction={() => {
-                    setPlusMenuOpen(false);
-                    setCreatePredictionOpen(true);
-                  }}
-                  onLinkToken={() => {
-                    setPlusMenuOpen(false);
-                    setDetail(null);
-                    setLinkView(true);
-                  }}
-                  canLinkToken={isHost}
-                />
-              )}
-            </div>
-            {/* The six content tabs. */}
-            {TABS.map((t) => {
-              const isActive = !linkView && !diamondsView && tab === t.id;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => {
-                    setDetail(null);
-                    setLinkView(false);
-                    setDiamondsView(false);
-                    setTab(t.id);
-                    setQuery("");
-                  }}
-                  aria-label={t.label}
-                  aria-pressed={isActive}
-                  title={t.label}
-                  className={cn(
-                    "relative h-[38px] w-[38px] shrink-0 rounded-lg inline-flex items-center justify-center border transition",
-                    isActive
-                      ? "bg-green-500 text-black border-green-400"
-                      : "bg-ink-800 text-ink-300 border-ink-700 hover:text-white"
-                  )}
-                >
-                  <t.icon size={19} />
-                </button>
-              );
-            })}
-            {/* ◆ — LAST. Opens the Diamond Marketplace IN the drawer (no nav). */}
+          <div className="relative shrink-0 px-2.5 pt-2 pb-2">
             <button
               type="button"
-              onClick={() => {
-                setDetail(null);
-                setLinkView(false);
-                setDiamondsView(true);
-                setQuery("");
-              }}
-              aria-label="Diamond Marketplace"
-              aria-pressed={diamondsView}
-              title="Diamond Marketplace"
+              onClick={onClose}
+              aria-label="Close decks"
+              className="mx-auto mb-2 block py-0.5 cursor-pointer"
+            >
+              <span className="block h-1 w-10 rounded-full bg-white/35" />
+            </button>
+            <div
               className={cn(
-                "h-[38px] w-[38px] shrink-0 rounded-lg inline-flex items-center justify-center border transition",
-                diamondsView
-                  ? "bg-green-500 text-black border-green-400"
-                  : "bg-ink-800 text-green-300 border-ink-700 hover:bg-ink-700 hover:text-white"
+                "flex items-center gap-1",
+                !showSearch && "justify-center"
               )}
             >
-              <Gem size={18} />
-            </button>
-            {/* Shared search — SAME row as the icons, fills the remaining width.
+              {/* + — FIRST. Opens the Create Token / Link Token popup. */}
+              <div className="relative shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setPlusMenuOpen((v) => !v)}
+                  aria-label="Create or link a token"
+                  aria-expanded={plusMenuOpen}
+                  aria-haspopup="menu"
+                  title="Create or link a token"
+                  className={cn(
+                    "h-[38px] w-[38px] rounded-lg inline-flex items-center justify-center border transition",
+                    plusMenuOpen
+                      ? "bg-ink-700 text-green-200 border-green-400/50"
+                      : "bg-ink-800 text-green-300 border-ink-700 hover:bg-ink-700"
+                  )}
+                >
+                  <Plus size={20} />
+                </button>
+                {plusMenuOpen && (
+                  <PlusMenu
+                    onClose={() => setPlusMenuOpen(false)}
+                    onCreateToken={() => {
+                      setPlusMenuOpen(false);
+                      setCreateTokenOpen(true);
+                    }}
+                    onCreatePreSale={() => {
+                      setPlusMenuOpen(false);
+                      setCreatePresaleOpen(true);
+                    }}
+                    onCreatePrediction={() => {
+                      setPlusMenuOpen(false);
+                      setCreatePredictionOpen(true);
+                    }}
+                    onLinkToken={() => {
+                      setPlusMenuOpen(false);
+                      setDetail(null);
+                      setLinkView(true);
+                    }}
+                    canLinkToken={isHost}
+                  />
+                )}
+              </div>
+              {/* The six content tabs. */}
+              {TABS.map((t) => {
+                const isActive = !linkView && !diamondsView && tab === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => {
+                      setDetail(null);
+                      setLinkView(false);
+                      setDiamondsView(false);
+                      setTab(t.id);
+                      setQuery("");
+                    }}
+                    aria-label={t.label}
+                    aria-pressed={isActive}
+                    title={t.label}
+                    className={cn(
+                      "relative h-[38px] w-[38px] shrink-0 rounded-lg inline-flex items-center justify-center border transition",
+                      isActive
+                        ? "bg-green-500 text-black border-green-400"
+                        : "bg-ink-800 text-ink-300 border-ink-700 hover:text-white"
+                    )}
+                  >
+                    <t.icon size={19} />
+                  </button>
+                );
+              })}
+              {/* ◆ — LAST. Opens the Diamond Marketplace IN the drawer (no nav). */}
+              <button
+                type="button"
+                onClick={() => {
+                  setDetail(null);
+                  setLinkView(false);
+                  setDiamondsView(true);
+                  setQuery("");
+                }}
+                aria-label="Diamond Marketplace"
+                aria-pressed={diamondsView}
+                title="Diamond Marketplace"
+                className={cn(
+                  "h-[38px] w-[38px] shrink-0 rounded-lg inline-flex items-center justify-center border transition",
+                  diamondsView
+                    ? "bg-green-500 text-black border-green-400"
+                    : "bg-ink-800 text-green-300 border-ink-700 hover:bg-ink-700 hover:text-white"
+                )}
+              >
+                <Gem size={18} />
+              </button>
+              {/* Shared search — SAME row as the icons, fills the remaining width.
                 Removing the per-panel search rows gives the cue cards more
                 vertical room. */}
-            {showSearch && (
-              <div className="flex-1 min-w-0 pl-0.5">
-                <SearchField
-                  value={query}
-                  onChange={setQuery}
-                  placeholder={searchPlaceholder}
-                  dense
-                />
-              </div>
-            )}
+              {showSearch && (
+                <div className="flex-1 min-w-0 pl-0.5">
+                  <SearchField
+                    value={query}
+                    onChange={setQuery}
+                    placeholder={searchPlaceholder}
+                    dense
+                  />
+                </div>
+              )}
+            </div>
           </div>
-        </div>
 
-        {/* Body (positioned so the card menu can anchor to it). */}
-        <div ref={panelRef} className="relative flex-1 min-h-0 flex flex-col">
-          {detail ? (
-            detail.kind === "pool" ? (
-              <AddLiquidityView
-                pool={detail.pool}
-                onBack={() => setDetail(null)}
+          {/* Body (positioned so the card menu can anchor to it). */}
+          <div ref={panelRef} className="relative flex-1 min-h-0 flex flex-col">
+            {detail ? (
+              detail.kind === "pool" ? (
+                <AddLiquidityView
+                  pool={detail.pool}
+                  onBack={() => setDetail(null)}
+                />
+              ) : (
+                <DetailView
+                  subject={detail}
+                  onBack={() => setDetail(null)}
+                  onTrade={goSwap}
+                />
+              )
+            ) : linkView ? (
+              <LinkTokenPanel
+                onBack={() => setLinkView(false)}
+                onSelect={() => setLinkView(false)}
+              />
+            ) : diamondsView ? (
+              <DiamondsPanel onMenu={openDiamondMenu} />
+            ) : tab === "dex" ? (
+              <DexPanel
+                query={query}
+                onOpen={openDetail}
+                onMenu={openCardMenuAt}
+              />
+            ) : tab === "swap" ? (
+              <SwapPanel />
+            ) : tab === "liquidity" ? (
+              <LiquidityPanel
+                query={query}
+                onOpen={openDetail}
+                onMenu={openCardMenuAt}
+              />
+            ) : tab === "creator" ? (
+              <CardGridPanel
+                launches={DEX_TOKENS}
+                tone="green"
+                query={query}
+                onOpen={openDetail}
+                onMenu={openCardMenuAt}
+              />
+            ) : tab === "presales" ? (
+              <CardGridPanel
+                launches={PRESALES}
+                tone="blue"
+                query={query}
+                onOpen={openDetail}
+                onMenu={openCardMenuAt}
               />
             ) : (
-              <DetailView
-                subject={detail}
-                onBack={() => setDetail(null)}
-                onTrade={goSwap}
+              <PredictionsPanel onOpen={openDetail} onMenu={openCardMenuAt} />
+            )}
+
+            {cardMenu && (
+              <CardActionMenu
+                style={cardMenu.style}
+                onClose={() => setCardMenu(null)}
+                onAction={cardMenu.onAction}
+                canModerate={isHost}
               />
-            )
-          ) : linkView ? (
-            <LinkTokenPanel
-              onBack={() => setLinkView(false)}
-              onSelect={() => setLinkView(false)}
-            />
-          ) : diamondsView ? (
-            <DiamondsPanel onMenu={openDiamondMenu} />
-          ) : tab === "dex" ? (
-            <DexPanel
-              query={query}
-              onOpen={openDetail}
-              onMenu={openCardMenuAt}
-            />
-          ) : tab === "swap" ? (
-            <SwapPanel />
-          ) : tab === "liquidity" ? (
-            <LiquidityPanel
-              query={query}
-              onOpen={openDetail}
-              onMenu={openCardMenuAt}
-            />
-          ) : tab === "creator" ? (
-            <CardGridPanel
-              launches={DEX_TOKENS}
-              tone="green"
-              query={query}
-              onOpen={openDetail}
-              onMenu={openCardMenuAt}
-            />
-          ) : tab === "presales" ? (
-            <CardGridPanel
-              launches={PRESALES}
-              tone="blue"
-              query={query}
-              onOpen={openDetail}
-              onMenu={openCardMenuAt}
-            />
-          ) : (
-            <PredictionsPanel onOpen={openDetail} onMenu={openCardMenuAt} />
+            )}
+          </div>
+
+          {/* Action confirmation toast — bottom-center, auto-dismisses. */}
+          {toast && (
+            <div
+              className="pointer-events-none absolute bottom-3 left-1/2 z-[70] -translate-x-1/2"
+              role="status"
+              aria-live="polite"
+            >
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-green-400/40 bg-ink-800/95 px-3.5 py-2 text-[12px] font-semibold text-white shadow-2xl backdrop-blur">
+                <Check size={14} className="text-green-300" />
+                {toast}
+              </span>
+            </div>
           )}
 
-          {cardMenu && (
-            <CardActionMenu
-              style={cardMenu.style}
-              onClose={() => setCardMenu(null)}
-              onAction={cardMenu.onAction}
-              canModerate={isHost}
+          {/* Creation sheets — opened by the + action icon; cover the drawer. */}
+          {createTokenOpen && (
+            <CreateTokenModal onClose={() => setCreateTokenOpen(false)} />
+          )}
+          {createPresaleOpen && (
+            <CreatePreSaleModal onClose={() => setCreatePresaleOpen(false)} />
+          )}
+          {createPredictionOpen && (
+            <CreatePredictionModal
+              onClose={() => setCreatePredictionOpen(false)}
             />
           )}
         </div>
-
-        {/* Action confirmation toast — bottom-center, auto-dismisses. */}
-        {toast && (
-          <div
-            className="pointer-events-none absolute bottom-3 left-1/2 z-[70] -translate-x-1/2"
-            role="status"
-            aria-live="polite"
-          >
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-green-400/40 bg-ink-800/95 px-3.5 py-2 text-[12px] font-semibold text-white shadow-2xl backdrop-blur">
-              <Check size={14} className="text-green-300" />
-              {toast}
-            </span>
-          </div>
-        )}
-
-        {/* Creation sheets — opened by the + action icon; cover the drawer. */}
-        {createTokenOpen && (
-          <CreateTokenModal onClose={() => setCreateTokenOpen(false)} />
-        )}
-        {createPresaleOpen && (
-          <CreatePreSaleModal onClose={() => setCreatePresaleOpen(false)} />
-        )}
-        {createPredictionOpen && (
-          <CreatePredictionModal
-            onClose={() => setCreatePredictionOpen(false)}
-          />
-        )}
       </div>
-    </div>
+    </DeckHeartContext.Provider>
   );
 }
 
@@ -1617,24 +1631,56 @@ function CueAvatar({ name, hue }: { name: string; hue: number }) {
   );
 }
 
-// The ◆ (diamonds) / ♥ (hearts) engagement row that closes every cue card.
+// Fires the room's floating-heart animation (+ gives the creator a diamond)
+// when a card's ♥ is tapped. Provided by DecksDrawer so every cue card's heart
+// can reach the preview's reward bus without prop-drilling. null → hearts are
+// display-only (no handler wired).
+const DeckHeartContext = createContext<(() => void) | null>(null);
+
+// The ◆ (diamonds) / ♥ (hearts) engagement row that closes every cue card. The
+// ♥ is INTERACTIVE: tapping it bumps this card's heart AND diamond counts (the
+// +1 diamond goes to the creator), pops the heart, and fires the room's
+// floating-heart animation via DeckHeartContext.
 function CueStats({ hearts, diamonds }: { hearts: number; diamonds: number }) {
+  const onHeart = useContext(DeckHeartContext);
+  const [bump, setBump] = useState(0);
+  const [pop, setPop] = useState(false);
+  const tap = (e: ReactMouseEvent) => {
+    e.stopPropagation(); // don't open the card's detail view
+    setBump((b) => b + 1);
+    setPop(true);
+    onHeart?.(); // float a heart up + creator earns their diamond
+    window.setTimeout(() => setPop(false), 260);
+  };
   return (
     <div className="mt-[7px] flex items-center justify-between gap-1.5">
       <span
         className="inline-flex items-center gap-1 text-[11px] font-bold text-green-300"
-        title={`${fmtCount(diamonds)} diamonds`}
+        title={`${fmtCount(diamonds + bump)} diamonds`}
       >
         <Gem size={11} />
-        {fmtCount(diamonds)}
+        {fmtCount(diamonds + bump)}
       </span>
-      <span
-        className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-300"
-        title={`${fmtCount(hearts)} hearts`}
+      <button
+        type="button"
+        onClick={tap}
+        aria-label="Send a heart"
+        title={`${fmtCount(hearts + bump)} hearts — tap to send one`}
+        className={cn(
+          "inline-flex items-center gap-1 text-[11px] font-bold text-rose-300 transition active:scale-90 hover:text-rose-200",
+          pop && "scale-110"
+        )}
       >
-        <Heart size={11} fill="currentColor" />
-        {fmtCount(hearts)}
-      </span>
+        <Heart
+          size={11}
+          fill="currentColor"
+          className={cn(
+            "transition-transform duration-200",
+            pop && "scale-125"
+          )}
+        />
+        {fmtCount(hearts + bump)}
+      </button>
     </div>
   );
 }
@@ -1725,10 +1771,10 @@ function CardActionMenu({
   };
   return (
     <>
-      <div className="absolute inset-0 z-40" onClick={onClose} aria-hidden />
+      <div className="absolute inset-0 z-[75]" onClick={onClose} aria-hidden />
       <div
         role="menu"
-        className="absolute z-50 min-w-[188px] rounded-xl border border-white/15 shadow-2xl py-1"
+        className="absolute z-[80] min-w-[188px] rounded-xl border border-white/15 shadow-2xl py-1"
         style={{ ...style, background: "#242429" }}
       >
         {items.map(({ icon: Icon, label }) => (
@@ -2458,14 +2504,14 @@ function DetailView({
   onTrade: () => void;
 }) {
   const isToken = subject.kind === "token";
-  const title = isToken ? `$${subject.launch.ticker}` : subject.market.question;
   const series = isToken ? subject.launch.chartSeries : subject.market.series;
   const tone = isToken ? subject.tone : "green";
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">
-      {/* Back header. */}
-      <div className="shrink-0 flex items-center gap-2 px-2 pt-1 pb-2">
+      {/* Back header — just the back control. The ticker name area ($TICKER +
+          long name) was removed to give the chart more vertical room. */}
+      <div className="shrink-0 flex items-center px-2 pt-1 pb-1">
         <button
           type="button"
           onClick={onBack}
@@ -2474,14 +2520,6 @@ function DetailView({
         >
           <ChevronLeft size={18} />
         </button>
-        <div className="min-w-0 flex-1">
-          <div className="text-[14px] font-extrabold text-white truncate leading-tight">
-            {title}
-          </div>
-          <div className="text-[11px] text-ink-400 truncate leading-tight">
-            {isToken ? subject.launch.name : subject.market.category}
-          </div>
-        </div>
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto px-3 pb-3 space-y-3">
@@ -2568,7 +2606,6 @@ function DetailView({
                 : "0 0 16px rgba(74,222,128,0.4)",
           }}
         >
-          <Zap size={15} fill="currentColor" />
           {isToken ? `Buy $${subject.launch.ticker}` : "Trade"}
         </button>
       </div>
