@@ -77,6 +77,7 @@ import { useCustomOverlays } from "@/lib/liveroom/useCustomOverlays";
 import type { LiveAd } from "@/lib/liveroom/useLiveAds";
 import { AdManagerModal } from "./ads/AdManagerModal";
 import { HostInfoModal } from "./host/HostInfoModal";
+import { MaxChatModal } from "./max/MaxChatModal";
 import { AudienceInviteSheet } from "./host/AudienceInviteSheet";
 
 const noop = () => {};
@@ -501,6 +502,9 @@ export function NewLiveRoomPreview({
   const [currentHostId, setCurrentHostId] = useState(viewer.userId);
   // Host Info modal (with the hand-off flow).
   const [hostInfoOpen, setHostInfoOpen] = useState(false);
+  // Max AI chat modal — opened by tapping the Max co-host avatar (anyone can
+  // chat with Max). Only shown when Max is enabled as a co-host.
+  const [maxChatOpen, setMaxChatOpen] = useState(false);
   // Whether the viewer follows the host — toggled by the Follow button in the
   // Host Info modal (audience only).
   const [followingHost, setFollowingHost] = useState(false);
@@ -1178,7 +1182,7 @@ export function NewLiveRoomPreview({
                 if (audience.some((a) => a.userId === h.userId))
                   setInviteTarget(h);
               }}
-              onOpenMaxCoPilotChat={noop}
+              onOpenMaxCoPilotChat={() => setMaxChatOpen(true)}
             />
             <ChatDrawer
               open={chatDrawerOpen}
@@ -1352,6 +1356,21 @@ export function NewLiveRoomPreview({
           charityWalletAddress={HOST_INFO_DEMO.charityWalletAddress}
           isFollowing={followingHost}
           onToggleFollow={() => setFollowingHost((v) => !v)}
+        />
+
+        {/* Max AI chat — opened by tapping the Max co-host avatar; anyone in the
+            room can chat. Pin is offered only to hosts / co-hosts / speakers (the
+            viewer is on stage), never to listeners. */}
+        <MaxChatModal
+          open={maxChatOpen}
+          onClose={() => setMaxChatOpen(false)}
+          currentUser={{
+            username: viewer.username,
+            displayName: viewer.displayName ?? undefined,
+            avatarUrl: viewer.avatarUrl,
+            badges: viewer.badges,
+          }}
+          canPin={isHost || speakerIds.has(currentUserId)}
         />
 
         {/* Audience quick-invite — opened by tapping a listener's avatar. */}
