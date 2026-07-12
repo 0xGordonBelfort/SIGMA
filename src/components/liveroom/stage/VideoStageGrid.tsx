@@ -49,11 +49,17 @@ function truncateHandle(name: string, max = 8): string {
 
 export function VideoStageGrid({
   participants,
+  orientation = "landscape",
 }: {
   participants: VideoParticipant[];
+  /** "portrait" flips the 2- and 3-cam splits to STACK vertically instead of
+   *  side-by-side — used by the Streamer Mode 3 tall left column. Defaults to
+   *  the landscape splits the main video stage uses. */
+  orientation?: "landscape" | "portrait";
 }) {
   const stage = participants.slice(0, 4);
   const stageCount = stage.length;
+  const portrait = orientation === "portrait";
 
   if (stageCount === 0) {
     return (
@@ -70,7 +76,9 @@ export function VideoStageGrid({
         stageCount === 1
           ? undefined
           : stageCount === 2
-            ? { gridTemplateColumns: "1fr 1fr" } // side-by-side left / right
+            ? portrait
+              ? { gridTemplateRows: "1fr 1fr" } // stacked top / bottom
+              : { gridTemplateColumns: "1fr 1fr" } // side-by-side left / right
             : { gridTemplateRows: "1fr 1fr", gridTemplateColumns: "1fr 1fr" }
       }
     >
@@ -78,12 +86,15 @@ export function VideoStageGrid({
         <div
           key={p.host.userId}
           className="relative overflow-hidden"
-          // 3-video case: the host (i === 0) spans the entire left column,
-          // full height; the 2nd + 3rd auto-flow into the right column,
-          // stacked. Every other count uses natural auto-placement.
+          // 3-video case: the host (i === 0) spans a full edge — the entire
+          // LEFT column in landscape, or the entire TOP row in portrait — while
+          // the 2nd + 3rd auto-flow into the remaining two cells, stacked.
+          // Every other count uses natural auto-placement.
           style={
             stageCount === 3 && i === 0
-              ? { gridColumn: "1", gridRow: "1 / span 2" }
+              ? portrait
+                ? { gridColumn: "1 / span 2", gridRow: "1" }
+                : { gridColumn: "1", gridRow: "1 / span 2" }
               : undefined
           }
         >

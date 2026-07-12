@@ -202,8 +202,11 @@ export function MaxChatModal({
   };
 
   return (
+    // The overlay fills the frame ONLY to catch a tap-to-dismiss — it is fully
+    // transparent, so the video area above the drawer stays visible and is
+    // never covered or dimmed. The drawer itself occupies just the bottom half.
     <div
-      className="absolute inset-0 z-[120] flex items-end justify-center bg-black/70 p-0 backdrop-blur-sm"
+      className="absolute inset-0 z-[120] flex items-end justify-center"
       role="presentation"
       onClick={onClose}
     >
@@ -212,7 +215,8 @@ export function MaxChatModal({
         role="dialog"
         aria-label="Chat with Max AI"
         onClick={(e) => e.stopPropagation()}
-        className="relative flex h-[92%] w-full flex-col overflow-hidden rounded-t-3xl border-t border-white/10 bg-ink-900"
+        className="relative flex h-[52%] w-full flex-col overflow-hidden rounded-t-3xl border-t border-white/10 bg-ink-900"
+        style={{ boxShadow: "0 -18px 40px rgba(0, 0, 0, 0.55)" }}
       >
         {/* Header */}
         <div className="shrink-0 border-b border-white/10 px-4 pt-2 pb-3">

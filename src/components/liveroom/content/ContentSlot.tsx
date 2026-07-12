@@ -87,7 +87,7 @@ import type { DeckTarget } from "../decks/deckTarget";
 import { useLiveChat } from "../chat/liveChatStore";
 
 export type ContentMode =
-  "video" | "chart" | "videochart" | "streamer" | "streamer2";
+  "video" | "chart" | "videochart" | "streamer" | "streamer2" | "streamer3";
 
 // Chart identity for the ContentSlot's Chart / Video + Chart modes. Just the
 // bits CandlestickChart needs — a stable seed (drives the synthetic OHLC
@@ -297,8 +297,15 @@ export function ContentSlot({
               onToggleCamera={onToggleHostCamera}
             />
           ))}
-        {mode === "streamer" && <StreamerLayout />}
-        {mode === "streamer2" && <StreamerLayout2 />}
+        {mode === "streamer" && (
+          <StreamerLayout participants={videoParticipants} />
+        )}
+        {mode === "streamer2" && (
+          <StreamerLayout2 participants={videoParticipants} />
+        )}
+        {mode === "streamer3" && (
+          <StreamerLayout3 participants={videoParticipants} />
+        )}
         {/* ChartSurface stays MOUNTED for ALL modes so its state — the
             searched ticker, timeframe, chart type, indicators, drawings, and
             the pin-dot sync — survives even when you pass THROUGH Video /
@@ -2932,35 +2939,42 @@ function VideoPanel({
 
 /* ── streamer mode ───────────────────────────────────────────────────── */
 
-// Facecam PIP — the balanced 173×106 (~13:8) camera window, no LIVE badge
-// (192×118 trimmed 10%). The SINGLE source of the streamer camera size, so
-// every streamer layout (one-cam or two-cam) uses the exact same dimensions.
-// `side` pins it to the bottom-left or bottom-right corner.
-function Facecam({ side }: { side: "left" | "right" }) {
+// Facecam AREA — the camera surface every Streamer Mode overlays on / sits
+// beside the screen share. It reuses the room's responsive VideoStageGrid, so
+// it dynamically adjusts for up to 4 co-hosts / speakers:
+//   1 → fills the box · 2 → split · 3 → one big + two stacked · 4 → 2×2.
+// `orientation="portrait"` flips the 2- and 3-cam splits to STACK vertically
+// (used by Mode 3's tall left column). When nobody's on camera yet it shows the
+// "Facecam" placeholder. This is the SINGLE source of the streamer camera
+// surface, so all three layouts share the exact same behavior.
+function FacecamArea({
+  participants,
+  orientation = "landscape",
+}: {
+  participants?: VideoParticipant[];
+  orientation?: "landscape" | "portrait";
+}) {
+  const has = participants && participants.length > 0;
   return (
     <div
-      className={
-        "absolute bottom-2 rounded-lg overflow-hidden shadow-lg " +
-        (side === "left" ? "left-2" : "right-2")
-      }
-      style={{
-        width: 173,
-        height: 106,
-        background: INK_800,
-        border: "1.5px solid rgba(255,255,255,0.22)",
-      }}
+      className="relative h-full w-full overflow-hidden"
+      style={{ background: INK_800 }}
     >
-      <div className="h-full w-full flex flex-col items-center justify-center gap-1.5">
-        <Video size={22} style={{ color: MUTED }} />
-        <span className="text-[11px] font-bold" style={{ color: MUTED }}>
-          Facecam
-        </span>
-      </div>
+      {has ? (
+        <VideoStageGrid participants={participants} orientation={orientation} />
+      ) : (
+        <div className="h-full w-full flex flex-col items-center justify-center gap-1.5">
+          <Video size={22} style={{ color: MUTED }} />
+          <span className="text-[11px] font-bold" style={{ color: MUTED }}>
+            Facecam
+          </span>
+        </div>
+      )}
     </div>
   );
 }
 
-// Shared main area for both streamer layouts — the screen share fills the panel.
+// Shared main area for the streamer layouts — the screen share fills its box.
 function ScreenShareMain() {
   return (
     <div className="absolute inset-0 flex flex-col items-center justify-center gap-2">
@@ -2977,25 +2991,82 @@ function ScreenShareMain() {
   );
 }
 
-// Streamer Mode: screen share in the main area + ONE facecam pinned
-// bottom-right (like OBS / Twitch).
-function StreamerLayout() {
+// Streamer Mode: screen share fills the panel + ONE facecam PiP pinned
+// bottom-right (OBS / Twitch style). The PiP holds up to 4 cams responsively.
+function StreamerLayout({
+  participants,
+}: {
+  participants?: VideoParticipant[];
+}) {
   return (
     <div className="relative h-full w-full" style={{ background: INK_900 }}>
       <ScreenShareMain />
-      <Facecam side="right" />
+      <div
+        className="absolute bottom-2 right-2 rounded-lg overflow-hidden shadow-lg"
+        style={{
+          width: 188,
+          height: 116,
+          border: "1.5px solid rgba(255,255,255,0.22)",
+        }}
+      >
+        <FacecamArea participants={participants} />
+      </div>
     </div>
   );
 }
 
-// Streamer Mode 2: screen share in the main area + TWO facecams — one pinned
-// bottom-left and one bottom-right, both the exact same 192×118 as Mode 1.
-function StreamerLayout2() {
+// Streamer Mode 2: screen share fills the panel + a full-width facecam STRIP
+// along the bottom. The strip holds up to 4 cams responsively — a row that
+// splits / grids as more people join.
+function StreamerLayout2({
+  participants,
+}: {
+  participants?: VideoParticipant[];
+}) {
   return (
     <div className="relative h-full w-full" style={{ background: INK_900 }}>
       <ScreenShareMain />
-      <Facecam side="left" />
-      <Facecam side="right" />
+      <div
+        className="absolute inset-x-2 bottom-2 rounded-lg overflow-hidden shadow-lg"
+        style={{ height: 116, border: "1.5px solid rgba(255,255,255,0.22)" }}
+      >
+        <FacecamArea participants={participants} />
+      </div>
+    </div>
+  );
+}
+
+// Streamer Mode 3: a 50/50 vertical split down the middle — the LEFT half is
+// the facecam area (two video squares stacked, up to 4 responsive via the
+// portrait grid) and the RIGHT half is dedicated to the screen share / desktop
+// view.
+function StreamerLayout3({
+  participants,
+}: {
+  participants?: VideoParticipant[];
+}) {
+  return (
+    <div
+      className="relative h-full w-full flex gap-0.5"
+      style={{ background: INK_900 }}
+    >
+      {/* LEFT — facecams (portrait: 2 cams stack vertically) */}
+      <div
+        className="relative h-full w-1/2 overflow-hidden rounded-lg"
+        style={{ border: "1.5px solid rgba(255,255,255,0.18)" }}
+      >
+        <FacecamArea participants={participants} orientation="portrait" />
+      </div>
+      {/* RIGHT — screen share / desktop */}
+      <div
+        className="relative h-full w-1/2 overflow-hidden rounded-lg"
+        style={{
+          background: INK_800,
+          border: "1.5px solid rgba(255,255,255,0.18)",
+        }}
+      >
+        <ScreenShareMain />
+      </div>
     </div>
   );
 }
