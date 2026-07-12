@@ -19,6 +19,7 @@ export function AdPlayerOverlay({
   ad,
   onEnded,
   zClassName = "z-[50]",
+  skipInset = false,
 }: {
   ad: LiveAd;
   onEnded: () => void;
@@ -26,6 +27,10 @@ export function AdPlayerOverlay({
    *  (normal commercial). Streamer Modes pass a low z (e.g. "z-0") so the ad
    *  plays BEHIND the facecam boxes and the hosts stay visible reacting to it. */
   zClassName?: string;
+  /** Nudge the Skip button DOWN so it clears the panel's own top-right controls
+   *  (the hover fullscreen button, z-30). Set by the Streamer-Mode background
+   *  variant, where the ad sits below those controls instead of over them. */
+  skipInset?: boolean;
 }) {
   // Keep onEnded in a ref so the image timer effect runs once (on mount) and
   // never re-arms because the parent passed a fresh closure.
@@ -83,7 +88,9 @@ export function AdPlayerOverlay({
         type="button"
         onClick={() => onEndedRef.current()}
         aria-label="Skip advertisement"
-        className="absolute top-2 right-2 z-10 inline-flex items-center gap-1 rounded-full bg-black/70 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-black/85 transition"
+        className={`absolute ${
+          skipInset ? "top-12" : "top-2"
+        } right-2 z-10 inline-flex items-center gap-1 rounded-full bg-black/70 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-black/85 transition`}
       >
         Skip <X size={13} />
       </button>

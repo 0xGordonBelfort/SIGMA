@@ -3065,17 +3065,20 @@ function TokenCalloutsPanel({ token }: { token: FakeSigmaLaunch }) {
 // RECENT TRADES tab — a live-style buy/sell tape.
 const TRADE_WALLET_SEEDS = ["t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7"];
 function TokenTradesPanel({ token }: { token: FakeSigmaLaunch }) {
-  const r = seededStream(token.mint + "trades", TRADE_WALLET_SEEDS.length * 3);
+  // Three independent seeded values per row (side / size / jitter) so trade size
+  // isn't correlated with age.
+  const n = TRADE_WALLET_SEEDS.length;
+  const r = seededStream(token.mint + "trades", n * 3);
   const trades = TRADE_WALLET_SEEDS.map((s, i) => {
     const buy = r[i] > 0.42;
-    const sol = +(0.2 + r[i + 8] * 12).toFixed(2);
+    const sol = +(0.2 + r[i + n] * 12).toFixed(2);
     const usd = Math.round(sol * 168); // ~SOL price
     return {
       wallet: fakeWallet(`${token.mint}-${s}`),
       buy,
       sol,
       usd,
-      secs: i * 7 + Math.round(r[i + 8] * 6) + 2,
+      secs: i * 7 + Math.round(r[i + 2 * n] * 6) + 2,
     };
   });
   return (
@@ -3531,6 +3534,7 @@ function StreamerLayout({
           ad={ad}
           onEnded={() => onAdEnded?.()}
           zClassName="z-0"
+          skipInset
         />
       ) : (
         <ScreenShareMain />
@@ -3568,6 +3572,7 @@ function StreamerLayout2({
           ad={ad}
           onEnded={() => onAdEnded?.()}
           zClassName="z-0"
+          skipInset
         />
       ) : (
         <ScreenShareMain />
@@ -3606,6 +3611,7 @@ function StreamerLayout3({
           ad={ad}
           onEnded={() => onAdEnded?.()}
           zClassName="z-0"
+          skipInset
         />
       )}
       {/* LEFT — facecams (portrait: 2 cams stack vertically) */}
