@@ -58,6 +58,10 @@ import { cn } from "@/lib/utils";
 import { Sparkline } from "@/components/streams/Sparkline";
 import { LaunchMiniChart } from "@/components/launchpad/LaunchMiniChart";
 import {
+  ChartSurface,
+  type ChartToken,
+} from "@/components/liveroom/content/ContentSlot";
+import {
   liveFairLaunches,
   activePresales,
   type FakeSigmaLaunch,
@@ -2505,50 +2509,68 @@ function DetailView({
   const isToken = subject.kind === "token";
   const series = isToken ? subject.launch.chartSeries : subject.market.series;
   const tone = isToken ? subject.tone : "green";
+  // Chart identity for the full ChartSurface (seed drives the synthetic OHLC/line
+  // exactly like the room's Chart mode).
+  const chartToken: ChartToken | null = isToken
+    ? {
+        seed: subject.launch.mint,
+        up: subject.launch.change24h >= 0,
+        priceUsd: subject.launch.priceUsd,
+        ticker: subject.launch.ticker,
+      }
+    : null;
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">
-      {/* No back arrow — clicking the DEX (or any) tab returns to the bubbles,
-          so the chart starts at the very top with no wasted gap. */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-3 pt-1.5 pb-3 space-y-3">
-        {/* Chart — the app's REAL green token chart (LaunchMiniChart) with its
-            timeframe tab strip. Fed the token's own series so it draws the green
-            line + gradient area instead of the candlestick fallback (mock mints
-            have no indexed API history). Sized so the chart + timeframe tools
-            both stay in view above the fold. */}
-        <LaunchMiniChart
-          mint={isToken ? subject.launch.mint : subject.market.id}
-          series={series}
-          height={176}
-          showTimeframeTabs
-        />
-
-        {/* Metrics. */}
-        {isToken ? (
-          <div className="grid grid-cols-2 gap-2">
-            <Metric
-              label="Market cap"
-              value={fmtCompactUsd(subject.launch.marketCapUsd)}
-              big
-            />
-            <Metric
-              label="24h"
-              value={`${subject.launch.change24h >= 0 ? "+" : ""}${subject.launch.change24h.toFixed(1)}%`}
-              tone={subject.launch.change24h >= 0 ? "green" : "rose"}
-              big
-            />
-            <Metric label="Price" value={fmtPrice(subject.launch.priceUsd)} />
-            <Metric
-              label="24h volume"
-              value={fmtCompactUsd(subject.launch.volumeUsd24h)}
-            />
-            <Metric
-              label="Holders"
-              value={subject.launch.holders.toLocaleString()}
-            />
-            <Metric label="Bonding" value={`${bondingPct(subject.launch)}%`} />
+      {/* No back arrow — clicking the DEX (or any) tab returns to the bubbles. */}
+      {subject.kind === "token" ? (
+        <>
+          {/* Chart — the app's FULL ChartSurface: green line + grid + the same
+              top-bar tools (drawing / indicators / chart type + timeframe /
+              search) as the room's expanded chart view. Opens on the green line
+              (initialChartType="line") and fills the space. */}
+          <div className="relative flex-1 min-h-0">
+            <ChartSurface chart={chartToken} active initialChartType="line" />
           </div>
-        ) : (
+
+          {/* Metrics — compact, scrollable strip under the chart. */}
+          <div className="shrink-0 max-h-[92px] overflow-y-auto px-3 pt-2 pb-1">
+            <div className="grid grid-cols-2 gap-2">
+              <Metric
+                label="Market cap"
+                value={fmtCompactUsd(subject.launch.marketCapUsd)}
+                big
+              />
+              <Metric
+                label="24h"
+                value={`${subject.launch.change24h >= 0 ? "+" : ""}${subject.launch.change24h.toFixed(1)}%`}
+                tone={subject.launch.change24h >= 0 ? "green" : "rose"}
+                big
+              />
+              <Metric label="Price" value={fmtPrice(subject.launch.priceUsd)} />
+              <Metric
+                label="24h volume"
+                value={fmtCompactUsd(subject.launch.volumeUsd24h)}
+              />
+              <Metric
+                label="Holders"
+                value={subject.launch.holders.toLocaleString()}
+              />
+              <Metric
+                label="Bonding"
+                value={`${bondingPct(subject.launch)}%`}
+              />
+            </div>
+          </div>
+        </>
+      ) : (
+        // Market (prediction) — a simple green probability line + its metrics.
+        <div className="flex-1 min-h-0 overflow-y-auto px-3 pt-1.5 pb-3 space-y-3">
+          <LaunchMiniChart
+            mint={subject.market.id}
+            series={series}
+            height={176}
+          />
           <div className="grid grid-cols-2 gap-2">
             <Metric
               label="Yes"
@@ -2568,8 +2590,8 @@ function DetailView({
             />
             <Metric label="Closes in" value={subject.market.closesIn} />
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {/* Trade → Swap. */}
       <div className="shrink-0 px-3 pt-2 pb-3 border-t border-white/5">

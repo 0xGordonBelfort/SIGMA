@@ -4035,7 +4035,7 @@ const TIMEFRAMES: { label: string; tf: string }[] = [
    interactive drawing overlay, plus a ticker search you can pin (top-right).
    Rendered for BOTH 'chart' (opaque charcoal canvas) and 'videochart' (data
    at full opacity over a transparent canvas, floating on the video) modes. */
-function ChartSurface({
+export function ChartSurface({
   chart,
   overlay,
   active = true,
@@ -4044,9 +4044,13 @@ function ChartSurface({
   pinnedCharts = [],
   onToggleChartPin,
   superChatActive = false,
+  initialChartType = "candles",
 }: {
   chart?: ChartToken | null;
   overlay?: boolean;
+  /** Chart type the surface opens on. The DEX detail sheet passes "line" to get
+   *  the green line chart; the room's Chart mode keeps the "candles" default. */
+  initialChartType?: ChartType;
   /** True only when this chart is the ACTIVE content mode (chart/videochart).
    *  When false the surface is mounted-but-hidden (inert), so a focus-loss on
    *  the ticker input is a hide artifact — not a user commit. */
@@ -4100,7 +4104,7 @@ function ChartSurface({
 
   // Chart-control state — mirrors LaunchCandleChart so the reused dropdowns +
   // drawing overlay drive the chart exactly as they do in the launchpad.
-  const [chartType, setChartType] = useState<ChartType>("candles");
+  const [chartType, setChartType] = useState<ChartType>(initialChartType);
   // Timeframe (a CANDLE_COUNT key), default 5m. Chosen inside the chart-type
   // dropdown now.
   const [tf, setTf] = useState("5m");
