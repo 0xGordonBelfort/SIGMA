@@ -683,14 +683,16 @@ const DiamondCount = forwardRef<HTMLSpanElement, { n: number }>(
  *      versions; every className string is unchanged. */
 
 // Pinned / Super Chat now live in the pull-down drawer, so the "Show in
-// room" group is the video/chart layouts plus the two Streamer Mode layouts
-// (one-cam bottom-right, two-cam bottom corners).
+// room" group is the video/chart layouts plus the three Streamer Mode layouts
+// (1 = PiP corner cam, 2 = bottom cam strip, 3 = split screen: cams left /
+// screen share right). Every streamer facecam area supports up to 4 speakers.
 const CONTENT_MODE_ITEMS: { mode: ContentMode; label: string }[] = [
   { mode: "video", label: "Video" },
   { mode: "chart", label: "Chart" },
   { mode: "videochart", label: "Video + Chart" },
   { mode: "streamer", label: "Streamer Mode" },
   { mode: "streamer2", label: "Streamer Mode 2" },
+  { mode: "streamer3", label: "Streamer Mode 3" },
 ];
 
 function LiveTitleRowMenu({
