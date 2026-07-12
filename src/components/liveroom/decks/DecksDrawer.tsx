@@ -2595,7 +2595,7 @@ function DetailView({
                 change, kept subtle (small text on a faint blurred chip) so it
                 doesn't fight the chart. Non-interactive so it never blocks a
                 pan/scroll gesture over the chart. */}
-            <div className="pointer-events-none absolute right-1.5 top-1.5 z-[60] flex flex-col items-end gap-0.5 rounded-lg bg-black/40 px-2 py-1 backdrop-blur-sm">
+            <div className="pointer-events-none absolute right-[21px] top-1.5 z-[60] flex flex-col items-end gap-0.5 rounded-lg bg-black/40 px-2 py-1 backdrop-blur-sm">
               <div className="flex items-baseline gap-1 leading-none">
                 <span className="text-[8px] font-bold uppercase tracking-wider text-ink-500">
                   MC

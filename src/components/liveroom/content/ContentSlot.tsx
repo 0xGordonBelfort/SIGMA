@@ -4262,10 +4262,11 @@ export function ChartSurface({
           dropdowns open with room to the right, then a LARGE gap (ml-auto on the
           right group), then [search] pinned to the far right. The
           container is pointer-events-none so the empty gap passes taps through
-          to the chart; each control is pointer-events-auto. The collapsed arrow
-          stays dim (opacity-60); the EXPANDED icons, search bar, and their
-          menus render at full opacity (opacity-100) so they read clearly over
-          any chart / video / timeframe. */}
+          to the chart; each control is pointer-events-auto. The arrow's chip is
+          SOLID (opaque bg) — NOT element-opacity dimmed — so the chart line
+          can't bleed through it; the EXPANDED icons, search bar, and their
+          menus also render at full opacity so they read clearly over any
+          chart / video / timeframe. */}
       <div
         className={cn(
           "absolute left-2 right-2 top-2 z-[110] flex items-center gap-1.5 pointer-events-none transition-opacity duration-300",
@@ -4287,7 +4288,7 @@ export function ChartSurface({
           }
           aria-expanded={controlsOpen}
           title={controlsOpen ? "Hide controls" : "Show controls"}
-          className="shrink-0 h-7 w-7 inline-flex items-center justify-center rounded-lg bg-black/70 backdrop-blur-md border border-ink-700 text-ink-200 hover:text-white hover:border-white/30 transition opacity-60 pointer-events-auto"
+          className="shrink-0 h-7 w-7 inline-flex items-center justify-center rounded-lg bg-black/85 backdrop-blur-md border border-ink-700 text-ink-200 hover:text-white hover:border-white/30 transition pointer-events-auto"
         >
           <ChevronRight
             size={15}
