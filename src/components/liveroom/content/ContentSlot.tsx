@@ -84,6 +84,7 @@ import { Sparkline } from "@/components/streams/Sparkline";
 import { AdPlayerOverlay } from "../ads/AdPlayerOverlay";
 import type { LiveAd } from "@/lib/liveroom/useLiveAds";
 import type { DeckTarget } from "../decks/deckTarget";
+import { useLiveChat } from "../chat/liveChatStore";
 
 export type ContentMode =
   "video" | "chart" | "videochart" | "streamer" | "streamer2";
@@ -408,7 +409,7 @@ export function ContentSlot({
             Fullscreen: a Fast Chat toggle sits above the collapse button so the
             Kick-style overlay can be turned on/off WITHOUT leaving fullscreen
             (the drawer's + is buried under the expanded video). */}
-        <div className="absolute bottom-2 right-2 z-30 flex flex-col items-end gap-1.5">
+        <div className="absolute top-2 right-2 z-30 flex flex-col items-end gap-1.5">
           {fullscreen && onToggleFastChat && (
             <button
               type="button"
@@ -1051,24 +1052,8 @@ function useTapActivate(activate?: () => void) {
    avatars, bright colored handles, compact rows with a legibility shadow + a
    soft top fade. Draggable (header) + resizable (corner grip); its box is stored
    as a FRACTION of the board so it reflows automatically when the video expands
-   to fullscreen. Messages are a mock stream (real room chat is a follow-up). */
-const FAST_CHAT_LINES: { user: string; text: string }[] = [
-  { user: "degenmike", text: "LFG 🚀" },
-  { user: "sol_sarah", text: "this room actually cooking" },
-  { user: "ape_ant", text: "wen moon ser" },
-  { user: "vibecheck", text: "chart is clean af" },
-  { user: "0xnova", text: "aped the dip 😤" },
-  { user: "frog_fren", text: "gm gm ☀️" },
-  { user: "maxi_max", text: "buyback incoming?" },
-  { user: "liquidity_lucy", text: "adding LP now 💧" },
-  { user: "bagholder", text: "up only from here" },
-  { user: "pixel_pat", text: "🔥🔥🔥" },
-  { user: "chad_cheng", text: "who's the dev" },
-  { user: "green_candles", text: "diamond hands 💎🙌" },
-  { user: "night_owl", text: "still bullish tbh" },
-  { user: "the_intern", text: "sending it" },
-  { user: "wagmi_wendy", text: "we so back" },
-];
+   to fullscreen. Its messages come from the SHARED liveChatStore, so it stays in
+   lockstep with the chat drawer's Live tab. */
 const FAST_CHAT_COLORS = [
   "#4ade80",
   "#60a5fa",
@@ -1086,7 +1071,6 @@ function fastChatColor(user: string): string {
   for (let i = 0; i < user.length; i++) h = (h * 31 + user.charCodeAt(i)) >>> 0;
   return FAST_CHAT_COLORS[h % FAST_CHAT_COLORS.length];
 }
-type FastMsg = { id: number; user: string; text: string };
 
 function FastChatOverlay({
   panelRef,
@@ -1099,24 +1083,11 @@ function FastChatOverlay({
 }) {
   // Box as fractions of the board (0..1) → reflows on fullscreen for free.
   const [box, setBox] = useState({ fx: 0.04, fy: 0.24, fw: 0.52, fh: 0.58 });
-  const [msgs, setMsgs] = useState<FastMsg[]>(() =>
-    FAST_CHAT_LINES.slice(0, 6).map((l, i) => ({ id: i, ...l }))
-  );
-  const nextId = useRef(FAST_CHAT_LINES.length);
+  // The SHARED live-chat log — identical to the chat drawer's Live tab, so a
+  // message sent in either surface (and the ambient stream) shows in both.
+  const msgs = useLiveChat();
   const scrollRef = useRef<HTMLDivElement>(null);
 
-  // Continuously stream new messages; cap the buffer, then stick to the newest.
-  useEffect(() => {
-    const iv = window.setInterval(() => {
-      setMsgs((prev) => {
-        const src = FAST_CHAT_LINES[nextId.current % FAST_CHAT_LINES.length];
-        const id = (nextId.current += 1);
-        const next = [...prev, { id, ...src }];
-        return next.length > 40 ? next.slice(next.length - 40) : next;
-      });
-    }, 1300);
-    return () => window.clearInterval(iv);
-  }, []);
   // Ambient ticker — always stick to the newest (the body has no user scroll,
   // so there is nothing to fight; it just streams).
   useEffect(() => {
@@ -1222,11 +1193,11 @@ function FastChatOverlay({
           >
             <span
               className="font-extrabold"
-              style={{ color: fastChatColor(m.user) }}
+              style={{ color: fastChatColor(m.username) }}
             >
-              {m.user}
+              {m.username}
             </span>
-            <span className="text-white/95">: {m.text}</span>
+            <span className="text-white/95">: {m.body}</span>
           </div>
         ))}
       </div>
@@ -2851,7 +2822,7 @@ function VideoPanel({
   const [askCameraOn, setAskCameraOn] = useState(false);
   return (
     <div
-      className="relative h-full w-full overflow-hidden"
+      className="group/vpanel relative h-full w-full overflow-hidden"
       style={{ background: INK_900 }}
     >
       {host?.avatarUrl ? (
@@ -2911,7 +2882,9 @@ function VideoPanel({
           aria-label={cameraOn ? "Turn camera off" : "Turn camera on"}
           title={cameraOn ? "Turn camera off" : "Turn camera on"}
           className={cn(
-            "absolute bottom-3 left-3 z-10 h-9 w-9 rounded-full inline-flex items-center justify-center border backdrop-blur transition",
+            // Only appears on hover of the owner's own video (opacity gate);
+            // focus-visible keeps it keyboard-reachable.
+            "absolute bottom-3 left-3 z-10 h-9 w-9 rounded-full inline-flex items-center justify-center border backdrop-blur transition opacity-0 group-hover/vpanel:opacity-100 focus-visible:opacity-100",
             cameraOn
               ? "bg-green-500/25 border-green-400 text-green-100"
               : "bg-black/60 border-white/25 text-white hover:bg-black/75"
