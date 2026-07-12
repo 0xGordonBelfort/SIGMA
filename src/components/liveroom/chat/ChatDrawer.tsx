@@ -57,6 +57,7 @@ import { MaxOrb } from "@/components/max/MaxOrb";
 import { MaxIdentityName } from "@/components/max/MaxIdentityName";
 import { VerifiedCheck } from "@/components/verification/VerifiedCheck";
 import { SigmaMark } from "@/components/ui/SigmaMark";
+import { useLiveChat, sendLiveChat } from "./liveChatStore";
 
 /* ── Shared types ─────────────────────────────────────────────────────── */
 
@@ -90,17 +91,6 @@ export interface StageParticipant {
   muted: boolean;
 }
 
-// Live (public) chat message — the old SpoofChatMessage shape.
-interface LiveMsg {
-  id: string;
-  username: string;
-  avatarUrl: string | null;
-  body: string;
-  isSystemAI?: boolean;
-  badges?: UserBadge[];
-  replyTo?: { username: string; bodySnippet: string };
-}
-
 // Stage chat message — the old StageMessage shape (trimmed to preview needs).
 interface StageMsg {
   id: string;
@@ -124,24 +114,6 @@ type CurrentUser = {
 };
 
 /* ── Seed fixtures (mock) ─────────────────────────────────────────────── */
-
-const SEED_LIVE: LiveMsg[] = [
-  { id: "l1", username: "ivy", avatarUrl: null, body: "gm degens ☀️" },
-  { id: "l2", username: "kai", avatarUrl: null, body: "wen next milestone" },
-  {
-    id: "l3",
-    username: "devon",
-    avatarUrl: null,
-    body: "chart looking clean ngl",
-  },
-  {
-    id: "l4",
-    username: "lea",
-    avatarUrl: null,
-    body: "this room is cooking 🔥",
-    replyTo: { username: "devon", bodySnippet: "chart looking clean ngl" },
-  },
-];
 
 const SEED_STAGE: StageMsg[] = [
   {
@@ -418,7 +390,8 @@ function LiveChatTab({
   currentUser: CurrentUser;
   open: boolean;
 }) {
-  const [messages, setMessages] = useState<LiveMsg[]>(SEED_LIVE);
+  // Shared with the Fast Chat overlay — sends here appear there and vice-versa.
+  const messages = useLiveChat();
   const [draft, setDraft] = useState("");
   const [reply, setReply] = useState<{
     username: string;
@@ -466,17 +439,13 @@ function LiveChatTab({
   const send = () => {
     const body = draft.trim();
     if (!body) return;
-    setMessages((m) => [
-      ...m,
-      {
-        id: `local-${m.length}-${body.length}`,
-        username: currentUser.username,
-        avatarUrl: currentUser.avatarUrl,
-        badges: currentUser.badges,
-        body,
-        replyTo: reply ?? undefined,
-      },
-    ]);
+    sendLiveChat({
+      username: currentUser.username,
+      avatarUrl: currentUser.avatarUrl,
+      badges: currentUser.badges,
+      body,
+      replyTo: reply ?? undefined,
+    });
     setDraft("");
     setReply(null);
   };
@@ -566,7 +535,7 @@ function LiveChatTab({
 /* ── Stage Chat tab (Max AI + on-stage members) ──────────────────────── */
 
 // Per-message ⋯ menu — same options as the content-card action sheet
-// (Repost / Quote Post / Send via DM / Pin / Overlay). Self-contained open
+// (Repost / Quote Post / React / Send via DM / Pin / Overlay). Self-contained open
 // state; opens upward so recent messages (near the composer) stay unclipped.
 // Actions are preview no-ops (real repost/DM/pin/overlay need the room engines).
 // The ⋯ trigger on each stage message. Reports its on-screen rect to the
@@ -599,8 +568,8 @@ function MsgMenuButton({
   );
 }
 
-// The single per-message action menu (Post / Quote Post / Send via DM / Pin /
-// Overlay), styled to match ContentSlot's CardActionSheet + the Decks drawer's
+// The single per-message action menu (Post / Quote Post / React / Send via DM /
+// Pin / Overlay), styled to match ContentSlot's CardActionSheet + the Decks drawer's
 // card menu. Anchored via `style` (panel coordinates) and rendered OUTSIDE the
 // scroll container so it is never clipped. Shared by the Live + Stage chat tabs.
 // Actions are preview no-ops (the real engines live in the room).
@@ -614,6 +583,10 @@ function ChatMsgMenu({
   const items: { icon: typeof Repeat2; label: string }[] = [
     { icon: Repeat2, label: "Post" },
     { icon: Quote, label: "Quote Post" },
+    // Camera reaction over the message (Clip Studio green-screen/PiP). The
+    // menu's actions are preview stubs; real launcher wiring arrives with
+    // the main-branch merge (ReactStudioLauncher lands there).
+    { icon: PictureInPicture2, label: "React" },
     { icon: Send, label: "Send via DM" },
     { icon: Pin, label: "Pin" },
   ];

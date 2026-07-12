@@ -1804,7 +1804,7 @@ function DexPanel({
                   onOpen({ kind: "token", launch: t, tone: "green" });
                 }
               }}
-              className="h-[116px] w-full flex snap-start items-center gap-3 rounded-2xl border border-white/[0.07] bg-ink-800 px-3 cursor-pointer hover:border-white/20 transition"
+              className="h-[99px] w-full flex snap-start items-center gap-3 rounded-2xl border border-white/[0.07] bg-ink-800 px-3 cursor-pointer hover:border-white/20 transition"
             >
               <TokenGraphic
                 launch={t}

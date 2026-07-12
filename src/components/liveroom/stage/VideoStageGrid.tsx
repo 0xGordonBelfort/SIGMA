@@ -157,7 +157,7 @@ function VideoStageTile({
   } as const;
 
   return (
-    <div className="relative w-full h-full overflow-hidden bg-ink-900">
+    <div className="group/vtile relative w-full h-full overflow-hidden bg-ink-900">
       {cameraOn ? (
         // Camera ON — the live feed. The preview has no real track, so the
         // avatar fills the tile (object-cover) as the "video".
@@ -218,7 +218,9 @@ function VideoStageTile({
           aria-label={cameraOn ? "Turn camera off" : "Turn camera on"}
           className={cn(
             // Black in BOTH states — the slash (VideoOff) is the only "off" cue.
-            "absolute top-2 left-2 z-30 flex items-center justify-center rounded-full bg-black/55 text-white/90 hover:bg-black/70 backdrop-blur-sm transition active:scale-95 pointer-events-auto",
+            // Only appears on hover of the owner's OWN tile (opacity gate);
+            // focus-visible keeps it keyboard-reachable.
+            "absolute top-2 left-2 z-30 flex items-center justify-center rounded-full bg-black/55 text-white/90 hover:bg-black/70 backdrop-blur-sm transition active:scale-95 pointer-events-auto opacity-0 group-hover/vtile:opacity-100 focus-visible:opacity-100",
             isLg ? "h-8 w-8" : "h-7 w-7"
           )}
         >
