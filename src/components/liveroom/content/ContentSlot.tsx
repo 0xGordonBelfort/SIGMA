@@ -3245,8 +3245,8 @@ function TokenCalloutsPanel({
   const callouts = deriveCallouts(token);
   return (
     <div className="h-full overflow-y-auto pr-0.5">
-      {/* pt-2 gives the first callout breathing room below the tab icons. */}
-      <div className="flex flex-col gap-1.5 pt-2 pb-2">
+      {/* pt-4 gives the first callout a clear gap below the tab icons. */}
+      <div className="flex flex-col gap-1.5 pt-4 pb-2">
         {callouts.map((c) => {
           const handle = `@${c.username}`;
           const up = c.multiple >= 1;
@@ -3335,8 +3335,8 @@ function TokenTradesPanel({
   return (
     <div className="h-full overflow-y-auto pr-0.5">
       {/* Individual rounded cards — matches the Callouts tab's cleaner style
-          (pt-2 cushion below the tab icons). */}
-      <div className="flex flex-col gap-1.5 pt-2 pb-2">
+          (pt-4 cushion below the tab icons). */}
+      <div className="flex flex-col gap-1.5 pt-4 pb-2">
         {trades.map((t, i) => (
           <div
             key={t.wallet + i}
@@ -4046,6 +4046,7 @@ export function ChartSurface({
   superChatActive = false,
   initialChartType = "candles",
   hideSearch = false,
+  scrollFriendly = false,
 }: {
   chart?: ChartToken | null;
   overlay?: boolean;
@@ -4056,6 +4057,12 @@ export function ChartSurface({
    *  (its metrics + Buy button), so it must not let you re-chart a different
    *  symbol; the room's Chart mode keeps the search. */
   hideSearch?: boolean;
+  /** The surface lives in a vertically SCROLLABLE sheet (the DEX detail, where
+   *  the chart fills the viewport and stats sit below the fold). Frees the
+   *  vertical wheel + touch-drag so the sheet can scroll to the stats, while
+   *  keeping crosshair / drag-pan / pinch. The room's full-panel Chart mode
+   *  leaves this off. */
+  scrollFriendly?: boolean;
   /** True only when this chart is the ACTIVE content mode (chart/videochart).
    *  When false the surface is mounted-but-hidden (inert), so a focus-loss on
    *  the ticker input is a hide artifact — not a user commit. */
@@ -4220,6 +4227,7 @@ export function ChartSurface({
           indicators={indicators}
           showVolume={chartType !== "line"}
           interactive
+          wheelScrollsPage={scrollFriendly}
           compactPrice
           // CONSTANT transparent canvas in BOTH chart modes. The backdrop
           // comes from whatever sits behind: the #1d1d22 ChartSurface
@@ -4250,8 +4258,9 @@ export function ChartSurface({
 
       {/* Chart control bar spanning the FULL chart width. Collapsed shows ONLY
           the arrow (top-left) — everything else hides. Expanded: [arrow]
-          [crosshair][RSI] grouped on the left, then a LARGE gap (ml-auto on the
-          right group), then [candle/line][search] pinned to the far right. The
+          [crosshair][RSI][candle/line + timeframe] grouped on the left so their
+          dropdowns open with room to the right, then a LARGE gap (ml-auto on the
+          right group), then [search] pinned to the far right. The
           container is pointer-events-none so the empty gap passes taps through
           to the chart; each control is pointer-events-auto. The collapsed arrow
           stays dim (opacity-60); the EXPANDED icons, search bar, and their
@@ -4289,14 +4298,15 @@ export function ChartSurface({
           />
         </button>
 
-        {/* LEFT group: crosshair (drawing tools) + RSI/indicators. Expand right
-            from the arrow (max-w); hidden on collapse. */}
+        {/* LEFT group: crosshair (drawing tools) + RSI/indicators + candle/line
+            chart-type & timeframe. Expand right from the arrow (max-w); hidden
+            on collapse. */}
         <div
           inert={!controlsOpen}
           className={
             "flex items-center gap-1.5 min-w-0 transition-all duration-300 ease-out " +
             (controlsOpen
-              ? "max-w-[300px] opacity-100 pointer-events-auto"
+              ? "max-w-[380px] opacity-100 pointer-events-auto"
               : "max-w-0 opacity-0 pointer-events-none")
           }
         >
@@ -4321,19 +4331,9 @@ export function ChartSurface({
             triggerClassName="opacity-100"
             menuClassName="opacity-100"
           />
-        </div>
-
-        {/* RIGHT group: candle/line chart icon + ticker search — pinned to the
-            far right (ml-auto creates the large gap). Hidden on collapse. */}
-        <div
-          inert={!controlsOpen}
-          className={
-            "ml-auto flex items-center gap-1.5 shrink-0 transition-opacity duration-300 " +
-            (controlsOpen
-              ? "opacity-100 pointer-events-auto"
-              : "opacity-0 pointer-events-none")
-          }
-        >
+          {/* Chart type (candle/line) + timeframe — kept in the LEFT cluster so
+              its dropdown opens with room to the right instead of running off
+              the edge (the bar is narrow inside the DEX drawer). */}
           <ChartTypeSelector
             value={chartType}
             onChange={setChartType}
@@ -4347,6 +4347,19 @@ export function ChartSurface({
             triggerClassName="opacity-100"
             menuClassName="opacity-100"
           />
+        </div>
+
+        {/* RIGHT group: ticker search — pinned to the far right (ml-auto creates
+            the large gap). Hidden on collapse (and when hideSearch is set). */}
+        <div
+          inert={!controlsOpen}
+          className={
+            "ml-auto flex items-center gap-1.5 shrink-0 transition-opacity duration-300 " +
+            (controlsOpen
+              ? "opacity-100 pointer-events-auto"
+              : "opacity-0 pointer-events-none")
+          }
+        >
           {!hideSearch && (
             <div
               className="relative flex items-center gap-1.5 h-8 shrink-0 rounded-lg pl-2.5 pr-2.5 backdrop-blur-sm opacity-100"

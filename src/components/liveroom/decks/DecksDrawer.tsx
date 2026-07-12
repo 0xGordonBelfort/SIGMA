@@ -2524,12 +2524,17 @@ function DetailView({
     <div className="flex-1 min-h-0 flex flex-col">
       {/* No back arrow — clicking the DEX (or any) tab returns to the bubbles. */}
       {subject.kind === "token" ? (
-        <>
+        // Single scroll region: the chart fills the ENTIRE initial viewport so
+        // opening a token shows a large, clean chart first; the stats grid lives
+        // BELOW the fold and is only revealed once the user scrolls down.
+        <div className="flex-1 min-h-0 overflow-y-auto">
           {/* Chart — the app's FULL ChartSurface: green line + grid + the same
-              top-bar tools (drawing / indicators / chart type + timeframe /
-              search) as the room's expanded chart view. Opens on the green line
-              (initialChartType="line") and fills the space. */}
-          <div className="relative flex-1 min-h-0">
+              top-bar tools (drawing / indicators / chart type + timeframe) as
+              the room's expanded chart view. Opens on the green line
+              (initialChartType="line"). h-full pins it to EXACTLY the visible
+              height so the whole chart (incl. its bottom axis) is in view and
+              the metrics below start off-screen. min-h is a small floor only. */}
+          <div className="relative w-full h-full min-h-[200px]">
             {/* key by mint so switching tokens (incl. deep-links) remounts the
                 chart on the new symbol instead of keeping the prior ticker. */}
             <ChartSurface
@@ -2538,11 +2543,12 @@ function DetailView({
               active
               initialChartType="line"
               hideSearch
+              scrollFriendly
             />
           </div>
 
-          {/* Metrics — compact, scrollable strip under the chart. */}
-          <div className="shrink-0 max-h-[92px] overflow-y-auto px-3 pt-2 pb-1">
+          {/* Metrics — below the fold; scroll down to reveal. */}
+          <div className="px-3 pt-3 pb-1">
             <div className="grid grid-cols-2 gap-2">
               <Metric
                 label="Market cap"
@@ -2570,7 +2576,7 @@ function DetailView({
               />
             </div>
           </div>
-        </>
+        </div>
       ) : (
         // Market (prediction) — a simple green probability line + its metrics.
         <div className="flex-1 min-h-0 overflow-y-auto px-3 pt-1.5 pb-3 space-y-3">
