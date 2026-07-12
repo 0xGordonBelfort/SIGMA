@@ -4,10 +4,10 @@
 // Each card shows: background image, host avatar, listener count, title.
 // Cards link to /streams/[id].
 import { useEffect, useState } from "react";
-import Link from "next/link";
+import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
 import { Avatar } from "@/components/ui/Avatar";
 import { LiveBadge } from "@/components/ui/LiveBadge";
-import { Headphones, Loader2, Radio } from "lucide-react";
+import { Headphones, Loader2 } from "lucide-react";
 import { MOCK_LIVE_SPACES, truncateLiveTitle } from "@/lib/mock-content";
 import { DEMO_MODE } from "@/lib/demoMode";
 
@@ -48,7 +48,9 @@ export function LiveSpacesGrid({
 }: {
   initialSpaces?: LiveSpaceCardData[];
 }) {
-  const [spaces, setSpaces] = useState<LiveSpaceCardData[]>(initialSpaces ?? []);
+  const [spaces, setSpaces] = useState<LiveSpaceCardData[]>(
+    initialSpaces ?? []
+  );
   const [loading, setLoading] = useState(!initialSpaces);
 
   useEffect(() => {
@@ -97,12 +99,32 @@ export function LiveSpacesGrid({
   );
 }
 
-export function LiveSpaceCard({ space }: { space: LiveSpaceCardData }) {
+export function LiveSpaceCard({
+  space,
+  context = "feed",
+}: {
+  space: LiveSpaceCardData;
+  /** "dock" opens the v2 room INSIDE the Docking Station column; "feed"
+   *  (default) opens it as a mid-screen modal. */
+  context?: "feed" | "dock";
+}) {
   const host = space.creator;
+  const { openRoom } = useLiveRoom();
   return (
-    <Link
-      href={`/streams/${space.id}`}
-      className="relative rounded-2xl overflow-hidden border border-ink-600 hover:border-white transition aspect-[16/10] block"
+    <button
+      type="button"
+      aria-label={`Open ${space.title} — join the live room`}
+      onClick={() =>
+        openRoom(space.id, {
+          surface: context === "dock" ? "dock" : "modal",
+          meta: {
+            title: space.title,
+            hostName: host.displayName ?? host.username,
+            hostAvatarUrl: host.avatarUrl,
+          },
+        })
+      }
+      className="relative rounded-2xl overflow-hidden border border-ink-600 hover:border-white transition aspect-[16/10] block w-full text-left"
       style={
         space.backgroundUrl
           ? {
@@ -170,6 +192,6 @@ export function LiveSpaceCard({ space }: { space: LiveSpaceCardData }) {
           </h3>
         </div>
       </div>
-    </Link>
+    </button>
   );
 }

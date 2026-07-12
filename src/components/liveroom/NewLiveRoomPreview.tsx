@@ -242,7 +242,7 @@ const GRADUATED_PREVIEW_TOKEN: FakeSigmaLaunch = {
 
 // The signed-in viewer's real profile, fetched server-side by the page and
 // passed down. null when nobody is logged in → the mock Host is used.
-type PreviewCurrentUser = {
+export type PreviewCurrentUser = {
   id: string;
   username: string;
   displayName: string | null;
@@ -252,8 +252,22 @@ type PreviewCurrentUser = {
 
 export function NewLiveRoomPreview({
   currentUser = null,
+  embedded = false,
+  onMinimize,
+  onClose,
 }: {
   currentUser?: PreviewCurrentUser | null;
+  /** When mounted inside the app (modal / dock / bubble surfaces via
+   *  LiveRoomHost) rather than the standalone /liveroom-v2-preview page:
+   *  hides the dev-only Host/Audience/token preview toggle bar and lets the
+   *  room fill its container (the surface owns sizing) instead of the
+   *  centered 520px phone frame. */
+  embedded?: boolean;
+  /** Minimize-to-bubble (the room's X). Wired by LiveRoomHost's surface
+   *  chrome; the room stays mounted so audio keeps playing. */
+  onMinimize?: () => void;
+  /** Fully leave/close the room (the ⋯ → End Space action when embedded). */
+  onClose?: () => void;
 }) {
   // The signed-in VIEWER — the room's original creator + the chat author. The
   // room HOST can change via hand-off, so the display host is `currentHost`
@@ -929,127 +943,146 @@ export function NewLiveRoomPreview({
     : null;
 
   return (
-    <div className="w-full flex flex-col items-center">
-      {/* Preview-only controls (plain, not app-styled). */}
-      <div className="mb-4 flex items-center gap-3">
-        <div className="inline-flex rounded-lg border border-neutral-700 overflow-hidden text-sm">
-          <button
-            type="button"
-            onClick={() => setRole("host")}
-            className={
-              "px-4 py-1.5 font-semibold transition " +
-              (role === "host"
-                ? "bg-neutral-200 text-neutral-900"
-                : "bg-neutral-900 text-neutral-400 hover:text-neutral-200")
-            }
-          >
-            Host
-          </button>
-          <button
-            type="button"
-            onClick={() => setRole("audience")}
-            className={
-              "px-4 py-1.5 font-semibold transition " +
-              (role === "audience"
-                ? "bg-neutral-200 text-neutral-900"
-                : "bg-neutral-900 text-neutral-400 hover:text-neutral-200")
-            }
-          >
-            Audience
-          </button>
-        </div>
-        {/* Token STATE preview — jump straight to each top-bar state so review
+    <div
+      className={
+        embedded ? "w-full h-full" : "w-full flex flex-col items-center"
+      }
+    >
+      {/* Preview-only controls (plain, not app-styled). Hidden when the room is
+          embedded in the app (modal / dock / bubble surfaces). */}
+      {!embedded && (
+        <div className="mb-4 flex items-center gap-3">
+          <div className="inline-flex rounded-lg border border-neutral-700 overflow-hidden text-sm">
+            <button
+              type="button"
+              onClick={() => setRole("host")}
+              className={
+                "px-4 py-1.5 font-semibold transition " +
+                (role === "host"
+                  ? "bg-neutral-200 text-neutral-900"
+                  : "bg-neutral-900 text-neutral-400 hover:text-neutral-200")
+              }
+            >
+              Host
+            </button>
+            <button
+              type="button"
+              onClick={() => setRole("audience")}
+              className={
+                "px-4 py-1.5 font-semibold transition " +
+                (role === "audience"
+                  ? "bg-neutral-200 text-neutral-900"
+                  : "bg-neutral-900 text-neutral-400 hover:text-neutral-200")
+              }
+            >
+              Audience
+            </button>
+          </div>
+          {/* Token STATE preview — jump straight to each top-bar state so review
             isn't blocked. The real "Link Token" picker lives ONLY in the room's
             ⋯ menu; these three just preview: plain room / bonding curve / ATH. */}
-        <div className="inline-flex rounded-lg border border-neutral-700 overflow-hidden text-sm">
+          <div className="inline-flex rounded-lg border border-neutral-700 overflow-hidden text-sm">
+            <button
+              type="button"
+              onClick={() => setAttachedToken(null)}
+              className={
+                "px-3 py-1.5 font-semibold transition " +
+                (!attachedToken
+                  ? "bg-neutral-200 text-neutral-900"
+                  : "bg-neutral-900 text-neutral-400 hover:text-neutral-200")
+              }
+            >
+              No Token
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAttachedToken(BONDING_PREVIEW_TOKEN);
+                setGraduated(false);
+              }}
+              className={
+                "px-3 py-1.5 font-semibold transition border-l border-neutral-700 " +
+                (attachedToken && !graduated
+                  ? "bg-neutral-200 text-neutral-900"
+                  : "bg-neutral-900 text-neutral-400 hover:text-neutral-200")
+              }
+            >
+              Bonding Curve
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAttachedToken(GRADUATED_PREVIEW_TOKEN);
+                setGraduated(true);
+              }}
+              className={
+                "px-3 py-1.5 font-semibold transition border-l border-neutral-700 " +
+                (attachedToken && graduated
+                  ? "bg-neutral-200 text-neutral-900"
+                  : "bg-neutral-900 text-neutral-400 hover:text-neutral-200")
+              }
+            >
+              Graduated
+            </button>
+          </div>
+          {/* Cycle who tagged the token → the badge (Creator / Team / Community). */}
           <button
             type="button"
-            onClick={() => setAttachedToken(null)}
+            onClick={() =>
+              setTaggedBy((t) =>
+                t === "creator"
+                  ? "team"
+                  : t === "team"
+                    ? "community"
+                    : "creator"
+              )
+            }
+            disabled={!attachedToken}
             className={
-              "px-3 py-1.5 font-semibold transition " +
-              (!attachedToken
-                ? "bg-neutral-200 text-neutral-900"
-                : "bg-neutral-900 text-neutral-400 hover:text-neutral-200")
+              "px-4 py-1.5 rounded-lg border text-sm font-semibold capitalize transition border-neutral-700 bg-neutral-900 text-neutral-300 hover:text-neutral-100" +
+              (!attachedToken ? " opacity-40 cursor-not-allowed" : "")
             }
           >
-            No Token
+            Tag: {taggedBy}
           </button>
+          {/* Fire an incoming Super Chat (from another viewer) → the public
+            slide-in notification. Also auto-fires on a timer. */}
           <button
             type="button"
-            onClick={() => {
-              setAttachedToken(BONDING_PREVIEW_TOKEN);
-              setGraduated(false);
-            }}
-            className={
-              "px-3 py-1.5 font-semibold transition border-l border-neutral-700 " +
-              (attachedToken && !graduated
-                ? "bg-neutral-200 text-neutral-900"
-                : "bg-neutral-900 text-neutral-400 hover:text-neutral-200")
-            }
+            onClick={fireIncomingSuperChat}
+            className="px-4 py-1.5 rounded-lg border text-sm font-semibold transition border-green-700 bg-green-950/40 text-green-300 hover:bg-green-900/40"
           >
-            Bonding Curve
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setAttachedToken(GRADUATED_PREVIEW_TOKEN);
-              setGraduated(true);
-            }}
-            className={
-              "px-3 py-1.5 font-semibold transition border-l border-neutral-700 " +
-              (attachedToken && graduated
-                ? "bg-neutral-200 text-neutral-900"
-                : "bg-neutral-900 text-neutral-400 hover:text-neutral-200")
-            }
-          >
-            Graduated
+            Incoming SC →
           </button>
         </div>
-        {/* Cycle who tagged the token → the badge (Creator / Team / Community). */}
-        <button
-          type="button"
-          onClick={() =>
-            setTaggedBy((t) =>
-              t === "creator" ? "team" : t === "team" ? "community" : "creator"
-            )
-          }
-          disabled={!attachedToken}
-          className={
-            "px-4 py-1.5 rounded-lg border text-sm font-semibold capitalize transition border-neutral-700 bg-neutral-900 text-neutral-300 hover:text-neutral-100" +
-            (!attachedToken ? " opacity-40 cursor-not-allowed" : "")
-          }
-        >
-          Tag: {taggedBy}
-        </button>
-        {/* Fire an incoming Super Chat (from another viewer) → the public
-            slide-in notification. Also auto-fires on a timer. */}
-        <button
-          type="button"
-          onClick={fireIncomingSuperChat}
-          className="px-4 py-1.5 rounded-lg border text-sm font-semibold transition border-green-700 bg-green-950/40 text-green-300 hover:bg-green-900/40"
-        >
-          Incoming SC →
-        </button>
-      </div>
+      )}
 
       {/* 520px dark phone frame. Applies the containing-block trick so
           the absolute TopBar / ActionBar resolve inside it. In fullscreen the
           frame fixes to the viewport (no transformed ancestor above it), so it
           truly fills the screen; the video board (absolute inset-0 inside)
-          then fills the frame and every overlay reflows with it. */}
+          then fills the frame and every overlay reflows with it. When embedded
+          (modal / dock / bubble) the surface owns sizing, so the frame just
+          fills its container (w-full h-full). */}
       <div
         className={
           "overflow-hidden border border-ink-600 " +
           (fullscreen
             ? "fixed inset-0 z-[90] rounded-none"
-            : "relative w-full max-w-[520px] mx-auto rounded-3xl shadow-[0_24px_60px_rgba(0,0,0,0.7),0_0_0_1px_rgba(74,222,128,0.15)]")
+            : embedded
+              ? "relative w-full h-full rounded-2xl"
+              : "relative w-full max-w-[520px] mx-auto rounded-3xl shadow-[0_24px_60px_rgba(0,0,0,0.7),0_0_0_1px_rgba(74,222,128,0.15)]")
         }
         style={{
           background: "#18181B",
           // In fullscreen, inset-0 (top/right/bottom/left:0) sizes the frame to
           // the viewport WITHOUT the 100vw scrollbar-gutter overflow that would
           // clip the right edge on classic (non-overlay) scrollbars.
-          height: fullscreen ? undefined : "min(880px, 92vh)",
+          height: fullscreen
+            ? undefined
+            : embedded
+              ? "100%"
+              : "min(880px, 92vh)",
           transform: "translateZ(0)",
           contain: "layout style paint",
           isolation: "isolate",
@@ -1094,7 +1127,7 @@ export function NewLiveRoomPreview({
             onOpenRequests={isHost ? noop : undefined}
             muteAllSpeakers={noop}
             unmuteAllSpeakers={noop}
-            endSpace={noop}
+            endSpace={onClose ?? noop}
             onEditTitle={isCreator ? noop : undefined}
             onRemoveToken={isCreator ? () => setAttachedToken(null) : undefined}
             drawerOpen={drawerOpen}
