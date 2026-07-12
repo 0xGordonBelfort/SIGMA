@@ -2929,7 +2929,13 @@ function SectionLabel({ children }: { children: ReactNode }) {
 }
 
 // METRICS tab — the full token intel readout.
-function TokenMetricsPanel({ token }: { token: FakeSigmaLaunch }) {
+function TokenMetricsPanel({
+  token,
+  onOpenMenu,
+}: {
+  token: FakeSigmaLaunch;
+  onOpenMenu: (rect: DOMRect, label: string) => void;
+}) {
   const m = deriveTokenMetrics(token);
   const changePos = m.change24h >= 0;
   return (
@@ -3088,6 +3094,11 @@ function TokenMetricsPanel({ token }: { token: FakeSigmaLaunch }) {
               <span className="shrink-0 text-[12px] font-extrabold tabular-nums text-white">
                 {h.pct}%
               </span>
+              <ItemMenuBtn
+                onOpen={(rect) =>
+                  onOpenMenu(rect, h.username ? `@${h.username}` : h.wallet)
+                }
+              />
             </div>
           ))}
         </div>
@@ -3323,57 +3334,63 @@ function TokenTradesPanel({
   });
   return (
     <div className="h-full overflow-y-auto pr-0.5">
-      <SectionLabel>Recent trades · ${token.ticker}</SectionLabel>
-      <div className="rounded-lg border border-ink-700 bg-ink-950/60 divide-y divide-white/5">
+      {/* Individual rounded cards — matches the Callouts tab's cleaner style
+          (pt-2 cushion below the tab icons). */}
+      <div className="flex flex-col gap-1.5 pt-2 pb-2">
         {trades.map((t, i) => (
           <div
             key={t.wallet + i}
-            className="flex items-center gap-2 px-2 py-1.5"
+            className="rounded-xl border border-ink-800/70 bg-white/[0.02] hover:bg-white/[0.05] hover:border-ink-700 transition-colors px-2.5 py-2"
           >
-            {/* Trader PFP — square with rounded corners, on the left. */}
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={pravatarFor(t.wallet, 64)}
-              alt=""
-              aria-hidden
-              loading="lazy"
-              decoding="async"
-              className="shrink-0 rounded-md object-cover bg-ink-900"
-              style={{ width: 30, height: 30 }}
-            />
-            <div className="min-w-0 flex-1 leading-tight">
-              <span
-                className={cn(
-                  "inline-flex items-center gap-0.5 text-[10px] font-extrabold uppercase tracking-wider",
-                  t.buy ? "text-green-300" : "text-rose-300"
-                )}
-              >
-                {t.buy ? (
-                  <ArrowUpRight size={11} />
-                ) : (
-                  <ArrowDownRight size={11} />
-                )}
-                {t.buy ? "Buy" : "Sell"}
-              </span>
-              <span className="block font-mono text-[10px] text-ink-500 truncate">
-                {t.wallet} · {t.secs}s
-              </span>
+            <div className="flex items-center gap-2">
+              {/* Trader PFP — square with rounded corners. */}
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={pravatarFor(t.wallet, 72)}
+                alt=""
+                aria-hidden
+                loading="lazy"
+                decoding="async"
+                className="shrink-0 rounded-md object-cover bg-ink-900"
+                style={{ width: 34, height: 34 }}
+              />
+              <div className="min-w-0 flex-1 flex flex-col leading-tight">
+                <span
+                  className={cn(
+                    "inline-flex items-center gap-0.5 text-[12px] font-extrabold",
+                    t.buy ? "text-green-300" : "text-rose-300"
+                  )}
+                >
+                  {t.buy ? (
+                    <ArrowUpRight size={12} />
+                  ) : (
+                    <ArrowDownRight size={12} />
+                  )}
+                  {t.buy ? "Buy" : "Sell"}
+                </span>
+                <span className="text-[10px] font-mono text-ink-500 truncate mt-0.5">
+                  {t.wallet} · {t.secs}s ago
+                </span>
+              </div>
+              <div className="shrink-0 text-right leading-tight">
+                <span className="block text-[13px] font-extrabold tabular-nums text-white">
+                  {t.sol} SOL
+                </span>
+                <span className="block text-[10px] tabular-nums text-ink-500">
+                  {fmtUsdCompact(t.usd)}
+                </span>
+              </div>
+              <ItemMenuBtn
+                onOpen={(rect) =>
+                  onOpenMenu(rect, `${t.buy ? "Buy" : "Sell"} · ${t.wallet}`)
+                }
+              />
             </div>
-            <div className="text-right shrink-0 leading-none">
-              <span className="block text-[11px] font-extrabold tabular-nums text-white">
-                {t.sol} SOL
-              </span>
-              <span className="block text-[9px] tabular-nums text-ink-500 mt-0.5">
-                {fmtUsdCompact(t.usd)}
-              </span>
-            </div>
-            <ItemMenuBtn
-              onOpen={(rect) =>
-                onOpenMenu(rect, `${t.buy ? "Buy" : "Sell"} · ${t.wallet}`)
-              }
-            />
           </div>
         ))}
+      </div>
+      <div className="px-1 py-1.5 text-center text-[9px] uppercase font-extrabold tracking-[0.12em] text-ink-600">
+        {trades.length} recent trades · ${token.ticker}
       </div>
     </div>
   );
@@ -3590,7 +3607,7 @@ function ContentDrawer({
         style={token ? { marginTop: 5 } : undefined}
       >
         {token && drawerTab === "metrics" ? (
-          <TokenMetricsPanel token={token} />
+          <TokenMetricsPanel token={token} onOpenMenu={openItemMenuAt} />
         ) : token && drawerTab === "callouts" ? (
           <TokenCalloutsPanel token={token} onOpenMenu={openItemMenuAt} />
         ) : token && drawerTab === "trades" ? (
