@@ -2533,8 +2533,11 @@ function DetailView({
               the room's expanded chart view. Opens on the green line
               (initialChartType="line"). h-full pins it to EXACTLY the visible
               height so the whole chart (incl. its bottom axis) is in view and
-              the metrics below start off-screen. min-h is a small floor only. */}
-          <div className="relative w-full h-full min-h-[200px]">
+              the metrics below start off-screen. min-h is a small floor only.
+              pl-2.5 gives the chart the SAME 10px left cushion as the + icon in
+              the toolbar above (the toolbar row is px-2.5) so the line doesn't
+              bleed into the drawer edge and lines up with the other UI. */}
+          <div className="relative w-full h-full min-h-[200px] pl-2.5">
             {/* key by mint so switching tokens (incl. deep-links) remounts the
                 chart on the new symbol instead of keeping the prior ticker. */}
             <ChartSurface
@@ -2545,6 +2548,32 @@ function DetailView({
               hideSearch
               scrollFriendly
             />
+
+            {/* Compact market readout — top-right corner. Market cap + 24h
+                change, kept subtle (small text on a faint blurred chip) so it
+                doesn't fight the chart. Non-interactive so it never blocks a
+                pan/scroll gesture over the chart. */}
+            <div className="pointer-events-none absolute right-1.5 top-1.5 z-[60] flex flex-col items-end gap-0.5 rounded-lg bg-black/40 px-2 py-1 backdrop-blur-sm">
+              <div className="flex items-baseline gap-1 leading-none">
+                <span className="text-[8px] font-bold uppercase tracking-wider text-ink-500">
+                  MC
+                </span>
+                <span className="text-[11px] font-extrabold tabular-nums text-white">
+                  {fmtCompactUsd(subject.launch.marketCapUsd)}
+                </span>
+              </div>
+              <span
+                className={cn(
+                  "text-[10px] font-extrabold leading-none tabular-nums",
+                  subject.launch.change24h >= 0
+                    ? "text-green-400"
+                    : "text-rose-400"
+                )}
+              >
+                {subject.launch.change24h >= 0 ? "+" : ""}
+                {subject.launch.change24h.toFixed(1)}%
+              </span>
+            </div>
           </div>
 
           {/* Metrics — below the fold; scroll down to reveal. */}
