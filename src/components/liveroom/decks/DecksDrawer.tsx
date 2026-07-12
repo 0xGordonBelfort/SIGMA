@@ -2641,7 +2641,9 @@ function TokenLineChart({
             style={{
               left: `${Math.min(86, Math.max(14, hx))}%`,
               top: `${hy}%`,
-              transform: "translate(-50%, -145%)",
+              // Sit above the dot, but flip BELOW it near the top so the tooltip
+              // never clips against the chart's overflow-hidden edge.
+              transform: `translate(-50%, ${hy < 28 ? "55%" : "-145%"})`,
             }}
           >
             {fmt(valueAt(hoverIdx))}
