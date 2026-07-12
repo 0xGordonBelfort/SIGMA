@@ -1195,7 +1195,7 @@ function FastChatOverlay({
               className="font-extrabold"
               style={{ color: fastChatColor(m.username) }}
             >
-              {m.username}
+              @{m.username}
             </span>
             <span className="text-white/95">: {m.body}</span>
           </div>
