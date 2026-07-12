@@ -615,6 +615,7 @@ export function DecksDrawer({
               style={cardMenu.style}
               onClose={() => setCardMenu(null)}
               onAction={cardMenu.onAction}
+              canModerate={isHost}
             />
           )}
         </div>
@@ -1688,18 +1689,24 @@ function CardMenuButton({ onMenu }: { onMenu: (rect: DOMRect) => void }) {
   );
 }
 
-// The single shared card menu (Post / Quote Post / Send via DM / Pin /
-// Overlay). Preview no-ops.
+// The single shared card menu. Post / Quote Post / React / Send via DM are
+// personal actions everyone gets; Pin ("Pinned to room") and Overlay (onto the
+// video) are broadcast / room-state controls, so they're HOST / CO-HOST ONLY
+// (canModerate) — audience members never see them, mirroring the Live Chat
+// message menu. Preview no-ops.
 function CardActionMenu({
   style,
   onClose,
   onAction,
+  canModerate,
 }: {
   style: CSSProperties;
   onClose: () => void;
   /** Fires the tapped action's label (Post / Quote Post / …). When absent the
    *  item just closes (preview cards without a wired action). */
   onAction?: (action: string) => void;
+  /** Host / co-host — may Pin + Overlay a card. Audience can't. */
+  canModerate: boolean;
 }) {
   const items: { icon: typeof Repeat2; label: string }[] = [
     { icon: Repeat2, label: "Post" },
@@ -1709,7 +1716,8 @@ function CardActionMenu({
     // with the main-branch merge (ReactStudioLauncher lands there).
     { icon: PictureInPicture2, label: "React" },
     { icon: Send, label: "Send via DM" },
-    { icon: Pin, label: "Pin" },
+    // Pin = "Pinned to room" (broadcast) → host / co-host only.
+    ...(canModerate ? [{ icon: Pin, label: "Pin" }] : []),
   ];
   const run = (label: string) => {
     onAction?.(label);
@@ -1735,16 +1743,23 @@ function CardActionMenu({
             {label}
           </button>
         ))}
-        <div className="my-1 mx-2 h-px bg-white/10" aria-hidden />
-        <button
-          type="button"
-          role="menuitem"
-          onClick={() => run("Overlay")}
-          className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-green-300 hover:bg-green-500/10 transition text-left"
-        >
-          <PictureInPicture2 size={15} className="text-green-300 shrink-0" />
-          Overlay
-        </button>
+        {canModerate && (
+          <>
+            <div className="my-1 mx-2 h-px bg-white/10" aria-hidden />
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => run("Overlay")}
+              className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-green-300 hover:bg-green-500/10 transition text-left"
+            >
+              <PictureInPicture2
+                size={15}
+                className="text-green-300 shrink-0"
+              />
+              Overlay
+            </button>
+          </>
+        )}
       </div>
     </>
   );
