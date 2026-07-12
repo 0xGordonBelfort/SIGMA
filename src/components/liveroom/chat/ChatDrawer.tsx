@@ -357,7 +357,11 @@ export function ChatDrawer({
 
         {/* Tab content. */}
         {tab === "live" && (
-          <LiveChatTab currentUser={currentUser} open={open} />
+          <LiveChatTab
+            currentUser={currentUser}
+            open={open}
+            canModerate={canSeeStage}
+          />
         )}
         {tab === "stage" && canSeeStage && (
           <StageChatTab
@@ -391,9 +395,12 @@ export function ChatDrawer({
 function LiveChatTab({
   currentUser,
   open,
+  canModerate,
 }: {
   currentUser: CurrentUser;
   open: boolean;
+  /** Host / co-host / speaker — may Pin + Overlay a message. Audience can't. */
+  canModerate: boolean;
 }) {
   // Shared with the Fast Chat overlay — sends here appear there and vice-versa.
   const messages = useLiveChat();
@@ -531,7 +538,11 @@ function LiveChatTab({
         onCancelReply={() => setReply(null)}
       />
       {msgMenu && (
-        <ChatMsgMenu style={msgMenu.style} onClose={() => setMsgMenu(null)} />
+        <ChatMsgMenu
+          style={msgMenu.style}
+          canModerate={canModerate}
+          onClose={() => setMsgMenu(null)}
+        />
       )}
     </div>
   );
@@ -573,16 +584,23 @@ function MsgMenuButton({
   );
 }
 
-// The single per-message action menu (Post / Quote Post / React / Send via DM /
-// Pin / Overlay), styled to match ContentSlot's CardActionSheet + the Decks drawer's
-// card menu. Anchored via `style` (panel coordinates) and rendered OUTSIDE the
-// scroll container so it is never clipped. Shared by the Live + Stage chat tabs.
-// Actions are preview no-ops (the real engines live in the room).
+// The single per-message action menu, styled to match ContentSlot's
+// CardActionSheet + the Decks drawer's card menu. Anchored via `style` (panel
+// coordinates) and rendered OUTSIDE the scroll container so it is never clipped.
+// Shared by the Live + Stage chat tabs. Actions are preview no-ops (the real
+// engines live in the room).
+//
+// Pin (moderation) and Overlay (push onto the broadcast) are STAGE-only —
+// gated by `canModerate` (host / co-host / speaker). Audience members get just
+// the personal actions (Post / Quote Post / React / Send via DM); on the Stage
+// tab everyone present is a stage member, so canModerate is always true there.
 function ChatMsgMenu({
   style,
+  canModerate,
   onClose,
 }: {
   style: CSSProperties;
+  canModerate: boolean;
   onClose: () => void;
 }) {
   const items: { icon: typeof Repeat2; label: string }[] = [
@@ -593,7 +611,8 @@ function ChatMsgMenu({
     // the main-branch merge (ReactStudioLauncher lands there).
     { icon: PictureInPicture2, label: "React" },
     { icon: Send, label: "Send via DM" },
-    { icon: Pin, label: "Pin" },
+    // Pin = moderation; stage-only.
+    ...(canModerate ? [{ icon: Pin, label: "Pin" }] : []),
   ];
   return (
     <>
@@ -615,16 +634,23 @@ function ChatMsgMenu({
             {label}
           </button>
         ))}
-        <div className="my-1 mx-2 h-px bg-white/10" aria-hidden />
-        <button
-          type="button"
-          role="menuitem"
-          onClick={onClose}
-          className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-green-300 hover:bg-green-500/10 transition text-left"
-        >
-          <PictureInPicture2 size={15} className="text-green-300 shrink-0" />
-          Overlay
-        </button>
+        {canModerate && (
+          <>
+            <div className="my-1 mx-2 h-px bg-white/10" aria-hidden />
+            <button
+              type="button"
+              role="menuitem"
+              onClick={onClose}
+              className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-green-300 hover:bg-green-500/10 transition text-left"
+            >
+              <PictureInPicture2
+                size={15}
+                className="text-green-300 shrink-0"
+              />
+              Overlay
+            </button>
+          </>
+        )}
       </div>
     </>
   );
@@ -974,9 +1000,14 @@ function StageChatTab({
         </div>
       )}
 
-      {/* Single shared per-message ⋯ menu, anchored in panel coordinates. */}
+      {/* Single shared per-message ⋯ menu, anchored in panel coordinates. The
+          Stage tab is host/co-host/speaker-only, so Pin + Overlay always show. */}
       {msgMenu && (
-        <ChatMsgMenu style={msgMenu.style} onClose={() => setMsgMenu(null)} />
+        <ChatMsgMenu
+          style={msgMenu.style}
+          canModerate
+          onClose={() => setMsgMenu(null)}
+        />
       )}
     </div>
   );
