@@ -94,7 +94,7 @@ export function LiveSpacesModule() {
   return (
     <div className="grid grid-cols-2 gap-3 px-2 py-2">
       {display.map((s) => (
-        <LiveSpaceCard key={s.id} space={s} />
+        <LiveSpaceCard key={s.id} space={s} context="dock" />
       ))}
     </div>
   );
