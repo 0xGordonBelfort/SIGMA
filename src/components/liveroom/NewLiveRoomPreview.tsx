@@ -1101,10 +1101,7 @@ export function NewLiveRoomPreview({
             onToggleDrawer={toggleDrawer}
             onOpenTicker={noop}
             hasAd={isCreator && enabledAds.length > 0}
-            onPlayAd={() => {
-              const ad = enabledAds[0];
-              if (ad) setActiveAd(ad);
-            }}
+            onOpenAds={() => setAdManagerOpen(true)}
             onManageAds={isCreator ? () => setAdManagerOpen(true) : undefined}
           />
 
@@ -1114,6 +1111,7 @@ export function NewLiveRoomPreview({
           <ContentSlot
             mode={contentMode}
             chart={activeChart}
+            token={attachedToken}
             videoOverlayUrl={activeOverlayUrl}
             incomingSuperChat={incomingSuperChat}
             receivedSuperChats={receivedSuperChats}

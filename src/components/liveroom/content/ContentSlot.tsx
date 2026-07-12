@@ -44,6 +44,18 @@ import {
   Maximize2,
   Minimize2,
   Zap,
+  Inbox,
+  Megaphone,
+  ArrowLeftRight,
+  BarChart3,
+  Wallet,
+  Users,
+  Crosshair,
+  Globe,
+  Twitter,
+  MessageSquare,
+  ArrowUpRight,
+  ArrowDownRight,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 // The shared lightweight-charts chart (candles/line + EMA/RSI indicators)
@@ -72,7 +84,10 @@ import {
 // participants for video from the Requests tab.
 import { VideoStageGrid, type VideoParticipant } from "../stage/VideoStageGrid";
 // Full token universe (DEX + Launchpad) for the chart's ticker search typeahead.
-import { FAKE_SIGMA_LAUNCHES } from "@/components/launchpad/fakeLaunches";
+import {
+  FAKE_SIGMA_LAUNCHES,
+  type FakeSigmaLaunch,
+} from "@/components/launchpad/fakeLaunches";
 // Public "someone else sent a Super Chat" notification (slides across the top
 // of the video, then into the drawer).
 import {
@@ -136,10 +151,14 @@ export function ContentSlot({
   fastChatOpen = false,
   onToggleFastChat,
   canToggleFastChat = true,
+  token,
 }: {
   mode: ContentMode;
   /** Token backing the Chart / Video + Chart modes (null → fallback seed). */
   chart?: ChartToken | null;
+  /** The room's attached token (full record). When set, the pull-down drawer
+   *  gains the Drawer / Callouts / Recent Trades / Metrics tabs. */
+  token?: FakeSigmaLaunch | null;
   /** Participants accepted for video (Requests → "Video"). When non-empty the
    *  Video mode renders the 1/2/3/4 <VideoStageGrid/> instead of the
    *  placeholder. */
@@ -209,6 +228,10 @@ export function ContentSlot({
   canToggleFastChat?: boolean;
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
+  // Streamer Modes render the ad behind their own facecams, so the full-panel
+  // ad overlay is suppressed for them (see the AdPlayerOverlay render below).
+  const isStreamerMode =
+    mode === "streamer" || mode === "streamer2" || mode === "streamer3";
   // The open 3-dot menu (with the position to anchor it next to the tapped
   // button), and the bubble currently pinned over the video.
   const [cardMenu, setCardMenu] = useState<{
@@ -305,13 +328,25 @@ export function ContentSlot({
             />
           ))}
         {mode === "streamer" && (
-          <StreamerLayout participants={videoParticipants} />
+          <StreamerLayout
+            participants={videoParticipants}
+            ad={activeAd}
+            onAdEnded={onAdEnded}
+          />
         )}
         {mode === "streamer2" && (
-          <StreamerLayout2 participants={videoParticipants} />
+          <StreamerLayout2
+            participants={videoParticipants}
+            ad={activeAd}
+            onAdEnded={onAdEnded}
+          />
         )}
         {mode === "streamer3" && (
-          <StreamerLayout3 participants={videoParticipants} />
+          <StreamerLayout3
+            participants={videoParticipants}
+            ad={activeAd}
+            onAdEnded={onAdEnded}
+          />
         )}
         {/* ChartSurface stays MOUNTED for ALL modes so its state — the
             searched ticker, timeframe, chart type, indicators, drawings, and
@@ -463,10 +498,11 @@ export function ContentSlot({
           )}
         </div>
 
-        {/* Pull-down drawer with the Super Chat + Pinned pagers. */}
+        {/* Pull-down drawer with the Super Chat + Pinned pagers (+ token tabs). */}
         <ContentDrawer
           open={drawerOpen}
           onToggle={onToggleDrawer}
+          token={token}
           onOpenMenu={openMenuAt}
           pinnedCharts={pinnedCharts}
           onUnpinChart={toggleChartPin}
@@ -539,10 +575,13 @@ export function ContentSlot({
           </>
         )}
 
-        {/* Host advertisement — plays full-panel over the video board (z-50,
-            above the drawers), pausing the live feed. Keyed by id so switching
-            ads restarts the player; clears back to the feed on end / Skip. */}
-        {activeAd && (
+        {/* Host advertisement — in normal layouts it plays FULL-PANEL over the
+            board (z-50, above the drawers) as a commercial, pausing the feed.
+            In Streamer Modes the ad is rendered INSIDE the streamer layout,
+            BEHIND the facecams (so the hosts stay visible reacting), so we skip
+            this full-panel overlay there. Keyed by id so switching ads restarts
+            the player; clears back to the feed on end / Skip. */}
+        {activeAd && !isStreamerMode && (
           <AdPlayerOverlay
             key={activeAd.id}
             ad={activeAd}
@@ -2660,9 +2699,432 @@ function Carousel({ count, children }: { count: number; children: ReactNode }) {
   );
 }
 
+/* ── Token-linked drawer tabs (top-right icon strip) ──────────────────── */
+
+type DrawerTab = "drawer" | "callouts" | "trades" | "metrics";
+const DRAWER_TABS: { id: DrawerTab; label: string; icon: typeof Inbox }[] = [
+  { id: "drawer", label: "Drawer", icon: Inbox },
+  { id: "callouts", label: "Callouts", icon: Megaphone },
+  { id: "trades", label: "Recent Trades", icon: ArrowLeftRight },
+  { id: "metrics", label: "Metrics", icon: BarChart3 },
+];
+
+// Deterministic 0..1 stream seeded off a string (SSR-stable — no Math.random).
+function seededStream(seed: string, n: number): number[] {
+  let h = 0;
+  for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) >>> 0;
+  h = h || 1;
+  const out: number[] = [];
+  for (let i = 0; i < n; i++) {
+    h = (h * 1103515245 + 12345) >>> 0;
+    out.push((h % 1_000_000) / 1_000_000);
+  }
+  return out;
+}
+
+const B58 = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz123456789";
+// A deterministic base58-looking wallet stub, abbreviated (7xKq…9fPa).
+function fakeWallet(seed: string): string {
+  const r = seededStream(seed, 8);
+  const pick = (v: number) => B58[Math.floor(v * B58.length)];
+  return `${r.slice(0, 4).map(pick).join("")}…${r.slice(4, 8).map(pick).join("")}`;
+}
+
+function fmtUsdCompact(n: number): string {
+  if (n >= 1e9) return `$${(n / 1e9).toFixed(2)}B`;
+  if (n >= 1e6) return `$${(n / 1e6).toFixed(2)}M`;
+  if (n >= 1e3) return `$${(n / 1e3).toFixed(1)}K`;
+  return `$${Math.round(n)}`;
+}
+function fmtInt(n: number): string {
+  return n.toLocaleString();
+}
+
+// Derive the full metrics set from the token — real fields where the fixture
+// has them (mcap / volume / holders / socials / change), the rest seeded off
+// the mint so each token reads distinct but stable.
+function deriveTokenMetrics(token: FakeSigmaLaunch) {
+  const r = seededStream(token.mint, 16);
+  const devPct = +(1 + r[0] * 7).toFixed(1); // 1.0–8.0%
+  const devSold = r[1] > 0.62;
+  const devSoldPct = devSold ? Math.round(15 + r[2] * 70) : 0;
+  const holders = token.holders;
+  const unique = Math.round(holders * (0.78 + r[3] * 0.17)); // 78–95%
+  const clusters = Math.round(r[4] * 4); // 0–4
+  const snipers = Math.round(r[5] * 22); // 0–22
+  const liquidityUsd = Math.round(token.marketCapUsd * (0.08 + r[6] * 0.14));
+  const topHolders = Array.from({ length: 6 }, (_, i) => {
+    const pct = +Math.max(
+      0.4,
+      (7.5 - i * 1.1) * (0.55 + r[7 + i] * 0.7)
+    ).toFixed(1);
+    const tag =
+      i === 0 && r[13] > 0.5
+        ? "LP"
+        : i === 1 && devPct > 4
+          ? "Dev"
+          : pct > 4
+            ? "Whale"
+            : null;
+    return { wallet: fakeWallet(`${token.mint}-h${i}`), pct, tag };
+  });
+  return {
+    devPct,
+    devSold,
+    devSoldPct,
+    holders,
+    unique,
+    clusters,
+    snipers,
+    liquidityUsd,
+    topHolders,
+    marketCapUsd: token.marketCapUsd,
+    volumeUsd24h: token.volumeUsd24h,
+    change24h: token.change24h,
+  };
+}
+
+// A compact label/value stat tile.
+function MetricStat({
+  label,
+  value,
+  tone = "default",
+}: {
+  label: string;
+  value: string;
+  tone?: "default" | "green" | "rose";
+}) {
+  return (
+    <div className="rounded-lg border border-ink-700 bg-ink-950/60 px-2.5 py-1.5">
+      <div className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
+        {label}
+      </div>
+      <div
+        className={cn(
+          "text-[13px] font-extrabold tabular-nums leading-tight mt-0.5",
+          tone === "green"
+            ? "text-green-300"
+            : tone === "rose"
+              ? "text-rose-300"
+              : "text-white"
+        )}
+      >
+        {value}
+      </div>
+    </div>
+  );
+}
+
+function LinkChip({
+  icon: Icon,
+  label,
+  href,
+}: {
+  icon: typeof Globe;
+  label: string;
+  href?: string;
+}) {
+  const enabled = !!href;
+  const cls =
+    "inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border text-[11px] font-bold transition";
+  const inner = (
+    <>
+      <Icon size={12} className="shrink-0" />
+      {label}
+    </>
+  );
+  return enabled ? (
+    <a
+      href={href}
+      target="_blank"
+      rel="noreferrer"
+      className={cn(
+        cls,
+        "border-ink-700 bg-ink-800/70 text-ink-100 hover:text-white hover:border-white/30"
+      )}
+    >
+      {inner}
+    </a>
+  ) : (
+    <span
+      className={cn(
+        cls,
+        "border-ink-800 bg-ink-900/60 text-ink-600 cursor-not-allowed"
+      )}
+      aria-disabled
+      title="Not linked"
+    >
+      {inner}
+    </span>
+  );
+}
+
+function SectionLabel({ children }: { children: ReactNode }) {
+  return (
+    <div className="text-[10px] font-extrabold uppercase tracking-widest text-ink-400 mb-1.5 px-0.5">
+      {children}
+    </div>
+  );
+}
+
+// METRICS tab — the full token intel readout.
+function TokenMetricsPanel({ token }: { token: FakeSigmaLaunch }) {
+  const m = deriveTokenMetrics(token);
+  const changePos = m.change24h >= 0;
+  return (
+    <div className="h-full overflow-y-auto pr-0.5 space-y-3">
+      {/* Market row */}
+      <section>
+        <SectionLabel>Market</SectionLabel>
+        <div className="grid grid-cols-2 gap-1.5">
+          <MetricStat
+            label="Market cap"
+            value={fmtUsdCompact(m.marketCapUsd)}
+          />
+          <MetricStat label="Liquidity" value={fmtUsdCompact(m.liquidityUsd)} />
+          <MetricStat
+            label="24h volume"
+            value={fmtUsdCompact(m.volumeUsd24h)}
+          />
+          <MetricStat
+            label="24h change"
+            value={`${changePos ? "+" : ""}${m.change24h.toFixed(1)}%`}
+            tone={changePos ? "green" : "rose"}
+          />
+        </div>
+      </section>
+
+      {/* Holders + safety */}
+      <section>
+        <SectionLabel>Holders &amp; safety</SectionLabel>
+        <div className="grid grid-cols-2 gap-1.5">
+          <div className="rounded-lg border border-ink-700 bg-ink-950/60 px-2.5 py-1.5">
+            <div className="flex items-center gap-1 text-[9px] font-bold uppercase tracking-wide text-ink-500">
+              <Users size={10} /> Holders
+            </div>
+            <div className="text-[13px] font-extrabold tabular-nums text-white leading-tight mt-0.5">
+              {fmtInt(m.holders)}
+            </div>
+            <div className="text-[10px] text-ink-400 tabular-nums">
+              {fmtInt(m.unique)} unique
+            </div>
+          </div>
+          <div className="rounded-lg border border-ink-700 bg-ink-950/60 px-2.5 py-1.5">
+            <div className="flex items-center gap-1 text-[9px] font-bold uppercase tracking-wide text-ink-500">
+              <Wallet size={10} /> Dev wallet
+            </div>
+            <div className="text-[13px] font-extrabold tabular-nums text-white leading-tight mt-0.5">
+              {m.devPct}%
+            </div>
+            <div
+              className={cn(
+                "text-[10px] font-bold tabular-nums",
+                m.devSold ? "text-rose-300" : "text-green-300"
+              )}
+            >
+              {m.devSold ? `Sold ${m.devSoldPct}%` : "Holding · not sold"}
+            </div>
+          </div>
+          <div className="rounded-lg border border-ink-700 bg-ink-950/60 px-2.5 py-1.5 col-span-2 flex items-center gap-2">
+            <Crosshair size={13} className="text-orange-300 shrink-0" />
+            <div className="flex-1 text-[11px] font-bold text-ink-100">
+              {m.clusters} cluster{m.clusters === 1 ? "" : "s"} · {m.snipers}{" "}
+              sniper{m.snipers === 1 ? "" : "s"} detected
+            </div>
+            <span
+              className={cn(
+                "text-[10px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded",
+                m.clusters + (m.snipers > 12 ? 1 : 0) >= 3
+                  ? "bg-rose-500/15 text-rose-300"
+                  : m.clusters >= 1 || m.snipers > 6
+                    ? "bg-amber-500/15 text-amber-300"
+                    : "bg-green-500/15 text-green-300"
+              )}
+            >
+              {m.clusters + (m.snipers > 12 ? 1 : 0) >= 3
+                ? "High"
+                : m.clusters >= 1 || m.snipers > 6
+                  ? "Watch"
+                  : "Clean"}
+            </span>
+          </div>
+        </div>
+      </section>
+
+      {/* Links */}
+      <section>
+        <SectionLabel>Links</SectionLabel>
+        <div className="flex flex-wrap gap-1.5">
+          <LinkChip
+            icon={Globe}
+            label="Website"
+            href={token.socials?.website}
+          />
+          <LinkChip
+            icon={Twitter}
+            label="Twitter"
+            href={token.socials?.twitter}
+          />
+          <LinkChip
+            icon={Send}
+            label="Telegram"
+            href={token.socials?.telegram}
+          />
+          <LinkChip icon={MessageSquare} label="Discord" href={undefined} />
+        </div>
+      </section>
+
+      {/* Top holders */}
+      <section>
+        <SectionLabel>Top holders</SectionLabel>
+        <div className="rounded-lg border border-ink-700 bg-ink-950/60 divide-y divide-white/5">
+          {m.topHolders.map((h, i) => (
+            <div
+              key={h.wallet + i}
+              className="flex items-center gap-2 px-2.5 py-1.5"
+            >
+              <span className="w-4 text-[10px] font-extrabold tabular-nums text-ink-500">
+                {i + 1}
+              </span>
+              <span className="font-mono text-[11px] text-ink-100">
+                {h.wallet}
+              </span>
+              {h.tag && (
+                <span
+                  className={cn(
+                    "text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded",
+                    h.tag === "Dev"
+                      ? "bg-rose-500/15 text-rose-300"
+                      : h.tag === "LP"
+                        ? "bg-sky-500/15 text-sky-300"
+                        : "bg-white/10 text-ink-200"
+                  )}
+                >
+                  {h.tag}
+                </span>
+              )}
+              <span className="ml-auto text-[11px] font-extrabold tabular-nums text-white">
+                {h.pct}%
+              </span>
+            </div>
+          ))}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+// CALLOUTS tab — community shout-outs about the token.
+const CALLOUT_LINES = [
+  {
+    user: "whale_alerts",
+    body: "breaking out of the range — volume ripping 🚀",
+  },
+  { user: "sol_scanner", body: "fresh liquidity added, chart looks primed" },
+  { user: "degen_dana", body: "aped a bag, holders climbing fast 💎" },
+  {
+    user: "chart_chad",
+    body: "clean higher-low structure, watching for continuation",
+  },
+  { user: "alpha_ant", body: "dev doxxed + socials active, feels legit" },
+];
+function TokenCalloutsPanel({ token }: { token: FakeSigmaLaunch }) {
+  const r = seededStream(token.mint + "callout", CALLOUT_LINES.length);
+  const items = CALLOUT_LINES.map((c, i) => ({
+    ...c,
+    mins: 1 + Math.round(r[i] * 58),
+  })).sort((a, b) => a.mins - b.mins);
+  return (
+    <div className="h-full overflow-y-auto pr-0.5">
+      <SectionLabel>Callouts on ${token.ticker}</SectionLabel>
+      <div className="space-y-1.5">
+        {items.map((c) => (
+          <div
+            key={c.user}
+            className="rounded-lg border border-ink-700 bg-ink-950/60 px-2.5 py-2"
+          >
+            <div className="flex items-center gap-1.5">
+              <Megaphone size={11} className="text-green-300 shrink-0" />
+              <span className="text-[12px] font-extrabold text-white">
+                @{c.user}
+              </span>
+              <span className="ml-auto text-[10px] tabular-nums text-ink-500">
+                {c.mins}m
+              </span>
+            </div>
+            <div className="text-[12px] text-ink-200 leading-snug mt-0.5">
+              {c.body}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// RECENT TRADES tab — a live-style buy/sell tape.
+const TRADE_WALLET_SEEDS = ["t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7"];
+function TokenTradesPanel({ token }: { token: FakeSigmaLaunch }) {
+  const r = seededStream(token.mint + "trades", TRADE_WALLET_SEEDS.length * 3);
+  const trades = TRADE_WALLET_SEEDS.map((s, i) => {
+    const buy = r[i] > 0.42;
+    const sol = +(0.2 + r[i + 8] * 12).toFixed(2);
+    const usd = Math.round(sol * 168); // ~SOL price
+    return {
+      wallet: fakeWallet(`${token.mint}-${s}`),
+      buy,
+      sol,
+      usd,
+      secs: i * 7 + Math.round(r[i + 8] * 6) + 2,
+    };
+  });
+  return (
+    <div className="h-full overflow-y-auto pr-0.5">
+      <SectionLabel>Recent trades · ${token.ticker}</SectionLabel>
+      <div className="rounded-lg border border-ink-700 bg-ink-950/60 divide-y divide-white/5">
+        {trades.map((t, i) => (
+          <div
+            key={t.wallet + i}
+            className="flex items-center gap-2 px-2.5 py-1.5"
+          >
+            <span
+              className={cn(
+                "inline-flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider",
+                t.buy ? "text-green-300" : "text-rose-300"
+              )}
+            >
+              {t.buy ? (
+                <ArrowUpRight size={12} />
+              ) : (
+                <ArrowDownRight size={12} />
+              )}
+              {t.buy ? "Buy" : "Sell"}
+            </span>
+            <span className="font-mono text-[11px] text-ink-200">
+              {t.wallet}
+            </span>
+            <span className="ml-auto text-right">
+              <span className="block text-[11px] font-extrabold tabular-nums text-white leading-none">
+                {t.sol} SOL
+              </span>
+              <span className="block text-[9px] tabular-nums text-ink-500 leading-none mt-0.5">
+                {fmtUsdCompact(t.usd)}
+              </span>
+            </span>
+            <span className="w-8 text-right text-[9px] tabular-nums text-ink-500">
+              {t.secs}s
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function ContentDrawer({
   open,
   onToggle,
+  token,
   onOpenMenu,
   pinnedCharts = [],
   onUnpinChart,
@@ -2674,6 +3136,9 @@ function ContentDrawer({
 }: {
   open: boolean;
   onToggle?: () => void;
+  /** The room's attached token. When set, the drawer shows the Drawer /
+   *  Callouts / Recent Trades / Metrics tab strip (top-right). */
+  token?: FakeSigmaLaunch | null;
   onOpenMenu?: (item: OverlayItem, rect: DOMRect) => void;
   /** Tickers pinned from the chart's pin dot → rendered as pinned-item cards. */
   pinnedCharts?: string[];
@@ -2704,6 +3169,9 @@ function ContentDrawer({
     ...DRAWER_SUPERCHATS,
   ].filter((s) => !dismissed.includes(s.id));
   const pinnedItems = DRAWER_PINNED.filter((p) => !dismissed.includes(p.id));
+  // Token-linked tab strip (top-right). Only rendered when a token is attached;
+  // "drawer" is the original Super Chats + Pinned view.
+  const [drawerTab, setDrawerTab] = useState<DrawerTab>("drawer");
   return (
     <div
       className="absolute top-0 inset-x-0 z-30 overflow-hidden flex flex-col"
@@ -2763,55 +3231,99 @@ function ContentDrawer({
         />
       </button>
 
-      {/* Content (clipped while collapsed): a Super Chats pager on top and
-          a Pinned pager below — each swipes horizontally on its OWN line;
-          the drawer itself does NOT scroll vertically. */}
-      <div className="flex-1 min-h-0 overflow-hidden px-3 pb-3 flex flex-col gap-3">
-        {/* Super Chats — one card at a time, swipe left/right. */}
-        {superChats.length > 0 && (
-          <section>
-            <div className="text-[10px] font-extrabold uppercase tracking-widest text-green-300/80 mb-1.5 px-0.5">
-              Super Chats
-            </div>
-            <Carousel count={superChats.length}>
-              {superChats.map((sc) => (
-                <SuperChatCard
-                  key={sc.id}
-                  sc={sc}
-                  onOpenMenu={onOpenMenu}
-                  onRead={onReadSuperChat}
-                  onExpand={onExpandSuperChat}
-                />
-              ))}
-            </Carousel>
-          </section>
-        )}
+      {/* Token tab strip — four rounded-square icons, top-right. Only when a
+          token is linked. "Drawer" is the original Super Chats + Pinned view;
+          the others surface token intel. */}
+      {token && (
+        <div className="absolute top-1.5 right-2 z-10 flex items-center gap-1">
+          {DRAWER_TABS.map(({ id, label, icon: Icon }) => {
+            const active = drawerTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setDrawerTab(id)}
+                aria-label={label}
+                aria-pressed={active}
+                title={label}
+                className={cn(
+                  "h-6 w-6 rounded-md inline-flex items-center justify-center border transition",
+                  active
+                    ? "bg-green-500 text-black border-green-400"
+                    : "bg-ink-800/80 text-ink-300 border-ink-700 hover:text-white hover:border-white/30"
+                )}
+              >
+                <Icon size={13} />
+              </button>
+            );
+          })}
+        </div>
+      )}
 
-        {/* Pinned — one card at a time, swipe left/right (separate line). */}
-        {pinnedCharts.length + pinnedItems.length > 0 && (
-          <section>
-            <div className="text-[10px] font-extrabold uppercase tracking-widest text-ink-400 mb-1.5 px-0.5">
-              Pinned
-            </div>
-            <Carousel count={pinnedCharts.length + pinnedItems.length}>
-              {pinnedCharts.map((t) => (
-                <ChartPinCard
-                  key={`chart-${t}`}
-                  ticker={t}
-                  onUnpin={() => onUnpinChart?.(t)}
-                  onActivate={() => onOpenDeck?.({ kind: "ticker", ticker: t })}
-                />
-              ))}
-              {pinnedItems.map((item) => (
-                <PinnedItemBubble
-                  key={item.id}
-                  item={item}
-                  onOpenMenu={onOpenMenu}
-                  onOpenDeck={onOpenDeck}
-                />
-              ))}
-            </Carousel>
-          </section>
+      {/* Content (clipped while collapsed). With a token linked the tab strip
+          switches between the original Drawer view and the token panels; the
+          Super Chats section is nudged down ~5px to clear the tab icons. */}
+      <div
+        className="flex-1 min-h-0 overflow-hidden px-3 pb-3 flex flex-col gap-3"
+        style={token ? { marginTop: 5 } : undefined}
+      >
+        {token && drawerTab === "metrics" ? (
+          <TokenMetricsPanel token={token} />
+        ) : token && drawerTab === "callouts" ? (
+          <TokenCalloutsPanel token={token} />
+        ) : token && drawerTab === "trades" ? (
+          <TokenTradesPanel token={token} />
+        ) : (
+          <>
+            {/* Super Chats — one card at a time, swipe left/right. */}
+            {superChats.length > 0 && (
+              <section>
+                <div className="text-[10px] font-extrabold uppercase tracking-widest text-green-300/80 mb-1.5 px-0.5">
+                  Super Chats
+                </div>
+                <Carousel count={superChats.length}>
+                  {superChats.map((sc) => (
+                    <SuperChatCard
+                      key={sc.id}
+                      sc={sc}
+                      onOpenMenu={onOpenMenu}
+                      onRead={onReadSuperChat}
+                      onExpand={onExpandSuperChat}
+                    />
+                  ))}
+                </Carousel>
+              </section>
+            )}
+
+            {/* Pinned — one card at a time, swipe left/right (separate line). */}
+            {pinnedCharts.length + pinnedItems.length > 0 && (
+              <section>
+                <div className="text-[10px] font-extrabold uppercase tracking-widest text-ink-400 mb-1.5 px-0.5">
+                  Pinned
+                </div>
+                <Carousel count={pinnedCharts.length + pinnedItems.length}>
+                  {pinnedCharts.map((t) => (
+                    <ChartPinCard
+                      key={`chart-${t}`}
+                      ticker={t}
+                      onUnpin={() => onUnpinChart?.(t)}
+                      onActivate={() =>
+                        onOpenDeck?.({ kind: "ticker", ticker: t })
+                      }
+                    />
+                  ))}
+                  {pinnedItems.map((item) => (
+                    <PinnedItemBubble
+                      key={item.id}
+                      item={item}
+                      onOpenMenu={onOpenMenu}
+                      onOpenDeck={onOpenDeck}
+                    />
+                  ))}
+                </Carousel>
+              </section>
+            )}
+          </>
         )}
       </div>
     </div>
@@ -3003,14 +3515,28 @@ function ScreenShareMain() {
 // bottom-right (OBS / Twitch style). The PiP holds up to 4 cams responsively.
 function StreamerLayout({
   participants,
+  ad,
+  onAdEnded,
 }: {
   participants?: VideoParticipant[];
+  ad?: LiveAd | null;
+  onAdEnded?: () => void;
 }) {
   return (
     <div className="relative h-full w-full" style={{ background: INK_900 }}>
-      <ScreenShareMain />
+      {/* Screen share OR — when an ad is playing — the ad, BEHIND the facecam
+          (z-0), so the host stays visible reacting to it. */}
+      {ad ? (
+        <AdPlayerOverlay
+          ad={ad}
+          onEnded={() => onAdEnded?.()}
+          zClassName="z-0"
+        />
+      ) : (
+        <ScreenShareMain />
+      )}
       <div
-        className="absolute bottom-2 right-2 rounded-lg overflow-hidden shadow-lg"
+        className="absolute bottom-2 right-2 z-10 rounded-lg overflow-hidden shadow-lg"
         style={{
           width: 188,
           height: 116,
@@ -3028,14 +3554,26 @@ function StreamerLayout({
 // splits / grids as more people join.
 function StreamerLayout2({
   participants,
+  ad,
+  onAdEnded,
 }: {
   participants?: VideoParticipant[];
+  ad?: LiveAd | null;
+  onAdEnded?: () => void;
 }) {
   return (
     <div className="relative h-full w-full" style={{ background: INK_900 }}>
-      <ScreenShareMain />
+      {ad ? (
+        <AdPlayerOverlay
+          ad={ad}
+          onEnded={() => onAdEnded?.()}
+          zClassName="z-0"
+        />
+      ) : (
+        <ScreenShareMain />
+      )}
       <div
-        className="absolute inset-x-2 bottom-2 rounded-lg overflow-hidden shadow-lg"
+        className="absolute inset-x-2 bottom-2 z-10 rounded-lg overflow-hidden shadow-lg"
         style={{ height: 116, border: "1.5px solid rgba(255,255,255,0.22)" }}
       >
         <FacecamArea participants={participants} />
@@ -3047,34 +3585,49 @@ function StreamerLayout2({
 // Streamer Mode 3: a 50/50 vertical split down the middle — the LEFT half is
 // the facecam area (two video squares stacked, up to 4 responsive via the
 // portrait grid) and the RIGHT half is dedicated to the screen share / desktop
-// view.
+// view. While an ad plays it fills the panel BEHIND the facecams (z-0), so the
+// right half shows the commercial and the hosts (left) stay visible reacting.
 function StreamerLayout3({
   participants,
+  ad,
+  onAdEnded,
 }: {
   participants?: VideoParticipant[];
+  ad?: LiveAd | null;
+  onAdEnded?: () => void;
 }) {
   return (
     <div
       className="relative h-full w-full flex gap-0.5"
       style={{ background: INK_900 }}
     >
+      {ad && (
+        <AdPlayerOverlay
+          ad={ad}
+          onEnded={() => onAdEnded?.()}
+          zClassName="z-0"
+        />
+      )}
       {/* LEFT — facecams (portrait: 2 cams stack vertically) */}
       <div
-        className="relative h-full w-1/2 overflow-hidden rounded-lg"
+        className="relative z-10 h-full w-1/2 overflow-hidden rounded-lg"
         style={{ border: "1.5px solid rgba(255,255,255,0.18)" }}
       >
         <FacecamArea participants={participants} orientation="portrait" />
       </div>
-      {/* RIGHT — screen share / desktop */}
-      <div
-        className="relative h-full w-1/2 overflow-hidden rounded-lg"
-        style={{
-          background: INK_800,
-          border: "1.5px solid rgba(255,255,255,0.18)",
-        }}
-      >
-        <ScreenShareMain />
-      </div>
+      {/* RIGHT — screen share / desktop (hidden while an ad plays behind, so the
+          ad shows through the right half). */}
+      {!ad && (
+        <div
+          className="relative z-10 h-full w-1/2 overflow-hidden rounded-lg"
+          style={{
+            background: INK_800,
+            border: "1.5px solid rgba(255,255,255,0.18)",
+          }}
+        >
+          <ScreenShareMain />
+        </div>
+      )}
     </div>
   );
 }
@@ -3447,7 +4000,15 @@ function ChartSurface({
                 }
                 if (e.key === "Escape") setSearchFocused(false);
               }}
-              onBlur={applyTicker}
+              onBlur={() => {
+                applyTicker();
+                // Close the typeahead when focus leaves — picking a result uses
+                // onMouseDown+preventDefault so it fires BEFORE this blur, so a
+                // real pick still lands; a plain click-away just dismisses it
+                // (otherwise the committed draft self-matches and the dropdown
+                // would stay open over the chart).
+                setSearchFocused(false);
+              }}
               maxLength={12}
               aria-label="Search token"
               title="Search any token across the DEX or Launchpad"
