@@ -54,6 +54,10 @@ interface LaunchMiniChartProps {
    *  which lifts the timeframe selector out onto the ATH eyeline. */
   range?: ChartRange;
   onRangeChange?: (range: ChartRange) => void;
+  /** Explicit price series that BYPASSES the mint fetch — used by callers whose
+   *  mints have no indexed API history (e.g. the live-room DEX detail sheet) so
+   *  the green line renders instead of the candlestick fallback. */
+  series?: number[];
 }
 
 /** Pill tabs surfaced below the chart when showTimeframeTabs is
@@ -88,7 +92,8 @@ export function ChartTimeframeTabs({
       role="tablist"
       aria-label="Chart timeframe"
       className={cn(
-        "inline-flex p-0.5 rounded-full bg-ink-950 border border-ink-700",
+        // #2: rectangular group with moderate rounding (was rounded-full).
+        "inline-flex p-0.5 rounded-xl bg-ink-950 border border-ink-700",
         className
       )}
     >
@@ -107,7 +112,8 @@ export function ChartTimeframeTabs({
               onChange(t.id);
             }}
             className={cn(
-              "px-2.5 h-7 rounded-full text-[10px] font-extrabold uppercase tracking-wider tabular-nums transition",
+              // #2: rectangular pills with moderate rounding (was rounded-full).
+              "px-2.5 h-7 rounded-lg text-[10px] font-extrabold uppercase tracking-wider tabular-nums transition",
               selected
                 ? "bg-green-500/20 text-green-200 border border-green-400/55"
                 : "text-ink-400 hover:text-white border border-transparent"
@@ -134,6 +140,7 @@ export function LaunchMiniChart({
   onExpand,
   range: controlledRange,
   onRangeChange,
+  series,
 }: LaunchMiniChartProps) {
   // Range is controlled when the parent passes `range` + `onRangeChange`
   // (live detail modal); otherwise the chart owns it internally.
@@ -148,11 +155,13 @@ export function LaunchMiniChart({
     points: 64,
   });
 
-  // Whether we have a real price series to draw the green line/area chart. The
-  // path + gradient render lives in the shared <TokenAreaSparkline/> so the
-  // launch rail, detail modal, and live-room DEX trade sheet all draw the exact
-  // same chart.
-  const hasSeries = !!live.priceSeries && live.priceSeries.length >= 2;
+  // A caller-supplied `series` (e.g. the live-room DEX sheet, whose mock mints
+  // have no API history) wins over the fetch so the green line renders instead
+  // of the candlestick fallback. The line/area render lives in the shared
+  // <TokenAreaSparkline/> so the launch rail, detail modal, and live-room DEX
+  // trade sheet all draw the exact same chart.
+  const seriesToUse = series && series.length >= 2 ? series : live.priceSeries;
+  const hasSeries = !!seriesToUse && seriesToUse.length >= 2;
 
   const isInteractive = !!onExpand;
   const ChartTag = isInteractive ? "button" : "div";
@@ -172,7 +181,7 @@ export function LaunchMiniChart({
       >
         {hasSeries ? (
           <TokenAreaSparkline
-            points={live.priceSeries}
+            points={seriesToUse}
             height={height}
             className="absolute inset-0 w-full h-full"
           />
