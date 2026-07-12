@@ -2141,17 +2141,22 @@ function PredictionsPanel({
 
 // Prediction cue card — deliberately NOT the media-tile grammar of the token
 // cards. A prediction has no logo/chart to show; the confusing odds chart + big
-// LCD % are gone. The card is just the QUESTION and the two colour-matched
-// outcomes with their CURRENT PRICE (blue Yes / orange No) — the price is the
-// probability, shown the way a trader reads it. This is the platform-standard
-// clean prediction card. Tapping anywhere (or an outcome) opens the market.
+// LCD % are gone. The resting card is just the QUESTION and two clean,
+// colour-matched YES / NO outcomes (blue Yes / orange No) — no raw "$0.63"
+// number cluttering the label. HOVERING (or focusing) an outcome swaps the
+// label IN PLACE for its implied probability + share price (e.g. "63% • $0.63"),
+// the way a trader reads it — no floating tooltip. Tapping opens the market.
 function OutcomeButton({
   label,
+  pct,
   price,
   tone,
   onClick,
 }: {
   label: string;
+  /** Implied probability for this outcome, e.g. "63%". */
+  pct: string;
+  /** Share price for this outcome, e.g. "$0.63". */
   price: string;
   tone: "yes" | "no";
   onClick: (e: ReactMouseEvent) => void;
@@ -2164,15 +2169,25 @@ function OutcomeButton({
     <button
       type="button"
       onClick={onClick}
+      aria-label={`${label} — ${pct}, ${price}`}
       className={cn(
-        "flex items-center justify-between rounded-lg border px-2.5 py-2 transition active:scale-[0.98]",
+        "group/oc relative flex w-full items-center justify-center rounded-lg border px-2.5 py-2 transition active:scale-[0.98]",
         c
       )}
     >
-      <span className="text-[11px] font-extrabold uppercase tracking-wide">
+      {/* Resting label — clean YES / NO. Hidden on hover/focus so the numbers
+          take its place. It stays in flow (drives the button height). The swap
+          is instant (both spans toggle in the same recalc) so the two texts
+          never cross-fade into a muddy overlap. */}
+      <span className="text-[13px] font-extrabold uppercase tracking-wide group-hover/oc:opacity-0 group-focus/oc:opacity-0">
         {label}
       </span>
-      <span className="text-[15px] font-extrabold tabular-nums">{price}</span>
+      {/* Hover / focus content — implied probability + share price, swapped IN
+          over the same spot (absolute inset-0, so the button never resizes and
+          there's no floating tooltip). */}
+      <span className="pointer-events-none absolute inset-0 flex items-center justify-center whitespace-nowrap text-[12px] font-extrabold tabular-nums opacity-0 group-hover/oc:opacity-100 group-focus/oc:opacity-100">
+        {pct} <span className="px-0.5 opacity-50">•</span> {price}
+      </span>
     </button>
   );
 }
@@ -2225,11 +2240,26 @@ function PredictionCard({
         )}
       </div>
 
-      {/* Question · ⋮ */}
+      {/* Question · ⋮ — hovering the question reveals a tooltip with the FULL
+          (un-clamped) question plus the odds split & resolution facts. */}
       <div className="mt-[7px] flex min-w-0 items-start gap-1.5">
-        <span className="min-w-0 flex-1 text-[12.5px] font-bold leading-[1.3] text-white line-clamp-2 transition-colors group-hover:text-green-300">
-          {market.question}
-        </span>
+        <div className="group/q relative min-w-0 flex-1">
+          <span className="block text-[12.5px] font-bold leading-[1.3] text-white line-clamp-2 transition-colors group-hover:text-green-300">
+            {market.question}
+          </span>
+          <div className="pointer-events-none absolute left-0 right-0 top-full z-30 mt-1 hidden group-hover/q:block">
+            <div className="rounded-lg border border-ink-700 bg-ink-900 p-2 shadow-xl">
+              <span className="block text-[11px] font-bold leading-snug text-white">
+                {market.question}
+              </span>
+              <span className="mt-1 block text-[10px] font-medium leading-snug text-ink-400">
+                {market.yesPct}% YES · {100 - market.yesPct}% NO ·{" "}
+                {market.category} · {fmtCompactUsd(market.volumeUsd)} vol ·
+                resolves {market.closesIn}
+              </span>
+            </div>
+          </div>
+        </div>
         <InlineMenuButton onMenu={onMenu} />
       </div>
       {/* Meta — category · volume · closes. */}
@@ -2237,12 +2267,24 @@ function PredictionCard({
         {market.category} · {fmtCompactUsd(market.volumeUsd)} · ends{" "}
         {market.closesIn}
       </div>
-      {/* The two colour-matched outcomes with their current PRICE — the big % is
-          replaced by the actual $ price (blue Yes / orange No). Pinned to the
-          bottom so paired cards line up. */}
+      {/* Two clean colour-matched YES / NO outcomes (blue Yes / orange No);
+          each reveals its probability + price on hover. Pinned to the bottom so
+          paired cards line up. */}
       <div className="mt-auto grid grid-cols-2 gap-1.5 pt-2">
-        <OutcomeButton label="Yes" price={yesPrice} tone="yes" onClick={bet} />
-        <OutcomeButton label="No" price={noPrice} tone="no" onClick={bet} />
+        <OutcomeButton
+          label="Yes"
+          pct={`${market.yesPct}%`}
+          price={yesPrice}
+          tone="yes"
+          onClick={bet}
+        />
+        <OutcomeButton
+          label="No"
+          pct={`${100 - market.yesPct}%`}
+          price={noPrice}
+          tone="no"
+          onClick={bet}
+        />
       </div>
       <CueStats
         hearts={Math.max(24, Math.round(market.volumeUsd / 90))}
