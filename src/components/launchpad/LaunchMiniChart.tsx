@@ -20,10 +20,11 @@
 //   • Has live data → sparkline path.
 //   • No live data → seeded CandlestickChart fallback.
 
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { cn } from "@/lib/utils";
 import { useTokenChart, type ChartRange } from "@/lib/launchpad/useTokenChart";
 import { CandlestickChart } from "@/components/stream/TradeViewLayout";
+import { TokenAreaSparkline } from "./TokenAreaSparkline";
 
 interface LaunchMiniChartProps {
   mint: string;
@@ -147,34 +148,11 @@ export function LaunchMiniChart({
     points: 64,
   });
 
-  // Pre-compute the SVG path once per render. We don't memoize
-  // by mint because useTokenChart's polling triggers fresh
-  // priceSeries arrays on every successful fetch; recomputing
-  // the path is cheaper than memoizing across array identities.
-  const sparkline = useMemo(() => {
-    const pts = live.priceSeries;
-    if (!pts || pts.length < 2) return null;
-    // 300×height viewBox. preserveAspectRatio="none" stretches
-    // to fit any width the parent gives us; the line stroke
-    // keeps its rounded ends so the chart reads as a continuous
-    // curve regardless of horizontal stretch.
-    const w = 300;
-    const h = height;
-    const min = Math.min(...pts);
-    const max = Math.max(...pts);
-    const range = Math.max(0.0001, max - min);
-    const stepX = w / (pts.length - 1);
-    const coords = pts.map((p, i) => {
-      const x = i * stepX;
-      const y = h - ((p - min) / range) * h;
-      return [x, y] as const;
-    });
-    const line = coords
-      .map(([x, y], i) => (i === 0 ? `M ${x} ${y}` : `L ${x} ${y}`))
-      .join(" ");
-    const area = `${line} L ${w} ${h} L 0 ${h} Z`;
-    return { line, area, w, h };
-  }, [live.priceSeries, height]);
+  // Whether we have a real price series to draw the green line/area chart. The
+  // path + gradient render lives in the shared <TokenAreaSparkline/> so the
+  // launch rail, detail modal, and live-room DEX trade sheet all draw the exact
+  // same chart.
+  const hasSeries = !!live.priceSeries && live.priceSeries.length >= 2;
 
   const isInteractive = !!onExpand;
   const ChartTag = isInteractive ? "button" : "div";
@@ -192,37 +170,12 @@ export function LaunchMiniChart({
         )}
         style={{ height }}
       >
-        {sparkline ? (
-          <svg
-            viewBox={`0 0 ${sparkline.w} ${sparkline.h}`}
-            preserveAspectRatio="none"
+        {hasSeries ? (
+          <TokenAreaSparkline
+            points={live.priceSeries}
+            height={height}
             className="absolute inset-0 w-full h-full"
-          >
-            <defs>
-              <linearGradient
-                id={`mini-chart-${mint}`}
-                x1="0"
-                y1="0"
-                x2="0"
-                y2="1"
-              >
-                <stop offset="0%" stopColor="rgb(74,222,128)" stopOpacity="0.42" />
-                <stop offset="100%" stopColor="rgb(74,222,128)" stopOpacity="0" />
-              </linearGradient>
-            </defs>
-            <path d={sparkline.area} fill={`url(#mini-chart-${mint})`} />
-            <path
-              d={sparkline.line}
-              fill="none"
-              stroke="rgb(74,222,128)"
-              strokeWidth={1.6}
-              strokeLinejoin="round"
-              strokeLinecap="round"
-              style={{
-                filter: "drop-shadow(0 0 4px rgba(74,222,128,0.6))",
-              }}
-            />
-          </svg>
+          />
         ) : live.loading ? (
           <div className="absolute inset-0 flex items-center justify-center text-[10px] uppercase font-extrabold tracking-wider text-ink-500">
             Loading chart…
@@ -248,7 +201,7 @@ export function LaunchMiniChart({
         {/* Range badge — small, bottom-right corner. Hidden when
             the timeframe-tabs row below is visible (the active tab
             already communicates the current range). */}
-        {sparkline && !showTimeframeTabs && (
+        {hasSeries && !showTimeframeTabs && (
           <span
             className="absolute bottom-1.5 right-2 text-[9px] uppercase font-extrabold tracking-wider text-ink-400 tabular-nums pointer-events-none"
             aria-hidden

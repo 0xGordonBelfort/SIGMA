@@ -54,6 +54,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Sparkline } from "@/components/streams/Sparkline";
+import { TokenAreaSparkline } from "@/components/launchpad/TokenAreaSparkline";
 import {
   liveFairLaunches,
   activePresales,
@@ -238,6 +239,7 @@ export function DecksDrawer({
   open,
   onClose,
   target,
+  isHost = false,
 }: {
   open: boolean;
   onClose: () => void;
@@ -245,6 +247,10 @@ export function DecksDrawer({
    *  — jumps the drawer straight to the matching tab (+ that token's chart). A
    *  fresh object per click re-applies even for the same tab. */
   target?: DeckTarget | null;
+  /** Host / co-host. Gates the room-config "Link Token" option in the + menu —
+   *  audience members can still create their own token / pre-sale / prediction,
+   *  but can't attach a token to the room. */
+  isHost?: boolean;
 }) {
   const [tab, setTab] = useState<Tab>("dex");
   const [detail, setDetail] = useState<Subject | null>(null);
@@ -479,6 +485,7 @@ export function DecksDrawer({
                     setDetail(null);
                     setLinkView(true);
                   }}
+                  canLinkToken={isHost}
                 />
               )}
             </div>
@@ -963,12 +970,16 @@ function PlusMenu({
   onCreatePreSale,
   onCreatePrediction,
   onLinkToken,
+  canLinkToken,
 }: {
   onClose: () => void;
   onCreateToken: () => void;
   onCreatePreSale: () => void;
   onCreatePrediction: () => void;
   onLinkToken: () => void;
+  /** Host / co-host only. "Link Token" attaches a token to THIS room, so
+   *  audience members don't get it (they can still create their own). */
+  canLinkToken: boolean;
 }) {
   const items: {
     label: string;
@@ -994,12 +1005,17 @@ function PlusMenu({
       color: "text-orange-300",
       onClick: onCreatePrediction,
     },
-    {
-      label: "Link Token",
-      icon: Link2,
-      color: "text-green-300",
-      onClick: onLinkToken,
-    },
+    // Link Token = attach an existing token to the room → host / co-host only.
+    ...(canLinkToken
+      ? [
+          {
+            label: "Link Token",
+            icon: Link2,
+            color: "text-green-300",
+            onClick: onLinkToken,
+          },
+        ]
+      : []),
   ];
   return (
     <>
@@ -2454,13 +2470,15 @@ function DetailView({
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto px-3 pb-3 space-y-3">
-        {/* Chart. */}
-        <div className="rounded-2xl border border-ink-700 bg-ink-950/70 p-3">
+        {/* Chart — the app's canonical green line + gradient-area chart (the
+            same <TokenAreaSparkline/> the launch rail + detail modal draw), not
+            the bare stretched hairline sparkline. */}
+        <div className="rounded-2xl border border-ink-700 bg-ink-950/70 p-2">
           {series.length > 1 ? (
-            <Sparkline
+            <TokenAreaSparkline
               points={series}
+              height={150}
               className="h-40 w-full"
-              strokeWidth={2}
             />
           ) : (
             <div className="h-40 grid place-items-center text-[12px] text-ink-500">
@@ -2536,7 +2554,7 @@ function DetailView({
           }}
         >
           <Zap size={15} fill="currentColor" />
-          Trade{isToken ? ` $${subject.launch.ticker}` : ""}
+          {isToken ? `Buy $${subject.launch.ticker}` : "Trade"}
         </button>
       </div>
     </div>

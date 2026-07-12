@@ -1062,58 +1062,62 @@ function LiveTitleRowMenu({
                   </>
                 )}
 
-                {/* 2. Advanced — navigates to the Advanced PAGE (the content-mode
-                options), which REPLACES this menu's content in place instead of
-                expanding inline. The right chevron signals a sub-page. */}
-                {onTapHostInfo && (
-                  <div
-                    className="my-1 mx-2 h-px bg-white/10"
-                    role="separator"
-                    aria-hidden
-                  />
-                )}
-                <button
-                  type="button"
-                  role="menuitem"
-                  aria-haspopup="menu"
-                  onClick={() => setView("advanced")}
-                  className={cn(
-                    itemBase,
-                    itemEnabled,
-                    "flex items-center gap-2"
-                  )}
-                >
-                  <Video size={15} className="text-ink-300 shrink-0" />
-                  <span className="flex-1">Advanced</span>
-                  <ChevronRight
-                    size={14}
-                    className="text-ink-400 shrink-0"
-                    aria-hidden
-                  />
-                </button>
+                {/* 2. Advanced + 3. Overlays — broadcast controls (content-mode
+                layouts + video overlays), so HOST / CO-HOST ONLY. Audience
+                members only ever see Host Info · Share Space · Leave Space. */}
+                {isHost && (
+                  <>
+                    {onTapHostInfo && (
+                      <div
+                        className="my-1 mx-2 h-px bg-white/10"
+                        role="separator"
+                        aria-hidden
+                      />
+                    )}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      aria-haspopup="menu"
+                      onClick={() => setView("advanced")}
+                      className={cn(
+                        itemBase,
+                        itemEnabled,
+                        "flex items-center gap-2"
+                      )}
+                    >
+                      <Video size={15} className="text-ink-300 shrink-0" />
+                      <span className="flex-1">Advanced</span>
+                      <ChevronRight
+                        size={14}
+                        className="text-ink-400 shrink-0"
+                        aria-hidden
+                      />
+                    </button>
 
-                {/* 3. Overlays — navigates to the Overlays PAGE (five overlay
-                options) with the same in-place page swap as Advanced. Uses the
-                same Video icon as the Advanced Video menu. */}
-                <button
-                  type="button"
-                  role="menuitem"
-                  aria-haspopup="menu"
-                  onClick={() => setView("overlays")}
-                  className={cn(
-                    itemBase,
-                    itemEnabled,
-                    "flex items-center gap-2"
-                  )}
-                >
-                  <Video size={15} className="text-ink-300 shrink-0" />
-                  <span className="flex-1">Overlays</span>
-                  <ChevronRight
-                    size={14}
-                    className="text-ink-400 shrink-0"
-                    aria-hidden
-                  />
-                </button>
+                    {/* Overlays — navigates to the Overlays PAGE (five overlay
+                    options) with the same in-place page swap as Advanced. Uses
+                    the same Video icon as the Advanced Video menu. */}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      aria-haspopup="menu"
+                      onClick={() => setView("overlays")}
+                      className={cn(
+                        itemBase,
+                        itemEnabled,
+                        "flex items-center gap-2"
+                      )}
+                    >
+                      <Video size={15} className="text-ink-300 shrink-0" />
+                      <span className="flex-1">Overlays</span>
+                      <ChevronRight
+                        size={14}
+                        className="text-ink-400 shrink-0"
+                        aria-hidden
+                      />
+                    </button>
+                  </>
+                )}
 
                 {/* Advertisements — HOST-ONLY. Opens the ad manager (play /
                     enable / remove). Uploading ads happens in the space's

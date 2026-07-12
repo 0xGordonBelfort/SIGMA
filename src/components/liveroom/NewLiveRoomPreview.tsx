@@ -1216,6 +1216,7 @@ export function NewLiveRoomPreview({
               open={decksOpen}
               onClose={() => setDecksOpen(false)}
               target={decksTarget}
+              isHost={isHost}
             />
             {/* Floating emoji reactions rise over the speaker PFPs (z-35, over
                 the drawers so a burst is always visible). */}
