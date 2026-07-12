@@ -363,13 +363,18 @@ export function DecksDrawer({
     onAction?: (action: string) => void
   ) => {
     const panel = panelRef.current;
-    const menuH = 214;
+    // Worst-case menu height: the host/co-host menu is 6 rows + a divider +
+    // Overlay (~232px). Over-estimating just makes the menu flip up a touch
+    // earlier, which is safe.
+    const menuH = 236;
     // The bottom action bar sits ON TOP of the drawer (it's a later sibling at
     // the same z-layer), and the menu can't out-stack it from inside the
     // drawer's z-30 context. So we reserve its band: near the bottom the menu
     // opens UPWARD instead, keeping it fully in the content area and never
-    // clipped behind the nav.
-    const NAV_H = 76;
+    // clipped behind the nav. The bar is 76px tall AND offset 16px up from the
+    // panel bottom (bottom: env(safe-area-inset-bottom)+16px), so its TOP is at
+    // ~p.bottom-92; reserve a bit more to cover the safe-area inset on mobile.
+    const NAV_H = 104;
     let style: CSSProperties = { right: 8, top: 8 };
     if (panel) {
       const p = panel.getBoundingClientRect();
