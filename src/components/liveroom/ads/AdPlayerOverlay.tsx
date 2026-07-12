@@ -18,9 +18,14 @@ const IMAGE_AD_SEC = 8;
 export function AdPlayerOverlay({
   ad,
   onEnded,
+  zClassName = "z-[50]",
 }: {
   ad: LiveAd;
   onEnded: () => void;
+  /** Stacking level of the player. Default z-[50] takes over the whole board
+   *  (normal commercial). Streamer Modes pass a low z (e.g. "z-0") so the ad
+   *  plays BEHIND the facecam boxes and the hosts stay visible reacting to it. */
+  zClassName?: string;
 }) {
   // Keep onEnded in a ref so the image timer effect runs once (on mount) and
   // never re-arms because the parent passed a fresh closure.
@@ -44,7 +49,9 @@ export function AdPlayerOverlay({
   }, [ad.kind]);
 
   return (
-    <div className="absolute inset-0 z-[50] flex items-center justify-center bg-black">
+    <div
+      className={`absolute inset-0 ${zClassName} flex items-center justify-center bg-black`}
+    >
       {ad.kind === "video" ? (
         // eslint-disable-next-line jsx-a11y/media-has-caption
         <video

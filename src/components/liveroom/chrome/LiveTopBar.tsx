@@ -100,7 +100,7 @@ export function LiveTopBar({
   onToggleDrawer,
   onOpenTicker,
   hasAd,
-  onPlayAd,
+  onOpenAds,
   onManageAds,
   host,
   taggedBy,
@@ -158,11 +158,12 @@ export function LiveTopBar({
   /** Tapping the token ticker (left, next to LIVE) — wires to the Decks
    *  trading drawer later. */
   onOpenTicker?: () => void;
-  /** A host advertisement is enabled → show the green "Play Advertisement" dot
-   *  at the far left of the metrics cluster (left of the listeners count). */
+  /** A host advertisement is enabled → show the green ad dot at the far left of
+   *  the metrics cluster (left of the listeners count). HOST-ONLY. */
   hasAd?: boolean;
-  /** Play the enabled advertisement on the video board (green-dot click). */
-  onPlayAd?: () => void;
+  /** Tapping the green dot opens the Advertisements manager window (from which
+   *  the host plays an ad onto the board). */
+  onOpenAds?: () => void;
   /** Open the ⋯ → Advertisements manager (host-only). */
   onManageAds?: () => void;
   /** The host identity — shown in the top-left (avatar + @handle + org
@@ -246,10 +247,10 @@ export function LiveTopBar({
           {/* Listener • Hearts • Diamonds — grouped top-right. mr-2 indents
               the cluster 8px inward from the right edge. Horizontal-only. */}
           <div className="flex items-center gap-2 shrink-0 mr-2">
-            {/* Green "Play Advertisement" dot — shown when a host ad is enabled,
-                at the FAR LEFT of the metrics cluster (left of the listeners
-                icon). Tap = play the ad. */}
-            {hasAd && onPlayAd && <AdDot onClick={onPlayAd} />}
+            {/* Green ad dot — shown ONLY to the host when an ad is enabled, at
+                the FAR LEFT of the metrics cluster (left of the listeners icon).
+                Tap = open the Advertisements manager window. */}
+            {hasAd && onOpenAds && <AdDot onClick={onOpenAds} />}
             <ListenerCount n={listenerCount} />
             <MetricDot />
             <HeartCount ref={heartCountRef} n={heartTotal} />
@@ -586,18 +587,18 @@ function MetricDot() {
   );
 }
 
-/* ── AdDot — the green "Play Advertisement" dot ───────────────────────
- * Shown at the far left of the metrics cluster (left of the listeners count)
- * when a host ad is enabled. Pulsing
- * green with a glow; native tooltip "Play Advertisement" on hover; tapping
- * plays the ad on the video board. */
+/* ── AdDot — the green advertisements dot ─────────────────────────────
+ * Shown (HOST-ONLY) at the far left of the metrics cluster (left of the
+ * listeners count) when a host ad is enabled. Pulsing green with a glow;
+ * native tooltip "Advertisements" on hover; tapping opens the Advertisements
+ * manager window. */
 function AdDot({ onClick }: { onClick: () => void }) {
   return (
     <button
       type="button"
       onClick={onClick}
-      title="Play Advertisement"
-      aria-label="Play Advertisement"
+      title="Advertisements"
+      aria-label="Advertisements"
       className="shrink-0 inline-flex h-4 w-4 items-center justify-center rounded-full transition hover:scale-110"
     >
       <span
