@@ -3,7 +3,10 @@
 // The root app/layout.tsx already provides globals.css + the ink/green
 // Tailwind theme, so the copied chrome renders with full fidelity here.
 
-import { NewLiveRoomPreview } from "@/components/liveroom/NewLiveRoomPreview";
+import {
+  NewLiveRoomPreview,
+  type PreviewCurrentUser,
+} from "@/components/liveroom/NewLiveRoomPreview";
 import { getCurrentUser } from "@/lib/auth";
 import { getBadgesForUser } from "@/lib/badges";
 import { Orbitron } from "next/font/google";
@@ -29,16 +32,27 @@ export default async function LiveRoomV2PreviewPage() {
   // is a server component, so it can read the session cookie even though it
   // lives outside the (app) auth group. When nobody is logged in, currentUser
   // is null and <NewLiveRoomPreview/> falls back to its mock host.
-  const user = await getCurrentUser();
-  const currentUser = user
-    ? {
+  // Best-effort: use the signed-in profile as the room's Host when we can.
+  // But this is a design sandbox that must ALWAYS open the room — if auth or
+  // the badge lookup hiccups (Supabase host unreachable, DB blip, logged out),
+  // fall back to null so <NewLiveRoomPreview/> uses its built-in DEFAULT Host
+  // (@max). The preview must never fail to render over a data error.
+  let currentUser: PreviewCurrentUser | null = null;
+  try {
+    const user = await getCurrentUser();
+    if (user) {
+      currentUser = {
         id: user.id,
         username: user.username,
         displayName: user.displayName,
         avatarUrl: user.avatarUrl,
-        badges: await getBadgesForUser(user.id),
-      }
-    : null;
+        badges: await getBadgesForUser(user.id).catch(() => []),
+      };
+    }
+  } catch {
+    // Any auth/data failure → default mock host. Never break the sandbox.
+    currentUser = null;
+  }
 
   return (
     <main
