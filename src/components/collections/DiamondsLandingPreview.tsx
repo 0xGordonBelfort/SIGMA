@@ -2,18 +2,20 @@
 
 // Diamonds landing (:3040 preview) — the redesigned /diamonds front page.
 // Four zones, per the approved mockup:
-//   1. header — wordmark, SEARCH LEFT (live-filters every section), the tab
-//      bar (mock, Collections active), ◆ balance;
-//   2. Trending — square cue-card rail ranked by hearts (velocity stand-in),
-//      hover reveals the metrics sheet (◆ / tappable ♥ / price / kebab);
-//   3. Currently Minting — the approved CollectionCard, large, LIVE first;
+//   1. header — the PLATFORM-STANDARD top bar, pixel-matched to the
+//      TradeViewV2 TopBar (back · search w/ ⌘K · watchlist · Live Spaces
+//      cluster); the search input live-filters every section below;
+//   2. Trending — AUTO-SCROLLING square cue-card rail ranked by hearts,
+//      metrics HOVER-ONLY (◆ / tappable ♥ / price / kebab slide up);
+//   3. Currently Minting — AUTO-SCROLLING carousel of the approved
+//      CollectionCard, large, LIVE first; ◆/♥ hover-only, hover pauses;
 //   4. All Collections — sortable table; every row hearts + shares like a
 //      card (shared useCollectionHeart → same cooldown as the cards).
 // One rows state feeds all four; hearts lift via onEngagement so every
 // surface shows the same counts. Ambient mint ticker keeps bars moving.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Search, Plus, Heart, ChevronLeft, ChevronRight, ChevronsUpDown } from "lucide-react";
+import { Search, Heart, ChevronLeft, ChevronRight, ChevronsUpDown, ClipboardList, Mic, Plus } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { TIERS } from "@/lib/diamonds/tiers";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
@@ -28,8 +30,6 @@ import { TrendingCueCard } from "./TrendingCueCard";
 import { PreviewPtsCounter } from "./PreviewPtsCounter";
 import { useCollectionHeart } from "./useCollectionHeart";
 
-const MOCK_TABS = ["Collections", "Marketplace", "Auctions", "The Vault"];
-
 type SortKey = "price" | "minted" | "hearts";
 
 function priceGlyph(c: CollectionVM) {
@@ -39,6 +39,109 @@ function fmtPrice(c: CollectionVM) {
   return c.currency === "SOL"
     ? c.mintPrice.toLocaleString("en-US", { maximumFractionDigits: 4 })
     : Math.round(c.mintPrice).toLocaleString("en-US");
+}
+
+/* ── the platform-standard top bar — pixel-matched to TradeViewV2's TopBar
+   (back · search w/ ⌘K chips · watchlist clipboard · Live Spaces cluster).
+   Same classes/palette as the source; the search input is live here and
+   filters every landing section. Live Spaces + watchlist are static preview
+   stand-ins (the real cluster mounts LiveSpacesDrawer). ── */
+function SigmaTopBar({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  return (
+    <div className="flex h-[60px] items-center gap-3 border-b border-[#1e211e] bg-[#0e100e] px-4">
+      <button
+        type="button"
+        aria-label="Back"
+        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#232723] bg-[#161916] text-[#8b938b] transition hover:border-white/20 hover:text-white"
+      >
+        <ChevronLeft size={18} />
+      </button>
+
+      {/* Search — live filter for the whole landing */}
+      <label className="flex h-10 w-full max-w-[430px] items-center gap-2.5 rounded-lg border border-[#232723] bg-[#161916] px-3">
+        <Search size={15} className="shrink-0 text-[#8b938b]" />
+        <input
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder="Search for coins and users..."
+          className="min-w-0 flex-1 truncate bg-transparent text-[13.5px] text-white placeholder:text-[#8b938b] focus:outline-none"
+        />
+        <span className="flex shrink-0 items-center gap-1">
+          <kbd className="rounded border border-[#2a2e2a] px-1 text-[11px] text-[#8b938b]">⌘</kbd>
+          <kbd className="rounded border border-[#2a2e2a] px-1.5 text-[11px] text-[#8b938b]">K</kbd>
+        </span>
+      </label>
+
+      {/* Watchlist */}
+      <button
+        type="button"
+        aria-label="Watchlist"
+        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#232723] bg-[#161916] text-[#8b938b] transition hover:text-white"
+      >
+        <ClipboardList size={16} />
+      </button>
+
+      {/* Live Spaces cluster — right-aligned */}
+      <div className="ml-auto flex h-10 shrink-0 items-stretch gap-2">
+        <div className="relative">
+          <button
+            type="button"
+            aria-label="Live Spaces — 69 listening"
+            className="relative inline-flex h-full items-center gap-2.5 whitespace-nowrap rounded-lg border border-[#232723] bg-[#161916] px-4 text-[14px] font-bold text-white transition hover:border-white/20 active:scale-[0.98]"
+          >
+            <Mic size={18} className="shrink-0 text-white" />
+            <span className="whitespace-nowrap">Live Spaces</span>
+          </button>
+          <span className="pointer-events-none absolute -right-1.5 -top-1.5 inline-flex h-[22px] min-w-[22px] items-center justify-center">
+            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-green-400 opacity-60" aria-hidden />
+            <span className="relative inline-flex h-[22px] min-w-[22px] items-center justify-center rounded-full bg-green-400 px-1.5 text-[11px] font-extrabold tabular-nums text-black ring-2 ring-ink-900">
+              69
+            </span>
+          </span>
+        </div>
+        <button
+          type="button"
+          aria-label="Start a Live Space"
+          className="inline-flex aspect-square h-full shrink-0 items-center justify-center rounded-lg border border-[#232723] bg-[#161916] text-white transition hover:border-white/20 active:scale-[0.98]"
+        >
+          <Plus size={20} />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/* ── auto-scroll marquee: rails advance on their own, pause on hover, and
+   wrap seamlessly (content is rendered twice; wrapping at the halfway point
+   is invisible). Manual wheel/arrow scrolling keeps working. ── */
+function useAutoScroll(ref: React.RefObject<HTMLDivElement | null>, pxPerTick = 0.7) {
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    let paused = false;
+    // Fractional accumulator — el.scrollLeft reads back as an integer, so
+    // adding sub-pixel steps to it directly truncates to zero forever.
+    let pos = el.scrollLeft;
+    const over = () => (paused = true);
+    const out = () => (paused = false);
+    el.addEventListener("mouseenter", over);
+    el.addEventListener("mouseleave", out);
+    const t = window.setInterval(() => {
+      if (paused) return;
+      const half = el.scrollWidth / 2;
+      if (half <= el.clientWidth) return; // nothing to marquee
+      // Resync after manual scrolling (wheel / rail arrows).
+      if (Math.abs(el.scrollLeft - pos) > 2) pos = el.scrollLeft;
+      pos += pxPerTick;
+      if (pos >= half) pos -= half;
+      el.scrollLeft = pos;
+    }, 16);
+    return () => {
+      window.clearInterval(t);
+      el.removeEventListener("mouseenter", over);
+      el.removeEventListener("mouseleave", out);
+    };
+  }, [ref, pxPerTick]);
 }
 
 /* ── section header with rail arrows ── */
@@ -125,7 +228,7 @@ function CollectionRow({
       </td>
       <td className="px-2.5 py-3">
         <span className="flex items-center gap-1.5">
-          <span ref={creatorRef} className="relative h-[22px] w-[22px] shrink-0 overflow-hidden rounded-md bg-ink-800 ring-1 ring-inset ring-white/10">
+          <span ref={creatorRef} className="relative h-[25px] w-[25px] shrink-0 overflow-hidden rounded-md bg-ink-800 ring-1 ring-inset ring-white/10">
             {c.creator.avatarUrl ? (
               <img src={c.creator.avatarUrl} alt={c.creator.username} className="h-full w-full object-cover" />
             ) : (
@@ -134,7 +237,7 @@ function CollectionRow({
               </span>
             )}
           </span>
-          <span className="truncate text-[12px] font-semibold text-ink-400">@{c.creator.username}</span>
+          <span className="truncate text-[12px] font-semibold text-blue-400">@{c.creator.username}</span>
           <BadgeRow badges={displayBadges} size={12} max={2} />
         </span>
       </td>
@@ -215,6 +318,8 @@ function Landing() {
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 } | null>(null);
   const trendRail = useRef<HTMLDivElement>(null);
   const mintRail = useRef<HTMLDivElement>(null);
+  useAutoScroll(trendRail, 0.6);
+  useAutoScroll(mintRail, 0.45);
 
   // Ambient mints — LIVE collections tick so bars + trending stay alive.
   useEffect(() => {
@@ -282,60 +387,30 @@ function Landing() {
   const sortGlyph = (key: SortKey) => (sort?.key === key ? (sort.dir === 1 ? "▼" : "▲") : null);
 
   return (
-    <div className="mx-auto w-full max-w-[1220px] px-5 pb-24 pt-7">
-      {/* ── header: search left, tabs + balance right ── */}
-      <div className="flex flex-wrap items-center gap-3">
-        <h1 className="flex items-center gap-2 whitespace-nowrap text-[16px] font-extrabold text-white">
-          <span className="text-green-300" style={{ textShadow: "0 0 12px rgba(74,222,128,0.45)" }}>◆</span>
-          Diamond Market
-          <span className="rounded-md bg-ink-800 px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-widest text-ink-400 ring-1 ring-inset ring-white/5">
-            :3040 preview
-          </span>
-        </h1>
-        <label className="flex h-10 min-w-[220px] max-w-[380px] flex-1 items-center gap-2 rounded-xl border border-ink-700 bg-ink-850 px-3.5">
-          <Search size={14} className="shrink-0 text-ink-500" />
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search collections, creators…"
-            className="min-w-0 flex-1 bg-transparent text-sm text-white placeholder:text-ink-500 focus:outline-none"
-          />
-        </label>
-        <div role="tablist" className="ml-auto inline-flex items-center gap-1 rounded-2xl border border-ink-700 bg-ink-850 p-1">
-          {MOCK_TABS.map((label, i) => (
-            <button
-              key={label}
-              role="tab"
-              aria-selected={i === 0}
-              type="button"
-              title={i === 0 ? undefined : "Preview — only the landing is live here"}
-              className={cn(
-                "h-8 rounded-xl px-3.5 text-[13px] font-bold",
-                i === 0 ? "bg-ink-700 text-white shadow-[0_1px_0_rgba(255,255,255,0.04)]" : "cursor-not-allowed text-ink-600 opacity-60"
-              )}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-        <span className="whitespace-nowrap rounded-xl border border-green-400/25 bg-green-500/[0.08] px-3 py-2 font-mono text-[13px] font-bold text-green-300">
-          ◆ 12,480
-        </span>
-      </div>
-
+    <>
+      <SigmaTopBar value={search} onChange={setSearch} />
+      <div className="mx-auto w-full max-w-[1220px] px-5 pb-24 pt-2">
       {/* ── trending rail ── */}
       <SectionHead title="Trending" hint="heart-velocity ranked · hover a card for metrics + menu" onLeft={scroll(trendRail, -368)} onRight={scroll(trendRail, 368)} />
       <div ref={trendRail} className="flex gap-3.5 overflow-x-auto pb-2 [scrollbar-width:thin]">
-        {trending.map((c, i) => (
-          <TrendingCueCard key={c.id} collection={c} rank={i + 1} onEngagement={onEngagement} />
+        {/* 4 copies: the small cards are narrower than the viewport, so 2
+            copies would put the wrap point (scrollWidth/2) on screen. With an
+            even copy count the wrap always lands on a copy boundary. */}
+        {[...trending, ...trending, ...trending, ...trending].map((c, i) => (
+          <TrendingCueCard
+            key={`${c.id}-${Math.floor(i / Math.max(trending.length, 1))}`}
+            collection={c}
+            rank={(i % Math.max(trending.length, 1)) + 1}
+            onEngagement={onEngagement}
+          />
         ))}
       </div>
 
       {/* ── currently minting carousel ── */}
       <SectionHead title="Currently Minting" hint="live LED mint windows · upcoming launches trail" onLeft={scroll(mintRail, -664)} onRight={scroll(mintRail, 664)} />
       <div ref={mintRail} className="flex gap-4 overflow-x-auto pb-2 [scrollbar-width:thin]">
-        {minting.map((c) => (
-          <div key={c.id} className="w-[316px] shrink-0">
+        {[...minting, ...minting].map((c, i) => (
+          <div key={`${c.id}-${i < minting.length ? "a" : "b"}`} className="w-[316px] shrink-0">
             <CollectionCard collection={c} onMint={onMint} onEngagement={onEngagement} />
           </div>
         ))}
@@ -374,10 +449,11 @@ function Landing() {
       </div>
 
       <p className="mt-8 text-center text-[11px] leading-relaxed text-ink-600">
-        Demo rows · one shared engagement hook across rail, carousel, and table (hearts sync everywhere, cooldown shared) ·
-        LIVE collections mint ambiently · Vault, Auctions, and Marketplace tabs are untouched by this redesign
+        :3040 preview · demo rows · carousels auto-scroll (hover pauses) · metrics + menus on hover · one shared engagement
+        hook across rail, carousel, and table · Vault, Auctions, and Marketplace are untouched by this redesign
       </p>
-    </div>
+      </div>
+    </>
   );
 }
 
