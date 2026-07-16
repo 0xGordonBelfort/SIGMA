@@ -1,0 +1,173 @@
+"use client";
+
+// PredictionMarketCueCard — the LOCKED grid cue card for a binary
+// prediction market (V15 grammar): borderless 1:1 art + spark, odds LCD
+// bottom-right COLORED BY THE WINNING SIDE (YES → green rgba(74,222,128,
+// .62), NO → red rgba(248,113,113,.62) — locked global rule), 2-line
+// clamped question as the title (+ ⋮), "category · vol · ends" line,
+// YES/NO pill buttons that flip to their real $ prices on hover, creator
+// row, ◆/♥ metrics row.
+//
+// No market detail route exists yet (recon'd: /prediction-markets has no
+// [slug] child and no deeplink param), so the card is non-navigating;
+// YES/NO taps toast the TODO instead of opening a bet ticket.
+
+import { useRef, type ReactNode } from "react";
+import type { MarketCueCardVM } from "@/lib/cuecards/types";
+import { formatUsdCompact } from "@/lib/communities/format";
+import { CueCardArt } from "./CueCardArt";
+import { CueCardSpark } from "./CueCardSpark";
+import { CueCardMenu } from "./CueCardMenu";
+import { CueCardReactions, type HeartTapRects } from "./CueCardReactions";
+import { CreatorRow } from "./CreatorRow";
+import { CueBondLCD, LCD_GREEN } from "./CreatorTokenCueCard";
+
+// LOCKED odds-LCD colors — winning side decides.
+const LCD_RED = "rgba(248,113,113,.62)";
+const GLOW_GREEN =
+  "drop-shadow(0 0 6px rgba(74,222,128,0.3)) drop-shadow(0 1px 3px rgba(0,0,0,0.8))";
+const GLOW_RED =
+  "drop-shadow(0 0 6px rgba(248,113,113,0.3)) drop-shadow(0 1px 3px rgba(0,0,0,0.8))";
+
+const fmtPrice = (p: number) => `$${p.toFixed(2)}`;
+
+export function PredictionMarketCueCard({
+  vm,
+  hearts,
+  diamonds,
+  hearted,
+  onHeart,
+  onDemoProfile,
+  onToast,
+}: {
+  vm: MarketCueCardVM;
+  hearts: number;
+  diamonds: number;
+  hearted: boolean;
+  onHeart: (
+    id: string,
+    rects: HeartTapRects,
+    creatorRect?: DOMRect | null
+  ) => void;
+  onDemoProfile: (handle: string) => void;
+  onToast: (msg: ReactNode) => void;
+}) {
+  const pfpRef = useRef<HTMLSpanElement>(null);
+  const yesWinning = vm.winningSide === "YES";
+  const oddsPct = yesWinning ? vm.yesPct : 100 - vm.yesPct;
+
+  const onBet = (side: "YES" | "NO") => {
+    // TODO: open the real bet ticket once a market detail/bet flow is
+    // reachable from outside /prediction-markets.
+    onToast(
+      <span>
+        <b className={side === "YES" ? "text-blue-300" : "text-orange-300"}>
+          {side}
+        </b>{" "}
+        on “{vm.question.slice(0, 42)}…” — bet ticket TODO
+      </span>
+    );
+  };
+
+  return (
+    <article
+      data-testid="market-card"
+      data-winning={vm.winningSide}
+      className="group relative min-w-0 text-left transition-transform duration-200 ease-out hover:-translate-y-[3px] will-change-transform"
+    >
+      {/* 1:1 borderless art + spark + odds LCD (winning-side color) */}
+      <div className="relative block aspect-square overflow-hidden rounded-xl bg-black transition-shadow duration-200 group-hover:shadow-[0_14px_34px_-18px_rgba(0,0,0,0.7)]">
+        <span className="absolute inset-0 block transition-transform duration-300 ease-out group-hover:scale-[1.03]">
+          <CueCardArt
+            ticker={vm.slug}
+            motif={vm.motif}
+            hue={vm.hue}
+            imageUrl={vm.imageUrl}
+            tag="thumb"
+          />
+        </span>
+        <CueCardSpark
+          ticker={vm.slug}
+          change24hPct={yesWinning ? 1 : -1}
+        />
+        <CueBondLCD
+          value={`${oddsPct}%`}
+          color={yesWinning ? LCD_GREEN : LCD_RED}
+          glow={yesWinning ? GLOW_GREEN : GLOW_RED}
+          testId={yesWinning ? "odds-lcd-yes" : "odds-lcd-no"}
+        />
+      </div>
+
+      {/* title row — 2-line clamped question + ⋮ */}
+      <div className="mt-2.5 flex min-w-0 items-start gap-1.5 px-0.5">
+        <h3 className="min-h-[39px] min-w-0 flex-1 text-[15px] font-bold leading-[1.3] tracking-[-0.01em] text-white [display:-webkit-box] [-webkit-box-orient:vertical] [-webkit-line-clamp:2] overflow-hidden">
+          {vm.question}
+        </h3>
+        <CueCardMenu
+          label={vm.question}
+          displayName="this market"
+          quotedLaunch={null}
+          share={{
+            title: vm.question,
+            subtitle: `${vm.category} prediction market`,
+            avatarUrl: vm.imageUrl ?? undefined,
+            message: `${vm.question} — trade it on Sigma`,
+          }}
+          onToast={onToast}
+        />
+      </div>
+
+      {/* category · volume · ends */}
+      <div className="mt-1 px-0.5 text-[12px] font-medium tabular-nums text-ink-400">
+        {vm.category} · {formatUsdCompact(vm.volumeUsd)} vol · ends{" "}
+        {vm.endsLabel}
+      </div>
+
+      {/* YES / NO — flip to real $ prices on hover */}
+      <div className="mt-2 flex gap-1.5 px-0.5">
+        <button
+          type="button"
+          onClick={() => onBet("YES")}
+          data-testid="bet-yes"
+          className="group/yes rounded-[7px] bg-blue-400/10 px-3.5 py-1 text-[10.5px] font-extrabold tabular-nums text-blue-300 transition hover:bg-blue-400/20"
+        >
+          <span className="group-hover/yes:hidden">YES</span>
+          <span className="hidden group-hover/yes:inline">
+            {fmtPrice(vm.yesPriceUsd)}
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => onBet("NO")}
+          data-testid="bet-no"
+          className="group/no rounded-[7px] bg-orange-400/10 px-3.5 py-1 text-[10.5px] font-extrabold tabular-nums text-orange-300 transition hover:bg-orange-400/20"
+        >
+          <span className="group-hover/no:hidden">NO</span>
+          <span className="hidden group-hover/no:inline">
+            {fmtPrice(vm.noPriceUsd)}
+          </span>
+        </button>
+      </div>
+
+      {/* creator row */}
+      <CreatorRow
+        ref={pfpRef}
+        creator={vm.creator}
+        onDemoProfile={onDemoProfile}
+        className="mt-[9px]"
+      />
+
+      {/* metrics row — ◆ left · ♥ right */}
+      <CueCardReactions
+        id={vm.id}
+        hearts={hearts}
+        diamonds={diamonds}
+        hearted={hearted}
+        onHeart={(id, rects) =>
+          onHeart(id, rects, pfpRef.current?.getBoundingClientRect() ?? null)
+        }
+        className="mt-2.5 px-0.5"
+      />
+    </article>
+  );
+}
