@@ -84,7 +84,27 @@ function endsAtDate(durationSecs: number) {
     minute: "2-digit",
   });
 }
-const lsKey = (auctionId: string) => `sigma:auction:list:${auctionId}`;
+// A single pending-listing record so a signature that landed but never
+// confirmed survives a modal close / reload — reopening resumes the confirm
+// against the SAME draft instead of minting a new one (and re-signing).
+const PENDING_KEY = "sigma:auction:pending-list";
+type PendingList = { auctionId: string; sentSig: string; needsSignature: boolean; title: string };
+function readPending(): PendingList | null {
+  try {
+    const raw = window.localStorage.getItem(PENDING_KEY);
+    return raw ? (JSON.parse(raw) as PendingList) : null;
+  } catch {
+    return null;
+  }
+}
+function writePending(v: PendingList | null) {
+  try {
+    if (v) window.localStorage.setItem(PENDING_KEY, JSON.stringify(v));
+    else window.localStorage.removeItem(PENDING_KEY);
+  } catch {
+    /* ignore */
+  }
+}
 
 type Phase = "creating" | "review" | "signing" | "confirming" | "failed" | "done";
 type FailStage = "create" | "sign" | "confirm";
@@ -181,6 +201,21 @@ export function CreateAuctionModal({
     }
   }, [kind]);
 
+  // Resume a listing signature that landed but never confirmed (closed the
+  // modal / reloaded mid-flight): jump straight to step 3 with the pending
+  // draft + sig so the CTA retries the confirm — never a new draft/sign.
+  useEffect(() => {
+    const pending = readPending();
+    if (!pending) return;
+    setAuctionId(pending.auctionId);
+    setSentSig(pending.sentSig);
+    setNeedsSignature(pending.needsSignature);
+    setSnapshot("__resumed__"); // any edit → fresh draft via ensureRow
+    setStep(3);
+    setPhase("review");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   /* ── derived ── */
   const startNum = Number(startPrice);
   const incNum = Number(minIncrement);
@@ -233,11 +268,7 @@ export function CreateAuctionModal({
         });
         const data = await res.json().catch(() => ({}) as Record<string, never>);
         if (!res.ok) throw new Error(data.message ?? data.error ?? "Listing could not be confirmed.");
-        try {
-          window.localStorage.removeItem(lsKey(id));
-        } catch {
-          /* ignore */
-        }
+        writePending(null);
         finish();
       } catch (e) {
         fail("confirm", `${e instanceof Error ? e.message : "Confirmation failed."} Your listing signature is on-chain — retrying is safe.`);
@@ -273,11 +304,7 @@ export function CreateAuctionModal({
     try {
       const signature = await sendListMemoTx(auctionId, viewerId);
       setSentSig(signature);
-      try {
-        window.localStorage.setItem(lsKey(auctionId), signature);
-      } catch {
-        /* ignore */
-      }
+      writePending({ auctionId, sentSig: signature, needsSignature, title: title.trim() });
       await confirmListing(auctionId, signature);
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Transaction failed.";
@@ -316,9 +343,11 @@ export function CreateAuctionModal({
     setError(null);
     try {
       if (auctionId) {
+        // The payload changed — discard the stale draft and its pending sig.
         await fetch(`/api/auctions/${auctionId}`, { method: "DELETE" }).catch(() => {});
         setAuctionId(null);
         setSentSig(null);
+        writePending(null);
       }
       const res = await fetch("/api/auctions", {
         method: "POST",

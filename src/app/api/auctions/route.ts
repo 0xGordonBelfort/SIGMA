@@ -22,7 +22,15 @@ export async function GET() {
 // 500 or overflow the greenDiamonds Int / BigInt(round) call.
 const MAX_AMOUNT = 1e12;
 
-const OddsSchema = z.array(z.object({ label: z.string().trim().min(1).max(24), rgb: z.string().trim().max(16) })).max(6);
+const OddsSchema = z
+  .array(
+    z.object({
+      label: z.string().trim().min(1).max(24),
+      // "r,g,b" — validated so a broken value can't reach the card renderer.
+      rgb: z.string().trim().regex(/^\d{1,3},\d{1,3},\d{1,3}$/, "rgb must be r,g,b"),
+    })
+  )
+  .max(6);
 
 const CreateSchema = z.object({
   kind: z.enum(["NFT", "LOOT_BOX"]),
@@ -91,6 +99,15 @@ export async function POST(req: Request) {
   if (body.reservePrice != null && body.reservePrice < body.startPrice) {
     return NextResponse.json(
       { error: "RESERVE_BELOW_START", message: "The reserve can't be below the start price." },
+      { status: 400 }
+    );
+  }
+  // The increment must be at least 1 base unit — otherwise it rounds to 0 and
+  // the bid route's min-increment rule (currentBid + increment) is defeated
+  // (a bidder could re-take the top at the same price forever).
+  if (toRawUnits(body.minIncrement, currency) <= 0n) {
+    return NextResponse.json(
+      { error: "INCREMENT_TOO_LOW", message: `The minimum increment is too small for ${currency === "SOL" ? "SOL" : "diamonds"}.` },
       { status: 400 }
     );
   }
