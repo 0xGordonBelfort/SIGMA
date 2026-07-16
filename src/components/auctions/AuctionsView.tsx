@@ -1,21 +1,29 @@
 "use client";
 
-// Auctions — the Diamond Marketplace Auctions tab (v1 scaffold: hero, filter
-// toolbar, live card grid on demo rows). Bagwork's visual language on the
-// marketplace's tier palette. Creation is SUBSCRIBER-GATED (same gate as
-// posting bounties); loot boxes are PLATFORM-ONLY drops. Real bidding,
-// realtime channels, the detail route and the Create Auction ceremony land
-// in the next passes — card actions surface an honest flash until then.
+// Auctions — the Diamond Marketplace Auctions tab. Bagwork's visual language
+// on the marketplace's tier palette. Creation is SUBSCRIBER-GATED (same gate
+// as posting bounties); loot boxes are PLATFORM-ONLY drops.
+//
+// LIVE BIDDING: the grid holds real rows (GET /api/auctions; the demo board
+// only renders while the DB is empty under DEMO_MODE) and stays hot through
+// ONE board-wide Supabase broadcast channel — every accepted bid anywhere
+// patches its card (count-pop via re-keys) and toasts the bidder. A 25s
+// REST poll backstops dropped sockets. Bid buttons open BidModal (per-
+// auction channel, live ladder, wallet-signed SOL bids).
 
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { Search, Plus, Lock } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { demoAuctions } from "@/lib/auctions/demo";
-import { endingSoon, formatBid } from "@/lib/auctions/format";
+import { DEMO_MODE } from "@/lib/demoMode";
+import { endingSoon, formatBid, auctionCurrencyGlyph } from "@/lib/auctions/format";
 import type { AuctionVM } from "@/lib/auctions/types";
+import type { AuctionBidEvent } from "@/lib/auctions/realtime";
 import { AuctionCard } from "./AuctionCard";
 import { LootBoxCard } from "./LootBoxCard";
+import { BidModal } from "./BidModal";
+import { useAuctionsBoard } from "./useAuctionChannel";
 
 type Filter = "all" | "nft" | "loot" | "ending";
 
@@ -36,16 +44,60 @@ function StatBox({ label, value, money = false }: { label: string; value: string
   );
 }
 
-export function AuctionsView({ canCreate }: { canCreate: boolean }) {
-  const [rows] = useState<AuctionVM[]>(() => demoAuctions());
+export function AuctionsView({ canCreate, viewerId }: { canCreate: boolean; viewerId: string | null }) {
+  const [rows, setRows] = useState<AuctionVM[]>(() => (DEMO_MODE ? demoAuctions() : []));
   const [filter, setFilter] = useState<Filter>("all");
   const [search, setSearch] = useState("");
   const [flash, setFlash] = useState<string | null>(null);
+  const [bidding, setBidding] = useState<AuctionVM | null>(null);
 
   function say(msg: string) {
     setFlash(msg);
     window.setTimeout(() => setFlash(null), 2400);
   }
+
+  /* ── board data: real rows replace the demo board; 25s poll fallback ── */
+  const refetch = useCallback(async () => {
+    try {
+      const res = await fetch("/api/auctions", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = (await res.json()) as { auctions: AuctionVM[] };
+      // Real rows win; an empty board shows demo ONLY under DEMO_MODE (never
+      // unlabeled fakes in prod — the getAuctions rule).
+      setRows(data.auctions?.length ? data.auctions : DEMO_MODE ? demoAuctions() : []);
+    } catch {
+      /* keep current rows on transient failure */
+    }
+  }, []);
+  useEffect(() => {
+    void refetch();
+    const t = window.setInterval(() => void refetch(), 25_000);
+    return () => window.clearInterval(t);
+  }, [refetch]);
+
+  /* ── realtime: ONE board channel patches every visible card live ── */
+  const patchRow = useCallback((e: AuctionBidEvent) => {
+    setRows((rs) =>
+      rs.map((r) =>
+        r.id === e.auctionId
+          ? { ...r, currentBid: e.currentBid, bids: e.bids, endsAt: e.endsAt, topBidder: e.bidder }
+          : r
+      )
+    );
+  }, []);
+  useAuctionsBoard(
+    useCallback(
+      (e: AuctionBidEvent) => {
+        patchRow(e);
+        if (e.bidderUserId === viewerId) return; // skip our own echo
+        const row = rows.find((r) => r.id === e.auctionId);
+        if (row) {
+          say(`@${e.bidder} bid ${auctionCurrencyGlyph(row.currency)} ${formatBid(e.currentBid, row.currency)} on ${row.title}`);
+        }
+      },
+      [patchRow, rows, viewerId]
+    )
+  );
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -65,8 +117,7 @@ export function AuctionsView({ canCreate }: { canCreate: boolean }) {
     .filter((a) => a.currency === "SOL")
     .reduce((s, a) => s + a.currentBid, 0);
 
-  const onBid = (a: AuctionVM) =>
-    say(a.demo ? "Sample auction — live bidding wires up in the next pass." : "Bidding opens in the next pass.");
+  const onBid = (a: AuctionVM) => setBidding(a);
 
   const counts: Record<Filter, number> = {
     all: rows.length,
@@ -195,6 +246,15 @@ export function AuctionsView({ canCreate }: { canCreate: boolean }) {
           <p className="text-[13px] font-semibold text-ink-400">No auctions match — clear the filters.</p>
         </div>
       )}
+
+      {bidding ? (
+        <BidModal
+          auction={bidding}
+          viewerId={viewerId}
+          onClose={() => setBidding(null)}
+          onPlaced={(e) => patchRow(e)}
+        />
+      ) : null}
 
       {/* flash — bagwork toast grammar */}
       {flash ? (

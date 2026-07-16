@@ -200,6 +200,8 @@ model User {
   bountiesPosted Bounty[]      @relation("BountyPoster")
   bountyClaims   BountyClaim[] @relation("BountyClaimant")
   bountyHearts   BountyHeart[] @relation("UserBountyHearts")
+  auctionsSelling Auction[]    @relation("AuctionSeller")
+  auctionBids     AuctionBid[] @relation("AuctionBidder")
 
   @@index([username])
   @@index([walletAddress])
@@ -2501,6 +2503,90 @@ enum BountyClaimStatus {
   ABANDONED // released early by the worker, with a reason
   EXPIRED // work window elapsed without delivery
 }
+
+// ── Auctions (Diamond Marketplace tab) ─────────────────────────────────────
+// Solana NFT auctions + platform-only loot boxes. Amounts are BigInt BASE
+// units: lamports for SOL, whole diamonds for DIAMONDS. Phase-1 custody:
+// DIAMONDS bids lock/release real greenDiamonds server-side; SOL bids are
+// wallet-signed memo transactions (proof-of-wallet + spam cost) settled at
+// win via the marketplace one-tx pattern. On-chain auction escrow = phase 2.
+
+enum AuctionKind {
+  NFT
+  LOOT_BOX
+}
+
+enum AuctionCurrency {
+  SOL
+  DIAMONDS
+}
+
+enum AuctionStatus {
+  LIVE
+  ENDED
+  SETTLED
+  CANCELED
+}
+
+model Auction {
+  id       String          @id @default(cuid())
+  kind     AuctionKind
+  title    String
+  imageUrl String?
+  glyph    String          @default("◆")
+  /// Media tone — "gold" | "blue" | "green" | null (violet mystery tone)
+  tier     String?
+  currency AuctionCurrency
+
+  startPrice   BigInt
+  minIncrement BigInt
+  reservePrice BigInt?
+  currentBid   BigInt?
+  bidCount     Int     @default(0)
+
+  endsAt DateTime
+  status AuctionStatus @default(LIVE)
+
+  sellerUserId String
+  seller       User   @relation("AuctionSeller", fields: [sellerUserId], references: [id])
+
+  /// Denormalized top bid (winner-elect while LIVE).
+  topBidId String? @unique
+
+  /// Loot boxes only: platform-authored odds table [{label, rgb}].
+  odds Json?
+  /// cNFT asset id (custody wiring — phase 2).
+  assetId String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  bids AuctionBid[]
+
+  @@index([status, endsAt])
+  @@index([sellerUserId, status])
+}
+
+model AuctionBid {
+  id        String  @id @default(cuid())
+  auctionId String
+  auction   Auction @relation(fields: [auctionId], references: [id])
+
+  bidderUserId String
+  bidder       User   @relation("AuctionBidder", fields: [bidderUserId], references: [id])
+  bidderWallet String?
+
+  amount BigInt
+  /// SOL bids: the signed memo transaction (proof-of-wallet) — one per bid.
+  txSig  String? @unique
+  outbid Boolean @default(false)
+
+  createdAt DateTime @default(now())
+
+  @@index([auctionId, createdAt])
+  @@index([bidderUserId, createdAt])
+}
+
 
 model Bounty {
   id String @id @default(cuid())

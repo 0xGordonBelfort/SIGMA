@@ -21,5 +21,11 @@ export default async function DiamondsPage() {
   // Auctions creation shares the bounty-posting gate: active subscription
   // (Matrix / Gold org / team Δ) or founder bypass.
   const canCreateAuctions = user ? (await canPostBounty(user.id).catch(() => ({ ok: false }))).ok : false;
-  return <DiamondsView data={{ ...data, balance }} canCreateAuctions={canCreateAuctions} />;
+  return (
+    <DiamondsView
+      data={{ ...data, balance }}
+      canCreateAuctions={canCreateAuctions}
+      viewerId={user?.id ?? null}
+    />
+  );
 }

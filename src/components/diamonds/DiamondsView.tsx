@@ -49,10 +49,13 @@ const WIN_BURST: Record<VaultOutcome, { color: string; intensity: number } | nul
 export function DiamondsView({
   data,
   canCreateAuctions = false,
+  viewerId = null,
 }: {
   data: DiamondMarketData;
   /** Subscriber gate for creating auctions (same gate as posting bounties). */
   canCreateAuctions?: boolean;
+  /** Viewer's user id — auctions filter their own realtime echoes with it. */
+  viewerId?: string | null;
 }) {
   const [tab, setTab] = useState<DiamondTab>("market");
   // Green Diamond balance — debited per scan.
@@ -345,7 +348,7 @@ export function DiamondsView({
         </div>
       )}
 
-      {tab === "auctions" && <AuctionsView canCreate={canCreateAuctions} />}
+      {tab === "auctions" && <AuctionsView canCreate={canCreateAuctions} viewerId={viewerId} />}
 
       {tab === "vault" && (
         <div className="space-y-5">
