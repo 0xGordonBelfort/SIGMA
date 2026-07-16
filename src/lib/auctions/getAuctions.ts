@@ -31,6 +31,7 @@ const AUCTION_SELECT = {
   status: true,
   odds: true,
   sellerUserId: true,
+  assetId: true,
   seller: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
   bids: {
     where: { outbid: false },
@@ -77,6 +78,7 @@ function toVM(r: Row, viewerId: string | null, badges: Map<string, UserBadge[]>)
       badges: badges.get(r.sellerUserId) ?? [],
     },
     odds: (r.odds as LootOddsVM[] | null) ?? undefined,
+    verified: r.assetId != null,
     topBidder: r.bids[0]?.bidder.username ?? null,
     viewerIsSeller: !!viewerId && r.sellerUserId === viewerId,
   };

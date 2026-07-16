@@ -34,6 +34,7 @@ export async function getAuctionDetail(
       status: true,
       odds: true,
       sellerUserId: true,
+      assetId: true,
       winnerUserId: true,
       winningBid: true,
       settledAt: true,
@@ -97,6 +98,7 @@ export async function getAuctionDetail(
       badges: badges.get(a.sellerUserId) ?? [],
     },
     odds: (a.odds as LootOddsVM[] | null) ?? undefined,
+    verified: a.assetId != null,
     topBidder: a.bids.find((b) => !b.outbid)?.bidder.username ?? null,
     viewerIsSeller: !!viewerId && a.sellerUserId === viewerId,
     // detail-only
