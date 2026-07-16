@@ -83,33 +83,17 @@ function shapeClip(c: ApiClip): MockClip {
   };
 }
 
-export function ClipsReelModal({ open, onClose }: Props) {
-  // `null` = fetch in flight. An empty array is a real (honest) result.
+/** Fetch + shape the reel's clips from GET /api/clips while `active`.
+ *  Returns `null` while the fetch is in flight; an empty array is a
+ *  real (honest) result. Real-first — MOCK_CLIPS only backfill an
+ *  empty/errored fetch in demo mode. Resets to `null` when inactive so
+ *  a re-activation can never surface a stale reel. Shared by this
+ *  modal and the dock's ClipsModule. */
+export function useFetchedClips(active: boolean): MockClip[] | null {
   const [clips, setClips] = useState<MockClip[] | null>(null);
 
-  // Body scroll lock + Esc for the FULL open lifetime — the loading/
-  // empty shell must behave like the viewer it mimics, not just look
-  // like it. Overlapping with ClipViewerModal's identical effect is
-  // safe: the child captures "hidden" as its prev and its cleanup runs
-  // first, so the original overflow is always restored.
   useEffect(() => {
-    if (!open) return;
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => {
-      document.body.style.overflow = prev;
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [open, onClose]);
-
-  useEffect(() => {
-    if (!open) {
-      // Drop the previous session's reel on close so a reopen can never
-      // transiently mount ClipViewerModal with stale clips.
+    if (!active) {
       setClips(null);
       return;
     }
@@ -133,7 +117,32 @@ export function ClipsReelModal({ open, onClose }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [open]);
+  }, [active]);
+
+  return clips;
+}
+
+export function ClipsReelModal({ open, onClose }: Props) {
+  const clips = useFetchedClips(open);
+
+  // Body scroll lock + Esc for the FULL open lifetime — the loading/
+  // empty shell must behave like the viewer it mimics, not just look
+  // like it. Overlapping with ClipViewerModal's identical effect is
+  // safe: the child captures "hidden" as its prev and its cleanup runs
+  // first, so the original overflow is always restored.
+  useEffect(() => {
+    if (!open) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = prev;
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open, onClose]);
 
   if (!open) return null;
 

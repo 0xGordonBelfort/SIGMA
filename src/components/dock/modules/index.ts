@@ -13,8 +13,9 @@ import type { ComponentType } from "react";
 import { LiveTokensModule } from "./LiveTokensModule";
 import { TrendingModule } from "./TrendingModule";
 import { LiveSpacesModule } from "./LiveSpacesModule";
+import { ClipsModule } from "./ClipsModule";
 
-export type DockModuleId = "live-tokens" | "trending" | "live-spaces";
+export type DockModuleId = "live-tokens" | "trending" | "live-spaces" | "clips";
 
 export interface DockModuleDef {
   id: DockModuleId;
@@ -28,4 +29,7 @@ export const DOCK_MODULES: DockModuleDef[] = [
   { id: "live-tokens", title: "Live Tokens", Component: LiveTokensModule },
   { id: "trending", title: "Trending", Component: TrendingModule },
   { id: "live-spaces", title: "Live Spaces", Component: LiveSpacesModule },
+  // The TikTok reel, docked — renders inside the dock column rather
+  // than opening the centered modal (see modules/ClipsModule.tsx).
+  { id: "clips", title: "Clips", Component: ClipsModule },
 ];

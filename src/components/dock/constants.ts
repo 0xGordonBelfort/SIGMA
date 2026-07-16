@@ -30,6 +30,7 @@ export const DOCK_MODULE_IDS = [
   "live-tokens",
   "trending",
   "live-spaces",
+  "clips",
 ] as const satisfies readonly DockModuleId[];
 
 export function isDockModuleId(v: unknown): v is DockModuleId {
