@@ -25,6 +25,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { MaxAIModal } from "@/components/max/MaxAIModal";
+import { ClipsReelModal } from "@/components/clips/ClipsReelModal";
 import {
   Home,
   User,
@@ -132,6 +133,12 @@ export function LeftSidebar({
   // (item in the sidebar, active glow when open) but renders as
   // an overlay rather than navigating.
   const [maxOpen, setMaxOpen] = useState(false);
+  // Clips modal — the TikTok-style vertical reel. Like Max AI, the
+  // "Clips" nav row opens an overlay rather than navigating (per
+  // explicit product direction 2026-07-16: nav click → full-bleed
+  // vertical swipeable modal). The /clips route stays alive for deep
+  // links; the sidebar row just no longer points at it.
+  const [clipsOpen, setClipsOpen] = useState(false);
 
   // Nav order intentionally curated for scalability — identity
   // surfaces (For You / Notifications / Profile) at the top, then the
@@ -186,8 +193,10 @@ export function LeftSidebar({
       showUnreadMessages: true,
     },
     { href: "/communities", label: "Communities", icon: Users },
-    // Content + community.
-    { href: "/clips", label: "Clips", icon: Film },
+    // Content + community: "Clips" is rendered conditionally AFTER the
+    // /communities row in the loop below — it opens the TikTok-style
+    // reel modal rather than navigating (Max AI pattern), so it can't
+    // use the Link-based render path this array feeds.
     // Organizations was pulled OUT of this list — it now lives as a small
     // square green tile in the bottom-left utility group, paired beside the
     // Settings gear (see OrganizationsIconButton + SettingsGearMenu).
@@ -383,6 +392,36 @@ export function LeftSidebar({
                     </span>
                   </button>
                 )}
+                {/* Clips — slotted directly under "Communities" (its
+                    long-standing position in the curated order). Same
+                    modal-not-route treatment as Max AI: tapping opens
+                    the TikTok-style vertical reel modal over whatever
+                    page the user is on. Identical premium row idiom. */}
+                {item.href === "/communities" && (
+                  <button
+                    type="button"
+                    onClick={() => setClipsOpen(true)}
+                    aria-label="Open Clips"
+                    className={cn(
+                      "flex items-center gap-4 px-4 py-2.5 rounded-xl text-base transition-all duration-150 ease-out w-full text-left will-change-transform hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.97]",
+                      // Active while the modal is open OR when deep-linked
+                      // onto the still-alive /clips route.
+                      clipsOpen || pathname.startsWith("/clips")
+                        ? "font-extrabold text-white hover:bg-white/[0.08] hover:shadow-[0_10px_24px_-10px_rgba(0,0,0,0.7)]"
+                        : "text-ink-200 hover:bg-white/[0.10] hover:text-white hover:shadow-[0_10px_24px_-10px_rgba(0,0,0,0.7)]"
+                    )}
+                  >
+                    <NavIconTile>
+                      <Film
+                        size={20}
+                        strokeWidth={
+                          clipsOpen || pathname.startsWith("/clips") ? 2.5 : 2
+                        }
+                      />
+                    </NavIconTile>
+                    <span className="flex-1">Clips</span>
+                  </button>
+                )}
               </Fragment>
             );
           })}
@@ -392,6 +431,10 @@ export function LeftSidebar({
       {/* Max AI modal — portals to <body> so it sits above this
           sidebar and any other surface. */}
       <MaxAIModal open={maxOpen} onClose={() => setMaxOpen(false)} />
+
+      {/* Clips reel modal — same portal treatment (see the Clips nav
+          row above). */}
+      <ClipsReelModal open={clipsOpen} onClose={() => setClipsOpen(false)} />
 
       {/* ── FIXED FOOTER ─────────────────────────────────────────
           Identical chrome to MobileNavDrawer. `<AccountSwitcherFooter>`

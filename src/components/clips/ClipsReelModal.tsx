@@ -1,0 +1,206 @@
+"use client";
+
+// TikTok-style Clips modal — the surface the LeftSidebar "Clips" nav row
+// opens. Full-bleed portrait frame, vertical snap-scroll reel (no
+// carousel), engagement rail on the right of every clip.
+//
+// This component owns the DATA concern only: it fetches the real clips
+// from GET /api/clips when opened, shapes the rows into the MockClip VM
+// every clip surface speaks, and hands the reel to ClipViewerModal — the
+// live immersive viewer (autoplay-on-snap, idle-fading chrome, hearts +
+// comments + repost + React rail, Σ Create CTA, comment sheet). Reusing
+// the viewer wholesale keeps the nav experience pixel-identical to
+// clicking a clip anywhere else in the app.
+//
+// States:
+//   • loading — same portrait frame with a pulsing Σ so the swap to the
+//     real reel doesn't jump.
+//   • empty/error — honest copy + a Close button (outside demo mode the
+//     Clip table can legitimately be empty).
+//   • loaded — ClipViewerModal with the full reel, starting on the
+//     most-viewed clip (API order).
+//
+// In demo mode an empty/errored fetch falls back to MOCK_CLIPS so
+// investor demos never show a dead end. Unlike the /clips page
+// (mock-first: DEMO_MODE always shows MOCK_CLIPS), this surface is
+// real-first — real clips win whenever they exist.
+
+import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import { X } from "lucide-react";
+import { ClipViewerModal } from "@/components/post/ClipViewerModal";
+import { DEMO_MODE } from "@/lib/demoMode";
+import { MOCK_CLIPS, type MockClip } from "@/lib/mock-content";
+
+interface Props {
+  open: boolean;
+  onClose: () => void;
+}
+
+/** Row shape GET /api/clips returns (Clip + author include). */
+interface ApiClip {
+  id: string;
+  title: string;
+  videoUrl: string;
+  thumbnailUrl: string | null;
+  durationSec: number | null;
+  views: number;
+  createdAt: string;
+  author: {
+    username: string;
+    displayName: string | null;
+    avatarUrl: string | null;
+  };
+}
+
+/** Same relative-time shaping the /clips page applies server-side. */
+function relTime(iso: string): string {
+  const s = Math.max(1, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h`;
+  const days = Math.floor(h / 24);
+  return days < 7 ? `${days}d` : `${Math.floor(days / 7)}w`;
+}
+
+function shapeClip(c: ApiClip): MockClip {
+  return {
+    id: c.id,
+    title: c.title,
+    thumbnailUrl:
+      c.thumbnailUrl ?? `https://picsum.photos/seed/clip-${c.id}/640/360`,
+    videoUrl: c.videoUrl,
+    durationSec: c.durationSec ?? 0,
+    views: c.views,
+    likes: 0,
+    authorUsername: c.author.username,
+    authorDisplayName: c.author.displayName ?? c.author.username,
+    authorAvatarUrl: c.author.avatarUrl ?? "",
+    postedRel: relTime(c.createdAt),
+  };
+}
+
+export function ClipsReelModal({ open, onClose }: Props) {
+  // `null` = fetch in flight. An empty array is a real (honest) result.
+  const [clips, setClips] = useState<MockClip[] | null>(null);
+
+  // Body scroll lock + Esc for the FULL open lifetime — the loading/
+  // empty shell must behave like the viewer it mimics, not just look
+  // like it. Overlapping with ClipViewerModal's identical effect is
+  // safe: the child captures "hidden" as its prev and its cleanup runs
+  // first, so the original overflow is always restored.
+  useEffect(() => {
+    if (!open) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = prev;
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open, onClose]);
+
+  useEffect(() => {
+    if (!open) {
+      // Drop the previous session's reel on close so a reopen can never
+      // transiently mount ClipViewerModal with stale clips.
+      setClips(null);
+      return;
+    }
+    let cancelled = false;
+    setClips(null);
+    (async () => {
+      let shaped: MockClip[] = [];
+      try {
+        const res = await fetch("/api/clips");
+        if (res.ok) {
+          const data = (await res.json()) as { clips?: ApiClip[] };
+          shaped = (data.clips ?? []).map(shapeClip);
+        }
+      } catch {
+        /* network error — fall through to the demo/empty fallback */
+      }
+      if (!cancelled) {
+        setClips(shaped.length === 0 && DEMO_MODE ? MOCK_CLIPS : shaped);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+
+  if (!open) return null;
+
+  if (clips && clips.length > 0) {
+    return (
+      <ClipViewerModal
+        open
+        onClose={onClose}
+        clips={clips}
+        initialClipId={clips[0].id}
+      />
+    );
+  }
+
+  // Loading / empty shell — the exact frame recipe ClipViewerModal uses
+  // (same size, border, shadow, z-layer) so the reel swap is seamless.
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[110] hidden lg:flex items-center justify-center px-4 py-6"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Clips"
+    >
+      <button
+        type="button"
+        aria-label="Close clips"
+        onClick={onClose}
+        className="absolute inset-0 bg-black/90 backdrop-blur-md cursor-default"
+      />
+      <div
+        className="relative rounded-3xl border border-ink-700 bg-black overflow-hidden flex items-center justify-center"
+        style={{
+          width: "min(500px, 90vw)",
+          height: "min(95vh, 1080px)",
+          boxShadow:
+            "0 32px 80px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(255, 255, 255, 0.06)",
+        }}
+      >
+        <button
+          type="button"
+          aria-label="Close"
+          onClick={onClose}
+          className="absolute top-3 right-3 z-50 h-9 w-9 rounded-full bg-black/65 backdrop-blur border border-white/30 inline-flex items-center justify-center text-white hover:bg-black/85 transition"
+        >
+          <X size={16} />
+        </button>
+
+        {clips === null ? (
+          // Loading — pulsing Σ, same glyph the create CTA carries.
+          <span
+            className="text-5xl font-black text-green-400/80 animate-pulse select-none"
+            aria-label="Loading clips"
+          >
+            Σ
+          </span>
+        ) : (
+          <div className="px-8 text-center">
+            <p className="text-sm font-semibold text-ink-200 mb-1">
+              No clips yet
+            </p>
+            <p className="text-xs text-ink-400 max-w-[18rem] mx-auto">
+              Clips land here once creators record Spaces and cut
+              highlights — or React to any post to create the first one.
+            </p>
+          </div>
+        )}
+      </div>
+    </div>,
+    document.body
+  );
+}
