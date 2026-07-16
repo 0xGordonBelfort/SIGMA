@@ -5,12 +5,13 @@
 //   1. header — the PLATFORM-STANDARD top bar, pixel-matched to the
 //      TradeViewV2 TopBar (back · search w/ ⌘K · watchlist · Live Spaces
 //      cluster); the search input live-filters every section below;
-//   2. Trending — AUTO-SCROLLING square cue-card rail ranked by hearts,
-//      metrics HOVER-ONLY (◆ / tappable ♥ / price / kebab slide up);
+//   2. Trending Diamonds — AUTO-SCROLLING rail of INDIVIDUAL diamonds
+//      (tier + serial + floor); hover reveals the creator overlay on the
+//      art; ◆/♥ counts sit below each graphic;
 //   3. Currently Minting — AUTO-SCROLLING carousel of the approved
 //      CollectionCard, large, LIVE first; ◆/♥ hover-only, hover pauses;
-//   4. All Collections — sortable table; every row hearts + shares like a
-//      card (shared useCollectionHeart → same cooldown as the cards).
+//   4. Collections — frameless FULL-BLEED sortable table (Magic Eden
+//      style); every row hearts + shares like a card (shared hook).
 // One rows state feeds all four; hearts lift via onEngagement so every
 // surface shows the same counts. Ambient mint ticker keeps bars moving.
 
@@ -23,10 +24,11 @@ import { BadgeRow } from "@/components/org/BadgeIcon";
 import { DiamondRewardsProvider } from "@/components/rewards/DiamondRewards";
 import { formatCompactAmount } from "@/lib/bagwork/format";
 import { demoCollections } from "@/lib/collections/demo";
+import { demoDiamonds, type DiamondItemVM } from "@/lib/collections/demoDiamonds";
 import type { CollectionVM } from "@/lib/collections/types";
 import { CollectionCard } from "./CollectionCard";
 import { CollectionShareMenu } from "./CollectionShareMenu";
-import { TrendingCueCard } from "./TrendingCueCard";
+import { TrendingDiamondCard } from "./TrendingDiamondCard";
 import { PreviewPtsCounter } from "./PreviewPtsCounter";
 import { useCollectionHeart } from "./useCollectionHeart";
 
@@ -314,6 +316,7 @@ function CollectionRow({
 /* ── the landing ── */
 function Landing() {
   const [rows, setRows] = useState<CollectionVM[]>(() => demoCollections());
+  const [dRows, setDRows] = useState<DiamondItemVM[]>(() => demoDiamonds());
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 } | null>(null);
   const trendRail = useRef<HTMLDivElement>(null);
@@ -350,6 +353,12 @@ function Landing() {
     );
   }, []);
 
+  const onDiamondEngagement = useCallback((id: string, hearts: number, diamonds: number) => {
+    setDRows((rs) =>
+      rs.map((r) => (r.id === id ? { ...r, hearts: Math.max(r.hearts, hearts), diamonds: Math.max(r.diamonds, diamonds) } : r))
+    );
+  }, []);
+
   const onMint = useCallback((c: CollectionVM) => {
     setRows((rs) =>
       rs.map((r) => (r.id === c.id && r.status === "LIVE" && r.minted < r.supply ? { ...r, minted: r.minted + 1 } : r))
@@ -362,8 +371,14 @@ function Landing() {
     [rows, q]
   );
 
-  // Trending: heart-ranked (velocity stand-in on demo data).
-  const trending = useMemo(() => [...filtered].sort((a, b) => b.hearts - a.hearts).slice(0, 8), [filtered]);
+  // Trending Diamonds: individual diamonds, heart-ranked, search-filtered.
+  const trending = useMemo(
+    () =>
+      [...dRows]
+        .filter((r) => !q || `${r.name} ${r.creator.username}`.toLowerCase().includes(q))
+        .sort((a, b) => b.hearts - a.hearts),
+    [dRows, q]
+  );
   // Currently Minting: LIVE by soonest clock, then UPCOMING by launch.
   const minting = useMemo(() => {
     const live = filtered.filter((r) => r.status === "LIVE").sort((a, b) => (a.clockIso ?? "").localeCompare(b.clockIso ?? ""));
@@ -390,18 +405,17 @@ function Landing() {
     <>
       <SigmaTopBar value={search} onChange={setSearch} />
       <div className="mx-auto w-full max-w-[1220px] px-5 pb-24 pt-2">
-      {/* ── trending rail ── */}
-      <SectionHead title="Trending" hint="heart-velocity ranked · hover a card for metrics + menu" onLeft={scroll(trendRail, -368)} onRight={scroll(trendRail, 368)} />
+      {/* ── trending diamonds rail ── */}
+      <SectionHead title="Trending Diamonds" hint="individual diamonds · hover for the creator · ♥ below the art" onLeft={scroll(trendRail, -368)} onRight={scroll(trendRail, 368)} />
       <div ref={trendRail} className="flex gap-3.5 overflow-x-auto pb-2 [scrollbar-width:thin]">
         {/* 4 copies: the small cards are narrower than the viewport, so 2
             copies would put the wrap point (scrollWidth/2) on screen. With an
             even copy count the wrap always lands on a copy boundary. */}
-        {[...trending, ...trending, ...trending, ...trending].map((c, i) => (
-          <TrendingCueCard
-            key={`${c.id}-${Math.floor(i / Math.max(trending.length, 1))}`}
-            collection={c}
-            rank={(i % Math.max(trending.length, 1)) + 1}
-            onEngagement={onEngagement}
+        {[...trending, ...trending, ...trending, ...trending].map((d, i) => (
+          <TrendingDiamondCard
+            key={`${d.id}-${Math.floor(i / Math.max(trending.length, 1))}`}
+            diamond={d}
+            onEngagement={onDiamondEngagement}
           />
         ))}
       </div>
@@ -417,9 +431,15 @@ function Landing() {
         {minting.length === 0 ? <p className="py-10 text-sm text-ink-500">Nothing minting matches the search.</p> : null}
       </div>
 
-      {/* ── all collections table ── */}
-      <SectionHead title="All Collections" hint="sortable · every row hearts + shares like a card" />
-      <div className="overflow-x-auto rounded-2xl border border-ink-700 bg-ink-900/40">
+      </div>
+
+      {/* ── Collections — frameless, FULL-BLEED (Magic Eden style) ── */}
+      <div className="w-full px-4 pb-4">
+        <div className="mb-3 mt-8 flex items-baseline gap-2.5">
+          <h2 className="text-[17px] font-extrabold tracking-tight text-white">Collections</h2>
+          <span className="text-[11px] text-ink-500">sortable · every row hearts + shares like a card</span>
+        </div>
+        <div className="overflow-x-auto">
         <table className="w-full min-w-[860px] border-collapse">
           <thead>
             <tr className="border-b border-ink-700">
@@ -446,12 +466,12 @@ function Landing() {
           </tbody>
         </table>
         {table.length === 0 ? <p className="py-10 text-center text-sm text-ink-500">Nothing matches — clear the search.</p> : null}
-      </div>
+        </div>
 
-      <p className="mt-8 text-center text-[11px] leading-relaxed text-ink-600">
-        :3040 preview · demo rows · carousels auto-scroll (hover pauses) · metrics + menus on hover · one shared engagement
-        hook across rail, carousel, and table · Vault, Auctions, and Marketplace are untouched by this redesign
-      </p>
+        <p className="mt-8 text-center text-[11px] leading-relaxed text-ink-600">
+          :3040 preview · demo rows · carousels auto-scroll (hover pauses) · one shared engagement hook across rail,
+          carousel, and table · Vault, Auctions, and Marketplace are untouched by this redesign
+        </p>
       </div>
     </>
   );
