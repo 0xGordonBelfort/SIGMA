@@ -451,11 +451,25 @@ function ClipViewerItem({
       onMouseMove={bumpChrome}
       onClick={bumpChrome}
     >
+      {/* Poster layer — a real <img> with object-cover instead of the
+          native `poster` attribute: WebKit does NOT apply object-fit
+          to poster images, so Safari letterboxed the frame with black
+          bars while the video loads (or whenever it can't). An
+          unloaded <video> paints nothing, so this shows through
+          full-bleed until frames decode and cover it. */}
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src={clip.thumbnailUrl}
+        alt=""
+        aria-hidden
+        draggable={false}
+        className="absolute inset-0 w-full h-full object-cover select-none"
+      />
+
       {/* Full-bleed looping video. */}
       <video
         ref={videoRef}
         src={clip.videoUrl}
-        poster={clip.thumbnailUrl}
         loop
         playsInline
         preload="metadata"
