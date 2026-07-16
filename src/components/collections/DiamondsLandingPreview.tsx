@@ -21,15 +21,14 @@ import { cn } from "@/lib/utils";
 import { TIERS } from "@/lib/diamonds/tiers";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { BadgeRow } from "@/components/org/BadgeIcon";
-import { DiamondRewardsProvider } from "@/components/rewards/DiamondRewards";
 import { formatCompactAmount } from "@/lib/bagwork/format";
 import { demoCollections } from "@/lib/collections/demo";
 import { demoDiamonds, type DiamondItemVM } from "@/lib/collections/demoDiamonds";
 import type { CollectionVM } from "@/lib/collections/types";
-import { CollectionCard } from "./CollectionCard";
+import { AppShell } from "@/components/nav/AppShell";
+import { MintingCueCard } from "./MintingCueCard";
 import { CollectionShareMenu } from "./CollectionShareMenu";
 import { TrendingDiamondCard } from "./TrendingDiamondCard";
-import { PreviewPtsCounter } from "./PreviewPtsCounter";
 import { useCollectionHeart } from "./useCollectionHeart";
 
 type SortKey = "price" | "minted" | "hearts";
@@ -404,10 +403,28 @@ function Landing() {
   return (
     <>
       <SigmaTopBar value={search} onChange={setSearch} />
-      <div className="mx-auto w-full max-w-[1220px] px-5 pb-24 pt-2">
+      <div className="mx-auto w-full max-w-[1220px] px-5 pb-24 pt-4">
+      {/* tab navigation — Diamonds | Auctions | Vault (marketplace switcher) */}
+      <div role="tablist" className="inline-flex items-center gap-1 rounded-2xl border border-ink-700 bg-ink-850 p-1">
+        {["Diamonds", "Auctions", "Vault"].map((label, i) => (
+          <button
+            key={label}
+            role="tab"
+            aria-selected={i === 0}
+            type="button"
+            title={i === 0 ? undefined : "Preview — tabs wire up in the main-app integration"}
+            className={cn(
+              "h-9 rounded-xl px-4 text-sm font-bold transition-all duration-150 ease-out will-change-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
+              i === 0 ? "bg-ink-700 text-white shadow-[0_1px_0_rgba(255,255,255,0.04)]" : "text-ink-400 hover:bg-ink-800/40 hover:text-white"
+            )}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
       {/* ── trending diamonds rail ── */}
       <SectionHead title="Trending Diamonds" hint="individual diamonds · hover for the creator · ♥ below the art" onLeft={scroll(trendRail, -368)} onRight={scroll(trendRail, 368)} />
-      <div ref={trendRail} className="flex gap-3.5 overflow-x-auto pb-2 [scrollbar-width:thin]">
+      <div ref={trendRail} className="flex gap-3.5 overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {/* 4 copies: the small cards are narrower than the viewport, so 2
             copies would put the wrap point (scrollWidth/2) on screen. With an
             even copy count the wrap always lands on a copy boundary. */}
@@ -422,11 +439,14 @@ function Landing() {
 
       {/* ── currently minting carousel ── */}
       <SectionHead title="Currently Minting" hint="live LED mint windows · upcoming launches trail" onLeft={scroll(mintRail, -664)} onRight={scroll(mintRail, 664)} />
-      <div ref={mintRail} className="flex gap-4 overflow-x-auto pb-2 [scrollbar-width:thin]">
+      <div ref={mintRail} className="flex gap-4 overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {[...minting, ...minting].map((c, i) => (
-          <div key={`${c.id}-${i < minting.length ? "a" : "b"}`} className="w-[316px] shrink-0">
-            <CollectionCard collection={c} onMint={onMint} onEngagement={onEngagement} />
-          </div>
+          <MintingCueCard
+            key={`${c.id}-${i < minting.length ? "a" : "b"}`}
+            collection={c}
+            onMint={onMint}
+            onEngagement={onEngagement}
+          />
         ))}
         {minting.length === 0 ? <p className="py-10 text-sm text-ink-500">Nothing minting matches the search.</p> : null}
       </div>
@@ -478,12 +498,27 @@ function Landing() {
 }
 
 export function DiamondsLandingPreview() {
+  // The REAL AppShell (frozen LeftSidebar + chrome, unmodified) with a mock
+  // viewer — the trade-view-v2 no-auth pattern. AppShell mounts the
+  // DiamondRewardsProvider itself, so hearts fly to the REAL left-nav PTS
+  // pill; the preview stand-in counter is gone.
   return (
-    <DiamondRewardsProvider>
-      <div className="min-h-screen bg-ink-950 text-white">
-        <Landing />
-        <PreviewPtsCounter />
-      </div>
-    </DiamondRewardsProvider>
+    <AppShell
+      username="degen"
+      userId="preview-viewer"
+      displayName="Degen"
+      avatarUrl={null}
+      isAdmin={false}
+      followersCount={0}
+      followingCount={0}
+      points={12480}
+      viewerBadges={[]}
+      linkedAccounts={[]}
+      embeddedWalletAddress={null}
+      referralUrl={null}
+      showFollowFounderPrompt={false}
+    >
+      <Landing />
+    </AppShell>
   );
 }
