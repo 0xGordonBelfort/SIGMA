@@ -1,0 +1,146 @@
+"use client";
+
+// Auctions — NFT auction card. A natural extension of the BountyCard grammar
+// (same pills, same LED clock, same byline + button language) on the Diamond
+// Marketplace's tier-toned media palette: 16:9 tier-gradient art (or the NFT
+// image when present), status pill top-left, share kebab top-right, live LED
+// DigitalClock bottom-left ON the media, bid count bottom-right, then the
+// seller byline and the CURRENT BID vs Bid button bottom row.
+
+import Image from "next/image";
+import { Gavel } from "lucide-react";
+import { cn } from "@/lib/utils";
+import { TIERS } from "@/lib/diamonds/tiers";
+import { auctionCurrencyGlyph, formatBid } from "@/lib/auctions/format";
+import { auctionPill, PILL_TONE, PILL_TIP } from "@/lib/auctions/state";
+import type { AuctionVM } from "@/lib/auctions/types";
+import { DigitalClock } from "@/components/bagwork/DigitalClock";
+import { CircleAvatar } from "@/components/bagwork/CircleAvatar";
+import { BadgeRow } from "@/components/org/BadgeIcon";
+import { DiamondActionsMenu, SHARE_MENU_ITEMS } from "@/components/diamonds/DiamondActionsMenu";
+
+// Button grammar — identical constants to BountyCard.
+const BTN =
+  "inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-3 text-[12.5px] font-bold transition-all duration-150 ease-out will-change-transform active:scale-[0.97] disabled:opacity-50 disabled:pointer-events-none";
+const LIFT = "hover:-translate-y-px";
+const PRIMARY = "bg-green-500 text-black hover:bg-green-400";
+
+/** Media tone: marketplace tier gradient, or the violet "mystery/other" tone
+ *  for non-tier NFTs (inscriptions, external mints). */
+export function auctionMediaStyle(tier: AuctionVM["tier"]): React.CSSProperties {
+  if (tier) return { background: TIERS[tier].cardBg };
+  return {
+    background:
+      "radial-gradient(circle at 65% 35%, rgba(167,139,250,0.3), transparent 60%), linear-gradient(145deg, #150f2b, #0a0716)",
+  };
+}
+
+export function AuctionCard({
+  auction,
+  onBid,
+}: {
+  auction: AuctionVM;
+  onBid: (a: AuctionVM) => void;
+}) {
+  const pill = auctionPill(auction);
+  const glyphColor = auction.tier ? `rgba(${TIERS[auction.tier].rgb},0.95)` : "rgba(196,181,253,0.95)";
+
+  return (
+    <article className="group flex min-w-0 flex-col gap-2.5 transition-transform duration-200 ease-out will-change-transform hover:-translate-y-1">
+      {/* Media — 16:9 tier tone, BountyCard chrome */}
+      <div
+        className="relative aspect-video w-full overflow-hidden rounded-xl border border-ink-700 transition-shadow duration-200 group-hover:shadow-[0_18px_44px_-16px_rgba(0,0,0,0.85)]"
+        style={auctionMediaStyle(auction.tier)}
+      >
+        {auction.imageUrl ? (
+          <Image
+            src={auction.imageUrl}
+            alt=""
+            aria-hidden
+            fill
+            sizes="(max-width: 768px) 100vw, 300px"
+            className="object-cover transition-transform duration-300 group-hover:scale-[1.04]"
+          />
+        ) : (
+          <div
+            aria-hidden
+            className="absolute inset-0 grid place-items-center text-[52px] transition-transform duration-300 group-hover:scale-[1.04]"
+            style={{ color: glyphColor, filter: "drop-shadow(0 6px 24px rgba(0,0,0,0.6))" }}
+          >
+            {auction.glyph}
+          </div>
+        )}
+        {/* legibility scrim */}
+        <div
+          aria-hidden
+          className="absolute inset-0"
+          style={{ background: "linear-gradient(180deg, rgba(0,0,0,0.42) 0%, rgba(0,0,0,0) 36%, rgba(0,0,0,0.6) 100%)" }}
+        />
+
+        {/* status pill — bagwork TONE grammar */}
+        <span
+          title={PILL_TIP[pill.tone]}
+          className={cn(
+            "absolute left-2 top-2 z-10 rounded-md px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wide",
+            PILL_TONE[pill.tone]
+          )}
+        >
+          {pill.label}
+        </span>
+
+        {/* share kebab — the marketplace's own menu (Post · Quote Post · DM) */}
+        <span className="absolute right-2 top-2 z-10" onClick={(e) => e.stopPropagation()}>
+          <DiamondActionsMenu items={SHARE_MENU_ITEMS} />
+        </span>
+
+        {/* LED clock ON the media — same behavior as bagwork (heat states) */}
+        <span className="absolute bottom-2 left-2 z-10">
+          <DigitalClock deadlineIso={auction.endsAt} size="sm" />
+        </span>
+
+        {/* bid count */}
+        <span
+          title={`${auction.bids} bids`}
+          className="absolute bottom-2 right-2 z-10 inline-flex items-center gap-1.5 text-[12px] font-extrabold tabular-nums text-white"
+          style={{ filter: "drop-shadow(0 1px 6px rgba(0,0,0,0.95))" }}
+        >
+          <Gavel size={12} className="text-green-300" />
+          <span key={auction.bids} className="sigma-count-pop inline-block">{auction.bids}</span>
+        </span>
+      </div>
+
+      {/* Seller byline — bagwork grammar (circular avatar, gold-check pairing) */}
+      <div className="flex items-center gap-2 px-0.5">
+        <CircleAvatar src={auction.seller.avatarUrl} alt={auction.seller.username} size={28} />
+        <span className="min-w-0 truncate text-[12px] font-semibold text-ink-300">@{auction.seller.username}</span>
+        <BadgeRow badges={auction.seller.badges} size={13} max={2} />
+        <span className="ml-auto shrink-0 text-[10.5px] text-ink-500">
+          {auction.kind === "LOOT_BOX" ? "platform drop" : "verified cNFT"}
+        </span>
+      </div>
+
+      {/* Bottom row — CURRENT BID vs the Bid action */}
+      <div className="flex items-end justify-between gap-2 px-0.5">
+        <div className="min-w-0">
+          <span className="mb-0.5 block text-[9px] font-bold uppercase tracking-[0.14em] text-ink-500">
+            Current bid
+          </span>
+          <span
+            className="font-mono text-[17px] font-extrabold leading-none tabular-nums text-green-300"
+            style={{ textShadow: "0 0 10px rgba(74,222,128,0.4)" }}
+          >
+            {auctionCurrencyGlyph(auction.currency)} {formatBid(auction.currentBid, auction.currency)}
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={() => onBid(auction)}
+          title={`Min increment ${auctionCurrencyGlyph(auction.currency)} ${formatBid(auction.minIncrement, auction.currency)}`}
+          className={cn(BTN, LIFT, PRIMARY, "min-w-[92px]")}
+        >
+          Bid
+        </button>
+      </div>
+    </article>
+  );
+}
