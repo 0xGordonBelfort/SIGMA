@@ -102,6 +102,14 @@ const IDLE_HIDE_MS = 5000;
  * close / body lock for the modal, page layout for routes).
  * ──────────────────────────────────────────────────────────────── */
 
+/** The reel the pointer last touched. With two reels VISIBLE at once
+ *  (e.g. the /clips page frame + a docked Clips module side by side)
+ *  the coverage probe below can't arbitrate — both are topmost at
+ *  their own centers — so arrow keys follow the pointer instead:
+ *  whichever reel was last entered/pressed owns them. Module-scoped
+ *  (not React state): shared across every mounted ClipReel. */
+let lastPointedReel: HTMLElement | null = null;
+
 export function ClipReel({
   clips,
   initialClipId,
@@ -142,10 +150,21 @@ export function ClipReel({
       }
       const container = scrollContainerRef.current;
       if (!container) return;
-      // Two reels can be mounted at once (the /clips page + the nav
-      // modal above it). Only the reel actually on top may handle the
-      // keys: probe the topmost element at this container's center —
-      // if it isn't ours, another surface covers us, so stand down.
+      // Pointer focus — when another LIVE reel was touched more
+      // recently, it owns the arrows (side-by-side reels: page frame +
+      // docked module). A stale pointer target (unmounted reel) is
+      // ignored.
+      if (
+        lastPointedReel &&
+        lastPointedReel !== container &&
+        document.contains(lastPointedReel)
+      ) {
+        return;
+      }
+      // Two reels can also be mounted STACKED (the /clips page + the
+      // nav modal above it). Only the reel actually on top may handle
+      // the keys: probe the topmost element at this container's center
+      // — if it isn't ours, another surface covers us, so stand down.
       const r = container.getBoundingClientRect();
       if (r.width === 0 || r.height === 0) return;
       const probe = document.elementFromPoint(
@@ -161,8 +180,19 @@ export function ClipReel({
         behavior: "smooth",
       });
     }
+    // A newly mounted reel claims pointer focus (the freshest surface —
+    // e.g. the nav modal opening over the /clips page — should own the
+    // arrows immediately, before the pointer ever enters it). Pointer
+    // enter/down re-arbitrates from there.
+    lastPointedReel = scrollContainerRef.current;
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      // Don't let an unmounted reel keep pointer focus.
+      if (lastPointedReel === scrollContainerRef.current) {
+        lastPointedReel = null;
+      }
+    };
   }, []);
 
   // Scroll the requested clip into view on mount. We run this after a
@@ -190,6 +220,12 @@ export function ClipReel({
     <div
       ref={scrollContainerRef}
       className={cn("overflow-y-auto snap-y snap-mandatory", className)}
+      onPointerEnter={() => {
+        lastPointedReel = scrollContainerRef.current;
+      }}
+      onPointerDown={() => {
+        lastPointedReel = scrollContainerRef.current;
+      }}
       style={
         {
           scrollbarWidth: "none",
