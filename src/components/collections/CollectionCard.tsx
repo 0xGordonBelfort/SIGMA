@@ -16,16 +16,15 @@
 // diamond metric explodes, one diamond flies to the left-nav PTS counter and
 // one to the creator's avatar.
 
-import { useEffect, useRef, useState } from "react";
 import { Heart } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { TIERS } from "@/lib/diamonds/tiers";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { BadgeRow } from "@/components/org/BadgeIcon";
-import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { DigitalClock } from "@/components/bagwork/DigitalClock";
 import { formatCompactAmount } from "@/lib/bagwork/format";
 import type { CollectionVM } from "@/lib/collections/types";
+import { useCollectionHeart } from "./useCollectionHeart";
 import { CollectionShareMenu } from "./CollectionShareMenu";
 
 // Button grammar — identical constants to BountyCard/AuctionCard.
@@ -54,9 +53,6 @@ const PILL: Record<CollectionVM["status"], { label: string; cls: string; tip: st
   },
 };
 
-// Platform heart cooldown — same pre-gate as BountyCard / LiveCardReactions.
-const HEART_COOLDOWN_MS = 60 * 60 * 1000;
-
 /** Media tone: marketplace tier gradient, violet mystery tone for tierless. */
 function mediaStyle(tier: CollectionVM["tier"]): React.CSSProperties {
   if (tier) return { background: TIERS[tier].cardBg };
@@ -79,9 +75,12 @@ function formatPrice(c: CollectionVM) {
 export function CollectionCard({
   collection: c,
   onMint,
+  onEngagement,
 }: {
   collection: CollectionVM;
   onMint?: (c: CollectionVM) => void;
+  /** Lifts local heart bumps to the page so other surfaces stay in sync. */
+  onEngagement?: (id: string, hearts: number, diamonds: number) => void;
 }) {
   const pill = PILL[c.status];
   const glyphColor = c.tier ? `rgba(${TIERS[c.tier].rgb},0.95)` : "rgba(196,181,253,0.95)";
@@ -94,91 +93,9 @@ export function CollectionCard({
   const hasGold = rawBadges.some((b) => b.goldCheck || b.kind === "FOUNDER" || b.kind === "ORG");
   const displayBadges = rawBadges.filter((b) => b.kind !== "DELTA" || hasGold);
 
-  // ── Hearts: the app-wide DiamondRewards bus — the exact BountyCard wiring.
-  const rewards = useDiamondRewards();
-  const heartBtnRef = useRef<HTMLButtonElement>(null);
-  const diamondChipRef = useRef<HTMLSpanElement>(null);
-  const creatorRef = useRef<HTMLSpanElement>(null);
-  const [hearts, setHearts] = useState(c.hearts);
-  const [diamonds, setDiamonds] = useState(c.diamonds);
-  const [rewardPulse, setRewardPulse] = useState(0);
-  const [lastHeartAt, setLastHeartAt] = useState<number | null>(null);
-  const [note, setNote] = useState<string | null>(null);
-  const noteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const heartKey = `sigma:heart:collection:${c.id}`;
-
-  useEffect(() => {
-    try {
-      const raw = window.localStorage.getItem(heartKey);
-      const t = raw ? Number(raw) : NaN;
-      if (Number.isFinite(t)) setLastHeartAt(t);
-    } catch {
-      /* localStorage unavailable — in-memory only */
-    }
-  }, [heartKey]);
-  useEffect(
-    () => () => {
-      if (noteTimer.current) clearTimeout(noteTimer.current);
-    },
-    []
-  );
-
-  function showNote(msg: string) {
-    setNote(msg);
-    if (noteTimer.current) clearTimeout(noteTimer.current);
-    noteTimer.current = setTimeout(() => setNote(null), 1800);
-  }
-
-  async function onHeart() {
-    if (c.viewerIsCreator && !c.demo) {
-      showNote("Can't heart your own");
-      return;
-    }
-    if (lastHeartAt && Date.now() - lastHeartAt < HEART_COOLDOWN_MS) {
-      showNote("1 heart per hour");
-      return;
-    }
-    const t = Date.now();
-    setLastHeartAt(t);
-    try {
-      window.localStorage.setItem(heartKey, String(t));
-    } catch {
-      /* ignore persistence failure */
-    }
-    setHearts((h) => h + 1);
-    setDiamonds((d) => d + 1);
-    setRewardPulse((n) => n + 1);
-    const heartRect = heartBtnRef.current?.getBoundingClientRect() ?? null;
-    const diamondRect = diamondChipRef.current?.getBoundingClientRect() ?? null;
-    const creatorRect = creatorRef.current?.getBoundingClientRect() ?? null;
-    if (heartRect) rewards?.rewardFromHeart({ heartRect, diamondRect, creatorRect, amount: 1 });
-    if (c.demo) return; // sample rows celebrate locally, no write
-    try {
-      const res = await fetch(`/api/collections/${c.id}/heart`, { method: "POST" });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setHearts((h) => Math.max(0, h - 1));
-        setDiamonds((d) => Math.max(0, d - 1));
-        if (res.status === 429) {
-          showNote("1 heart per hour");
-        } else {
-          showNote(data.error === "OWN_COLLECTION" ? "Can't heart your own" : "Couldn't heart");
-          setLastHeartAt(null);
-          try {
-            window.localStorage.removeItem(heartKey);
-          } catch {
-            /* ignore */
-          }
-        }
-      } else if (typeof data.hearts === "number") {
-        const total = data.hearts as number;
-        setHearts((prev) => (total >= prev ? total : prev));
-        setDiamonds((prev) => (total >= prev ? total : prev));
-      }
-    } catch {
-      /* network error — keep the optimistic value, self-heals next load */
-    }
-  }
+  // ── Hearts: the ONE shared engagement hook (bus + cooldown + reconcile).
+  const { hearts, diamonds, rewardPulse, note, onHeart, heartBtnRef, diamondChipRef, creatorRef } =
+    useCollectionHeart(c, onEngagement);
 
   return (
     <article className="group flex min-w-0 flex-col gap-2.5 transition-transform duration-200 ease-out will-change-transform hover:-translate-y-1">
