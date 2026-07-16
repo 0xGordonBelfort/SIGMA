@@ -8,9 +8,10 @@
 // from GET /api/clips when opened, shapes the rows into the MockClip VM
 // every clip surface speaks, and hands the reel to ClipViewerModal — the
 // live immersive viewer (autoplay-on-snap, idle-fading chrome, hearts +
-// comments + repost + React rail, Σ Create CTA, comment sheet). Reusing
-// the viewer wholesale keeps the nav experience pixel-identical to
-// clicking a clip anywhere else in the app.
+// comments + repost + React rail, Σ Create CTA, comment sheet). The
+// reel itself (ClipReel, exported from ClipViewerModal.tsx) is the same
+// component the /clips route hosts in its in-page 520×910 frame —
+// one reel implementation, pixel-identical everywhere.
 //
 // States:
 //   • loading — same portrait frame with a pulsing Σ so the swap to the
