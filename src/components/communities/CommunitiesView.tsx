@@ -20,15 +20,18 @@ import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { Avatar } from "@/components/ui/Avatar";
 import { LivePill } from "@/components/streams/LivePill";
 import { BadgeRow } from "@/components/org/BadgeIcon";
+import { CommunitiesTopBar } from "./CommunitiesTopBar";
 import { CommunityArt } from "./CommunityArt";
 import { CommunitySpark } from "./CommunitySpark";
 import { CommunityMenu } from "./CommunityMenu";
 import { CommunityReactions, type HeartTapRects } from "./CommunityReactions";
 import styles from "./CommunitiesView.module.css";
 
-// Communities discovery (/communities) — the locked v9 redesign (rev 2):
-// eyebrow header + search, TRENDING NOW auto-rotating marquee of 200px art
-// tiles with hover reveal, gate-pill/sort controls, the borderless
+// Communities discovery (/communities) — the locked v9 redesign (rev 3):
+// the app's token-page top bar (CommunitiesTopBar: back · global search
+// (⌘K) · clipboard · Live Spaces cluster), TRENDING NOW auto-rotating
+// marquee of 200px art tiles with hover reveal, gate-pill/filter/sort
+// controls (the grid filter lives HERE, not in the top bar), the borderless
 // auto-fill grid (1:1 art + spark overlay + identity rows + ◆/members/♥
 // metrics), and the right-rail "Top Communities" leaderboard (all-real
 // market-cap data) that morphs into a horizontal snap carousel above the
@@ -263,40 +266,10 @@ export function CommunitiesView({
       />
 
       <div className="relative">
-        {/* ── Header ─────────────────────────────────────────────────── */}
-        <header className="mb-2.5 flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2 font-mono text-[11px] font-bold uppercase tracking-[0.18em] text-ink-300">
-              <span
-                className="text-green-400"
-                style={{ textShadow: "0 0 10px rgba(74,222,128,0.55)" }}
-              >
-                Σ
-              </span>
-              THE SOCIAL ΣXCHANGE
-            </div>
-            <h1 className="mt-2 text-[26px] font-extrabold leading-[1.1] tracking-tight text-white">
-              Communities
-            </h1>
-            <p className="mt-1.5 text-[13.5px] text-ink-400">
-              Token-gated hubs for every launch. Hold the coin, join the
-              floor.
-            </p>
-          </div>
-          <div className="relative w-full sm:w-auto">
-            <Search
-              size={15}
-              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-400"
-            />
-            <input
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              placeholder="Search communities…"
-              aria-label="Search communities"
-              className="h-11 w-full rounded-xl border border-ink-600 bg-ink-800 pl-9 pr-4 text-[13.5px] text-white placeholder:text-ink-400 transition focus:border-white focus:outline-none sm:w-[250px]"
-            />
-          </div>
-        </header>
+        {/* ── Top bar — the token-page header (back · global search (⌘K) ·
+               clipboard · Live Spaces cluster). The communities grid FILTER
+               moved into the controls row below. ────────────────────────── */}
+        <CommunitiesTopBar anchor={trending[0] ?? communities[0] ?? null} />
 
         {/* ── Trending marquee — continuous auto-rotation, pauses on
                hover/focus so the reveal + clicks stay usable. ──────────── */}
@@ -374,6 +347,21 @@ export function CommunitiesView({
                 </button>
               );
             })}
+          </div>
+          {/* Communities grid filter — relocated here from the old page
+              header (the top bar's search is the app-wide global search). */}
+          <div className="relative min-w-0 flex-1 sm:max-w-[250px]">
+            <Search
+              size={15}
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-400"
+            />
+            <input
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="Search communities…"
+              aria-label="Search communities"
+              className="h-[42px] w-full rounded-xl border border-ink-600 bg-ink-800 pl-9 pr-3 text-[13px] font-semibold text-white placeholder:text-ink-400 transition focus:border-white focus:outline-none"
+            />
           </div>
           <div className="flex-1" />
           <select
