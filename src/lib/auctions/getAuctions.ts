@@ -65,7 +65,9 @@ function toVM(r: Row, viewerId: string | null, badges: Map<string, UserBadge[]>)
     minIncrement: toDisplay(r.minIncrement, currency),
     bids: r.bidCount,
     endsAt: r.endsAt.toISOString(),
-    status: r.status,
+    // The board only ever loads LIVE rows; DRAFT never reaches a VM. The VM
+    // type intentionally omits DRAFT (a create-internal state).
+    status: r.status as AuctionVM["status"],
     reserveMet:
       r.reservePrice == null ? null : (r.currentBid ?? 0n) >= r.reservePrice,
     seller: {
