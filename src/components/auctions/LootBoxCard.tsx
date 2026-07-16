@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+
 // Auctions — Σ loot box card (PLATFORM-ONLY drops). Same card shell as
 // AuctionCard, but the media is the house pure-CSS spinning loot cube
 // (LootBox3D) over the tier tone, with the platform-authored odds chips
@@ -33,7 +35,9 @@ export function LootBoxCard({
   const pill = auctionPill(auction);
 
   return (
-    <article className="group flex min-w-0 flex-col gap-2.5 transition-transform duration-200 ease-out will-change-transform hover:-translate-y-1">
+    <article className="group relative flex min-w-0 flex-col gap-2.5 transition-transform duration-200 ease-out will-change-transform hover:-translate-y-1">
+      {/* Whole-card link to the detail page (Bid button sits above it via z-10). */}
+      <Link href={`/diamonds/auctions/${auction.id}`} className="absolute inset-0 z-0 rounded-2xl" aria-label={auction.title} />
       {/* Media — spinning loot cube on the tier tone */}
       <div
         className="relative aspect-video w-full overflow-hidden rounded-xl border border-ink-700 transition-shadow duration-200 group-hover:shadow-[0_18px_44px_-16px_rgba(0,0,0,0.85)]"
@@ -99,7 +103,7 @@ export function LootBoxCard({
         <span className="ml-auto shrink-0 text-[10.5px] text-ink-500">platform drop</span>
       </div>
 
-      <div className="flex items-end justify-between gap-2 px-0.5">
+      <div className="relative z-10 flex items-end justify-between gap-2 px-0.5">
         <div className="min-w-0">
           <span className="mb-0.5 block text-[9px] font-bold uppercase tracking-[0.14em] text-ink-500">
             Current bid
