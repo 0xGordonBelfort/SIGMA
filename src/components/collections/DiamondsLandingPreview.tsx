@@ -24,6 +24,9 @@ import { BadgeRow } from "@/components/org/BadgeIcon";
 import { formatCompactAmount } from "@/lib/bagwork/format";
 import { demoCollections } from "@/lib/collections/demo";
 import { demoDiamonds, type DiamondItemVM } from "@/lib/collections/demoDiamonds";
+import { demoDiamondMarket } from "@/lib/diamonds/demo";
+import { DiamondBundleCard } from "@/components/diamonds/DiamondBundleCard";
+import { DiamondBrowseToolbar, type TierFilter, type DiamondSort } from "@/components/diamonds/DiamondBrowseToolbar";
 import type { CollectionVM } from "@/lib/collections/types";
 import { AppShell } from "@/components/nav/AppShell";
 import { MintingCueCard } from "./MintingCueCard";
@@ -49,7 +52,7 @@ function fmtPrice(c: CollectionVM) {
    stand-ins (the real cluster mounts LiveSpacesDrawer). ── */
 function SigmaTopBar({ value, onChange }: { value: string; onChange: (v: string) => void }) {
   return (
-    <div className="flex h-[60px] items-center gap-3 border-b border-[#1e211e] bg-[#0e100e] px-4">
+    <div className="flex h-[60px] items-center gap-3 bg-[#0e100e] px-4">
       <button
         type="button"
         aria-label="Back"
@@ -143,6 +146,40 @@ function useAutoScroll(ref: React.RefObject<HTMLDivElement | null>, pxPerTick = 
       el.removeEventListener("mouseleave", out);
     };
   }, [ref, pxPerTick]);
+}
+
+/* ── Diamonds tab — the original marketplace grid (REAL DiamondBrowseToolbar
+   + DiamondBundleCard over the demo market), same filter/sort pipeline as
+   DiamondsView's market tab. ── */
+function DiamondsGridTab() {
+  const data = useMemo(() => demoDiamondMarket(), []);
+  const [tier, setTier] = useState<TierFilter>("all");
+  const [query, setQuery] = useState("");
+  const [sort, setSort] = useState<DiamondSort>("rarity");
+  const visible = useMemo(() => {
+    let rows = data.bundles.filter((b) => tier === "all" || b.tier === tier);
+    const q = query.trim().toLowerCase();
+    if (q) rows = rows.filter((b) => b.seller.username.toLowerCase().includes(q));
+    rows = [...rows];
+    if (sort === "price-asc") rows.sort((a, b) => a.priceSol - b.priceSol);
+    else if (sort === "price-desc") rows.sort((a, b) => b.priceSol - a.priceSol);
+    else if (sort === "rarity") rows.sort((a, b) => TIERS[a.tier].order - TIERS[b.tier].order || a.serial - b.serial);
+    return rows;
+  }, [data, tier, query, sort]);
+  return (
+    <div className="mt-5">
+      <div className="mb-3 flex items-baseline gap-2.5">
+        <h2 className="text-[17px] font-extrabold tracking-tight text-white">Browse collectibles</h2>
+        <span className="text-[11px] tabular-nums text-ink-500">{visible.length} listed</span>
+      </div>
+      <DiamondBrowseToolbar tier={tier} onTierChange={setTier} query={query} onQueryChange={setQuery} sort={sort} onSortChange={setSort} />
+      <div className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+        {visible.map((b) => (
+          <DiamondBundleCard key={b.id} bundle={b} />
+        ))}
+      </div>
+    </div>
+  );
 }
 
 /* ── section header with rail arrows ── */
@@ -316,6 +353,7 @@ function CollectionRow({
 function Landing() {
   const [rows, setRows] = useState<CollectionVM[]>(() => demoCollections());
   const [dRows, setDRows] = useState<DiamondItemVM[]>(() => demoDiamonds());
+  const [tab, setTab] = useState<"market" | "diamonds" | "auctions" | "vault">("market");
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 } | null>(null);
   const trendRail = useRef<HTMLDivElement>(null);
@@ -403,32 +441,52 @@ function Landing() {
   return (
     <>
       <SigmaTopBar value={search} onChange={setSearch} />
-      <div className="mx-auto w-full max-w-[1220px] px-5 pb-24 pt-4">
-      {/* tab navigation — Diamonds | Auctions | Vault (marketplace switcher) */}
+      {/* Same content column as the rest of the app (DiamondsView grammar):
+          flush against the nav, mx-auto max-w-[1600px], no extra inset —
+          AppShell's <main> already provides the app-standard px-4. */}
+      <div className="mx-auto w-full max-w-[1600px] pb-24 pt-1">
+      {/* tab navigation — Marketplace | Diamonds | Auctions | Vault */}
       <div role="tablist" className="inline-flex items-center gap-1 rounded-2xl border border-ink-700 bg-ink-850 p-1">
-        {["Diamonds", "Auctions", "Vault"].map((label, i) => (
+        {(
+          [
+            { key: "market", label: "Marketplace" },
+            { key: "diamonds", label: "Diamonds" },
+            { key: "auctions", label: "Auctions" },
+            { key: "vault", label: "Vault" },
+          ] as const
+        ).map((t) => (
           <button
-            key={label}
+            key={t.key}
             role="tab"
-            aria-selected={i === 0}
+            aria-selected={tab === t.key}
             type="button"
-            title={i === 0 ? undefined : "Preview — tabs wire up in the main-app integration"}
+            onClick={() => setTab(t.key)}
             className={cn(
               "h-9 rounded-xl px-4 text-sm font-bold transition-all duration-150 ease-out will-change-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
-              i === 0 ? "bg-ink-700 text-white shadow-[0_1px_0_rgba(255,255,255,0.04)]" : "text-ink-400 hover:bg-ink-800/40 hover:text-white"
+              tab === t.key ? "bg-ink-700 text-white shadow-[0_1px_0_rgba(255,255,255,0.04)]" : "text-ink-400 hover:bg-ink-800/40 hover:text-white"
             )}
           >
-            {label}
+            {t.label}
           </button>
         ))}
       </div>
+
+      {tab === "diamonds" ? <DiamondsGridTab /> : null}
+      {tab === "auctions" || tab === "vault" ? (
+        <div className="mt-6 rounded-2xl border border-ink-700 bg-ink-900/40 px-6 py-14 text-center">
+          <p className="text-sm font-bold text-ink-300">{tab === "auctions" ? "Auctions" : "The Vault"} lives on /diamonds — untouched by this redesign.</p>
+          <p className="mt-1 text-[12px] text-ink-500">This preview only carries the new Marketplace landing and the Diamonds grid; the real tabs wire up in the main-app integration.</p>
+        </div>
+      ) : null}
+      {tab === "market" ? (
+        <>
       {/* ── trending diamonds rail ── */}
-      <SectionHead title="Trending Diamonds" hint="individual diamonds · hover for the creator · ♥ below the art" onLeft={scroll(trendRail, -368)} onRight={scroll(trendRail, 368)} />
+      <SectionHead title="Diamonds" hint="individual diamonds · hover for the creator · ♥ below the art" onLeft={scroll(trendRail, -368)} onRight={scroll(trendRail, 368)} />
       <div ref={trendRail} className="flex gap-3.5 overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {/* 4 copies: the small cards are narrower than the viewport, so 2
             copies would put the wrap point (scrollWidth/2) on screen. With an
             even copy count the wrap always lands on a copy boundary. */}
-        {[...trending, ...trending, ...trending, ...trending].map((d, i) => (
+        {[...trending, ...trending, ...trending, ...trending, ...trending, ...trending].map((d, i) => (
           <TrendingDiamondCard
             key={`${d.id}-${Math.floor(i / Math.max(trending.length, 1))}`}
             diamond={d}
@@ -440,9 +498,9 @@ function Landing() {
       {/* ── currently minting carousel ── */}
       <SectionHead title="Currently Minting" hint="live LED mint windows · upcoming launches trail" onLeft={scroll(mintRail, -664)} onRight={scroll(mintRail, 664)} />
       <div ref={mintRail} className="flex gap-4 overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-        {[...minting, ...minting].map((c, i) => (
+        {[...minting, ...minting, ...minting, ...minting].map((c, i) => (
           <MintingCueCard
-            key={`${c.id}-${i < minting.length ? "a" : "b"}`}
+            key={`${c.id}-${Math.floor(i / Math.max(minting.length, 1))}`}
             collection={c}
             onMint={onMint}
             onEngagement={onEngagement}
@@ -451,10 +509,8 @@ function Landing() {
         {minting.length === 0 ? <p className="py-10 text-sm text-ink-500">Nothing minting matches the search.</p> : null}
       </div>
 
-      </div>
-
       {/* ── Collections — frameless, FULL-BLEED (Magic Eden style) ── */}
-      <div className="w-full px-4 pb-4">
+      <div className="w-full pb-4">
         <div className="mb-3 mt-8 flex items-baseline gap-2.5">
           <h2 className="text-[17px] font-extrabold tracking-tight text-white">Collections</h2>
           <span className="text-[11px] text-ink-500">sortable · every row hearts + shares like a card</span>
@@ -487,11 +543,14 @@ function Landing() {
         </table>
         {table.length === 0 ? <p className="py-10 text-center text-sm text-ink-500">Nothing matches — clear the search.</p> : null}
         </div>
+      </div>
+        </>
+      ) : null}
 
-        <p className="mt-8 text-center text-[11px] leading-relaxed text-ink-600">
-          :3040 preview · demo rows · carousels auto-scroll (hover pauses) · one shared engagement hook across rail,
-          carousel, and table · Vault, Auctions, and Marketplace are untouched by this redesign
-        </p>
+      <p className="mt-8 text-center text-[11px] leading-relaxed text-ink-600">
+        :3040 preview · demo rows · carousels auto-scroll (hover pauses) · one shared engagement hook across rail,
+        carousel, and table · the real Auctions and Vault tabs are untouched by this redesign
+      </p>
       </div>
     </>
   );
