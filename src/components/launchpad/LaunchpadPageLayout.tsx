@@ -12,14 +12,14 @@
 //     navigates (?token=<mint>) to the full-page Padre-style
 //     TokenTradingView, which replaces the board while the left nav stays
 //     put; clicking its Fast Buy button does a quick buy instead.
-//   • Sigma Creator → the EXISTING CreatorTokenCard ("Q-card") grid of
-//     live fair launches, with the shared right rail. Untouched.
-//   • Sigma Pre-Sale → the EXISTING presale Q-card grid, with the shared
-//     right rail. Untouched.
+//   • Sigma Creator → the LOCKED cue-card grid (CreatorTokenCueCard,
+//     components/cuecards) of live fair launches, with the shared right
+//     rail. Click behavior unchanged (opens TokenTradingView).
+//   • Sigma Pre-Sale → the LOCKED pre-sale cue-card grid
+//     (PreSaleCueCard), with the shared right rail.
 //
-// STRICT: the Q-cards, presale cards, live modals and token detail views
-// are NOT modified here. The dense board + its card are a separate
-// surface layered on top.
+// STRICT: the live modals and token detail views are NOT modified here.
+// The dense board + its card are a separate surface layered on top.
 
 import {
   Suspense,
@@ -60,7 +60,7 @@ import { cn } from "@/lib/utils";
 const LaunchCreateInline = lazy(() =>
   import("./LaunchCreateInline").then((m) => ({ default: m.LaunchCreateInline }))
 );
-import { CreatorTokenCard } from "./CreatorTokenCard";
+import { TerminalQCardGrid } from "@/components/cuecards/TerminalQCardGrid";
 import { SharedLaunchRightRail } from "./SharedLaunchRightRail";
 import { TerminalBoard } from "./TerminalBoard";
 import { DexScreener } from "./DexScreener";
@@ -872,9 +872,8 @@ export function LaunchpadPageLayout({
               (Trending Now is hidden here — it's board-tab-only). */}
           <DexBoostRail onOpen={openToken} />
           <div className="min-h-0 flex-1 overflow-y-auto">
-          <div className="py-3 grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3">
             {visibleQ.length === 0 ? (
-              <div className="col-span-full py-16 text-center text-sm text-ink-400">
+              <div className="py-16 text-center text-sm text-ink-400">
                 {searchQuery
                   ? `No ${isPresaleTab ? "presales" : "launches"} match "${searchQuery}".`
                   : isPresaleTab
@@ -882,47 +881,21 @@ export function LaunchpadPageLayout({
                     : "No launches yet. Be the first to launch one."}
               </div>
             ) : (
-              visibleQ.map((l) => {
-              const isSelected = l.mint === selectedMint;
-              // New rule: clicking a Q-card opens the large expanded token
-              // view (TokenTradingView) — the same destination as the board
-              // rows — never the live room directly. (It also keeps the
-              // right-rail selection in sync for the rail's own preview.)
-              const openLaunch = () => {
-                setSelectedByTab((prev) => ({ ...prev, [railKey]: l.mint }));
-                openToken(terminalEntryFromLaunch(l));
-              };
-              return (
-                <div
-                  key={l.mint}
-                  role="button"
-                  tabIndex={0}
-                  onClick={openLaunch}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      openLaunch();
-                    }
-                  }}
-                  className={cn(
-                    // Borderless, Pump.fun-style card that blends seamlessly
-                    // with the page at rest (no surface, no outline). On hover
-                    // the whole card — image + every metric below it — lifts
-                    // dramatically while a soft surface + deep shadow fade in
-                    // for a premium feel. Selection keeps that raised surface
-                    // persistently instead of using a border.
-                    "w-full block rounded-2xl overflow-hidden transition-all duration-200 ease-out active:scale-[0.99] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-green-400/70",
-                    isSelected
-                      ? "-translate-y-1.5 bg-ink-800 shadow-[0_22px_44px_-18px_rgba(0,0,0,0.72)]"
-                      : "hover:-translate-y-1.5 hover:bg-ink-800 hover:shadow-[0_22px_44px_-18px_rgba(0,0,0,0.72)]"
-                  )}
-                >
-                  <CreatorTokenCard launch={l} dense />
-                </div>
-              );
-            })
-          )}
-          </div>
+              // The LOCKED cue-card grid (V15 grammar) — replaces the old
+              // dense CreatorTokenCard map. Clicking a tile still opens the
+              // large expanded token view (TokenTradingView) — the same
+              // destination as the board rows — and keeps the right-rail
+              // selection in sync for the rail's own preview.
+              <TerminalQCardGrid
+                launches={visibleQ}
+                isPresale={isPresaleTab}
+                selectedMint={selectedMint}
+                onOpenLaunch={(l) => {
+                  setSelectedByTab((prev) => ({ ...prev, [railKey]: l.mint }));
+                  openToken(terminalEntryFromLaunch(l));
+                }}
+              />
+            )}
           </div>
         </div>
       )}

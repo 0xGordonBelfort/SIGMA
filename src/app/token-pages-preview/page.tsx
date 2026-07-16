@@ -15,7 +15,7 @@ const PAGES = [
   {
     href: "/token-pages-preview/creators",
     title: "Creator Tokens",
-    body: "Live curves, pre-sales and graduates on the locked grid — real TokenLaunch rows.",
+    body: "Live curves and graduates on the locked grid — real TokenLaunch rows (pre-sales live on their own page).",
   },
   {
     href: "/token-pages-preview/markets",
@@ -26,6 +26,16 @@ const PAGES = [
     href: "/token-pages-preview/presales",
     title: "Pre-Sales",
     body: "PUMP_MAX raises with the blue grammar — real SOL totals.",
+  },
+  {
+    href: "/token-pages-preview/terminal?tab=creator",
+    title: "REAL Sigma Terminal (no-auth mount)",
+    body: "The exact /launchpad component — review the cue-card swap on the Creator / Pre-Sale / Predictions tabs.",
+  },
+  {
+    href: "/token-pages-preview/terminal-markets",
+    title: "REAL Prediction Markets layout (no-auth mount)",
+    body: "The exact /prediction-markets component — cue-card grid mode + banner mode + expanded-modal bet flow.",
   },
 ];
 

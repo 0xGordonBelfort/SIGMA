@@ -2,9 +2,10 @@
 // REAL rows everywhere a table exists:
 //   • Creator tokens + pre-sales → TokenLaunch (indexer aggregates: mcap,
 //     24h change, holder count, raise totals) — same filter semantics as
-//     /api/launchpad/live (fair = LIVE|GRADUATED, presale = PUMP_MAX
+//     /api/launchpad/live (tokens = LIVE|GRADUATED, presale = PUMP_MAX
 //     PENDING|LIVE) and the same bonding derivation as /api/terminal/board
-//     (raisedSol / graduationSol, graduated → 100).
+//     (raisedSol / graduationSol, graduated → 100). Each type renders ONLY
+//     on its own page (strict separation, user review 2026-07-16).
 //   • Prediction markets → getOpenPredictionMarkets(), the SAME shared
 //     helper /prediction-markets renders from, so the cue cards and the
 //     production page can never drift.
@@ -20,8 +21,8 @@ import {
   marketExtrasFor,
   seededBondPct,
 } from "./seeds";
+import { endsLabel, titleCaseCategory } from "./marketFormat";
 import type {
-  CreatorsGridItem,
   CueCreator,
   MarketCueCardVM,
   PresaleCueCardVM,
@@ -132,15 +133,17 @@ function toPresaleVM(row: LaunchRow): PresaleCueCardVM {
   };
 }
 
-/** Creators grid: fair launches (LIVE|GRADUATED) + active PUMP_MAX
- *  pre-sales, mixed in one grid like the locked mockup. */
-export async function getCreatorsGrid(): Promise<CreatorsGridItem[]> {
+/** Creators grid: TRADING tokens only — fair launches (LIVE|GRADUATED)
+ *  plus graduated PUMP_MAX (a graduated pre-sale trades like any token).
+ *  Active pre-sales are EXCLUDED — strict type-per-page separation (user
+ *  review 2026-07-16); they render only on the Pre-Sales page. */
+export async function getCreatorsGrid(): Promise<TokenCueCardVM[]> {
   const [rows, liveStreams] = await Promise.all([
     prisma.tokenLaunch.findMany({
       where: {
         OR: [
           { kind: "FAIR_LAUNCH", status: { in: ["LIVE", "GRADUATED"] } },
-          { kind: "PUMP_MAX", status: { in: ["PENDING", "LIVE"] } },
+          { kind: "PUMP_MAX", status: "GRADUATED" },
         ],
       },
       select: LAUNCH_SELECT,
@@ -153,11 +156,7 @@ export async function getCreatorsGrid(): Promise<CreatorsGridItem[]> {
     }),
   ]);
   const liveCreatorIds = new Set(liveStreams.map((s) => s.creatorId));
-  return rows.map((r) =>
-    r.kind === "PUMP_MAX" && r.status !== "GRADUATED"
-      ? toPresaleVM(r as LaunchRow)
-      : toTokenVM(r as LaunchRow, liveCreatorIds)
-  );
+  return rows.map((r) => toTokenVM(r as LaunchRow, liveCreatorIds));
 }
 
 /** Pre-Sales page: active PUMP_MAX raises, biggest fill first. */
@@ -169,20 +168,6 @@ export async function getPresaleCards(): Promise<PresaleCueCardVM[]> {
     take: 100,
   });
   return rows.map((r) => toPresaleVM(r as LaunchRow));
-}
-
-function endsLabel(closesAtIso: string): string {
-  const ms = new Date(closesAtIso).getTime() - Date.now();
-  if (!Number.isFinite(ms) || ms <= 0) return "closing";
-  const mins = Math.floor(ms / 60_000);
-  if (mins < 60) return `${Math.max(1, mins)}m`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 48) return `${hours}h`;
-  return `${Math.floor(hours / 24)}d`;
-}
-
-function titleCase(cat: string): string {
-  return cat.charAt(0) + cat.slice(1).toLowerCase();
 }
 
 /** Prediction markets — real OPEN rows via the app's shared feed helper. */
@@ -217,7 +202,7 @@ export async function getMarketCards(): Promise<MarketCueCardVM[]> {
         slug: m.slug,
         question: m.question,
         imageUrl: m.imageUrl,
-        category: titleCase(m.category),
+        category: titleCaseCategory(m.category),
         volumeUsd: Number(m.volumeUsdc),
         endsLabel: endsLabel(m.closesAt),
         yesPct: Math.round(yesPrice * 100),

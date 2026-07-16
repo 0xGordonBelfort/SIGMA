@@ -1,7 +1,8 @@
 "use client";
 
 // PredictionMarketCueCard — the LOCKED grid cue card for a binary
-// prediction market (V15 grammar): borderless 1:1 art + spark, odds LCD
+// prediction market (V15 grammar): clean borderless 1:1 art (NO spark —
+// user review 2026-07-16: "keep them clean without the chart"), odds LCD
 // bottom-right COLORED BY THE WINNING SIDE (YES → green rgba(74,222,128,
 // .62), NO → red rgba(248,113,113,.62) — locked global rule), 2-line
 // clamped question as the title (+ ⋮), "category · vol · ends" line,
@@ -13,10 +14,10 @@
 // YES/NO taps toast the TODO instead of opening a bet ticket.
 
 import { useRef, type ReactNode } from "react";
+import { cn } from "@/lib/utils";
 import type { MarketCueCardVM } from "@/lib/cuecards/types";
 import { formatUsdCompact } from "@/lib/communities/format";
 import { CueCardArt } from "./CueCardArt";
-import { CueCardSpark } from "./CueCardSpark";
 import { CueCardMenu } from "./CueCardMenu";
 import { CueCardReactions, type HeartTapRects } from "./CueCardReactions";
 import { CreatorRow } from "./CreatorRow";
@@ -39,6 +40,8 @@ export function PredictionMarketCueCard({
   onHeart,
   onDemoProfile,
   onToast,
+  onBet: onBetOverride,
+  hoverLift = true,
 }: {
   vm: MarketCueCardVM;
   hearts: number;
@@ -51,12 +54,23 @@ export function PredictionMarketCueCard({
   ) => void;
   onDemoProfile: (handle: string) => void;
   onToast: (msg: ReactNode) => void;
+  /** Real bet routing — the production markets page passes a handler
+   *  that opens the market's real bet surface (ExpandedMarketModal).
+   *  Omitted → the preview's TODO toast. */
+  onBet?: (side: "YES" | "NO") => void;
+  /** false → suppress the card's own hover translate (embedded inside a
+   *  wrapper that already lifts, e.g. the selection tile). */
+  hoverLift?: boolean;
 }) {
   const pfpRef = useRef<HTMLSpanElement>(null);
   const yesWinning = vm.winningSide === "YES";
   const oddsPct = yesWinning ? vm.yesPct : 100 - vm.yesPct;
 
   const onBet = (side: "YES" | "NO") => {
+    if (onBetOverride) {
+      onBetOverride(side);
+      return;
+    }
     // TODO: open the real bet ticket once a market detail/bet flow is
     // reachable from outside /prediction-markets.
     onToast(
@@ -73,9 +87,13 @@ export function PredictionMarketCueCard({
     <article
       data-testid="market-card"
       data-winning={vm.winningSide}
-      className="group relative min-w-0 text-left transition-transform duration-200 ease-out hover:-translate-y-[3px] will-change-transform"
+      className={cn(
+        "group relative min-w-0 text-left transition-transform duration-200 ease-out will-change-transform",
+        hoverLift && "hover:-translate-y-[3px]"
+      )}
     >
-      {/* 1:1 borderless art + spark + odds LCD (winning-side color) */}
+      {/* 1:1 borderless art + odds LCD (winning-side color) — no spark:
+          market cards stay clean per user review. */}
       <div className="relative block aspect-square overflow-hidden rounded-xl bg-black transition-shadow duration-200 group-hover:shadow-[0_14px_34px_-18px_rgba(0,0,0,0.7)]">
         <span className="absolute inset-0 block transition-transform duration-300 ease-out group-hover:scale-[1.03]">
           <CueCardArt
@@ -86,10 +104,6 @@ export function PredictionMarketCueCard({
             tag="thumb"
           />
         </span>
-        <CueCardSpark
-          ticker={vm.slug}
-          change24hPct={yesWinning ? 1 : -1}
-        />
         <CueBondLCD
           value={`${oddsPct}%`}
           color={yesWinning ? LCD_GREEN : LCD_RED}
@@ -149,13 +163,16 @@ export function PredictionMarketCueCard({
         </button>
       </div>
 
-      {/* creator row */}
-      <CreatorRow
-        ref={pfpRef}
-        creator={vm.creator}
-        onDemoProfile={onDemoProfile}
-        className="mt-[9px]"
-      />
+      {/* creator row — hidden when the data source carries no author
+          (the Terminal's LivePredictionCardData feed). */}
+      {vm.creator && (
+        <CreatorRow
+          ref={pfpRef}
+          creator={vm.creator}
+          onDemoProfile={onDemoProfile}
+          className="mt-[9px]"
+        />
+      )}
 
       {/* metrics row — ◆ left · ♥ right */}
       <CueCardReactions

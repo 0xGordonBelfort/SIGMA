@@ -39,12 +39,18 @@ import { ExpandedMarketModal } from "./ExpandedMarketModal";
 import { isPaperMarket } from "@/lib/predictions/marketMode";
 import { PaperBadge, PaperExplainerLine } from "./PaperBadge";
 import { cn } from "@/lib/utils";
+import { PredictionMarketCueCard } from "@/components/cuecards/PredictionMarketCueCard";
+import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
+import { marketToCueVM } from "@/components/cuecards/adapters";
 
 export function PredictionMarketsPageLayout({
   markets,
   autoSuggest = false,
   onSuggestConsumed,
-  wide = false,
+  // Kept for API compatibility with the Terminal embed — the locked
+  // auto-fill cue grid now adapts to any column width by itself.
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  wide: _wide = false,
 }: {
   markets: LivePredictionCardData[];
   /** When flipped true (e.g. by the universal "Create Prediction
@@ -152,6 +158,31 @@ export function PredictionMarketsPageLayout({
     return markets.filter((m) => m.question.toLowerCase().includes(q));
   }, [markets, searchQuery]);
 
+  // LOCKED cue-card VMs for the grid layout (banner mode keeps the full
+  // LivePredictionCard). Non-binary rows map to null and keep the
+  // existing compact tile so multi-outcome markets don't lose their UI.
+  const cueVMById = useMemo(() => {
+    const map = new Map<string, NonNullable<ReturnType<typeof marketToCueVM>>>();
+    for (const m of markets) {
+      const vm = marketToCueVM(m);
+      if (vm) map.set(m.id, vm);
+    }
+    return map;
+  }, [markets]);
+  const cueBaselines = useMemo(
+    () =>
+      [...cueVMById.values()].map((v) => ({
+        id: v.id,
+        hearts: v.hearts,
+        diamonds: v.diamonds,
+      })),
+    [cueVMById]
+  );
+  // ◆/♥ engagement for the cue tiles — DiamondRewards bus + the standard
+  // 1h sigma:heart:<id> cooldown. TODO: also POST to the market
+  // engagement endpoint so hearts persist server-side.
+  const engagement = useCardEngagement(cueBaselines);
+
   // Lookup pool for the right rail.
   const selectedMarket =
     filteredMarkets.find((m) => m.id === selectedId) ??
@@ -230,14 +261,12 @@ export function PredictionMarketsPageLayout({
       <div
         className={cn(
           "py-3",
-          // Grid mode renders columns of compact tiles. The standalone
-          // page caps main at max-w-[640px] → 2 columns. In wide embed
-          // mode (Sigma Terminal) the grid fans out to 4 columns so the
-          // middle section reads as a dense cue-card board.
+          // Grid mode = the LOCKED cue-card grid (repeat(auto-fill,
+          // minmax(200px,1fr))) — it adapts itself to the standalone
+          // page's max-w-[640px] column AND the Terminal's wide embed,
+          // so the old wide/narrow column split is no longer needed.
           cardLayout === "grid"
-            ? wide
-              ? "grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3"
-              : "grid grid-cols-2 gap-3"
+            ? "grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-x-4 gap-y-[26px]"
             : "space-y-3"
         )}
       >
@@ -250,6 +279,52 @@ export function PredictionMarketsPageLayout({
       ) : null}
       {filteredMarkets.map((m) => {
         const selected = m.id === selectedId;
+        // GRID mode renders the LOCKED PredictionMarketCueCard (V15
+        // grammar). The wrapper is a div[role=button] (not <button>) so
+        // the card's own interactive children (⋮ / ♥ / YES / NO) don't
+        // nest buttons — the old nested-button hydration warning goes
+        // away on this path. Click-to-select + the three border states
+        // are preserved exactly. YES/NO route into the market's REAL
+        // bet surface: select + open the ExpandedMarketModal.
+        const cueVM = cardLayout === "grid" ? cueVMById.get(m.id) : undefined;
+        if (cueVM) {
+          const select = () => setSelectedId(m.id);
+          return (
+            <div
+              key={m.id}
+              role="button"
+              tabIndex={0}
+              onClick={select}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  select();
+                }
+              }}
+              className={cn(
+                "w-full block rounded-2xl p-2 transition-all duration-200 cursor-pointer active:scale-[0.99] focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/70",
+                selected
+                  ? "border border-white/45 -translate-y-0.5 shadow-[0_8px_28px_-10px_rgba(255,255,255,0.22)]"
+                  : "border border-white/10 hover:border-white/30 hover:-translate-y-0.5 hover:shadow-[0_8px_24px_-12px_rgba(255,255,255,0.18)]"
+              )}
+            >
+              <PredictionMarketCueCard
+                vm={cueVM}
+                hearts={engagement.heartsOf(cueVM.id, cueVM.hearts)}
+                diamonds={engagement.diamondsOf(cueVM.id, cueVM.diamonds)}
+                hearted={engagement.isHearted(cueVM.id)}
+                onHeart={engagement.onHeart}
+                onDemoProfile={engagement.onDemoProfile}
+                onToast={engagement.showToast}
+                hoverLift={false}
+                onBet={() => {
+                  setSelectedId(m.id);
+                  setExpandedMarketId(m.id);
+                }}
+              />
+            </div>
+          );
+        }
         return (
           <button
             key={m.id}
@@ -309,6 +384,7 @@ export function PredictionMarketsPageLayout({
           onClose={() => setExpandedMarketId(null)}
         />
       )}
+      {engagement.toastPortal}
     </>
   );
 }

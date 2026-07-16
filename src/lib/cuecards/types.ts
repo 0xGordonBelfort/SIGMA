@@ -57,8 +57,6 @@ export interface PresaleCueCardVM {
   hue: number;
 }
 
-export type CreatorsGridItem = TokenCueCardVM | PresaleCueCardVM;
-
 /** Prediction-market grid card. Odds LCD is colored by the WINNING side
  *  (YES → green, NO → red) — locked global rule. */
 export interface MarketCueCardVM {
@@ -78,7 +76,9 @@ export interface MarketCueCardVM {
   yesPriceUsd: number;
   noPriceUsd: number;
   winningSide: "YES" | "NO";
-  creator: CueCreator;
+  /** Market author — null when the data source doesn't carry one (the
+   *  Terminal's LivePredictionCardData feed); the card hides the row. */
+  creator: CueCreator | null;
   /** REAL PredictionMarket.heartCount baseline. */
   hearts: number;
   /** Demo baseline — no diamond aggregate exists for markets yet. */
