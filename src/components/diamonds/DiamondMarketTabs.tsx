@@ -2,16 +2,15 @@
 
 // DiamondMarketTabs — the Marketplace | Auctions | The Vault segmented control for
 // the Diamond Marketplace. Controlled (value + onChange); the active pill uses the
-// app's surface-on-background contrast (ink-800 track, white active text). Auctions
-// is disabled (greyed, not clickable) until that feature is built.
+// app's surface-on-background contrast (ink-800 track, white active text).
 import { cn } from "@/lib/utils";
 
 export type DiamondTab = "market" | "auctions" | "vault";
 
 const TABS: { key: DiamondTab; label: string; disabled?: boolean }[] = [
   { key: "market", label: "Marketplace" },
+  { key: "auctions", label: "Auctions" },
   { key: "vault", label: "The Vault" },
-  { key: "auctions", label: "Auctions", disabled: true },
 ];
 
 export function DiamondMarketTabs({

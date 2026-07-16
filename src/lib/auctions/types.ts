@@ -1,0 +1,47 @@
+// Auctions — view-model types for the Diamond Marketplace Auctions tab.
+// Solana NFT auctions + platform-only Σ loot boxes, bid in SOL or Diamonds.
+
+import type { DiamondTier } from "@/lib/diamonds/tiers";
+import type { UserBadge } from "@/components/org/BadgeIcon";
+
+export type AuctionKind = "NFT" | "LOOT_BOX";
+export type AuctionCurrency = "SOL" | "DIAMONDS";
+export type AuctionStatus = "LIVE" | "ENDED" | "SETTLED" | "CANCELED";
+
+export interface AuctionSellerVM {
+  username: string;
+  displayName: string | null;
+  avatarUrl: string | null;
+  badges: UserBadge[];
+}
+
+/** One odds chip on a loot-box card, e.g. { label: "GOLD 4%", rgb: "251,191,36" }. */
+export interface LootOddsVM {
+  label: string;
+  rgb: string;
+}
+
+export interface AuctionVM {
+  id: string;
+  kind: AuctionKind;
+  title: string;
+  /** NFT image (DAS) — glyph fallback renders when null. */
+  imageUrl: string | null;
+  /** Emoji/char fallback centered on the tier gradient when no image. */
+  glyph: string;
+  /** Media tone — reuses the marketplace tier palette; null = violet mystery tone. */
+  tier: DiamondTier | null;
+  currency: AuctionCurrency;
+  /** Current top bid in DISPLAY units (SOL / whole diamonds). */
+  currentBid: number;
+  minIncrement: number;
+  bids: number;
+  endsAt: string; // ISO
+  status: AuctionStatus;
+  /** null = no reserve; boolean = reserve state (shown when not met). */
+  reserveMet: boolean | null;
+  seller: AuctionSellerVM;
+  /** Loot boxes only — platform-authored odds table teaser. */
+  odds?: LootOddsVM[];
+  demo?: boolean;
+}
