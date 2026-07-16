@@ -245,12 +245,15 @@ export function MobileNavDrawer({
     return () => window.removeEventListener("keydown", onKey);
   }, [open]);
 
-  // Nav order mirrors the desktop LeftSidebar exactly: identity
+  // Nav order mirrors the desktop LeftSidebar: identity
   // (For You / Notifications / Profile) → social (Live + Max AI)
   // → crypto (Create / DEX / Predictions) → content & community
   // (Clips / Communities / Marketplace / Organizations) →
   // Settings. Max AI is rendered conditionally after the
-  // `/streams` (Live) item because it opens a modal.
+  // `/streams` (Live) item because it opens a modal. ONE deliberate
+  // divergence: desktop's Clips row opens the TikTok-style reel modal
+  // (ClipsReelModal — `hidden lg:flex`, desktop-only), so on mobile
+  // Clips stays a route to the /clips page until a mobile reel exists.
   const items: NavItem[] = [
     { href: "/feed", label: "For You", icon: Home },
     {

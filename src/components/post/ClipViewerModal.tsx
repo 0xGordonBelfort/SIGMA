@@ -101,16 +101,49 @@ export function ClipViewerModal({
 }: Props) {
   const [mounted, setMounted] = useState(false);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  // How many per-item overlays (clip studio / comment sheet / quote
+  // composer) are currently layered above the reel. Arrow-key snap
+  // navigation must go quiet while one is open — otherwise ArrowDown
+  // scrolls the reel underneath the studio and the user closes it onto
+  // a different clip. A ref (not state): items bump it from an effect
+  // and nothing needs to re-render on change.
+  const overlayDepthRef = useRef(0);
 
   useEffect(() => setMounted(true), []);
 
-  // Body scroll lock + Esc-to-close.
+  // Body scroll lock + Esc-to-close + arrow-key snap navigation.
   useEffect(() => {
     if (!open) return;
     const prev = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") {
+        onClose();
+        return;
+      }
+      // ↑/↓ snap to the previous/next clip, TikTok-style. Skipped
+      // while an overlay (studio / comments / quote composer) is open
+      // and while the user is typing, so the keys keep their meaning.
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+      if (overlayDepthRef.current > 0) return;
+      const t = e.target as HTMLElement | null;
+      if (
+        t &&
+        (t.tagName === "INPUT" ||
+          t.tagName === "TEXTAREA" ||
+          t.isContentEditable)
+      ) {
+        return;
+      }
+      const container = scrollContainerRef.current;
+      if (!container) return;
+      e.preventDefault();
+      container.scrollBy({
+        top: e.key === "ArrowDown"
+          ? container.clientHeight
+          : -container.clientHeight,
+        behavior: "smooth",
+      });
     }
     window.addEventListener("keydown", onKey);
     return () => {
@@ -201,7 +234,12 @@ export function ClipViewerModal({
           }
         >
           {clips.map((clip) => (
-            <ClipViewerItem key={clip.id} clip={clip} reel={clips} />
+            <ClipViewerItem
+              key={clip.id}
+              clip={clip}
+              reel={clips}
+              overlayDepthRef={overlayDepthRef}
+            />
           ))}
         </div>
       </div>
@@ -219,10 +257,14 @@ export function ClipViewerModal({
 function ClipViewerItem({
   clip,
   reel,
+  overlayDepthRef,
 }: {
   clip: MockClip;
   /** The full reel — feeds the studio's reaction catalog. */
   reel: MockClip[];
+  /** Shared with the parent modal — counts open overlays so the
+   *  arrow-key snap navigation stands down while one is layered. */
+  overlayDepthRef: React.MutableRefObject<number>;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -258,6 +300,18 @@ function ClipViewerItem({
   // (edit this clip's source), "react" = the rail's React action (this
   // clip becomes the base layer, your camera composites over it).
   const [editorMode, setEditorMode] = useState<null | "clip" | "react">(null);
+
+  // Report this item's overlay state to the parent so arrow-key snap
+  // navigation stands down while the studio / comments / quote
+  // composer is layered above the reel.
+  const anyOverlayOpen = editorMode !== null || commentsOpen || quoteOpen;
+  useEffect(() => {
+    if (!anyOverlayOpen) return;
+    overlayDepthRef.current += 1;
+    return () => {
+      overlayDepthRef.current -= 1;
+    };
+  }, [anyOverlayOpen, overlayDepthRef]);
 
   // Stable identities — the studio's reset-on-open effect keys on the
   // reactionTo reference, so it must NOT be rebuilt per render (the 5s
@@ -506,10 +560,17 @@ function ClipViewerItem({
           edge space see-through; `pointer-events-auto` on the
           pill itself re-enables clicks. */}
       <div className="absolute inset-x-0 bottom-5 z-30 flex justify-center pointer-events-none">
+        {/* Icon-only 52×52 Σ per the locked Clips-modal spec — the
+            glyph alone is the brand's "create" affordance here; the
+            label would fight the reel's full-bleed video. `compact`
+            drops the label; the className upsizes the square from the
+            compact default to the spec'd 52px tile (cn/twMerge lets
+            these later classes win). */}
         <CreateClipPill
           variant="blue"
+          compact
           aria-label="Create a clip from this video"
-          className="pointer-events-auto"
+          className="pointer-events-auto h-[52px] w-[52px] rounded-2xl"
           onClick={(e) => {
             e.stopPropagation();
             setEditorMode("clip");

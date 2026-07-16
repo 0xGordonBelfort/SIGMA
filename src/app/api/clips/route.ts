@@ -44,7 +44,19 @@ const CREATE_LIMIT_PER_HOUR = 20;
 
 export async function GET() {
   const clips = await prisma.clip.findMany({
-    include: { author: { select: { username: true, displayName: true, avatarUrl: true } } },
+    // Explicit select — a bare findMany would ship every scalar to any
+    // client, including editPayload render jobs (up to 64KB per clip).
+    select: {
+      id: true,
+      title: true,
+      description: true,
+      videoUrl: true,
+      thumbnailUrl: true,
+      durationSec: true,
+      views: true,
+      createdAt: true,
+      author: { select: { username: true, displayName: true, avatarUrl: true } },
+    },
     orderBy: [{ views: "desc" }, { createdAt: "desc" }],
     take: 30,
   });
