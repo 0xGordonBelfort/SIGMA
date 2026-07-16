@@ -20,6 +20,7 @@ import { ChevronDown, ChevronUp, Plus, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { DOCK_MODULES } from "@/components/dock/modules";
 import type { DockModuleId } from "@/components/dock/modules";
+import { ClipsModule } from "@/components/dock/modules/ClipsModule";
 import {
   DEFAULT_DOCK_MODULES,
   MAX_DOCK_MODULES,
@@ -101,6 +102,34 @@ export function DockStation() {
     const def = DOCK_MODULES.find((m) => m.id === id);
     return def ? [def] : [];
   });
+
+  // ── CLIPS TAKEOVER ────────────────────────────────────────────
+  // Docking Clips gives it the ENTIRE column, TikTok-style: no Dock
+  // header, no panel plates, no title bar or move/remove controls,
+  // and every other docked module hidden until Clips is undocked
+  // (they stay in the saved stack — removing Clips brings them
+  // straight back). The only chrome is one floating ✕ overlaid on
+  // the video (same treatment as the reel modal's close button) —
+  // without it there would be no way out of the takeover.
+  if (docked.some((d) => d.id === "clips")) {
+    return (
+      <div
+        className="relative rounded-2xl border border-ink-700 bg-black overflow-hidden"
+        style={{ height: "calc(100dvh - 2rem)" }}
+      >
+        <button
+          type="button"
+          aria-label="Undock clips"
+          title="Undock clips"
+          onClick={() => remove("clips")}
+          className="absolute top-3 right-3 z-50 h-9 w-9 rounded-full bg-black/65 backdrop-blur border border-white/30 inline-flex items-center justify-center text-white hover:bg-black/85 transition"
+        >
+          <X className="h-4 w-4" />
+        </button>
+        <ClipsModule fill />
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-col gap-3">
