@@ -50,16 +50,23 @@ function truncateHandle(name: string, max = 8): string {
 export function VideoStageGrid({
   participants,
   orientation = "landscape",
+  compact = false,
 }: {
   participants: VideoParticipant[];
   /** "portrait" flips the 2- and 3-cam splits to STACK vertically instead of
-   *  side-by-side — used by the Streamer Mode 3 tall left column. Defaults to
-   *  the landscape splits the main video stage uses. */
-  orientation?: "landscape" | "portrait";
+   *  side-by-side — used by the Streamer Mode 3 tall left column. "row" lays
+   *  every cam out as EQUAL side-by-side columns (a vertical divider between
+   *  each) — used by Streamer Mode 2's wide bottom strip so a 3rd/4th cam splits
+   *  vertically (line down the middle) instead of stacking. Defaults to the
+   *  landscape splits the main video stage uses. */
+  orientation?: "landscape" | "portrait" | "row";
+  /** Smaller "xs" name bubbles — for the compact boxes in Streamer Mode 4. */
+  compact?: boolean;
 }) {
   const stage = participants.slice(0, 4);
   const stageCount = stage.length;
   const portrait = orientation === "portrait";
+  const row = orientation === "row";
 
   if (stageCount === 0) {
     return (
@@ -73,13 +80,16 @@ export function VideoStageGrid({
     <div
       className={cn("absolute inset-0 grid", stageCount > 1 && "gap-0.5")}
       style={
-        stageCount === 1
-          ? undefined
-          : stageCount === 2
-            ? portrait
-              ? { gridTemplateRows: "1fr 1fr" } // stacked top / bottom
-              : { gridTemplateColumns: "1fr 1fr" } // side-by-side left / right
-            : { gridTemplateRows: "1fr 1fr", gridTemplateColumns: "1fr 1fr" }
+        row
+          ? // equal side-by-side columns (a vertical line between each cam)
+            { gridTemplateColumns: `repeat(${stageCount}, minmax(0, 1fr))` }
+          : stageCount === 1
+            ? undefined
+            : stageCount === 2
+              ? portrait
+                ? { gridTemplateRows: "1fr 1fr" } // stacked top / bottom
+                : { gridTemplateColumns: "1fr 1fr" } // side-by-side left / right
+              : { gridTemplateRows: "1fr 1fr", gridTemplateColumns: "1fr 1fr" }
       }
     >
       {stage.map((p, i) => (
@@ -91,7 +101,7 @@ export function VideoStageGrid({
           // the 2nd + 3rd auto-flow into the remaining two cells, stacked.
           // Every other count uses natural auto-placement.
           style={
-            stageCount === 3 && i === 0
+            !row && stageCount === 3 && i === 0
               ? portrait
                 ? { gridColumn: "1 / span 2", gridRow: "1" }
                 : { gridColumn: "1", gridRow: "1 / span 2" }
@@ -100,7 +110,7 @@ export function VideoStageGrid({
         >
           <VideoStageTile
             participant={p}
-            chipSize={stageCount === 1 ? "lg" : "sm"}
+            chipSize={compact ? "xs" : stageCount === 1 ? "lg" : "sm"}
           />
         </div>
       ))}
@@ -113,7 +123,7 @@ function VideoStageTile({
   chipSize,
 }: {
   participant: VideoParticipant;
-  chipSize: "lg" | "sm";
+  chipSize: "lg" | "sm" | "xs";
 }) {
   const {
     host,
@@ -122,6 +132,7 @@ function VideoStageTile({
     onToggleCamera,
   } = participant;
   const isLg = chipSize === "lg";
+  const isXs = chipSize === "xs";
   // Local tile only (onToggleCamera is passed): tapping the top-left slash
   // button while the camera is OFF opens a small "turn on your camera?" prompt
   // (the mock stand-in for the browser's camera-permission ask) before the live
@@ -301,7 +312,7 @@ function VideoStageTile({
         )}
         aria-hidden
         style={{
-          height: isLg ? 92 : 58,
+          height: isLg ? 92 : isXs ? 46 : 58,
           background:
             "linear-gradient(0deg, rgba(0,0,0,0.55) 0%, rgba(0,0,0,0.10) 60%, rgba(0,0,0,0) 100%)",
         }}
@@ -313,7 +324,12 @@ function VideoStageTile({
       <div
         className={cn(
           "absolute z-20 pointer-events-none rounded-lg",
-          isLg ? "bottom-3 left-3 px-2 py-1" : "bottom-2 left-2 px-1.5 py-0.5",
+          isLg
+            ? "bottom-3 left-3 px-2 py-1"
+            : isXs
+              ? // Streamer Mode 4's small boxes: lowered ~4px + tighter padding.
+                "bottom-1 left-1.5 px-1 py-[1px]"
+              : "bottom-2 left-2 px-1.5 py-0.5",
           fade
         )}
         style={{ ...bubbleBg, maxWidth: "64%" }}
@@ -322,14 +338,18 @@ function VideoStageTile({
           <span
             className={cn(
               "font-bold text-white tracking-tight leading-none shrink-0",
-              isLg ? "text-[13px]" : "text-[11px]"
+              isLg ? "text-[13px]" : isXs ? "text-[10px]" : "text-[11px]"
             )}
           >
             @{truncateHandle(host.username)}
           </span>
           {host.badges && host.badges.length > 0 && (
             <span className="shrink-0">
-              <BadgeRow badges={host.badges} size={isLg ? 14 : 12} max={2} />
+              <BadgeRow
+                badges={host.badges}
+                size={isLg ? 14 : isXs ? 11 : 12}
+                max={2}
+              />
             </span>
           )}
         </div>

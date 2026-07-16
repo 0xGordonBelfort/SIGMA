@@ -3854,9 +3854,11 @@ function VideoPanel({
 function FacecamArea({
   participants,
   orientation = "landscape",
+  compact = false,
 }: {
   participants?: VideoParticipant[];
-  orientation?: "landscape" | "portrait";
+  orientation?: "landscape" | "portrait" | "row";
+  compact?: boolean;
 }) {
   const has = participants && participants.length > 0;
   return (
@@ -3865,7 +3867,11 @@ function FacecamArea({
       style={{ background: INK_800 }}
     >
       {has ? (
-        <VideoStageGrid participants={participants} orientation={orientation} />
+        <VideoStageGrid
+          participants={participants}
+          orientation={orientation}
+          compact={compact}
+        />
       ) : (
         <div className="h-full w-full flex flex-col items-center justify-center gap-1.5">
           <Video size={22} style={{ color: MUTED }} />
@@ -3962,7 +3968,9 @@ function StreamerLayout2({
         className="absolute inset-x-2 bottom-2 z-10 rounded-lg overflow-hidden shadow-lg"
         style={{ height: 116, border: "1.5px solid rgba(255,255,255,0.22)" }}
       >
-        <FacecamArea participants={participants} />
+        {/* row: cams line up as equal side-by-side columns (a vertical divider
+            between each) so a 3rd/4th cam splits vertically, not stacked. */}
+        <FacecamArea participants={participants} orientation="row" />
       </div>
     </div>
   );
@@ -4124,7 +4132,7 @@ function NewsCamBox({
         ...style,
       }}
     >
-      <FacecamArea participants={participants} />
+      <FacecamArea participants={participants} compact />
     </div>
   );
 }
@@ -4200,7 +4208,33 @@ function PlainScreenShareLayout() {
 // Sigma: screen-share the ACTUAL Sigma app (the 4U / main interface) so the host
 // can navigate the live app on-stream. The iframe points at /feed — the main
 // app, NOT the live room — so there's no recursive video of the room itself.
+// It's rendered at a DESKTOP viewport width (BASE_W) and scaled down to fit, so
+// the app shows its full desktop chrome (left nav, no bottom mobile nav) — a
+// clean "share of the whole desktop app" instead of a zoomed-in mobile view.
+const SIGMA_SHARE_BASE_W = 1280;
 function SigmaAppShareLayout() {
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const [box, setBox] = useState({ scale: 0.4, h: 800 });
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const measure = () => {
+      const w = el.clientWidth;
+      const h = el.clientHeight;
+      if (w <= 0 || h <= 0) return;
+      const scale = w / SIGMA_SHARE_BASE_W;
+      const logicalH = Math.ceil(h / scale);
+      setBox((prev) =>
+        prev.scale === scale && prev.h === logicalH
+          ? prev
+          : { scale, h: logicalH }
+      );
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   return (
     <div
       className="relative flex h-full w-full flex-col"
@@ -4234,13 +4268,21 @@ function SigmaAppShareLayout() {
           Sharing
         </span>
       </div>
-      {/* The real app. Same-origin → the logged-in session renders /feed; links
-          inside navigate the live app. NOT the room, so no recursion. */}
-      <iframe
-        src="/feed"
-        title="Sigma — live app screen share"
-        className="w-full flex-1 border-0"
-      />
+      {/* Desktop app render, scaled to fit. Same-origin → the logged-in session
+          renders /feed; links inside navigate the live app. NOT the room. */}
+      <div ref={wrapRef} className="relative min-h-0 flex-1 overflow-hidden">
+        <iframe
+          src="/feed"
+          title="Sigma — live app screen share"
+          className="absolute left-0 top-0 border-0"
+          style={{
+            width: SIGMA_SHARE_BASE_W,
+            height: box.h,
+            transform: `scale(${box.scale})`,
+            transformOrigin: "top left",
+          }}
+        />
+      </div>
     </div>
   );
 }

@@ -697,7 +697,7 @@ const CONTENT_MODE_ITEMS: { mode: ContentMode; label: string }[] = [
   { mode: "streamer2", label: "Streamer Mode 2" },
   { mode: "streamer3", label: "Streamer Mode 3" },
   { mode: "streamer4", label: "Streamer Mode 4" },
-  { mode: "screenshare", label: "Plain Screen Share" },
+  { mode: "screenshare", label: "Screen Share" },
   { mode: "sigma", label: "Sigma" },
 ];
 

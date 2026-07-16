@@ -1591,20 +1591,24 @@ function CueLcd({
   accent,
 }: {
   value: string;
-  accent: "green" | "blue" | "red";
+  accent: "green" | "blue" | "red" | "orange";
 }) {
   const color =
     accent === "blue"
       ? "rgba(96,165,250,.62)"
-      : accent === "red"
-        ? "rgba(248,113,113,.62)"
-        : "rgba(74,222,128,.62)";
+      : accent === "orange"
+        ? "rgba(251,146,60,.62)"
+        : accent === "red"
+          ? "rgba(248,113,113,.62)"
+          : "rgba(74,222,128,.62)";
   const glow =
     accent === "blue"
       ? "rgba(96,165,250,.3)"
-      : accent === "red"
-        ? "rgba(248,113,113,.3)"
-        : "rgba(74,222,128,.3)";
+      : accent === "orange"
+        ? "rgba(251,146,60,.3)"
+        : accent === "red"
+          ? "rgba(248,113,113,.3)"
+          : "rgba(74,222,128,.3)";
   return (
     <div
       className="pointer-events-none absolute bottom-[5px] right-1.5 flex items-end"
@@ -2211,6 +2215,10 @@ function PredictionCard({
   // Outcome share price = implied probability, shown as the "current price".
   const yesPrice = `$${(market.yesPct / 100).toFixed(2)}`;
   const noPrice = `$${((100 - market.yesPct) / 100).toFixed(2)}`;
+  // Current winning side + its %, shown on the art's LCD (blue = YES ahead,
+  // orange = NO ahead). Ties (50/50) read as YES/blue.
+  const yesWinning = market.yesPct >= 50;
+  const winningPct = yesWinning ? market.yesPct : 100 - market.yesPct;
   return (
     <div
       role="button"
@@ -2238,6 +2246,12 @@ function PredictionCard({
             New
           </span>
         )}
+        {/* Current winning % on the calculator/7-seg LCD, bottom-right of the
+            art — blue when YES is ahead, orange when NO is ahead. */}
+        <CueLcd
+          value={`${winningPct}%`}
+          accent={yesWinning ? "blue" : "orange"}
+        />
       </div>
 
       {/* Question · ⋮ — hovering the question reveals a tooltip with the FULL
