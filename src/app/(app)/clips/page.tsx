@@ -30,7 +30,22 @@ function relTime(d: Date): string {
 /** Read real clips for the feed and shape them into the feed's MockClip VM. */
 async function realClips(): Promise<MockClip[]> {
   const rows = await prisma.clip.findMany({
-    include: { author: { select: { username: true, displayName: true, avatarUrl: true } } },
+    // Explicit select (mirrors GET /api/clips): a bare findMany selects
+    // every column the generated client knows, which both drags the
+    // editPayload render jobs (up to 64KB per clip) into the RSC payload
+    // and hard-couples this page to schema/DB column parity — the page
+    // 500'd when a sibling branch's `db push` dropped the render columns
+    // out from under a client that still selected them (2026-07-16).
+    select: {
+      id: true,
+      title: true,
+      videoUrl: true,
+      thumbnailUrl: true,
+      durationSec: true,
+      views: true,
+      createdAt: true,
+      author: { select: { username: true, displayName: true, avatarUrl: true } },
+    },
     orderBy: [{ views: "desc" }, { createdAt: "desc" }],
     take: 30,
   });
