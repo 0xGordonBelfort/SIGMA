@@ -2522,6 +2522,7 @@ enum AuctionCurrency {
 }
 
 enum AuctionStatus {
+  DRAFT
   LIVE
   ENDED
   SETTLED
@@ -2544,8 +2545,14 @@ model Auction {
   currentBid   BigInt?
   bidCount     Int     @default(0)
 
-  endsAt DateTime
-  status AuctionStatus @default(LIVE)
+  description  String?
+  /// Duration in seconds — endsAt is stamped when the auction goes LIVE, so a
+  /// draft that sits before listing doesn't eat its own clock.
+  durationSecs Int      @default(86400)
+  endsAt       DateTime
+  status       AuctionStatus @default(DRAFT)
+  /// NFT auctions: the wallet-signed listing attestation (proof-of-wallet).
+  listTxSig    String?  @unique
 
   sellerUserId String
   seller       User   @relation("AuctionSeller", fields: [sellerUserId], references: [id])

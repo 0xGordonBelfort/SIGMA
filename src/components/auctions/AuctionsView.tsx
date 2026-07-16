@@ -23,6 +23,7 @@ import type { AuctionBidEvent } from "@/lib/auctions/realtime";
 import { AuctionCard } from "./AuctionCard";
 import { LootBoxCard } from "./LootBoxCard";
 import { BidModal } from "./BidModal";
+import { CreateAuctionModal } from "./CreateAuctionModal";
 import { useAuctionsBoard } from "./useAuctionChannel";
 
 type Filter = "all" | "nft" | "loot" | "ending";
@@ -44,12 +45,13 @@ function StatBox({ label, value, money = false }: { label: string; value: string
   );
 }
 
-export function AuctionsView({ canCreate, viewerId }: { canCreate: boolean; viewerId: string | null }) {
+export function AuctionsView({ canCreate, canLoot, viewerId }: { canCreate: boolean; canLoot: boolean; viewerId: string | null }) {
   const [rows, setRows] = useState<AuctionVM[]>(() => (DEMO_MODE ? demoAuctions() : []));
   const [filter, setFilter] = useState<Filter>("all");
   const [search, setSearch] = useState("");
   const [flash, setFlash] = useState<string | null>(null);
   const [bidding, setBidding] = useState<AuctionVM | null>(null);
+  const [creating, setCreating] = useState(false);
 
   function say(msg: string) {
     setFlash(msg);
@@ -212,7 +214,7 @@ export function AuctionsView({ canCreate, viewerId }: { canCreate: boolean; view
         {canCreate ? (
           <button
             type="button"
-            onClick={() => say("Create Auction — the 3-step ceremony lands in the next pass.")}
+            onClick={() => setCreating(true)}
             className="ml-auto inline-flex h-11 items-center gap-1.5 rounded-2xl bg-green-500 px-4 text-sm font-extrabold uppercase tracking-wide text-black transition-all duration-150 ease-out will-change-transform hover:-translate-y-px hover:bg-green-400 active:scale-[0.97]"
           >
             <Plus size={16} strokeWidth={3} />
@@ -253,6 +255,14 @@ export function AuctionsView({ canCreate, viewerId }: { canCreate: boolean; view
           viewerId={viewerId}
           onClose={() => setBidding(null)}
           onPlaced={(e) => patchRow(e)}
+        />
+      ) : null}
+      {creating ? (
+        <CreateAuctionModal
+          canLoot={canLoot}
+          viewerId={viewerId}
+          onClose={() => setCreating(false)}
+          onCreated={() => void refetch()}
         />
       ) : null}
 

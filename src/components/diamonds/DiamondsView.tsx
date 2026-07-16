@@ -49,11 +49,14 @@ const WIN_BURST: Record<VaultOutcome, { color: string; intensity: number } | nul
 export function DiamondsView({
   data,
   canCreateAuctions = false,
+  canLootAuctions = false,
   viewerId = null,
 }: {
   data: DiamondMarketData;
   /** Subscriber gate for creating auctions (same gate as posting bounties). */
   canCreateAuctions?: boolean;
+  /** Platform (founder/admin) — unlocks loot-box auctions. */
+  canLootAuctions?: boolean;
   /** Viewer's user id — auctions filter their own realtime echoes with it. */
   viewerId?: string | null;
 }) {
@@ -348,7 +351,7 @@ export function DiamondsView({
         </div>
       )}
 
-      {tab === "auctions" && <AuctionsView canCreate={canCreateAuctions} viewerId={viewerId} />}
+      {tab === "auctions" && <AuctionsView canCreate={canCreateAuctions} canLoot={canLootAuctions} viewerId={viewerId} />}
 
       {tab === "vault" && (
         <div className="space-y-5">
