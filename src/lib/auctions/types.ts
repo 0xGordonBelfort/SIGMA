@@ -43,5 +43,18 @@ export interface AuctionVM {
   seller: AuctionSellerVM;
   /** Loot boxes only — platform-authored odds table teaser. */
   odds?: LootOddsVM[];
+  /** Top bidder handle (winner-elect while LIVE). */
+  topBidder: string | null;
+  viewerIsSeller: boolean;
   demo?: boolean;
+}
+
+/** One row in the live bid ladder. */
+export interface BidRowVM {
+  id: string;
+  bidder: string;
+  /** Display units. */
+  amount: number;
+  at: string; // ISO
+  outbid: boolean;
 }
