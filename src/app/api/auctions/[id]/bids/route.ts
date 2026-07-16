@@ -9,7 +9,11 @@ export const dynamic = "force-dynamic";
 // bids are on-chain-adjacent public activity, mirroring the board.
 export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const a = await prisma.auction.findUnique({ where: { id }, select: { currency: true } });
+  // DRAFT auctions are create-internal — never expose them on a public read.
+  const a = await prisma.auction.findFirst({
+    where: { id, status: { not: "DRAFT" } },
+    select: { currency: true },
+  });
   if (!a) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
   const currency = a.currency as AuctionCurrency;
 

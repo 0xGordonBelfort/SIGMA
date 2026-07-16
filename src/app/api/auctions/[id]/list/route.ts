@@ -115,7 +115,12 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       where: { id, status: "DRAFT", sellerUserId: user.id },
       data: { status: "LIVE", endsAt, listTxSig: body.signature ?? null },
     });
-    if (flipped.count === 0) return NextResponse.json({ error: "BAD_STATE" }, { status: 409 });
+    if (flipped.count === 0) {
+      // A concurrent /list already flipped it — idempotent success, not a 409.
+      const cur = await prisma.auction.findUnique({ where: { id }, select: { status: true } });
+      if (cur?.status === "LIVE") return NextResponse.json({ ok: true, alreadyLive: true });
+      return NextResponse.json({ error: "BAD_STATE" }, { status: 409 });
+    }
   } catch (err) {
     if (err instanceof Error && err.message.includes("Unique constraint")) {
       return NextResponse.json({ error: "SIGNATURE_REUSED", message: "That listing signature was already used." }, { status: 409 });
