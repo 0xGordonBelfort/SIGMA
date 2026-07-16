@@ -26,6 +26,8 @@ export function ItemActionsMenu({
   onSendDM,
   actions,
   dense = false,
+  triggerClassName,
+  triggerIconSize = 15,
 }: {
   /** Describes the row for a11y, e.g. "$BONK" or "@nightshade". */
   label: string;
@@ -38,6 +40,10 @@ export function ItemActionsMenu({
    *  180px floor — used on the /streams cards where the wide menu left dead
    *  space. Launchpad panels leave it off. */
   dense?: boolean;
+  /** Override the ⋮ trigger's styling (e.g. the communities-grid square
+   *  chip). Omitted → the classic round hover button. */
+  triggerClassName?: string;
+  triggerIconSize?: number;
 }) {
   const resolvedActions: ItemAction[] =
     actions ??
@@ -51,6 +57,7 @@ export function ItemActionsMenu({
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState<{ top: number; right: number } | null>(null);
 
   function openMenu() {
@@ -61,6 +68,53 @@ export function ItemActionsMenu({
     }
     setOpen(true);
   }
+
+  // Post-open measurement: clamp inside the viewport and FLIP UP when the
+  // dropdown would spill past the bottom edge (⋮ rows near the fold). The
+  // first paint uses the optimistic below-the-trigger position, then this
+  // layout effect corrects it before the user can perceive it.
+  useEffect(() => {
+    if (!open) return;
+    const menu = menuRef.current;
+    const trigger = triggerRef.current;
+    if (!menu || !trigger) return;
+    const mh = menu.offsetHeight;
+    const mw = menu.offsetWidth;
+    const r = trigger.getBoundingClientRect();
+    let top = r.bottom + 6;
+    if (top + mh > window.innerHeight - 8) top = Math.max(8, r.top - mh - 6);
+    const right = Math.max(
+      8,
+      Math.min(window.innerWidth - mw - 8, window.innerWidth - r.right)
+    );
+    setPos((p) =>
+      p && p.top === top && p.right === right ? p : { top, right }
+    );
+  }, [open]);
+
+  // The menu is viewport-anchored (position:fixed) — close it whenever the
+  // anchor could move or the user dismisses: scroll anywhere, resize, Escape.
+  useEffect(() => {
+    if (!open) return;
+    const close = () => setOpen(false);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    const onScroll = (e: Event) => {
+      // Ignore scrolls INSIDE the dropdown itself (long action lists).
+      if (menuRef.current && e.target instanceof Node && menuRef.current.contains(e.target))
+        return;
+      close();
+    };
+    window.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    window.addEventListener("resize", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("scroll", onScroll, { capture: true });
+      window.removeEventListener("resize", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
 
   return (
     <>
@@ -74,10 +128,15 @@ export function ItemActionsMenu({
           else openMenu();
         }}
         aria-label={`More options for ${label}`}
+        aria-haspopup="menu"
+        aria-expanded={open}
         title="More options"
-        className="shrink-0 h-7 w-7 inline-flex items-center justify-center rounded-full text-ink-400 hover:text-white hover:bg-white/5 transition"
+        className={
+          triggerClassName ??
+          "shrink-0 h-7 w-7 inline-flex items-center justify-center rounded-full text-ink-400 hover:text-white hover:bg-white/5 transition"
+        }
       >
-        <MoreVertical size={15} />
+        <MoreVertical size={triggerIconSize} />
       </button>
       {mounted &&
         open &&
@@ -93,6 +152,7 @@ export function ItemActionsMenu({
               }}
             />
             <div
+              ref={menuRef}
               role="menu"
               aria-label="Item options"
               className={`fixed z-[210] rounded-xl border border-ink-600 bg-ink-800 shadow-2xl py-1 ${
