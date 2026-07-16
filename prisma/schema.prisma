@@ -2537,6 +2537,10 @@ model Bounty {
   // How long each worker gets to deliver once THEY claim (seconds) — every
   // claimer runs their own independent work window.
   claimWindowSecs Int       @default(86400)
+  // Escrow deadline chosen at create (days): refund_after = funded-at + this.
+  // After it, on-chain refund turns permissionless. Persisted so "Fund now"
+  // on an unfunded bounty rebuilds the exact same deal.
+  refundDays      Int       @default(90)
   // Optional overall listing close (independent of any single claim).
   listingExpiresAt DateTime?
   // Bumped each time a claim is abandoned or expires (engagement stat).

@@ -125,6 +125,7 @@ export function BagWorkPageLayout({
   const [search, setSearch] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [postOpen, setPostOpen] = useState(false);
+  const [fundBounty, setFundBounty] = useState<BountyVM | null>(null);
   const [reviewing, setReviewing] = useState<BountyVM | null>(null);
   const [action, setAction] = useState<{ mode: ActionModalMode; bounty: BountyVM } | null>(null);
   const [flash, setFlash] = useState<{ msg: string; kind: "ok" | "err" } | null>(null);
@@ -270,6 +271,10 @@ export function BagWorkPageLayout({
     }
     if (kind === "review") {
       setReviewing(bounty);
+      return;
+    }
+    if (kind === "fund") {
+      setFundBounty(bounty);
       return;
     }
     if (kind === "abandon" || kind === "submit") {
@@ -419,6 +424,13 @@ export function BagWorkPageLayout({
       {/* Modals */}
       {postOpen ? (
         <PostBountyModal onClose={() => setPostOpen(false)} onCreated={() => void refetch()} />
+      ) : null}
+      {fundBounty ? (
+        <PostBountyModal
+          fundBounty={fundBounty}
+          onClose={() => setFundBounty(null)}
+          onCreated={() => void refetch()}
+        />
       ) : null}
       {reviewing ? (
         <SubmissionsModal

@@ -29,6 +29,10 @@ const CreateSchema = z.object({
   winners: z.number().int().min(1).max(50).default(1),
   featuredMint: z.string().min(32).max(64).optional(),
   claimWindowHours: z.number().int().min(1).max(720),
+  // Escrow deadline preset (days). The on-chain refund_after = now + this;
+  // after it, refund turns permissionless. Must comfortably outlast the
+  // per-claim work window so a late claim can't straddle the boundary.
+  refundDays: z.union([z.literal(30), z.literal(60), z.literal(90)]).default(90),
   // listingExpiresAt intentionally NOT accepted: nothing enforces listing
   // expiry yet (no board filter, no cron sweep) — re-add alongside the
   // enforcement, not before.
@@ -47,8 +51,7 @@ const CreateSchema = z.object({
 
 const MIN_AMOUNT: Record<BountyCurrency, number> = { SOL: 0.01, USDC: 1, TOKEN: 0 };
 
-// On-chain escrow refund deadline (see programs/bounty-escrow): 90 days.
-const BAGWORK_REFUND_DEADLINE_SECS = 90 * 24 * 60 * 60;
+
 
 // POST /api/bagwork/bounties — create a bounty (paid subscribers/founders).
 // Reward is SOL / USDC / any SPL token; funded into escrow (or FUNDED directly
@@ -129,6 +132,13 @@ export async function POST(req: Request) {
     );
   }
 
+  if (body.claimWindowHours >= body.refundDays * 24) {
+    return NextResponse.json(
+      { error: "WINDOW_EXCEEDS_DEADLINE", message: "The work window must end before the escrow deadline." },
+      { status: 400 }
+    );
+  }
+
   const limitGate = rateLimit(`bagwork:create:${user.id}`, { max: 15, windowMs: 10 * 60 * 1000 });
   if (!limitGate.ok) return rateLimited(limitGate.retryAfterMs);
 
@@ -179,6 +189,7 @@ export async function POST(req: Request) {
         rewardTokenImage: tokenImage,
         rewardUsd,
         claimWindowSecs: body.claimWindowHours * 3600,
+        refundDays: body.refundDays,
         status: "OPEN",
         escrowStatus: !configured && DEMO_MODE ? "FUNDED" : "UNFUNDED",
       },
@@ -214,9 +225,8 @@ export async function POST(req: Request) {
       symbol,
       winners: body.winners,
       // On-chain refund deadline (program-required, <= 1 year): after this the
-      // poster's refund turns permissionless and the authority may arbitrate.
-      // Policy default: 90 days from creation.
-      refundAfter: Math.floor(Date.now() / 1000) + BAGWORK_REFUND_DEADLINE_SECS,
+      // poster's refund turns permissionless. Chosen in the modal (30/60/90d).
+      refundAfter: Math.floor(Date.now() / 1000) + body.refundDays * 24 * 60 * 60,
     },
   });
 }
