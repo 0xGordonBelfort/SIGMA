@@ -64,7 +64,14 @@ export function PredictionMarketCueCard({
 }) {
   const pfpRef = useRef<HTMLSpanElement>(null);
   const yesWinning = vm.winningSide === "YES";
-  const oddsPct = yesWinning ? vm.yesPct : 100 - vm.yesPct;
+  // The LCD shows the WINNING side's own odds — number AND color (user
+  // review 2026-07-16). Read the winning outcome's REAL price rather than
+  // deriving 100−yes, so markets whose AMM prices don't sum to exactly
+  // 100 still show the true leading odds. Ties (50/50) resolve to
+  // YES/green upstream in the adapters (yesPrice >= noPrice → YES).
+  const oddsPct = Math.round(
+    (yesWinning ? vm.yesPriceUsd : vm.noPriceUsd) * 100
+  );
 
   const onBet = (side: "YES" | "NO") => {
     if (onBetOverride) {
