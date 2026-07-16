@@ -44,7 +44,7 @@ const ERR: Record<string, string> = {
   NOT_APPROVED: "Your submission isn't approved yet.",
   NOT_SUBMITTED: "That submission was withdrawn or already handled.",
   CLAIMS_IN_FLIGHT: "Workers are on this bounty — it can't be canceled now.",
-  ESCROW_NOT_DEPLOYED: "Payout needs the bounty-escrow program deployed.",
+  ESCROW_NOT_DEPLOYED: "Escrow is unavailable on this network right now — try again shortly.",
   ALREADY_SETTLED: "That share was already settled.",
   BAD_STATE: "That action isn't available anymore — refresh and try again.",
   INVALID_BODY: "That input didn't validate — check the link is a full URL.",
