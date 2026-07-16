@@ -1,0 +1,88 @@
+// Cue-card view models — PLAIN serializable types only (no Prisma Decimal /
+// BigInt / Date) so the server pages can hand them straight to the client
+// card components. Shapes follow the LOCKED cue-card system (artifact
+// dec0d81b, V15): grid card = borderless 1:1 art + spark + 7-seg LCD +
+// identity rows + ◆/♥ metrics.
+
+export interface CueCreator {
+  handle: string;
+  avatarUrl: string | null;
+  /** true → @handle routes to a real /profile page. */
+  isReal: boolean;
+}
+
+/** Creator-token grid card (live or graduated launches). */
+export interface TokenCueCardVM {
+  kind: "token";
+  mint: string;
+  name: string;
+  ticker: string;
+  imageUrl: string | null;
+  /** REAL indexer aggregates (null / 0 when the indexer has no value). */
+  marketCapUsd: number | null;
+  change24hPct: number;
+  /** Bonding-curve fill 0-100. Real (raisedSol / graduationSol) whenever the
+   *  indexer has curve data; seeded fallback otherwise (bondIsReal=false). */
+  bondPct: number;
+  bondIsReal: boolean;
+  graduated: boolean;
+  /** Creator currently hosts a LIVE stream (real signal; demo rows keep the
+   *  locked mockup's LIVE states so the review shows the treatment). */
+  creatorLive: boolean;
+  creator: CueCreator;
+  /** Demo baselines — TODO: wire to a real launch heart/diamond API. */
+  hearts: number;
+  diamonds: number;
+  /** Procedural-art recipe (used when imageUrl is null). */
+  motif: string;
+  hue: number;
+}
+
+/** Pre-sale grid card (PUMP_MAX launches still raising). Blue accents. */
+export interface PresaleCueCardVM {
+  kind: "presale";
+  mint: string;
+  name: string;
+  ticker: string;
+  imageUrl: string | null;
+  /** REAL raise progress: raisedLamports / 1e9 vs the PUMP_MAX target. */
+  raisedSol: number;
+  targetSol: number;
+  /** Curve fill 0-100 — real (raisedSol / targetSol). */
+  bondPct: number;
+  creator: CueCreator;
+  hearts: number;
+  diamonds: number;
+  motif: string;
+  hue: number;
+}
+
+export type CreatorsGridItem = TokenCueCardVM | PresaleCueCardVM;
+
+/** Prediction-market grid card. Odds LCD is colored by the WINNING side
+ *  (YES → green, NO → red) — locked global rule. */
+export interface MarketCueCardVM {
+  kind: "market";
+  id: string;
+  slug: string;
+  question: string;
+  imageUrl: string | null;
+  /** Display-ready category label, e.g. "Crypto". */
+  category: string;
+  /** REAL cached volume aggregate (USDC ≈ USD). */
+  volumeUsd: number;
+  /** Relative close label, e.g. "3d" / "18h" / "closing". */
+  endsLabel: string;
+  /** REAL implied YES probability 0-100 (outcome currentPrice). */
+  yesPct: number;
+  yesPriceUsd: number;
+  noPriceUsd: number;
+  winningSide: "YES" | "NO";
+  creator: CueCreator;
+  /** REAL PredictionMarket.heartCount baseline. */
+  hearts: number;
+  /** Demo baseline — no diamond aggregate exists for markets yet. */
+  diamonds: number;
+  motif: string;
+  hue: number;
+}
