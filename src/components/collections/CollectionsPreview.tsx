@@ -12,11 +12,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Search, Plus } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
-import { DiamondRewardsProvider, useDiamondRewards } from "@/components/rewards/DiamondRewards";
+import { DiamondRewardsProvider } from "@/components/rewards/DiamondRewards";
 import { demoCollections } from "@/lib/collections/demo";
 import type { CollectionVM } from "@/lib/collections/types";
 import { CollectionCard } from "./CollectionCard";
+import { PreviewPtsCounter } from "./PreviewPtsCounter";
 
 type Filter = "all" | "live" | "upcoming" | "soldout";
 
@@ -31,31 +31,6 @@ const FILTERS: { key: Filter; label: string }[] = [
 // first — the real tab wiring lands with the main-app integration.
 const MOCK_TABS = ["Collections", "Marketplace", "Auctions", "The Vault"];
 
-/** Stand-in for the left-nav PTS counter: registers with the rewards bus so
- *  flown diamonds land here, and adds the session bonus like the real footer. */
-function PreviewPtsCounter() {
-  const rewards = useDiamondRewards();
-  const ref = useRef<HTMLSpanElement>(null);
-  useEffect(() => {
-    if (!ref.current || !rewards) return;
-    return rewards.registerCounter(ref.current);
-  }, [rewards]);
-  const total = 12_480 + (rewards?.bonus ?? 0);
-  return (
-    <div className="fixed bottom-5 left-5 z-50 flex items-center gap-2 rounded-2xl border border-ink-700 bg-ink-900/95 px-4 py-2.5 shadow-2xl backdrop-blur-sm">
-      <span className="text-[10px] font-extrabold uppercase tracking-[0.14em] text-ink-500">PTS</span>
-      <span
-        ref={ref}
-        className="inline-flex items-center gap-1.5 font-mono text-[15px] font-extrabold tabular-nums text-green-300"
-        style={{ textShadow: "0 0 10px rgba(74,222,128,0.45)" }}
-      >
-        <DiamondGlyph size={15} className="shrink-0" />
-        <span key={total} className="sigma-count-pop inline-block">{total.toLocaleString()}</span>
-      </span>
-      <span className="text-[9.5px] font-semibold text-ink-500">stand-in nav counter</span>
-    </div>
-  );
-}
 
 function Board() {
   const [rows, setRows] = useState<CollectionVM[]>(() => demoCollections());
