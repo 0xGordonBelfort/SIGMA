@@ -11,37 +11,31 @@ import {
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import {
-  ChevronLeft,
-  ChevronRight,
-  Heart,
-  Lock,
-  Search,
-  Users,
-} from "lucide-react";
+import { Heart, Lock, Search, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatUsdCompact } from "@/lib/communities/format";
 import { formatCount } from "@/lib/streams/format";
-import { demoEarners, demoPayouts } from "@/lib/communities/demo";
 import type { CommunityCardVM } from "@/lib/communities/discovery";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { Avatar } from "@/components/ui/Avatar";
 import { LivePill } from "@/components/streams/LivePill";
 import { BadgeRow } from "@/components/org/BadgeIcon";
-import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { CommunityArt } from "./CommunityArt";
 import { CommunitySpark } from "./CommunitySpark";
 import { CommunityMenu } from "./CommunityMenu";
 import { CommunityReactions, type HeartTapRects } from "./CommunityReactions";
 import styles from "./CommunitiesView.module.css";
 
-// Communities discovery (/communities) — the locked v9 redesign: eyebrow
-// header + search, TRENDING NOW carousel of 200px art tiles with hover
-// reveal, gate-pill/sort controls, the borderless auto-fill grid (1:1 art +
-// spark overlay + identity rows + ◆/members/♥ metrics), and the right rail
-// (Recent Payouts + Top Earners) that morphs into horizontal carousels
-// above the grid under 1080px. Heart taps ride the app-wide DiamondRewards
-// bus with the standard once-per-hour per-community cooldown.
+// Communities discovery (/communities) — the locked v9 redesign (rev 2):
+// eyebrow header + search, TRENDING NOW auto-rotating marquee of 200px art
+// tiles with hover reveal, gate-pill/sort controls, the borderless
+// auto-fill grid (1:1 art + spark overlay + identity rows + ◆/members/♥
+// metrics), and the right-rail "Top Communities" leaderboard (all-real
+// market-cap data) that morphs into a horizontal snap carousel above the
+// grid under 1080px. Heart taps ride the app-wide DiamondRewards bus with
+// the standard once-per-hour per-community cooldown. Every community
+// surface routes to the community PROFILE (/c/[mint]) — never a chart or
+// trading view; only creator avatars/@handles route to /profile.
 
 type GateFilter = "all" | "gated" | "open";
 type Sort = "trending" | "members" | "holders" | "mcap" | "new";
@@ -239,25 +233,14 @@ export function CommunitiesView({
     [communities]
   );
 
-  // ── Right-rail demo feeds (TODO: wire to real payouts feed) ─────────
-  const payoutSources = useMemo(
+  // ── Right rail: Top Communities — ranked by REAL market cap. ────────
+  const topCommunities = useMemo(
     () =>
-      communities.map((c) => ({
-        ticker: c.ticker,
-        mint: c.mint,
-        handle: c.creator.handle,
-        avatarUrl: c.creator.avatarUrl,
-        diamonds: diamondsOf(c),
-        marketCapUsd: c.marketCapUsd,
-      })),
-    [communities, diamondsOf]
+      [...communities]
+        .sort((a, b) => (b.marketCapUsd ?? 0) - (a.marketCapUsd ?? 0))
+        .slice(0, 10),
+    [communities]
   );
-  const payouts = useMemo(() => demoPayouts(payoutSources), [payoutSources]);
-  const earners = useMemo(() => demoEarners(payoutSources), [payoutSources]);
-
-  const railRef = useRef<HTMLDivElement>(null);
-  const scrollRail = (dir: 1 | -1) =>
-    railRef.current?.scrollBy({ left: dir * 214, behavior: "smooth" });
 
   const empty = communities.length === 0;
   const noMatch = !empty && visible.length === 0;
@@ -315,7 +298,8 @@ export function CommunitiesView({
           </div>
         </header>
 
-        {/* ── Trending rail ──────────────────────────────────────────── */}
+        {/* ── Trending marquee — continuous auto-rotation, pauses on
+               hover/focus so the reveal + clicks stay usable. ──────────── */}
         {trending.length > 0 && (
           <>
             <div className="mb-3.5 mt-6 flex items-center justify-between gap-3">
@@ -323,41 +307,34 @@ export function CommunitiesView({
                 <span className="text-green-400">▲</span> TRENDING NOW
                 <span className={styles.caret} aria-hidden />
               </span>
-              <div className="flex gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => scrollRail(-1)}
-                  aria-label="Scroll trending left"
-                  className="grid h-[34px] w-[34px] place-items-center rounded-[10px] border border-ink-700 bg-ink-800 text-ink-300 transition hover:-translate-y-px hover:border-white/30 hover:text-white active:scale-95"
-                >
-                  <ChevronLeft size={15} strokeWidth={2.5} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => scrollRail(1)}
-                  aria-label="Scroll trending right"
-                  className="grid h-[34px] w-[34px] place-items-center rounded-[10px] border border-ink-700 bg-ink-800 text-ink-300 transition hover:-translate-y-px hover:border-white/30 hover:text-white active:scale-95"
-                >
-                  <ChevronRight size={15} strokeWidth={2.5} />
-                </button>
-              </div>
             </div>
-            <div className="relative">
+            <div className={cn("relative overflow-hidden", styles.marqueeHost)}>
               <div className="pointer-events-none absolute inset-y-0 left-0 z-[5] w-10 bg-gradient-to-r from-ink-900 to-transparent" />
               <div className="pointer-events-none absolute inset-y-0 right-0 z-[5] w-10 bg-gradient-to-l from-ink-900 to-transparent" />
-              <div
-                ref={railRef}
-                className="no-scrollbar flex snap-x snap-mandatory gap-3.5 overflow-x-auto px-1 pb-4 pt-1.5"
-              >
-                {trending.map((c) => (
-                  <TrendingTile
-                    key={c.mint}
-                    c={c}
-                    hearts={heartsOf(c)}
-                    diamonds={diamondsOf(c)}
-                    hearted={isHearted(c.mint)}
-                    onHeart={onHeart}
-                  />
+              <div className={styles.marqueeTrack} data-testid="trending-marquee">
+                {/* Two identical copies (each with its own trailing gap) —
+                    the keyframe translates one full copy-width for a
+                    seamless infinite loop. The second copy is a purely
+                    visual ghost: hidden from AT, out of the tab order,
+                    still clickable mid-loop. */}
+                {[false, true].map((ghost) => (
+                  <div
+                    key={ghost ? "ghost" : "main"}
+                    className="flex gap-3.5 pb-4 pl-3.5 pt-1.5"
+                    aria-hidden={ghost || undefined}
+                  >
+                    {trending.map((c) => (
+                      <TrendingTile
+                        key={c.mint}
+                        c={c}
+                        hearts={heartsOf(c)}
+                        diamonds={diamondsOf(c)}
+                        hearted={isHearted(c.mint)}
+                        onHeart={onHeart}
+                        ghost={ghost}
+                      />
+                    ))}
+                  </div>
                 ))}
               </div>
             </div>
@@ -454,66 +431,26 @@ export function CommunitiesView({
             </div>
           )}
 
-          {/* Right rail — order-first + horizontal carousels under 1080px. */}
+          {/* Right rail — Top Communities leaderboard (all-real market-cap
+              data); order-first + horizontal snap carousel under 1080px. */}
           <aside
-            aria-label="Leaderboards"
+            aria-label="Top Communities leaderboard"
             className="flex min-w-0 flex-col gap-4 max-[1079px]:order-first max-[1079px]:gap-3"
           >
             <section className="rounded-2xl border border-ink-700 bg-ink-800 p-1.5 shadow-[0_1px_0_rgba(255,255,255,0.04)]">
               <div className="mb-1 flex items-center gap-2 border-b border-white/[0.06] px-2.5 pb-2 pt-1.5">
                 <span className="text-[13px] font-extrabold tracking-tight text-white">
-                  Recent Payouts
-                </span>
-                <span className="ml-auto inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 font-mono text-[9px] font-bold tracking-[0.14em] text-green-300 shadow-[inset_0_0_0_1px_rgba(74,222,128,0.35)]">
-                  <span className="h-1.5 w-1.5 rounded-full bg-green-400 motion-safe:animate-pulse" />
-                  LIVE
-                </span>
-              </div>
-              <ol className={RAIL_LIST_CLASS}>
-                {payouts.map((p, i) => {
-                  const c = byMint.get(p.mint);
-                  return (
-                    <li key={`${p.mint}-${i}`} className={RAIL_ROW_CLASS}>
-                      <RailProfileBit
-                        handle={p.handle}
-                        avatarUrl={p.avatarUrl}
-                        ticker={p.ticker}
-                        isReal={c?.creator.isReal ?? false}
-                        onDemoProfile={onDemoProfile}
-                      />
-                      <span className="shrink-0 text-right tabular-nums">
-                        <span
-                          className="flex items-center justify-end gap-1 text-[12px] font-extrabold text-green-300"
-                          style={MC_GLOW}
-                        >
-                          +<DiamondGlyph size={11} /> {p.amount}
-                        </span>
-                        <span className="mt-px block text-[9.5px] font-semibold text-ink-500">
-                          {p.ago} ago
-                        </span>
-                      </span>
-                      {c && <CommunityMenu community={c} onToast={showToast} />}
-                    </li>
-                  );
-                })}
-              </ol>
-            </section>
-
-            <section className="rounded-2xl border border-ink-700 bg-ink-800 p-1.5 shadow-[0_1px_0_rgba(255,255,255,0.04)]">
-              <div className="mb-1 flex items-center gap-2 border-b border-white/[0.06] px-2.5 pb-2 pt-1.5">
-                <span className="text-[13px] font-extrabold tracking-tight text-white">
-                  Top Earners
+                  Top Communities
                 </span>
                 <span className="ml-auto text-[10.5px] font-semibold text-ink-500">
-                  by diamonds
+                  by market cap
                 </span>
               </div>
               <ol className={RAIL_LIST_CLASS}>
-                {earners.map((e, i) => {
-                  const c = byMint.get(e.mint);
-                  const total = c ? diamondsOf(c) : e.total;
+                {topCommunities.map((c, i) => {
+                  const up = c.change24hPct >= 0;
                   return (
-                    <li key={e.mint} className={RAIL_ROW_CLASS}>
+                    <li key={c.mint} className={RAIL_ROW_CLASS}>
                       <span
                         className={cn(
                           "w-[18px] shrink-0 text-center text-[11.5px] font-bold tabular-nums",
@@ -523,24 +460,49 @@ export function CommunitiesView({
                       >
                         {i + 1}
                       </span>
-                      <RailProfileBit
-                        handle={e.handle}
-                        avatarUrl={e.avatarUrl}
-                        ticker={e.ticker}
-                        isReal={c?.creator.isReal ?? false}
-                        onDemoProfile={onDemoProfile}
-                      />
-                      <span
-                        className="inline-flex shrink-0 items-center gap-1 text-[12.5px] font-extrabold tabular-nums text-green-300"
-                        style={MC_GLOW}
-                        title="Diamonds earned"
+                      {/* Community profile picture — 36px square-rounded art,
+                          → the community PROFILE (/c/[mint]). */}
+                      <Link
+                        href={`/c/${c.mint}`}
+                        aria-label={`${c.name} community`}
+                        className="relative block h-9 w-9 shrink-0 overflow-hidden rounded-[7px] bg-black ring-1 ring-ink-700 transition hover:ring-green-400/60"
                       >
-                        <DiamondGlyph size={12} />
-                        <span key={total} className="sigma-count-pop">
-                          {formatCount(total)}
+                        <CommunityArt
+                          ticker={c.ticker}
+                          motif={c.motif}
+                          hue={c.hue}
+                          imageUrl={c.imageUrl}
+                          tag="lb"
+                        />
+                      </Link>
+                      <span className="min-w-0 flex-1">
+                        <Link
+                          href={`/c/${c.mint}`}
+                          className="block max-w-full truncate text-left text-[12.5px] font-bold text-white transition hover:text-green-300"
+                        >
+                          {c.name}
+                        </Link>
+                        <span className="mt-px block truncate text-[10.5px] font-semibold tabular-nums text-ink-500">
+                          ${c.ticker} · {formatCount(c.memberCount)} members
                         </span>
                       </span>
-                      {c && <CommunityMenu community={c} onToast={showToast} />}
+                      <span className="shrink-0 text-right tabular-nums">
+                        <span
+                          className="block text-[12px] font-extrabold text-green-300"
+                          style={MC_GLOW}
+                        >
+                          {formatUsdCompact(c.marketCapUsd)}
+                        </span>
+                        <span
+                          className={cn(
+                            "mt-px block text-[10px] font-extrabold",
+                            up ? "text-green-300" : "text-rose-300"
+                          )}
+                        >
+                          {up ? "▲" : "▼"} {Math.abs(c.change24hPct).toFixed(1)}%
+                        </span>
+                      </span>
+                      <CommunityMenu community={c} onToast={showToast} />
                     </li>
                   );
                 })}
@@ -574,69 +536,6 @@ const RAIL_LIST_CLASS =
 const RAIL_ROW_CLASS =
   "flex w-[232px] shrink-0 snap-start items-center gap-2.5 rounded-xl border border-white/10 bg-white/[0.02] p-2 transition max-[1079px]:hover:-translate-y-0.5 max-[1079px]:hover:border-white/20 max-[1079px]:hover:bg-white/5 min-[1080px]:w-auto min-[1080px]:border-0 min-[1080px]:bg-transparent min-[1080px]:px-2.5 min-[1080px]:py-[7px] min-[1080px]:hover:translate-x-0.5 min-[1080px]:hover:bg-white/[0.04]";
 
-function RailProfileBit({
-  handle,
-  avatarUrl,
-  ticker,
-  isReal,
-  onDemoProfile,
-}: {
-  handle: string;
-  avatarUrl: string | null;
-  ticker: string;
-  isReal: boolean;
-  onDemoProfile: (handle: string) => void;
-}) {
-  const inner = (
-    <>
-      <Avatar
-        src={avatarUrl}
-        alt={handle}
-        size={36}
-        className="shrink-0 ring-1 ring-ink-700"
-      />
-    </>
-  );
-  return (
-    <>
-      {isReal ? (
-        <Link href={`/profile/${handle}`} aria-label={`@${handle}'s profile`}>
-          {inner}
-        </Link>
-      ) : (
-        <button
-          type="button"
-          onClick={() => onDemoProfile(handle)}
-          aria-label={`@${handle}'s profile`}
-        >
-          {inner}
-        </button>
-      )}
-      <span className="min-w-0 flex-1">
-        {isReal ? (
-          <Link
-            href={`/profile/${handle}`}
-            className="block max-w-full truncate text-left text-[12.5px] font-bold text-sky-400 transition hover:text-sky-300 hover:underline hover:underline-offset-2"
-          >
-            @{handle}
-          </Link>
-        ) : (
-          <button
-            type="button"
-            onClick={() => onDemoProfile(handle)}
-            className="block max-w-full truncate text-left text-[12.5px] font-bold text-sky-400 transition hover:text-sky-300 hover:underline hover:underline-offset-2"
-          >
-            @{handle}
-          </button>
-        )}
-        <span className="mt-px block truncate text-[10.5px] font-semibold tabular-nums text-ink-500">
-          ${ticker} community
-        </span>
-      </span>
-    </>
-  );
-}
-
 // ── Trending tile ──────────────────────────────────────────────────────
 function TrendingTile({
   c,
@@ -644,17 +543,21 @@ function TrendingTile({
   diamonds,
   hearted,
   onHeart,
+  ghost = false,
 }: {
   c: CommunityCardVM;
   hearts: number;
   diamonds: number;
   hearted: boolean;
   onHeart: (mint: string, rects: HeartTapRects) => void;
+  /** Marquee duplicate copy: out of the tab order (its parent is
+   *  aria-hidden) but still hoverable/clickable mid-loop. */
+  ghost?: boolean;
 }) {
   return (
     <div
       className={cn(
-        "group relative h-[200px] w-[200px] shrink-0 snap-start overflow-hidden rounded-xl border border-ink-700 bg-black transition-all duration-200 ease-out will-change-transform max-[720px]:h-[170px] max-[720px]:w-[170px]",
+        "group relative h-[200px] w-[200px] shrink-0 overflow-hidden rounded-xl border border-ink-700 bg-black transition-all duration-200 ease-out will-change-transform max-[720px]:h-[170px] max-[720px]:w-[170px]",
         "hover:-translate-y-[5px] hover:border-green-400/50 hover:shadow-[0_24px_60px_-16px_rgba(0,0,0,0.85),0_0_22px_-6px_rgba(74,222,128,0.25)]",
         "focus-within:-translate-y-[5px] focus-within:border-green-400/50",
         styles.sweepHost
@@ -672,10 +575,12 @@ function TrendingTile({
       </div>
       <div className={styles.sweep} aria-hidden />
 
-      {/* Whole-tile navigation → /c/[mint] (gate wall renders server-side). */}
+      {/* Whole-tile navigation → the community PROFILE /c/[mint] (gate wall
+          renders server-side). */}
       <Link
         href={`/c/${c.mint}`}
         aria-label={`${c.name} community`}
+        tabIndex={ghost ? -1 : undefined}
         className="absolute inset-0 z-[1] focus-visible:outline-none"
       />
 
@@ -731,6 +636,7 @@ function TrendingTile({
             hearted={hearted}
             onHeart={onHeart}
             variant="tile"
+            ghost={ghost}
             className="mt-1.5"
           />
         </div>

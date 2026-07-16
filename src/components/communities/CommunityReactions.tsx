@@ -27,6 +27,7 @@ export function CommunityReactions({
   hearted,
   onHeart,
   variant,
+  ghost = false,
   className,
 }: {
   mint: string;
@@ -38,6 +39,9 @@ export function CommunityReactions({
   onHeart: (mint: string, rects: HeartTapRects) => void;
   /** "grid" = card metrics row · "tile" = compact trending-reveal row. */
   variant: "grid" | "tile";
+  /** Marquee duplicate copy — heart stays clickable but leaves the tab
+   *  order (the copy's container is aria-hidden). */
+  ghost?: boolean;
   className?: string;
 }) {
   const heartBtnRef = useRef<HTMLButtonElement>(null);
@@ -90,6 +94,7 @@ export function CommunityReactions({
         type="button"
         ref={heartBtnRef}
         onClick={tap}
+        tabIndex={ghost ? -1 : undefined}
         aria-pressed={hearted}
         aria-label="Heart this community to earn a diamond"
         title={`${hearts.toLocaleString()} hearts · tap to earn a diamond`}

@@ -4,7 +4,6 @@
 //   - hearts/diamonds baselines            // TODO: wire to a real launch-heart API
 //   - demo creator identity for launches   //       when one exists
 //     with no resolvable Sigma creator
-//   - the right-rail payout feed + earners // TODO: wire to real payouts feed
 // Real fields (mcap, holders, members, age, 24h change, gated, creator-live)
 // come from discovery.ts and are never faked here.
 
@@ -85,68 +84,6 @@ export function demoExtrasFor(ticker: string): DemoCommunityExtras {
   };
 }
 
-// ── Right rail: Recent Payouts + Top Earners ────────────────────────────────
-// TODO: wire to real payouts feed — no payout-feed API exists yet, so this
-// adapter fabricates a deterministic response SHAPED like the future API
-// (GET /api/communities/payouts → { payouts: [...] }).
-
-export interface PayoutRowVM {
-  handle: string;
-  avatarUrl: string | null;
-  ticker: string;
-  mint: string;
-  /** Diamonds paid out in this event. */
-  amount: number;
-  /** Display-ready relative time, e.g. "2m" / "1h". */
-  ago: string;
-}
-
-export interface EarnerRowVM {
-  handle: string;
-  avatarUrl: string | null;
-  ticker: string;
-  mint: string;
-  /** Lifetime diamonds earned in this community. */
-  total: number;
-}
-
-const PAYOUT_AGO = ["2m", "5m", "11m", "18m", "26m", "34m", "41m", "55m", "1h", "2h"];
-
-interface PayoutSource {
-  ticker: string;
-  mint: string;
-  handle: string;
-  avatarUrl: string | null;
-  diamonds: number;
-  marketCapUsd: number | null;
-}
-
-/** Demo "Recent Payouts" — top-mcap communities, seeded amounts, fixed ago-steps. */
-export function demoPayouts(rows: PayoutSource[]): PayoutRowVM[] {
-  const byMc = [...rows].sort((a, b) => (b.marketCapUsd ?? 0) - (a.marketCapUsd ?? 0)).slice(0, 10);
-  return byMc.map((r, i) => {
-    const rnd = mulberry32(seedFrom(`${r.ticker}-payout`));
-    return {
-      handle: r.handle,
-      avatarUrl: r.avatarUrl,
-      ticker: r.ticker,
-      mint: r.mint,
-      amount: Math.max(8, Math.round((140 - i * 12) * (0.85 + rnd() * 0.3))),
-      ago: PAYOUT_AGO[i] ?? `${i}h`,
-    };
-  });
-}
-
-/** Demo "Top Earners" — ranked by community diamonds. */
-export function demoEarners(rows: PayoutSource[]): EarnerRowVM[] {
-  return [...rows]
-    .sort((a, b) => b.diamonds - a.diamonds)
-    .slice(0, 10)
-    .map((r) => ({
-      handle: r.handle,
-      avatarUrl: r.avatarUrl,
-      ticker: r.ticker,
-      mint: r.mint,
-      total: r.diamonds,
-    }));
-}
+// (The old right-rail "Recent Payouts"/"Top Earners" demo adapters lived
+// here — removed with those panels. Their replacement, the "Top Communities"
+// leaderboard, ranks by REAL market cap and needs nothing from this module.)

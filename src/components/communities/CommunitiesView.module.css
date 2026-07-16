@@ -78,3 +78,32 @@
     opacity: 0;
   }
 }
+
+/* Trending marquee — a continuously rotating track holding TWO copies of
+   the tile run (each copy carries its own trailing gap), so translating a
+   full copy-width (-50% of the track) loops seamlessly. Pure CSS keyframe
+   (no rAF/JS scrolling); pauses under the pointer / keyboard focus so the
+   hover-reveal and clicks stay usable. */
+.marqueeTrack {
+  display: flex;
+  width: max-content;
+  animation: cmtyMarquee 36s linear infinite;
+  will-change: transform;
+}
+.marqueeHost:hover .marqueeTrack,
+.marqueeHost:focus-within .marqueeTrack {
+  animation-play-state: paused;
+}
+@keyframes cmtyMarquee {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-50%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .marqueeTrack {
+    animation: none;
+  }
+}
