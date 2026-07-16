@@ -306,10 +306,10 @@ export function BountyCard({
           </span>
           {bounty.viewerIsPoster && bounty.escrowStatus === "UNFUNDED" ? (
             <span
-              title="The reward isn't in escrow yet — this bounty is only visible to you until it's funded"
+              title="Only you can see this draft. Hit Fund now to escrow the reward and put it on the board."
               className="rounded-md bg-amber-400/15 px-2 py-0.5 text-[9.5px] font-extrabold uppercase tracking-wide text-amber-300 ring-1 ring-inset ring-amber-400/40 backdrop-blur-sm"
             >
-              Unfunded · not listed
+              Draft · fund to go live
             </span>
           ) : null}
         </div>
