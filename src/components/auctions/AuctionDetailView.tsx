@@ -237,7 +237,7 @@ export function AuctionDetailView({
               <span className="text-[12.5px] font-semibold text-ink-300">@{auction.seller.username}</span>
               <BadgeRow badges={auction.seller.badges} size={13} max={2} />
               <span className="ml-auto text-[11px] font-semibold uppercase tracking-wide text-ink-500">
-                {auction.kind === "LOOT_BOX" ? "Platform drop" : "Verified cNFT"}
+                {auction.kind === "LOOT_BOX" ? "Platform drop" : auction.verified ? "Verified cNFT" : "NFT auction"}
               </span>
             </div>
           </div>
@@ -382,6 +382,9 @@ function WinnerSection({
   onClaim: () => void;
 }) {
   const isWinner = auction.viewerIsWinner;
+  const claimDeadline = auction.claimExpiresAt;
+  const claimExpired =
+    !claimedAt && claimDeadline != null && new Date(claimDeadline).getTime() <= Date.now();
   const deliveryNote =
     auction.kind === "LOOT_BOX"
       ? "Open your box to reveal what's inside."
@@ -417,12 +420,19 @@ function WinnerSection({
       <div className="px-5 py-4">
         {isWinner ? (
           claimedAt ? (
-            <div className="flex items-start gap-2.5 rounded-xl bg-green-500/10 px-3.5 py-3">
+            <div className="sigma-count-pop flex items-start gap-2.5 rounded-xl bg-green-500/10 px-3.5 py-3">
               <CheckCircle2 size={16} className="mt-0.5 shrink-0 text-green-400" />
               <div className="min-w-0">
-                <div className="text-[13px] font-bold text-green-200">Claimed</div>
+                <div className="text-[13px] font-bold text-green-200">Claimed ✓</div>
                 <p className="mt-0.5 text-[12px] leading-relaxed text-green-100/80">{deliveryNote}</p>
               </div>
+            </div>
+          ) : claimExpired ? (
+            <div className="rounded-xl bg-ink-900/60 px-3.5 py-3 ring-1 ring-inset ring-white/5">
+              <div className="text-[13px] font-bold text-ink-300">Claim window closed</div>
+              <p className="mt-0.5 text-[12px] leading-relaxed text-ink-500">
+                The claim window for this auction has expired. Contact support if you think this is a mistake.
+              </p>
             </div>
           ) : (
             <>
@@ -438,12 +448,20 @@ function WinnerSection({
                 {claiming ? <Loader2 size={16} className="animate-spin" /> : auction.kind === "LOOT_BOX" ? <Sparkles size={16} /> : <Trophy size={16} />}
                 {claiming ? "Claiming…" : auction.kind === "LOOT_BOX" ? "Claim & open box" : "Claim your item"}
               </button>
+              {claimDeadline ? (
+                <div className="mt-2.5 flex items-center justify-center gap-2">
+                  <span className="text-[10px] font-bold uppercase tracking-[0.16em] text-green-300/60">
+                    Claim window
+                  </span>
+                  <DigitalClock deadlineIso={claimDeadline} size="sm" />
+                </div>
+              ) : null}
               <p className="mt-2 text-center text-[11px] leading-relaxed text-green-100/60">{deliveryNote}</p>
             </>
           )
         ) : (
           <p className="text-[12.5px] leading-relaxed text-green-100/70">
-            This auction has settled. {auction.claimedAt ? "The winner has claimed." : "Awaiting the winner's claim."}
+            This auction has settled. {claimedAt ? "The winner has claimed." : "Awaiting the winner's claim."}
           </p>
         )}
       </div>

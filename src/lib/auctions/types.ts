@@ -47,6 +47,8 @@ export interface AuctionVM {
   topBidder: string | null;
   viewerIsSeller: boolean;
   demo?: boolean;
+  /** True when the listing carries an on-chain asset id (cNFT attestation). */
+  verified?: boolean;
 }
 
 /** One row in the live bid ladder. */

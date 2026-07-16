@@ -21,12 +21,12 @@ export function demoAuctions(): AuctionVM[] {
     {
       id: "demo-a1", kind: "NFT", title: "Wojak Genesis #004", imageUrl: null, glyph: "🏆",
       tier: "gold", currency: "SOL", currentBid: 48.0, minIncrement: 0.5, bids: 23,
-      endsAt: inMin(47), status: "LIVE", reserveMet: true, topBidder: "gigabrain", viewerIsSeller: false, seller: seller("diamondhands", true), demo: true,
+      endsAt: inMin(47), status: "LIVE", reserveMet: true, topBidder: "gigabrain", viewerIsSeller: false, seller: seller("diamondhands", true), demo: true, verified: true,
     },
     {
       id: "demo-a2", kind: "NFT", title: "Solana Seascape — 1/1", imageUrl: null, glyph: "🌊",
       tier: "blue", currency: "SOL", currentBid: 21.5, minIncrement: 0.25, bids: 14,
-      endsAt: inH(3.2), status: "LIVE", reserveMet: null, topBidder: "wagmi_wolf", viewerIsSeller: false, seller: seller("pixelwitch"), demo: true,
+      endsAt: inH(3.2), status: "LIVE", reserveMet: null, topBidder: "wagmi_wolf", viewerIsSeller: false, seller: seller("pixelwitch"), demo: true, verified: true,
     },
     {
       id: "demo-a3", kind: "LOOT_BOX", title: "Σ Loot Box — Series 2", imageUrl: null, glyph: "🎁",
@@ -47,7 +47,7 @@ export function demoAuctions(): AuctionVM[] {
     {
       id: "demo-a5", kind: "NFT", title: "Degen Dreams #77", imageUrl: null, glyph: "🐸",
       tier: "green", currency: "SOL", currentBid: 3.8, minIncrement: 0.1, bids: 7,
-      endsAt: inH(6.5), status: "LIVE", reserveMet: null, topBidder: "wagmi_wolf", viewerIsSeller: false, seller: seller("gigabrain"), demo: true,
+      endsAt: inH(6.5), status: "LIVE", reserveMet: null, topBidder: "wagmi_wolf", viewerIsSeller: false, seller: seller("gigabrain"), demo: true, verified: true,
     },
     {
       id: "demo-a6", kind: "LOOT_BOX", title: "Σ Loot Box — Gold Run", imageUrl: null, glyph: "🎁",
@@ -67,12 +67,12 @@ export function demoAuctions(): AuctionVM[] {
     {
       id: "demo-a8", kind: "NFT", title: "Blue Diamond #0339", imageUrl: null, glyph: "◆",
       tier: "blue", currency: "SOL", currentBid: 12.0, minIncrement: 0.25, bids: 11,
-      endsAt: inMin(80), status: "LIVE", reserveMet: true, topBidder: "gigabrain", viewerIsSeller: false, seller: seller("modteam", true), demo: true,
+      endsAt: inMin(80), status: "LIVE", reserveMet: true, topBidder: "gigabrain", viewerIsSeller: false, seller: seller("modteam", true), demo: true, verified: true,
     },
     {
       id: "demo-a9", kind: "NFT", title: "CRT Ghost — animated", imageUrl: null, glyph: "👾",
       tier: "green", currency: "SOL", currentBid: 6.66, minIncrement: 0.1, bids: 9,
-      endsAt: inH(2), status: "LIVE", reserveMet: false, topBidder: "dotmatrix", viewerIsSeller: false, seller: seller("globaldegen"), demo: true,
+      endsAt: inH(2), status: "LIVE", reserveMet: false, topBidder: "dotmatrix", viewerIsSeller: false, seller: seller("globaldegen"), demo: true, verified: true,
     },
   ];
 }

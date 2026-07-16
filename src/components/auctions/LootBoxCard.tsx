@@ -36,8 +36,11 @@ export function LootBoxCard({
 
   return (
     <article className="group relative flex min-w-0 flex-col gap-2.5 transition-transform duration-200 ease-out will-change-transform hover:-translate-y-1">
-      {/* Whole-card link to the detail page (Bid button sits above it via z-10). */}
-      <Link href={`/diamonds/auctions/${auction.id}`} className="absolute inset-0 z-0 rounded-2xl" aria-label={auction.title} />
+      {/* Whole-card link to the detail page (Bid button sits above it via z-10).
+          Demo rows have no detail page — no link. */}
+      {!auction.demo ? (
+        <Link href={`/diamonds/auctions/${auction.id}`} className="absolute inset-0 z-0 rounded-2xl" aria-label={auction.title} />
+      ) : null}
       {/* Media — spinning loot cube on the tier tone */}
       <div
         className="relative aspect-video w-full overflow-hidden rounded-xl border border-ink-700 transition-shadow duration-200 group-hover:shadow-[0_18px_44px_-16px_rgba(0,0,0,0.85)]"
