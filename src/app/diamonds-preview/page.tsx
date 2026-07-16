@@ -4,7 +4,7 @@
 // /collections-preview; nothing here ships until the main-app integration.
 import { DiamondsLandingPreview } from "@/components/collections/DiamondsLandingPreview";
 
-export const dynamic = "force-static";
+export const dynamic = "force-dynamic";
 
 export default function DiamondsPreviewPage() {
   return <DiamondsLandingPreview />;

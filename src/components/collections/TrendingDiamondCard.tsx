@@ -3,13 +3,10 @@
 // Diamonds landing — trending rail card for an INDIVIDUAL diamond (tier +
 // serial + floor), the locked square cue-card shape at rail size. Layout per
 // review:
-//   • ON the graphic — tier serial label top-left, floor price bottom-left,
-//     the standard share kebab bottom-right; HOVER dims the art and reveals
-//     the creator overlay centered on it (square-rounded pfp, blue @handle,
-//     gold check + Δ);
-//   • BELOW the graphic — ◆ diamond count bottom-left (burst origin),
-//     tappable ♥ heart count bottom-right (full DiamondRewards sequence via
-//     the shared useCollectionHeart hook).
+// review round 2: PURE GRAPHIC at rest — every bit of chrome (tier serial,
+// floor price BL, share kebab BR, the centered creator overlay, and the
+// ◆/♥ row below the art) fades in ON HOVER only. Space for the below-row is
+// reserved so the rail never shifts.
 
 import { Heart } from "lucide-react";
 import { TIERS } from "@/lib/diamonds/tiers";
@@ -80,7 +77,7 @@ export function TrendingDiamondCard({
 
         {/* tier serial — top-left identity */}
         <span
-          className="absolute left-2 top-2 z-10 rounded-md bg-black/60 px-1.5 py-0.5 font-mono text-[9.5px] font-extrabold uppercase tracking-wider backdrop-blur-sm"
+          className="absolute left-2 top-2 z-10 rounded-md bg-black/60 px-1.5 py-0.5 font-mono text-[9.5px] font-extrabold uppercase tracking-wider opacity-0 backdrop-blur-sm transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100"
           style={{ color: `rgb(${t.rgb})` }}
         >
           {t.label} #{String(d.serial).padStart(4, "0")}
@@ -105,7 +102,7 @@ export function TrendingDiamondCard({
 
         {/* floor price — bottom-left ON the graphic */}
         <span
-          className="absolute bottom-2 left-2 z-10 inline-flex items-baseline gap-1 font-mono text-[13px] font-extrabold tabular-nums text-green-300"
+          className="absolute bottom-2 left-2 z-10 inline-flex items-baseline gap-1 font-mono text-[13px] font-extrabold tabular-nums text-green-300 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100"
           style={{ filter: "drop-shadow(0 1px 6px rgba(0,0,0,0.95))", textShadow: "0 0 10px rgba(74,222,128,0.4)" }}
           title="Floor price"
         >
@@ -114,13 +111,13 @@ export function TrendingDiamondCard({
         </span>
 
         {/* share kebab — bottom-right ON the graphic */}
-        <span className="absolute bottom-1.5 right-1.5 z-10" style={{ filter: "drop-shadow(0 1px 6px rgba(0,0,0,0.95))" }}>
+        <span className="absolute bottom-1.5 right-1.5 z-10 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100" style={{ filter: "drop-shadow(0 1px 6px rgba(0,0,0,0.95))" }}>
           <CollectionShareMenu collection={vm} />
         </span>
       </div>
 
-      {/* Below the graphic — ◆ count left, ♥ count right */}
-      <div className="mt-2 flex items-center justify-between gap-2 px-0.5">
+      {/* Below the graphic — ◆ count left, ♥ count right (hover-only; space reserved) */}
+      <div className="mt-2 flex items-center justify-between gap-2 px-0.5 opacity-0 transition-opacity duration-200 focus-within:opacity-100 group-hover:opacity-100">
         <span
           ref={diamondChipRef}
           title="Diamonds earned from hearts"
