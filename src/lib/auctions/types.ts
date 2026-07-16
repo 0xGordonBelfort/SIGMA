@@ -58,3 +58,20 @@ export interface BidRowVM {
   at: string; // ISO
   outbid: boolean;
 }
+
+/** The single-auction detail view model — the board VM plus settlement +
+ *  viewer-relationship fields the detail page needs. */
+export interface AuctionDetailVM extends AuctionVM {
+  description: string | null;
+  startPrice: number;
+  reservePrice: number | null;
+  /** Settlement (null while LIVE). */
+  winner: string | null;
+  winningBid: number | null;
+  settledAt: string | null;
+  claimExpiresAt: string | null;
+  claimedAt: string | null;
+  viewerIsWinner: boolean;
+  /** The opening bid history (latest first) for the "Full bid history" panel. */
+  history: BidRowVM[];
+}

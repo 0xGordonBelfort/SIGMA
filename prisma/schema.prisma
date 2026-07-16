@@ -2574,6 +2574,8 @@ model Auction {
   settledAt      DateTime?
   /// Winner has until here to claim (take delivery / reveal); null = no winner.
   claimExpiresAt DateTime?
+  /// When the winner claimed (took delivery / opened the box). null = unclaimed.
+  claimedAt      DateTime?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

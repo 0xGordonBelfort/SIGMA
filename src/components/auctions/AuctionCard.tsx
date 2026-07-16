@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+
 // Auctions — NFT auction card. A natural extension of the BountyCard grammar
 // (same pills, same LED clock, same byline + button language) on the Diamond
 // Marketplace's tier-toned media palette: 16:9 tier-gradient art (or the NFT
@@ -46,7 +48,9 @@ export function AuctionCard({
   const glyphColor = auction.tier ? `rgba(${TIERS[auction.tier].rgb},0.95)` : "rgba(196,181,253,0.95)";
 
   return (
-    <article className="group flex min-w-0 flex-col gap-2.5 transition-transform duration-200 ease-out will-change-transform hover:-translate-y-1">
+    <article className="group relative flex min-w-0 flex-col gap-2.5 transition-transform duration-200 ease-out will-change-transform hover:-translate-y-1">
+      {/* Whole-card link to the detail page (Bid button sits above it via z-10). */}
+      <Link href={`/diamonds/auctions/${auction.id}`} className="absolute inset-0 z-0 rounded-2xl" aria-label={auction.title} />
       {/* Media — 16:9 tier tone, BountyCard chrome */}
       <div
         className="relative aspect-video w-full overflow-hidden rounded-xl border border-ink-700 transition-shadow duration-200 group-hover:shadow-[0_18px_44px_-16px_rgba(0,0,0,0.85)]"
@@ -120,7 +124,7 @@ export function AuctionCard({
       </div>
 
       {/* Bottom row — CURRENT BID vs the Bid action */}
-      <div className="flex items-end justify-between gap-2 px-0.5">
+      <div className="relative z-10 flex items-end justify-between gap-2 px-0.5">
         <div className="min-w-0">
           <span className="mb-0.5 block text-[9px] font-bold uppercase tracking-[0.14em] text-ink-500">
             Current bid
