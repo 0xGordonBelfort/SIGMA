@@ -24,16 +24,12 @@ function CardSkeleton() {
 export default function CommunitiesLoading() {
   return (
     <div className="mx-auto max-w-[1440px]">
-      {/* Header */}
-      <div className="mb-2.5 flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <div className="h-3 w-44 rounded-full bg-ink-800" />
-          <h1 className="mt-3 text-[26px] font-extrabold tracking-tight text-white">
-            Communities
-          </h1>
-          <div className="mt-2 h-3 w-72 rounded-full bg-ink-800" />
-        </div>
-        <div className="h-11 w-full rounded-xl bg-ink-800 sm:w-[250px]" />
+      {/* Top bar (back · search · clipboard · Live Spaces) */}
+      <div className="mb-4 flex h-[60px] items-center gap-3">
+        <div className="h-10 w-10 shrink-0 rounded-lg bg-ink-800" />
+        <div className="h-10 w-full max-w-[430px] rounded-lg bg-ink-800" />
+        <div className="h-10 w-10 shrink-0 rounded-lg bg-ink-800" />
+        <div className="ml-auto h-10 w-40 shrink-0 rounded-lg bg-ink-800" />
       </div>
 
       {/* Trending marquee */}
