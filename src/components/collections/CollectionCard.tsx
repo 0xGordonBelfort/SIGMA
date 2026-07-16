@@ -1,16 +1,20 @@
 "use client";
 
-// Collections — launchpad cue card. BountyCard proportions (chunky 4:3 media,
-// floating text block) on the Diamond Marketplace tier-tone palette. Media
-// carries the status pill top-left, an items chip top-right, and the LED
-// clock bottom-left (mint window while LIVE, launch countdown while
-// UPCOMING). Below: title, the glowing mint price vs the status action, the
-// mint progress bar, then ONE bottom row — square-rounded creator avatar +
-// @handle + badges (a Δ only ever renders beside a gold check) on the left,
-// bare engagement metrics + the vertical share kebab on the right. Hearting
-// fires the app-wide DiamondRewards bus: one heart floats up, the diamond
-// metric explodes, one diamond flies to the left-nav PTS counter and one to
-// the creator's avatar in this row.
+// Collections — launchpad cue card on the LOCKED cue-card shape: square 1:1
+// media, rounded-xl (the Creator Token card reference — shape only), tier-tone
+// palette. Media carries the status pill top-left, an items chip top-right,
+// and the LED clock bottom-left (mint window while LIVE, launch countdown
+// while UPCOMING). The text block below, top to bottom:
+//   1. title line — collection name left, the vertical share kebab right,
+//      tucked directly under the media's bottom-right corner;
+//   2. creator row — square-rounded avatar + @handle + badges (a Δ only ever
+//      renders beside a gold check);
+//   3. mint row — progress bar (minted/supply · price caption) + Mint button;
+//   4. corners row — ◆ diamond count bottom-left, ♥ hearts bottom-right
+//      (the cue-card ◆-left/♥-right grammar).
+// Hearting fires the app-wide DiamondRewards bus: one heart floats up, the
+// diamond metric explodes, one diamond flies to the left-nav PTS counter and
+// one to the creator's avatar.
 
 import { useEffect, useRef, useState } from "react";
 import { Heart } from "lucide-react";
@@ -178,9 +182,9 @@ export function CollectionCard({
 
   return (
     <article className="group flex min-w-0 flex-col gap-2.5 transition-transform duration-200 ease-out will-change-transform hover:-translate-y-1">
-      {/* Media — chunky 4:3 on the tier tone (BountyCard proportions) */}
+      {/* Media — square 1:1, rounded-xl (the locked cue-card shape) */}
       <div
-        className="relative aspect-[4/3] w-full overflow-hidden rounded-xl border border-ink-700 transition-shadow duration-200 group-hover:shadow-[0_18px_44px_-16px_rgba(0,0,0,0.85)]"
+        className="relative aspect-square w-full overflow-hidden rounded-xl border border-ink-700 transition-shadow duration-200 group-hover:shadow-[0_18px_44px_-16px_rgba(0,0,0,0.85)]"
         style={mediaStyle(c.tier)}
       >
         {c.bannerUrl ? (
@@ -231,62 +235,18 @@ export function CollectionCard({
         ) : null}
       </div>
 
-      {/* Content — floating text block, BountyCard grammar */}
+      {/* Content — floating text block */}
       <div className="flex flex-1 flex-col px-0.5">
-        <h3 className="line-clamp-1 text-[15px] font-extrabold leading-snug text-white">{c.name}</h3>
-
-        {/* Mint price vs the status action */}
-        <div className="mt-2 flex items-center justify-between gap-2">
-          <span className="flex min-w-0 items-baseline gap-1.5" title={c.status === "SOLD_OUT" ? "Minted-out price" : "Mint price"}>
-            <span
-              className="shrink-0 font-mono text-[17px] font-extrabold leading-none text-green-300"
-              style={{ textShadow: "0 0 10px rgba(74,222,128,0.4)" }}
-            >
-              {priceGlyph(c.currency)} {formatPrice(c)}
-            </span>
-            <span className="font-mono text-[10px] font-bold uppercase tracking-wide text-ink-500">mint</span>
+        {/* 1 — title line, kebab under the media's bottom-right corner */}
+        <div className="flex items-start gap-1.5">
+          <h3 className="min-w-0 flex-1 truncate text-[15px] font-extrabold leading-snug text-white">{c.name}</h3>
+          <span className="-mr-1 -mt-0.5 shrink-0">
+            <CollectionShareMenu collection={c} />
           </span>
-          {c.status === "LIVE" ? (
-            <button type="button" onClick={() => onMint?.(c)} className={cn(BTN, LIFT, PRIMARY, "min-w-[84px]")}>
-              Mint
-            </button>
-          ) : c.status === "UPCOMING" ? (
-            <button type="button" onClick={() => onMint?.(c)} className={cn(BTN, LIFT, NEUTRAL, "min-w-[84px]")}>
-              Notify me
-            </button>
-          ) : (
-            <button type="button" onClick={() => onMint?.(c)} className={cn(BTN, LIFT, NEUTRAL, "min-w-[84px]")}>
-              View
-            </button>
-          )}
         </div>
 
-        {/* Mint progress */}
-        <div className="mt-2.5">
-          <div className="h-1.5 overflow-hidden rounded-full bg-ink-800 ring-1 ring-inset ring-white/5">
-            <div
-              className="h-full rounded-full transition-[width] duration-700 ease-out"
-              style={{
-                width: `${pct}%`,
-                background: "linear-gradient(90deg, rgba(34,197,94,0.7), rgba(134,239,172,1))",
-                boxShadow: "0 0 8px rgba(74,222,128,0.45)",
-              }}
-            />
-          </div>
-          <div className="mt-1 flex items-center justify-between font-mono text-[10.5px] font-semibold tabular-nums text-ink-500">
-            <span>
-              <span key={c.minted} className="sigma-count-pop inline-block text-green-300">
-                {c.minted.toLocaleString()}
-              </span>{" "}
-              / {c.supply.toLocaleString()} minted
-            </span>
-            <span>{pct}%</span>
-          </div>
-        </div>
-
-        {/* Bottom row — creator (square-rounded avatar + handle + badges) left,
-            bare metrics + the vertical share kebab right */}
-        <div className="mt-2.5 flex items-center gap-2">
+        {/* 2 — creator row: square-rounded avatar + handle + badges */}
+        <div className="mt-1.5 flex items-center gap-2">
           {/* Ref'd wrapper: the rewards bus flies the creator's diamond here. */}
           <span ref={creatorRef} className="relative h-7 w-7 shrink-0 overflow-hidden rounded-lg bg-ink-800 ring-1 ring-inset ring-white/10">
             {c.creator.avatarUrl ? (
@@ -299,48 +259,88 @@ export function CollectionCard({
           </span>
           <span className="min-w-0 truncate text-[12px] font-semibold text-ink-300">@{c.creator.username}</span>
           <BadgeRow badges={displayBadges} size={14} max={2} />
+        </div>
 
-          <span className="ml-auto flex shrink-0 items-center gap-2.5">
-            {/* Diamonds — exact platform glyph; the burst originates here */}
-            <span
-              ref={diamondChipRef}
-              title="Diamonds earned from hearts — you and the creator each get 1 per heart"
-              className="relative inline-flex items-center gap-1 text-[13px] font-extrabold tabular-nums text-green-300"
-              style={{ textShadow: "0 0 8px rgba(74,222,128,0.5)" }}
-            >
-              <DiamondGlyph size={14} className="shrink-0" />
-              <span key={diamonds} className="sigma-count-pop inline-block">{formatCompactAmount(diamonds)}</span>
-              {rewardPulse > 0 ? (
-                <span
-                  key={`p-${rewardPulse}`}
-                  className="sigma-bond-reward pointer-events-none absolute -top-4 left-0 text-[12px] font-extrabold text-green-300"
-                >
-                  +1
-                </span>
-              ) : null}
-            </span>
-
-            {/* Heart — tappable, fires the app-wide reward bus */}
-            <button
-              ref={heartBtnRef}
-              type="button"
-              onClick={onHeart}
-              title="Heart this collection — you and the creator each earn a diamond. Once per hour."
-              aria-label={`Heart ${c.name}`}
-              className="relative inline-flex items-center gap-1 text-[13px] font-extrabold tabular-nums text-rose-300 transition-all duration-150 ease-out will-change-transform hover:-translate-y-px hover:scale-110 hover:text-rose-200 active:scale-90"
-            >
-              <Heart size={14} fill="currentColor" strokeWidth={0} />
-              <span key={hearts} className="sigma-count-pop inline-block">{formatCompactAmount(hearts)}</span>
-              {note ? (
-                <span className="absolute -top-6 right-0 z-20 whitespace-nowrap rounded-md bg-black/85 px-1.5 py-0.5 text-[10px] font-bold text-rose-200">
-                  {note}
-                </span>
-              ) : null}
+        {/* 3 — mint row: progress + the status action */}
+        <div className="mt-2.5 flex items-center gap-3">
+          <div className="min-w-0 flex-1">
+            <div className="h-1.5 overflow-hidden rounded-full bg-ink-800 ring-1 ring-inset ring-white/5">
+              <div
+                className="h-full rounded-full transition-[width] duration-700 ease-out"
+                style={{
+                  width: `${pct}%`,
+                  background: "linear-gradient(90deg, rgba(34,197,94,0.7), rgba(134,239,172,1))",
+                  boxShadow: "0 0 8px rgba(74,222,128,0.45)",
+                }}
+              />
+            </div>
+            <div className="mt-1 flex items-center justify-between gap-2 font-mono text-[10.5px] font-semibold tabular-nums text-ink-500">
+              <span className="truncate">
+                <span key={c.minted} className="sigma-count-pop inline-block text-green-300">
+                  {c.minted.toLocaleString()}
+                </span>{" "}
+                / {c.supply.toLocaleString()} minted
+              </span>
+              <span
+                className="shrink-0 font-extrabold text-green-300"
+                style={{ textShadow: "0 0 8px rgba(74,222,128,0.4)" }}
+                title={c.status === "SOLD_OUT" ? "Minted-out price" : "Mint price"}
+              >
+                {priceGlyph(c.currency)} {formatPrice(c)}
+              </span>
+            </div>
+          </div>
+          {c.status === "LIVE" ? (
+            <button type="button" onClick={() => onMint?.(c)} className={cn(BTN, LIFT, PRIMARY, "min-w-[76px] shrink-0")}>
+              Mint
             </button>
+          ) : c.status === "UPCOMING" ? (
+            <button type="button" onClick={() => onMint?.(c)} className={cn(BTN, LIFT, NEUTRAL, "min-w-[76px] shrink-0")}>
+              Notify me
+            </button>
+          ) : (
+            <button type="button" onClick={() => onMint?.(c)} className={cn(BTN, LIFT, NEUTRAL, "min-w-[76px] shrink-0")}>
+              View
+            </button>
+          )}
+        </div>
 
-            {/* Vertical share kebab — Post · Quote Post · React · DM · Pin */}
-            <CollectionShareMenu collection={c} />
+        {/* 4 — corners: ◆ diamonds bottom-left, ♥ hearts bottom-right */}
+        <div className="mt-2.5 flex items-center justify-between gap-2">
+          <span
+            ref={diamondChipRef}
+            title="Diamonds earned from hearts — you and the creator each get 1 per heart"
+            className="relative inline-flex items-center gap-1.5 text-[14px] font-extrabold tabular-nums text-green-300"
+            style={{ textShadow: "0 0 8px rgba(74,222,128,0.5)" }}
+          >
+            <DiamondGlyph size={15} className="shrink-0" />
+            <span key={diamonds} className="sigma-count-pop inline-block">{formatCompactAmount(diamonds)}</span>
+            {rewardPulse > 0 ? (
+              <span
+                key={`p-${rewardPulse}`}
+                className="sigma-bond-reward pointer-events-none absolute -top-4 left-0 text-[12px] font-extrabold text-green-300"
+              >
+                +1
+              </span>
+            ) : null}
           </span>
+
+          <button
+            ref={heartBtnRef}
+            type="button"
+            onClick={onHeart}
+            title="Heart this collection — you and the creator each earn a diamond. Once per hour."
+            aria-label={`Heart ${c.name}`}
+            className="relative inline-flex items-center gap-1.5 text-[14px] font-extrabold tabular-nums text-rose-300 transition-all duration-150 ease-out will-change-transform hover:-translate-y-px hover:scale-110 hover:text-rose-200 active:scale-90"
+          >
+            <Heart size={15} fill="currentColor" strokeWidth={0} />
+            <span key={hearts} className="sigma-count-pop inline-block">{formatCompactAmount(hearts)}</span>
+            {note ? (
+              <span className="absolute -top-6 right-0 z-20 whitespace-nowrap rounded-md bg-black/85 px-1.5 py-0.5 text-[10px] font-bold text-rose-200">
+                {note}
+              </span>
+            ) : null}
+          </button>
         </div>
       </div>
     </article>
