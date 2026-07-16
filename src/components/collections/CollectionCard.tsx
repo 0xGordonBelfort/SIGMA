@@ -222,8 +222,10 @@ export function CollectionCard({
           )}
         </div>
 
-        {/* 4 — corners: ◆ diamonds bottom-left, ♥ hearts bottom-right */}
-        <div className="mt-2.5 flex items-center justify-between gap-2">
+        {/* 4 — corners: ◆ diamonds bottom-left, ♥ hearts bottom-right.
+            Metrics are HOVER-ONLY on the landing carousels (space reserved,
+            opacity swap — no layout shift; focus keeps them reachable). */}
+        <div className="mt-2.5 flex items-center justify-between gap-2 opacity-0 transition-opacity duration-200 focus-within:opacity-100 group-hover:opacity-100">
           <span
             ref={diamondChipRef}
             title="Diamonds earned from hearts — you and the creator each get 1 per heart"

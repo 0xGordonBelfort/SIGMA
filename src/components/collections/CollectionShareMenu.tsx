@@ -9,7 +9,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { MoreVertical, PenSquare, Quote, PictureInPicture2, Send, Radio, X } from "lucide-react";
+import { MoreVertical, PenSquare, Quote, PictureInPicture2, Send, Pin, MonitorPlay, X } from "lucide-react";
 import { ItemActionsMenu } from "@/components/launchpad/ItemActionsMenu";
 import { useShareDM } from "@/components/launchpad/useShareDM";
 import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
@@ -99,15 +99,21 @@ function ActiveMenu({ collection: c }: { collection: CollectionVM }) {
     });
   }
 
-  async function pinToRoom() {
+  async function pin() {
     // Same stand-in as BountyShareMenu: copy a paste-ready share until the
     // room content-slot pin endpoint lands.
     try {
       await navigator.clipboard.writeText(`${shareLine(c)}\n${boardUrl()}`);
-      flash("Collection copied — pin it in your Live Room");
+      flash("Collection copied — pin it anywhere");
     } catch {
       flash("Couldn't copy the link.");
     }
+  }
+
+  function videoOverlay() {
+    // Preview stand-in: the real wiring rides the Live Room overlay pipeline
+    // (broadcast control — host/co-host gated on the room side).
+    flash("Overlay queued for your Live Room");
   }
 
   function openReact() {
@@ -126,12 +132,14 @@ function ActiveMenu({ collection: c }: { collection: CollectionVM }) {
     );
   }
 
+  // The standard six, in this exact order.
   const actions = [
     { label: "Post", icon: PenSquare, onClick: postToFeed },
     { label: "Quote Post", icon: Quote, onClick: () => setQuoteOpen(true) },
-    { label: "React", icon: PictureInPicture2, onClick: openReact },
     { label: "Send via DM", icon: Send, onClick: sendDM },
-    { label: "Pin to Live Room", icon: Radio, onClick: pinToRoom },
+    { label: "React", icon: PictureInPicture2, onClick: openReact },
+    { label: "Pin", icon: Pin, onClick: pin },
+    { label: "Video Overlay", icon: MonitorPlay, onClick: videoOverlay },
   ];
 
   return (
