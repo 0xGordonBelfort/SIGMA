@@ -202,6 +202,7 @@ model User {
   bountyHearts   BountyHeart[] @relation("UserBountyHearts")
   auctionsSelling Auction[]    @relation("AuctionSeller")
   auctionBids     AuctionBid[] @relation("AuctionBidder")
+  auctionsWon     Auction[]    @relation("AuctionWinner")
 
   @@index([username])
   @@index([walletAddress])
@@ -2564,6 +2565,15 @@ model Auction {
   odds Json?
   /// cNFT asset id (custody wiring — phase 2).
   assetId String?
+
+  /// ── Settlement (set by the close/settle cron at endsAt) ──
+  winnerUserId   String?
+  winner         User?     @relation("AuctionWinner", fields: [winnerUserId], references: [id])
+  /// The winning bid amount (base units) — the price the winner pays/paid.
+  winningBid     BigInt?
+  settledAt      DateTime?
+  /// Winner has until here to claim (take delivery / reveal); null = no winner.
+  claimExpiresAt DateTime?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
