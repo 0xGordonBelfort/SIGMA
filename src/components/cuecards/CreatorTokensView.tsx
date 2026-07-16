@@ -1,29 +1,27 @@
 "use client";
 
 // Creator Tokens page (locked V15 grid): page chrome + filter pills
-// (All / Live / Pre-Sale / Graduated) + count + the responsive cue-card
-// grid. Pre-sales render inline with their blue PreSaleCueCard exactly
-// like the mockup's mixed grid. Heart taps ride the app-wide
-// DiamondRewards bus via useCardEngagement.
+// (All / Live / Graduated) + count + the responsive cue-card grid.
+// TOKENS ONLY — pre-sales live exclusively on the Pre-Sales page (strict
+// type-per-page separation, user review 2026-07-16). Heart taps ride the
+// app-wide DiamondRewards bus via useCardEngagement.
 
 import { useMemo, useState } from "react";
 import { cn } from "@/lib/utils";
-import type { CreatorsGridItem } from "@/lib/cuecards/types";
+import type { TokenCueCardVM } from "@/lib/cuecards/types";
 import { CueCardPageChrome, CUE_GRID_CLASS } from "./PageChrome";
 import { CreatorTokenCueCard } from "./CreatorTokenCueCard";
-import { PreSaleCueCard } from "./PreSaleCueCard";
 import { useCardEngagement } from "./useCardEngagement";
 
-type KindFilter = "all" | "live" | "presale" | "grad";
+type KindFilter = "all" | "live" | "grad";
 
 const FILTERS: { key: KindFilter; label: string }[] = [
   { key: "all", label: "All" },
   { key: "live", label: "Live" },
-  { key: "presale", label: "Pre-Sale" },
   { key: "grad", label: "Graduated" },
 ];
 
-export function CreatorTokensView({ items }: { items: CreatorsGridItem[] }) {
+export function CreatorTokensView({ items }: { items: TokenCueCardVM[] }) {
   const [kind, setKind] = useState<KindFilter>("all");
 
   const baselines = useMemo(
@@ -44,11 +42,9 @@ export function CreatorTokensView({ items }: { items: CreatorsGridItem[] }) {
   const visible = useMemo(() => {
     switch (kind) {
       case "live":
-        return items.filter((i) => i.kind === "token" && i.creatorLive);
-      case "presale":
-        return items.filter((i) => i.kind === "presale");
+        return items.filter((i) => i.creatorLive);
       case "grad":
-        return items.filter((i) => i.kind === "token" && i.graduated);
+        return items.filter((i) => i.graduated);
       default:
         return items;
     }
@@ -58,7 +54,7 @@ export function CreatorTokensView({ items }: { items: CreatorsGridItem[] }) {
     <div className="relative mx-auto max-w-[1440px]">
       <CueCardPageChrome
         title="Creator Tokens"
-        subtitle="Every coin on the Σxchange — live curves, pre-sales and graduates on the locked cue-card grid."
+        subtitle="Every trading coin on the Σxchange — live curves and graduates on the locked cue-card grid."
       />
 
       {/* filter pills + count */}
@@ -105,31 +101,18 @@ export function CreatorTokensView({ items }: { items: CreatorsGridItem[] }) {
         </p>
       ) : (
         <div className={CUE_GRID_CLASS} data-testid="creators-grid">
-          {visible.map((item) =>
-            item.kind === "presale" ? (
-              <PreSaleCueCard
-                key={item.mint}
-                vm={item}
-                hearts={heartsOf(item.mint, item.hearts)}
-                diamonds={diamondsOf(item.mint, item.diamonds)}
-                hearted={isHearted(item.mint)}
-                onHeart={onHeart}
-                onDemoProfile={onDemoProfile}
-                onToast={showToast}
-              />
-            ) : (
-              <CreatorTokenCueCard
-                key={item.mint}
-                vm={item}
-                hearts={heartsOf(item.mint, item.hearts)}
-                diamonds={diamondsOf(item.mint, item.diamonds)}
-                hearted={isHearted(item.mint)}
-                onHeart={onHeart}
-                onDemoProfile={onDemoProfile}
-                onToast={showToast}
-              />
-            )
-          )}
+          {visible.map((item) => (
+            <CreatorTokenCueCard
+              key={item.mint}
+              vm={item}
+              hearts={heartsOf(item.mint, item.hearts)}
+              diamonds={diamondsOf(item.mint, item.diamonds)}
+              hearted={isHearted(item.mint)}
+              onHeart={onHeart}
+              onDemoProfile={onDemoProfile}
+              onToast={showToast}
+            />
+          ))}
         </div>
       )}
 
