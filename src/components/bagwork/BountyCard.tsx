@@ -39,7 +39,7 @@ import type { BountyVM } from "@/lib/bagwork/types";
 import { DigitalClock } from "./DigitalClock";
 import { BountyShareMenu } from "./BountyShareMenu";
 
-export type BountyActionKind = "claim" | "submit" | "review" | "redeem" | "cancel" | "abandon";
+export type BountyActionKind = "claim" | "submit" | "review" | "redeem" | "cancel" | "abandon" | "fund";
 
 // Status pills — money states solid (Pump.fun), in-flight states glassy tints.
 const TONE: Record<StatusTone, string> = {
@@ -480,6 +480,34 @@ function Actions({
   const vc = bounty.viewerClaim;
   // Your personal work window drives the clock (ACTIVE/SUBMITTED only).
   const clockIso = vc && (vc.status === "ACTIVE" || vc.status === "SUBMITTED") ? vc.expiresAt : null;
+
+  // Poster's unfunded draft: the reward isn't in escrow, so nothing else is
+  // actionable — Fund now (reopens the create modal at Review & Fund) or
+  // Cancel (discard the listing).
+  if (bounty.viewerIsPoster && bounty.escrowStatus === "UNFUNDED" && bounty.status === "OPEN") {
+    return (
+      <>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={act("cancel")}
+          title="Discard this unfunded bounty"
+          className={cn(BTN, LIFT, NEUTRAL)}
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={act("fund")}
+          title="Fund the escrow — your bounty goes live the moment the deposit lands"
+          className={cn(BTN, LIFT, PRIMARY)}
+        >
+          {spin ?? "Fund now"}
+        </button>
+      </>
+    );
+  }
 
   // Poster: review queue (approve happens inside the submissions modal).
   if (canReview(bounty)) {
