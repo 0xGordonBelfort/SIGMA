@@ -93,13 +93,26 @@ interface Props {
  *  feed so the feel is consistent across surfaces. */
 const IDLE_HIDE_MS = 5000;
 
-export function ClipViewerModal({
-  open,
-  onClose,
+/* ─────────────────────────────────────────────────────────────────
+ * ClipReel — the vertical TikTok-style snap reel, extracted so it can
+ * be hosted by BOTH the immersive modal below and in-page frames (the
+ * /clips route renders it inside a 520×910 Live-Room-parity shell).
+ * Owns the snap-scroll container, the arrow-key navigation, and the
+ * overlay-depth bookkeeping; the host owns its own chrome (backdrop /
+ * close / body lock for the modal, page layout for routes).
+ * ──────────────────────────────────────────────────────────────── */
+
+export function ClipReel({
   clips,
   initialClipId,
-}: Props) {
-  const [mounted, setMounted] = useState(false);
+  className,
+}: {
+  clips: MockClip[];
+  /** Clip to scroll into view on mount (omit to start at the top). */
+  initialClipId?: string;
+  /** Sizing classes from the host (e.g. "absolute inset-0"). */
+  className?: string;
+}) {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   // How many per-item overlays (clip studio / comment sheet / quote
   // composer) are currently layered above the reel. Arrow-key snap
@@ -109,21 +122,13 @@ export function ClipViewerModal({
   // and nothing needs to re-render on change.
   const overlayDepthRef = useRef(0);
 
-  useEffect(() => setMounted(true), []);
-
-  // Body scroll lock + Esc-to-close + arrow-key snap navigation.
+  // ↑/↓ snap to the previous/next clip, TikTok-style. Active for the
+  // reel's whole mounted lifetime (the modal host only mounts it while
+  // open; the /clips page wants it always). Skipped while an overlay
+  // is open and while the user is typing, so the keys keep their
+  // meaning.
   useEffect(() => {
-    if (!open) return;
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") {
-        onClose();
-        return;
-      }
-      // ↑/↓ snap to the previous/next clip, TikTok-style. Skipped
-      // while an overlay (studio / comments / quote composer) is open
-      // and while the user is typing, so the keys keep their meaning.
       if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
       if (overlayDepthRef.current > 0) return;
       const t = e.target as HTMLElement | null;
@@ -137,6 +142,17 @@ export function ClipViewerModal({
       }
       const container = scrollContainerRef.current;
       if (!container) return;
+      // Two reels can be mounted at once (the /clips page + the nav
+      // modal above it). Only the reel actually on top may handle the
+      // keys: probe the topmost element at this container's center —
+      // if it isn't ours, another surface covers us, so stand down.
+      const r = container.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) return;
+      const probe = document.elementFromPoint(
+        r.left + r.width / 2,
+        r.top + r.height / 2
+      );
+      if (probe && !container.contains(probe)) return;
       e.preventDefault();
       container.scrollBy({
         top: e.key === "ArrowDown"
@@ -146,18 +162,14 @@ export function ClipViewerModal({
       });
     }
     window.addEventListener("keydown", onKey);
-    return () => {
-      document.body.style.overflow = prev;
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [open, onClose]);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
-  // Scroll the requested clip into view when the modal opens. We
-  // run this after a frame so the container has its final layout
-  // before scrollIntoView fires; without the delay the offset can
-  // land slightly off on first open.
+  // Scroll the requested clip into view on mount. We run this after a
+  // frame so the container has its final layout before scrollIntoView
+  // fires; without the delay the offset can land slightly off.
   useEffect(() => {
-    if (!open) return;
+    if (!initialClipId) return;
     const handle = window.setTimeout(() => {
       const container = scrollContainerRef.current;
       if (!container) return;
@@ -169,7 +181,60 @@ export function ClipViewerModal({
       }
     }, 30);
     return () => window.clearTimeout(handle);
-  }, [open, initialClipId]);
+  }, [initialClipId]);
+
+  return (
+    // Snap-scroll list — vertical, mandatory snap, native scrollbar
+    // hidden. `overscrollBehavior: contain` stops wheel events at the
+    // top/bottom from scrolling whatever hosts the reel.
+    <div
+      ref={scrollContainerRef}
+      className={cn("overflow-y-auto snap-y snap-mandatory", className)}
+      style={
+        {
+          scrollbarWidth: "none",
+          msOverflowStyle: "none",
+          overscrollBehavior: "contain",
+        } as React.CSSProperties
+      }
+    >
+      {clips.map((clip) => (
+        <ClipViewerItem
+          key={clip.id}
+          clip={clip}
+          reel={clips}
+          overlayDepthRef={overlayDepthRef}
+        />
+      ))}
+    </div>
+  );
+}
+
+export function ClipViewerModal({
+  open,
+  onClose,
+  clips,
+  initialClipId,
+}: Props) {
+  const [mounted, setMounted] = useState(false);
+
+  useEffect(() => setMounted(true), []);
+
+  // Body scroll lock + Esc-to-close. Arrow-key navigation lives inside
+  // ClipReel, which is only mounted while the modal is open.
+  useEffect(() => {
+    if (!open) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") onClose();
+    }
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = prev;
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open, onClose]);
 
   if (!mounted || !open) return null;
 
@@ -218,30 +283,11 @@ export function ClipViewerModal({
           <X size={16} />
         </button>
 
-        {/* Snap-scroll list — vertical, mandatory snap, native
-            scrollbar hidden. `overscrollBehavior: contain` stops
-            wheel events at the top/bottom from scrolling the
-            page beneath the modal. */}
-        <div
-          ref={scrollContainerRef}
-          className="absolute inset-0 overflow-y-auto snap-y snap-mandatory"
-          style={
-            {
-              scrollbarWidth: "none",
-              msOverflowStyle: "none",
-              overscrollBehavior: "contain",
-            } as React.CSSProperties
-          }
-        >
-          {clips.map((clip) => (
-            <ClipViewerItem
-              key={clip.id}
-              clip={clip}
-              reel={clips}
-              overlayDepthRef={overlayDepthRef}
-            />
-          ))}
-        </div>
+        <ClipReel
+          clips={clips}
+          initialClipId={initialClipId}
+          className="absolute inset-0"
+        />
       </div>
     </div>,
     document.body
