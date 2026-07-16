@@ -8,6 +8,8 @@
 import { getDiamondMarketData } from "@/lib/diamonds/diamondMarketData";
 import { getCurrentUser } from "@/lib/auth";
 import { DiamondsView } from "@/components/diamonds/DiamondsView";
+import { canPostBounty } from "@/lib/bagwork/entitlement";
+import { isAdminUser } from "@/lib/admin";
 
 export const dynamic = "force-dynamic";
 
@@ -17,5 +19,16 @@ export default async function DiamondsPage() {
   // authenticated viewer's real balance; fall back to the demo/empty value otherwise (the
   // Vault scan endpoint is auth-gated anyway, so an unauthed viewer can't spend).
   const balance = user ? user.greenDiamonds : data.balance;
-  return <DiamondsView data={{ ...data, balance }} />;
+  // Auctions creation shares the bounty-posting gate: active subscription
+  // (Matrix / Gold org / team Δ) or founder bypass.
+  const canCreateAuctions = user ? (await canPostBounty(user.id).catch(() => ({ ok: false }))).ok : false;
+  const canLootAuctions = isAdminUser(user);
+  return (
+    <DiamondsView
+      data={{ ...data, balance }}
+      canCreateAuctions={canCreateAuctions}
+      canLootAuctions={canLootAuctions}
+      viewerId={user?.id ?? null}
+    />
+  );
 }

@@ -22,6 +22,7 @@ import { useDiamondAccount } from "./DiamondAccountProvider";
 import { DiamondCube } from "./DiamondCube";
 import { DiamondLeaderboard } from "./DiamondLeaderboard";
 import { DiamondMarketTabs, type DiamondTab } from "./DiamondMarketTabs";
+import { AuctionsView } from "@/components/auctions/AuctionsView";
 import { MyListings } from "./MyListings";
 import { isDiamondsOnchain } from "@/lib/diamonds/onchain/config";
 import {
@@ -45,7 +46,20 @@ const WIN_BURST: Record<VaultOutcome, { color: string; intensity: number } | nul
   nothing: null,
 };
 
-export function DiamondsView({ data }: { data: DiamondMarketData }) {
+export function DiamondsView({
+  data,
+  canCreateAuctions = false,
+  canLootAuctions = false,
+  viewerId = null,
+}: {
+  data: DiamondMarketData;
+  /** Subscriber gate for creating auctions (same gate as posting bounties). */
+  canCreateAuctions?: boolean;
+  /** Platform (founder/admin) — unlocks loot-box auctions. */
+  canLootAuctions?: boolean;
+  /** Viewer's user id — auctions filter their own realtime echoes with it. */
+  viewerId?: string | null;
+}) {
   const [tab, setTab] = useState<DiamondTab>("market");
   // Green Diamond balance — debited per scan.
   const [balance, setBalance] = useState(data.balance);
@@ -336,6 +350,8 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
           </section>
         </div>
       )}
+
+      {tab === "auctions" && <AuctionsView canCreate={canCreateAuctions} canLoot={canLootAuctions} viewerId={viewerId} />}
 
       {tab === "vault" && (
         <div className="space-y-5">
