@@ -2,9 +2,12 @@
 
 // PreSaleCueCard — the LOCKED grid cue card for a PUMP_MAX pre-sale
 // (V15 grammar): same skeleton as CreatorTokenCueCard with blue accents —
-// PRESALE pill (blue dot) top-right, blue 7-seg LCD raise %, NO spark
-// (nothing trades yet), and the hero line reads "N / M SOL RAISED"
-// instead of MC. Raise figures are REAL (raisedLamports / target).
+// PRESALE pill (blue dot) top-right, NO spark (nothing trades yet), and
+// the hero line reads "N / M SOL RAISED" instead of MC with the blue
+// 7-seg fill-% LCD right-aligned on that same eyeline (user review
+// 2026-07-16 — moved off the art). Raise figures are REAL
+// (raisedLamports / target); the % is fill progress, round(raised /
+// target × 100), NOT the token bonding path.
 
 import { useRef, type ReactNode } from "react";
 import Link from "next/link";
@@ -80,12 +83,6 @@ export function PreSaleCueCard({
       </span>
       <CuePill label="PRESALE" presale />
       <BuyTicker />
-      <CueBondLCD
-        value={`${vm.bondPct}%`}
-        color={LCD_BLUE}
-        glow={GLOW_BLUE}
-        testId="bond-lcd-blue"
-      />
     </>
   );
   const titleClass =
@@ -147,12 +144,24 @@ export function PreSaleCueCard({
         ${vm.ticker}
       </div>
 
-      {/* hero — REAL raise progress instead of MC */}
-      <div className="mt-[7px] px-0.5 text-[17px] font-extrabold tracking-[-0.01em] tabular-nums text-white">
-        {vm.raisedSol.toLocaleString()} / {vm.targetSol.toLocaleString()}
-        <span className="ml-1 text-[10px] font-semibold tracking-[0.04em] text-ink-500">
-          SOL RAISED
-        </span>
+      {/* hero — REAL raise progress instead of MC; the blue fill-% LCD
+          sits right-aligned on this same eyeline (user review 2026-07-16
+          — moved off the art). Value = round(raised / target × 100). */}
+      <div className="mt-[7px] flex items-center justify-between gap-2 px-0.5">
+        <div className="min-w-0 text-[17px] font-extrabold tracking-[-0.01em] tabular-nums text-white">
+          {vm.raisedSol.toLocaleString()} / {vm.targetSol.toLocaleString()}
+          <span className="ml-1 text-[10px] font-semibold tracking-[0.04em] text-ink-500">
+            SOL RAISED
+          </span>
+        </div>
+        <CueBondLCD
+          value={`${vm.bondPct}%`}
+          color={LCD_BLUE}
+          glow={GLOW_BLUE}
+          testId="bond-lcd-blue"
+          inline
+          height={15}
+        />
       </div>
 
       {/* creator row */}

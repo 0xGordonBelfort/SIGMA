@@ -2,11 +2,13 @@
 
 // CreatorTokenCueCard — the LOCKED grid cue card for a creator token
 // (V15 grammar, pump.fun-minimal): borderless 1:1 art + static green spark
-// overlay (bottom 28%) + 7-seg LCD bonding % bottom-right + fading "+$N"
-// buy ticker top-left + LIVE pill top-right when the creator is live;
-// below (no card container): title row (15px/700 + ⋮), $TICKER, MC line
-// (17px/800), creator row (20px square pfp + @handle → profile), metrics
-// row ◆ diamonds LEFT · ♥ hearts RIGHT. Graduated tokens hide the LCD.
+// overlay (bottom 28%) + fading "+$N" buy ticker top-left + LIVE pill
+// top-right when the creator is live; below (no card container): title
+// row (15px/700 + ⋮), $TICKER, MC line (17px/800) with the 7-seg bonding
+// LCD right-aligned on the SAME eyeline (user review 2026-07-16 — moved
+// off the art), creator row (20px square pfp + @handle → profile),
+// metrics row ◆ diamonds LEFT · ♥ hearts RIGHT. Graduated tokens hide
+// the LCD.
 //
 // Card navigation → the app's real token destination: the launch trade
 // view at /launchpad?token=<mint> (same push LaunchpadPageLayout uses).
@@ -92,26 +94,44 @@ export function CuePill({
   );
 }
 
-/** Bonding/odds LCD (bottom-right of the art). */
+/** Bonding/odds LCD. Two placements share the exact same treatment
+ *  (7-seg component + glow idiom):
+ *    • default — absolute bottom-right of the art (markets keep this);
+ *    • inline  — right-aligned on a text row (user review 2026-07-16:
+ *      token bonding % sits on the MC line, presale % on the SOL RAISED
+ *      line), sized to the row's height via `height`. */
 export function CueBondLCD({
   value,
   color,
   glow,
   testId,
+  inline = false,
+  height,
 }: {
   value: string;
   color: string;
   glow: string;
   testId?: string;
+  inline?: boolean;
+  height?: number;
 }) {
   return (
     <span
       aria-hidden
       data-testid={testId ?? "bond-lcd"}
-      className="pointer-events-none absolute bottom-2 right-[10px]"
+      data-value={value}
+      className={
+        inline
+          ? "pointer-events-none shrink-0"
+          : "pointer-events-none absolute bottom-2 right-[10px]"
+      }
       style={{ filter: glow }}
     >
-      <SevenSegLCD value={value} height={30} color={color} />
+      <SevenSegLCD
+        value={value}
+        height={height ?? (inline ? 15 : 30)}
+        color={color}
+      />
     </span>
   );
 }
@@ -172,13 +192,6 @@ export function CreatorTokenCueCard({
       <CueCardSpark ticker={vm.ticker} change24hPct={vm.change24hPct} />
       {vm.creatorLive && <CuePill label="LIVE" />}
       <BuyTicker />
-      {!vm.graduated && (
-        <CueBondLCD
-          value={`${vm.bondPct}%`}
-          color={LCD_GREEN}
-          glow={GLOW_GREEN}
-        />
-      )}
     </>
   );
   const titleClass =
@@ -240,12 +253,25 @@ export function CreatorTokenCueCard({
         ${vm.ticker}
       </div>
 
-      {/* MC line — 17px/800 + small label */}
-      <div className="mt-[7px] px-0.5 text-[17px] font-extrabold tracking-[-0.01em] tabular-nums text-white">
-        {formatUsdCompact(vm.marketCapUsd)}
-        <span className="ml-1 text-[10px] font-semibold tracking-[0.04em] text-ink-500">
-          MC
-        </span>
+      {/* MC line — 17px/800 + small label; the bonding-curve LCD sits
+          right-aligned on this same eyeline (user review 2026-07-16 —
+          moved off the art). Still hidden for graduated tokens. */}
+      <div className="mt-[7px] flex items-center justify-between gap-2 px-0.5">
+        <div className="min-w-0 text-[17px] font-extrabold tracking-[-0.01em] tabular-nums text-white">
+          {formatUsdCompact(vm.marketCapUsd)}
+          <span className="ml-1 text-[10px] font-semibold tracking-[0.04em] text-ink-500">
+            MC
+          </span>
+        </div>
+        {!vm.graduated && (
+          <CueBondLCD
+            value={`${vm.bondPct}%`}
+            color={LCD_GREEN}
+            glow={GLOW_GREEN}
+            inline
+            height={15}
+          />
+        )}
       </div>
 
       {/* creator row */}
