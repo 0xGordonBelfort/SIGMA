@@ -1,0 +1,80 @@
+/* Locked v9 mockup animations that have no Tailwind/global equivalent.
+   Everything else on /communities is plain Tailwind + the shared sigma-*
+   FX classes in globals.css. */
+
+/* Blinking terminal caret in the "TRENDING NOW" eyebrow. */
+.caret {
+  display: inline-block;
+  width: 7px;
+  height: 13px;
+  margin-left: 2px;
+  background: rgb(74 222 128);
+  animation: cmtyCaretBlink 1.05s steps(1, end) infinite;
+}
+@keyframes cmtyCaretBlink {
+  0%,
+  49% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
+/* Scanline sweep across art on hover — host carries .sweepHost, the
+   overlay carries .sweep. */
+.sweep {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(
+    105deg,
+    transparent 42%,
+    rgba(134, 239, 172, 0.14) 50%,
+    transparent 58%
+  );
+  transform: translateX(-70%);
+}
+.sweepHost:hover .sweep {
+  opacity: 1;
+  animation: cmtySweepRun 1s ease-out forwards;
+}
+@keyframes cmtySweepRun {
+  from {
+    transform: translateX(-70%);
+  }
+  to {
+    transform: translateX(70%);
+  }
+}
+
+/* Live creator avatar — breathing green ring. */
+.liveRing {
+  animation: cmtyAvBreathe 4s ease-in-out infinite;
+}
+@keyframes cmtyAvBreathe {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 2px rgb(74 222 128),
+      0 0 8px rgba(74, 222, 128, 0.4);
+  }
+  50% {
+    box-shadow:
+      0 0 0 2px rgb(74 222 128),
+      0 0 18px rgba(74, 222, 128, 0.7);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .caret,
+  .liveRing {
+    animation: none;
+  }
+  .sweepHost:hover .sweep {
+    animation: none;
+    opacity: 0;
+  }
+}
