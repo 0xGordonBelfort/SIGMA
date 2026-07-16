@@ -20,6 +20,7 @@
 // (Pinned + Super Chat content now live in the pull-down ContentDrawer.)
 
 import {
+  memo,
   useEffect,
   useRef,
   useState,
@@ -113,7 +114,15 @@ import type { DeckTarget } from "../decks/deckTarget";
 import { useLiveChat } from "../chat/liveChatStore";
 
 export type ContentMode =
-  "video" | "chart" | "videochart" | "streamer" | "streamer2" | "streamer3";
+  | "video"
+  | "chart"
+  | "videochart"
+  | "streamer"
+  | "streamer2"
+  | "streamer3"
+  | "streamer4"
+  | "screenshare"
+  | "sigma";
 
 // Chart identity for the ContentSlot's Chart / Video + Chart modes. Just the
 // bits CandlestickChart needs — a stable seed (drives the synthetic OHLC
@@ -240,7 +249,10 @@ export function ContentSlot({
   // Streamer Modes render the ad behind their own facecams, so the full-panel
   // ad overlay is suppressed for them (see the AdPlayerOverlay render below).
   const isStreamerMode =
-    mode === "streamer" || mode === "streamer2" || mode === "streamer3";
+    mode === "streamer" ||
+    mode === "streamer2" ||
+    mode === "streamer3" ||
+    mode === "streamer4";
   // The open 3-dot menu (with the position to anchor it next to the tapped
   // button), and the bubble currently pinned over the video.
   const [cardMenu, setCardMenu] = useState<{
@@ -357,6 +369,15 @@ export function ContentSlot({
             onAdEnded={onAdEnded}
           />
         )}
+        {mode === "streamer4" && (
+          <StreamerLayout4
+            participants={videoParticipants}
+            ad={activeAd}
+            onAdEnded={onAdEnded}
+          />
+        )}
+        {mode === "screenshare" && <PlainScreenShareLayout />}
+        {mode === "sigma" && <SigmaAppShareLayout />}
         {/* ChartSurface stays MOUNTED for ALL modes so its state — the
             searched ticker, timeframe, chart type, indicators, drawings, and
             the pin-dot sync — survives even when you pass THROUGH Video /
@@ -3994,6 +4015,232 @@ function StreamerLayout3({
           <ScreenShareMain />
         </div>
       )}
+    </div>
+  );
+}
+
+// World-map geometry, computed ONCE at module load (pure + deterministic, so
+// there's no reason to recompute the ~2500-cell land loop on every render). The
+// land dots come from rough continent ellipses over an equirectangular grid, so
+// there's no external asset; brighter/greener toward the center for the glow.
+const WORLD_MAP = (() => {
+  const W = 360;
+  const H = 180;
+  const STEP = 5;
+  // Rough continent ellipses [cx, cy, rx, ry] in the 360×180 (lon×lat) space.
+  const LAND: [number, number, number, number][] = [
+    [66, 52, 40, 30], // North America
+    [54, 32, 16, 12], // NW Canada / Alaska
+    [120, 28, 12, 10], // Greenland
+    [104, 122, 20, 34], // South America
+    [186, 50, 20, 16], // Europe
+    [196, 104, 27, 36], // Africa
+    [266, 54, 58, 33], // Asia
+    [250, 88, 15, 14], // India / SE Asia
+    [312, 138, 22, 13], // Australia
+  ];
+  const inLand = (x: number, y: number) =>
+    LAND.some(
+      ([cx, cy, rx, ry]) => ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 <= 1
+    );
+  const dots: { x: number; y: number; green: boolean }[] = [];
+  for (let y = STEP; y < H; y += STEP) {
+    for (let x = STEP; x < W; x += STEP) {
+      if (!inLand(x, y)) continue;
+      const dx = (x - 180) / 180;
+      const dy = (y - 84) / 90;
+      dots.push({ x, y, green: Math.sqrt(dx * dx + dy * dy) < 0.5 });
+    }
+  }
+  return { W, H, dots };
+})();
+
+// Dark, glowing dotted WORLD MAP backdrop for Streamer Mode 4 — a futuristic,
+// broadcast-newsroom look in the Sigma green + gray scheme. memo(): it takes no
+// props and its output never changes, so it renders ONCE and is skipped on every
+// subsequent ContentSlot re-render (e.g. overlay drags / Super Chat slides) —
+// no per-frame recompute or 700-node reconciliation.
+const WorldMapBackdrop = memo(function WorldMapBackdrop() {
+  const { W, H, dots } = WORLD_MAP;
+  return (
+    <svg
+      viewBox={`0 0 ${W} ${H}`}
+      preserveAspectRatio="xMidYMid slice"
+      className="absolute inset-0 h-full w-full"
+      aria-hidden
+    >
+      <defs>
+        <radialGradient id="wm-glow" cx="50%" cy="44%" r="62%">
+          <stop offset="0%" stopColor="rgba(74,222,128,0.20)" />
+          <stop offset="45%" stopColor="rgba(74,222,128,0.05)" />
+          <stop offset="100%" stopColor="rgba(0,0,0,0)" />
+        </radialGradient>
+      </defs>
+      <rect x="0" y="0" width={W} height={H} fill="#0b0d0e" />
+      <rect x="0" y="0" width={W} height={H} fill="url(#wm-glow)" />
+      {/* graticule (lat/long grid) */}
+      <g stroke="rgba(139,152,165,0.10)" strokeWidth="0.4">
+        {Array.from({ length: 11 }, (_, i) => (
+          <line key={`v${i}`} x1={i * 36} y1="0" x2={i * 36} y2={H} />
+        ))}
+        {Array.from({ length: 6 }, (_, i) => (
+          <line key={`h${i}`} x1="0" y1={i * 36} x2={W} y2={i * 36} />
+        ))}
+      </g>
+      {/* land dots */}
+      <g>
+        {dots.map((d, i) => (
+          <circle
+            key={i}
+            cx={d.x}
+            cy={d.y}
+            r={1.15}
+            fill={d.green ? "rgba(74,222,128,0.55)" : "rgba(120,140,135,0.35)"}
+          />
+        ))}
+      </g>
+    </svg>
+  );
+});
+
+// One floating cam box for Streamer Mode 4 — green-glowing border over the
+// world map. Shows a single participant (or the Facecam placeholder if empty).
+function NewsCamBox({
+  participants,
+  className,
+  style,
+}: {
+  participants?: VideoParticipant[];
+  className?: string;
+  style?: CSSProperties;
+}) {
+  return (
+    <div
+      className={cn("absolute z-10 overflow-hidden rounded-lg", className)}
+      style={{
+        border: "1.5px solid rgba(74,222,128,0.45)",
+        boxShadow:
+          "0 0 14px rgba(74,222,128,0.22), inset 0 0 0 1px rgba(0,0,0,0.35)",
+        ...style,
+      }}
+    >
+      <FacecamArea participants={participants} />
+    </div>
+  );
+}
+
+// Streamer Mode 4: THREE video boxes — one upper/middle, one bottom-left, one
+// bottom-right — floating over a dark glowing world-map backdrop (green + gray,
+// newsroom style). Each box holds one on-camera speaker (falls back to the
+// Facecam placeholder). Like the other streamer modes, an ad plays BEHIND the
+// boxes so the hosts stay visible reacting to it.
+function StreamerLayout4({
+  participants,
+  ad,
+  onAdEnded,
+}: {
+  participants?: VideoParticipant[];
+  ad?: LiveAd | null;
+  onAdEnded?: () => void;
+}) {
+  return (
+    <div
+      className="relative h-full w-full overflow-hidden"
+      style={{ background: INK_900 }}
+    >
+      <WorldMapBackdrop />
+      {ad && (
+        <AdPlayerOverlay
+          ad={ad}
+          onEnded={() => onAdEnded?.()}
+          zClassName="z-0"
+          skipInset
+        />
+      )}
+      {/* Upper / middle */}
+      <NewsCamBox
+        participants={participants?.slice(0, 1)}
+        style={{
+          top: 12,
+          left: "50%",
+          transform: "translateX(-50%)",
+          width: 196,
+          height: 112,
+        }}
+      />
+      {/* Bottom-left */}
+      <NewsCamBox
+        participants={participants?.slice(1, 2)}
+        className="bottom-2 left-2"
+        style={{ width: 196, height: 112 }}
+      />
+      {/* Bottom-right — holds the 3rd speaker AND any overflow (slice(2)), so a
+          4th on-camera speaker still appears (FacecamArea grids up to 4) instead
+          of being silently dropped. */}
+      <NewsCamBox
+        participants={participants?.slice(2)}
+        className="bottom-2 right-2"
+        style={{ width: 196, height: 112 }}
+      />
+    </div>
+  );
+}
+
+// Plain Screen Share: the whole panel is the screen share — no facecam boxes.
+// (When an ad is active the panel-level AdPlayerOverlay covers it, same as the
+// non-streamer modes.)
+function PlainScreenShareLayout() {
+  return (
+    <div className="relative h-full w-full" style={{ background: INK_900 }}>
+      <ScreenShareMain />
+    </div>
+  );
+}
+
+// Sigma: screen-share the ACTUAL Sigma app (the 4U / main interface) so the host
+// can navigate the live app on-stream. The iframe points at /feed — the main
+// app, NOT the live room — so there's no recursive video of the room itself.
+function SigmaAppShareLayout() {
+  return (
+    <div
+      className="relative flex h-full w-full flex-col"
+      style={{ background: INK_900 }}
+    >
+      {/* Fake browser chrome — reads as "screen sharing the Sigma app". */}
+      <div
+        className="flex h-6 shrink-0 items-center gap-1.5 px-2"
+        style={{ background: INK_800, borderBottom: `1px solid ${INK_700}` }}
+      >
+        <span
+          className="h-2 w-2 rounded-full"
+          style={{ background: "#ff5f57" }}
+        />
+        <span
+          className="h-2 w-2 rounded-full"
+          style={{ background: "#febc2e" }}
+        />
+        <span
+          className="h-2 w-2 rounded-full"
+          style={{ background: "#28c840" }}
+        />
+        <span
+          className="ml-2 truncate text-[9px] font-semibold"
+          style={{ color: MUTED }}
+        >
+          app.sigma.so/feed
+        </span>
+        <span className="ml-auto inline-flex items-center gap-1 text-[8px] font-extrabold uppercase tracking-wider text-green-300">
+          <span className="h-1.5 w-1.5 rounded-full bg-green-400" />
+          Sharing
+        </span>
+      </div>
+      {/* The real app. Same-origin → the logged-in session renders /feed; links
+          inside navigate the live app. NOT the room, so no recursion. */}
+      <iframe
+        src="/feed"
+        title="Sigma — live app screen share"
+        className="w-full flex-1 border-0"
+      />
     </div>
   );
 }
