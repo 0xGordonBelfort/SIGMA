@@ -1,0 +1,298 @@
+"use client";
+
+// CreatorTokenCueCard — the LOCKED grid cue card for a creator token
+// (V15 grammar, pump.fun-minimal): borderless 1:1 art + static green spark
+// overlay (bottom 28%) + fading "+$N" buy ticker top-left + LIVE pill
+// top-right when the creator is live; below (no card container): title
+// row (15px/700 + ⋮), $TICKER, MC line (17px/800) with the 7-seg bonding
+// LCD right-aligned on the SAME eyeline (user review 2026-07-16 — moved
+// off the art), creator row (20px square pfp + @handle → profile),
+// metrics row ◆ diamonds LEFT · ♥ hearts RIGHT. Graduated tokens hide
+// the LCD.
+//
+// Card navigation → the app's real token destination: the launch trade
+// view at /launchpad?token=<mint> (same push LaunchpadPageLayout uses).
+
+import { useRef, type ReactNode } from "react";
+import Link from "next/link";
+import { cn } from "@/lib/utils";
+import { formatUsdCompact } from "@/lib/communities/format";
+import type { LaunchCardData } from "@/lib/launchpad/serialize";
+import type { PresaleCueCardVM, TokenCueCardVM } from "@/lib/cuecards/types";
+import { CueCardArt } from "./CueCardArt";
+import { CueCardSpark } from "./CueCardSpark";
+import { BuyTicker } from "./BuyTicker";
+import { SevenSegLCD } from "./SevenSegLCD";
+import { CueCardMenu } from "./CueCardMenu";
+import { CueCardReactions, type HeartTapRects } from "./CueCardReactions";
+import { CreatorRow } from "./CreatorRow";
+
+export const tokenHref = (mint: string) => `/launchpad?token=${mint}`;
+
+// LOCKED LCD colors (V15): green fill for live curves, blue for pre-sales.
+export const LCD_GREEN = "rgba(74,222,128,.62)";
+export const LCD_BLUE = "rgba(96,165,250,.62)";
+const GLOW_GREEN =
+  "drop-shadow(0 0 6px rgba(74,222,128,0.3)) drop-shadow(0 1px 3px rgba(0,0,0,0.8))";
+const GLOW_BLUE =
+  "drop-shadow(0 0 6px rgba(96,165,250,0.3)) drop-shadow(0 1px 3px rgba(0,0,0,0.8))";
+
+/** Minimal honest LaunchCardData for the Quote-Post Q-card embed. */
+export function toQuotedLaunch(
+  vm: TokenCueCardVM | PresaleCueCardVM
+): LaunchCardData {
+  const presale = vm.kind === "presale";
+  return {
+    mint: vm.mint,
+    ticker: vm.ticker,
+    name: vm.name,
+    emoji: vm.ticker.slice(0, 1) || "🪙",
+    imageUrl: vm.imageUrl,
+    bannerUrl: null,
+    tagline: "",
+    creator: vm.creator.handle,
+    kind: presale ? "max" : "fair",
+    phase: presale ? "presale" : vm.graduated ? "graduated" : "live",
+    priceUsd: 0,
+    change24h: presale ? 0 : vm.change24hPct,
+    marketCapUsd: presale ? 0 : (vm.marketCapUsd ?? 0),
+    volumeUsd24h: 0,
+    athUsd: null,
+    diamondReward: null,
+    heartCount: null,
+    holders: 0,
+    raisedSol: presale ? vm.raisedSol : null,
+    graduationSol: presale ? vm.targetSol : 116,
+    chartSeries: [],
+    launchedAt: new Date().toISOString(),
+    degen: false,
+    degenUntil: null,
+  };
+}
+
+/** LIVE / PRESALE pill (top-right of the art). */
+export function CuePill({
+  label,
+  presale = false,
+}: {
+  label: string;
+  presale?: boolean;
+}) {
+  return (
+    <span
+      className={`absolute right-2 top-2 inline-flex items-center gap-1.5 rounded-md bg-black/65 px-2 py-[3px] text-[10px] font-bold uppercase tracking-[0.08em] backdrop-blur-md ${
+        presale ? "text-blue-300" : "text-white"
+      }`}
+    >
+      <span
+        className={`h-1.5 w-1.5 rounded-full motion-safe:animate-pulse ${
+          presale ? "bg-blue-400" : "bg-green-400"
+        }`}
+      />
+      {label}
+    </span>
+  );
+}
+
+/** Bonding/odds LCD. Two placements share the exact same treatment
+ *  (7-seg component + glow idiom):
+ *    • default — absolute bottom-right of the art (markets keep this);
+ *    • inline  — right-aligned on a text row (user review 2026-07-16:
+ *      token bonding % sits on the MC line, presale % on the SOL RAISED
+ *      line), sized to the row's height via `height`. */
+export function CueBondLCD({
+  value,
+  color,
+  glow,
+  testId,
+  inline = false,
+  height,
+}: {
+  value: string;
+  color: string;
+  glow: string;
+  testId?: string;
+  inline?: boolean;
+  height?: number;
+}) {
+  return (
+    <span
+      aria-hidden
+      data-testid={testId ?? "bond-lcd"}
+      data-value={value}
+      className={
+        inline
+          ? "pointer-events-none shrink-0"
+          : "pointer-events-none absolute bottom-2 right-[10px]"
+      }
+      style={{ filter: glow }}
+    >
+      <SevenSegLCD
+        value={value}
+        height={height ?? (inline ? 15 : 30)}
+        color={color}
+      />
+    </span>
+  );
+}
+
+export function CreatorTokenCueCard({
+  vm,
+  hearts,
+  diamonds,
+  hearted,
+  onHeart,
+  onDemoProfile,
+  onToast,
+  onOpen,
+  hoverLift = true,
+}: {
+  vm: TokenCueCardVM;
+  hearts: number;
+  diamonds: number;
+  hearted: boolean;
+  onHeart: (
+    id: string,
+    rects: HeartTapRects,
+    creatorRect?: DOMRect | null
+  ) => void;
+  onDemoProfile: (handle: string) => void;
+  onToast: (msg: ReactNode) => void;
+  /** Override the default Link navigation (/launchpad?token=<mint>) —
+   *  the Sigma Terminal passes its own openToken (keeps the active tab
+   *  in the URL + primes the entry cache). Thumb + title become buttons. */
+  onOpen?: () => void;
+  /** false → suppress the card's own hover translate (embedded inside a
+   *  wrapper that already lifts, e.g. the Terminal's selection tile). */
+  hoverLift?: boolean;
+}) {
+  const pfpRef = useRef<HTMLSpanElement>(null);
+  const href = tokenHref(vm.mint);
+  const open = onOpen
+    ? (e: { preventDefault(): void; stopPropagation(): void }) => {
+        e.preventDefault();
+        e.stopPropagation();
+        onOpen();
+      }
+    : undefined;
+
+  const thumbClass =
+    "relative block aspect-square w-full cursor-pointer overflow-hidden rounded-xl bg-black transition-shadow duration-200 group-hover:shadow-[0_14px_34px_-18px_rgba(0,0,0,0.7)]";
+  const thumbInner = (
+    <>
+      <span className="absolute inset-0 block transition-transform duration-300 ease-out group-hover:scale-[1.03]">
+        <CueCardArt
+          ticker={vm.ticker}
+          motif={vm.motif}
+          hue={vm.hue}
+          imageUrl={vm.imageUrl}
+          tag="thumb"
+        />
+      </span>
+      <CueCardSpark ticker={vm.ticker} change24hPct={vm.change24hPct} />
+      {vm.creatorLive && <CuePill label="LIVE" />}
+      <BuyTicker />
+    </>
+  );
+  const titleClass =
+    "min-w-0 flex-1 truncate text-left text-[15px] font-bold leading-[1.3] tracking-[-0.01em] text-white transition-colors hover:text-green-300";
+
+  return (
+    <article
+      data-testid="creator-token-card"
+      className={cn(
+        "group relative min-w-0 text-left transition-transform duration-200 ease-out will-change-transform",
+        hoverLift && "hover:-translate-y-[3px]"
+      )}
+    >
+      {/* 1:1 borderless art + overlays */}
+      {open ? (
+        <button
+          type="button"
+          onClick={open}
+          aria-label={`${vm.name} — trading view`}
+          className={thumbClass}
+        >
+          {thumbInner}
+        </button>
+      ) : (
+        <Link
+          href={href}
+          aria-label={`${vm.name} — trading view`}
+          className={thumbClass}
+        >
+          {thumbInner}
+        </Link>
+      )}
+
+      {/* title row — 15px/700 + vertical ⋮ */}
+      <div className="mt-2.5 flex min-w-0 items-center gap-1.5 px-0.5">
+        {open ? (
+          <button type="button" onClick={open} className={titleClass}>
+            {vm.name}
+          </button>
+        ) : (
+          <Link href={href} className={titleClass}>
+            {vm.name}
+          </Link>
+        )}
+        <CueCardMenu
+          label={vm.name}
+          displayName={`$${vm.ticker}`}
+          quotedLaunch={toQuotedLaunch(vm)}
+          share={{
+            title: vm.name,
+            subtitle: `$${vm.ticker} creator token`,
+            avatarUrl: vm.imageUrl ?? undefined,
+            message: `Check out ${vm.name} — $${vm.ticker}`,
+          }}
+          onToast={onToast}
+        />
+      </div>
+      <div className="mt-0.5 px-0.5 text-[12px] font-medium text-ink-400">
+        ${vm.ticker}
+      </div>
+
+      {/* MC line — 17px/800 + small label; the bonding-curve LCD sits
+          right-aligned on this same eyeline (user review 2026-07-16 —
+          moved off the art). Still hidden for graduated tokens. */}
+      <div className="mt-[7px] flex items-center justify-between gap-2 px-0.5">
+        <div className="min-w-0 text-[17px] font-extrabold tracking-[-0.01em] tabular-nums text-white">
+          {formatUsdCompact(vm.marketCapUsd)}
+          <span className="ml-1 text-[10px] font-semibold tracking-[0.04em] text-ink-500">
+            MC
+          </span>
+        </div>
+        {!vm.graduated && (
+          <CueBondLCD
+            value={`${vm.bondPct}%`}
+            color={LCD_GREEN}
+            glow={GLOW_GREEN}
+            inline
+            height={15}
+          />
+        )}
+      </div>
+
+      {/* creator row */}
+      <CreatorRow
+        ref={pfpRef}
+        creator={vm.creator}
+        onDemoProfile={onDemoProfile}
+        className="mt-[9px]"
+      />
+
+      {/* metrics row — ◆ left · ♥ right */}
+      <CueCardReactions
+        id={vm.mint}
+        hearts={hearts}
+        diamonds={diamonds}
+        hearted={hearted}
+        onHeart={(id, rects) =>
+          onHeart(id, rects, pfpRef.current?.getBoundingClientRect() ?? null)
+        }
+        className="mt-2.5 px-0.5"
+      />
+    </article>
+  );
+}
