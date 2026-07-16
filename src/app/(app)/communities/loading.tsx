@@ -36,13 +36,9 @@ export default function CommunitiesLoading() {
         <div className="h-11 w-full rounded-xl bg-ink-800 sm:w-[250px]" />
       </div>
 
-      {/* Trending rail */}
+      {/* Trending marquee */}
       <div className="mb-3.5 mt-6 flex items-center justify-between">
         <div className="h-3 w-36 rounded-full bg-ink-800" />
-        <div className="flex gap-1.5">
-          <div className="h-[34px] w-[34px] rounded-[10px] bg-ink-800" />
-          <div className="h-[34px] w-[34px] rounded-[10px] bg-ink-800" />
-        </div>
       </div>
       <div className="no-scrollbar flex animate-pulse gap-3.5 overflow-hidden px-1 pb-4 pt-1.5">
         {Array.from({ length: 6 }).map((_, i) => (
@@ -68,8 +64,7 @@ export default function CommunitiesLoading() {
           ))}
         </div>
         <div className="flex flex-col gap-4 max-[1079px]:hidden">
-          <div className="h-64 rounded-2xl border border-ink-700 bg-ink-800" />
-          <div className="h-64 rounded-2xl border border-ink-700 bg-ink-800" />
+          <div className="h-[480px] rounded-2xl border border-ink-700 bg-ink-800" />
         </div>
       </div>
     </div>
