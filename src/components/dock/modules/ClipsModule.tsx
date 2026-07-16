@@ -17,18 +17,20 @@
 import { ClipReel } from "@/components/post/ClipViewerModal";
 import { useFetchedClips } from "@/components/clips/ClipsReelModal";
 
-export function ClipsModule() {
+export function ClipsModule({ fill = false }: { fill?: boolean }) {
   const clips = useFetchedClips(true);
 
   return (
     <div
       className="relative bg-black"
-      style={{
-        // The standalone frame is 910 tall; the dock panel header eats
-        // 40px, and short viewports clamp so the docked reel never
-        // forces the dock column into absurd overscroll.
-        height: "min(870px, calc(100dvh - 10rem))",
-      }}
+      style={
+        // `fill` = the dock-takeover host sizes the container (the reel
+        // owns the whole column); otherwise clamp like a normal panel
+        // body so the dock column never overscrolls absurdly.
+        fill
+          ? { height: "100%" }
+          : { height: "min(870px, calc(100dvh - 10rem))" }
+      }
     >
       {clips === null ? (
         <div className="absolute inset-0 flex items-center justify-center">
