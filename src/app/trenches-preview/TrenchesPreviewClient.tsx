@@ -23,7 +23,8 @@
 // without a cookie); Fast Buy runs the layout's real handleFastBuy,
 // which console-stubs here (no program env on this review server).
 
-import { Suspense, useMemo, useState } from "react";
+import { Suspense, useMemo, useState, type ReactNode } from "react";
+import { cn } from "@/lib/utils";
 import { LaunchpadPageLayout } from "@/components/launchpad/LaunchpadPageLayout";
 import {
   terminalEntryFromLaunch,
@@ -33,6 +34,12 @@ import {
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import type { LivePredictionCardData } from "@/components/prediction-markets/LivePredictionCard";
 import { DiamondRewardsProvider } from "@/components/rewards/DiamondRewards";
+import { LeftSidebar } from "@/components/nav/LeftSidebar";
+import {
+  TerminalModeProvider,
+  useTerminalMode,
+} from "@/components/nav/TerminalModeContext";
+import { QuoteComposeProvider } from "@/components/post/QuoteComposeContext";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -140,21 +147,70 @@ export function TrenchesPreviewClient({
   return (
     // The app shell normally mounts the DiamondRewards bus; the preview
     // mounts its own so the rows' heart-tap FX behave identically here.
+    // TerminalModeProvider + QuoteComposeProvider mirror the (app) layout /
+    // AppShell so the REAL LeftSidebar mounts verbatim (Swap mode re-skins
+    // it blue exactly as in production).
     <DiamondRewardsProvider>
-      <div className="min-h-screen bg-ink-900 px-4">
-        {/* LaunchpadPageLayout reads ?tab=/?token= via useSearchParams —
-            Next requires a Suspense boundary around that in a page. */}
-        <Suspense fallback={null}>
-          <LaunchpadPageLayout
-            fairLaunches={fairLaunches}
-            presales={presales}
-            predictionMarkets={predictionMarkets}
-            initialTab="multidex"
-            viewer={null}
-            boardColumnsOverride={columns}
-          />
-        </Suspense>
-      </div>
+      <TerminalModeProvider>
+        <QuoteComposeProvider value={PREVIEW_QUOTE_COMPOSE}>
+          <PreviewShell>
+            {/* LaunchpadPageLayout reads ?tab=/?token= via useSearchParams —
+                Next requires a Suspense boundary around that in a page. */}
+            <Suspense fallback={null}>
+              <LaunchpadPageLayout
+                fairLaunches={fairLaunches}
+                presales={presales}
+                predictionMarkets={predictionMarkets}
+                initialTab="multidex"
+                viewer={null}
+                boardColumnsOverride={columns}
+              />
+            </Suspense>
+          </PreviewShell>
+        </QuoteComposeProvider>
+      </TerminalModeProvider>
     </DiamondRewardsProvider>
+  );
+}
+
+// Composer no-op — the global CreatePostModal lives in AppShell; on this
+// sessionless review server the sidebar's Create entries just do nothing.
+const PREVIEW_QUOTE_COMPOSE = {
+  openCompose: () => {},
+  openQuoteModal: () => {},
+};
+
+/** AppShell's exact page geometry (nav + bordered main column) with the
+ *  REAL frozen LeftSidebar mounted verbatim on demo identity — no design,
+ *  spacing, icon, or behavior changes to the sidebar itself. Swap mode
+ *  applies the same `liquidity-theme` re-skin AppShell applies. */
+function PreviewShell({ children }: { children: ReactNode }) {
+  const { liquidityMode } = useTerminalMode();
+  return (
+    <div
+      className={cn(
+        "min-h-screen bg-ink-900 flex justify-center",
+        liquidityMode && "liquidity-theme"
+      )}
+    >
+      <LeftSidebar
+        username="degen"
+        displayName="Degen"
+        avatarUrl={null}
+        isAdmin={false}
+        followersCount={0}
+        followingCount={0}
+        points={0}
+        badges={[]}
+        linkedAccounts={[]}
+        embeddedWalletAddress={null}
+        referralUrl={null}
+      />
+      {/* MainColumn's classes (AppShell) minus the mobile top bar — this
+          desktop review page has no drawer to open. */}
+      <main className="@container flex-1 min-w-0 w-full px-4 pb-6 lg:pt-4 lg:border-l lg:border-ink-700/60">
+        {children}
+      </main>
+    </div>
   );
 }

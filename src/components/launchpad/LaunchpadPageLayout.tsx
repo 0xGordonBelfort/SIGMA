@@ -1054,17 +1054,12 @@ function TerminalHeader({
         )}
       </div>
 
-      {/* ── Row 2 — one cohesive CENTERED group (user, 2026-07-17):
-          nav tabs · search pill · Trending-Now dropdown + gold Σ boost.
-          justify-center floats the group as a unit with equal breathing
-          room both sides; Swap mode keeps its old edge layout (tabs
-          left, liquidity controls pushed right). ── */}
-      <div
-        className={cn(
-          "mt-1.5 flex items-center",
-          !liquidityMode && "justify-center gap-2.5"
-        )}
-      >
+      {/* ── Row 2 — one cohesive CENTERED group on EVERY tab (user,
+          2026-07-17): nav tabs · search pill · Trending-Now dropdown +
+          gold Σ boost. Swap swaps in its own elements (liquidity
+          sub-tabs + controls) but the remaining group stays centered
+          the same way. ── */}
+      <div className="mt-1.5 flex items-center justify-center gap-2.5">
         <div
           role="tablist"
           aria-label="Sigma Terminal sections"
@@ -1144,10 +1139,10 @@ function TerminalHeader({
           )}
         </div>
 
-        {/* Swap mode: Filter + Search pushed to the far right of the tabs
-            row (parent owns the state). */}
+        {/* Swap mode: Filter + Search sit inside the centered group,
+            right of the liquidity sub-tabs (parent owns the state). */}
         {liquidityMode && (
-          <div className="ml-auto flex w-[572px] shrink-0 items-center gap-2">
+          <div className="flex w-[572px] shrink-0 items-center gap-2">
             {liquidityControls}
           </div>
         )}
