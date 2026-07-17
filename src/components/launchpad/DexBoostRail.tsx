@@ -14,7 +14,9 @@
 
 import { useMemo } from "react";
 import { SigmaBadge } from "@/components/ui/SigmaBadge";
+import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
 import { TrendingRailCard } from "./TrendingRailCard";
+import { seedDiamonds, seedHearts } from "./EngagementCounters";
 import { terminalEntryFromLaunch, type TerminalEntry } from "./terminalData";
 import { buildDexRows } from "./dexScreenerData";
 import { useDexBoosts, type DexBoostsApi } from "@/lib/launchpad/useDexBoosts";
@@ -67,7 +69,24 @@ export function DexBoostRail({
     () => buildDexRows().map((r) => terminalEntryFromLaunch(r.launch, r.bucket)),
     []
   );
-  const entries = computeBoosted(candidates, boosts);
+  const entries = useMemo(
+    () => computeBoosted(candidates, boosts),
+    [candidates, boosts]
+  );
+  // ◆/♥ engagement for the rail cards — the SAME seedHearts/seedDiamonds
+  // the trading modal + cue grids use (◆0/♥0 outside DEMO_MODE), lifted
+  // here so one tap updates both marquee copies of a token. Rides the
+  // DiamondRewards bus with the 1h sigma:heart:<mint> cooldown.
+  const baselines = useMemo(
+    () =>
+      entries.map((e) => ({
+        id: e.launch.mint,
+        hearts: seedHearts(e.launch.mint),
+        diamonds: seedDiamonds(e.launch.mint),
+      })),
+    [entries]
+  );
+  const engagement = useCardEngagement(baselines);
   if (entries.length === 0) return null;
 
   // Doubled so the marquee can translate and loop seamlessly.
@@ -157,11 +176,19 @@ export function DexBoostRail({
                     tone: up ? "green" : "rose",
                   },
                 ]}
+                hearts={engagement.heartsOf(launch.mint, seedHearts(launch.mint))}
+                diamonds={engagement.diamondsOf(
+                  launch.mint,
+                  seedDiamonds(launch.mint)
+                )}
+                hearted={engagement.isHearted(launch.mint)}
+                onHeart={engagement.onHeart}
               />
             );
           })}
         </div>
       </div>
+      {engagement.toastPortal}
     </div>
   );
 }

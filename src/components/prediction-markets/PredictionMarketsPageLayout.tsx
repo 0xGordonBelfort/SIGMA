@@ -314,10 +314,11 @@ export function PredictionMarketsPageLayout({
                 }
               }}
               className={cn(
+                // Round 8 (user): borderless like the token/presale cue
+                // cards (locked grammar) — no resting border, no hover
+                // border/shadow plate; the raise is the hover/selected cue.
                 "w-full block rounded-2xl p-2 transition-all duration-200 cursor-pointer active:scale-[0.99] focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/70",
-                selected
-                  ? "border border-white/45 -translate-y-0.5 shadow-[0_8px_28px_-10px_rgba(255,255,255,0.22)]"
-                  : "border border-white/10 hover:border-white/30 hover:-translate-y-0.5 hover:shadow-[0_8px_24px_-12px_rgba(255,255,255,0.18)]"
+                selected ? "-translate-y-0.5" : "hover:-translate-y-0.5"
               )}
             >
               <PredictionMarketCueCard
@@ -343,21 +344,12 @@ export function PredictionMarketsPageLayout({
             type="button"
             onClick={() => setSelectedId(m.id)}
             className={cn(
-              // Three border states for clear interactive
-              // feedback:
-              //   • default: subtle `border-white/10` so every
-              //     card has visible definition at rest (the
-              //     prior transparent default made cards feel
-              //     unframed). Polymarket-style micro-line.
-              //   • hover: brightens to `border-white/30` + lifts
-              //     -translate-y-0.5 + soft shadow — clear "this
-              //     is interactive" cue.
-              //   • selected: brightest at `border-white/45` so
-              //     the active card stays the strongest visual
-              //     emphasis. Same lift the hover state uses.
-              // `active:scale-[0.99]` is the press-down ack on
-              // click. All driven by 200ms transition-all so the
-              // motion stays smooth, never jumpy.
+              // Round 8 (user): borderless like the rest of the locked
+              // cue-card grammar — the old three-border-state plate
+              // (rest white/10 · hover white/30 + shadow · selected
+              // white/45) is gone; the -translate-y raise is the whole
+              // hover/selected cue. `active:scale-[0.99]` stays as the
+              // press-down ack.
               "w-full block rounded-2xl overflow-hidden transition-all duration-200",
               // Grid mode uses the new image-top CreatorTokenCard-style
               // compact card, which sizes to its own content (image +
@@ -365,9 +357,7 @@ export function PredictionMarketsPageLayout({
               // card's fixed height.
               cardLayout === "grid" ? "" : "h-[440px]",
               "active:scale-[0.99]",
-              selected
-                ? "border border-white/45 -translate-y-0.5 shadow-[0_8px_28px_-10px_rgba(255,255,255,0.22)]"
-                : "border border-white/10 hover:border-white/30 hover:-translate-y-0.5 hover:shadow-[0_8px_24px_-12px_rgba(255,255,255,0.18)]"
+              selected ? "-translate-y-0.5" : "hover:-translate-y-0.5"
             )}
           >
             {/* Same LivePredictionCard the drawer uses — no fork.
