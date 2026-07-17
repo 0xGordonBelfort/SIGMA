@@ -11,7 +11,7 @@
 // modal). A scan debits the balance; a win fires a tier-coloured celebration. Buying
 // a listing fires one too. FRONT-END ONLY — no backend / settlement yet (local demo).
 import { useMemo, useState } from "react";
-import { Coins, Gem, Plus } from "lucide-react";
+import { Gem } from "lucide-react";
 import { DiamondHero } from "./DiamondHero";
 import { DiamondBundleCard } from "./DiamondBundleCard";
 import { DiamondBuyModal } from "./DiamondBuyModal";
@@ -195,86 +195,12 @@ export function DiamondsView({
 
   return (
     <div className="mx-auto max-w-[1600px]">
-      {/* ── Header: Sigma Diamonds wordmark (spinning diamond cube + stacked title)
-          + the tabs, then List + Green balance on the right (both tabs) ── */}
-      <div className="mb-6 flex flex-wrap items-center gap-x-4 gap-y-3">
-        <div className="flex shrink-0 items-center gap-2.5">
-          <DiamondCube scale={0.85} className="shrink-0" />
-          <div className="leading-none">
-            <span className="block text-[22px] font-black leading-[1.05] tracking-[0.22em] text-white">
-              SIGMA
-            </span>
-            <span className="block text-[22px] font-black leading-[1.05] tracking-[0.22em] text-white">
-              DIAMONDS
-            </span>
-          </div>
-        </div>
-
-        {/* Tabs — right next to the wordmark */}
+      {/* ── Header: just the marketplace tabs — the wordmark, List button,
+          and balance chips moved up into the platform top bar (review:
+          "everything below the header needs to be simplified"). The Vault's
+          win→List flow still opens the modal programmatically. ── */}
+      <div className="mb-6 flex items-center">
         <DiamondMarketTabs value={tab} onChange={setTab} />
-
-        {/* Right controls */}
-        <div className="ml-auto flex items-center gap-3">
-          {/* List a collectible for sale */}
-          <button
-            type="button"
-            onClick={() => {
-              setListTier(null); // header List → no pre-selection, pick fresh
-              setListOpen(true);
-            }}
-            className="inline-flex h-11 items-center gap-1.5 rounded-2xl bg-ink-800 px-4 text-sm font-bold text-white ring-1 ring-inset ring-white/5 transition-all duration-150 ease-out will-change-transform hover:-translate-y-px hover:bg-ink-700 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
-          >
-            <Plus size={16} />
-            List
-          </button>
-          {/* SOL balance — spent on marketplace purchases (the Vault never touches this) */}
-          <div
-            tabIndex={0}
-            aria-describedby="sol-balance-tip"
-            className="group relative inline-flex h-11 w-fit cursor-help items-center gap-2.5 rounded-2xl bg-ink-800 pl-3.5 pr-4 ring-1 ring-inset ring-white/5 outline-none focus-visible:ring-2 focus-visible:ring-white/30"
-          >
-            <span className="text-violet-300">
-              <Coins size={18} />
-            </span>
-            <span
-              key={solBalance}
-              className="sigma-count-pop text-[15px] font-extrabold tabular-nums text-white"
-            >
-              {walletConnected && !balanceLoading ? formatSol(solBalance) : "—"}
-              <span className="ml-1 text-[12px] font-bold text-ink-400">SOL</span>
-            </span>
-            <span
-              id="sol-balance-tip"
-              role="tooltip"
-              className="pointer-events-none absolute right-0 top-full z-50 mt-2 w-56 rounded-lg border border-ink-600 bg-ink-900 px-3 py-2 text-left text-[11px] font-medium leading-snug text-ink-200 opacity-0 shadow-[0_12px_30px_-8px_rgba(0,0,0,0.8)] transition-opacity duration-150 group-hover:opacity-100 group-focus:opacity-100"
-            >
-              Your SOL balance — spent when you buy collectibles on the Market.
-            </span>
-          </div>
-          {/* Diamond balance — number + icon only; hover/focus explains what Diamonds are */}
-          <div
-            tabIndex={0}
-            aria-describedby="diamond-balance-tip"
-            className="group relative inline-flex h-11 w-fit cursor-help items-center gap-2.5 rounded-2xl bg-ink-800 pl-3.5 pr-4 ring-1 ring-inset ring-white/5 outline-none focus-visible:ring-2 focus-visible:ring-white/30"
-          >
-            <span className="text-green-300">
-              <Gem size={18} />
-            </span>
-            <span
-              key={balance}
-              className="sigma-count-pop text-[15px] font-extrabold tabular-nums text-white"
-            >
-              {balance.toLocaleString()}
-            </span>
-            <span
-              id="diamond-balance-tip"
-              role="tooltip"
-              className="pointer-events-none absolute right-0 top-full z-50 mt-2 w-56 rounded-lg border border-ink-600 bg-ink-900 px-3 py-2 text-left text-[11px] font-medium leading-snug text-ink-200 opacity-0 shadow-[0_12px_30px_-8px_rgba(0,0,0,0.8)] transition-opacity duration-150 group-hover:opacity-100 group-focus:opacity-100"
-            >
-              Diamonds are your platform points, earned through engagement and activity.
-            </span>
-          </div>
-        </div>
       </div>
 
       {/* Marketplace — the new front door: Diamonds rail + Currently
