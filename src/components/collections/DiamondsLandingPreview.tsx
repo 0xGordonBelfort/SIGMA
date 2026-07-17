@@ -9,11 +9,95 @@
 // feat/diamonds-integration branch that :3000 serves.
 
 import { useMemo, useState } from "react";
-import { Search, ChevronLeft, ClipboardList, Mic, Plus } from "lucide-react";
+import { Search, ChevronLeft, ClipboardList, Mic, Plus, ChevronDown, Copy, Eye, ArrowDownToLine, ArrowUpFromLine, Clock3 } from "lucide-react";
+import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { AppShell } from "@/components/nav/AppShell";
 import { DiamondsView } from "@/components/diamonds/DiamondsView";
 import { DiamondAccountProvider } from "@/components/diamonds/DiamondAccountProvider";
 import { demoDiamondMarket } from "@/lib/diamonds/demo";
+
+/* ── wallet / holdings dropdown — the pump.fun-style balance panel in the
+   header palette, per the review screenshot: $ balance pill → YOUR BALANCE
+   panel (USD, SOL available, ◆ Green Diamonds, address chip w/ copy) +
+   Deposit / Withdraw / History tiles (preview stubs). ── */
+function WalletDropdown() {
+  const [open, setOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const TILE =
+    "flex flex-col items-start gap-1.5 rounded-xl border border-[#232723] bg-[#161916] px-3.5 py-3 text-left transition hover:border-white/20";
+  async function copyAddr() {
+    try {
+      await navigator.clipboard.writeText("Bz3f7hK9pQvXw2mSigma");
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    } catch {
+      /* clipboard unavailable */
+    }
+  }
+  return (
+    <div className="relative shrink-0">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-label="Wallet balance and holdings"
+        onClick={() => setOpen((o) => !o)}
+        className={`inline-flex h-10 items-center gap-2 rounded-lg border px-3.5 text-[14px] font-bold text-white transition active:scale-[0.98] ${
+          open ? "border-[#4ade80]/40 bg-[#4ade80]/10" : "border-[#232723] bg-[#161916] hover:border-white/20"
+        }`}
+      >
+        <span aria-hidden className="h-2 w-2 rounded-full bg-green-400 shadow-[0_0_8px_rgba(74,222,128,0.9)]" />
+        $3,687
+        <ChevronDown size={14} className={`text-[#8b938b] transition-transform ${open ? "rotate-180" : ""}`} />
+      </button>
+
+      {open && (
+        <>
+          <button type="button" aria-hidden tabIndex={-1} onClick={() => setOpen(false)} className="fixed inset-0 z-40 cursor-default" />
+          <div className="absolute right-0 top-[calc(100%+8px)] z-50 w-[320px] overflow-hidden rounded-xl border border-[#232723] bg-[#151815] p-4 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]">
+            <div className="flex items-center justify-between">
+              <span className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-[#8b938b]">Your balance</span>
+              <Eye size={13} className="text-[#8b938b]" />
+            </div>
+            <div className="mt-1 text-[30px] font-extrabold leading-none tracking-tight text-white">$3,687.25</div>
+            <div className="mt-1.5 text-[12px] font-semibold text-[#8b938b]">24.50 SOL Available</div>
+            <div className="mt-1 flex items-center gap-1.5 text-[12px] font-semibold text-green-300">
+              <DiamondGlyph size={13} className="shrink-0" />
+              12,480 Green Diamonds
+            </div>
+
+            <button
+              type="button"
+              onClick={copyAddr}
+              className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-[#232723] bg-[#161916] px-2.5 py-1.5 font-mono text-[11px] font-bold text-[#8b938b] transition hover:text-white"
+            >
+              Bz3f...Sigma
+              <Copy size={11} />
+              {copied ? <span className="text-green-300">copied</span> : null}
+            </button>
+
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <button type="button" className={TILE}>
+                <span className="grid h-8 w-8 place-items-center rounded-lg bg-green-500/15 text-green-300"><ArrowDownToLine size={15} /></span>
+                <span className="text-[13px] font-bold text-white">Deposit</span>
+                <span className="text-[11px] text-[#8b938b]">Crypto transfer</span>
+              </button>
+              <button type="button" className={TILE}>
+                <span className="grid h-8 w-8 place-items-center rounded-lg bg-green-500/15 text-green-300"><ArrowUpFromLine size={15} /></span>
+                <span className="text-[13px] font-bold text-white">Withdraw</span>
+                <span className="text-[11px] text-[#8b938b]">Send to wallet</span>
+              </button>
+              <button type="button" className={TILE}>
+                <span className="grid h-8 w-8 place-items-center rounded-lg bg-green-500/15 text-green-300"><Clock3 size={15} /></span>
+                <span className="text-[13px] font-bold text-white">History</span>
+                <span className="text-[11px] text-[#8b938b]">All activity</span>
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
 
 /* ── the platform-standard top bar — pixel-matched to TradeViewV2's TopBar
    (back · search w/ ⌘K chips · watchlist clipboard · Live Spaces cluster).
@@ -55,8 +139,9 @@ function SigmaTopBar({ value, onChange }: { value: string; onChange: (v: string)
         <ClipboardList size={16} />
       </button>
 
-      {/* Live Spaces cluster — right-aligned */}
+      {/* Wallet + Live Spaces cluster — right-aligned */}
       <div className="ml-auto flex h-10 shrink-0 items-stretch gap-2">
+        <WalletDropdown />
         <div className="relative">
           <button
             type="button"
