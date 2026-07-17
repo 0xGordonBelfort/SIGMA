@@ -410,10 +410,8 @@ export function DiamondsRail({ search = "" }: { search?: string }) {
         .sort((a, b) => b.hearts - a.hearts),
     [dRows, q]
   );
-  const scrollBy = (dx: number) => () => railRef.current?.scrollBy({ left: dx, behavior: "smooth" });
   return (
     <>
-      <SectionHead title="Diamonds" hint="individual diamonds · hover for the creator · sample data" onLeft={scrollBy(-368)} onRight={scrollBy(368)} />
       <div ref={railRef} className="flex gap-3.5 overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {[...ranked, ...ranked, ...ranked, ...ranked, ...ranked, ...ranked].map((d, i) => (
           <TrendingDiamondCard
@@ -550,10 +548,10 @@ export function DiamondsMarketplaceLanding({
       {/* ── the Diamonds rail (shared with the Diamonds tab) ── */}
       <DiamondsRail search={search} />
 
-      {/* ── Collections carousel (minting drops) ── */}
-      <SectionHead title="Currently Minting" hint="mint progress · sample data" onLeft={scroll(mintRail, -664)} onRight={scroll(mintRail, 664)} />
-      <div ref={mintRail} className="flex gap-4 overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-        {[...minting, ...minting, ...minting, ...minting].map((c, i) => (
+      {/* ── Currently Minting carousel — titleless, 20% smaller cards than
+          the Diamonds rail; 8 copies keep the marquee wrap off-screen ── */}
+      <div ref={mintRail} className="mt-5 flex gap-3.5 overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        {[...minting, ...minting, ...minting, ...minting, ...minting, ...minting, ...minting, ...minting].map((c, i) => (
           <MintingCueCard
             key={`${c.id}-${Math.floor(i / Math.max(minting.length, 1))}`}
             collection={c}
@@ -566,7 +564,7 @@ export function DiamondsMarketplaceLanding({
 
       {/* ── Collections — frameless, FULL-BLEED (Magic Eden style) ── */}
       <div className="w-full pb-4">
-        <div className="mb-3 mt-8 flex items-baseline gap-2.5">
+        <div className="mb-3 mt-6 flex items-baseline gap-2.5">
           <h2 className="text-[17px] font-extrabold tracking-tight text-white">Collections</h2>
           <span className="text-[11px] text-ink-500">sortable · every row hearts + shares like a card · sample data</span>
         </div>
