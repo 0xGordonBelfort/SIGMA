@@ -139,8 +139,17 @@ function SigmaTopBar({ value, onChange }: { value: string; onChange: (v: string)
         <ClipboardList size={16} />
       </button>
 
-      {/* Wallet + Live Spaces cluster — right-aligned */}
+      {/* List + Wallet + Live Spaces cluster — right-aligned */}
       <div className="ml-auto flex h-10 shrink-0 items-stretch gap-2">
+        <button
+          type="button"
+          aria-label="List a collectible for sale"
+          title="List a collectible for sale (wires to the List modal at integration)"
+          className="inline-flex h-full items-center gap-1.5 rounded-lg border border-[#232723] bg-[#161916] px-3.5 text-[14px] font-bold text-white transition hover:border-white/20 active:scale-[0.98]"
+        >
+          <Plus size={16} />
+          List
+        </button>
         <WalletDropdown />
         <div className="relative">
           <button
