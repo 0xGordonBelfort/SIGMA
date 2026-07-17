@@ -987,7 +987,10 @@ function TerminalHeader({
   return (
     <div
       className={cn(
-        "-mx-4 px-4 pt-2 pb-2 bg-ink-900",
+        // pb-0.5 (round 11): the carousel sits DIRECTLY under the nav tabs —
+        // 2px here + the rail's own 6px top pad ≈ the ~8px breathing margin
+        // the user asked for (was pb-2 → a 14px visual gap to the rail title).
+        "-mx-4 px-4 pt-2 pb-0.5 bg-ink-900",
         // On the Predictions tab the embedded experience has its OWN
         // sticky chrome (category tabs + search), so keep this header
         // non-sticky to avoid two headers fighting for top-0. Every

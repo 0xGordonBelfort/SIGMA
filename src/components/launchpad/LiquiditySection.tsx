@@ -351,27 +351,31 @@ export function LiquiditySection({
 
       {chromeless ? (
         /* Chromeless: the Filter + Search live in the shared top nav (parent-
-           owned, far right of the nav row). Here we only render the TVL / 24h
-           Volume bubbles, pinned to the right DIRECTLY BELOW that nav-row
-           control cluster. They stack vertically when the row is tight
-           (< ~1200px) and sit side-by-side when there's room. */
-        <div className="flex shrink-0 justify-end px-1 pb-4 pt-2">
-          {/* Fixed-width bubbles (280px each, 12px gap = 572px combined) so the
-              Filter + Search cluster on the nav row above can match this width
-              exactly — wide enough that the full-number values never break out. */}
-          <div className="flex flex-col gap-2 min-[1200px]:flex-row min-[1200px]:gap-3">
-            <BigStat
-              label="TVL"
-              value={fmtUsd(summary.tvlUsd)}
-              className="w-[280px]"
-            />
-            <BigStat
-              label={`${range.label} Volume`}
-              value={fmtUsd(summary.volume24hUsd * range.mult)}
-              className="w-[280px]"
-            />
+           owned, far right of the nav row). The TVL / Volume bubbles render
+           here (pinned right, below that nav-row cluster) on the pool-list
+           tabs only — on the SWAP sub-tab they moved UNDER the chart,
+           bottom-right (round-11 review), so the zone right below the nav
+           tabs stays clear. The strip is skipped entirely there (no orphan
+           gap). They stack vertically when the row is tight (< ~1200px). */
+        !showSwap && (
+          <div className="flex shrink-0 justify-end px-1 pb-4 pt-2">
+            {/* Fixed-width bubbles (280px each, 12px gap = 572px combined) so
+                the nav-row control cluster above can match this width exactly —
+                wide enough that the full-number values never break out. */}
+            <div className="flex flex-col gap-2 min-[1200px]:flex-row min-[1200px]:gap-3">
+              <BigStat
+                label="TVL"
+                value={fmtUsd(summary.tvlUsd)}
+                className="w-[280px]"
+              />
+              <BigStat
+                label={`${range.label} Volume`}
+                value={fmtUsd(summary.volume24hUsd * range.mult)}
+                className="w-[280px]"
+              />
+            </div>
           </div>
-        </div>
+        )
       ) : (
         /* Legacy in-section header: tabs + search + filter on one eyeline. */
         <div className="flex shrink-0 items-center gap-5 px-1 pb-6 pt-5">
@@ -450,6 +454,25 @@ export function LiquiditySection({
             </div>
             <div className="hidden min-w-0 max-w-[880px] flex-1 lg:block">
               <SwapChartPanel height={440} pair={swapSel?.chart} />
+              {/* TVL + Volume — moved from the strip above the content down
+                  UNDER the chart, anchored bottom-right (round-11 review).
+                  Same BigStat bubbles/content, position only. They hide with
+                  the chart on narrow screens (this whole column is lg-only). */}
+              <div
+                className="mt-3 flex justify-end gap-3"
+                data-testid="swap-chart-stats"
+              >
+                <BigStat
+                  label="TVL"
+                  value={fmtUsd(summary.tvlUsd)}
+                  className="w-[280px]"
+                />
+                <BigStat
+                  label={`${range.label} Volume`}
+                  value={fmtUsd(summary.volume24hUsd * range.mult)}
+                  className="w-[280px]"
+                />
+              </div>
             </div>
           </div>
         ) : showPositions ? (
