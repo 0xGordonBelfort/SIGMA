@@ -16,6 +16,7 @@ import { TIERS } from "@/lib/diamonds/tiers";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { BadgeRow } from "@/components/org/BadgeIcon";
 import { formatCompactAmount } from "@/lib/bagwork/format";
+import { DigitalClock } from "@/components/bagwork/DigitalClock";
 import { demoCollections } from "@/lib/collections/demo";
 import { demoDiamonds, type DiamondItemVM } from "@/lib/collections/demoDiamonds";
 import { demoAuctions } from "@/lib/auctions/demo";
@@ -72,21 +73,34 @@ function useAutoScroll(ref: React.RefObject<HTMLDivElement | null>, pxPerTick = 
 }
 
 /* ── Auctions rail card — the Diamonds-rail size (168px square cue card).
-   Rest = pure art (+ LIVE pill); hover = top strip (title + seller) with the
-   current bid bottom-left and the share kebab bottom-right. ── */
+   Rest = art + Live pill + the LED countdown (time decides auctions, so the
+   timer is ALWAYS visible). Hover = the pill fades (nothing covered), a top
+   strip with the square-rounded seller pfp + blue @handle + badges and the
+   current bid, the share kebab bottom-right ON the art, and ◆/♥ BELOW the
+   graphic — hearts fire the full DiamondRewards sequence. ── */
 function AuctionCueCard({ auction: a }: { auction: AuctionVM }) {
   const t = a.tier ? TIERS[a.tier] : null;
   const media: React.CSSProperties = t
     ? { background: t.cardBg }
     : { background: "radial-gradient(circle at 65% 35%, rgba(167,139,250,0.3), transparent 60%), linear-gradient(145deg, #150f2b, #0a0716)" };
-  const shareVM: CollectionVM = {
-    id: a.id, slug: a.id, name: a.title, description: null, bannerUrl: a.imageUrl, avatarUrl: null,
-    glyph: a.glyph, tier: a.tier ?? null, currency: a.currency === "SOL" ? "SOL" : "DIAMONDS",
-    mintPrice: a.currentBid, supply: 1, minted: 1, status: "LIVE", clockIso: a.endsAt,
-    hearts: 0, diamonds: 0, verified: !!a.verified,
-    creator: { username: a.seller.username, displayName: a.seller.displayName, avatarUrl: a.seller.avatarUrl, badges: a.seller.badges ?? [] },
-    viewerIsCreator: false, demo: a.demo,
-  };
+  // Demo engagement seed — deterministic, mirrors the 1-diamond-per-heart rule.
+  const seed = a.bids * 18 + 24;
+  const shareVM: CollectionVM = useMemo(
+    () => ({
+      id: a.id, slug: a.id, name: a.title, description: null, bannerUrl: a.imageUrl, avatarUrl: null,
+      glyph: a.glyph, tier: a.tier ?? null, currency: a.currency === "SOL" ? "SOL" : "DIAMONDS",
+      mintPrice: a.currentBid, supply: 1, minted: 1, status: "LIVE", clockIso: a.endsAt,
+      hearts: seed, diamonds: seed, verified: !!a.verified,
+      creator: { username: a.seller.username, displayName: a.seller.displayName, avatarUrl: a.seller.avatarUrl, badges: a.seller.badges ?? [] },
+      viewerIsCreator: false, demo: a.demo,
+    }),
+    [a, seed]
+  );
+  const { hearts, diamonds, rewardPulse, note, onHeart, heartBtnRef, diamondChipRef, creatorRef } =
+    useCollectionHeart(shareVM);
+  const rawBadges = a.seller.badges ?? [];
+  const hasGold = rawBadges.some((b) => b.goldCheck || b.kind === "FOUNDER" || b.kind === "ORG");
+  const displayBadges = rawBadges.filter((b) => b.kind !== "DELTA" || hasGold);
   return (
     <article className="group w-[168px] shrink-0 transition-transform duration-200 ease-out will-change-transform hover:-translate-y-1">
       <div
@@ -100,29 +114,78 @@ function AuctionCueCard({ auction: a }: { auction: AuctionVM }) {
         >
           {a.glyph}
         </div>
+        {/* Live pill — fades on hover so the strip never covers it */}
         {a.status === "LIVE" ? (
-          <span className="absolute left-2 top-2 z-10 rounded-md bg-green-400 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wide text-black shadow-[0_0_12px_rgba(74,222,128,0.35)]">
+          <span className="absolute left-2 top-2 z-10 rounded-md bg-green-400 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wide text-black shadow-[0_0_12px_rgba(74,222,128,0.35)] transition-opacity duration-200 group-hover:opacity-0">
             Live
           </span>
         ) : null}
-        {/* hover — top strip: title + seller (graphic stays visible) */}
-        <div className="absolute inset-x-0 top-0 z-[5] flex flex-col gap-1 rounded-t-xl bg-gradient-to-b from-black/90 via-black/60 to-transparent px-2 pb-7 pt-2 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100">
-          <span className="truncate text-[11px] font-extrabold leading-snug text-white">{a.title}</span>
-          <span className="truncate text-[10px] font-semibold text-blue-400">@{a.seller.username}</span>
-        </div>
-        {/* current bid — bottom-left on hover */}
-        <span
-          className="absolute bottom-2 left-2 z-10 inline-flex items-baseline gap-1 font-mono text-[12px] font-extrabold tabular-nums text-green-300 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100"
-          style={{ filter: "drop-shadow(0 1px 6px rgba(0,0,0,0.95))", textShadow: "0 0 10px rgba(74,222,128,0.4)" }}
-          title="Current bid"
-        >
-          {auctionCurrencyGlyph(a.currency)} {formatBid(a.currentBid, a.currency)}
-          <span className="text-[8px] font-bold uppercase tracking-wider text-ink-400">bid</span>
+        {/* the auction clock — ALWAYS visible (time decides the outcome) */}
+        <span className="absolute bottom-2 left-2 z-10" title="Time left in this auction">
+          <DigitalClock deadlineIso={a.endsAt} size="sm" />
         </span>
+        {/* hover — top strip: seller (square-rounded pfp + blue @handle +
+            badges) with the current bid on the right, title below */}
+        <div className="absolute inset-x-0 top-0 z-[5] flex flex-col gap-1 rounded-t-xl bg-gradient-to-b from-black/90 via-black/60 to-transparent px-2 pb-7 pt-2 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100">
+          <span className="flex items-center gap-1.5">
+            <span ref={creatorRef} className="relative h-[18px] w-[18px] shrink-0 overflow-hidden rounded-md bg-ink-800 ring-1 ring-inset ring-white/15">
+              {a.seller.avatarUrl ? (
+                <img src={a.seller.avatarUrl} alt={a.seller.username} className="h-full w-full object-cover" />
+              ) : (
+                <span aria-hidden className="grid h-full w-full place-items-center text-[7px] font-extrabold uppercase text-ink-300">
+                  {a.seller.username.slice(0, 2)}
+                </span>
+              )}
+            </span>
+            <span className="min-w-0 truncate text-[10.5px] font-bold text-blue-400">@{a.seller.username}</span>
+            <BadgeRow badges={displayBadges} size={11} max={2} />
+            <span
+              className="ml-auto shrink-0 font-mono text-[10px] font-extrabold tabular-nums text-green-300"
+              style={{ textShadow: "0 0 8px rgba(74,222,128,0.4)" }}
+              title="Current bid"
+            >
+              {auctionCurrencyGlyph(a.currency)} {formatBid(a.currentBid, a.currency)}
+            </span>
+          </span>
+          <span className="truncate text-[11px] font-extrabold leading-snug text-white">{a.title}</span>
+        </div>
         {/* share kebab — bottom-right on hover */}
         <span className="absolute bottom-1.5 right-1.5 z-10 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100" style={{ filter: "drop-shadow(0 1px 6px rgba(0,0,0,0.95))" }}>
           <CollectionShareMenu collection={shareVM} />
         </span>
+      </div>
+      {/* Below the graphic — ◆ left, ♥ right on hover (the rail grammar) */}
+      <div className="mt-2 flex items-center justify-between gap-2 px-0.5 opacity-0 transition-opacity duration-200 focus-within:opacity-100 group-hover:opacity-100">
+        <span
+          ref={diamondChipRef}
+          title="Diamonds earned from hearts"
+          className="relative inline-flex items-center gap-1 font-mono text-[12px] font-extrabold tabular-nums text-green-300"
+          style={{ textShadow: "0 0 8px rgba(74,222,128,0.5)" }}
+        >
+          <DiamondGlyph size={13} className="shrink-0" />
+          <span key={diamonds} className="sigma-count-pop inline-block">{formatCompactAmount(diamonds)}</span>
+          {rewardPulse > 0 ? (
+            <span key={`p-${rewardPulse}`} className="sigma-bond-reward pointer-events-none absolute -top-4 left-0 text-[11px] font-extrabold text-green-300">
+              +1
+            </span>
+          ) : null}
+        </span>
+        <button
+          ref={heartBtnRef}
+          type="button"
+          onClick={onHeart}
+          title="Heart this auction — once per hour"
+          aria-label={`Heart ${a.title}`}
+          className="relative inline-flex items-center gap-1 font-mono text-[12px] font-extrabold tabular-nums text-rose-300 transition-transform hover:scale-110 active:scale-90"
+        >
+          <Heart size={12} fill="currentColor" strokeWidth={0} />
+          <span key={hearts} className="sigma-count-pop inline-block">{formatCompactAmount(hearts)}</span>
+          {note ? (
+            <span className="absolute -top-6 right-0 z-20 whitespace-nowrap rounded-md bg-black/85 px-1.5 py-0.5 text-[10px] font-bold text-rose-200">
+              {note}
+            </span>
+          ) : null}
+        </button>
       </div>
     </article>
   );

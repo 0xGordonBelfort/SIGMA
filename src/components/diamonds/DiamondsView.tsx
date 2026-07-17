@@ -12,6 +12,7 @@
 // a listing fires one too. FRONT-END ONLY — no backend / settlement yet (local demo).
 import { useMemo, useState } from "react";
 import { Gem, Search, Plus } from "lucide-react";
+import { DiamondHero } from "./DiamondHero";
 import { DiamondBundleCard } from "./DiamondBundleCard";
 import { DiamondBuyModal } from "./DiamondBuyModal";
 import { DiamondExplosion } from "./DiamondExplosion";
@@ -92,7 +93,9 @@ export function DiamondsView({
   // array (filter/spread), so the final .sort() never mutates data.bundles. Default
   // "rarity" sort = rarest first (Gold → Blue → Green), then cheapest within a tier.
   const visible = useMemo(() => {
+    // The toolbar's seller query and the page-level search both filter here.
     const q = sellerQuery.trim().toLowerCase();
+    const gq = globalSearch.trim().toLowerCase();
     const byRarity = (a: DiamondBundleVM, b: DiamondBundleVM) =>
       TIERS[a.tier].order - TIERS[b.tier].order || a.priceSol - b.priceSol;
     const comparators: Record<
@@ -105,6 +108,7 @@ export function DiamondsView({
       newest: (a, b) => b.serial - a.serial || byRarity(a, b),
     };
     return data.bundles
+      .filter((b) => !gq || b.seller.username.toLowerCase().includes(gq) || TIERS[b.tier].label.toLowerCase().includes(gq))
       .filter((b) => tierFilter === "all" || b.tier === tierFilter)
       .filter(
         (b) =>
@@ -113,7 +117,7 @@ export function DiamondsView({
           (b.seller.displayName?.toLowerCase().includes(q) ?? false)
       )
       .sort(comparators[sort]);
-  }, [data.bundles, tierFilter, sellerQuery, sort]);
+  }, [data.bundles, tierFilter, sellerQuery, globalSearch, sort]);
 
   const total = data.bundles.length;
   const filtersActive = tierFilter !== "all" || sellerQuery.trim() !== "";
@@ -228,11 +232,12 @@ export function DiamondsView({
           the Collections backend lands). */}
       {tab === "market" && <DiamondsMarketplaceLanding search={globalSearch} />}
 
-      {/* Diamonds (default) — the clean diamonds layout: the Diamonds
-          carousel up top, then the collectibles browse grid. The old hero
-          banner retires for the clean look. */}
+      {/* Diamonds (default) — hero banner (floor/volume/listings stats),
+          the Diamonds carousel, then the collectibles browse grid. */}
       {tab === "diamonds" && (
         <div className="space-y-10">
+          <DiamondHero stats={data.stats} />
+
           <div>
             <DiamondsRail search={globalSearch} />
           </div>

@@ -1,8 +1,9 @@
 "use client";
 
 // Diamonds landing — Currently Minting carousel card. Square cue-card art
-// that reads CLEAN at rest: just the graphic, the small MINTING/UPCOMING
-// badge top-left, and the live LED clock bottom-left. EVERYTHING else —
+// that reads CLEAN at rest: just the graphic and the small MINTING/UPCOMING
+// badge top-left (no timers here — the clocks belong to Auctions, where time
+// actually decides the outcome). EVERYTHING else —
 // title + share kebab, creator row (square-rounded pfp, blue @handle, gold
 // check + Δ), mint progress + price + Mint button, ◆/♥ engagement — slides
 // up ON the graphic when you hover. Shares useCollectionHeart, so hearts
@@ -13,7 +14,6 @@ import { cn } from "@/lib/utils";
 import { TIERS } from "@/lib/diamonds/tiers";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { BadgeRow } from "@/components/org/BadgeIcon";
-import { DigitalClock } from "@/components/bagwork/DigitalClock";
 import { formatCompactAmount } from "@/lib/bagwork/format";
 import type { CollectionVM } from "@/lib/collections/types";
 import { CollectionShareMenu } from "./CollectionShareMenu";
@@ -70,15 +70,10 @@ export function MintingCueCard({
           </div>
         )}
 
-        {/* rest chrome: MINTING badge + LED clock only */}
+        {/* rest chrome: the status badge only */}
         <span className={cn("absolute left-2 top-2 z-10 rounded-md px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wide", PILL[c.status].cls)}>
           {PILL[c.status].label}
         </span>
-        {c.clockIso ? (
-          <span className="absolute bottom-2 left-2 z-10 transition-opacity duration-200 group-hover:opacity-0">
-            <DigitalClock deadlineIso={c.clockIso} size="sm" />
-          </span>
-        ) : null}
 
         {/* hover sheet — everything else, ON the graphic */}
         <div className="absolute inset-x-0 bottom-0 z-[5] flex flex-col gap-2 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-3 pb-10 pt-10 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100">
