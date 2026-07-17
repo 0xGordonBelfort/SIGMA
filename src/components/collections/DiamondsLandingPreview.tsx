@@ -1,22 +1,19 @@
 "use client";
 
-// Diamonds landing (:3040 preview) — design-review sandbox for the /diamonds
-// Marketplace landing. Renders the REAL AppShell (frozen LeftSidebar, mock
-// viewer) + the platform-standard top bar + the four-tab marketplace
-// switcher. The Marketplace tab renders the SHARED DiamondsMarketplaceLanding
-// (the same component the real DiamondsView mounts); Diamonds renders the
-// original bundle grid over the demo market; Auctions/Vault note that the
-// real tabs live on /diamonds untouched.
+// Diamonds landing (:3040 preview) — design-review sandbox for /diamonds.
+// Renders the REAL AppShell (frozen LeftSidebar, mock viewer) + the
+// platform-standard top bar (the ONE allowed difference vs :3000), and below
+// it the REAL DiamondsView over the demo market — so the tabs, spacing,
+// carousels, and table are byte-identical to localhost:3000/diamonds by
+// construction. Iterate here; approved changes cherry-pick to the
+// feat/diamonds-integration branch that :3000 serves.
 
 import { useMemo, useState } from "react";
 import { Search, ChevronLeft, ClipboardList, Mic, Plus } from "lucide-react";
-import { cn } from "@/lib/utils";
-import { TIERS } from "@/lib/diamonds/tiers";
 import { AppShell } from "@/components/nav/AppShell";
+import { DiamondsView } from "@/components/diamonds/DiamondsView";
+import { DiamondAccountProvider } from "@/components/diamonds/DiamondAccountProvider";
 import { demoDiamondMarket } from "@/lib/diamonds/demo";
-import { DiamondBundleCard } from "@/components/diamonds/DiamondBundleCard";
-import { DiamondBrowseToolbar, type TierFilter, type DiamondSort } from "@/components/diamonds/DiamondBrowseToolbar";
-import { DiamondsMarketplaceLanding } from "./DiamondsMarketplaceLanding";
 
 /* ── the platform-standard top bar — pixel-matched to TradeViewV2's TopBar
    (back · search w/ ⌘K chips · watchlist clipboard · Live Spaces cluster).
@@ -88,96 +85,11 @@ function SigmaTopBar({ value, onChange }: { value: string; onChange: (v: string)
   );
 }
 
-/* ── Diamonds tab — the original marketplace grid (REAL DiamondBrowseToolbar
-   + DiamondBundleCard over the demo market), same filter/sort pipeline as
-   DiamondsView's market tab. ── */
-function DiamondsGridTab() {
-  const data = useMemo(() => demoDiamondMarket(), []);
-  const [tier, setTier] = useState<TierFilter>("all");
-  const [query, setQuery] = useState("");
-  const [sort, setSort] = useState<DiamondSort>("rarity");
-  const visible = useMemo(() => {
-    let rows = data.bundles.filter((b) => tier === "all" || b.tier === tier);
-    const q = query.trim().toLowerCase();
-    if (q) rows = rows.filter((b) => b.seller.username.toLowerCase().includes(q));
-    rows = [...rows];
-    if (sort === "price-asc") rows.sort((a, b) => a.priceSol - b.priceSol);
-    else if (sort === "price-desc") rows.sort((a, b) => b.priceSol - a.priceSol);
-    else if (sort === "rarity") rows.sort((a, b) => TIERS[a.tier].order - TIERS[b.tier].order || a.serial - b.serial);
-    return rows;
-  }, [data, tier, query, sort]);
-  return (
-    <div className="mt-5">
-      <div className="mb-3 flex items-baseline gap-2.5">
-        <h2 className="text-[17px] font-extrabold tracking-tight text-white">Browse collectibles</h2>
-        <span className="text-[11px] tabular-nums text-ink-500">{visible.length} listed</span>
-      </div>
-      <DiamondBrowseToolbar tier={tier} onTierChange={setTier} query={query} onQueryChange={setQuery} sort={sort} onSortChange={setSort} />
-      <div className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
-        {visible.map((b) => (
-          <DiamondBundleCard key={b.id} bundle={b} />
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function PreviewShell() {
-  const [tab, setTab] = useState<"market" | "diamonds" | "auctions" | "vault">("market");
-  const [search, setSearch] = useState("");
-  return (
-    <>
-      <SigmaTopBar value={search} onChange={setSearch} />
-      <div className="mx-auto w-full max-w-[1600px] pb-24 pt-1">
-        {/* tab navigation — Marketplace | Diamonds | Auctions | Vault */}
-        <div role="tablist" className="inline-flex items-center gap-1 rounded-2xl border border-ink-700 bg-ink-850 p-1">
-          {(
-            [
-              { key: "market", label: "Marketplace" },
-              { key: "diamonds", label: "Diamonds" },
-              { key: "auctions", label: "Auctions" },
-              { key: "vault", label: "Vault" },
-            ] as const
-          ).map((t) => (
-            <button
-              key={t.key}
-              role="tab"
-              aria-selected={tab === t.key}
-              type="button"
-              onClick={() => setTab(t.key)}
-              className={cn(
-                "h-9 rounded-xl px-4 text-sm font-bold transition-all duration-150 ease-out will-change-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
-                tab === t.key ? "bg-ink-700 text-white shadow-[0_1px_0_rgba(255,255,255,0.04)]" : "text-ink-400 hover:bg-ink-800/40 hover:text-white"
-              )}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
-
-        {tab === "market" ? <DiamondsMarketplaceLanding search={search} /> : null}
-        {tab === "diamonds" ? <DiamondsGridTab /> : null}
-        {tab === "auctions" || tab === "vault" ? (
-          <div className="mt-6 rounded-2xl border border-ink-700 bg-ink-900/40 px-6 py-14 text-center">
-            <p className="text-sm font-bold text-ink-300">{tab === "auctions" ? "Auctions" : "The Vault"} lives on /diamonds — untouched by this redesign.</p>
-            <p className="mt-1 text-[12px] text-ink-500">This preview carries the new Marketplace landing and the Diamonds grid; the real tabs wire up on /diamonds.</p>
-          </div>
-        ) : null}
-
-        <p className="mt-8 text-center text-[11px] leading-relaxed text-ink-600">
-          :3040 preview · sample rows · carousels auto-scroll (hover pauses) · one shared engagement hook across rail,
-          carousel, and table · the real Auctions and Vault tabs are untouched by this redesign
-        </p>
-      </div>
-    </>
-  );
-}
-
 export function DiamondsLandingPreview() {
-  // The REAL AppShell (frozen LeftSidebar + chrome, unmodified) with a mock
-  // viewer — the trade-view-v2 no-auth pattern. AppShell mounts the
-  // DiamondRewardsProvider itself, so hearts fly to the REAL left-nav PTS
-  // pill.
+  // The top-bar search is the editing-convenience header only — the landing
+  // below renders its own search, exactly like :3000.
+  const [search, setSearch] = useState("");
+  const data = useMemo(() => ({ ...demoDiamondMarket(), balance: 12480 }), []);
   return (
     <AppShell
       username="degen"
@@ -194,7 +106,14 @@ export function DiamondsLandingPreview() {
       referralUrl={null}
       showFollowFounderPrompt={false}
     >
-      <PreviewShell />
+      <SigmaTopBar value={search} onChange={setSearch} />
+      {/* Same provider the real /diamonds route layout seeds (demo play-money
+          settlement — onchainLive=false in the sandbox). */}
+      <DiamondAccountProvider initialSolBalance={data.solBalance} onchainLive={false}>
+        <div className="pt-2">
+          <DiamondsView data={data} canCreateAuctions={false} canLootAuctions={false} viewerId="preview-viewer" />
+        </div>
+      </DiamondAccountProvider>
     </AppShell>
   );
 }
