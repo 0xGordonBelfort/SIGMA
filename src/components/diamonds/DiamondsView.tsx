@@ -23,6 +23,7 @@ import { DiamondCube } from "./DiamondCube";
 import { DiamondLeaderboard } from "./DiamondLeaderboard";
 import { DiamondMarketTabs, type DiamondTab } from "./DiamondMarketTabs";
 import { AuctionsView } from "@/components/auctions/AuctionsView";
+import { DiamondsMarketplaceLanding } from "@/components/collections/DiamondsMarketplaceLanding";
 import { MyListings } from "./MyListings";
 import { isDiamondsOnchain } from "@/lib/diamonds/onchain/config";
 import {
@@ -276,7 +277,14 @@ export function DiamondsView({
         </div>
       </div>
 
-      {tab === "market" && (
+      {/* Marketplace — the new front door: Diamonds rail + Currently
+          Minting + Collections table (sample data until the Collections
+          backend lands). */}
+      {tab === "market" && <DiamondsMarketplaceLanding />}
+
+      {/* Diamonds — the ORIGINAL collectibles marketplace, unchanged
+          (hero, MyListings, browse toolbar, bundle grid). */}
+      {tab === "diamonds" && (
         <div className="space-y-10">
           <DiamondHero stats={data.stats} />
 
