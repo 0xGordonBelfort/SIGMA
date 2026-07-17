@@ -200,11 +200,15 @@ export function DiamondsLandingPreview() {
       referralUrl={null}
       showFollowFounderPrompt={false}
     >
-      <SigmaTopBar value={search} onChange={setSearch} />
+      {/* Universal app chrome: flush to the top + edges of the content column
+          (cancels AppShell main's px-4 / lg:pt-4 around it). */}
+      <div className="-mx-4 lg:-mt-4">
+        <SigmaTopBar value={search} onChange={setSearch} />
+      </div>
       {/* Same provider the real /diamonds route layout seeds (demo play-money
           settlement — onchainLive=false in the sandbox). */}
       <DiamondAccountProvider initialSolBalance={data.solBalance} onchainLive={false}>
-        <div className="pt-2">
+        <div className="pt-4">
           <DiamondsView data={data} canCreateAuctions={false} canLootAuctions={false} viewerId="preview-viewer" />
         </div>
       </DiamondAccountProvider>
