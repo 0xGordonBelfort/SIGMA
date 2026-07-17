@@ -9,7 +9,7 @@
 // feat/diamonds-integration branch that :3000 serves.
 
 import { useMemo, useState } from "react";
-import { Search, ChevronLeft, ClipboardList, Mic, Radio, ChevronDown, Copy, Eye, ArrowDownToLine, ArrowUpFromLine, Clock3 } from "lucide-react";
+import { Search, ChevronLeft, ClipboardList, Mic, Radio, ChevronDown, Copy, Eye, ArrowDownToLine, ArrowUpFromLine, Clock3, Zap } from "lucide-react";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { AppShell } from "@/components/nav/AppShell";
 import { DiamondsView } from "@/components/diamonds/DiamondsView";
@@ -105,6 +105,9 @@ function WalletDropdown() {
    filters every landing section. Live Spaces + watchlist are static preview
    stand-ins (the real cluster mounts LiveSpacesDrawer). ── */
 function SigmaTopBar({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  // Quick Buy — pump.fun-style one-click purchasing toggle (visual state in
+  // the preview; the buy-path wiring lands with the marketplace hookup).
+  const [quickBuy, setQuickBuy] = useState(false);
   return (
     <div className="flex h-[60px] items-center gap-3 bg-[#0e100e] px-4">
       <button
@@ -139,8 +142,22 @@ function SigmaTopBar({ value, onChange }: { value: string; onChange: (v: string)
         <ClipboardList size={16} />
       </button>
 
-      {/* Wallet + Live Spaces cluster — right-aligned */}
+      {/* Quick Buy + Wallet + Live Spaces cluster — right-aligned */}
       <div className="ml-auto flex h-10 shrink-0 items-stretch gap-2">
+        <button
+          type="button"
+          aria-pressed={quickBuy}
+          onClick={() => setQuickBuy((v) => !v)}
+          title={quickBuy ? "Quick Buy is ON — one-click purchases" : "Quick Buy is OFF"}
+          className={`inline-flex h-full items-center gap-2 rounded-lg border px-3.5 text-[14px] font-bold transition active:scale-[0.98] ${
+            quickBuy
+              ? "border-[#4ade80]/40 bg-[#4ade80]/10 text-white"
+              : "border-[#232723] bg-[#161916] text-[#8b938b] hover:border-white/20 hover:text-white"
+          }`}
+        >
+          <Zap size={15} className={quickBuy ? "fill-green-300 text-green-300" : ""} />
+          Quick Buy
+        </button>
         <WalletDropdown />
         <div className="relative">
           <button

@@ -11,7 +11,7 @@
 // modal). A scan debits the balance; a win fires a tier-coloured celebration. Buying
 // a listing fires one too. FRONT-END ONLY — no backend / settlement yet (local demo).
 import { useMemo, useState } from "react";
-import { Gem, Search, Plus } from "lucide-react";
+import { Gem, Search, Plus, Gavel, LayoutGrid } from "lucide-react";
 import { DiamondHero } from "./DiamondHero";
 import { DiamondBundleCard } from "./DiamondBundleCard";
 import { DiamondBuyModal } from "./DiamondBuyModal";
@@ -65,6 +65,9 @@ export function DiamondsView({
   demoAuctionBoard?: boolean;
 }) {
   const [tab, setTab] = useState<DiamondTab>("diamonds");
+  /** The eyeline ＋ menu (Create Collection / Create Auction / List Diamond). */
+  const [plusOpen, setPlusOpen] = useState(false);
+  const [plusFlash, setPlusFlash] = useState<string | null>(null);
   /** The persistent header-row search — filters the Marketplace landing. */
   const [globalSearch, setGlobalSearch] = useState("");
   // Green Diamond balance — debited per scan.
@@ -216,19 +219,70 @@ export function DiamondsView({
             className="min-w-0 flex-1 bg-transparent text-sm text-white placeholder:text-ink-500 focus:outline-none"
           />
         </label>
-        <button
-          type="button"
-          onClick={() => {
-            setListTier(null); // fresh pick, no pre-selection
-            setListOpen(true);
-          }}
-          title="List a collectible for sale"
-          className="inline-flex h-11 shrink-0 items-center gap-1.5 rounded-xl bg-ink-800 px-4 text-sm font-bold text-white ring-1 ring-inset ring-white/5 transition-all duration-150 ease-out will-change-transform hover:-translate-y-px hover:bg-ink-700 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
-        >
-          <Plus size={16} />
-          List
-        </button>
+        <div className="relative shrink-0">
+          <button
+            type="button"
+            aria-label="Create or list"
+            aria-expanded={plusOpen}
+            onClick={() => setPlusOpen((o) => !o)}
+            title="Create or list"
+            className={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-white ring-1 ring-inset transition-all duration-150 ease-out will-change-transform hover:-translate-y-px active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white ${
+              plusOpen ? "bg-green-500/15 ring-green-400/40" : "bg-ink-800 ring-white/5 hover:bg-ink-700"
+            }`}
+          >
+            <Plus size={18} className={plusOpen ? "rotate-45 text-green-300 transition-transform" : "transition-transform"} />
+          </button>
+          {plusOpen ? (
+            <>
+              <button type="button" aria-hidden tabIndex={-1} onClick={() => setPlusOpen(false)} className="fixed inset-0 z-40 cursor-default" />
+              <div className="absolute right-0 top-[calc(100%+8px)] z-50 w-60 overflow-hidden rounded-xl border border-ink-700 bg-ink-900 p-1.5 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPlusOpen(false);
+                    // Stub until the Collections backend lands (4-step create flow approved).
+                    setPlusFlash("Create Collection lands with the Collections backend.");
+                    window.setTimeout(() => setPlusFlash(null), 2400);
+                  }}
+                  className="flex h-10 w-full items-center gap-2.5 rounded-lg px-3 text-left text-sm font-bold text-ink-200 transition hover:bg-ink-800 hover:text-white"
+                >
+                  <LayoutGrid size={15} className="text-green-300" />
+                  Create Collection
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPlusOpen(false);
+                    setTab("auctions"); // the create entry lives on the Auctions board
+                  }}
+                  className="flex h-10 w-full items-center gap-2.5 rounded-lg px-3 text-left text-sm font-bold text-ink-200 transition hover:bg-ink-800 hover:text-white"
+                >
+                  <Gavel size={15} className="text-green-300" />
+                  Create Auction
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPlusOpen(false);
+                    setListTier(null); // fresh pick, no pre-selection
+                    setListOpen(true);
+                  }}
+                  className="flex h-10 w-full items-center gap-2.5 rounded-lg px-3 text-left text-sm font-bold text-ink-200 transition hover:bg-ink-800 hover:text-white"
+                >
+                  <Gem size={15} className="text-green-300" />
+                  List Diamond
+                </button>
+              </div>
+            </>
+          ) : null}
+        </div>
       </div>
+
+      {plusFlash ? (
+        <div className="pointer-events-none fixed inset-x-0 bottom-6 z-[320] flex justify-center px-4" role="status">
+          <div className="rounded-full border border-ink-700 bg-ink-800 px-4 py-2 text-sm font-semibold text-white shadow-2xl">{plusFlash}</div>
+        </div>
+      ) : null}
 
       {/* Collections — the full landing: Diamonds rail + Collections
           carousel + Collections table + Auctions rail (sample data until
