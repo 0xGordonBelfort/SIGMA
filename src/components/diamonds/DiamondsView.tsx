@@ -199,7 +199,7 @@ export function DiamondsView({
           and balance chips moved up into the platform top bar (review:
           "everything below the header needs to be simplified"). The Vault's
           win→List flow still opens the modal programmatically. ── */}
-      <div className="mb-6 flex items-center">
+      <div className="mb-5 flex items-center">
         <DiamondMarketTabs value={tab} onChange={setTab} />
       </div>
 
