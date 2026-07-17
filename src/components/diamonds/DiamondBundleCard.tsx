@@ -3,7 +3,8 @@
 // DiamondBundleCard — one rare-collectible listing (Gold / Blue / Green) in the
 // Diamond Marketplace grid.
 //
-// 16:9 media, translucent green-black surface, translate-only hover lift, square Avatar
+// SQUARE cue-card media (the locked AuctionCard / Creator Token shape), translucent
+// green-black surface, translate-only hover lift, square Avatar
 // footer. The media now shows the tier's reveal clip (IO-gated TierMediaVideo, object-cover
 // solid); the framed gem that gently floats over a backdrop of blurred gems is the
 // off-screen / reduced-motion / failed fallback. The content + palette are driven by
@@ -139,7 +140,7 @@ export const DiamondBundleCard = memo(function DiamondBundleCard({
       <div className="relative">
         {/* ── Media (16:9) — tier-toned surface, floating tier gem ── */}
         <div
-          className="relative aspect-video w-full overflow-hidden rounded-xl border border-ink-700"
+          className="relative aspect-square w-full overflow-hidden rounded-xl border border-ink-700"
           style={{ background: t.cardBg }}
         >
           {/* blurred tier-gem backdrop — the hero's treatment, more + smaller gems */}

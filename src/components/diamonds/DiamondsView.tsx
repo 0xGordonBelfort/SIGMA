@@ -11,7 +11,7 @@
 // modal). A scan debits the balance; a win fires a tier-coloured celebration. Buying
 // a listing fires one too. FRONT-END ONLY — no backend / settlement yet (local demo).
 import { useMemo, useState } from "react";
-import { Gem } from "lucide-react";
+import { Gem, Search, Plus } from "lucide-react";
 import { DiamondHero } from "./DiamondHero";
 import { DiamondBundleCard } from "./DiamondBundleCard";
 import { DiamondBuyModal } from "./DiamondBuyModal";
@@ -62,6 +62,8 @@ export function DiamondsView({
   viewerId?: string | null;
 }) {
   const [tab, setTab] = useState<DiamondTab>("market");
+  /** The persistent header-row search — filters the Marketplace landing. */
+  const [globalSearch, setGlobalSearch] = useState("");
   // Green Diamond balance — debited per scan.
   const [balance, setBalance] = useState(data.balance);
   // SOL balance + owned set live in the shared account (the diamonds layout provider),
@@ -195,25 +197,37 @@ export function DiamondsView({
 
   return (
     <div className="mx-auto max-w-[1600px]">
-      {/* ── Header: just the marketplace tabs — the wordmark, List button,
-          and balance chips moved up into the platform top bar (review:
-          "everything below the header needs to be simplified"). The Vault's
-          win→List flow still opens the modal programmatically. ── */}
-      <div className="mb-5 flex items-center">
+      {/* ── Header row — ONE persistent eyeline on every tab:
+          tabs | short search | List. Never changes when switching tabs. ── */}
+      <div className="mb-5 flex flex-wrap items-center gap-3">
         <DiamondMarketTabs value={tab} onChange={setTab} />
+        <label className="ml-auto flex h-11 w-[240px] items-center gap-2 rounded-xl border border-ink-700 bg-ink-850 px-3.5">
+          <Search size={14} className="shrink-0 text-ink-500" />
+          <input
+            value={globalSearch}
+            onChange={(e) => setGlobalSearch(e.target.value)}
+            placeholder="Search diamonds…"
+            className="min-w-0 flex-1 bg-transparent text-sm text-white placeholder:text-ink-500 focus:outline-none"
+          />
+        </label>
+        <button
+          type="button"
+          onClick={() => {
+            setListTier(null); // fresh pick, no pre-selection
+            setListOpen(true);
+          }}
+          title="List a collectible for sale"
+          className="inline-flex h-11 shrink-0 items-center gap-1.5 rounded-xl bg-ink-800 px-4 text-sm font-bold text-white ring-1 ring-inset ring-white/5 transition-all duration-150 ease-out will-change-transform hover:-translate-y-px hover:bg-ink-700 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+        >
+          <Plus size={16} />
+          List
+        </button>
       </div>
 
       {/* Marketplace — the new front door: Diamonds rail + Currently
           Minting + Collections table (sample data until the Collections
           backend lands). */}
-      {tab === "market" && (
-        <DiamondsMarketplaceLanding
-          onList={() => {
-            setListTier(null); // fresh pick, no pre-selection
-            setListOpen(true);
-          }}
-        />
-      )}
+      {tab === "market" && <DiamondsMarketplaceLanding search={globalSearch} />}
 
       {/* Diamonds — the ORIGINAL collectibles marketplace, unchanged
           (hero, MyListings, browse toolbar, bundle grid). */}
