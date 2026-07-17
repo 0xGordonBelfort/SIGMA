@@ -1,33 +1,37 @@
 "use client";
 
-// Client shell for /trenches-preview — mounts the REAL TerminalBoard
-// (tab="multidex", i.e. the Trenches tab) with a deterministic 14-token
-// mock dataset injected via the board's columnsOverride seam. The rows
-// are the REAL TerminalTokenRow, untouched — this page exists to inspect
-// the CURRENT quick-trade card design with fully legible data.
+// Client shell for /trenches-preview — mounts the COMPLETE REAL Sigma
+// Terminal (LaunchpadPageLayout) with the Trenches (multidex) tab active
+// and a deterministic 14-token dataset injected into the quick-trade
+// board via the layout's boardColumnsOverride seam. Everything around
+// the cards is the real chrome: wordmark, nav tabs, search, trending cue
+// rail (env-mock sourced on this review server), DEX boost rail, column
+// toolbars, bottom utility bar. TerminalTokenRow is untouched — this
+// page exists to inspect the CURRENT quick-trade card design in full
+// context.
 //
 // The dataset covers the states the card renders: fresh launches
 // (minutes old), mid-curve risers, graduated majors, mixed up/down 24h
-// moves, LIVE video + voice broadcasts, real-image AND emoji art, varied
+// moves, LIVE video + voice flags, real-image AND emoji art, varied
 // mcap/volume/holders. All derived metrics (5m vol, insiders, top-10
 // split, dev wallet, features, sparkline) come from the board's own
 // terminalEntryFromLaunch() so every field the card consumes is
 // populated exactly the way the real data layer populates it.
 //
-// Auth-needing actions surface as toasts here (open → TokenTradingView
-// push, Fast Buy → quick-buy); the row's internal affordances (hover
-// popovers, hearts via the DiamondRewards bus, menus) run for real.
+// Sessionless notes: clicking a card runs the layout's real openToken
+// (router.push to /launchpad?token=… — auth-gated, bounces to /login
+// without a cookie); Fast Buy runs the layout's real handleFastBuy,
+// which console-stubs here (no program env on this review server).
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { createPortal } from "react-dom";
-import { Zap } from "lucide-react";
-import { TerminalBoard } from "@/components/launchpad/TerminalBoard";
+import { Suspense, useMemo, useState } from "react";
+import { LaunchpadPageLayout } from "@/components/launchpad/LaunchpadPageLayout";
 import {
   terminalEntryFromLaunch,
   type TerminalBucket,
   type TerminalEntry,
 } from "@/components/launchpad/terminalData";
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
+import type { LivePredictionCardData } from "@/components/prediction-markets/LivePredictionCard";
 import { DiamondRewardsProvider } from "@/components/rewards/DiamondRewards";
 
 const MIN = 60_000;
@@ -104,7 +108,15 @@ function specToLaunch(s: MockSpec, now: number): FakeSigmaLaunch {
   };
 }
 
-export function TrenchesPreviewClient() {
+export function TrenchesPreviewClient({
+  fairLaunches,
+  presales,
+  predictionMarkets,
+}: {
+  fairLaunches: FakeSigmaLaunch[];
+  presales: FakeSigmaLaunch[];
+  predictionMarkets: LivePredictionCardData[];
+}) {
   // One timestamp per mount so ages are stable within a render pass.
   const [now] = useState(() => Date.now());
 
@@ -125,84 +137,23 @@ export function TrenchesPreviewClient() {
     return cols;
   }, [now]);
 
-  // House bottom-center toast (auth-needing actions land here).
-  const [toast, setToast] = useState<ReactNode | null>(null);
-  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => setMounted(true), []);
-  useEffect(
-    () => () => {
-      if (toastTimer.current) clearTimeout(toastTimer.current);
-    },
-    []
-  );
-  const showToast = (node: ReactNode) => {
-    setToast(node);
-    if (toastTimer.current) clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => setToast(null), 2800);
-  };
-
   return (
+    // The app shell normally mounts the DiamondRewards bus; the preview
+    // mounts its own so the rows' heart-tap FX behave identically here.
     <DiamondRewardsProvider>
-      <div className="flex h-screen min-h-0 flex-col bg-ink-900 px-4 pb-4">
-        <header className="flex flex-wrap items-end justify-between gap-3 py-4">
-          <div>
-            <div className="flex items-center gap-2 font-mono text-[11px] font-bold uppercase tracking-[0.18em] text-ink-300">
-              <span
-                className="text-green-400"
-                style={{ textShadow: "0 0 10px rgba(74,222,128,0.55)" }}
-              >
-                Σ
-              </span>
-              SIGMA TERMINAL · TRENCHES — CURRENT DESIGN
-            </div>
-            <p className="mt-1.5 text-[12.5px] text-ink-400">
-              The REAL quick-trade board (TerminalBoard → TerminalTokenRow),
-              unmodified, over a deterministic 14-token review dataset.
-              Open/Fast-Buy toast here; hovers, hearts and menus are live.
-            </p>
-          </div>
-        </header>
-
-        <div className="min-h-0 flex-1">
-          <TerminalBoard
-            tab="multidex"
-            searchQuery=""
-            columnsOverride={columns}
-            onOpen={(entry) =>
-              showToast(
-                <span>
-                  <span className="text-green-300">→</span> Opens{" "}
-                  <b>${entry.launch.ticker}</b> in the expanded TokenTradingView
-                  (auth-gated — /launchpad?token=…)
-                </span>
-              )
-            }
-            onFastBuy={(entry, solAmount) =>
-              showToast(
-                <span className="inline-flex items-center gap-1.5">
-                  <Zap size={13} className="text-green-300" />
-                  Fast Buy — <b>{solAmount} SOL</b> of{" "}
-                  <b>${entry.launch.ticker}</b> (stubbed in this preview)
-                </span>
-              )
-            }
+      <div className="min-h-screen bg-ink-900 px-4">
+        {/* LaunchpadPageLayout reads ?tab=/?token= via useSearchParams —
+            Next requires a Suspense boundary around that in a page. */}
+        <Suspense fallback={null}>
+          <LaunchpadPageLayout
+            fairLaunches={fairLaunches}
+            presales={presales}
+            predictionMarkets={predictionMarkets}
+            initialTab="multidex"
+            viewer={null}
+            boardColumnsOverride={columns}
           />
-        </div>
-
-        {mounted &&
-          toast != null &&
-          createPortal(
-            <div
-              className="pointer-events-none fixed inset-x-0 bottom-6 z-[600] flex justify-center px-4"
-              role="status"
-            >
-              <div className="animate-sigma-fade-in flex max-w-[88vw] items-center gap-2 rounded-xl border border-ink-600 bg-ink-800 px-4 py-2.5 text-[12.5px] font-semibold text-white shadow-2xl">
-                {toast}
-              </div>
-            </div>,
-            document.body
-          )}
+        </Suspense>
       </div>
     </DiamondRewardsProvider>
   );

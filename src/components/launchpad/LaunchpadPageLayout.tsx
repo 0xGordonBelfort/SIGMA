@@ -30,7 +30,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   Check,
   ChevronDown,
@@ -88,7 +88,11 @@ import {
   getTerminalEntryByMint,
   terminalEntryFromLaunch,
 } from "./terminalData";
-import type { TerminalEntry, TerminalTab } from "./terminalData";
+import type {
+  TerminalBucket,
+  TerminalEntry,
+  TerminalTab,
+} from "./terminalData";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 import type { LivePredictionCardData } from "@/components/prediction-markets/LivePredictionCard";
 import {
@@ -149,6 +153,11 @@ interface LaunchpadPageLayoutProps {
   initialTab?: LaunchpadTab;
   /** Signed-in viewer — used by the bottom bar's PnL share card. */
   viewer?: TerminalViewer | null;
+  /** REVIEW-ONLY injection seam: forwarded to TerminalBoard so the
+   *  /trenches-preview route can feed the board a deterministic dataset.
+   *  Omitted (every real caller) → the board's env-selected mock/live
+   *  feed exactly as before. */
+  boardColumnsOverride?: Record<TerminalBucket, TerminalEntry[]>;
 }
 
 export function LaunchpadPageLayout({
@@ -157,8 +166,12 @@ export function LaunchpadPageLayout({
   predictionMarkets = [],
   initialTab = "trending",
   viewer = null,
+  boardColumnsOverride,
 }: LaunchpadPageLayoutProps) {
   const router = useRouter();
+  // Own route path (/launchpad in production) — used for tab/token URL
+  // updates so dev review mounts of this layout stay on their own route.
+  const pathname = usePathname();
   const searchParams = useSearchParams();
   // "Trending" is no longer a tab — its carousel is pinned permanently
   // above the board. A legacy ?tab=trending deep-link lands on DEX.
@@ -333,9 +346,12 @@ export function LaunchpadPageLayout({
       if (next === activeTab) return;
       setActiveTab(next);
       setSearchQuery("");
-      router.replace(`/launchpad?tab=${next}`, { scroll: false });
+      // Current pathname (== /launchpad on the real page) rather than a
+      // hardcoded route, so the dev review mounts (/trenches-preview)
+      // keep tab state in-place instead of bouncing to the auth gate.
+      router.replace(`${pathname}?tab=${next}`, { scroll: false });
     },
-    [activeTab, router]
+    [activeTab, router, pathname]
   );
 
   // Pre-sale tokens projected into board-entry shape so the trending
@@ -375,17 +391,17 @@ export function LaunchpadPageLayout({
   const openToken = useCallback(
     (entry: TerminalEntry) => {
       setEntryCache((prev) => ({ ...prev, [entry.launch.mint]: entry }));
-      router.push(`/launchpad?tab=${activeTab}&token=${entry.launch.mint}`, {
+      router.push(`${pathname}?tab=${activeTab}&token=${entry.launch.mint}`, {
         scroll: false,
       });
     },
-    [activeTab, router]
+    [activeTab, router, pathname]
   );
 
   // Back to the board — drops the ?token param.
   const closeToken = useCallback(() => {
-    router.push(`/launchpad?tab=${activeTab}`, { scroll: false });
-  }, [activeTab, router]);
+    router.push(`${pathname}?tab=${activeTab}`, { scroll: false });
+  }, [activeTab, router, pathname]);
 
   // ── Fast Buy ───────────────────────────────────────────────────
   // Real on-chain buy ONLY when the program env is configured AND the
@@ -822,6 +838,7 @@ export function LaunchpadPageLayout({
                 searchQuery={searchQuery}
                 onOpen={openToken}
                 onFastBuy={handleFastBuy}
+                columnsOverride={boardColumnsOverride}
               />
             </div>
           )}
