@@ -264,6 +264,9 @@ export function DecksDrawer({
 }) {
   const [tab, setTab] = useState<Tab>("dex");
   const [detail, setDetail] = useState<Subject | null>(null);
+  // The token a "Buy $TICKER" tapped through to the Swap tab — pre-fills the
+  // Swap's "You receive" side with that token (null → the default SIGMA mock).
+  const [swapToken, setSwapToken] = useState<FakeSigmaLaunch | null>(null);
   // Shared search query — lives in the header row (on the same line as the tab
   // icons) and filters whichever content tab is active. Reset on tab change so a
   // leftover query never hides the new tab's cards.
@@ -345,12 +348,21 @@ export function DecksDrawer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [target]);
 
-  // The header search shows on the content tabs that filter by it (not Swap /
-  // Predictions, and not while a sub-view — detail / Link Token / Diamonds — is open).
-  // Keep the search bar + all icons on the SAME row AT ALL TIMES so the top-nav
-  // layout is stable and never reflows when switching tabs. Only the Link Token
-  // sub-view hides it (that view has its own dedicated search field).
-  const showSearch = !linkView;
+  // The header search only renders on the tabs that actually FILTER by it (DEX /
+  // Creator / Pre-Sales / Liquidity — the grid/row panels), never on Swap or
+  // Predictions (which ignore `query`), and never while a sub-view is open
+  // (detail / Link Token / Diamonds each have their own layout). It's the last,
+  // right-aligned flex-1 element, so the left-packed icons never shift when it
+  // hides — no header reflow, just no dead/inert search box where it does
+  // nothing.
+  const showSearch =
+    !linkView &&
+    !diamondsView &&
+    !detail &&
+    (tab === "dex" ||
+      tab === "creator" ||
+      tab === "presales" ||
+      tab === "liquidity");
   // Short + clean so it never gets clipped in the dense header search field.
   const searchPlaceholder = "Search";
 
@@ -419,7 +431,8 @@ export function DecksDrawer({
   };
 
   const openDetail = (s: Subject) => setDetail(s);
-  const goSwap = () => {
+  const goSwap = (launch: FakeSigmaLaunch | null) => {
+    setSwapToken(launch);
     setDetail(null);
     setTab("swap");
   };
@@ -429,6 +442,10 @@ export function DecksDrawer({
       <div
         className="absolute inset-0 z-30 overflow-hidden"
         aria-hidden={!open}
+        // inert (React 19): when closed, the off-screen drawer is fully removed
+        // from the tab order + hit-testing — not just aria-hidden — so its
+        // controls can't be Tab-focused behind the room.
+        inert={!open}
         style={{ pointerEvents: open ? "auto" : "none" }}
       >
         <div
@@ -463,12 +480,10 @@ export function DecksDrawer({
             >
               <span className="block h-1 w-10 rounded-full bg-white/35" />
             </button>
-            <div
-              className={cn(
-                "flex items-center gap-1",
-                !showSearch && "justify-center"
-              )}
-            >
+            {/* Icons stay LEFT-packed on every tab/view so hiding the search
+                field (on Swap / Predictions / sub-views) never slides them —
+                no header reflow when switching tabs. */}
+            <div className="flex items-center gap-1">
               {/* + — FIRST. Opens the Create Token / Link Token popup. */}
               <div className="relative shrink-0">
                 <button
@@ -601,7 +616,7 @@ export function DecksDrawer({
                 onMenu={openCardMenuAt}
               />
             ) : tab === "swap" ? (
-              <SwapPanel />
+              <SwapPanel token={swapToken} />
             ) : tab === "liquidity" ? (
               <LiquidityPanel
                 query={query}
@@ -1885,6 +1900,8 @@ function DexPanel({
                 onOpen({ kind: "token", launch: t, tone: "green" })
               }
               onKeyDown={(e) => {
+                // Only when the ROW itself is focused — not a nested button.
+                if (e.target !== e.currentTarget) return;
                 if (e.key === "Enter" || e.key === " ") {
                   e.preventDefault();
                   onOpen({ kind: "token", launch: t, tone: "green" });
@@ -2032,6 +2049,10 @@ function TokenCard({
       tabIndex={0}
       onClick={open}
       onKeyDown={(e) => {
+        // Only when the CARD itself is focused — not a nested ♥ / ⋮ / YES-NO
+        // button whose Enter/Space keydown bubbled up (that would open the
+        // detail view on top of the button's own action).
+        if (e.target !== e.currentTarget) return;
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
           open();
@@ -2225,6 +2246,10 @@ function PredictionCard({
       tabIndex={0}
       onClick={open}
       onKeyDown={(e) => {
+        // Only when the CARD itself is focused — not a nested ♥ / ⋮ / YES-NO
+        // button whose Enter/Space keydown bubbled up (that would open the
+        // detail view on top of the button's own action).
+        if (e.target !== e.currentTarget) return;
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
           open();
@@ -2375,6 +2400,10 @@ function PoolCard({
       tabIndex={0}
       onClick={open}
       onKeyDown={(e) => {
+        // Only when the CARD itself is focused — not a nested ♥ / ⋮ / YES-NO
+        // button whose Enter/Space keydown bubbled up (that would open the
+        // detail view on top of the button's own action).
+        if (e.target !== e.currentTarget) return;
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
           open();
@@ -2560,7 +2589,9 @@ function DetailView({
 }: {
   // Pools route to AddLiquidityView, so this view only handles token / market.
   subject: Exclude<Subject, { kind: "pool" }>;
-  onTrade: () => void;
+  // Receives the token being bought (or null for a market) so the Swap it opens
+  // is pre-filled with THIS token, not a hardcoded default.
+  onTrade: (launch: FakeSigmaLaunch | null) => void;
 }) {
   const isToken = subject.kind === "token";
   const series = isToken ? subject.launch.chartSeries : subject.market.series;
@@ -2696,7 +2727,7 @@ function DetailView({
       <div className="shrink-0 px-3 pt-2 pb-3 border-t border-white/5">
         <button
           type="button"
-          onClick={onTrade}
+          onClick={() => onTrade(isToken ? subject.launch : null)}
           className={cn(
             "w-full h-12 rounded-2xl font-extrabold text-sm inline-flex items-center justify-center gap-2 active:scale-[0.99] transition",
             tone === "blue"
@@ -2752,8 +2783,22 @@ function Metric({
 
 /* ── Swap ─────────────────────────────────────────────────────────────── */
 
-function SwapPanel() {
+function SwapPanel({ token }: { token?: FakeSigmaLaunch | null }) {
   const [from, setFrom] = useState("1.0");
+  // Pre-fill the "You receive" side with whatever token got tapped through from
+  // a "Buy $TICKER" CTA (null → the SIGMA default). Amounts are a live estimate
+  // off the token's price so it's not a fixed hardcoded figure.
+  const SOL_USD = 168;
+  const ticker = token?.ticker ?? "SIGMA";
+  const priceUsd = token?.priceUsd ?? 0.0021;
+  const glyph = ticker === "SIGMA" ? "Σ" : ticker.charAt(0).toUpperCase();
+  const solIn = Math.max(0, parseFloat(from) || 0);
+  const usdIn = solIn * SOL_USD;
+  const receive = priceUsd > 0 ? usdIn / priceUsd : 0;
+  const fmt0 = (n: number) =>
+    n.toLocaleString(undefined, { maximumFractionDigits: 0 });
+  const receiveFmt = fmt0(receive);
+  const rateFmt = fmt0(priceUsd > 0 ? SOL_USD / priceUsd : 0);
   return (
     <div className="flex-1 min-h-0 overflow-y-auto px-3 pt-1 pb-3 space-y-2">
       <div className="rounded-2xl border border-ink-700 bg-ink-950 p-3 space-y-2">
@@ -2788,21 +2833,25 @@ function SwapPanel() {
           </div>
           <div className="flex items-center gap-2">
             <div className="flex-1 min-w-0 text-[22px] font-extrabold text-green-300 tabular-nums">
-              71,428
+              {receiveFmt}
             </div>
             <span className="shrink-0 inline-flex items-center gap-1.5 rounded-full bg-ink-800 border border-ink-700 pl-1 pr-2.5 py-1">
               <span className="h-5 w-5 rounded-full inline-flex items-center justify-center text-[10px] font-black bg-green-500/25 text-green-200">
-                Σ
+                {glyph}
               </span>
-              <span className="text-[12px] font-bold text-white">SIGMA</span>
+              <span className="text-[12px] font-bold text-white">{ticker}</span>
             </span>
           </div>
-          <div className="mt-1 text-[10px] text-ink-500">≈ $150.00</div>
+          <div className="mt-1 text-[10px] text-ink-500">
+            ≈ ${usdIn.toFixed(2)}
+          </div>
         </div>
       </div>
       <div className="flex items-center justify-between px-1 text-[11px] text-ink-400">
         <span>Rate</span>
-        <span className="tabular-nums text-ink-200">1 SOL ≈ 71,428 SIGMA</span>
+        <span className="tabular-nums text-ink-200">
+          1 SOL ≈ {rateFmt} {ticker}
+        </span>
       </div>
       <div className="flex items-center justify-between px-1 text-[11px] text-ink-400">
         <span>Slippage</span>

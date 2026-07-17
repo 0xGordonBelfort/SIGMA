@@ -185,10 +185,11 @@ export function LiveRoomHost({
     }
     const measure = () => {
       const r = dockSlotEl.getBoundingClientRect();
-      // Bail out when the rect is unchanged so an idle observer/resize tick
-      // never re-renders the heavy room tree. The aside is sticky top-0, so
-      // page scroll doesn't move it — no scroll listener needed (a capture-
-      // phase one would fire on every in-room scroll for zero benefit).
+      // Bail out when the rect is unchanged so an idle observer/scroll/resize
+      // tick never re-renders the heavy room tree — the setState only commits
+      // when the column ACTUALLY moved (that identity guard is what makes the
+      // capture-phase scroll listener below cheap: it re-measures on any scroll
+      // but only re-positions the room when its rect really shifts).
       setDockRect((prev) =>
         prev &&
         prev.left === r.left &&
@@ -203,9 +204,14 @@ export function LiveRoomHost({
     const ro = new ResizeObserver(measure);
     ro.observe(dockSlotEl);
     window.addEventListener("resize", measure);
+    // Capture-phase scroll: any ancestor/main-column scroll can shift the
+    // sticky aside's viewport position (horizontally too), so re-measure — the
+    // identity guard above makes this a no-op re-render unless it truly moved.
+    window.addEventListener("scroll", measure, true);
     return () => {
       ro.disconnect();
       window.removeEventListener("resize", measure);
+      window.removeEventListener("scroll", measure, true);
     };
   }, [surface, dockSlotEl]);
 
@@ -244,11 +250,21 @@ export function LiveRoomHost({
           width: dockRect.width - 16,
           height: dockRect.height - 16,
         }
-      : { ...centeredBoxStyle, opacity: 0, pointerEvents: "none" };
+      : {
+          ...centeredBoxStyle,
+          opacity: 0,
+          // visibility:hidden is INHERITED, so (unlike pointer-events:none) a
+          // descendant can't re-enable hit-testing — the parked box never
+          // becomes an invisible click trap over the page.
+          visibility: "hidden",
+        };
   } else {
-    // minimized → park the room (mounted, invisible, non-interactive) so audio
-    // and state survive; the bubble below is what the user sees.
-    wrapCls = "fixed z-[1] flex flex-col opacity-0 pointer-events-none";
+    // minimized → park the room (mounted, but visibility:hidden so it's fully
+    // non-interactive AND can't trap clicks) so audio and state survive; the
+    // bubble below is what the user sees. `invisible` keeps layout (chart stays
+    // sized) and lets media keep playing, unlike display:none.
+    wrapCls =
+      "fixed z-[1] flex flex-col invisible opacity-0 pointer-events-none";
     wrapStyle = centeredBoxStyle;
   }
 
@@ -307,6 +323,7 @@ export function LiveRoomHost({
             key={roomId}
             currentUser={currentUser}
             embedded
+            paused={surface === "minimized"}
             onMinimize={minimize}
             onClose={close}
           />

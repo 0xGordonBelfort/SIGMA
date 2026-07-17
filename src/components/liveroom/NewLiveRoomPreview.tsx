@@ -253,10 +253,16 @@ export type PreviewCurrentUser = {
 export function NewLiveRoomPreview({
   currentUser = null,
   embedded = false,
+  paused = false,
   onMinimize,
   onClose,
 }: {
   currentUser?: PreviewCurrentUser | null;
+  /** The room is mounted but PARKED (minimized to the floating bubble). It
+   *  stays rendered so audio survives, but all the preview's fake-data timers
+   *  (speaker rotator, incoming Super Chats) stop and the heavy Sigma app-share
+   *  iframe detaches — so a backgrounded room isn't burning the main thread. */
+  paused?: boolean;
   /** When mounted inside the app (modal / dock / bubble surfaces via
    *  LiveRoomHost) rather than the standalone /liveroom-v2-preview page:
    *  hides the dev-only Host/Audience/token preview toggle bar and lets the
@@ -407,6 +413,10 @@ export function NewLiveRoomPreview({
   const incomingCounter = useRef(0);
   // Fire one incoming Super Chat: show the slide-in, then (as it slides into
   // the drawer) file it into the drawer list, then clear it so the next can play.
+  // Follow-up timeouts scheduled by fireIncomingSuperChat — tracked so an
+  // UNMOUNT can clear any in-flight ones (they call setState). Each self-removes
+  // once it fires, so the ref never accumulates dead ids over a long session.
+  const scFollowupTimers = useRef<number[]>([]);
   const fireIncomingSuperChat = () => {
     const n = (incomingCounter.current += 1);
     const seed = INCOMING_SUPERCHATS[(n - 1) % INCOMING_SUPERCHATS.length];
@@ -416,28 +426,45 @@ export function NewLiveRoomPreview({
     // Overlay is on, type the chat out over the video.
     tryAutoReadSuperChat(sc);
     if (showOverlayEnabled) setOverlaySuperChat(sc);
-    window.setTimeout(
-      () => setReceivedSuperChats((prev) => [sc, ...prev].slice(0, 8)),
-      2800
-    );
-    window.setTimeout(
-      () => setIncomingSuperChat((cur) => (cur?.id === sc.id ? null : cur)),
-      4600
-    );
+    const forget = (id: number) => {
+      scFollowupTimers.current = scFollowupTimers.current.filter(
+        (x) => x !== id
+      );
+    };
+    const t1 = window.setTimeout(() => {
+      setReceivedSuperChats((prev) => [sc, ...prev].slice(0, 8));
+      forget(t1);
+    }, 2800);
+    const t2 = window.setTimeout(() => {
+      setIncomingSuperChat((cur) => (cur?.id === sc.id ? null : cur));
+      forget(t2);
+    }, 4600);
+    scFollowupTimers.current.push(t1, t2);
   };
   // Auto-fire one shortly after load, then on a relaxed cadence, so the public
   // notification is visible without any action (a ref keeps the interval
-  // pointed at the latest closure).
+  // pointed at the latest closure). Stops NEW fires while parked (minimized) —
+  // but in-flight follow-ups are deliberately left to run so a Super Chat that
+  // was on screen at minimize-time still clears (not frozen on restore).
   const fireIncomingRef = useRef(fireIncomingSuperChat);
   fireIncomingRef.current = fireIncomingSuperChat;
   useEffect(() => {
+    if (paused) return;
     const first = window.setTimeout(() => fireIncomingRef.current(), 3500);
     const iv = window.setInterval(() => fireIncomingRef.current(), 13000);
     return () => {
       clearTimeout(first);
       clearInterval(iv);
     };
-  }, []);
+  }, [paused]);
+  // On UNMOUNT only, clear any follow-up (setState) timeouts still pending.
+  useEffect(
+    () => () => {
+      scFollowupTimers.current.forEach((t) => clearTimeout(t));
+      scFollowupTimers.current = [];
+    },
+    []
+  );
   // Bottom chat drawer (Live Chat / Stage Chat / Requests).
   const [chatDrawerOpen, setChatDrawerOpen] = useState(false);
   // Bottom Decks drawer (DEX / Swap / Creator Tokens / Pre-Sales / Predictions),
@@ -651,38 +678,42 @@ export function NewLiveRoomPreview({
   // Video grid: host first, then everyone with video on (their role), capped at
   // 4 (1/2/3/4 layout). Empty → Video mode keeps its placeholder.
   const onVideo = stage.filter((p) => p.video);
+  const hostCameraOn = cameraOnIds.has(currentHost.userId);
+  // Show the host tile whenever the HOST's own camera is on (even with no video
+  // guests) so the solo host appears — in Video mode AND every Streamer Mode
+  // (which have no separate host fallback). Otherwise only when a guest is on
+  // camera; empty → Video mode's VideoPanel placeholder / Streamer "Facecam".
+  const showHostTile = hostCameraOn || onVideo.length > 0;
   // Stable ordered id list of the on-camera tiles (host first) — drives the
   // speaking rotator's dep and the per-tile `speaking` flag below.
-  const videoTileIds =
-    onVideo.length > 0
-      ? [currentHost.userId, ...onVideo.map((p) => p.host.userId)].slice(0, 4)
-      : [];
+  const videoTileIds = showHostTile
+    ? [currentHost.userId, ...onVideo.map((p) => p.host.userId)].slice(0, 4)
+    : [];
   const videoTileKey = videoTileIds.join("|");
-  const videoGridParticipants: VideoParticipant[] =
-    onVideo.length > 0
-      ? [
-          {
-            host: currentHost,
-            speaking: speakingVideoId === currentHost.userId,
-            cameraOn: cameraOnIds.has(currentHost.userId),
-            // Toggle ONLY on the local user's own tile.
-            onToggleCamera:
-              currentHost.userId === currentUserId
-                ? () => toggleTileCamera(currentHost.userId)
-                : undefined,
-          },
-          ...onVideo.map((p) => ({
-            host: p.host,
-            role: (p.cohost ? "cohost" : "speaker") as "cohost" | "speaker",
-            speaking: speakingVideoId === p.host.userId,
-            cameraOn: cameraOnIds.has(p.host.userId),
-            onToggleCamera:
-              p.host.userId === currentUserId
-                ? () => toggleTileCamera(p.host.userId)
-                : undefined,
-          })),
-        ].slice(0, 4)
-      : [];
+  const videoGridParticipants: VideoParticipant[] = showHostTile
+    ? [
+        {
+          host: currentHost,
+          speaking: speakingVideoId === currentHost.userId,
+          cameraOn: cameraOnIds.has(currentHost.userId),
+          // Toggle ONLY on the local user's own tile.
+          onToggleCamera:
+            currentHost.userId === currentUserId
+              ? () => toggleTileCamera(currentHost.userId)
+              : undefined,
+        },
+        ...onVideo.map((p) => ({
+          host: p.host,
+          role: (p.cohost ? "cohost" : "speaker") as "cohost" | "speaker",
+          speaking: speakingVideoId === p.host.userId,
+          cameraOn: cameraOnIds.has(p.host.userId),
+          onToggleCamera:
+            p.host.userId === currentUserId
+              ? () => toggleTileCamera(p.host.userId)
+              : undefined,
+        })),
+      ].slice(0, 4)
+    : [];
 
   // Preview-only active-speaker rotator: cycle the "talking" tile every 2.8s so
   // each non-active tile sits silent long enough (>4s) to fade its bubbles out,
@@ -696,13 +727,26 @@ export function NewLiveRoomPreview({
     }
     let i = 0;
     setSpeakingVideoId(ids[0]);
+    // Only RUN the rotator when the room is visible AND the video grid is
+    // actually on screen. It setState's the top-level component every 2.8s, so
+    // running it while parked (minimized) or while a non-video mode (chart /
+    // screen share / Sigma) is showing would re-render the whole ~1400-line
+    // tree for no visible benefit.
+    const showsVideoGrid =
+      contentMode === "video" ||
+      contentMode === "videochart" ||
+      contentMode === "streamer" ||
+      contentMode === "streamer2" ||
+      contentMode === "streamer3" ||
+      contentMode === "streamer4";
+    if (paused || !showsVideoGrid) return;
     const iv = setInterval(() => {
       i = (i + 1) % ids.length;
       setSpeakingVideoId(ids[i]);
     }, 2800);
     return () => clearInterval(iv);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [videoTileKey]);
+  }, [videoTileKey, paused, contentMode]);
 
   // ── Requests-tab actions (mock) ───────────────────────────────────────
   const dropRequest = (userId: string) =>
@@ -1143,6 +1187,7 @@ export function NewLiveRoomPreview({
               drawer (Super Chats / Pinned / …) over the video. */}
           <ContentSlot
             mode={contentMode}
+            paused={paused}
             chart={activeChart}
             token={attachedToken}
             videoOverlayUrl={activeOverlayUrl}
