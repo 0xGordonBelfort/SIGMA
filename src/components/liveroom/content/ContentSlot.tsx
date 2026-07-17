@@ -147,6 +147,7 @@ const MUTED = "#8B98A5";
 
 export function ContentSlot({
   mode,
+  paused = false,
   chart,
   videoParticipants,
   videoHost,
@@ -172,6 +173,9 @@ export function ContentSlot({
   token,
 }: {
   mode: ContentMode;
+  /** The room is parked (minimized). Detaches the heavy Sigma app-share iframe
+   *  so a backgrounded room isn't running a second full app instance. */
+  paused?: boolean;
   /** Token backing the Chart / Video + Chart modes (null → fallback seed). */
   chart?: ChartToken | null;
   /** The room's attached token (full record). When set, the pull-down drawer
@@ -377,7 +381,7 @@ export function ContentSlot({
           />
         )}
         {mode === "screenshare" && <PlainScreenShareLayout />}
-        {mode === "sigma" && <SigmaAppShareLayout />}
+        {mode === "sigma" && <SigmaAppShareLayout paused={paused} />}
         {/* ChartSurface stays MOUNTED for ALL modes so its state — the
             searched ticker, timeframe, chart type, indicators, drawings, and
             the pin-dot sync — survives even when you pass THROUGH Video /
@@ -1346,6 +1350,10 @@ function DraggableOverlay({
     moved: false,
     downX: 0,
     downY: 0,
+    // Latest position (board fractions) during a drag — committed to state
+    // once, on pointer-up, so the gesture itself never re-renders ContentSlot.
+    lastFx: 0,
+    lastFy: 0,
   });
 
   const onPointerDown = (e: ReactPointerEvent) => {
@@ -1359,6 +1367,8 @@ function DraggableOverlay({
       moved: false,
       downX: e.clientX,
       downY: e.clientY,
+      lastFx: data.x,
+      lastFy: data.y,
     };
     try {
       el.setPointerCapture(e.pointerId);
@@ -1395,7 +1405,16 @@ function DraggableOverlay({
       Math.min(e.clientY - p.top - drag.current.grabY, p.height - h - 4)
     );
     // Store as a fraction of the board so the position survives a resize.
-    onMove(nx / p.width, ny / p.height);
+    const fx = nx / p.width;
+    const fy = ny / p.height;
+    // Move the element DIRECTLY via its style during the gesture — NOT via React
+    // state — so a drag doesn't setState on every pointermove and re-render the
+    // whole ContentSlot at pointer frequency. The final position is lifted to
+    // state once, in endDrag.
+    el.style.left = `${fx * 100}%`;
+    el.style.top = `${fy * 100}%`;
+    drag.current.lastFx = fx;
+    drag.current.lastFy = fy;
   };
   const endDrag = (e: ReactPointerEvent) => {
     const wasActive = drag.current.active;
@@ -1407,8 +1426,14 @@ function DraggableOverlay({
       /* ignore */
     }
     // A press with no meaningful movement is a CLICK → activate (deep-link the
-    // pinned item, or expand a Super Chat). A real drag just repositioned it.
-    if (wasActive && !wasMoved) onActivate?.();
+    // pinned item, or expand a Super Chat). A real drag just repositioned it —
+    // commit the final position to state once here (the moves themselves only
+    // touched the element's style).
+    if (wasActive && wasMoved) {
+      onMove(drag.current.lastFx, drag.current.lastFy);
+    } else if (wasActive && !wasMoved) {
+      onActivate?.();
+    }
   };
 
   // Keep the bubble fully in-frame when the fullscreen scale changes (and on
@@ -2637,6 +2662,8 @@ function Carousel({ count, children }: { count: number; children: ReactNode }) {
     return () => {
       el.removeEventListener("wheel", onWheel);
       if (snapBack) window.clearTimeout(snapBack);
+      // Cancel any in-flight tween rAF so it can't run after unmount.
+      if (anim.current !== null) cancelAnimationFrame(anim.current);
     };
   }, []);
 
@@ -3918,6 +3945,7 @@ function StreamerLayout({
           (z-0), so the host stays visible reacting to it. */}
       {ad ? (
         <AdPlayerOverlay
+          key={ad.id}
           ad={ad}
           onEnded={() => onAdEnded?.()}
           zClassName="z-0"
@@ -3956,6 +3984,7 @@ function StreamerLayout2({
     <div className="relative h-full w-full" style={{ background: INK_900 }}>
       {ad ? (
         <AdPlayerOverlay
+          key={ad.id}
           ad={ad}
           onEnded={() => onAdEnded?.()}
           zClassName="z-0"
@@ -3997,6 +4026,7 @@ function StreamerLayout3({
     >
       {ad && (
         <AdPlayerOverlay
+          key={ad.id}
           ad={ad}
           onEnded={() => onAdEnded?.()}
           zClassName="z-0"
@@ -4159,6 +4189,7 @@ function StreamerLayout4({
       <WorldMapBackdrop />
       {ad && (
         <AdPlayerOverlay
+          key={ad.id}
           ad={ad}
           onEnded={() => onAdEnded?.()}
           zClassName="z-0"
@@ -4212,7 +4243,7 @@ function PlainScreenShareLayout() {
 // the app shows its full desktop chrome (left nav, no bottom mobile nav) — a
 // clean "share of the whole desktop app" instead of a zoomed-in mobile view.
 const SIGMA_SHARE_BASE_W = 1280;
-function SigmaAppShareLayout() {
+function SigmaAppShareLayout({ paused = false }: { paused?: boolean }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState({ scale: 0.4, h: 800 });
   useEffect(() => {
@@ -4269,10 +4300,13 @@ function SigmaAppShareLayout() {
         </span>
       </div>
       {/* Desktop app render, scaled to fit. Same-origin → the logged-in session
-          renders /feed; links inside navigate the live app. NOT the room. */}
+          renders /feed; links inside navigate the live app. NOT the room.
+          When the room is PARKED (minimized) the iframe src drops to about:blank
+          so a backgrounded room isn't running a whole second app instance
+          (its polling/timers/React tree); it reloads /feed on restore. */}
       <div ref={wrapRef} className="relative min-h-0 flex-1 overflow-hidden">
         <iframe
-          src="/feed"
+          src={paused ? "about:blank" : "/feed"}
           title="Sigma — live app screen share"
           className="absolute left-0 top-0 border-0"
           style={{

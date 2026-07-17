@@ -188,7 +188,7 @@ function VideoStageTile({
             src={host.avatarUrl}
             alt={host.username}
             fill
-            sizes="100vw"
+            sizes={isLg ? "520px" : "260px"}
             className="object-cover opacity-95 pointer-events-none"
           />
         ) : (
@@ -206,7 +206,7 @@ function VideoStageTile({
           src={host.avatarUrl}
           alt={host.username}
           fill
-          sizes="100vw"
+          sizes={isLg ? "520px" : "260px"}
           className="object-cover opacity-70 pointer-events-none"
         />
       ) : (

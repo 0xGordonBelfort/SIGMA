@@ -223,7 +223,10 @@ export function TradingViewCandles({
       volumes.push({ time, value, color: barColor });
     });
     return { candles, volumes };
-  }, [seed, up, candleCount, intervalSecs, priceUsd, vivid, chartType]);
+    // NB: chartType intentionally NOT a dep — the OHLC/volume data is identical
+    // across candle↔line, so flipping the type must not regenerate the walk
+    // (the refeed effect below keeps chartType and re-feeds the same data).
+  }, [seed, up, candleCount, intervalSecs, priceUsd, vivid]);
 
   // Mount the chart once per config (showVolume / interactive / compact).
   useEffect(() => {
