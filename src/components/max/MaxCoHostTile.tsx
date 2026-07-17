@@ -31,7 +31,6 @@
 // of the grid.
 
 import { useRouter } from "next/navigation";
-import { Mic } from "lucide-react";
 import { MaxOrb } from "@/components/max/MaxOrb";
 import { MaxIdentityName } from "@/components/max/MaxIdentityName";
 import { SigmaMark } from "@/components/ui/SigmaMark";
@@ -106,11 +105,22 @@ export function MaxCoHostTile({
         //     green-500 alpha
         //   • boxShadow → two-layer soft green halo (8px / 16px
         //     spread) matching SpacesTile's exact rgba values
-        className="relative w-full aspect-square rounded-xl overflow-hidden bg-black cursor-pointer flex items-center justify-center ring-2 ring-green-500/70"
-        style={{
-          boxShadow:
-            "0 0 8px rgba(74, 222, 128, 0.45), 0 0 16px rgba(74, 222, 128, 0.22)",
-        }}
+        className={
+          "relative w-full aspect-square rounded-xl overflow-hidden bg-black cursor-pointer flex items-center justify-center " +
+          // Green ring + glow is the "speaking" signal — shown ONLY when Max's
+          // mic is on (unmuted). Max is unmuted by default so he normally
+          // carries it; a muted Max drops to a quiet white hairline like a
+          // muted human speaker.
+          (micOn ? "ring-2 ring-green-500/70" : "ring-1 ring-white/15")
+        }
+        style={
+          micOn
+            ? {
+                boxShadow:
+                  "0 0 8px rgba(74, 222, 128, 0.45), 0 0 16px rgba(74, 222, 128, 0.22)",
+              }
+            : undefined
+        }
       >
         {/* The orb itself — same canvas visual used in the chat
             modal. `breathing` keeps a subtle living-presence pulse
@@ -205,29 +215,11 @@ export function MaxCoHostTile({
           </span>
         </div>
 
-        {/* Role label row — same matrix-green tracker treatment as
-            the "Host"/"Co-host"/"Speaker" labels SpacesTile uses for
-            human on-stage roles, with the green Mic glyph FIRST
-            when Max's mic is on. Keeps Max visually consistent with
-            the rest of the on-stage tiles. */}
-        <div className="flex items-center justify-center gap-1 mt-1">
-          {micOn && (
-            <Mic
-              size={10}
-              className="shrink-0 text-green-400"
-              style={{
-                filter: "drop-shadow(0 0 2px rgba(74, 222, 128, 0.6))",
-              }}
-              aria-label="Mic on"
-            />
-          )}
-          <span
-            className="text-[10px] uppercase tracking-widest font-extrabold leading-none text-green-400"
-            style={{
-              textShadow:
-                "0 0 4px rgba(74, 222, 128, 0.7), 0 0 8px rgba(74, 222, 128, 0.35)",
-            }}
-          >
+        {/* Role label row — matrix-green "Co-Pilot", CENTERED under the orb.
+            No mic icon and no text glow (color only); the green tile glow
+            above is the sole speaking indicator. */}
+        <div className="flex items-center justify-center mt-1">
+          <span className="text-[9px] uppercase tracking-widest font-extrabold leading-none text-green-400">
             {/* Max AI's role label is "Co-Pilot" — distinct from
                 human "Co-host" labels in the same grid. Same size,
                 same font, same green-tracker styling (the

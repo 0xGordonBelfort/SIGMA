@@ -18,7 +18,14 @@
 // same outer chrome (h-10, rounded-full, ink-900/80 + border) so the
 // surrounding header layout is unchanged.
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import { cn } from "@/lib/utils";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
@@ -60,11 +67,42 @@ interface ActiveBurst {
   grand: boolean;
 }
 
+/** A single sparkler particle — a green spark, or (rarely) a diamond
+ *  that flies out. Emitted continuously from the fill's leading edge. */
+interface SparkParticle {
+  id: number;
+  dx: number;
+  dy: number;
+  size: number;
+  dur: number;
+  rot: number;
+  diamond: boolean;
+}
+
+// Static bright-green sparks that continuously stream L→R across the fill
+// (staggered), underneath the leading-edge burst emitter.
+const SPARK_RUNS = [
+  { top: 26, delay: 0, dur: 1050 },
+  { top: 48, delay: 300, dur: 1250 },
+  { top: 70, delay: 620, dur: 980 },
+  { top: 38, delay: 900, dur: 1150 },
+  { top: 60, delay: 1200, dur: 1080 },
+  { top: 32, delay: 1500, dur: 1220 },
+] as const;
+
 export function BondingCurveBar({
   seed,
   metrics,
   paused = false,
   onMilestone,
+  barClassName,
+  showPercent = false,
+  fillStyle,
+  compactBurst = false,
+  sparkler = false,
+  loop = false,
+  driftTopRight = false,
+  percentClassName,
 }: {
   /** Deterministic seed (token mint or prediction-market id) for the
    *  curve's starting climb point — so a given subject always opens at
@@ -85,6 +123,30 @@ export function BondingCurveBar({
     diamonds: number,
     originRect: DOMRect | null
   ) => void;
+  /** Extra classes for the progress-bar container — e.g. tighten the
+   *  corners from the default rounded-full pill to a rounded rectangle. */
+  barClassName?: string;
+  /** Show the live climb % as the marker OUTSIDE the bar on the right
+   *  (replaces the 69K target). */
+  showPercent?: boolean;
+  /** Override the progress-fill background — e.g. a vivid green gradient
+   *  instead of the default low-opacity fill. */
+  fillStyle?: CSSProperties;
+  /** Scale down the milestone burst (fewer, closer diamonds + a smaller
+   *  reward chip) so it doesn't fly off-screen on a thin/narrow bar. */
+  compactBurst?: boolean;
+  /** Add bright green sparks running across the fill toward the leading
+   *  edge (on top of the shimmer sweep) for a sparkler look. */
+  sparkler?: boolean;
+  /** Restart the climb after graduation so the sparkler + milestone
+   *  diamonds keep firing (for demos / previews). */
+  loop?: boolean;
+  /** Make the milestone diamonds fly UP-AND-RIGHT (toward a diamond counter
+   *  in the top-right) instead of fanning up radially. */
+  driftTopRight?: boolean;
+  /** Extra classes for the right-side % readout — e.g. a fixed width so the
+   *  bar length doesn't shift when the readout content changes. */
+  percentClassName?: string;
 }) {
   // Deterministic per-seed start so a given subject always opens at the
   // same point — seeded a few K below a milestone so the first reward
@@ -121,6 +183,14 @@ export function BondingCurveBar({
     const tick = window.setInterval(() => {
       setValue((v) => {
         if (v >= TARGET) {
+          if (loop) {
+            // Restart partway up so the sparkler + milestone diamonds keep
+            // firing (preview/demo). Reset the milestone tracker so every
+            // line above the restart re-triggers on the next climb.
+            const restart = Math.round(TARGET * 0.4);
+            lastMilestoneIdxRef.current = milestoneIndexAt(restart);
+            return restart;
+          }
           window.clearInterval(tick);
           return TARGET;
         }
@@ -128,7 +198,7 @@ export function BondingCurveBar({
       });
     }, 2000);
     return () => window.clearInterval(tick);
-  }, [start, paused]);
+  }, [start, paused, loop]);
 
   // Milestone detection — runs whenever the value advances. Walks the
   // ordered milestone list in case a single tick vaults more than one.
@@ -162,6 +232,10 @@ export function BondingCurveBar({
   }, [value]);
 
   const pct = Math.min(100, Math.max(0, (value / TARGET) * 100));
+  // Live pct for the sparkler emitter — read via a ref so its spawn
+  // interval doesn't restart on every climb tick.
+  const pctRef = useRef(pct);
+  pctRef.current = pct;
   // Pulse cadence for the "69K" marker — 2200ms at the start, tightening
   // to 500ms as the curve approaches the target so it visibly quickens.
   const pulseDur = Math.round(2200 - 1700 * (pct / 100));
@@ -174,58 +248,107 @@ export function BondingCurveBar({
         {/* Progress bubble — holds the `metrics` readout and fills the
             row up to (but not past) the 69K marker. flex-1 keeps the
             metrics in their spread positions; the green fill grows L→R. */}
-        <div
-          ref={barRef}
-          className="relative flex-1 min-w-0 h-10 rounded-full bg-ink-900/80 backdrop-blur border border-ink-700 overflow-hidden"
-        >
-          {/* Progress fill — low-opacity green, grows L→R, with a shimmer
-              sweep and a glowing leading edge. */}
+        {/* Non-clipping wrapper so the sparkler can emit ABOVE the bar
+            (the bar itself still clips its fill to the pill shape). */}
+        <div className="relative flex-1 min-w-0">
           <div
-            className="absolute inset-y-0 left-0 z-0 overflow-hidden rounded-l-full"
-            style={{ width: `${pct}%`, transition: "width 700ms ease-out" }}
+            ref={barRef}
+            className={cn(
+              "relative w-full h-10 rounded-full bg-ink-900/80 backdrop-blur border border-ink-700 overflow-hidden",
+              barClassName
+            )}
           >
+            {/* Progress fill — grows L→R, with a shimmer sweep and a
+                glowing leading edge. */}
             <div
-              className="absolute inset-0"
-              style={{
-                background:
-                  "linear-gradient(90deg, rgba(34,197,94,0.08), rgba(34,197,94,0.22))",
-              }}
-            />
-            <div
-              aria-hidden
-              className="absolute inset-0 sigma-bond-shimmer"
-              style={{
-                background:
-                  "linear-gradient(90deg, transparent, rgba(134,239,172,0.30), transparent)",
-              }}
-            />
-            {/* Leading edge cap + glow */}
-            <div
-              aria-hidden
-              className="absolute inset-y-0 right-0 w-[2px]"
-              style={{
-                background: "rgba(134,239,172,0.9)",
-                boxShadow: "0 0 10px 2px rgba(74,222,128,0.55)",
-              }}
-            />
+              className="absolute inset-y-0 left-0 z-0 overflow-hidden rounded-l-full"
+              style={{ width: `${pct}%`, transition: "width 700ms ease-out" }}
+            >
+              <div
+                className="absolute inset-0"
+                style={
+                  fillStyle ?? {
+                    background:
+                      "linear-gradient(90deg, rgba(34,197,94,0.08), rgba(34,197,94,0.22))",
+                  }
+                }
+              />
+              <div
+                aria-hidden
+                className="absolute inset-0 sigma-bond-shimmer"
+                style={{
+                  background:
+                    "linear-gradient(90deg, transparent, rgba(134,239,172,0.30), transparent)",
+                }}
+              />
+              {/* Leading edge cap + glow */}
+              <div
+                aria-hidden
+                className="absolute inset-y-0 right-0 w-[2px]"
+                style={{
+                  background: "rgba(134,239,172,0.9)",
+                  boxShadow: "0 0 10px 2px rgba(74,222,128,0.55)",
+                }}
+              />
+              {/* Running sparks — bright dots streaming L→R across the fill
+                  (clipped to the filled portion). */}
+              {sparkler &&
+                SPARK_RUNS.map((s, i) => (
+                  <span
+                    key={i}
+                    aria-hidden
+                    className="sigma-bond-spark-run"
+                    style={{
+                      top: `${s.top}%`,
+                      animationDelay: `${s.delay}ms`,
+                      animationDuration: `${s.dur}ms`,
+                    }}
+                  />
+                ))}
+            </div>
+
+            {/* Readout — provided by the caller, sits on top of the fill. */}
+            <div className="relative z-10 h-full w-full flex items-center justify-between gap-3 px-4">
+              {metrics}
+            </div>
           </div>
 
-          {/* Readout — provided by the caller, sits on top of the fill. */}
-          <div className="relative z-10 h-full w-full flex items-center justify-between gap-3 px-4">
-            {metrics}
-          </div>
+          {/* Sparkler emitter — pinned to the leading edge (left: pct%),
+              throwing sparks + occasional diamonds up + out, unclipped.
+              Its intensity builds as the fill grows. */}
+          {sparkler && (
+            <div
+              aria-hidden
+              className="pointer-events-none absolute top-1/2 z-20"
+              style={{ left: `${pct}%`, transition: "left 700ms ease-out" }}
+            >
+              <Sparkler pctRef={pctRef} paused={paused} />
+            </div>
+          )}
         </div>
 
-        {/* 69K target — OUTSIDE the bubble, to the right of the 24h%.
-            Pulses green; the pulse quickens as the curve nears 69K. */}
-        <span
-          className="shrink-0 text-[11px] font-extrabold tracking-wider tabular-nums text-green-300"
-          style={{
-            animation: `sigma-bond-target-pulse ${pulseDur}ms ease-in-out infinite`,
-          }}
-        >
-          69K
-        </span>
+        {/* Right-side marker — the live climb % when `showPercent`
+            (matches the reference: value sits OUTSIDE the bar, to the
+            right), otherwise the pulsing 69K graduation target. */}
+        {showPercent ? (
+          <span
+            className={cn(
+              "shrink-0 text-[13px] font-black tabular-nums text-white leading-none",
+              percentClassName
+            )}
+          >
+            {Math.round(pct)}%
+          </span>
+        ) : (
+          <span
+            className="shrink-0 text-[11px] font-extrabold tracking-wider tabular-nums text-green-300"
+            style={{
+              animation: `sigma-bond-target-pulse ${pulseDur}ms ease-in-out infinite`,
+            }}
+          >
+            69K
+          </span>
+        )}
       </div>
 
       {/* Milestone celebrations — rise off the bar, centered on it.
@@ -235,7 +358,13 @@ export function BondingCurveBar({
       {!paused && (
         <div className="pointer-events-none absolute inset-0 z-30">
           {bursts.map((b) => (
-            <MilestoneBurst key={b.id} diamonds={b.diamonds} grand={b.grand} />
+            <MilestoneBurst
+              key={b.id}
+              diamonds={b.diamonds}
+              grand={b.grand}
+              compact={compactBurst}
+              driftTopRight={driftTopRight}
+            />
           ))}
         </div>
       )}
@@ -289,11 +418,18 @@ export function TokenBondingMetrics({ launch }: { launch: FakeSigmaLaunch }) {
 function MilestoneBurst({
   diamonds,
   grand = false,
+  compact = false,
+  driftTopRight = false,
 }: {
   diamonds: number;
   grand?: boolean;
+  compact?: boolean;
+  driftTopRight?: boolean;
 }) {
-  const particles = useMemo(() => buildParticles(grand), [grand]);
+  const particles = useMemo(
+    () => buildParticles(grand, compact, driftTopRight),
+    [grand, compact, driftTopRight]
+  );
   return (
     <>
       {/* Grand-finale radial flash — only on the 69K graduation. */}
@@ -302,8 +438,8 @@ function MilestoneBurst({
           aria-hidden
           className="absolute left-1/2 top-1/2 sigma-bond-grand-glow"
           style={{
-            width: 260,
-            height: 260,
+            width: compact ? 130 : 260,
+            height: compact ? 130 : 260,
             background:
               "radial-gradient(circle, rgba(74,222,128,0.5) 0%, rgba(34,197,94,0.22) 38%, transparent 68%)",
           }}
@@ -333,13 +469,17 @@ function MilestoneBurst({
       <div
         className={cn(
           "absolute left-1/2 -translate-x-1/2 sigma-bond-reward",
-          grand ? "-top-7" : "-top-3"
+          grand ? (compact ? "-top-5" : "-top-7") : "-top-3"
         )}
       >
         <span
           className={cn(
-            "inline-flex items-center gap-1 rounded-full font-extrabold tabular-nums text-green-200 border border-green-400/45 bg-black/70 backdrop-blur",
-            grand ? "px-3.5 py-1.5 text-[15px]" : "px-2.5 py-1 text-[12px]"
+            "inline-flex items-center gap-1 whitespace-nowrap rounded-full font-extrabold tabular-nums text-green-200 border border-green-400/45 bg-black/70 backdrop-blur",
+            grand
+              ? compact
+                ? "px-2.5 py-1 text-[11px]"
+                : "px-3.5 py-1.5 text-[15px]"
+              : "px-2.5 py-1 text-[12px]"
           )}
           style={{
             boxShadow: grand
@@ -354,9 +494,84 @@ function MilestoneBurst({
             </span>
           )}
           +{diamonds.toLocaleString()}
-          <DiamondGlyph size={grand ? 16 : 13} />
+          <DiamondGlyph size={grand ? (compact ? 13 : 16) : 13} />
         </span>
       </div>
+    </>
+  );
+}
+
+/* ── Sparkler — live particle emitter at the fill's leading edge. Spark
+   count + diamond chance scale with the fill % so it "heats up" toward
+   the end; DiamondGlyphs occasionally fly out among the sparks. ────── */
+
+function Sparkler({
+  pctRef,
+  paused,
+}: {
+  pctRef: { current: number };
+  paused: boolean;
+}) {
+  const [parts, setParts] = useState<SparkParticle[]>([]);
+  const idRef = useRef(0);
+
+  useEffect(() => {
+    if (paused) return;
+    const iv = window.setInterval(() => {
+      const p = Math.max(0, Math.min(100, pctRef.current));
+      const intensity = p / 100; // 0..1
+      // More sparks as the bar fills (1 when low → ~7 near the end).
+      const count = 1 + Math.round(intensity * 6);
+      const fresh: SparkParticle[] = [];
+      for (let i = 0; i < count; i++) {
+        // Rare diamond, a touch more likely (still rare) toward the end.
+        const diamond = Math.random() < 0.025 + intensity * 0.07; // ~2.5%–9.5%
+        // Fire in a RANDOM direction (up / down / sideways) like a real
+        // sparkler; distance grows with intensity.
+        const angle = Math.random() * Math.PI * 2;
+        const dist = (diamond ? 14 : 8) + Math.random() * (10 + intensity * 20);
+        fresh.push({
+          id: ++idRef.current,
+          dx: Math.round(Math.cos(angle) * dist),
+          dy: Math.round(Math.sin(angle) * dist),
+          size: diamond
+            ? 10 + Math.round(Math.random() * 4)
+            : 2 + Math.round(Math.random() * 2),
+          dur: (diamond ? 850 : 460) + Math.round(Math.random() * 320),
+          rot: Math.round((Math.random() - 0.5) * 180),
+          diamond,
+        });
+      }
+      // Cap the list; finished particles (opacity 0, fill-mode forwards)
+      // linger invisibly until sliced out — cheaper than per-spark timers.
+      setParts((prev) => {
+        const next = prev.concat(fresh);
+        return next.length > 70 ? next.slice(next.length - 70) : next;
+      });
+    }, 110);
+    return () => window.clearInterval(iv);
+  }, [pctRef, paused]);
+
+  return (
+    <>
+      {parts.map((s) => (
+        <span
+          key={s.id}
+          aria-hidden
+          className={s.diamond ? "sigma-spark-fly-d" : "sigma-spark-fly"}
+          style={{
+            ["--dx" as string]: `${s.dx}px`,
+            ["--dy" as string]: `${s.dy}px`,
+            ["--rot" as string]: `${s.rot}deg`,
+            animationDuration: `${s.dur}ms`,
+            ...(s.diamond
+              ? {}
+              : { width: `${s.size}px`, height: `${s.size}px` }),
+          }}
+        >
+          {s.diamond ? <DiamondGlyph size={s.size} /> : null}
+        </span>
+      ))}
     </>
   );
 }
@@ -404,23 +619,49 @@ interface Particle {
 // Diamonds fan out + UP from the bar center (mostly upward so they rise
 // off the bar rather than fall behind the metrics below). The grand 69K
 // graduation finale throws a much larger, wider, longer-lived field.
-function buildParticles(grand: boolean): Particle[] {
-  const n = grand ? 28 : 12;
-  const spreadW = grand ? 150 : 78;
-  const riseMin = grand ? 30 : 18;
-  const riseSpan = grand ? 96 : 52;
-  const sizeMin = grand ? 16 : 12;
-  const sizeSpan = grand ? 14 : 8;
+function buildParticles(
+  grand: boolean,
+  compact = false,
+  driftTopRight = false
+): Particle[] {
+  // Compact mode (thin live-room bar): fewer diamonds, much less spread +
+  // rise, and smaller glyphs, so the burst stays over the bar instead of
+  // flying off the phone frame.
+  const n = compact ? (grand ? 20 : 12) : grand ? 28 : 12;
+  const spreadW = compact ? (grand ? 96 : 58) : grand ? 150 : 78;
+  const riseMin = compact ? (grand ? 22 : 15) : grand ? 30 : 18;
+  const riseSpan = compact ? (grand ? 64 : 44) : grand ? 96 : 52;
+  const sizeMin = compact ? (grand ? 14 : 11) : grand ? 16 : 12;
+  const sizeSpan = compact ? (grand ? 10 : 7) : grand ? 14 : 8;
   const durMin = grand ? 2000 : 1700;
   const durSpan = grand ? 900 : 500;
+  const jitter = compact ? 18 : 26;
   const out: Particle[] = [];
   for (let i = 0; i < n; i++) {
     const spreadX = (i / (n - 1) - 0.5) * 2; // -1 → 1
+    let tx: number;
+    let ty: number;
+    if (driftTopRight) {
+      // Fan UP-AND-RIGHT toward the diamond counter in the top-right: all
+      // targets are +x (rightward) and -y (upward); t sweeps the fan from
+      // more-upward (t≈0) to more-rightward (t≈1). Grand bursts reach further.
+      const g = grand ? 1.4 : 1;
+      const reachX = (compact ? 120 : 190) * g;
+      const reachY = (compact ? 78 : 120) * g;
+      const t = i / Math.max(1, n - 1); // 0 → 1
+      tx = Math.round(reachX * (0.4 + 0.7 * t) + (Math.random() - 0.5) * jitter);
+      ty = -Math.round(
+        reachY * (0.6 + 0.55 * (1 - t)) + Math.random() * (riseSpan * 0.3)
+      );
+    } else {
+      tx = Math.round(spreadX * spreadW + (Math.random() - 0.5) * jitter);
+      ty = -Math.round(riseMin + Math.random() * riseSpan); // upward
+    }
     out.push({
-      tx: Math.round(spreadX * spreadW + (Math.random() - 0.5) * 26),
-      ty: -Math.round(riseMin + Math.random() * riseSpan), // upward
+      tx,
+      ty,
       rot: Math.round((Math.random() - 0.5) * (grand ? 300 : 220)),
-      scale: 0.7 + Math.random() * (grand ? 0.9 : 0.7),
+      scale: (compact ? 0.65 : 0.7) + Math.random() * (grand ? 0.9 : 0.7),
       size: sizeMin + Math.round(Math.random() * sizeSpan),
       delay: Math.round(Math.random() * (grand ? 240 : 160)),
       duration: durMin + Math.round(Math.random() * durSpan),

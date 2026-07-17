@@ -15,6 +15,7 @@ import dynamic from "next/dynamic";
 import {
   Check,
   ChevronDown,
+  ChevronRight,
   Crosshair,
   Eraser,
   Magnet,
@@ -86,7 +87,8 @@ const CHART_TYPE_OPTIONS: Array<{ id: ChartType; label: string }> = [
 // until the user opts in. Volume is intentionally absent — the
 // candle histogram is always on for the candle view, not user-
 // toggleable; see the showVolume derivation in the JSX below.
-const DEFAULT_INDICATORS_STATE: ChartIndicators = {
+// Exported so the live-room v2 ContentSlot chart reuses the same defaults.
+export const DEFAULT_INDICATORS_STATE: ChartIndicators = {
   rsi: false,
   ema21: false,
   ema50: false,
@@ -297,14 +299,35 @@ export function LaunchCandleChart({
 /** Compact Candles/Line dropdown pinned to the top-right of the chart
  *  area. Mirrors the styling of the timeframe dropdown so the two
  *  controls feel like siblings. */
-function ChartTypeSelector({
+// Exported for reuse by the live-room v2 ContentSlot chart.
+export function ChartTypeSelector({
   value,
   onChange,
   className,
+  openUp,
+  hideChevron,
+  timeframes,
+  timeframeValue,
+  onTimeframeChange,
+  triggerClassName,
+  menuClassName,
 }: {
   value: ChartType;
   onChange: (t: ChartType) => void;
   className?: string;
+  /** Open the menu UPWARD (for a bottom-anchored placement). Default down. */
+  openUp?: boolean;
+  /** Hide the trailing dropdown-arrow glyph. Default shows it. */
+  hideChevron?: boolean;
+  /** When provided, the menu also offers a single timeframe + cycle arrow and
+   *  the chart-type picks no longer auto-close (so both can be set). */
+  timeframes?: { label: string; value: string }[];
+  timeframeValue?: string;
+  onTimeframeChange?: (value: string) => void;
+  /** Extra classes on the trigger button (e.g. opacity). */
+  triggerClassName?: string;
+  /** Extra classes on the popover menu (e.g. opacity). */
+  menuClassName?: string;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -337,18 +360,27 @@ function ChartTypeSelector({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={`Chart type — ${activeLabel}`}
-        className="flex items-center gap-1 px-2 h-7 rounded-lg bg-black/70 backdrop-blur-md border border-ink-700 text-[10px] font-extrabold uppercase tracking-wider text-ink-100 hover:border-white/30 transition"
+        className={cn(
+          "flex items-center gap-1 px-2 h-7 rounded-lg bg-black/70 backdrop-blur-md border border-ink-700 text-[10px] font-extrabold uppercase tracking-wider text-ink-100 hover:border-white/30 transition",
+          triggerClassName
+        )}
       >
         {value === "candles" ? <CandlestickIcon /> : activeLabel}
-        <ChevronDown
-          className={cn("w-3 h-3 transition-transform", open && "rotate-180")}
-        />
+        {!hideChevron && (
+          <ChevronDown
+            className={cn("w-3 h-3 transition-transform", open && "rotate-180")}
+          />
+        )}
       </button>
       {open && (
         <div
           role="listbox"
           aria-label="Chart type"
-          className="absolute left-0 top-full mt-1 z-30 p-1 rounded-xl bg-black/90 backdrop-blur-md border border-ink-700 shadow-xl shadow-black/60 min-w-[96px]"
+          className={cn(
+            "absolute left-0 z-30 p-1 rounded-xl bg-black/90 backdrop-blur-md border border-ink-700 shadow-xl shadow-black/60 min-w-[96px]",
+            openUp ? "bottom-full mb-1" : "top-full mt-1",
+            menuClassName
+          )}
         >
           {CHART_TYPE_OPTIONS.map((opt) => {
             const selected = opt.id === value;
@@ -360,7 +392,9 @@ function ChartTypeSelector({
                 aria-selected={selected}
                 onClick={() => {
                   onChange(opt.id);
-                  setOpen(false);
+                  // In combined mode keep the menu open so the timeframe can
+                  // also be picked; otherwise close as before.
+                  if (!timeframes) setOpen(false);
                 }}
                 className={cn(
                   "w-full text-left px-2.5 h-7 rounded-lg text-[10px] font-extrabold uppercase tracking-wider transition",
@@ -373,6 +407,40 @@ function ChartTypeSelector({
               </button>
             );
           })}
+          {timeframes && timeframes.length > 0 && (
+            <>
+              <div
+                className="my-1 mx-1 h-px bg-white/10"
+                role="separator"
+                aria-hidden
+              />
+              {/* Single timeframe + a small arrow — tap to CYCLE through the
+                  options (no big all-at-once list). */}
+              <button
+                type="button"
+                onClick={() => {
+                  const idx = timeframes.findIndex(
+                    (t) => t.value === timeframeValue
+                  );
+                  const next =
+                    timeframes[(idx + 1) % timeframes.length] ?? timeframes[0];
+                  onTimeframeChange?.(next.value);
+                }}
+                aria-label={`Timeframe ${
+                  timeframes.find((t) => t.value === timeframeValue)?.label ??
+                  timeframes[0].label
+                }, tap to cycle`}
+                title="Cycle timeframe"
+                className="w-full flex items-center gap-1 text-left px-2.5 h-7 rounded-lg text-[10px] font-extrabold uppercase tracking-wider text-ink-200 hover:text-white hover:bg-ink-800 transition"
+              >
+                <span className="tabular-nums text-green-200">
+                  {timeframes.find((t) => t.value === timeframeValue)?.label ??
+                    timeframes[0].label}
+                </span>
+                <ChevronRight size={13} className="text-ink-400 shrink-0" />
+              </button>
+            </>
+          )}
         </div>
       )}
     </div>
@@ -451,7 +519,7 @@ export interface Drawing {
   color: string;
 }
 
-const DEFAULT_DRAWING_COLOR = "#fde047"; // neon yellow
+export const DEFAULT_DRAWING_COLOR = "#fde047"; // neon yellow
 
 /** Five-swatch annotation palette surfaced in the Color popover.
  *  Chosen so each swatch reads against a dark chart canvas without
@@ -499,7 +567,8 @@ const DRAWING_TOOLS: Array<{
  *  annotation color when the user picks Color); the popover lists
  *  all shape tools + a Magnet toggle + a 5-swatch color row + a
  *  destructive "Clear all drawings" action. */
-function ChartDrawingToolsDropdown({
+// Exported for reuse by the live-room v2 ContentSlot chart.
+export function ChartDrawingToolsDropdown({
   activeTool,
   onSelectTool,
   magnet,
@@ -507,6 +576,9 @@ function ChartDrawingToolsDropdown({
   drawingColor,
   onChangeColor,
   onClearDrawings,
+  hideChevron,
+  triggerClassName,
+  menuClassName,
 }: {
   activeTool: DrawingTool;
   onSelectTool: (tool: DrawingTool) => void;
@@ -515,6 +587,12 @@ function ChartDrawingToolsDropdown({
   drawingColor: string;
   onChangeColor: (color: string) => void;
   onClearDrawings: () => void;
+  /** Hide the trailing dropdown-arrow glyph. Default shows it. */
+  hideChevron?: boolean;
+  /** Extra classes on the trigger button (e.g. opacity). */
+  triggerClassName?: string;
+  /** Extra classes on the popover menu (e.g. opacity). */
+  menuClassName?: string;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
@@ -552,7 +630,10 @@ function ChartDrawingToolsDropdown({
         aria-expanded={open}
         aria-label={`Drawing tool — ${triggerLabel}`}
         title="Drawing tools"
-        className="flex items-center gap-1 px-2 h-7 rounded-lg bg-black/70 backdrop-blur-md border border-ink-700 text-[10px] font-extrabold uppercase tracking-wider text-ink-100 hover:border-white/30 transition"
+        className={cn(
+          "flex items-center gap-1 px-2 h-7 rounded-lg bg-black/70 backdrop-blur-md border border-ink-700 text-[10px] font-extrabold uppercase tracking-wider text-ink-100 hover:border-white/30 transition",
+          triggerClassName
+        )}
       >
         <TriggerIcon
           size={12}
@@ -563,15 +644,20 @@ function ChartDrawingToolsDropdown({
               : undefined
           }
         />
-        <ChevronDown
-          className={cn("w-3 h-3 transition-transform", open && "rotate-180")}
-        />
+        {!hideChevron && (
+          <ChevronDown
+            className={cn("w-3 h-3 transition-transform", open && "rotate-180")}
+          />
+        )}
       </button>
       {open && (
         <div
           role="menu"
           aria-label="Drawing tools"
-          className="absolute left-0 top-full mt-1 z-30 p-0.5 rounded-xl bg-black/95 backdrop-blur-md border border-ink-700 shadow-xl shadow-black/60 min-w-[190px] max-h-[130px] overflow-y-auto"
+          className={cn(
+            "absolute left-0 top-full mt-1 z-30 p-0.5 rounded-xl bg-black/95 backdrop-blur-md border border-ink-700 shadow-xl shadow-black/60 min-w-[190px] max-h-[130px] overflow-y-auto",
+            menuClassName
+          )}
           onPointerDown={(e) => e.stopPropagation()}
         >
           {/* Shape tools — radio-style: clicking selects + closes. */}
@@ -715,7 +801,8 @@ function ChartDrawingToolsDropdown({
  *  the click. The handler closes over an `activeToolRef` mirror
  *  of the prop so it always sees the LATEST tool without
  *  re-binding. */
-function ChartDrawingLayer({
+// Exported for reuse by the live-room v2 ContentSlot chart.
+export function ChartDrawingLayer({
   activeTool,
   drawingColor,
   magnet,
@@ -1100,14 +1187,24 @@ function ChartToolsIcon() {
  *  line colour the indicator will render as on the chart. The button
  *  itself is compact: icon + chevron, no text — sized to match
  *  CandlestickIcon for visual rhythm with its sibling trigger. */
-function ChartToolsSelector({
+// Exported for reuse by the live-room v2 ContentSlot chart.
+export function ChartToolsSelector({
   value,
   onChange,
   className,
+  hideChevron,
+  triggerClassName,
+  menuClassName,
 }: {
   value: ChartIndicators;
   onChange: (next: ChartIndicators) => void;
   className?: string;
+  /** Hide the trailing dropdown-arrow glyph. Default shows it. */
+  hideChevron?: boolean;
+  /** Extra classes on the trigger button (e.g. opacity). */
+  triggerClassName?: string;
+  /** Extra classes on the popover menu (e.g. opacity). */
+  menuClassName?: string;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -1137,19 +1234,27 @@ function ChartToolsSelector({
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label="Chart tools"
-        className="flex items-center gap-1 px-2 h-7 rounded-lg bg-black/70 backdrop-blur-md border border-ink-700 text-[10px] font-extrabold uppercase tracking-wider text-green-200 hover:border-green-400/50 transition"
+        className={cn(
+          "flex items-center gap-1 px-2 h-7 rounded-lg bg-black/70 backdrop-blur-md border border-ink-700 text-[10px] font-extrabold uppercase tracking-wider text-green-200 hover:border-green-400/50 transition",
+          triggerClassName
+        )}
         style={{ textShadow: "0 0 4px rgba(74,222,128,0.4)" }}
       >
         <ChartToolsIcon />
-        <ChevronDown
-          className={cn("w-3 h-3 transition-transform", open && "rotate-180")}
-        />
+        {!hideChevron && (
+          <ChevronDown
+            className={cn("w-3 h-3 transition-transform", open && "rotate-180")}
+          />
+        )}
       </button>
       {open && (
         <div
           role="menu"
           aria-label="Chart tools"
-          className="absolute left-0 top-full mt-1 z-30 p-1 rounded-xl bg-black/90 backdrop-blur-md border border-ink-700 shadow-xl shadow-black/60 min-w-[168px]"
+          className={cn(
+            "absolute left-0 top-full mt-1 z-30 p-1 rounded-xl bg-black/90 backdrop-blur-md border border-ink-700 shadow-xl shadow-black/60 min-w-[168px]",
+            menuClassName
+          )}
         >
           {CHART_TOOLS_OPTIONS.map((opt) => {
             const on = value[opt.id];

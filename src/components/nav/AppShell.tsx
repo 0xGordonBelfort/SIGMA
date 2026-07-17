@@ -4,7 +4,7 @@
 // LeftSidebar (desktop), BottomMobileNav (mobile), MobileTopBar (mobile-
 // only header), MobileNavDrawer (mobile-only slide-in nav), and the
 // CreatePostModal. Desktop layout (lg+) is intentionally unchanged.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { usePathname } from "next/navigation";
 import { LeftSidebar } from "./LeftSidebar";
@@ -13,6 +13,12 @@ import { MobileTopBar } from "./MobileTopBar";
 import { MobileNavDrawer } from "./MobileNavDrawer";
 import { NavDrawerProvider } from "./NavDrawerContext";
 import { MiniLiveProvider, useMiniLive } from "./MiniLiveContext";
+import {
+  LiveRoomProvider,
+  LiveRoomHost,
+  useLiveRoom,
+} from "@/components/liveroom/LiveRoomController";
+import type { PreviewCurrentUser } from "@/components/liveroom/NewLiveRoomPreview";
 import {
   RightRailOverrideProvider,
   useRightRailOverride,
@@ -167,53 +173,54 @@ export function AppShell({
   return (
     <QuoteComposeProvider value={quoteCtx}>
       <DiamondRewardsProvider>
-      <NavDrawerProvider value={{ openDrawer: () => setDrawerOpen(true) }}>
-      <MiniLiveProvider>
-      <RightRailOverrideProvider>
-      <div
-        className={cn(
-          "min-h-screen flex justify-center",
-          liquidityMode && "liquidity-theme"
-        )}
-      >
-        {/* ── LEFT SIDEBAR — desktop only (lg+) ─────────────────────
+        <NavDrawerProvider value={{ openDrawer: () => setDrawerOpen(true) }}>
+          <MiniLiveProvider>
+            <LiveRoomProvider>
+              <RightRailOverrideProvider>
+                <div
+                  className={cn(
+                    "min-h-screen flex justify-center",
+                    liquidityMode && "liquidity-theme"
+                  )}
+                >
+                  {/* ── LEFT SIDEBAR — desktop only (lg+) ─────────────────────
             Mirrors the mobile drawer's three-section structure:
             identity header (PFP + name + @handle + badges +
             Following/Followers) at the top, scrollable nav in the
             middle, Connect Wallet + diamond points pill at the
             bottom. Always sticky to the viewport so the footer
             never scrolls away. */}
-        <LeftSidebar
-          username={username}
-          displayName={displayName}
-          avatarUrl={avatarUrl}
-          isAdmin={isAdmin}
-          followersCount={followersCount}
-          followingCount={followingCount}
-          points={points}
-          badges={viewerBadges}
-          linkedAccounts={linkedAccounts ?? []}
-          embeddedWalletAddress={embeddedWalletAddress ?? null}
-          referralUrl={referralUrl ?? null}
-        />
+                  <LeftSidebar
+                    username={username}
+                    displayName={displayName}
+                    avatarUrl={avatarUrl}
+                    isAdmin={isAdmin}
+                    followersCount={followersCount}
+                    followingCount={followingCount}
+                    points={points}
+                    badges={viewerBadges}
+                    linkedAccounts={linkedAccounts ?? []}
+                    embeddedWalletAddress={embeddedWalletAddress ?? null}
+                    referralUrl={referralUrl ?? null}
+                  />
 
-        {/* ── MAIN CONTENT — single full-width column ───────────────
+                  {/* ── MAIN CONTENT — single full-width column ───────────────
             The app-wide standard layout: one full-width column to the
             right of the left nav (the Sigma Terminal layout). The width
             is fixed at SSR time — it no longer depends on any post-mount
             client state — so the layout paints correctly on first frame
             with no scrunch / reflow flash. Mobile keeps `pt-[64px]` for
             the fixed top bar. */}
-        <MainColumn
-          suppressMobileTopBar={suppressMobileTopBar}
-          showFollowFounderPrompt={showFollowFounderPrompt}
-          isDockPage={isDockPage}
-          onOpenDrawer={() => setDrawerOpen(true)}
-        >
-          {children}
-        </MainColumn>
+                  <MainColumn
+                    suppressMobileTopBar={suppressMobileTopBar}
+                    showFollowFounderPrompt={showFollowFounderPrompt}
+                    isDockPage={isDockPage}
+                    onOpenDrawer={() => setDrawerOpen(true)}
+                  >
+                    {children}
+                  </MainColumn>
 
-        {/* ── DOCKING STATION — dock pages, wide desktop only ───────
+                  {/* ── DOCKING STATION — dock pages, wide desktop only ───────
             Per-account configurable module column (Live Tokens /
             Trending / Live Spaces). The inner content column is
             EXACTLY 520px (w-[544px] minus p-4/pl-2) so a docked
@@ -222,9 +229,9 @@ export function AppShell({
             the main column. Hidden below 1440px — at that width the
             page renders exactly as today (no mobile work here).
             1440 = 288px nav + ≥576px main content + this column. */}
-        {isDockPage && <DockColumn />}
+                  {isDockPage && <DockColumn />}
 
-        {/* ── RIGHT SIDEBAR — xl+ only ──────────────────────────────
+                  {/* ── RIGHT SIDEBAR — xl+ only ──────────────────────────────
             Contextual surface (trending / suggested accounts / live
             rooms / top clips) that adapts based on the current
             pathname. Only shows from xl breakpoint up so smaller
@@ -234,59 +241,80 @@ export function AppShell({
             (e.g. /prediction-markets's dynamic trade + stats rail).
             When no override is registered, falls back to the standard
             <RightSidebar />. */}
-        <RightRailSlot />
+                  <RightRailSlot />
 
-        <BottomMobileNav username={username} onCompose={openCompose} />
+                  <BottomMobileNav
+                    username={username}
+                    onCompose={openCompose}
+                  />
 
-        {/* Mobile-only slide-in nav drawer — full sidebar mirror. */}
-        <MobileNavDrawer
-          open={drawerOpen}
-          onClose={() => setDrawerOpen(false)}
-          username={username}
-          displayName={displayName}
-          avatarUrl={avatarUrl}
-          isAdmin={isAdmin}
-          followersCount={followersCount ?? 0}
-          followingCount={followingCount ?? 0}
-          points={points ?? 0}
-          badges={viewerBadges ?? []}
-          linkedAccounts={linkedAccounts ?? []}
-          embeddedWalletAddress={embeddedWalletAddress ?? null}
-          referralUrl={referralUrl ?? null}
-        />
+                  {/* Mobile-only slide-in nav drawer — full sidebar mirror. */}
+                  <MobileNavDrawer
+                    open={drawerOpen}
+                    onClose={() => setDrawerOpen(false)}
+                    username={username}
+                    displayName={displayName}
+                    avatarUrl={avatarUrl}
+                    isAdmin={isAdmin}
+                    followersCount={followersCount ?? 0}
+                    followingCount={followingCount ?? 0}
+                    points={points ?? 0}
+                    badges={viewerBadges ?? []}
+                    linkedAccounts={linkedAccounts ?? []}
+                    embeddedWalletAddress={embeddedWalletAddress ?? null}
+                    referralUrl={referralUrl ?? null}
+                  />
 
-        {/* Mount-gated on composeOpen: the modal resets its own state
+                  {/* Mount-gated on composeOpen: the modal resets its own state
             and returns null whenever `open` is false, so unmounting on
             close is behaviorally identical to the old always-mounted
             render — and keeps the dynamic chunk unloaded until the
             first compose. */}
-        {composeOpen && (
-          <CreatePostModal
-            open={composeOpen}
-            onClose={() => {
-              setComposeOpen(false);
-              setQuotedPost(null);
-            }}
-            quotedPost={quotedPost}
-          />
-        )}
+                  {composeOpen && (
+                    <CreatePostModal
+                      open={composeOpen}
+                      onClose={() => {
+                        setComposeOpen(false);
+                        setQuotedPost(null);
+                      }}
+                      quotedPost={quotedPost}
+                    />
+                  )}
 
-        {/* Global co-host invite listener — shows toast anywhere in app */}
-        <CoHostInviteToast userId={userId} />
+                  {/* Global co-host invite listener — shows toast anywhere in app */}
+                  <CoHostInviteToast userId={userId} />
 
-        {/* The bottom-right floating compose (Σ) FAB was removed — "Create Post"
+                  {/* The bottom-right floating compose (Σ) FAB was removed — "Create Post"
             now lives at the top of the left-nav Create menu (same openCompose
             action). The mobile bottom-nav Σ button still handles posting. */}
 
-        {/* Desktop centered live-room modal — shows whenever a Live
-            Space card on the Profile rail (or any other surface)
-            sets `useMiniLive().modalSpaceId`. Mobile keeps the
-            existing /streams/[id] full-page experience. */}
-        <DesktopLiveRoomModalSlot />
-      </div>
-      </RightRailOverrideProvider>
-      </MiniLiveProvider>
-      </NavDrawerProvider>
+                  {/* Legacy desktop live-room modal slot (v1). Kept mounted for the
+            planned cleanup pass, but it is dead in practice — its only trigger
+            (setModalSpaceId) is no longer called now that v2 is the app-wide
+            live room. */}
+                  <DesktopLiveRoomModalSlot />
+
+                  {/* v2 LIVE ROOM — the single, app-wide room. One persistent instance
+            presented as a mid-screen modal, docked into the Docking Station
+            column, or minimized to a floating bubble (audio keeps playing).
+            Driven by useLiveRoom().openRoom() from every live-room entry
+            point. */}
+                  <LiveRoomHost
+                    currentUser={
+                      {
+                        id: userId,
+                        username,
+                        displayName: displayName ?? null,
+                        avatarUrl: avatarUrl ?? null,
+                        badges: viewerBadges ?? [],
+                      } satisfies PreviewCurrentUser
+                    }
+                  />
+                </div>
+              </RightRailOverrideProvider>
+            </LiveRoomProvider>
+          </MiniLiveProvider>
+        </NavDrawerProvider>
       </DiamondRewardsProvider>
     </QuoteComposeProvider>
   );
@@ -349,6 +377,8 @@ function MainColumn({
 function DockColumn() {
   // Same matchMedia pattern as AudioSpaceLayout's desktop gate.
   const [wideDesktop, setWideDesktop] = useState(false);
+  const asideRef = useRef<HTMLElement | null>(null);
+  const { registerDockSlot, roomId, surface } = useLiveRoom();
   useEffect(() => {
     const mql = window.matchMedia("(min-width: 1440px)");
     setWideDesktop(mql.matches);
@@ -356,9 +386,28 @@ function DockColumn() {
     mql.addEventListener("change", onChange);
     return () => mql.removeEventListener("change", onChange);
   }, []);
+  // Register this column as the "open-in-dock" surface target — but only while
+  // the dock is actually visible (≥1440px). When it isn't, the controller falls
+  // back to the modal surface so a docked room is never stranded.
+  useEffect(() => {
+    registerDockSlot(wideDesktop ? asideRef.current : null);
+    return () => registerDockSlot(null);
+  }, [registerDockSlot, wideDesktop]);
+  // When a live room is docked, LiveRoomHost renders it (fixed) over this
+  // column — hide the module stack behind it so the room "populates the entire
+  // docking station". Hide with CSS (not unmount) so DockStation keeps its
+  // config + doesn't refetch /api/me/dock (nor flash) on every minimize/restore.
+  const dockRoomActive = roomId != null && surface === "dock";
   return (
-    <aside className="hidden min-[1440px]:block shrink-0 w-[544px] sticky top-0 h-screen overflow-y-auto p-4 pl-2 border-l border-ink-700/60">
-      {wideDesktop && <DockStation />}
+    <aside
+      ref={asideRef}
+      className="hidden min-[1440px]:block shrink-0 w-[544px] sticky top-0 h-screen overflow-y-auto p-4 pl-2 border-l border-ink-700/60"
+    >
+      {wideDesktop && (
+        <div className={dockRoomActive ? "hidden" : "contents"}>
+          <DockStation />
+        </div>
+      )}
     </aside>
   );
 }
