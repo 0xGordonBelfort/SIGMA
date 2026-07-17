@@ -39,3 +39,11 @@ export function CueCardPageChrome({
  *  26px row / 16px column gaps. */
 export const CUE_GRID_CLASS =
   "grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-x-4 gap-y-[26px]";
+
+/** Terminal-embed variant of the cue grid — capped at EXACTLY 5 per row at
+ *  desktop review widths (user, round 7: auto-fill was flowing ~7 across the
+ *  Terminal's full-width column). Below ~1100px it steps down (4 → 3 → 2)
+ *  so cards are never squeezed unreadably. Same gaps + card behavior as
+ *  CUE_GRID_CLASS; only the column template differs. */
+export const CUE_GRID_5COL_CLASS =
+  "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 min-[1100px]:grid-cols-5 gap-x-4 gap-y-[26px]";

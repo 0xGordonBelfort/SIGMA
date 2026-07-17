@@ -40,6 +40,7 @@ import { isPaperMarket } from "@/lib/predictions/marketMode";
 import { PaperBadge, PaperExplainerLine } from "./PaperBadge";
 import { cn } from "@/lib/utils";
 import { PredictionMarketCueCard } from "@/components/cuecards/PredictionMarketCueCard";
+import { CUE_GRID_5COL_CLASS } from "@/components/cuecards/PageChrome";
 import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
 import { marketToCueVM } from "@/components/cuecards/adapters";
 
@@ -47,10 +48,7 @@ export function PredictionMarketsPageLayout({
   markets,
   autoSuggest = false,
   onSuggestConsumed,
-  // Kept for API compatibility with the Terminal embed — the locked
-  // auto-fill cue grid now adapts to any column width by itself.
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  wide: _wide = false,
+  wide = false,
 }: {
   markets: LivePredictionCardData[];
   /** When flipped true (e.g. by the universal "Create Prediction
@@ -59,9 +57,13 @@ export function PredictionMarketsPageLayout({
    *  `onSuggestConsumed` so a subsequent click re-opens it. */
   autoSuggest?: boolean;
   onSuggestConsumed?: () => void;
-  /** Wide embed mode — set when this layout is mounted inside the
-   *  Sigma Terminal (which drops AppShell's max-w-[640px] reading
-   *  cap). In wide mode the card grid fans out to 4 columns. */
+  /** Terminal-embed mode — set only when this layout is mounted inside
+   *  the Sigma Terminal (which drops AppShell's max-w-[640px] reading
+   *  cap). Round 7 (user): the embed DROPS the PageChrome block (the
+   *  "Predictions" title + Paper-trading badge/explainer + search pill)
+   *  entirely — the Terminal has its own header — and the grid caps at
+   *  exactly 5 per row instead of auto-filling ~7 across the wide
+   *  column. The standalone /prediction-markets page is unchanged. */
   wide?: boolean;
 }) {
   // Selected-market state. First card wins by default so users see
@@ -215,10 +217,12 @@ export function PredictionMarketsPageLayout({
   if (markets.length === 0) {
     return (
       <>
-        <PageChrome
-          searchQuery={searchQuery}
-          onSearchChange={setSearchQuery}
-        />
+        {!wide && (
+          <PageChrome
+            searchQuery={searchQuery}
+            onSearchChange={setSearchQuery}
+          />
+        )}
         <div className="py-20 text-center space-y-3">
           <p className="text-base font-bold text-white">No open markets yet</p>
           <p className="text-sm text-ink-300">
@@ -250,23 +254,31 @@ export function PredictionMarketsPageLayout({
     // page is meant to be browsed top-to-bottom; the drawer is the
     // one-card-at-a-time surface.
     <>
-      <PageChrome
-        searchQuery={searchQuery}
-        onSearchChange={setSearchQuery}
-        // One page-level explainer when any paper (no-escrow AMM)
-        // markets are in the list — per-card badges mark the rows.
-        hasPaperMarkets={markets.some(isPaperMarket)}
-      />
+      {/* Terminal embed (wide): NO PageChrome — the paper-trading search
+          bar (title + Paper badge/explainer + search pill) is gone from
+          the Terminal's Predictions tab per round-7 review. Standalone
+          /prediction-markets keeps it. */}
+      {!wide && (
+        <PageChrome
+          searchQuery={searchQuery}
+          onSearchChange={setSearchQuery}
+          // One page-level explainer when any paper (no-escrow AMM)
+          // markets are in the list — per-card badges mark the rows.
+          hasPaperMarkets={markets.some(isPaperMarket)}
+        />
+      )}
       {/* Card grid */}
       <div
         className={cn(
           "py-3",
-          // Grid mode = the LOCKED cue-card grid (repeat(auto-fill,
-          // minmax(200px,1fr))) — it adapts itself to the standalone
-          // page's max-w-[640px] column AND the Terminal's wide embed,
-          // so the old wide/narrow column split is no longer needed.
+          // Grid mode: the standalone page keeps the LOCKED auto-fill cue
+          // grid (it adapts to the max-w-[640px] column); the Terminal
+          // embed caps at exactly 5 per row (round-7 review — auto-fill
+          // flowed ~7 across the wide column).
           cardLayout === "grid"
-            ? "grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-x-4 gap-y-[26px]"
+            ? wide
+              ? CUE_GRID_5COL_CLASS
+              : "grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-x-4 gap-y-[26px]"
             : "space-y-3"
         )}
       >

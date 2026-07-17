@@ -21,7 +21,7 @@
 import { useMemo } from "react";
 import { cn } from "@/lib/utils";
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
-import { CUE_GRID_CLASS } from "./PageChrome";
+import { CUE_GRID_5COL_CLASS } from "./PageChrome";
 import { CreatorTokenCueCard } from "./CreatorTokenCueCard";
 import { PreSaleCueCard } from "./PreSaleCueCard";
 import { useCardEngagement } from "./useCardEngagement";
@@ -65,7 +65,10 @@ export function TerminalQCardGrid({
 
   return (
     <>
-      <div className={cn("py-3", CUE_GRID_CLASS)} data-testid="terminal-cue-grid">
+      {/* 5-per-row cap (round 7): the Terminal's full-width column let the
+          locked auto-fill grid flow ~7 across — capped column template,
+          cards themselves untouched. */}
+      <div className={cn("py-3", CUE_GRID_5COL_CLASS)} data-testid="terminal-cue-grid">
         {vms.map((vm, i) => {
           const launch = launches[i];
           const isSelected = vm.mint === selectedMint;
