@@ -15,6 +15,7 @@ import { AppShell } from "@/components/nav/AppShell";
 import { DiamondsView } from "@/components/diamonds/DiamondsView";
 import { DiamondAccountProvider } from "@/components/diamonds/DiamondAccountProvider";
 import { demoDiamondMarket } from "@/lib/diamonds/demo";
+import { useQuickBuy, writeQuickBuy, QUICK_BUY_PRESETS } from "@/lib/quickbuy";
 
 /* ── wallet / holdings dropdown — the pump.fun-style balance panel in the
    header palette, per the review screenshot: $ balance pill → YOUR BALANCE
@@ -105,9 +106,11 @@ function WalletDropdown() {
    filters every landing section. Live Spaces + watchlist are static preview
    stand-ins (the real cluster mounts LiveSpacesDrawer). ── */
 function SigmaTopBar({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  // Quick Buy — pump.fun-style one-click purchasing toggle (visual state in
-  // the preview; the buy-path wiring lands with the marketplace hookup).
-  const [quickBuy, setQuickBuy] = useState(false);
+  // Quick Buy — the platform-wide one-click purchase preference. The dropdown
+  // toggles it and picks the preset spend; every Buy button on the page reads
+  // the same store and swaps to the ⚡ face when armed.
+  const quickBuy = useQuickBuy();
+  const [qbOpen, setQbOpen] = useState(false);
   return (
     <div className="flex h-[60px] items-center gap-3 bg-[#0e100e] px-4">
       <button
@@ -144,20 +147,79 @@ function SigmaTopBar({ value, onChange }: { value: string; onChange: (v: string)
 
       {/* Quick Buy + Wallet + Live Spaces cluster — right-aligned */}
       <div className="ml-auto flex h-10 shrink-0 items-stretch gap-2">
-        <button
-          type="button"
-          aria-pressed={quickBuy}
-          onClick={() => setQuickBuy((v) => !v)}
-          title={quickBuy ? "Quick Buy is ON — one-click purchases" : "Quick Buy is OFF"}
-          className={`inline-flex h-full items-center gap-2 rounded-lg border px-3.5 text-[14px] font-bold transition active:scale-[0.98] ${
-            quickBuy
-              ? "border-[#4ade80]/40 bg-[#4ade80]/10 text-white"
-              : "border-[#232723] bg-[#161916] text-[#8b938b] hover:border-white/20 hover:text-white"
-          }`}
-        >
-          <Zap size={15} className={quickBuy ? "fill-green-300 text-green-300" : ""} />
-          Quick Buy
-        </button>
+        <div className="relative shrink-0">
+          <button
+            type="button"
+            aria-expanded={qbOpen}
+            aria-label="Quick Buy settings"
+            onClick={() => setQbOpen((o) => !o)}
+            title={quickBuy.on ? `Quick Buy is ON — ◎ ${quickBuy.amountSol} per buy` : "Quick Buy is OFF"}
+            className={`inline-flex h-full items-center gap-2 rounded-lg border px-3.5 text-[14px] font-bold transition active:scale-[0.98] ${
+              quickBuy.on || qbOpen
+                ? "border-[#4ade80]/40 bg-[#4ade80]/10 text-white"
+                : "border-[#232723] bg-[#161916] text-[#8b938b] hover:border-white/20 hover:text-white"
+            }`}
+          >
+            <Zap size={15} className={quickBuy.on ? "fill-green-300 text-green-300" : ""} />
+            Quick Buy
+            {quickBuy.on ? (
+              <span className="rounded bg-green-400/15 px-1.5 py-0.5 font-mono text-[11px] font-extrabold text-green-300">
+                ◎ {quickBuy.amountSol}
+              </span>
+            ) : null}
+            <ChevronDown size={13} className={`text-[#8b938b] transition-transform ${qbOpen ? "rotate-180" : ""}`} />
+          </button>
+
+          {qbOpen && (
+            <>
+              <button type="button" aria-hidden tabIndex={-1} onClick={() => setQbOpen(false)} className="fixed inset-0 z-40 cursor-default" />
+              <div className="absolute right-0 top-[calc(100%+8px)] z-50 w-[260px] overflow-hidden rounded-xl border border-[#232723] bg-[#151815] p-3.5 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]">
+                {/* on/off */}
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={quickBuy.on}
+                  onClick={() => writeQuickBuy({ ...quickBuy, on: !quickBuy.on })}
+                  className="flex w-full items-center justify-between rounded-lg px-1 py-1 text-left"
+                >
+                  <span className="flex items-center gap-2 text-[13px] font-bold text-white">
+                    <Zap size={14} className={quickBuy.on ? "fill-green-300 text-green-300" : "text-[#8b938b]"} />
+                    Quick Buy
+                  </span>
+                  <span
+                    className={`relative h-5 w-9 rounded-full transition-colors ${quickBuy.on ? "bg-green-500" : "bg-[#2a2e2a]"}`}
+                  >
+                    <span
+                      className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all ${quickBuy.on ? "left-[18px]" : "left-0.5"}`}
+                    />
+                  </span>
+                </button>
+                <p className="mt-1 px-1 text-[10.5px] leading-snug text-[#8b938b]">
+                  One click buys instantly at your preset amount — every Buy button becomes ⚡.
+                </p>
+                {/* presets */}
+                <div className="mt-3 grid grid-cols-5 gap-1.5">
+                  {QUICK_BUY_PRESETS.map((amt) => (
+                    <button
+                      key={amt}
+                      type="button"
+                      onClick={() => writeQuickBuy({ on: true, amountSol: amt })}
+                      aria-pressed={quickBuy.amountSol === amt}
+                      className={`h-8 rounded-lg font-mono text-[11px] font-extrabold tabular-nums transition ${
+                        quickBuy.amountSol === amt
+                          ? "bg-green-500/20 text-green-300 shadow-[inset_0_0_0_1px_rgba(74,222,128,0.4)]"
+                          : "bg-[#161916] text-[#8b938b] shadow-[inset_0_0_0_1px_#232723] hover:text-white"
+                      }`}
+                    >
+                      {amt}
+                    </button>
+                  ))}
+                </div>
+                <p className="mt-1.5 px-1 text-right font-mono text-[9.5px] uppercase tracking-wider text-[#8b938b]">SOL per buy</p>
+              </div>
+            </>
+          )}
+        </div>
         <WalletDropdown />
         <div className="relative">
           <button

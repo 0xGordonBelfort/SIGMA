@@ -143,7 +143,7 @@ export function AuctionsView({
   return (
     <div className="space-y-4">
       {/* ── Sub-hero: CRT title + value-first stat boxes (BagWorkHero grammar) ── */}
-      <section className="relative overflow-hidden rounded-3xl border border-ink-800 bg-black px-6 py-5">
+      <section className="relative overflow-hidden rounded-3xl border border-ink-800 bg-black px-6 py-9">
         <div
           aria-hidden
           className="absolute inset-0"

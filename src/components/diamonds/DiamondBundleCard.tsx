@@ -13,11 +13,12 @@
 // runtime colour). Below: the seller row, then price + a short→Buy hover-flip button.
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { Check, Gem } from "lucide-react";
+import { Check, Gem, Zap } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow } from "@/components/org/BadgeIcon";
 import { DiamondActionsMenu, SHARE_MENU_ITEMS } from "./DiamondActionsMenu";
 import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
+import { useQuickBuy } from "@/lib/quickbuy";
 import { formatSol } from "@/lib/diamonds/format";
 import { makeReactionSource } from "@/lib/reaction-sources";
 import { TIERS, serialTag, type TierMeta } from "@/lib/diamonds/tiers";
@@ -126,6 +127,8 @@ export const DiamondBundleCard = memo(function DiamondBundleCard({
 }) {
   const { seller, tier } = bundle;
   const t = TIERS[tier];
+  // Quick Buy armed → the Buy face becomes the lightning bolt.
+  const quickBuy = useQuickBuy();
   const ac = (a: number) => `rgba(${t.rgb},${a})`;
   // Clip Studio in reaction mode over this listing (share menu → React).
   // The tier's animated NFT clip plays as the base when it loads; the
@@ -275,9 +278,9 @@ export const DiamondBundleCard = memo(function DiamondBundleCard({
               <Gem size={13} />
               {t.short}
             </span>
-            {/* hover: Buy */}
-            <span className="absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-150 group-hover/buy:opacity-100">
-              Buy
+            {/* hover: Buy — or the ⚡ quick-buy face when armed */}
+            <span className="absolute inset-0 flex items-center justify-center gap-1 opacity-0 transition-opacity duration-150 group-hover/buy:opacity-100">
+              {quickBuy.on ? <Zap size={15} className="fill-current" aria-label={`Quick buy ◎ ${quickBuy.amountSol}`} /> : "Buy"}
             </span>
           </button>
         )}
