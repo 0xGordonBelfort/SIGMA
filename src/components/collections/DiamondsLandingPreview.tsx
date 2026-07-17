@@ -9,7 +9,7 @@
 // feat/diamonds-integration branch that :3000 serves.
 
 import { useMemo, useState } from "react";
-import { Search, ChevronLeft, ClipboardList, Mic, Plus, ChevronDown, Copy, Eye, ArrowDownToLine, ArrowUpFromLine, Clock3 } from "lucide-react";
+import { Search, ChevronLeft, ClipboardList, Mic, Radio, ChevronDown, Copy, Eye, ArrowDownToLine, ArrowUpFromLine, Clock3 } from "lucide-react";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { AppShell } from "@/components/nav/AppShell";
 import { DiamondsView } from "@/components/diamonds/DiamondsView";
@@ -160,10 +160,11 @@ function SigmaTopBar({ value, onChange }: { value: string; onChange: (v: string)
         </div>
         <button
           type="button"
-          aria-label="Start a Live Space"
-          className="inline-flex aspect-square h-full shrink-0 items-center justify-center rounded-lg border border-[#232723] bg-[#161916] text-white transition hover:border-white/20 active:scale-[0.98]"
+          aria-label="Go Live"
+          className="inline-flex h-full shrink-0 items-center gap-2 rounded-lg border border-[#232723] bg-[#161916] px-4 text-[14px] font-bold text-white transition hover:border-white/20 active:scale-[0.98]"
         >
-          <Plus size={20} />
+          <Radio size={15} className="text-green-300" />
+          Go Live
         </button>
       </div>
     </div>
