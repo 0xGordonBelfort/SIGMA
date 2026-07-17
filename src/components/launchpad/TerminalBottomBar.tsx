@@ -184,6 +184,16 @@ export function TerminalBottomBar({
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const active = pinned ?? hovered;
 
+  // Round 9: the header kit's watchlist square opens this drawer via a
+  // window event — the SigmaTopBar lives in a separate tree, so a tiny
+  // event bridge beats threading state through the whole layout.
+  useEffect(() => {
+    const openWatchlist = () => setPinned("watchlist");
+    window.addEventListener("sigma:open-watchlist", openWatchlist);
+    return () =>
+      window.removeEventListener("sigma:open-watchlist", openWatchlist);
+  }, []);
+
   // Clip Studio reaction source (PnL drawers' React action). HOISTED here —
   // the launcher must outlive the drawers: BottomDrawer hard-unmounts its
   // children on close, and its outside-pointerdown / hover-leave close paths

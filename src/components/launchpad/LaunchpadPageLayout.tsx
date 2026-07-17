@@ -34,8 +34,6 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   Check,
   ChevronDown,
-  ChevronLeft,
-  ClipboardList,
   Flame,
   Gauge,
   Layers,
@@ -44,14 +42,11 @@ import {
   Loader2,
   Repeat,
   Search,
-  Mic,
-  Plus,
   SlidersHorizontal,
   TrendingUp,
   Users,
   X,
 } from "lucide-react";
-import Link from "next/link";
 import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext";
 import { useTerminalMode } from "@/components/nav/TerminalModeContext";
 import { buildLiveSpaces } from "@/components/launchpad/liveSpaces";
@@ -88,8 +83,8 @@ import {
 } from "./TrendingCueRail";
 import { DexBoostRail } from "./DexBoostRail";
 import { TerminalRailAlternator } from "./TerminalRailAlternator";
+import { SigmaTopBar } from "@/components/chrome/SigmaTopBar";
 import { SigmaBadge } from "@/components/ui/SigmaBadge";
-import { PortfolioPanel } from "./PortfolioPanel";
 import {
   getTerminalEntryByMint,
   terminalEntryFromLaunch,
@@ -943,9 +938,6 @@ export function LaunchpadPageLayout({
 
 /** Square icon button — the trade-page top-bar chrome (same recipe as
  *  CommunitiesTopBar, sized to this bar's 44px controls). */
-const HEADER_SQUARE_BTN =
-  "flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-ink-700 bg-ink-800 text-ink-400 transition hover:border-white/20 hover:text-white active:scale-95";
-
 function TerminalHeader({
   activeTab,
   onTabChange,
@@ -1016,44 +1008,32 @@ function TerminalHeader({
         isPredictionsTab ? "relative z-40" : "sticky top-0 z-40"
       )}
     >
-      {/* ── Row 1 — the slim trade-page top bar (user reference,
-          2026-07-17): ‹ back · SOL-balance dropdown pill · clipboard ·
-          … · Live Spaces cluster. The SIGMA TΣRMINAL wordmark is
-          removed; the search pill lives in Row 2's centered group. ── */}
-      <div className="flex h-14 items-center gap-2.5">
-        {/* Back — standard history back (CommunitiesTopBar). */}
-        <button
-          type="button"
-          aria-label="Back"
-          onClick={() => window.history.back()}
-          className={HEADER_SQUARE_BTN}
-        >
-          <ChevronLeft size={18} />
-        </button>
-
-        {/* SOL balance pill — the old Portfolio wallet button folded in:
-            green dot + balance + chevron opens the same PortfolioPanel. */}
-        <TerminalPortfolioDropdown />
-
-        {/* Clipboard → the real /bookmarks page (CommunitiesTopBar).
-            Hidden in Swap mode with the rest of the board chrome. */}
-        {!liquidityMode && (
-          <Link
-            href="/bookmarks"
-            aria-label="Bookmarks"
-            title="Bookmarks"
-            className={HEADER_SQUARE_BTN}
-          >
-            <ClipboardList size={16} />
-          </Link>
-        )}
-
-        {/* Live Spaces cluster — far right (the REAL Communities/trade-view
-            composition: useLiveRooms + buildLiveSpaces + drawer + "+"). */}
-        {anchorLaunch && (
-          <div className="ml-auto shrink-0">
-            <TerminalLiveSpaces launch={anchorLaunch} />
-          </div>
+      {/* ── Row 1 — the platform-standard SigmaTopBar kit (round 9;
+          imported from feat/diamonds-landing @ e4d3cfc): back square ·
+          search (⌘K) · watchlist · ⚡ Quick Buy · wallet $ pill · Live
+          Spaces · Go Live. Runs edge-to-edge of the main column
+          (-mx-4 cancels the sticky block's px-4; -mt-2 its pt-2). The
+          kit search is wired to the SAME searchQuery as Row 2's pill
+          ("both bars verbatim" — user decision), so the two fields
+          mirror each other and both live-filter the board. NOTE: the
+          old SOL-balance pill (PortfolioPanel) is dropped from this
+          page — the kit's wallet pill shows its own mock panel. */}
+      <div className="-mx-4 -mt-2">
+        {anchorLaunch ? (
+          <TerminalKitTopBar
+            searchQuery={searchQuery}
+            onSearchChange={onSearchChange}
+            launch={anchorLaunch}
+          />
+        ) : (
+          <SigmaTopBar
+            search={searchQuery}
+            onSearchChange={onSearchChange}
+            onBack={() => window.history.back()}
+            onWatchlist={() =>
+              window.dispatchEvent(new Event("sigma:open-watchlist"))
+            }
+          />
         )}
       </div>
 
@@ -1224,20 +1204,29 @@ function TerminalHeader({
   );
 }
 
-/** The REAL Live Spaces cluster (button + pulsing listener badge + drawer +
- *  "+" start) — the same useLiveRooms + buildLiveSpaces + LiveSpacesDrawer
+/** Row 1 host: the platform-standard SigmaTopBar wired to the REAL Live
+ *  Spaces stack — the same useLiveRooms + buildLiveSpaces + LiveSpacesDrawer
  *  composition CommunitiesTopBar/TokenTradingView mount, anchored on the
- *  Terminal's top launch. */
-function TerminalLiveSpaces({ launch }: { launch: FakeSigmaLaunch }) {
+ *  Terminal's top launch. The kit's Live Spaces button is the drawer
+ *  trigger/anchor (via the optional wiring props our copy adds); Go Live
+ *  routes to the Create Live Space form pre-filled for the anchor token
+ *  (the old "+" behavior). */
+function TerminalKitTopBar({
+  searchQuery,
+  onSearchChange,
+  launch,
+}: {
+  searchQuery: string;
+  onSearchChange: (q: string) => void;
+  launch: FakeSigmaLaunch;
+}) {
   const router = useRouter();
   const live = useLiveRooms(launch.mint, launch.creator);
   const spaces = useMemo(() => buildLiveSpaces(launch, live), [launch, live]);
   const [spacesOpen, setSpacesOpen] = useState(false);
   const liveSpacesBtnRef = useRef<HTMLButtonElement>(null);
-  const totalListeners = spaces.totalListeners;
-  const hasLiveSpaces = !!spaces.creator || spaces.community.length > 0;
 
-  // "+" → the Create Live Space form pre-filled for the anchor token
+  // Go Live → the Create Live Space form pre-filled for the anchor token
   // (same URLSearchParams recipe as TokenTradingView / CommunitiesTopBar).
   const startLiveSpace = () => {
     const params = new URLSearchParams({
@@ -1248,45 +1237,20 @@ function TerminalLiveSpaces({ launch }: { launch: FakeSigmaLaunch }) {
     router.push(`/streams/new?${params.toString()}`);
   };
 
-  if (!hasLiveSpaces) return null;
-
   return (
     <>
-      <div className="flex h-11 items-stretch gap-2">
-        <div className="relative">
-          <button
-            ref={liveSpacesBtnRef}
-            type="button"
-            onClick={() => setSpacesOpen((v) => !v)}
-            aria-label={`Live Spaces — ${totalListeners} listening for $${launch.ticker}`}
-            title={`${totalListeners} listening in live spaces for $${launch.ticker}`}
-            className="relative inline-flex h-full items-center gap-2 whitespace-nowrap rounded-xl border border-ink-700 bg-ink-800 px-4 text-[14px] font-bold text-white transition hover:border-white/20 active:scale-[0.98]"
-          >
-            <Mic size={17} className="shrink-0 text-white" />
-            <span className="whitespace-nowrap">Live Spaces</span>
-          </button>
-          {totalListeners > 0 && (
-            <span className="pointer-events-none absolute -right-1.5 -top-1.5 inline-flex h-[22px] min-w-[22px] items-center justify-center">
-              <span
-                className="absolute inline-flex h-full w-full rounded-full bg-green-400 opacity-60 motion-safe:animate-ping"
-                aria-hidden
-              />
-              <span className="relative inline-flex h-[22px] min-w-[22px] items-center justify-center rounded-full bg-green-400 px-1.5 text-[11px] font-extrabold tabular-nums text-black ring-2 ring-ink-900">
-                {totalListeners > 999 ? "999+" : totalListeners}
-              </span>
-            </span>
-          )}
-        </div>
-        <button
-          type="button"
-          onClick={startLiveSpace}
-          aria-label={`Start a Live Space for $${launch.ticker}`}
-          title={`Start a Live Space for $${launch.ticker}`}
-          className="inline-flex aspect-square h-full shrink-0 items-center justify-center rounded-xl border border-ink-700 bg-ink-800 text-white transition hover:border-white/20 active:scale-[0.98]"
-        >
-          <Plus size={18} />
-        </button>
-      </div>
+      <SigmaTopBar
+        search={searchQuery}
+        onSearchChange={onSearchChange}
+        onBack={() => window.history.back()}
+        onWatchlist={() =>
+          window.dispatchEvent(new Event("sigma:open-watchlist"))
+        }
+        liveSpacesCount={spaces.totalListeners}
+        onLiveSpaces={() => setSpacesOpen((v) => !v)}
+        liveSpacesButtonRef={liveSpacesBtnRef}
+        onGoLive={startLiveSpace}
+      />
       <LiveSpacesDrawer
         open={spacesOpen}
         onClose={() => setSpacesOpen(false)}
@@ -1764,71 +1728,11 @@ function DualRangeSlider({
   );
 }
 
-/* ── SOL balance dropdown pill ───────────────────────────────────
- * The old Portfolio wallet button, folded into the trade-bar's balance
- * pill (user reference, 2026-07-17): green dot + "12.48 SOL" + chevron.
- * Opens the SAME shared <PortfolioPanel> popover (balance, address, quick
- * actions) the left-nav bottom wallet trigger reuses — nothing lost.
- * 12.48 is the demo balance (the panel itself is demo-backed); a real
- * wallet feed slots into the label without touching the dropdown. */
-function TerminalPortfolioDropdown() {
-  const [open, setOpen] = useState(false);
-  const wrapRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDocClick = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("mousedown", onDocClick);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDocClick);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
-
-  return (
-    <div ref={wrapRef} className="relative shrink-0">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-label="Portfolio — 12.48 SOL"
-        className={cn(
-          "flex items-center gap-2 px-3.5 h-11 rounded-xl border text-[13.5px] font-bold tabular-nums transition-all duration-200 ease-out",
-          open
-            ? "bg-ink-800 border-green-400/55 text-white"
-            : "bg-ink-800 border-ink-700 text-white hover:border-white/20"
-        )}
-      >
-        <span
-          className="h-2 w-2 shrink-0 rounded-full bg-green-400"
-          style={{ boxShadow: "0 0 8px rgba(74,222,128,0.8)" }}
-          aria-hidden
-        />
-        12.48 SOL
-        <ChevronDown
-          size={14}
-          className={cn(
-            "text-ink-400 transition-transform duration-200",
-            open && "rotate-180"
-          )}
-        />
-      </button>
-
-      {open && (
-        <PortfolioPanel className="absolute left-0 top-[calc(100%+6px)]" />
-      )}
-    </div>
-  );
-}
+/* NOTE (round 9): the old TerminalPortfolioDropdown (SOL-balance pill →
+ * shared PortfolioPanel) was REMOVED with the SigmaTopBar adoption — the
+ * kit's wallet $ pill shows its own mock panel, so PortfolioPanel is no
+ * longer reachable from this page (still reachable from the left-nav
+ * wallet trigger elsewhere in the app). */
 
 function TabButton({
   label,

@@ -40,6 +40,7 @@ import {
   useTerminalMode,
 } from "@/components/nav/TerminalModeContext";
 import { QuoteComposeProvider } from "@/components/post/QuoteComposeContext";
+import { TwoToneTheme } from "@/components/chrome/TwoToneTheme";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -153,6 +154,11 @@ export function TrenchesPreviewClient({
     <DiamondRewardsProvider>
       <TerminalModeProvider>
         <QuoteComposeProvider value={PREVIEW_QUOTE_COMPOSE}>
+          {/* Round 9: route-scoped green-charcoal remap (the platform
+              header kit's palette) — re-tints every ink-* surface on
+              this preview, sidebar included, without touching frozen
+              components. */}
+          <TwoToneTheme />
           <PreviewShell>
             {/* LaunchpadPageLayout reads ?tab=/?token= via useSearchParams —
                 Next requires a Suspense boundary around that in a page. */}
