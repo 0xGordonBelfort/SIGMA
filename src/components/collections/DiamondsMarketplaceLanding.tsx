@@ -10,7 +10,7 @@
 // backend lands — the section hints say so.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Search, Heart, ChevronLeft, ChevronRight, ChevronsUpDown } from "lucide-react";
+import { Search, Heart, ChevronLeft, ChevronRight, ChevronsUpDown, Plus } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { TIERS } from "@/lib/diamonds/tiers";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
@@ -241,7 +241,14 @@ function CollectionRow({
  *  Collections backend lands (hearts celebrate locally on demo rows; the
  *  hints say "sample"). Pass `search` to filter from an external input
  *  (the :3040 preview's top bar); otherwise the landing renders its own. */
-export function DiamondsMarketplaceLanding({ search: externalSearch }: { search?: string }) {
+export function DiamondsMarketplaceLanding({
+  search: externalSearch,
+  onList,
+}: {
+  search?: string;
+  /** Opens the List-a-collectible modal (DiamondsView wires its own). */
+  onList?: () => void;
+}) {
   const [rows, setRows] = useState<CollectionVM[]>(() => demoCollections());
   const [dRows, setDRows] = useState<DiamondItemVM[]>(() => demoDiamonds());
   const [ownSearch, setOwnSearch] = useState("");
@@ -332,15 +339,29 @@ export function DiamondsMarketplaceLanding({ search: externalSearch }: { search?
   return (
     <div className="mx-auto w-full max-w-[1600px] pb-10 pt-1">
       {externalSearch === undefined ? (
-        <label className="flex h-10 w-full max-w-[380px] items-center gap-2 rounded-xl border border-ink-700 bg-ink-850 px-3.5">
-          <Search size={14} className="shrink-0 text-ink-500" />
-          <input
-            value={ownSearch}
-            onChange={(e) => setOwnSearch(e.target.value)}
-            placeholder="Search diamonds, collections, creators…"
-            className="min-w-0 flex-1 bg-transparent text-sm text-white placeholder:text-ink-500 focus:outline-none"
-          />
-        </label>
+        /* Centered search + the List action on one line (review layout). */
+        <div className="mx-auto flex w-full max-w-[620px] items-center gap-2.5">
+          <label className="flex h-11 min-w-0 flex-1 items-center gap-2 rounded-xl border border-ink-700 bg-ink-850 px-3.5">
+            <Search size={14} className="shrink-0 text-ink-500" />
+            <input
+              value={ownSearch}
+              onChange={(e) => setOwnSearch(e.target.value)}
+              placeholder="Search diamonds, collections, creators…"
+              className="min-w-0 flex-1 bg-transparent text-sm text-white placeholder:text-ink-500 focus:outline-none"
+            />
+          </label>
+          {onList ? (
+            <button
+              type="button"
+              onClick={onList}
+              title="List a collectible for sale"
+              className="inline-flex h-11 shrink-0 items-center gap-1.5 rounded-xl bg-ink-800 px-4 text-sm font-bold text-white ring-1 ring-inset ring-white/5 transition-all duration-150 ease-out will-change-transform hover:-translate-y-px hover:bg-ink-700 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+            >
+              <Plus size={16} />
+              List
+            </button>
+          ) : null}
+        </div>
       ) : null}
 
       {/* ── trending diamonds rail ── */}
