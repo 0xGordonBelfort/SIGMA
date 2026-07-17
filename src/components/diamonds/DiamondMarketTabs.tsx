@@ -8,8 +8,8 @@ import { cn } from "@/lib/utils";
 export type DiamondTab = "market" | "diamonds" | "auctions" | "vault";
 
 const TABS: { key: DiamondTab; label: string; disabled?: boolean }[] = [
-  { key: "market", label: "Marketplace" },
   { key: "diamonds", label: "Diamonds" },
+  { key: "market", label: "Collections" },
   { key: "auctions", label: "Auctions" },
   { key: "vault", label: "The Vault" },
 ];
