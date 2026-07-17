@@ -34,6 +34,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   Check,
   ChevronDown,
+  ClipboardList,
   Flame,
   Gauge,
   Layers,
@@ -48,6 +49,7 @@ import {
   Wallet,
   X,
 } from "lucide-react";
+import Link from "next/link";
 import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext";
 import { useTerminalMode } from "@/components/nav/TerminalModeContext";
 import { SigmaCubeWatermark } from "@/components/launchpad/SigmaCubeWatermark";
@@ -967,6 +969,20 @@ function TerminalHeader({
   liquidityControls?: React.ReactNode;
 }) {
   const [boostsOpen, setBoostsOpen] = useState(false);
+  // ⌘K / Ctrl+K — focus the search pill (the Terminal's search is a live
+  // board filter, so the Communities keycap affordance focuses it here
+  // rather than routing to /search).
+  const searchRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        searchRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   return (
     <div
       className={cn(
@@ -1112,52 +1128,69 @@ function TerminalHeader({
           </div>
         )}
 
-        {/* Search — sits just to the right of the tabs (small ml-3 gap)
-            on the same eyeline. Its LEFT edge stays pinned next to the
-            tabs. On the board tabs (DEX / Quick Trade) it FLEXES to fill
-            whatever space is left between the tabs and the trailing
-            control cluster (Trending dropdown → Filter → Portfolio),
-            capped so it never gets absurdly wide; on the Q-card / Predictions
-            tabs (which carry the wider right panel and no trailing cluster)
-            it keeps a fixed 312px. `transition-all` animates the change.
-            Hidden in Swap mode — the liquidity view owns its own pool search. */}
+        {/* Search — the Communities top-bar pill (magnifier + "Search for
+            coins and users..." + ⌘K keycaps) with the clipboard button
+            beside it (→ /bookmarks), swapped in for the old plain input.
+            SAME wiring behind the new chrome: a real input bound to
+            searchQuery, so the board/Q-grid filtering behavior is
+            unchanged (⌘K focuses it; X clears). Sits in the exact slot +
+            eyeline the old input had: left edge pinned next to the tabs,
+            flexing on board tabs / capped on the Q-card tabs. Hidden in
+            Swap mode — the liquidity view owns its own pool search. */}
         {!liquidityMode && (
         <div
           className={cn(
-            "ml-2 translate-y-[12px] flex items-center gap-2 px-2.5 h-[42px] rounded-lg bg-ink-800 border border-ink-700 focus-within:border-green-400/55 transition-all duration-200 ease-out",
+            "ml-2 translate-y-[12px] flex items-center gap-2 transition-all duration-200 ease-out",
             isBoardTab(activeTab)
-              ? "flex-1 min-w-[64px] max-w-[360px]"
+              ? "flex-1 min-w-[64px] max-w-[410px]"
               : // Creators / Pre-Sales / Predictions carry the 432px right
                 // panel, which narrows the main column. Stay flexible (NOT a
                 // fixed shrink-0 width) so the search reflows within the
                 // narrowed column instead of overflowing under that panel —
                 // mirroring how the trending carousels make room for the rail.
-                "flex-1 min-w-[120px] max-w-[312px]"
+                "flex-1 min-w-[120px] max-w-[362px]"
           )}
         >
-          <Search size={13} className="text-ink-500 shrink-0" />
-          <input
-            type="search"
-            value={searchQuery}
-            onChange={(e) => onSearchChange(e.target.value)}
-            placeholder={
-              activeTab === "dex"
-                ? "Search DEX tokens..."
-                : "Search name, ticker, @creator..."
-            }
-            className="flex-1 min-w-0 bg-transparent text-[12px] text-white placeholder:text-ink-500 focus:outline-none"
-            aria-label="Search tokens"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => onSearchChange("")}
-              aria-label="Clear search"
-              className="shrink-0 text-ink-500 hover:text-white transition"
-            >
-              <X size={12} />
-            </button>
-          )}
+          <div className="flex h-[42px] min-w-0 flex-1 items-center gap-2.5 rounded-lg border border-ink-700 bg-ink-800 px-3 transition hover:border-white/20 focus-within:border-white/20">
+            <Search size={15} className="shrink-0 text-ink-400" />
+            <input
+              ref={searchRef}
+              type="search"
+              value={searchQuery}
+              onChange={(e) => onSearchChange(e.target.value)}
+              placeholder="Search for coins and users..."
+              className="min-w-0 flex-1 bg-transparent text-[13px] text-white placeholder:text-ink-400 focus:outline-none"
+              aria-label="Search for coins and users"
+            />
+            {searchQuery ? (
+              <button
+                type="button"
+                onClick={() => onSearchChange("")}
+                aria-label="Clear search"
+                className="shrink-0 text-ink-500 hover:text-white transition"
+              >
+                <X size={12} />
+              </button>
+            ) : (
+              <span className="flex shrink-0 items-center gap-1">
+                <kbd className="rounded border border-ink-600 px-1 text-[11px] text-ink-400">
+                  ⌘
+                </kbd>
+                <kbd className="rounded border border-ink-600 px-1.5 text-[11px] text-ink-400">
+                  K
+                </kbd>
+              </span>
+            )}
+          </div>
+          {/* Clipboard → the real /bookmarks page (Communities top bar). */}
+          <Link
+            href="/bookmarks"
+            aria-label="Bookmarks"
+            title="Bookmarks"
+            className="flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-lg border border-ink-700 bg-ink-800 text-ink-400 transition hover:border-white/20 hover:text-white active:scale-95"
+          >
+            <ClipboardList size={16} />
+          </Link>
         </div>
         )}
 
