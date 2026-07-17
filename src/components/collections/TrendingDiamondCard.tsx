@@ -15,6 +15,7 @@ import { BadgeRow } from "@/components/org/BadgeIcon";
 import { formatCompactAmount } from "@/lib/bagwork/format";
 import type { CollectionVM } from "@/lib/collections/types";
 import type { DiamondItemVM } from "@/lib/collections/demoDiamonds";
+import { TierMediaVideo } from "@/components/diamonds/DiamondBundleCard";
 import { CollectionShareMenu } from "./CollectionShareMenu";
 import { useCollectionHeart } from "./useCollectionHeart";
 
@@ -67,12 +68,10 @@ export function TrendingDiamondCard({
         className="relative aspect-square w-full overflow-hidden rounded-xl border border-ink-700 transition-shadow duration-200 group-hover:shadow-[0_18px_44px_-16px_rgba(0,0,0,0.85)]"
         style={{ background: t.cardBg }}
       >
-        <div
-          aria-hidden
-          className="absolute inset-0 grid place-items-center text-[54px] transition-transform duration-300 group-hover:scale-[1.05]"
-          style={{ color: `rgba(${t.rgb},0.95)`, filter: `drop-shadow(0 0 24px rgba(${t.glowRgb},0.45))` }}
-        >
-          ◆
+        {/* the REAL NFT art — the tier's reveal clip (gem-art fallback while
+            it decodes, off-screen, or under reduced motion) */}
+        <div aria-hidden className="absolute inset-0 transition-transform duration-300 group-hover:scale-[1.05]">
+          <TierMediaVideo tier={t} />
         </div>
 
 

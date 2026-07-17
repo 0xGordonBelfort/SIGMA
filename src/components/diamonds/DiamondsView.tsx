@@ -23,7 +23,7 @@ import { DiamondCube } from "./DiamondCube";
 import { DiamondLeaderboard } from "./DiamondLeaderboard";
 import { DiamondMarketTabs, type DiamondTab } from "./DiamondMarketTabs";
 import { AuctionsView } from "@/components/auctions/AuctionsView";
-import { DiamondsMarketplaceLanding, DiamondsRail } from "@/components/collections/DiamondsMarketplaceLanding";
+import { DiamondsMarketplaceLanding } from "@/components/collections/DiamondsMarketplaceLanding";
 import { MyListings } from "./MyListings";
 import { isDiamondsOnchain } from "@/lib/diamonds/onchain/config";
 import {
@@ -52,6 +52,7 @@ export function DiamondsView({
   canCreateAuctions = false,
   canLootAuctions = false,
   viewerId = null,
+  demoAuctionBoard = false,
 }: {
   data: DiamondMarketData;
   /** Subscriber gate for creating auctions (same gate as posting bounties). */
@@ -60,6 +61,8 @@ export function DiamondsView({
   canLootAuctions?: boolean;
   /** Viewer's user id — auctions filter their own realtime echoes with it. */
   viewerId?: string | null;
+  /** Preview-only: let the Auctions tab fall back to the demo board. */
+  demoAuctionBoard?: boolean;
 }) {
   const [tab, setTab] = useState<DiamondTab>("diamonds");
   /** The persistent header-row search — filters the Marketplace landing. */
@@ -233,21 +236,18 @@ export function DiamondsView({
       {tab === "market" && <DiamondsMarketplaceLanding search={globalSearch} />}
 
       {/* Diamonds (default) — hero banner (floor/volume/listings stats),
-          the Diamonds carousel, then the collectibles browse grid. */}
+          then the collectibles browse grid (the carousel lives on the
+          Collections tab; here it was redundant). */}
       {tab === "diamonds" && (
         <div className="space-y-10">
           <DiamondHero stats={data.stats} />
-
-          <div>
-            <DiamondsRail search={globalSearch} />
-          </div>
 
           {isDiamondsOnchain() ? <MyListings /> : null}
 
           <section className="space-y-4">
             <div className="flex items-center justify-between gap-4">
               <h2 className="text-lg font-bold text-white lg:text-xl">
-                Browse collectibles
+                Browse Diamond Collectibles
               </h2>
               <span className="text-sm font-semibold text-ink-400">
                 {filtersActive
@@ -313,7 +313,7 @@ export function DiamondsView({
         </div>
       )}
 
-      {tab === "auctions" && <AuctionsView canCreate={canCreateAuctions} canLoot={canLootAuctions} viewerId={viewerId} />}
+      {tab === "auctions" && <AuctionsView canCreate={canCreateAuctions} canLoot={canLootAuctions} viewerId={viewerId} demoBoard={demoAuctionBoard} />}
 
       {tab === "vault" && (
         <div className="space-y-5">

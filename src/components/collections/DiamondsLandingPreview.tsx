@@ -201,7 +201,7 @@ export function DiamondsLandingPreview() {
           settlement — onchainLive=false in the sandbox). */}
       <DiamondAccountProvider initialSolBalance={data.solBalance} onchainLive={false}>
         <div className="pt-4">
-          <DiamondsView data={data} canCreateAuctions={false} canLootAuctions={false} viewerId="preview-viewer" />
+          <DiamondsView data={data} canCreateAuctions={false} canLootAuctions={false} viewerId="preview-viewer" demoAuctionBoard />
         </div>
       </DiamondAccountProvider>
     </AppShell>

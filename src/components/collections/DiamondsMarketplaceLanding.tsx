@@ -551,7 +551,7 @@ export function DiamondsMarketplaceLanding({
       <DiamondsRail search={search} />
 
       {/* ── Collections carousel (minting drops) ── */}
-      <SectionHead title="Collections" hint="live LED mint windows · sample data" onLeft={scroll(mintRail, -664)} onRight={scroll(mintRail, 664)} />
+      <SectionHead title="Currently Minting" hint="mint progress · sample data" onLeft={scroll(mintRail, -664)} onRight={scroll(mintRail, 664)} />
       <div ref={mintRail} className="flex gap-4 overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {[...minting, ...minting, ...minting, ...minting].map((c, i) => (
           <MintingCueCard

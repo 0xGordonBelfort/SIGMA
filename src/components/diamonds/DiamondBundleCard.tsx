@@ -47,7 +47,7 @@ function useInView<T extends Element>() {
 // only while near the viewport; off-screen, blocked, or under reduced motion it shows the
 // framed floating gem (the original card look). Mirrors the play().catch fallback used by
 // the Vault/hero clips.
-function TierMediaVideo({ tier }: { tier: TierMeta }) {
+export function TierMediaVideo({ tier }: { tier: TierMeta }) {
   const { ref: ioRef, inView } = useInView<HTMLDivElement>();
   const videoRef = useRef<HTMLVideoElement>(null);
   const [failed, setFailed] = useState(false);

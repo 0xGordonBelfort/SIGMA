@@ -5,8 +5,9 @@
 // badge top-left (no timers here — the clocks belong to Auctions, where time
 // actually decides the outcome). EVERYTHING else —
 // title + share kebab, creator row (square-rounded pfp, blue @handle, gold
-// check + Δ), mint progress + price + Mint button, ◆/♥ engagement — slides
-// up ON the graphic when you hover. Shares useCollectionHeart, so hearts
+// check + Δ), mint progress + price + Mint button — slides up ON the
+// graphic when you hover; ◆/♥ sit BELOW the graphic on hover (bottom-left /
+// bottom-right, the rail grammar). Shares useCollectionHeart, so hearts
 // fire the full DiamondRewards sequence and stay in sync with the table.
 
 import { Heart } from "lucide-react";
@@ -76,7 +77,7 @@ export function MintingCueCard({
         </span>
 
         {/* hover sheet — everything else, ON the graphic */}
-        <div className="absolute inset-x-0 bottom-0 z-[5] flex flex-col gap-2 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-3 pb-10 pt-10 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100">
+        <div className="absolute inset-x-0 bottom-0 z-[5] flex flex-col gap-2 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-3 pb-3 pt-10 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100">
           {/* title + kebab */}
           <div className="flex items-start gap-1.5">
             <h3 className="min-w-0 flex-1 truncate text-[14.5px] font-extrabold leading-snug text-white">{c.name}</h3>
@@ -127,13 +128,15 @@ export function MintingCueCard({
           </div>
         </div>
 
-        {/* ◆ / ♥ — pinned to the card's bottom corners on hover (the same
-            left/right arrangement as the Diamonds carousel). */}
+      </div>
+
+      {/* Below the graphic — ◆ left, ♥ right on hover (the rail grammar) */}
+      <div className="mt-2 flex items-center justify-between gap-2 px-0.5 opacity-0 transition-opacity duration-200 focus-within:opacity-100 group-hover:opacity-100">
         <span
           ref={diamondChipRef}
           title="Diamonds earned from hearts"
-          className="absolute bottom-2 left-2 z-[6] inline-flex items-center gap-1.5 font-mono text-[13px] font-extrabold tabular-nums text-green-300 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100"
-          style={{ textShadow: "0 0 8px rgba(74,222,128,0.5)", filter: "drop-shadow(0 1px 6px rgba(0,0,0,0.95))" }}
+          className="relative inline-flex items-center gap-1.5 font-mono text-[13px] font-extrabold tabular-nums text-green-300"
+          style={{ textShadow: "0 0 8px rgba(74,222,128,0.5)" }}
         >
           <DiamondGlyph size={14} className="shrink-0" />
           <span key={diamonds} className="sigma-count-pop inline-block">{formatCompactAmount(diamonds)}</span>
@@ -149,8 +152,7 @@ export function MintingCueCard({
           onClick={onHeart}
           title="Heart this collection — once per hour"
           aria-label={`Heart ${c.name}`}
-          className="absolute bottom-2 right-2 z-[6] inline-flex items-center gap-1.5 font-mono text-[13px] font-extrabold tabular-nums text-rose-300 opacity-0 transition-transform transition-opacity duration-200 hover:scale-110 active:scale-90 group-hover:opacity-100 group-focus-within:opacity-100"
-          style={{ filter: "drop-shadow(0 1px 6px rgba(0,0,0,0.95))" }}
+          className="relative inline-flex items-center gap-1.5 font-mono text-[13px] font-extrabold tabular-nums text-rose-300 transition-transform hover:scale-110 active:scale-90"
         >
           <Heart size={13} fill="currentColor" strokeWidth={0} />
           <span key={hearts} className="sigma-count-pop inline-block">{formatCompactAmount(hearts)}</span>

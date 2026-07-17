@@ -45,8 +45,20 @@ function StatBox({ label, value, money = false }: { label: string; value: string
   );
 }
 
-export function AuctionsView({ canCreate, canLoot, viewerId }: { canCreate: boolean; canLoot: boolean; viewerId: string | null }) {
-  const [rows, setRows] = useState<AuctionVM[]>(() => (DEMO_MODE ? demoAuctions() : []));
+export function AuctionsView({
+  canCreate,
+  canLoot,
+  viewerId,
+  demoBoard = false,
+}: {
+  canCreate: boolean;
+  canLoot: boolean;
+  viewerId: string | null;
+  /** Preview sandboxes only: show the demo board when the API has no rows. */
+  demoBoard?: boolean;
+}) {
+  const showDemo = DEMO_MODE || demoBoard;
+  const [rows, setRows] = useState<AuctionVM[]>(() => (showDemo ? demoAuctions() : []));
   const [filter, setFilter] = useState<Filter>("all");
   const [search, setSearch] = useState("");
   const [flash, setFlash] = useState<string | null>(null);
@@ -66,11 +78,11 @@ export function AuctionsView({ canCreate, canLoot, viewerId }: { canCreate: bool
       const data = (await res.json()) as { auctions: AuctionVM[] };
       // Real rows win; an empty board shows demo ONLY under DEMO_MODE (never
       // unlabeled fakes in prod — the getAuctions rule).
-      setRows(data.auctions?.length ? data.auctions : DEMO_MODE ? demoAuctions() : []);
+      setRows(data.auctions?.length ? data.auctions : showDemo ? demoAuctions() : []);
     } catch {
       /* keep current rows on transient failure */
     }
-  }, []);
+  }, [showDemo]);
   useEffect(() => {
     void refetch();
     const t = window.setInterval(() => void refetch(), 25_000);
