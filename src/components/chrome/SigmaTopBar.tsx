@@ -123,6 +123,7 @@ function WalletDropdown() {
 export function SigmaTopBar({
   search,
   onSearchChange,
+  searchInputRef,
   onBack,
   onWatchlist,
   onLiveSpaces,
@@ -137,6 +138,8 @@ export function SigmaTopBar({
      unset and the bar renders pixel-identical to the shipped kit (back /
      watchlist / Live Spaces / Go Live presentational, badge shows the
      mock 69). Candidates for upstreaming. ── */
+  /** Ref to the search <input> so hosts can focus it (⌘K). */
+  searchInputRef?: React.Ref<HTMLInputElement>;
   /** Back square click (e.g. history.back()). */
   onBack?: () => void;
   /** Watchlist square click (e.g. open the bottom-bar Watchlist drawer). */
@@ -174,6 +177,7 @@ export function SigmaTopBar({
       <label className="flex h-10 w-full max-w-[430px] items-center gap-2.5 rounded-lg border border-[#232723] bg-[#161916] px-3">
         <Search size={15} className="shrink-0 text-[#8b938b]" />
         <input
+          ref={searchInputRef}
           value={value}
           onChange={(e) => onChange(e.target.value)}
           placeholder="Search for coins and users..."
