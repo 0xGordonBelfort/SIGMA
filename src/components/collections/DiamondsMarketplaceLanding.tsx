@@ -328,6 +328,42 @@ function CollectionRow({
   );
 }
 
+/* ── the Diamonds rail — the clean diamonds carousel, self-contained so the
+   Diamonds tab and the Collections landing both mount the SAME section. ── */
+export function DiamondsRail({ search = "" }: { search?: string }) {
+  const [dRows, setDRows] = useState<DiamondItemVM[]>(() => demoDiamonds());
+  const railRef = useRef<HTMLDivElement>(null);
+  useAutoScroll(railRef, 0.6);
+  const bumpEngagement = useCallback((id: string, hearts: number, diamonds: number) => {
+    setDRows((rs) =>
+      rs.map((r) => (r.id === id ? { ...r, hearts: Math.max(r.hearts, hearts), diamonds: Math.max(r.diamonds, diamonds) } : r))
+    );
+  }, []);
+  const q = search.trim().toLowerCase();
+  const ranked = useMemo(
+    () =>
+      [...dRows]
+        .filter((r) => !q || `${r.name} ${r.creator.username}`.toLowerCase().includes(q))
+        .sort((a, b) => b.hearts - a.hearts),
+    [dRows, q]
+  );
+  const scrollBy = (dx: number) => () => railRef.current?.scrollBy({ left: dx, behavior: "smooth" });
+  return (
+    <>
+      <SectionHead title="Diamonds" hint="individual diamonds · hover for the creator · sample data" onLeft={scrollBy(-368)} onRight={scrollBy(368)} />
+      <div ref={railRef} className="flex gap-3.5 overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        {[...ranked, ...ranked, ...ranked, ...ranked, ...ranked, ...ranked].map((d, i) => (
+          <TrendingDiamondCard
+            key={`${d.id}-${Math.floor(i / Math.max(ranked.length, 1))}`}
+            diamond={d}
+            onEngagement={bumpEngagement}
+          />
+        ))}
+      </div>
+    </>
+  );
+}
+
 /** The Marketplace landing — the /diamonds front door. Sections: Diamonds
  *  rail (individual diamonds, hover chrome), Currently Minting carousel,
  *  frameless full-bleed Collections table. Rows are SAMPLE DATA until the
@@ -343,15 +379,12 @@ export function DiamondsMarketplaceLanding({
   onList?: () => void;
 }) {
   const [rows, setRows] = useState<CollectionVM[]>(() => demoCollections());
-  const [dRows, setDRows] = useState<DiamondItemVM[]>(() => demoDiamonds());
   const [aRows] = useState<AuctionVM[]>(() => demoAuctions());
   const [ownSearch, setOwnSearch] = useState("");
   const search = externalSearch ?? ownSearch;
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 } | null>(null);
-  const trendRail = useRef<HTMLDivElement>(null);
   const mintRail = useRef<HTMLDivElement>(null);
   const auctionRail = useRef<HTMLDivElement>(null);
-  useAutoScroll(trendRail, 0.6);
   useAutoScroll(mintRail, 0.45);
   useAutoScroll(auctionRail, 0.55);
 
@@ -384,12 +417,6 @@ export function DiamondsMarketplaceLanding({
     );
   }, []);
 
-  const onDiamondEngagement = useCallback((id: string, hearts: number, diamonds: number) => {
-    setDRows((rs) =>
-      rs.map((r) => (r.id === id ? { ...r, hearts: Math.max(r.hearts, hearts), diamonds: Math.max(r.diamonds, diamonds) } : r))
-    );
-  }, []);
-
   const onMint = useCallback((c: CollectionVM) => {
     setRows((rs) =>
       rs.map((r) => (r.id === c.id && r.status === "LIVE" && r.minted < r.supply ? { ...r, minted: r.minted + 1 } : r))
@@ -407,14 +434,6 @@ export function DiamondsMarketplaceLanding({
     [aRows, q]
   );
 
-  // Trending Diamonds: individual diamonds, heart-ranked, search-filtered.
-  const trending = useMemo(
-    () =>
-      [...dRows]
-        .filter((r) => !q || `${r.name} ${r.creator.username}`.toLowerCase().includes(q))
-        .sort((a, b) => b.hearts - a.hearts),
-    [dRows, q]
-  );
   // Currently Minting: LIVE by soonest clock, then UPCOMING by launch.
   const minting = useMemo(() => {
     const live = filtered.filter((r) => r.status === "LIVE").sort((a, b) => (a.clockIso ?? "").localeCompare(b.clockIso ?? ""));
@@ -465,20 +484,8 @@ export function DiamondsMarketplaceLanding({
         </div>
       ) : null}
 
-      {/* ── trending diamonds rail ── */}
-      <SectionHead title="Diamonds" hint="individual diamonds · hover for the creator · sample data" onLeft={scroll(trendRail, -368)} onRight={scroll(trendRail, 368)} />
-      <div ref={trendRail} className="flex gap-3.5 overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-        {/* 4 copies: the small cards are narrower than the viewport, so 2
-            copies would put the wrap point (scrollWidth/2) on screen. With an
-            even copy count the wrap always lands on a copy boundary. */}
-        {[...trending, ...trending, ...trending, ...trending, ...trending, ...trending].map((d, i) => (
-          <TrendingDiamondCard
-            key={`${d.id}-${Math.floor(i / Math.max(trending.length, 1))}`}
-            diamond={d}
-            onEngagement={onDiamondEngagement}
-          />
-        ))}
-      </div>
+      {/* ── the Diamonds rail (shared with the Diamonds tab) ── */}
+      <DiamondsRail search={search} />
 
       {/* ── Collections carousel (minting drops) ── */}
       <SectionHead title="Collections" hint="live LED mint windows · sample data" onLeft={scroll(mintRail, -664)} onRight={scroll(mintRail, 664)} />

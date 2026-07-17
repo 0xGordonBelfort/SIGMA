@@ -12,7 +12,6 @@
 // a listing fires one too. FRONT-END ONLY — no backend / settlement yet (local demo).
 import { useMemo, useState } from "react";
 import { Gem, Search, Plus } from "lucide-react";
-import { DiamondHero } from "./DiamondHero";
 import { DiamondBundleCard } from "./DiamondBundleCard";
 import { DiamondBuyModal } from "./DiamondBuyModal";
 import { DiamondExplosion } from "./DiamondExplosion";
@@ -23,7 +22,7 @@ import { DiamondCube } from "./DiamondCube";
 import { DiamondLeaderboard } from "./DiamondLeaderboard";
 import { DiamondMarketTabs, type DiamondTab } from "./DiamondMarketTabs";
 import { AuctionsView } from "@/components/auctions/AuctionsView";
-import { DiamondsMarketplaceLanding } from "@/components/collections/DiamondsMarketplaceLanding";
+import { DiamondsMarketplaceLanding, DiamondsRail } from "@/components/collections/DiamondsMarketplaceLanding";
 import { MyListings } from "./MyListings";
 import { isDiamondsOnchain } from "@/lib/diamonds/onchain/config";
 import {
@@ -61,7 +60,7 @@ export function DiamondsView({
   /** Viewer's user id — auctions filter their own realtime echoes with it. */
   viewerId?: string | null;
 }) {
-  const [tab, setTab] = useState<DiamondTab>("market");
+  const [tab, setTab] = useState<DiamondTab>("diamonds");
   /** The persistent header-row search — filters the Marketplace landing. */
   const [globalSearch, setGlobalSearch] = useState("");
   // Green Diamond balance — debited per scan.
@@ -224,16 +223,19 @@ export function DiamondsView({
         </button>
       </div>
 
-      {/* Marketplace — the new front door: Diamonds rail + Currently
-          Minting + Collections table (sample data until the Collections
-          backend lands). */}
+      {/* Collections — the full landing: Diamonds rail + Collections
+          carousel + Collections table + Auctions rail (sample data until
+          the Collections backend lands). */}
       {tab === "market" && <DiamondsMarketplaceLanding search={globalSearch} />}
 
-      {/* Diamonds — the ORIGINAL collectibles marketplace, unchanged
-          (hero, MyListings, browse toolbar, bundle grid). */}
+      {/* Diamonds (default) — the clean diamonds layout: the Diamonds
+          carousel up top, then the collectibles browse grid. The old hero
+          banner retires for the clean look. */}
       {tab === "diamonds" && (
         <div className="space-y-10">
-          <DiamondHero stats={data.stats} />
+          <div>
+            <DiamondsRail search={globalSearch} />
+          </div>
 
           {isDiamondsOnchain() ? <MyListings /> : null}
 
