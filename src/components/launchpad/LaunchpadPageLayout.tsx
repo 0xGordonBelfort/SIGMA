@@ -83,11 +83,11 @@ import {
   type SortDir,
 } from "./LiquiditySection";
 import {
-  TrendingCueRail,
   TRENDING_CATEGORIES,
   type TrendingCategory,
 } from "./TrendingCueRail";
 import { DexBoostRail } from "./DexBoostRail";
+import { TerminalRailAlternator } from "./TerminalRailAlternator";
 import { SigmaBadge } from "@/components/ui/SigmaBadge";
 import { PortfolioPanel } from "./PortfolioPanel";
 import {
@@ -798,12 +798,15 @@ export function LaunchpadPageLayout({
         // keeps the last row clear of the fixed bottom utility bar.
         <div className="flex flex-col pb-16">
           {header}
-          <TrendingCueRail
+          {/* ONE alternating rail slot (round-6 review): Trending and Dex
+              Boost take turns on the same line — each runs one full marquee
+              rotation, then the slot crossfades to the other. The dropdown
+              still re-themes/re-ranks the Trending turns. */}
+          <TerminalRailAlternator
             onOpen={openToken}
             category={topRailCategory}
             presaleEntries={presaleEntries}
           />
-          <DexBoostRail onOpen={openToken} />
           {activeTab === "dex" ? (
             // Redesigned DEX tab: second nav bar + full-width screener table.
             // The top search bar is context-aware: on the DEX tab its query
@@ -1058,8 +1061,9 @@ function TerminalHeader({
           2026-07-17): nav tabs · search pill · Trending-Now dropdown +
           gold Σ boost. Swap swaps in its own elements (liquidity
           sub-tabs + controls) but the remaining group stays centered
-          the same way. ── */}
-      <div className="mt-1.5 flex items-center justify-center gap-2.5">
+          the same way. mt-9 (round-6 review): ~30px more breathing room
+          under Row 1 — the sticky header block simply grows taller. ── */}
+      <div className="mt-9 flex items-center justify-center gap-2.5">
         <div
           role="tablist"
           aria-label="Sigma Terminal sections"

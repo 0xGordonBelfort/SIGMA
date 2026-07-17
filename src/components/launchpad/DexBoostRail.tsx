@@ -44,8 +44,20 @@ function computeBoosted(
 
 export function DexBoostRail({
   onOpen,
+  active = true,
+  onLoopComplete,
 }: {
   onOpen: (entry: TerminalEntry) => void;
+  /** When false (the alternating rail slot hides this rail behind the
+   *  Trending rail) the marquee animation is removed entirely — not just
+   *  paused — so re-activating restarts a FULL rotation from the loop seam.
+   *  Defaults to true so standalone mounts (Predictions / Creators /
+   *  Pre-Sale tabs) behave exactly as before. */
+  active?: boolean;
+  /** Fires each time the marquee finishes one full rotation (one
+   *  `animationiteration` of the infinite keyframe loop). The alternating
+   *  rail slot uses it to hand the line back to the Trending rail. */
+  onLoopComplete?: () => void;
 }) {
   const boosts = useDexBoosts();
   // Rank over the SAME 50-token universe the DEX table glows + the purchase
@@ -81,7 +93,24 @@ export function DexBoostRail({
       <div className="group/bmarquee relative overflow-x-clip overflow-y-visible">
         <div
           className="flex w-max gap-2 group-hover/bmarquee:[animation-play-state:paused]"
-          style={{ animation: "sigma-boost-marquee 52s linear infinite" }}
+          // Longhands, NOT the `animation` shorthand: the shorthand would pin
+          // `animation-play-state: running` at inline priority and silently
+          // defeat the class-based pause-on-hover above.
+          style={
+            active
+              ? {
+                  animationName: "sigma-boost-marquee",
+                  animationDuration: "52s",
+                  animationTimingFunction: "linear",
+                  animationIterationCount: "infinite",
+                }
+              : undefined
+          }
+          onAnimationIteration={(e) => {
+            // Only the marquee loop itself counts as a rotation (card-level
+            // animations bubble their own iterations up here).
+            if (e.animationName === "sigma-boost-marquee") onLoopComplete?.();
+          }}
         >
           {loop.map((entry, i) => {
             const { launch } = entry;

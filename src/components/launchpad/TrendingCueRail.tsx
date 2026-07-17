@@ -297,6 +297,8 @@ export function TrendingCueRail({
   onOpen,
   category = "trending",
   presaleEntries = [],
+  active = true,
+  onLoopComplete,
 }: {
   onOpen: (entry: TerminalEntry) => void;
   /** Which signal the top rail surfaces. Driven by the dropdown next to
@@ -305,6 +307,15 @@ export function TrendingCueRail({
   /** Pre-sale tokens (as board entries) — surfaced when the "Pre-Sales"
    *  category is picked. Kept separate from the lifecycle board columns. */
   presaleEntries?: TerminalEntry[];
+  /** When false (the alternating rail slot hides this rail behind Dex
+   *  Boost) the marquee animation is removed entirely — not just paused —
+   *  so re-activating restarts a FULL rotation from the loop seam.
+   *  Defaults to true so standalone mounts behave exactly as before. */
+  active?: boolean;
+  /** Fires each time the marquee finishes one full rotation (one
+   *  `animationiteration` of the infinite keyframe loop). The alternating
+   *  rail slot uses it to hand the line over to the Dex Boost rail. */
+  onLoopComplete?: () => void;
 }) {
   const { columns } = useTerminalColumns("trending");
   const meta = CATEGORY_BY_ID[category] ?? CATEGORY_BY_ID.trending;
@@ -355,7 +366,24 @@ export function TrendingCueRail({
       <div className="group/marquee relative overflow-x-clip overflow-y-visible">
         <div
           className="flex w-max gap-2 group-hover/marquee:[animation-play-state:paused]"
-          style={{ animation: "sigma-cue-marquee 48s linear infinite" }}
+          // Longhands, NOT the `animation` shorthand: the shorthand would pin
+          // `animation-play-state: running` at inline priority and silently
+          // defeat the class-based pause-on-hover above.
+          style={
+            active
+              ? {
+                  animationName: "sigma-cue-marquee",
+                  animationDuration: "48s",
+                  animationTimingFunction: "linear",
+                  animationIterationCount: "infinite",
+                }
+              : undefined
+          }
+          onAnimationIteration={(e) => {
+            // Card-level animations (the pulsing LIVE dot) bubble their own
+            // iterations up here — only the marquee loop counts as a rotation.
+            if (e.animationName === "sigma-cue-marquee") onLoopComplete?.();
+          }}
         >
           {loop.map((entry, i) => {
             const { launch } = entry;
