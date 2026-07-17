@@ -76,18 +76,26 @@ export function TerminalBoard({
   searchQuery,
   onOpen,
   onFastBuy,
+  columnsOverride,
 }: {
   tab: TerminalTab;
   searchQuery: string;
   onOpen: (entry: TerminalEntry) => void;
   /** Fast Buy — receives the column toolbar's active quick-buy amount. */
   onFastBuy: (entry: TerminalEntry, solAmount: number) => void;
+  /** REVIEW-ONLY injection seam: when provided, render these columns
+   *  instead of the env-selected mock/live feed (the /trenches-preview
+   *  route feeds a deterministic dataset through here). Omitted →
+   *  behavior is exactly as before. */
+  columnsOverride?: Record<TerminalBucket, TerminalEntry[]>;
 }) {
   // Data source is resolved here via the env-flag-aware hook: "mock"
   // returns the dev dataset synchronously, "live" fetches the real board
   // feed. Both yield the identical column shape, so this component never
   // changes when we flip NEXT_PUBLIC_TERMINAL_DATA_SOURCE to "live".
-  const { columns: cols, loading } = useTerminalColumns(tab);
+  const fetched = useTerminalColumns(tab);
+  const cols = columnsOverride ?? fetched.columns;
+  const loading = columnsOverride ? false : fetched.loading;
   const globalQ = searchQuery.trim().toLowerCase();
 
   return (
