@@ -41,11 +41,9 @@ import {
   List,
   Loader2,
   Repeat,
-  Search,
   SlidersHorizontal,
   TrendingUp,
   Users,
-  X,
 } from "lucide-react";
 import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext";
 import { useTerminalMode } from "@/components/nav/TerminalModeContext";
@@ -632,10 +630,10 @@ export function LaunchpadPageLayout({
       )
     : qCards;
 
-  // Pool Filter + Search, rendered on the far right of the shared top-nav row
-  // in Swap mode. Built here (state lives here) and handed to TerminalHeader as
-  // a node — Filter first, then Search. Filter is hidden on the Swap tab (no
-  // pool list to filter there); Search stays visible on every tab.
+  // Pool controls (layout toggle · Filter · priority fee), rendered inside the
+  // centered top-nav group in Swap mode. Built here (state lives here) and
+  // handed to TerminalHeader as a node. The cluster's search field was removed
+  // in round 10 — the SigmaTopBar's single input binds poolQuery in Swap mode.
   const liquidityControls = (
     <>
       {/* List / Grid layout toggle — pool-list tabs only. */}
@@ -701,20 +699,9 @@ export function LaunchpadPageLayout({
       >
         <Gauge size={16} />
       </button>
-      {/* Search flexes to fill the rest of the cluster (it shortens to make room
-          for the priority-fee button), stretching LEFT since the cluster is
-          pinned right by ml-auto. */}
-      <div className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-lg bg-ink-800 border border-ink-700 px-3 transition-colors focus-within:border-green-400/55">
-        <Search size={14} className="shrink-0 text-ink-500" />
-        <input
-          type="search"
-          value={poolQuery}
-          onChange={(e) => setPoolQuery(e.target.value)}
-          placeholder={liquidityTab === "swap" ? "Search tokens..." : "Search pools..."}
-          aria-label="Search"
-          className="min-w-0 flex-1 bg-transparent text-[13px] text-white placeholder:text-ink-500 focus:outline-none"
-        />
-      </div>
+      {/* Round 10: the cluster's search field is GONE — in Swap mode the
+          SigmaTopBar's single search input binds poolQuery instead (see
+          the header props below). */}
     </>
   );
 
@@ -722,8 +709,11 @@ export function LaunchpadPageLayout({
     <TerminalHeader
       activeTab={activeTab}
       onTabChange={handleTabChange}
-      searchQuery={searchQuery}
-      onSearchChange={setSearchQuery}
+      // Round 10: the SigmaTopBar's input is the page's ONLY search field.
+      // In Swap mode it drives the POOL search (the state the removed
+      // swap-cluster field fed); everywhere else the board/Q-grid filter.
+      searchQuery={liquidityOpen ? poolQuery : searchQuery}
+      onSearchChange={liquidityOpen ? setPoolQuery : setSearchQuery}
       isPredictionsTab={isPredictionsTab}
       topRailCategory={topRailCategory}
       onTopRailCategoryChange={(c) => {
@@ -1023,12 +1013,14 @@ function TerminalHeader({
           <TerminalKitTopBar
             searchQuery={searchQuery}
             onSearchChange={onSearchChange}
+            searchInputRef={searchRef}
             launch={anchorLaunch}
           />
         ) : (
           <SigmaTopBar
             search={searchQuery}
             onSearchChange={onSearchChange}
+            searchInputRef={searchRef}
             onBack={() => window.history.back()}
             onWatchlist={() =>
               window.dispatchEvent(new Event("sigma:open-watchlist"))
@@ -1123,51 +1115,20 @@ function TerminalHeader({
           )}
         </div>
 
-        {/* Swap mode: Filter + Search sit inside the centered group,
-            right of the liquidity sub-tabs (parent owns the state). */}
+        {/* Swap mode: the remaining non-search controls (layout toggle ·
+            Filter · priority fee) sit inside the centered group, right of
+            the liquidity sub-tabs (parent owns the state). Natural width —
+            the old fixed w-[572px] existed for the removed search field. */}
         {liquidityMode && (
-          <div className="flex w-[572px] shrink-0 items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             {liquidityControls}
           </div>
         )}
 
-        {/* Search pill — the middle of the centered group. SAME wiring
-            as always: binds searchQuery (live board/Q-grid filter), ⌘K
-            focuses, X clears. Fixed width keeps the group cohesive
-            (no w-full — it would stretch the group edge-to-edge). */}
-        {!liquidityMode && (
-          <div className="flex h-[42px] w-[320px] shrink-0 items-center gap-2.5 rounded-xl border border-ink-700 bg-ink-800 px-3 transition hover:border-white/20 focus-within:border-white/20">
-            <Search size={15} className="shrink-0 text-ink-400" />
-            <input
-              ref={searchRef}
-              type="search"
-              value={searchQuery}
-              onChange={(e) => onSearchChange(e.target.value)}
-              placeholder="Search for coins and users..."
-              className="min-w-0 flex-1 bg-transparent text-[13.5px] text-white placeholder:text-ink-400 focus:outline-none"
-              aria-label="Search for coins and users"
-            />
-            {searchQuery ? (
-              <button
-                type="button"
-                onClick={() => onSearchChange("")}
-                aria-label="Clear search"
-                className="shrink-0 text-ink-500 hover:text-white transition"
-              >
-                <X size={12} />
-              </button>
-            ) : (
-              <span className="flex shrink-0 items-center gap-1">
-                <kbd className="rounded border border-ink-600 px-1 text-[11px] text-ink-400">
-                  ⌘
-                </kbd>
-                <kbd className="rounded border border-ink-600 px-1.5 text-[11px] text-ink-400">
-                  K
-                </kbd>
-              </span>
-            )}
-          </div>
-        )}
+        {/* Round 10 (user decision, reversing round 9's dual-search): the
+            row-2 search pills are GONE — the SigmaTopBar's search is the
+            page's single search field. ⌘K now focuses the kit input
+            (searchRef is threaded up into the bar). */}
 
         {/* Board tabs: Trending-Now category dropdown + gold Σ boost
             button — the right edge of the centered group, identical
@@ -1214,10 +1175,13 @@ function TerminalHeader({
 function TerminalKitTopBar({
   searchQuery,
   onSearchChange,
+  searchInputRef,
   launch,
 }: {
   searchQuery: string;
   onSearchChange: (q: string) => void;
+  /** ⌘K target — TerminalHeader's focus effect points at the kit input. */
+  searchInputRef?: React.Ref<HTMLInputElement>;
   launch: FakeSigmaLaunch;
 }) {
   const router = useRouter();
@@ -1242,6 +1206,7 @@ function TerminalKitTopBar({
       <SigmaTopBar
         search={searchQuery}
         onSearchChange={onSearchChange}
+        searchInputRef={searchInputRef}
         onBack={() => window.history.back()}
         onWatchlist={() =>
           window.dispatchEvent(new Event("sigma:open-watchlist"))
