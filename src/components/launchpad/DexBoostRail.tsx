@@ -13,10 +13,8 @@
 // tokens rail so the two strips read as a distinct pair.
 
 import { useMemo } from "react";
-import { TrendingUp, Users } from "lucide-react";
-import { cn } from "@/lib/utils";
 import { SigmaBadge } from "@/components/ui/SigmaBadge";
-import { CueCardAvatar, CueHoverBubble } from "./CueCardAvatar";
+import { TrendingRailCard } from "./TrendingRailCard";
 import { terminalEntryFromLaunch, type TerminalEntry } from "./terminalData";
 import { buildDexRows } from "./dexScreenerData";
 import { useDexBoosts, type DexBoostsApi } from "@/lib/launchpad/useDexBoosts";
@@ -91,143 +89,50 @@ export function DexBoostRail({
             const boostScore = boosts.scoreOf(launch.ticker);
             const up = launch.change24h >= 0;
             return (
-              <div
+              // Large rectangular graphic card — shared with the Trending
+              // rail, re-themed GOLD ("boost = gold" app-wide language).
+              // Resting: gold rank + Σ boosts chip + $TICKER + green-glow
+              // MC; hover reveals boost count + 24h%. Same click-through +
+              // marquee mechanics as the old pill; the old CueHoverBubble
+              // mini-modal is superseded by the on-card hover reveal.
+              <TrendingRailCard
                 key={`${launch.mint}-b-${i}`}
-                role="button"
-                tabIndex={0}
-                onClick={() => onOpen(entry)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    onOpen(entry);
-                  }
-                }}
-                className="group/cue relative shrink-0 w-[256px] h-14 flex items-center gap-2.5 rounded-xl border border-white/10 bg-ink-800 px-2.5 text-left cursor-pointer transition-colors duration-150 hover:border-amber-400/40 hover:bg-ink-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70"
-              >
-                {/* Rank 1–10 — gold numeral in its own left gutter. */}
-                <span className="shrink-0 w-4 text-center text-[14px] font-bold tabular-nums text-amber-300/80">
-                  {rank}
-                </span>
-
-                {/* Avatar + hover overlays. */}
-                <CueCardAvatar entry={entry} />
-
-                {/* Identity — $TICKER bold on top, boost score below. */}
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[13px] font-extrabold text-white leading-tight">
-                    ${launch.ticker}
-                  </span>
-                  <span className="mt-0.5 flex items-center gap-1 text-[11px] font-bold leading-none text-amber-300">
-                    <span aria-hidden className="shrink-0 font-black leading-none">
+                entry={entry}
+                rank={rank}
+                onOpen={onOpen}
+                rankClass="text-amber-300"
+                hoverBorderClass="hover:border-amber-400/40"
+                focusRingClass="focus-visible:ring-amber-400/70"
+                chip={
+                  <span className="inline-flex items-baseline gap-1 rounded-md bg-black/65 px-1.5 py-1 leading-none backdrop-blur-sm">
+                    <span
+                      aria-hidden
+                      className="text-[11px] font-black leading-none text-amber-300"
+                    >
                       Σ
                     </span>
-                    <span className="truncate tabular-nums">
-                      {fmtCompact(boostScore)} boosts
+                    <span className="text-[11px] font-extrabold leading-none tabular-nums text-amber-300">
+                      {fmtCompact(boostScore)}
                     </span>
                   </span>
-                </span>
-
-                {/* Stats — market cap bold on top, 24h change below. */}
-                <span className="shrink-0 text-right">
-                  <span className="block text-[13px] font-extrabold tabular-nums text-white leading-tight">
-                    ${fmtCompact(launch.marketCapUsd)}
-                  </span>
-                  <span
-                    className={cn(
-                      "mt-0.5 flex items-center justify-end gap-0.5 text-[11px] font-bold tabular-nums leading-tight",
-                      up ? "text-green-400" : "text-rose-400"
-                    )}
-                  >
-                    <span className="text-[7px] leading-none">{up ? "▲" : "▼"}</span>
-                    {Math.abs(launch.change24h).toFixed(1)}%
-                  </span>
-                </span>
-
-                {/* Hover-expand bubble — bigger art + action overlays + stats. */}
-                <CueHoverBubble
-                  entry={entry}
-                  rank={rank}
-                  badgeClass="bg-amber-400"
-                  subline={`#${rank} · Dex Boost`}
-                  topLeft={
-                    // Boost Score replaces the rank pill, on a dark backing so
-                    // it stays legible over bright artwork.
-                    <span className="inline-flex items-baseline gap-1 rounded-md bg-black/70 px-1.5 py-1 leading-none [filter:drop-shadow(0_1px_4px_rgba(0,0,0,0.95))]">
-                      <span
-                        aria-hidden
-                        className="text-[12px] font-black leading-none text-amber-300"
-                      >
-                        Σ
-                      </span>
-                      <span className="text-[13px] font-extrabold leading-none tabular-nums text-amber-300">
-                        {fmtCompact(boostScore)}
-                      </span>
-                    </span>
-                  }
-                  stats={
-                    <>
-                      <Stat
-                        label="Market cap"
-                        value={`$${fmtCompact(launch.marketCapUsd)}`}
-                      />
-                      <Stat
-                        label="24h"
-                        value={`${up ? "+" : ""}${launch.change24h.toFixed(1)}%`}
-                        tone={up ? "green" : "rose"}
-                        icon={<TrendingUp size={9} />}
-                      />
-                      <Stat
-                        label="Volume 24h"
-                        value={`$${fmtCompact(launch.volumeUsd24h)}`}
-                      />
-                      <Stat
-                        label="Holders"
-                        value={fmtCompact(launch.holders)}
-                        icon={<Users size={9} />}
-                      />
-                    </>
-                  }
-                />
-              </div>
+                }
+                stats={[
+                  {
+                    label: "Boosts",
+                    value: `Σ ${fmtCompact(boostScore)}`,
+                    tone: "amber",
+                  },
+                  {
+                    label: "24h",
+                    value: `${up ? "+" : ""}${launch.change24h.toFixed(1)}%`,
+                    tone: up ? "green" : "rose",
+                  },
+                ]}
+              />
             );
           })}
         </div>
       </div>
     </div>
-  );
-}
-
-function Stat({
-  label,
-  value,
-  tone,
-  icon,
-}: {
-  label: string;
-  value: string;
-  tone?: "green" | "rose" | "amber";
-  icon?: React.ReactNode;
-}) {
-  return (
-    <span className="block rounded-lg bg-white/[0.04] px-1.5 py-1">
-      <span className="block text-[7.5px] font-bold uppercase tracking-wide text-ink-500">
-        {label}
-      </span>
-      <span
-        className={cn(
-          "mt-0.5 flex items-center gap-0.5 text-[11px] font-extrabold tabular-nums",
-          tone === "green"
-            ? "text-green-400"
-            : tone === "rose"
-              ? "text-rose-400"
-              : tone === "amber"
-                ? "text-amber-300"
-                : "text-white"
-        )}
-      >
-        {icon}
-        {value}
-      </span>
-    </span>
   );
 }
