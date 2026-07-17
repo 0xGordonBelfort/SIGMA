@@ -9,7 +9,8 @@ export type AuctionPillTone = "live" | "ending" | "mystery" | "reserve" | "done"
  *  exactly the bagwork status-pill grammar. */
 export function auctionPill(a: AuctionVM): { label: string; tone: AuctionPillTone } {
   if (a.status !== "LIVE" || ended(a.endsAt)) return { label: "Ended", tone: "done" };
-  if (a.kind === "LOOT_BOX") return { label: "Mystery", tone: "mystery" };
+  // Loot boxes carry the SAME status pills as every other auction — the
+  // mystery is the contents, not the auction state.
   if (a.reserveMet === false) return { label: "Reserve not met", tone: "reserve" };
   if (endingSoon(a.endsAt)) return { label: "Ending", tone: "ending" };
   return { label: "Live", tone: "live" };

@@ -56,7 +56,7 @@ export function AuctionCard({
       ) : null}
       {/* Media — 16:9 tier tone, BountyCard chrome */}
       <div
-        className="relative aspect-video w-full overflow-hidden rounded-xl border border-ink-700 transition-shadow duration-200 group-hover:shadow-[0_18px_44px_-16px_rgba(0,0,0,0.85)]"
+        className="relative aspect-square w-full overflow-hidden rounded-xl border border-ink-700 transition-shadow duration-200 group-hover:shadow-[0_18px_44px_-16px_rgba(0,0,0,0.85)]"
         style={auctionMediaStyle(auction.tier)}
       >
         {auction.imageUrl ? (

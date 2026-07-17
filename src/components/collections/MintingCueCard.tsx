@@ -54,7 +54,7 @@ export function MintingCueCard({
   const price = c.currency === "SOL" ? `◎ ${c.mintPrice}` : `◆ ${Math.round(c.mintPrice).toLocaleString()}`;
 
   return (
-    <article className="group w-[134px] shrink-0 transition-transform duration-200 ease-out will-change-transform hover:-translate-y-1">
+    <article className="group w-[240px] shrink-0 transition-transform duration-200 ease-out will-change-transform hover:-translate-y-1">
       <div
         className="relative aspect-square w-full overflow-hidden rounded-xl border border-ink-700 transition-shadow duration-200 group-hover:shadow-[0_18px_44px_-16px_rgba(0,0,0,0.85)]"
         style={mediaStyle(c.tier)}
@@ -64,7 +64,7 @@ export function MintingCueCard({
         ) : (
           <div
             aria-hidden
-            className="absolute inset-0 grid place-items-center text-[40px] transition-transform duration-300 group-hover:scale-[1.04]"
+            className="absolute inset-0 grid place-items-center text-[56px] transition-transform duration-300 group-hover:scale-[1.04]"
             style={{ color: glyphColor, filter: "drop-shadow(0 6px 24px rgba(0,0,0,0.6))" }}
           >
             {c.glyph}
@@ -72,43 +72,43 @@ export function MintingCueCard({
         )}
 
         {/* rest chrome: the status badge only */}
-        <span className={cn("absolute left-1.5 top-1.5 z-10 rounded-md px-1.5 py-0.5 text-[8.5px] font-extrabold uppercase tracking-wide", PILL[c.status].cls)}>
+        <span className={cn("absolute left-2 top-2 z-10 rounded-md px-2 py-0.5 text-[9.5px] font-extrabold uppercase tracking-wide", PILL[c.status].cls)}>
           {PILL[c.status].label}
         </span>
 
         {/* hover sheet — everything else, ON the graphic */}
-        <div className="absolute inset-x-0 bottom-0 z-[5] flex flex-col gap-1 bg-gradient-to-t from-black/95 via-black/80 to-transparent px-2 pb-2 pt-7 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100">
+        <div className="absolute inset-x-0 bottom-0 z-[5] flex flex-col gap-1.5 bg-gradient-to-t from-black/95 via-black/80 to-transparent px-2.5 pb-2.5 pt-8 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100">
           {/* title + kebab */}
           <div className="flex items-start gap-1.5">
-            <h3 className="min-w-0 flex-1 truncate text-[10.5px] font-extrabold leading-snug text-white">{c.name}</h3>
+            <h3 className="min-w-0 flex-1 truncate text-[12.5px] font-extrabold leading-snug text-white">{c.name}</h3>
             <span className="-mr-1 -mt-0.5 shrink-0">
               <CollectionShareMenu collection={c} />
             </span>
           </div>
           {/* creator row */}
           <div className="flex items-center gap-2">
-            <span ref={creatorRef} className="relative h-4 w-4 shrink-0 overflow-hidden rounded bg-ink-800 ring-1 ring-inset ring-white/15">
+            <span ref={creatorRef} className="relative h-5 w-5 shrink-0 overflow-hidden rounded-md bg-ink-800 ring-1 ring-inset ring-white/15">
               {c.creator.avatarUrl ? (
                 <img src={c.creator.avatarUrl} alt={c.creator.username} className="h-full w-full object-cover" />
               ) : (
-                <span aria-hidden className="grid h-full w-full place-items-center text-[6px] font-extrabold uppercase text-ink-300">
+                <span aria-hidden className="grid h-full w-full place-items-center text-[7px] font-extrabold uppercase text-ink-300">
                   {c.creator.username.slice(0, 2)}
                 </span>
               )}
             </span>
-            <span className="min-w-0 truncate text-[9px] font-semibold text-blue-400">@{c.creator.username}</span>
-            <BadgeRow badges={displayBadges} size={9} max={1} />
+            <span className="min-w-0 truncate text-[10.5px] font-semibold text-blue-400">@{c.creator.username}</span>
+            <BadgeRow badges={displayBadges} size={11} max={2} />
           </div>
           {/* progress + price + action */}
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-2">
             <div className="min-w-0 flex-1">
-              <div className="h-1 overflow-hidden rounded-full bg-white/10 ring-1 ring-inset ring-white/10">
+              <div className="h-1.5 overflow-hidden rounded-full bg-white/10 ring-1 ring-inset ring-white/10">
                 <div
                   className="h-full rounded-full transition-[width] duration-700 ease-out"
                   style={{ width: `${pct}%`, background: "linear-gradient(90deg, rgba(34,197,94,0.7), rgba(134,239,172,1))", boxShadow: "0 0 8px rgba(74,222,128,0.45)" }}
                 />
               </div>
-              <div className="mt-0.5 flex items-center justify-between gap-1 font-mono text-[8px] font-semibold tabular-nums text-ink-300">
+              <div className="mt-1 flex items-center justify-between gap-1.5 font-mono text-[9px] font-semibold tabular-nums text-ink-300">
                 <span className="truncate">
                   <span key={c.minted} className="sigma-count-pop inline-block text-green-300">{c.minted.toLocaleString()}</span> / {c.supply.toLocaleString()}
                 </span>
@@ -119,7 +119,7 @@ export function MintingCueCard({
               type="button"
               onClick={() => onMint?.(c)}
               className={cn(
-                "inline-flex h-6 shrink-0 items-center justify-center rounded-md px-2 text-[9px] font-bold transition-all duration-150 ease-out will-change-transform hover:-translate-y-px active:scale-[0.97]",
+                "inline-flex h-7 shrink-0 items-center justify-center rounded-lg px-2.5 text-[10.5px] font-bold transition-all duration-150 ease-out will-change-transform hover:-translate-y-px active:scale-[0.97]",
                 c.status === "LIVE" ? "bg-green-500 text-black hover:bg-green-400" : "bg-ink-800 text-ink-200 ring-1 ring-inset ring-white/10 hover:bg-ink-700"
               )}
             >

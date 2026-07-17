@@ -4,8 +4,8 @@ import Link from "next/link";
 
 // Auctions — Σ loot box card (PLATFORM-ONLY drops). Same card shell as
 // AuctionCard, but the media is the house pure-CSS spinning loot cube
-// (LootBox3D) over the tier tone, with the platform-authored odds chips
-// riding the bottom of the art. Contents reveal to the winner only.
+// (LootBox3D) over the tier tone. Contents reveal to the winner only —
+// the odds live in the bid modal, not on the browse card.
 
 import { Gavel } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -43,7 +43,7 @@ export function LootBoxCard({
       ) : null}
       {/* Media — spinning loot cube on the tier tone */}
       <div
-        className="relative aspect-video w-full overflow-hidden rounded-xl border border-ink-700 transition-shadow duration-200 group-hover:shadow-[0_18px_44px_-16px_rgba(0,0,0,0.85)]"
+        className="relative aspect-square w-full overflow-hidden rounded-xl border border-ink-700 transition-shadow duration-200 group-hover:shadow-[0_18px_44px_-16px_rgba(0,0,0,0.85)]"
         style={auctionMediaStyle(auction.tier)}
       >
         <div className="absolute inset-0 grid place-items-center transition-transform duration-300 group-hover:scale-[1.06]">
@@ -68,21 +68,6 @@ export function LootBoxCard({
         <span className="absolute right-2 top-2 z-10" onClick={(e) => e.stopPropagation()}>
           <DiamondActionsMenu items={SHARE_MENU_ITEMS} />
         </span>
-
-        {/* platform-authored odds teaser */}
-        {auction.odds?.length ? (
-          <div className="absolute bottom-9 left-1/2 z-10 flex -translate-x-1/2 gap-1.5">
-            {auction.odds.map((o) => (
-              <span
-                key={o.label}
-                className="rounded-md bg-black/60 px-1.5 py-0.5 font-mono text-[9.5px] font-bold tracking-wide backdrop-blur-sm"
-                style={{ color: `rgb(${o.rgb})` }}
-              >
-                {o.label}
-              </span>
-            ))}
-          </div>
-        ) : null}
 
         <span className="absolute bottom-2 left-2 z-10">
           <DigitalClock deadlineIso={auction.endsAt} size="sm" />

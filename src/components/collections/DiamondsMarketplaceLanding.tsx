@@ -548,10 +548,10 @@ export function DiamondsMarketplaceLanding({
       {/* ── the Diamonds rail (shared with the Diamonds tab) ── */}
       <DiamondsRail search={search} />
 
-      {/* ── Currently Minting carousel — titleless, 20% smaller cards than
-          the Diamonds rail; 8 copies keep the marquee wrap off-screen ── */}
+      {/* ── Currently Minting carousel — titleless; the middle-ground size:
+          clearly larger than the Diamonds rail, smaller than the original ── */}
       <div ref={mintRail} className="mt-5 flex gap-3.5 overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-        {[...minting, ...minting, ...minting, ...minting, ...minting, ...minting, ...minting, ...minting].map((c, i) => (
+        {[...minting, ...minting, ...minting, ...minting].map((c, i) => (
           <MintingCueCard
             key={`${c.id}-${Math.floor(i / Math.max(minting.length, 1))}`}
             collection={c}
