@@ -1014,9 +1014,9 @@ function TerminalHeader({
       )}
     >
       {/* ── Row 1 — the slim trade-page top bar (user reference,
-          2026-07-17): ‹ back · SOL-balance dropdown pill · search pill
-          (LEFT, generous width) · clipboard · … · Live Spaces cluster.
-          The SIGMA TΣRMINAL wordmark is removed. ── */}
+          2026-07-17): ‹ back · SOL-balance dropdown pill · clipboard ·
+          … · Live Spaces cluster. The SIGMA TΣRMINAL wordmark is
+          removed; the search pill lives in Row 2's centered group. ── */}
       <div className="flex h-14 items-center gap-2.5">
         {/* Back — standard history back (CommunitiesTopBar). */}
         <button
@@ -1032,55 +1032,17 @@ function TerminalHeader({
             green dot + balance + chevron opens the same PortfolioPanel. */}
         <TerminalPortfolioDropdown />
 
-        {/* Search pill (Communities chrome, LEFT position) + clipboard.
-            SAME wiring as before: the input binds searchQuery so the
-            board/Q-grid filtering is unchanged; ⌘K focuses; X clears.
-            w-full + max-w keeps it fully expanded at 1280 (it never
-            collapses — it is a primary element on the left now). Hidden
-            in Swap mode — the liquidity view owns its own pool search. */}
+        {/* Clipboard → the real /bookmarks page (CommunitiesTopBar).
+            Hidden in Swap mode with the rest of the board chrome. */}
         {!liquidityMode && (
-          <>
-            <div className="flex h-11 w-full min-w-[220px] max-w-[430px] items-center gap-2.5 rounded-xl border border-ink-700 bg-ink-800 px-3 transition hover:border-white/20 focus-within:border-white/20">
-              <Search size={15} className="shrink-0 text-ink-400" />
-              <input
-                ref={searchRef}
-                type="search"
-                value={searchQuery}
-                onChange={(e) => onSearchChange(e.target.value)}
-                placeholder="Search for coins and users..."
-                className="min-w-0 flex-1 bg-transparent text-[13.5px] text-white placeholder:text-ink-400 focus:outline-none"
-                aria-label="Search for coins and users"
-              />
-              {searchQuery ? (
-                <button
-                  type="button"
-                  onClick={() => onSearchChange("")}
-                  aria-label="Clear search"
-                  className="shrink-0 text-ink-500 hover:text-white transition"
-                >
-                  <X size={12} />
-                </button>
-              ) : (
-                <span className="flex shrink-0 items-center gap-1">
-                  <kbd className="rounded border border-ink-600 px-1 text-[11px] text-ink-400">
-                    ⌘
-                  </kbd>
-                  <kbd className="rounded border border-ink-600 px-1.5 text-[11px] text-ink-400">
-                    K
-                  </kbd>
-                </span>
-              )}
-            </div>
-            {/* Clipboard → the real /bookmarks page (CommunitiesTopBar). */}
-            <Link
-              href="/bookmarks"
-              aria-label="Bookmarks"
-              title="Bookmarks"
-              className={HEADER_SQUARE_BTN}
-            >
-              <ClipboardList size={16} />
-            </Link>
-          </>
+          <Link
+            href="/bookmarks"
+            aria-label="Bookmarks"
+            title="Bookmarks"
+            className={HEADER_SQUARE_BTN}
+          >
+            <ClipboardList size={16} />
+          </Link>
         )}
 
         {/* Live Spaces cluster — far right (the REAL Communities/trade-view
@@ -1092,10 +1054,17 @@ function TerminalHeader({
         )}
       </div>
 
-      {/* ── Row 2 — nav tabs (left) + board controls (right): the
-          Trending-Now category dropdown and the gold Σ boost button keep
-          their exact behavior, relocated under the top bar. ── */}
-      <div className="mt-1.5 flex items-center">
+      {/* ── Row 2 — one cohesive CENTERED group (user, 2026-07-17):
+          nav tabs · search pill · Trending-Now dropdown + gold Σ boost.
+          justify-center floats the group as a unit with equal breathing
+          room both sides; Swap mode keeps its old edge layout (tabs
+          left, liquidity controls pushed right). ── */}
+      <div
+        className={cn(
+          "mt-1.5 flex items-center",
+          !liquidityMode && "justify-center gap-2.5"
+        )}
+      >
         <div
           role="tablist"
           aria-label="Sigma Terminal sections"
@@ -1183,12 +1152,50 @@ function TerminalHeader({
           </div>
         )}
 
+        {/* Search pill — the middle of the centered group. SAME wiring
+            as always: binds searchQuery (live board/Q-grid filter), ⌘K
+            focuses, X clears. Fixed width keeps the group cohesive
+            (no w-full — it would stretch the group edge-to-edge). */}
+        {!liquidityMode && (
+          <div className="flex h-[42px] w-[320px] shrink-0 items-center gap-2.5 rounded-xl border border-ink-700 bg-ink-800 px-3 transition hover:border-white/20 focus-within:border-white/20">
+            <Search size={15} className="shrink-0 text-ink-400" />
+            <input
+              ref={searchRef}
+              type="search"
+              value={searchQuery}
+              onChange={(e) => onSearchChange(e.target.value)}
+              placeholder="Search for coins and users..."
+              className="min-w-0 flex-1 bg-transparent text-[13.5px] text-white placeholder:text-ink-400 focus:outline-none"
+              aria-label="Search for coins and users"
+            />
+            {searchQuery ? (
+              <button
+                type="button"
+                onClick={() => onSearchChange("")}
+                aria-label="Clear search"
+                className="shrink-0 text-ink-500 hover:text-white transition"
+              >
+                <X size={12} />
+              </button>
+            ) : (
+              <span className="flex shrink-0 items-center gap-1">
+                <kbd className="rounded border border-ink-600 px-1 text-[11px] text-ink-400">
+                  ⌘
+                </kbd>
+                <kbd className="rounded border border-ink-600 px-1.5 text-[11px] text-ink-400">
+                  K
+                </kbd>
+              </span>
+            )}
+          </div>
+        )}
+
         {/* Board tabs: Trending-Now category dropdown + gold Σ boost
-            button, far right — identical behavior to the old trailing
-            cluster (the Portfolio button moved into Row 1's balance
+            button — the right edge of the centered group, identical
+            behavior (the Portfolio button lives in Row 1's balance
             pill). */}
         {!liquidityMode && isBoardTab(activeTab) && (
-          <div className="ml-auto flex shrink-0 items-center">
+          <div className="flex shrink-0 items-center">
             <TopRailCategoryDropdown
               value={topRailCategory}
               onChange={onTopRailCategoryChange}
