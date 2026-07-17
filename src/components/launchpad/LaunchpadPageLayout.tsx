@@ -79,7 +79,6 @@ import {
   TRENDING_CATEGORIES,
   type TrendingCategory,
 } from "./TrendingCueRail";
-import { DexBoostRail } from "./DexBoostRail";
 import { TerminalRailAlternator } from "./TerminalRailAlternator";
 import { SigmaTopBar } from "@/components/chrome/SigmaTopBar";
 import { SigmaBadge } from "@/components/ui/SigmaBadge";
@@ -756,6 +755,15 @@ export function LaunchpadPageLayout({
         // returns to the board.
         <div className="flex h-[calc(100vh-5.5rem)] flex-col lg:h-[calc(100vh-2.5rem)]">
           {header}
+          {/* Round 12: the alternating carousel is UNIVERSAL — it mounts
+              below the nav on every tab, Swap included (above the swap
+              panel/chart content, which stays exactly as round 11 left
+              it). */}
+          <TerminalRailAlternator
+            onOpen={openToken}
+            category={topRailCategory}
+            presaleEntries={presaleEntries}
+          />
           <div className="min-h-0 flex-1">
             <LiquiditySection
               chromeless
@@ -862,9 +870,15 @@ export function LaunchpadPageLayout({
         // scroll container without triggering a horizontal scrollbar.
         <div className="flex h-[calc(100vh-5.5rem)] flex-col lg:h-[calc(100vh-2.5rem)]">
           {header}
-          {/* Top Communities stays visible on Predictions (Trending Now is
-              hidden here — it's board-tab-only). */}
-          <DexBoostRail onOpen={openToken} />
+          {/* Round 12: the UNIVERSAL alternating carousel replaces the old
+              standalone Dex Boost rail — every tab gets the identical
+              Trending⇄Boost cycle (the header is non-sticky on this tab;
+              the alternator still sits right below it). */}
+          <TerminalRailAlternator
+            onOpen={openToken}
+            category={topRailCategory}
+            presaleEntries={presaleEntries}
+          />
           <div className="min-h-0 flex-1 -mx-4 px-4 overflow-y-auto">
             <Suspense fallback={null}>
               <PredictionMarketsPageLayout
@@ -882,9 +896,14 @@ export function LaunchpadPageLayout({
         // scrolls beneath them — matching the board tabs' behaviour.
         <div className="flex h-[calc(100vh-5.5rem)] flex-col lg:h-[calc(100vh-2.5rem)]">
           {header}
-          {/* Top Communities stays visible on Sigma Creators / Pre-Sale
-              (Trending Now is hidden here — it's board-tab-only). */}
-          <DexBoostRail onOpen={openToken} />
+          {/* Round 12: the UNIVERSAL alternating carousel replaces the old
+              standalone Dex Boost rail on Creators / Pre-Sales — the same
+              Trending⇄Boost cycle as every other tab. */}
+          <TerminalRailAlternator
+            onOpen={openToken}
+            category={topRailCategory}
+            presaleEntries={presaleEntries}
+          />
           <div className="min-h-0 flex-1 overflow-y-auto">
             {visibleQ.length === 0 ? (
               <div className="py-16 text-center text-sm text-ink-400">
@@ -1133,36 +1152,35 @@ function TerminalHeader({
             page's single search field. ⌘K now focuses the kit input
             (searchRef is threaded up into the bar). */}
 
-        {/* Board tabs: Trending-Now category dropdown + gold Σ boost
-            button — the right edge of the centered group, identical
-            behavior (the Portfolio button lives in Row 1's balance
-            pill). */}
-        {!liquidityMode && isBoardTab(activeTab) && (
-          <div className="flex shrink-0 items-center">
-            <TopRailCategoryDropdown
-              value={topRailCategory}
-              onChange={onTopRailCategoryChange}
-            />
-            <button
-              type="button"
-              onClick={() => setBoostsOpen(true)}
-              aria-label="Purchase Dex Boosts"
+        {/* Trending-Now category dropdown + gold Σ boost button — the
+            right edge of the centered group on EVERY tab (round 12: the
+            old board-tab gate dropped — the alternating carousel is
+            universal now, so its controls are too; in Swap mode they sit
+            right of the liquidity sub-tabs + filter cluster). */}
+        <div className="flex shrink-0 items-center">
+          <TopRailCategoryDropdown
+            value={topRailCategory}
+            onChange={onTopRailCategoryChange}
+          />
+          <button
+            type="button"
+            onClick={() => setBoostsOpen(true)}
+            aria-label="Purchase Dex Boosts"
+            title="Purchase Dex Boosts"
+            className="ml-1.5 inline-flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-lg transition-transform hover:scale-105 active:scale-95"
+          >
+            <SigmaBadge
+              gold
+              size={40}
               title="Purchase Dex Boosts"
-              className="ml-1.5 inline-flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-lg transition-transform hover:scale-105 active:scale-95"
-            >
-              <SigmaBadge
-                gold
-                size={40}
-                title="Purchase Dex Boosts"
-                className="shadow-[0_0_16px_-1px_rgba(250,204,21,0.75)]"
-              />
-            </button>
-            <PurchaseDexBoostsModal
-              open={boostsOpen}
-              onClose={() => setBoostsOpen(false)}
+              className="shadow-[0_0_16px_-1px_rgba(250,204,21,0.75)]"
             />
-          </div>
-        )}
+          </button>
+          <PurchaseDexBoostsModal
+            open={boostsOpen}
+            onClose={() => setBoostsOpen(false)}
+          />
+        </div>
       </div>
     </div>
   );
