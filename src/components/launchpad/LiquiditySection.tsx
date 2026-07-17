@@ -453,26 +453,10 @@ export function LiquiditySection({
               <SwapPanel initialFrom={swapSel?.from} initialTo={swapSel?.to} />
             </div>
             <div className="hidden min-w-0 max-w-[880px] flex-1 lg:block">
+              {/* Round 13: the r11 under-chart TVL/Volume placement moved
+                  back UP — the compact SwapCornerStats now sit top-right in
+                  the header's row-2 zone (rendered by TerminalHeader). */}
               <SwapChartPanel height={440} pair={swapSel?.chart} />
-              {/* TVL + Volume — moved from the strip above the content down
-                  UNDER the chart, anchored bottom-right (round-11 review).
-                  Same BigStat bubbles/content, position only. They hide with
-                  the chart on narrow screens (this whole column is lg-only). */}
-              <div
-                className="mt-3 flex justify-end gap-3"
-                data-testid="swap-chart-stats"
-              >
-                <BigStat
-                  label="TVL"
-                  value={fmtUsd(summary.tvlUsd)}
-                  className="w-[280px]"
-                />
-                <BigStat
-                  label={`${range.label} Volume`}
-                  value={fmtUsd(summary.volume24hUsd * range.mult)}
-                  className="w-[280px]"
-                />
-              </div>
             </div>
           </div>
         ) : showPositions ? (
@@ -545,6 +529,44 @@ function BigStat({
       <div className="whitespace-nowrap text-[26px] font-black leading-none tabular-nums text-white">
         {value}
       </div>
+    </div>
+  );
+}
+
+/* ── Swap-tab corner stats (round 13) ────────────────────────────
+ * Compact TVL + Volume pills for the Terminal header's top-right corner
+ * (under the kit bar, right-aligned ABOVE the nav-tabs row, above the
+ * carousel). Slim single-line variant of BigStat — same green-glow
+ * idiom, compact-notation values so they stay legible at ~1/3 the
+ * footprint and never crowd the centered row-2 group, even at 1280. */
+function CornerStat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex h-8 shrink-0 items-center gap-2 rounded-lg border border-[#4ade80]/20 bg-[#22c55e]/[0.06] px-3 shadow-[0_0_0_1px_rgba(74,222,128,0.05),0_10px_30px_-18px_rgba(74,222,128,0.5)] transition-colors hover:border-[#4ade80]/40">
+      <span className="flex items-center gap-1 whitespace-nowrap text-[9.5px] font-bold uppercase tracking-wide text-[#86efac]/80">
+        <TrendingUp size={10} className="shrink-0 text-[#86efac]" />
+        {label}
+      </span>
+      <span className="whitespace-nowrap text-[14px] font-black leading-none tabular-nums text-white">
+        {value}
+      </span>
+    </div>
+  );
+}
+
+/** The TVL + Volume pair, computed from the SAME pools source + time
+ *  range the Liquidity section itself uses. Rendered by TerminalHeader
+ *  (Swap mode only) in the row-2 zone's top-right corner. */
+export function SwapCornerStats({ timeRange }: { timeRange: TimeRange }) {
+  const pools = useMemo(() => getSigmaPools(), []);
+  const summary = useMemo(() => getLiquiditySummary(pools), [pools]);
+  const range = TIME_RANGES.find((r) => r.key === timeRange) ?? TIME_RANGES[0];
+  return (
+    <div className="flex items-center gap-1.5" data-testid="swap-corner-stats">
+      <CornerStat label="TVL" value={fmtUsdCompact(summary.tvlUsd)} />
+      <CornerStat
+        label={`${range.label} Volume`}
+        value={fmtUsdCompact(summary.volume24hUsd * range.mult)}
+      />
     </div>
   );
 }

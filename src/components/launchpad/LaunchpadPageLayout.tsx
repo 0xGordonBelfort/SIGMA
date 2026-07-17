@@ -69,6 +69,7 @@ import {
   LiquiditySection,
   LIQUIDITY_NAV_TABS,
   FilterMenu,
+  SwapCornerStats,
   type LiquidityTab,
   type ChipKey,
   type TimeRange,
@@ -730,6 +731,7 @@ export function LaunchpadPageLayout({
       onLiquidityTabChange={setLiquidityTab}
       onExitLiquidity={() => setLiquidityOpen(false)}
       liquidityControls={liquidityControls}
+      liquidityTimeRange={poolTimeRange}
       anchorLaunch={fairLaunches[0] ?? presales[0] ?? null}
     />
   );
@@ -961,6 +963,7 @@ function TerminalHeader({
   onLiquidityTabChange,
   onExitLiquidity,
   liquidityControls,
+  liquidityTimeRange = "24h",
   anchorLaunch,
 }: {
   activeTab: LaunchpadTab;
@@ -984,6 +987,9 @@ function TerminalHeader({
   /** Filter + Search controls, rendered on the far right of the tabs row
    *  in Swap mode (parent owns the state). */
   liquidityControls?: React.ReactNode;
+  /** Pool time range (parent-owned) — drives the corner Volume pill's
+   *  label/multiplier in Swap mode. */
+  liquidityTimeRange?: TimeRange;
   /** Anchor launch for the Live Spaces cluster (the top trending token —
    *  same adapter idea as CommunitiesTopBar). null hides the cluster. */
   anchorLaunch: FakeSigmaLaunch | null;
@@ -1057,7 +1063,18 @@ function TerminalHeader({
           sub-tabs + controls) but the remaining group stays centered
           the same way. mt-9 (round-6 review): ~30px more breathing room
           under Row 1 — the sticky header block simply grows taller. ── */}
-      <div className="mt-9 flex items-center justify-center gap-2.5">
+      <div className="relative mt-9 flex items-center justify-center gap-2.5">
+        {/* Round 13 (Swap only): compact TVL + Volume pills pinned to the
+            TOP-RIGHT corner — right edge of the content column, in the
+            band ABOVE this row (bottom-full), under the kit bar and above
+            the carousel. Living above the row keeps them clear of the
+            centered group at ANY viewport width (only ~106px of side
+            clearance exists beside the group at 1280). */}
+        {liquidityMode && (
+          <div className="absolute bottom-full right-0 mb-0.5">
+            <SwapCornerStats timeRange={liquidityTimeRange} />
+          </div>
+        )}
         <div
           role="tablist"
           aria-label="Sigma Terminal sections"
