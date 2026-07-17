@@ -10,7 +10,7 @@
 // backend lands — the section hints say so.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Search, Heart, ChevronLeft, ChevronRight, ChevronsUpDown, Plus } from "lucide-react";
+import { Search, Heart, ChevronLeft, ChevronRight, ChevronsUpDown, Plus, Star } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { TIERS } from "@/lib/diamonds/tiers";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
@@ -18,6 +18,9 @@ import { BadgeRow } from "@/components/org/BadgeIcon";
 import { formatCompactAmount } from "@/lib/bagwork/format";
 import { demoCollections } from "@/lib/collections/demo";
 import { demoDiamonds, type DiamondItemVM } from "@/lib/collections/demoDiamonds";
+import { demoAuctions } from "@/lib/auctions/demo";
+import { auctionCurrencyGlyph, formatBid } from "@/lib/auctions/format";
+import type { AuctionVM } from "@/lib/auctions/types";
 import type { CollectionVM } from "@/lib/collections/types";
 import { MintingCueCard } from "./MintingCueCard";
 import { CollectionShareMenu } from "./CollectionShareMenu";
@@ -66,6 +69,63 @@ function useAutoScroll(ref: React.RefObject<HTMLDivElement | null>, pxPerTick = 
       el.removeEventListener("mouseleave", out);
     };
   }, [ref, pxPerTick]);
+}
+
+/* ── Auctions rail card — the Diamonds-rail size (168px square cue card).
+   Rest = pure art (+ LIVE pill); hover = top strip (title + seller) with the
+   current bid bottom-left and the share kebab bottom-right. ── */
+function AuctionCueCard({ auction: a }: { auction: AuctionVM }) {
+  const t = a.tier ? TIERS[a.tier] : null;
+  const media: React.CSSProperties = t
+    ? { background: t.cardBg }
+    : { background: "radial-gradient(circle at 65% 35%, rgba(167,139,250,0.3), transparent 60%), linear-gradient(145deg, #150f2b, #0a0716)" };
+  const shareVM: CollectionVM = {
+    id: a.id, slug: a.id, name: a.title, description: null, bannerUrl: a.imageUrl, avatarUrl: null,
+    glyph: a.glyph, tier: a.tier ?? null, currency: a.currency === "SOL" ? "SOL" : "DIAMONDS",
+    mintPrice: a.currentBid, supply: 1, minted: 1, status: "LIVE", clockIso: a.endsAt,
+    hearts: 0, diamonds: 0, verified: !!a.verified,
+    creator: { username: a.seller.username, displayName: a.seller.displayName, avatarUrl: a.seller.avatarUrl, badges: a.seller.badges ?? [] },
+    viewerIsCreator: false, demo: a.demo,
+  };
+  return (
+    <article className="group w-[168px] shrink-0 transition-transform duration-200 ease-out will-change-transform hover:-translate-y-1">
+      <div
+        className="relative aspect-square w-full overflow-hidden rounded-xl border border-ink-700 transition-shadow duration-200 group-hover:shadow-[0_18px_44px_-16px_rgba(0,0,0,0.85)]"
+        style={media}
+      >
+        <div
+          aria-hidden
+          className="absolute inset-0 grid place-items-center text-[46px] transition-transform duration-300 group-hover:scale-[1.05]"
+          style={{ filter: "drop-shadow(0 5px 20px rgba(0,0,0,0.6))" }}
+        >
+          {a.glyph}
+        </div>
+        {a.status === "LIVE" ? (
+          <span className="absolute left-2 top-2 z-10 rounded-md bg-green-400 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wide text-black shadow-[0_0_12px_rgba(74,222,128,0.35)]">
+            Live
+          </span>
+        ) : null}
+        {/* hover — top strip: title + seller (graphic stays visible) */}
+        <div className="absolute inset-x-0 top-0 z-[5] flex flex-col gap-1 rounded-t-xl bg-gradient-to-b from-black/90 via-black/60 to-transparent px-2 pb-7 pt-2 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100">
+          <span className="truncate text-[11px] font-extrabold leading-snug text-white">{a.title}</span>
+          <span className="truncate text-[10px] font-semibold text-blue-400">@{a.seller.username}</span>
+        </div>
+        {/* current bid — bottom-left on hover */}
+        <span
+          className="absolute bottom-2 left-2 z-10 inline-flex items-baseline gap-1 font-mono text-[12px] font-extrabold tabular-nums text-green-300 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100"
+          style={{ filter: "drop-shadow(0 1px 6px rgba(0,0,0,0.95))", textShadow: "0 0 10px rgba(74,222,128,0.4)" }}
+          title="Current bid"
+        >
+          {auctionCurrencyGlyph(a.currency)} {formatBid(a.currentBid, a.currency)}
+          <span className="text-[8px] font-bold uppercase tracking-wider text-ink-400">bid</span>
+        </span>
+        {/* share kebab — bottom-right on hover */}
+        <span className="absolute bottom-1.5 right-1.5 z-10 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100" style={{ filter: "drop-shadow(0 1px 6px rgba(0,0,0,0.95))" }}>
+          <CollectionShareMenu collection={shareVM} />
+        </span>
+      </div>
+    </article>
+  );
 }
 
 /* ── section header with rail arrows ── */
@@ -134,8 +194,41 @@ function CollectionRow({
         ? { label: "Upcoming", cls: "bg-white/5 text-ink-300 ring-1 ring-inset ring-white/10" }
         : { label: "Sold out", cls: "bg-black/40 text-ink-400 ring-1 ring-inset ring-white/10" };
 
+  // Watchlist star — persisted per collection (localStorage).
+  const [starred, setStarred] = useState(false);
+  useEffect(() => {
+    try {
+      setStarred(window.localStorage.getItem(`sigma:watch:collection:${c.id}`) === "1");
+    } catch {
+      /* localStorage unavailable */
+    }
+  }, [c.id]);
+  function toggleStar() {
+    setStarred((v) => {
+      const next = !v;
+      try {
+        window.localStorage.setItem(`sigma:watch:collection:${c.id}`, next ? "1" : "0");
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  }
+
   return (
     <tr className="border-b border-white/[0.04] transition-colors hover:bg-white/[0.025]">
+      <td className="w-8 px-2.5 py-3">
+        <button
+          type="button"
+          onClick={toggleStar}
+          aria-pressed={starred}
+          aria-label={starred ? `Remove ${c.name} from watchlist` : `Add ${c.name} to watchlist`}
+          title={starred ? "Remove from watchlist" : "Add to watchlist"}
+          className="grid h-6 w-6 place-items-center rounded-md text-ink-500 transition hover:text-white active:scale-90"
+        >
+          <Star size={14} className={starred ? "fill-yellow-400 text-yellow-400" : ""} />
+        </button>
+      </td>
       <td className="px-2.5 py-3">
         <span className="flex items-center gap-3">
           <span className="w-4 shrink-0 font-mono text-[11px] font-bold text-ink-500">{rank}</span>
@@ -251,13 +344,16 @@ export function DiamondsMarketplaceLanding({
 }) {
   const [rows, setRows] = useState<CollectionVM[]>(() => demoCollections());
   const [dRows, setDRows] = useState<DiamondItemVM[]>(() => demoDiamonds());
+  const [aRows] = useState<AuctionVM[]>(() => demoAuctions());
   const [ownSearch, setOwnSearch] = useState("");
   const search = externalSearch ?? ownSearch;
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 } | null>(null);
   const trendRail = useRef<HTMLDivElement>(null);
   const mintRail = useRef<HTMLDivElement>(null);
+  const auctionRail = useRef<HTMLDivElement>(null);
   useAutoScroll(trendRail, 0.6);
   useAutoScroll(mintRail, 0.45);
+  useAutoScroll(auctionRail, 0.55);
 
   // Ambient mints — LIVE collections tick so bars + trending stay alive.
   useEffect(() => {
@@ -304,6 +400,11 @@ export function DiamondsMarketplaceLanding({
   const filtered = useMemo(
     () => rows.filter((r) => !q || `${r.name} ${r.creator.username}`.toLowerCase().includes(q)),
     [rows, q]
+  );
+
+  const auctions = useMemo(
+    () => aRows.filter((r) => r.status === "LIVE" && (!q || `${r.title} ${r.seller.username}`.toLowerCase().includes(q))),
+    [aRows, q]
   );
 
   // Trending Diamonds: individual diamonds, heart-ranked, search-filtered.
@@ -379,8 +480,8 @@ export function DiamondsMarketplaceLanding({
         ))}
       </div>
 
-      {/* ── currently minting carousel ── */}
-      <SectionHead title="Currently Minting" hint="live LED mint windows · sample data" onLeft={scroll(mintRail, -664)} onRight={scroll(mintRail, 664)} />
+      {/* ── Collections carousel (minting drops) ── */}
+      <SectionHead title="Collections" hint="live LED mint windows · sample data" onLeft={scroll(mintRail, -664)} onRight={scroll(mintRail, 664)} />
       <div ref={mintRail} className="flex gap-4 overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {[...minting, ...minting, ...minting, ...minting].map((c, i) => (
           <MintingCueCard
@@ -403,6 +504,7 @@ export function DiamondsMarketplaceLanding({
         <table className="w-full min-w-[860px] border-collapse">
           <thead>
             <tr className="border-b border-ink-700">
+              <th className={TH} aria-label="watchlist"></th>
               <th className={TH}># Collection</th>
               <th className={TH}>Creator</th>
               <th className={cn(TH, "cursor-pointer select-none text-right hover:text-white")} onClick={() => toggleSort("price")}>
@@ -427,6 +529,14 @@ export function DiamondsMarketplaceLanding({
         </table>
         {table.length === 0 ? <p className="py-10 text-center text-sm text-ink-500">Nothing matches — clear the search.</p> : null}
         </div>
+      </div>
+
+      {/* ── Auctions rail — the very bottom, Diamonds-rail size ── */}
+      <SectionHead title="Auctions" hint="live bidding · sample data" onLeft={scroll(auctionRail, -368)} onRight={scroll(auctionRail, 368)} />
+      <div ref={auctionRail} className="flex gap-3.5 overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        {[...auctions, ...auctions, ...auctions, ...auctions].map((a, i) => (
+          <AuctionCueCard key={`${a.id}-${Math.floor(i / Math.max(auctions.length, 1))}`} auction={a} />
+        ))}
       </div>
       </div>
   );

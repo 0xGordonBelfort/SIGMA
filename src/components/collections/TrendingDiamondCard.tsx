@@ -75,28 +75,23 @@ export function TrendingDiamondCard({
           ◆
         </div>
 
-        {/* tier serial — top-left identity */}
-        <span
-          className="absolute left-2 top-2 z-10 rounded-md bg-black/60 px-1.5 py-0.5 font-mono text-[9.5px] font-extrabold uppercase tracking-wider opacity-0 backdrop-blur-sm transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100"
-          style={{ color: `rgb(${t.rgb})` }}
-        >
-          {t.label} #{String(d.serial).padStart(4, "0")}
-        </span>
 
-        {/* hover — dim + creator overlay centered on the art */}
-        <div className="absolute inset-0 z-[5] flex items-center justify-center bg-black/55 opacity-0 backdrop-blur-[2px] transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100">
-          <span className="flex max-w-[92%] items-center gap-2 rounded-xl bg-black/50 px-2.5 py-2">
-            <span ref={creatorRef} className="relative h-8 w-8 shrink-0 overflow-hidden rounded-lg bg-ink-800 ring-1 ring-inset ring-white/15">
-              {d.creator.avatarUrl ? (
-                <img src={d.creator.avatarUrl} alt={d.creator.username} className="h-full w-full object-cover" />
-              ) : (
-                <span aria-hidden className="grid h-full w-full place-items-center text-[10px] font-extrabold uppercase text-ink-300">
-                  {d.creator.username.slice(0, 2)}
-                </span>
-              )}
-            </span>
-            <span className="min-w-0 truncate text-[12px] font-bold text-blue-400">@{d.creator.username}</span>
-            <BadgeRow badges={displayBadges} size={13} max={2} />
+        {/* hover — ONE clean strip at the TOP: creator + name/serial
+            (graphic stays visible; nothing covers the diamond). */}
+        <div className="absolute inset-x-0 top-0 z-[5] flex items-center gap-1.5 rounded-t-xl bg-gradient-to-b from-black/90 via-black/60 to-transparent px-2 pb-7 pt-2 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100">
+          <span ref={creatorRef} className="relative h-[18px] w-[18px] shrink-0 overflow-hidden rounded-md bg-ink-800 ring-1 ring-inset ring-white/15">
+            {d.creator.avatarUrl ? (
+              <img src={d.creator.avatarUrl} alt={d.creator.username} className="h-full w-full object-cover" />
+            ) : (
+              <span aria-hidden className="grid h-full w-full place-items-center text-[7px] font-extrabold uppercase text-ink-300">
+                {d.creator.username.slice(0, 2)}
+              </span>
+            )}
+          </span>
+          <span className="min-w-0 truncate text-[10.5px] font-bold text-blue-400">@{d.creator.username}</span>
+          <BadgeRow badges={displayBadges} size={11} max={2} />
+          <span className="ml-auto shrink-0 font-mono text-[9px] font-extrabold uppercase tracking-wider" style={{ color: `rgb(${t.rgb})` }}>
+            {t.label} #{String(d.serial).padStart(4, "0")}
           </span>
         </div>
 
