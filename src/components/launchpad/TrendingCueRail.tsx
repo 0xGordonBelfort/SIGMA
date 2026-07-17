@@ -25,9 +25,12 @@ import {
   Users,
   type LucideIcon,
 } from "lucide-react";
+import { useMemo } from "react";
 import { cn } from "@/lib/utils";
 import { SigmaBadge } from "@/components/ui/SigmaBadge";
+import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
 import { TrendingRailCard, railStatsForEntry } from "./TrendingRailCard";
+import { seedDiamonds, seedHearts } from "./EngagementCounters";
 import { type TerminalEntry } from "./terminalData";
 import { rankEntriesByTrending } from "@/lib/terminal/trendingScore";
 import {
@@ -319,7 +322,27 @@ export function TrendingCueRail({
 }) {
   const { columns } = useTerminalColumns("trending");
   const meta = CATEGORY_BY_ID[category] ?? CATEGORY_BY_ID.trending;
-  const entries = computeRail(columns, category, presaleEntries);
+  // Memoized so re-renders from engagement taps don't re-rank (the
+  // trending score ages against Date.now() — recomputing per render
+  // could reshuffle the marquee mid-loop).
+  const entries = useMemo(
+    () => computeRail(columns, category, presaleEntries),
+    [columns, category, presaleEntries]
+  );
+  // ◆/♥ engagement for the rail cards — the SAME seedHearts/seedDiamonds
+  // the trading modal + cue grids use (◆0/♥0 outside DEMO_MODE), lifted
+  // here so one tap updates both marquee copies of a token. Rides the
+  // DiamondRewards bus with the 1h sigma:heart:<mint> cooldown.
+  const baselines = useMemo(
+    () =>
+      entries.map((e) => ({
+        id: e.launch.mint,
+        hearts: seedHearts(e.launch.mint),
+        diamonds: seedDiamonds(e.launch.mint),
+      })),
+    [entries]
+  );
+  const engagement = useCardEngagement(baselines);
   if (entries.length === 0) return null;
 
   // Doubled so the marquee can translate -50% and loop seamlessly.
@@ -410,11 +433,19 @@ export function TrendingCueRail({
                   ) : undefined
                 }
                 stats={railStatsForEntry(entry)}
+                hearts={engagement.heartsOf(launch.mint, seedHearts(launch.mint))}
+                diamonds={engagement.diamondsOf(
+                  launch.mint,
+                  seedDiamonds(launch.mint)
+                )}
+                hearted={engagement.isHearted(launch.mint)}
+                onHeart={engagement.onHeart}
               />
             );
           })}
         </div>
       </div>
+      {engagement.toastPortal}
     </div>
   );
 }

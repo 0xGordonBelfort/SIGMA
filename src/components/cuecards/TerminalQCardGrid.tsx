@@ -96,13 +96,11 @@ export function TerminalQCardGrid({
                 }
               }}
               className={cn(
-                // Same selection/hover surface grammar the old grid wrapper
-                // used: borderless at rest, raised ink-800 surface + deep
-                // shadow on hover, persistent when selected for the rail.
+                // Round 8 (user): NO hover plate — the raise is the whole
+                // hover/selected cue. The old bg-ink-800 surface + deep
+                // shadow are gone; cards lift over the page background.
                 "w-full block rounded-2xl p-2 transition-all duration-200 ease-out active:scale-[0.99] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-green-400/70",
-                isSelected
-                  ? "-translate-y-1.5 bg-ink-800 shadow-[0_22px_44px_-18px_rgba(0,0,0,0.72)]"
-                  : "hover:-translate-y-1.5 hover:bg-ink-800 hover:shadow-[0_22px_44px_-18px_rgba(0,0,0,0.72)]"
+                isSelected ? "-translate-y-1.5" : "hover:-translate-y-1.5"
               )}
             >
               {vm.kind === "presale" ? (

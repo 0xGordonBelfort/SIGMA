@@ -14,11 +14,24 @@
 //     top-right (LIVE / Σ boosts) — these fade OUT on hover while the
 //     detail overlay fades IN (the Communities trending-tile reveal
 //     pattern): a stat-chip row with the rest of the metrics.
-//   • Click / Enter / Space → onOpen(entry) — the same destination the
-//     old pill cards had. All marquee mechanics stay in the rails.
+//   • Round 8: a locked-grammar reactions row BELOW the graphic (◆
+//     diamonds left · ♥ hearts right — the real CueCardReactions +
+//     lifted useCardEngagement state from the rails, riding the
+//     DiamondRewards bus), and a resting-visible ★ watchlist chip in the
+//     graphic's bottom-right corner wired to the SAME useLocalFavorites
+//     store the DEX table star + board-row "Add to Watchlist" use.
+//   • Click / Enter / Space anywhere else → onOpen(entry) — the same
+//     ?token= trading view the board rows open. Heart/star clicks stop
+//     propagation. All marquee mechanics stay in the rails.
 
 import type { ReactNode } from "react";
+import { Star } from "lucide-react";
 import { cn } from "@/lib/utils";
+import {
+  CueCardReactions,
+  type HeartTapRects,
+} from "@/components/cuecards/CueCardReactions";
+import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
 import type { TerminalEntry } from "./terminalData";
 
 function fmtCompact(n: number): string {
@@ -59,6 +72,10 @@ export function TrendingRailCard({
   focusRingClass = "focus-visible:ring-green-400/70",
   chip,
   stats,
+  hearts,
+  diamonds,
+  hearted,
+  onHeart,
 }: {
   entry: TerminalEntry;
   rank: number;
@@ -71,14 +88,30 @@ export function TrendingRailCard({
   chip?: ReactNode;
   /** Hover-revealed metric chips (per rail). */
   stats: RailStat[];
+  /** Locked reactions row (◆ left · ♥ right) — counts + cooldown state
+   *  are LIFTED to the rail (useCardEngagement) so both marquee copies
+   *  of a token update on one tap. */
+  hearts: number;
+  diamonds: number;
+  hearted: boolean;
+  onHeart: (id: string, rects: HeartTapRects) => void;
 }) {
   const { launch } = entry;
+  // Watchlist star — the SAME localStorage favorites store the DEX table
+  // star column + board-row "Add to Watchlist" use (mint-keyed, synced
+  // across mounts via the store's sync event, so both marquee copies and
+  // the bottom-bar Watchlist drawer agree).
+  const favorites = useLocalFavorites();
+  const starred = favorites.has(launch.mint);
   return (
     <div
       role="button"
       tabIndex={0}
       onClick={() => onOpen(entry)}
       onKeyDown={(e) => {
+        // Inner heart/star buttons handle their own Enter/Space — don't
+        // ALSO open the trading view when their keydowns bubble here.
+        if (e.target !== e.currentTarget) return;
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
           onOpen(entry);
@@ -86,11 +119,17 @@ export function TrendingRailCard({
       }}
       data-testid="rail-card"
       className={cn(
-        "group/cue relative shrink-0 w-[212px] h-[132px] overflow-hidden rounded-xl border border-white/10 bg-ink-900 text-left cursor-pointer transition-colors duration-150 focus:outline-none focus-visible:ring-2",
-        hoverBorderClass,
+        "group/cue relative w-[212px] shrink-0 rounded-xl text-left cursor-pointer focus:outline-none focus-visible:ring-2",
         focusRingClass
       )}
     >
+      {/* ── The graphic (212×132) — everything that was the whole card. ── */}
+      <div
+        className={cn(
+          "relative h-[132px] overflow-hidden rounded-xl border border-white/10 bg-ink-900 transition-colors duration-150",
+          hoverBorderClass
+        )}
+      >
       {/* Full-bleed art — zooms slightly on hover (Communities reveal). */}
       <div className="absolute inset-0 transition-transform duration-300 ease-out group-hover/cue:scale-[1.06]">
         {launch.imageUrl ? (
@@ -181,7 +220,7 @@ export function TrendingRailCard({
       {/* ALWAYS visible — $TICKER + big green-glow market cap. */}
       <div className="pointer-events-none absolute inset-x-0 bottom-0 p-2">
         <span
-          className="block truncate text-[11.5px] font-extrabold tracking-tight text-white"
+          className="block truncate text-[11.5px] font-extrabold tracking-tight text-white pr-7"
           style={{ textShadow: "0 1px 5px rgba(0,0,0,0.9)" }}
         >
           ${launch.ticker}
@@ -198,6 +237,52 @@ export function TrendingRailCard({
           </span>
         </span>
       </div>
+
+      {/* Watchlist ★ — resting-visible chip, bottom-right OF the graphic.
+          Same store + fill/color idiom as the DEX table's star column;
+          stopPropagation so toggling never opens the trading view. */}
+      <button
+        type="button"
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          favorites.toggle(launch.mint);
+        }}
+        aria-pressed={starred}
+        aria-label={
+          starred
+            ? `Remove $${launch.ticker} from watchlist`
+            : `Add $${launch.ticker} to watchlist`
+        }
+        title={starred ? "Remove from Watchlist" : "Add to Watchlist"}
+        data-testid="rail-card-star"
+        className={cn(
+          "absolute bottom-1.5 right-1.5 z-10 inline-flex h-6 w-6 items-center justify-center rounded-md bg-black/60 backdrop-blur-sm transition-colors",
+          starred
+            ? "text-yellow-300 hover:text-yellow-200"
+            : "text-white/70 hover:text-white"
+        )}
+      >
+        <Star
+          size={13}
+          fill={starred ? "currentColor" : "none"}
+          strokeWidth={1.8}
+        />
+      </button>
+      </div>
+
+      {/* ── Locked reactions row — ◆ diamonds left · ♥ hearts right,
+          OUTSIDE the graphic (cue-card grammar). The heart is the REAL
+          engagement tap: DiamondRewards FX + 1h sigma:heart:<mint>
+          cooldown via the rail's useCardEngagement. ── */}
+      <CueCardReactions
+        id={launch.mint}
+        hearts={hearts}
+        diamonds={diamonds}
+        hearted={hearted}
+        onHeart={onHeart}
+        className="mt-1.5 px-1"
+      />
     </div>
   );
 }

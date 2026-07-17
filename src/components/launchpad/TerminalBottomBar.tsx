@@ -66,6 +66,13 @@ import {
   type SigmaPool,
 } from "./liquidityMock";
 import { useLiquidityWatchlist } from "./liquidityWatchlist";
+import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
+import {
+  getTerminalEntryByMint,
+  terminalEntryFromLaunch,
+  type TerminalEntry,
+} from "./terminalData";
+import { buildDexRows } from "./dexScreenerData";
 import { type ShareDMPayload, type ShareDMRecipient } from "./useShareDM";
 import { stashPendingShare } from "@/lib/pendingShare";
 import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
@@ -688,7 +695,61 @@ function WatchlistTab({
   );
 }
 
+/** Starred tokens — reads the SAME useLocalFavorites store (mint-keyed,
+ *  localStorage `sigma:dex-favorites`) the DEX table's star column, the
+ *  board rows' "Add to Watchlist" and the carousel cards' ★ chip write
+ *  to, so starring anywhere shows up here live. Mints resolve through
+ *  the same lookups those surfaces use (board pool + DEX screener
+ *  universe); the old demo rows remain only as the nothing-starred-yet
+ *  placeholder. */
 function TokensWatchlist() {
+  const favorites = useLocalFavorites();
+  // The DEX screener's 50-token universe (the Dex Boost rail's source) —
+  // deterministic, so build the lookup once.
+  const dexByMint = useMemo(() => {
+    const m = new Map<string, TerminalEntry>();
+    for (const r of buildDexRows()) {
+      m.set(r.launch.mint, terminalEntryFromLaunch(r.launch, r.bucket));
+    }
+    return m;
+  }, []);
+  const starredTokens = useMemo(
+    () =>
+      [...favorites.mints]
+        .map((mint) => getTerminalEntryByMint(mint) ?? dexByMint.get(mint) ?? null)
+        .filter((e): e is TerminalEntry => e !== null),
+    [favorites.mints, dexByMint]
+  );
+
+  if (starredTokens.length > 0) {
+    return (
+      <div className="space-y-1" data-testid="tokens-watchlist-real">
+        {starredTokens.map((e) => (
+          <div key={e.launch.mint} className="flex items-center gap-2.5 rounded-lg border border-white/[0.05] bg-white/[0.02] px-2.5 py-2 transition hover:border-white/12 hover:bg-white/[0.05]">
+            <EmojiAvatar emoji={e.launch.emoji} />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1">
+                <span className="truncate text-[13px] font-extrabold text-white">{e.launch.name}</span>
+                <span className="shrink-0 text-[10px] font-bold text-ink-400">${e.launch.ticker}</span>
+              </div>
+              <div className="text-[10px] text-ink-500">MC {fmtCompactUsd(e.launch.marketCapUsd)}</div>
+            </div>
+            <Delta pct={e.launch.change24h} />
+            <button
+              type="button"
+              onClick={() => favorites.toggle(e.launch.mint)}
+              aria-label="Remove from watchlist"
+              title="Remove from watchlist"
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-yellow-300 transition hover:bg-white/10"
+            >
+              <Star size={13} fill="currentColor" />
+            </button>
+          </div>
+        ))}
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-1">
       {WATCHLIST.map((t) => (
