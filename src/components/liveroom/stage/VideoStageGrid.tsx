@@ -1,0 +1,359 @@
+"use client";
+
+// VideoStageGrid — the count-based video layout (adapted from the old
+// MobileLiveLayout VideoView grid):
+//   1 video → full screen
+//   2 videos → split LEFT / RIGHT (two equal columns, side by side)
+//   3 videos → host on the LEFT (full height), 2nd + 3rd stacked on the RIGHT
+//   4 videos → 2×2 grid
+// The layout switch lives in an inline `style` grid template. The preview has
+// no LiveKit, so every tile renders the avatar fallback (the real room swaps
+// in <VideoTrack/> when a camera track exists). Each tile carries ONE sleek,
+// borderless X-Spaces-style name bubble bottom-left: the @handle + Delta /
+// gold-check badges. It auto-hides 4s after the person stops speaking and snaps
+// back the moment `speaking` goes true again. (Role labels already live under
+// each speaker tile's avatar, so they're deliberately NOT duplicated here.)
+
+import Image from "next/image";
+import { useEffect, useRef, useState } from "react";
+import { Video, VideoOff } from "lucide-react";
+import type { MobileHost } from "@/components/stream/MobileLiveLayout";
+import { BadgeRow } from "@/components/org/BadgeIcon";
+import { cn } from "@/lib/utils";
+
+export type VideoParticipant = {
+  host: MobileHost;
+  /** Stage role for the tile label. Omit for the creator (rendered "Host"). */
+  role?: "cohost" | "speaker";
+  /** Live "is this person talking" signal — LiveKit `Participant.isSpeaking`,
+   *  normalized to `StageTile.speaking` in the real room. Reveals the name
+   *  bubbles and holds them up while true; going quiet fades them after 4s. */
+  speaking?: boolean;
+  /** Camera on/off for THIS tile. false → the live feed drops back to the
+   *  person's profile picture while they stay on stage. Defaults OFF — cameras
+   *  start off, and only the tile's own user can turn theirs on. */
+  cameraOn?: boolean;
+  /** Toggle this tile's camera. Passed ONLY for the LOCAL user's own tile, so
+   *  the top-left button (and the "turn on camera" prompt) render only there —
+   *  a host never sees a camera control on someone else's tile. Omit → no
+   *  button. */
+  onToggleCamera?: () => void;
+};
+
+// Speaker @handles are hard-capped at 8 chars + "…" on the video tiles so a
+// long name never crowds the affiliate / Delta badges that sit beside it. The
+// badges always render AFTER the (possibly truncated) name.
+function truncateHandle(name: string, max = 8): string {
+  return name.length > max ? `${name.slice(0, max)}…` : name;
+}
+
+export function VideoStageGrid({
+  participants,
+  orientation = "landscape",
+  compact = false,
+}: {
+  participants: VideoParticipant[];
+  /** "portrait" flips the 2- and 3-cam splits to STACK vertically instead of
+   *  side-by-side — used by the Streamer Mode 3 tall left column. "row" lays
+   *  every cam out as EQUAL side-by-side columns (a vertical divider between
+   *  each) — used by Streamer Mode 2's wide bottom strip so a 3rd/4th cam splits
+   *  vertically (line down the middle) instead of stacking. Defaults to the
+   *  landscape splits the main video stage uses. */
+  orientation?: "landscape" | "portrait" | "row";
+  /** Smaller "xs" name bubbles — for the compact boxes in Streamer Mode 4. */
+  compact?: boolean;
+}) {
+  const stage = participants.slice(0, 4);
+  const stageCount = stage.length;
+  const portrait = orientation === "portrait";
+  const row = orientation === "row";
+
+  if (stageCount === 0) {
+    return (
+      <div className="absolute inset-0 flex items-center justify-center text-ink-400 text-sm pointer-events-none">
+        Waiting for a camera…
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={cn("absolute inset-0 grid", stageCount > 1 && "gap-0.5")}
+      style={
+        row
+          ? // equal side-by-side columns (a vertical line between each cam)
+            { gridTemplateColumns: `repeat(${stageCount}, minmax(0, 1fr))` }
+          : stageCount === 1
+            ? undefined
+            : stageCount === 2
+              ? portrait
+                ? { gridTemplateRows: "1fr 1fr" } // stacked top / bottom
+                : { gridTemplateColumns: "1fr 1fr" } // side-by-side left / right
+              : { gridTemplateRows: "1fr 1fr", gridTemplateColumns: "1fr 1fr" }
+      }
+    >
+      {stage.map((p, i) => (
+        <div
+          key={p.host.userId}
+          className="relative overflow-hidden"
+          // 3-video case: the host (i === 0) spans a full edge — the entire
+          // LEFT column in landscape, or the entire TOP row in portrait — while
+          // the 2nd + 3rd auto-flow into the remaining two cells, stacked.
+          // Every other count uses natural auto-placement.
+          style={
+            !row && stageCount === 3 && i === 0
+              ? portrait
+                ? { gridColumn: "1 / span 2", gridRow: "1" }
+                : { gridColumn: "1", gridRow: "1 / span 2" }
+              : undefined
+          }
+        >
+          <VideoStageTile
+            participant={p}
+            chipSize={compact ? "xs" : stageCount === 1 ? "lg" : "sm"}
+          />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function VideoStageTile({
+  participant,
+  chipSize,
+}: {
+  participant: VideoParticipant;
+  chipSize: "lg" | "sm" | "xs";
+}) {
+  const {
+    host,
+    speaking = false,
+    cameraOn = false,
+    onToggleCamera,
+  } = participant;
+  const isLg = chipSize === "lg";
+  const isXs = chipSize === "xs";
+  // Local tile only (onToggleCamera is passed): tapping the top-left slash
+  // button while the camera is OFF opens a small "turn on your camera?" prompt
+  // (the mock stand-in for the browser's camera-permission ask) before the live
+  // feed activates. Turning the camera OFF is immediate (no prompt).
+  const [askCameraOn, setAskCameraOn] = useState(false);
+
+  // The name bubble reveals on speech and auto-hide after 4s of silence — the same
+  // idle-fade idiom the clip viewer uses (opacity transition + a timeout ref),
+  // here driven by the `speaking` signal instead of pointer movement. While the
+  // person is talking the countdown is cancelled so the labels stay up; the
+  // moment they go quiet a fresh 4s timer fades them out, and the next speech
+  // pulse brings them straight back.
+  const [labelsVisible, setLabelsVisible] = useState(true);
+  const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    const clearHide = () => {
+      if (hideTimerRef.current) {
+        clearTimeout(hideTimerRef.current);
+        hideTimerRef.current = null;
+      }
+    };
+    if (speaking) {
+      clearHide();
+      setLabelsVisible(true);
+    } else {
+      clearHide();
+      hideTimerRef.current = setTimeout(() => setLabelsVisible(false), 4000);
+    }
+    return clearHide;
+  }, [speaking]);
+
+  const fade = cn(
+    "transition-opacity duration-500 ease-out",
+    labelsVisible ? "opacity-100" : "opacity-0"
+  );
+  // Sleek, borderless "gradient black" fill — no hard edge, just a soft dark
+  // gradient + blur, the way X Spaces styles its video name tags.
+  const bubbleBg = {
+    background:
+      "linear-gradient(155deg, rgba(0,0,0,0.58) 0%, rgba(0,0,0,0.88) 100%)",
+    backdropFilter: "blur(8px)",
+    WebkitBackdropFilter: "blur(8px)",
+    boxShadow: "0 1px 6px rgba(0,0,0,0.35)",
+  } as const;
+
+  return (
+    <div className="group/vtile relative w-full h-full overflow-hidden bg-ink-900">
+      {cameraOn ? (
+        // Camera ON — the live feed. The preview has no real track, so the
+        // avatar fills the tile (object-cover) as the "video".
+        host.avatarUrl ? (
+          <Image
+            src={host.avatarUrl}
+            alt={host.username}
+            fill
+            sizes={isLg ? "520px" : "260px"}
+            className="object-cover opacity-95 pointer-events-none"
+          />
+        ) : (
+          <div className="absolute inset-0 flex items-center justify-center bg-ink-800 pointer-events-none">
+            <span className="text-white font-bold text-2xl">
+              {host.username.slice(0, 1).toUpperCase()}
+            </span>
+          </div>
+        )
+      ) : // Camera OFF — the profile picture FILLS the whole tile (dimmed a
+      // touch so it reads as "camera off, showing your photo"); the slash icon
+      // marks the state. They stay on stage; only the live feed is gone.
+      host.avatarUrl ? (
+        <Image
+          src={host.avatarUrl}
+          alt={host.username}
+          fill
+          sizes={isLg ? "520px" : "260px"}
+          className="object-cover opacity-70 pointer-events-none"
+        />
+      ) : (
+        <div className="absolute inset-0 flex items-center justify-center bg-ink-800 pointer-events-none">
+          <span
+            className={cn(
+              "text-white font-bold",
+              isLg ? "text-4xl" : "text-2xl"
+            )}
+          >
+            {host.username.slice(0, 1).toUpperCase()}
+          </span>
+        </div>
+      )}
+
+      {/* Camera toggle — small compact button, top-left. Rendered ONLY on the
+          local user's OWN tile (the parent passes onToggleCamera for that tile
+          alone), so a host never sees a control on someone else's video. Slash
+          (VideoOff) while off — tapping opens the "turn on camera?" prompt;
+          Video icon while on — tapping turns it straight off. Does NOT fade with
+          the labels. */}
+      {onToggleCamera && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            // On → off immediately; off → ask before activating the live feed.
+            if (cameraOn) onToggleCamera();
+            else setAskCameraOn(true);
+          }}
+          aria-label={cameraOn ? "Turn camera off" : "Turn camera on"}
+          className={cn(
+            // Black in BOTH states — the slash (VideoOff) is the only "off" cue.
+            // Only appears on hover of the owner's OWN tile (opacity gate);
+            // focus-visible keeps it keyboard-reachable.
+            "absolute top-2 left-2 z-30 flex items-center justify-center rounded-full bg-black/55 text-white/90 hover:bg-black/70 backdrop-blur-sm transition active:scale-95 pointer-events-auto opacity-0 group-hover/vtile:opacity-100 focus-visible:opacity-100",
+            isLg ? "h-8 w-8" : "h-7 w-7"
+          )}
+        >
+          {cameraOn ? (
+            <Video size={isLg ? 16 : 14} strokeWidth={2} />
+          ) : (
+            <VideoOff size={isLg ? 16 : 14} strokeWidth={2} />
+          )}
+        </button>
+      )}
+
+      {/* "Turn on your camera?" prompt — the preview's stand-in for the browser
+          camera-permission ask. Only reachable on the local tile (onToggleCamera
+          present) while the camera is off. Confirming activates the live feed. */}
+      {onToggleCamera && askCameraOn && !cameraOn && (
+        <div
+          className="absolute inset-0 z-40 flex flex-col items-center justify-center gap-2 px-2 text-center bg-black/75 backdrop-blur-sm pointer-events-auto"
+          role="dialog"
+          aria-label="Turn on your camera?"
+        >
+          <div
+            className="font-semibold text-white leading-tight"
+            style={{ fontSize: isLg ? 14 : 11 }}
+          >
+            Turn on your camera?
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setAskCameraOn(false);
+              }}
+              className={cn(
+                "rounded-full font-bold text-white/80 bg-white/10 hover:bg-white/20 transition",
+                isLg ? "px-3 py-1.5 text-[12px]" : "px-2 py-1 text-[10px]"
+              )}
+            >
+              Not now
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setAskCameraOn(false);
+                onToggleCamera();
+              }}
+              className={cn(
+                "rounded-full font-bold text-black bg-green-400 hover:bg-green-300 transition inline-flex items-center gap-1",
+                isLg ? "px-3 py-1.5 text-[12px]" : "px-2 py-1 text-[10px]"
+              )}
+            >
+              <Video size={isLg ? 13 : 11} strokeWidth={2.5} />
+              Turn on
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Lower-third scrim — a subtle bottom fade so the bubbles read over any
+          camera frame. Fades in/out WITH the labels, so an idle tile shows
+          clean, unobstructed video. */}
+      <div
+        className={cn(
+          "absolute inset-x-0 bottom-0 pointer-events-none z-10",
+          fade
+        )}
+        aria-hidden
+        style={{
+          height: isLg ? 92 : isXs ? 46 : 58,
+          background:
+            "linear-gradient(0deg, rgba(0,0,0,0.55) 0%, rgba(0,0,0,0.10) 60%, rgba(0,0,0,0) 100%)",
+        }}
+      />
+
+      {/* @handle bubble — bottom-left, the ONLY label over the video. Compact
+          borderless black-gradient pill: @handle + Delta / gold-check badges.
+          Width-capped + truncated so a long handle stays tidy on a narrow tile. */}
+      <div
+        className={cn(
+          "absolute z-20 pointer-events-none rounded-lg",
+          isLg
+            ? "bottom-3 left-3 px-2 py-1"
+            : isXs
+              ? // Streamer Mode 4's small boxes: lowered ~4px + tighter padding.
+                "bottom-1 left-1.5 px-1 py-[1px]"
+              : "bottom-2 left-2 px-1.5 py-0.5",
+          fade
+        )}
+        style={{ ...bubbleBg, maxWidth: "64%" }}
+      >
+        <div className="flex items-center gap-1 min-w-0">
+          <span
+            className={cn(
+              "font-bold text-white tracking-tight leading-none shrink-0",
+              isLg ? "text-[13px]" : isXs ? "text-[10px]" : "text-[11px]"
+            )}
+          >
+            @{truncateHandle(host.username)}
+          </span>
+          {host.badges && host.badges.length > 0 && (
+            <span className="shrink-0">
+              <BadgeRow
+                badges={host.badges}
+                size={isLg ? 14 : isXs ? 11 : 12}
+                max={2}
+              />
+            </span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

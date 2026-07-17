@@ -6524,7 +6524,9 @@ export const TIMEFRAME_CANDLE_COUNT: Record<Timeframe, number> = {
    one coherent floating control rather than loose buttons.
    pointer-events-auto so taps don't bubble to the heart-spam
    handler underneath the video. */
-function TAToolsPanel({
+// Exported so the live-room v2 ContentSlot chart reuses this exact tools
+// palette (drawing tools + timeframe) verbatim — no re-implementation.
+export function TAToolsPanel({
   active,
   onToggle,
   timeframe,
@@ -7424,7 +7426,9 @@ function VideoTickerOverlay({
    real, deterministic, candle-aligned annotation rather than a
    visual placeholder — toggling buttons immediately flips the
    matching layer on/off over the live candles. */
-function TADrawingLayer({
+// Exported so the live-room v2 ContentSlot chart reuses the exact same
+// candle-aligned TA overlay verbatim.
+export function TADrawingLayer({
   seed,
   up,
   activeTools,

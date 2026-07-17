@@ -1,0 +1,1493 @@
+"use client";
+
+// LiveTopBar — the top chrome band + title row for the new Live Room.
+//
+// COPIED VERBATIM from src/components/stream/MobileLiveLayout.tsx:
+//   • TopBar band wrapper      (~2541–2595)
+//   • LivePill                 (~2775–2793)
+//   • ListenerCount            (~2862–2872)
+//   • HeartCount               (~2875–2888)
+//   • FixedTitleRow's title h1 (~8178–8183)
+//   • FixedTitleRowMenu        (~8332–9045)  → copied + extended
+//   • formatCount              (~16390–16394)
+//   • truncateLiveTitleInline  (~16385–16388)
+//
+// NEW in this file (the only additions):
+//   • DiamondCount — mirrors HeartCount exactly but with a lucide
+//     <Gem/> + green textShadow.
+//   • A "Show in room" group at the TOP of the ⋯ menu (Video / Chart /
+//     Video + Chart with a Check on the active one), styled with the
+//     SAME itemBase/itemEnabled classes as the real menu items.
+//
+// The AudioVideoToggle is intentionally DROPPED from the band — the
+// ContentSlot below the bar replaces its role.
+
+import { forwardRef, useRef, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import {
+  Bot,
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Gem,
+  Headphones,
+  Heart,
+  Megaphone,
+  MoreVertical,
+  Pencil,
+  Unlink,
+  Video,
+} from "lucide-react";
+import { cn } from "@/lib/utils";
+// Canonical org badges — the SAME gold VerifiedCheck + amber Δ shown on
+// profiles / feeds / speaker tiles (BadgeRow drives them off a badges array).
+import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
+import type { ViewMode } from "@/components/stream/ViewModeSelector";
+import type { ContentMode } from "../content/ContentSlot";
+// Real old-room bonding-curve bubble (glowing green pill + shimmer +
+// "69K" target pulse + milestone diamond bursts). Reused verbatim.
+import { BondingCurveBar } from "@/components/launchpad/BondingCurveBar";
+import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
+import { TopBarRewardFx } from "./TopBarRewardFx";
+// Host's preloaded overlay Presets (localStorage — the SAME store the
+// create-a-space Advanced → Custom Overlays section writes to).
+import {
+  useCustomOverlays,
+  MAX_OVERLAYS,
+} from "@/lib/liveroom/useCustomOverlays";
+
+// ── Sizing constants (mirror MobileLiveLayout ~701–706) ──────────────
+const TOP_BAR_CHROME_PX = 56;
+const TOP_BAR_BREATHING_PX = 56;
+const TOP_BAR_MIN_INSET_PX = 20;
+const TOP_BAR_PX = TOP_BAR_CHROME_PX + TOP_BAR_BREATHING_PX; // 112
+
+/* ── Public component ─────────────────────────────────────────────── */
+
+export function LiveTopBar({
+  title,
+  token,
+  floating = true,
+  listenerCount,
+  heartTotal,
+  diamondTotal,
+  diamondAwardKey = 0,
+  isHost,
+  isCreator,
+  coPilotEnabled,
+  readAloudEnabled,
+  showOverlayEnabled,
+  pendingRequestsCount,
+  contentMode,
+  onPickContentMode,
+  onPickOverlay,
+  activeOverlayUrl,
+  // no-op-friendly handlers for the copied real menu items
+  onTapHostInfo,
+  toggleReadAloud,
+  toggleShowOverlay,
+  onToggleCoPilot,
+  onOpenMaxLoreEditor,
+  onOpenRequests,
+  muteAllSpeakers,
+  unmuteAllSpeakers,
+  endSpace,
+  onEditTitle,
+  onRemoveToken,
+  drawerOpen,
+  onToggleDrawer,
+  onOpenTicker,
+  hasAd,
+  onOpenAds,
+  onManageAds,
+  host,
+  taggedBy,
+}: {
+  title: string;
+  /** When set, the room has a token attached → the title becomes the
+   *  glowing green bonding-curve bubble with diamond bursts. */
+  token?: FakeSigmaLaunch | null;
+  /** When false, the bar renders in normal document flow (top of a
+   *  flex column) instead of absolutely overlaying the frame — used by
+   *  the new content-slot layout so the whole top cluster sits at the
+   *  top and moves up together as the video grows. */
+  floating?: boolean;
+  listenerCount: number;
+  heartTotal: number;
+  diamondTotal: number;
+  /** Bumps each time 25 hearts award a diamond → fires the green explosion +
+   *  the diamond that flutters to the counter. */
+  diamondAwardKey?: number;
+  isHost: boolean;
+  isCreator: boolean;
+  coPilotEnabled?: boolean;
+  readAloudEnabled?: boolean;
+  /** Max AI → "Show Super Chats as Overlay" toggle state + handler. When on,
+   *  each incoming Super Chat types out as a banner over the video. */
+  showOverlayEnabled?: boolean;
+  pendingRequestsCount?: number;
+  /** Which content the ContentSlot is showing. Drives the Check in
+   *  the "Show in room" menu group. */
+  contentMode: ContentMode;
+  /** Host picks what shows in the room's content slot. */
+  onPickContentMode: (mode: ContentMode) => void;
+  /** Host activates a saved overlay Preset (or null to clear) from the
+   *  ⋯ → Overlays sub-menu. */
+  onPickOverlay?: (url: string | null) => void;
+  /** The currently-active overlay URL, so the menu can check the live Preset. */
+  activeOverlayUrl?: string | null;
+  onTapHostInfo?: () => void;
+  toggleReadAloud?: () => void;
+  toggleShowOverlay?: () => void;
+  onToggleCoPilot?: (next: boolean) => void | Promise<void>;
+  onOpenMaxLoreEditor?: () => void;
+  onOpenRequests?: () => void;
+  muteAllSpeakers?: () => void | Promise<void>;
+  unmuteAllSpeakers?: () => void | Promise<void>;
+  endSpace?: () => void | Promise<void>;
+  onEditTitle?: () => void;
+  /** Host: detach the current token (⋯ → Remove Token). Linking a token now
+   *  lives inside the DEX/Decks drawer's + menu, not this menu. */
+  onRemoveToken?: () => void;
+  /** Content-drawer (over the video) open state + toggle. Renders the
+   *  circular down-arrow button to the right of the ⋯ menu. */
+  drawerOpen?: boolean;
+  onToggleDrawer?: () => void;
+  /** Tapping the token ticker (left, next to LIVE) — wires to the Decks
+   *  trading drawer later. */
+  onOpenTicker?: () => void;
+  /** A host advertisement is enabled → show the green ad dot at the far left of
+   *  the metrics cluster (left of the listeners count). HOST-ONLY. */
+  hasAd?: boolean;
+  /** Tapping the green dot opens the Advertisements manager window (from which
+   *  the host plays an ad onto the board). */
+  onOpenAds?: () => void;
+  /** Open the ⋯ → Advertisements manager (host-only). */
+  onManageAds?: () => void;
+  /** The host identity — shown in the top-left (avatar + @handle + org
+   *  badges) when NO token is attached. */
+  host?: {
+    username: string;
+    displayName?: string;
+    avatarUrl?: string | null;
+    badges?: UserBadge[];
+  };
+  /** Who tagged the attached token — drives the small badge next to the
+   *  ticker (Creator / Team / Community). */
+  taggedBy?: "creator" | "team" | "community";
+}) {
+  // Milestone diamonds accumulate onto the top-right counter — each bonding
+  // milestone (and every 25-heart reward) flies a diamond to the counter,
+  // then ticks it up.
+  const [bonusDiamonds, setBonusDiamonds] = useState(0);
+  // Refs for the heart-spam FX layer: the top-bar root (positioning origin)
+  // plus the two counters (so the "+N" and the flying diamond can target them).
+  const rootRef = useRef<HTMLDivElement>(null);
+  const heartCountRef = useRef<HTMLSpanElement>(null);
+  const diamondCountRef = useRef<HTMLSpanElement>(null);
+  // Post-graduation: swap the bonding curve for an ATH progress bar.
+  const graduated = token?.phase === "graduated";
+  return (
+    <div
+      ref={rootRef}
+      className={cn(
+        // z-40: the top bar (and its ⋯ dropdown) must sit ABOVE the
+        // ContentSlot's pull-down drawer (z-30) — the phone frame is the
+        // stacking context, so a lower value let the drawer's grabber line
+        // paint over the open menu. 40 keeps it under the card action
+        // sheet (z-50) while clearing the drawer.
+        "z-40 px-3 flex items-end gap-1.5 pb-2",
+        // floating: absolutely overlays the top of the frame with a big
+        // safe-area breathing band (the real room's behavior, kept for
+        // when this mounts over full-bleed video).
+        // in-flow: sits at the top of the flex column with a small pad,
+        // so the whole cluster rides up as the video grows.
+        floating
+          ? "absolute top-0 inset-x-0 pointer-events-none"
+          : "relative w-full shrink-0"
+      )}
+      style={
+        floating
+          ? {
+              height: `calc(${TOP_BAR_PX}px + max(env(safe-area-inset-top), ${TOP_BAR_MIN_INSET_PX}px))`,
+              paddingTop: `calc(max(env(safe-area-inset-top), ${TOP_BAR_MIN_INSET_PX}px) + ${TOP_BAR_BREATHING_PX}px)`,
+            }
+          : { paddingTop: 18 }
+      }
+    >
+      {/* Inner row re-enables pointer events for the chrome buttons —
+          the outer band is `pointer-events-none` so taps on the
+          breathing area pass through to the room body underneath.
+          Order: [LIVE] ←spacer→ [👁 N] [♥ N] [◆ N]. The A/V toggle
+          used to sit at the right end; it's been dropped because the
+          ContentSlot below the bar now owns the audio/video choice. */}
+      <div className="flex-1 min-w-0">
+        {/* Row 1 — clean, spacious status chrome. LIVE + viewers pinned
+            top-left; hearts + diamonds top-right. No token data here. */}
+        <div className="flex items-center justify-between gap-2 w-full pointer-events-auto">
+          {/* Dynamic identity — TOKEN attached → token avatar + $ticker + a
+              small who-tagged-it badge; NO token → the host's avatar + @handle.
+              Nudged right 15px. */}
+          <div className="flex items-center gap-2 min-w-0 ml-[15px]">
+            {token ? (
+              <>
+                {/* Avatar → the token's community page (/c/[mint]); the $ticker
+                    chip beside it still opens trading. */}
+                <TokenAvatar token={token} href={`/c/${token.mint}`} />
+                <TokenTicker ticker={token.ticker} onClick={onOpenTicker} />
+                {taggedBy && <TagBadge type={taggedBy} />}
+              </>
+            ) : host ? (
+              // No token → the host's avatar links to their profile.
+              <HostIdentity host={host} />
+            ) : null}
+          </div>
+          {/* Listener • Hearts • Diamonds — grouped top-right. mr-2 indents
+              the cluster 8px inward from the right edge. Horizontal-only. */}
+          <div className="flex items-center gap-2 shrink-0 mr-2">
+            {/* Green ad dot — shown ONLY to the host when an ad is enabled, at
+                the FAR LEFT of the metrics cluster (left of the listeners icon).
+                Tap = open the Advertisements manager window. */}
+            {hasAd && onOpenAds && <AdDot onClick={onOpenAds} />}
+            <ListenerCount n={listenerCount} />
+            <MetricDot />
+            <HeartCount ref={heartCountRef} n={heartTotal} />
+            <MetricDot />
+            <DiamondCount
+              ref={diamondCountRef}
+              n={diamondTotal + bonusDiamonds}
+            />
+          </div>
+        </div>
+
+        {/* Row 2 — the space BETWEEN the metrics row and the video box.
+            A normal-sized room title with the ⋯ menu on the far right of
+            its line; below it (when a token is attached) a DEX-style
+            bonding-curve progress bar — green sparkler shimmer, milestone
+            diamond bursts, and the live % pinned to the end + the 69K
+            graduation target. Kept compact (short bar + trimmed cushions)
+            so the video box below stays exactly where it is. */}
+        <div className="mt-2 pointer-events-auto">
+          <div className="flex items-center gap-2">
+            <h1
+              // ml-[5px]: title indented 5px inward from the left edge.
+              // Horizontal-only — no vertical change.
+              className="flex-1 min-w-0 ml-[5px] text-xl font-extrabold text-white leading-tight tracking-tight truncate"
+              title={title}
+            >
+              {truncateLiveTitleInline(title, 28)}
+            </h1>
+            <LiveTitleRowMenu
+              isCreator={isCreator}
+              isHost={isHost}
+              contentMode={contentMode}
+              onPickContentMode={onPickContentMode}
+              onPickOverlay={onPickOverlay}
+              activeOverlayUrl={activeOverlayUrl}
+              onManageAds={onManageAds}
+              coPilotEnabled={coPilotEnabled}
+              readAloudEnabled={readAloudEnabled}
+              showOverlayEnabled={showOverlayEnabled}
+              pendingRequestsCount={pendingRequestsCount}
+              onTapHostInfo={onTapHostInfo}
+              toggleReadAloud={toggleReadAloud}
+              toggleShowOverlay={toggleShowOverlay}
+              onToggleCoPilot={onToggleCoPilot}
+              onOpenMaxLoreEditor={onOpenMaxLoreEditor}
+              onOpenRequests={onOpenRequests}
+              muteAllSpeakers={muteAllSpeakers}
+              unmuteAllSpeakers={unmuteAllSpeakers}
+              endSpace={endSpace}
+              onEditTitle={onEditTitle}
+              onRemoveToken={onRemoveToken}
+              hasToken={!!token}
+            />
+            {/* Content-drawer toggle — small circular down-arrow to the
+                right of the ⋯ menu; rotates up when the drawer is open. */}
+            {onToggleDrawer && (
+              <button
+                type="button"
+                onClick={onToggleDrawer}
+                aria-label={
+                  drawerOpen ? "Close content drawer" : "Open content drawer"
+                }
+                aria-expanded={drawerOpen}
+                className="shrink-0 h-8 w-8 rounded-full inline-flex items-center justify-center bg-ink-800 border border-ink-700 text-ink-200 hover:bg-ink-700 transition"
+              >
+                <ChevronDown
+                  size={17}
+                  aria-hidden
+                  className={cn(
+                    "transition-transform duration-200",
+                    drawerOpen && "rotate-180"
+                  )}
+                />
+              </button>
+            )}
+          </div>
+
+          {token && (
+            // w-[90%] mx-auto: the bar row is 10% narrower than the content
+            // width AND centered (equal padding on both sides).
+            <div className="mt-3 flex items-center gap-3 w-[90%] mx-auto">
+              {/* Market Cap + 24h change on the LEFT of the bar, like the
+                  reference market-cap header. font-black for a bit more
+                  weight. */}
+              <div className="flex items-baseline gap-1.5 shrink-0">
+                <span className="text-[13px] font-black text-white tabular-nums leading-none">
+                  {formatCompactUsd(token.marketCapUsd)}
+                </span>
+                <span
+                  className={cn(
+                    "text-[11px] font-black tabular-nums leading-none",
+                    token.change24h >= 0 ? "text-green-300" : "text-rose-300"
+                  )}
+                >
+                  {token.change24h >= 0 ? "+" : ""}
+                  {token.change24h.toFixed(1)}%
+                </span>
+              </div>
+              {/* Thin, sleek progress bar — pill, gray track, green gradient
+                  fill, sparkler shimmer + (compact) milestone diamonds, live
+                  % on the right. h-2.5 = a touch thicker; compactBurst keeps
+                  the diamonds + "Graduated" chip from flying off-screen. */}
+              {/* Fixed-height + vertically-centered container so the bonding
+                  bar and the ATH bar occupy the EXACT same box — the row
+                  height (and the page) can't shift when switching between
+                  them, whatever each bar's intrinsic height is. */}
+              <div className="flex-1 min-w-0 flex flex-col justify-center h-5">
+                {graduated ? (
+                  // Graduated: ATH progress bar (progress toward a new ATH,
+                  // with the ATH value + "ATH" on the right).
+                  <LiveAthBar token={token} />
+                ) : (
+                  <BondingCurveBar
+                    seed={token.mint}
+                    showPercent
+                    compactBurst
+                    sparkler
+                    loop
+                    // Diamonds fly UP-AND-RIGHT toward the diamond counter, and
+                    // each milestone ticks that counter up by its payout.
+                    driftTopRight
+                    onMilestone={(_m, d) => setBonusDiamonds((b) => b + d)}
+                    // Fixed, LEFT-aligned right readout (matches the ATH bar's
+                    // width + alignment) so it hugs the bar (no big gap) and
+                    // the bar length doesn't shift on graduation. The wider
+                    // w-20 shortens the bonding bar the extra ~5%.
+                    percentClassName="w-20 text-left"
+                    metrics={null}
+                    barClassName="rounded-full h-2.5 border-transparent bg-[#363a42]"
+                    fillStyle={{
+                      background:
+                        "linear-gradient(90deg, #255a3b 0%, #46c179 60%, #86efac 100%)",
+                    }}
+                  />
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+      {/* Heart-spam feedback: "+N" burst, green diamond explosion, and the
+          diamond that flutters to the counter every 25 hearts. */}
+      <TopBarRewardFx
+        heartTotal={heartTotal}
+        diamondAwardKey={diamondAwardKey}
+        heartRef={heartCountRef}
+        diamondRef={diamondCountRef}
+        rootRef={rootRef}
+        onDiamondLanded={() => setBonusDiamonds((b) => b + 1)}
+      />
+    </div>
+  );
+}
+
+/* ── LivePill (MobileLiveLayout ~2775–2793) ───────────────────────── */
+
+function LivePill() {
+  return (
+    <span
+      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-ink-800/85 backdrop-blur border border-white/30 text-white text-[11px] font-extrabold tracking-widest shrink-0"
+      style={{
+        boxShadow:
+          "0 0 6px rgba(74, 222, 128, 0.55), 0 0 12px rgba(74, 222, 128, 0.3)",
+      }}
+    >
+      <span
+        className="h-1.5 w-1.5 rounded-full bg-green-400 animate-pulse"
+        style={{
+          boxShadow:
+            "0 0 6px rgba(74, 222, 128, 1), 0 0 10px rgba(74, 222, 128, 0.7)",
+        }}
+      />
+      LIVE
+    </span>
+  );
+}
+
+/* ── TokenAvatar — square rounded token profile picture (far left) ──── */
+
+function TokenAvatar({
+  token,
+  href,
+}: {
+  token: FakeSigmaLaunch;
+  /** Tapping the avatar navigates here — the token's community page. */
+  href: string;
+}) {
+  const src = token.logoUrl ?? token.imageUrl;
+  // -my-[6px]: the 32px avatar is taller than the metrics row, so let it
+  // overflow the row (centered) rather than inflating the row height — that
+  // keeps the title + video below it at their original position.
+  return (
+    <Link
+      href={href}
+      aria-label={`${token.name} — open community`}
+      title={`${token.name} community`}
+      className="shrink-0 -my-[6px] overflow-hidden bg-ink-800 border border-white/15 inline-flex items-center justify-center hover:border-white/40 transition"
+      style={{ width: 32, height: 32, borderRadius: 9 }}
+    >
+      {src ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={src}
+          alt={token.name}
+          className="w-full h-full object-cover"
+        />
+      ) : token.emoji ? (
+        <span style={{ fontSize: 18, lineHeight: 1 }}>{token.emoji}</span>
+      ) : (
+        <span className="text-white font-bold" style={{ fontSize: 15 }}>
+          {token.ticker.slice(0, 1)}
+        </span>
+      )}
+    </Link>
+  );
+}
+
+/* ── TokenTicker — $ticker chip next to the token avatar ────────────── */
+
+function TokenTicker({
+  ticker,
+  onClick,
+}: {
+  ticker: string;
+  onClick?: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={`Trade $${ticker}`}
+      aria-label={`Open trading for $${ticker}`}
+      className="shrink-0 font-extrabold tracking-wide leading-none text-[14px] text-green-300/60 hover:text-green-300 transition"
+      style={{
+        fontFamily: "var(--font-ticker), ui-sans-serif, system-ui, sans-serif",
+      }}
+    >
+      {/* Orbitron draws `$` at cap-height, so it matches SIGMA naturally —
+          no manual per-glyph sizing. Wide + thick by the font's design. */}
+      ${ticker}
+    </button>
+  );
+}
+
+/* ── HostIdentity — host avatar + @handle (shown when NO token attached) ── */
+
+function HostIdentity({
+  host,
+}: {
+  host: {
+    username: string;
+    displayName?: string;
+    avatarUrl?: string | null;
+    badges?: UserBadge[];
+  };
+}) {
+  const initial = (host.displayName ?? host.username).slice(0, 1).toUpperCase();
+  return (
+    <>
+      {/* Square rounded avatar — IDENTICAL style + size to TokenAvatar (32px,
+          borderRadius 9, ink-800 / white-15, -my-[6px]) so there's zero visual
+          jump when a token is attached vs detached. Tapping it opens the host's
+          profile (/profile/[username]). */}
+      <Link
+        href={`/profile/${host.username}`}
+        aria-label={`@${host.username} — view profile`}
+        title={`@${host.username}`}
+        className="shrink-0 -my-[6px] overflow-hidden bg-ink-800 border border-white/15 inline-flex items-center justify-center hover:border-white/40 transition"
+        style={{ width: 32, height: 32, borderRadius: 9 }}
+      >
+        {host.avatarUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={host.avatarUrl}
+            alt={host.username}
+            className="w-full h-full object-cover"
+          />
+        ) : (
+          <span className="text-white font-bold" style={{ fontSize: 15 }}>
+            {initial}
+          </span>
+        )}
+      </Link>
+      {/* @handle + the CANONICAL org badges (gold VerifiedCheck + amber Δ),
+          driven off the host's badges array via BadgeRow — exactly the same
+          component + data the profile uses. */}
+      <span className="flex items-center min-w-0">
+        <span className="min-w-0 truncate font-bold text-[14px] leading-none text-white/85">
+          @{host.username}
+        </span>
+        {host.badges && host.badges.length > 0 && (
+          <BadgeRow badges={host.badges} size={15} />
+        )}
+      </span>
+    </>
+  );
+}
+
+/* ── TagBadge — small, low-opacity "who tagged the token" chip ──────────
+ * Creator / Team = green (official), Community = orange (community-tagged).
+ * Very low-opacity text so it stays subtle next to the ticker. */
+
+const TAG_CONFIG: Record<
+  "creator" | "team" | "community",
+  { label: string; color: string }
+> = {
+  creator: { label: "Creator", color: "#4ade80" }, // green
+  team: { label: "Team", color: "#4ade80" }, // green
+  community: { label: "Community", color: "#fb923c" }, // orange
+};
+
+function TagBadge({ type }: { type: "creator" | "team" | "community" }) {
+  const c = TAG_CONFIG[type];
+  return (
+    <span
+      className="shrink-0 rounded px-1 py-0.5 text-[9px] font-bold uppercase tracking-wider leading-none"
+      style={{
+        color: c.color,
+        opacity: 0.5, // very low-opacity, almost-subtle text
+        background: `${c.color}12`, // ~7% tint so it reads as a chip
+      }}
+    >
+      {c.label}
+    </span>
+  );
+}
+
+/* Small muted dot separating the right-side metrics. */
+function MetricDot() {
+  return (
+    <span aria-hidden className="text-ink-500 text-[12px] leading-none">
+      ·
+    </span>
+  );
+}
+
+/* ── AdDot — the green advertisements dot ─────────────────────────────
+ * Shown (HOST-ONLY) at the far left of the metrics cluster (left of the
+ * listeners count) when a host ad is enabled. Pulsing green with a glow;
+ * native tooltip "Advertisements" on hover; tapping opens the Advertisements
+ * manager window. */
+function AdDot({ onClick }: { onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title="Advertisements"
+      aria-label="Advertisements"
+      className="shrink-0 inline-flex h-4 w-4 items-center justify-center rounded-full transition hover:scale-110"
+    >
+      <span
+        className="h-2.5 w-2.5 rounded-full bg-green-400 animate-pulse"
+        style={{
+          boxShadow:
+            "0 0 6px rgba(74, 222, 128, 0.95), 0 0 10px rgba(74, 222, 128, 0.6)",
+        }}
+      />
+    </button>
+  );
+}
+
+/* ── ListenerCount (MobileLiveLayout ~2862–2872) ──────────────────── */
+
+function ListenerCount({ n }: { n: number }) {
+  // Plain icon + number — no chrome plate, no border. Sits freely
+  // on the chrome row alongside the LIVE pill / Σ button / A/V
+  // toggle. The earlier plated treatment made the row feel busy
+  // with three competing rectangles fighting for attention.
+  return (
+    <span className="inline-flex items-center gap-1 text-[13px] font-bold text-ink-300 shrink-0 tabular-nums">
+      <Headphones size={13} />
+      {formatCount(n)}
+    </span>
+  );
+}
+
+/* ── HeartCount (MobileLiveLayout ~2875–2888) ─────────────────────── */
+
+const HeartCount = forwardRef<HTMLSpanElement, { n: number }>(
+  function HeartCount({ n }, ref) {
+    // Exact count (comma-separated) so every spammed heart is visible, with a
+    // scale bump on each tick (keyed remount replays the bump).
+    return (
+      <span
+        ref={ref}
+        className="inline-flex items-center gap-1 text-[13px] font-bold text-pink-300 shrink-0 tabular-nums"
+        title={`${n.toLocaleString()} hearts`}
+        style={{ textShadow: "0 0 6px rgba(244, 114, 182, 0.4)" }}
+      >
+        <Heart size={13} fill="currentColor" />
+        <span key={n} className="inline-block animate-sigma-count-bump">
+          {n.toLocaleString()}
+        </span>
+      </span>
+    );
+  }
+);
+
+/* ── DiamondCount (NEW — mirrors HeartCount exactly) ──────────────────
+ * Green sibling of HeartCount: lucide <Gem size={12}/>, text-green-300,
+ * and a green textShadow. The room's Diamonds engagement signal. */
+
+const DiamondCount = forwardRef<HTMLSpanElement, { n: number }>(
+  function DiamondCount({ n }, ref) {
+    return (
+      <span
+        ref={ref}
+        className="inline-flex items-center gap-1 text-[13px] font-bold text-green-300 shrink-0 tabular-nums"
+        title={`${n.toLocaleString()} diamonds`}
+        style={{ textShadow: "0 0 6px rgba(74, 222, 128, 0.4)" }}
+      >
+        <Gem size={13} />
+        <span key={n} className="inline-block animate-sigma-count-bump">
+          {formatCount(n)}
+        </span>
+      </span>
+    );
+  }
+);
+
+/* ── LiveTitleRowMenu ─────────────────────────────────────────────────
+ * The ⋯ overflow menu — COPIED from FixedTitleRowMenu
+ * (MobileLiveLayout ~8332–9045). The dropdown shell + itemBase /
+ * itemEnabled / itemDisabled classes + every real item's markup is
+ * verbatim. Two changes:
+ *   1. A NEW "Show in room" group is prepended at the top (Video /
+ *      Chart / Pinned / Super Chat, Check on the active one), then a
+ *      divider, then the real items.
+ *   2. Handlers that need a live backend in the real room (Share Space
+ *      composer, router-based Leave) are simplified to preview-safe
+ *      versions; every className string is unchanged. */
+
+// Pinned / Super Chat now live in the pull-down drawer, so the "Show in
+// room" group is the video/chart layouts plus the Streamer Mode layouts
+// (1 = PiP corner cam, 2 = bottom cam strip, 3 = split cams|share, 4 = three
+// cam boxes over a glowing world map), Plain Screen Share (full share, no cams),
+// and Sigma (screen-share the live app itself). Every streamer facecam area
+// supports up to 4 speakers.
+const CONTENT_MODE_ITEMS: { mode: ContentMode; label: string }[] = [
+  { mode: "video", label: "Video" },
+  { mode: "chart", label: "Chart" },
+  { mode: "videochart", label: "Video + Chart" },
+  { mode: "streamer", label: "Streamer Mode" },
+  { mode: "streamer2", label: "Streamer Mode 2" },
+  { mode: "streamer3", label: "Streamer Mode 3" },
+  { mode: "streamer4", label: "Streamer Mode 4" },
+  { mode: "screenshare", label: "Screen Share" },
+  { mode: "sigma", label: "Sigma" },
+];
+
+function LiveTitleRowMenu({
+  isCreator,
+  isHost,
+  contentMode,
+  onPickContentMode,
+  onPickOverlay,
+  activeOverlayUrl,
+  onManageAds,
+  coPilotEnabled,
+  readAloudEnabled,
+  showOverlayEnabled,
+  pendingRequestsCount,
+  onTapHostInfo,
+  toggleReadAloud,
+  toggleShowOverlay,
+  onToggleCoPilot,
+  onOpenMaxLoreEditor,
+  onOpenRequests,
+  muteAllSpeakers,
+  unmuteAllSpeakers,
+  endSpace,
+  onEditTitle,
+  onRemoveToken,
+  hasToken,
+}: {
+  isCreator: boolean;
+  isHost: boolean;
+  contentMode: ContentMode;
+  onPickContentMode: (mode: ContentMode) => void;
+  onPickOverlay?: (url: string | null) => void;
+  activeOverlayUrl?: string | null;
+  onManageAds?: () => void;
+  onRemoveToken?: () => void;
+  hasToken?: boolean;
+  coPilotEnabled?: boolean;
+  readAloudEnabled?: boolean;
+  showOverlayEnabled?: boolean;
+  pendingRequestsCount?: number;
+  onTapHostInfo?: () => void;
+  toggleReadAloud?: () => void;
+  toggleShowOverlay?: () => void;
+  onToggleCoPilot?: (next: boolean) => void | Promise<void>;
+  onOpenMaxLoreEditor?: () => void;
+  onOpenRequests?: () => void;
+  muteAllSpeakers?: () => void | Promise<void>;
+  unmuteAllSpeakers?: () => void | Promise<void>;
+  endSpace?: () => void | Promise<void>;
+  onEditTitle?: () => void;
+}) {
+  const router = useRouter();
+  const [open, setOpen] = useState(false);
+  // Which "page" the menu shows. "advanced" REPLACES the main list with the
+  // content-mode options in place (same box + position) instead of expanding
+  // inline — navigating a page, not adding height.
+  const [view, setView] = useState<"main" | "advanced" | "overlays">("main");
+  // The host's saved overlay Presets (localStorage store shared with the
+  // create-a-space Advanced → Custom Overlays section).
+  const { overlays } = useCustomOverlays();
+  // Max AI stays an inline accordion on the main page.
+  const [maxAiOpen, setMaxAiOpen] = useState(false);
+  const [shareCopied, setShareCopied] = useState(false);
+  // Local mute-all state — flips between "Mute" and "Unmute" so a
+  // single menu item replaces the previous pair.
+  const [allMuted, setAllMuted] = useState(false);
+  const onLeave = () => router.push("/streams");
+
+  // In the real room this is Video / STAGE only; the preview keeps it
+  // simple and always allows the Super Chat Ticker toggle state. We
+  // reuse the same viewMode gating shape so the item markup is
+  // identical, defaulting to AUDIO (item hidden) unless the host is on.
+  const viewMode: ViewMode = "AUDIO";
+
+  // Mute / Unmute item gating — a HOST-ONLY control (the acting host, via
+  // isCreator), only in Audio mode. A handed-off ex-host (co-host) loses it.
+  const showMuteControls = isCreator && viewMode === "AUDIO";
+  const canToggleMute = !!muteAllSpeakers || !!unmuteAllSpeakers;
+  const onToggleMuteAll = () => {
+    if (allMuted) {
+      if (unmuteAllSpeakers) void unmuteAllSpeakers();
+      setAllMuted(false);
+    } else {
+      if (muteAllSpeakers) void muteAllSpeakers();
+      setAllMuted(true);
+    }
+  };
+
+  // Share — preview copies a placeholder invite string to clipboard.
+  const onShare = async () => {
+    try {
+      if (navigator?.clipboard?.writeText) {
+        await navigator.clipboard.writeText("Join my Space");
+        setShareCopied(true);
+        window.setTimeout(() => setShareCopied(false), 1800);
+      }
+    } catch {
+      /* clipboard may be blocked — ignore */
+    }
+  };
+
+  // Shared classes for a regular menuitem button (non-destructive).
+  const itemBase =
+    "w-full text-left px-3 py-2 text-[13px] font-semibold transition";
+  // Nested (submenu) item — deeper left indent + tighter height so it reads
+  // as a child of the Advanced / Max AI parent row.
+  const subItemBase =
+    "w-full text-left pl-9 pr-3 py-1.5 text-[13px] font-semibold transition";
+  const itemEnabled = "text-ink-100 hover:bg-ink-800";
+  const itemDisabled = "text-ink-500 cursor-not-allowed";
+
+  // Max AI section — HOST-ONLY (acting host via isCreator); a handed-off
+  // ex-host (co-host) no longer manages Max. Shows if any child would render.
+  const showMaxAiSection =
+    isCreator &&
+    (!!toggleReadAloud ||
+      !!toggleShowOverlay ||
+      !!onToggleCoPilot ||
+      (!!onOpenMaxLoreEditor && !!coPilotEnabled));
+
+  return (
+    <div className="relative shrink-0 mt-0.5">
+      <button
+        type="button"
+        onClick={() => {
+          setOpen((v) => !v);
+          // Always (re)open on the main page with Max AI collapsed.
+          setView("main");
+          setMaxAiOpen(false);
+        }}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label="Room options"
+        title="Options"
+        className="h-8 w-8 rounded-full inline-flex items-center justify-center text-ink-300 hover:text-white hover:bg-ink-800 transition"
+      >
+        <MoreVertical size={18} strokeWidth={2.5} aria-hidden />
+      </button>
+      {open && (
+        <>
+          <div
+            className="fixed inset-0 z-40"
+            onClick={() => setOpen(false)}
+            aria-hidden
+          />
+          <div
+            role="menu"
+            // Stronger border so the panel reads clearly against any
+            // background — 2px ring at white/25 plus a subtle inset
+            // highlight to lift it off the page.
+            className="absolute right-0 top-full mt-1 z-50 min-w-[200px] rounded-xl border-2 border-white/25 bg-ink-800 backdrop-blur-md shadow-2xl py-1"
+            style={{
+              boxShadow:
+                "0 12px 28px rgba(0, 0, 0, 0.55), inset 0 0 0 1px rgba(255, 255, 255, 0.05)",
+            }}
+          >
+            {view === "advanced" ? (
+              /* ADVANCED PAGE — replaces the main list in place (same box +
+                 position). The back header returns to the main page; the
+                 content-mode options sit below it. This SWAPS the page — it
+                 never grows the menu's height. */
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => setView("main")}
+                  className={cn(
+                    itemBase,
+                    itemEnabled,
+                    "flex items-center gap-2"
+                  )}
+                >
+                  <ChevronLeft size={15} className="text-ink-300 shrink-0" />
+                  <span className="flex-1 font-bold">Advanced</span>
+                </button>
+                <div
+                  className="my-1 mx-2 h-px bg-white/10"
+                  role="separator"
+                  aria-hidden
+                />
+                {CONTENT_MODE_ITEMS.map(({ mode, label }) => {
+                  const active = contentMode === mode;
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={active}
+                      onClick={() => {
+                        setOpen(false);
+                        onPickContentMode(mode);
+                      }}
+                      className={cn(
+                        itemBase,
+                        itemEnabled,
+                        "flex items-center gap-2"
+                      )}
+                    >
+                      <span className="flex-1">{label}</span>
+                      {active && (
+                        <Check size={14} className="text-green-300 shrink-0" />
+                      )}
+                    </button>
+                  );
+                })}
+              </>
+            ) : view === "overlays" ? (
+              /* OVERLAYS PAGE — same in-place page swap as Advanced. Back
+                 header + five Preset slots filled from the host's saved custom
+                 overlays (preloaded in a space's Advanced → Custom Overlays).
+                 Picking a Preset activates that branded image over the video;
+                 "No overlay" clears it. */
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => setView("main")}
+                  className={cn(
+                    itemBase,
+                    itemEnabled,
+                    "flex items-center gap-2"
+                  )}
+                >
+                  <ChevronLeft size={15} className="text-ink-300 shrink-0" />
+                  <span className="flex-1 font-bold">Overlays</span>
+                </button>
+                <div
+                  className="my-1 mx-2 h-px bg-white/10"
+                  role="separator"
+                  aria-hidden
+                />
+                {/* No overlay — clears the active Preset. */}
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={!activeOverlayUrl}
+                  onClick={() => {
+                    onPickOverlay?.(null);
+                    setOpen(false);
+                  }}
+                  className={cn(
+                    itemBase,
+                    itemEnabled,
+                    "flex items-center gap-2.5"
+                  )}
+                >
+                  <span className="h-7 w-10 shrink-0 rounded-md bg-ink-800/60 ring-1 ring-white/5 flex items-center justify-center text-[10px] text-ink-500">
+                    Off
+                  </span>
+                  <span className="flex-1">No overlay</span>
+                  {!activeOverlayUrl && (
+                    <Check size={15} className="text-green-400 shrink-0" />
+                  )}
+                </button>
+                {/* Five Preset slots — a saved overlay fills each in order;
+                    empty slots read "empty" (add them in space settings). */}
+                {Array.from({ length: MAX_OVERLAYS }).map((_, i) => {
+                  const ov = overlays[i];
+                  if (!ov) {
+                    return (
+                      <div
+                        key={`preset-empty-${i}`}
+                        className={cn(
+                          itemBase,
+                          itemDisabled,
+                          "flex items-center gap-2.5"
+                        )}
+                      >
+                        <span className="h-7 w-10 shrink-0 rounded-md bg-ink-800/50 ring-1 ring-white/5" />
+                        <span className="flex-1">Preset {i + 1}</span>
+                        <span className="text-[10px] text-ink-600">empty</span>
+                      </div>
+                    );
+                  }
+                  const active = activeOverlayUrl === ov.url;
+                  return (
+                    <button
+                      key={ov.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={active}
+                      onClick={() => {
+                        onPickOverlay?.(ov.url);
+                        setOpen(false);
+                      }}
+                      className={cn(
+                        itemBase,
+                        itemEnabled,
+                        "flex items-center gap-2.5"
+                      )}
+                    >
+                      <span className="h-7 w-10 shrink-0 overflow-hidden rounded-md bg-ink-800 ring-1 ring-white/10">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={ov.url}
+                          alt=""
+                          className="h-full w-full object-cover"
+                        />
+                      </span>
+                      <span className="flex-1 truncate">
+                        Preset {i + 1}
+                        {ov.name && (
+                          <span className="text-ink-500"> · {ov.name}</span>
+                        )}
+                      </span>
+                      {active && (
+                        <Check size={15} className="text-green-400 shrink-0" />
+                      )}
+                    </button>
+                  );
+                })}
+                {overlays.length === 0 && (
+                  <div className="px-3 pt-1.5 pb-1 text-[11px] leading-snug text-ink-500">
+                    Preload branded overlays in a space&apos;s{" "}
+                    <span className="text-ink-300">
+                      Advanced → Custom Overlays
+                    </span>{" "}
+                    settings — they show up here as Presets.
+                  </div>
+                )}
+              </>
+            ) : (
+              <>
+                {/* 1. Host Info — at the very top of the menu. */}
+                {onTapHostInfo && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setOpen(false);
+                      onTapHostInfo();
+                    }}
+                    className={cn(itemBase, itemEnabled)}
+                  >
+                    Host Info
+                  </button>
+                )}
+
+                {/* Remove Token — HOST-ONLY, only when a token is attached.
+                    Detaches the current token. Linking / changing a token now
+                    lives inside the DEX/Decks drawer's + menu, so it's no longer
+                    duplicated here. */}
+                {isCreator && hasToken && onRemoveToken && (
+                  <>
+                    {onTapHostInfo && (
+                      <div
+                        className="my-1 mx-2 h-px bg-white/10"
+                        role="separator"
+                        aria-hidden
+                      />
+                    )}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpen(false);
+                        onRemoveToken();
+                      }}
+                      className={cn(
+                        itemBase,
+                        "flex items-center gap-2 text-rose-300 hover:bg-rose-500/10"
+                      )}
+                    >
+                      <Unlink size={15} className="shrink-0" />
+                      <span className="flex-1">Remove Token</span>
+                    </button>
+                  </>
+                )}
+
+                {/* 2. Advanced + 3. Overlays — broadcast controls (content-mode
+                layouts + video overlays), so HOST / CO-HOST ONLY. Audience
+                members only ever see Host Info · Share Space · Leave Space. */}
+                {isHost && (
+                  <>
+                    {onTapHostInfo && (
+                      <div
+                        className="my-1 mx-2 h-px bg-white/10"
+                        role="separator"
+                        aria-hidden
+                      />
+                    )}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      aria-haspopup="menu"
+                      onClick={() => setView("advanced")}
+                      className={cn(
+                        itemBase,
+                        itemEnabled,
+                        "flex items-center gap-2"
+                      )}
+                    >
+                      <Video size={15} className="text-ink-300 shrink-0" />
+                      <span className="flex-1">Advanced</span>
+                      <ChevronRight
+                        size={14}
+                        className="text-ink-400 shrink-0"
+                        aria-hidden
+                      />
+                    </button>
+
+                    {/* Overlays — navigates to the Overlays PAGE (five overlay
+                    options) with the same in-place page swap as Advanced. Uses
+                    the same Video icon as the Advanced Video menu. */}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      aria-haspopup="menu"
+                      onClick={() => setView("overlays")}
+                      className={cn(
+                        itemBase,
+                        itemEnabled,
+                        "flex items-center gap-2"
+                      )}
+                    >
+                      <Video size={15} className="text-ink-300 shrink-0" />
+                      <span className="flex-1">Overlays</span>
+                      <ChevronRight
+                        size={14}
+                        className="text-ink-400 shrink-0"
+                        aria-hidden
+                      />
+                    </button>
+                  </>
+                )}
+
+                {/* Advertisements — HOST-ONLY. Opens the ad manager (play /
+                    enable / remove). Uploading ads happens in the space's
+                    Advanced → Advertisements settings. */}
+                {isCreator && onManageAds && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setOpen(false);
+                      onManageAds();
+                    }}
+                    className={cn(
+                      itemBase,
+                      itemEnabled,
+                      "flex items-center gap-2"
+                    )}
+                  >
+                    <Megaphone size={15} className="text-ink-300 shrink-0" />
+                    <span className="flex-1">Advertisements</span>
+                  </button>
+                )}
+
+                {/* 4. Max AI — nested co-host controls (Read Aloud / Co-Pilot /
+                Edit Lore). Same accordion. The two toggles keep the menu open
+                so flipping Co-Pilot reveals "Edit Max AI Lore" inline. */}
+                {showMaxAiSection && (
+                  <>
+                    <div
+                      className="my-1 mx-2 h-px bg-white/10"
+                      role="separator"
+                      aria-hidden
+                    />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      aria-expanded={maxAiOpen}
+                      onClick={() => setMaxAiOpen((v) => !v)}
+                      className={cn(
+                        itemBase,
+                        itemEnabled,
+                        "flex items-center gap-2"
+                      )}
+                    >
+                      <Bot size={15} className="text-ink-300 shrink-0" />
+                      <span className="flex-1">Max AI</span>
+                      <ChevronDown
+                        size={14}
+                        className="text-ink-400 shrink-0 transition-transform duration-200"
+                        style={{
+                          transform: maxAiOpen
+                            ? "rotate(0deg)"
+                            : "rotate(-90deg)",
+                        }}
+                        aria-hidden
+                      />
+                    </button>
+
+                    {maxAiOpen && (
+                      <>
+                        {/* Read Super Chats Aloud — toggle (keeps menu open). */}
+                        {toggleReadAloud && (
+                          <button
+                            type="button"
+                            role="menuitemcheckbox"
+                            aria-checked={!!readAloudEnabled}
+                            onClick={() => toggleReadAloud()}
+                            className={cn(
+                              subItemBase,
+                              itemEnabled,
+                              "flex items-center gap-2"
+                            )}
+                          >
+                            <span className="flex-1">
+                              Read Super Chats Aloud
+                            </span>
+                            <span
+                              aria-hidden
+                              className={cn(
+                                "inline-flex items-center justify-center h-5 min-w-[34px] px-2 rounded-full text-[10px] font-extrabold uppercase tracking-wider transition",
+                                readAloudEnabled
+                                  ? "bg-green-500/20 text-green-300 border border-green-500/40"
+                                  : "bg-ink-800 text-ink-400 border border-ink-700"
+                              )}
+                            >
+                              {readAloudEnabled ? "On" : "Off"}
+                            </span>
+                          </button>
+                        )}
+
+                        {/* Show Super Chats as Overlay — toggle (keeps menu
+                            open). When on, each incoming Super Chat types out as
+                            a banner over the video. */}
+                        {toggleShowOverlay && (
+                          <button
+                            type="button"
+                            role="menuitemcheckbox"
+                            aria-checked={!!showOverlayEnabled}
+                            onClick={() => toggleShowOverlay()}
+                            className={cn(
+                              subItemBase,
+                              itemEnabled,
+                              "flex items-center gap-2"
+                            )}
+                          >
+                            <span className="flex-1">
+                              Show Super Chats as Overlay
+                            </span>
+                            <span
+                              aria-hidden
+                              className={cn(
+                                "inline-flex items-center justify-center h-5 min-w-[34px] px-2 rounded-full text-[10px] font-extrabold uppercase tracking-wider transition",
+                                showOverlayEnabled
+                                  ? "bg-green-500/20 text-green-300 border border-green-500/40"
+                                  : "bg-ink-800 text-ink-400 border border-ink-700"
+                              )}
+                            >
+                              {showOverlayEnabled ? "On" : "Off"}
+                            </span>
+                          </button>
+                        )}
+
+                        {/* Max AI Co-Pilot — host-only toggle (keeps menu open). */}
+                        {onToggleCoPilot && isCreator && (
+                          <button
+                            type="button"
+                            role="menuitemcheckbox"
+                            aria-checked={!!coPilotEnabled}
+                            onClick={() =>
+                              void onToggleCoPilot(!coPilotEnabled)
+                            }
+                            className={cn(
+                              subItemBase,
+                              itemEnabled,
+                              "flex items-center gap-2"
+                            )}
+                          >
+                            <span className="flex-1">Max AI Co-Pilot</span>
+                            <span
+                              aria-hidden
+                              className={cn(
+                                "inline-flex items-center justify-center h-5 min-w-[34px] px-2 rounded-full text-[10px] font-extrabold uppercase tracking-wider transition",
+                                coPilotEnabled
+                                  ? "bg-green-500/20 text-green-300 border border-green-500/40"
+                                  : "bg-ink-800 text-ink-400 border border-ink-700"
+                              )}
+                            >
+                              {coPilotEnabled ? "On" : "Off"}
+                            </span>
+                          </button>
+                        )}
+
+                        {/* Edit Max AI Lore — only when Co-Pilot is ON. */}
+                        {onOpenMaxLoreEditor && isCreator && coPilotEnabled && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setOpen(false);
+                              onOpenMaxLoreEditor();
+                            }}
+                            className={cn(
+                              subItemBase,
+                              itemEnabled,
+                              "flex items-center gap-2"
+                            )}
+                          >
+                            <span className="flex-1">Edit Max AI Lore</span>
+                            <span
+                              aria-hidden
+                              className="text-[10px] uppercase tracking-wider text-green-300/70 font-bold"
+                            >
+                              Edit
+                            </span>
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </>
+                )}
+
+                {/* Mute All Speakers — Audio + on-stage only. */}
+                {showMuteControls && (
+                  <>
+                    <div
+                      className="my-1 mx-2 h-px bg-white/10"
+                      role="separator"
+                      aria-hidden
+                    />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpen(false);
+                        onToggleMuteAll();
+                      }}
+                      disabled={!canToggleMute}
+                      className={cn(
+                        itemBase,
+                        canToggleMute ? itemEnabled : itemDisabled
+                      )}
+                    >
+                      {allMuted ? "Unmute All Speakers" : "Mute All Speakers"}
+                    </button>
+                  </>
+                )}
+
+                {/* 5. Share Space — always available. */}
+                <div
+                  className="my-1 mx-2 h-px bg-white/10"
+                  role="separator"
+                  aria-hidden
+                />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setOpen(false);
+                    void onShare();
+                  }}
+                  className={cn(itemBase, itemEnabled)}
+                >
+                  {shareCopied ? "Link copied!" : "Share Space"}
+                </button>
+
+                {/* 6. Edit Title — creator only. */}
+                {onEditTitle && (
+                  <>
+                    <div
+                      className="my-1 mx-2 h-px bg-white/10"
+                      role="separator"
+                      aria-hidden
+                    />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpen(false);
+                        onEditTitle();
+                      }}
+                      className={cn(
+                        itemBase,
+                        itemEnabled,
+                        "flex items-center gap-2"
+                      )}
+                    >
+                      <Pencil size={13} className="text-ink-300" />
+                      <span className="flex-1">Edit Title</span>
+                    </button>
+                  </>
+                )}
+
+                {/* 7. End Space (red, creator) / Leave Space (else). */}
+                <div
+                  className="my-1 mx-2 h-px bg-white/10"
+                  role="separator"
+                  aria-hidden
+                />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setOpen(false);
+                    if (isCreator) {
+                      if (endSpace) void endSpace();
+                    } else {
+                      onLeave();
+                    }
+                  }}
+                  className={cn(
+                    itemBase,
+                    isCreator ? "text-red-400 hover:bg-red-500/10" : itemEnabled
+                  )}
+                >
+                  {isCreator ? "End Space" : "Leave Space"}
+                </button>
+              </>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/* ── formatCount (MobileLiveLayout ~16390–16394) ──────────────────── */
+
+function formatCount(n: number) {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
+  return String(n);
+}
+
+/* ── formatCompactUsd — MC readout on the bonding bar ($495K / $1.8B) ── */
+
+function formatCompactUsd(n: number) {
+  if (n >= 1_000_000_000) return `$${(n / 1_000_000_000).toFixed(2)}B`;
+  if (n >= 1_000_000) return `$${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `$${Math.round(n / 1_000)}K`;
+  return `$${Math.round(n)}`;
+}
+
+/* ── ATH bar (post-graduation) ────────────────────────────────────────
+ * Mirrors the launchpad AthBar: resolveAth() derives the all-time-high
+ * (explicit athUsd, else a deterministic fallback), the fill shows progress
+ * toward it, and the right readout is the ATH value + "ATH". Styled to match
+ * the thin bonding bar so the swap on graduation is seamless. */
+
+function resolveAth(token: FakeSigmaLaunch): number {
+  // Floor an explicit ATH at the current price — an all-time high can never
+  // be below the live price (guards against stale athUsd showing an "ATH"
+  // market cap smaller than the current MC beside it).
+  if (token.athUsd && token.athUsd > 0)
+    return Math.max(token.priceUsd, token.athUsd);
+  if (token.priceUsd <= 0) return 0;
+  if (token.change24h >= 0) return token.priceUsd * 1.05;
+  const yesterday = token.priceUsd / (1 + token.change24h / 100);
+  return Math.max(token.priceUsd, yesterday * 1.15);
+}
+
+function LiveAthBar({ token }: { token: FakeSigmaLaunch }) {
+  const ath = resolveAth(token);
+  // Progress toward the ATH (price ÷ ATH). marketCap moves with price, so this
+  // equals marketCap ÷ athMcap.
+  const athPct =
+    ath > 0 && token.priceUsd > 0
+      ? Math.min(100, Math.max(0, (token.priceUsd / ath) * 100))
+      : 0;
+  // ATH shown in market-cap terms (consistent with the MC on the left).
+  const athMcap =
+    token.priceUsd > 0
+      ? token.marketCapUsd * (ath / token.priceUsd)
+      : token.marketCapUsd;
+  return (
+    <div className="flex items-center gap-2.5">
+      <div className="relative flex-1 min-w-0 h-2.5 rounded-full overflow-hidden bg-[#363a42]">
+        <div
+          className="absolute inset-y-0 left-0 rounded-full transition-all duration-500"
+          style={{
+            width: `${athPct}%`,
+            background:
+              "linear-gradient(90deg, #255a3b 0%, #46c179 60%, #86efac 100%)",
+            boxShadow: "0 0 8px rgba(74,222,128,0.5)",
+          }}
+        />
+      </div>
+      <span
+        className="shrink-0 w-20 text-left text-[13px] leading-none tabular-nums text-green-300"
+        style={{ textShadow: "0 0 6px rgba(74,222,128,0.5)" }}
+        title={`All-time high — ${formatCompactUsd(athMcap)}`}
+      >
+        {/* Pump.fun style: "ATH" first (taller + bolder), then the value. */}
+        <span className="text-[13px] font-black tracking-wide">ATH</span>
+        <span className="ml-1 text-[12px] font-bold">
+          {formatCompactUsd(athMcap)}
+        </span>
+      </span>
+    </div>
+  );
+}
+
+/* ── truncateLiveTitleInline (MobileLiveLayout ~16385–16388) ──────── */
+
+function truncateLiveTitleInline(title: string, max = 25): string {
+  if (title.length <= max) return title;
+  return `${title.slice(0, max).trimEnd()}…`;
+}
