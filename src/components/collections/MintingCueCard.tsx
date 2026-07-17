@@ -5,8 +5,9 @@
 // badge top-left (no timers here — the clocks belong to Auctions, where time
 // actually decides the outcome). EVERYTHING else —
 // title + share kebab, creator row (square-rounded pfp, blue @handle, gold
-// check + Δ), mint progress + price + Mint button — slides up ON the
-// graphic when you hover; ◆/♥ sit BELOW the graphic on hover (bottom-left /
+// check + Δ), mint progress + price — slides up ON the graphic when you
+// hover (the Mint action moved into the detail modal; clicking the card
+// opens it); ◆/♥ sit BELOW the graphic on hover (bottom-left /
 // bottom-right, the rail grammar). Shares useCollectionHeart, so hearts
 // fire the full DiamondRewards sequence and stay in sync with the table.
 
@@ -36,12 +37,13 @@ function mediaStyle(tier: CollectionVM["tier"]): React.CSSProperties {
 
 export function MintingCueCard({
   collection: c,
-  onMint,
   onEngagement,
+  onOpen,
 }: {
   collection: CollectionVM;
-  onMint?: (c: CollectionVM) => void;
   onEngagement?: (id: string, hearts: number, diamonds: number) => void;
+  /** Whole-card click → the full detail modal (Mint lives there now). */
+  onOpen?: (c: CollectionVM) => void;
 }) {
   const glyphColor = c.tier ? `rgba(${TIERS[c.tier].rgb},0.95)` : "rgba(196,181,253,0.95)";
   const pct = c.supply > 0 ? Math.min(100, Math.round((c.minted / c.supply) * 100)) : 0;
@@ -54,7 +56,10 @@ export function MintingCueCard({
   const price = c.currency === "SOL" ? `◎ ${c.mintPrice}` : `◆ ${Math.round(c.mintPrice).toLocaleString()}`;
 
   return (
-    <article className="group w-[240px] shrink-0 transition-transform duration-200 ease-out will-change-transform hover:-translate-y-1">
+    <article
+      className="group w-[240px] shrink-0 cursor-pointer transition-transform duration-200 ease-out will-change-transform hover:-translate-y-1"
+      onClick={() => onOpen?.(c)}
+    >
       <div
         className="relative aspect-square w-full overflow-hidden rounded-xl border border-ink-700 transition-shadow duration-200 group-hover:shadow-[0_18px_44px_-16px_rgba(0,0,0,0.85)]"
         style={mediaStyle(c.tier)}
@@ -81,7 +86,7 @@ export function MintingCueCard({
           {/* title + kebab */}
           <div className="flex items-start gap-1.5">
             <h3 className="min-w-0 flex-1 truncate text-[12.5px] font-extrabold leading-snug text-white">{c.name}</h3>
-            <span className="-mr-1 -mt-0.5 shrink-0">
+            <span onClick={(e) => e.stopPropagation()} className="-mr-1 -mt-0.5 shrink-0">
               <CollectionShareMenu collection={c} />
             </span>
           </div>
@@ -115,16 +120,6 @@ export function MintingCueCard({
                 <span className="shrink-0 font-extrabold text-green-300" style={{ textShadow: "0 0 8px rgba(74,222,128,0.4)" }}>{price}</span>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => onMint?.(c)}
-              className={cn(
-                "inline-flex h-7 shrink-0 items-center justify-center rounded-lg px-2.5 text-[10.5px] font-bold transition-all duration-150 ease-out will-change-transform hover:-translate-y-px active:scale-[0.97]",
-                c.status === "LIVE" ? "bg-green-500 text-black hover:bg-green-400" : "bg-ink-800 text-ink-200 ring-1 ring-inset ring-white/10 hover:bg-ink-700"
-              )}
-            >
-              {c.status === "LIVE" ? "Mint" : c.status === "UPCOMING" ? "Notify me" : "View"}
-            </button>
           </div>
         </div>
 
@@ -149,7 +144,10 @@ export function MintingCueCard({
         <button
           ref={heartBtnRef}
           type="button"
-          onClick={onHeart}
+          onClick={(e) => {
+            e.stopPropagation();
+            onHeart();
+          }}
           title="Heart this collection — once per hour"
           aria-label={`Heart ${c.name}`}
           className="relative inline-flex items-center gap-1.5 font-mono text-[11px] font-extrabold tabular-nums text-rose-300 transition-transform hover:scale-110 active:scale-90"

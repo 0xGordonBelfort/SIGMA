@@ -20,7 +20,7 @@ import { CollectionShareMenu } from "./CollectionShareMenu";
 import { useCollectionHeart } from "./useCollectionHeart";
 
 /** The share menu + engagement hook speak CollectionVM — adapt the diamond. */
-function toShareVM(d: DiamondItemVM): CollectionVM {
+export function toShareVM(d: DiamondItemVM): CollectionVM {
   return {
     id: d.id,
     slug: d.id,
@@ -48,9 +48,12 @@ function toShareVM(d: DiamondItemVM): CollectionVM {
 export function TrendingDiamondCard({
   diamond: d,
   onEngagement,
+  onOpen,
 }: {
   diamond: DiamondItemVM;
   onEngagement?: (id: string, hearts: number, diamonds: number) => void;
+  /** Whole-card click → the full detail modal. */
+  onOpen?: (d: DiamondItemVM) => void;
 }) {
   const t = TIERS[d.tier];
   const vm = toShareVM(d);
@@ -62,7 +65,10 @@ export function TrendingDiamondCard({
   const displayBadges = rawBadges.filter((b) => b.kind !== "DELTA" || hasGold);
 
   return (
-    <article className="group w-[168px] shrink-0 transition-transform duration-200 ease-out will-change-transform hover:-translate-y-1">
+    <article
+      className="group w-[168px] shrink-0 cursor-pointer transition-transform duration-200 ease-out will-change-transform hover:-translate-y-1"
+      onClick={() => onOpen?.(d)}
+    >
       {/* Graphic — square tier tone, price BL, kebab BR, hover creator overlay */}
       <div
         className="relative aspect-square w-full overflow-hidden rounded-xl border border-ink-700 transition-shadow duration-200 group-hover:shadow-[0_18px_44px_-16px_rgba(0,0,0,0.85)]"
@@ -105,7 +111,7 @@ export function TrendingDiamondCard({
         </span>
 
         {/* share kebab — bottom-right ON the graphic */}
-        <span className="absolute bottom-1.5 right-1.5 z-10 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100" style={{ filter: "drop-shadow(0 1px 6px rgba(0,0,0,0.95))" }}>
+        <span onClick={(e) => e.stopPropagation()} className="absolute bottom-1.5 right-1.5 z-10 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100" style={{ filter: "drop-shadow(0 1px 6px rgba(0,0,0,0.95))" }}>
           <CollectionShareMenu collection={vm} />
         </span>
       </div>
@@ -132,7 +138,10 @@ export function TrendingDiamondCard({
         <button
           ref={heartBtnRef}
           type="button"
-          onClick={onHeart}
+          onClick={(e) => {
+            e.stopPropagation();
+            onHeart();
+          }}
           title="Heart this diamond — once per hour"
           aria-label={`Heart ${d.name}`}
           className="relative inline-flex items-center gap-1 font-mono text-[12px] font-extrabold tabular-nums text-rose-300 transition-transform hover:scale-110 active:scale-90"

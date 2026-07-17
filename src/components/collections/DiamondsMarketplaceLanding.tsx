@@ -25,6 +25,7 @@ import type { AuctionVM } from "@/lib/auctions/types";
 import type { CollectionVM } from "@/lib/collections/types";
 import { MintingCueCard } from "./MintingCueCard";
 import { CollectionShareMenu } from "./CollectionShareMenu";
+import { DiamondDetailModal, CollectionDetailModal } from "./MarketDetailModal";
 import { TrendingDiamondCard } from "./TrendingDiamondCard";
 import { useCollectionHeart } from "./useCollectionHeart";
 
@@ -236,10 +237,13 @@ function CollectionRow({
   collection: c,
   rank,
   onEngagement,
+  onOpen,
 }: {
   collection: CollectionVM;
   rank: number;
   onEngagement?: (id: string, hearts: number, diamonds: number) => void;
+  /** Row click → the full detail modal. */
+  onOpen?: (c: CollectionVM) => void;
 }) {
   const { hearts, diamonds, rewardPulse, note, onHeart, heartBtnRef, diamondChipRef, creatorRef } =
     useCollectionHeart(c, onEngagement);
@@ -279,11 +283,14 @@ function CollectionRow({
   }
 
   return (
-    <tr className="border-b border-white/[0.04] transition-colors hover:bg-white/[0.025]">
+    <tr onClick={() => onOpen?.(c)} className="cursor-pointer border-b border-white/[0.04] transition-colors hover:bg-white/[0.025]">
       <td className="w-8 px-2.5 py-3">
         <button
           type="button"
-          onClick={toggleStar}
+          onClick={(e) => {
+            e.stopPropagation();
+            toggleStar();
+          }}
           aria-pressed={starred}
           aria-label={starred ? `Remove ${c.name} from watchlist` : `Add ${c.name} to watchlist`}
           title={starred ? "Remove from watchlist" : "Add to watchlist"}
@@ -370,7 +377,10 @@ function CollectionRow({
         <button
           ref={heartBtnRef}
           type="button"
-          onClick={onHeart}
+          onClick={(e) => {
+            e.stopPropagation();
+            onHeart();
+          }}
           title="Heart this collection — once per hour (shared with the card)"
           aria-label={`Heart ${c.name}`}
           className="relative inline-flex items-center gap-1 font-mono text-[12.5px] font-extrabold tabular-nums text-rose-300 transition-transform hover:scale-110 active:scale-90"
@@ -384,7 +394,7 @@ function CollectionRow({
           ) : null}
         </button>
       </td>
-      <td className="px-1 py-3 text-right">
+      <td className="px-1 py-3 text-right" onClick={(e) => e.stopPropagation()}>
         <CollectionShareMenu collection={c} />
       </td>
     </tr>
@@ -393,7 +403,14 @@ function CollectionRow({
 
 /* ── the Diamonds rail — the clean diamonds carousel, self-contained so the
    Diamonds tab and the Collections landing both mount the SAME section. ── */
-export function DiamondsRail({ search = "" }: { search?: string }) {
+export function DiamondsRail({
+  search = "",
+  onOpen,
+}: {
+  search?: string;
+  /** Card click → the diamond detail modal. */
+  onOpen?: (d: DiamondItemVM) => void;
+}) {
   const [dRows, setDRows] = useState<DiamondItemVM[]>(() => demoDiamonds());
   const railRef = useRef<HTMLDivElement>(null);
   useAutoScroll(railRef, 0.6);
@@ -418,6 +435,7 @@ export function DiamondsRail({ search = "" }: { search?: string }) {
             key={`${d.id}-${Math.floor(i / Math.max(ranked.length, 1))}`}
             diamond={d}
             onEngagement={bumpEngagement}
+            onOpen={onOpen}
           />
         ))}
       </div>
@@ -441,6 +459,10 @@ export function DiamondsMarketplaceLanding({
 }) {
   const [rows, setRows] = useState<CollectionVM[]>(() => demoCollections());
   const [aRows] = useState<AuctionVM[]>(() => demoAuctions());
+  /** The full expanded detail modal — one open record at a time. */
+  const [detail, setDetail] = useState<
+    { kind: "diamond"; d: DiamondItemVM } | { kind: "collection"; c: CollectionVM } | null
+  >(null);
   const [ownSearch, setOwnSearch] = useState("");
   const search = externalSearch ?? ownSearch;
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 } | null>(null);
@@ -546,7 +568,7 @@ export function DiamondsMarketplaceLanding({
       ) : null}
 
       {/* ── the Diamonds rail (shared with the Diamonds tab) ── */}
-      <DiamondsRail search={search} />
+      <DiamondsRail search={search} onOpen={(d) => setDetail({ kind: "diamond", d })} />
 
       {/* ── Currently Minting carousel — titleless; the middle-ground size:
           clearly larger than the Diamonds rail, smaller than the original ── */}
@@ -555,8 +577,8 @@ export function DiamondsMarketplaceLanding({
           <MintingCueCard
             key={`${c.id}-${Math.floor(i / Math.max(minting.length, 1))}`}
             collection={c}
-            onMint={onMint}
             onEngagement={onEngagement}
+            onOpen={(col) => setDetail({ kind: "collection", c: col })}
           />
         ))}
         {minting.length === 0 ? <p className="py-10 text-sm text-ink-500">Nothing minting matches the search.</p> : null}
@@ -591,7 +613,13 @@ export function DiamondsMarketplaceLanding({
           </thead>
           <tbody>
             {table.map((c, i) => (
-              <CollectionRow key={c.id} collection={c} rank={i + 1} onEngagement={onEngagement} />
+              <CollectionRow
+                key={c.id}
+                collection={c}
+                rank={i + 1}
+                onEngagement={onEngagement}
+                onOpen={(col) => setDetail({ kind: "collection", c: col })}
+              />
             ))}
           </tbody>
         </table>
@@ -606,6 +634,17 @@ export function DiamondsMarketplaceLanding({
           <AuctionCueCard key={`${a.id}-${Math.floor(i / Math.max(auctions.length, 1))}`} auction={a} />
         ))}
       </div>
+      {detail?.kind === "diamond" ? (
+        <DiamondDetailModal diamond={detail.d} onClose={() => setDetail(null)} />
+      ) : null}
+      {detail?.kind === "collection" ? (
+        <CollectionDetailModal
+          collection={rows.find((r) => r.id === detail.c.id) ?? detail.c}
+          onClose={() => setDetail(null)}
+          onMint={onMint}
+          onEngagement={onEngagement}
+        />
+      ) : null}
       </div>
   );
 }
