@@ -206,7 +206,14 @@ export function DiamondsView({
       {/* Marketplace — the new front door: Diamonds rail + Currently
           Minting + Collections table (sample data until the Collections
           backend lands). */}
-      {tab === "market" && <DiamondsMarketplaceLanding />}
+      {tab === "market" && (
+        <DiamondsMarketplaceLanding
+          onList={() => {
+            setListTier(null); // fresh pick, no pre-selection
+            setListOpen(true);
+          }}
+        />
+      )}
 
       {/* Diamonds — the ORIGINAL collectibles marketplace, unchanged
           (hero, MyListings, browse toolbar, bundle grid). */}
