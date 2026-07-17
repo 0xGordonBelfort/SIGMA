@@ -34,6 +34,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   Check,
   ChevronDown,
+  ChevronLeft,
   ClipboardList,
   Flame,
   Gauge,
@@ -43,16 +44,19 @@ import {
   Loader2,
   Repeat,
   Search,
+  Mic,
+  Plus,
   SlidersHorizontal,
   TrendingUp,
   Users,
-  Wallet,
   X,
 } from "lucide-react";
 import Link from "next/link";
 import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext";
 import { useTerminalMode } from "@/components/nav/TerminalModeContext";
-import { SigmaCubeWatermark } from "@/components/launchpad/SigmaCubeWatermark";
+import { buildLiveSpaces } from "@/components/launchpad/liveSpaces";
+import { LiveSpacesDrawer } from "@/components/launchpad/LiveSpacesDrawer";
+import { useLiveRooms } from "@/components/launchpad/useLiveRooms";
 import { cn } from "@/lib/utils";
 // LaunchCreateInline is only rendered in create mode (?create=…), yet it
 // statically pulls in the whole Solana stack (launchPipeline → @solana/web3.js
@@ -742,6 +746,7 @@ export function LaunchpadPageLayout({
       onLiquidityTabChange={setLiquidityTab}
       onExitLiquidity={() => setLiquidityOpen(false)}
       liquidityControls={liquidityControls}
+      anchorLaunch={fairLaunches[0] ?? presales[0] ?? null}
     />
   );
 
@@ -786,10 +791,12 @@ export function LaunchpadPageLayout({
           </div>
         </div>
       ) : onBoardTab ? (
-        // Board tabs fill the viewport as a fixed-height flex column so the
-        // page never parallax-scrolls: header + pinned trending carousel
-        // stay put while the three board columns scroll internally.
-        <div className="flex h-[calc(100vh-5.5rem)] flex-col lg:h-[calc(100vh-2.5rem)]">
+        // Board tabs flow at natural height and the PAGE scrolls (user
+        // review 2026-07-17): columns grow to their full content instead
+        // of clipping behind an internal scroll. The Terminal header stays
+        // sticky at the top; the rails scroll away with the page; pb-16
+        // keeps the last row clear of the fixed bottom utility bar.
+        <div className="flex flex-col pb-16">
           {header}
           <TrendingCueRail
             onOpen={openToken}
@@ -834,7 +841,7 @@ export function LaunchpadPageLayout({
               </div>
             )
           ) : (
-            <div className="min-h-0 flex-1 pt-2">
+            <div className="pt-2">
               <TerminalBoard
                 tab={activeTab as TerminalTab}
                 searchQuery={searchQuery}
@@ -931,6 +938,11 @@ export function LaunchpadPageLayout({
  * The per-page Create button was removed; creation now lives in the
  * single universal "Create" menu in the left navigation sidebar. */
 
+/** Square icon button — the trade-page top-bar chrome (same recipe as
+ *  CommunitiesTopBar, sized to this bar's 44px controls). */
+const HEADER_SQUARE_BTN =
+  "flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-ink-700 bg-ink-800 text-ink-400 transition hover:border-white/20 hover:text-white active:scale-95";
+
 function TerminalHeader({
   activeTab,
   onTabChange,
@@ -945,6 +957,7 @@ function TerminalHeader({
   onLiquidityTabChange,
   onExitLiquidity,
   liquidityControls,
+  anchorLaunch,
 }: {
   activeTab: LaunchpadTab;
   onTabChange: (next: LaunchpadTab) => void;
@@ -957,16 +970,19 @@ function TerminalHeader({
   onTopRailCategoryChange: (c: TrendingCategory) => void;
   /** Opens the Liquidity section defaulted to the Swap interface. */
   onOpenSwap: () => void;
-  /** Liquidity (Swap) mode: the header turns blue and swaps its main tabs for
-   *  the liquidity sub-tabs (Swap / My Positions / Concentrated / Standard). */
+  /** Liquidity (Swap) mode: the header swaps its main tabs for the
+   *  liquidity sub-tabs (Swap / My Positions / Concentrated / Standard). */
   liquidityMode: boolean;
   liquidityTab: LiquidityTab;
   onLiquidityTabChange: (t: LiquidityTab) => void;
   /** Leave Swap mode and return to the board (the DEX tab). */
   onExitLiquidity: () => void;
-  /** Filter + Search controls, rendered on the far right of the nav row in
-   *  Swap mode (parent owns the state). */
+  /** Filter + Search controls, rendered on the far right of the tabs row
+   *  in Swap mode (parent owns the state). */
   liquidityControls?: React.ReactNode;
+  /** Anchor launch for the Live Spaces cluster (the top trending token —
+   *  same adapter idea as CommunitiesTopBar). null hides the cluster. */
+  anchorLaunch: FakeSigmaLaunch | null;
 }) {
   const [boostsOpen, setBoostsOpen] = useState(false);
   // ⌘K / Ctrl+K — focus the search pill (the Terminal's search is a live
@@ -992,59 +1008,102 @@ function TerminalHeader({
         // non-sticky to avoid two headers fighting for top-0. Every
         // other tab keeps the sticky Terminal header.
         //
-        // z-40 keeps the header (and the category dropdown menu it hosts)
-        // stacked ABOVE the trending carousels below it (z-30 / z-20) —
-        // otherwise the open dropdown would be occluded by the cue cards.
+        // z-40 keeps the header (and the dropdown menus it hosts) stacked
+        // ABOVE the trending carousels below it (z-30 / z-20).
         isPredictionsTab ? "relative z-40" : "sticky top-0 z-40"
       )}
     >
-      {/* Single horizontal row — everything sits on the SAME eyeline as
-          "TERMINAL": wordmark (left) → tabs (center) → search (right).
-          The row never wraps and the search keeps a fixed width + fixed
-          position, so the top bar reads identically on every tab and the
-          search bar doesn't shift when switching sections. The shortened
-          tab labels keep all three blocks comfortably on one line. */}
-      <div className="flex items-center">
-        {/* Wordmark — the live-modal rotating 3D Sigma cube acts as the
-            logo, sized so its box matches the combined height of the
-            stacked "SIGMA / TERMINAL" text (two 22px lines at 1.05
-            leading ≈ 46px → cube scale ≈ 0.85). It sits immediately to
-            the left of the text. Both lines share the same font +
-            tracking and are left-aligned, so the "T" of TERMINAL sits
-            directly under the "S" of SIGMA. The "E" in TERMINAL is
-            swapped for the green Sigma Σ glyph. */}
-        <div className="flex items-center gap-2.5 shrink-0">
-          {/* SIGMA TERMINAL logo — the cube + Σ glyph stay Sigma green on every
-              page (including Swap). */}
-          <SigmaCubeWatermark scale={0.85} className="shrink-0" />
-          <div className="leading-none">
-            <span className="block text-[22px] font-black text-white tracking-[0.22em] leading-[1.05]">
-              SIGMA
-            </span>
-            <span className="block text-[22px] font-black text-white tracking-[0.22em] leading-[1.05]">
-              T
-              <span className="text-green-400">
-                Σ
-              </span>
-              RMINAL
-            </span>
-          </div>
-        </div>
+      {/* ── Row 1 — the slim trade-page top bar (user reference,
+          2026-07-17): ‹ back · SOL-balance dropdown pill · search pill
+          (LEFT, generous width) · clipboard · … · Live Spaces cluster.
+          The SIGMA TΣRMINAL wordmark is removed. ── */}
+      <div className="flex h-14 items-center gap-2.5">
+        {/* Back — standard history back (CommunitiesTopBar). */}
+        <button
+          type="button"
+          aria-label="Back"
+          onClick={() => window.history.back()}
+          className={HEADER_SQUARE_BTN}
+        >
+          <ChevronLeft size={18} />
+        </button>
 
-        {/* Tabs — center group. Comfortable gap after the wordmark
-            (ml-8). Nudged down a few px (translate-y) so the pill row
-            sits centered on the lower "TERMINAL" line rather than the
-            full two-line wordmark's mid-point (which read slightly
-            high against TERMINAL). */}
+        {/* SOL balance pill — the old Portfolio wallet button folded in:
+            green dot + balance + chevron opens the same PortfolioPanel. */}
+        <TerminalPortfolioDropdown />
+
+        {/* Search pill (Communities chrome, LEFT position) + clipboard.
+            SAME wiring as before: the input binds searchQuery so the
+            board/Q-grid filtering is unchanged; ⌘K focuses; X clears.
+            w-full + max-w keeps it fully expanded at 1280 (it never
+            collapses — it is a primary element on the left now). Hidden
+            in Swap mode — the liquidity view owns its own pool search. */}
+        {!liquidityMode && (
+          <>
+            <div className="flex h-11 w-full min-w-[220px] max-w-[430px] items-center gap-2.5 rounded-xl border border-ink-700 bg-ink-800 px-3 transition hover:border-white/20 focus-within:border-white/20">
+              <Search size={15} className="shrink-0 text-ink-400" />
+              <input
+                ref={searchRef}
+                type="search"
+                value={searchQuery}
+                onChange={(e) => onSearchChange(e.target.value)}
+                placeholder="Search for coins and users..."
+                className="min-w-0 flex-1 bg-transparent text-[13.5px] text-white placeholder:text-ink-400 focus:outline-none"
+                aria-label="Search for coins and users"
+              />
+              {searchQuery ? (
+                <button
+                  type="button"
+                  onClick={() => onSearchChange("")}
+                  aria-label="Clear search"
+                  className="shrink-0 text-ink-500 hover:text-white transition"
+                >
+                  <X size={12} />
+                </button>
+              ) : (
+                <span className="flex shrink-0 items-center gap-1">
+                  <kbd className="rounded border border-ink-600 px-1 text-[11px] text-ink-400">
+                    ⌘
+                  </kbd>
+                  <kbd className="rounded border border-ink-600 px-1.5 text-[11px] text-ink-400">
+                    K
+                  </kbd>
+                </span>
+              )}
+            </div>
+            {/* Clipboard → the real /bookmarks page (CommunitiesTopBar). */}
+            <Link
+              href="/bookmarks"
+              aria-label="Bookmarks"
+              title="Bookmarks"
+              className={HEADER_SQUARE_BTN}
+            >
+              <ClipboardList size={16} />
+            </Link>
+          </>
+        )}
+
+        {/* Live Spaces cluster — far right (the REAL Communities/trade-view
+            composition: useLiveRooms + buildLiveSpaces + drawer + "+"). */}
+        {anchorLaunch && (
+          <div className="ml-auto shrink-0">
+            <TerminalLiveSpaces launch={anchorLaunch} />
+          </div>
+        )}
+      </div>
+
+      {/* ── Row 2 — nav tabs (left) + board controls (right): the
+          Trending-Now category dropdown and the gold Σ boost button keep
+          their exact behavior, relocated under the top bar. ── */}
+      <div className="mt-1.5 flex items-center">
         <div
           role="tablist"
           aria-label="Sigma Terminal sections"
-          className="inline-flex p-1 ml-3 translate-y-[12px] rounded-xl bg-ink-800 border border-ink-700 gap-1 shrink-0"
+          className="inline-flex p-1 rounded-xl bg-ink-800 border border-ink-700 gap-1 shrink-0"
         >
           {liquidityMode ? (
             // Swap mode — the nav adapts: keep DEX (returns to the board) +
-            // Swap, then replace the rest with the liquidity sub-tabs. Green
-            // like the rest of the app.
+            // Swap, then replace the rest with the liquidity sub-tabs.
             <>
               <TabButton
                 label="DEX"
@@ -1116,111 +1175,30 @@ function TerminalHeader({
           )}
         </div>
 
-        {/* Swap mode: Filter + Search pushed to the far right of the nav row,
-            on the same eyeline as the tabs (translate-y matches the tab pill
-            row). The TVL / Volume bubbles render just below this, in the
-            section body. */}
+        {/* Swap mode: Filter + Search pushed to the far right of the tabs
+            row (parent owns the state). */}
         {liquidityMode && (
-          // Width matches the TVL + 24h Volume bubbles below (2 × 280px + 12px
-          // gap = 572px) so the Filter + Search cluster lines up with them.
-          <div className="ml-auto flex w-[572px] shrink-0 items-center gap-2 translate-y-[12px]">
+          <div className="ml-auto flex w-[572px] shrink-0 items-center gap-2">
             {liquidityControls}
           </div>
         )}
 
-        {/* Search — the Communities top-bar pill (magnifier + "Search for
-            coins and users..." + ⌘K keycaps) with the clipboard button
-            beside it (→ /bookmarks), swapped in for the old plain input.
-            SAME wiring behind the new chrome: a real input bound to
-            searchQuery, so the board/Q-grid filtering behavior is
-            unchanged (⌘K focuses it; X clears). Sits in the exact slot +
-            eyeline the old input had: left edge pinned next to the tabs,
-            flexing on board tabs / capped on the Q-card tabs. Hidden in
-            Swap mode — the liquidity view owns its own pool search. */}
-        {!liquidityMode && (
-        <div
-          className={cn(
-            "ml-2 translate-y-[12px] flex items-center gap-2 transition-all duration-200 ease-out",
-            isBoardTab(activeTab)
-              ? "flex-1 min-w-[64px] max-w-[410px]"
-              : // Creators / Pre-Sales / Predictions carry the 432px right
-                // panel, which narrows the main column. Stay flexible (NOT a
-                // fixed shrink-0 width) so the search reflows within the
-                // narrowed column instead of overflowing under that panel —
-                // mirroring how the trending carousels make room for the rail.
-                "flex-1 min-w-[120px] max-w-[362px]"
-          )}
-        >
-          <div className="flex h-[42px] min-w-0 flex-1 items-center gap-2.5 rounded-lg border border-ink-700 bg-ink-800 px-3 transition hover:border-white/20 focus-within:border-white/20">
-            <Search size={15} className="shrink-0 text-ink-400" />
-            <input
-              ref={searchRef}
-              type="search"
-              value={searchQuery}
-              onChange={(e) => onSearchChange(e.target.value)}
-              placeholder="Search for coins and users..."
-              className="min-w-0 flex-1 bg-transparent text-[13px] text-white placeholder:text-ink-400 focus:outline-none"
-              aria-label="Search for coins and users"
-            />
-            {searchQuery ? (
-              <button
-                type="button"
-                onClick={() => onSearchChange("")}
-                aria-label="Clear search"
-                className="shrink-0 text-ink-500 hover:text-white transition"
-              >
-                <X size={12} />
-              </button>
-            ) : (
-              <span className="flex shrink-0 items-center gap-1">
-                <kbd className="rounded border border-ink-600 px-1 text-[11px] text-ink-400">
-                  ⌘
-                </kbd>
-                <kbd className="rounded border border-ink-600 px-1.5 text-[11px] text-ink-400">
-                  K
-                </kbd>
-              </span>
-            )}
-          </div>
-          {/* Clipboard → the real /bookmarks page (Communities top bar). */}
-          <Link
-            href="/bookmarks"
-            aria-label="Bookmarks"
-            title="Bookmarks"
-            className="flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-lg border border-ink-700 bg-ink-800 text-ink-400 transition hover:border-white/20 hover:text-white active:scale-95"
-          >
-            <ClipboardList size={16} />
-          </Link>
-        </div>
-        )}
-
-        {/* Trailing control cluster — tab-aware. It only appears on the
-            board tabs (alongside the Trending carousel) and tailors which
-            controls show per tab:
-              • DEX          → Trending → Filter → Portfolio → Liquidity
-              • Quick Trade  → Trending → Portfolio  (no Filter / Liquidity)
-              • Creators / Pre-Sales / Predictions → nothing (cluster hidden)
-            The flexible search bar absorbs the freed space so the buttons
-            appear / disappear cleanly when switching tabs. Hidden in Swap
-            mode (the liquidity view has no board controls). */}
+        {/* Board tabs: Trending-Now category dropdown + gold Σ boost
+            button, far right — identical behavior to the old trailing
+            cluster (the Portfolio button moved into Row 1's balance
+            pill). */}
         {!liquidityMode && isBoardTab(activeTab) && (
-          <>
+          <div className="ml-auto flex shrink-0 items-center">
             <TopRailCategoryDropdown
               value={topRailCategory}
               onChange={onTopRailCategoryChange}
             />
-            {/* The DEX Filter moved into the DexScreener second nav (where it's
-                actually wired to filter the table). */}
-            <TerminalPortfolioDropdown />
-            {/* Dex Boost — glowing-gold Sigma-E, to the RIGHT of the wallet.
-                Opens the Purchase Dex Boosts modal. The badge's own ring is the
-                only border (the button itself is borderless — no double ring). */}
             <button
               type="button"
               onClick={() => setBoostsOpen(true)}
               aria-label="Purchase Dex Boosts"
               title="Purchase Dex Boosts"
-              className="ml-1.5 inline-flex h-[42px] w-[42px] shrink-0 translate-y-[12px] items-center justify-center rounded-lg transition-transform hover:scale-105 active:scale-95"
+              className="ml-1.5 inline-flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-lg transition-transform hover:scale-105 active:scale-95"
             >
               <SigmaBadge
                 gold
@@ -1233,10 +1211,92 @@ function TerminalHeader({
               open={boostsOpen}
               onClose={() => setBoostsOpen(false)}
             />
-          </>
+          </div>
         )}
       </div>
     </div>
+  );
+}
+
+/** The REAL Live Spaces cluster (button + pulsing listener badge + drawer +
+ *  "+" start) — the same useLiveRooms + buildLiveSpaces + LiveSpacesDrawer
+ *  composition CommunitiesTopBar/TokenTradingView mount, anchored on the
+ *  Terminal's top launch. */
+function TerminalLiveSpaces({ launch }: { launch: FakeSigmaLaunch }) {
+  const router = useRouter();
+  const live = useLiveRooms(launch.mint, launch.creator);
+  const spaces = useMemo(() => buildLiveSpaces(launch, live), [launch, live]);
+  const [spacesOpen, setSpacesOpen] = useState(false);
+  const liveSpacesBtnRef = useRef<HTMLButtonElement>(null);
+  const totalListeners = spaces.totalListeners;
+  const hasLiveSpaces = !!spaces.creator || spaces.community.length > 0;
+
+  // "+" → the Create Live Space form pre-filled for the anchor token
+  // (same URLSearchParams recipe as TokenTradingView / CommunitiesTopBar).
+  const startLiveSpace = () => {
+    const params = new URLSearchParams({
+      tagMint: launch.mint,
+      tagHandle: launch.creator,
+      tagTicker: launch.ticker,
+    });
+    router.push(`/streams/new?${params.toString()}`);
+  };
+
+  if (!hasLiveSpaces) return null;
+
+  return (
+    <>
+      <div className="flex h-11 items-stretch gap-2">
+        <div className="relative">
+          <button
+            ref={liveSpacesBtnRef}
+            type="button"
+            onClick={() => setSpacesOpen((v) => !v)}
+            aria-label={`Live Spaces — ${totalListeners} listening for $${launch.ticker}`}
+            title={`${totalListeners} listening in live spaces for $${launch.ticker}`}
+            className="relative inline-flex h-full items-center gap-2 whitespace-nowrap rounded-xl border border-ink-700 bg-ink-800 px-4 text-[14px] font-bold text-white transition hover:border-white/20 active:scale-[0.98]"
+          >
+            <Mic size={17} className="shrink-0 text-white" />
+            <span className="whitespace-nowrap">Live Spaces</span>
+          </button>
+          {totalListeners > 0 && (
+            <span className="pointer-events-none absolute -right-1.5 -top-1.5 inline-flex h-[22px] min-w-[22px] items-center justify-center">
+              <span
+                className="absolute inline-flex h-full w-full rounded-full bg-green-400 opacity-60 motion-safe:animate-ping"
+                aria-hidden
+              />
+              <span className="relative inline-flex h-[22px] min-w-[22px] items-center justify-center rounded-full bg-green-400 px-1.5 text-[11px] font-extrabold tabular-nums text-black ring-2 ring-ink-900">
+                {totalListeners > 999 ? "999+" : totalListeners}
+              </span>
+            </span>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={startLiveSpace}
+          aria-label={`Start a Live Space for $${launch.ticker}`}
+          title={`Start a Live Space for $${launch.ticker}`}
+          className="inline-flex aspect-square h-full shrink-0 items-center justify-center rounded-xl border border-ink-700 bg-ink-800 text-white transition hover:border-white/20 active:scale-[0.98]"
+        >
+          <Plus size={18} />
+        </button>
+      </div>
+      <LiveSpacesDrawer
+        open={spacesOpen}
+        onClose={() => setSpacesOpen(false)}
+        ticker={launch.ticker}
+        spaces={spaces}
+        anchorRef={liveSpacesBtnRef}
+        onJoin={(room) => {
+          setSpacesOpen(false);
+          router.push(room.streamId ? `/streams/${room.streamId}` : "/streams");
+        }}
+        onCreate={() => {
+          setSpacesOpen(false);
+          startLiveSpace();
+        }}
+      />
+    </>
   );
 }
 
@@ -1283,7 +1343,7 @@ function TopRailCategoryDropdown({
   const tintCurrent = current.id === "trending" || current.id === "sigma";
 
   return (
-    <div ref={wrapRef} className="relative ml-1.5 translate-y-[12px] shrink-0">
+    <div ref={wrapRef} className="relative shrink-0">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
@@ -1463,7 +1523,7 @@ function TerminalFilterDropdown() {
   };
 
   return (
-    <div ref={wrapRef} className="relative ml-1.5 translate-y-[12px] shrink-0">
+    <div ref={wrapRef} className="relative shrink-0">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
@@ -1698,10 +1758,13 @@ function DualRangeSlider({
   );
 }
 
-/* ── Portfolio dropdown ──────────────────────────────────────────
- * Wallet button + the shared <PortfolioPanel> popover (balance, address,
- * quick actions). The same panel is reused by the left-nav bottom wallet
- * trigger so both surfaces stay identical. */
+/* ── SOL balance dropdown pill ───────────────────────────────────
+ * The old Portfolio wallet button, folded into the trade-bar's balance
+ * pill (user reference, 2026-07-17): green dot + "12.48 SOL" + chevron.
+ * Opens the SAME shared <PortfolioPanel> popover (balance, address, quick
+ * actions) the left-nav bottom wallet trigger reuses — nothing lost.
+ * 12.48 is the demo balance (the panel itself is demo-backed); a real
+ * wallet feed slots into the label without touching the dropdown. */
 function TerminalPortfolioDropdown() {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -1725,21 +1788,26 @@ function TerminalPortfolioDropdown() {
   }, [open]);
 
   return (
-    <div ref={wrapRef} className="relative ml-1.5 translate-y-[12px] shrink-0">
+    <div ref={wrapRef} className="relative shrink-0">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-label="Portfolio"
+        aria-label="Portfolio — 12.48 SOL"
         className={cn(
-          "flex items-center gap-1.5 px-3 h-[42px] rounded-lg border text-[12px] font-bold transition-all duration-200 ease-out",
+          "flex items-center gap-2 px-3.5 h-11 rounded-xl border text-[13.5px] font-bold tabular-nums transition-all duration-200 ease-out",
           open
             ? "bg-ink-800 border-green-400/55 text-white"
-            : "bg-ink-800 border-ink-700 text-ink-200 hover:border-ink-600 hover:text-white"
+            : "bg-ink-800 border-ink-700 text-white hover:border-white/20"
         )}
       >
-        <Wallet size={15} className="text-green-400" />
+        <span
+          className="h-2 w-2 shrink-0 rounded-full bg-green-400"
+          style={{ boxShadow: "0 0 8px rgba(74,222,128,0.8)" }}
+          aria-hidden
+        />
+        12.48 SOL
         <ChevronDown
           size={14}
           className={cn(
@@ -1750,7 +1818,7 @@ function TerminalPortfolioDropdown() {
       </button>
 
       {open && (
-        <PortfolioPanel className="absolute right-0 top-[calc(100%+6px)]" />
+        <PortfolioPanel className="absolute left-0 top-[calc(100%+6px)]" />
       )}
     </div>
   );

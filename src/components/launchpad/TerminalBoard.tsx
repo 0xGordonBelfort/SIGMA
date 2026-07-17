@@ -99,7 +99,9 @@ export function TerminalBoard({
   const globalQ = searchQuery.trim().toLowerCase();
 
   return (
-    <div className="grid h-full min-h-0 grid-cols-1 gap-3 lg:grid-cols-3">
+    // Natural-height columns — the PAGE scrolls (user review 2026-07-17);
+    // items-start lets each column grow to its own content height.
+    <div className="grid grid-cols-1 items-start gap-3 lg:grid-cols-3">
       {ORDER.map((bucket) => (
         <BoardColumn
           key={bucket}
@@ -147,8 +149,9 @@ function BoardColumn({
     : entries;
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border border-white/10 bg-ink-900/40">
-      {/* Header — fixed; the list below scrolls. */}
+    <div className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-white/10 bg-ink-900/40">
+      {/* Header — toolbar at the top of the column; the column grows to
+          its content and the PAGE scrolls (user review 2026-07-17). */}
       <div className="shrink-0 border-b border-white/10 bg-ink-900/80 px-2.5 py-2 backdrop-blur-sm">
         <div className="flex items-center justify-between gap-2">
           <div
@@ -194,7 +197,7 @@ function BoardColumn({
         </div>
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2">
+      <div className="flex flex-col gap-2 p-2">
         {items.length === 0 ? (
           <div className="py-10 text-center text-[12px] text-ink-500">
             {loading ? "Loading live tokens…" : q ? "No matches." : "Nothing here yet."}

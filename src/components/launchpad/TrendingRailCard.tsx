@@ -2,8 +2,8 @@
 
 // TrendingRailCard — the large rectangular graphic card shared by the
 // Terminal's two top carousels (Trending Now + Dex Boost). Pump.fun-
-// trending proportions (256×160, image-forward) in the locked Sigma ink
-// language:
+// trending proportions (212×132 — shrunk ~17% from the first 256×160
+// pass per user review) in the locked Sigma ink language:
 //
 //   • Full-bleed token art (real image cover, else the token emoji large
 //     on an ink radial — the board rows' fallback idiom) that zooms
@@ -86,7 +86,7 @@ export function TrendingRailCard({
       }}
       data-testid="rail-card"
       className={cn(
-        "group/cue relative shrink-0 w-[256px] h-[160px] overflow-hidden rounded-xl border border-white/10 bg-ink-900 text-left cursor-pointer transition-colors duration-150 focus:outline-none focus-visible:ring-2",
+        "group/cue relative shrink-0 w-[212px] h-[132px] overflow-hidden rounded-xl border border-white/10 bg-ink-900 text-left cursor-pointer transition-colors duration-150 focus:outline-none focus-visible:ring-2",
         hoverBorderClass,
         focusRingClass
       )}
@@ -106,7 +106,7 @@ export function TrendingRailCard({
         ) : (
           <span
             aria-hidden
-            className="absolute inset-0 flex items-center justify-center text-[72px] leading-none"
+            className="absolute inset-0 flex items-center justify-center text-[58px] leading-none"
             style={{
               background:
                 "radial-gradient(circle at 50% 42%, rgba(255,255,255,0.08) 0%, rgba(0,0,0,0) 62%)",
@@ -126,7 +126,7 @@ export function TrendingRailCard({
       {/* Resting chrome — rank + chip, fading OUT on hover. */}
       <span
         className={cn(
-          "pointer-events-none absolute left-2 top-2 rounded-md bg-black/60 px-1.5 py-0.5 font-mono text-[12px] font-bold tabular-nums backdrop-blur-sm transition-opacity duration-200 group-hover/cue:opacity-0",
+          "pointer-events-none absolute left-1.5 top-1.5 rounded-md bg-black/60 px-1.5 py-0.5 font-mono text-[11px] font-bold tabular-nums backdrop-blur-sm transition-opacity duration-200 group-hover/cue:opacity-0",
           rankClass
         )}
         style={{ textShadow: "0 1px 4px rgba(0,0,0,0.9)" }}
@@ -134,7 +134,7 @@ export function TrendingRailCard({
         {rank}
       </span>
       {chip && (
-        <span className="pointer-events-none absolute right-2 top-2 transition-opacity duration-200 group-hover/cue:opacity-0">
+        <span className="pointer-events-none absolute right-1.5 top-1.5 transition-opacity duration-200 group-hover/cue:opacity-0">
           {chip}
         </span>
       )}
@@ -143,7 +143,7 @@ export function TrendingRailCard({
           the always-visible identity block (Communities tile pattern). */}
       <div
         aria-hidden
-        className="pointer-events-none absolute inset-0 flex flex-col justify-start gap-1.5 p-2.5 opacity-0 transition-opacity duration-200 group-hover/cue:opacity-100 motion-reduce:opacity-100"
+        className="pointer-events-none absolute inset-0 flex flex-col justify-start gap-1 p-2 opacity-0 transition-opacity duration-200 group-hover/cue:opacity-100 motion-reduce:opacity-100"
         style={{
           background:
             "linear-gradient(to bottom, rgba(0,0,0,0.72), rgba(0,0,0,0.18) 40%, rgba(0,0,0,0) 62%)",
@@ -154,14 +154,14 @@ export function TrendingRailCard({
           {stats.map((s) => (
             <span
               key={s.label}
-              className="rounded-lg bg-black/65 px-1.5 py-1 backdrop-blur-sm"
+              className="rounded-md bg-black/65 px-1.5 py-0.5 backdrop-blur-sm"
             >
-              <span className="block text-[7.5px] font-bold uppercase tracking-wide text-ink-400">
+              <span className="block text-[7px] font-bold uppercase tracking-wide text-ink-400">
                 {s.label}
               </span>
               <span
                 className={cn(
-                  "mt-0.5 block text-[11px] font-extrabold tabular-nums",
+                  "mt-px block text-[10px] font-extrabold tabular-nums",
                   s.tone === "green"
                     ? "text-green-400"
                     : s.tone === "rose"
@@ -179,21 +179,21 @@ export function TrendingRailCard({
       </div>
 
       {/* ALWAYS visible — $TICKER + big green-glow market cap. */}
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 p-2.5">
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 p-2">
         <span
-          className="block truncate text-[12.5px] font-extrabold tracking-tight text-white"
+          className="block truncate text-[11.5px] font-extrabold tracking-tight text-white"
           style={{ textShadow: "0 1px 5px rgba(0,0,0,0.9)" }}
         >
           ${launch.ticker}
         </span>
         <span className="mt-0.5 flex items-baseline gap-1">
           <span
-            className="text-[20px] font-extrabold tabular-nums leading-none text-green-300"
+            className="text-[17px] font-extrabold tabular-nums leading-none text-green-300"
             style={MC_GLOW}
           >
             ${fmtCompact(launch.marketCapUsd)}
           </span>
-          <span className="text-[9px] font-bold uppercase tracking-[0.08em] text-ink-400">
+          <span className="text-[8px] font-bold uppercase tracking-[0.08em] text-ink-400">
             MC
           </span>
         </span>
