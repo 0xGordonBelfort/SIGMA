@@ -81,7 +81,7 @@ export function MintingCueCard({
         ) : null}
 
         {/* hover sheet — everything else, ON the graphic */}
-        <div className="absolute inset-x-0 bottom-0 z-[5] flex flex-col gap-2 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-3 pb-3 pt-10 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100">
+        <div className="absolute inset-x-0 bottom-0 z-[5] flex flex-col gap-2 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-3 pb-10 pt-10 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100">
           {/* title + kebab */}
           <div className="flex items-start gap-1.5">
             <h3 className="min-w-0 flex-1 truncate text-[14.5px] font-extrabold leading-snug text-white">{c.name}</h3>
@@ -130,40 +130,41 @@ export function MintingCueCard({
               {c.status === "LIVE" ? "Mint" : c.status === "UPCOMING" ? "Notify me" : "View"}
             </button>
           </div>
-          {/* ◆ / ♥ corners */}
-          <div className="flex items-center justify-between gap-2">
-            <span
-              ref={diamondChipRef}
-              title="Diamonds earned from hearts"
-              className="relative inline-flex items-center gap-1.5 font-mono text-[13px] font-extrabold tabular-nums text-green-300"
-              style={{ textShadow: "0 0 8px rgba(74,222,128,0.5)" }}
-            >
-              <DiamondGlyph size={14} className="shrink-0" />
-              <span key={diamonds} className="sigma-count-pop inline-block">{formatCompactAmount(diamonds)}</span>
-              {rewardPulse > 0 ? (
-                <span key={`p-${rewardPulse}`} className="sigma-bond-reward pointer-events-none absolute -top-4 left-0 text-[12px] font-extrabold text-green-300">
-                  +1
-                </span>
-              ) : null}
-            </span>
-            <button
-              ref={heartBtnRef}
-              type="button"
-              onClick={onHeart}
-              title="Heart this collection — once per hour"
-              aria-label={`Heart ${c.name}`}
-              className="relative inline-flex items-center gap-1.5 font-mono text-[13px] font-extrabold tabular-nums text-rose-300 transition-transform hover:scale-110 active:scale-90"
-            >
-              <Heart size={13} fill="currentColor" strokeWidth={0} />
-              <span key={hearts} className="sigma-count-pop inline-block">{formatCompactAmount(hearts)}</span>
-              {note ? (
-                <span className="absolute -top-6 right-0 z-20 whitespace-nowrap rounded-md bg-black/85 px-1.5 py-0.5 text-[10px] font-bold text-rose-200">
-                  {note}
-                </span>
-              ) : null}
-            </button>
-          </div>
         </div>
+
+        {/* ◆ / ♥ — pinned to the card's bottom corners on hover (the same
+            left/right arrangement as the Diamonds carousel). */}
+        <span
+          ref={diamondChipRef}
+          title="Diamonds earned from hearts"
+          className="absolute bottom-2 left-2 z-[6] inline-flex items-center gap-1.5 font-mono text-[13px] font-extrabold tabular-nums text-green-300 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100"
+          style={{ textShadow: "0 0 8px rgba(74,222,128,0.5)", filter: "drop-shadow(0 1px 6px rgba(0,0,0,0.95))" }}
+        >
+          <DiamondGlyph size={14} className="shrink-0" />
+          <span key={diamonds} className="sigma-count-pop inline-block">{formatCompactAmount(diamonds)}</span>
+          {rewardPulse > 0 ? (
+            <span key={`p-${rewardPulse}`} className="sigma-bond-reward pointer-events-none absolute -top-4 left-0 text-[12px] font-extrabold text-green-300">
+              +1
+            </span>
+          ) : null}
+        </span>
+        <button
+          ref={heartBtnRef}
+          type="button"
+          onClick={onHeart}
+          title="Heart this collection — once per hour"
+          aria-label={`Heart ${c.name}`}
+          className="absolute bottom-2 right-2 z-[6] inline-flex items-center gap-1.5 font-mono text-[13px] font-extrabold tabular-nums text-rose-300 opacity-0 transition-transform transition-opacity duration-200 hover:scale-110 active:scale-90 group-hover:opacity-100 group-focus-within:opacity-100"
+          style={{ filter: "drop-shadow(0 1px 6px rgba(0,0,0,0.95))" }}
+        >
+          <Heart size={13} fill="currentColor" strokeWidth={0} />
+          <span key={hearts} className="sigma-count-pop inline-block">{formatCompactAmount(hearts)}</span>
+          {note ? (
+            <span className="absolute -top-6 right-0 z-20 whitespace-nowrap rounded-md bg-black/85 px-1.5 py-0.5 text-[10px] font-bold text-rose-200">
+              {note}
+            </span>
+          ) : null}
+        </button>
       </div>
     </article>
   );

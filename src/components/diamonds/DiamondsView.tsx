@@ -197,11 +197,11 @@ export function DiamondsView({
 
   return (
     <div className="mx-auto max-w-[1600px]">
-      {/* ── Header row — ONE persistent eyeline on every tab:
-          tabs | short search | List. Never changes when switching tabs. ── */}
-      <div className="mb-5 flex flex-wrap items-center gap-3">
+      {/* ── Header row — ONE persistent CENTERED eyeline on every tab:
+          tabs | short search | List, ~30px above the content. ── */}
+      <div className="mb-[30px] flex flex-wrap items-center justify-center gap-3">
         <DiamondMarketTabs value={tab} onChange={setTab} />
-        <label className="ml-auto flex h-11 w-[240px] items-center gap-2 rounded-xl border border-ink-700 bg-ink-850 px-3.5">
+        <label className="flex h-11 w-[240px] items-center gap-2 rounded-xl border border-ink-700 bg-ink-850 px-3.5">
           <Search size={14} className="shrink-0 text-ink-500" />
           <input
             value={globalSearch}
