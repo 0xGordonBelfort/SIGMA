@@ -1,0 +1,114 @@
+"use client";
+
+// TerminalRailAlternator — ONE rail slot that the Trending and Dex Boost
+// carousels take turns occupying (round-6 review: the two stacked strips
+// became one alternating line, so the board sits one rail higher).
+//
+// Cycle: the active rail runs ONE FULL ROTATION of its marquee loop, then the
+// slot crossfades (~250ms) to the other rail, forever. "One full rotation" is
+// detected via the `animationiteration` event on the marquee track — the
+// marquees are infinite CSS keyframe loops, so each iteration IS one rotation
+// (each rail reports it through its `onLoopComplete` prop). Pause-on-hover
+// pauses the animation clock, so hovering naturally delays the handover.
+//
+// Both rails stay MOUNTED the whole time, stacked in the same grid cell (no
+// absolute positioning → no layout shift; both cells size the slot, and the
+// two rails share the exact same header + 132px-card geometry). The inactive
+// rail is opacity-0 + pointer-events-none + aria-hidden, and its marquee
+// animation is REMOVED (via `active={false}`), not merely paused, so each
+// turn restarts from the loop seam and always lasts a full rotation. The
+// title tile travels with its rail — each rail owns its header (the Trending
+// header re-themes to the dropdown category; Dex Boost keeps its gold Σ), so
+// crossfading the whole rail swaps the title in the same move.
+//
+// Category changes from the dropdown snap the slot BACK TO TRENDING
+// immediately (instant feedback beats waiting out up to a full Boost
+// rotation); Boost re-earns the line at the end of that trending rotation.
+
+import { useEffect, useRef, useState } from "react";
+import { cn } from "@/lib/utils";
+import { TrendingCueRail, type TrendingCategory } from "./TrendingCueRail";
+import { DexBoostRail } from "./DexBoostRail";
+import { type TerminalEntry } from "./terminalData";
+
+type ActiveRail = "trending" | "boost";
+
+/** A rail renders `null` when its ranking comes up empty (e.g. a category
+ *  with no qualifying tokens) — its wrapper then has no children. */
+function hasRail(ref: React.RefObject<HTMLDivElement | null>): boolean {
+  return (ref.current?.childElementCount ?? 0) > 0;
+}
+
+export function TerminalRailAlternator({
+  onOpen,
+  category,
+  presaleEntries,
+}: {
+  onOpen: (entry: TerminalEntry) => void;
+  category: TrendingCategory;
+  presaleEntries: TerminalEntry[];
+}) {
+  const [active, setActive] = useState<ActiveRail>("trending");
+  const trendingWrapRef = useRef<HTMLDivElement>(null);
+  const boostWrapRef = useRef<HTMLDivElement>(null);
+
+  // Dropdown category change → snap back to Trending so the re-theme/re-rank
+  // is visible immediately (unless the new category ranks empty).
+  useEffect(() => {
+    setActive(hasRail(trendingWrapRef) ? "trending" : "boost");
+  }, [category]);
+
+  // Empty-rail guard: never leave the slot parked on a rail that rendered
+  // nothing (no marquee → no iterations → no handover). Runs after every
+  // alternator render; the loop-complete callbacks below do the same check
+  // before handing over, so an empty side is simply skipped.
+  useEffect(() => {
+    if (active === "trending" && !hasRail(trendingWrapRef) && hasRail(boostWrapRef)) {
+      setActive("boost");
+    } else if (active === "boost" && !hasRail(boostWrapRef) && hasRail(trendingWrapRef)) {
+      setActive("trending");
+    }
+  });
+
+  return (
+    <div
+      data-active-rail={active}
+      className="relative z-30 grid shrink-0 [grid-template-areas:'rail']"
+    >
+      <div
+        ref={trendingWrapRef}
+        aria-hidden={active !== "trending"}
+        className={cn(
+          "[grid-area:rail] transition-opacity duration-[250ms] ease-out",
+          active !== "trending" && "pointer-events-none opacity-0"
+        )}
+      >
+        <TrendingCueRail
+          onOpen={onOpen}
+          category={category}
+          presaleEntries={presaleEntries}
+          active={active === "trending"}
+          onLoopComplete={() => {
+            if (hasRail(boostWrapRef)) setActive("boost");
+          }}
+        />
+      </div>
+      <div
+        ref={boostWrapRef}
+        aria-hidden={active !== "boost"}
+        className={cn(
+          "[grid-area:rail] transition-opacity duration-[250ms] ease-out",
+          active !== "boost" && "pointer-events-none opacity-0"
+        )}
+      >
+        <DexBoostRail
+          onOpen={onOpen}
+          active={active === "boost"}
+          onLoopComplete={() => {
+            if (hasRail(trendingWrapRef)) setActive("trending");
+          }}
+        />
+      </div>
+    </div>
+  );
+}
