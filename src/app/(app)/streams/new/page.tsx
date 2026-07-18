@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useMemo, useState, useRef } from "react";
 import { useRouter } from "next/navigation";
 import {
   Camera,
@@ -25,6 +25,8 @@ import { Input, Textarea } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/lib/utils";
 import { MaxAvatar } from "@/components/max/MaxAvatar";
+import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { loadStoredWallet } from "@/lib/wallet/connectWallet";
 import { CustomOverlaysField } from "@/components/liveroom/overlays/CustomOverlaysField";
 import { LiveAdsField } from "@/components/liveroom/ads/LiveAdsField";
 
@@ -184,18 +186,31 @@ export default function NewStreamPage() {
     setCreatorWalletParam(sp.get("creatorWallet"));
   }, []);
 
-  // Pre-select Creator vs Community once both wallets are known — only the
-  // token's actual creator gets "Creator".
+  // Every wallet the viewer controls, lowercased: the legacy external wallet
+  // (myWallet), the embedded Privy "Sigma Wallet", and any connected external
+  // wallet. Previously ONLY the legacy wallet was compared, so a creator whose
+  // token is tied to their auto-generated Privy wallet was wrongly locked out of
+  // "Creator Live" (mirrors the server's isAgentCreator, which checks both).
+  const sigmaWallet = useSigmaWallet();
+  const myWallets = useMemo(() => {
+    const stored = loadStoredWallet()?.address ?? null;
+    return new Set(
+      [myWallet, sigmaWallet.address, stored]
+        .filter((w): w is string => !!w)
+        .map((w) => w.toLowerCase())
+    );
+  }, [myWallet, sigmaWallet.address]);
+
+  // The viewer can pick "Creator Live" only if ANY of their wallets IS the
+  // token's creator wallet.
+  const isCreatorViewer =
+    !!creatorWalletParam && myWallets.has(creatorWalletParam.toLowerCase());
+
+  // Pre-select Creator vs Community once the wallets are known.
   useEffect(() => {
     if (!creatorWalletParam) return;
-    setSpaceType(
-      myWallet && myWallet === creatorWalletParam ? "CREATOR" : "COMMUNITY"
-    );
-  }, [creatorWalletParam, myWallet]);
-
-  // The viewer can pick "Creator Live" only if their wallet IS the token's creator.
-  const isCreatorViewer =
-    !!myWallet && !!creatorWalletParam && myWallet === creatorWalletParam;
+    setSpaceType(isCreatorViewer ? "CREATOR" : "COMMUNITY");
+  }, [creatorWalletParam, isCreatorViewer]);
 
   // Upload state
   const [uploading, setUploading] = useState(false);

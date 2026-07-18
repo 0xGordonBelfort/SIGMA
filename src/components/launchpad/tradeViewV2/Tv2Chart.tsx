@@ -1,0 +1,514 @@
+"use client";
+
+// Tv2Chart — the REAL TradingView chart (lightweight-charts v4, the same engine
+// as the rest of the app's token charts) for /trade-view-v2. It replaces the old
+// hand-rolled <div> candlestick chart while keeping the exact same look: the
+// vivid #4ade80 / #fb7185 palette, transparent background, faint white grid, a
+// K-formatted right price scale (no bottom time axis), a dashed green last-price
+// line, and pronounced Pump.fun-style volume bars. The candle data is OUR
+// per-timeframe series, so the caller-"callout" avatar bubbles anchor to the
+// same candles — re-mapped from the old cx(i)%/y(price)% math onto the real
+// chart's coordinate system (timeScale.timeToCoordinate + series.priceToCoordinate).
+//
+// Loaded via a dynamic ssr:false import (see ChartPanel) so lightweight-charts
+// never runs on the server — the same guard the app's TradingViewCandles uses.
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  createChart,
+  CrosshairMode,
+  LineStyle,
+  type IChartApi,
+  type ISeriesApi,
+  type CandlestickData,
+  type HistogramData,
+  type LineData,
+  type UTCTimestamp,
+} from "lightweight-charts";
+import { Megaphone } from "lucide-react";
+import {
+  CalloutPopover,
+  type SelectedCallout,
+} from "@/components/launchpad/CalloutDetailModal";
+import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
+import {
+  INDICATORS,
+  TOKEN,
+  TV2_BANNERS,
+  TV2_SUPPLY,
+  tv2Ema,
+  tv2FmtK,
+  tv2FmtPrice,
+  tv2Hash,
+  tv2Rsi,
+  tv2Sma,
+  type ChartUi,
+  type Series,
+} from "./TradeViewV2";
+
+// "when they called" — deterministic relative time from the caller's position
+// along the series (at≈1 newest → recent, at≈0 oldest → hours ago on the 12h view).
+function tv2CalledAgo(at: number): string {
+  const mins = Math.max(1, Math.round((1 - at) * 12 * 60));
+  if (mins < 60) return `${mins}m ago`;
+  const h = Math.round(mins / 60);
+  return `${h}h ago`;
+}
+
+const AVATAR = 26; // callout avatar size (px)
+const STACK_GAP = 36; // vertical gap between same-candle stacked bubbles (#3: roomier)
+const BAR_INTERVAL = 3600; // synthetic seconds/candle — the time axis is hidden
+// Up = the exact left-sidebar-nav green (Tailwind green-400). Down = red with
+// the brightness toned down (softer than #fb7185). Volume bars get lower opacity
+// (a slight transparency, like normal volume bars).
+const UP = "#4ade80";
+const DOWN = "#dd6b76";
+const UP_VOL = "rgba(74,222,128,0.5)";
+const DOWN_VOL = "rgba(221,107,118,0.5)";
+
+interface Placed {
+  co: Series["callouts"][number]["co"];
+  i: number;
+  stack: number;
+  x: number;
+  y: number;
+  /** The called-at market cap (candle high), captured at compute time from the
+   *  in-sync series so the render never indexes series.candles[i] with an index
+   *  that may be stale after a timeframe switch (shorter series). */
+  calledAt: number;
+}
+
+export default function Tv2Chart({ series, ui }: { series: Series; ui: ChartUi }) {
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const chartRef = useRef<IChartApi | null>(null);
+  const priceRef = useRef<ISeriesApi<"Candlestick"> | ISeriesApi<"Area"> | null>(null);
+  const volRef = useRef<ISeriesApi<"Histogram"> | null>(null);
+  const indRef = useRef<Record<string, ISeriesApi<"Line"> | null>>({});
+  // Latest series data in a ref so the timeScale subscription (set up once per
+  // chart build) always reads fresh candles after a timeframe switch.
+  const dataRef = useRef<{
+    candles: Series["candles"];
+    callouts: Series["callouts"];
+    peak: number;
+    times: UTCTimestamp[];
+  }>({ candles: [], callouts: [], peak: 0, times: [] });
+
+  const [placed, setPlaced] = useState<Placed[]>([]);
+  const [creator, setCreator] = useState<{ x: number; y: number } | null>(null);
+  const [hoverId, setHoverId] = useState<string | null>(null);
+  const [selected, setSelected] = useState<SelectedCallout | null>(null);
+
+  const { chartType, showVolume, showGrid, crosshair, indicators, showBubbles, priceMode } = ui;
+  const CLOSE = series.close;
+  // Axis formatter follows the Price/MCap toggle (same data, relabelled units).
+  const priceFormatter = (v: number) =>
+    priceMode ? tv2FmtPrice(v / TV2_SUPPLY) : tv2FmtK(v);
+
+  // Re-map every callout (+ the creator perch) to pixel coordinates on the real
+  // chart. Reads from dataRef so it stays correct when called from the chart's
+  // range/resize subscriptions after a timeframe change.
+  const reposition = useCallback(() => {
+    const chart = chartRef.current;
+    const priceSeries = priceRef.current;
+    const { candles, callouts, peak, times } = dataRef.current;
+    if (!chart || !priceSeries || times.length === 0) {
+      setPlaced([]);
+      setCreator(null);
+      return;
+    }
+    const ts = chart.timeScale();
+    const at = (i: number, price: number): { x: number; y: number } | null => {
+      const x = ts.timeToCoordinate(times[i]);
+      const y = priceSeries.priceToCoordinate(price);
+      return x == null || y == null ? null : { x, y };
+    };
+    const next: Placed[] = [];
+    for (const { i, co, stack } of callouts) {
+      if (!candles[i]) continue; // defensive: index must be in range
+      const p = at(i, candles[i].high);
+      if (p) next.push({ co, i, stack, x: p.x, y: p.y, calledAt: candles[i].high });
+    }
+    setPlaced(next);
+    setCreator(candles[peak] ? at(peak, candles[peak].high) : null);
+  }, []);
+
+  // Build the chart engine. Rebuilt only when the series TYPE or volume toggle
+  // changes (grid/crosshair are applied live below without a rebuild).
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const chart = createChart(el, {
+      width: el.clientWidth || 1,
+      height: el.clientHeight || 1,
+      layout: {
+        background: { color: "transparent" },
+        textColor: "#8b938b",
+        fontSize: 11,
+        attributionLogo: true, // required by the lightweight-charts license
+      },
+      grid: {
+        vertLines: { color: "rgba(255,255,255,0.028)", visible: showGrid },
+        horzLines: { color: "rgba(255,255,255,0.04)", visible: showGrid },
+      },
+      // No bottom time axis — matches the old static chart (footer owns ranges).
+      timeScale: { visible: false, borderVisible: false },
+      rightPriceScale: {
+        borderVisible: false,
+        visible: true,
+        scaleMargins:
+          showVolume && chartType !== "line"
+            ? { top: 0.08, bottom: 0.26 }
+            : { top: 0.08, bottom: 0.08 },
+      },
+      crosshair: crosshair
+        ? { mode: CrosshairMode.Normal }
+        : {
+            vertLine: { visible: false, labelVisible: false },
+            horzLine: { visible: false, labelVisible: false },
+          },
+      handleScroll: false,
+      handleScale: false,
+      localization: { priceFormatter },
+    });
+    chartRef.current = chart;
+
+    if (chartType === "line") {
+      priceRef.current = chart.addAreaSeries({
+        lineColor: UP,
+        topColor: "rgba(74,222,128,0.20)",
+        bottomColor: "rgba(74,222,128,0)",
+        lineWidth: 2,
+        priceLineVisible: true,
+        priceLineColor: UP,
+        priceLineStyle: LineStyle.Dashed,
+        lastValueVisible: true,
+        crosshairMarkerVisible: crosshair,
+      });
+    } else {
+      priceRef.current = chart.addCandlestickSeries({
+        upColor: UP,
+        downColor: DOWN,
+        borderUpColor: UP,
+        borderDownColor: DOWN,
+        wickUpColor: UP,
+        wickDownColor: DOWN,
+        priceLineVisible: true,
+        priceLineColor: UP,
+        priceLineStyle: LineStyle.Dashed,
+        priceLineWidth: 1,
+        lastValueVisible: true,
+      });
+      if (showVolume) {
+        const vol = chart.addHistogramSeries({
+          priceFormat: { type: "volume" },
+          priceScaleId: "", // overlay scale, no visible axis
+        });
+        // Pronounced Pump.fun-style band pinned to the bottom ~22% (#2).
+        vol.priceScale().applyOptions({ scaleMargins: { top: 0.78, bottom: 0 } });
+        volRef.current = vol;
+      }
+    }
+
+    chart.timeScale().subscribeVisibleTimeRangeChange(reposition);
+    const ro = new ResizeObserver(() => {
+      const c = wrapRef.current;
+      const ch = chartRef.current;
+      if (!c || !ch) return;
+      ch.applyOptions({ width: c.clientWidth, height: c.clientHeight });
+      reposition();
+    });
+    ro.observe(el);
+
+    return () => {
+      ro.disconnect();
+      chart.timeScale().unsubscribeVisibleTimeRangeChange(reposition);
+      chart.remove();
+      chartRef.current = null;
+      priceRef.current = null;
+      volRef.current = null;
+      indRef.current = {};
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chartType, showVolume]);
+
+  // Feed the price + volume data whenever the timeframe series changes (or the
+  // chart was just rebuilt), then re-anchor the callouts.
+  useEffect(() => {
+    const chart = chartRef.current;
+    const priceSeries = priceRef.current;
+    if (!chart || !priceSeries) return;
+    const { candles } = series;
+    const n = candles.length;
+    const nowSlot = Math.floor(Date.now() / 1000 / BAR_INTERVAL) * BAR_INTERVAL;
+    const base = nowSlot - (n - 1) * BAR_INTERVAL;
+    const times = candles.map((_, i) => (base + i * BAR_INTERVAL) as UTCTimestamp);
+    dataRef.current = {
+      candles,
+      callouts: series.callouts,
+      peak: series.peak,
+      times,
+    };
+
+    if (chartType === "line") {
+      const data: LineData[] = candles.map((c, i) => ({ time: times[i], value: c.close }));
+      (priceRef.current as ISeriesApi<"Area">).setData(data);
+    } else {
+      const data: CandlestickData[] = candles.map((c, i) => ({
+        time: times[i],
+        open: c.open,
+        high: c.high,
+        low: c.low,
+        close: c.close,
+      }));
+      (priceRef.current as ISeriesApi<"Candlestick">).setData(data);
+      if (volRef.current) {
+        const vols: HistogramData[] = candles.map((c, i) => ({
+          time: times[i],
+          value: c.vol,
+          color: c.up ? UP_VOL : DOWN_VOL,
+        }));
+        volRef.current.setData(vols);
+      }
+    }
+    chart.timeScale().fitContent();
+    // Coordinates are valid after fitContent lays the series out.
+    reposition();
+  }, [series, chartType, showVolume, reposition]);
+
+  // Live grid + crosshair toggles — applied without rebuilding the chart.
+  useEffect(() => {
+    chartRef.current?.applyOptions({
+      grid: {
+        vertLines: { color: "rgba(255,255,255,0.028)", visible: showGrid },
+        horzLines: { color: "rgba(255,255,255,0.04)", visible: showGrid },
+      },
+    });
+  }, [showGrid]);
+  useEffect(() => {
+    chartRef.current?.applyOptions({
+      crosshair: crosshair
+        ? { mode: CrosshairMode.Normal }
+        : {
+            vertLine: { visible: false, labelVisible: false },
+            horzLine: { visible: false, labelVisible: false },
+          },
+    });
+  }, [crosshair]);
+  // Price/MCap toggle — re-apply the axis formatter (also forces a redraw so the
+  // price scale + last-value tag relabel immediately).
+  useEffect(() => {
+    chartRef.current?.applyOptions({ localization: { priceFormatter } });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [priceMode]);
+
+  // Indicator line series (EMA / SMA overlaid on price; RSI scaled into a bottom
+  // band) — added/removed per toggle, re-fed on data change.
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const { candles } = series;
+    const closes = candles.map((c) => c.close);
+    const { times } = dataRef.current;
+    const bandBottom = series.min + (series.max - series.min) * 0.02;
+    const bandTop = series.min + (series.max - series.min) * 0.24;
+    for (const ind of INDICATORS) {
+      const on = indicators.includes(ind.key);
+      const existing = indRef.current[ind.key] ?? null;
+      if (on && !existing) {
+        indRef.current[ind.key] = chart.addLineSeries({
+          color: ind.color,
+          lineWidth: 1,
+          priceLineVisible: false,
+          lastValueVisible: false,
+          crosshairMarkerVisible: false,
+        });
+      } else if (!on && existing) {
+        chart.removeSeries(existing);
+        indRef.current[ind.key] = null;
+      }
+      const series2 = indRef.current[ind.key];
+      if (on && series2 && times.length === closes.length) {
+        const raw =
+          ind.key === "rsi14"
+            ? tv2Rsi(closes, ind.n)
+            : ind.key.startsWith("ema")
+              ? tv2Ema(closes, ind.n)
+              : tv2Sma(closes, ind.n);
+        const data: LineData[] = [];
+        raw.forEach((v, i) => {
+          if (v == null) return;
+          const value =
+            ind.key === "rsi14" ? bandBottom + (v / 100) * (bandTop - bandBottom) : v;
+          data.push({ time: times[i], value });
+        });
+        series2.setData(data);
+      }
+    }
+  }, [series, indicators, chartType, showVolume]);
+
+  const openCallout = (p: Placed) => {
+    setSelected({
+      ...p.co,
+      calledAtMc: p.calledAt,
+      atSec: Math.floor(Date.now() / 1000) - 3600,
+      anchorX: 0,
+      anchorY: 0,
+    });
+  };
+
+  return (
+    <div className="absolute inset-0">
+      {/* Real lightweight-charts canvas */}
+      <div ref={wrapRef} className="absolute inset-0 h-full w-full" />
+
+      {/* Creator avatar perched on the peak candle (part of the Bubbles toggle) */}
+      {showBubbles && creator && (
+        <div
+          className="pointer-events-none absolute z-[5] flex h-6 w-6 -translate-x-1/2 -translate-y-full items-center justify-center rounded-lg bg-[#1e221e] text-[13px] ring-2 ring-[#4ade80]"
+          style={{ left: creator.x, top: creator.y }}
+        >
+          🍞
+        </div>
+      )}
+
+      {/* Callout avatar bubbles — re-mapped to real chart coordinates. Their
+          z-index sits ABOVE the (now un-z-indexed) chart header, so bubbles that
+          rise over the top of the chart paint ON TOP of the header row (#2).
+          Gated by the Bubbles toggle (#1). */}
+      {showBubbles &&
+        placed.map((p) => {
+        const hovered = hoverId === p.co.id;
+        const calledAt = p.calledAt;
+        const mult = calledAt > 0 ? CLOSE / calledAt : 1;
+        const gained = mult >= 1;
+        return (
+          <div
+            key={p.co.id}
+            className="absolute"
+            style={{
+              left: p.x,
+              top: p.y,
+              transform: `translate(-50%, calc(-100% - ${p.stack * STACK_GAP}px))`,
+              zIndex: hovered ? 20 : 6 + p.stack,
+            }}
+          >
+            <button
+              type="button"
+              aria-label={`Callout by @${p.co.handle}`}
+              onMouseEnter={() => setHoverId(p.co.id)}
+              onMouseLeave={() =>
+                setHoverId((prev) => (prev === p.co.id ? null : prev))
+              }
+              onFocus={() => setHoverId(p.co.id)}
+              onBlur={() => setHoverId((prev) => (prev === p.co.id ? null : prev))}
+              onClick={() => openCallout(p)}
+              className="block rounded-lg transition hover:scale-110"
+              style={{
+                width: AVATAR,
+                height: AVATAR,
+                boxShadow: `0 0 0 2px ${hovered ? "#a78bfa" : "#4ade80"}, 0 2px 8px rgba(0,0,0,0.65)`,
+              }}
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={p.co.avatarUrl}
+                alt=""
+                aria-hidden
+                className="h-full w-full rounded-lg object-cover"
+              />
+            </button>
+            {hovered && (
+              // Enhanced hover tooltip (#2): banner + square-rounded pfp, BLUE
+              // @handle, ◆ diamond count, when-called + multiple, and whether the
+              // caller is still holding.
+              <div className="pointer-events-none absolute bottom-full left-1/2 z-[21] mb-2 w-[240px] -translate-x-1/2 overflow-hidden rounded-xl border border-violet-400/25 bg-ink-900/95 shadow-[0_20px_50px_-16px_rgba(0,0,0,0.92)] backdrop-blur-xl animate-sigma-pop-in">
+                {/* banner background */}
+                <div className="relative h-12 w-full overflow-hidden bg-[#1e221e]">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={TV2_BANNERS[tv2Hash(p.co.handle) % TV2_BANNERS.length]}
+                    alt=""
+                    aria-hidden
+                    className="h-full w-full object-cover"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-ink-900 via-ink-900/40 to-transparent" />
+                  <div className="absolute left-2 top-1.5 flex items-center gap-1 text-[8.5px] font-extrabold uppercase tracking-wide text-violet-200">
+                    <Megaphone size={9} /> Callout
+                  </div>
+                </div>
+                <div className="px-3 pb-2.5">
+                  {/* square-rounded pfp (over the banner) + ◆ diamonds */}
+                  <div className="-mt-5 flex items-end justify-between">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={p.co.avatarUrl}
+                      alt=""
+                      className="relative z-10 h-11 w-11 rounded-lg object-cover ring-2 ring-ink-900"
+                    />
+                    <span className="mb-0.5 inline-flex items-center gap-1 rounded-md bg-black/40 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-green-300">
+                      <DiamondGlyph size={11} /> {p.co.diamonds.toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 truncate text-[12px] font-extrabold text-white">
+                    {p.co.name}
+                  </div>
+                  <div className="truncate text-[11px] font-semibold text-[#4d9fff]">
+                    @{p.co.handle}
+                  </div>
+                  {/* when they called + their multiple */}
+                  <div className="mt-2 flex items-center justify-between gap-2 whitespace-nowrap text-[10px]">
+                    <span className="text-ink-400">
+                      Called {tv2CalledAgo(p.co.at)} ·{" "}
+                      <span className="font-semibold text-white">
+                        {priceMode
+                          ? tv2FmtPrice(calledAt / TV2_SUPPLY)
+                          : tv2FmtK(calledAt)}
+                        {priceMode ? "" : " MC"}
+                      </span>
+                    </span>
+                    <span
+                      className={`font-extrabold tabular-nums ${gained ? "text-[#4ade80]" : "text-[#fb7185]"}`}
+                    >
+                      {gained ? "▲" : "▼"} {mult.toFixed(2)}×
+                    </span>
+                  </div>
+                  {/* still holding or not */}
+                  <div className="mt-1.5 flex items-center gap-1.5 whitespace-nowrap border-t border-white/10 pt-1.5 text-[10px]">
+                    {p.co.hasPosition ? (
+                      <>
+                        <span className="h-1.5 w-1.5 rounded-full bg-[#4ade80]" />
+                        <span className="font-bold text-[#4ade80]">Still holding</span>
+                        <span className="text-ink-400">
+                          · ${p.co.positionUsd.toLocaleString()} ({p.co.pnlPct >= 0 ? "+" : ""}
+                          {p.co.pnlPct.toFixed(1)}%)
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <span className="h-1.5 w-1.5 rounded-full bg-[#8b938b]" />
+                        <span className="font-bold text-ink-400">Not holding anymore</span>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })}
+
+      {/* Click-expand — the app's real CalloutPopover (portals to <body>, z-300). */}
+      {selected && (
+        <CalloutPopover
+          callout={selected}
+          token={{
+            ticker: TOKEN.ticker.replace(/^\$/, ""),
+            priceUsd: CLOSE / 1_000_000_000,
+            marketCapUsd: CLOSE,
+          }}
+          onClose={() => setSelected(null)}
+        />
+      )}
+    </div>
+  );
+}

@@ -10,13 +10,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
-import { Heart, Megaphone, PictureInPicture2, Quote, Repeat2, X } from "lucide-react";
+import { Heart, Megaphone, Quote, Repeat2, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
-import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
-import { makeReactionSource } from "@/lib/reaction-sources";
-import type { ReactionSourceClip } from "@/lib/clip-studio";
 import type { ChartCallout } from "@/lib/launchpad/chartCallouts";
 
 // Hearting a callout earns a diamond at most once per hour (matches the
@@ -106,11 +103,6 @@ export function CalloutPopover({
   const [menuOpen, setMenuOpen] = useState(false);
   const [quoteOpen, setQuoteOpen] = useState(false);
   const [quoteText, setQuoteText] = useState("");
-  // Clip Studio reaction source — state-held so the reference stays stable
-  // while the studio is open (survives the popover closing underneath it).
-  const [reactSource, setReactSource] = useState<ReactionSourceClip | null>(
-    null
-  );
 
   const heartKey = callout ? `sigma:callout-heart:${callout.id}` : "";
 
@@ -175,17 +167,7 @@ export function CalloutPopover({
     };
   }, [menuOpen]);
 
-  // The studio must outlive the popover: tapping into the (portaled) studio
-  // registers as an outside pointerdown and closes the card, so the launcher
-  // renders even when the callout is gone.
-  const reactLauncher = (
-    <ReactStudioLauncher
-      source={reactSource}
-      onClose={() => setReactSource(null)}
-    />
-  );
-
-  if (!callout) return reactLauncher;
+  if (!callout) return null;
 
   const up = callout.pnlUsd >= 0;
   const sinceCallPct =
@@ -244,31 +226,6 @@ export function CalloutPopover({
     setQuoteOpen(false);
     setQuoteText("");
   };
-  // React → Clip Studio in reaction mode; the callout renders as a
-  // quote-card base (camera green-screen/PiP on top). Close the callout
-  // card eagerly — it portals at z-[300], ABOVE the studio's z-[200], and
-  // would otherwise float over the canvas blocking clicks. The launcher
-  // survives the close (rendered on the !callout path too).
-  const doReact = () => {
-    setMenuOpen(false);
-    onClose();
-    setReactSource(
-      makeReactionSource({
-        id: `callout-${callout.id}`,
-        title: `@${callout.handle}'s ${token.ticker} callout`,
-        postText: `Called ${token.ticker} at ${fmtUsdCompact(
-          callout.calledAtMc
-        )} market cap · ${sinceCallPct >= 0 ? "+" : ""}${sinceCallPct.toFixed(
-          1
-        )}% since`,
-        author: {
-          username: callout.handle,
-          displayName: callout.name,
-          avatarUrl: callout.avatarUrl,
-        },
-      })
-    );
-  };
 
   const goToProfile = () => {
     onClose();
@@ -287,19 +244,112 @@ export function CalloutPopover({
       style={{ width: CARD_W }}
       className="pointer-events-auto rounded-2xl border border-violet-400/25 bg-ink-900/95 p-3 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.92)] backdrop-blur-xl animate-sigma-pop-in"
     >
-      {/* Header */}
-      <div className="mb-2 flex items-center justify-between">
-        <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wide text-violet-300">
-          <Megaphone size={13} /> Callout
-        </span>
+      {/* Header. CHANGE #1: the close "X" moves to the TOP-LEFT; the "Callout"
+          eyebrow shifts right (after the X) to make room; and the repost control
+          moves up here to the TOP-RIGHT as a bordered-square icon with its count
+          on the LEFT (its menu now opens downward). */}
+      <div className="mb-2 flex items-center gap-2">
+        {/* X close — TOP-LEFT now. */}
         <button
           type="button"
           onClick={onClose}
           aria-label="Close"
-          className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-white/[0.06] text-ink-300 transition hover:bg-white/10 hover:text-white"
+          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white/[0.06] text-ink-300 transition hover:bg-white/10 hover:text-white"
         >
           <X size={14} />
         </button>
+        {/* "Callout" eyebrow — nudged right of the X. */}
+        <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wide text-violet-300">
+          <Megaphone size={13} /> Callout
+        </span>
+        {/* Repost — TOP-RIGHT: the count sits to the LEFT of a square, rounded,
+            bordered icon. */}
+        <div ref={repostWrapRef} className="relative ml-auto">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setMenuOpen((o) => !o);
+            }}
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            aria-pressed={reposted}
+            aria-label={
+              reposted ? "Reposted — open repost options" : "Repost this callout"
+            }
+            title={`${repostCount.toLocaleString()} reposts`}
+            className="inline-flex items-center gap-1.5 text-[11px] font-extrabold tabular-nums transition active:scale-95"
+          >
+            {/* count to the LEFT of the icon */}
+            <span
+              key={repostCount}
+              className={cn(
+                "sigma-count-pop",
+                reposted ? "text-green-400" : "text-ink-300"
+              )}
+            >
+              {fmtCount(repostCount)}
+            </span>
+            {/* square rounded-corner bordered icon */}
+            <span
+              className={cn(
+                "inline-flex h-6 w-6 items-center justify-center rounded-md border transition",
+                reposted
+                  ? "border-green-400/60 bg-green-500/10 text-green-300"
+                  : "border-ink-600 bg-ink-800 text-ink-300 hover:border-ink-400 hover:text-white"
+              )}
+            >
+              <Repeat2 size={13} strokeWidth={2.2} />
+            </span>
+          </button>
+          {menuOpen && (
+            <div
+              role="menu"
+              aria-label="Repost options"
+              className="absolute right-0 top-full z-[40] mt-1 w-40 rounded-xl border border-ink-700 bg-ink-800 p-1 shadow-[0_20px_50px_-16px_rgba(0,0,0,0.85)] animate-sigma-fade-in"
+            >
+              {reposted ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    doUndo();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] font-semibold text-[#86efac] transition-colors hover:bg-white/[0.06]"
+                >
+                  <Repeat2 size={14} /> Undo repost
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      doRepost();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] font-semibold text-ink-200 transition-colors hover:bg-white/[0.06] hover:text-white"
+                  >
+                    <Repeat2 size={14} /> Repost
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setMenuOpen(false);
+                      setQuoteOpen(true);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] font-semibold text-ink-200 transition-colors hover:bg-white/[0.06] hover:text-white"
+                  >
+                    <Quote size={14} /> Quote Post
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Identity */}
@@ -401,130 +451,21 @@ export function CalloutPopover({
         )}
       </div>
 
-      {/* Social actions + diamonds */}
+      {/* Social actions + diamonds. POLISH PASS (#4/#5):
+            • Diamonds moved to the LEFT, Hearts to the RIGHT.
+            • Both stripped of their pill — no bg / ring / rounded / padding —
+              leaving just the glyph + a BOLDER (font-black), slightly larger count.
+            • Repost restyled to the app's STANDARD borderless Repeat2 control
+              (idle ink → hover/reposted green, no pill), matching PostCard etc. */}
       <div className="mt-2.5 flex items-center justify-between">
-        <div className="flex items-center gap-1.5">
-          {/* Heart — earns a diamond for the user + the token creator. */}
-          <button
-            type="button"
-            ref={heartBtnRef}
-            onClick={onHeart}
-            aria-pressed={hearted}
-            aria-label="Heart this callout to earn a diamond"
-            title={`${heartCount.toLocaleString()} hearts · tap to earn a diamond`}
-            className={cn(
-              "inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-extrabold tabular-nums ring-1 ring-inset transition-all duration-150 active:scale-90",
-              hearted
-                ? "bg-rose-500/25 text-rose-200 ring-rose-400/40 shadow-[0_0_12px_-2px_rgba(244,63,94,0.75)]"
-                : "bg-rose-500/15 text-rose-300 ring-rose-400/20 hover:bg-rose-500/25 hover:text-rose-200 hover:ring-rose-400/40"
-            )}
-          >
-            <Heart
-              size={12}
-              fill="currentColor"
-              strokeWidth={0}
-              className={cn("transition-transform", hearted && "scale-110")}
-            />
-            <span key={heartCount} className="sigma-count-pop">
-              {fmtCount(heartCount)}
-            </span>
-          </button>
-
-          {/* Repost — standard Repost / Quote Post menu. */}
-          <div ref={repostWrapRef} className="relative">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setMenuOpen((o) => !o);
-              }}
-              aria-haspopup="menu"
-              aria-expanded={menuOpen}
-              aria-pressed={reposted}
-              aria-label={
-                reposted ? "Reposted — open repost options" : "Repost this callout"
-              }
-              title={`${repostCount.toLocaleString()} reposts`}
-              className={cn(
-                "inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-extrabold tabular-nums ring-1 ring-inset transition-all duration-150 active:scale-90",
-                reposted
-                  ? "bg-[#22c55e]/25 text-[#86efac] ring-[#4ade80]/45 shadow-[0_0_12px_-2px_rgba(74,222,128,0.7)]"
-                  : "bg-[#22c55e]/15 text-[#86efac] ring-[#4ade80]/25 hover:bg-[#22c55e]/25 hover:text-white hover:ring-[#4ade80]/45"
-              )}
-            >
-              <Repeat2 size={12} strokeWidth={2.5} />
-              <span key={repostCount} className="sigma-count-pop">
-                {fmtCount(repostCount)}
-              </span>
-            </button>
-            {menuOpen && (
-              <div
-                role="menu"
-                aria-label="Repost options"
-                className="absolute left-0 bottom-full z-[40] mb-1 w-40 rounded-xl border border-ink-700 bg-ink-800 p-1 shadow-[0_20px_50px_-16px_rgba(0,0,0,0.85)] animate-sigma-fade-in"
-              >
-                {reposted ? (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      doUndo();
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] font-semibold text-[#86efac] transition-colors hover:bg-white/[0.06]"
-                  >
-                    <Repeat2 size={14} /> Undo repost
-                  </button>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        doRepost();
-                      }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] font-semibold text-ink-200 transition-colors hover:bg-white/[0.06] hover:text-white"
-                    >
-                      <Repeat2 size={14} /> Repost
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setMenuOpen(false);
-                        setQuoteOpen(true);
-                      }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] font-semibold text-ink-200 transition-colors hover:bg-white/[0.06] hover:text-white"
-                    >
-                      <Quote size={14} /> Quote Post
-                    </button>
-                  </>
-                )}
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    doReact();
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] font-semibold text-ink-200 transition-colors hover:bg-white/[0.06] hover:text-white"
-                >
-                  <PictureInPicture2 size={14} /> React
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Diamond bubble — exact same style as everywhere else in the app. */}
+        {/* Diamond — LEFT now. Borderless; bolder number. (ref kept so the
+            heart→balance reward animation still targets it.) */}
         <span
           ref={diamondChipRef}
-          className="relative inline-flex items-center gap-1 rounded-md bg-green-500/15 px-1.5 py-1 text-[11px] font-extrabold tabular-nums text-green-300 ring-1 ring-inset ring-green-400/20"
+          className="relative inline-flex items-center gap-1.5 text-[12px] font-black tabular-nums text-green-300"
           title={`${diamondCount.toLocaleString()} diamond reward points`}
         >
-          <DiamondGlyph size={11} glow />
+          <DiamondGlyph size={14} glow />
           <span key={diamondCount} className="sigma-count-pop">
             {fmtCount(diamondCount)}
           </span>
@@ -539,6 +480,33 @@ export function CalloutPopover({
             </span>
           )}
         </span>
+
+        {/* Heart — RIGHT. Borderless; bolder number. Still earns a diamond for
+            the user + the token creator (ref/onHeart unchanged). CHANGE #1: the
+            repost control moved UP to the header's top-right, so the bottom row
+            is now just Diamond (left) · Heart (right). */}
+        <button
+          type="button"
+          ref={heartBtnRef}
+          onClick={onHeart}
+          aria-pressed={hearted}
+          aria-label="Heart this callout to earn a diamond"
+          title={`${heartCount.toLocaleString()} hearts · tap to earn a diamond`}
+          className={cn(
+            "inline-flex items-center gap-1.5 text-[12px] font-black tabular-nums transition-all duration-150 active:scale-90",
+            hearted ? "text-rose-300" : "text-rose-400 hover:text-rose-300"
+          )}
+        >
+          <Heart
+            size={15}
+            fill="currentColor"
+            strokeWidth={0}
+            className={cn("transition-transform", hearted && "scale-110")}
+          />
+          <span key={heartCount} className="sigma-count-pop">
+            {fmtCount(heartCount)}
+          </span>
+        </button>
       </div>
     </div>
     </div>,
@@ -601,10 +569,6 @@ export function CalloutPopover({
           </div>,
           document.body
         )}
-
-      {/* Clip Studio in reaction mode — opened from the repost menu's
-          React action. Lazy: nothing mounts until the first open. */}
-      {reactLauncher}
     </>
   );
 }
