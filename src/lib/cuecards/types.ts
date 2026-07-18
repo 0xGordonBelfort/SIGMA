@@ -36,6 +36,17 @@ export interface TokenCueCardVM {
   /** Procedural-art recipe (used when imageUrl is null). */
   motif: string;
   hue: number;
+  /** Round 22 (optional): launch-contract + pair flags for the creator
+   *  card's handle-row icons (r16 board convention). The client Terminal
+   *  adapter derives them via terminalEntryFromLaunch; server-built VMs
+   *  (token-pages preview) omit them → no icons there. */
+  features?: {
+    goldenHour: boolean;
+    bigRed: boolean;
+    tokenizedAgent: boolean;
+    cashback: boolean;
+    pairUsdc: boolean;
+  };
 }
 
 /** Pre-sale grid card (PUMP_MAX launches still raising). Blue accents. */

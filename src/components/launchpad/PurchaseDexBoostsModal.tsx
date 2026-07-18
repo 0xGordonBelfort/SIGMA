@@ -117,7 +117,9 @@ export function PurchaseDexBoostsModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-[680px] max-w-[94vw] rounded-2xl border border-amber-400/30 bg-ink-800 p-5 shadow-[0_30px_80px_-20px_rgba(0,0,0,0.85),0_0_44px_-14px_rgba(250,204,21,0.4)]"
+        // Round 22 rebalance: 640px shell + a slimmer 212px board column
+        // so the purchase column breathes.
+        className="w-[640px] max-w-[94vw] rounded-2xl border border-amber-400/30 bg-ink-800 p-5 shadow-[0_30px_80px_-20px_rgba(0,0,0,0.85),0_0_44px_-14px_rgba(250,204,21,0.4)]"
       >
         {/* Header */}
         <div className="mb-1.5 flex items-center justify-between">
@@ -145,18 +147,18 @@ export function PurchaseDexBoostsModal({
           as long as they hold rank.
         </p>
 
-        <div className="grid grid-cols-[264px_1fr] gap-5">
+        <div className="grid grid-cols-[212px_1fr] gap-5">
           {/* ── LEFT — live Top 10 + the bidding-war readout ── */}
           <div>
             <div
               data-testid="boost-leaderboard"
-              className="rounded-xl border border-ink-700 bg-ink-900 p-2"
+              className="rounded-xl border border-ink-700 bg-ink-900 p-1.5"
             >
-              <div className="mb-1.5 flex items-center justify-between px-1.5 pt-0.5">
-                <span className="font-mono text-[10px] font-bold uppercase tracking-[0.16em] text-amber-300">
+              <div className="mb-1 flex items-center justify-between px-1 pt-0.5">
+                <span className="font-mono text-[9.5px] font-bold uppercase tracking-[0.14em] text-amber-300">
                   Top 10 · Live
                 </span>
-                <span className="font-mono text-[9px] font-bold uppercase tracking-wider text-ink-500">
+                <span className="font-mono text-[8.5px] font-bold uppercase tracking-wider text-ink-500">
                   2× Diamonds
                 </span>
               </div>
@@ -173,27 +175,27 @@ export function PurchaseDexBoostsModal({
                       key={e.ticker}
                       data-rank={i + 1}
                       className={cn(
-                        "flex items-center gap-2 rounded-lg px-1.5 py-[5px]",
+                        "flex items-center gap-1.5 rounded-md px-1 py-[3px]",
                         selected
                           ? "bg-amber-400/15 shadow-[inset_0_0_0_1px_rgba(250,204,21,0.35)]"
                           : "hover:bg-white/[0.03]"
                       )}
                     >
-                      <span className="w-5 shrink-0 text-right font-mono text-[11px] font-black tabular-nums text-ink-500">
+                      <span className="w-4 shrink-0 text-right font-mono text-[10px] font-black tabular-nums text-ink-500">
                         {i + 1}
                       </span>
-                      <span aria-hidden className="shrink-0 text-[14px] leading-none">
+                      <span aria-hidden className="shrink-0 text-[12px] leading-none">
                         {t?.emoji ?? "🪙"}
                       </span>
                       <span
                         className={cn(
-                          "min-w-0 flex-1 truncate text-[12px] font-extrabold",
+                          "min-w-0 flex-1 truncate text-[11px] font-extrabold",
                           selected ? "text-amber-200" : "text-white"
                         )}
                       >
                         ${e.ticker}
                       </span>
-                      <span className="shrink-0 font-mono text-[11px] font-extrabold tabular-nums text-amber-300">
+                      <span className="shrink-0 font-mono text-[10px] font-extrabold tabular-nums text-amber-300">
                         Σ {e.score.toLocaleString()}
                       </span>
                     </div>
@@ -203,9 +205,9 @@ export function PurchaseDexBoostsModal({
             </div>
 
             {/* Bidding-war readout for the SELECTED token. */}
-            <div className="mt-2.5 rounded-xl border border-ink-700 bg-ink-900 px-3 py-2.5">
+            <div className="mt-2 rounded-xl border border-ink-700 bg-ink-900 px-2.5 py-2">
               <div
-                className="flex items-center justify-between text-[12px]"
+                className="flex items-center justify-between text-[11.5px]"
                 data-testid="boost-position"
               >
                 <span className="font-semibold text-ink-400">Your token</span>
@@ -225,7 +227,7 @@ export function PurchaseDexBoostsModal({
                     reset();
                   }}
                   title="Set the quantity to exactly what breaking in takes"
-                  className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg bg-amber-400/10 px-2 py-2 text-[12px] font-bold text-amber-200 transition hover:bg-amber-400/20"
+                  className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg bg-amber-400/10 px-2 py-1.5 text-[11.5px] font-bold text-amber-200 transition hover:bg-amber-400/20"
                 >
                   <ChevronUp size={13} className="text-amber-300" />
                   Buy {needForTopTen.toLocaleString()} boosts to enter the Top 10

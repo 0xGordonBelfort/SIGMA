@@ -15,6 +15,13 @@
 
 import { useRef, type ReactNode } from "react";
 import Link from "next/link";
+import {
+  AlarmClock,
+  Bot,
+  CircleDollarSign,
+  HandCoins,
+  Target,
+} from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatUsdCompact } from "@/lib/communities/format";
 import type { LaunchCardData } from "@/lib/launchpad/serialize";
@@ -69,6 +76,58 @@ export function toQuotedLaunch(
     degen: false,
     degenUntil: null,
   };
+}
+
+/** Round 22 — the handle row's far-right contract glyphs, following the
+ *  r16 board convention: ONE launch-contract icon (goldenHour > bigRed >
+ *  tokenizedAgent > cashback precedence — the rarer/louder programs win)
+ *  plus the USDC PAIR marker alongside (it's a pair flag, not a launch
+ *  type). Compact 13px bare glyphs in the board's tone colors + glow.
+ *  NOTE: rendering EVERY applicable launch icon (not just the winner)
+ *  is a one-line change — swap the precedence pick for a filter. */
+function CueFeatureGlyphs({
+  features,
+}: {
+  features?: TokenCueCardVM["features"];
+}) {
+  if (!features) return null;
+  const launch = features.goldenHour
+    ? { label: "Golden Hour", cls: "text-yellow-300", glow: "rgba(250,204,21,0.55)", icon: <AlarmClock size={13} /> }
+    : features.bigRed
+      ? { label: "Big Red", cls: "text-rose-300", glow: "rgba(248,113,113,0.55)", icon: <Target size={13} /> }
+      : features.tokenizedAgent
+        ? { label: "Tokenized Agent", cls: "text-green-300", glow: "rgba(74,222,128,0.55)", icon: <Bot size={13} /> }
+        : features.cashback
+          ? { label: "Cashback", cls: "text-green-300", glow: "rgba(74,222,128,0.55)", icon: <HandCoins size={13} /> }
+          : null;
+  if (!launch && !features.pairUsdc) return null;
+  return (
+    <span
+      className="inline-flex items-center gap-1"
+      data-testid="cue-feature-icons"
+    >
+      {launch && (
+        <span
+          aria-label={launch.label}
+          title={launch.label}
+          className={cn("inline-flex", launch.cls)}
+          style={{ filter: `drop-shadow(0 0 5px ${launch.glow})` }}
+        >
+          {launch.icon}
+        </span>
+      )}
+      {features.pairUsdc && (
+        <span
+          aria-label="USDC pair"
+          title="USDC pair"
+          className="inline-flex text-sky-300"
+          style={{ filter: "drop-shadow(0 0 5px rgba(56,189,248,0.55))" }}
+        >
+          <CircleDollarSign size={13} />
+        </span>
+      )}
+    </span>
+  );
 }
 
 /** LIVE / PRESALE pill (top-right of the art). `rightClass` nudges it
@@ -204,9 +263,10 @@ export function CreatorTokenCueCard({
         />
       </span>
       <CueCardSpark ticker={vm.ticker} change24hPct={vm.change24hPct} />
-      {/* LIVE pill nudged left — the round-19 watchlist ★ owns the
-          art's top-right corner. */}
-      {vm.creatorLive && <CuePill label="LIVE" rightClass="right-10" />}
+      {/* Round-22 corner logic: live → LIVE pill owns the FAR-right top
+          corner (kit default right-2) with the hover-star to its LEFT;
+          not live → the star takes the far-right corner. */}
+      {vm.creatorLive && <CuePill label="LIVE" />}
       <BuyTicker />
     </>
   );
@@ -247,6 +307,13 @@ export function CreatorTokenCueCard({
           id={vm.mint}
           label={`$${vm.ticker}`}
           corner="top-right"
+          // Round 22: hover-only (focus still reveals it for keyboard
+          // users); when the creator is LIVE the pill keeps far-right and
+          // the star slides to its immediate left.
+          appearOnHover
+          positionClass={
+            vm.creatorLive ? "top-1.5 right-[68px]" : "top-1.5 right-1.5"
+          }
           onStar={onStar}
           diamondRef={diamondChipRef}
           artRef={artWrapRef}
@@ -302,12 +369,16 @@ export function CreatorTokenCueCard({
         )}
       </div>
 
-      {/* creator row */}
+      {/* creator row — round 22: handle capped at ~10 chars; the r16
+          launch-contract icon (goldenHour > bigRed > tokenizedAgent >
+          cashback precedence) + the USDC pair marker sit FAR RIGHT. */}
       <CreatorRow
         ref={pfpRef}
         creator={vm.creator}
         onDemoProfile={onDemoProfile}
         className="mt-[9px]"
+        truncateHandle={10}
+        trailing={<CueFeatureGlyphs features={vm.features} />}
       />
 
       {/* metrics row — ◆ left · ♥ right */}

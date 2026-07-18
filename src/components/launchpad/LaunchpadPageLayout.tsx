@@ -41,8 +41,8 @@ import {
   Layers,
   LayoutGrid,
   List,
+  EllipsisVertical,
   Loader2,
-  MoreHorizontal,
   Radio,
   Repeat,
   SlidersHorizontal,
@@ -1731,7 +1731,9 @@ function synthesizeSimLaunch(base: FakeSigmaLaunch, n: number): FakeSigmaLaunch 
     name: `${base.name} ${gen}.0`,
     launchedAt: new Date().toISOString(),
     change24h: Math.round((Math.random() * 260 - 40) * 10) / 10,
-    isLive: false,
+    // Round 22: every 4th sim insert is LIVE so the preview exercises the
+    // creator card's LIVE-pill corner logic + the Live filter.
+    isLive: n % 4 === 2,
   };
 }
 
@@ -1856,7 +1858,8 @@ function CreatorsFilterBar({
         <div className="relative">
           <CreatorsFilterButton
             label="More"
-            icon={<MoreHorizontal size={13} />}
+            // Round 22: vertical dots (was horizontal).
+            icon={<EllipsisVertical size={13} />}
             active={moreOpen}
             onClick={() => setMoreOpen((o) => !o)}
           />

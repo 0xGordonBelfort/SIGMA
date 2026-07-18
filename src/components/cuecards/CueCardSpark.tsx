@@ -36,29 +36,31 @@ export function CueCardSpark({
     return pts;
   }, [ticker, change24hPct]);
 
-  // Endpoint-dot vertical position as a fraction of the overlay height.
-  const last = points[points.length - 1];
-  const min = Math.min(...points);
-  const max = Math.max(...points);
-  const span = Math.max(1e-4, max - min);
-  const lastFrac = 1 - (last - min) / span; // 0 = top of overlay
-
+  // Round 22 redesign (user): SMALL chart tucked in the art's bottom-right
+  // corner at rest; on card hover it EXPANDS to full-bleed across the art
+  // with a black legibility gradient BETWEEN the art and the line. The
+  // endpoint dot is gone (rest + hover). Pure inset/opacity transitions
+  // (~300ms); preserveAspectRatio-none SVG stretches smoothly between the
+  // two footprints.
   return (
-    <div
-      aria-hidden
-      data-testid="cue-spark"
-      className="pointer-events-none absolute inset-x-0 bottom-0 h-[28%] opacity-90 transition-[filter] duration-200 group-hover:[filter:drop-shadow(0_0_6px_rgba(74,222,128,0.55))]"
-    >
-      <Sparkline points={points} strokeWidth={2.5} className="h-full w-full" />
-      {/* Glowing endpoint dot (mockup: 5px @ right edge). */}
-      <span
-        className="absolute h-[7px] w-[7px] -translate-y-1/2 rounded-full bg-green-300"
+    <>
+      {/* Legibility layer — art → gradient → chart. Hover-only. */}
+      <div
+        aria-hidden
+        data-testid="cue-spark-gradient"
+        className="pointer-events-none absolute inset-0 opacity-0 transition-opacity duration-300 group-hover:opacity-100"
         style={{
-          right: 4,
-          top: `calc(${(lastFrac * 100).toFixed(2)}% )`,
-          boxShadow: "0 0 10px rgba(134,239,172,0.95)",
+          background:
+            "linear-gradient(to top, rgba(0,0,0,0.82), rgba(0,0,0,0.45) 55%, rgba(0,0,0,0.18))",
         }}
       />
-    </div>
+      <div
+        aria-hidden
+        data-testid="cue-spark"
+        className="pointer-events-none absolute bottom-1.5 left-[54%] right-1.5 top-[70%] opacity-90 transition-all duration-300 ease-out group-hover:bottom-0 group-hover:left-0 group-hover:right-0 group-hover:top-0 group-hover:[filter:drop-shadow(0_0_6px_rgba(74,222,128,0.55))]"
+      >
+        <Sparkline points={points} strokeWidth={2.5} className="h-full w-full" />
+      </div>
+    </>
   );
 }
