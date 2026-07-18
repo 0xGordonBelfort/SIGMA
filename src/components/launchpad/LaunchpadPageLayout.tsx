@@ -157,6 +157,11 @@ interface LaunchpadPageLayoutProps {
    *  Omitted (every real caller) → the board's env-selected mock/live
    *  feed exactly as before. */
   boardColumnsOverride?: Record<TerminalBucket, TerminalEntry[]>;
+  /** REVIEW-ONLY: render the fabricated DexScreener on the DEX tab even
+   *  outside DEMO_MODE, so /trenches-preview can review the screener
+   *  design. Omitted (every real caller) → the honest "coming online"
+   *  placeholder exactly as before. */
+  forceDexScreener?: boolean;
 }
 
 export function LaunchpadPageLayout({
@@ -166,6 +171,7 @@ export function LaunchpadPageLayout({
   initialTab = "trending",
   viewer = null,
   boardColumnsOverride,
+  forceDexScreener = false,
 }: LaunchpadPageLayoutProps) {
   const router = useRouter();
   // Own route path (/launchpad in production) — used for tab/token URL
@@ -811,7 +817,7 @@ export function LaunchpadPageLayout({
             // no-op Instant Buy). Outside demo mode — the real beta — show an
             // honest placeholder until the screener is wired to live on-chain
             // data rather than impersonating tokens that aren't on the platform.
-            DEMO_MODE ? (
+            DEMO_MODE || forceDexScreener ? (
               <DexScreener
                 searchQuery={searchQuery}
                 onOpen={openToken}
