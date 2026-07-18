@@ -1,5 +1,11 @@
 // /trade-view-v2/[mint] — the expanded trading view, resolved from a REAL mint.
 //
+// Lives in the (app) route group so it inherits the real signed-in viewer and
+// the shared <AppShell> from (app)/layout.tsx. It previously sat outside the
+// group and mounted its own AppShell with a hardcoded "degen" preview viewer —
+// fine for a design sandbox, wrong for the official trading view, and it forced
+// a full shell remount on every navigation into it from an (app) page.
+//
 // Server component: one Prisma read (the same TokenLaunch row + serializeForCard
 // shape every launch surface consumes) plus the `createdBy` join so the creator
 // renders as a real @handle/avatar rather than a raw wallet — serializeForCard
@@ -13,7 +19,6 @@
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { serializeForCard } from "@/lib/launchpad/serialize";
-import { AppShell } from "@/components/nav/AppShell";
 import { TradeViewV2Preview } from "@/components/launchpad/tradeViewV2/TradeViewV2Preview";
 import type {
   Tv2Creator,
@@ -22,7 +27,12 @@ import type {
 
 export const dynamic = "force-dynamic";
 
-const MINT_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+// Cheap sanity guard only — NOT a base58 check. A strict base58 mint pattern
+// rejects 13 of the 22 real TokenLaunch rows currently seeded (every `Demo…`
+// mint contains an `l`, which base58 excludes), so it would 404 real tokens.
+// Existence is the database's call: findUnique on a junk string is an indexed
+// miss. This just bounds the input so we don't hand Postgres an essay.
+const MINT_RE = /^[A-Za-z0-9]{6,64}$/;
 
 export async function generateMetadata({
   params,
@@ -45,7 +55,8 @@ export default async function TradeViewV2MintPage({
   params: Promise<{ mint: string }>;
 }) {
   const { mint } = await params;
-  // Same base58 guard the API routes use — a malformed mint is a 404, not a query.
+  // Malformed input is a 404 without touching the DB; anything plausible goes
+  // to findUnique and lets the row's existence decide.
   if (!MINT_RE.test(mint)) notFound();
 
   const row = await prisma.tokenLaunch
@@ -105,23 +116,5 @@ export default async function TradeViewV2MintPage({
     description: row.description ?? null,
   };
 
-  return (
-    <AppShell
-      username="degen"
-      userId="preview-viewer"
-      displayName="Degen"
-      avatarUrl={null}
-      isAdmin={false}
-      followersCount={0}
-      followingCount={0}
-      points={0}
-      viewerBadges={[]}
-      linkedAccounts={[]}
-      embeddedWalletAddress={null}
-      referralUrl={null}
-      showFollowFounderPrompt={false}
-    >
-      <TradeViewV2Preview token={token} />
-    </AppShell>
-  );
+  return <TradeViewV2Preview token={token} />;
 }
