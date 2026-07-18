@@ -180,6 +180,9 @@ export function TrenchesPreviewClient({
                 viewer={null}
                 boardColumnsOverride={columns}
                 forceDexScreener
+                // Round 19: exercise the conveyor FLIP — a mock item
+                // slides into the active cue grid every ~8–15s.
+                simulateLiveInserts
               />
             </Suspense>
           </PreviewShell>

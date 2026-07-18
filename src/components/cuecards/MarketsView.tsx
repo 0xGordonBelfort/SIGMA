@@ -20,6 +20,7 @@ export function MarketsView({ items }: { items: MarketCueCardVM[] }) {
     diamondsOf,
     isHearted,
     onHeart,
+    onStar,
     onDemoProfile,
     showToast,
     toastPortal,
@@ -55,6 +56,7 @@ export function MarketsView({ items }: { items: MarketCueCardVM[] }) {
               diamonds={diamondsOf(m.id, m.diamonds)}
               hearted={isHearted(m.id)}
               onHeart={onHeart}
+              onStar={onStar}
               onDemoProfile={onDemoProfile}
               onToast={showToast}
             />

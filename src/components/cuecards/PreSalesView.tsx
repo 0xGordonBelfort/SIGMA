@@ -20,6 +20,7 @@ export function PreSalesView({ items }: { items: PresaleCueCardVM[] }) {
     diamondsOf,
     isHearted,
     onHeart,
+    onStar,
     onDemoProfile,
     showToast,
     toastPortal,
@@ -55,6 +56,7 @@ export function PreSalesView({ items }: { items: PresaleCueCardVM[] }) {
               diamonds={diamondsOf(p.mint, p.diamonds)}
               hearted={isHearted(p.mint)}
               onHeart={onHeart}
+              onStar={onStar}
               onDemoProfile={onDemoProfile}
               onToast={showToast}
             />

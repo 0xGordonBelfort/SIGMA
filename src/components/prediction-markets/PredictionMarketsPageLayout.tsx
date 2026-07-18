@@ -40,6 +40,7 @@ import { isPaperMarket } from "@/lib/predictions/marketMode";
 import { PaperBadge, PaperExplainerLine } from "./PaperBadge";
 import { cn } from "@/lib/utils";
 import { PredictionMarketCueCard } from "@/components/cuecards/PredictionMarketCueCard";
+import { useGridFlip } from "@/components/cuecards/useGridFlip";
 import { CUE_GRID_5COL_CLASS } from "@/components/cuecards/PageChrome";
 import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
 import { marketToCueVM } from "@/components/cuecards/adapters";
@@ -184,6 +185,9 @@ export function PredictionMarketsPageLayout({
   // 1h sigma:heart:<id> cooldown. TODO: also POST to the market
   // engagement endpoint so hearts persist server-side.
   const engagement = useCardEngagement(cueBaselines);
+  // Round 19 — conveyor FLIP on the market grid (insertions slide in,
+  // survivors shift a slot). Keys = market ids, cue + fallback tiles.
+  const registerFlip = useGridFlip(filteredMarkets.map((m) => m.id));
 
   // Lookup pool for the right rail.
   const selectedMarket =
@@ -306,6 +310,7 @@ export function PredictionMarketsPageLayout({
           return (
             <div
               key={m.id}
+              ref={registerFlip(m.id)}
               role="button"
               tabIndex={0}
               onClick={select}
@@ -329,6 +334,7 @@ export function PredictionMarketsPageLayout({
                 diamonds={engagement.diamondsOf(cueVM.id, cueVM.diamonds)}
                 hearted={engagement.isHearted(cueVM.id)}
                 onHeart={engagement.onHeart}
+                onStar={engagement.onStar}
                 onDemoProfile={engagement.onDemoProfile}
                 onToast={engagement.showToast}
                 hoverLift={false}
@@ -343,6 +349,7 @@ export function PredictionMarketsPageLayout({
         return (
           <button
             key={m.id}
+            ref={registerFlip(m.id)}
             type="button"
             onClick={() => setSelectedId(m.id)}
             className={cn(

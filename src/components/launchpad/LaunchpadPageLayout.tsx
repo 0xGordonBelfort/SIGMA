@@ -229,6 +229,12 @@ interface LaunchpadPageLayoutProps {
    *  design. Omitted (every real caller) → the honest "coming online"
    *  placeholder exactly as before. */
   forceDexScreener?: boolean;
+  /** REVIEW-ONLY (round 19): simulate a live feed on the cue-card grids —
+   *  every ~8–15s a synthesized mock item slides into slot 1 of the
+   *  ACTIVE tab's grid (Creators / Pre-Sales / Predictions) while the
+   *  last item drops, exercising the pump.fun conveyor FLIP end-to-end.
+   *  Omitted (every real caller) → no simulation. */
+  simulateLiveInserts?: boolean;
 }
 
 export function LaunchpadPageLayout({
@@ -239,6 +245,7 @@ export function LaunchpadPageLayout({
   viewer = null,
   boardColumnsOverride,
   forceDexScreener = false,
+  simulateLiveInserts = false,
 }: LaunchpadPageLayoutProps) {
   const router = useRouter();
   // Own route path (/launchpad in production) — used for tab/token URL
@@ -259,6 +266,101 @@ export function LaunchpadPageLayout({
   // Creators-tab filter bar (round 18) — "all" = the unfiltered grid
   // (first-load default; Watchlist is NOT the default).
   const [creatorsFilter, setCreatorsFilter] = useState<CreatorsFilter>("all");
+
+  // ── Round 19: PREVIEW-ONLY simulated live feed ─────────────────────
+  // While the active tab is Creators / Pre-Sales / Predictions, a
+  // synthesized mock item is prepended every 8–15s (rotating over the
+  // real rows as templates); the merged lists below cap at the original
+  // length so every insert drops the last item (exit path exercised).
+  // Inserts flow through the normal search + filter pipeline, so an
+  // active Creators filter applies to them like any other row.
+  const [simFair, setSimFair] = useState<FakeSigmaLaunch[]>([]);
+  const [simPresale, setSimPresale] = useState<FakeSigmaLaunch[]>([]);
+  const [simMarkets, setSimMarkets] = useState<LivePredictionCardData[]>([]);
+  const simCounter = useRef(0);
+  useEffect(() => {
+    if (!simulateLiveInserts) return;
+    const kind =
+      activeTab === "creator"
+        ? "fair"
+        : activeTab === "presale"
+          ? "presale"
+          : activeTab === "predictions"
+            ? "markets"
+            : null;
+    if (!kind) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = () => {
+      timer = setTimeout(() => {
+        if (cancelled) return;
+        const n = simCounter.current++;
+        if (kind === "fair" && fairLaunches.length > 0) {
+          setSimFair((p) =>
+            [
+              synthesizeSimLaunch(fairLaunches[n % fairLaunches.length], n),
+              ...p,
+            ].slice(0, 8)
+          );
+        } else if (kind === "presale" && presales.length > 0) {
+          setSimPresale((p) =>
+            [synthesizeSimLaunch(presales[n % presales.length], n), ...p].slice(
+              0,
+              8
+            )
+          );
+        } else if (kind === "markets") {
+          const base = predictionMarkets.find((m) =>
+            m.outcomes.some((o) => o.label.toLowerCase() === "yes")
+          );
+          if (base) {
+            setSimMarkets((p) =>
+              [synthesizeSimMarket(base, n), ...p].slice(0, 8)
+            );
+          }
+        }
+        tick();
+      }, 8000 + Math.random() * 7000);
+    };
+    tick();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [simulateLiveInserts, activeTab, fairLaunches, presales, predictionMarkets]);
+
+  const liveFair = useMemo(
+    () =>
+      simFair.length
+        ? [...simFair, ...fairLaunches].slice(0, fairLaunches.length)
+        : fairLaunches,
+    [simFair, fairLaunches]
+  );
+  const livePresales = useMemo(
+    () =>
+      simPresale.length
+        ? [...simPresale, ...presales].slice(0, presales.length)
+        : presales,
+    [simPresale, presales]
+  );
+  const liveMarkets = useMemo(
+    () =>
+      simMarkets.length
+        ? [...simMarkets, ...predictionMarkets].slice(
+            0,
+            predictionMarkets.length
+          )
+        : predictionMarkets,
+    [simMarkets, predictionMarkets]
+  );
+
+  // Round 19: the header ⭐ dropdown resolver also gets the page's OWN
+  // launch pool (real Prisma-backed creators + presales aren't in the
+  // fixture/screener universes, so their stars wouldn't list otherwise).
+  const watchlistLaunchPool = useMemo(
+    () => [...liveFair, ...livePresales],
+    [liveFair, livePresales]
+  );
   const [createOpen, setCreateOpen] = useState(false);
   // Trigger for the Sigma Predictions suggest-market drawer, flipped
   // on when the universal left-nav Create menu routes here with
@@ -761,7 +863,9 @@ export function LaunchpadPageLayout({
   }
 
   /* ── Q-card grid (Creator / Pre-Sale) ──────────────────────────── */
-  const qCards = isPresaleTab ? presales : fairLaunches;
+  // liveFair/livePresales = the props plus any round-19 sim inserts
+  // (identical to the props whenever the sim seam is off).
+  const qCards = isPresaleTab ? livePresales : liveFair;
   const q = searchQuery.trim().toLowerCase();
   const searchedQ = q
     ? qCards.filter(
@@ -783,7 +887,7 @@ export function LaunchpadPageLayout({
       string,
       { bigRed: boolean; goldenHour: boolean; tokenizedAgent: boolean }
     >();
-    for (const l of fairLaunches) {
+    for (const l of liveFair) {
       const f = terminalEntryFromLaunch(l).features;
       m.set(l.mint, {
         bigRed: f.bigRed,
@@ -792,7 +896,7 @@ export function LaunchpadPageLayout({
       });
     }
     return m;
-  }, [fairLaunches]);
+  }, [liveFair]);
   const creatorFavorites = useLocalFavorites();
   const visibleQ = useMemo(() => {
     if (isPresaleTab || creatorsFilter === "all") return searchedQ;
@@ -933,6 +1037,7 @@ export function LaunchpadPageLayout({
       liquidityTimeRange={poolTimeRange}
       anchorLaunch={fairLaunches[0] ?? presales[0] ?? null}
       onOpenWatchlistToken={openV2ByMint}
+      watchlistLaunches={watchlistLaunchPool}
     />
   );
 
@@ -1092,7 +1197,7 @@ export function LaunchpadPageLayout({
           <div className="min-h-0 flex-1 -mx-4 px-4 overflow-y-auto">
             <Suspense fallback={null}>
               <PredictionMarketsPageLayout
-                markets={predictionMarkets}
+                markets={liveMarkets}
                 autoSuggest={suggestPrediction}
                 onSuggestConsumed={() => setSuggestPrediction(false)}
                 wide
@@ -1214,6 +1319,7 @@ function TerminalHeader({
   liquidityTimeRange = "24h",
   anchorLaunch,
   onOpenWatchlistToken,
+  watchlistLaunches = [],
 }: {
   activeTab: LaunchpadTab;
   onTabChange: (next: LaunchpadTab) => void;
@@ -1245,6 +1351,10 @@ function TerminalHeader({
   /** Round 17: a header-Watchlist-dropdown row click — opens that mint's
    *  ?v2= TradeView (the parent owns the URL recipe). */
   onOpenWatchlistToken: (mint: string) => void;
+  /** Round 19: extra resolver pool for the ⭐ dropdown — the page's own
+   *  creator + presale launches (real Prisma rows aren't in the fixture
+   *  or screener universes). */
+  watchlistLaunches?: FakeSigmaLaunch[];
 }) {
   const [boostsOpen, setBoostsOpen] = useState(false);
   // ── Header ⭐ Watchlist dropdown data (round 17) ────────────────────
@@ -1260,23 +1370,46 @@ function TerminalHeader({
     }
     return m;
   }, []);
+  const watchLaunchByMint = useMemo(() => {
+    const m = new Map<string, FakeSigmaLaunch>();
+    for (const l of watchlistLaunches) m.set(l.mint, l);
+    return m;
+  }, [watchlistLaunches]);
   const watchlistTokens = useMemo<TopBarWatchlistToken[]>(
     () =>
       [...favorites.mints]
-        .map(
-          (mint) => getTerminalEntryByMint(mint) ?? watchDexByMint.get(mint) ?? null
-        )
-        .filter((e): e is TerminalEntry => e !== null)
-        .map((e) => ({
-          mint: e.launch.mint,
-          ticker: e.launch.ticker,
-          name: e.launch.name,
-          imageUrl: e.launch.imageUrl ?? null,
-          emoji: e.launch.emoji,
-          marketCapUsd: e.launch.marketCapUsd,
-          change24h: e.launch.change24h,
-        })),
-    [favorites.mints, watchDexByMint]
+        .map((mint): TopBarWatchlistToken | null => {
+          const e =
+            getTerminalEntryByMint(mint) ?? watchDexByMint.get(mint) ?? null;
+          if (e) {
+            return {
+              mint: e.launch.mint,
+              ticker: e.launch.ticker,
+              name: e.launch.name,
+              imageUrl: e.launch.imageUrl ?? null,
+              emoji: e.launch.emoji,
+              marketCapUsd: e.launch.marketCapUsd,
+              change24h: e.launch.change24h,
+            };
+          }
+          // Round 19: the page's own launches (real creators/presales).
+          // Prediction-market ids stay unresolvable here by design —
+          // they persist + fire FX but don't join the token watchlist.
+          const l = watchLaunchByMint.get(mint);
+          return l
+            ? {
+                mint: l.mint,
+                ticker: l.ticker,
+                name: l.name,
+                imageUrl: l.imageUrl ?? null,
+                emoji: l.emoji,
+                marketCapUsd: l.marketCapUsd,
+                change24h: l.change24h ?? 0,
+              }
+            : null;
+        })
+        .filter((t): t is TopBarWatchlistToken => t !== null),
+    [favorites.mints, watchDexByMint, watchLaunchByMint]
   );
   // favorites.toggle is a stable useCallback — depend on IT, not the
   // per-render favorites object, so this memo only busts on real changes.
@@ -1582,6 +1715,46 @@ function TerminalKitTopBar({
   );
 }
 
+
+/* ── Round-19 sim-feed synthesizers (preview seam only) ──────────
+ * Clone a real row into a clearly-fresh variant: new unique key, new
+ * name/ticker generation, launchedAt = now (so New Pairs ranks it
+ * first), randomized 24h move. Deterministic enough for review, unique
+ * enough for React keys + the favorites store. */
+
+function synthesizeSimLaunch(base: FakeSigmaLaunch, n: number): FakeSigmaLaunch {
+  const gen = (n % 8) + 2;
+  return {
+    ...base,
+    mint: `sim${n}${base.mint}`.slice(0, 44),
+    ticker: `${base.ticker.slice(0, 7)}${gen}`,
+    name: `${base.name} ${gen}.0`,
+    launchedAt: new Date().toISOString(),
+    change24h: Math.round((Math.random() * 260 - 40) * 10) / 10,
+    isLive: false,
+  };
+}
+
+function synthesizeSimMarket(
+  base: LivePredictionCardData,
+  n: number
+): LivePredictionCardData {
+  const yes = Math.round((0.35 + Math.random() * 0.3) * 100) / 100;
+  return {
+    ...base,
+    id: `sim-mkt-${n}`,
+    slug: `sim-${n}-${base.slug}`,
+    question: `[LIVE ${n + 1}] ${base.question}`,
+    outcomes: base.outcomes.map((o) => ({
+      ...o,
+      id: `sim-o-${n}-${o.id}`,
+      currentPrice: (o.label.toLowerCase() === "yes" ? yes : 1 - yes).toFixed(2),
+    })),
+    chartSeries: [],
+    topTraders: [],
+    recentActivity: [],
+  };
+}
 
 /* ── Creators filter bar (round 18) ──────────────────────────────
  * The Creators tab's SECOND centered nav — directly below the carousel,
