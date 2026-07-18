@@ -20,7 +20,6 @@ import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { Avatar } from "@/components/ui/Avatar";
 import { LivePill } from "@/components/streams/LivePill";
 import { BadgeRow } from "@/components/org/BadgeIcon";
-import { CommunitiesTopBar } from "./CommunitiesTopBar";
 import { CommunityArt } from "./CommunityArt";
 import { CommunitySpark } from "./CommunitySpark";
 import { CommunityMenu } from "./CommunityMenu";
@@ -266,10 +265,14 @@ export function CommunitiesView({
       />
 
       <div className="relative">
-        {/* ── Top bar — the token-page header (back · global search (⌘K) ·
-               clipboard · Live Spaces cluster). The communities grid FILTER
-               moved into the controls row below. ────────────────────────── */}
-        <CommunitiesTopBar anchor={trending[0] ?? communities[0] ?? null} />
+        {/* ── Round 24 SUPERSESSION: the locked CommunitiesTopBar is GONE
+               from this page — the platform-standard SigmaTopBar now mounts
+               ONCE at the shell (AppShell / the preview shells) for every
+               route, per the header-rollout directive. Its behaviors map:
+               search → /search (base bar Enter), clipboard → the ⭐
+               dropdown reads the same store, Live Spaces/Go Live → base
+               wiring. CommunitiesTopBar itself still exists for the
+               ?token= trading view. ──────────────────────────────────── */}
 
         {/* ── Trending marquee — continuous auto-rotation, pauses on
                hover/focus so the reveal + clicks stay usable. ──────────── */}

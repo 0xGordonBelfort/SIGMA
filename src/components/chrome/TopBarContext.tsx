@@ -1,0 +1,170 @@
+"use client";
+
+// TopBarContext — round 24: the SigmaTopBar kit becomes the PLATFORM
+// header, mounted ONCE at the shell level (AppShell's MainColumn — and
+// the dev previews' PreviewShell equivalents). Pages never mount their
+// own copy; instead they REGISTER wiring into this context and the
+// shell's single <ShellTopBar /> reads it:
+//
+//   • useTopBarSlots(slots) — register page wiring (memoize the object!).
+//     Cleared automatically on unmount, so navigation falls back to the
+//     base bar. `hidden: true` suppresses the shell bar entirely for
+//     full-frame takeover views that bring their own chrome (the ?v2=
+//     TradeView and the ?token= token view).
+//   • Defaults when a slot is absent: back → history.back(), search →
+//     an uncontrolled field whose Enter routes to /search?q= (the old
+//     CommunitiesTopBar behavior), ⭐ → the shared favorites store with
+//     the fixture+screener resolver (row click routes to the Terminal's
+//     ?v2= trade view), ⚡/wallet as-is, Live Spaces → /streams with the
+//     kit's mock badge, Go Live → /streams/new.
+//
+// NOTE (TwoToneTheme): the kit hardcodes its green-charcoal palette, so
+// it renders correctly app-wide WITHOUT the route-scoped TwoToneTheme;
+// the theme stays preview/route-scoped (known caveat, unchanged).
+
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+  type Ref,
+} from "react";
+import { useRouter } from "next/navigation";
+import {
+  SigmaTopBar,
+  type TopBarWatchlist,
+  type TopBarWatchlistToken,
+} from "./SigmaTopBar";
+import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
+import {
+  getTerminalEntryByMint,
+  terminalEntryFromLaunch,
+  type TerminalEntry,
+} from "@/components/launchpad/terminalData";
+import { buildDexRows } from "@/components/launchpad/dexScreenerData";
+
+export interface TopBarSlots {
+  /** Suppress the shell bar (full-frame views with their own chrome). */
+  hidden?: boolean;
+  search?: string;
+  onSearchChange?: (v: string) => void;
+  searchInputRef?: Ref<HTMLInputElement>;
+  onBack?: () => void;
+  watchlist?: TopBarWatchlist;
+  trendingSlot?: ReactNode;
+  onBoost?: () => void;
+  liveSpacesCount?: number;
+  onLiveSpaces?: () => void;
+  liveSpacesButtonRef?: Ref<HTMLButtonElement>;
+  onGoLive?: () => void;
+}
+
+interface TopBarCtxValue {
+  slots: TopBarSlots | null;
+  setSlots: (s: TopBarSlots | null) => void;
+}
+
+const TopBarCtx = createContext<TopBarCtxValue | null>(null);
+
+export function TopBarProvider({ children }: { children: ReactNode }) {
+  const [slots, setSlots] = useState<TopBarSlots | null>(null);
+  const value = useMemo(() => ({ slots, setSlots }), [slots]);
+  return <TopBarCtx.Provider value={value}>{children}</TopBarCtx.Provider>;
+}
+
+/** Register this page's top-bar wiring. Pass a MEMOIZED object (identity
+ *  drives re-registration). Cleared on unmount. No-op outside a
+ *  TopBarProvider (e.g. sessionless standalone previews). */
+export function useTopBarSlots(slots: TopBarSlots | null) {
+  const ctx = useContext(TopBarCtx);
+  const setSlots = ctx?.setSlots;
+  useEffect(() => {
+    if (!setSlots) return;
+    setSlots(slots);
+    return () => setSlots(null);
+  }, [setSlots, slots]);
+}
+
+/** Base ⭐ watchlist for pages that register nothing: the SAME shared
+ *  favorites store, resolved through the fixture pool + the screener
+ *  universe (the bottom drawer's convention); row click routes to the
+ *  Terminal's ?v2= trade view. */
+function useBaseWatchlist(): TopBarWatchlist {
+  const router = useRouter();
+  const favorites = useLocalFavorites();
+  const dexByMint = useMemo(() => {
+    const m = new Map<string, TerminalEntry>();
+    for (const r of buildDexRows()) {
+      m.set(r.launch.mint, terminalEntryFromLaunch(r.launch, r.bucket));
+    }
+    return m;
+  }, []);
+  const tokens = useMemo<TopBarWatchlistToken[]>(
+    () =>
+      [...favorites.mints]
+        .map((mint) => getTerminalEntryByMint(mint) ?? dexByMint.get(mint) ?? null)
+        .filter((e): e is TerminalEntry => e !== null)
+        .map((e) => ({
+          mint: e.launch.mint,
+          ticker: e.launch.ticker,
+          name: e.launch.name,
+          imageUrl: e.launch.imageUrl ?? null,
+          emoji: e.launch.emoji,
+          marketCapUsd: e.launch.marketCapUsd,
+          change24h: e.launch.change24h,
+        })),
+    [favorites.mints, dexByMint]
+  );
+  const removeFavorite = favorites.toggle;
+  return useMemo(
+    () => ({
+      tokens,
+      onOpenToken: (mint: string) =>
+        router.push(`/launchpad?tab=dex&v2=${mint}`),
+      onRemove: (mint: string) => void removeFavorite(mint),
+    }),
+    [tokens, router, removeFavorite]
+  );
+}
+
+/** The ONE platform header — mounted by the shell (AppShell MainColumn /
+ *  the previews' PreviewShell). Desktop only; edge-to-edge of the main
+ *  column (-mx-4 cancels its px-4, -mt-4 its lg:pt-4). */
+export function ShellTopBar() {
+  const ctx = useContext(TopBarCtx);
+  const slots = ctx?.slots ?? null;
+  const router = useRouter();
+  const baseWatchlist = useBaseWatchlist();
+  if (slots?.hidden) return null;
+  return (
+    <div className="hidden lg:block -mx-4 lg:-mt-4 mb-3" data-testid="shell-top-bar">
+      <SigmaTopBar
+        search={slots?.search}
+        onSearchChange={slots?.onSearchChange}
+        // Unwired pages: Enter routes to the global /search (the old
+        // CommunitiesTopBar behavior, upgraded to carry the query).
+        onSearchSubmit={
+          slots?.onSearchChange
+            ? undefined
+            : (q) =>
+                router.push(
+                  q.trim()
+                    ? `/search?q=${encodeURIComponent(q.trim())}`
+                    : "/search"
+                )
+        }
+        searchInputRef={slots?.searchInputRef}
+        onBack={slots?.onBack ?? (() => window.history.back())}
+        watchlist={slots?.watchlist ?? baseWatchlist}
+        trendingSlot={slots?.trendingSlot}
+        onBoost={slots?.onBoost}
+        liveSpacesCount={slots?.liveSpacesCount}
+        onLiveSpaces={slots?.onLiveSpaces ?? (() => router.push("/streams"))}
+        liveSpacesButtonRef={slots?.liveSpacesButtonRef}
+        onGoLive={slots?.onGoLive ?? (() => router.push("/streams/new"))}
+      />
+    </div>
+  );
+}

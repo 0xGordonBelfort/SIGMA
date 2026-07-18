@@ -42,6 +42,10 @@ import {
 } from "@/components/nav/TerminalModeContext";
 import { QuoteComposeProvider } from "@/components/post/QuoteComposeContext";
 import { TwoToneTheme } from "@/components/chrome/TwoToneTheme";
+import {
+  ShellTopBar,
+  TopBarProvider,
+} from "@/components/chrome/TopBarContext";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -215,30 +219,35 @@ const PREVIEW_QUOTE_COMPOSE = {
 function PreviewShell({ children }: { children: ReactNode }) {
   const { liquidityMode } = useTerminalMode();
   return (
-    <div
-      className={cn(
-        "min-h-screen bg-ink-900 flex justify-center",
-        liquidityMode && "liquidity-theme"
-      )}
-    >
-      <LeftSidebar
-        username="degen"
-        displayName="Degen"
-        avatarUrl={null}
-        isAdmin={false}
-        followersCount={0}
-        followingCount={0}
-        points={0}
-        badges={[]}
-        linkedAccounts={[]}
-        embeddedWalletAddress={null}
-        referralUrl={null}
-      />
-      {/* MainColumn's classes (AppShell) minus the mobile top bar — this
-          desktop review page has no drawer to open. */}
-      <main className="@container flex-1 min-w-0 w-full px-4 pb-6 lg:pt-4 lg:border-l lg:border-ink-700/60">
-        {children}
-      </main>
-    </div>
+    <TopBarProvider>
+      <div
+        className={cn(
+          "min-h-screen bg-ink-900 flex justify-center",
+          liquidityMode && "liquidity-theme"
+        )}
+      >
+        <LeftSidebar
+          username="degen"
+          displayName="Degen"
+          avatarUrl={null}
+          isAdmin={false}
+          followersCount={0}
+          followingCount={0}
+          points={0}
+          badges={[]}
+          linkedAccounts={[]}
+          embeddedWalletAddress={null}
+          referralUrl={null}
+        />
+        {/* MainColumn's classes (AppShell) minus the mobile top bar — this
+            desktop review page has no drawer to open. Round 24: the shell
+            mounts the ONE platform SigmaTopBar exactly like AppShell's
+            MainColumn does; the Terminal registers its slots into it. */}
+        <main className="@container flex-1 min-w-0 w-full px-4 pb-6 lg:pt-4 lg:border-l lg:border-ink-700/60">
+          <ShellTopBar />
+          {children}
+        </main>
+      </div>
+    </TopBarProvider>
   );
 }
