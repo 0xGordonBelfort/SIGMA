@@ -1363,7 +1363,9 @@ function BoostBadge({
 }) {
   const score = boosts.scoreOf(ticker);
   const sol = boosts.solSpentOf(ticker);
+  // Round 21: 2× Diamonds = Top-10 rank privilege (no countdown).
   const active = boosts.multiplierActive(ticker);
+  const rank = boosts.rankOf(ticker);
   return (
     <IconHoverPopover
       width={208}
@@ -1390,7 +1392,7 @@ function BoostBadge({
           </div>
           {active && (
             <div className="mt-2 rounded-md bg-amber-400/10 px-2 py-1 text-center text-[11px] font-bold text-amber-200">
-              2× Diamonds on buys active
+              Top 10{rank ? ` · #${rank}` : ""} — 2× Diamonds on buys
             </div>
           )}
         </div>
