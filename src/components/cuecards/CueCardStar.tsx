@@ -21,6 +21,8 @@ export function CueCardStar({
   id,
   label,
   corner,
+  positionClass,
+  appearOnHover = false,
   onStar,
   diamondRef,
   artRef,
@@ -32,6 +34,12 @@ export function CueCardStar({
   /** Locked corners (round 19): creator tokens + markets top-right,
    *  pre-sales bottom-right. */
   corner: "top-right" | "bottom-right";
+  /** Round 22: override the corner position classes entirely (e.g. the
+   *  creator card slides the star LEFT of a live LIVE pill). */
+  positionClass?: string;
+  /** Round 22 (creator cards): chip is hidden at rest and appears on
+   *  card hover — and on keyboard focus, so tab users still reach it. */
+  appearOnHover?: boolean;
   /** The r17 star reward (useCardEngagement.onStar). Omitted → the
    *  chip still toggles the store, just without FX. */
   onStar?: (
@@ -76,7 +84,10 @@ export function CueCardStar({
       data-testid="cue-card-star"
       className={cn(
         "absolute z-10 inline-flex h-6 w-6 items-center justify-center rounded-md bg-black/60 backdrop-blur-sm transition-colors",
-        corner === "top-right" ? "right-1.5 top-1.5" : "bottom-1.5 right-1.5",
+        positionClass ??
+          (corner === "top-right" ? "right-1.5 top-1.5" : "bottom-1.5 right-1.5"),
+        appearOnHover &&
+          "opacity-0 transition-[opacity,color] duration-200 focus-visible:opacity-100 group-hover:opacity-100",
         starred
           ? "text-yellow-300 hover:text-yellow-200"
           : "text-white/70 hover:text-white"

@@ -13,6 +13,7 @@
 //     LivePredictionCard used, so the swap changes pixels, not numbers.
 
 import { bondingCurvePct } from "@/components/launchpad/CreatorTokenCard";
+import { terminalEntryFromLaunch } from "@/components/launchpad/terminalData";
 import {
   seedDiamonds,
   seedHearts,
@@ -35,6 +36,10 @@ import type {
 export function launchToTokenCueVM(l: FakeSigmaLaunch): TokenCueCardVM {
   const extras = demoExtrasFor(l.ticker);
   const graduated = l.phase === "graduated";
+  // Round 22: launch-contract + pair flags for the handle-row icons —
+  // the SAME deterministic terminalEntryFromLaunch derivation the board
+  // uses (r16 convention), so a token's icons agree everywhere.
+  const feat = terminalEntryFromLaunch(l).features;
   return {
     kind: "token",
     mint: l.mint,
@@ -63,6 +68,13 @@ export function launchToTokenCueVM(l: FakeSigmaLaunch): TokenCueCardVM {
     diamonds: seedDiamonds(l.mint),
     motif: extras.motif,
     hue: extras.hue,
+    features: {
+      goldenHour: feat.goldenHour,
+      bigRed: feat.bigRed,
+      tokenizedAgent: feat.tokenizedAgent,
+      cashback: feat.cashback,
+      pairUsdc: feat.pairUsdc,
+    },
   };
 }
 

@@ -35,8 +35,21 @@ export const CreatorRow = forwardRef<
     creator: CueCreator;
     onDemoProfile: (handle: string) => void;
     className?: string;
+    /** Round 22: display-only handle cap (e.g. 10) — long handles render
+     *  "@abcdefghij…" while links/callbacks keep the REAL handle. */
+    truncateHandle?: number;
+    /** Round 22: far-right slot on the same row (the creator card's
+     *  launch-contract + USDC icons). */
+    trailing?: ReactNode;
   }
->(function CreatorRow({ creator, onDemoProfile, className }, pfpRef) {
+>(function CreatorRow(
+  { creator, onDemoProfile, className, truncateHandle, trailing },
+  pfpRef
+) {
+  const shownHandle =
+    truncateHandle && creator.handle.length > truncateHandle
+      ? `${creator.handle.slice(0, truncateHandle)}…`
+      : creator.handle;
   const pfp: ReactNode = creator.avatarUrl ? (
     // eslint-disable-next-line @next/next/no-img-element
     <img
@@ -80,7 +93,7 @@ export const CreatorRow = forwardRef<
             href={`/profile/${creator.handle}`}
             className="min-w-0 truncate text-[12px] font-semibold text-ink-300 transition hover:text-white hover:underline hover:underline-offset-2"
           >
-            @{creator.handle}
+            @{shownHandle}
           </Link>
         </>
       ) : (
@@ -106,9 +119,14 @@ export const CreatorRow = forwardRef<
             }}
             className="min-w-0 truncate text-left text-[12px] font-semibold text-ink-300 transition hover:text-white hover:underline hover:underline-offset-2"
           >
-            @{creator.handle}
+            @{shownHandle}
           </button>
         </>
+      )}
+      {trailing && (
+        <span className="ml-auto flex shrink-0 items-center gap-1.5">
+          {trailing}
+        </span>
       )}
     </div>
   );
