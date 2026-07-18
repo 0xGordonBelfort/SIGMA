@@ -139,19 +139,79 @@ export function seededBondPct(mint: string): number {
   return Math.round(8 + u * 88);
 }
 
-/** Deterministic art recipe + diamond baseline for a prediction market. */
+/* Round 23 — deterministic demo CREATOR identity for markets. The
+ * open-market feed carries no author field yet, so the market cards
+ * derive a plausible market-maker handle per slug the SAME way token
+ * cards derive demo creators (demoExtrasFor's seeded-handle convention).
+ * Badge coverage cycles across the pool so the grid always shows every
+ * affiliation treatment: gold check (FOUNDER goldCheck), Δ team seats
+ * (per-org via the canonical DELTA kind — art comes from the badge data,
+ * never a forked glyph) and the Matrix seal (GREEN_MATRIX), plus
+ * unbadged rows. TODO: replace with the real author when the feed
+ * carries one. */
+import type { UserBadge } from "@/components/org/BadgeIcon";
+
+const MARKET_HANDLES = [
+  "oraclemaxi",
+  "macrodegen",
+  "lineleaner",
+  "edgefinder",
+  "thetagang",
+  "closingbell",
+  "premiumflow",
+  "longshot_lou",
+  "hedgewitch",
+  "betaburner",
+  "quantqueen",
+  "spreadsheet",
+];
+
+const MARKET_BADGE_SETS: UserBadge[][] = [
+  // gold verification check (paid-org founder tier)
+  [{ kind: "FOUNDER", orgSlug: "sigma", orgName: "Verified", badgeUrl: null, goldCheck: true }],
+  // Δ team seat — per-org (no uploaded art → the canonical DeltaGlyph)
+  [{ kind: "DELTA", orgSlug: "sigma-labs", orgName: "Sigma Labs", badgeUrl: null }],
+  // Matrix subscriber seal
+  [{ kind: "GREEN_MATRIX", orgSlug: "matrix", orgName: "Matrix", badgeUrl: null }],
+  // no affiliation
+  [],
+  // gold check + Δ combo (founder who also holds a team seat elsewhere)
+  [
+    { kind: "FOUNDER", orgSlug: "sigma", orgName: "Verified", badgeUrl: null, goldCheck: true },
+    { kind: "DELTA", orgSlug: "oracle-desk", orgName: "Oracle Desk", badgeUrl: null },
+  ],
+  // Δ for a different org (per-org Δ is data-driven)
+  [{ kind: "DELTA", orgSlug: "macro-cartel", orgName: "Macro Cartel", badgeUrl: null }],
+  [],
+  // Matrix + gold check combo
+  [
+    { kind: "GREEN_MATRIX", orgSlug: "matrix", orgName: "Matrix", badgeUrl: null },
+    { kind: "FOUNDER", orgSlug: "sigma", orgName: "Verified", badgeUrl: null, goldCheck: true },
+  ],
+];
+
+/** Deterministic art recipe + diamond baseline + demo creator identity
+ *  for a prediction market. */
 export function marketExtrasFor(slug: string): {
   motif: ArtMotif;
   hue: number;
   diamonds: number;
+  creatorHandle: string;
+  creatorBadges: UserBadge[];
 } {
   const rnd = mulberry32(seedFrom(slug));
   const motifs: ArtMotif[] = ["wave", "rings", "grid", "candles"];
+  const motif = motifs[Math.floor(rnd() * motifs.length)];
+  // Cool cast for markets (the mockup's market art sits at hue 215).
+  const hue = 190 + Math.floor(rnd() * 40);
+  // TODO: replace with a real market-diamond aggregate when one exists.
+  const diamonds = 60 + Math.floor(rnd() * 900);
   return {
-    motif: motifs[Math.floor(rnd() * motifs.length)],
-    // Cool cast for markets (the mockup's market art sits at hue 215).
-    hue: 190 + Math.floor(rnd() * 40),
-    // TODO: replace with a real market-diamond aggregate when one exists.
-    diamonds: 60 + Math.floor(rnd() * 900),
+    motif,
+    hue,
+    diamonds,
+    creatorHandle: MARKET_HANDLES[Math.floor(rnd() * MARKET_HANDLES.length)],
+    creatorBadges:
+      MARKET_BADGE_SETS[Math.floor(rnd() * MARKET_BADGE_SETS.length)],
   };
 }

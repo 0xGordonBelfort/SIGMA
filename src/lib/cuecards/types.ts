@@ -9,6 +9,10 @@ export interface CueCreator {
   avatarUrl: string | null;
   /** true → @handle routes to a real /profile page. */
   isReal: boolean;
+  /** Round 23 (optional): affiliation badges — rendered data-driven via
+   *  the canonical BadgeRow (gold check / Δ org / Matrix seal). Only the
+   *  market-card demo creators carry these today. */
+  badges?: import("@/components/org/BadgeIcon").UserBadge[];
 }
 
 /** Creator-token grid card (live or graduated launches). */

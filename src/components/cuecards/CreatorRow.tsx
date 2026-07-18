@@ -9,6 +9,7 @@ import { forwardRef, type ReactNode } from "react";
 import Link from "next/link";
 import { cn } from "@/lib/utils";
 import { seedFrom } from "@/lib/cuecards/seeds";
+import { BadgeRow } from "@/components/org/BadgeIcon";
 import type { CueCreator } from "@/lib/cuecards/types";
 
 /** Deterministic 20px initial tile for demo creators (mockup paintAvatar
@@ -25,6 +26,40 @@ function InitialPfp({ handle }: { handle: string }) {
       }}
     >
       {handle.charAt(0).toUpperCase()}
+    </span>
+  );
+}
+
+/** Round 23 — the cue-card avatar presentation, extracted so OTHER card
+ *  surfaces (the market card's top-left art pfp) reuse the EXACT same
+ *  20px square-rounded box + ring instead of forking it. */
+export function CreatorPfp({
+  creator,
+  className,
+}: {
+  creator: CueCreator;
+  className?: string;
+}) {
+  return (
+    <span
+      className={cn(
+        "block h-5 w-5 shrink-0 overflow-hidden rounded-[5px] ring-1 ring-inset ring-white/10",
+        className
+      )}
+    >
+      {creator.avatarUrl ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={creator.avatarUrl}
+          alt=""
+          aria-hidden
+          loading="lazy"
+          decoding="async"
+          className="h-full w-full object-cover"
+        />
+      ) : (
+        <InitialPfp handle={creator.handle} />
+      )}
     </span>
   );
 }
@@ -50,26 +85,11 @@ export const CreatorRow = forwardRef<
     truncateHandle && creator.handle.length > truncateHandle
       ? `${creator.handle.slice(0, truncateHandle)}…`
       : creator.handle;
-  const pfp: ReactNode = creator.avatarUrl ? (
-    // eslint-disable-next-line @next/next/no-img-element
-    <img
-      src={creator.avatarUrl}
-      alt=""
-      aria-hidden
-      loading="lazy"
-      decoding="async"
-      className="h-full w-full object-cover"
-    />
-  ) : (
-    <InitialPfp handle={creator.handle} />
-  );
-
-  const pfpBox = (
-    <span
-      ref={pfpRef}
-      className="block h-5 w-5 shrink-0 overflow-hidden rounded-[5px] ring-1 ring-inset ring-white/10"
-    >
-      {pfp}
+  // The ref wrapper is the DiamondRewards flight target; the visual box
+  // itself is the shared CreatorPfp (round 23 — one presentation, no forks).
+  const pfpBox: ReactNode = (
+    <span ref={pfpRef} className="block h-5 w-5 shrink-0">
+      <CreatorPfp creator={creator} />
     </span>
   );
 
@@ -95,6 +115,9 @@ export const CreatorRow = forwardRef<
           >
             @{shownHandle}
           </Link>
+          {creator.badges && creator.badges.length > 0 && (
+            <BadgeRow badges={creator.badges} size={12} />
+          )}
         </>
       ) : (
         <>
@@ -121,6 +144,9 @@ export const CreatorRow = forwardRef<
           >
             @{shownHandle}
           </button>
+          {creator.badges && creator.badges.length > 0 && (
+            <BadgeRow badges={creator.badges} size={12} />
+          )}
         </>
       )}
       {trailing && (
