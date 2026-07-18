@@ -68,6 +68,7 @@ export function launchToTokenCueVM(l: FakeSigmaLaunch): TokenCueCardVM {
     diamonds: seedDiamonds(l.mint),
     motif: extras.motif,
     hue: extras.hue,
+    launchedAt: l.launchedAt,
     features: {
       goldenHour: feat.goldenHour,
       bigRed: feat.bigRed,
@@ -101,6 +102,7 @@ export function launchToPresaleCueVM(l: FakeSigmaLaunch): PresaleCueCardVM {
     diamonds: seedDiamonds(l.mint),
     motif: extras.motif,
     hue: extras.hue,
+    launchedAt: l.launchedAt,
   };
 }
 
@@ -145,6 +147,8 @@ export function marketToCueVM(
         ? m.heartCount
         : resolveHeartCount(m.id),
     diamonds: resolveDiamondReward(m.id, m.diamondReward),
+    // Round 24: the feed carries no createdAt — seeded age (seeds.ts).
+    createdAt: new Date(Date.now() - extras.ageMs).toISOString(),
     motif: extras.motif,
     hue: extras.hue,
   };

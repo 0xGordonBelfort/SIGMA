@@ -21,6 +21,7 @@ import { CueCardArt } from "./CueCardArt";
 import { CueCardMenu } from "./CueCardMenu";
 import { CueCardReactions, type HeartTapRects } from "./CueCardReactions";
 import { CueCardStar } from "./CueCardStar";
+import { CueAgeStamp } from "./CueAgeStamp";
 import { CreatorPfp, CreatorRow } from "./CreatorRow";
 import { CueBondLCD } from "./CreatorTokenCueCard";
 
@@ -185,10 +186,14 @@ export function PredictionMarketCueCard({
         />
       </div>
 
-      {/* category · volume · ends */}
-      <div className="mt-1 px-0.5 text-[12px] font-medium tabular-nums text-ink-400">
-        {vm.category} · {formatUsdCompact(vm.volumeUsd)} vol · ends{" "}
-        {vm.endsLabel}
+      {/* category · volume · ends — round 24: age stamp on the RIGHT
+          (green < 1h), same convention as the token/presale ticker line. */}
+      <div className="mt-1 flex items-center justify-between gap-2 px-0.5 text-[12px] font-medium tabular-nums text-ink-400">
+        <span className="min-w-0 truncate">
+          {vm.category} · {formatUsdCompact(vm.volumeUsd)} vol · ends{" "}
+          {vm.endsLabel}
+        </span>
+        <CueAgeStamp createdAt={vm.createdAt} />
       </div>
 
       {/* YES / NO — flip to real $ prices on hover */}
