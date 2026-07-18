@@ -20,7 +20,7 @@
 //   • DEFAULT — when no launch is pinned, renders DefaultContent
 //     (Fair Launch vs Sigma Presale comparison plate + HowItWorks).
 //
-// LaunchDetailModal opens from the Expand button + the mini-chart
+// The Expand button now routes to /trade-view-v2/[mint]; the mini-chart
 // click. Same chrome the LaunchCreateModal + ExpandedMarketModal
 // use (DesktopLiveRoomModal pattern). Shows a bigger chart +
 // roomier action panel + chat in a centered modal frame.
@@ -30,6 +30,7 @@
 // as the active tab's own content. DETAIL is fully data-driven.
 
 import { useState, lazy, Suspense } from "react";
+import { useRouter } from "next/navigation";
 import { ChevronDown, Coins, Flame, Maximize2, Users, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { TokenChatHoldersPanel } from "./TokenChatHoldersPanel";
@@ -49,9 +50,6 @@ import type { FakeSigmaLaunch } from "./fakeLaunches";
 //   • LaunchCandleChart — the TradingView candle+volume render
 //     (lightweight-charts). Streams in behind a skeleton so the rail's
 //     token info / swap / chat show first.
-const LaunchDetailModal = lazy(() =>
-  import("./LaunchDetailModal").then((m) => ({ default: m.LaunchDetailModal }))
-);
 const LaunchCandleChart = lazy(() =>
   import("./LaunchCandleChart").then((m) => ({ default: m.LaunchCandleChart }))
 );
@@ -71,11 +69,11 @@ export function SharedLaunchRightRail({
   onClearSelection,
   context = "launchpad",
 }: SharedLaunchRightRailProps) {
-  // Expand-modal state — owned here so the rail's Maximize2 button
-  // can pop the LaunchDetailModal over the page chrome. Modal
-  // shows a bigger version of everything (chart + action panel +
-  // chat) in the canonical DesktopLiveRoomModal frame.
-  const [detailOpen, setDetailOpen] = useState(false);
+  const router = useRouter();
+  // The Maximize2 chip used to pop LaunchDetailModal over the page chrome.
+  // It now opens the official expanded view at /trade-view-v2/[mint];
+  // `selectedLaunch` is a serializeForCard'd TokenLaunch row, so the mint
+  // always resolves server-side.
   // Single chart timeframe, cycled via the compact pill overlaid on the
   // chart (replaces the old row of 1m/5m/…/1w tabs).
   const [railRange, setRailRange] = useState<ChartRange>("24h");
@@ -94,7 +92,11 @@ export function SharedLaunchRightRail({
             <PinnedLaunchSection
               launch={selectedLaunch}
               onClearSelection={onClearSelection}
-              onExpand={() => setDetailOpen(true)}
+              onExpand={() =>
+                router.push(
+                  `/trade-view-v2/${encodeURIComponent(selectedLaunch.mint)}`
+                )
+              }
             />
           </div>
           {/* CHART REGION — reorganized for a cleaner top:
@@ -167,15 +169,6 @@ export function SharedLaunchRightRail({
             ExpandedMarketModal use. */}
         {/* Mounted only when opened so the heavy modal chunk isn't in
             the page's initial bundle (loads on first expand). */}
-        {detailOpen && (
-          <Suspense fallback={null}>
-            <LaunchDetailModal
-              open
-              onClose={() => setDetailOpen(false)}
-              launch={selectedLaunch}
-            />
-          </Suspense>
-        )}
       </>
     );
   }
@@ -197,7 +190,7 @@ function PinnedLaunchSection({
 }: {
   launch: FakeSigmaLaunch;
   onClearSelection: () => void;
-  /** Opens the LaunchDetailModal. Rendered as a Maximize2 chip
+  /** Opens the expanded trade view at /trade-view-v2/[mint]. Rendered as a Maximize2 chip
    *  next to the Unpin button — same affordance shape the
    *  predictions right rail uses (just exposed top-level here
    *  rather than buried in an actions dropdown). */
@@ -241,7 +234,7 @@ function PinnedLaunchSection({
           </div>
         </div>
         <div className="flex items-center gap-1 shrink-0">
-          {/* Expand — opens the LaunchDetailModal with a bigger
+          {/* Expand — navigates to the expanded trade view with a bigger
               chart + action panel + chat. Same Maximize2 icon
               the predictions right rail uses for its expand
               affordance, just promoted to top-level here so it's

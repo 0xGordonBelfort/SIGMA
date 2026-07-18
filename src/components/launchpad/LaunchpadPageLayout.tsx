@@ -89,6 +89,7 @@ import {
   terminalEntryFromLaunch,
 } from "./terminalData";
 import type { TerminalEntry, TerminalTab } from "./terminalData";
+import { isLiveTerminal } from "@/lib/terminal/source";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 import type { LivePredictionCardData } from "@/components/prediction-markets/LivePredictionCard";
 import {
@@ -369,10 +370,15 @@ export function LaunchpadPageLayout({
     return [...tokens, ...markets];
   }, [fairLaunches, presales, predictionMarkets]);
 
-  // Open the full-page trading view for a card. Cache the entry for an
-  // instant first paint, then push the mint into the URL (push — not
-  // replace — so browser-back returns to the board).
-  const openToken = useCallback(
+  // Open the expanded trading view for a card.
+  //
+  // /trade-view-v2/[mint] is the official expanded view, but it is MINT-KEYED
+  // and server-resolved: it can only render tokens that exist as TokenLaunch
+  // rows. Several surfaces here are fixture-backed and have no row —
+  // DexBoostRail's `<ticker>sigmadex` mints, and the whole terminal board when
+  // NEXT_PUBLIC_TERMINAL_DATA_SOURCE is "mock" (the default). Sending those to
+  // the route would be a guaranteed 404, so they keep the in-page ?token= view.
+  const openTokenInPage = useCallback(
     (entry: TerminalEntry) => {
       setEntryCache((prev) => ({ ...prev, [entry.launch.mint]: entry }));
       router.push(`/launchpad?tab=${activeTab}&token=${entry.launch.mint}`, {
@@ -380,6 +386,14 @@ export function LaunchpadPageLayout({
       });
     },
     [activeTab, router]
+  );
+
+  const openToken = useCallback(
+    (entry: TerminalEntry) => {
+      if (!isLiveTerminal) return openTokenInPage(entry);
+      router.push(`/trade-view-v2/${encodeURIComponent(entry.launch.mint)}`);
+    },
+    [openTokenInPage, router]
   );
 
   // Back to the board — drops the ?token param.
@@ -778,7 +792,7 @@ export function LaunchpadPageLayout({
             category={topRailCategory}
             presaleEntries={presaleEntries}
           />
-          <DexBoostRail onOpen={openToken} />
+          <DexBoostRail onOpen={openTokenInPage} />
           {activeTab === "dex" ? (
             // Redesigned DEX tab: second nav bar + full-width screener table.
             // The top search bar is context-aware: on the DEX tab its query
@@ -850,7 +864,7 @@ export function LaunchpadPageLayout({
           {header}
           {/* Top Communities stays visible on Predictions (Trending Now is
               hidden here — it's board-tab-only). */}
-          <DexBoostRail onOpen={openToken} />
+          <DexBoostRail onOpen={openTokenInPage} />
           <div className="min-h-0 flex-1 -mx-4 px-4 overflow-y-auto">
             <Suspense fallback={null}>
               <PredictionMarketsPageLayout
@@ -870,7 +884,7 @@ export function LaunchpadPageLayout({
           {header}
           {/* Top Communities stays visible on Sigma Creators / Pre-Sale
               (Trending Now is hidden here — it's board-tab-only). */}
-          <DexBoostRail onOpen={openToken} />
+          <DexBoostRail onOpen={openTokenInPage} />
           <div className="min-h-0 flex-1 overflow-y-auto">
             {visibleQ.length === 0 ? (
               <div className="py-16 text-center text-sm text-ink-400">
@@ -892,7 +906,9 @@ export function LaunchpadPageLayout({
                 selectedMint={selectedMint}
                 onOpenLaunch={(l) => {
                   setSelectedByTab((prev) => ({ ...prev, [railKey]: l.mint }));
-                  openToken(terminalEntryFromLaunch(l));
+                  // Cue cards are serializeForCard'd TokenLaunch rows — always
+                  // resolvable, so these always go to the real route.
+                  router.push(`/trade-view-v2/${encodeURIComponent(l.mint)}`);
                 }}
               />
             )}
