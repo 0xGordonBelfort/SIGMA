@@ -81,7 +81,12 @@ import {
   type TrendingCategory,
 } from "./TrendingCueRail";
 import { TerminalRailAlternator } from "./TerminalRailAlternator";
-import { SigmaTopBar } from "@/components/chrome/SigmaTopBar";
+import {
+  SigmaTopBar,
+  type TopBarWatchlist,
+  type TopBarWatchlistToken,
+} from "@/components/chrome/SigmaTopBar";
+import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
 import { TradeViewV2Preview } from "./tradeViewV2/TradeViewV2Preview";
 import { TV2_DEMO_TOKEN } from "./tradeViewV2/TradeViewV2";
 import type { Tv2TokenData } from "./tradeViewV2/tokenContext";
@@ -497,6 +502,16 @@ export function LaunchpadPageLayout({
     [activeTab, router, pathname]
   );
 
+  // Round 17: mint-only V2 open — the header's Watchlist dropdown rows only
+  // carry mints. No cache write needed: the v2Entry resolver chain (fixture
+  // pool → screener universe) already covers every starrable token.
+  const openV2ByMint = useCallback(
+    (mint: string) => {
+      router.push(`${pathname}?tab=${activeTab}&v2=${mint}`, { scroll: false });
+    },
+    [activeTab, router, pathname]
+  );
+
   // Back to the board — drops the ?token param.
   const closeToken = useCallback(() => {
     router.push(`${pathname}?tab=${activeTab}`, { scroll: false });
@@ -850,6 +865,7 @@ export function LaunchpadPageLayout({
       liquidityControls={liquidityControls}
       liquidityTimeRange={poolTimeRange}
       anchorLaunch={fairLaunches[0] ?? presales[0] ?? null}
+      onOpenWatchlistToken={openV2ByMint}
     />
   );
 
@@ -878,8 +894,10 @@ export function LaunchpadPageLayout({
               below the nav on every tab, Swap included (above the swap
               panel/chart content, which stays exactly as round 11 left
               it). */}
+          {/* Round 17: rail-card clicks land on TradeView V2 (the ?v2=
+              flow the DEX screener uses) — was the classic ?token= view. */}
           <TerminalRailAlternator
-            onOpen={openToken}
+            onOpen={openTokenV2}
             category={topRailCategory}
             presaleEntries={presaleEntries}
           />
@@ -914,8 +932,10 @@ export function LaunchpadPageLayout({
               Boost take turns on the same line — each runs one full marquee
               rotation, then the slot crossfades to the other. The dropdown
               still re-themes/re-ranks the Trending turns. */}
+          {/* Round 17: rail-card clicks land on TradeView V2 (the ?v2=
+              flow the DEX screener uses) — was the classic ?token= view. */}
           <TerminalRailAlternator
-            onOpen={openToken}
+            onOpen={openTokenV2}
             category={topRailCategory}
             presaleEntries={presaleEntries}
           />
@@ -995,8 +1015,10 @@ export function LaunchpadPageLayout({
               standalone Dex Boost rail — every tab gets the identical
               Trending⇄Boost cycle (the header is non-sticky on this tab;
               the alternator still sits right below it). */}
+          {/* Round 17: rail-card clicks land on TradeView V2 (the ?v2=
+              flow the DEX screener uses) — was the classic ?token= view. */}
           <TerminalRailAlternator
-            onOpen={openToken}
+            onOpen={openTokenV2}
             category={topRailCategory}
             presaleEntries={presaleEntries}
           />
@@ -1017,8 +1039,10 @@ export function LaunchpadPageLayout({
         // empty-state idiom. Content direction TBD by the user.
         <div className="flex h-[calc(100vh-5.5rem)] flex-col lg:h-[calc(100vh-2.5rem)]">
           {header}
+          {/* Round 17: rail-card clicks land on TradeView V2 (the ?v2=
+              flow the DEX screener uses) — was the classic ?token= view. */}
           <TerminalRailAlternator
-            onOpen={openToken}
+            onOpen={openTokenV2}
             category={topRailCategory}
             presaleEntries={presaleEntries}
           />
@@ -1043,8 +1067,10 @@ export function LaunchpadPageLayout({
           {/* Round 12: the UNIVERSAL alternating carousel replaces the old
               standalone Dex Boost rail on Creators / Pre-Sales — the same
               Trending⇄Boost cycle as every other tab. */}
+          {/* Round 17: rail-card clicks land on TradeView V2 (the ?v2=
+              flow the DEX screener uses) — was the classic ?token= view. */}
           <TerminalRailAlternator
-            onOpen={openToken}
+            onOpen={openTokenV2}
             category={topRailCategory}
             presaleEntries={presaleEntries}
           />
@@ -1107,6 +1133,7 @@ function TerminalHeader({
   liquidityControls,
   liquidityTimeRange = "24h",
   anchorLaunch,
+  onOpenWatchlistToken,
 }: {
   activeTab: LaunchpadTab;
   onTabChange: (next: LaunchpadTab) => void;
@@ -1135,8 +1162,53 @@ function TerminalHeader({
   /** Anchor launch for the Live Spaces cluster (the top trending token —
    *  same adapter idea as CommunitiesTopBar). null hides the cluster. */
   anchorLaunch: FakeSigmaLaunch | null;
+  /** Round 17: a header-Watchlist-dropdown row click — opens that mint's
+   *  ?v2= TradeView (the parent owns the URL recipe). */
+  onOpenWatchlistToken: (mint: string) => void;
 }) {
   const [boostsOpen, setBoostsOpen] = useState(false);
+  // ── Header ⭐ Watchlist dropdown data (round 17) ────────────────────
+  // Reads the SAME useLocalFavorites store every star surface writes to,
+  // and resolves mints exactly like the bottom-bar drawer's Tokens tab
+  // (fixture pool → the DEX screener's 50-token universe). Hosted here so
+  // favorites churn re-renders only the header, not the whole layout.
+  const favorites = useLocalFavorites();
+  const watchDexByMint = useMemo(() => {
+    const m = new Map<string, TerminalEntry>();
+    for (const r of buildDexRows()) {
+      m.set(r.launch.mint, terminalEntryFromLaunch(r.launch, r.bucket));
+    }
+    return m;
+  }, []);
+  const watchlistTokens = useMemo<TopBarWatchlistToken[]>(
+    () =>
+      [...favorites.mints]
+        .map(
+          (mint) => getTerminalEntryByMint(mint) ?? watchDexByMint.get(mint) ?? null
+        )
+        .filter((e): e is TerminalEntry => e !== null)
+        .map((e) => ({
+          mint: e.launch.mint,
+          ticker: e.launch.ticker,
+          name: e.launch.name,
+          imageUrl: e.launch.imageUrl ?? null,
+          emoji: e.launch.emoji,
+          marketCapUsd: e.launch.marketCapUsd,
+          change24h: e.launch.change24h,
+        })),
+    [favorites.mints, watchDexByMint]
+  );
+  // favorites.toggle is a stable useCallback — depend on IT, not the
+  // per-render favorites object, so this memo only busts on real changes.
+  const removeFavorite = favorites.toggle;
+  const watchlist = useMemo<TopBarWatchlist>(
+    () => ({
+      tokens: watchlistTokens,
+      onOpenToken: onOpenWatchlistToken,
+      onRemove: (mint: string) => void removeFavorite(mint),
+    }),
+    [watchlistTokens, onOpenWatchlistToken, removeFavorite]
+  );
   // ⌘K / Ctrl+K — focus the search pill (the Terminal's search is a live
   // board filter, so the Communities keycap affordance focuses it here
   // rather than routing to /search).
@@ -1182,12 +1254,17 @@ function TerminalHeader({
         {/* Round 15: the Trending category dropdown + gold Σ boost button
             moved UP from row 2 into the kit bar (dropdown right of the
             star, Σ left of ⚡). */}
+        {/* Round 17: the ⭐ now opens the kit's own Watchlist DROPDOWN
+            (the `watchlist` prop) — the sigma:open-watchlist bridge to the
+            bottom-bar drawer is gone from THIS button only (the bottom
+            bar's own Watchlist entry still opens the drawer). */}
         {anchorLaunch ? (
           <TerminalKitTopBar
             searchQuery={searchQuery}
             onSearchChange={onSearchChange}
             searchInputRef={searchRef}
             launch={anchorLaunch}
+            watchlist={watchlist}
             onBoost={() => setBoostsOpen(true)}
             trendingSlot={
               <TopRailCategoryDropdown
@@ -1202,9 +1279,7 @@ function TerminalHeader({
             onSearchChange={onSearchChange}
             searchInputRef={searchRef}
             onBack={() => window.history.back()}
-            onWatchlist={() =>
-              window.dispatchEvent(new Event("sigma:open-watchlist"))
-            }
+            watchlist={watchlist}
             onBoost={() => setBoostsOpen(true)}
             trendingSlot={
               <TopRailCategoryDropdown
@@ -1360,6 +1435,7 @@ function TerminalKitTopBar({
   onSearchChange,
   searchInputRef,
   launch,
+  watchlist,
   onBoost,
   trendingSlot,
 }: {
@@ -1368,6 +1444,8 @@ function TerminalKitTopBar({
   /** ⌘K target — TerminalHeader's focus effect points at the kit input. */
   searchInputRef?: React.Ref<HTMLInputElement>;
   launch: FakeSigmaLaunch;
+  /** Round 17: starred tokens + callbacks for the kit's ⭐ dropdown. */
+  watchlist?: TopBarWatchlist;
   /** Gold Σ boost button (left of ⚡) — opens PurchaseDexBoostsModal. */
   onBoost?: () => void;
   /** Trending category dropdown, hosted right of the watchlist star. */
@@ -1397,9 +1475,7 @@ function TerminalKitTopBar({
         onSearchChange={onSearchChange}
         searchInputRef={searchInputRef}
         onBack={() => window.history.back()}
-        onWatchlist={() =>
-          window.dispatchEvent(new Event("sigma:open-watchlist"))
-        }
+        watchlist={watchlist}
         liveSpacesCount={spaces.totalListeners}
         onLiveSpaces={() => setSpacesOpen((v) => !v)}
         liveSpacesButtonRef={liveSpacesBtnRef}

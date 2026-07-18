@@ -35,6 +35,142 @@ import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { SigmaBadge } from "@/components/ui/SigmaBadge";
 import { useQuickBuy, writeQuickBuy, QUICK_BUY_PRESETS } from "@/lib/quickbuy";
 
+/* ── Watchlist dropdown (round 17) — DIVERGENCE from the canonical kit @
+   e4d3cfc. When the host passes `watchlist`, the ⭐ button stops being a
+   plain onWatchlist trigger and opens a compact panel UNDER the star —
+   the same dropdown idiom as the wallet / Quick Buy panels (#151815
+   rounded-xl, fixed-inset click-away, big soft shadow) — listing the
+   user's starred tokens (art + $ticker + MC + 24h%). Row click opens the
+   token (host decides the destination — the Terminal routes to its
+   ?v2= trade view); the per-row gold star removes. The host resolves
+   mints to display data (the bar stays presentational). ── */
+export interface TopBarWatchlistToken {
+  mint: string;
+  ticker: string;
+  name: string;
+  imageUrl: string | null;
+  emoji: string;
+  marketCapUsd: number;
+  change24h: number;
+}
+
+export interface TopBarWatchlist {
+  tokens: TopBarWatchlistToken[];
+  /** Row click — open this token (the Terminal pushes its ?v2= view). */
+  onOpenToken: (mint: string) => void;
+  /** Per-row gold star — remove from the watchlist store. */
+  onRemove: (mint: string) => void;
+}
+
+function fmtCompactUsd(n: number): string {
+  if (!Number.isFinite(n)) return "—";
+  if (n >= 1_000_000_000) return `$${(n / 1_000_000_000).toFixed(1)}B`;
+  if (n >= 1_000_000) return `$${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `$${(n / 1_000).toFixed(1)}K`;
+  return `$${Math.round(n)}`;
+}
+
+function WatchlistDropdown({ watchlist }: { watchlist: TopBarWatchlist }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="relative shrink-0">
+      <button
+        type="button"
+        aria-label="Watchlist"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border transition ${
+          open
+            ? "border-[#4ade80]/40 bg-[#4ade80]/10 text-white"
+            : "border-[#232723] bg-[#161916] text-[#8b938b] hover:text-white"
+        }`}
+      >
+        <Star size={16} />
+      </button>
+
+      {open && (
+        <>
+          <button type="button" aria-hidden tabIndex={-1} onClick={() => setOpen(false)} className="fixed inset-0 z-40 cursor-default" />
+          <div className="absolute left-0 top-[calc(100%+8px)] z-50 w-[290px] overflow-hidden rounded-xl border border-[#232723] bg-[#151815] p-2 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]">
+            <div className="flex items-center gap-1.5 px-1.5 pb-1.5 pt-1 font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-[#8b938b]">
+              <Star size={11} className="text-yellow-300" />
+              Watchlist
+            </div>
+            {watchlist.tokens.length === 0 ? (
+              <div className="px-1.5 pb-2.5 pt-1 text-[12px] font-semibold text-[#8b938b]">
+                Nothing starred yet
+              </div>
+            ) : (
+              <div className="max-h-[320px] space-y-0.5 overflow-y-auto">
+                {watchlist.tokens.map((t) => {
+                  const up = t.change24h >= 0;
+                  return (
+                    // div[role=button] host with a REAL <button> star inside —
+                    // never nest button-in-button (hydration warning).
+                    <div
+                      key={t.mint}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => {
+                        setOpen(false);
+                        watchlist.onOpenToken(t.mint);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.target !== e.currentTarget) return;
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setOpen(false);
+                          watchlist.onOpenToken(t.mint);
+                        }
+                      }}
+                      className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition hover:bg-white/[0.06] focus:outline-none focus-visible:ring-2 focus-visible:ring-green-400/60"
+                    >
+                      <span className="grid h-7 w-7 shrink-0 place-items-center overflow-hidden rounded-md bg-[#161916] ring-1 ring-inset ring-white/10">
+                        {t.imageUrl ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img src={t.imageUrl} alt="" aria-hidden className="h-full w-full object-cover" />
+                        ) : (
+                          <span aria-hidden className="text-[15px] leading-none">{t.emoji}</span>
+                        )}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[12.5px] font-extrabold leading-tight text-white">
+                          ${t.ticker}
+                        </span>
+                        <span className="block truncate text-[10.5px] leading-tight text-[#8b938b]">
+                          MC {fmtCompactUsd(t.marketCapUsd)}
+                        </span>
+                      </span>
+                      <span
+                        className={`shrink-0 text-[11.5px] font-bold tabular-nums ${up ? "text-green-400" : "text-rose-400"}`}
+                      >
+                        {up ? "+" : ""}
+                        {t.change24h.toFixed(1)}%
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          watchlist.onRemove(t.mint);
+                        }}
+                        aria-label={`Remove $${t.ticker} from watchlist`}
+                        title="Remove from watchlist"
+                        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-yellow-300 transition hover:bg-white/10 hover:text-yellow-200"
+                      >
+                        <Star size={13} fill="currentColor" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 /* ── wallet / holdings dropdown — the pump.fun-style balance panel in the
    header palette, per the review screenshot: $ balance pill → YOUR BALANCE
    panel (USD, SOL available, ◆ Green Diamonds, address chip w/ copy) +
@@ -131,6 +267,7 @@ export function SigmaTopBar({
   searchInputRef,
   onBack,
   onWatchlist,
+  watchlist,
   onLiveSpaces,
   liveSpacesCount = 69,
   liveSpacesButtonRef,
@@ -149,8 +286,13 @@ export function SigmaTopBar({
   searchInputRef?: React.Ref<HTMLInputElement>;
   /** Back square click (e.g. history.back()). */
   onBack?: () => void;
-  /** Watchlist square click (e.g. open the bottom-bar Watchlist drawer). */
+  /** Watchlist square click (e.g. open the bottom-bar Watchlist drawer).
+   *  Ignored when `watchlist` is provided (the star opens its own panel). */
   onWatchlist?: () => void;
+  /** Round-17 divergence: starred-tokens data + callbacks. When set, the
+   *  ⭐ becomes a dropdown trigger (compact panel under the star) instead
+   *  of calling onWatchlist. Omitted = kit-identical star button. */
+  watchlist?: TopBarWatchlist;
   /** Live Spaces button click (e.g. toggle the real LiveSpacesDrawer). */
   onLiveSpaces?: () => void;
   /** Real listener count for the pulsing badge (default: the mock 69). */
@@ -206,15 +348,22 @@ export function SigmaTopBar({
       </label>
 
       {/* Watchlist — Star icon (round-14 user ask; the canonical kit @
-          e4d3cfc used ClipboardList — divergence). Same wired behavior. */}
-      <button
-        type="button"
-        aria-label="Watchlist"
-        onClick={onWatchlist}
-        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#232723] bg-[#161916] text-[#8b938b] transition hover:text-white"
-      >
-        <Star size={16} />
-      </button>
+          e4d3cfc used ClipboardList — divergence). Round 17: with a
+          `watchlist` prop the star opens its own compact dropdown panel
+          (wallet/Quick-Buy idiom) instead of bridging to the bottom-bar
+          drawer; without it, the kit-identical onWatchlist button. */}
+      {watchlist ? (
+        <WatchlistDropdown watchlist={watchlist} />
+      ) : (
+        <button
+          type="button"
+          aria-label="Watchlist"
+          onClick={onWatchlist}
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#232723] bg-[#161916] text-[#8b938b] transition hover:text-white"
+        >
+          <Star size={16} />
+        </button>
+      )}
 
       {/* Trending category dropdown slot — directly right of the star
           (round-15 user ask; the Terminal hosts its TopRailCategoryDropdown

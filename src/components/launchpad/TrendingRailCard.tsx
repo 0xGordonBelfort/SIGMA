@@ -24,7 +24,7 @@
 //     ?token= trading view the board rows open. Heart/star clicks stop
 //     propagation. All marquee mechanics stay in the rails.
 
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { Star } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
@@ -76,6 +76,7 @@ export function TrendingRailCard({
   diamonds,
   hearted,
   onHeart,
+  onStar,
 }: {
   entry: TerminalEntry;
   rank: number;
@@ -95,6 +96,15 @@ export function TrendingRailCard({
   diamonds: number;
   hearted: boolean;
   onHeart: (id: string, rects: HeartTapRects) => void;
+  /** Round 17: star-ADD reward — floating ★ + diamond burst + point
+   *  credit on the shared DiamondRewards bus (the rail passes the lifted
+   *  engagement's onStar). Only invoked when the toggle ADDS the token;
+   *  un-star fires nothing. */
+  onStar?: (
+    id: string,
+    rects: HeartTapRects,
+    creatorRect?: DOMRect | null
+  ) => void;
 }) {
   const { launch } = entry;
   // Watchlist star — the SAME localStorage favorites store the DEX table
@@ -103,6 +113,11 @@ export function TrendingRailCard({
   // the bottom-bar Watchlist drawer agree).
   const favorites = useLocalFavorites();
   const starred = favorites.has(launch.mint);
+  // FX geometry: the burst flies to the reactions row's ◆ chip (shared via
+  // this ref) and a diamond flies to the art (the creator stand-in — same
+  // role the DEX row's avatar plays).
+  const artRef = useRef<HTMLDivElement>(null);
+  const diamondChipRef = useRef<HTMLSpanElement>(null);
   return (
     <div
       role="button"
@@ -125,6 +140,7 @@ export function TrendingRailCard({
     >
       {/* ── The graphic (212×132) — everything that was the whole card. ── */}
       <div
+        ref={artRef}
         className={cn(
           "relative h-[132px] overflow-hidden rounded-xl border border-white/10 bg-ink-900 transition-colors duration-150",
           hoverBorderClass
@@ -240,21 +256,36 @@ export function TrendingRailCard({
 
       {/* Watchlist ★ — resting-visible chip, bottom-right OF the graphic.
           Same store + fill/color idiom as the DEX table's star column;
-          stopPropagation so toggling never opens the trading view. */}
+          stopPropagation so toggling never opens the trading view.
+          Round 17: ADDING fires the recovered star reward (floating ★ +
+          diamond burst + point credit) via onStar — the DEX screener's
+          add-only rule; removing stays FX-free. */}
       <button
         type="button"
         onClick={(e) => {
           e.preventDefault();
           e.stopPropagation();
-          favorites.toggle(launch.mint);
+          const trigger = e.currentTarget as HTMLElement;
+          const added = favorites.toggle(launch.mint);
+          if (added && onStar) {
+            onStar(
+              launch.mint,
+              {
+                heartRect: trigger.getBoundingClientRect(),
+                diamondRect:
+                  diamondChipRef.current?.getBoundingClientRect() ?? null,
+              },
+              artRef.current?.getBoundingClientRect() ?? null
+            );
+          }
         }}
         aria-pressed={starred}
         aria-label={
           starred
             ? `Remove $${launch.ticker} from watchlist`
-            : `Add $${launch.ticker} to watchlist`
+            : `Add $${launch.ticker} to watchlist — earns a diamond`
         }
-        title={starred ? "Remove from Watchlist" : "Add to Watchlist"}
+        title={starred ? "Remove from Watchlist" : "Watchlist + earn a diamond"}
         data-testid="rail-card-star"
         className={cn(
           "absolute bottom-1.5 right-1.5 z-10 inline-flex h-6 w-6 items-center justify-center rounded-md bg-black/60 backdrop-blur-sm transition-colors",
@@ -282,6 +313,7 @@ export function TrendingRailCard({
         hearted={hearted}
         onHeart={onHeart}
         className="mt-1.5 px-1"
+        diamondRef={diamondChipRef}
       />
     </div>
   );

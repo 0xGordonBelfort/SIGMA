@@ -44,11 +44,12 @@ export const CUE_GRID_CLASS =
  *  desktop review widths (user, round 7: auto-fill was flowing ~7 across the
  *  Terminal's full-width column). Below ~1100px it steps down (4 → 3 → 2)
  *  so cards are never squeezed unreadably. Same gaps + card behavior as
- *  CUE_GRID_CLASS; only the column template differs. px-[30px] (round 15):
- *  a 30px cushion on BOTH sides — the fluid tracks absorb the 60px, so the
- *  cards nudge toward center and shrink slightly. Scoped to the Terminal's
- *  Creators / Pre-Sales / Predictions grids (this constant's only users);
- *  the token-pages-preview grids (CUE_GRID_CLASS) and the board are
- *  untouched. */
+ *  CUE_GRID_CLASS; only the column template differs. px-[60px] (round 17,
+ *  doubled from round 15's 30px): a 60px cushion on BOTH sides — the
+ *  fluid tracks absorb the 120px, so the cards nudge toward center and
+ *  shrink to fit (still exactly 5/row, gaps unchanged). Scoped to the
+ *  Terminal's Creators / Pre-Sales / Predictions grids (this constant's
+ *  only users); the token-pages-preview grids (CUE_GRID_CLASS) and the
+ *  board are untouched. */
 export const CUE_GRID_5COL_CLASS =
-  "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 min-[1100px]:grid-cols-5 gap-x-4 gap-y-[26px] px-[30px]";
+  "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 min-[1100px]:grid-cols-5 gap-x-4 gap-y-[26px] px-[60px]";
