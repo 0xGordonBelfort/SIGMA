@@ -82,13 +82,17 @@ export function CalloutPopover({
   const callerAvatarRef = useRef<HTMLButtonElement>(null);
   const repostWrapRef = useRef<HTMLDivElement>(null);
 
-  // Seeds so counts read consistently per callout.
+  // Seeded counts, and ONLY for the procedural fixture path (where `diamonds`
+  // is a number). A REAL callout has no heart/repost/diamond aggregate — the
+  // Callout table stores none and greenDiamonds is private — so those counts
+  // stay null and the chips render without a number instead of showing a
+  // hash-derived total for a real, named user.
   const seedHearts = useMemo(
-    () => (callout ? 40 + (callout.diamonds % 460) : 0),
+    () => (callout && callout.diamonds != null ? 40 + (callout.diamonds % 460) : null),
     [callout]
   );
   const seedReposts = useMemo(
-    () => (callout ? 3 + (callout.diamonds % 60) : 0),
+    () => (callout && callout.diamonds != null ? 3 + (callout.diamonds % 60) : null),
     [callout]
   );
 
@@ -178,9 +182,9 @@ export function CalloutPopover({
   const tokenAmount =
     token.priceUsd > 0 ? callout.positionUsd / token.priceUsd : 0;
 
-  const heartCount = seedHearts + heartBump;
-  const diamondCount = callout.diamonds + diamondBump;
-  const repostCount = seedReposts + repostBump;
+  const heartCount = seedHearts != null ? seedHearts + heartBump : null;
+  const diamondCount = callout.diamonds != null ? callout.diamonds + diamondBump : null;
+  const repostCount = seedReposts != null ? seedReposts + repostBump : null;
 
   // Heart → user + token creator each earn a diamond, with the explode + fly
   // animation (same bus the Q-cards use). Once per hour per callout.
@@ -277,7 +281,7 @@ export function CalloutPopover({
             aria-label={
               reposted ? "Reposted — open repost options" : "Repost this callout"
             }
-            title={`${repostCount.toLocaleString()} reposts`}
+            title={repostCount != null ? `${repostCount.toLocaleString()} reposts` : "Repost"}
             className="inline-flex items-center gap-1.5 text-[11px] font-extrabold tabular-nums transition active:scale-95"
           >
             {/* count to the LEFT of the icon */}
@@ -288,7 +292,7 @@ export function CalloutPopover({
                 reposted ? "text-green-400" : "text-ink-300"
               )}
             >
-              {fmtCount(repostCount)}
+              {repostCount != null ? fmtCount(repostCount) : ""}
             </span>
             {/* square rounded-corner bordered icon */}
             <span
@@ -361,12 +365,23 @@ export function CalloutPopover({
           aria-label={`Open @${callout.handle}'s profile`}
           className="shrink-0 rounded-xl ring-1 ring-inset ring-white/15 transition hover:ring-[#4ade80]/60 active:scale-95"
         >
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src={callout.avatarUrl}
-            alt={callout.name}
-            className="h-11 w-11 rounded-xl object-cover"
-          />
+          {/* A REAL caller may simply have no avatar set. Render their initial
+              rather than substituting a stock photo of a stranger. */}
+          {callout.avatarUrl ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={callout.avatarUrl}
+              alt={callout.name}
+              className="h-11 w-11 rounded-xl object-cover"
+            />
+          ) : (
+            <span
+              aria-hidden
+              className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#1e221e] text-[16px] font-bold uppercase text-white/80"
+            >
+              {(callout.name || callout.handle || "?").slice(0, 1)}
+            </span>
+          )}
         </button>
         <div className="min-w-0">
           <button
@@ -463,11 +478,15 @@ export function CalloutPopover({
         <span
           ref={diamondChipRef}
           className="relative inline-flex items-center gap-1.5 text-[12px] font-black tabular-nums text-green-300"
-          title={`${diamondCount.toLocaleString()} diamond reward points`}
+          title={
+            diamondCount != null
+              ? `${diamondCount.toLocaleString()} diamond reward points`
+              : "Diamond reward points"
+          }
         >
           <DiamondGlyph size={14} glow />
           <span key={diamondCount} className="sigma-count-pop">
-            {fmtCount(diamondCount)}
+            {diamondCount != null ? fmtCount(diamondCount) : ""}
           </span>
           {rewardPulse > 0 && (
             <span
@@ -491,7 +510,11 @@ export function CalloutPopover({
           onClick={onHeart}
           aria-pressed={hearted}
           aria-label="Heart this callout to earn a diamond"
-          title={`${heartCount.toLocaleString()} hearts · tap to earn a diamond`}
+          title={
+            heartCount != null
+              ? `${heartCount.toLocaleString()} hearts · tap to earn a diamond`
+              : "Tap to earn a diamond"
+          }
           className={cn(
             "inline-flex items-center gap-1.5 text-[12px] font-black tabular-nums transition-all duration-150 active:scale-90",
             hearted ? "text-rose-300" : "text-rose-400 hover:text-rose-300"
@@ -504,7 +527,7 @@ export function CalloutPopover({
             className={cn("transition-transform", hearted && "scale-110")}
           />
           <span key={heartCount} className="sigma-count-pop">
-            {fmtCount(heartCount)}
+            {heartCount != null ? fmtCount(heartCount) : ""}
           </span>
         </button>
       </div>

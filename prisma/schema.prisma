@@ -2425,6 +2425,10 @@ model Callout {
   // Cooldown lookup (latest call per user) + resolver scan.
   @@index([userId, createdAt])
   @@index([status, createdAt])
+  // Per-subject read: "who called this mint, newest first" — backs
+  // GET /api/callouts?mint= for the chart's callout bubbles. Without it
+  // that query is an unindexed scan (subjectId is a loose string, not an FK).
+  @@index([subjectKind, subjectId, createdAt])
 }
 
 model CalloutReward {

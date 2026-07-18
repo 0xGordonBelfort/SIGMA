@@ -142,29 +142,37 @@ export function HeaderActionRow({
   xHref,
   website,
   webHref,
+  telegram,
   creatorRef,
 }: {
-  xHandle: string;
-  xHref: string;
-  website: string;
-  webHref: string;
+  xHandle: string | null;
+  /** Real destination, or null when the launch linked no X account. */
+  xHref: string | null;
+  website: string | null;
+  webHref: string | null;
+  telegram: string | null;
   creatorRef?: React.RefObject<HTMLElement | null>;
 }) {
   const rewards = useDiamondRewards();
   const [hearted, setHearted] = useState(false);
 
-  // deterministic seed from the handle → stable counts (mirrors TokenTradingView)
-  const key = xHandle || "sigma";
-  let seed = 0;
-  for (let i = 0; i < key.length; i++) seed = (seed * 31 + key.charCodeAt(i)) >>> 0;
-  const likeCount = 200 + (seed % 9_800);
-  const [diamondCount, setDiamondCount] = useState(() => 50 + ((seed >>> 5) % 4_950));
+  // Per-token heart + diamond TOTALS have no backing store: serializeForCard
+  // pins heartCount/diamondReward to null for real rows, and MarketEngagement is
+  // keyed to prediction markets, not mints. These counters used to be seeded off
+  // a hash of the @handle ("200 + seed % 9800"), so every token displayed a
+  // confident five-figure like count that meant nothing.
+  //
+  // The counts are therefore hidden until an aggregate exists. The BUTTONS stay
+  // live — hearting still fires the app's real DiamondRewards effect, and the
+  // bonding-bar milestone credit below still animates — we just don't assert a
+  // total we can't measure.
+  const [sessionDiamonds, setSessionDiamonds] = useState(0);
 
   // The bonding-curve bar (CHANGE #4) credits this counter on each milestone.
   useEffect(() => {
     const onCredit = (e: Event) => {
       const amount = (e as CustomEvent<number>).detail || 0;
-      setDiamondCount((c) => c + amount);
+      setSessionDiamonds((c) => c + amount);
     };
     window.addEventListener("tv2:diamond-credit", onCredit);
     return () => window.removeEventListener("tv2:diamond-credit", onCredit);
@@ -184,27 +192,37 @@ export function HeaderActionRow({
         desc="Add this token to your watchlist."
         icon={<Star size={15} />}
       />
-      <HeaderGridIcon
-        tone="neutral"
-        label="Telegram"
-        desc="Join the Telegram community for this token."
-        href="#"
-        icon={<Send size={15} />}
-      />
-      <HeaderGridIcon
-        tone="neutral"
-        label="Website"
-        desc={website}
-        href={webHref}
-        icon={<Globe size={15} />}
-      />
-      <HeaderGridIcon
-        tone="neutral"
-        label="X / Twitter"
-        desc={xHandle}
-        href={xHref}
-        icon={<XLogo size={14} />}
-      />
+      {telegram && (
+        <HeaderGridIcon
+          tone="neutral"
+          label="Telegram"
+          desc="Join the Telegram community for this token."
+          href={
+            /^https?:\/\//i.test(telegram)
+              ? telegram
+              : `https://t.me/${telegram.replace(/^@/, "")}`
+          }
+          icon={<Send size={15} />}
+        />
+      )}
+      {website && webHref && (
+        <HeaderGridIcon
+          tone="neutral"
+          label="Website"
+          desc={website}
+          href={webHref}
+          icon={<Globe size={15} />}
+        />
+      )}
+      {xHandle && xHref && (
+        <HeaderGridIcon
+          tone="neutral"
+          label="X / Twitter"
+          desc={xHandle}
+          href={xHref}
+          icon={<XLogo size={14} />}
+        />
+      )}
       <HeaderGridIcon
         tone="green"
         label="Creator Rewards"
@@ -223,7 +241,7 @@ export function HeaderActionRow({
         tone="rose"
         label="Likes"
         desc="Like this token — sends a Diamond to you and the creator."
-        count={fmtCompact(likeCount + (hearted ? 1 : 0))}
+        count={hearted ? "1" : undefined}
         icon={<Heart size={15} fill="currentColor" />}
         onClick={(e) => {
           if (hearted) return;
@@ -246,7 +264,7 @@ export function HeaderActionRow({
         tone="green"
         label="Diamond rewards"
         desc="Diamond reward points earned from engagement on this token."
-        count={fmtCompact(diamondCount)}
+        count={sessionDiamonds > 0 ? fmtCompact(sessionDiamonds) : undefined}
         icon={<DiamondGlyph size={15} />}
       />
     </div>

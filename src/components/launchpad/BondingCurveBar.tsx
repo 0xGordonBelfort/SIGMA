@@ -105,6 +105,7 @@ export function BondingCurveBar({
   driftTopRight = false,
   portalBursts = false,
   percentClassName,
+  progress,
 }: {
   /** Deterministic seed (token mint or prediction-market id) for the
    *  curve's starting climb point — so a given subject always opens at
@@ -154,11 +155,21 @@ export function BondingCurveBar({
   /** Extra classes for the right-side % readout — e.g. a fixed width so the
    *  bar length doesn't shift when the readout content changes. */
   percentClassName?: string;
+  /** REAL bonding progress as a 0..100 percentage. When supplied the bar is
+   *  CONTROLLED: it renders the token's actual position on the curve and the
+   *  simulated auto-climb is disabled (milestone bursts still fire when real
+   *  progress crosses one). Omit to keep the legacy seeded demo climb — every
+   *  existing caller does, so their behaviour is unchanged. */
+  progress?: number | null;
 }) {
   // Deterministic per-seed start so a given subject always opens at the
   // same point — seeded a few K below a milestone so the first reward
   // fires within ~5-12s of viewing.
-  const start = useMemo(() => seedStart(seed), [seed]);
+  const controlled = progress != null && Number.isFinite(progress);
+  const start = useMemo(
+    () => (controlled ? (Math.max(0, Math.min(100, progress!)) / 100) * TARGET : seedStart(seed)),
+    [seed, controlled, progress]
+  );
   const [value, setValue] = useState(start);
   const [bursts, setBursts] = useState<ActiveBurst[]>([]);
   // Bar's viewport rect at the moment a burst fires — used to position the
@@ -190,6 +201,9 @@ export function BondingCurveBar({
   // over the title input; resumes when editing ends.
   useEffect(() => {
     if (paused) return;
+    // Controlled mode: the value IS the token's real curve position — never
+    // simulate buys on top of it.
+    if (controlled) return;
     const tick = window.setInterval(() => {
       setValue((v) => {
         if (v >= TARGET) {
@@ -208,7 +222,7 @@ export function BondingCurveBar({
       });
     }, 2000);
     return () => window.clearInterval(tick);
-  }, [start, paused, loop]);
+  }, [start, paused, loop, controlled]);
 
   // Milestone detection — runs whenever the value advances. Walks the
   // ordered milestone list in case a single tick vaults more than one.

@@ -70,13 +70,26 @@ function FlyDiamondFx({ d }: { d: FlyD }) {
 export function BondingBar({
   seed,
   mode = "bonding",
-  athValue = "$20.4K",
+  athValue,
+  raisedSol,
+  graduationSol,
+  progress,
 }: {
   seed: string;
   /** "bonding" (curve climbing) or "ath" (graduated — shows the all-time high). */
   mode?: "bonding" | "ath";
-  /** All-time-high value shown on the right in ATH mode (replaces the %). */
+  /** All-time-high value shown on the right in ATH mode (replaces the %).
+   *  Undefined when no ATH aggregate exists — the readout is then hidden
+   *  rather than showing a fabricated high. */
   athValue?: string;
+  /** REAL SOL raised into the curve, and the graduation target. Null when the
+   *  launch kind doesn't report it (serializeForCard only fills raisedSol for
+   *  PUMP_MAX) — the footer then reads "—" instead of inventing a number. */
+  raisedSol?: number | null;
+  graduationSol?: number | null;
+  /** REAL curve progress 0..100. Passing it makes the bar controlled; omitting
+   *  it keeps the seeded demo climb. */
+  progress?: number | null;
 }) {
   const [flyDiamonds, setFlyDiamonds] = useState<FlyD[]>([]);
   const flyIdRef = useRef(0);
@@ -138,9 +151,12 @@ export function BondingBar({
           <BondingCurveBar
             seed={seed}
             metrics={null}
+            progress={progress}
             showPercent
             sparkler
-            loop
+            // Only the seeded demo climb loops; a controlled bar sits at the
+            // token's real position.
+            loop={progress == null}
             portalBursts
             onMilestone={(_milestone, diamonds, originRect) =>
               flyMilestoneToBalance(diamonds, originRect)
@@ -164,7 +180,7 @@ export function BondingBar({
             }
           />
         </div>
-        {isAth && (
+        {isAth && athValue && (
           <span className="shrink-0 text-[14px] font-bold tabular-nums text-white">
             {athValue}
           </span>
@@ -173,8 +189,19 @@ export function BondingBar({
 
       {/* metrics — match the bottom-right card */}
       <div className="mt-1.5 flex items-center justify-between text-[12px] text-[#8b938b]">
-        <span>21.818 SOL in bonding curve</span>
-        <span>$32,033 to graduate</span>
+        <span>
+          {raisedSol != null
+            ? `${raisedSol.toLocaleString(undefined, { maximumFractionDigits: 3 })} SOL in bonding curve`
+            : "Curve progress unavailable"}
+        </span>
+        {raisedSol != null && graduationSol != null && (
+          <span>
+            {Math.max(0, graduationSol - raisedSol).toLocaleString(undefined, {
+              maximumFractionDigits: 2,
+            })}{" "}
+            SOL to graduate
+          </span>
+        )}
       </div>
 
       {flyDiamonds.length > 0 &&

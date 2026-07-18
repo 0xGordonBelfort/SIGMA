@@ -26,8 +26,18 @@ export interface ChartCallout {
   pnlUsd: number;
   /** Unrealized P&L as a percentage (signed; 0 when none). */
   pnlPct: number;
-  /** Caller's diamond (reward points) balance. */
-  diamonds: number;
+  /** Caller's diamond (reward points) balance. Null when unknown — the real
+   *  callouts feed deliberately does not expose the private greenDiamonds
+   *  balance, so readers must hide the chip rather than print 0. */
+  diamonds: number | null;
+  /** REAL call timestamp (ISO), when the callout came from the Callout table.
+   *  Absent on the procedural fixture — readers must not invent one from `at`. */
+  calledAtIso?: string;
+  /** REAL market cap recorded at call time (USD). */
+  calledAtMcUsd?: number | null;
+  /** False when the caller's position is genuinely UNKNOWN (no position store).
+   *  Readers must then say nothing rather than assert "not holding anymore". */
+  positionKnown?: boolean;
 }
 
 const NAMES: { name: string; handle: string }[] = [

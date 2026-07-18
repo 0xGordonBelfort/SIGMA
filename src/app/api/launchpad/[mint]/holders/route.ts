@@ -1,0 +1,243 @@
+// /api/launchpad/[mint]/holders — the REAL top holders of a token.
+//
+// Builds on /api/terminal/holders (which returns only anonymous {label, pct}
+// slots) and adds the piece the holders TABLE needs: the actual OWNER wallet
+// behind each slot, resolved to a Sigma identity where one exists.
+//
+// getTokenLargestAccounts returns TOKEN ACCOUNT (ATA) addresses — an ATA is NOT
+// the holder's wallet, and rendering one as if it were is a real correctness
+// bug. We therefore do one extra getMultipleParsedAccounts call over the top
+// accounts to read each one's `owner`, then batch-resolve those owners.
+//
+// Concentration math is inherited verbatim from the terminal route, including
+// the subtlety that matters most: before graduation the protocol's curve vault
+// PDA holds nearly the entire supply, so it is dropped from the ranking and
+// percentages are measured against the CIRCULATING remainder.
+//
+// What this route deliberately does NOT return, because nothing backs it:
+//   • entry market cap / P&L / realized gains — there is no Position or Holding
+//     model, and no historical per-wallet balance snapshots exist. Derivable
+//     only by replaying the trade ledger, which misses transfers and airdrops.
+//   • per-holder hearts / token-specific diamonds — no such aggregate exists.
+// Callers render "—" for those columns.
+//
+// NETWORK CAVEAT: getConnection() defaults to DEVNET (src/lib/solanaConfig.ts).
+// These numbers reflect whatever cluster NEXT_PUBLIC_SOLANA_RPC_URL points at.
+
+import { NextResponse } from "next/server";
+import { PublicKey } from "@solana/web3.js";
+import { prisma } from "@/lib/prisma";
+import { getConnection } from "@/lib/solanaConfig";
+import { deriveSigmaVault, isSigmaConfigured } from "@/lib/solana/programs";
+import { resolveWalletIdentities } from "@/lib/launchpad/resolveWallets";
+
+export const dynamic = "force-dynamic";
+
+const MINT_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+const CACHE_TTL_MS = 30_000;
+const TOP_N = 20;
+
+export interface HolderRow {
+  rank: number;
+  /** The OWNER wallet (not the token account). */
+  owner: string | null;
+  tokenAccount: string;
+  amount: number;
+  pct: number;
+  isDev: boolean;
+  handle: string | null;
+  displayName: string | null;
+  avatarUrl: string | null;
+}
+
+interface Payload {
+  mint: string;
+  top10Pct: number | null;
+  holders: HolderRow[];
+  /** Set when the chain read failed — callers show an error state, not zeros. */
+  error?: string;
+  fetchedAt: string;
+}
+
+// Bounded LRU-ish cache. The key is caller-supplied, so an unbounded Map would
+// grow without limit under a loop of random (but well-formed) mints — and every
+// miss costs two RPC calls. We also coalesce concurrent misses for the same mint
+// so a burst of traffic on a trending token produces ONE chain read, not N.
+const MAX_CACHE_ENTRIES = 500;
+const cache = new Map<string, { at: number; payload: Payload }>();
+const inflight = new Map<string, Promise<Payload>>();
+
+function putCache(mint: string, payload: Payload) {
+  // Never cache a failed read — it would pin an error for the whole TTL.
+  if (payload.error) return;
+  if (cache.size >= MAX_CACHE_ENTRIES) {
+    // Drop the oldest insertion (Map preserves insertion order).
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(mint, { at: Date.now(), payload });
+}
+
+export async function GET(
+  _req: Request,
+  ctx: { params: Promise<{ mint: string }> }
+) {
+  const { mint } = await ctx.params;
+  if (!mint || !MINT_RE.test(mint)) {
+    return NextResponse.json(
+      { error: "BAD_MINT", message: "Path param must be a base58 mint." },
+      { status: 400 }
+    );
+  }
+  const hit = cache.get(mint);
+  if (hit && Date.now() - hit.at < CACHE_TTL_MS) {
+    return NextResponse.json(hit.payload);
+  }
+  if (hit) cache.delete(mint);
+
+  // Only spend an RPC read on a mint we actually know about — otherwise anyone
+  // can burn provider quota with a loop of random base58 strings.
+  const known = await prisma.tokenLaunch
+    .findUnique({ where: { mint }, select: { mint: true } })
+    .catch(() => null);
+  if (!known) {
+    return NextResponse.json(
+      { error: "NOT_FOUND", message: "No launch for that mint." },
+      { status: 404 }
+    );
+  }
+
+  const existing = inflight.get(mint);
+  if (existing) return NextResponse.json(await existing);
+
+  const job = computeHolders(mint).finally(() => inflight.delete(mint));
+  inflight.set(mint, job);
+  const payload = await job;
+  putCache(mint, payload);
+  return NextResponse.json(payload);
+}
+
+async function computeHolders(mint: string): Promise<Payload> {
+  const fetchedAt = new Date().toISOString();
+  let mintPk: PublicKey;
+  try {
+    mintPk = new PublicKey(mint);
+  } catch {
+    return { mint, top10Pct: null, holders: [], error: "INVALID_MINT", fetchedAt };
+  }
+
+  try {
+    const conn = getConnection();
+    const [largest, supply] = await Promise.all([
+      conn.getTokenLargestAccounts(mintPk),
+      conn.getTokenSupply(mintPk),
+    ]);
+    const decimals = supply.value.decimals;
+    const supplyRaw = BigInt(supply.value.amount);
+    if (supplyRaw <= 0n) {
+      return { mint, top10Pct: null, holders: [], fetchedAt };
+    }
+
+    // Drop the protocol's curve vault — it holds nearly the whole pre-graduation
+    // supply and is not a holder. Concentration is measured against what's
+    // actually circulating.
+    let vaultToken: string | null = null;
+    if (isSigmaConfigured()) {
+      try {
+        vaultToken = deriveSigmaVault(mintPk)[0].toBase58();
+      } catch {
+        vaultToken = null;
+      }
+    }
+    const ranked = largest.value.filter(
+      (a) => a.address.toBase58() !== vaultToken
+    );
+    const vaultRaw = largest.value
+      .filter((a) => a.address.toBase58() === vaultToken)
+      .reduce((sum, a) => sum + BigInt(a.amount), 0n);
+    const circulatingRaw = supplyRaw - vaultRaw;
+    if (circulatingRaw <= 0n) {
+      return { mint, top10Pct: null, holders: [], fetchedAt };
+    }
+
+    const top = ranked.slice(0, TOP_N);
+
+    // ONE call resolves every token account's owner. Without this the table
+    // would be showing ATAs labelled as wallets.
+    let owners: (string | null)[] = top.map(() => null);
+    try {
+      const parsed = await conn.getMultipleParsedAccounts(
+        top.map((a) => a.address)
+      );
+      owners = parsed.value.map((acc) => {
+        const data = acc?.data;
+        if (data && typeof data === "object" && "parsed" in data) {
+          const o = (data as { parsed?: { info?: { owner?: string } } }).parsed
+            ?.info?.owner;
+          return typeof o === "string" ? o : null;
+        }
+        return null;
+      });
+    } catch (e) {
+      console.warn(
+        `[/api/launchpad/${mint}/holders] owner lookup failed:`,
+        e instanceof Error ? e.message : e
+      );
+    }
+
+    const creator = await prisma.tokenLaunch
+      .findUnique({ where: { mint }, select: { creatorAddress: true } })
+      .then((r) => r?.creatorAddress ?? null)
+      .catch(() => null);
+
+    const identities = await resolveWalletIdentities(
+      owners.filter((o): o is string => !!o)
+    );
+
+    // Floor to basis points in bigint before converting, so rounding can't
+    // inflate a slot's share.
+    const pctOf = (raw: string) =>
+      Number((BigInt(raw) * 10_000n) / circulatingRaw) / 100;
+
+    const holders: HolderRow[] = top.map((acc, i) => {
+      const owner = owners[i] ?? null;
+      const id = owner ? identities.get(owner) : undefined;
+      return {
+        rank: i + 1,
+        owner,
+        tokenAccount: acc.address.toBase58(),
+        amount: Number(BigInt(acc.amount)) / 10 ** decimals,
+        pct: pctOf(acc.amount),
+        // Tagged off the real owner wallet, which is stricter than the ATA
+        // comparison the terminal route has to fall back on.
+        isDev: !!owner && !!creator && owner === creator,
+        handle: id?.handle ?? null,
+        displayName: id?.displayName ?? null,
+        avatarUrl: id?.avatarUrl ?? null,
+      };
+    });
+
+    const top10Pct = Number(
+      holders
+        .slice(0, 10)
+        .reduce((sum, h) => sum + h.pct, 0)
+        .toFixed(2)
+    );
+
+    return { mint, top10Pct, holders, fetchedAt };
+  } catch (e) {
+    console.warn(
+      `[/api/launchpad/${mint}/holders] RPC scan failed:`,
+      e instanceof Error ? e.message : e
+    );
+    // Degrade to an explicit error, never to zeros that would read as
+    // "this token has no holders".
+    return {
+      mint,
+      top10Pct: null,
+      holders: [],
+      error: "RPC_UNAVAILABLE",
+      fetchedAt,
+    };
+  }
+}

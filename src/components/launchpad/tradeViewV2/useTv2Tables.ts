@@ -1,0 +1,384 @@
+"use client";
+
+// Real data for the expanded trade view's Holders / Trades / Stats / Callouts.
+//
+// Every row here comes from a real source:
+//   • holders  → GET /api/launchpad/[mint]/holders  (on-chain getTokenLargestAccounts,
+//                curve-vault excluded, ATA→owner resolved, owners→Sigma identities)
+//   • trades   → GET /api/launchpad/[mint]/trades   (TokenTrade ∪ DexSwap)
+//   • callouts → GET /api/callouts/by-mint          (the real Callout table)
+//
+// Fields with NO backing store are typed `null` so the render sites are forced
+// to show "—" instead of a plausible-looking number. Specifically absent:
+//   entry market cap, P&L, per-row hearts, per-row token-specific diamonds.
+// See each route's header comment for why.
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { tv2ShortAddr } from "./tokenContext";
+
+/* ── formatting ───────────────────────────────────────────────────────────── */
+
+/** 28_300_000 → "28.3M". */
+export function tv2Compact(n: number): string {
+  if (!Number.isFinite(n)) return "—";
+  const abs = Math.abs(n);
+  if (abs >= 1e9) return `${(n / 1e9).toFixed(2)}B`;
+  if (abs >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+  if (abs >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
+  return n.toFixed(abs >= 1 ? 0 : 2);
+}
+
+function fmtUsd(n: number | null): string | null {
+  if (n == null || !Number.isFinite(n)) return null;
+  if (Math.abs(n) >= 1000) return `$${tv2Compact(n)}`;
+  return `$${n.toFixed(2)}`;
+}
+
+function ago(iso: string): string {
+  const s = Math.max(
+    0,
+    Math.floor((Date.now() - new Date(iso).getTime()) / 1000),
+  );
+  if (s < 60) return `${s}s ago`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ago`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h ago`;
+  return `${Math.floor(h / 24)}d ago`;
+}
+
+/* ── shared fetch state ───────────────────────────────────────────────────── */
+
+interface Fetched<T> {
+  data: T | null;
+  loading: boolean;
+  error: string | null;
+}
+
+// Several cards read the SAME endpoint (HoldersPanel + AuditCard both want
+// holders; ChartSection + CalloutsCard both want callouts). Without coalescing
+// each mount fires its own request — and the holders route is an on-chain RPC
+// read, so duplicates cost real quota. One in-flight promise per URL, plus a
+// short result TTL, collapses them.
+const INFLIGHT = new Map<string, Promise<unknown>>();
+const RESULT_TTL_MS = 15_000;
+const RESULTS = new Map<string, { at: number; data: unknown }>();
+
+function fetchShared<T>(url: string): Promise<T> {
+  const cached = RESULTS.get(url);
+  if (cached && Date.now() - cached.at < RESULT_TTL_MS) {
+    return Promise.resolve(cached.data as T);
+  }
+  const existing = INFLIGHT.get(url);
+  if (existing) return existing as Promise<T>;
+  const p = fetch(url, { cache: "no-store" })
+    .then(async (r) => {
+      if (!r.ok) throw new Error(`${r.status}`);
+      return (await r.json()) as T;
+    })
+    .then((data) => {
+      RESULTS.set(url, { at: Date.now(), data });
+      return data;
+    })
+    .finally(() => {
+      INFLIGHT.delete(url);
+    });
+  INFLIGHT.set(url, p);
+  return p;
+}
+
+function useJson<T>(url: string | null): Fetched<T> & { reload: () => void } {
+  const [state, setState] = useState<Fetched<T>>({
+    data: null,
+    loading: !!url,
+    error: null,
+  });
+  const [nonce, setNonce] = useState(0);
+  const reqRef = useRef(0);
+  const reload = useCallback(() => {
+    // Bypass the shared result cache on an explicit reload.
+    if (url) RESULTS.delete(url);
+    setNonce((n) => n + 1);
+  }, [url]);
+
+  useEffect(() => {
+    if (!url) {
+      setState({ data: null, loading: false, error: null });
+      return;
+    }
+    const id = ++reqRef.current;
+    let cancelled = false;
+    setState((s) => ({ ...s, loading: true, error: null }));
+    fetchShared<T>(url)
+      .then((data) => {
+        if (cancelled || id !== reqRef.current) return;
+        setState({ data, loading: false, error: null });
+      })
+      .catch((e: unknown) => {
+        if (cancelled || id !== reqRef.current) return;
+        setState({
+          data: null,
+          loading: false,
+          error: e instanceof Error ? e.message : "Request failed",
+        });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [url, nonce]);
+
+  return { ...state, reload };
+}
+
+/* ── holders ──────────────────────────────────────────────────────────────── */
+
+export interface Tv2HolderRow {
+  key: string;
+  rank: number;
+  /** Truncated OWNER wallet for display (not the token account). */
+  wallet: string;
+  fullWallet: string | null;
+  handle: string | null;
+  displayName: string | null;
+  avatarUrl: string | null;
+  isDev: boolean;
+  supply: string; // "2.83%"
+  supplyPct: number;
+  balance: string; // "28.3M"
+  /** No Position/Holding model and no balance snapshots exist — see route. */
+  entry: null;
+  pnlUsd: null;
+  pnlPct: null;
+  hearts: null;
+  diamonds: null;
+}
+
+interface HoldersResponse {
+  top10Pct: number | null;
+  holders: {
+    rank: number;
+    owner: string | null;
+    tokenAccount: string;
+    amount: number;
+    pct: number;
+    isDev: boolean;
+    handle: string | null;
+    displayName: string | null;
+    avatarUrl: string | null;
+  }[];
+  error?: string;
+}
+
+export function useTv2Holders(mint: string) {
+  const { data, loading, error } = useJson<HoldersResponse>(
+    mint ? `/api/launchpad/${encodeURIComponent(mint)}/holders` : null,
+  );
+  const rows: Tv2HolderRow[] = useMemo(
+    () =>
+      (data?.holders ?? []).map((h) => ({
+        key: h.tokenAccount,
+        rank: h.rank,
+        wallet: h.owner ? tv2ShortAddr(h.owner) : tv2ShortAddr(h.tokenAccount),
+        fullWallet: h.owner,
+        handle: h.handle,
+        displayName: h.displayName,
+        avatarUrl: h.avatarUrl,
+        isDev: h.isDev,
+        supply: `${h.pct.toFixed(2)}%`,
+        supplyPct: h.pct,
+        balance: tv2Compact(h.amount),
+        entry: null,
+        pnlUsd: null,
+        pnlPct: null,
+        hearts: null,
+        diamonds: null,
+      })),
+    [data],
+  );
+  return {
+    rows,
+    top10Pct: data?.top10Pct ?? null,
+    loading,
+    // An explicit chain error must not read as "no holders".
+    error: error ?? data?.error ?? null,
+  };
+}
+
+/* ── trades + stats ───────────────────────────────────────────────────────── */
+
+export interface Tv2TradeRow {
+  key: string;
+  side: "BUY" | "SELL";
+  venue: "curve" | "amm";
+  wallet: string;
+  fullWallet: string;
+  handle: string | null;
+  displayName: string | null;
+  avatarUrl: string | null;
+  amount: string; // "0.50 SOL"
+  usd: string | null; // null when the SOL/USD oracle is down
+  time: string;
+  txHash: string;
+  /** No per-trade social engagement store exists. */
+  hearts: null;
+  diamonds: null;
+}
+
+export interface Tv2Stats {
+  buys: number;
+  sells: number;
+  buyers: number;
+  sellers: number;
+  volume: string | null;
+  buyVol: string | null;
+  sellVol: string | null;
+  volumeSol: number;
+  buySol: number;
+  sellSol: number;
+  /** Share of window volume that was buys, 0..100. Null when nothing traded. */
+  buyVolPct: number | null;
+}
+
+interface TradesResponse {
+  solUsd: number | null;
+  trades: {
+    id: string;
+    venue: "curve" | "amm";
+    side: "buy" | "sell";
+    wallet: string;
+    handle: string | null;
+    displayName: string | null;
+    avatarUrl: string | null;
+    sol: number;
+    usd: number | null;
+    tokens: number;
+    priceUsd: number | null;
+    txHash: string;
+    at: string;
+  }[];
+  stats: {
+    buys: number;
+    sells: number;
+    buyers: number;
+    sellers: number;
+    buySol: number;
+    sellSol: number;
+    volumeSol: number;
+    buyUsd: number | null;
+    sellUsd: number | null;
+    volumeUsd: number | null;
+  };
+}
+
+/** @param window one of 5m | 1h | 6h | 24h | 7d | 30d | all — drives `stats`. */
+export function useTv2Trades(mint: string, window = "24h", limit = 50) {
+  const { data, loading, error } = useJson<TradesResponse>(
+    mint
+      ? `/api/launchpad/${encodeURIComponent(mint)}/trades?limit=${limit}&window=${encodeURIComponent(window)}`
+      : null,
+  );
+
+  const rows: Tv2TradeRow[] = useMemo(
+    () =>
+      (data?.trades ?? []).map((t) => ({
+        key: t.id,
+        side: t.side === "buy" ? "BUY" : "SELL",
+        venue: t.venue,
+        wallet: tv2ShortAddr(t.wallet),
+        fullWallet: t.wallet,
+        handle: t.handle,
+        displayName: t.displayName,
+        avatarUrl: t.avatarUrl,
+        amount: `${t.sol.toFixed(t.sol < 1 ? 3 : 2)} SOL`,
+        usd: fmtUsd(t.usd),
+        time: ago(t.at),
+        txHash: t.txHash,
+        hearts: null,
+        diamonds: null,
+      })),
+    [data],
+  );
+
+  const s = data?.stats;
+  const totalSol = s ? s.volumeSol : 0;
+  const stats: Tv2Stats | null = s
+    ? {
+        buys: s.buys,
+        sells: s.sells,
+        buyers: s.buyers,
+        sellers: s.sellers,
+        volume: fmtUsd(s.volumeUsd) ?? `${s.volumeSol.toFixed(2)} SOL`,
+        buyVol: fmtUsd(s.buyUsd) ?? `${s.buySol.toFixed(2)} SOL`,
+        sellVol: fmtUsd(s.sellUsd) ?? `${s.sellSol.toFixed(2)} SOL`,
+        volumeSol: s.volumeSol,
+        buySol: s.buySol,
+        sellSol: s.sellSol,
+        buyVolPct: totalSol > 0 ? (s.buySol / totalSol) * 100 : null,
+      }
+    : null;
+
+  return { rows, stats, solUsd: data?.solUsd ?? null, loading, error };
+}
+
+/* ── callouts ─────────────────────────────────────────────────────────────── */
+
+export interface Tv2CalloutRow {
+  key: string;
+  handle: string;
+  name: string;
+  avatarUrl: string | null;
+  time: string;
+  /** Raw ISO call time — the chart maps this onto a candle. */
+  calledAtIso: string;
+  /** Market cap at call time — real, captured by POST /api/callouts. */
+  price: string | null;
+  /** Same value, unformatted, for chart math. */
+  calledAtMcUsd: number | null;
+  /** Multiple since the call. Null when the live cap is unknown. */
+  mult: string | null;
+  /** Not served: greenDiamonds is private and not token-specific. */
+  diamonds: null;
+  /** The Callout table stores no note/comment column. */
+  note: null;
+  hearts: null;
+}
+
+interface CalloutsResponse {
+  callouts: {
+    id: string;
+    handle: string;
+    name: string;
+    avatarUrl: string | null;
+    calledAt: string;
+    calledAtMarketCapUsd: number | null;
+    multiple: number | null;
+  }[];
+}
+
+export function useTv2Callouts(mint: string) {
+  const { data, loading, error } = useJson<CalloutsResponse>(
+    mint ? `/api/callouts/by-mint?mint=${encodeURIComponent(mint)}` : null,
+  );
+  const rows: Tv2CalloutRow[] = useMemo(
+    () =>
+      (data?.callouts ?? []).map((c) => ({
+        key: c.id,
+        handle: c.handle,
+        name: c.name,
+        avatarUrl: c.avatarUrl,
+        time: ago(c.calledAt),
+        calledAtIso: c.calledAt,
+        price:
+          c.calledAtMarketCapUsd != null
+            ? `$${tv2Compact(c.calledAtMarketCapUsd)}`
+            : null,
+        calledAtMcUsd: c.calledAtMarketCapUsd,
+        mult: c.multiple != null ? `${c.multiple.toFixed(1)}x` : null,
+        diamonds: null,
+        note: null,
+        hearts: null,
+      })),
+    [data],
+  );
+  return { rows, loading, error };
+}

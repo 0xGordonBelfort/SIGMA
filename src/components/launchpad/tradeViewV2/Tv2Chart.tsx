@@ -33,26 +33,32 @@ import {
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import {
   INDICATORS,
-  TOKEN,
-  TV2_BANNERS,
   TV2_SUPPLY,
   tv2Ema,
   tv2FmtK,
   tv2FmtPrice,
-  tv2Hash,
   tv2Rsi,
   tv2Sma,
   type ChartUi,
   type Series,
 } from "./TradeViewV2";
+import { useTv2Display } from "./tokenContext";
 
-// "when they called" — deterministic relative time from the caller's position
-// along the series (at≈1 newest → recent, at≈0 oldest → hours ago on the 12h view).
-function tv2CalledAgo(at: number): string {
-  const mins = Math.max(1, Math.round((1 - at) * 12 * 60));
-  if (mins < 60) return `${mins}m ago`;
-  const h = Math.round(mins / 60);
-  return `${h}h ago`;
+// "when they called" — from the REAL call timestamp. This used to be derived
+// from the bubble's normalized position along the series against a hardcoded
+// 12h span, so a call made 8 months ago read "8h ago" on the 1Y range while the
+// Recent-callouts card beside it showed the true age.
+function tv2CalledAgo(iso: string | undefined): string | null {
+  if (!iso) return null;
+  const ms = new Date(iso).getTime();
+  if (!Number.isFinite(ms)) return null;
+  const s = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (s < 60) return `${s}s ago`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ago`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h ago`;
+  return `${Math.floor(h / 24)}d ago`;
 }
 
 const AVATAR = 26; // callout avatar size (px)
@@ -79,6 +85,7 @@ interface Placed {
 }
 
 export default function Tv2Chart({ series, ui }: { series: Series; ui: ChartUi }) {
+  const TOKEN = useTv2Display();
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const priceRef = useRef<ISeriesApi<"Candlestick"> | ISeriesApi<"Area"> | null>(null);
@@ -101,8 +108,13 @@ export default function Tv2Chart({ series, ui }: { series: Series; ui: ChartUi }
   const { chartType, showVolume, showGrid, crosshair, indicators, showBubbles, priceMode } = ui;
   const CLOSE = series.close;
   // Axis formatter follows the Price/MCap toggle (same data, relabelled units).
+  // Real circulating supply (indexer cap/price), not the 1e9 fixture constant.
+  const supply =
+    TOKEN.priceUsd > 0 && TOKEN.marketCapUsd > 0
+      ? TOKEN.marketCapUsd / TOKEN.priceUsd
+      : TV2_SUPPLY;
   const priceFormatter = (v: number) =>
-    priceMode ? tv2FmtPrice(v / TV2_SUPPLY) : tv2FmtK(v);
+    priceMode ? tv2FmtPrice(v / supply) : tv2FmtK(v);
 
   // Re-map every callout (+ the creator perch) to pixel coordinates on the real
   // chart. Reads from dataRef so it stays correct when called from the chart's
@@ -229,7 +241,23 @@ export default function Tv2Chart({ series, ui }: { series: Series; ui: ChartUi }
       indRef.current = {};
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chartType, showVolume]);
+
+  // `crosshairMarkerVisible` is baked in at series-construction time above, so
+  // toggling the crosshair in line mode did nothing until the chart happened to
+  // rebuild. Push the option on every change instead.
+  useEffect(() => {
+    const s = priceRef.current;
+    if (!s) return;
+    try {
+      (s as ISeriesApi<"Area">).applyOptions({
+        crosshairMarkerVisible: crosshair,
+      });
+    } catch {
+      /* candlestick series ignores this option */
+    }
+  }, [crosshair, chartType]);
 
   // Feed the price + volume data whenever the timeframe series changes (or the
   // chart was just rebuilt), then re-anchor the callouts.
@@ -423,14 +451,11 @@ export default function Tv2Chart({ series, ui }: { series: Series; ui: ChartUi }
               // caller is still holding.
               <div className="pointer-events-none absolute bottom-full left-1/2 z-[21] mb-2 w-[240px] -translate-x-1/2 overflow-hidden rounded-xl border border-violet-400/25 bg-ink-900/95 shadow-[0_20px_50px_-16px_rgba(0,0,0,0.92)] backdrop-blur-xl animate-sigma-pop-in">
                 {/* banner background */}
-                <div className="relative h-12 w-full overflow-hidden bg-[#1e221e]">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={TV2_BANNERS[tv2Hash(p.co.handle) % TV2_BANNERS.length]}
-                    alt=""
-                    aria-hidden
-                    className="h-full w-full object-cover"
-                  />
+                {/* No banner: a caller's profile banner isn't part of the
+                    callout payload and has no backing store here. This used to
+                    hash the @handle into one of four stock photos and present it
+                    as that real user's banner. */}
+                <div className="relative h-12 w-full overflow-hidden bg-gradient-to-br from-[#1b2a20] to-[#141814]">
                   <div className="absolute inset-0 bg-gradient-to-t from-ink-900 via-ink-900/40 to-transparent" />
                   <div className="absolute left-2 top-1.5 flex items-center gap-1 text-[8.5px] font-extrabold uppercase tracking-wide text-violet-200">
                     <Megaphone size={9} /> Callout
@@ -439,15 +464,26 @@ export default function Tv2Chart({ series, ui }: { series: Series; ui: ChartUi }
                 <div className="px-3 pb-2.5">
                   {/* square-rounded pfp (over the banner) + ◆ diamonds */}
                   <div className="-mt-5 flex items-end justify-between">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={p.co.avatarUrl}
-                      alt=""
-                      className="relative z-10 h-11 w-11 rounded-lg object-cover ring-2 ring-ink-900"
-                    />
-                    <span className="mb-0.5 inline-flex items-center gap-1 rounded-md bg-black/40 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-green-300">
-                      <DiamondGlyph size={11} /> {p.co.diamonds.toLocaleString()}
-                    </span>
+                    {p.co.avatarUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={p.co.avatarUrl}
+                        alt=""
+                        className="relative z-10 h-11 w-11 rounded-lg object-cover ring-2 ring-ink-900"
+                      />
+                    ) : (
+                      <span
+                        aria-hidden
+                        className="relative z-10 flex h-11 w-11 items-center justify-center rounded-lg bg-[#1e221e] text-[16px] font-bold uppercase text-white/80 ring-2 ring-ink-900"
+                      >
+                        {(p.co.name || p.co.handle || "?").slice(0, 1)}
+                      </span>
+                    )}
+                    {p.co.diamonds != null && (
+                      <span className="mb-0.5 inline-flex items-center gap-1 rounded-md bg-black/40 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-green-300">
+                        <DiamondGlyph size={11} /> {p.co.diamonds.toLocaleString()}
+                      </span>
+                    )}
                   </div>
                   <div className="mt-1.5 truncate text-[12px] font-extrabold text-white">
                     {p.co.name}
@@ -458,11 +494,20 @@ export default function Tv2Chart({ series, ui }: { series: Series; ui: ChartUi }
                   {/* when they called + their multiple */}
                   <div className="mt-2 flex items-center justify-between gap-2 whitespace-nowrap text-[10px]">
                     <span className="text-ink-400">
-                      Called {tv2CalledAgo(p.co.at)} ·{" "}
+                      {tv2CalledAgo(p.co.calledAtIso)
+                        ? `Called ${tv2CalledAgo(p.co.calledAtIso)}`
+                        : "Called"}{" "}
+                      ·{" "}
                       <span className="font-semibold text-white">
-                        {priceMode
-                          ? tv2FmtPrice(calledAt / TV2_SUPPLY)
-                          : tv2FmtK(calledAt)}
+                        {/* Prefer the cap RECORDED at call time; fall back to the
+                            candle only when the callout carries none. */}
+                        {p.co.calledAtMcUsd != null
+                          ? priceMode
+                            ? tv2FmtPrice(p.co.calledAtMcUsd / supply)
+                            : tv2FmtK(p.co.calledAtMcUsd)
+                          : priceMode
+                            ? tv2FmtPrice(calledAt / supply)
+                            : tv2FmtK(calledAt)}
                         {priceMode ? "" : " MC"}
                       </span>
                     </span>
@@ -474,7 +519,12 @@ export default function Tv2Chart({ series, ui }: { series: Series; ui: ChartUi }
                   </div>
                   {/* still holding or not */}
                   <div className="mt-1.5 flex items-center gap-1.5 whitespace-nowrap border-t border-white/10 pt-1.5 text-[10px]">
-                    {p.co.hasPosition ? (
+                    {p.co.positionKnown === false ? (
+                      <>
+                        <span className="h-1.5 w-1.5 rounded-full bg-[#5f665f]" />
+                        <span className="text-ink-400">Position not tracked</span>
+                      </>
+                    ) : p.co.hasPosition ? (
                       <>
                         <span className="h-1.5 w-1.5 rounded-full bg-[#4ade80]" />
                         <span className="font-bold text-[#4ade80]">Still holding</span>
