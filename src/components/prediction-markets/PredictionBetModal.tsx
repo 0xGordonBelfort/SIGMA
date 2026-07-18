@@ -42,6 +42,9 @@ export interface PredictionBetModalProps {
   /** Fires AFTER a successful 200 from /bet. Modal auto-closes
    *  after this fires. */
   onSuccess: (result: BuyFormSuccessPayload) => void;
+  /** Round 18 (Terminal embed): suppress the paper chip + the form's
+   *  paper copy. Default false — standalone surfaces unchanged. */
+  hidePaper?: boolean;
 }
 
 export function PredictionBetModal({
@@ -51,6 +54,7 @@ export function PredictionBetModal({
   outcome,
   onClose,
   onSuccess,
+  hidePaper = false,
 }: PredictionBetModalProps) {
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
@@ -140,7 +144,7 @@ export function PredictionBetModal({
               Betting <span className={tone.text}>{outcome.label}</span> at{" "}
               <span className={tone.text}>{pct}%</span>
             </span>
-            <PaperBadge />
+            {!hidePaper && <PaperBadge />}
           </h3>
           <p className="text-[12px] text-ink-300 leading-snug mt-1 line-clamp-3">
             {question}
@@ -155,6 +159,7 @@ export function PredictionBetModal({
           <PredictionBuyForm
             marketId={marketId}
             outcome={outcome}
+            hidePaper={hidePaper}
             onSuccess={(result) => {
               onSuccess(result);
               onClose();
