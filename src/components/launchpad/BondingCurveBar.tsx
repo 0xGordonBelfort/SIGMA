@@ -105,6 +105,7 @@ export function BondingCurveBar({
   driftTopRight = false,
   portalBursts = false,
   percentClassName,
+  progress,
 }: {
   /** Deterministic seed (token mint or prediction-market id) for the
    *  curve's starting climb point — so a given subject always opens at
@@ -154,11 +155,32 @@ export function BondingCurveBar({
   /** Extra classes for the right-side % readout — e.g. a fixed width so the
    *  bar length doesn't shift when the readout content changes. */
   percentClassName?: string;
+  /** REAL bonding progress as a 0..100 percentage. When supplied the bar is
+   *  CONTROLLED: it renders the token's actual position on the curve and the
+   *  simulated auto-climb is disabled (milestone bursts still fire when real
+   *  progress crosses one). Omit to keep the legacy seeded demo climb — every
+   *  existing caller does, so their behaviour is unchanged. */
+  progress?: number | null;
 }) {
   // Deterministic per-seed start so a given subject always opens at the
   // same point — seeded a few K below a milestone so the first reward
   // fires within ~5-12s of viewing.
-  const start = useMemo(() => seedStart(seed), [seed]);
+  const controlled = progress != null && Number.isFinite(progress);
+  /** The token's TRUE position on the curve, in TARGET units. */
+  const target = useMemo(
+    () =>
+      controlled
+        ? (Math.max(0, Math.min(100, progress!)) / 100) * TARGET
+        : seedStart(seed),
+    [seed, controlled, progress]
+  );
+  // Controlled bars REVEAL: they animate up from 0 to the real value on mount
+  // (and up to any new real value on refresh) rather than snapping. This is a
+  // presentation animation over a true resting value — the same thing any
+  // progress bar does — and it is what makes the milestone diamond bursts fire,
+  // since those trigger on the curve crossing a threshold. Snapping straight to
+  // the value skipped every milestone and left the bar inert.
+  const start = controlled ? 0 : target;
   const [value, setValue] = useState(start);
   const [bursts, setBursts] = useState<ActiveBurst[]>([]);
   // Bar's viewport rect at the moment a burst fires — used to position the
@@ -184,12 +206,50 @@ export function BondingCurveBar({
     lastMilestoneIdxRef.current = milestoneIndexAt(start);
   }, [start]);
 
+  // Controlled reveal — ease up to the real value, firing each milestone it
+  // genuinely passes on the way. Runs once per target change, then rests.
+  useEffect(() => {
+    if (!controlled || paused) return;
+    let raf = 0;
+    let cancelled = false;
+    const from = 0;
+    const DUR = 1400;
+    let t0: number | null = null;
+    const step = (ts: number) => {
+      if (cancelled) return;
+      if (t0 === null) t0 = ts;
+      const p = Math.min(1, (ts - t0) / DUR);
+      // easeOutCubic — quick out of the gate, settles onto the true value
+      const eased = 1 - Math.pow(1 - p, 3);
+      setValue(from + (target - from) * eased);
+      if (p < 1) raf = window.requestAnimationFrame(step);
+      else setValue(target);
+    };
+    raf = window.requestAnimationFrame(step);
+    // Safety net: requestAnimationFrame is SUSPENDED in a background/hidden
+    // tab, so a page loaded out of focus would otherwise leave the bar pinned
+    // at 0% showing a progress the token doesn't have. This guarantees it
+    // settles on the true value either way (and the milestone effect, which
+    // keys on `value`, still fires when it lands).
+    const settle = window.setTimeout(() => {
+      if (!cancelled) setValue(target);
+    }, DUR + 400);
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(settle);
+    };
+  }, [controlled, target, paused]);
+
   // Auto-climb — simulated buys nudge the curve up every 2s until it
   // graduates at the 69K target, then stops. Held entirely while
   // `paused` (the room title is being edited) so no milestone can fire
   // over the title input; resumes when editing ends.
   useEffect(() => {
     if (paused) return;
+    // Controlled mode: the value IS the token's real curve position — never
+    // simulate buys on top of it.
+    if (controlled) return;
     const tick = window.setInterval(() => {
       setValue((v) => {
         if (v >= TARGET) {
@@ -208,7 +268,7 @@ export function BondingCurveBar({
       });
     }, 2000);
     return () => window.clearInterval(tick);
-  }, [start, paused, loop]);
+  }, [start, paused, loop, controlled]);
 
   // Milestone detection — runs whenever the value advances. Walks the
   // ordered milestone list in case a single tick vaults more than one.
