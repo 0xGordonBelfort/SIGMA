@@ -23,10 +23,13 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { MoreVertical, Pencil, Pin, Quote, Send } from "lucide-react";
-import { ItemActionsMenu, type ItemAction } from "@/components/launchpad/ItemActionsMenu";
+import { MonitorPlay, MoreVertical, Pin } from "lucide-react";
+import { ItemActionsMenu } from "@/components/launchpad/ItemActionsMenu";
+import { standardItemActions } from "@/components/launchpad/standardItemActions";
 import { useShareDM } from "@/components/launchpad/useShareDM";
+import { useTokenQuote } from "@/components/launchpad/useTokenQuote";
 import { CreatePostModal } from "@/components/post/CreatePostModal";
+import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import type { LaunchCardData } from "@/lib/launchpad/serialize";
 
 // Locked trigger chrome: 24px square chip with an inset hairline ring.
@@ -100,6 +103,11 @@ function CueCardMenuActive({
   onToast: (msg: ReactNode) => void;
 }) {
   const { shareViaDM, dmModal } = useShareDM();
+  // React with Video — the shared ReactStudioLauncher via useTokenQuote.
+  // This component is a PERSISTENT host (stays armed after the dropdown
+  // closes), so mounting the launcher here honors the hoisting lesson:
+  // never mount ReactStudioLauncher inside an outside-click-closing host.
+  const { openReact, composer: reactStudio } = useTokenQuote();
   const [composer, setComposer] = useState<"post" | "quote" | null>(null);
   const wrapRef = useRef<HTMLSpanElement>(null);
 
@@ -109,44 +117,54 @@ function CueCardMenuActive({
     wrapRef.current?.querySelector("button")?.click();
   }, []);
 
-  const actions: ItemAction[] = [
-    { label: "Post", icon: Pencil, onClick: () => setComposer("post") },
-    ...(quotedLaunch
-      ? [
-          {
-            label: "Quote Post",
-            icon: Quote,
-            onClick: () => setComposer("quote"),
-          },
-        ]
-      : []),
-    {
-      label: "Send via DM",
-      icon: Send,
-      onClick: () =>
-        shareViaDM({
-          title: share.title,
-          subtitle: share.subtitle,
-          avatarUrl: share.avatarUrl,
-          message: share.message,
-        }),
-    },
-    {
-      label: "Pin to Live Room",
-      icon: Pin,
-      // TODO: wire to the Live Room pinned-bubbles flow when a host-side
-      // launcher exists outside the room shell.
-      onClick: () =>
-        onToast(
-          <>
-            <Pin size={13} className="text-green-300" />
-            <span>
-              Pinning <b>{displayName}</b> to Live Rooms is coming soon
-            </span>
-          </>
-        ),
-    },
-  ];
+  // Reaction source: real launches feed openReact directly; markets (no
+  // quotable launch) synthesize the minimal launch-shaped fields the
+  // reaction-source adapter reads (id/title/thumb/text/author).
+  const reactSubject = (quotedLaunch ??
+    ({
+      mint: `asset:${label}`,
+      ticker: displayName.replace(/^\$/, ""),
+      name: share.title,
+      bannerUrl: null,
+      imageUrl: share.avatarUrl ?? null,
+      tagline: share.subtitle,
+      creator: "sigma",
+    } as unknown as LaunchCardData)) as unknown as FakeSigmaLaunch;
+
+  // Round 24 — THE standard six, exact order (standardItemActions).
+  // NOTE: markets carry no quotable launch, so their "Quote Post" opens
+  // the plain composer (flagged in the rollout report).
+  const actions = standardItemActions({
+    onPost: () => setComposer("post"),
+    onQuotePost: () => setComposer(quotedLaunch ? "quote" : "post"),
+    onSendDM: () =>
+      shareViaDM({
+        title: share.title,
+        subtitle: share.subtitle,
+        avatarUrl: share.avatarUrl,
+        message: share.message,
+      }),
+    // TODO: wire to the Live Room pinned-bubbles flow when a host-side
+    // launcher exists outside the room shell.
+    onPinLiveRoom: () =>
+      onToast(
+        <>
+          <Pin size={13} className="text-green-300" />
+          <span>
+            Pin to Live Room — coming soon for <b>{displayName}</b>
+          </span>
+        </>
+      ),
+    // No overlay launcher exists outside the live-room stack yet.
+    onVideoOverlay: () =>
+      onToast(
+        <>
+          <MonitorPlay size={13} className="text-green-300" />
+          <span>Video Overlay — coming to Live Rooms</span>
+        </>
+      ),
+    onReactVideo: () => openReact(reactSubject),
+  });
 
   return (
     <>
@@ -172,6 +190,7 @@ function CueCardMenuActive({
           document.body
         )}
       {dmModal}
+      {reactStudio}
     </>
   );
 }

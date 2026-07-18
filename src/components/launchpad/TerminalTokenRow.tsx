@@ -74,6 +74,11 @@ import {
 import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
 import { useTokenQuote } from "./useTokenQuote";
 import { useShareDM } from "./useShareDM";
+import { ItemActionsMenu } from "./ItemActionsMenu";
+import {
+  flashItemToast,
+  standardItemActions,
+} from "./standardItemActions";
 import { getTerminalEntryByMint, type TerminalEntry } from "./terminalData";
 
 function fmtCompact(n: number): string {
@@ -1024,44 +1029,29 @@ export function TerminalTokenRow({
                 </span>
               </button>
 
-              {/* vertical three-dot token menu */}
-              <div className="relative">
-                <button
-                  type="button"
-                  aria-label="Token actions"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setMenuOpen((v) => !v);
-                  }}
-                  className="h-6 w-6 inline-flex items-center justify-center text-green-400 transition hover:text-green-300"
-                >
-                  <MoreVertical size={16} strokeWidth={2.75} />
-                </button>
-                {menuOpen && (
-                  <>
-                    <div
-                      className="fixed inset-0 z-40"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setMenuOpen(false);
-                      }}
-                    />
-                    <div
-                      className="absolute right-0 top-7 z-50 w-48 rounded-lg border border-ink-600 bg-ink-800 p-1 shadow-[0_18px_40px_-12px_rgba(0,0,0,0.8)]"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <MenuItem icon={<Megaphone size={13} />} label="Call Out" onClick={onCallOut} />
-                      <MenuItem icon={<Repeat2 size={13} />} label="Repost" onClick={onRepost} />
-                      <MenuItem icon={<Quote size={13} />} label="Quote Post" onClick={onQuotePost} />
-                      <MenuItem icon={<PictureInPicture2 size={13} />} label="React" onClick={onReact} />
-                      <MenuItem icon={<Bookmark size={13} />} label="Bookmark" onClick={() => setMenuOpen(false)} />
-                      <MenuItem icon={<MessageCircle size={13} />} label="Message" onClick={onMessage} />
-                      <MenuItem icon={<Star size={13} />} label="Add to Watchlist" onClick={onWatchlist} />
-                      <MenuItem icon={<UserX size={13} />} label="Blacklist Creator" danger onClick={() => setMenuOpen(false)} />
-                    </div>
-                  </>
-                )}
-              </div>
+              {/* Round 24 — THE standard ⋮ (exact six, exact order) on the
+                  shared portal menu (viewport clamp/flip). Superseded
+                  per-surface options — Call Out, Bookmark, Message
+                  (≡ Send via DM), Add to Watchlist (the ★ surfaces own
+                  it since r19), Blacklist Creator — are DROPPED (flagged
+                  in the rollout report for selective restore). */}
+              <ItemActionsMenu
+                label={`$${launch.ticker}`}
+                triggerClassName="h-6 w-6 inline-flex items-center justify-center text-green-400 transition hover:text-green-300"
+                triggerIconSize={16}
+                actions={standardItemActions({
+                  onPost: onRepost,
+                  onQuotePost: onQuotePost,
+                  onSendDM: onMessage,
+                  onPinLiveRoom: () =>
+                    flashItemToast(
+                      `Pin to Live Room — coming soon for $${launch.ticker}`
+                    ),
+                  onVideoOverlay: () =>
+                    flashItemToast("Video Overlay — coming to Live Rooms"),
+                  onReactVideo: onReact,
+                })}
+              />
             </div>
           </div>
 

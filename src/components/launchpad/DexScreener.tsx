@@ -63,6 +63,10 @@ import { useDexBoosts, type DexBoostsApi } from "@/lib/launchpad/useDexBoosts";
 import { useTradePresets } from "@/lib/launchpad/tradePresets";
 import { useQuickBuy } from "@/lib/quickbuy";
 import { ItemActionsMenu } from "./ItemActionsMenu";
+import {
+  flashItemToast,
+  standardItemActions,
+} from "./standardItemActions";
 import { onCooldown, stamp } from "./CueCardAvatar";
 import {
   CreatorPfp,
@@ -1937,25 +1941,35 @@ function DexRowItem({
             </button>
           </FeeHoverPopover>
 
-          {/* Three-dot menu: Repost / Quote Post / React / DM */}
+          {/* Round 24 — THE standard ⋮ (exact six, exact order). Pin to
+              Live Room rides the row's REAL pin flow (usePinnedItems);
+              Video Overlay stubs until an external overlay launcher
+              exists. Old per-surface list (Repost/Quote/React/DM) is
+              superseded — Repost→Post, React→React with Video. */}
           <ItemActionsMenu
             label={`$${launch.ticker}`}
-            actions={[
-              { label: "Repost", icon: Repeat2, onClick: () => h.repost(launch) },
-              { label: "Quote Post", icon: Quote, onClick: () => h.openQuote(launch) },
-              { label: "React", icon: PictureInPicture2, onClick: () => h.openReact(launch) },
-              {
-                label: "Send via DM",
-                icon: Send,
-                onClick: () =>
-                  h.shareViaDM({
-                    title: `$${launch.ticker}`,
-                    subtitle: `${launch.name} · MC ${fmtUsd(row.marketCapUsd)}`,
-                    emoji: launch.emoji,
-                    message: `Check out $${launch.ticker} on Sigma DEX`,
-                  }),
-              },
-            ]}
+            actions={standardItemActions({
+              onPost: () => h.repost(launch),
+              onQuotePost: () => h.openQuote(launch),
+              onSendDM: () =>
+                h.shareViaDM({
+                  title: `$${launch.ticker}`,
+                  subtitle: `${launch.name} · MC ${fmtUsd(row.marketCapUsd)}`,
+                  emoji: launch.emoji,
+                  message: `Check out $${launch.ticker} on Sigma DEX`,
+                }),
+              onPinLiveRoom: () =>
+                h.pin({
+                  id: `token:${launch.mint}`,
+                  kind: "token",
+                  label: `$${launch.ticker}`,
+                  sublabel: launch.name,
+                  data: launch,
+                }),
+              onVideoOverlay: () =>
+                flashItemToast("Video Overlay — coming to Live Rooms"),
+              onReactVideo: () => h.openReact(launch),
+            })}
           />
         </div>
       </div>

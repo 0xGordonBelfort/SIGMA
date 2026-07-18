@@ -173,9 +173,13 @@ export function ItemActionsMenu({
                       action.onClick();
                       setOpen(false);
                     }}
-                    className="w-full whitespace-nowrap text-left px-3 py-2 text-sm text-white hover:bg-ink-800 inline-flex items-center gap-2"
+                    // Round 24 (standard ⋮): compact rows + a fixed icon
+                    // COLUMN so labels align across every menu app-wide.
+                    className="w-full whitespace-nowrap text-left px-3 py-[7px] text-[13px] font-medium text-white hover:bg-ink-700/70 inline-flex items-center gap-2.5"
                   >
-                    <Icon size={14} />
+                    <span className="inline-flex w-[18px] shrink-0 items-center justify-center text-ink-300">
+                      <Icon size={14} />
+                    </span>
                     {action.label}
                   </button>
                 );
