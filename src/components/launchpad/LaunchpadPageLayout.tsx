@@ -82,6 +82,10 @@ import {
 } from "./TrendingCueRail";
 import { TerminalRailAlternator } from "./TerminalRailAlternator";
 import { SigmaTopBar } from "@/components/chrome/SigmaTopBar";
+import { TradeViewV2Preview } from "./tradeViewV2/TradeViewV2Preview";
+import { TV2_DEMO_TOKEN } from "./tradeViewV2/TradeViewV2";
+import type { Tv2TokenData } from "./tradeViewV2/tokenContext";
+import { buildDexRows } from "./dexScreenerData";
 import { SigmaBadge } from "@/components/ui/SigmaBadge";
 import {
   getTerminalEntryByMint,
@@ -136,6 +140,56 @@ export type LaunchpadTab =
   | "predictions";
 
 const BOARD_TABS: readonly LaunchpadTab[] = ["trending", "dex", "multidex"];
+
+/** TerminalEntry → Tv2TokenData (round 15). The V2 view's context wants
+ *  the serialized-launch shape + creator; our board entries carry the
+ *  fixture twin of that shape, so real fields map across directly and the
+ *  gaps (creator socials/avatars, ad media, description) fall back to the
+ *  TV2_DEMO_TOKEN fixture — the same source the /trade-view-v2 design
+ *  sandbox renders. Honest-null fields stay null so the view hides them. */
+function entryToTv2Token(entry: TerminalEntry): Tv2TokenData {
+  const l = entry.launch;
+  const d = TV2_DEMO_TOKEN;
+  return {
+    ...d,
+    launch: {
+      ...d.launch,
+      mint: l.mint,
+      ticker: l.ticker,
+      name: l.name,
+      emoji: l.emoji,
+      imageUrl: l.logoUrl ?? l.imageUrl ?? null,
+      bannerUrl: l.bannerUrl ?? null,
+      tagline: l.tagline,
+      creator: l.creator,
+      kind: l.kind,
+      phase: l.phase,
+      priceUsd: l.priceUsd,
+      change24h: l.change24h,
+      marketCapUsd: l.marketCapUsd,
+      volumeUsd24h: l.volumeUsd24h,
+      athUsd: null,
+      diamondReward: null,
+      heartCount: null,
+      holders: l.holders,
+      raisedSol: l.raisedSol,
+      graduationSol: l.graduationSol,
+      chartSeries: l.chartSeries,
+      launchedAt: l.launchedAt,
+      socials: l.socials,
+    },
+    creator: {
+      ...d.creator,
+      wallet: l.creatorWallet ?? l.creator,
+      handle: l.creator,
+      displayName: l.creator,
+      avatarUrl: l.imageUrl ?? null,
+    },
+    description: null,
+    communityMembers: null,
+    raisedSol: l.raisedSol,
+  };
+}
 
 function isBoardTab(t: LaunchpadTab): t is "trending" | "dex" | "multidex" {
   return BOARD_TABS.includes(t);
@@ -214,6 +268,32 @@ export function LaunchpadPageLayout({
         ? (entryCache[tokenMint] ?? getTerminalEntryByMint(tokenMint))
         : null,
     [tokenMint, entryCache]
+  );
+
+  // ── TradeView V2 (round 15) — the DEX tab's click destination ────
+  // ?v2=<mint> renders the NEW expanded trade view (imported from
+  // origin/main's tradeViewV2 set) in place of the board, same URL-driven
+  // pattern as ?token=. Only the DEX screener routes here; every other
+  // surface keeps the classic ?token= TokenTradingView flow.
+  const v2Mint = searchParams.get("v2");
+  // The screener's 50-token universe for cold ?v2= deep-links (clicks
+  // always cache; this mirrors the Watchlist drawer's resolver).
+  const dexEntryByMint = useMemo(() => {
+    const m = new Map<string, TerminalEntry>();
+    for (const r of buildDexRows()) {
+      m.set(r.launch.mint, terminalEntryFromLaunch(r.launch, r.bucket));
+    }
+    return m;
+  }, []);
+  const v2Entry = useMemo(
+    () =>
+      v2Mint
+        ? (entryCache[v2Mint] ??
+          getTerminalEntryByMint(v2Mint) ??
+          dexEntryByMint.get(v2Mint) ??
+          null)
+        : null,
+    [v2Mint, entryCache, dexEntryByMint]
   );
 
   // Cold deep-link resolver — ?token=<mint> arriving from ANOTHER page
@@ -403,6 +483,19 @@ export function LaunchpadPageLayout({
     [activeTab, router, pathname]
   );
 
+  // DEX-screener click → the NEW TradeView V2 (round 15). Same cache +
+  // URL-param recipe as openToken, different param so browser back pops
+  // straight to the screener.
+  const openTokenV2 = useCallback(
+    (entry: TerminalEntry) => {
+      setEntryCache((prev) => ({ ...prev, [entry.launch.mint]: entry }));
+      router.push(`${pathname}?tab=${activeTab}&v2=${entry.launch.mint}`, {
+        scroll: false,
+      });
+    },
+    [activeTab, router, pathname]
+  );
+
   // Back to the board — drops the ?token param.
   const closeToken = useCallback(() => {
     router.push(`${pathname}?tab=${activeTab}`, { scroll: false });
@@ -557,6 +650,23 @@ export function LaunchpadPageLayout({
             // eslint-disable-next-line no-console
             console.info("[Sigma Terminal] Coin created:", payload);
           }}
+        />
+      </Suspense>
+    );
+  }
+
+  /* ── TradeView V2 (round 15) — ?v2=<mint> full-page early return ── */
+  // The NEW expanded trade view (origin/main's tradeViewV2 set, verbatim
+  // except its wired back square). It brings its own TwoToneTheme +
+  // SigmaTopBar chrome, so it replaces the whole Terminal frame like the
+  // classic token view does; browser back (or its back square) pops the
+  // param and lands back on the DEX screener. Unresolvable mints fall
+  // back to the $Bread design fixture rather than a dead end.
+  if (v2Mint) {
+    return (
+      <Suspense fallback={null}>
+        <TradeViewV2Preview
+          token={v2Entry ? entryToTv2Token(v2Entry) : TV2_DEMO_TOKEN}
         />
       </Suspense>
     );
@@ -820,7 +930,9 @@ export function LaunchpadPageLayout({
             DEMO_MODE || forceDexScreener ? (
               <DexScreener
                 searchQuery={searchQuery}
-                onOpen={openToken}
+                // Round 15: DEX-tab clicks land on the NEW TradeView V2
+                // (?v2= flow) — every other surface keeps ?token=.
+                onOpen={openTokenV2}
                 onOpenLiquidity={() => openLiquidity("all")}
                 onAddLiquidity={(mint) => {
                   // Same deep-link the token-view Add Liquidity uses: opens the
@@ -1043,12 +1155,22 @@ function TerminalHeader({
           old SOL-balance pill (PortfolioPanel) is dropped from this
           page — the kit's wallet pill shows its own mock panel. */}
       <div className="-mx-4 -mt-2">
+        {/* Round 15: the Trending category dropdown + gold Σ boost button
+            moved UP from row 2 into the kit bar (dropdown right of the
+            star, Σ left of ⚡). */}
         {anchorLaunch ? (
           <TerminalKitTopBar
             searchQuery={searchQuery}
             onSearchChange={onSearchChange}
             searchInputRef={searchRef}
             launch={anchorLaunch}
+            onBoost={() => setBoostsOpen(true)}
+            trendingSlot={
+              <TopRailCategoryDropdown
+                value={topRailCategory}
+                onChange={onTopRailCategoryChange}
+              />
+            }
           />
         ) : (
           <SigmaTopBar
@@ -1059,9 +1181,20 @@ function TerminalHeader({
             onWatchlist={() =>
               window.dispatchEvent(new Event("sigma:open-watchlist"))
             }
+            onBoost={() => setBoostsOpen(true)}
+            trendingSlot={
+              <TopRailCategoryDropdown
+                value={topRailCategory}
+                onChange={onTopRailCategoryChange}
+              />
+            }
           />
         )}
       </div>
+      <PurchaseDexBoostsModal
+        open={boostsOpen}
+        onClose={() => setBoostsOpen(false)}
+      />
 
       {/* ── Row 2 — one cohesive CENTERED group on EVERY tab (user,
           2026-07-17): nav tabs · search pill · Trending-Now dropdown +
@@ -1175,35 +1308,9 @@ function TerminalHeader({
             page's single search field. ⌘K now focuses the kit input
             (searchRef is threaded up into the bar). */}
 
-        {/* Trending-Now category dropdown + gold Σ boost button — the
-            right edge of the centered group on EVERY tab (round 12: the
-            old board-tab gate dropped — the alternating carousel is
-            universal now, so its controls are too; in Swap mode they sit
-            right of the liquidity sub-tabs + filter cluster). */}
-        <div className="flex shrink-0 items-center">
-          <TopRailCategoryDropdown
-            value={topRailCategory}
-            onChange={onTopRailCategoryChange}
-          />
-          <button
-            type="button"
-            onClick={() => setBoostsOpen(true)}
-            aria-label="Purchase Dex Boosts"
-            title="Purchase Dex Boosts"
-            className="ml-1.5 inline-flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-lg transition-transform hover:scale-105 active:scale-95"
-          >
-            <SigmaBadge
-              gold
-              size={40}
-              title="Purchase Dex Boosts"
-              className="shadow-[0_0_16px_-1px_rgba(250,204,21,0.75)]"
-            />
-          </button>
-          <PurchaseDexBoostsModal
-            open={boostsOpen}
-            onClose={() => setBoostsOpen(false)}
-          />
-        </div>
+        {/* Round 15: the Trending dropdown + gold Σ moved UP into the kit
+            bar — row 2 is now just the centered tabs (plus Swap's sub-tab
+            + filter cluster in liquidity mode). */}
       </div>
     </div>
   );
@@ -1221,12 +1328,18 @@ function TerminalKitTopBar({
   onSearchChange,
   searchInputRef,
   launch,
+  onBoost,
+  trendingSlot,
 }: {
   searchQuery: string;
   onSearchChange: (q: string) => void;
   /** ⌘K target — TerminalHeader's focus effect points at the kit input. */
   searchInputRef?: React.Ref<HTMLInputElement>;
   launch: FakeSigmaLaunch;
+  /** Gold Σ boost button (left of ⚡) — opens PurchaseDexBoostsModal. */
+  onBoost?: () => void;
+  /** Trending category dropdown, hosted right of the watchlist star. */
+  trendingSlot?: React.ReactNode;
 }) {
   const router = useRouter();
   const live = useLiveRooms(launch.mint, launch.creator);
@@ -1259,6 +1372,8 @@ function TerminalKitTopBar({
         onLiveSpaces={() => setSpacesOpen((v) => !v)}
         liveSpacesButtonRef={liveSpacesBtnRef}
         onGoLive={startLiveSpace}
+        onBoost={onBoost}
+        trendingSlot={trendingSlot}
       />
       <LiveSpacesDrawer
         open={spacesOpen}
@@ -1328,8 +1443,14 @@ function TopRailCategoryDropdown({
         onClick={() => setOpen((v) => !v)}
         aria-haspopup="menu"
         aria-expanded={open}
+        aria-label={current.label}
+        title={current.label}
         className={cn(
-          "flex items-center gap-1.5 px-3 h-[42px] rounded-lg bg-ink-800 border text-[12px] font-bold transition-all duration-200 ease-out",
+          // Icon-only closed state (round 16, in its top-header home): just
+          // the selected category's glyph tile + the ▼ — no text label. The
+          // open list keeps icon + name per row. h-10 matches the kit bar's
+          // control height.
+          "flex items-center gap-1.5 px-2.5 h-10 rounded-lg bg-ink-800 border transition-all duration-200 ease-out",
           open
             ? cn(current.accent.border, current.accent.text)
             : cn(
@@ -1352,7 +1473,6 @@ function TopRailCategoryDropdown({
             <CurrentIcon size={12} />
           </span>
         )}
-        <span className="whitespace-nowrap">{current.label}</span>
         <ChevronDown
           size={14}
           className={cn(

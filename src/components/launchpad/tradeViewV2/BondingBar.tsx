@@ -1,0 +1,218 @@
+"use client";
+
+// BondingBar — the bonding-curve section above the chart.
+// CHANGE #1: no card/bubble, no black background, no blinking dot — the label,
+// bar and metrics now match the bottom-right "Bonding curve progress" card
+// (bold-white label + %, muted 12px metrics).
+// CHANGE #2: mode="ath" turns the fill YELLOW (sparkler kept), flips the label to
+// "ATH", and shows the all-time-high value on the right instead of the %.
+//
+// It keeps TokenTradingView's flyMilestoneToBalance, so each milestone flies a
+// burst of diamonds from the bar to the header Diamond counter and credits it
+// (via the tv2:diamond-credit event the HeaderActionRow listens for).
+
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import {
+  BondingCurveBar,
+  DiamondGlyph as BondDiamondGlyph,
+} from "@/components/launchpad/BondingCurveBar";
+
+interface FlyD {
+  id: number;
+  x: number;
+  y: number;
+  dx: number;
+  dy: number;
+  size: number;
+  delay: number;
+  duration: number;
+}
+
+// Matches DiamondRewards' FLY_DURATION so every diamond travel reads the same.
+const FLY_MS = 1500;
+
+// The single flier — copied verbatim from TokenTradingView (double-rAF inline
+// transition toggle, neon gem glyph).
+function FlyDiamondFx({ d }: { d: FlyD }) {
+  const [go, setGo] = useState(false);
+  useEffect(() => {
+    let r2 = 0;
+    const r1 = requestAnimationFrame(() => {
+      r2 = requestAnimationFrame(() => setGo(true));
+    });
+    return () => {
+      cancelAnimationFrame(r1);
+      cancelAnimationFrame(r2);
+    };
+  }, []);
+  return (
+    <span
+      className="absolute text-green-300"
+      style={{
+        left: d.x,
+        top: d.y,
+        transform: go
+          ? `translate(calc(-50% + ${d.dx}px), calc(-50% + ${d.dy}px)) scale(0.5) rotate(220deg)`
+          : "translate(-50%, -50%) scale(1) rotate(0deg)",
+        opacity: go ? 0.12 : 1,
+        transition: `transform ${d.duration}ms cubic-bezier(0.45, 0, 0.2, 1) ${d.delay}ms, opacity ${d.duration}ms ease-in ${d.delay}ms`,
+        willChange: "transform, opacity",
+        filter: "drop-shadow(0 0 8px rgba(74,222,128,0.9))",
+      }}
+      aria-hidden
+    >
+      <BondDiamondGlyph size={d.size} />
+    </span>
+  );
+}
+
+export function BondingBar({
+  seed,
+  mode = "bonding",
+  athValue,
+  raisedSol,
+  graduationSol,
+  progress,
+}: {
+  seed: string;
+  /** "bonding" (curve climbing) or "ath" (graduated — shows the all-time high). */
+  mode?: "bonding" | "ath";
+  /** All-time-high value shown on the right in ATH mode (replaces the %).
+   *  Undefined when no ATH aggregate exists — the readout is then hidden
+   *  rather than showing a fabricated high. */
+  athValue?: string;
+  /** REAL SOL raised into the curve, and the graduation target. Null when the
+   *  launch kind doesn't report it (serializeForCard only fills raisedSol for
+   *  PUMP_MAX) — the footer then reads "—" instead of inventing a number. */
+  raisedSol?: number | null;
+  graduationSol?: number | null;
+  /** REAL curve progress 0..100. Passing it makes the bar controlled; omitting
+   *  it keeps the seeded demo climb. */
+  progress?: number | null;
+}) {
+  const [flyDiamonds, setFlyDiamonds] = useState<FlyD[]>([]);
+  const flyIdRef = useRef(0);
+
+  // flyMilestoneToBalance — verbatim from TokenTradingView, except crediting the
+  // header counter is done through a custom event (the counter's state lives in
+  // HeaderActionRow) instead of a local setDiamondCount.
+  const flyMilestoneToBalance = (amount: number, originRect: DOMRect | null) => {
+    if (!originRect) return;
+    const counter = document
+      .querySelector('button[aria-label="Diamond rewards"]')
+      ?.getBoundingClientRect();
+    const ox = originRect.left + originRect.width / 2;
+    const oy = originRect.top + originRect.height / 2;
+    const tx = counter ? counter.left + counter.width / 2 : ox + 220;
+    const ty = counter ? counter.top + counter.height / 2 : oy - 40;
+    const count = amount >= 1000 ? 16 : amount >= 300 ? 12 : amount >= 50 ? 8 : 6;
+    const items: FlyD[] = [];
+    for (let i = 0; i < count; i++) {
+      const x = ox + (Math.random() - 0.5) * 40;
+      const y = oy + (Math.random() - 0.5) * 22;
+      items.push({
+        id: ++flyIdRef.current,
+        x,
+        y,
+        dx: tx - x,
+        dy: ty - y,
+        size: 12 + Math.round(Math.random() * 8),
+        delay: Math.round(Math.random() * 200),
+        duration: FLY_MS + Math.round(Math.random() * 260),
+      });
+    }
+    setFlyDiamonds((prev) => [...prev, ...items]);
+    const ids = new Set(items.map((it) => it.id));
+    window.setTimeout(() => {
+      window.dispatchEvent(
+        new CustomEvent("tv2:diamond-credit", { detail: amount })
+      );
+    }, FLY_MS + 200);
+    window.setTimeout(
+      () => setFlyDiamonds((prev) => prev.filter((d) => !ids.has(d.id))),
+      FLY_MS + 600
+    );
+  };
+
+  const isAth = mode === "ath";
+
+  return (
+    <div>
+      {/* label — matches the bottom-right "Bonding curve progress" card */}
+      <div className="text-[14px] font-bold text-white">
+        {isAth ? "ATH" : "Bonding curve progress"}
+      </div>
+
+      {/* bar + right-side metric — live % in bonding mode, ATH value in ATH mode.
+          ATH mode fills the bar yellow (sparkler kept running). */}
+      <div className="mt-2 flex items-center gap-2.5">
+        <div className="min-w-0 flex-1">
+          <BondingCurveBar
+            seed={seed}
+            metrics={null}
+            progress={progress}
+            showPercent
+            sparkler
+            // Only the seeded demo climb loops; a controlled bar sits at the
+            // token's real position.
+            loop={progress == null}
+            portalBursts
+            onMilestone={(_milestone, diamonds, originRect) =>
+              flyMilestoneToBalance(diamonds, originRect)
+            }
+            percentClassName={
+              isAth
+                ? "hidden"
+                : "w-12 shrink-0 text-right text-[14px] font-bold tabular-nums text-white"
+            }
+            barClassName="rounded-full h-[11px] border-transparent bg-[#242824]"
+            fillStyle={
+              isAth
+                ? {
+                    background:
+                      "linear-gradient(90deg, #a16207 0%, #eab308 55%, #fde047 100%)",
+                  }
+                : {
+                    background:
+                      "linear-gradient(90deg, #255a3b 0%, #46c179 60%, #86efac 100%)",
+                  }
+            }
+          />
+        </div>
+        {isAth && athValue && (
+          <span className="shrink-0 text-[14px] font-bold tabular-nums text-white">
+            {athValue}
+          </span>
+        )}
+      </div>
+
+      {/* metrics — match the bottom-right card */}
+      <div className="mt-1.5 flex items-center justify-between text-[12px] text-[#8b938b]">
+        <span>
+          {raisedSol != null
+            ? `${raisedSol.toLocaleString(undefined, { maximumFractionDigits: 3 })} SOL in bonding curve`
+            : "Curve progress unavailable"}
+        </span>
+        {raisedSol != null && graduationSol != null && (
+          <span>
+            {Math.max(0, graduationSol - raisedSol).toLocaleString(undefined, {
+              maximumFractionDigits: 2,
+            })}{" "}
+            SOL to graduate
+          </span>
+        )}
+      </div>
+
+      {flyDiamonds.length > 0 &&
+        createPortal(
+          <div className="pointer-events-none fixed inset-0 z-[300]">
+            {flyDiamonds.map((d) => (
+              <FlyDiamondFx key={d.id} d={d} />
+            ))}
+          </div>,
+          document.body
+        )}
+    </div>
+  );
+}

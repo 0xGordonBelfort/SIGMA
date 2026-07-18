@@ -1,0 +1,2611 @@
+"use client";
+
+// ─────────────────────────────────────────────────────────────────────────────
+// TradeViewV2 — high-fidelity recreation of the Pump.fun coin page
+// ("The Perfect Slice · $Bread") built from two reference screenshots.
+//
+// PURPOSE: a design bake-off candidate to compare side-by-side against our
+// current TokenTradingView (/token-trade-full). Additive + mostly self-contained
+// (hardcoded mock data), but it REUSES real app components rather than re-mocking
+// them (per "reuse live components, don't simplify"): CreatorBadges/BadgeRow,
+// BondingCurveBar, the DiamondRewards heart/diamond bus, the chart-callout system
+// (generateChartCallouts + CalloutPopover), etc. The page renders inside the real
+// <AppShell/> (our LeftSidebar nav), so this component supplies only the
+// Pump-style top bar + content.
+//
+// Served at /trade-view-v2 (src/app/trade-view-v2/page.tsx).
+//
+// Sections (top → bottom, matching the screenshots):
+//   Frame:  <TwoToneTheme/> + <SigmaTopBar/> (the platform-standard header kit)
+//   Main:   <TokenHeader/> · chart card (<MarketCapBlock/> + <ChartControls/>
+//           + <ChartPanel/> + <ChartFooter/>) · <AboutCard/> · <HoldersPanel/>
+//   Right:  <TradePanel/> · <StatsCard/> · <AuditCard/> · <CalloutsCard/>
+// ─────────────────────────────────────────────────────────────────────────────
+
+import { useEffect, useRef, useState, type RefObject } from "react";
+import { createPortal } from "react-dom";
+import dynamic from "next/dynamic";
+import { BondingBar } from "./BondingBar";
+import { HeaderActionRow } from "./HeaderActionRow";
+import { SigmaTopBar } from "@/components/chrome/SigmaTopBar";
+import { TwoToneTheme } from "@/components/chrome/TwoToneTheme";
+import Tv2AdPanel from "./Tv2AdPanel";
+import { CreatorBadges } from "@/components/launchpad/TerminalTokenRow";
+import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
+import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
+import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
+import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import {
+  generateChartCallouts,
+  type ChartCallout,
+} from "@/lib/launchpad/chartCallouts";
+import { tv2SeriesFrom, type Candle, type Series } from "./tv2ChartMath";
+import {
+  useTv2Display,
+  type Tv2Display,
+  type Tv2TokenData,
+} from "./tokenContext";
+import { useTv2Series } from "./useTv2Series";
+import {
+  useTv2Holders,
+  useTv2Trades,
+  useTv2Callouts,
+  type Tv2HolderRow,
+  type Tv2CalloutRow,
+} from "./useTv2Tables";
+import {
+  CalloutPopover,
+  type SelectedCallout,
+} from "@/components/launchpad/CalloutDetailModal";
+import {
+  Activity,
+  ArrowLeftRight,
+  ArrowRight,
+  ArrowUpDown,
+  CalendarDays,
+  Check,
+  ChevronDown,
+  Clapperboard,
+  Copy,
+  Crosshair,
+  Heart,
+  Info,
+  Megaphone,
+  MonitorPlay,
+  MoreVertical,
+  PenSquare,
+  Pin,
+  Quote,
+  Send,
+  Settings,
+  Share,
+  Sparkles,
+  X,
+} from "lucide-react";
+
+/* ── tiny local class combiner (kept local so the file has zero app imports) ── */
+function cx(...parts: Array<string | false | null | undefined>): string {
+  return parts.filter(Boolean).join(" ");
+}
+
+/* ── palette (matched to the screenshots; arbitrary values, NOT app tokens) ──
+   page bg   #0e100e     card bg  #151815    tile bg  #1e221e
+   border    #232723     muted    #8b938b    faint    #646c64
+   green     #4ade80     mint     #86efac    rose     #fb7185                */
+const CARD = "rounded-2xl border border-[#232723] bg-[#151815]";
+
+/** Image with an honest fallback. Real launches frequently have no artwork and
+ *  no banner (the mock always did), so a bare <img src={null}> would render a
+ *  broken-image glyph. Falls back to the seed's initial on a deterministic
+ *  gradient — the same treatment the cue cards use. */
+function Tv2Img({
+  src,
+  alt,
+  seed,
+  className,
+  hidden,
+}: {
+  src: string | null | undefined;
+  alt: string;
+  seed: string;
+  className?: string;
+  hidden?: boolean;
+}) {
+  if (src) {
+    // eslint-disable-next-line @next/next/no-img-element
+    return <img src={src} alt={alt} aria-hidden={hidden} className={className} />;
+  }
+  const h = tv2Hash(seed || "sigma");
+  const a = h % 360;
+  return (
+    <div
+      aria-hidden
+      className={cx(
+        className,
+        "flex items-center justify-center font-bold uppercase text-white/80"
+      )}
+      style={{
+        background: `linear-gradient(135deg, hsl(${a} 42% 26%), hsl(${(a + 48) % 360} 38% 14%))`,
+      }}
+    >
+      {(seed || "?").replace(/^[$@]/, "").slice(0, 1)}
+    </div>
+  );
+}
+
+/* ── demo fixture ─────────────────────────────────────────────────────────────
+   The ONLY consumer is /trade-view-v2 (no mint) — the design-preview route.
+   Real mints resolve server-side at /trade-view-v2/[mint] and never touch this.
+   Shaped as Tv2TokenData so both routes drive the SAME context + components. */
+export const TV2_DEMO_TOKEN: Tv2TokenData = {
+  launch: {
+    mint: "7Bread1sTheBestTokenXXXXXXXXXXXXXXXXXXXXXXXX",
+    ticker: "Bread",
+    name: "The Perfect Slice",
+    emoji: "🍞",
+    imageUrl:
+      "https://images.unsplash.com/photo-1517841905240-472988babdf9?w=600&h=600&fit=crop&crop=faces&auto=format&q=80",
+    bannerUrl:
+      "https://images.unsplash.com/photo-1509440159596-0249088772ff?w=1200&h=400&fit=crop&auto=format&q=80",
+    tagline: "One slice at a time.",
+    creator: "Bz3f7hK9pQvXw2mSigmaCreatorWa11etXXXXXXXXXXX",
+    kind: "fair",
+    phase: "live",
+    priceUsd: 0.0000172,
+    change24h: 92.09,
+    marketCapUsd: 17200,
+    volumeUsd24h: 60500,
+    athUsd: null,
+    diamondReward: null,
+    heartCount: null,
+    holders: 1284,
+    raisedSol: 42.6,
+    graduationSol: 116,
+    chartSeries: [],
+    launchedAt: new Date(Date.now() - 3 * 60_000).toISOString(),
+    socials: { twitter: "Vibez__Crypto", website: "instagram.com" },
+    degen: false,
+    degenUntil: null,
+  },
+  creator: {
+    wallet: "Bz3f7hK9pQvXw2mSigmaCreatorWa11etXXXXXXXXXXX",
+    handle: "vibezcrypto",
+    displayName: "Vibez",
+    avatarUrl:
+      "https://images.unsplash.com/photo-1488161628813-04466f872be2?w=64&h=64&fit=crop&crop=faces&auto=format&q=80",
+    bannerUrl:
+      "https://images.unsplash.com/photo-1509440159596-0249088772ff?w=1200&h=400&fit=crop&auto=format&q=80",
+    followers: 12840,
+    following: 312,
+  },
+  communityMembers: 2418,
+  raisedSol: 42.6,
+  description:
+    "Wired profiled a German creator who uses digital calipers to measure bread thickness at multiple points per slice and logs every cut in a document he calls a 'breadsheet'. Yes, he prefers round sourdough specifically because it's harder.",
+};
+
+/** Founder ad media has NO backing store yet (no column, no upload pipeline),
+ *  so the top-right panel runs this fixture on every route until one exists —
+ *  the one place the view knowingly shows non-token-specific content. The live
+ *  creator override above it is real (LiveKit via useLiveRooms). */
+export const TV2_DEMO_ADS = [
+  {
+    type: "video" as const,
+    src: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4",
+    poster:
+      "https://images.unsplash.com/photo-1518770660439-4636190af475?w=1200&h=675&fit=crop&auto=format&q=80",
+    title: "Trade smarter with Sigma Pro",
+    sponsor: "sigma.xyz",
+  },
+  {
+    type: "image" as const,
+    src: "https://images.unsplash.com/photo-1611974789855-9c2a0a7236a3?w=1200&h=675&fit=crop&auto=format&q=80",
+    title: "Creator merch drops — this week",
+    sponsor: "sigma.xyz",
+  },
+  {
+    type: "video" as const,
+    src: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerJoyrides.mp4",
+    poster:
+      "https://images.unsplash.com/photo-1526401485004-46910ecc8e51?w=1200&h=675&fit=crop&auto=format&q=80",
+    title: "Go live with your holders",
+    sponsor: "sigma.xyz",
+  },
+];
+
+// Real Sigma badge presets (rendered via <BadgeRow/> from the org badge system):
+// gold founder check, amber Δ team badge, hollow matrix-green seal, org tile.
+// These are the sample/fallback badges shown on the mock rows; real badges are
+// hydrated by @handle from the backend (useHandleBadges → /api/badges/by-handle)
+// and override these when a handle resolves to a real user with badges (#4).
+const NO_BADGES: UserBadge[] = [];
+
+
+export function tv2Hash(s: string): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+interface Tv2Profile {
+  name: string;
+  handle: string;
+  avatarUrl: string | null;
+  bannerUrl: string | null;
+  followers: number | null;
+  following: number | null;
+  wallet: string;
+  badges?: UserBadge[];
+}
+
+// (tv2ProfileOf removed — it fabricated pravatar avatars, a random banner and
+// seeded follower counts for holder rows. Holder profiles are now built from the
+// real resolved identity, with "—" where nothing backs a value.)
+
+/** Green Follow / Following toggle (demo — local state; matches the app pill). */
+function FollowToggle({ className }: { className?: string }) {
+  const [following, setFollowing] = useState(false);
+  return (
+    <button
+      type="button"
+      onClick={() => setFollowing((f) => !f)}
+      className={cx(
+        "h-9 rounded-lg text-[12.5px] font-bold transition",
+        following
+          ? "border border-[#232723] bg-[#161916] text-white hover:border-white/20"
+          : "bg-green-500 text-black hover:bg-green-400",
+        className
+      )}
+    >
+      {following ? "Following" : "Follow"}
+    </button>
+  );
+}
+
+/** X-style profile header — banner, square-rounded framed avatar, name + BLUE
+ *  @handle + badges, follower/following counts, and the wallet address. Shared by
+ *  the creator hover popover (#2) and the holder modal (#4). */
+function ProfileCardHeader({ p }: { p: Tv2Profile }) {
+  return (
+    <div>
+      <div className="relative h-[74px] w-full overflow-hidden bg-[#1e221e]">
+        <Tv2Img
+          src={p.bannerUrl}
+          alt=""
+          hidden
+          seed={p.handle}
+          className="h-full w-full object-cover"
+        />
+        <div className="absolute inset-0 bg-gradient-to-t from-[#151815] via-[#151815]/25 to-transparent" />
+      </div>
+      <div className="relative px-4 pb-1">
+        {/* relative z-10 so the framed avatar sits ON TOP of the banner — the
+            banner is position:relative (paints above static siblings otherwise),
+            which made the pfp render under it (#3). */}
+        <Tv2Img
+          src={p.avatarUrl}
+          alt=""
+          seed={p.handle}
+          className="relative z-10 -mt-9 h-16 w-16 rounded-xl object-cover text-[22px] ring-4 ring-[#151815]"
+        />
+        <div className="mt-2 flex items-center gap-1.5">
+          <span className="truncate text-[15px] font-bold text-white">{p.name}</span>
+          {p.badges && p.badges.length > 0 && <BadgeRow badges={p.badges} size={13} />}
+        </div>
+        <a
+          href={`/profile/${p.handle}`}
+          className="text-[13px] font-semibold text-[#4d9fff] transition hover:underline"
+        >
+          @{p.handle}
+        </a>
+        <div className="mt-2 flex items-center gap-4 text-[12.5px]">
+          <span>
+            <span className="font-bold tabular-nums text-white">
+              {p.following != null ? fmtCount(p.following) : "—"}
+            </span>{" "}
+            <span className="text-[#8b938b]">Following</span>
+          </span>
+          <span>
+            <span className="font-bold tabular-nums text-white">
+              {p.followers != null ? fmtCount(p.followers) : "—"}
+            </span>{" "}
+            <span className="text-[#8b938b]">Followers</span>
+          </span>
+        </div>
+        <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg border border-[#232723] bg-[#161916] px-2.5 py-1.5 font-mono text-[11px] font-semibold text-[#8b938b]">
+          {p.wallet} <Copy size={11} className="text-[#5f665f]" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Creator profile hover popover (#2) — wraps the creator avatar + BLUE @handle;
+ *  on hover reveals the X-style profile card. */
+function CreatorProfileHover({
+  triggerRef,
+}: {
+  triggerRef: RefObject<HTMLSpanElement | null>;
+}) {
+  const TOKEN = useTv2Display();
+  const [open, setOpen] = useState(false);
+  const closeTimer = useRef<number | null>(null);
+  const openNow = () => {
+    if (closeTimer.current) {
+      window.clearTimeout(closeTimer.current);
+      closeTimer.current = null;
+    }
+    setOpen(true);
+  };
+  const scheduleClose = () => {
+    closeTimer.current = window.setTimeout(() => setOpen(false), 140);
+  };
+  useEffect(
+    () => () => {
+      if (closeTimer.current) window.clearTimeout(closeTimer.current);
+    },
+    []
+  );
+  // REAL badges for the creator (gold check / Δ), fetched by handle. An
+  // unresolved creator wallet simply has none — previously this was a hardcoded
+  // [FOUNDER, DELTA] pair shown on every token regardless of who launched it.
+  const creatorBadgeMap = useHandleBadges(
+    TOKEN.creatorIsResolved ? [TOKEN.creator] : []
+  );
+  const creatorBadges = creatorBadgeMap[TOKEN.creator.toLowerCase()] ?? NO_BADGES;
+  const p: Tv2Profile = {
+    name: TOKEN.creatorName,
+    handle: TOKEN.creator,
+    avatarUrl: TOKEN.creatorAvatarUrl,
+    bannerUrl: TOKEN.creatorBannerUrl,
+    // Only real when a Sigma user owns the creator wallet.
+    followers: TOKEN.creatorIsResolved ? TOKEN.creatorFollowers : null,
+    following: TOKEN.creatorIsResolved ? TOKEN.creatorFollowing : null,
+    wallet: TOKEN.creatorWallet,
+    badges: creatorBadges,
+  };
+  return (
+    <span className="relative" onMouseEnter={openNow} onMouseLeave={scheduleClose}>
+      <span
+        ref={triggerRef}
+        className="flex cursor-pointer items-center gap-1.5 font-semibold text-[#c9d1c9]"
+      >
+        <Tv2Img
+          src={TOKEN.creatorAvatarUrl}
+          alt=""
+          hidden
+          seed={TOKEN.creator}
+          className="h-8 w-8 shrink-0 rounded-md object-cover text-[13px] ring-1 ring-inset ring-white/10"
+        />
+        <span className="text-[#4d9fff] transition hover:underline">@{TOKEN.creator}</span>
+        <BadgeRow badges={creatorBadges} size={14} />
+      </span>
+      {open && (
+        <div
+          role="dialog"
+          aria-label={`@${TOKEN.creator} profile`}
+          onMouseEnter={openNow}
+          onMouseLeave={scheduleClose}
+          className="absolute left-0 top-[calc(100%+8px)] z-50 w-[300px] overflow-hidden rounded-2xl border border-[#232723] bg-[#151815] shadow-[0_28px_70px_-18px_rgba(0,0,0,0.95)]"
+        >
+          <ProfileCardHeader p={p} />
+          <div className="px-3 pb-3 pt-1.5">
+            <FollowToggle className="w-full" />
+          </div>
+        </div>
+      )}
+    </span>
+  );
+}
+
+/* ═══════════════════════════ MAIN COLUMN ════════════════════════════════ */
+
+/** Token identity header — image, name/ticker, chips, share/address/star.
+ *  CHANGE #2: wrapped in a rounded bubble/card. */
+function TokenHeader() {
+  const TOKEN = useTv2Display();
+  const creatorRef = useRef<HTMLSpanElement>(null);
+  return (
+    <div className={cx(CARD, "p-4")}>
+      <div className="flex items-start gap-4">
+        {/* Profile picture — larger so it fills the header height (with the p-4
+            card padding giving consistent 16px top/bottom spacing). Retains the
+            Sigma Terminal DEX hover-preview (ported from DexAvatar) — on hover a
+            512px panel scales in showing the enlarged pfp + banner to its right. */}
+        <div className="group/pfp relative h-[163px] w-[163px] shrink-0">
+          <div className="h-full w-full overflow-hidden rounded-2xl bg-[#151815] ring-1 ring-inset ring-white/10 transition-transform duration-200 ease-out group-hover/pfp:scale-[1.04]">
+            <Tv2Img
+              src={TOKEN.imageUrl}
+              alt={TOKEN.name}
+              seed={TOKEN.ticker}
+              className="h-full w-full object-cover text-[56px]"
+            />
+          </div>
+          <div
+            aria-hidden
+            className="pointer-events-none absolute left-0 top-[calc(100%+8px)] z-50 w-[512px] origin-top scale-95 overflow-hidden rounded-xl bg-[#0e100e] opacity-0 shadow-[0_28px_70px_-18px_rgba(0,0,0,0.95)] transition-all duration-150 ease-out group-hover/pfp:scale-100 group-hover/pfp:opacity-100"
+          >
+            <div className="flex h-32">
+              {/* enlarged profile picture (left) */}
+              <div className="relative h-32 w-32 shrink-0 overflow-hidden bg-[#151815]">
+                <Tv2Img
+                  src={TOKEN.imageUrl}
+                  alt=""
+                  hidden
+                  seed={TOKEN.ticker}
+                  className="absolute inset-0 h-full w-full object-cover text-[40px]"
+                />
+              </div>
+              {/* banner (right) — gradient base + media */}
+              <div className="relative h-32 min-w-0 flex-1 overflow-hidden bg-[#151815]">
+                <div
+                  aria-hidden
+                  className="absolute inset-0"
+                  style={{ background: "linear-gradient(135deg, #2f8f57, #16241a)" }}
+                />
+                {TOKEN.bannerUrl && (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={TOKEN.bannerUrl}
+                    alt=""
+                    aria-hidden
+                    className="absolute inset-0 h-full w-full object-cover"
+                  />
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Identity — CHANGE #1: compact; the title, creator line, icon row and
+            actions all fit within the pfp height (spread via justify-between). */}
+        <div className="flex min-w-0 flex-1 flex-col justify-between self-stretch py-0.5">
+          {/* Line 1 — title + ticker + Solana badge (CHANGE #2: Solana moved here) */}
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+            <h1 className="text-[24px] font-bold leading-none text-white">{TOKEN.name}</h1>
+            <span className="text-[24px] font-semibold leading-none text-[#8b938b]">{TOKEN.ticker}</span>
+            <span className="rounded-md bg-[#1e221e] px-2 py-1 text-[14.4px] font-semibold text-[#c9d1c9]">
+              {TOKEN.chain}
+            </span>
+          </div>
+
+          {/* Line 2 — creator: mini square pfp + @handle + the real gold check /
+              delta badges (CreatorBadges) + green age. CHANGE #2: emoji removed,
+              mini avatar added, correct gold-check style. */}
+          <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+            {/* Creator: mini pfp + BLUE @handle + badges, hoverable → X-style
+                profile popover (#2). Badge seed shows the gold check + Delta. */}
+            <CreatorProfileHover triggerRef={creatorRef} />
+            {/* Relative time is derived from Date.now(); the server and the
+                client hydrate a second or two apart, which React would report
+                as a text mismatch on a freshly launched token. */}
+            <span
+              suppressHydrationWarning
+              className="flex items-center gap-1 font-semibold text-[#4ade80]"
+            >
+              <Sparkles size={11} /> {TOKEN.age}
+            </span>
+          </div>
+
+          {/* Line 3 — social / action icon row (back inside the identity). */}
+          <HeaderActionRow
+            xHandle={TOKEN.xHandle}
+            xHref={
+              TOKEN.xHandle
+                ? `https://x.com/${TOKEN.xHandle.replace(/^@/, "")}`
+                : null
+            }
+            website={TOKEN.website}
+            webHref={
+              TOKEN.website
+                ? /^https?:\/\//i.test(TOKEN.website)
+                  ? TOKEN.website
+                  : `https://${TOKEN.website}`
+                : null
+            }
+            telegram={TOKEN.telegram}
+            creatorRef={creatorRef}
+          />
+
+          {/* Line 4 — Share (hollow) · Call · address. */}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              className="flex h-8 items-center gap-2 rounded-lg border border-[#232723] bg-[#161916] px-3.5 text-[13px] font-bold text-[#c9d1c9] transition hover:border-white/20 hover:text-white"
+            >
+              <Share size={14} /> Share
+            </button>
+            <button
+              type="button"
+              aria-label="Call"
+              className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#232723] bg-[#161916] text-[#c9d1c9] transition hover:border-white/20 hover:text-white"
+            >
+              <Megaphone size={15} />
+            </button>
+            <button
+              type="button"
+              className="flex h-8 items-center gap-2 rounded-lg border border-[#232723] bg-[#161916] px-3 text-[12.5px] font-semibold text-[#c9d1c9] transition hover:border-white/20 hover:text-white"
+            >
+              <Copy size={13} className="text-[#8b938b]" /> {TOKEN.address}
+            </button>
+          </div>
+        </div>
+
+        {/* Community — 20% wider (295→354px) and shifted 30px left (mr-[30px]);
+            vertically centered. */}
+        <div className="mr-[30px] flex w-[354px] shrink-0 flex-col justify-center self-stretch">
+          <CommunityCard />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Market cap headline + green climb + ATH progress (top of the chart card). */
+function MarketCapBlock() {
+  const TOKEN = useTv2Display();
+  return (
+    <div className="flex items-start justify-between gap-6">
+      <div>
+        <div className="flex items-center gap-1.5 text-[13px] font-medium text-[#8b938b]">
+          Market cap. <ArrowLeftRight size={12} />
+        </div>
+        <div className="mt-0.5 flex items-baseline gap-2.5">
+          <span className="text-[34px] font-bold leading-none tracking-tight text-white">
+            {TOKEN.marketCap}
+          </span>
+          <span
+            className={cx(
+              "text-[14px] font-semibold",
+              TOKEN.marketCapUsd <= 0
+                ? "text-[#8b938b]"
+                : TOKEN.change24h >= 0
+                  ? "text-[#4ade80]"
+                  : "text-[#f87171]"
+            )}
+          >
+            {TOKEN.change} <span className="text-[#8b938b]">24hr</span>
+          </span>
+        </div>
+      </div>
+      {/* CHANGE #5/#6: the bonding curve is now a Pump-style card (label + bar +
+          % + graduate metrics). It supports mode="ath" to flip to ATH state. The
+          real BondingCurveBar keeps its milestone diamond animations. */}
+      {/* CHANGE #5: bonding section shifted 20px left. */}
+      <div className="mr-5 w-[400px] shrink-0">
+        <BondingBar
+          seed={TOKEN.mint}
+          mode="bonding"
+          athValue={TOKEN.ath ?? undefined}
+          raisedSol={TOKEN.raisedSol}
+          graduationSol={TOKEN.graduationSol}
+          progress={TOKEN.bondingPct}
+        />
+      </div>
+    </div>
+  );
+}
+
+/* ── Chart tools state (crosshair · indicators · settings) ───────────────────
+   Lifted to ChartSection and threaded to ChartControls (settings dropdown on the
+   chart-type button), ChartFooter (crosshair + indicators tools), and ChartPanel
+   (renders the overlays). */
+export type ChartType = "candles" | "line";
+export type IndicatorKey = "ema9" | "ema21" | "sma50" | "sma200" | "rsi14";
+export const INDICATORS: { key: IndicatorKey; label: string; color: string; n: number }[] = [
+  { key: "ema9", label: "EMA 9", color: "#eab308", n: 9 },
+  { key: "ema21", label: "EMA 21", color: "#38bdf8", n: 21 },
+  { key: "sma50", label: "SMA 50", color: "#a78bfa", n: 50 },
+  { key: "sma200", label: "SMA 200", color: "#f97316", n: 200 },
+  { key: "rsi14", label: "RSI 14", color: "#2dd4bf", n: 14 },
+];
+export interface ChartUi {
+  chartType: ChartType;
+  setChartType: (t: ChartType) => void;
+  showGrid: boolean;
+  setShowGrid: (v: boolean) => void;
+  showVolume: boolean;
+  setShowVolume: (v: boolean) => void;
+  crosshair: boolean;
+  setCrosshair: (v: boolean) => void;
+  indicators: IndicatorKey[];
+  toggleIndicator: (k: IndicatorKey) => void;
+  /** Show the on-chart callout/creator bubbles ("Bubbles" toggle). */
+  showBubbles: boolean;
+  setShowBubbles: (v: boolean) => void;
+  /** true → price axis; false → market-cap axis ("Price/MCap" toggle). */
+  priceMode: boolean;
+  setPriceMode: (v: boolean) => void;
+  /** The ACTIVE timeframe (1D/5D/1M/3M/1Y) — the control row used to print a
+   *  static "12h" that contradicted the range actually being fetched. */
+  rangeLabel: string;
+}
+export function tv2Sma(closes: number[], n: number): (number | null)[] {
+  return closes.map((_, i) =>
+    i < n - 1
+      ? null
+      : closes.slice(i - n + 1, i + 1).reduce((a, b) => a + b, 0) / n
+  );
+}
+export function tv2Ema(closes: number[], n: number): (number | null)[] {
+  const k = 2 / (n + 1);
+  const out: (number | null)[] = [];
+  let prev = 0;
+  closes.forEach((c, i) => {
+    if (i < n - 1) out.push(null);
+    else if (i === n - 1) {
+      prev = closes.slice(0, n).reduce((a, b) => a + b, 0) / n;
+      out.push(prev);
+    } else {
+      prev = c * k + prev * (1 - k);
+      out.push(prev);
+    }
+  });
+  return out;
+}
+export function tv2Rsi(closes: number[], n: number): (number | null)[] {
+  const out: (number | null)[] = closes.map(() => null);
+  if (closes.length <= n) return out;
+  let avgGain = 0;
+  let avgLoss = 0;
+  for (let i = 1; i <= n; i++) {
+    const ch = closes[i] - closes[i - 1];
+    avgGain += Math.max(0, ch);
+    avgLoss += Math.max(0, -ch);
+  }
+  avgGain /= n;
+  avgLoss /= n;
+  out[n] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
+  for (let i = n + 1; i < closes.length; i++) {
+    const ch = closes[i] - closes[i - 1];
+    avgGain = (avgGain * (n - 1) + Math.max(0, ch)) / n;
+    avgLoss = (avgLoss * (n - 1) + Math.max(0, -ch)) / n;
+    out[i] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
+  }
+  return out;
+}
+
+/** Row of chart display controls above the plot (12h · settings · toggles).
+ *  The chart-type button now opens the working Chart-settings dropdown. */
+function ChartControls({ ui }: { ui: ChartUi }) {
+  const [open, setOpen] = useState(false);
+  const CHART_TYPES: { key: ChartType; label: string }[] = [
+    { key: "candles", label: "Candles" },
+    { key: "line", label: "Line" },
+  ];
+  return (
+    // No z-index/background here so the callout bubbles rising above the chart
+    // paint ON TOP of this header row (the chart-settings dropdown still lifts
+    // itself with its own z-50).
+    <div className="flex items-center gap-5 text-[13px] font-semibold">
+      <button type="button" className="text-white">
+        {ui.rangeLabel}
+      </button>
+      {/* Chart settings — the chart-type button now opens a working dropdown. */}
+      <div className="relative">
+        <button
+          type="button"
+          aria-label="Chart settings"
+          aria-expanded={open}
+          onClick={() => setOpen((o) => !o)}
+          className={cx("transition", open ? "text-white" : "text-[#8b938b] hover:text-white")}
+        >
+          {/* two-candle glyph */}
+          <svg width="15" height="12" viewBox="0 0 15 12" fill="none" stroke="currentColor" strokeWidth="1.4">
+            <line x1="4" y1="0.5" x2="4" y2="11.5" />
+            <rect x="2" y="2.5" width="4" height="5.5" fill="currentColor" stroke="none" />
+            <line x1="11" y1="0.5" x2="11" y2="11.5" />
+            <rect x="9" y="4.5" width="4" height="4.5" fill="currentColor" stroke="none" />
+          </svg>
+        </button>
+        {open && (
+          <>
+            <button
+              type="button"
+              aria-hidden
+              tabIndex={-1}
+              onClick={() => setOpen(false)}
+              className="fixed inset-0 z-40 cursor-default"
+            />
+            <div className="absolute left-0 top-[calc(100%+8px)] z-50 w-[220px] overflow-hidden rounded-xl border border-[#232723] bg-[#151815] p-1.5 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]">
+              <div className="px-2 pb-1.5 pt-1 text-[10px] font-extrabold uppercase tracking-[0.12em] text-[#8b938b]">
+                Chart type
+              </div>
+              <div className="grid grid-cols-2 gap-1">
+                {CHART_TYPES.map((t) => (
+                  <button
+                    key={t.key}
+                    type="button"
+                    onClick={() => ui.setChartType(t.key)}
+                    className={cx(
+                      "h-8 rounded-lg text-[12.5px] font-bold transition",
+                      ui.chartType === t.key
+                        ? "bg-[#122016] text-white ring-1 ring-inset ring-[#4ade80]/70"
+                        : "bg-[#1e221e] text-[#8b938b] hover:text-white"
+                    )}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+              <div className="mt-1.5 border-t border-[#232723] pt-1.5">
+                {(
+                  [
+                    ["Grid", ui.showGrid, () => ui.setShowGrid(!ui.showGrid)],
+                    ["Volume", ui.showVolume, () => ui.setShowVolume(!ui.showVolume)],
+                  ] as const
+                ).map(([label, on, toggle]) => (
+                  <button
+                    key={label}
+                    type="button"
+                    onClick={toggle}
+                    className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[12.5px] font-medium text-[#c9d1c9] transition hover:bg-white/[0.05]"
+                  >
+                    {label}
+                    <span
+                      className={cx(
+                        "flex h-4 w-7 items-center rounded-full p-0.5 transition",
+                        on ? "justify-end bg-[#4ade80]" : "justify-start bg-[#2a2e2a]"
+                      )}
+                    >
+                      <span className="h-3 w-3 rounded-full bg-white" />
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+      <button type="button" className="text-[#8b938b] transition hover:text-white">Trade Display</button>
+      {/* Bubbles — toggles the on-chart callout bubbles (check when on, grayed off). */}
+      <button
+        type="button"
+        aria-pressed={ui.showBubbles}
+        onClick={() => ui.setShowBubbles(!ui.showBubbles)}
+        className={cx(
+          "flex items-center gap-1 transition",
+          ui.showBubbles ? "text-white" : "text-[#5b635b] hover:text-[#8b938b]"
+        )}
+      >
+        Bubbles
+        {ui.showBubbles && <Check size={13} className="text-[#4ade80]" />}
+      </button>
+      {/* Price / MCap — switches the chart's y-axis between price and market cap. */}
+      <button
+        type="button"
+        aria-label="Toggle price or market cap axis"
+        onClick={() => ui.setPriceMode(!ui.priceMode)}
+        className="text-[#8b938b] transition hover:text-white"
+      >
+        <span className={ui.priceMode ? "text-white" : ""}>Price</span>/
+        <span className={ui.priceMode ? "" : "text-white"}>MCap</span>
+      </button>
+    </div>
+  );
+}
+
+/* ── Realistic mock market data (seeded → deterministic + SSR-safe) ───────────
+   The chart is driven by a per-timeframe candle series. Each series is a
+   multiplicative random walk that hugs a shaped trend (log-linear anchors), with
+   volatility clustering, natural wicks, and volume that tracks each candle's
+   move — so it reads like real market data, not a placeholder. The bottom range
+   selector (1D/5D/1M/3M/1Y) swaps between these series live. */
+function tv2Rand(seed: number) {
+  return () => {
+    seed |= 0;
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+// Box–Muller: a standard-normal draw from the uniform PRNG → natural returns.
+function tv2Gauss(rng: () => number) {
+  const u = Math.max(1e-9, rng());
+  const v = rng();
+  return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+}
+
+// Candle/Series/tv2Levels now live in ./tv2ChartMath so the real-data hook can
+// share them without a circular import. Re-exported here for existing consumers.
+export type { Candle, Series } from "./tv2ChartMath";
+
+// Per-timeframe shape: candle count, seed, base volatility, and log-price anchors
+// [progress 0..1, price] the trend is interpolated through. Every series ends at
+// the live price (17.2K) — same "now", different history + zoom.
+const TV2_TF: {
+  key: string;
+  n: number;
+  seed: number;
+  vol0: number;
+  anchors: [number, number][];
+}[] = [
+  { key: "1D", n: 80, seed: 71011, vol0: 0.010, anchors: [[0, 16350], [0.3, 16050], [0.55, 18300], [0.78, 16850], [1, 17200]] },
+  { key: "5D", n: 92, seed: 52022, vol0: 0.018, anchors: [[0, 12900], [0.32, 15200], [0.55, 12400], [0.82, 18600], [1, 17200]] },
+  { key: "1M", n: 112, seed: 30303, vol0: 0.026, anchors: [[0, 6400], [0.4, 8600], [0.64, 19000], [0.85, 15400], [1, 17200]] },
+  { key: "3M", n: 100, seed: 40404, vol0: 0.034, anchors: [[0, 2600], [0.46, 3900], [0.7, 15200], [0.86, 19000], [1, 17200]] },
+  { key: "1Y", n: 132, seed: 50505, vol0: 0.042, anchors: [[0, 1150], [0.36, 2100], [0.6, 4200], [0.8, 19000], [1, 17200]] },
+];
+
+// Interpolate the trend price at t∈[0,1] (log-linear between anchors).
+function tv2Trend(anchors: [number, number][], t: number) {
+  for (let k = 1; k < anchors.length; k++) {
+    if (t <= anchors[k][0]) {
+      const [t0, p0] = anchors[k - 1];
+      const [t1, p1] = anchors[k];
+      const f = t1 === t0 ? 0 : (t - t0) / (t1 - t0);
+      return Math.exp(Math.log(p0) + (Math.log(p1) - Math.log(p0)) * f);
+    }
+  }
+  return anchors[anchors.length - 1][1];
+}
+
+function tv2MakeCandles(tf: (typeof TV2_TF)[number]): Candle[] {
+  const { n, seed, vol0, anchors } = tf;
+  const rng = tv2Rand(seed);
+  const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+  const rows: Candle[] = [];
+  let price = anchors[0][1];
+  let sigma = vol0;
+  for (let i = 0; i < n; i++) {
+    const open = price;
+    if (rng() < 0.08) sigma = vol0 * (1.5 + rng() * 1.4); // volatility shock…
+    sigma = vol0 + (sigma - vol0) * 0.86; // …decaying back to base (clustering)
+    const trendNow = tv2Trend(anchors, i / (n - 1));
+    const trendNext = tv2Trend(anchors, (i + 1) / (n - 1));
+    const drift = Math.log(trendNext / trendNow); // follow the trend…
+    const revert = Math.log(trendNow / open) * 0.15; // …pulled back toward it
+    const g = clamp(tv2Gauss(rng), -2.2, 2.2); // clip fat tails → no wild spikes
+    const ret = drift + revert + g * sigma;
+    // Keep candles hugging a realistic band around the trend so a single
+    // outlier can't blow out the price scale.
+    const close = clamp(open * Math.exp(ret), trendNow * 0.8, trendNow * 1.16);
+    const hi0 = Math.max(open, close);
+    const lo0 = Math.min(open, close);
+    const move = hi0 - lo0;
+    const wick = hi0 * sigma;
+    const highCap = Math.max(hi0, trendNow * 1.18); // cap up-wicks near the trend
+    const high = Math.min(highCap, hi0 + rng() * (move * 0.5 + wick));
+    const low = Math.max(1, lo0 - rng() * (move * 0.5 + wick));
+    const intensity = sigma > 0 ? Math.abs(ret) / sigma : 0; // big move → big vol
+    // Round OHLC to whole units. Every rendered coordinate then derives from
+    // integers via plain arithmetic (bit-identical on the Node SSR pass and the
+    // browser), so the transcendental math above can't cause a hydration
+    // mismatch — and whole-dollar OHLC reads cleaner too.
+    const oR = Math.round(open);
+    const cR = Math.round(close);
+    rows.push({
+      open: oR,
+      close: cR,
+      high: Math.round(high),
+      low: Math.round(low),
+      up: cR >= oR,
+      vol: 0.28 + rng() * 0.35 + Math.min(1.5, intensity) * 0.5,
+    });
+    price = close;
+  }
+  const last = rows[n - 1]; // pin the final close to the live price (17.2K)
+  last.close = Math.round(anchors[anchors.length - 1][1]);
+  last.up = last.close >= last.open;
+  last.high = Math.max(last.high, last.close);
+  last.low = Math.min(last.low, last.close);
+  // Normalize volume to 0..1, rounded to 3dp for the same SSR-stable reason.
+  const vmax = rows.reduce((m, r) => Math.max(m, r.vol), 1e-4);
+  for (const r of rows) r.vol = Math.round((r.vol / vmax) * 1000) / 1000;
+  return rows;
+}
+
+// "Nice" round gridline values across [min,max] (TradingView-style price scale).
+/* Chart callout markers. On a REAL mint these come from the Callout table via
+   useTv2Callouts → useTv2Series, positioned by their actual call timestamp.
+   generateChartCallouts(mint) below is the PROCEDURAL FIXTURE and is reached
+   only by the demo route's series builder. */
+
+/** Procedural series — the DEMO fixture only (/trade-view-v2 with no mint).
+ *  Real mints never reach this: they render from useTv2Series(). */
+function tv2BuildSeries(tf: (typeof TV2_TF)[number], mint: string): Series {
+  const candles = tv2MakeCandles(tf);
+  const seen: Record<number, number> = {};
+  const callouts = generateChartCallouts(mint).map((co) => {
+    const i = Math.round(co.at * (candles.length - 1));
+    const stack = seen[i] ?? 0;
+    seen[i] = stack + 1;
+    return { i, co, stack };
+  });
+  return tv2SeriesFrom(candles, callouts);
+}
+
+/** Memoized per-mint demo series (built lazily, only for the fixture). */
+const TV2_DEMO_SERIES_CACHE = new Map<string, Record<string, Series>>();
+function tv2DemoSeries(mint: string): Record<string, Series> {
+  let hit = TV2_DEMO_SERIES_CACHE.get(mint);
+  if (!hit) {
+    hit = Object.fromEntries(TV2_TF.map((tf) => [tf.key, tv2BuildSeries(tf, mint)]));
+    TV2_DEMO_SERIES_CACHE.set(mint, hit);
+  }
+  return hit;
+}
+const TV2_RANGES = TV2_TF.map((t) => t.key);
+
+// K-formatted price for the scale + OHLC readout (17200 → "17.2K", 2170 → "2.17K").
+export function tv2FmtK(v: number) {
+  return (v / 1000).toFixed(v >= 10000 ? 1 : 2) + "K";
+}
+
+// Token supply used to convert market cap → price for the Price/MCap toggle (a
+// pump.fun-style 1B supply, matching CLOSE / 1_000_000_000 used for the popover).
+/** DEPRECATED fixture supply. The real divisor for market-cap→price is the
+ *  indexer's own circulating supply (marketCapUsd / priceUsd) — a bonding-curve
+ *  token mid-climb has far fewer than 1e9 tokens circulating, so dividing by
+ *  this constant reported a price off by 1e9/circulating. Kept only as the
+ *  fallback when the launch has no USD price at all. */
+export const TV2_SUPPLY = 1_000_000_000;
+// Price formatter for the toggle's Price mode — market caps of ~15–18K map to
+// sub-cent prices, so show 3 significant figures (e.g. 17.2K MC → 0.0000172).
+export function tv2FmtPrice(v: number) {
+  if (v >= 1) return v.toFixed(2);
+  if (v <= 0) return "0";
+  return v.toPrecision(3);
+}
+
+// The real TradingView chart (lightweight-charts v4), dynamic-imported ssr:false
+// so the charting library never runs on the server — the same guard the app's
+// live token chart uses. It draws the candles + volume + the coordinate-mapped
+// callout overlay; ChartPanel just overlays the OHLC readout on top.
+const Tv2Chart = dynamic(() => import("./Tv2Chart"), {
+  ssr: false,
+  loading: () => (
+    <div className="absolute inset-0 flex items-center justify-center gap-1.5">
+      {[0, 1, 2].map((i) => (
+        <span
+          key={i}
+          className="h-2 w-2 animate-pulse rounded-full bg-[#4ade80]/70"
+          style={{ animationDelay: `${i * 120}ms` }}
+        />
+      ))}
+    </div>
+  ),
+});
+
+/** The chart — the real lightweight-charts candlestick + volume view (Tv2Chart),
+ *  with the OHLC readout + active-indicator legend overlaid on top. The chart
+ *  area stays a fixed 430px tall (unchanged). */
+function ChartPanel({
+  series,
+  ui,
+  pair,
+  rangeLabel,
+  supply,
+  scaled,
+}: {
+  series: Series;
+  ui: ChartUi;
+  pair: string;
+  rangeLabel: string;
+  /** Real circulating supply (marketCapUsd / priceUsd). */
+  supply: number;
+  /** False when the series is in RAW price units (no USD scale available) —
+   *  the axis must not then claim to be a market cap. */
+  scaled: boolean;
+}) {
+  const { ohlc } = series;
+  // OHLC readout follows the Price/MCap toggle (same values, different units).
+  const fmt = (v: number) =>
+    !scaled ? v.toPrecision(4) : ui.priceMode ? tv2FmtPrice(v / supply) : tv2FmtK(v);
+  return (
+    <div className="relative h-[430px] select-none">
+      {/* OHLC readout — top-left, above the chart canvas */}
+      <div className="absolute left-1 top-1 z-10 text-[12px]">
+        <div className="flex flex-wrap items-center gap-x-2 text-[#c9d1c9]">
+          <span>
+            {pair}{" "}
+            {!scaled
+              ? "Relative price (no USD feed)"
+              : ui.priceMode
+                ? "Price (USD)"
+                : "Market Cap (USD)"}{" "}
+            · {rangeLabel} · Sigma
+          </span>
+          <span className="text-[#8b938b]">
+            O<span className="text-[#4ade80]">{fmt(ohlc.o)}</span> H
+            <span className="text-[#4ade80]">{fmt(ohlc.h)}</span> L
+            <span className="text-[#4ade80]">{fmt(ohlc.l)}</span> C
+            <span className="text-[#4ade80]">{fmt(ohlc.c)}</span>
+          </span>
+        </div>
+        <div className="mt-1 flex items-center gap-2 text-[#8b938b]">
+          Volume
+          <span className="flex h-4 w-5 items-center justify-center rounded border border-[#2a2e2a] text-[9px]">
+            ^
+          </span>
+        </div>
+        {/* Active-indicator legend */}
+        {ui.indicators.length > 0 && (
+          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            {INDICATORS.filter((ind) => ui.indicators.includes(ind.key)).map((ind) => (
+              <span
+                key={ind.key}
+                className="flex items-center gap-1 text-[10px] font-semibold"
+                style={{ color: ind.color }}
+              >
+                <span
+                  className="h-1.5 w-1.5 rounded-full"
+                  style={{ background: ind.color }}
+                />
+                {ind.label}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Real TradingView chart + coordinate-mapped callout bubbles */}
+      <Tv2Chart series={series} ui={ui} />
+    </div>
+  );
+}
+
+/** Bottom chart footer — TV-style range row + clock + scale modes. The range
+ *  row is now live: clicking a range swaps the chart series (state lives in the
+ *  parent ChartSection). */
+function ChartFooter({
+  range,
+  onRange,
+  ui,
+}: {
+  range: string;
+  onRange: (r: string) => void;
+  ui: ChartUi;
+}) {
+  const [indOpen, setIndOpen] = useState(false);
+  return (
+    <div className="flex items-center justify-between border-t border-white/[0.05] pt-2 text-[12.5px]">
+      <div className="flex items-center gap-1">
+        {TV2_RANGES.map((r) => (
+          <button
+            key={r}
+            type="button"
+            onClick={() => onRange(r)}
+            className={cx(
+              "rounded px-2 py-0.5 font-semibold transition",
+              range === r ? "bg-[#242824] text-white" : "text-[#8b938b] hover:text-white"
+            )}
+          >
+            {r}
+          </button>
+        ))}
+        <span className="mx-1 h-4 w-px bg-white/[0.08]" />
+        <button type="button" aria-label="Go to date" className="text-[#8b938b] hover:text-white">
+          <CalendarDays size={14} />
+        </button>
+
+        {/* Chart tools — same line as the range buttons, ~20px right of the
+            calendar. Icons use the chart UI palette (muted → white/green). */}
+        <div className="ml-5 flex items-center gap-2.5">
+          {/* Crosshair tool */}
+          <button
+            type="button"
+            aria-label="Crosshair"
+            aria-pressed={ui.crosshair}
+            title="Crosshair"
+            onClick={() => ui.setCrosshair(!ui.crosshair)}
+            className={cx(
+              "transition",
+              ui.crosshair ? "text-[#4ade80]" : "text-[#8b938b] hover:text-white"
+            )}
+          >
+            <Crosshair size={15} />
+          </button>
+          {/* RSI / EMA indicators dropdown */}
+          <div className="relative">
+            <button
+              type="button"
+              aria-label="Indicators"
+              aria-expanded={indOpen}
+              title="Indicators (RSI / EMA / SMA)"
+              onClick={() => setIndOpen((o) => !o)}
+              className={cx(
+                "flex items-center gap-0.5 transition",
+                ui.indicators.length > 0
+                  ? "text-[#4ade80]"
+                  : "text-[#8b938b] hover:text-white"
+              )}
+            >
+              <Activity size={15} />
+              <ChevronDown size={11} className={cx("transition", indOpen && "rotate-180")} />
+            </button>
+            {indOpen && (
+              <>
+                <button
+                  type="button"
+                  aria-hidden
+                  tabIndex={-1}
+                  onClick={() => setIndOpen(false)}
+                  className="fixed inset-0 z-40 cursor-default"
+                />
+                <div className="absolute bottom-[calc(100%+8px)] left-0 z-50 w-[184px] overflow-hidden rounded-xl border border-[#232723] bg-[#151815] p-1.5 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]">
+                  <div className="px-2 pb-1 pt-0.5 text-[10px] font-extrabold uppercase tracking-[0.12em] text-[#8b938b]">
+                    Moving averages
+                  </div>
+                  {INDICATORS.map((ind) => {
+                    const on = ui.indicators.includes(ind.key);
+                    return (
+                      <button
+                        key={ind.key}
+                        type="button"
+                        onClick={() => ui.toggleIndicator(ind.key)}
+                        className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[12.5px] font-semibold transition hover:bg-white/[0.05]"
+                      >
+                        <span className="flex items-center gap-2">
+                          <span
+                            className="h-2.5 w-2.5 rounded-full"
+                            style={{ background: ind.color }}
+                          />
+                          <span className={on ? "text-white" : "text-[#c9d1c9]"}>
+                            {ind.label}
+                          </span>
+                        </span>
+                        {on && <Check size={14} className="text-[#4ade80]" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+      <div className="flex items-center gap-3 tabular-nums text-[#8b938b]">
+        <span>{useUtcClock()}</span>
+        <span className="h-4 w-px bg-white/[0.08]" />
+        <button type="button" className="hover:text-white">%</button>
+        <button type="button" className="hover:text-white">log</button>
+        <button type="button" className="font-semibold text-[#4ade80]">auto</button>
+      </div>
+    </div>
+  );
+}
+
+/** Chart card body — owns the active timeframe so the bottom range selector
+ *  (1D/5D/1M/3M/1Y) swaps the candle series + price scale live. */
+function ChartSection() {
+  const [range, setRange] = useState("1D");
+  const [chartType, setChartType] = useState<ChartType>("candles");
+  const [showGrid, setShowGrid] = useState(true);
+  const [showVolume, setShowVolume] = useState(true);
+  const [crosshair, setCrosshair] = useState(false);
+  const [indicators, setIndicators] = useState<IndicatorKey[]>([]);
+  const [showBubbles, setShowBubbles] = useState(true);
+  const [priceMode, setPriceMode] = useState(false); // default: market cap
+  const ui: ChartUi = {
+    chartType,
+    setChartType,
+    showGrid,
+    setShowGrid,
+    showVolume,
+    setShowVolume,
+    crosshair,
+    setCrosshair,
+    indicators,
+    toggleIndicator: (k) =>
+      setIndicators((cur) =>
+        cur.includes(k) ? cur.filter((x) => x !== k) : [...cur, k]
+      ),
+    showBubbles,
+    setShowBubbles,
+    priceMode,
+    setPriceMode,
+    rangeLabel: range,
+  };
+  const TOKEN = useTv2Display();
+  // Express the chart in MARKET CAP so its y-axis matches the header readout.
+  // The ratio is the indexer's own (marketCap / price), not one we invent; null
+  // when the SOL oracle left USD prices empty, in which case the chart plots the
+  // raw traded price instead of pretending to know a cap.
+  const mcapScale =
+    TOKEN.priceUsd > 0 && TOKEN.marketCapUsd > 0 ? TOKEN.marketCapUsd : null;
+  // Real callers for this mint — placed on the candle covering their actual
+  // call time. `rows` is memoized by the hook, so this identity is stable and
+  // doesn't re-fire the series fetch every render.
+  const { rows: calloutRows } = useTv2Callouts(TOKEN.mint);
+  const real = useTv2Series(TOKEN.mint, range, mcapScale, calloutRows);
+  // The demo fixture has no trades to chart; only it falls back to the
+  // procedural series. Real mints show a loading/empty/error state instead.
+  const isDemo = TOKEN.mint === TV2_DEMO_TOKEN.launch.mint;
+  // Real circulating supply, from the indexer's own cap/price pair. Falls back
+  // to the fixture constant only when there is no USD price to divide by.
+  const supply =
+    TOKEN.priceUsd > 0 && TOKEN.marketCapUsd > 0
+      ? TOKEN.marketCapUsd / TOKEN.priceUsd
+      : TV2_SUPPLY;
+  const series =
+    real.series ??
+    (isDemo ? tv2DemoSeries(TOKEN.mint)[range] ?? tv2DemoSeries(TOKEN.mint)["1D"] : null);
+  return (
+    <>
+      <MarketCapBlock />
+      <ChartControls ui={ui} />
+      {series ? (
+        <ChartPanel
+          series={series}
+          ui={ui}
+          pair={`${TOKEN.ticker.replace(/^\$/, "")}/USD`}
+          rangeLabel={range}
+          supply={supply}
+          scaled={mcapScale != null}
+        />
+      ) : (
+        <ChartEmpty state={real} ticker={TOKEN.ticker} />
+      )}
+      <ChartFooter range={range} onRange={setRange} ui={ui} />
+    </>
+  );
+}
+
+/** Live UTC clock for the chart footer. Starts empty so the server-rendered
+ *  HTML and the first client render agree, then ticks every second. */
+function useUtcClock(): string {
+  const [now, setNow] = useState("");
+  useEffect(() => {
+    const tick = () =>
+      setNow(new Date().toISOString().slice(11, 19) + " UTC");
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, []);
+  return now;
+}
+
+/** Honest stand-in when there's no real series to draw. A token with no trades
+ *  gets "no trades yet" — never a procedurally generated chart that would read
+ *  as real price history. Height matches ChartPanel so the layout doesn't jump. */
+function ChartEmpty({
+  state,
+  ticker,
+}: {
+  state: { loading: boolean; empty: boolean; error: string | null };
+  ticker: string;
+}) {
+  const [title, sub] = state.loading
+    ? ["Loading chart…", "Fetching trade history"]
+    : state.error
+      ? ["Chart unavailable", state.error]
+      : [`No trades yet`, `${ticker} hasn't traded in this window`];
+  return (
+    <div className="flex h-[420px] flex-col items-center justify-center gap-1.5 rounded-xl border border-[#232723] bg-[#101310]">
+      <Activity size={20} className={cx("text-[#4d564d]", state.loading && "animate-pulse")} />
+      <div className="text-[14px] font-semibold text-[#8b938b]">{title}</div>
+      <div className="text-[12px] text-[#646c64]">{sub}</div>
+    </div>
+  );
+}
+
+/** About card — green left accent + sparkle chip + description. */
+/* ── Token metadata (CHANGE #5) — the About copy is TokenLaunch.description.
+   It now arrives with the rest of the token from the server component that
+   resolved the mint (see /trade-view-v2/[mint]), so there's no client fetch and
+   no loading flicker; /api/launchpad/metadata is the equivalent client route. */
+// "Xs/Xm/Xh/Xd ago" — derived from liveAt ?? createdAt (matches serializeForCard).
+function relativeAge(iso: string): string {
+  const s = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
+  if (s < 60) return `${s}s ago`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ago`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h ago`;
+  return `${Math.floor(h / 24)}d ago`;
+}
+
+/** About card — the description is now dynamically populated from the token's
+ *  backend metadata (fetched on mount, not hardcoded in the JSX). */
+function AboutCard() {
+  const TOKEN = useTv2Display();
+  const age = TOKEN.age;
+  return (
+    // min-h matches the Audit card's height (201px) so the two sit level.
+    <div className={cx(CARD, "relative min-h-[201px] overflow-hidden p-4")}>
+      <span className="absolute inset-y-0 left-0 w-[3px] bg-[#4ade80]" />
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-2 text-[14.5px] font-bold text-white">
+          About {TOKEN.ticker}
+          <span className="flex h-[18px] w-[18px] items-center justify-center rounded bg-[#12281a] text-[#4ade80]">
+            <Sparkles size={11} />
+          </span>
+        </div>
+        <span suppressHydrationWarning className="text-[12px] text-[#8b938b]">
+          {age}
+        </span>
+      </div>
+      <p className="mt-2 max-w-[720px] text-[13.5px] leading-relaxed text-[#c9d1c9]">
+        {TOKEN.about ?? "No description provided."}
+      </p>
+    </div>
+  );
+}
+
+/** Holders/Trades tabs + the holders table card (or the trades list). */
+/* ── Shared row-actions menu (⋮) ─────────────────────────────────────────────
+   The three-dot menu on every Holders row, Trades row, and Recent-callout item.
+   Portalled + fixed-positioned so it never clips inside a card's overflow; closes
+   on outside-click / Escape / scroll. Preview actions are mock (each item just
+   closes the menu). */
+const ROW_MENU_ITEMS: { icon: typeof PenSquare; label: string }[] = [
+  { icon: PenSquare, label: "Post" },
+  { icon: Quote, label: "Quote Post" },
+  { icon: Send, label: "Send via DM" },
+  { icon: Clapperboard, label: "Reaction Video" },
+  { icon: Pin, label: "Pin to Live Room" },
+  { icon: MonitorPlay, label: "Video Overlay" },
+];
+
+function RowMenu({ label = "Row actions" }: { label?: string }) {
+  const [open, setOpen] = useState(false);
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ top: number; right: number } | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const place = () => {
+      const el = btnRef.current;
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      // Right-aligned to the trigger, opening downward — flips upward near the
+      // viewport bottom so the full menu always stays on screen.
+      const MENU_H = 248;
+      const below = r.bottom + 6;
+      const top =
+        below + MENU_H > window.innerHeight - 8 && r.top - 6 - MENU_H > 8
+          ? r.top - 6 - MENU_H
+          : below;
+      setPos({ top, right: window.innerWidth - r.right });
+    };
+    place();
+    const onDown = (e: PointerEvent) => {
+      const t = e.target as Node;
+      if (menuRef.current?.contains(t) || btnRef.current?.contains(t)) return;
+      setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setOpen(false);
+        btnRef.current?.focus();
+      }
+    };
+    const onScroll = () => setOpen(false);
+    document.addEventListener("pointerdown", onDown);
+    document.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", onScroll);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", onScroll);
+    };
+  }, [open]);
+
+  // Move keyboard focus into the menu once it's mounted (role="menu" contract).
+  useEffect(() => {
+    if (open && pos) {
+      menuRef.current
+        ?.querySelector<HTMLButtonElement>('[role="menuitem"]')
+        ?.focus();
+    }
+  }, [open, pos]);
+
+  return (
+    <>
+      <button
+        ref={btnRef}
+        type="button"
+        aria-label={label}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className={cx(
+          "flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#8b938b] transition hover:bg-white/[0.06] hover:text-white",
+          open && "bg-white/[0.06] text-white"
+        )}
+      >
+        <MoreVertical size={16} />
+      </button>
+      {open &&
+        pos &&
+        createPortal(
+          <div
+            ref={menuRef}
+            role="menu"
+            style={{ top: pos.top, right: pos.right }}
+            className="fixed z-[350] w-[198px] overflow-hidden rounded-xl border border-[#2a2f2a] bg-[#151815] p-1 shadow-[0_18px_44px_-12px_rgba(0,0,0,0.85)]"
+          >
+            {ROW_MENU_ITEMS.map(({ icon: Icon, label: item }) => (
+              <button
+                key={item}
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setOpen(false);
+                  btnRef.current?.focus();
+                }}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium text-[#c9d1c9] transition hover:bg-white/[0.06] hover:text-white"
+              >
+                <Icon size={15} className="shrink-0 text-[#8b938b]" />
+                {item}
+              </button>
+            ))}
+          </div>,
+          document.body
+        )}
+    </>
+  );
+}
+
+const HEART_COOLDOWN_MS = 60 * 60 * 1000;
+const fmtCount = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}K` : String(n));
+
+/* ── Row heart + diamond (CHANGE #4) ─────────────────────────────────────────
+   Reuses the app's live DiamondRewards bus (AppShell provides it on this route):
+   tapping the heart flutters a heart UP, explodes a diamond burst at the diamond
+   chip, and flies a diamond DOWN-AND-LEFT to the footer PTS counter. Null-safe
+   (no-ops without the provider); one heart per asset per hour (localStorage) so
+   diamonds can't be farmed. Stops its own click/keypress so it never triggers a
+   parent row's click (modal). */
+function RowHeartDiamond({
+  id,
+  hearts,
+  diamonds,
+  className,
+  spread = false,
+  wide = false,
+  split = false,
+}: {
+  id: string;
+  hearts: number;
+  diamonds: number;
+  className?: string;
+  /** When true, push ◆ to the far LEFT and ♥ to the far RIGHT (callout cards). */
+  spread?: boolean;
+  /** Roomier gap between ◆ and ♥ so the metrics don't feel cramped (table rows). */
+  wide?: boolean;
+  /** Emit ◆ and ♥ as two independent grid cells (display:contents) so a parent
+   *  grid distributes them evenly across the row (Holders/Trades tables, #3). */
+  split?: boolean;
+}) {
+  const rewards = useDiamondRewards();
+  const diamondChipRef = useRef<HTMLSpanElement>(null);
+  const [hearted, setHearted] = useState(false);
+  const [h, setH] = useState(hearts);
+  const [d, setD] = useState(diamonds);
+
+  useEffect(() => {
+    try {
+      const t = Number(window.localStorage.getItem(`sigma:heart:${id}`));
+      if (Number.isFinite(t) && Date.now() - t < HEART_COOLDOWN_MS) setHearted(true);
+    } catch {}
+  }, [id]);
+
+  return (
+    <span
+      className={cx(
+        split
+          ? "contents"
+          : spread
+            ? "flex w-full items-center justify-between"
+            : wide
+              ? "inline-flex items-center gap-6"
+              : "inline-flex items-center gap-2.5",
+        className
+      )}
+      onClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => e.stopPropagation()}
+    >
+      <span
+        ref={diamondChipRef}
+        className={cx(
+          "inline-flex items-center gap-1 text-[12px] font-bold tabular-nums text-[#4ade80]",
+          split && "justify-self-center"
+        )}
+      >
+        <DiamondGlyph size={13} className="shrink-0" />
+        <span key={d} className="sigma-count-pop">
+          {fmtCount(d)}
+        </span>
+      </span>
+      <button
+        type="button"
+        aria-pressed={hearted}
+        aria-label="Heart to earn a diamond"
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (hearted) return;
+          setHearted(true);
+          setH((n) => n + 1);
+          setD((n) => n + 1);
+          try {
+            window.localStorage.setItem(`sigma:heart:${id}`, String(Date.now()));
+          } catch {}
+          rewards?.rewardFromHeart({
+            heartRect: e.currentTarget.getBoundingClientRect(),
+            diamondRect: diamondChipRef.current?.getBoundingClientRect() ?? null,
+            amount: 1,
+          });
+        }}
+        className={cx(
+          "inline-flex items-center gap-1 rounded p-0.5 text-[12px] font-bold tabular-nums transition-transform duration-150 hover:scale-110 active:scale-90",
+          split && "justify-self-center",
+          hearted ? "text-rose-300" : "text-[#fb7185] hover:text-rose-200"
+        )}
+      >
+        <Heart
+          size={12}
+          fill="currentColor"
+          strokeWidth={0}
+          className={cx("shrink-0", hearted && "scale-110")}
+        />
+        <span key={h} className="sigma-count-pop">
+          {fmtCount(h)}
+        </span>
+      </button>
+    </span>
+  );
+}
+
+/* ── Badge hydration (#4) ─────────────────────────────────────────────────────
+   Resolves real gold-check / delta badges for the @handles the table renders via
+   the batched /api/badges/by-handle route (which wraps the app's real
+   getBadgesForUsers). Handles that map to a real user with badges override the
+   sample badges on the mock rows; everything else falls back to the row's own
+   `badges`. Keyed on the joined handle list so it fetches once; null-safe (a
+   failed request just keeps the fallback badges). */
+function useHandleBadges(handles: string[]): Record<string, UserBadge[]> {
+  const [map, setMap] = useState<Record<string, UserBadge[]>>({});
+  const key = handles.join(",");
+  useEffect(() => {
+    const list = key ? key.split(",") : [];
+    if (list.length === 0) return;
+    let alive = true;
+    fetch("/api/badges/by-handle", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ handles: list }),
+    })
+      .then((r) => (r.ok ? r.json() : { badges: {} }))
+      .then((d) => {
+        if (alive && d && typeof d.badges === "object" && d.badges) setMap(d.badges);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [key]);
+  return map;
+}
+
+function HoldersPanel() {
+  const TOKEN = useTv2Display();
+  const [tab, setTab] = useState<"holders" | "trades">("holders");
+  const [holderIdx, setHolderIdx] = useState<number | null>(null);
+  const holders = useTv2Holders(TOKEN.mint);
+  const trades = useTv2Trades(TOKEN.mint, "all");
+  // Real badges keyed by lowercased @handle — only wallets that actually resolve
+  // to a Sigma user have one, so unlinked wallets simply get no badge row.
+  const realBadges = useHandleBadges([
+    ...holders.rows.map((h) => h.handle).filter((h): h is string => !!h),
+    ...trades.rows.map((t) => t.handle).filter((h): h is string => !!h),
+  ]);
+  const badgesFor = (handle: string | null) =>
+    handle ? realBadges[handle.toLowerCase()] ?? NO_BADGES : NO_BADGES;
+
+  // Segmented Trades/Holders switch — sits at the TOP-LEFT of the card header
+  // (Trades first, then Holders); shared by both tabs.
+  const tabSwitch = (
+    <div className="flex shrink-0 items-center gap-1 rounded-lg border border-[#232723] bg-[#161916] p-1">
+      {(["trades", "holders"] as const).map((t) => (
+        <button
+          key={t}
+          type="button"
+          onClick={() => setTab(t)}
+          className={cx(
+            "h-7 rounded-md px-3 text-[12.5px] font-bold capitalize transition",
+            tab === t
+              ? "bg-[#122016] text-white ring-1 ring-inset ring-[#4ade80]/70"
+              : "text-[#8b938b] hover:text-white"
+          )}
+        >
+          {t}
+        </button>
+      ))}
+    </div>
+  );
+
+  return (
+    <div className={cx(CARD, "p-4")}>
+      {tab === "holders" ? (
+          <>
+            <div className="flex items-center justify-between gap-3">
+              {tabSwitch}
+              <div className="flex shrink-0 items-center gap-2">
+                <span className="text-[12.5px] font-semibold text-[#8b938b]">
+                  {holders.top10Pct != null ? `Top 10 hold ${holders.top10Pct}%` : ""}
+                </span>
+                <button
+                  type="button"
+                  className="h-9 rounded-lg border border-[#232723] bg-[#161916] px-3 text-[13px] font-semibold text-[#c9d1c9] transition hover:text-white"
+                >
+                  Bubble map
+                </button>
+              </div>
+            </div>
+
+            {/* Table */}
+            <div className="mt-4">
+              <div className="grid grid-cols-[minmax(150px,1.3fr)_1fr_1fr_1fr_1fr_1fr_32px] items-center border-b border-[#1e211e] pb-2 text-[12.5px] font-medium text-[#8b938b]">
+                <span>Holder</span>
+                <span className="text-center">% of supply</span>
+                <span className="flex items-center justify-center gap-1">
+                  Entry mcap <Info size={12} />
+                </span>
+                <span className="text-center">PnL</span>
+                <span className="text-center">Diamonds</span>
+                <span className="text-center">Hearts</span>
+                <span />
+              </div>
+              {holders.loading ? (
+                <TableState text="Reading holders from chain…" pulse />
+              ) : holders.error ? (
+                <TableState text="Holder data unavailable — chain read failed." />
+              ) : holders.rows.length === 0 ? (
+                <TableState text={`No holders found for ${TOKEN.ticker} yet.`} />
+              ) : (
+                holders.rows.map((h, hi) => (
+                // Clicking a holder opens their profile modal (#4).
+                <div
+                  key={h.key}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => setHolderIdx(hi)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setHolderIdx(hi);
+                    }
+                  }}
+                  className="grid cursor-pointer grid-cols-[minmax(150px,1.3fr)_1fr_1fr_1fr_1fr_1fr_32px] items-center border-b border-[#191c19] py-3.5 transition last:border-0 hover:bg-white/[0.03]"
+                >
+                  <span className="flex min-w-0 items-center gap-2.5">
+                    <Tv2Img
+                      src={h.avatarUrl}
+                      alt=""
+                      hidden
+                      seed={h.fullWallet ?? h.key}
+                      className="h-9 w-9 shrink-0 rounded-lg object-cover text-[15px]"
+                    />
+                    <span className="min-w-0">
+                      <span className="block truncate font-mono text-[13.5px] font-semibold text-white">
+                        {h.wallet}
+                        {h.isDev && (
+                          <span className="ml-1.5 rounded bg-[#2a2015] px-1.5 py-0.5 font-sans text-[10px] font-bold uppercase tracking-wide text-[#eab308]">
+                            Dev
+                          </span>
+                        )}
+                      </span>
+                      <span className="flex min-w-0 items-center text-[12px] font-medium text-[#8b938b]">
+                        {/* No Sigma user owns this wallet — show the balance
+                            rather than inventing a handle. */}
+                        <span className="truncate">
+                          {h.handle ? `@${h.handle}` : `${h.balance} ${TOKEN.ticker}`}
+                        </span>
+                        {h.handle && <BadgeRow badges={badgesFor(h.handle)} size={12} />}
+                      </span>
+                    </span>
+                  </span>
+                  <span className="text-center text-[13.5px] font-semibold tabular-nums text-[#e6eae6]">
+                    {h.supply}
+                  </span>
+                  {/* Entry mcap / PnL / Diamonds / Hearts have no backing store —
+                      see /api/launchpad/[mint]/holders. Shown as "—", never derived. */}
+                  <span className="text-center text-[13.5px] font-semibold tabular-nums text-[#4d564d]">
+                    —
+                  </span>
+                  <span className="text-center text-[13.5px] font-semibold tabular-nums text-[#4d564d]">
+                    —
+                  </span>
+                  <span className="text-center text-[13.5px] font-semibold tabular-nums text-[#4d564d]">
+                    —
+                  </span>
+                  <span className="text-center text-[13.5px] font-semibold tabular-nums text-[#4d564d]">
+                    —
+                  </span>
+                  <span
+                    className="flex justify-end"
+                    onClick={(e) => e.stopPropagation()}
+                    onKeyDown={(e) => e.stopPropagation()}
+                  >
+                    <RowMenu label={`Actions for ${h.handle ? "@" + h.handle : h.wallet}`} />
+                  </span>
+                </div>
+              ))
+              )}
+              {holders.rows.length > 0 && (
+                <p className="mt-3 text-[11.5px] leading-relaxed text-[#5f665f]">
+                  Live from chain, top {holders.rows.length} by balance (curve vault
+                  excluded). Entry mcap, PnL, diamonds and hearts aren&apos;t indexed
+                  per-holder yet.
+                </p>
+              )}
+            </div>
+          </>
+        ) : (
+          /* Trades tab — recent buys/sells; tab switch at the top-left. */
+          <>
+            <div className="flex items-center gap-3">{tabSwitch}</div>
+            <div className="mt-3">
+              {trades.loading ? (
+                <TableState text="Loading trades…" pulse />
+              ) : trades.error ? (
+                <TableState text="Trade feed unavailable." />
+              ) : trades.rows.length === 0 ? (
+                <TableState text={`No trades recorded for ${TOKEN.ticker} yet.`} />
+              ) : (
+                trades.rows.map((t) => (
+                <div
+                  key={t.key}
+                  className="grid grid-cols-[36px_minmax(0,1.6fr)_1fr_1fr_auto_auto] items-center gap-x-2.5 border-b border-[#191c19] py-3 last:border-0"
+                >
+                  <Tv2Img
+                    src={t.avatarUrl}
+                    alt=""
+                    hidden
+                    seed={t.fullWallet}
+                    className="h-9 w-9 shrink-0 rounded-lg object-cover text-[15px]"
+                  />
+                  <span className="min-w-0">
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate font-mono text-[13.5px] font-semibold text-white">
+                        {t.wallet}
+                      </span>
+                      {t.handle && (
+                        <span className="flex shrink-0 items-center text-[12px] font-medium text-[#8b938b]">
+                          <span>@{t.handle}</span>
+                          <BadgeRow badges={badgesFor(t.handle)} size={12} />
+                        </span>
+                      )}
+                      {t.venue === "amm" && (
+                        <span className="shrink-0 rounded bg-[#1a2230] px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-[#7dd3fc]">
+                          DEX
+                        </span>
+                      )}
+                    </span>
+                    <span
+                      className={cx(
+                        "text-[12px] font-bold",
+                        t.side === "BUY" ? "text-[#4ade80]" : "text-[#fb7185]"
+                      )}
+                    >
+                      {t.side}{" "}
+                      <span className="font-semibold text-[#c9d1c9]">
+                        {t.amount}{" "}
+                        {/* null usd = SOL/USD oracle down; SOL is still exact. */}
+                        {t.usd && <span className="text-[#8b938b]">({t.usd})</span>}
+                      </span>
+                    </span>
+                  </span>
+                  {/* No per-trade engagement store exists. */}
+                  <span className="text-center text-[13px] font-semibold text-[#4d564d]">—</span>
+                  <span className="whitespace-nowrap text-[12px] text-[#8b938b]">{t.time}</span>
+                  <RowMenu label={`Actions for ${t.handle ? "@" + t.handle : t.wallet}`} />
+                </div>
+              ))
+              )}
+            </div>
+          </>
+        )}
+      {holderIdx !== null && holders.rows[holderIdx] && (
+        <HolderModal
+          holder={holders.rows[holderIdx]}
+          onClose={() => setHolderIdx(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+/** Shared empty/loading/error row for the holders + trades tables. */
+function TableState({ text, pulse }: { text: string; pulse?: boolean }) {
+  return (
+    <div className="flex h-[220px] flex-col items-center justify-center gap-2 text-center">
+      <Activity size={18} className={cx("text-[#4d564d]", pulse && "animate-pulse")} />
+      <span className="text-[13px] font-medium text-[#8b938b]">{text}</span>
+    </div>
+  );
+}
+
+/** Holder profile modal — opened by clicking a Holders-tab row (#4). Shows the
+ *  holder's avatar, token balance, and their position details (mock preview). */
+function HolderModal({
+  holder,
+  onClose,
+}: {
+  holder: Tv2HolderRow;
+  onClose: () => void;
+}) {
+  const TOKEN = useTv2Display();
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  // Balance and share of supply are read from chain; entry mcap and PnL have no
+  // backing store (no position model, no balance history) — shown as "—".
+  const stats: { label: string; value: string; tone?: "up" | "down" }[] = [
+    { label: "Token balance", value: `${holder.balance} ${TOKEN.ticker}` },
+    { label: "% of supply", value: holder.supply },
+    { label: "Entry mcap", value: "—" },
+    { label: "Unrealized PnL", value: "—" },
+  ];
+  // Same X-style profile card as the creator popover (#4: "same logic applies"),
+  // but populated from the REAL resolved identity. An unlinked wallet has no
+  // handle, avatar, banner or follower counts — all render empty/"—" rather than
+  // the seeded pravatar + invented follower numbers the fixture used.
+  const p: Tv2Profile = {
+    name: holder.displayName ?? holder.handle ?? holder.wallet,
+    handle: holder.handle ?? holder.wallet,
+    avatarUrl: holder.avatarUrl,
+    bannerUrl: null,
+    followers: null,
+    following: null,
+    wallet: holder.fullWallet ?? holder.wallet,
+    badges: undefined,
+  };
+  return createPortal(
+    <div className="fixed inset-0 z-[400] flex items-center justify-center p-4">
+      <button
+        type="button"
+        aria-hidden
+        tabIndex={-1}
+        onClick={onClose}
+        className="absolute inset-0 cursor-default bg-black/70 backdrop-blur-sm"
+      />
+      <div
+        role="dialog"
+        aria-label={`Holder ${holder.handle ? "@" + holder.handle : holder.wallet}`}
+        className="relative w-full max-w-[400px] overflow-hidden rounded-2xl border border-[#232723] bg-[#151815] shadow-[0_28px_70px_-18px_rgba(0,0,0,0.95)]"
+      >
+        {/* Close — floats over the banner */}
+        <button
+          type="button"
+          aria-label="Close"
+          onClick={onClose}
+          className="absolute right-2.5 top-2.5 z-10 flex h-7 w-7 items-center justify-center rounded-full bg-black/45 text-white/90 backdrop-blur-sm transition hover:bg-black/65"
+        >
+          <X size={16} />
+        </button>
+
+        {/* Banner + square-rounded pfp + BLUE @handle + followers/following +
+            wallet address (shared X-style header) */}
+        <ProfileCardHeader p={p} />
+
+        {/* Token position stats */}
+        <div className="space-y-1 px-3 pb-1 pt-2">
+          {stats.map((s) => (
+            <div
+              key={s.label}
+              className="flex items-center justify-between rounded-lg bg-[#1e221e] px-3 py-2.5"
+            >
+              <span className="text-[12.5px] text-[#8b938b]">{s.label}</span>
+              <span
+                className={cx(
+                  "text-[13.5px] font-bold tabular-nums",
+                  s.tone === "up"
+                    ? "text-[#4ade80]"
+                    : s.tone === "down"
+                      ? "text-[#f87171]"
+                      : "text-white"
+                )}
+              >
+                {s.value}
+              </span>
+            </div>
+          ))}
+        </div>
+
+        {/* Actions — View wallet + Follow */}
+        <div className="grid grid-cols-2 gap-1.5 border-t border-[#232723] p-2">
+          <button
+            type="button"
+            className="h-9 rounded-lg border border-[#232723] bg-[#161916] text-[12.5px] font-bold text-[#c9d1c9] transition hover:text-white"
+          >
+            View wallet
+          </button>
+          <FollowToggle />
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+/* ═══════════════════════════ RIGHT COLUMN ═══════════════════════════════ */
+
+/** Buy/Sell trade panel — the big $0, balance, Add SOL, preset chips. */
+function TradePanel() {
+  const [side, setSide] = useState<"buy" | "sell">("buy");
+  const [amount, setAmount] = useState(0);
+  const [pctPreset, setPctPreset] = useState<string | null>(null);
+  // Real embedded-wallet balance (Privy) — the provider is mounted app-wide, so
+  // this is safe on the preview; it returns null while loading / when signed out.
+  const wallet = useSigmaWallet();
+  const { price: solUsd } = useSolUsd();
+  const solBalance = wallet.solBalance; // whole SOL (e.g. 0.0123) | null
+  const hasSol = (solBalance ?? 0) > 0;
+  // CTA: 0 SOL → "Add Solana" (opens the Privy on-ramp); any SOL → "Buy".
+  const solLabel =
+    solBalance == null
+      ? "0"
+      : solBalance.toLocaleString(undefined, { maximumFractionDigits: 4 });
+  // USD value of the shown SOL only (the row reads "{solLabel} SOL ({usdLabel})",
+  // so it must not fold in USDC — that would misrepresent the SOL's dollar value).
+  const usdLabel =
+    solBalance == null
+      ? "$0.00"
+      : `$${(solBalance * (solUsd ?? 0)).toLocaleString(undefined, {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        })}`;
+  return (
+    <div className={cx(CARD, "p-4")}>
+      {/* Buy / Sell tabs */}
+      <div className="grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          onClick={() => setSide("buy")}
+          className={cx(
+            "h-11 rounded-xl text-[13px] font-extrabold uppercase tracking-wide transition",
+            side === "buy"
+              ? "bg-[#4ade80] text-[#052e16]"
+              : "border border-[#232723] bg-[#161916] text-[#8b938b] hover:border-white/20 hover:text-white"
+          )}
+        >
+          Buy
+        </button>
+        <button
+          type="button"
+          onClick={() => setSide("sell")}
+          className={cx(
+            "h-11 rounded-xl text-[13px] font-extrabold uppercase tracking-wide transition",
+            side === "sell"
+              ? "bg-[#fb7185] text-[#450a12]"
+              : "border border-[#232723] bg-[#161916] text-[#8b938b] hover:border-white/20 hover:text-white"
+          )}
+        >
+          Sell
+        </button>
+      </div>
+
+      {/* Amount */}
+      <div className="relative flex items-center justify-center py-8">
+        <div className="flex items-start gap-1">
+          <span className="pt-2 text-[28px] font-semibold text-[#646c64]">$</span>
+          <span
+            className={cx(
+              "text-[64px] font-semibold leading-none tabular-nums",
+              amount === 0 ? "text-[#646c64]" : "text-white"
+            )}
+          >
+            {amount.toLocaleString()}
+          </span>
+        </div>
+        <button
+          type="button"
+          className="absolute right-0 top-1/2 flex -translate-y-1/2 items-center gap-1 text-[12.5px] font-semibold text-[#8b938b] transition hover:text-white"
+        >
+          USD <ArrowUpDown size={12} />
+        </button>
+      </div>
+
+      {/* Balance row */}
+      <div className="flex items-center justify-between text-[12.5px]">
+        <span className="text-[#8b938b]">
+          Balance <span className="font-semibold text-[#c9d1c9]">{solLabel} SOL</span>{" "}
+          <span>({usdLabel})</span>
+        </span>
+        <span className="flex items-center gap-2.5">
+          <button type="button" className="font-bold text-[#c9d1c9] transition hover:text-white">
+            MAX
+          </button>
+          <button type="button" aria-label="Trade settings" className="text-[#8b938b] hover:text-white">
+            <Settings size={14} />
+          </button>
+        </span>
+      </div>
+
+      {/* CTA — label + action driven by the real SOL balance (#1). */}
+      <button
+        type="button"
+        onClick={hasSol ? undefined : () => void wallet.fundWallet()}
+        className="mt-3 h-12 w-full rounded-xl bg-[#4ade80] text-[15px] font-bold text-[#052e16] transition hover:bg-[#86efac]"
+      >
+        {hasSol ? "Buy" : "Add Solana"}
+      </button>
+
+      {/* Buy amount — draggable green slider, $0–$15,000 (replaces the $ preset
+          chips, #2). The track fills green up to the thumb; dragging drives the
+          big $ amount above. */}
+      <div className="mt-4">
+        <input
+          type="range"
+          min={0}
+          max={15000}
+          step={25}
+          value={amount}
+          onChange={(e) => setAmount(Number(e.target.value))}
+          aria-label="Buy amount in USD"
+          className="h-2 w-full cursor-pointer appearance-none rounded-full outline-none [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:appearance-none [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-[#052e16] [&::-moz-range-thumb]:bg-[#4ade80] [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-[#052e16] [&::-webkit-slider-thumb]:bg-[#4ade80] [&::-webkit-slider-thumb]:shadow-[0_0_0_4px_rgba(74,222,128,0.25)] [&::-webkit-slider-thumb]:transition"
+          style={{
+            background: `linear-gradient(to right, #4ade80 ${(amount / 15000) * 100}%, #232723 ${(amount / 15000) * 100}%)`,
+          }}
+        />
+        <div className="mt-1.5 flex items-center justify-between text-[11px] font-semibold tabular-nums text-[#8b938b]">
+          <span>$0</span>
+          <span>$15,000</span>
+        </div>
+      </div>
+
+      {/* Sell % presets */}
+      <div className="mt-3 grid grid-cols-3 gap-2">
+        {["25%", "50%", "100%"].map((p) => (
+          <button
+            key={p}
+            type="button"
+            onClick={() => setPctPreset(p)}
+            className={cx(
+              "h-8 rounded-lg border text-[13px] font-bold tabular-nums transition",
+              pctPreset === p
+                ? "border-[#fb7185] bg-[#2a1216] text-[#fda4af]"
+                : "border-[#5c2c34] bg-[#1e1013] text-[#fb7185] hover:border-[#fb7185]"
+            )}
+          >
+            {p}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** One green-vs-rose split row inside the Stats card. */
+function SplitRow({
+  leftVal,
+  leftLabel,
+  rightVal,
+  rightLabel,
+  leftPct,
+  unknown = false,
+}: {
+  leftVal: string;
+  leftLabel: string;
+  rightVal: string;
+  rightLabel: string;
+  leftPct: number; // 0-100 → green share
+  /** No measurement available — render an inert track instead of a split. */
+  unknown?: boolean;
+}) {
+  return (
+    <div>
+      <div className="flex items-center justify-between text-[12.5px]">
+        <span>
+          <span className="font-bold text-[#4ade80]">{leftVal}</span>{" "}
+          <span className="text-[#8b938b]">{leftLabel}</span>
+        </span>
+        <span>
+          <span className="font-bold text-[#fb7185]">{rightVal}</span>{" "}
+          <span className="text-[#8b938b]">{rightLabel}</span>
+        </span>
+      </div>
+      {/* Premium split meter — glossy pills with a top highlight + soft color
+          glow, using the chart's vibrant green & red (#5: no longer muted). */}
+      <div className="mt-2 flex h-2.5 items-stretch gap-1">
+        {unknown ? (
+          <span className="flex-1 rounded-full bg-[#242824]" />
+        ) : (
+          <>
+        <span
+          className="relative overflow-hidden rounded-full shadow-[inset_0_1px_0_rgba(255,255,255,0.3),0_1px_6px_-1px_rgba(74,222,128,0.55)]"
+          style={{
+            width: `${leftPct}%`,
+            background: "linear-gradient(180deg,#6ef29d 0%,#22c55e 100%)",
+          }}
+        >
+          <span className="absolute inset-x-0 top-0 h-1/2 bg-white/20" />
+        </span>
+        <span
+          className="relative flex-1 overflow-hidden rounded-full shadow-[inset_0_1px_0_rgba(255,255,255,0.26),0_1px_6px_-1px_rgba(251,113,133,0.55)]"
+          style={{ background: "linear-gradient(180deg,#fda4b0 0%,#f2415d 100%)" }}
+        >
+          <span className="absolute inset-x-0 top-0 h-1/2 bg-white/[0.16]" />
+        </span>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Stats card — timeframe selector + price change/volume + 3 split rows. */
+function StatsCard() {
+  const TOKEN = useTv2Display();
+  // The timeframe selector was previously a dead control — it set state nothing
+  // read, so every window rendered identical numbers. It now drives the query.
+  const [tfm, setTfm] = useState("24h");
+  const { stats, loading } = useTv2Trades(TOKEN.mint, tfm, 1);
+  const totalTrades = stats ? stats.buys + stats.sells : 0;
+  const buysPct = stats && totalTrades > 0 ? (stats.buys / totalTrades) * 100 : null;
+  const totalActors = stats ? stats.buyers + stats.sellers : 0;
+  const buyersPct =
+    stats && totalActors > 0 ? (stats.buyers / totalActors) * 100 : null;
+  // 24h change is the only real change aggregate (indexer-written). Any other
+  // window has no computed change, so it reads "—" rather than a scaled guess.
+  const change = tfm === "24h" && TOKEN.marketCapUsd > 0 ? TOKEN.change : null;
+  const empty = !loading && totalTrades === 0;
+
+  return (
+    <div className={cx(CARD, "p-4")}>
+      <div className="flex items-center justify-between">
+        <span className="text-[15px] font-bold text-white">Stats</span>
+        <span className="flex items-center gap-1 text-[12px] font-semibold">
+          {["5m", "1h", "6h", "24h"].map((t) => (
+            <button
+              key={t}
+              type="button"
+              onClick={() => setTfm(t)}
+              className={cx(
+                "rounded-md px-2 py-1 transition",
+                tfm === t ? "bg-[#242824] text-white" : "text-[#8b938b] hover:text-white"
+              )}
+            >
+              {t}
+            </button>
+          ))}
+        </span>
+      </div>
+
+      <div className="mt-3 flex items-center justify-between text-[12.5px]">
+        <span className="text-[#8b938b]">
+          Price change{" "}
+          <span
+            className={cx(
+              "font-bold",
+              change == null
+                ? "text-[#4d564d]"
+                : TOKEN.change24h >= 0
+                  ? "text-[#4ade80]"
+                  : "text-[#f87171]"
+            )}
+          >
+            {change ?? "—"}
+          </span>
+        </span>
+        <span className="text-[#8b938b]">
+          Volume <span className="font-bold text-white">{stats?.volume ?? "—"}</span>
+        </span>
+      </div>
+
+      {empty ? (
+        <div className="mt-4 rounded-lg bg-[#191c19] px-3 py-4 text-center text-[12.5px] text-[#8b938b]">
+          No trades in the last {tfm}.
+        </div>
+      ) : (
+        <div className="mt-3 space-y-3.5">
+          {/* `unknown` blanks the meter — a 50/50 bar next to "—" would read as
+              a measured even split rather than "not loaded yet". */}
+          <SplitRow
+            leftVal={stats ? String(stats.buys) : "—"}
+            leftLabel="buys"
+            rightVal={stats ? String(stats.sells) : "—"}
+            rightLabel="sells"
+            leftPct={buysPct ?? 0}
+            unknown={buysPct == null}
+          />
+          <SplitRow
+            leftVal={stats?.buyVol ?? "—"}
+            leftLabel="buy vol"
+            rightVal={stats?.sellVol ?? "—"}
+            rightLabel="sell vol"
+            leftPct={stats?.buyVolPct ?? 0}
+            unknown={stats?.buyVolPct == null}
+          />
+          <SplitRow
+            leftVal={stats ? String(stats.buyers) : "—"}
+            leftLabel="buyers"
+            rightVal={stats ? String(stats.sellers) : "—"}
+            rightLabel="sellers"
+            leftPct={buyersPct ?? 0}
+            unknown={buyersPct == null}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Audit card — real token-safety tiles.
+ *
+ *  This card previously rendered a module-level const, so EVERY token showed the
+ *  same six numbers — including a reassuring "Dev 0.0%" and "Snipers 0.4%" that
+ *  had nothing to do with the token being viewed. That is the most dangerous
+ *  kind of fake data on this page, so the tiles are now split by provenance:
+ *
+ *    REAL   Holders  — TokenLaunch.holderCount, counted on-chain by the indexer
+ *                      janitor (distinct non-zero token accounts, 5-min cadence)
+ *           Top 10   — on-chain concentration, curve vault excluded
+ *           Dev      — the creator wallet's own share, from the same read
+ *    ABSENT Snipers / Bundlers — no indexer, no column, no API anywhere in the
+ *                      repo (the real board route hardcodes 0). HIDDEN.
+ *           Total fees — no per-token fee aggregate exists. HIDDEN.
+ *
+ *  Mint-authority / freeze-authority / LP-burned are NOT shown either: they hold
+ *  only as on-chain program invariants with zero runtime verification here, and
+ *  a green "revoked" badge nobody checked is worse than no badge. */
+function AuditCard() {
+  const TOKEN = useTv2Display();
+  const { rows, top10Pct, loading, error } = useTv2Holders(TOKEN.mint);
+  const dev = rows.find((r) => r.isDev);
+
+  const tiles: { label: string; value: string; hint?: string }[] = [
+    {
+      label: "Holders",
+      value: TOKEN.holders > 0 ? fmtCount(TOKEN.holders) : loading ? "…" : "—",
+      hint: "Distinct wallets holding a non-zero balance, counted on-chain.",
+    },
+    {
+      label: "Top 10",
+      value: top10Pct != null ? `${top10Pct.toFixed(1)}%` : loading ? "…" : "—",
+      hint: "Share of circulating supply held by the 10 largest wallets (the bonding-curve vault is excluded).",
+    },
+    {
+      label: "Dev",
+      // The holders read only covers the top 20 accounts, and two success paths
+      // return an empty list with no error. If the creator wallet was not
+      // POSITIVELY OBSERVED we say so — rendering "0.0%" would turn missing
+      // evidence into a reassuring claim that the dev holds nothing.
+      value: dev ? `${dev.supplyPct.toFixed(1)}%` : loading ? "…" : "—",
+      hint: dev
+        ? "Share of circulating supply held by the creator wallet."
+        : "The creator wallet wasn't in the top 20 holders, so its share is unknown — not necessarily zero.",
+    },
+  ];
+
+  return (
+    <div className={cx(CARD, "p-4")}>
+      <div className="text-[15px] font-bold text-white">Audit</div>
+      <div className="mt-3 grid grid-cols-3 gap-2">
+        {tiles.map((a) => (
+          <div
+            key={a.label}
+            title={a.hint}
+            className="rounded-lg bg-[#1e221e] px-2 py-2.5 text-center"
+          >
+            <div className="flex items-center justify-center gap-1 text-[11.5px] font-medium text-[#8b938b]">
+              {a.label} <Info size={10} />
+            </div>
+            <div className="mt-1 text-[14px] font-bold tabular-nums text-white">
+              {a.value}
+            </div>
+          </div>
+        ))}
+      </div>
+      <p className="mt-2.5 text-[11px] leading-relaxed text-[#5f665f]">
+        Read from chain. Sniper, bundler and fee analysis isn&apos;t indexed yet —
+        those tiles are hidden rather than shown as zero.
+      </p>
+    </div>
+  );
+}
+
+function CommunityCard() {
+  const TOKEN = useTv2Display();
+  // Hover mechanics for the community bubble (#3) — same open/close pattern as the
+  // creator popover.
+  const [open, setOpen] = useState(false);
+  const closeTimer = useRef<number | null>(null);
+  const openNow = () => {
+    if (closeTimer.current) {
+      window.clearTimeout(closeTimer.current);
+      closeTimer.current = null;
+    }
+    setOpen(true);
+  };
+  const scheduleClose = () => {
+    closeTimer.current = window.setTimeout(() => setOpen(false), 140);
+  };
+  useEffect(
+    () => () => {
+      if (closeTimer.current) window.clearTimeout(closeTimer.current);
+    },
+    []
+  );
+  return (
+    <div className={cx(CARD, "p-4")}>
+      {/* Community bubble — pfp + name + BLUE @handle, hoverable → community
+          popover (banner, pfp, @handle, members, Join) (#3). */}
+      <div className="relative" onMouseEnter={openNow} onMouseLeave={scheduleClose}>
+        <div className="flex cursor-pointer items-center gap-2.5">
+          <Tv2Img
+            src={TOKEN.communityImageUrl}
+            alt=""
+            seed={TOKEN.communityHandle}
+            className="h-9 w-9 shrink-0 rounded-lg object-cover text-[14px] ring-1 ring-inset ring-white/10"
+          />
+          <div className="min-w-0">
+            <div className="text-[14px] font-bold text-white">{TOKEN.ticker} community</div>
+            <div className="truncate text-[12px]">
+              <span className="font-semibold text-[#4d9fff]">@{TOKEN.communityHandle}</span>
+              {TOKEN.communityMembers != null && (
+                <span className="text-[#8b938b]">
+                  {" "}
+                  · {fmtCount(TOKEN.communityMembers)} members
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+        {open && (
+          <div
+            role="dialog"
+            aria-label={`@${TOKEN.communityHandle} community`}
+            onMouseEnter={openNow}
+            onMouseLeave={scheduleClose}
+            className="absolute left-0 top-[calc(100%+8px)] z-50 w-[300px] overflow-hidden rounded-2xl border border-[#232723] bg-[#151815] shadow-[0_28px_70px_-18px_rgba(0,0,0,0.95)]"
+          >
+            <div className="relative h-[74px] w-full overflow-hidden bg-[#1e221e]">
+              <Tv2Img
+                src={TOKEN.communityBannerUrl}
+                alt=""
+                hidden
+                seed={TOKEN.communityHandle}
+                className="h-full w-full object-cover"
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-[#151815] via-[#151815]/25 to-transparent" />
+            </div>
+            <div className="relative px-4 pb-3">
+              <Tv2Img
+                src={TOKEN.communityImageUrl}
+                alt=""
+                seed={TOKEN.communityHandle}
+                className="relative z-10 -mt-9 h-16 w-16 rounded-xl object-cover text-[22px] ring-4 ring-[#151815]"
+              />
+              <div className="mt-2 text-[15px] font-bold text-white">{TOKEN.ticker} community</div>
+              <div className="text-[13px] font-semibold text-[#4d9fff]">
+                @{TOKEN.communityHandle}
+              </div>
+              <div className="mt-2 text-[12.5px]">
+                <span className="font-bold tabular-nums text-white">
+                  {TOKEN.communityMembers != null ? fmtCount(TOKEN.communityMembers) : "—"}
+                </span>{" "}
+                <span className="text-[#8b938b]">Members</span>
+              </div>
+              <a
+                href={TOKEN.communityHref}
+                className="mt-3 flex h-9 w-full items-center justify-center gap-1.5 rounded-lg bg-[#4ade80] text-[12.5px] font-bold text-[#052e16] transition hover:bg-[#86efac]"
+              >
+                Join community <ArrowRight size={14} />
+              </a>
+            </div>
+          </div>
+        )}
+      </div>
+      {/* Main CTA — navigates to the token's community page (#3). */}
+      <a
+        href={TOKEN.communityHref}
+        className="mt-3 flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-[#4ade80] text-[13.5px] font-bold text-[#052e16] transition hover:bg-[#86efac]"
+      >
+        Join community <ArrowRight size={15} />
+      </a>
+    </div>
+  );
+}
+
+// Map a REAL callout row → the shared CalloutPopover's SelectedCallout shape.
+function calloutToSelected(c: Tv2CalloutRow, calledAtMc: number): SelectedCallout {
+  return {
+    id: c.key,
+    name: c.name,
+    handle: c.handle,
+    // Empty string => CalloutPopover renders the initial-letter fallback.
+    avatarUrl: c.avatarUrl ?? "",
+    at: 0.5,
+    // No Position/Holding model exists and a Callout stores a userId (not a
+    // wallet), so the caller's position can't be derived. Report "no position"
+    // instead of the fixture's invented $800 × multiple.
+    hasPosition: false,
+    positionUsd: 0,
+    pnlUsd: 0,
+    pnlPct: 0,
+    diamonds: c.diamonds,
+    calledAtMc,
+    atSec: Math.floor(Date.now() / 1000),
+    anchorX: 0,
+    anchorY: 0,
+  };
+}
+
+/** Recent callouts card — matches the Holders/Trades card height (≈522px, the
+ *  6-row holders table beside it in the main column) and lists each callout with
+ *  its own ⋮ menu. */
+function CalloutsCard() {
+  const TOKEN = useTv2Display();
+  const [selected, setSelected] = useState<SelectedCallout | null>(null);
+  const marketCapUsd = TOKEN.marketCapUsd;
+  const { rows, loading, error } = useTv2Callouts(TOKEN.mint);
+  const open = (c: Tv2CalloutRow) =>
+    setSelected(calloutToSelected(c, marketCapUsd));
+
+  return (
+    <div className={cx(CARD, "flex h-[522px] flex-col p-4")}>
+      <div className="flex items-center gap-2 text-[15px] font-bold text-white">
+        {/* square rounded-corner bordered megaphone icon */}
+        <span className="flex h-6 w-6 items-center justify-center rounded-lg border border-[#2b4a36] bg-[#12281a] text-[#4ade80]">
+          <Megaphone size={13} />
+        </span>
+        Recent callouts
+        <span className="rounded bg-[#242824] px-1.5 py-px text-[11px] font-bold text-[#c9d1c9]">
+          {rows.length}
+        </span>
+      </div>
+      <div className="mt-2 min-h-0 flex-1 space-y-0.5 overflow-y-auto pr-1">
+        {loading ? (
+          <TableState text="Loading callouts…" pulse />
+        ) : error ? (
+          <TableState text="Callouts unavailable." />
+        ) : rows.length === 0 ? (
+          <TableState text={`Nobody has called ${TOKEN.ticker} yet.`} />
+        ) : (
+          rows.map((c) => (
+          // Whole item opens the REAL CalloutPopover for that caller.
+          <div
+            key={c.key}
+            role="button"
+            tabIndex={0}
+            onClick={() => open(c)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                open(c);
+              }
+            }}
+            className="flex cursor-pointer items-start gap-2.5 rounded-lg px-1.5 py-2.5 transition hover:bg-white/[0.04]"
+          >
+            <Tv2Img
+              src={c.avatarUrl}
+              alt=""
+              hidden
+              seed={c.handle}
+              className="h-9 w-9 shrink-0 rounded-lg object-cover text-[15px]"
+            />
+            <div className="min-w-0 flex-1">
+              {/* @handle + real Sigma badges */}
+              <div className="flex min-w-0 items-center gap-0.5 text-[13px]">
+                <span className="truncate font-bold text-white">@{c.handle}</span>
+                <CreatorBadges handle={c.handle} size={13} />
+              </div>
+              {/* prominent timestamp (green), pulled to the left away from the ⋮ */}
+              <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[12px]">
+                <span className="font-bold text-[#4ade80]">{c.time}</span>
+                {c.price && (
+                  <>
+                    <span className="text-[#5b635b]">·</span>
+                    <span className="text-[#8b938b]">
+                      called at{" "}
+                      <span className="font-semibold text-[#c9d1c9]">{c.price}</span>
+                    </span>
+                  </>
+                )}
+                {c.mult && (
+                  <>
+                    <span className="text-[#5b635b]">·</span>
+                    <span className="font-bold text-[#4ade80]">{c.mult}</span>
+                  </>
+                )}
+              </div>
+              {/* The Callout table has no note/comment column — nothing to show. */}
+            </div>
+            {/* ⋮ menu — far right; its click/keypress must not open the detail
+                view (guard both pointer AND keyboard activation). */}
+            <span
+              className="shrink-0"
+              onClick={(e) => e.stopPropagation()}
+              onKeyDown={(e) => e.stopPropagation()}
+            >
+              <RowMenu label={`Actions for @${c.handle}'s callout`} />
+            </span>
+          </div>
+        ))
+        )}
+      </div>
+      {selected && (
+        <CalloutPopover
+          callout={selected}
+          token={{
+            ticker: TOKEN.ticker.replace(/^\$/, ""),
+            priceUsd: TOKEN.priceUsd,
+            marketCapUsd,
+          }}
+          onClose={() => setSelected(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+export function TradeViewV2() {
+  const TOKEN = useTv2Display();
+  return (
+    // CHANGE #1: the Pump sidebar is gone — this page now renders inside our
+    // app's <AppShell> (the real LeftSidebar). Full-bleed here cancels <main>'s
+    // px-4/pt-4 so the Pump content sits edge-to-edge beside the real nav.
+    <div className="min-h-screen bg-[#0e100e] font-sans text-white antialiased">
+      {/* Platform-standard header kit: TwoToneTheme remaps the app chrome to
+          the page palette, and the SigmaTopBar wrapper's -mx-4/lg:-mt-4 cancels
+          <main>'s px-4/lg:pt-4 so the bar sits flush edge-to-edge at the top. */}
+      <TwoToneTheme />
+      <div className="-mx-4 lg:-mt-4">
+        {/* DIVERGENCE from origin/main (trenches-preview round 15): the bar's
+            back square is wired so the in-Terminal mount (DEX-tab click →
+            this view) can exit back to the board; upstream mounts it unwired. */}
+        <SigmaTopBar onBack={() => window.history.back()} />
+      </div>
+
+      <div className="mx-auto w-full max-w-[1720px] px-6 py-5">
+        {/* TOP ROW (CHANGE #4): token header (chart-column width) + ad slot.
+            Same 2-col template as the content grid below; items-stretch makes the
+            ad card match the header's height. Header stays chart-width because it
+            occupies the same left column as the chart. */}
+        <div className="grid grid-cols-[minmax(0,1fr)_400px] items-stretch gap-5">
+          <TokenHeader />
+          {/* Top-right: rotating founder-ad carousel, overridden by the creator's
+              live video feed when they're live on camera (#1). */}
+          <Tv2AdPanel
+            mint={TOKEN.mint}
+            creator={TOKEN.creator}
+            creatorWallet={TOKEN.creatorWallet}
+            ticker={TOKEN.ticker.replace(/^\$/, "")}
+            // Ads have no backing store. The fixture is shown ONLY on the demo
+            // route; a real token renders the panel's empty state rather than a
+            // carousel labelled "Sponsored · sigma.xyz" for products that don't
+            // exist. (Tv2AdPanel still shows a real creator's live feed here.)
+            adMedia={TOKEN.mint === TV2_DEMO_TOKEN.launch.mint ? TV2_DEMO_ADS : []}
+          />
+        </div>
+
+        {/* CONTENT ROW — chart (left) and trade panel (right) share a top edge. */}
+        <div className="mt-5 grid grid-cols-[minmax(0,1fr)_400px] items-start gap-5">
+          {/* MAIN column */}
+          <div className="min-w-0 space-y-5">
+            <div className={cx(CARD, "space-y-3 p-4")}>
+              <ChartSection />
+            </div>
+            <AboutCard />
+            <HoldersPanel />
+          </div>
+
+          {/* RIGHT rail — trade panel + info cards. */}
+          <div className="space-y-3.5">
+            <TradePanel />
+            <StatsCard />
+            <AuditCard />
+            <CalloutsCard />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
