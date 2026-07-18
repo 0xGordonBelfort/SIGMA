@@ -134,6 +134,8 @@ export function PreSaleCueCard({
           id={vm.mint}
           label={`$${vm.ticker}`}
           corner="bottom-right"
+          // Round 23: hover-only, matching the creator card (r22).
+          appearOnHover
           onStar={onStar}
           diamondRef={diamondChipRef}
           artRef={artWrapRef}

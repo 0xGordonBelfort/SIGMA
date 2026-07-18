@@ -215,7 +215,15 @@ export async function getMarketCards(): Promise<MarketCueCardVM[]> {
               avatarUrl: author.avatarUrl,
               isReal: true,
             }
-          : { handle: "sigma", avatarUrl: null, isReal: false },
+          : {
+              // Round 23: the SAME deterministic demo market-maker
+              // identity the client adapter derives (seeds.ts) — real
+              // authors above always win.
+              handle: extras.creatorHandle,
+              avatarUrl: null,
+              isReal: false,
+              badges: extras.creatorBadges,
+            },
         hearts: m.heartCount ?? 0,
         diamonds: extras.diamonds,
         motif: extras.motif,

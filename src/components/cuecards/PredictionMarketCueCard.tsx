@@ -21,15 +21,19 @@ import { CueCardArt } from "./CueCardArt";
 import { CueCardMenu } from "./CueCardMenu";
 import { CueCardReactions, type HeartTapRects } from "./CueCardReactions";
 import { CueCardStar } from "./CueCardStar";
-import { CreatorRow } from "./CreatorRow";
-import { CueBondLCD, LCD_GREEN } from "./CreatorTokenCueCard";
+import { CreatorPfp, CreatorRow } from "./CreatorRow";
+import { CueBondLCD } from "./CreatorTokenCueCard";
 
-// LOCKED odds-LCD colors — winning side decides.
-const LCD_RED = "rgba(248,113,113,.62)";
-const GLOW_GREEN =
-  "drop-shadow(0 0 6px rgba(74,222,128,0.3)) drop-shadow(0 1px 3px rgba(0,0,0,0.8))";
-const GLOW_RED =
-  "drop-shadow(0 0 6px rgba(248,113,113,0.3)) drop-shadow(0 1px 3px rgba(0,0,0,0.8))";
+// Round 23 rule CHANGE (supersedes the green/red rule): the odds LCD wears
+// the WINNING side's BUTTON tone — the YES pill runs text-blue-300
+// (#93c5fd) and the NO pill text-orange-300 (#fdba74), so the LCD fills
+// with those exact values at the house .62 LCD alpha.
+const LCD_YES_BLUE = "rgba(147,197,253,.62)";
+const LCD_NO_ORANGE = "rgba(253,186,116,.62)";
+const GLOW_YES =
+  "drop-shadow(0 0 6px rgba(147,197,253,0.3)) drop-shadow(0 1px 3px rgba(0,0,0,0.8))";
+const GLOW_NO =
+  "drop-shadow(0 0 6px rgba(253,186,116,0.3)) drop-shadow(0 1px 3px rgba(0,0,0,0.8))";
 
 const fmtPrice = (p: number) => `$${p.toFixed(2)}`;
 
@@ -136,14 +140,26 @@ export function PredictionMarketCueCard({
         </span>
         <CueBondLCD
           value={`${oddsPct}%`}
-          color={yesWinning ? LCD_GREEN : LCD_RED}
-          glow={yesWinning ? GLOW_GREEN : GLOW_RED}
+          color={yesWinning ? LCD_YES_BLUE : LCD_NO_ORANGE}
+          glow={yesWinning ? GLOW_YES : GLOW_NO}
           testId={yesWinning ? "odds-lcd-yes" : "odds-lcd-no"}
         />
+        {/* Round 23: the creator pfp rides the art's top-LEFT corner —
+            the EXACT shared CreatorPfp box the token/presale rows use. */}
+        {vm.creator && (
+          <span
+            className="absolute left-1.5 top-1.5 z-10"
+            data-testid="market-art-pfp"
+          >
+            <CreatorPfp creator={vm.creator} />
+          </span>
+        )}
         <CueCardStar
           id={vm.id}
           label={`the "${vm.question.slice(0, 40)}" market`}
           corner="top-right"
+          // Round 23: hover-only, matching the creator card (r22).
+          appearOnHover
           onStar={onStar}
           diamondRef={diamondChipRef}
           artRef={artWrapRef}
@@ -201,14 +217,17 @@ export function PredictionMarketCueCard({
         </button>
       </div>
 
-      {/* creator row — hidden when the data source carries no author
-          (the Terminal's LivePredictionCardData feed). */}
+      {/* creator row — round 23: markets now always carry an identity
+          (real author or the seeded demo market-maker); same placement +
+          styling as the other cue cards, r22's 10-char handle cap, and
+          the affiliation BadgeRow rides the handle (data-driven). */}
       {vm.creator && (
         <CreatorRow
           ref={pfpRef}
           creator={vm.creator}
           onDemoProfile={onDemoProfile}
           className="mt-[9px]"
+          truncateHandle={10}
         />
       )}
 

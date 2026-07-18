@@ -129,8 +129,15 @@ export function marketToCueVM(
     yesPriceUsd: yesPrice,
     noPriceUsd: noPrice,
     winningSide: yesPrice >= noPrice ? "YES" : "NO",
-    // The feed carries no author — the card hides the creator row.
-    creator: null,
+    // Round 23: the feed still carries no author — derive the SAME
+    // deterministic demo market-maker identity (handle + affiliation
+    // badges) the other cue surfaces use for authorless rows (seeds.ts).
+    creator: {
+      handle: extras.creatorHandle,
+      avatarUrl: null,
+      isReal: false,
+      badges: extras.creatorBadges,
+    },
     // SAME resolvers the compact LivePredictionCard used, so the counts
     // a user sees for a market don't change with the card swap.
     hearts:

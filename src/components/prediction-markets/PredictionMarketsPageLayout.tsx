@@ -185,9 +185,21 @@ export function PredictionMarketsPageLayout({
   // 1h sigma:heart:<id> cooldown. TODO: also POST to the market
   // engagement endpoint so hearts persist server-side.
   const engagement = useCardEngagement(cueBaselines);
+  // Round 23 — the Terminal embed is BINARY-ONLY: rows without a cue VM
+  // (multi-outcome / malformed → the old LivePredictionCard fallback
+  // tiles, whose nested OutcomeButtons caused the long-standing
+  // hydration warning + whose compact tile carried a bonding-curve bar)
+  // are excluded from the embed grid entirely. Standalone
+  // /prediction-markets keeps the fallback tiles unchanged.
+  const gridMarkets = useMemo(
+    () =>
+      wide ? filteredMarkets.filter((m) => cueVMById.has(m.id)) : filteredMarkets,
+    [wide, filteredMarkets, cueVMById]
+  );
+
   // Round 19 — conveyor FLIP on the market grid (insertions slide in,
   // survivors shift a slot). Keys = market ids, cue + fallback tiles.
-  const registerFlip = useGridFlip(filteredMarkets.map((m) => m.id));
+  const registerFlip = useGridFlip(gridMarkets.map((m) => m.id));
 
   // Lookup pool for the right rail.
   const selectedMarket =
@@ -288,14 +300,14 @@ export function PredictionMarketsPageLayout({
             : "space-y-3"
         )}
       >
-      {filteredMarkets.length === 0 ? (
+      {gridMarkets.length === 0 ? (
         <div className={cn(cardLayout === "grid" && "col-span-full")}>
           <div className="py-12 text-center text-sm text-ink-400">
             No markets match your search yet.
           </div>
         </div>
       ) : null}
-      {filteredMarkets.map((m) => {
+      {gridMarkets.map((m) => {
         const selected = m.id === selectedId;
         // GRID mode renders the LOCKED PredictionMarketCueCard (V15
         // grammar). The wrapper is a div[role=button] (not <button>) so
