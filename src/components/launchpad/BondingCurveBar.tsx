@@ -26,6 +26,7 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import { cn } from "@/lib/utils";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
@@ -102,6 +103,7 @@ export function BondingCurveBar({
   sparkler = false,
   loop = false,
   driftTopRight = false,
+  portalBursts = false,
   percentClassName,
 }: {
   /** Deterministic seed (token mint or prediction-market id) for the
@@ -144,6 +146,11 @@ export function BondingCurveBar({
   /** Make the milestone diamonds fly UP-AND-RIGHT (toward a diamond counter
    *  in the top-right) instead of fanning up radially. */
   driftTopRight?: boolean;
+  /** Render the milestone explosion through a <body> portal (fixed to the
+   *  bar's viewport rect, top z-index) so it's never clipped by an ancestor's
+   *  overflow-hidden. Off by default — only surfaces that need it (the
+   *  full-page trade view, whose header clips) opt in. */
+  portalBursts?: boolean;
   /** Extra classes for the right-side % readout — e.g. a fixed width so the
    *  bar length doesn't shift when the readout content changes. */
   percentClassName?: string;
@@ -154,6 +161,9 @@ export function BondingCurveBar({
   const start = useMemo(() => seedStart(seed), [seed]);
   const [value, setValue] = useState(start);
   const [bursts, setBursts] = useState<ActiveBurst[]>([]);
+  // Bar's viewport rect at the moment a burst fires — used to position the
+  // <body>-portaled explosion (portalBursts) so it overlays the bar exactly.
+  const [burstRect, setBurstRect] = useState<DOMRect | null>(null);
   // Index of the highest milestone already rewarded — initialised to
   // whatever the seed start already sits past so we never burst for
   // milestones the token "opened" beyond.
@@ -221,6 +231,9 @@ export function BondingCurveBar({
     }
     if (idx === lastMilestoneIdxRef.current) return;
     lastMilestoneIdxRef.current = idx;
+    // Snapshot the bar's viewport rect so a <body>-portaled burst (portalBursts)
+    // lands exactly over the bar.
+    setBurstRect(barRef.current?.getBoundingClientRect() ?? null);
     setBursts((prev) => [...prev, ...fresh]);
     // Clear each burst after its animation window so the DOM stays lean.
     // The grand finale runs longer, so it lingers a touch more.
@@ -354,20 +367,49 @@ export function BondingCurveBar({
       {/* Milestone celebrations — rise off the bar, centered on it.
           Outside the clipped bubble so the diamonds aren't cut off.
           Suppressed while paused (title editing) so nothing floats over
-          the title. */}
-      {!paused && (
-        <div className="pointer-events-none absolute inset-0 z-30">
-          {bursts.map((b) => (
-            <MilestoneBurst
-              key={b.id}
-              diamonds={b.diamonds}
-              grand={b.grand}
-              compact={compactBurst}
-              driftTopRight={driftTopRight}
-            />
-          ))}
-        </div>
-      )}
+          the title. CHANGE #1b: when `portalBursts`, render the layer through a
+          <body> portal (position: fixed at the bar's viewport rect, z-[400]) so
+          it sits at the TOP layer and no ancestor overflow-hidden can clip the
+          rising diamonds. Otherwise keep the in-place z-30 layer (unchanged for
+          the live room / other consumers). */}
+      {!paused &&
+        bursts.length > 0 &&
+        (portalBursts && burstRect
+          ? createPortal(
+              <div
+                className="pointer-events-none fixed z-[400]"
+                style={{
+                  left: burstRect.left,
+                  top: burstRect.top,
+                  width: burstRect.width,
+                  height: burstRect.height,
+                }}
+              >
+                {bursts.map((b) => (
+                  <MilestoneBurst
+                    key={b.id}
+                    diamonds={b.diamonds}
+                    grand={b.grand}
+                    compact={compactBurst}
+                    driftTopRight={driftTopRight}
+                  />
+                ))}
+              </div>,
+              document.body
+            )
+          : (
+              <div className="pointer-events-none absolute inset-0 z-30">
+                {bursts.map((b) => (
+                  <MilestoneBurst
+                    key={b.id}
+                    diamonds={b.diamonds}
+                    grand={b.grand}
+                    compact={compactBurst}
+                    driftTopRight={driftTopRight}
+                  />
+                ))}
+              </div>
+            ))}
     </div>
   );
 }

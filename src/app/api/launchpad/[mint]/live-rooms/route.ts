@@ -189,6 +189,9 @@ export async function GET(
 
     const rooms = rows.map((r, i) => ({
       streamId: r.stream.id,
+      // LiveKit room name — lets a client embed the host's live camera
+      // (HostCameraPreview) when overriding an ad with the creator's live feed.
+      roomName: r.stream.roomName,
       title: r.stream.title,
       role: r.role.toLowerCase() as RoleKey,
       startedAt: r.stream.startedAt,

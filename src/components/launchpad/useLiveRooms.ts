@@ -14,6 +14,8 @@ import { useEffect, useState } from "react";
 /** A single LIVE room featuring this token, as returned by the endpoint. */
 export interface LiveRoom {
   streamId: string;
+  /** LiveKit room name — used to embed the host's live camera feed. */
+  roomName?: string;
   title: string;
   role: "trade" | "overlay" | "pinned";
   /** Broadcast medium — drives the bubble's mic/camera icon + label. */
