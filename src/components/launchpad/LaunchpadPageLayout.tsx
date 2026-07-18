@@ -32,6 +32,8 @@ import {
 } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
+  AlarmClock,
+  Bot,
   Check,
   ChevronDown,
   Flame,
@@ -40,8 +42,13 @@ import {
   LayoutGrid,
   List,
   Loader2,
+  MoreHorizontal,
+  Radio,
   Repeat,
   SlidersHorizontal,
+  Sparkles,
+  Star,
+  Target,
   TrendingUp,
   Users,
 } from "lucide-react";
@@ -249,6 +256,9 @@ export function LaunchpadPageLayout({
   // Communities rail is unaffected.
   const [topRailCategory, setTopRailCategory] =
     useState<TrendingCategory>("trending");
+  // Creators-tab filter bar (round 18) — "all" = the unfiltered grid
+  // (first-load default; Watchlist is NOT the default).
+  const [creatorsFilter, setCreatorsFilter] = useState<CreatorsFilter>("all");
   const [createOpen, setCreateOpen] = useState(false);
   // Trigger for the Sigma Predictions suggest-market drawer, flipped
   // on when the universal left-nav Create menu routes here with
@@ -753,7 +763,7 @@ export function LaunchpadPageLayout({
   /* ── Q-card grid (Creator / Pre-Sale) ──────────────────────────── */
   const qCards = isPresaleTab ? presales : fairLaunches;
   const q = searchQuery.trim().toLowerCase();
-  const visibleQ = q
+  const searchedQ = q
     ? qCards.filter(
         (l) =>
           l.ticker.toLowerCase().includes(q) ||
@@ -761,6 +771,63 @@ export function LaunchpadPageLayout({
           l.mint.toLowerCase().includes(q)
       )
     : qCards;
+
+  // ── Creators filter bar (round 18) — the second centered nav under
+  // the carousel on the CREATORS tab only. Contract features derive
+  // deterministically per mint via the SAME terminalEntryFromLaunch
+  // hashing the board uses (bigRed / goldenHour / tokenizedAgent), so
+  // a token reads identically here and on the board. Watchlist reads
+  // the REAL useLocalFavorites store.
+  const creatorFeatures = useMemo(() => {
+    const m = new Map<
+      string,
+      { bigRed: boolean; goldenHour: boolean; tokenizedAgent: boolean }
+    >();
+    for (const l of fairLaunches) {
+      const f = terminalEntryFromLaunch(l).features;
+      m.set(l.mint, {
+        bigRed: f.bigRed,
+        goldenHour: f.goldenHour,
+        tokenizedAgent: f.tokenizedAgent,
+      });
+    }
+    return m;
+  }, [fairLaunches]);
+  const creatorFavorites = useLocalFavorites();
+  const visibleQ = useMemo(() => {
+    if (isPresaleTab || creatorsFilter === "all") return searchedQ;
+    const feat = (mint: string) => creatorFeatures.get(mint);
+    switch (creatorsFilter) {
+      case "watchlist":
+        return searchedQ.filter((l) => creatorFavorites.has(l.mint));
+      case "newpairs":
+        // Newest launches first (pump.fun "New Pairs" order).
+        return [...searchedQ].sort(
+          (a, b) =>
+            new Date(b.launchedAt).getTime() - new Date(a.launchedAt).getTime()
+        );
+      case "gainers":
+        return searchedQ
+          .filter((l) => (l.change24h ?? 0) > 0)
+          .sort((a, b) => (b.change24h ?? 0) - (a.change24h ?? 0));
+      case "bigred":
+        return searchedQ.filter((l) => feat(l.mint)?.bigRed);
+      case "golden":
+        return searchedQ.filter((l) => feat(l.mint)?.goldenHour);
+      case "agent":
+        return searchedQ.filter((l) => feat(l.mint)?.tokenizedAgent);
+      case "live":
+        return searchedQ.filter((l) => Boolean(l.isLive));
+      default:
+        return searchedQ;
+    }
+  }, [
+    searchedQ,
+    isPresaleTab,
+    creatorsFilter,
+    creatorFeatures,
+    creatorFavorites,
+  ]);
 
   // Pool controls (layout toggle · Filter · priority fee), rendered inside the
   // centered top-nav group in Swap mode. Built here (state lives here) and
@@ -1074,14 +1141,27 @@ export function LaunchpadPageLayout({
             category={topRailCategory}
             presaleEntries={presaleEntries}
           />
+          {/* Round 18 — Creators-only second nav: centered filter bar
+              directly BELOW the carousel, ABOVE the cue cards, in the
+              DEX screener's sub-tab strip idiom. */}
+          {!isPresaleTab && (
+            <CreatorsFilterBar
+              value={creatorsFilter}
+              onChange={setCreatorsFilter}
+            />
+          )}
           <div className="min-h-0 flex-1 overflow-y-auto">
             {visibleQ.length === 0 ? (
               <div className="py-16 text-center text-sm text-ink-400">
                 {searchQuery
                   ? `No ${isPresaleTab ? "presales" : "launches"} match "${searchQuery}".`
-                  : isPresaleTab
-                    ? "No active presales. Be the first to start one."
-                    : "No launches yet. Be the first to launch one."}
+                  : !isPresaleTab && creatorsFilter !== "all"
+                    ? creatorsFilter === "watchlist"
+                      ? "Nothing starred yet — tap the ☆ on a token to add it."
+                      : "Nothing matches this filter right now."
+                    : isPresaleTab
+                      ? "No active presales. Be the first to start one."
+                      : "No launches yet. Be the first to launch one."}
               </div>
             ) : (
               // The LOCKED cue-card grid (V15 grammar) — replaces the old
@@ -1502,6 +1582,136 @@ function TerminalKitTopBar({
   );
 }
 
+
+/* ── Creators filter bar (round 18) ──────────────────────────────
+ * The Creators tab's SECOND centered nav — directly below the carousel,
+ * above the cue-card grid. Visual recipe = the DEX screener's sub-tab
+ * strip (rounded-xl ink plate + the green active pill buttons), adapted
+ * rather than re-invented. "All" is the default (= the unfiltered
+ * grid); "More" is a placeholder dropdown (no extra filters exist yet). */
+
+type CreatorsFilter =
+  | "all"
+  | "watchlist"
+  | "newpairs"
+  | "gainers"
+  | "bigred"
+  | "golden"
+  | "agent"
+  | "live"
+  | "more";
+
+const CREATORS_FILTERS: {
+  key: Exclude<CreatorsFilter, "more" | "all">;
+  label: string;
+  icon: React.ReactNode;
+}[] = [
+  { key: "watchlist", label: "Watchlist", icon: <Star size={13} /> },
+  { key: "newpairs", label: "New Pairs", icon: <Sparkles size={13} /> },
+  { key: "gainers", label: "Top Gainers", icon: <TrendingUp size={13} /> },
+  { key: "bigred", label: "Big Red", icon: <Target size={13} /> },
+  { key: "golden", label: "Golden Hour", icon: <AlarmClock size={13} /> },
+  { key: "agent", label: "Agent Tokens", icon: <Bot size={13} /> },
+  { key: "live", label: "Live", icon: <Radio size={13} /> },
+];
+
+/** Screener-strip button — the exact DexScreener sub-tab recipe
+ *  (green active pill, uppercase 11px, raise on hover). */
+function CreatorsFilterButton({
+  label,
+  icon,
+  active,
+  onClick,
+}: {
+  label: string;
+  icon: React.ReactNode;
+  active: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={active}
+      onClick={onClick}
+      className={cn(
+        "px-3 h-8 rounded-lg text-[11px] uppercase font-extrabold tracking-wider inline-flex items-center gap-1.5 transition-all duration-200 ease-out active:scale-[0.96]",
+        active
+          ? "bg-green-500 text-black -translate-y-[3px] scale-[1.04]"
+          : "text-ink-300 hover:-translate-y-0.5 hover:text-white hover:bg-green-500/10"
+      )}
+    >
+      {icon}
+      {label}
+    </button>
+  );
+}
+
+function CreatorsFilterBar({
+  value,
+  onChange,
+}: {
+  value: CreatorsFilter;
+  onChange: (f: CreatorsFilter) => void;
+}) {
+  // "More" — placeholder dropdown (flagged non-functional: no further
+  // filters exist yet; it never changes the grid).
+  const [moreOpen, setMoreOpen] = useState(false);
+  return (
+    <div className="relative z-30 mt-1 mb-2 flex shrink-0 justify-center">
+      <div
+        role="tablist"
+        aria-label="Creator token filters"
+        className="inline-flex gap-1 rounded-xl border border-ink-700 bg-ink-800 p-1"
+        data-testid="creators-filter-bar"
+      >
+        <CreatorsFilterButton
+          label="All"
+          icon={<LayoutGrid size={13} />}
+          active={value === "all"}
+          onClick={() => onChange("all")}
+        />
+        {CREATORS_FILTERS.map((f) => (
+          <CreatorsFilterButton
+            key={f.key}
+            label={f.label}
+            icon={f.icon}
+            active={value === f.key}
+            onClick={() => onChange(f.key)}
+          />
+        ))}
+        <div className="relative">
+          <CreatorsFilterButton
+            label="More"
+            icon={<MoreHorizontal size={13} />}
+            active={moreOpen}
+            onClick={() => setMoreOpen((o) => !o)}
+          />
+          {moreOpen && (
+            <>
+              <button
+                type="button"
+                aria-hidden
+                tabIndex={-1}
+                onClick={() => setMoreOpen(false)}
+                className="fixed inset-0 z-40 cursor-default"
+              />
+              <div className="absolute right-0 top-[calc(100%+8px)] z-50 w-[210px] rounded-xl border border-ink-600 bg-ink-800 p-3 shadow-2xl">
+                <div className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-ink-400">
+                  More filters
+                </div>
+                <p className="mt-1.5 text-[11.5px] leading-snug text-ink-400">
+                  Additional filters land here as the screener grows —
+                  nothing extra yet.
+                </p>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
 
 /* ── Top-rail category dropdown ──────────────────────────────────
  * The "Trending ▾" button next to the search bar. Opening it lists every

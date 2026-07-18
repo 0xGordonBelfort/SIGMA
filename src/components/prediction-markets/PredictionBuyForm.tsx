@@ -69,6 +69,11 @@ export interface PredictionBuyFormProps {
   onSuccess: (result: BuyFormSuccessPayload) => void;
   /** Tightens spacing + drops the giant glow display for inline use. */
   compact?: boolean;
+  /** Round 18 (Terminal embed): suppress every paper-trading cue —
+   *  badge, explainer, "(paper)" copy, Paper-Bet button label — so the
+   *  embedded Predictions tab reads as actual markets. Default false:
+   *  the standalone /prediction-markets surfaces are unchanged. */
+  hidePaper?: boolean;
 }
 
 const MIN_STAKE = 1;
@@ -82,6 +87,7 @@ export function PredictionBuyForm({
   outcome,
   onSuccess,
   compact = false,
+  hidePaper = false,
 }: PredictionBuyFormProps) {
   const [stake, setStake] = useState<number>(DEFAULT_STAKE);
   const [submitting, setSubmitting] = useState(false);
@@ -134,7 +140,7 @@ export function PredictionBuyForm({
           error?: string;
           message?: string;
         };
-        setError(friendlyError(res.status, body));
+        setError(friendlyError(res.status, body, hidePaper));
         return;
       }
       const data = (await res.json()) as {
@@ -273,7 +279,7 @@ export function PredictionBuyForm({
           typed, not just in a distant header. */}
       <label className="flex items-center gap-2 text-[10px] uppercase tracking-wider font-bold text-ink-400">
         <span>Stake</span>
-        <PaperBadge />
+        {!hidePaper && <PaperBadge />}
         <span className="text-ink-500">·</span>
         <input
           type="number"
@@ -329,7 +335,9 @@ export function PredictionBuyForm({
           </span>
         </span>
         <span className="text-ink-300">
-          <span className="text-ink-400 mr-1.5">Max payout (paper)</span>
+          <span className="text-ink-400 mr-1.5">
+            {hidePaper ? "Max payout" : "Max payout (paper)"}
+          </span>
           <span className="font-bold text-white tabular-nums">
             ${maxPayout.toFixed(2)}
           </span>
@@ -337,8 +345,9 @@ export function PredictionBuyForm({
       </div>
 
       {/* One explainer line per surface — the badge above marks the
-          input; this spells out what "paper" means before confirm. */}
-      <PaperExplainerLine className="text-center" />
+          input; this spells out what "paper" means before confirm.
+          Suppressed in the Terminal embed (hidePaper). */}
+      {!hidePaper && <PaperExplainerLine className="text-center" />}
 
       {error && (
         <p className="text-[12px] text-red-300 leading-relaxed text-center">
@@ -358,8 +367,12 @@ export function PredictionBuyForm({
       >
         {submitting && <Loader2 size={14} className="animate-spin" />}
         {submitting
-          ? "Placing paper bet…"
-          : `Place Paper Bet · $${stake.toLocaleString()}`}
+          ? hidePaper
+            ? "Placing bet…"
+            : "Placing paper bet…"
+          : hidePaper
+            ? `Place Bet · $${stake.toLocaleString()}`
+            : `Place Paper Bet · $${stake.toLocaleString()}`}
       </button>
     </div>
   );
@@ -376,7 +389,8 @@ function priceToPct(price: string): number {
 
 function friendlyError(
   status: number,
-  body: { error?: string; message?: string }
+  body: { error?: string; message?: string },
+  hidePaper = false
 ): string {
   if (body.message) return body.message;
   switch (body.error) {
@@ -393,7 +407,9 @@ function friendlyError(
     case "PRICE_INVALID":
       return "Price is in a bad state — try again in a moment.";
     case "RATE_LIMITED":
-      return "Paper-bet limit reached for this hour — try again in a bit.";
+      return hidePaper
+        ? "Bet limit reached for this hour — try again in a bit."
+        : "Paper-bet limit reached for this hour — try again in a bit.";
     case "VALIDATION":
       return "Something about that stake didn't pass validation.";
     default:

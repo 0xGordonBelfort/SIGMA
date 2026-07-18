@@ -195,6 +195,10 @@ export interface LivePredictionCardProps {
    *  popping a separate modal. Leave unset to keep the default
    *  modal-opening behavior. */
   onBetIntent?: (outcomeId: string) => void;
+  /** Round 18 (Terminal embed): suppress every paper-trading cue on
+   *  this card (badges + "Paper bet placed" copy + the bet modal's
+   *  paper labeling). Default false — every other surface unchanged. */
+  hidePaper?: boolean;
 }
 
 export function LivePredictionCard({
@@ -204,6 +208,7 @@ export function LivePredictionCard({
   compact = false,
   dense = false,
   onBetIntent,
+  hidePaper = false,
 }: LivePredictionCardProps) {
   // Local outcome state — initialized from props, overridden by the
   // server's response after a successful bet. Reset whenever the
@@ -233,8 +238,9 @@ export function LivePredictionCard({
   // Paper (play-money AMM) vs on-chain escrow — keyed off
   // escrowAddress via the shared helper so escrow-backed rows keep
   // their real presentation and paper rows read as paper wherever
-  // the card renders a $ figure.
-  const isPaper = isPaperMarket(market);
+  // the card renders a $ figure. hidePaper (the Terminal embed)
+  // force-clears it so every paper cue on this card disappears.
+  const isPaper = !hidePaper && isPaperMarket(market);
   const pmFeeBps =
     (market.platformFeeBps ?? 400) + (market.creatorFeeBps ?? 100);
   const pmOdds = useMemo(
@@ -630,6 +636,7 @@ export function LivePredictionCard({
             marketId={market.id}
             question={market.question}
             outcome={openOutcome}
+            hidePaper={hidePaper}
             onClose={() => setBetOutcomeId(null)}
             onSuccess={(result) => {
               applyBetSuccess(result.market.outcomes, {

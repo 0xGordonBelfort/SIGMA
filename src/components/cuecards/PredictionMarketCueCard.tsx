@@ -63,12 +63,19 @@ export function PredictionMarketCueCard({
   hoverLift?: boolean;
 }) {
   const pfpRef = useRef<HTMLSpanElement>(null);
-  const yesWinning = vm.winningSide === "YES";
+  // Round 18 hardening: derive the winner from THE SAME price pair the
+  // card displays (yesPriceUsd/noPriceUsd) instead of trusting the VM's
+  // separately-computed winningSide. Number, color, glow, hover prices
+  // and data-winning now all read off one source, so no adapter drift /
+  // stale-chunk VM can ever paint the losing side's color (the reported
+  // "53% green while NO is at $0.53" class of bug). Locked tie rule
+  // kept: yes >= no → YES/green.
+  const yesWinning = vm.yesPriceUsd >= vm.noPriceUsd;
+  const winningSide: "YES" | "NO" = yesWinning ? "YES" : "NO";
   // The LCD shows the WINNING side's own odds — number AND color (user
   // review 2026-07-16). Read the winning outcome's REAL price rather than
   // deriving 100−yes, so markets whose AMM prices don't sum to exactly
-  // 100 still show the true leading odds. Ties (50/50) resolve to
-  // YES/green upstream in the adapters (yesPrice >= noPrice → YES).
+  // 100 still show the true leading odds.
   const oddsPct = Math.round(
     (yesWinning ? vm.yesPriceUsd : vm.noPriceUsd) * 100
   );
@@ -93,7 +100,7 @@ export function PredictionMarketCueCard({
   return (
     <article
       data-testid="market-card"
-      data-winning={vm.winningSide}
+      data-winning={winningSide}
       className={cn(
         "group relative min-w-0 text-left transition-transform duration-200 ease-out will-change-transform",
         hoverLift && "hover:-translate-y-[3px]"

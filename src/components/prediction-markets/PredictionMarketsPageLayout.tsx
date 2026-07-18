@@ -208,6 +208,8 @@ export function PredictionMarketsPageLayout({
           selectedMarket={selectedMarket}
           onClearSelection={() => setSelectedId(null)}
           onExpand={(id) => setExpandedMarketId(id)}
+          // Terminal embed (wide): the rail reads paper-free (round 18).
+          hidePaper={wide}
         />
       </div>
     );
@@ -370,6 +372,8 @@ export function PredictionMarketsPageLayout({
               market={m}
               pinned={selected}
               compact={cardLayout === "grid"}
+              // Terminal embed (wide): no paper badges/copy (round 18).
+              hidePaper={wide}
             />
           </button>
         );
@@ -384,6 +388,10 @@ export function PredictionMarketsPageLayout({
         <ExpandedMarketModal
           market={expandedMarket}
           onClose={() => setExpandedMarketId(null)}
+          // Terminal embed (wide): the modal + its inline trade form
+          // read paper-free (round 18) — incl. the "Paper trading —
+          // practice market" explainer line.
+          hidePaper={wide}
         />
       )}
       {engagement.toastPortal}

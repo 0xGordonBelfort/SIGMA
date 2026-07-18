@@ -79,12 +79,17 @@ export interface PredictionPageRightRailProps {
    *  header. The page layout owns the modal state; the rail just
    *  fires the request. */
   onExpand?: (marketId: string) => void;
+  /** Round 18 (Terminal embed): suppress every paper-trading cue in
+   *  the rail (Paper P&L chip/note, market paper badge/explainer, the
+   *  trade form's paper copy). Default false — standalone unchanged. */
+  hidePaper?: boolean;
 }
 
 export function PredictionPageRightRail({
   selectedMarket,
   onClearSelection,
   onExpand,
+  hidePaper = false,
 }: PredictionPageRightRailProps) {
   // DETAIL mode (a market is pinned) renders three distinct
   // sections, each its own rounded plate — pinned market detail,
@@ -103,6 +108,7 @@ export function PredictionPageRightRail({
             market={selectedMarket}
             onClearSelection={onClearSelection}
             onExpand={onExpand}
+            hidePaper={hidePaper}
           />
         </div>
         {/* Section 2 — chat / news toggle (fills remaining space). */}
@@ -119,7 +125,7 @@ export function PredictionPageRightRail({
   return (
     <div className="h-full w-full flex flex-col gap-3">
       <div className="flex-1 min-h-0 overflow-y-auto rounded-2xl border border-ink-700 bg-ink-800 backdrop-blur-sm">
-        <DefaultModeContent />
+        <DefaultModeContent hidePaper={hidePaper} />
       </div>
       <div className="shrink-0 rounded-2xl border border-ink-700 bg-ink-800 backdrop-blur-sm">
         <CryptoMicroPanel />
@@ -191,7 +197,7 @@ export function useTraders(url: string | null): UseTradersState {
 
 /* ── DEFAULT mode — platform-wide stats + leaderboard ─────────── */
 
-function DefaultModeContent() {
+function DefaultModeContent({ hidePaper = false }: { hidePaper?: boolean }) {
   const { traders, loading, error } = useTraders(
     "/api/prediction-markets/traders/top"
   );
@@ -206,12 +212,12 @@ function DefaultModeContent() {
             filter, not this comment, is what keeps them out.) */}
         <h2 className="text-[16px] font-extrabold text-white leading-tight flex items-center gap-2">
           Today's top traders
-          <PaperBadge label="Paper P&L" />
+          {!hidePaper && <PaperBadge label="Paper P&L" />}
         </h2>
         <p className="text-[11px] text-ink-400 leading-snug">
           Highest-volume contributors across every open market.
         </p>
-        <PaperExplainerLine text={PAPER_PNL_NOTE} />
+        {!hidePaper && <PaperExplainerLine text={PAPER_PNL_NOTE} />}
       </header>
 
       <div className="space-y-1">
@@ -266,10 +272,12 @@ function PinnedDetailSection({
   market,
   onClearSelection,
   onExpand,
+  hidePaper = false,
 }: {
   market: LivePredictionCardData;
   onClearSelection: () => void;
   onExpand?: (marketId: string) => void;
+  hidePaper?: boolean;
 }) {
   // Local overrides so the displayed prices refresh from the bet
   // route's response without a refetch. Reset when the market id
@@ -504,10 +512,10 @@ function PinnedDetailSection({
               one explainer line for the whole detail surface; the
               inline trade form below carries its own stake-level
               labeling. Escrow markets render clean (real money). */}
-          {isPaperMarket(market) && <PaperBadge />}
+          {!hidePaper && isPaperMarket(market) && <PaperBadge />}
           <span>{formatUsdc(market.volumeUsdc)} volume</span>
         </div>
-        {isPaperMarket(market) && <PaperExplainerLine />}
+        {!hidePaper && isPaperMarket(market) && <PaperExplainerLine />}
       </header>
 
       {/* Bonding curve → $69K graduation, directly above the chart
@@ -544,6 +552,7 @@ function PinnedDetailSection({
       <InlineTrade
         marketId={market.id}
         market={market}
+        hidePaper={hidePaper}
         outcomes={localOutcomes}
         onSuccess={(result) => {
           setLocalOutcomes(
@@ -602,6 +611,7 @@ export function InlineTrade({
   outcomes,
   onSuccess,
   market,
+  hidePaper = false,
 }: {
   marketId: string;
   outcomes: LivePredictionCardData["outcomes"];
@@ -609,6 +619,8 @@ export function InlineTrade({
   /** Full market — when present and `engine === "PARIMUTUEL"`, Buy YES/NO
    *  route to the wallet-signed ParimutuelBetSheet instead of the AMM form. */
   market?: LivePredictionCardData;
+  /** Round 18 (Terminal embed): suppress the AMM form's paper cues. */
+  hidePaper?: boolean;
 }) {
   const [activeOutcomeId, setActiveOutcomeId] = useState<string | null>(null);
   const activeOutcome = activeOutcomeId
@@ -731,7 +743,7 @@ export function InlineTrade({
               the explainer line. */}
           <span className="text-[11px] uppercase font-extrabold tracking-wider text-ink-300 inline-flex items-center gap-1.5">
             Place bet
-            <PaperBadge />
+            {!hidePaper && <PaperBadge />}
           </span>
           <button
             type="button"
@@ -746,6 +758,7 @@ export function InlineTrade({
           marketId={marketId}
           outcome={activeOutcome}
           compact
+          hidePaper={hidePaper}
           onSuccess={(result) => {
             onSuccess(result);
             setSuccessBanner({
@@ -784,9 +797,9 @@ export function InlineTrade({
       {successBanner && (
         <div className="rounded-lg border border-blue-400/45 bg-blue-500/12 px-2.5 py-1.5 text-[11px] text-blue-200 text-center font-bold">
           {/* Fills from this branch come from the paper AMM ledger —
-              say so, so a practice fill never reads as a real one. */}
-          Paper bet placed — ${successBanner.stake.toLocaleString()} on{" "}
-          {successBanner.side}
+              say so (standalone only; the Terminal embed reads clean). */}
+          {hidePaper ? "Bet placed" : "Paper bet placed"} — $
+          {successBanner.stake.toLocaleString()} on {successBanner.side}
         </div>
       )}
     </div>

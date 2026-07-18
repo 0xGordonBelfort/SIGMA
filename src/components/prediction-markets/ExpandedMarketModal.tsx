@@ -53,11 +53,16 @@ import { PaperBadge, PaperExplainerLine } from "./PaperBadge";
 export interface ExpandedMarketModalProps {
   market: LivePredictionCardData;
   onClose: () => void;
+  /** Round 18 (Terminal embed): suppress the modal's paper badge +
+   *  explainer + the inline trade form's paper copy. Default false —
+   *  the standalone /prediction-markets modal is unchanged. */
+  hidePaper?: boolean;
 }
 
 export function ExpandedMarketModal({
   market,
   onClose,
+  hidePaper = false,
 }: ExpandedMarketModalProps) {
   const [localOutcomes, setLocalOutcomes] = useState(market.outcomes);
   useEffect(() => {
@@ -302,11 +307,11 @@ export function ExpandedMarketModal({
                     badge + one explainer for the whole modal; the
                     trade form + top-traders below inherit the
                     context. Escrow markets render clean. */}
-                {isPaperMarket(market) && <PaperBadge />}
+                {!hidePaper && isPaperMarket(market) && <PaperBadge />}
                 <span>{formatUsdc(market.volumeUsdc)} volume</span>
               </div>
             </div>
-            {isPaperMarket(market) && (
+            {!hidePaper && isPaperMarket(market) && (
               <PaperExplainerLine className="mt-1.5" />
             )}
           </header>
@@ -362,6 +367,7 @@ export function ExpandedMarketModal({
               // here gets the wallet-signed sheet (as it does in the
               // right rail), never the paper AMM form.
               market={market}
+              hidePaper={hidePaper}
               outcomes={localOutcomes}
               onSuccess={(result) => {
                 setLocalOutcomes(
