@@ -26,6 +26,7 @@ export function CueCardReactions({
   hearted,
   onHeart,
   className,
+  diamondRef,
 }: {
   /** Asset id for the cooldown convention (mint / market id). */
   id: string;
@@ -34,9 +35,14 @@ export function CueCardReactions({
   hearted: boolean;
   onHeart: (id: string, rects: HeartTapRects) => void;
   className?: string;
+  /** Optional external ref for the ◆ chip so a sibling trigger (e.g. the
+   *  rail card's ★ chip, round 17) can aim its burst at the SAME diamond
+   *  counter. Omitted → internal ref, behavior unchanged. */
+  diamondRef?: React.RefObject<HTMLSpanElement | null>;
 }) {
   const heartBtnRef = useRef<HTMLButtonElement>(null);
-  const diamondChipRef = useRef<HTMLSpanElement>(null);
+  const internalDiamondRef = useRef<HTMLSpanElement>(null);
+  const diamondChipRef = diamondRef ?? internalDiamondRef;
 
   const tap = (e: MouseEvent) => {
     // Cards sit under stretched links — never bubble into navigation.

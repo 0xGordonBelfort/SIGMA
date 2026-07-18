@@ -440,6 +440,7 @@ export function TrendingCueRail({
                 )}
                 hearted={engagement.isHearted(launch.mint)}
                 onHeart={engagement.onHeart}
+                onStar={engagement.onStar}
               />
             );
           })}

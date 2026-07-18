@@ -20,10 +20,15 @@ import {
 import { createPortal } from "react-dom";
 import { Heart } from "lucide-react";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
+// The shared star-cooldown helpers (sigma:star:<id> localStorage stamp,
+// 1h window) — the ORIGINAL CueHoverBubble star implementation's rate
+// limit, also what the DEX screener rows' star uses today.
+import { onCooldown, stamp } from "@/components/launchpad/CueCardAvatar";
 import type { HeartTapRects } from "./CueCardReactions";
 
 const HEART_COOLDOWN_MS = 60 * 60 * 1000;
 const heartKey = (id: string) => `sigma:heart:${id}`;
+const starKey = (id: string) => `sigma:star:${id}`;
 
 export interface EngagementBaseline {
   id: string;
@@ -142,6 +147,39 @@ export function useCardEngagement(items: EngagementBaseline[]) {
     [baseline, heartedAt, rewards, showToast]
   );
 
+  // Star-ADD reward (round 17) — the recovered CueHoverBubble idiom on the
+  // shared bus: floating ★ + diamond burst + point credit via the SAME
+  // rewardFromHeart sequence, glyph "star". The CALLER only invokes this
+  // when the watchlist toggle ADDED the token (un-star fires nothing — the
+  // DEX screener's 784e176 refinement of the original always-on-toggle
+  // bubble); the 1h sigma:star:<id> stamp stops remove/re-add farming.
+  // The diamond count bumps WITHOUT touching hearts.
+  const onStar = useCallback(
+    (id: string, rects: HeartTapRects, creatorRect?: DOMRect | null) => {
+      const base = baseline(id);
+      if (!base) return;
+      if (onCooldown(starKey(id))) return;
+      stamp(starKey(id));
+      setCounts((prev) => ({
+        ...prev,
+        [id]: {
+          hearts: prev[id]?.hearts ?? base.hearts,
+          diamonds: (prev[id]?.diamonds ?? base.diamonds) + 1,
+        },
+      }));
+      if (rects.heartRect) {
+        rewards?.rewardFromHeart({
+          heartRect: rects.heartRect,
+          diamondRect: rects.diamondRect,
+          creatorRect: creatorRect ?? null,
+          amount: 1,
+          glyph: "star",
+        });
+      }
+    },
+    [baseline, rewards]
+  );
+
   const onDemoProfile = useCallback(
     (handle: string) => {
       showToast(
@@ -175,6 +213,7 @@ export function useCardEngagement(items: EngagementBaseline[]) {
     diamondsOf,
     isHearted,
     onHeart,
+    onStar,
     onDemoProfile,
     showToast,
     toastPortal,
