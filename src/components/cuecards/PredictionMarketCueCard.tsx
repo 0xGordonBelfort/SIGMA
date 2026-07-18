@@ -22,7 +22,8 @@ import { CueCardMenu } from "./CueCardMenu";
 import { CueCardReactions, type HeartTapRects } from "./CueCardReactions";
 import { CueCardStar } from "./CueCardStar";
 import { CueAgeStamp } from "./CueAgeStamp";
-import { CreatorPfp, CreatorRow } from "./CreatorRow";
+import { CreatorRow } from "./CreatorRow";
+import { BuyTicker } from "./BuyTicker";
 import { CueBondLCD } from "./CreatorTokenCueCard";
 
 // Round 23 rule CHANGE (supersedes the green/red rule): the odds LCD wears
@@ -145,16 +146,14 @@ export function PredictionMarketCueCard({
           glow={yesWinning ? GLOW_YES : GLOW_NO}
           testId={yesWinning ? "odds-lcd-yes" : "odds-lcd-no"}
         />
-        {/* Round 23: the creator pfp rides the art's top-LEFT corner —
-            the EXACT shared CreatorPfp box the token/presale rows use. */}
-        {vm.creator && (
-          <span
-            className="absolute left-1.5 top-1.5 z-10"
-            data-testid="market-art-pfp"
-          >
-            <CreatorPfp creator={vm.creator} />
-          </span>
-        )}
+        {/* Round 25: the r23 on-art creator pfp is GONE (the @handle +
+            badges stay in the creator row below) and the green "+$N"
+            feed is BACK in its standard token-card position (top-left,
+            component-owned geometry). Same convention as the token
+            cards — mounted bare, amounts synthesized by BuyTicker's own
+            randomized scheduleBuys() cycle, here reading as recent BET
+            sizes on the market. */}
+        <BuyTicker />
         <CueCardStar
           id={vm.id}
           label={`the "${vm.question.slice(0, 40)}" market`}
