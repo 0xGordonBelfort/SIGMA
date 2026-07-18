@@ -585,7 +585,6 @@ function MarketCapBlock() {
           athValue={TOKEN.ath ?? undefined}
           raisedSol={TOKEN.raisedSol}
           graduationSol={TOKEN.graduationSol}
-          progress={TOKEN.bondingPct}
         />
       </div>
     </div>
