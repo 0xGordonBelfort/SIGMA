@@ -37,10 +37,23 @@ import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import {
-  calloutAvatar,
   generateChartCallouts,
   type ChartCallout,
 } from "@/lib/launchpad/chartCallouts";
+import { tv2SeriesFrom, type Candle, type Series } from "./tv2ChartMath";
+import {
+  useTv2Display,
+  type Tv2Display,
+  type Tv2TokenData,
+} from "./tokenContext";
+import { useTv2Series } from "./useTv2Series";
+import {
+  useTv2Holders,
+  useTv2Trades,
+  useTv2Callouts,
+  type Tv2HolderRow,
+  type Tv2CalloutRow,
+} from "./useTv2Tables";
 import {
   CalloutPopover,
   type SelectedCallout,
@@ -82,95 +95,123 @@ function cx(...parts: Array<string | false | null | undefined>): string {
    green     #4ade80     mint     #86efac    rose     #fb7185                */
 const CARD = "rounded-2xl border border-[#232723] bg-[#151815]";
 
-/* ── hardcoded mock data (all values verbatim from the screenshots) ────────── */
-export const TOKEN = {
-  name: "The Perfect Slice",
-  // CHANGE #4: reuse the exact portrait from /token-trade-full (the default
-  // fixture image — matched to that page's token treatment).
-  imageUrl:
-    "https://images.unsplash.com/photo-1517841905240-472988babdf9?w=600&h=600&fit=crop&crop=faces&auto=format&q=80",
-  // banner revealed on profile-picture hover (CHANGE #2)
-  bannerUrl:
-    "https://images.unsplash.com/photo-1509440159596-0249088772ff?w=1200&h=400&fit=crop&auto=format&q=80",
-  // creator's own avatar (distinct from the token image) — mini pfp by @handle
-  creatorAvatarUrl:
-    "https://images.unsplash.com/photo-1488161628813-04466f872be2?w=64&h=64&fit=crop&crop=faces&auto=format&q=80",
-  ticker: "$Bread",
-  chain: "Solana",
-  // Real-looking mint + creator wallet so the live-rooms lookup + Privy creator
-  // check have something to key on (#1).
-  mint: "7Bread1sTheBestT0kenXXXXXXXXXXXXXXXXXXXXXXXX",
-  creator: "vibezcrypto",
-  creatorWallet: "Bz3f7hK9pQvXw2mSigmaCreatorWa11etXXXXXXXXXXX",
-  creatorName: "Vibez",
-  creatorFollowers: 12840,
-  creatorFollowing: 312,
-  age: "3m ago",
-  xHandle: "Vibez__Crypto",
-  website: "instagram.com",
-  address: "Bz3f...Sigma",
-  // Community graphic/pfp uploaded at token creation + its @handle + page.
-  communityImageUrl:
-    "https://images.unsplash.com/photo-1549931319-a545dcf3bc73?w=200&h=200&fit=crop&auto=format&q=80",
-  communityBannerUrl:
-    "https://images.unsplash.com/photo-1509440159596-0249088772ff?w=1200&h=300&fit=crop&auto=format&q=70",
-  communityHandle: "bread",
+/** Image with an honest fallback. Real launches frequently have no artwork and
+ *  no banner (the mock always did), so a bare <img src={null}> would render a
+ *  broken-image glyph. Falls back to the seed's initial on a deterministic
+ *  gradient — the same treatment the cue cards use. */
+function Tv2Img({
+  src,
+  alt,
+  seed,
+  className,
+  hidden,
+}: {
+  src: string | null | undefined;
+  alt: string;
+  seed: string;
+  className?: string;
+  hidden?: boolean;
+}) {
+  if (src) {
+    // eslint-disable-next-line @next/next/no-img-element
+    return <img src={src} alt={alt} aria-hidden={hidden} className={className} />;
+  }
+  const h = tv2Hash(seed || "sigma");
+  const a = h % 360;
+  return (
+    <div
+      aria-hidden
+      className={cx(
+        className,
+        "flex items-center justify-center font-bold uppercase text-white/80"
+      )}
+      style={{
+        background: `linear-gradient(135deg, hsl(${a} 42% 26%), hsl(${(a + 48) % 360} 38% 14%))`,
+      }}
+    >
+      {(seed || "?").replace(/^[$@]/, "").slice(0, 1)}
+    </div>
+  );
+}
+
+/* ── demo fixture ─────────────────────────────────────────────────────────────
+   The ONLY consumer is /trade-view-v2 (no mint) — the design-preview route.
+   Real mints resolve server-side at /trade-view-v2/[mint] and never touch this.
+   Shaped as Tv2TokenData so both routes drive the SAME context + components. */
+export const TV2_DEMO_TOKEN: Tv2TokenData = {
+  launch: {
+    mint: "7Bread1sTheBestTokenXXXXXXXXXXXXXXXXXXXXXXXX",
+    ticker: "Bread",
+    name: "The Perfect Slice",
+    emoji: "🍞",
+    imageUrl:
+      "https://images.unsplash.com/photo-1517841905240-472988babdf9?w=600&h=600&fit=crop&crop=faces&auto=format&q=80",
+    bannerUrl:
+      "https://images.unsplash.com/photo-1509440159596-0249088772ff?w=1200&h=400&fit=crop&auto=format&q=80",
+    tagline: "One slice at a time.",
+    creator: "Bz3f7hK9pQvXw2mSigmaCreatorWa11etXXXXXXXXXXX",
+    kind: "fair",
+    phase: "live",
+    priceUsd: 0.0000172,
+    change24h: 92.09,
+    marketCapUsd: 17200,
+    volumeUsd24h: 60500,
+    athUsd: null,
+    diamondReward: null,
+    heartCount: null,
+    holders: 1284,
+    raisedSol: 42.6,
+    graduationSol: 116,
+    chartSeries: [],
+    launchedAt: new Date(Date.now() - 3 * 60_000).toISOString(),
+    socials: { twitter: "Vibez__Crypto", website: "instagram.com" },
+    degen: false,
+    degenUntil: null,
+  },
+  creator: {
+    wallet: "Bz3f7hK9pQvXw2mSigmaCreatorWa11etXXXXXXXXXXX",
+    handle: "vibezcrypto",
+    displayName: "Vibez",
+    avatarUrl:
+      "https://images.unsplash.com/photo-1488161628813-04466f872be2?w=64&h=64&fit=crop&crop=faces&auto=format&q=80",
+    bannerUrl:
+      "https://images.unsplash.com/photo-1509440159596-0249088772ff?w=1200&h=400&fit=crop&auto=format&q=80",
+    followers: 12840,
+    following: 312,
+  },
   communityMembers: 2418,
-  communityHref: "/communities",
-  marketCap: "$17.2K",
-  change: "+$8.26K (+92.09%)",
-  ath: "$20.4K",
-  athPct: 84, // 17.2 / 20.4 → fill of the ATH bar
-  about:
+  raisedSol: 42.6,
+  description:
     "Wired profiled a German creator who uses digital calipers to measure bread thickness at multiple points per slice and logs every cut in a document he calls a 'breadsheet'. Yes, he prefers round sourdough specifically because it's harder.",
-  aboutAge: "2m ago",
-  // Founder-uploaded ad media (videos + images) that rotate/loop in the top-right
-  // panel (#1 default). Videos advance on end; images after a fixed dwell.
-  adMedia: [
-    {
-      type: "video" as const,
-      src: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4",
-      poster:
-        "https://images.unsplash.com/photo-1518770660439-4636190af475?w=1200&h=675&fit=crop&auto=format&q=80",
-      title: "Trade smarter with Sigma Pro",
-      sponsor: "sigma.xyz",
-    },
-    {
-      type: "image" as const,
-      src: "https://images.unsplash.com/photo-1611974789855-9c2a0a7236a3?w=1200&h=675&fit=crop&auto=format&q=80",
-      title: "$Bread merch drop — this week",
-      sponsor: "breaddao.xyz",
-    },
-    {
-      type: "video" as const,
-      src: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerJoyrides.mp4",
-      poster:
-        "https://images.unsplash.com/photo-1526401485004-46910ecc8e51?w=1200&h=675&fit=crop&auto=format&q=80",
-      title: "Sourdough season is here",
-      sponsor: "sigma.xyz",
-    },
-  ],
 };
 
-const STATS = {
-  priceChange: "+92.1%",
-  volume: "$60.5K",
-  buys: 834,
-  sells: 584,
-  buyVol: "$32.4K",
-  sellVol: "$28.1K",
-  buyVolPct: 53.6, // 32.4 / (32.4+28.1)
-  buyers: 460,
-  sellers: 351,
-};
-
-const AUDIT = [
-  { label: "Holders", value: "154" },
-  { label: "Top 10", value: "22.3%" },
-  { label: "Dev", value: "0.0%" },
-  { label: "Snipers", value: "0.4%" },
-  { label: "Bundlers", value: "14.8%" },
-  { label: "Total fees", value: "6 SOL" },
+/** Founder ad media has NO backing store yet (no column, no upload pipeline),
+ *  so the top-right panel runs this fixture on every route until one exists —
+ *  the one place the view knowingly shows non-token-specific content. The live
+ *  creator override above it is real (LiveKit via useLiveRooms). */
+export const TV2_DEMO_ADS = [
+  {
+    type: "video" as const,
+    src: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4",
+    poster:
+      "https://images.unsplash.com/photo-1518770660439-4636190af475?w=1200&h=675&fit=crop&auto=format&q=80",
+    title: "Trade smarter with Sigma Pro",
+    sponsor: "sigma.xyz",
+  },
+  {
+    type: "image" as const,
+    src: "https://images.unsplash.com/photo-1611974789855-9c2a0a7236a3?w=1200&h=675&fit=crop&auto=format&q=80",
+    title: "Creator merch drops — this week",
+    sponsor: "sigma.xyz",
+  },
+  {
+    type: "video" as const,
+    src: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerJoyrides.mp4",
+    poster:
+      "https://images.unsplash.com/photo-1526401485004-46910ecc8e51?w=1200&h=675&fit=crop&auto=format&q=80",
+    title: "Go live with your holders",
+    sponsor: "sigma.xyz",
+  },
 ];
 
 // Real Sigma badge presets (rendered via <BadgeRow/> from the org badge system):
@@ -178,50 +219,9 @@ const AUDIT = [
 // These are the sample/fallback badges shown on the mock rows; real badges are
 // hydrated by @handle from the backend (useHandleBadges → /api/badges/by-handle)
 // and override these when a handle resolves to a real user with badges (#4).
-const B_FOUNDER: UserBadge = { kind: "FOUNDER", orgSlug: "founder", orgName: "Sigma Founder", badgeUrl: null, goldCheck: true };
-const B_DELTA: UserBadge = { kind: "DELTA", orgSlug: "delta-labs", orgName: "Delta Labs", badgeUrl: null };
-const B_MATRIX: UserBadge = { kind: "GREEN_MATRIX", orgSlug: "matrix", orgName: "Matrix subscriber", badgeUrl: null };
-const B_ORG: UserBadge = { kind: "ORG", orgSlug: "moondao", orgName: "MoonDAO", badgeUrl: null };
 const NO_BADGES: UserBadge[] = [];
 
-// Each holder/trade carries BOTH a truncated wallet address and an @handle so the
-// row can show the on-chain identity and the social identity together, plus
-// `badges` (gold check / delta) rendered next to the @handle (#4).
-const HOLDERS = [
-  { emoji: "🐸", wallet: "2WPs...h2YM", handle: "breadstacker", badges: [B_FOUNDER], sub: null, supply: "2.83%", entry: "$6.03K", pnlUsd: "-$18.68", pnlPct: "-11.6%", up: false, balance: "28.3M", value: "$486.76", hearts: 84, diamonds: 210 },
-  { emoji: "🐸", wallet: "7Fb2...Rk9d", handle: "gg27", badges: [B_DELTA], sub: "15 followers", supply: "2.79%", entry: "$5.42K", pnlUsd: "+$1.29", pnlPct: "+0.9%", up: true, balance: "27.9M", value: "$479.88", hearts: 312, diamonds: 640 },
-  { emoji: "🤢", wallet: "DaGq...mEDd", handle: "sourdough", badges: NO_BADGES, sub: null, supply: "2.03%", entry: "$11.6K", pnlUsd: "-$126.40", pnlPct: "-53.9%", up: false, balance: "20.3M", value: "$349.16", hearts: 47, diamonds: 96 },
-  { emoji: "🎨", wallet: "Ar4m...9sk1", handle: "armoski", badges: [B_FOUNDER, B_DELTA], sub: "627 followers", supply: "1.63%", entry: "$6.32K", pnlUsd: "-$16.28", pnlPct: "-15.8%", up: false, balance: "16.3M", value: "$280.36", hearts: 903, diamonds: 1240 },
-  { emoji: "😎", wallet: "Ptr9...Wha1", handle: "ultrawhale", badges: [B_DELTA], sub: "10 followers", supply: "1.31%", entry: "$6.63K", pnlUsd: "-$17.00", pnlPct: "-19.6%", up: false, balance: "13.1M", value: "$225.32", hearts: 58, diamonds: 130 },
-  { emoji: "🐸", wallet: "3HVj...29uU", handle: "apebaker", badges: NO_BADGES, sub: null, supply: "1.26%", entry: "$18.2K", pnlUsd: "-$151.43", pnlPct: "-66.0%", up: false, balance: "12.6M", value: "$216.72", hearts: 29, diamonds: 72 },
-];
 
-const TRADES = [
-  { emoji: "🐸", wallet: "7Fb2...Rk9d", handle: "gg27", badges: [B_DELTA], side: "BUY", amount: "0.50 SOL", usd: "$76.10", time: "1m ago", hearts: 22, diamonds: 60 },
-  { emoji: "😎", wallet: "Ptr9...Wha1", handle: "ultrawhale", badges: [B_DELTA], side: "SELL", amount: "0.21 SOL", usd: "$31.90", time: "2m ago", hearts: 8, diamonds: 24 },
-  { emoji: "🤡", wallet: "A1L0...n6Qp", handle: "a1l0n6", badges: [B_FOUNDER], side: "BUY", amount: "1.20 SOL", usd: "$182.60", time: "2m ago", hearts: 140, diamonds: 300 },
-  { emoji: "🎨", wallet: "Ar4m...9sk1", handle: "armoski", badges: [B_FOUNDER, B_DELTA], side: "BUY", amount: "0.35 SOL", usd: "$53.30", time: "3m ago", hearts: 51, diamonds: 118 },
-];
-
-const CALLOUTS = [
-  { emoji: "🤡", name: "a1l0n6", time: "1 minute ago", price: "$10.3K", note: "Let's go!", mult: "1.7x", badges: [B_FOUNDER, B_DELTA], hearts: 210, diamonds: 480 },
-  { emoji: "🐸", name: "gg27", time: "4 minutes ago", price: "$8.9K", note: "Bread season 🍞", mult: "1.9x", badges: [B_MATRIX], hearts: 96, diamonds: 220 },
-  { emoji: "😎", name: "ultrawhalerealt", time: "12 minutes ago", price: "$6.1K", note: "Loading the bags right here", mult: "2.8x", badges: [B_DELTA], hearts: 44, diamonds: 130 },
-  { emoji: "🎨", name: "armoski.sol", time: "31 minutes ago", price: "$4.4K", note: "Called it before the pump", mult: "3.9x", badges: [B_FOUNDER], hearts: 512, diamonds: 900 },
-  { emoji: "🥸", name: "benjy", time: "1 hour ago", price: "$2.7K", note: "This one graduates, mark it", mult: "6.3x", badges: [B_FOUNDER, B_MATRIX], hearts: 77, diamonds: 190 },
-  { emoji: "🦍", name: "apeharder", time: "2 hours ago", price: "$1.8K", note: "Aped in near the lows", mult: "9.5x", badges: [B_ORG], hearts: 31, diamonds: 88 },
-  { emoji: "🐋", name: "softwhale", time: "3 hours ago", price: "$1.2K", note: "First caller — wagmi", mult: "14x", badges: [B_MATRIX, B_DELTA], hearts: 1400, diamonds: 2600 },
-];
-
-/* ══════════════ X-style profile card (creator popover #2 + holder modal #4) ═══ */
-
-// Banner pool + a tiny hash so each holder/caller gets a deterministic banner.
-export const TV2_BANNERS = [
-  "https://images.unsplash.com/photo-1451187580459-43490279c0fa?w=1200&h=300&fit=crop&auto=format&q=70",
-  "https://images.unsplash.com/photo-1470252649378-9c29740c9fa8?w=1200&h=300&fit=crop&auto=format&q=70",
-  "https://images.unsplash.com/photo-1441974231531-c6227db76b6e?w=1200&h=300&fit=crop&auto=format&q=70",
-  "https://images.unsplash.com/photo-1500534623283-312aade485b7?w=1200&h=300&fit=crop&auto=format&q=70",
-];
 export function tv2Hash(s: string): number {
   let h = 2166136261 >>> 0;
   for (let i = 0; i < s.length; i++) {
@@ -234,33 +234,17 @@ export function tv2Hash(s: string): number {
 interface Tv2Profile {
   name: string;
   handle: string;
-  avatarUrl: string;
-  bannerUrl: string;
-  followers: number;
-  following: number;
+  avatarUrl: string | null;
+  bannerUrl: string | null;
+  followers: number | null;
+  following: number | null;
   wallet: string;
   badges?: UserBadge[];
 }
 
-// Deterministic profile fields for a holder — avatar via pravatar, banner from the
-// pool, seeded follower/following (the mock stand-in for real User/Follow data).
-function tv2ProfileOf(h: {
-  handle: string;
-  wallet: string;
-  badges?: UserBadge[];
-}): Tv2Profile {
-  const seed = tv2Hash(h.handle);
-  return {
-    name: h.handle.charAt(0).toUpperCase() + h.handle.slice(1),
-    handle: h.handle,
-    avatarUrl: calloutAvatar(h.handle, 120),
-    bannerUrl: TV2_BANNERS[seed % TV2_BANNERS.length],
-    followers: 240 + (seed % 9400),
-    following: 60 + ((seed >>> 5) % 940),
-    wallet: h.wallet,
-    badges: h.badges,
-  };
-}
+// (tv2ProfileOf removed — it fabricated pravatar avatars, a random banner and
+// seeded follower counts for holder rows. Holder profiles are now built from the
+// real resolved identity, with "—" where nothing backs a value.)
 
 /** Green Follow / Following toggle (demo — local state; matches the app pill). */
 function FollowToggle({ className }: { className?: string }) {
@@ -289,19 +273,24 @@ function ProfileCardHeader({ p }: { p: Tv2Profile }) {
   return (
     <div>
       <div className="relative h-[74px] w-full overflow-hidden bg-[#1e221e]">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={p.bannerUrl} alt="" aria-hidden className="h-full w-full object-cover" />
+        <Tv2Img
+          src={p.bannerUrl}
+          alt=""
+          hidden
+          seed={p.handle}
+          className="h-full w-full object-cover"
+        />
         <div className="absolute inset-0 bg-gradient-to-t from-[#151815] via-[#151815]/25 to-transparent" />
       </div>
       <div className="relative px-4 pb-1">
         {/* relative z-10 so the framed avatar sits ON TOP of the banner — the
             banner is position:relative (paints above static siblings otherwise),
             which made the pfp render under it (#3). */}
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
+        <Tv2Img
           src={p.avatarUrl}
           alt=""
-          className="relative z-10 -mt-9 h-16 w-16 rounded-xl object-cover ring-4 ring-[#151815]"
+          seed={p.handle}
+          className="relative z-10 -mt-9 h-16 w-16 rounded-xl object-cover text-[22px] ring-4 ring-[#151815]"
         />
         <div className="mt-2 flex items-center gap-1.5">
           <span className="truncate text-[15px] font-bold text-white">{p.name}</span>
@@ -315,11 +304,15 @@ function ProfileCardHeader({ p }: { p: Tv2Profile }) {
         </a>
         <div className="mt-2 flex items-center gap-4 text-[12.5px]">
           <span>
-            <span className="font-bold tabular-nums text-white">{fmtCount(p.following)}</span>{" "}
+            <span className="font-bold tabular-nums text-white">
+              {p.following != null ? fmtCount(p.following) : "—"}
+            </span>{" "}
             <span className="text-[#8b938b]">Following</span>
           </span>
           <span>
-            <span className="font-bold tabular-nums text-white">{fmtCount(p.followers)}</span>{" "}
+            <span className="font-bold tabular-nums text-white">
+              {p.followers != null ? fmtCount(p.followers) : "—"}
+            </span>{" "}
             <span className="text-[#8b938b]">Followers</span>
           </span>
         </div>
@@ -338,6 +331,7 @@ function CreatorProfileHover({
 }: {
   triggerRef: RefObject<HTMLSpanElement | null>;
 }) {
+  const TOKEN = useTv2Display();
   const [open, setOpen] = useState(false);
   const closeTimer = useRef<number | null>(null);
   const openNow = () => {
@@ -356,15 +350,23 @@ function CreatorProfileHover({
     },
     []
   );
+  // REAL badges for the creator (gold check / Δ), fetched by handle. An
+  // unresolved creator wallet simply has none — previously this was a hardcoded
+  // [FOUNDER, DELTA] pair shown on every token regardless of who launched it.
+  const creatorBadgeMap = useHandleBadges(
+    TOKEN.creatorIsResolved ? [TOKEN.creator] : []
+  );
+  const creatorBadges = creatorBadgeMap[TOKEN.creator.toLowerCase()] ?? NO_BADGES;
   const p: Tv2Profile = {
     name: TOKEN.creatorName,
     handle: TOKEN.creator,
     avatarUrl: TOKEN.creatorAvatarUrl,
-    bannerUrl: TOKEN.bannerUrl,
-    followers: TOKEN.creatorFollowers,
-    following: TOKEN.creatorFollowing,
-    wallet: TOKEN.address,
-    badges: [B_FOUNDER, B_DELTA],
+    bannerUrl: TOKEN.creatorBannerUrl,
+    // Only real when a Sigma user owns the creator wallet.
+    followers: TOKEN.creatorIsResolved ? TOKEN.creatorFollowers : null,
+    following: TOKEN.creatorIsResolved ? TOKEN.creatorFollowing : null,
+    wallet: TOKEN.creatorWallet,
+    badges: creatorBadges,
   };
   return (
     <span className="relative" onMouseEnter={openNow} onMouseLeave={scheduleClose}>
@@ -372,15 +374,15 @@ function CreatorProfileHover({
         ref={triggerRef}
         className="flex cursor-pointer items-center gap-1.5 font-semibold text-[#c9d1c9]"
       >
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
+        <Tv2Img
           src={TOKEN.creatorAvatarUrl}
           alt=""
-          aria-hidden
-          className="h-8 w-8 shrink-0 rounded-md object-cover ring-1 ring-inset ring-white/10"
+          hidden
+          seed={TOKEN.creator}
+          className="h-8 w-8 shrink-0 rounded-md object-cover text-[13px] ring-1 ring-inset ring-white/10"
         />
         <span className="text-[#4d9fff] transition hover:underline">@{TOKEN.creator}</span>
-        <CreatorBadges handle="vibez-2" size={14} />
+        <BadgeRow badges={creatorBadges} size={14} />
       </span>
       {open && (
         <div
@@ -405,6 +407,7 @@ function CreatorProfileHover({
 /** Token identity header — image, name/ticker, chips, share/address/star.
  *  CHANGE #2: wrapped in a rounded bubble/card. */
 function TokenHeader() {
+  const TOKEN = useTv2Display();
   const creatorRef = useRef<HTMLSpanElement>(null);
   return (
     <div className={cx(CARD, "p-4")}>
@@ -415,10 +418,11 @@ function TokenHeader() {
             512px panel scales in showing the enlarged pfp + banner to its right. */}
         <div className="group/pfp relative h-[163px] w-[163px] shrink-0">
           <div className="h-full w-full overflow-hidden rounded-2xl bg-[#151815] ring-1 ring-inset ring-white/10 transition-transform duration-200 ease-out group-hover/pfp:scale-[1.04]">
-            <img
+            <Tv2Img
               src={TOKEN.imageUrl}
               alt={TOKEN.name}
-              className="h-full w-full object-cover"
+              seed={TOKEN.ticker}
+              className="h-full w-full object-cover text-[56px]"
             />
           </div>
           <div
@@ -428,11 +432,12 @@ function TokenHeader() {
             <div className="flex h-32">
               {/* enlarged profile picture (left) */}
               <div className="relative h-32 w-32 shrink-0 overflow-hidden bg-[#151815]">
-                <img
+                <Tv2Img
                   src={TOKEN.imageUrl}
                   alt=""
-                  aria-hidden
-                  className="absolute inset-0 h-full w-full object-cover"
+                  hidden
+                  seed={TOKEN.ticker}
+                  className="absolute inset-0 h-full w-full object-cover text-[40px]"
                 />
               </div>
               {/* banner (right) — gradient base + media */}
@@ -442,12 +447,15 @@ function TokenHeader() {
                   className="absolute inset-0"
                   style={{ background: "linear-gradient(135deg, #2f8f57, #16241a)" }}
                 />
-                <img
-                  src={TOKEN.bannerUrl}
-                  alt=""
-                  aria-hidden
-                  className="absolute inset-0 h-full w-full object-cover"
-                />
+                {TOKEN.bannerUrl && (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={TOKEN.bannerUrl}
+                    alt=""
+                    aria-hidden
+                    className="absolute inset-0 h-full w-full object-cover"
+                  />
+                )}
               </div>
             </div>
           </div>
@@ -472,7 +480,13 @@ function TokenHeader() {
             {/* Creator: mini pfp + BLUE @handle + badges, hoverable → X-style
                 profile popover (#2). Badge seed shows the gold check + Delta. */}
             <CreatorProfileHover triggerRef={creatorRef} />
-            <span className="flex items-center gap-1 font-semibold text-[#4ade80]">
+            {/* Relative time is derived from Date.now(); the server and the
+                client hydrate a second or two apart, which React would report
+                as a text mismatch on a freshly launched token. */}
+            <span
+              suppressHydrationWarning
+              className="flex items-center gap-1 font-semibold text-[#4ade80]"
+            >
               <Sparkles size={11} /> {TOKEN.age}
             </span>
           </div>
@@ -480,9 +494,20 @@ function TokenHeader() {
           {/* Line 3 — social / action icon row (back inside the identity). */}
           <HeaderActionRow
             xHandle={TOKEN.xHandle}
-            xHref="#"
+            xHref={
+              TOKEN.xHandle
+                ? `https://x.com/${TOKEN.xHandle.replace(/^@/, "")}`
+                : null
+            }
             website={TOKEN.website}
-            webHref="#"
+            webHref={
+              TOKEN.website
+                ? /^https?:\/\//i.test(TOKEN.website)
+                  ? TOKEN.website
+                  : `https://${TOKEN.website}`
+                : null
+            }
+            telegram={TOKEN.telegram}
             creatorRef={creatorRef}
           />
 
@@ -522,6 +547,7 @@ function TokenHeader() {
 
 /** Market cap headline + green climb + ATH progress (top of the chart card). */
 function MarketCapBlock() {
+  const TOKEN = useTv2Display();
   return (
     <div className="flex items-start justify-between gap-6">
       <div>
@@ -532,7 +558,16 @@ function MarketCapBlock() {
           <span className="text-[34px] font-bold leading-none tracking-tight text-white">
             {TOKEN.marketCap}
           </span>
-          <span className="text-[14px] font-semibold text-[#4ade80]">
+          <span
+            className={cx(
+              "text-[14px] font-semibold",
+              TOKEN.marketCapUsd <= 0
+                ? "text-[#8b938b]"
+                : TOKEN.change24h >= 0
+                  ? "text-[#4ade80]"
+                  : "text-[#f87171]"
+            )}
+          >
             {TOKEN.change} <span className="text-[#8b938b]">24hr</span>
           </span>
         </div>
@@ -542,7 +577,14 @@ function MarketCapBlock() {
           real BondingCurveBar keeps its milestone diamond animations. */}
       {/* CHANGE #5: bonding section shifted 20px left. */}
       <div className="mr-5 w-[400px] shrink-0">
-        <BondingBar seed={TOKEN.address} mode="bonding" athValue={TOKEN.ath} />
+        <BondingBar
+          seed={TOKEN.mint}
+          mode="bonding"
+          athValue={TOKEN.ath ?? undefined}
+          raisedSol={TOKEN.raisedSol}
+          graduationSol={TOKEN.graduationSol}
+          progress={TOKEN.bondingPct}
+        />
       </div>
     </div>
   );
@@ -578,6 +620,9 @@ export interface ChartUi {
   /** true → price axis; false → market-cap axis ("Price/MCap" toggle). */
   priceMode: boolean;
   setPriceMode: (v: boolean) => void;
+  /** The ACTIVE timeframe (1D/5D/1M/3M/1Y) — the control row used to print a
+   *  static "12h" that contradicted the range actually being fetched. */
+  rangeLabel: string;
 }
 export function tv2Sma(closes: number[], n: number): (number | null)[] {
   return closes.map((_, i) =>
@@ -637,7 +682,9 @@ function ChartControls({ ui }: { ui: ChartUi }) {
     // paint ON TOP of this header row (the chart-settings dropdown still lifts
     // itself with its own z-50).
     <div className="flex items-center gap-5 text-[13px] font-semibold">
-      <button type="button" className="text-white">12h</button>
+      <button type="button" className="text-white">
+        {ui.rangeLabel}
+      </button>
       {/* Chart settings — the chart-type button now opens a working dropdown. */}
       <div className="relative">
         <button
@@ -764,14 +811,9 @@ function tv2Gauss(rng: () => number) {
   return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
 }
 
-export interface Candle {
-  open: number;
-  close: number;
-  high: number;
-  low: number;
-  up: boolean;
-  vol: number; // normalized 0..1 for the histogram
-}
+// Candle/Series/tv2Levels now live in ./tv2ChartMath so the real-data hook can
+// share them without a circular import. Re-exported here for existing consumers.
+export type { Candle, Series } from "./tv2ChartMath";
 
 // Per-timeframe shape: candle count, seed, base volatility, and log-price anchors
 // [progress 0..1, price] the trend is interpolated through. Every series ends at
@@ -859,68 +901,35 @@ function tv2MakeCandles(tf: (typeof TV2_TF)[number]): Candle[] {
 }
 
 // "Nice" round gridline values across [min,max] (TradingView-style price scale).
-function tv2Levels(min: number, max: number, target = 8) {
-  const raw = (max - min) / target;
-  const mag = Math.pow(10, Math.floor(Math.log10(raw)));
-  const norm = raw / mag;
-  const step = (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10) * mag;
-  const out: number[] = [];
-  for (let v = Math.ceil(min / step) * step; v <= max; v += step) out.push(v);
-  return out;
-}
+/* Chart callout markers. On a REAL mint these come from the Callout table via
+   useTv2Callouts → useTv2Series, positioned by their actual call timestamp.
+   generateChartCallouts(mint) below is the PROCEDURAL FIXTURE and is reached
+   only by the demo route's series builder. */
 
-/* Chart callout markers (CHANGE #3) — the REAL callout system's data layer.
-   generateChartCallouts(mint) deterministically produces this token's callers
-   (interface ChartCallout); each caller's at∈[0,1] maps to a candle index so the
-   avatar perches above that candle's high — the exact positioning the live chart
-   intended. `stack` = position within a same-candle cluster so they fan upward. */
-
-export interface Series {
-  candles: Candle[];
-  min: number; // y-domain bottom
-  max: number; // y-domain top
-  levels: number[]; // price-scale gridline values
-  close: number; // last close → dotted line + price tag
-  ohlc: { o: number; h: number; l: number; c: number };
-  peak: number; // index of the highest high (creator avatar perch)
-  callouts: { i: number; co: ChartCallout; stack: number }[];
-}
-
-function tv2BuildSeries(tf: (typeof TV2_TF)[number]): Series {
+/** Procedural series — the DEMO fixture only (/trade-view-v2 with no mint).
+ *  Real mints never reach this: they render from useTv2Series(). */
+function tv2BuildSeries(tf: (typeof TV2_TF)[number], mint: string): Series {
   const candles = tv2MakeCandles(tf);
-  let dataMin = Infinity;
-  let dataMax = -Infinity;
-  for (const c of candles) {
-    if (c.low < dataMin) dataMin = c.low;
-    if (c.high > dataMax) dataMax = c.high;
-  }
-  const pad = (dataMax - dataMin) * 0.06;
-  const min = Math.max(0, dataMin - pad);
-  const max = dataMax + pad;
-  const peak = candles.reduce((m, c, i, a) => (c.high > a[m].high ? i : m), 0);
-  const last = candles[candles.length - 1];
   const seen: Record<number, number> = {};
-  const callouts = generateChartCallouts(TOKEN.address).map((co) => {
+  const callouts = generateChartCallouts(mint).map((co) => {
     const i = Math.round(co.at * (candles.length - 1));
     const stack = seen[i] ?? 0;
     seen[i] = stack + 1;
     return { i, co, stack };
   });
-  return {
-    candles,
-    min,
-    max,
-    levels: tv2Levels(min, max),
-    close: last.close,
-    ohlc: { o: candles[0].open, h: dataMax, l: dataMin, c: last.close },
-    peak,
-    callouts,
-  };
+  return tv2SeriesFrom(candles, callouts);
 }
 
-const TV2_SERIES: Record<string, Series> = Object.fromEntries(
-  TV2_TF.map((tf) => [tf.key, tv2BuildSeries(tf)])
-);
+/** Memoized per-mint demo series (built lazily, only for the fixture). */
+const TV2_DEMO_SERIES_CACHE = new Map<string, Record<string, Series>>();
+function tv2DemoSeries(mint: string): Record<string, Series> {
+  let hit = TV2_DEMO_SERIES_CACHE.get(mint);
+  if (!hit) {
+    hit = Object.fromEntries(TV2_TF.map((tf) => [tf.key, tv2BuildSeries(tf, mint)]));
+    TV2_DEMO_SERIES_CACHE.set(mint, hit);
+  }
+  return hit;
+}
 const TV2_RANGES = TV2_TF.map((t) => t.key);
 
 // K-formatted price for the scale + OHLC readout (17200 → "17.2K", 2170 → "2.17K").
@@ -930,6 +939,11 @@ export function tv2FmtK(v: number) {
 
 // Token supply used to convert market cap → price for the Price/MCap toggle (a
 // pump.fun-style 1B supply, matching CLOSE / 1_000_000_000 used for the popover).
+/** DEPRECATED fixture supply. The real divisor for market-cap→price is the
+ *  indexer's own circulating supply (marketCapUsd / priceUsd) — a bonding-curve
+ *  token mid-climb has far fewer than 1e9 tokens circulating, so dividing by
+ *  this constant reported a price off by 1e9/circulating. Kept only as the
+ *  fallback when the launch has no USD price at all. */
 export const TV2_SUPPLY = 1_000_000_000;
 // Price formatter for the toggle's Price mode — market caps of ~15–18K map to
 // sub-cent prices, so show 3 significant figures (e.g. 17.2K MC → 0.0000172).
@@ -961,18 +975,41 @@ const Tv2Chart = dynamic(() => import("./Tv2Chart"), {
 /** The chart — the real lightweight-charts candlestick + volume view (Tv2Chart),
  *  with the OHLC readout + active-indicator legend overlaid on top. The chart
  *  area stays a fixed 430px tall (unchanged). */
-function ChartPanel({ series, ui }: { series: Series; ui: ChartUi }) {
+function ChartPanel({
+  series,
+  ui,
+  pair,
+  rangeLabel,
+  supply,
+  scaled,
+}: {
+  series: Series;
+  ui: ChartUi;
+  pair: string;
+  rangeLabel: string;
+  /** Real circulating supply (marketCapUsd / priceUsd). */
+  supply: number;
+  /** False when the series is in RAW price units (no USD scale available) —
+   *  the axis must not then claim to be a market cap. */
+  scaled: boolean;
+}) {
   const { ohlc } = series;
   // OHLC readout follows the Price/MCap toggle (same values, different units).
   const fmt = (v: number) =>
-    ui.priceMode ? tv2FmtPrice(v / TV2_SUPPLY) : tv2FmtK(v);
+    !scaled ? v.toPrecision(4) : ui.priceMode ? tv2FmtPrice(v / supply) : tv2FmtK(v);
   return (
     <div className="relative h-[430px] select-none">
       {/* OHLC readout — top-left, above the chart canvas */}
       <div className="absolute left-1 top-1 z-10 text-[12px]">
         <div className="flex flex-wrap items-center gap-x-2 text-[#c9d1c9]">
           <span>
-            Bread/USD {ui.priceMode ? "Price" : "Market Cap"} (USD) · 12h · Pump
+            {pair}{" "}
+            {!scaled
+              ? "Relative price (no USD feed)"
+              : ui.priceMode
+                ? "Price (USD)"
+                : "Market Cap (USD)"}{" "}
+            · {rangeLabel} · Sigma
           </span>
           <span className="text-[#8b938b]">
             O<span className="text-[#4ade80]">{fmt(ohlc.o)}</span> H
@@ -1124,7 +1161,7 @@ function ChartFooter({
         </div>
       </div>
       <div className="flex items-center gap-3 tabular-nums text-[#8b938b]">
-        <span>01:47:54 UTC</span>
+        <span>{useUtcClock()}</span>
         <span className="h-4 w-px bg-white/[0.08]" />
         <button type="button" className="hover:text-white">%</button>
         <button type="button" className="hover:text-white">log</button>
@@ -1163,41 +1200,96 @@ function ChartSection() {
     setShowBubbles,
     priceMode,
     setPriceMode,
+    rangeLabel: range,
   };
-  const series = TV2_SERIES[range] ?? TV2_SERIES["1D"];
+  const TOKEN = useTv2Display();
+  // Express the chart in MARKET CAP so its y-axis matches the header readout.
+  // The ratio is the indexer's own (marketCap / price), not one we invent; null
+  // when the SOL oracle left USD prices empty, in which case the chart plots the
+  // raw traded price instead of pretending to know a cap.
+  const mcapScale =
+    TOKEN.priceUsd > 0 && TOKEN.marketCapUsd > 0 ? TOKEN.marketCapUsd : null;
+  // Real callers for this mint — placed on the candle covering their actual
+  // call time. `rows` is memoized by the hook, so this identity is stable and
+  // doesn't re-fire the series fetch every render.
+  const { rows: calloutRows } = useTv2Callouts(TOKEN.mint);
+  const real = useTv2Series(TOKEN.mint, range, mcapScale, calloutRows);
+  // The demo fixture has no trades to chart; only it falls back to the
+  // procedural series. Real mints show a loading/empty/error state instead.
+  const isDemo = TOKEN.mint === TV2_DEMO_TOKEN.launch.mint;
+  // Real circulating supply, from the indexer's own cap/price pair. Falls back
+  // to the fixture constant only when there is no USD price to divide by.
+  const supply =
+    TOKEN.priceUsd > 0 && TOKEN.marketCapUsd > 0
+      ? TOKEN.marketCapUsd / TOKEN.priceUsd
+      : TV2_SUPPLY;
+  const series =
+    real.series ??
+    (isDemo ? tv2DemoSeries(TOKEN.mint)[range] ?? tv2DemoSeries(TOKEN.mint)["1D"] : null);
   return (
     <>
       <MarketCapBlock />
       <ChartControls ui={ui} />
-      <ChartPanel series={series} ui={ui} />
+      {series ? (
+        <ChartPanel
+          series={series}
+          ui={ui}
+          pair={`${TOKEN.ticker.replace(/^\$/, "")}/USD`}
+          rangeLabel={range}
+          supply={supply}
+          scaled={mcapScale != null}
+        />
+      ) : (
+        <ChartEmpty state={real} ticker={TOKEN.ticker} />
+      )}
       <ChartFooter range={range} onRange={setRange} ui={ui} />
     </>
   );
 }
 
-/** About card — green left accent + sparkle chip + description. */
-/* ── Token metadata (CHANGE #5) — the About text is the backend `TokenLaunch.
-   description` field, served by GET /api/launchpad/metadata?mint=. This isolated
-   preview has no backend for its mock token, so fetchTokenMeta is a mock async
-   with the SAME response shape + fetch lifecycle — swapping it for the real
-   endpoint later is a one-line change. */
-interface TokenMeta {
-  mint: string;
+/** Live UTC clock for the chart footer. Starts empty so the server-rendered
+ *  HTML and the first client render agree, then ticks every second. */
+function useUtcClock(): string {
+  const [now, setNow] = useState("");
+  useEffect(() => {
+    const tick = () =>
+      setNow(new Date().toISOString().slice(11, 19) + " UTC");
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, []);
+  return now;
+}
+
+/** Honest stand-in when there's no real series to draw. A token with no trades
+ *  gets "no trades yet" — never a procedurally generated chart that would read
+ *  as real price history. Height matches ChartPanel so the layout doesn't jump. */
+function ChartEmpty({
+  state,
+  ticker,
+}: {
+  state: { loading: boolean; empty: boolean; error: string | null };
   ticker: string;
-  description: string | null;
-  liveAt: string | null;
-  createdAt: string;
+}) {
+  const [title, sub] = state.loading
+    ? ["Loading chart…", "Fetching trade history"]
+    : state.error
+      ? ["Chart unavailable", state.error]
+      : [`No trades yet`, `${ticker} hasn't traded in this window`];
+  return (
+    <div className="flex h-[420px] flex-col items-center justify-center gap-1.5 rounded-xl border border-[#232723] bg-[#101310]">
+      <Activity size={20} className={cx("text-[#4d564d]", state.loading && "animate-pulse")} />
+      <div className="text-[14px] font-semibold text-[#8b938b]">{title}</div>
+      <div className="text-[12px] text-[#646c64]">{sub}</div>
+    </div>
+  );
 }
-async function fetchTokenMeta(mint: string): Promise<TokenMeta> {
-  await new Promise((r) => setTimeout(r, 120)); // simulate the network round-trip
-  return {
-    mint,
-    ticker: TOKEN.ticker,
-    description: TOKEN.about,
-    liveAt: null,
-    createdAt: new Date(Date.now() - 2 * 60_000).toISOString(),
-  };
-}
+
+/** About card — green left accent + sparkle chip + description. */
+/* ── Token metadata (CHANGE #5) — the About copy is TokenLaunch.description.
+   It now arrives with the rest of the token from the server component that
+   resolved the mint (see /trade-view-v2/[mint]), so there's no client fetch and
+   no loading flicker; /api/launchpad/metadata is the equivalent client route. */
 // "Xs/Xm/Xh/Xd ago" — derived from liveAt ?? createdAt (matches serializeForCard).
 function relativeAge(iso: string): string {
   const s = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
@@ -1212,32 +1304,25 @@ function relativeAge(iso: string): string {
 /** About card — the description is now dynamically populated from the token's
  *  backend metadata (fetched on mount, not hardcoded in the JSX). */
 function AboutCard() {
-  const [meta, setMeta] = useState<TokenMeta | null>(null);
-  useEffect(() => {
-    let alive = true;
-    fetchTokenMeta(TOKEN.address).then((m) => {
-      if (alive) setMeta(m);
-    });
-    return () => {
-      alive = false;
-    };
-  }, []);
-  const age = meta ? relativeAge(meta.liveAt ?? meta.createdAt) : "…";
+  const TOKEN = useTv2Display();
+  const age = TOKEN.age;
   return (
     // min-h matches the Audit card's height (201px) so the two sit level.
     <div className={cx(CARD, "relative min-h-[201px] overflow-hidden p-4")}>
       <span className="absolute inset-y-0 left-0 w-[3px] bg-[#4ade80]" />
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2 text-[14.5px] font-bold text-white">
-          About {meta?.ticker ?? TOKEN.ticker}
+          About {TOKEN.ticker}
           <span className="flex h-[18px] w-[18px] items-center justify-center rounded bg-[#12281a] text-[#4ade80]">
             <Sparkles size={11} />
           </span>
         </div>
-        <span className="text-[12px] text-[#8b938b]">{age}</span>
+        <span suppressHydrationWarning className="text-[12px] text-[#8b938b]">
+          {age}
+        </span>
       </div>
       <p className="mt-2 max-w-[720px] text-[13.5px] leading-relaxed text-[#c9d1c9]">
-        {meta ? meta.description ?? "No description provided." : "Loading…"}
+        {TOKEN.about ?? "No description provided."}
       </p>
     </div>
   );
@@ -1504,18 +1589,20 @@ function useHandleBadges(handles: string[]): Record<string, UserBadge[]> {
 }
 
 function HoldersPanel() {
+  const TOKEN = useTv2Display();
   const [tab, setTab] = useState<"holders" | "trades">("holders");
   const [holderIdx, setHolderIdx] = useState<number | null>(null);
-  // Real badges keyed by lowercased @handle; overrides the mock rows' sample
-  // badges when a handle resolves to a real user (#4).
+  const holders = useTv2Holders(TOKEN.mint);
+  const trades = useTv2Trades(TOKEN.mint, "all");
+  // Real badges keyed by lowercased @handle — only wallets that actually resolve
+  // to a Sigma user have one, so unlinked wallets simply get no badge row.
   const realBadges = useHandleBadges([
-    ...HOLDERS.map((h) => h.handle),
-    ...TRADES.map((t) => t.handle),
+    ...holders.rows.map((h) => h.handle).filter((h): h is string => !!h),
+    ...trades.rows.map((t) => t.handle).filter((h): h is string => !!h),
   ]);
-  const badgesFor = (handle: string, fallback: UserBadge[]) => {
-    const real = realBadges[handle.toLowerCase()];
-    return real && real.length ? real : fallback;
-  };
+  const badgesFor = (handle: string | null) =>
+    handle ? realBadges[handle.toLowerCase()] ?? NO_BADGES : NO_BADGES;
+
   // Segmented Trades/Holders switch — sits at the TOP-LEFT of the card header
   // (Trades first, then Holders); shared by both tabs.
   const tabSwitch = (
@@ -1545,12 +1632,9 @@ function HoldersPanel() {
             <div className="flex items-center justify-between gap-3">
               {tabSwitch}
               <div className="flex shrink-0 items-center gap-2">
-                <button
-                  type="button"
-                  className="flex h-9 items-center gap-6 rounded-lg border border-[#232723] bg-[#161916] px-3 text-[13px] font-semibold text-[#c9d1c9]"
-                >
-                  All holders <ChevronDown size={14} className="text-[#8b938b]" />
-                </button>
+                <span className="text-[12.5px] font-semibold text-[#8b938b]">
+                  {holders.top10Pct != null ? `Top 10 hold ${holders.top10Pct}%` : ""}
+                </span>
                 <button
                   type="button"
                   className="h-9 rounded-lg border border-[#232723] bg-[#161916] px-3 text-[13px] font-semibold text-[#c9d1c9] transition hover:text-white"
@@ -1573,10 +1657,17 @@ function HoldersPanel() {
                 <span className="text-center">Hearts</span>
                 <span />
               </div>
-              {HOLDERS.map((h, hi) => (
+              {holders.loading ? (
+                <TableState text="Reading holders from chain…" pulse />
+              ) : holders.error ? (
+                <TableState text="Holder data unavailable — chain read failed." />
+              ) : holders.rows.length === 0 ? (
+                <TableState text={`No holders found for ${TOKEN.ticker} yet.`} />
+              ) : (
+                holders.rows.map((h, hi) => (
                 // Clicking a holder opens their profile modal (#4).
                 <div
-                  key={h.wallet + h.supply}
+                  key={h.key}
                   role="button"
                   tabIndex={0}
                   onClick={() => setHolderIdx(hi)}
@@ -1589,58 +1680,66 @@ function HoldersPanel() {
                   className="grid cursor-pointer grid-cols-[minmax(150px,1.3fr)_1fr_1fr_1fr_1fr_1fr_32px] items-center border-b border-[#191c19] py-3.5 transition last:border-0 hover:bg-white/[0.03]"
                 >
                   <span className="flex min-w-0 items-center gap-2.5">
-                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#1e221e] text-[17px]">
-                      {h.emoji}
-                    </span>
+                    <Tv2Img
+                      src={h.avatarUrl}
+                      alt=""
+                      hidden
+                      seed={h.fullWallet ?? h.key}
+                      className="h-9 w-9 shrink-0 rounded-lg object-cover text-[15px]"
+                    />
                     <span className="min-w-0">
                       <span className="block truncate font-mono text-[13.5px] font-semibold text-white">
                         {h.wallet}
+                        {h.isDev && (
+                          <span className="ml-1.5 rounded bg-[#2a2015] px-1.5 py-0.5 font-sans text-[10px] font-bold uppercase tracking-wide text-[#eab308]">
+                            Dev
+                          </span>
+                        )}
                       </span>
                       <span className="flex min-w-0 items-center text-[12px] font-medium text-[#8b938b]">
-                        <span className="truncate">@{h.handle}</span>
-                        <BadgeRow badges={badgesFor(h.handle, h.badges)} size={12} />
+                        {/* No Sigma user owns this wallet — show the balance
+                            rather than inventing a handle. */}
+                        <span className="truncate">
+                          {h.handle ? `@${h.handle}` : `${h.balance} ${TOKEN.ticker}`}
+                        </span>
+                        {h.handle && <BadgeRow badges={badgesFor(h.handle)} size={12} />}
                       </span>
                     </span>
                   </span>
                   <span className="text-center text-[13.5px] font-semibold tabular-nums text-[#e6eae6]">
                     {h.supply}
                   </span>
-                  <span className="text-center text-[13.5px] font-semibold tabular-nums text-[#e6eae6]">
-                    {h.entry}
+                  {/* Entry mcap / PnL / Diamonds / Hearts have no backing store —
+                      see /api/launchpad/[mint]/holders. Shown as "—", never derived. */}
+                  <span className="text-center text-[13.5px] font-semibold tabular-nums text-[#4d564d]">
+                    —
                   </span>
-                  <span className="text-center tabular-nums">
-                    <span
-                      className={cx(
-                        "block text-[13.5px] font-bold",
-                        h.up ? "text-[#4ade80]" : "text-[#f87171]"
-                      )}
-                    >
-                      {h.pnlUsd}
-                    </span>
-                    <span
-                      className={cx(
-                        "block text-[11.5px] font-semibold",
-                        h.up ? "text-[#4ade80]/80" : "text-[#f87171]/80"
-                      )}
-                    >
-                      {h.pnlPct}
-                    </span>
+                  <span className="text-center text-[13.5px] font-semibold tabular-nums text-[#4d564d]">
+                    —
                   </span>
-                  <RowHeartDiamond
-                    id={`holder-${h.wallet}`}
-                    hearts={h.hearts}
-                    diamonds={h.diamonds}
-                    split
-                  />
+                  <span className="text-center text-[13.5px] font-semibold tabular-nums text-[#4d564d]">
+                    —
+                  </span>
+                  <span className="text-center text-[13.5px] font-semibold tabular-nums text-[#4d564d]">
+                    —
+                  </span>
                   <span
                     className="flex justify-end"
                     onClick={(e) => e.stopPropagation()}
                     onKeyDown={(e) => e.stopPropagation()}
                   >
-                    <RowMenu label={`Actions for @${h.handle}`} />
+                    <RowMenu label={`Actions for ${h.handle ? "@" + h.handle : h.wallet}`} />
                   </span>
                 </div>
-              ))}
+              ))
+              )}
+              {holders.rows.length > 0 && (
+                <p className="mt-3 text-[11.5px] leading-relaxed text-[#5f665f]">
+                  Live from chain, top {holders.rows.length} by balance (curve vault
+                  excluded). Entry mcap, PnL, diamonds and hearts aren&apos;t indexed
+                  per-holder yet.
+                </p>
+              )}
             </div>
           </>
         ) : (
@@ -1648,23 +1747,41 @@ function HoldersPanel() {
           <>
             <div className="flex items-center gap-3">{tabSwitch}</div>
             <div className="mt-3">
-              {TRADES.map((t, i) => (
+              {trades.loading ? (
+                <TableState text="Loading trades…" pulse />
+              ) : trades.error ? (
+                <TableState text="Trade feed unavailable." />
+              ) : trades.rows.length === 0 ? (
+                <TableState text={`No trades recorded for ${TOKEN.ticker} yet.`} />
+              ) : (
+                trades.rows.map((t) => (
                 <div
-                  key={i}
+                  key={t.key}
                   className="grid grid-cols-[36px_minmax(0,1.6fr)_1fr_1fr_auto_auto] items-center gap-x-2.5 border-b border-[#191c19] py-3 last:border-0"
                 >
-                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#1e221e] text-[17px]">
-                    {t.emoji}
-                  </span>
+                  <Tv2Img
+                    src={t.avatarUrl}
+                    alt=""
+                    hidden
+                    seed={t.fullWallet}
+                    className="h-9 w-9 shrink-0 rounded-lg object-cover text-[15px]"
+                  />
                   <span className="min-w-0">
                     <span className="flex min-w-0 items-center gap-1.5">
                       <span className="truncate font-mono text-[13.5px] font-semibold text-white">
                         {t.wallet}
                       </span>
-                      <span className="flex shrink-0 items-center text-[12px] font-medium text-[#8b938b]">
-                        <span>@{t.handle}</span>
-                        <BadgeRow badges={badgesFor(t.handle, t.badges)} size={12} />
-                      </span>
+                      {t.handle && (
+                        <span className="flex shrink-0 items-center text-[12px] font-medium text-[#8b938b]">
+                          <span>@{t.handle}</span>
+                          <BadgeRow badges={badgesFor(t.handle)} size={12} />
+                        </span>
+                      )}
+                      {t.venue === "amm" && (
+                        <span className="shrink-0 rounded bg-[#1a2230] px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-[#7dd3fc]">
+                          DEX
+                        </span>
+                      )}
                     </span>
                     <span
                       className={cx(
@@ -1674,29 +1791,38 @@ function HoldersPanel() {
                     >
                       {t.side}{" "}
                       <span className="font-semibold text-[#c9d1c9]">
-                        {t.amount} <span className="text-[#8b938b]">({t.usd})</span>
+                        {t.amount}{" "}
+                        {/* null usd = SOL/USD oracle down; SOL is still exact. */}
+                        {t.usd && <span className="text-[#8b938b]">({t.usd})</span>}
                       </span>
                     </span>
                   </span>
-                  <RowHeartDiamond
-                    id={`trade-${i}`}
-                    hearts={t.hearts}
-                    diamonds={t.diamonds}
-                    split
-                  />
+                  {/* No per-trade engagement store exists. */}
+                  <span className="text-center text-[13px] font-semibold text-[#4d564d]">—</span>
                   <span className="whitespace-nowrap text-[12px] text-[#8b938b]">{t.time}</span>
-                  <RowMenu label={`Actions for @${t.handle}`} />
+                  <RowMenu label={`Actions for ${t.handle ? "@" + t.handle : t.wallet}`} />
                 </div>
-              ))}
+              ))
+              )}
             </div>
           </>
         )}
-      {holderIdx !== null && (
+      {holderIdx !== null && holders.rows[holderIdx] && (
         <HolderModal
-          holder={HOLDERS[holderIdx]}
+          holder={holders.rows[holderIdx]}
           onClose={() => setHolderIdx(null)}
         />
       )}
+    </div>
+  );
+}
+
+/** Shared empty/loading/error row for the holders + trades tables. */
+function TableState({ text, pulse }: { text: string; pulse?: boolean }) {
+  return (
+    <div className="flex h-[220px] flex-col items-center justify-center gap-2 text-center">
+      <Activity size={18} className={cx("text-[#4d564d]", pulse && "animate-pulse")} />
+      <span className="text-[13px] font-medium text-[#8b938b]">{text}</span>
     </div>
   );
 }
@@ -1707,9 +1833,10 @@ function HolderModal({
   holder,
   onClose,
 }: {
-  holder: (typeof HOLDERS)[number];
+  holder: Tv2HolderRow;
   onClose: () => void;
 }) {
+  const TOKEN = useTv2Display();
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
@@ -1717,19 +1844,28 @@ function HolderModal({
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [onClose]);
+  // Balance and share of supply are read from chain; entry mcap and PnL have no
+  // backing store (no position model, no balance history) — shown as "—".
   const stats: { label: string; value: string; tone?: "up" | "down" }[] = [
     { label: "Token balance", value: `${holder.balance} ${TOKEN.ticker}` },
-    { label: "Value", value: holder.value },
     { label: "% of supply", value: holder.supply },
-    { label: "Entry mcap", value: holder.entry },
-    {
-      label: "Unrealized PnL",
-      value: `${holder.pnlUsd} (${holder.pnlPct})`,
-      tone: holder.up ? "up" : "down",
-    },
+    { label: "Entry mcap", value: "—" },
+    { label: "Unrealized PnL", value: "—" },
   ];
-  // Same X-style profile card as the creator popover (#4: "same logic applies").
-  const p = tv2ProfileOf(holder);
+  // Same X-style profile card as the creator popover (#4: "same logic applies"),
+  // but populated from the REAL resolved identity. An unlinked wallet has no
+  // handle, avatar, banner or follower counts — all render empty/"—" rather than
+  // the seeded pravatar + invented follower numbers the fixture used.
+  const p: Tv2Profile = {
+    name: holder.displayName ?? holder.handle ?? holder.wallet,
+    handle: holder.handle ?? holder.wallet,
+    avatarUrl: holder.avatarUrl,
+    bannerUrl: null,
+    followers: null,
+    following: null,
+    wallet: holder.fullWallet ?? holder.wallet,
+    badges: undefined,
+  };
   return createPortal(
     <div className="fixed inset-0 z-[400] flex items-center justify-center p-4">
       <button
@@ -1741,7 +1877,7 @@ function HolderModal({
       />
       <div
         role="dialog"
-        aria-label={`Holder @${holder.handle}`}
+        aria-label={`Holder ${holder.handle ? "@" + holder.handle : holder.wallet}`}
         className="relative w-full max-w-[400px] overflow-hidden rounded-2xl border border-[#232723] bg-[#151815] shadow-[0_28px_70px_-18px_rgba(0,0,0,0.95)]"
       >
         {/* Close — floats over the banner */}
@@ -1953,12 +2089,15 @@ function SplitRow({
   rightVal,
   rightLabel,
   leftPct,
+  unknown = false,
 }: {
   leftVal: string;
   leftLabel: string;
   rightVal: string;
   rightLabel: string;
   leftPct: number; // 0-100 → green share
+  /** No measurement available — render an inert track instead of a split. */
+  unknown?: boolean;
 }) {
   return (
     <div>
@@ -1975,6 +2114,10 @@ function SplitRow({
       {/* Premium split meter — glossy pills with a top highlight + soft color
           glow, using the chart's vibrant green & red (#5: no longer muted). */}
       <div className="mt-2 flex h-2.5 items-stretch gap-1">
+        {unknown ? (
+          <span className="flex-1 rounded-full bg-[#242824]" />
+        ) : (
+          <>
         <span
           className="relative overflow-hidden rounded-full shadow-[inset_0_1px_0_rgba(255,255,255,0.3),0_1px_6px_-1px_rgba(74,222,128,0.55)]"
           style={{
@@ -1990,6 +2133,8 @@ function SplitRow({
         >
           <span className="absolute inset-x-0 top-0 h-1/2 bg-white/[0.16]" />
         </span>
+          </>
+        )}
       </div>
     </div>
   );
@@ -1997,9 +2142,21 @@ function SplitRow({
 
 /** Stats card — timeframe selector + price change/volume + 3 split rows. */
 function StatsCard() {
+  const TOKEN = useTv2Display();
+  // The timeframe selector was previously a dead control — it set state nothing
+  // read, so every window rendered identical numbers. It now drives the query.
   const [tfm, setTfm] = useState("24h");
-  const buysPct = (STATS.buys / (STATS.buys + STATS.sells)) * 100;
-  const buyersPct = (STATS.buyers / (STATS.buyers + STATS.sellers)) * 100;
+  const { stats, loading } = useTv2Trades(TOKEN.mint, tfm, 1);
+  const totalTrades = stats ? stats.buys + stats.sells : 0;
+  const buysPct = stats && totalTrades > 0 ? (stats.buys / totalTrades) * 100 : null;
+  const totalActors = stats ? stats.buyers + stats.sellers : 0;
+  const buyersPct =
+    stats && totalActors > 0 ? (stats.buyers / totalActors) * 100 : null;
+  // 24h change is the only real change aggregate (indexer-written). Any other
+  // window has no computed change, so it reads "—" rather than a scaled guess.
+  const change = tfm === "24h" && TOKEN.marketCapUsd > 0 ? TOKEN.change : null;
+  const empty = !loading && totalTrades === 0;
+
   return (
     <div className={cx(CARD, "p-4")}>
       <div className="flex items-center justify-between">
@@ -2023,61 +2180,139 @@ function StatsCard() {
 
       <div className="mt-3 flex items-center justify-between text-[12.5px]">
         <span className="text-[#8b938b]">
-          Price change <span className="font-bold text-[#4ade80]">{STATS.priceChange}</span>
+          Price change{" "}
+          <span
+            className={cx(
+              "font-bold",
+              change == null
+                ? "text-[#4d564d]"
+                : TOKEN.change24h >= 0
+                  ? "text-[#4ade80]"
+                  : "text-[#f87171]"
+            )}
+          >
+            {change ?? "—"}
+          </span>
         </span>
         <span className="text-[#8b938b]">
-          Volume <span className="font-bold text-white">{STATS.volume}</span>
+          Volume <span className="font-bold text-white">{stats?.volume ?? "—"}</span>
         </span>
       </div>
 
-      <div className="mt-3 space-y-3.5">
-        <SplitRow
-          leftVal={String(STATS.buys)}
-          leftLabel="buys"
-          rightVal={String(STATS.sells)}
-          rightLabel="sells"
-          leftPct={buysPct}
-        />
-        <SplitRow
-          leftVal={STATS.buyVol}
-          leftLabel="buy vol"
-          rightVal={STATS.sellVol}
-          rightLabel="sell vol"
-          leftPct={STATS.buyVolPct}
-        />
-        <SplitRow
-          leftVal={String(STATS.buyers)}
-          leftLabel="buyers"
-          rightVal={String(STATS.sellers)}
-          rightLabel="sellers"
-          leftPct={buyersPct}
-        />
-      </div>
+      {empty ? (
+        <div className="mt-4 rounded-lg bg-[#191c19] px-3 py-4 text-center text-[12.5px] text-[#8b938b]">
+          No trades in the last {tfm}.
+        </div>
+      ) : (
+        <div className="mt-3 space-y-3.5">
+          {/* `unknown` blanks the meter — a 50/50 bar next to "—" would read as
+              a measured even split rather than "not loaded yet". */}
+          <SplitRow
+            leftVal={stats ? String(stats.buys) : "—"}
+            leftLabel="buys"
+            rightVal={stats ? String(stats.sells) : "—"}
+            rightLabel="sells"
+            leftPct={buysPct ?? 0}
+            unknown={buysPct == null}
+          />
+          <SplitRow
+            leftVal={stats?.buyVol ?? "—"}
+            leftLabel="buy vol"
+            rightVal={stats?.sellVol ?? "—"}
+            rightLabel="sell vol"
+            leftPct={stats?.buyVolPct ?? 0}
+            unknown={stats?.buyVolPct == null}
+          />
+          <SplitRow
+            leftVal={stats ? String(stats.buyers) : "—"}
+            leftLabel="buyers"
+            rightVal={stats ? String(stats.sellers) : "—"}
+            rightLabel="sellers"
+            leftPct={buyersPct ?? 0}
+            unknown={buyersPct == null}
+          />
+        </div>
+      )}
     </div>
   );
 }
 
-/** Audit card — 3×2 grid of label/value tiles. */
+/** Audit card — real token-safety tiles.
+ *
+ *  This card previously rendered a module-level const, so EVERY token showed the
+ *  same six numbers — including a reassuring "Dev 0.0%" and "Snipers 0.4%" that
+ *  had nothing to do with the token being viewed. That is the most dangerous
+ *  kind of fake data on this page, so the tiles are now split by provenance:
+ *
+ *    REAL   Holders  — TokenLaunch.holderCount, counted on-chain by the indexer
+ *                      janitor (distinct non-zero token accounts, 5-min cadence)
+ *           Top 10   — on-chain concentration, curve vault excluded
+ *           Dev      — the creator wallet's own share, from the same read
+ *    ABSENT Snipers / Bundlers — no indexer, no column, no API anywhere in the
+ *                      repo (the real board route hardcodes 0). HIDDEN.
+ *           Total fees — no per-token fee aggregate exists. HIDDEN.
+ *
+ *  Mint-authority / freeze-authority / LP-burned are NOT shown either: they hold
+ *  only as on-chain program invariants with zero runtime verification here, and
+ *  a green "revoked" badge nobody checked is worse than no badge. */
 function AuditCard() {
+  const TOKEN = useTv2Display();
+  const { rows, top10Pct, loading, error } = useTv2Holders(TOKEN.mint);
+  const dev = rows.find((r) => r.isDev);
+
+  const tiles: { label: string; value: string; hint?: string }[] = [
+    {
+      label: "Holders",
+      value: TOKEN.holders > 0 ? fmtCount(TOKEN.holders) : loading ? "…" : "—",
+      hint: "Distinct wallets holding a non-zero balance, counted on-chain.",
+    },
+    {
+      label: "Top 10",
+      value: top10Pct != null ? `${top10Pct.toFixed(1)}%` : loading ? "…" : "—",
+      hint: "Share of circulating supply held by the 10 largest wallets (the bonding-curve vault is excluded).",
+    },
+    {
+      label: "Dev",
+      // The holders read only covers the top 20 accounts, and two success paths
+      // return an empty list with no error. If the creator wallet was not
+      // POSITIVELY OBSERVED we say so — rendering "0.0%" would turn missing
+      // evidence into a reassuring claim that the dev holds nothing.
+      value: dev ? `${dev.supplyPct.toFixed(1)}%` : loading ? "…" : "—",
+      hint: dev
+        ? "Share of circulating supply held by the creator wallet."
+        : "The creator wallet wasn't in the top 20 holders, so its share is unknown — not necessarily zero.",
+    },
+  ];
+
   return (
     <div className={cx(CARD, "p-4")}>
       <div className="text-[15px] font-bold text-white">Audit</div>
       <div className="mt-3 grid grid-cols-3 gap-2">
-        {AUDIT.map((a) => (
-          <div key={a.label} className="rounded-lg bg-[#1e221e] px-2 py-2.5 text-center">
+        {tiles.map((a) => (
+          <div
+            key={a.label}
+            title={a.hint}
+            className="rounded-lg bg-[#1e221e] px-2 py-2.5 text-center"
+          >
             <div className="flex items-center justify-center gap-1 text-[11.5px] font-medium text-[#8b938b]">
               {a.label} <Info size={10} />
             </div>
-            <div className="mt-1 text-[14px] font-bold tabular-nums text-white">{a.value}</div>
+            <div className="mt-1 text-[14px] font-bold tabular-nums text-white">
+              {a.value}
+            </div>
           </div>
         ))}
       </div>
+      <p className="mt-2.5 text-[11px] leading-relaxed text-[#5f665f]">
+        Read from chain. Sniper, bundler and fee analysis isn&apos;t indexed yet —
+        those tiles are hidden rather than shown as zero.
+      </p>
     </div>
   );
 }
 
-/** Community CTA card. */
 function CommunityCard() {
+  const TOKEN = useTv2Display();
   // Hover mechanics for the community bubble (#3) — same open/close pattern as the
   // creator popover.
   const [open, setOpen] = useState(false);
@@ -2104,17 +2339,22 @@ function CommunityCard() {
           popover (banner, pfp, @handle, members, Join) (#3). */}
       <div className="relative" onMouseEnter={openNow} onMouseLeave={scheduleClose}>
         <div className="flex cursor-pointer items-center gap-2.5">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
+          <Tv2Img
             src={TOKEN.communityImageUrl}
             alt=""
-            className="h-9 w-9 shrink-0 rounded-lg object-cover ring-1 ring-inset ring-white/10"
+            seed={TOKEN.communityHandle}
+            className="h-9 w-9 shrink-0 rounded-lg object-cover text-[14px] ring-1 ring-inset ring-white/10"
           />
           <div className="min-w-0">
             <div className="text-[14px] font-bold text-white">{TOKEN.ticker} community</div>
             <div className="truncate text-[12px]">
               <span className="font-semibold text-[#4d9fff]">@{TOKEN.communityHandle}</span>
-              <span className="text-[#8b938b]"> · {fmtCount(TOKEN.communityMembers)} members</span>
+              {TOKEN.communityMembers != null && (
+                <span className="text-[#8b938b]">
+                  {" "}
+                  · {fmtCount(TOKEN.communityMembers)} members
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -2127,21 +2367,21 @@ function CommunityCard() {
             className="absolute left-0 top-[calc(100%+8px)] z-50 w-[300px] overflow-hidden rounded-2xl border border-[#232723] bg-[#151815] shadow-[0_28px_70px_-18px_rgba(0,0,0,0.95)]"
           >
             <div className="relative h-[74px] w-full overflow-hidden bg-[#1e221e]">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
+              <Tv2Img
                 src={TOKEN.communityBannerUrl}
                 alt=""
-                aria-hidden
+                hidden
+                seed={TOKEN.communityHandle}
                 className="h-full w-full object-cover"
               />
               <div className="absolute inset-0 bg-gradient-to-t from-[#151815] via-[#151815]/25 to-transparent" />
             </div>
             <div className="relative px-4 pb-3">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
+              <Tv2Img
                 src={TOKEN.communityImageUrl}
                 alt=""
-                className="relative z-10 -mt-9 h-16 w-16 rounded-xl object-cover ring-4 ring-[#151815]"
+                seed={TOKEN.communityHandle}
+                className="relative z-10 -mt-9 h-16 w-16 rounded-xl object-cover text-[22px] ring-4 ring-[#151815]"
               />
               <div className="mt-2 text-[15px] font-bold text-white">{TOKEN.ticker} community</div>
               <div className="text-[13px] font-semibold text-[#4d9fff]">
@@ -2149,7 +2389,7 @@ function CommunityCard() {
               </div>
               <div className="mt-2 text-[12.5px]">
                 <span className="font-bold tabular-nums text-white">
-                  {fmtCount(TOKEN.communityMembers)}
+                  {TOKEN.communityMembers != null ? fmtCount(TOKEN.communityMembers) : "—"}
                 </span>{" "}
                 <span className="text-[#8b938b]">Members</span>
               </div>
@@ -2174,31 +2414,25 @@ function CommunityCard() {
   );
 }
 
-// Map a Recent-callout mock item → the real CalloutPopover's SelectedCallout
-// shape (fabricates the caller-position fields the compact rows don't carry).
-function parseKPrice(s: string): number {
-  const n = parseFloat(s.replace(/[$,]/g, "")) || 0;
-  if (/M/i.test(s)) return n * 1_000_000;
-  if (/K/i.test(s)) return n * 1_000;
-  return n;
-}
-function calloutToSelected(c: (typeof CALLOUTS)[number]): SelectedCallout {
-  const calledAtMc = parseKPrice(c.price);
-  const pnlPct = (parseFloat(c.mult) - 1) * 100;
-  const positionUsd = Math.round(800 * parseFloat(c.mult));
+// Map a REAL callout row → the shared CalloutPopover's SelectedCallout shape.
+function calloutToSelected(c: Tv2CalloutRow, calledAtMc: number): SelectedCallout {
   return {
-    id: `recent-${c.name}`,
+    id: c.key,
     name: c.name,
-    handle: c.name,
-    avatarUrl: calloutAvatar(c.name, 96),
+    handle: c.handle,
+    // Empty string => CalloutPopover renders the initial-letter fallback.
+    avatarUrl: c.avatarUrl ?? "",
     at: 0.5,
-    hasPosition: true,
-    positionUsd,
-    pnlUsd: Math.round((positionUsd * pnlPct) / 100),
-    pnlPct,
+    // No Position/Holding model exists and a Callout stores a userId (not a
+    // wallet), so the caller's position can't be derived. Report "no position"
+    // instead of the fixture's invented $800 × multiple.
+    hasPosition: false,
+    positionUsd: 0,
+    pnlUsd: 0,
+    pnlPct: 0,
     diamonds: c.diamonds,
     calledAtMc,
-    atSec: Math.floor(Date.now() / 1000) - 3600,
+    atSec: Math.floor(Date.now() / 1000),
     anchorX: 0,
     anchorY: 0,
   };
@@ -2208,8 +2442,13 @@ function calloutToSelected(c: (typeof CALLOUTS)[number]): SelectedCallout {
  *  6-row holders table beside it in the main column) and lists each callout with
  *  its own ⋮ menu. */
 function CalloutsCard() {
+  const TOKEN = useTv2Display();
   const [selected, setSelected] = useState<SelectedCallout | null>(null);
-  const marketCapUsd = parseKPrice(TOKEN.marketCap);
+  const marketCapUsd = TOKEN.marketCapUsd;
+  const { rows, loading, error } = useTv2Callouts(TOKEN.mint);
+  const open = (c: Tv2CalloutRow) =>
+    setSelected(calloutToSelected(c, marketCapUsd));
+
   return (
     <div className={cx(CARD, "flex h-[522px] flex-col p-4")}>
       <div className="flex items-center gap-2 text-[15px] font-bold text-white">
@@ -2219,52 +2458,65 @@ function CalloutsCard() {
         </span>
         Recent callouts
         <span className="rounded bg-[#242824] px-1.5 py-px text-[11px] font-bold text-[#c9d1c9]">
-          {CALLOUTS.length}
+          {rows.length}
         </span>
       </div>
       <div className="mt-2 min-h-0 flex-1 space-y-0.5 overflow-y-auto pr-1">
-        {CALLOUTS.map((c, i) => (
+        {loading ? (
+          <TableState text="Loading callouts…" pulse />
+        ) : error ? (
+          <TableState text="Callouts unavailable." />
+        ) : rows.length === 0 ? (
+          <TableState text={`Nobody has called ${TOKEN.ticker} yet.`} />
+        ) : (
+          rows.map((c) => (
           // Whole item opens the REAL CalloutPopover for that caller.
           <div
-            key={c.name + i}
+            key={c.key}
             role="button"
             tabIndex={0}
-            onClick={() => setSelected(calloutToSelected(c))}
+            onClick={() => open(c)}
             onKeyDown={(e) => {
               if (e.key === "Enter" || e.key === " ") {
                 e.preventDefault();
-                setSelected(calloutToSelected(c));
+                open(c);
               }
             }}
             className="flex cursor-pointer items-start gap-2.5 rounded-lg px-1.5 py-2.5 transition hover:bg-white/[0.04]"
           >
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#1e221e] text-[17px]">
-              {c.emoji}
-            </span>
+            <Tv2Img
+              src={c.avatarUrl}
+              alt=""
+              hidden
+              seed={c.handle}
+              className="h-9 w-9 shrink-0 rounded-lg object-cover text-[15px]"
+            />
             <div className="min-w-0 flex-1">
               {/* @handle + real Sigma badges */}
               <div className="flex min-w-0 items-center gap-0.5 text-[13px]">
-                <span className="truncate font-bold text-white">@{c.name}</span>
-                <BadgeRow badges={c.badges} size={13} max={3} />
+                <span className="truncate font-bold text-white">@{c.handle}</span>
+                <CreatorBadges handle={c.handle} size={13} />
               </div>
               {/* prominent timestamp (green), pulled to the left away from the ⋮ */}
               <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[12px]">
                 <span className="font-bold text-[#4ade80]">{c.time}</span>
-                <span className="text-[#5b635b]">·</span>
-                <span className="text-[#8b938b]">
-                  called at{" "}
-                  <span className="font-semibold text-[#c9d1c9]">{c.price}</span>
-                </span>
+                {c.price && (
+                  <>
+                    <span className="text-[#5b635b]">·</span>
+                    <span className="text-[#8b938b]">
+                      called at{" "}
+                      <span className="font-semibold text-[#c9d1c9]">{c.price}</span>
+                    </span>
+                  </>
+                )}
+                {c.mult && (
+                  <>
+                    <span className="text-[#5b635b]">·</span>
+                    <span className="font-bold text-[#4ade80]">{c.mult}</span>
+                  </>
+                )}
               </div>
-              <div className="mt-1 text-[13.5px] text-[#e6eae6]">{c.note}</div>
-              {/* ◆ diamonds bottom-LEFT · ♥ hearts bottom-RIGHT */}
-              <RowHeartDiamond
-                spread
-                id={`callout-${c.name}`}
-                hearts={c.hearts}
-                diamonds={c.diamonds}
-                className="mt-2"
-              />
+              {/* The Callout table has no note/comment column — nothing to show. */}
             </div>
             {/* ⋮ menu — far right; its click/keypress must not open the detail
                 view (guard both pointer AND keyboard activation). */}
@@ -2273,17 +2525,18 @@ function CalloutsCard() {
               onClick={(e) => e.stopPropagation()}
               onKeyDown={(e) => e.stopPropagation()}
             >
-              <RowMenu label={`Actions for @${c.name}'s callout`} />
+              <RowMenu label={`Actions for @${c.handle}'s callout`} />
             </span>
           </div>
-        ))}
+        ))
+        )}
       </div>
       {selected && (
         <CalloutPopover
           callout={selected}
           token={{
             ticker: TOKEN.ticker.replace(/^\$/, ""),
-            priceUsd: marketCapUsd / 1_000_000_000,
+            priceUsd: TOKEN.priceUsd,
             marketCapUsd,
           }}
           onClose={() => setSelected(null)}
@@ -2293,9 +2546,8 @@ function CalloutsCard() {
   );
 }
 
-/* ═══════════════════════════════ PAGE ═══════════════════════════════════ */
-
 export function TradeViewV2() {
+  const TOKEN = useTv2Display();
   return (
     // CHANGE #1: the Pump sidebar is gone — this page now renders inside our
     // app's <AppShell> (the real LeftSidebar). Full-bleed here cancels <main>'s
@@ -2323,7 +2575,11 @@ export function TradeViewV2() {
             creator={TOKEN.creator}
             creatorWallet={TOKEN.creatorWallet}
             ticker={TOKEN.ticker.replace(/^\$/, "")}
-            adMedia={TOKEN.adMedia}
+            // Ads have no backing store. The fixture is shown ONLY on the demo
+            // route; a real token renders the panel's empty state rather than a
+            // carousel labelled "Sponsored · sigma.xyz" for products that don't
+            // exist. (Tv2AdPanel still shows a real creator's live feed here.)
+            adMedia={TOKEN.mint === TV2_DEMO_TOKEN.launch.mint ? TV2_DEMO_ADS : []}
           />
         </div>
 

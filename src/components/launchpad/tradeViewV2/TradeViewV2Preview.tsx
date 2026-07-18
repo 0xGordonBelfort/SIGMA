@@ -5,12 +5,17 @@
 // Mirrors TokenTradeFullPreview: take over AppShell's right-rail slot with an
 // empty node (the design has its OWN right column) and go wide, so nothing from
 // the app's contextual rail competes with it.
+//
+// `token` is the REAL launch resolved server-side by /trade-view-v2/[mint];
+// it's provided through Tv2TokenProvider so the ~15 sub-components read one hook
+// instead of prop-drilling.
 
 import { useEffect } from "react";
 import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext";
+import { Tv2TokenProvider, type Tv2TokenData } from "./tokenContext";
 import { TradeViewV2 } from "./TradeViewV2";
 
-export function TradeViewV2Preview() {
+export function TradeViewV2Preview({ token }: { token: Tv2TokenData }) {
   const { setRightRail, setWideMode } = useRightRailOverride();
   useEffect(() => {
     setRightRail(<div aria-hidden />);
@@ -21,5 +26,9 @@ export function TradeViewV2Preview() {
     };
   }, [setRightRail, setWideMode]);
 
-  return <TradeViewV2 />;
+  return (
+    <Tv2TokenProvider value={token}>
+      <TradeViewV2 />
+    </Tv2TokenProvider>
+  );
 }

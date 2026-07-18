@@ -26,6 +26,7 @@ const MAX_POINTS = 200;
 // to the chart's right edge) and forward-fill handles the rest. The
 // real fix is SQL-side bucketing (time_bucket / width_bucket).
 const MAX_TRADE_ROWS = 20_000;
+const DAY = 24 * 60 * 60_000;
 const VALID_RANGES: Record<string, number> = {
   "1m": 60_000,
   "5m": 5 * 60_000,
@@ -34,8 +35,14 @@ const VALID_RANGES: Record<string, number> = {
   "1h": 60 * 60_000,
   "4h": 4 * 60 * 60_000,
   "6h": 6 * 60 * 60_000,
-  "24h": 24 * 60 * 60_000,
-  "7d": 7 * 24 * 60 * 60_000,
+  "24h": DAY,
+  "5d": 5 * DAY,
+  "7d": 7 * DAY,
+  // Longer windows for the expanded trade view's 1M/3M/1Y tabs. Same query,
+  // wider `createdAt` floor — still one index hit on [mint, createdAt].
+  "30d": 30 * DAY,
+  "90d": 90 * DAY,
+  "1y": 365 * DAY,
 };
 
 export async function GET(
@@ -124,6 +131,7 @@ export async function GET(
     trades.map((t) => ({
       ts: t.createdAt.getTime(),
       priceRaw: Number(t.pricePerToken),
+      solLamports: t.solLamports,
     })),
     points
   );
@@ -138,6 +146,9 @@ export async function GET(
   return NextResponse.json({
     mint,
     range,
+    /** True → the window held more than MAX_TRADE_ROWS trades and only the
+     *  newest were scanned, so the series does not span the full `range`. */
+    truncated: trades.length >= MAX_TRADE_ROWS,
     points: buckets.map((b) => ({
       t: new Date(b.ts).toISOString(),
       // priceRaw is lamports-per-token * 1e12 (fixed-precision
@@ -145,6 +156,16 @@ export async function GET(
       // unitless number for plotting purposes; absolute scale is
       // not meaningful without the on-chain mint decimals.
       priceRaw: b.priceRaw,
+      // Real OHLCV over the trades that actually landed in this bucket, for
+      // candlestick consumers. A forward-filled (tradeless) bucket reports
+      // o==h==l==c at the carried price with v/n zero — a flat, volumeless
+      // bar, which is the honest rendering of "nothing traded here".
+      o: b.o,
+      h: b.h,
+      l: b.l,
+      c: b.c,
+      v: b.volSol,
+      n: b.trades,
     })),
     summary: {
       firstPriceRaw: buckets[0]?.priceRaw ?? null,
@@ -155,33 +176,95 @@ export async function GET(
   });
 }
 
-/** Last-value downsampling — divide the time range into N equal
- *  buckets and emit the LAST trade's price in each bucket. Buckets
- *  with no trades inherit the previous bucket's close (forward-
- *  fill), keeping the chart visually continuous instead of dropping
- *  to zero in gaps. */
+interface Bucket {
+  ts: number;
+  priceRaw: number; // == c, kept for existing sparkline consumers
+  o: number;
+  h: number;
+  l: number;
+  c: number;
+  volSol: number;
+  trades: number;
+}
+
+/** Bucketed OHLCV — divide the time range into N equal buckets and
+ *  aggregate the trades that land in each: open = first price, high /
+ *  low = extremes, close = last price (the TradingView convention the
+ *  sparkline already relied on), volume = SOL summed. Buckets with no
+ *  trades inherit the previous close as a flat o/h/l/c with zero volume
+ *  (forward-fill), keeping the chart continuous instead of dropping to
+ *  zero in gaps — without inventing a range the token never traded. */
 function downsampleBuckets(
-  trades: Array<{ ts: number; priceRaw: number }>,
+  trades: Array<{ ts: number; priceRaw: number; solLamports: bigint }>,
   bucketCount: number
-): Array<{ ts: number; priceRaw: number }> {
+): Bucket[] {
   if (trades.length === 0) return [];
-  if (trades.length <= bucketCount) return trades;
+  // Fewer real trades than buckets → emit ONE bucket PER TRADE rather than
+  // padding out to `bucketCount` with forward-filled flats. This preserves the
+  // long-standing contract that `points.length` reflects how much real data
+  // exists: DexPageRightRail and the other sparkline consumers test
+  // `points.length >= 2` to decide whether to fall back to their own series,
+  // and padding would defeat that guard for a mint with a single trade.
+  if (trades.length <= bucketCount) {
+    return trades.map((t) => ({
+      ts: t.ts,
+      priceRaw: t.priceRaw,
+      o: t.priceRaw,
+      h: t.priceRaw,
+      l: t.priceRaw,
+      c: t.priceRaw,
+      volSol: Number(t.solLamports) / 1e9,
+      trades: 1,
+    }));
+  }
   const start = trades[0]!.ts;
   const end = trades[trades.length - 1]!.ts;
   const span = Math.max(1, end - start);
   const bucketSize = span / bucketCount;
-  const out: Array<{ ts: number; priceRaw: number }> = [];
+  const out: Bucket[] = [];
   let cursor = 0;
   let lastSeenPrice = trades[0]!.priceRaw;
   for (let i = 0; i < bucketCount; i++) {
     const bucketEnd = start + (i + 1) * bucketSize;
-    // Advance through every trade whose timestamp falls in this
-    // bucket; the last one we see is the bucket's emitted value.
+    let o: number | null = null;
+    let h = -Infinity;
+    let l = Infinity;
+    let vol = 0n;
+    let n = 0;
+    // Advance through every trade whose timestamp falls in this bucket.
     while (cursor < trades.length && trades[cursor]!.ts <= bucketEnd) {
-      lastSeenPrice = trades[cursor]!.priceRaw;
+      const p = trades[cursor]!.priceRaw;
+      if (o === null) o = p;
+      if (p > h) h = p;
+      if (p < l) l = p;
+      vol += trades[cursor]!.solLamports;
+      lastSeenPrice = p;
+      n++;
       cursor++;
     }
-    out.push({ ts: bucketEnd, priceRaw: lastSeenPrice });
+    out.push(
+      n === 0
+        ? {
+            ts: bucketEnd,
+            priceRaw: lastSeenPrice,
+            o: lastSeenPrice,
+            h: lastSeenPrice,
+            l: lastSeenPrice,
+            c: lastSeenPrice,
+            volSol: 0,
+            trades: 0,
+          }
+        : {
+            ts: bucketEnd,
+            priceRaw: lastSeenPrice,
+            o: o!,
+            h,
+            l,
+            c: lastSeenPrice,
+            volSol: Number(vol) / 1e9,
+            trades: n,
+          }
+    );
   }
   return out;
 }

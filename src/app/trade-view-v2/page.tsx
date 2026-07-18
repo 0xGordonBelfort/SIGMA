@@ -1,5 +1,9 @@
-// Trade View V2 — no-auth standalone preview of the Pump.fun-style coin page
-// recreation (design bake-off candidate vs /token-trade-full).
+// Trade View V2 — no-auth DESIGN PREVIEW of the expanded trading view, rendered
+// from the TV2_DEMO_TOKEN fixture.
+//
+// The real, mint-resolved view lives at /trade-view-v2/[mint]. This route exists
+// only so the design can be opened without a live token; it drives the exact
+// same components through the same Tv2TokenProvider, so the two never drift.
 //
 // CHANGE #1: now renders inside the REAL <AppShell/> (LeftSidebar nav + chrome,
 // unmodified) with a mock viewer — the Pump sidebar is gone, replaced by our
@@ -8,9 +12,10 @@
 
 import { AppShell } from "@/components/nav/AppShell";
 import { TradeViewV2Preview } from "@/components/launchpad/tradeViewV2/TradeViewV2Preview";
+import { TV2_DEMO_TOKEN } from "@/components/launchpad/tradeViewV2/TradeViewV2";
 
 export const metadata = {
-  title: "Trade View V2 — Pump-style Preview",
+  title: "Trade View V2 — Design Preview",
 };
 
 export const dynamic = "force-dynamic";
@@ -37,7 +42,7 @@ export default function TradeViewV2Page() {
         referralUrl={null}
         showFollowFounderPrompt={false}
       >
-        <TradeViewV2Preview />
+        <TradeViewV2Preview token={TV2_DEMO_TOKEN} />
       </AppShell>
     </>
   );
