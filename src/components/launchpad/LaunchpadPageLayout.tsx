@@ -1566,7 +1566,11 @@ function TerminalHeader({
                 onClick={onOpenSwap}
               />
               <TabButton
-                label="Trenches"
+                // Round 25 rename: the ⚡ tab reads "Quick Trade" (was
+                // "Trenches" — that name moved to the LeftSidebar's
+                // Terminal entry). UI label ONLY: the tab key/URL param
+                // stays `multidex` and /trenches-preview keeps its route.
+                label="Quick Trade"
                 icon={
                   <span className="text-[12px] leading-none" aria-hidden>
                     ⚡
