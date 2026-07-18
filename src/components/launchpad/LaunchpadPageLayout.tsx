@@ -137,7 +137,8 @@ export type LaunchpadTab =
   | "multidex"
   | "creator"
   | "presale"
-  | "predictions";
+  | "predictions"
+  | "perps";
 
 const BOARD_TABS: readonly LaunchpadTab[] = ["trending", "dex", "multidex"];
 
@@ -1010,6 +1011,29 @@ export function LaunchpadPageLayout({
             </Suspense>
           </div>
         </div>
+      ) : activeTab === "perps" ? (
+        // Perps (round 16) — perpetual futures. Universal chrome (header +
+        // alternating carousel) over a clean placeholder in the DEX tab's
+        // empty-state idiom. Content direction TBD by the user.
+        <div className="flex h-[calc(100vh-5.5rem)] flex-col lg:h-[calc(100vh-2.5rem)]">
+          {header}
+          <TerminalRailAlternator
+            onOpen={openToken}
+            category={topRailCategory}
+            presaleEntries={presaleEntries}
+          />
+          <div className="min-h-0 flex-1 flex items-center justify-center p-10 text-center">
+            <div className="max-w-sm">
+              <div className="text-sm font-semibold text-ink-200 mb-1">
+                Perps — perpetual futures coming soon
+              </div>
+              <div className="text-xs text-ink-400">
+                Long and short your favorite Sigma tokens with leverage.
+                Browse launches on the other Terminal tabs meanwhile.
+              </div>
+            </div>
+          </div>
+        </div>
       ) : (
         // Fixed-height flex column so the Terminal header + Top
         // Communities carousel stay pinned while ONLY the Q-card grid
@@ -1288,6 +1312,14 @@ function TerminalHeader({
                 icon={<TrendingUp size={13} />}
                 active={activeTab === "predictions"}
                 onClick={() => onTabChange("predictions")}
+              />
+              {/* Perps (round 16) — perpetual futures. Placeholder surface
+                  for now; content direction TBD by the user. */}
+              <TabButton
+                label="Perps"
+                icon={<Gauge size={13} />}
+                active={activeTab === "perps"}
+                onClick={() => onTabChange("perps")}
               />
             </>
           )}

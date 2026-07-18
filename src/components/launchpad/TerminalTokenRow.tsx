@@ -600,13 +600,21 @@ export function TerminalTokenRow({
       .finally(() => setFollowBusy(false));
   };
 
-  const activeFeatures = [
-    features.cashback && { tone: "green" as const, label: "Cashback", icon: <HandCoins size={18} /> },
-    features.bigRed && { tone: "rose" as const, label: "Big Red", icon: <Target size={18} /> },
-    features.goldenHour && { tone: "yellow" as const, label: "Golden Hour", icon: <AlarmClock size={18} /> },
-    features.tokenizedAgent && { tone: "green" as const, label: "Tokenized Agent", icon: <Bot size={18} /> },
-    features.pairUsdc && { tone: "blue" as const, label: "USDC pair", icon: <CircleDollarSign size={18} /> },
-  ].filter(Boolean) as { tone: "green" | "rose" | "yellow" | "blue"; label: string; icon: React.ReactNode }[];
+  // Round 16 (user): the corner shows ONE launch-contract icon — which
+  // smart contract the token launched on — instead of the old every-flag
+  // row. Precedence when several flags are set: goldenHour > bigRed >
+  // tokenizedAgent > cashback (the rarer/louder programs win). Tokens
+  // with none of the flags show nothing. The USDC glyph is a PAIR marker,
+  // not a launch type, so it renders alongside the one launch icon.
+  const launchFeature = features.goldenHour
+    ? { tone: "yellow" as const, label: "Golden Hour", icon: <AlarmClock size={18} /> }
+    : features.bigRed
+      ? { tone: "rose" as const, label: "Big Red", icon: <Target size={18} /> }
+      : features.tokenizedAgent
+        ? { tone: "green" as const, label: "Tokenized Agent", icon: <Bot size={18} /> }
+        : features.cashback
+          ? { tone: "green" as const, label: "Cashback", icon: <HandCoins size={18} /> }
+          : null;
 
   return (
     <>
@@ -944,7 +952,9 @@ export function TerminalTokenRow({
               </span>
               <span
                 ref={diamondChipRef}
-                className="relative inline-flex items-center gap-1 rounded-md bg-green-500/15 px-1.5 py-1 text-[11px] font-extrabold tabular-nums text-green-300 ring-1 ring-inset ring-green-400/20"
+                // Round 16 (user): borderless — the old bg + ring chip plate
+                // is gone; just the glowing ◆ + count.
+                className="relative inline-flex items-center gap-1 px-1.5 py-1 text-[11px] font-extrabold tabular-nums text-green-300"
                 title={`${diamondCount.toLocaleString()} diamond reward points`}
               >
                 <DiamondGlyph size={11} glow />
@@ -990,11 +1000,14 @@ export function TerminalTokenRow({
                 // button keeps its red fill + press feedback (active:scale-90)
                 // at all times. Once tapped it shows the brighter "liked"
                 // red; before that it's the resting red.
+                // Round 16 (user): borderless — bg/ring/shadow plate gone;
+                // the red heart + count keep their liked/hover color states
+                // and the press spring.
                 className={cn(
-                  "inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-extrabold tabular-nums ring-1 ring-inset transition-all duration-150 active:scale-90",
+                  "inline-flex items-center gap-1 px-1.5 py-1 text-[11px] font-extrabold tabular-nums transition-all duration-150 active:scale-90",
                   hearted
-                    ? "bg-rose-500/25 text-rose-200 ring-rose-400/40 shadow-[0_0_12px_-2px_rgba(244,63,94,0.75)]"
-                    : "bg-rose-500/15 text-rose-300 ring-rose-400/20 hover:bg-rose-500/25 hover:text-rose-200 hover:ring-rose-400/40"
+                    ? "text-rose-200"
+                    : "text-rose-300 hover:text-rose-200"
                 )}
               >
                 <Heart
@@ -1209,11 +1222,22 @@ export function TerminalTokenRow({
                 title={`${launch.holders.toLocaleString()} holders`}
               />
             </div>
-            {activeFeatures.length > 0 && (
+            {(launchFeature || features.pairUsdc) && (
               <span className="flex shrink-0 items-center gap-1">
-                {activeFeatures.map((f) => (
-                  <FeatureIcon key={f.label} tone={f.tone} label={f.label} icon={f.icon} />
-                ))}
+                {launchFeature && (
+                  <FeatureIcon
+                    tone={launchFeature.tone}
+                    label={launchFeature.label}
+                    icon={launchFeature.icon}
+                  />
+                )}
+                {features.pairUsdc && (
+                  <FeatureIcon
+                    tone="blue"
+                    label="USDC pair"
+                    icon={<CircleDollarSign size={18} />}
+                  />
+                )}
               </span>
             )}
           </div>
