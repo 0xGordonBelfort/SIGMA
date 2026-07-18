@@ -46,6 +46,7 @@ type LaunchRow = {
   marketCapUsd: { toString(): string } | null;
   change24hPct: { toString(): string } | null;
   raisedLamports: bigint;
+  createdAt: Date;
   createdById: string | null;
   createdBy: { username: string; avatarUrl: string | null } | null;
 };
@@ -60,6 +61,7 @@ const LAUNCH_SELECT = {
   marketCapUsd: true,
   change24hPct: true,
   raisedLamports: true,
+  createdAt: true,
   createdById: true,
   createdBy: { select: { username: true, avatarUrl: true } },
 } as const;
@@ -108,6 +110,7 @@ function toTokenVM(row: LaunchRow, liveCreatorIds: Set<string>): TokenCueCardVM 
     diamonds: extras.diamonds,
     motif: extras.motif,
     hue: extras.hue,
+    launchedAt: row.createdAt.toISOString(),
   };
 }
 
@@ -130,6 +133,7 @@ function toPresaleVM(row: LaunchRow): PresaleCueCardVM {
     diamonds: extras.diamonds,
     motif: extras.motif,
     hue: extras.hue,
+    launchedAt: row.createdAt.toISOString(),
   };
 }
 
@@ -226,6 +230,8 @@ export async function getMarketCards(): Promise<MarketCueCardVM[]> {
             },
         hearts: m.heartCount ?? 0,
         diamonds: extras.diamonds,
+        // Round 24: the feed carries no createdAt — seeded age.
+        createdAt: new Date(Date.now() - extras.ageMs).toISOString(),
         motif: extras.motif,
         hue: extras.hue,
       };

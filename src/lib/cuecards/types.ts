@@ -37,6 +37,9 @@ export interface TokenCueCardVM {
   /** Demo baselines — TODO: wire to a real launch heart/diamond API. */
   hearts: number;
   diamonds: number;
+  /** Round 24 (optional): launch time for the age stamp on the ticker
+   *  line ("2m" green < 1h, "3d" gray). */
+  launchedAt?: string;
   /** Procedural-art recipe (used when imageUrl is null). */
   motif: string;
   hue: number;
@@ -70,6 +73,8 @@ export interface PresaleCueCardVM {
   diamonds: number;
   motif: string;
   hue: number;
+  /** Round 24 (optional): launch time for the age stamp. */
+  launchedAt?: string;
 }
 
 /** Prediction-market grid card. Odds LCD is colored by the WINNING side
@@ -98,6 +103,9 @@ export interface MarketCueCardVM {
   hearts: number;
   /** Demo baseline — no diamond aggregate exists for markets yet. */
   diamonds: number;
+  /** Round 24 (optional): created time for the age stamp — the feed
+   *  carries no createdAt, so builders seed it deterministically. */
+  createdAt?: string;
   motif: string;
   hue: number;
 }

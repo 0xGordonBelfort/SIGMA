@@ -198,6 +198,10 @@ export function marketExtrasFor(slug: string): {
   diamonds: number;
   creatorHandle: string;
   creatorBadges: UserBadge[];
+  /** Round 24: seeded market age (ms) — the feed has no createdAt.
+   *  ~30% land inside the fresh (<1h) window so both stamp colors are
+   *  always on the grid. */
+  ageMs: number;
 } {
   const rnd = mulberry32(seedFrom(slug));
   const motifs: ArtMotif[] = ["wave", "rings", "grid", "candles"];
@@ -206,6 +210,10 @@ export function marketExtrasFor(slug: string): {
   const hue = 190 + Math.floor(rnd() * 40);
   // TODO: replace with a real market-diamond aggregate when one exists.
   const diamonds = 60 + Math.floor(rnd() * 900);
+  const fresh = rnd() < 0.3;
+  const ageMs = fresh
+    ? Math.round((2 + rnd() * 50) * 60_000) // 2–52 minutes
+    : Math.round((90 + rnd() * 8_000) * 60_000); // 1.5h – ~5.6d
   return {
     motif,
     hue,
@@ -213,5 +221,6 @@ export function marketExtrasFor(slug: string): {
     creatorHandle: MARKET_HANDLES[Math.floor(rnd() * MARKET_HANDLES.length)],
     creatorBadges:
       MARKET_BADGE_SETS[Math.floor(rnd() * MARKET_BADGE_SETS.length)],
+    ageMs,
   };
 }

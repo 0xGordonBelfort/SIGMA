@@ -33,6 +33,7 @@ import { SevenSegLCD } from "./SevenSegLCD";
 import { CueCardMenu } from "./CueCardMenu";
 import { CueCardReactions, type HeartTapRects } from "./CueCardReactions";
 import { CueCardStar } from "./CueCardStar";
+import { CueAgeStamp } from "./CueAgeStamp";
 import { CreatorRow } from "./CreatorRow";
 
 export const tokenHref = (mint: string) => `/launchpad?token=${mint}`;
@@ -344,8 +345,10 @@ export function CreatorTokenCueCard({
           onToast={onToast}
         />
       </div>
-      <div className="mt-0.5 px-0.5 text-[12px] font-medium text-ink-400">
-        ${vm.ticker}
+      {/* ticker line — round 24: age stamp on the RIGHT (green < 1h). */}
+      <div className="mt-0.5 flex items-center justify-between gap-2 px-0.5 text-[12px] font-medium text-ink-400">
+        <span className="min-w-0 truncate">${vm.ticker}</span>
+        <CueAgeStamp createdAt={vm.launchedAt} />
       </div>
 
       {/* MC line — 17px/800 + small label; the bonding-curve LCD sits
