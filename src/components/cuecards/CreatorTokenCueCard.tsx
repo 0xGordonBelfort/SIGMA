@@ -25,6 +25,7 @@ import { BuyTicker } from "./BuyTicker";
 import { SevenSegLCD } from "./SevenSegLCD";
 import { CueCardMenu } from "./CueCardMenu";
 import { CueCardReactions, type HeartTapRects } from "./CueCardReactions";
+import { CueCardStar } from "./CueCardStar";
 import { CreatorRow } from "./CreatorRow";
 
 export const tokenHref = (mint: string) => `/launchpad?token=${mint}`;
@@ -70,17 +71,20 @@ export function toQuotedLaunch(
   };
 }
 
-/** LIVE / PRESALE pill (top-right of the art). */
+/** LIVE / PRESALE pill (top-right of the art). `rightClass` nudges it
+ *  left when a corner chip (the round-19 watchlist ★) owns top-right. */
 export function CuePill({
   label,
   presale = false,
+  rightClass = "right-2",
 }: {
   label: string;
   presale?: boolean;
+  rightClass?: string;
 }) {
   return (
     <span
-      className={`absolute right-2 top-2 inline-flex items-center gap-1.5 rounded-md bg-black/65 px-2 py-[3px] text-[10px] font-bold uppercase tracking-[0.08em] backdrop-blur-md ${
+      className={`absolute ${rightClass} top-2 inline-flex items-center gap-1.5 rounded-md bg-black/65 px-2 py-[3px] text-[10px] font-bold uppercase tracking-[0.08em] backdrop-blur-md ${
         presale ? "text-blue-300" : "text-white"
       }`}
     >
@@ -146,6 +150,7 @@ export function CreatorTokenCueCard({
   onToast,
   onOpen,
   hoverLift = true,
+  onStar,
 }: {
   vm: TokenCueCardVM;
   hearts: number;
@@ -165,8 +170,17 @@ export function CreatorTokenCueCard({
   /** false → suppress the card's own hover translate (embedded inside a
    *  wrapper that already lifts, e.g. the Terminal's selection tile). */
   hoverLift?: boolean;
+  /** Round 19: star-ADD reward (useCardEngagement.onStar) for the
+   *  top-right watchlist ★ chip. The chip renders regardless. */
+  onStar?: (
+    id: string,
+    rects: HeartTapRects,
+    creatorRect?: DOMRect | null
+  ) => void;
 }) {
   const pfpRef = useRef<HTMLSpanElement>(null);
+  const diamondChipRef = useRef<HTMLSpanElement>(null);
+  const artWrapRef = useRef<HTMLDivElement>(null);
   const href = tokenHref(vm.mint);
   const open = onOpen
     ? (e: { preventDefault(): void; stopPropagation(): void }) => {
@@ -190,7 +204,9 @@ export function CreatorTokenCueCard({
         />
       </span>
       <CueCardSpark ticker={vm.ticker} change24hPct={vm.change24hPct} />
-      {vm.creatorLive && <CuePill label="LIVE" />}
+      {/* LIVE pill nudged left — the round-19 watchlist ★ owns the
+          art's top-right corner. */}
+      {vm.creatorLive && <CuePill label="LIVE" rightClass="right-10" />}
       <BuyTicker />
     </>
   );
@@ -205,25 +221,37 @@ export function CreatorTokenCueCard({
         hoverLift && "hover:-translate-y-[3px]"
       )}
     >
-      {/* 1:1 borderless art + overlays */}
-      {open ? (
-        <button
-          type="button"
-          onClick={open}
-          aria-label={`${vm.name} — trading view`}
-          className={thumbClass}
-        >
-          {thumbInner}
-        </button>
-      ) : (
-        <Link
-          href={href}
-          aria-label={`${vm.name} — trading view`}
-          className={thumbClass}
-        >
-          {thumbInner}
-        </Link>
-      )}
+      {/* 1:1 borderless art + overlays. The relative wrapper hosts the
+          watchlist ★ as a SIBLING of the thumb button/Link (never a
+          nested interactive). Star = TOP-RIGHT (round 19). */}
+      <div ref={artWrapRef} className="relative">
+        {open ? (
+          <button
+            type="button"
+            onClick={open}
+            aria-label={`${vm.name} — trading view`}
+            className={thumbClass}
+          >
+            {thumbInner}
+          </button>
+        ) : (
+          <Link
+            href={href}
+            aria-label={`${vm.name} — trading view`}
+            className={thumbClass}
+          >
+            {thumbInner}
+          </Link>
+        )}
+        <CueCardStar
+          id={vm.mint}
+          label={`$${vm.ticker}`}
+          corner="top-right"
+          onStar={onStar}
+          diamondRef={diamondChipRef}
+          artRef={artWrapRef}
+        />
+      </div>
 
       {/* title row — 15px/700 + vertical ⋮ */}
       <div className="mt-2.5 flex min-w-0 items-center gap-1.5 px-0.5">
@@ -292,6 +320,7 @@ export function CreatorTokenCueCard({
           onHeart(id, rects, pfpRef.current?.getBoundingClientRect() ?? null)
         }
         className="mt-2.5 px-0.5"
+        diamondRef={diamondChipRef}
       />
     </article>
   );

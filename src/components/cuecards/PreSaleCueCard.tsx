@@ -17,6 +17,7 @@ import { CueCardArt } from "./CueCardArt";
 import { BuyTicker } from "./BuyTicker";
 import { CueCardMenu } from "./CueCardMenu";
 import { CueCardReactions, type HeartTapRects } from "./CueCardReactions";
+import { CueCardStar } from "./CueCardStar";
 import { CreatorRow } from "./CreatorRow";
 import {
   CueBondLCD,
@@ -39,6 +40,7 @@ export function PreSaleCueCard({
   onToast,
   onOpen,
   hoverLift = true,
+  onStar,
 }: {
   vm: PresaleCueCardVM;
   hearts: number;
@@ -57,8 +59,17 @@ export function PreSaleCueCard({
   /** false → suppress the card's own hover translate (embedded inside a
    *  wrapper that already lifts). */
   hoverLift?: boolean;
+  /** Round 19: star-ADD reward (useCardEngagement.onStar) for the
+   *  bottom-right watchlist ★ chip. The chip renders regardless. */
+  onStar?: (
+    id: string,
+    rects: HeartTapRects,
+    creatorRect?: DOMRect | null
+  ) => void;
 }) {
   const pfpRef = useRef<HTMLSpanElement>(null);
+  const diamondChipRef = useRef<HTMLSpanElement>(null);
+  const artWrapRef = useRef<HTMLDivElement>(null);
   const href = tokenHref(vm.mint);
   const open = onOpen
     ? (e: { preventDefault(): void; stopPropagation(): void }) => {
@@ -96,25 +107,38 @@ export function PreSaleCueCard({
         hoverLift && "hover:-translate-y-[3px]"
       )}
     >
-      {/* 1:1 borderless art — no spark for pre-sales (nothing trades yet) */}
-      {open ? (
-        <button
-          type="button"
-          onClick={open}
-          aria-label={`${vm.name} — pre-sale`}
-          className={thumbClass}
-        >
-          {thumbInner}
-        </button>
-      ) : (
-        <Link
-          href={href}
-          aria-label={`${vm.name} — pre-sale`}
-          className={thumbClass}
-        >
-          {thumbInner}
-        </Link>
-      )}
+      {/* 1:1 borderless art — no spark for pre-sales (nothing trades yet).
+          The relative wrapper hosts the watchlist ★ as a SIBLING of the
+          thumb button/Link (never a nested interactive). Star =
+          BOTTOM-RIGHT (round 19; PRESALE pill keeps top-right). */}
+      <div ref={artWrapRef} className="relative">
+        {open ? (
+          <button
+            type="button"
+            onClick={open}
+            aria-label={`${vm.name} — pre-sale`}
+            className={thumbClass}
+          >
+            {thumbInner}
+          </button>
+        ) : (
+          <Link
+            href={href}
+            aria-label={`${vm.name} — pre-sale`}
+            className={thumbClass}
+          >
+            {thumbInner}
+          </Link>
+        )}
+        <CueCardStar
+          id={vm.mint}
+          label={`$${vm.ticker}`}
+          corner="bottom-right"
+          onStar={onStar}
+          diamondRef={diamondChipRef}
+          artRef={artWrapRef}
+        />
+      </div>
 
       {/* title row */}
       <div className="mt-2.5 flex min-w-0 items-center gap-1.5 px-0.5">
@@ -182,6 +206,7 @@ export function PreSaleCueCard({
           onHeart(id, rects, pfpRef.current?.getBoundingClientRect() ?? null)
         }
         className="mt-2.5 px-0.5"
+        diamondRef={diamondChipRef}
       />
     </article>
   );

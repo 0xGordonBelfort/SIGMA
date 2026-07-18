@@ -34,6 +34,7 @@ export function CreatorTokensView({ items }: { items: TokenCueCardVM[] }) {
     diamondsOf,
     isHearted,
     onHeart,
+    onStar,
     onDemoProfile,
     showToast,
     toastPortal,
@@ -109,6 +110,7 @@ export function CreatorTokensView({ items }: { items: TokenCueCardVM[] }) {
               diamonds={diamondsOf(item.mint, item.diamonds)}
               hearted={isHearted(item.mint)}
               onHeart={onHeart}
+              onStar={onStar}
               onDemoProfile={onDemoProfile}
               onToast={showToast}
             />

@@ -25,6 +25,7 @@ import { CUE_GRID_5COL_CLASS } from "./PageChrome";
 import { CreatorTokenCueCard } from "./CreatorTokenCueCard";
 import { PreSaleCueCard } from "./PreSaleCueCard";
 import { useCardEngagement } from "./useCardEngagement";
+import { useGridFlip } from "./useGridFlip";
 import { launchToPresaleCueVM, launchToTokenCueVM } from "./adapters";
 
 export function TerminalQCardGrid({
@@ -58,10 +59,14 @@ export function TerminalQCardGrid({
     diamondsOf,
     isHearted,
     onHeart,
+    onStar,
     onDemoProfile,
     showToast,
     toastPortal,
   } = useCardEngagement(baselines);
+  // Round 19 — pump.fun-style conveyor FLIP: insertions slide into slot
+  // 1 while every other card shifts one slot; drops animate the shift.
+  const registerFlip = useGridFlip(vms.map((v) => v.mint));
 
   return (
     <>
@@ -78,6 +83,7 @@ export function TerminalQCardGrid({
             diamonds: diamondsOf(vm.mint, vm.diamonds),
             hearted: isHearted(vm.mint),
             onHeart,
+            onStar,
             onDemoProfile,
             onToast: showToast,
             onOpen: open,
@@ -86,6 +92,8 @@ export function TerminalQCardGrid({
           return (
             <div
               key={vm.mint}
+              ref={registerFlip(vm.mint)}
+              data-mint={vm.mint}
               role="button"
               tabIndex={0}
               onClick={open}

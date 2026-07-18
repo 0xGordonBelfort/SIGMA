@@ -20,6 +20,7 @@ import { formatUsdCompact } from "@/lib/communities/format";
 import { CueCardArt } from "./CueCardArt";
 import { CueCardMenu } from "./CueCardMenu";
 import { CueCardReactions, type HeartTapRects } from "./CueCardReactions";
+import { CueCardStar } from "./CueCardStar";
 import { CreatorRow } from "./CreatorRow";
 import { CueBondLCD, LCD_GREEN } from "./CreatorTokenCueCard";
 
@@ -42,6 +43,7 @@ export function PredictionMarketCueCard({
   onToast,
   onBet: onBetOverride,
   hoverLift = true,
+  onStar,
 }: {
   vm: MarketCueCardVM;
   hearts: number;
@@ -61,8 +63,18 @@ export function PredictionMarketCueCard({
   /** false → suppress the card's own hover translate (embedded inside a
    *  wrapper that already lifts, e.g. the selection tile). */
   hoverLift?: boolean;
+  /** Round 19: star-ADD reward (useCardEngagement.onStar) for the
+   *  top-right watchlist ★ chip (keyed by MARKET ID — no mint exists;
+   *  persists + fires FX but doesn't surface in the token watchlists). */
+  onStar?: (
+    id: string,
+    rects: HeartTapRects,
+    creatorRect?: DOMRect | null
+  ) => void;
 }) {
   const pfpRef = useRef<HTMLSpanElement>(null);
+  const diamondChipRef = useRef<HTMLSpanElement>(null);
+  const artWrapRef = useRef<HTMLDivElement>(null);
   // Round 18 hardening: derive the winner from THE SAME price pair the
   // card displays (yesPriceUsd/noPriceUsd) instead of trusting the VM's
   // separately-computed winningSide. Number, color, glow, hover prices
@@ -107,8 +119,12 @@ export function PredictionMarketCueCard({
       )}
     >
       {/* 1:1 borderless art + odds LCD (winning-side color) — no spark:
-          market cards stay clean per user review. */}
-      <div className="relative block aspect-square overflow-hidden rounded-xl bg-black transition-shadow duration-200 group-hover:shadow-[0_14px_34px_-18px_rgba(0,0,0,0.7)]">
+          market cards stay clean per user review. Watchlist ★ TOP-RIGHT
+          (round 19; the LCD owns bottom-right — no collision). */}
+      <div
+        ref={artWrapRef}
+        className="relative block aspect-square overflow-hidden rounded-xl bg-black transition-shadow duration-200 group-hover:shadow-[0_14px_34px_-18px_rgba(0,0,0,0.7)]"
+      >
         <span className="absolute inset-0 block transition-transform duration-300 ease-out group-hover:scale-[1.03]">
           <CueCardArt
             ticker={vm.slug}
@@ -123,6 +139,14 @@ export function PredictionMarketCueCard({
           color={yesWinning ? LCD_GREEN : LCD_RED}
           glow={yesWinning ? GLOW_GREEN : GLOW_RED}
           testId={yesWinning ? "odds-lcd-yes" : "odds-lcd-no"}
+        />
+        <CueCardStar
+          id={vm.id}
+          label={`the "${vm.question.slice(0, 40)}" market`}
+          corner="top-right"
+          onStar={onStar}
+          diamondRef={diamondChipRef}
+          artRef={artWrapRef}
         />
       </div>
 
@@ -198,6 +222,7 @@ export function PredictionMarketCueCard({
           onHeart(id, rects, pfpRef.current?.getBoundingClientRect() ?? null)
         }
         className="mt-2.5 px-0.5"
+        diamondRef={diamondChipRef}
       />
     </article>
   );
