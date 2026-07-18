@@ -170,6 +170,7 @@ export function TrenchesPreviewClient({
                 initialTab="multidex"
                 viewer={null}
                 boardColumnsOverride={columns}
+                forceDexScreener
               />
             </Suspense>
           </PreviewShell>
