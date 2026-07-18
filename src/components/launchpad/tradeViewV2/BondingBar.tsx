@@ -73,7 +73,6 @@ export function BondingBar({
   athValue,
   raisedSol,
   graduationSol,
-  progress,
 }: {
   seed: string;
   /** "bonding" (curve climbing) or "ath" (graduated — shows the all-time high). */
@@ -87,9 +86,6 @@ export function BondingBar({
    *  PUMP_MAX) — the footer then reads "—" instead of inventing a number. */
   raisedSol?: number | null;
   graduationSol?: number | null;
-  /** REAL curve progress 0..100. Passing it makes the bar controlled; omitting
-   *  it keeps the seeded demo climb. */
-  progress?: number | null;
 }) {
   const [flyDiamonds, setFlyDiamonds] = useState<FlyD[]>([]);
   const flyIdRef = useRef(0);
@@ -136,9 +132,6 @@ export function BondingBar({
   };
 
   const isAth = mode === "ath";
-  // A graduated token has finished the curve, so the ATH-style bar sits full.
-  // While bonding it tracks the token's real position.
-  const barProgress = isAth ? 100 : progress;
 
   return (
     <div>
@@ -154,12 +147,9 @@ export function BondingBar({
           <BondingCurveBar
             seed={seed}
             metrics={null}
-            progress={barProgress}
             showPercent
             sparkler
-            // Only the seeded demo climb loops; a controlled bar sits at the
-            // token's real position.
-            loop={barProgress == null}
+            loop
             portalBursts
             onMilestone={(_milestone, diamonds, originRect) =>
               flyMilestoneToBalance(diamonds, originRect)
