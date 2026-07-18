@@ -60,7 +60,8 @@ import { SigmaBadge } from "@/components/ui/SigmaBadge";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { useLocalFavorites, type FavoritesApi } from "@/lib/launchpad/useLocalFavorites";
 import { useDexBoosts, type DexBoostsApi } from "@/lib/launchpad/useDexBoosts";
-import { setInstantBuy, useTradePresets } from "@/lib/launchpad/tradePresets";
+import { useTradePresets } from "@/lib/launchpad/tradePresets";
+import { useQuickBuy } from "@/lib/quickbuy";
 import { ItemActionsMenu } from "./ItemActionsMenu";
 import { onCooldown, stamp } from "./CueCardAvatar";
 import {
@@ -1098,108 +1099,9 @@ const SUBTAB_ICON: Record<DexSubTab, LucideIcon> = {
   allpairs: List,
 };
 
-const BUY_PRESETS = [0.1, 0.2, 0.5, 1];
-
-/* ── compact buy-amount selector — shows the current quick-buy size and
-   expands to a dropdown of presets + a custom input. Drives the Instant Buy
-   quick-buy amount. ── */
-function BuyAmountSelector({
-  amount,
-  onChange,
-}: {
-  amount: string;
-  onChange: (v: string) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const [custom, setCustom] = useState("");
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: PointerEvent) => {
-      if (!ref.current?.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener("pointerdown", onDown);
-    return () => document.removeEventListener("pointerdown", onDown);
-  }, [open]);
-  const commitCustom = () => {
-    const v = parseFloat(custom);
-    if (Number.isFinite(v) && v > 0) {
-      onChange(String(v));
-      setOpen(false);
-      setCustom("");
-    }
-  };
-  return (
-    <div ref={ref} className="relative">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        title="Quick-buy amount"
-        className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-ink-900 px-2.5 text-[12px] font-bold tabular-nums text-white ring-1 ring-inset ring-ink-700 transition hover:ring-white/25"
-      >
-        <span className="text-ink-400">◎</span>
-        {amount}
-        <ChevronDown
-          size={11}
-          className={cn("text-ink-400 transition-transform", open && "rotate-180")}
-        />
-      </button>
-      {open && (
-        <div className="absolute right-0 top-full z-40 mt-1.5 w-[184px] rounded-xl border border-ink-700 bg-ink-900 p-2 shadow-xl">
-          <div className="mb-1.5 px-0.5 text-[9.5px] font-bold uppercase tracking-wider text-ink-500">
-            Quick buy · SOL
-          </div>
-          <div className="mb-2 grid grid-cols-4 gap-1">
-            {BUY_PRESETS.map((p) => (
-              <button
-                key={p}
-                type="button"
-                onClick={() => {
-                  onChange(String(p));
-                  setOpen(false);
-                }}
-                className={cn(
-                  "h-7 rounded-md text-[12px] font-bold tabular-nums transition",
-                  amount === String(p)
-                    ? "bg-green-500 text-black"
-                    : "bg-ink-800 text-ink-200 hover:bg-ink-700 hover:text-white"
-                )}
-              >
-                {p}
-              </button>
-            ))}
-          </div>
-          <div className="flex items-center gap-1.5 rounded-md bg-ink-800 px-2 ring-1 ring-inset ring-ink-700 focus-within:ring-green-400/50">
-            <span className="text-[12px] text-ink-400">◎</span>
-            <input
-              type="number"
-              inputMode="decimal"
-              min="0"
-              step="0.1"
-              value={custom}
-              onChange={(e) => setCustom(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") commitCustom();
-              }}
-              placeholder="Custom amount"
-              className="h-8 w-full min-w-0 bg-transparent text-[12px] font-bold text-white outline-none placeholder:font-medium placeholder:text-ink-500"
-            />
-            <button
-              type="button"
-              onClick={commitCustom}
-              disabled={!custom}
-              className="shrink-0 text-[11px] font-bold text-green-400 transition disabled:cursor-not-allowed disabled:text-ink-600"
-            >
-              Set
-            </button>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
+// Round 20: BuyAmountSelector + the second-bar Instant Buy cluster were
+// removed — the header ⚡ Trade Settings panel (sigma:quickbuy) is the
+// single Quick Buy home; rows read that store.
 
 /* ── square-rounded token image (adapted from LiquiditySection PairAvatars) ── */
 /** DEX-row profile graphic with hover overlays — mirrors the carousel cards:
@@ -2443,7 +2345,6 @@ export function DexScreener({
   searchQuery?: string;
 }) {
   const [sub, setSub] = useState<DexSubTab>("allpairs");
-  const [buyAmount, setBuyAmount] = useState<string>("0.5");
   const [priceUnit, setPriceUnit] = useState<PriceUnit>("usdc");
   const [volWindow, setVolWindow] = useState<VolWindow>("24h");
   const [ageSort, setAgeSort] = useState<AgeSort>("default");
@@ -2464,6 +2365,8 @@ export function DexScreener({
   const boosts = useDexBoosts();
   const rewards = useDiamondRewards();
   const presetsState = useTradePresets();
+  // Round 20: the shared Quick Buy store (header ⚡ Trade Settings).
+  const quickBuy = useQuickBuy();
   // Real swap path for Instant Buy (one hook instance shared by every row)
   // + the live SOL/USD oracle for the SOL-denominated price column.
   const sigma = useSigma();
@@ -2526,8 +2429,12 @@ export function DexScreener({
     favorites,
     boosts,
     rewards,
-    instantBuy: presetsState.instantBuy,
-    buyAmount,
+    // Round 20: rows read the SHARED sigma:quickbuy store (the header ⚡
+    // Trade Settings panel is the single Quick Buy home) — the removed
+    // second-bar cluster's tradePresets.instantBuy + local amount are
+    // gone from this surface.
+    instantBuy: quickBuy.on,
+    buyAmount: String(quickBuy.amountSol),
     sigma,
     slippagePct: presetsState.presets[presetsState.active].slippagePct,
     solUsd: liveSolUsd ?? SOL_USD,
@@ -2598,40 +2505,9 @@ export function DexScreener({
           <NavStat label={`${volWindow} Volume`} value={fmtUsd(totalVolume)} />
           <NavStat label={`${volWindow} TXNS`} value={fmtCompact(totalTxns)} />
 
-          {/* Instant Buy controls — far right. */}
-          <div className="inline-flex h-10 items-center gap-1 rounded-xl border border-ink-700 bg-ink-800 p-1">
-            <button
-              type="button"
-              onClick={() => setInstantBuy(!presetsState.instantBuy)}
-              aria-pressed={presetsState.instantBuy}
-              aria-label="Instant Buy"
-              title="Instant Buy — when on, Buy does a one-tap quick buy at the amount on the right; when off, Buy opens the token."
-              className="inline-flex h-8 items-center gap-2 rounded-lg px-2.5 transition hover:bg-white/5"
-            >
-              <Zap
-                size={15}
-                className={presetsState.instantBuy ? "text-green-400" : "text-ink-500"}
-                fill={presetsState.instantBuy ? "currentColor" : "none"}
-              />
-              <span
-                className={cn(
-                  "relative h-4 w-7 rounded-full transition",
-                  presetsState.instantBuy ? "bg-green-500" : "bg-ink-700"
-                )}
-              >
-                <span
-                  className={cn(
-                    "absolute top-0.5 h-3 w-3 rounded-full bg-white transition-all",
-                    presetsState.instantBuy ? "left-3.5" : "left-0.5"
-                  )}
-                />
-              </span>
-            </button>
-
-            <span className="mx-0.5 h-5 w-px bg-ink-700" aria-hidden />
-
-            <BuyAmountSelector amount={buyAmount} onChange={setBuyAmount} />
-          </div>
+          {/* Round 20: the Instant Buy toggle + amount cluster is GONE —
+              the header ⚡ Trade Settings panel is the single Quick Buy
+              home; rows read the shared sigma:quickbuy store below. */}
         </div>
       </div>
 
