@@ -8,6 +8,10 @@ import { notFound } from "next/navigation";
 import { getCommunities } from "@/lib/communities/discovery";
 import { CommunitiesView } from "@/components/communities/CommunitiesView";
 import { DiamondRewardsProvider } from "@/components/rewards/DiamondRewards";
+import {
+  ShellTopBar,
+  TopBarProvider,
+} from "@/components/chrome/TopBarContext";
 
 export const dynamic = "force-dynamic";
 
@@ -22,9 +26,16 @@ export default async function CommunitiesPreviewPage() {
     // The app shell normally mounts the DiamondRewards bus; the preview
     // mounts its own so heart-tap FX behave identically here.
     <DiamondRewardsProvider>
-      <div className="min-h-screen bg-ink-900 px-4 py-6 sm:px-7">
-        <CommunitiesView communities={communities} />
-      </div>
+      {/* Round 24: the platform SigmaTopBar mounts at the SHELL level on
+          every page — this preview mirrors AppShell's mount so the
+          Communities redesign is reviewed under the standard bar (its old
+          locked CommunitiesTopBar is superseded by the rollout). */}
+      <TopBarProvider>
+        <div className="min-h-screen bg-ink-900 px-4 pt-4 pb-6 sm:px-7">
+          <ShellTopBar />
+          <CommunitiesView communities={communities} />
+        </div>
+      </TopBarProvider>
     </DiamondRewardsProvider>
   );
 }

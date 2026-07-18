@@ -388,6 +388,7 @@ function WalletDropdown() {
 export function SigmaTopBar({
   search,
   onSearchChange,
+  onSearchSubmit,
   searchInputRef,
   onBack,
   onWatchlist,
@@ -408,6 +409,10 @@ export function SigmaTopBar({
      mock 69). Candidates for upstreaming. ── */
   /** Ref to the search <input> so hosts can focus it (⌘K). */
   searchInputRef?: React.Ref<HTMLInputElement>;
+  /** Round 24 (shell rollout): Enter in the search field submits the
+   *  current value — the shell's base wiring routes to /search?q=. Live
+   *  filter pages (the Terminal) simply omit it. */
+  onSearchSubmit?: (value: string) => void;
   /** Back square click (e.g. history.back()). */
   onBack?: () => void;
   /** Watchlist square click (e.g. open the bottom-bar Watchlist drawer).
@@ -464,6 +469,12 @@ export function SigmaTopBar({
           ref={searchInputRef}
           value={value}
           onChange={(e) => onChange(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && onSearchSubmit) {
+              e.preventDefault();
+              onSearchSubmit(value);
+            }
+          }}
           placeholder="Search for coins and users..."
           className="min-w-0 flex-1 truncate bg-transparent text-[13.5px] text-white placeholder:text-[#8b938b] focus:outline-none"
         />

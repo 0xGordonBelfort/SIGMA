@@ -94,6 +94,10 @@ import {
   type TopBarWatchlistToken,
 } from "@/components/chrome/SigmaTopBar";
 import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
+import {
+  useTopBarSlots,
+  type TopBarSlots,
+} from "@/components/chrome/TopBarContext";
 import { TradeViewV2Preview } from "./tradeViewV2/TradeViewV2Preview";
 import { TV2_DEMO_TOKEN } from "./tradeViewV2/TradeViewV2";
 import type { Tv2TokenData } from "./tradeViewV2/tokenContext";
@@ -767,6 +771,217 @@ export function LaunchpadPageLayout({
     setWideMode,
   ]);
 
+  /* ── Q-card grid (Creator / Pre-Sale) ──────────────────────────── */
+  // liveFair/livePresales = the props plus any round-19 sim inserts
+  // (identical to the props whenever the sim seam is off).
+  const qCards = isPresaleTab ? livePresales : liveFair;
+  const q = searchQuery.trim().toLowerCase();
+  const searchedQ = q
+    ? qCards.filter(
+        (l) =>
+          l.ticker.toLowerCase().includes(q) ||
+          l.name.toLowerCase().includes(q) ||
+          l.mint.toLowerCase().includes(q)
+      )
+    : qCards;
+
+  // ── Creators filter bar (round 18) — the second centered nav under
+  // the carousel on the CREATORS tab only. Contract features derive
+  // deterministically per mint via the SAME terminalEntryFromLaunch
+  // hashing the board uses (bigRed / goldenHour / tokenizedAgent), so
+  // a token reads identically here and on the board. Watchlist reads
+  // the REAL useLocalFavorites store.
+  const creatorFeatures = useMemo(() => {
+    const m = new Map<
+      string,
+      { bigRed: boolean; goldenHour: boolean; tokenizedAgent: boolean }
+    >();
+    for (const l of liveFair) {
+      const f = terminalEntryFromLaunch(l).features;
+      m.set(l.mint, {
+        bigRed: f.bigRed,
+        goldenHour: f.goldenHour,
+        tokenizedAgent: f.tokenizedAgent,
+      });
+    }
+    return m;
+  }, [liveFair]);
+  const creatorFavorites = useLocalFavorites();
+  const visibleQ = useMemo(() => {
+    if (isPresaleTab || creatorsFilter === "all") return searchedQ;
+    const feat = (mint: string) => creatorFeatures.get(mint);
+    switch (creatorsFilter) {
+      case "watchlist":
+        return searchedQ.filter((l) => creatorFavorites.has(l.mint));
+      case "newpairs":
+        // Newest launches first (pump.fun "New Pairs" order).
+        return [...searchedQ].sort(
+          (a, b) =>
+            new Date(b.launchedAt).getTime() - new Date(a.launchedAt).getTime()
+        );
+      case "gainers":
+        return searchedQ
+          .filter((l) => (l.change24h ?? 0) > 0)
+          .sort((a, b) => (b.change24h ?? 0) - (a.change24h ?? 0));
+      case "bigred":
+        return searchedQ.filter((l) => feat(l.mint)?.bigRed);
+      case "golden":
+        return searchedQ.filter((l) => feat(l.mint)?.goldenHour);
+      case "agent":
+        return searchedQ.filter((l) => feat(l.mint)?.tokenizedAgent);
+      case "live":
+        return searchedQ.filter((l) => Boolean(l.isLive));
+      default:
+        return searchedQ;
+    }
+  }, [
+    searchedQ,
+    isPresaleTab,
+    creatorsFilter,
+    creatorFeatures,
+    creatorFavorites,
+  ]);
+
+  /* ── Round 24: PLATFORM TOP BAR ─────────────────────────────────
+     The shell (AppShell / PreviewShell) owns the ONE SigmaTopBar; the
+     Terminal REGISTERS its wiring here (single search, ⭐ resolver incl.
+     this page's launches, Trending dropdown, gold Σ boost, the REAL
+     Live Spaces stack, prefilled Go Live). Full-frame takeovers (?v2= /
+     ?token= / create mode) register hidden — those views bring their
+     own chrome. The old in-page TerminalKitTopBar mount is GONE. ── */
+  const topBarSearchRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        topBarSearchRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  const [boostsOpen, setBoostsOpen] = useState(false);
+  const watchLaunchByMint = useMemo(() => {
+    const m = new Map<string, FakeSigmaLaunch>();
+    for (const l of watchlistLaunchPool) m.set(l.mint, l);
+    return m;
+  }, [watchlistLaunchPool]);
+  const watchlistTokens = useMemo<TopBarWatchlistToken[]>(
+    () =>
+      [...creatorFavorites.mints]
+        .map((mint): TopBarWatchlistToken | null => {
+          const e =
+            getTerminalEntryByMint(mint) ?? dexEntryByMint.get(mint) ?? null;
+          if (e) {
+            return {
+              mint: e.launch.mint,
+              ticker: e.launch.ticker,
+              name: e.launch.name,
+              imageUrl: e.launch.imageUrl ?? null,
+              emoji: e.launch.emoji,
+              marketCapUsd: e.launch.marketCapUsd,
+              change24h: e.launch.change24h,
+            };
+          }
+          const l = watchLaunchByMint.get(mint);
+          return l
+            ? {
+                mint: l.mint,
+                ticker: l.ticker,
+                name: l.name,
+                imageUrl: l.imageUrl ?? null,
+                emoji: l.emoji,
+                marketCapUsd: l.marketCapUsd,
+                change24h: l.change24h ?? 0,
+              }
+            : null;
+        })
+        .filter((t): t is TopBarWatchlistToken => t !== null),
+    [creatorFavorites.mints, dexEntryByMint, watchLaunchByMint]
+  );
+  const removeFavorite = creatorFavorites.toggle;
+  const topBarWatchlist = useMemo<TopBarWatchlist>(
+    () => ({
+      tokens: watchlistTokens,
+      onOpenToken: openV2ByMint,
+      onRemove: (mint: string) => void removeFavorite(mint),
+    }),
+    [watchlistTokens, openV2ByMint, removeFavorite]
+  );
+  // Live Spaces — the real stack (the old TerminalKitTopBar composition):
+  // useLiveRooms + buildLiveSpaces anchored on the page's top launch.
+  const anchorLaunch = fairLaunches[0] ?? presales[0] ?? null;
+  const liveRooms = useLiveRooms(anchorLaunch?.mint, anchorLaunch?.creator);
+  const liveSpaces = useMemo(
+    () => (anchorLaunch ? buildLiveSpaces(anchorLaunch, liveRooms) : null),
+    [anchorLaunch, liveRooms]
+  );
+  const [spacesOpen, setSpacesOpen] = useState(false);
+  const liveSpacesBtnRef = useRef<HTMLButtonElement>(null);
+  const startLiveSpace = useCallback(() => {
+    if (!anchorLaunch) {
+      router.push("/streams/new");
+      return;
+    }
+    const params = new URLSearchParams({
+      tagMint: anchorLaunch.mint,
+      tagHandle: anchorLaunch.creator,
+      tagTicker: anchorLaunch.ticker,
+    });
+    router.push(`/streams/new?${params.toString()}`);
+  }, [anchorLaunch, router]);
+  const trendingSlotNode = useMemo(
+    () => (
+      <TopRailCategoryDropdown
+        value={topRailCategory}
+        onChange={(c) => {
+          // Predictions isn't a token-carousel signal — jump to the tab.
+          if (c === "predictions") {
+            handleTabChange("predictions");
+            return;
+          }
+          setTopRailCategory(c);
+        }}
+      />
+    ),
+    [topRailCategory, handleTabChange]
+  );
+  const hideShellBar = Boolean(createOpen || v2Mint || tokenMint);
+  const topBarSlots = useMemo<TopBarSlots>(
+    () =>
+      hideShellBar
+        ? { hidden: true }
+        : {
+            search: liquidityOpen ? poolQuery : searchQuery,
+            onSearchChange: liquidityOpen ? setPoolQuery : setSearchQuery,
+            searchInputRef: topBarSearchRef,
+            watchlist: topBarWatchlist,
+            trendingSlot: trendingSlotNode,
+            onBoost: () => setBoostsOpen(true),
+            ...(liveSpaces
+              ? {
+                  liveSpacesCount: liveSpaces.totalListeners,
+                  onLiveSpaces: () => setSpacesOpen((v) => !v),
+                  liveSpacesButtonRef: liveSpacesBtnRef,
+                }
+              : {}),
+            onGoLive: startLiveSpace,
+          },
+    [
+      hideShellBar,
+      liquidityOpen,
+      poolQuery,
+      searchQuery,
+      setPoolQuery,
+      setSearchQuery,
+      topBarWatchlist,
+      trendingSlotNode,
+      liveSpaces,
+      startLiveSpace,
+    ]
+  );
+  useTopBarSlots(topBarSlots);
+
   /* ── Create mode ───────────────────────────────────────────────── */
   if (createOpen) {
     return (
@@ -862,76 +1077,6 @@ export function LaunchpadPageLayout({
     );
   }
 
-  /* ── Q-card grid (Creator / Pre-Sale) ──────────────────────────── */
-  // liveFair/livePresales = the props plus any round-19 sim inserts
-  // (identical to the props whenever the sim seam is off).
-  const qCards = isPresaleTab ? livePresales : liveFair;
-  const q = searchQuery.trim().toLowerCase();
-  const searchedQ = q
-    ? qCards.filter(
-        (l) =>
-          l.ticker.toLowerCase().includes(q) ||
-          l.name.toLowerCase().includes(q) ||
-          l.mint.toLowerCase().includes(q)
-      )
-    : qCards;
-
-  // ── Creators filter bar (round 18) — the second centered nav under
-  // the carousel on the CREATORS tab only. Contract features derive
-  // deterministically per mint via the SAME terminalEntryFromLaunch
-  // hashing the board uses (bigRed / goldenHour / tokenizedAgent), so
-  // a token reads identically here and on the board. Watchlist reads
-  // the REAL useLocalFavorites store.
-  const creatorFeatures = useMemo(() => {
-    const m = new Map<
-      string,
-      { bigRed: boolean; goldenHour: boolean; tokenizedAgent: boolean }
-    >();
-    for (const l of liveFair) {
-      const f = terminalEntryFromLaunch(l).features;
-      m.set(l.mint, {
-        bigRed: f.bigRed,
-        goldenHour: f.goldenHour,
-        tokenizedAgent: f.tokenizedAgent,
-      });
-    }
-    return m;
-  }, [liveFair]);
-  const creatorFavorites = useLocalFavorites();
-  const visibleQ = useMemo(() => {
-    if (isPresaleTab || creatorsFilter === "all") return searchedQ;
-    const feat = (mint: string) => creatorFeatures.get(mint);
-    switch (creatorsFilter) {
-      case "watchlist":
-        return searchedQ.filter((l) => creatorFavorites.has(l.mint));
-      case "newpairs":
-        // Newest launches first (pump.fun "New Pairs" order).
-        return [...searchedQ].sort(
-          (a, b) =>
-            new Date(b.launchedAt).getTime() - new Date(a.launchedAt).getTime()
-        );
-      case "gainers":
-        return searchedQ
-          .filter((l) => (l.change24h ?? 0) > 0)
-          .sort((a, b) => (b.change24h ?? 0) - (a.change24h ?? 0));
-      case "bigred":
-        return searchedQ.filter((l) => feat(l.mint)?.bigRed);
-      case "golden":
-        return searchedQ.filter((l) => feat(l.mint)?.goldenHour);
-      case "agent":
-        return searchedQ.filter((l) => feat(l.mint)?.tokenizedAgent);
-      case "live":
-        return searchedQ.filter((l) => Boolean(l.isLive));
-      default:
-        return searchedQ;
-    }
-  }, [
-    searchedQ,
-    isPresaleTab,
-    creatorsFilter,
-    creatorFeatures,
-    creatorFavorites,
-  ]);
 
   // Pool controls (layout toggle · Filter · priority fee), rendered inside the
   // centered top-nav group in Swap mode. Built here (state lives here) and
@@ -1009,25 +1154,13 @@ export function LaunchpadPageLayout({
   );
 
   const header = (
+    // Round 24: the search / trending / Σ / ⭐ / Live-Spaces wiring rides
+    // the SHELL bar via useTopBarSlots (registered above) — this header
+    // is the centered nav row only.
     <TerminalHeader
       activeTab={activeTab}
       onTabChange={handleTabChange}
-      // Round 10: the SigmaTopBar's input is the page's ONLY search field.
-      // In Swap mode it drives the POOL search (the state the removed
-      // swap-cluster field fed); everywhere else the board/Q-grid filter.
-      searchQuery={liquidityOpen ? poolQuery : searchQuery}
-      onSearchChange={liquidityOpen ? setPoolQuery : setSearchQuery}
       isPredictionsTab={isPredictionsTab}
-      topRailCategory={topRailCategory}
-      onTopRailCategoryChange={(c) => {
-        // Predictions isn't a token-carousel signal — jump to the Predictions
-        // tab (its proper rich view) instead of re-theming the rail.
-        if (c === "predictions") {
-          handleTabChange("predictions");
-          return;
-        }
-        setTopRailCategory(c);
-      }}
       onOpenSwap={() => openLiquidity("swap")}
       liquidityMode={liquidityOpen}
       liquidityTab={liquidityTab}
@@ -1035,9 +1168,6 @@ export function LaunchpadPageLayout({
       onExitLiquidity={() => setLiquidityOpen(false)}
       liquidityControls={liquidityControls}
       liquidityTimeRange={poolTimeRange}
-      anchorLaunch={fairLaunches[0] ?? presales[0] ?? null}
-      onOpenWatchlistToken={openV2ByMint}
-      watchlistLaunches={watchlistLaunchPool}
     />
   );
 
@@ -1054,6 +1184,31 @@ export function LaunchpadPageLayout({
         open={priorityFeeOpen}
         onClose={() => setPriorityFeeOpen(false)}
       />
+      {/* Round 24: the gold-Σ purchase modal + the REAL LiveSpacesDrawer now
+          hang off the SHELL bar's slots (registered above) — mounted here so
+          they live inside the Terminal tree, anchored to the shell bar's
+          buttons via the slot refs. */}
+      <PurchaseDexBoostsModal
+        open={boostsOpen}
+        onClose={() => setBoostsOpen(false)}
+      />
+      {anchorLaunch && liveSpaces && (
+        <LiveSpacesDrawer
+          open={spacesOpen}
+          onClose={() => setSpacesOpen(false)}
+          ticker={anchorLaunch.ticker}
+          spaces={liveSpaces}
+          anchorRef={liveSpacesBtnRef}
+          onJoin={(room) => {
+            setSpacesOpen(false);
+            router.push(room.streamId ? `/streams/${room.streamId}` : "/streams");
+          }}
+          onCreate={() => {
+            setSpacesOpen(false);
+            startLiveSpace();
+          }}
+        />
+      )}
       {liquidityOpen ? (
         // Liquidity = Swap mode. It now shares the SAME Sigma Terminal top nav
         // (the header just turns blue and swaps its tabs for the liquidity
@@ -1305,11 +1460,7 @@ export function LaunchpadPageLayout({
 function TerminalHeader({
   activeTab,
   onTabChange,
-  searchQuery,
-  onSearchChange,
   isPredictionsTab,
-  topRailCategory,
-  onTopRailCategoryChange,
   onOpenSwap,
   liquidityMode,
   liquidityTab,
@@ -1317,19 +1468,10 @@ function TerminalHeader({
   onExitLiquidity,
   liquidityControls,
   liquidityTimeRange = "24h",
-  anchorLaunch,
-  onOpenWatchlistToken,
-  watchlistLaunches = [],
 }: {
   activeTab: LaunchpadTab;
   onTabChange: (next: LaunchpadTab) => void;
-  searchQuery: string;
-  onSearchChange: (q: string) => void;
   isPredictionsTab: boolean;
-  /** Current top-carousel signal + its setter. The dropdown that drives
-   *  these renders only on the board tabs (where Trending Now shows). */
-  topRailCategory: TrendingCategory;
-  onTopRailCategoryChange: (c: TrendingCategory) => void;
   /** Opens the Liquidity section defaulted to the Swap interface. */
   onOpenSwap: () => void;
   /** Liquidity (Swap) mode: the header swaps its main tabs for the
@@ -1345,168 +1487,22 @@ function TerminalHeader({
   /** Pool time range (parent-owned) — drives the corner Volume pill's
    *  label/multiplier in Swap mode. */
   liquidityTimeRange?: TimeRange;
-  /** Anchor launch for the Live Spaces cluster (the top trending token —
-   *  same adapter idea as CommunitiesTopBar). null hides the cluster. */
-  anchorLaunch: FakeSigmaLaunch | null;
-  /** Round 17: a header-Watchlist-dropdown row click — opens that mint's
-   *  ?v2= TradeView (the parent owns the URL recipe). */
-  onOpenWatchlistToken: (mint: string) => void;
-  /** Round 19: extra resolver pool for the ⭐ dropdown — the page's own
-   *  creator + presale launches (real Prisma rows aren't in the fixture
-   *  or screener universes). */
-  watchlistLaunches?: FakeSigmaLaunch[];
 }) {
-  const [boostsOpen, setBoostsOpen] = useState(false);
-  // ── Header ⭐ Watchlist dropdown data (round 17) ────────────────────
-  // Reads the SAME useLocalFavorites store every star surface writes to,
-  // and resolves mints exactly like the bottom-bar drawer's Tokens tab
-  // (fixture pool → the DEX screener's 50-token universe). Hosted here so
-  // favorites churn re-renders only the header, not the whole layout.
-  const favorites = useLocalFavorites();
-  const watchDexByMint = useMemo(() => {
-    const m = new Map<string, TerminalEntry>();
-    for (const r of buildDexRows()) {
-      m.set(r.launch.mint, terminalEntryFromLaunch(r.launch, r.bucket));
-    }
-    return m;
-  }, []);
-  const watchLaunchByMint = useMemo(() => {
-    const m = new Map<string, FakeSigmaLaunch>();
-    for (const l of watchlistLaunches) m.set(l.mint, l);
-    return m;
-  }, [watchlistLaunches]);
-  const watchlistTokens = useMemo<TopBarWatchlistToken[]>(
-    () =>
-      [...favorites.mints]
-        .map((mint): TopBarWatchlistToken | null => {
-          const e =
-            getTerminalEntryByMint(mint) ?? watchDexByMint.get(mint) ?? null;
-          if (e) {
-            return {
-              mint: e.launch.mint,
-              ticker: e.launch.ticker,
-              name: e.launch.name,
-              imageUrl: e.launch.imageUrl ?? null,
-              emoji: e.launch.emoji,
-              marketCapUsd: e.launch.marketCapUsd,
-              change24h: e.launch.change24h,
-            };
-          }
-          // Round 19: the page's own launches (real creators/presales).
-          // Prediction-market ids stay unresolvable here by design —
-          // they persist + fire FX but don't join the token watchlist.
-          const l = watchLaunchByMint.get(mint);
-          return l
-            ? {
-                mint: l.mint,
-                ticker: l.ticker,
-                name: l.name,
-                imageUrl: l.imageUrl ?? null,
-                emoji: l.emoji,
-                marketCapUsd: l.marketCapUsd,
-                change24h: l.change24h ?? 0,
-              }
-            : null;
-        })
-        .filter((t): t is TopBarWatchlistToken => t !== null),
-    [favorites.mints, watchDexByMint, watchLaunchByMint]
-  );
-  // favorites.toggle is a stable useCallback — depend on IT, not the
-  // per-render favorites object, so this memo only busts on real changes.
-  const removeFavorite = favorites.toggle;
-  const watchlist = useMemo<TopBarWatchlist>(
-    () => ({
-      tokens: watchlistTokens,
-      onOpenToken: onOpenWatchlistToken,
-      onRemove: (mint: string) => void removeFavorite(mint),
-    }),
-    [watchlistTokens, onOpenWatchlistToken, removeFavorite]
-  );
-  // ⌘K / Ctrl+K — focus the search pill (the Terminal's search is a live
-  // board filter, so the Communities keycap affordance focuses it here
-  // rather than routing to /search).
-  const searchRef = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        searchRef.current?.focus();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  // Round 24: Row 1 (the SigmaTopBar kit) moved to the SHELL — the layout
+  // registers its wiring via useTopBarSlots and this header keeps ONLY the
+  // centered nav row (+ Swap sub-tabs/controls). The old in-header bar,
+  // ⭐ watchlist memos, ⌘K handler and boost-modal mount all live at the
+  // layout level now.
   return (
     <div
       className={cn(
-        // pb-0.5 (round 11): the carousel sits DIRECTLY under the nav tabs —
-        // 2px here + the rail's own 6px top pad ≈ the ~8px breathing margin
-        // the user asked for (was pb-2 → a 14px visual gap to the rail title).
         "-mx-4 px-4 pt-2 pb-0.5 bg-ink-900",
         // On the Predictions tab the embedded experience has its OWN
-        // sticky chrome (category tabs + search), so keep this header
-        // non-sticky to avoid two headers fighting for top-0. Every
-        // other tab keeps the sticky Terminal header.
-        //
-        // z-40 keeps the header (and the dropdown menus it hosts) stacked
-        // ABOVE the trending carousels below it (z-30 / z-20).
+        // sticky chrome, so keep this header non-sticky there. z-40 keeps
+        // the row (and its dropdowns) above the carousels (z-30 / z-20).
         isPredictionsTab ? "relative z-40" : "sticky top-0 z-40"
       )}
     >
-      {/* ── Row 1 — the platform-standard SigmaTopBar kit (round 9;
-          imported from feat/diamonds-landing @ e4d3cfc): back square ·
-          search (⌘K) · watchlist · ⚡ Quick Buy · wallet $ pill · Live
-          Spaces · Go Live. Runs edge-to-edge of the main column
-          (-mx-4 cancels the sticky block's px-4; -mt-2 its pt-2). The
-          kit search is wired to the SAME searchQuery as Row 2's pill
-          ("both bars verbatim" — user decision), so the two fields
-          mirror each other and both live-filter the board. NOTE: the
-          old SOL-balance pill (PortfolioPanel) is dropped from this
-          page — the kit's wallet pill shows its own mock panel. */}
-      <div className="-mx-4 -mt-2">
-        {/* Round 15: the Trending category dropdown + gold Σ boost button
-            moved UP from row 2 into the kit bar (dropdown right of the
-            star, Σ left of ⚡). */}
-        {/* Round 17: the ⭐ now opens the kit's own Watchlist DROPDOWN
-            (the `watchlist` prop) — the sigma:open-watchlist bridge to the
-            bottom-bar drawer is gone from THIS button only (the bottom
-            bar's own Watchlist entry still opens the drawer). */}
-        {anchorLaunch ? (
-          <TerminalKitTopBar
-            searchQuery={searchQuery}
-            onSearchChange={onSearchChange}
-            searchInputRef={searchRef}
-            launch={anchorLaunch}
-            watchlist={watchlist}
-            onBoost={() => setBoostsOpen(true)}
-            trendingSlot={
-              <TopRailCategoryDropdown
-                value={topRailCategory}
-                onChange={onTopRailCategoryChange}
-              />
-            }
-          />
-        ) : (
-          <SigmaTopBar
-            search={searchQuery}
-            onSearchChange={onSearchChange}
-            searchInputRef={searchRef}
-            onBack={() => window.history.back()}
-            watchlist={watchlist}
-            onBoost={() => setBoostsOpen(true)}
-            trendingSlot={
-              <TopRailCategoryDropdown
-                value={topRailCategory}
-                onChange={onTopRailCategoryChange}
-              />
-            }
-          />
-        )}
-      </div>
-      <PurchaseDexBoostsModal
-        open={boostsOpen}
-        onClose={() => setBoostsOpen(false)}
-      />
 
       {/* ── Row 2 — one cohesive CENTERED group on EVERY tab (user,
           2026-07-17): nav tabs · search pill · Trending-Now dropdown +
@@ -1514,7 +1510,7 @@ function TerminalHeader({
           sub-tabs + controls) but the remaining group stays centered
           the same way. mt-9 (round-6 review): ~30px more breathing room
           under Row 1 — the sticky header block simply grows taller. ── */}
-      <div className="relative mt-9 flex items-center justify-center gap-2.5">
+      <div className="relative mt-1 flex items-center justify-center gap-2.5">
         {/* Round 13 (Swap only): compact TVL + Volume pills pinned to the
             TOP-RIGHT corner — right edge of the content column, in the
             band ABOVE this row (bottom-full), under the kit bar and above
@@ -1635,86 +1631,6 @@ function TerminalHeader({
     </div>
   );
 }
-
-/** Row 1 host: the platform-standard SigmaTopBar wired to the REAL Live
- *  Spaces stack — the same useLiveRooms + buildLiveSpaces + LiveSpacesDrawer
- *  composition CommunitiesTopBar/TokenTradingView mount, anchored on the
- *  Terminal's top launch. The kit's Live Spaces button is the drawer
- *  trigger/anchor (via the optional wiring props our copy adds); Go Live
- *  routes to the Create Live Space form pre-filled for the anchor token
- *  (the old "+" behavior). */
-function TerminalKitTopBar({
-  searchQuery,
-  onSearchChange,
-  searchInputRef,
-  launch,
-  watchlist,
-  onBoost,
-  trendingSlot,
-}: {
-  searchQuery: string;
-  onSearchChange: (q: string) => void;
-  /** ⌘K target — TerminalHeader's focus effect points at the kit input. */
-  searchInputRef?: React.Ref<HTMLInputElement>;
-  launch: FakeSigmaLaunch;
-  /** Round 17: starred tokens + callbacks for the kit's ⭐ dropdown. */
-  watchlist?: TopBarWatchlist;
-  /** Gold Σ boost button (left of ⚡) — opens PurchaseDexBoostsModal. */
-  onBoost?: () => void;
-  /** Trending category dropdown, hosted right of the watchlist star. */
-  trendingSlot?: React.ReactNode;
-}) {
-  const router = useRouter();
-  const live = useLiveRooms(launch.mint, launch.creator);
-  const spaces = useMemo(() => buildLiveSpaces(launch, live), [launch, live]);
-  const [spacesOpen, setSpacesOpen] = useState(false);
-  const liveSpacesBtnRef = useRef<HTMLButtonElement>(null);
-
-  // Go Live → the Create Live Space form pre-filled for the anchor token
-  // (same URLSearchParams recipe as TokenTradingView / CommunitiesTopBar).
-  const startLiveSpace = () => {
-    const params = new URLSearchParams({
-      tagMint: launch.mint,
-      tagHandle: launch.creator,
-      tagTicker: launch.ticker,
-    });
-    router.push(`/streams/new?${params.toString()}`);
-  };
-
-  return (
-    <>
-      <SigmaTopBar
-        search={searchQuery}
-        onSearchChange={onSearchChange}
-        searchInputRef={searchInputRef}
-        onBack={() => window.history.back()}
-        watchlist={watchlist}
-        liveSpacesCount={spaces.totalListeners}
-        onLiveSpaces={() => setSpacesOpen((v) => !v)}
-        liveSpacesButtonRef={liveSpacesBtnRef}
-        onGoLive={startLiveSpace}
-        onBoost={onBoost}
-        trendingSlot={trendingSlot}
-      />
-      <LiveSpacesDrawer
-        open={spacesOpen}
-        onClose={() => setSpacesOpen(false)}
-        ticker={launch.ticker}
-        spaces={spaces}
-        anchorRef={liveSpacesBtnRef}
-        onJoin={(room) => {
-          setSpacesOpen(false);
-          router.push(room.streamId ? `/streams/${room.streamId}` : "/streams");
-        }}
-        onCreate={() => {
-          setSpacesOpen(false);
-          startLiveSpace();
-        }}
-      />
-    </>
-  );
-}
-
 
 /* ── Round-19 sim-feed synthesizers (preview seam only) ──────────
  * Clone a real row into a clearly-fresh variant: new unique key, new

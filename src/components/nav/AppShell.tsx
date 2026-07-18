@@ -24,6 +24,7 @@ import {
   type QuoteCompose,
 } from "@/components/post/QuoteComposeContext";
 import { DiamondRewardsProvider } from "@/components/rewards/DiamondRewards";
+import { ShellTopBar, TopBarProvider } from "@/components/chrome/TopBarContext";
 import { useTerminalMode } from "./TerminalModeContext";
 import { isDockPath } from "@/components/dock/constants";
 import { cn } from "@/lib/utils";
@@ -170,6 +171,7 @@ export function AppShell({
       <NavDrawerProvider value={{ openDrawer: () => setDrawerOpen(true) }}>
       <MiniLiveProvider>
       <RightRailOverrideProvider>
+      <TopBarProvider>
       <div
         className={cn(
           "min-h-screen flex justify-center",
@@ -284,6 +286,7 @@ export function AppShell({
             existing /streams/[id] full-page experience. */}
         <DesktopLiveRoomModalSlot />
       </div>
+      </TopBarProvider>
       </RightRailOverrideProvider>
       </MiniLiveProvider>
       </NavDrawerProvider>
@@ -326,6 +329,11 @@ function MainColumn({
       }`}
     >
       <MobileTopBar onOpenDrawer={onOpenDrawer} />
+      {/* Round 24 — the PLATFORM header: the Terminal's SigmaTopBar kit,
+          mounted once at the shell for every authed route (desktop).
+          Pages wire their own slots via useTopBarSlots; unwired pages get
+          the base bar (search → /search, shared ⭐ store, etc.). */}
+      <ShellTopBar />
       {isDockPage ? (
         // Neutral wrapper: full width below the dock breakpoint (so
         // sub-1440px rendering is unchanged), centered reading column
