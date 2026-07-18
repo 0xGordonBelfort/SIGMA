@@ -18,6 +18,7 @@ import { useState } from "react";
 import {
   Search,
   ChevronLeft,
+  Crosshair,
   Mic,
   Radio,
   ChevronDown,
@@ -31,6 +32,7 @@ import {
   Zap,
 } from "lucide-react";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
+import { SigmaBadge } from "@/components/ui/SigmaBadge";
 import { useQuickBuy, writeQuickBuy, QUICK_BUY_PRESETS } from "@/lib/quickbuy";
 
 /* ── wallet / holdings dropdown — the pump.fun-style balance panel in the
@@ -133,6 +135,8 @@ export function SigmaTopBar({
   liveSpacesCount = 69,
   liveSpacesButtonRef,
   onGoLive,
+  onBoost,
+  trendingSlot,
 }: {
   search?: string;
   onSearchChange?: (v: string) => void;
@@ -155,6 +159,13 @@ export function SigmaTopBar({
   liveSpacesButtonRef?: React.Ref<HTMLButtonElement>;
   /** Go Live button click (e.g. route to /streams/new prefilled). */
   onGoLive?: () => void;
+  /** Gold Σ DEX-Boost button, LEFT of the ⚡ Quick Buy trigger (round-15
+   *  user ask — moved up from the Terminal's row 2). Omitted = no button
+   *  (kit-identical render). */
+  onBoost?: () => void;
+  /** Slot rendered directly RIGHT of the watchlist star (round-15 user
+   *  ask — hosts the Terminal's Trending category dropdown). */
+  trendingSlot?: React.ReactNode;
 } = {}) {
   // Uncontrolled fallback so the bar drops onto any page without wiring.
   const [ownSearch, setOwnSearch] = useState("");
@@ -176,8 +187,10 @@ export function SigmaTopBar({
         <ChevronLeft size={18} />
       </button>
 
-      {/* Search — live filter for the whole landing */}
-      <label className="flex h-10 w-full max-w-[430px] items-center gap-2.5 rounded-lg border border-[#232723] bg-[#161916] px-3">
+      {/* Search — live filter for the whole landing. max-w 385 (round 15:
+          ~10% shorter than the kit's 430 so the fuller header — trending
+          dropdown + Σ — fits cleanly; divergence from e4d3cfc). */}
+      <label className="flex h-10 w-full max-w-[385px] items-center gap-2.5 rounded-lg border border-[#232723] bg-[#161916] px-3">
         <Search size={15} className="shrink-0 text-[#8b938b]" />
         <input
           ref={searchInputRef}
@@ -203,8 +216,32 @@ export function SigmaTopBar({
         <Star size={16} />
       </button>
 
+      {/* Trending category dropdown slot — directly right of the star
+          (round-15 user ask; the Terminal hosts its TopRailCategoryDropdown
+          here, moved up from row 2). Divergence from e4d3cfc. */}
+      {trendingSlot && <div className="shrink-0">{trendingSlot}</div>}
+
       {/* Quick Buy + Wallet + Live Spaces cluster — right-aligned */}
       <div className="ml-auto flex h-10 shrink-0 items-stretch gap-2">
+        {/* Gold Σ DEX Boost — LEFT of ⚡ (round-15 user ask; moved up from
+            the Terminal's row 2, same PurchaseDexBoostsModal behavior via
+            the host's onBoost). Divergence from e4d3cfc. */}
+        {onBoost && (
+          <button
+            type="button"
+            onClick={onBoost}
+            aria-label="Purchase Dex Boosts"
+            title="Purchase Dex Boosts"
+            className="inline-flex h-full w-10 shrink-0 items-center justify-center rounded-lg transition-transform hover:scale-105 active:scale-95"
+          >
+            <SigmaBadge
+              gold
+              size={36}
+              title="Purchase Dex Boosts"
+              className="shadow-[0_0_16px_-1px_rgba(250,204,21,0.75)]"
+            />
+          </button>
+        )}
         <div className="relative shrink-0">
           <button
             type="button"
@@ -289,14 +326,12 @@ export function SigmaTopBar({
                     className="flex w-full items-center justify-between rounded-lg px-1 py-1 text-left"
                   >
                     <span className="flex items-center gap-2 text-[13px] font-bold text-white">
-                      <Zap
-                        size={14}
-                        className={
-                          quickBuy.sniperGas
-                            ? "fill-amber-300 text-amber-300"
-                            : "text-[#8b938b]"
-                        }
-                      />
+                      {/* Crosshair appears ONLY while Sniper Gas is ON
+                          (round-15 user ask — replaces the r14 Zap glyph
+                          in this row). */}
+                      {quickBuy.sniperGas && (
+                        <Crosshair size={14} className="text-amber-300" />
+                      )}
                       Sniper Gas
                     </span>
                     <span

@@ -85,13 +85,16 @@ export function CalloutPopover({
   const callerAvatarRef = useRef<HTMLButtonElement>(null);
   const repostWrapRef = useRef<HTMLDivElement>(null);
 
-  // Seeds so counts read consistently per callout.
+  // Seeds so counts read consistently per callout. `diamonds` became
+  // nullable with main's chartCallouts upgrade (real callouts carry no
+  // aggregate); the fixture path this branch renders always has numbers,
+  // so `?? 0` is a type-level guard only.
   const seedHearts = useMemo(
-    () => (callout ? 40 + (callout.diamonds % 460) : 0),
+    () => (callout ? 40 + ((callout.diamonds ?? 0) % 460) : 0),
     [callout]
   );
   const seedReposts = useMemo(
-    () => (callout ? 3 + (callout.diamonds % 60) : 0),
+    () => (callout ? 3 + ((callout.diamonds ?? 0) % 60) : 0),
     [callout]
   );
 
@@ -197,7 +200,7 @@ export function CalloutPopover({
     token.priceUsd > 0 ? callout.positionUsd / token.priceUsd : 0;
 
   const heartCount = seedHearts + heartBump;
-  const diamondCount = callout.diamonds + diamondBump;
+  const diamondCount = (callout.diamonds ?? 0) + diamondBump;
   const repostCount = seedReposts + repostBump;
 
   // Heart → user + token creator each earn a diamond, with the explode + fly
