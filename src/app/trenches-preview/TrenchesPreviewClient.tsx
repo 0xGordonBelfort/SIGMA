@@ -23,7 +23,8 @@
 // without a cookie); Fast Buy runs the layout's real handleFastBuy,
 // which console-stubs here (no program env on this review server).
 
-import { Suspense, useMemo, useState, type ReactNode } from "react";
+import { Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
+import { seedDexBoostsForPreview } from "@/lib/launchpad/useDexBoosts";
 import { cn } from "@/lib/utils";
 import { LaunchpadPageLayout } from "@/components/launchpad/LaunchpadPageLayout";
 import {
@@ -134,6 +135,14 @@ export function TrenchesPreviewClient({
 }) {
   // One timestamp per mount so ages are stable within a render pass.
   const [now] = useState(() => Date.now());
+
+  // Round 21: PREVIEW-ONLY boost seeding — with the fake seeded base gone
+  // from useDexBoosts, a fresh browser has an empty leaderboard/carousel.
+  // Seed ~9 plausible purchased entries ONCE (only when the store is
+  // empty; production routes never call this seam).
+  useEffect(() => {
+    seedDexBoostsForPreview();
+  }, []);
 
   const columns = useMemo(() => {
     const cols: Record<TerminalBucket, TerminalEntry[]> = {
