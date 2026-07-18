@@ -12,13 +12,17 @@ export interface QuickBuyState {
   on: boolean;
   /** Preset spend per quick buy, in SOL. */
   amountSol: number;
+  /** Sniper Gas — accept the highest gas for sniping (round-14 user ask;
+   *  schema DIVERGENCE from the canonical kit store @ e4d3cfc, upstream
+   *  candidate). Defaults off so untouched surfaces are unaffected. */
+  sniperGas: boolean;
 }
 
 export const QUICK_BUY_PRESETS = [0.1, 0.5, 1, 2, 5];
 
 const KEY = "sigma:quickbuy";
 const EVT = "sigma:quickbuy-changed";
-const DEFAULTS: QuickBuyState = { on: false, amountSol: 0.5 };
+const DEFAULTS: QuickBuyState = { on: false, amountSol: 0.5, sniperGas: false };
 
 export function readQuickBuy(): QuickBuyState {
   if (typeof window === "undefined") return DEFAULTS;
@@ -29,6 +33,7 @@ export function readQuickBuy(): QuickBuyState {
     return {
       on: p.on === true,
       amountSol: typeof p.amountSol === "number" && p.amountSol > 0 ? p.amountSol : DEFAULTS.amountSol,
+      sniperGas: p.sniperGas === true,
     };
   } catch {
     return DEFAULTS;

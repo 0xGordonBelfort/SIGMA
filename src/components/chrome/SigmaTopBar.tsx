@@ -18,7 +18,6 @@ import { useState } from "react";
 import {
   Search,
   ChevronLeft,
-  ClipboardList,
   Mic,
   Radio,
   ChevronDown,
@@ -27,6 +26,8 @@ import {
   ArrowDownToLine,
   ArrowUpFromLine,
   Clock3,
+  Star,
+  Wallet,
   Zap,
 } from "lucide-react";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
@@ -61,7 +62,9 @@ function WalletDropdown() {
           open ? "border-[#4ade80]/40 bg-[#4ade80]/10" : "border-[#232723] bg-[#161916] hover:border-white/20"
         }`}
       >
-        <span aria-hidden className="h-2 w-2 rounded-full bg-green-400 shadow-[0_0_8px_rgba(74,222,128,0.9)]" />
+        {/* Wallet icon (round-14 user ask; the canonical kit @ e4d3cfc used
+            a green status dot — divergence). */}
+        <Wallet size={15} aria-hidden className="shrink-0 text-green-300" />
         $3,687
         <ChevronDown size={14} className={`text-[#8b938b] transition-transform ${open ? "rotate-180" : ""}`} />
       </button>
@@ -189,14 +192,15 @@ export function SigmaTopBar({
         </span>
       </label>
 
-      {/* Watchlist */}
+      {/* Watchlist — Star icon (round-14 user ask; the canonical kit @
+          e4d3cfc used ClipboardList — divergence). Same wired behavior. */}
       <button
         type="button"
         aria-label="Watchlist"
         onClick={onWatchlist}
         className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#232723] bg-[#161916] text-[#8b938b] transition hover:text-white"
       >
-        <ClipboardList size={16} />
+        <Star size={16} />
       </button>
 
       {/* Quick Buy + Wallet + Live Spaces cluster — right-aligned */}
@@ -208,20 +212,17 @@ export function SigmaTopBar({
             aria-label="Quick Buy settings"
             onClick={() => setQbOpen((o) => !o)}
             title={quickBuy.on ? `Quick Buy is ON — ◎ ${quickBuy.amountSol} per buy` : "Quick Buy is OFF"}
-            className={`inline-flex h-full items-center gap-2 rounded-lg border px-3.5 text-[14px] font-bold transition active:scale-[0.98] ${
+            className={`inline-flex h-full w-10 items-center justify-center rounded-lg border transition active:scale-[0.98] ${
               quickBuy.on || qbOpen
                 ? "border-[#4ade80]/40 bg-[#4ade80]/10 text-white"
                 : "border-[#232723] bg-[#161916] text-[#8b938b] hover:border-white/20 hover:text-white"
             }`}
           >
-            <Zap size={15} className={quickBuy.on ? "fill-green-300 text-green-300" : ""} />
-            Quick Buy
-            {quickBuy.on ? (
-              <span className="rounded bg-green-400/15 px-1.5 py-0.5 font-mono text-[11px] font-extrabold text-green-300">
-                ◎ {quickBuy.amountSol}
-              </span>
-            ) : null}
-            <ChevronDown size={13} className={`text-[#8b938b] transition-transform ${qbOpen ? "rotate-180" : ""}`} />
+            {/* Icon-only trigger (round-14 user ask; the canonical kit @
+                e4d3cfc showed "Quick Buy" + the ◎ amount chip + a chevron —
+                divergence). Armed coloring, tooltip and the dropdown are
+                unchanged. */}
+            <Zap size={16} className={quickBuy.on ? "fill-green-300 text-green-300" : ""} />
           </button>
 
           {qbOpen && (
@@ -257,7 +258,9 @@ export function SigmaTopBar({
                     <button
                       key={amt}
                       type="button"
-                      onClick={() => writeQuickBuy({ on: true, amountSol: amt })}
+                      onClick={() =>
+                        writeQuickBuy({ ...quickBuy, on: true, amountSol: amt })
+                      }
                       aria-pressed={quickBuy.amountSol === amt}
                       className={`h-8 rounded-lg font-mono text-[11px] font-extrabold tabular-nums transition ${
                         quickBuy.amountSol === amt
@@ -270,6 +273,44 @@ export function SigmaTopBar({
                   ))}
                 </div>
                 <p className="mt-1.5 px-1 text-right font-mono text-[9.5px] uppercase tracking-wider text-[#8b938b]">SOL per buy</p>
+
+                {/* Sniper Gas (round-14 user ask; store-schema divergence
+                    from e4d3cfc — sniperGas: boolean, default false). Same
+                    switch-row pattern as the main toggle above. */}
+                <div className="mt-2.5 border-t border-[#232723] pt-2.5">
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={quickBuy.sniperGas}
+                    aria-label="Sniper Gas"
+                    onClick={() =>
+                      writeQuickBuy({ ...quickBuy, sniperGas: !quickBuy.sniperGas })
+                    }
+                    className="flex w-full items-center justify-between rounded-lg px-1 py-1 text-left"
+                  >
+                    <span className="flex items-center gap-2 text-[13px] font-bold text-white">
+                      <Zap
+                        size={14}
+                        className={
+                          quickBuy.sniperGas
+                            ? "fill-amber-300 text-amber-300"
+                            : "text-[#8b938b]"
+                        }
+                      />
+                      Sniper Gas
+                    </span>
+                    <span
+                      className={`relative h-5 w-9 rounded-full transition-colors ${quickBuy.sniperGas ? "bg-green-500" : "bg-[#2a2e2a]"}`}
+                    >
+                      <span
+                        className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all ${quickBuy.sniperGas ? "left-[18px]" : "left-0.5"}`}
+                      />
+                    </span>
+                  </button>
+                  <p className="mt-1 px-1 text-[10.5px] leading-snug text-[#8b938b]">
+                    Accept the highest gas for sniping — your buys jump the queue.
+                  </p>
+                </div>
               </div>
             </>
           )}
