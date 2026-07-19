@@ -25,6 +25,7 @@ import {
 } from "@/components/post/QuoteComposeContext";
 import { DiamondRewardsProvider } from "@/components/rewards/DiamondRewards";
 import { ShellTopBar, TopBarProvider } from "@/components/chrome/TopBarContext";
+import { TwoToneTheme } from "@/components/chrome/TwoToneTheme";
 import { useTerminalMode } from "./TerminalModeContext";
 import { isDockPath } from "@/components/dock/constants";
 import { cn } from "@/lib/utils";
@@ -332,7 +333,15 @@ function MainColumn({
       {/* Round 24 — the PLATFORM header: the Terminal's SigmaTopBar kit,
           mounted once at the shell for every authed route (desktop).
           Pages wire their own slots via useTopBarSlots; unwired pages get
-          the base bar (search → /search, shared ⭐ store, etc.). */}
+          the base bar (search → /search, shared ⭐ store, etc.).
+          Round 27 — the kit's green-charcoal TWO-TONE palette goes shell-
+          level with it (reversing r24's route-scoped choice): TwoToneTheme
+          is a global <style> remapping every ink-class surface, so one
+          mount here re-themes the whole authed app — sidebar, dock and all
+          pages — to the header palette. The per-route mounts inside the
+          shell tree are removed as redundant; the standalone dev previews
+          (own trees) keep theirs. */}
+      <TwoToneTheme />
       <ShellTopBar />
       {isDockPage ? (
         // Neutral wrapper: full width below the dock breakpoint (so

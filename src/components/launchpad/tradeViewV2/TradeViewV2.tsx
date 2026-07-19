@@ -16,7 +16,8 @@
 // Served at /trade-view-v2 (src/app/trade-view-v2/page.tsx).
 //
 // Sections (top → bottom, matching the screenshots):
-//   Frame:  <TwoToneTheme/> + <SigmaTopBar/> (the platform-standard header kit)
+//   Frame:  <SigmaTopBar/> (the platform-standard header kit; the two-tone
+//           palette arrives from the shell-level TwoToneTheme — round 27)
 //   Main:   <TokenHeader/> · chart card (<MarketCapBlock/> + <ChartControls/>
 //           + <ChartPanel/> + <ChartFooter/>) · <AboutCard/> · <HoldersPanel/>
 //   Right:  <TradePanel/> · <StatsCard/> · <AuditCard/> · <CalloutsCard/>
@@ -28,7 +29,6 @@ import dynamic from "next/dynamic";
 import { BondingBar } from "./BondingBar";
 import { HeaderActionRow } from "./HeaderActionRow";
 import { SigmaTopBar } from "@/components/chrome/SigmaTopBar";
-import { TwoToneTheme } from "@/components/chrome/TwoToneTheme";
 import Tv2AdPanel from "./Tv2AdPanel";
 import { CreatorBadges } from "@/components/launchpad/TerminalTokenRow";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
@@ -2593,10 +2593,11 @@ export function TradeViewV2() {
     // app's <AppShell> (the real LeftSidebar). Full-bleed here cancels <main>'s
     // px-4/pt-4 so the Pump content sits edge-to-edge beside the real nav.
     <div className="min-h-screen bg-[#0e100e] font-sans text-white antialiased">
-      {/* Platform-standard header kit: TwoToneTheme remaps the app chrome to
-          the page palette, and the SigmaTopBar wrapper's -mx-4/lg:-mt-4 cancels
+      {/* Platform-standard header kit. Round 27: the TwoToneTheme mount moved
+          to the SHELL (AppShell + the preview clients' own trees) — every
+          render path of this view already sits under one, so the local mount
+          was redundant. The SigmaTopBar wrapper's -mx-4/lg:-mt-4 cancels
           <main>'s px-4/lg:pt-4 so the bar sits flush edge-to-edge at the top. */}
-      <TwoToneTheme />
       <div className="-mx-4 lg:-mt-4">
         {/* DIVERGENCE from origin/main (trenches-preview round 15): the bar's
             back square is wired so the in-Terminal mount (DEX-tab click →

@@ -12,6 +12,7 @@ import {
   ShellTopBar,
   TopBarProvider,
 } from "@/components/chrome/TopBarContext";
+import { TwoToneTheme } from "@/components/chrome/TwoToneTheme";
 
 export const dynamic = "force-dynamic";
 
@@ -29,9 +30,12 @@ export default async function CommunitiesPreviewPage() {
       {/* Round 24: the platform SigmaTopBar mounts at the SHELL level on
           every page — this preview mirrors AppShell's mount so the
           Communities redesign is reviewed under the standard bar (its old
-          locked CommunitiesTopBar is superseded by the rollout). */}
+          locked CommunitiesTopBar is superseded by the rollout).
+          Round 27: AppShell now pairs the bar with the shell-level
+          TwoToneTheme (app-wide palette) — mirrored here the same way. */}
       <TopBarProvider>
         <div className="min-h-screen bg-ink-900 px-4 pt-4 pb-6 sm:px-7">
+          <TwoToneTheme />
           <ShellTopBar />
           <CommunitiesView communities={communities} />
         </div>
