@@ -15,6 +15,9 @@ export const DOCK_PAGE_PREFIXES = [
   "/profile",
   "/notifications",
   "/clips",
+  // Dev-only layout replica of /feed (round 28) — the route itself 404s in
+  // production, so this entry is inert there.
+  "/foryou-preview",
 ] as const;
 
 export function isDockPath(pathname: string): boolean {

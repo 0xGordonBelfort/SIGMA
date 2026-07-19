@@ -73,7 +73,13 @@ export function TerminalRailAlternator({
   return (
     <div
       data-active-rail={active}
-      className="relative z-30 grid shrink-0 [grid-template-areas:'rail']"
+      // Round 28 containment fix: the single grid track must be pinned to
+      // the CONTAINER width — minmax(0,1fr) — or it auto-sizes to the
+      // marquees' w-max tracks (thousands of px), which blew the rails'
+      // overflow-x-clip hosts wide open: the page-level horizontal scroll
+      // on the Terminal, and the carousel bleeding under the Docking
+      // Station column on For You/Profile. min-w-0 guards the flex side.
+      className="relative z-30 grid min-w-0 shrink-0 [grid-template-areas:'rail'] [grid-template-columns:minmax(0,1fr)]"
     >
       <div
         ref={trendingWrapRef}
