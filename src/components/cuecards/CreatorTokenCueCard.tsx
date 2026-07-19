@@ -23,6 +23,7 @@ import {
   Target,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { isLiveTerminal } from "@/lib/terminal/source";
 import { formatUsdCompact } from "@/lib/communities/format";
 import type { LaunchCardData } from "@/lib/launchpad/serialize";
 import type { PresaleCueCardVM, TokenCueCardVM } from "@/lib/cuecards/types";
@@ -36,7 +37,14 @@ import { CueCardStar } from "./CueCardStar";
 import { CueAgeStamp } from "./CueAgeStamp";
 import { CreatorRow } from "./CreatorRow";
 
-export const tokenHref = (mint: string) => `/launchpad?token=${mint}`;
+// Round 28 (user): the V2 trade view is the DEFAULT token destination —
+// live DB mints go to the real mint-keyed route; mock/fixture mints open
+// the Terminal's in-page ?v2= view (the resolver covers them; the route
+// would 404 on rows that don't exist).
+export const tokenHref = (mint: string) =>
+  isLiveTerminal
+    ? `/trade-view-v2/${encodeURIComponent(mint)}`
+    : `/launchpad?tab=dex&v2=${mint}`;
 
 // LOCKED LCD colors (V15): green fill for live curves, blue for pre-sales.
 export const LCD_GREEN = "rgba(74,222,128,.62)";

@@ -634,12 +634,23 @@ export function LaunchpadPageLayout({
     [activeTab, router, pathname]
   );
 
+  // Round 28 (user): the V2 trade view is the DEFAULT token destination
+  // EVERYWHERE — board rows included, not just the carousel/screener.
+  // Mock/fixture entries open the IN-PAGE ?v2= view (the v2Entry resolver
+  // + entry cache cover them; the mint-keyed route would 404); live DB
+  // entries go to the real /trade-view-v2/[mint] route (main's path).
+  // The classic in-page ?token= TokenTradingView remains reachable ONLY
+  // via openTokenInPage (cold ?token= deep-links) — no surface routes
+  // there by default anymore. FLAGGED: presale cards now land on V2 too
+  // (matching main's cue-grid judgment); V2 shows the raise/bonding state
+  // but has no contribute ticket — the presale contribute flow needs a
+  // V2-side surface as follow-up.
   const openToken = useCallback(
     (entry: TerminalEntry) => {
-      if (!isLiveTerminal) return openTokenInPage(entry);
+      if (!isLiveTerminal) return openTokenV2(entry);
       router.push(`/trade-view-v2/${encodeURIComponent(entry.launch.mint)}`);
     },
-    [openTokenInPage, router]
+    [openTokenV2, router]
   );
 
   // Back to the board — drops the ?token param.
@@ -1441,20 +1452,19 @@ export function LaunchpadPageLayout({
             ) : (
               // The LOCKED cue-card grid (V15 grammar) — replaces the old
               // dense CreatorTokenCard map. Right-rail selection stays in
-              // sync for the rail's own preview. Round 26: CREATOR cue
-              // cards land on TradeView V2 (the ?v2= flow the rails + DEX
-              // screener use — browser back pops straight to this tab);
-              // Pre-Sale cards KEEP the classic expanded token view
-              // (?token= / TokenTradingView).
+              // sync for the rail's own preview. Round 28 (user): EVERY
+              // cue card — creators AND presales — lands on the V2 trade
+              // view via openToken (in-page ?v2= on mock, the real
+              // /trade-view-v2/[mint] route on live — main's own cue-grid
+              // judgment). See the openToken comment for the flagged
+              // presale-contribute follow-up.
               <TerminalQCardGrid
                 launches={visibleQ}
                 isPresale={isPresaleTab}
                 selectedMint={selectedMint}
                 onOpenLaunch={(l) => {
                   setSelectedByTab((prev) => ({ ...prev, [railKey]: l.mint }));
-                  (isPresaleTab ? openToken : openTokenV2)(
-                    terminalEntryFromLaunch(l)
-                  );
+                  openToken(terminalEntryFromLaunch(l));
                 }}
               />
             )}

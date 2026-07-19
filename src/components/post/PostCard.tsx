@@ -42,6 +42,7 @@ import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
 import { reactionSourceFromPost } from "@/lib/reaction-sources";
 import type { ReactionSourceClip } from "@/lib/clip-studio";
 import { LaunchCueCard } from "@/components/launchpad/LaunchCueCard";
+import { tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
 import { launchToPredictionShape } from "@/lib/launchpad/launchToPredictionShape";
 import {
   LivePredictionCard,
@@ -515,9 +516,10 @@ export function PostCard({
                   role="link"
                   tabIndex={0}
                   aria-label={`Open ${quotedLaunch.ticker} on the launchpad`}
-                  onClick={() =>
-                    router.push(`/launchpad?token=${quotedLaunch.mint}`)
-                  }
+                  // Round 28 (user): quoted Q-cards land on the V2 trade
+                  // view — the shared tokenHref builder (real route on
+                  // live data, in-page ?v2= on the mock seam).
+                  onClick={() => router.push(tokenHref(quotedLaunch.mint))}
                   onKeyDown={(e) => {
                     // Only act on Enter pressed ON the wrapper itself —
                     // inner controls (the cue card's star button) stop
@@ -525,7 +527,7 @@ export function PostCard({
                     // here, and acting on it would toggle the favorite
                     // AND navigate in the same keypress.
                     if (e.key === "Enter" && e.target === e.currentTarget) {
-                      router.push(`/launchpad?token=${quotedLaunch.mint}`);
+                      router.push(tokenHref(quotedLaunch.mint));
                     }
                   }}
                   className="h-[280px] rounded-2xl overflow-hidden border border-ink-700 cursor-pointer"
