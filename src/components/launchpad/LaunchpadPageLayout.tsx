@@ -1425,17 +1425,21 @@ export function LaunchpadPageLayout({
               </div>
             ) : (
               // The LOCKED cue-card grid (V15 grammar) — replaces the old
-              // dense CreatorTokenCard map. Clicking a tile still opens the
-              // large expanded token view (TokenTradingView) — the same
-              // destination as the board rows — and keeps the right-rail
-              // selection in sync for the rail's own preview.
+              // dense CreatorTokenCard map. Right-rail selection stays in
+              // sync for the rail's own preview. Round 26: CREATOR cue
+              // cards land on TradeView V2 (the ?v2= flow the rails + DEX
+              // screener use — browser back pops straight to this tab);
+              // Pre-Sale cards KEEP the classic expanded token view
+              // (?token= / TokenTradingView).
               <TerminalQCardGrid
                 launches={visibleQ}
                 isPresale={isPresaleTab}
                 selectedMint={selectedMint}
                 onOpenLaunch={(l) => {
                   setSelectedByTab((prev) => ({ ...prev, [railKey]: l.mint }));
-                  openToken(terminalEntryFromLaunch(l));
+                  (isPresaleTab ? openToken : openTokenV2)(
+                    terminalEntryFromLaunch(l)
+                  );
                 }}
               />
             )}
