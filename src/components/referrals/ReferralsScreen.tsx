@@ -1,0 +1,537 @@
+"use client";
+
+// The Referrals screen — the wallet bubble's Referrals button lands
+// here (/referrals). Two clearly-separated programs:
+//
+//   • BADGE subscriptions — recurring USD accrual from currently-ACTIVE
+//     referred Matrix subs (39% of $18) and Gold orgs (20% of $99 +
+//     $9 × ACTIVE seats), attributed via the per-purchase
+//     Subscription/Organization.referrerId (signup Affiliate rows as
+//     the legacy fallback). Server-computed, passed in as props.
+//   • TOKEN trading — the DEX referral program's on-chain SOL earnings
+//     + referee volumes, fetched from the existing
+//     /api/wallet/referrals-summary endpoint (separate system, separate
+//     math — presented side by side, never summed together).
+//
+// Plus claim v1: POST /api/affiliates/claim batches every pending
+// AffiliatePayout into one USDC transfer (states: below-minimum,
+// claims-not-configured "opening soon", underfunded, processing,
+// success). The preview route feeds demo* props to freeze each state.
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import {
+  BadgeCheck,
+  Check,
+  Coins,
+  Copy,
+  ExternalLink,
+  Gift,
+  Loader2,
+  TriangleAlert,
+  Users,
+} from "lucide-react";
+import { Avatar } from "@/components/ui/Avatar";
+import { cn } from "@/lib/utils";
+import { EXPLORER_CLUSTER_PARAM } from "@/lib/solanaConfig";
+
+export interface BadgeReferralRow {
+  key: string;
+  username: string;
+  displayName: string | null;
+  avatarUrl: string | null;
+  tier: "MATRIX" | "GOLD";
+  status: "ACTIVE" | "GRACE_PERIOD";
+  /** USD accruing to the viewer per month from this referral. */
+  monthlyUsd: number;
+  orgName?: string | null;
+  seats?: number;
+}
+
+export interface TokenReferralSummary {
+  totals: {
+    referredCount: number;
+    launchVolumeSol: number;
+    dexVolumeSol: number;
+    dexEarningsSol: number;
+  };
+  referred: {
+    username: string;
+    displayName: string | null;
+    avatarUrl: string | null;
+    joinedAt: string;
+    launchVolumeSol: number;
+    dexVolumeSol: number;
+  }[];
+}
+
+export interface ReferralsScreenProps {
+  referralUrl: string;
+  badgeMonthlyUsd: number;
+  badgeRows: BadgeReferralRow[];
+  pendingCents: number;
+  paidCents: number;
+  /** Preview-only: token summary without hitting the API. */
+  demoToken?: TokenReferralSummary;
+  /** Preview-only: freeze the claim card in one state. */
+  demoClaim?: "not_configured" | "below_min" | "processing" | "success";
+  /** Preview-only: render just the claim card (state gallery). */
+  claimOnly?: boolean;
+}
+
+function usd(n: number): string {
+  return `$${n.toLocaleString(undefined, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+export function ReferralsScreen({
+  referralUrl,
+  badgeMonthlyUsd,
+  badgeRows,
+  pendingCents,
+  paidCents,
+  demoToken,
+  demoClaim,
+  claimOnly = false,
+}: ReferralsScreenProps) {
+  const [copied, setCopied] = useState(false);
+  const [token, setToken] = useState<TokenReferralSummary | null>(
+    demoToken ?? null
+  );
+  const [tokenState, setTokenState] = useState<"loading" | "ready" | "error">(
+    demoToken ? "ready" : "loading"
+  );
+
+  useEffect(() => {
+    if (demoToken) return;
+    let cancelled = false;
+    setTokenState("loading");
+    fetch("/api/wallet/referrals-summary")
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
+      .then((data: TokenReferralSummary) => {
+        if (cancelled) return;
+        setToken(data);
+        setTokenState("ready");
+      })
+      .catch(() => !cancelled && setTokenState("error"));
+    return () => {
+      cancelled = true;
+    };
+  }, [demoToken]);
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(referralUrl);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    } catch {
+      /* clipboard denied — no-op */
+    }
+  };
+
+  // Preview state-gallery mode — just the claim card.
+  if (claimOnly) {
+    return (
+      <ClaimCard
+        pendingCents={pendingCents}
+        paidCents={paidCents}
+        demoClaim={demoClaim}
+      />
+    );
+  }
+
+  return (
+    <div className="max-w-3xl mx-auto px-4 py-6 space-y-6">
+      {/* ── Header + link ─────────────────────────────────────────── */}
+      <div>
+        <h1 className="text-2xl font-extrabold tracking-tight inline-flex items-center gap-2">
+          <Gift size={22} className="text-green-400" />
+          Referrals
+        </h1>
+        <p className="text-sm text-ink-300 mt-1">
+          Share your link — earn 39% of every Matrix payment, 20% of every
+          org payment, and the on-chain DEX referral fee from your
+          referees&apos; swaps.
+        </p>
+        <div className="mt-3 flex gap-2">
+          <div className="flex-1 h-10 rounded-full bg-ink-800 border border-ink-600 px-4 flex items-center font-mono text-[12px] text-ink-200 truncate">
+            {referralUrl}
+          </div>
+          <button
+            type="button"
+            onClick={copy}
+            className="h-10 px-4 rounded-full bg-green-500 hover:bg-green-400 text-black text-sm font-extrabold inline-flex items-center gap-1.5 transition"
+          >
+            {copied ? <Check size={14} /> : <Copy size={14} />}
+            {copied ? "Copied" : "Copy"}
+          </button>
+        </div>
+      </div>
+
+      {/* ── Program totals — two SEPARATE programs, never summed ──── */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="rounded-2xl border border-ink-700 bg-ink-900/40 p-4">
+          <div className="text-[10px] uppercase tracking-[0.14em] text-ink-400 font-bold inline-flex items-center gap-1.5">
+            <BadgeCheck size={12} className="text-green-400" />
+            Badge subscriptions
+          </div>
+          <div className="mt-1 text-2xl font-extrabold tabular-nums text-green-300">
+            {usd(badgeMonthlyUsd)}
+            <span className="text-[13px] font-bold text-ink-400"> /mo</span>
+          </div>
+          <p className="text-[11px] text-ink-400 mt-1">
+            Recurring from {badgeRows.length} active referred{" "}
+            {badgeRows.length === 1 ? "subscription" : "subscriptions"} —
+            39% Matrix · 20% org.
+          </p>
+        </div>
+        <div className="rounded-2xl border border-ink-700 bg-ink-900/40 p-4">
+          <div className="text-[10px] uppercase tracking-[0.14em] text-ink-400 font-bold inline-flex items-center gap-1.5">
+            <Coins size={12} className="text-amber-300" />
+            Token trading (DEX)
+          </div>
+          {tokenState === "loading" ? (
+            <div className="mt-2 h-7 w-28 rounded bg-ink-800 animate-pulse" />
+          ) : tokenState === "error" ? (
+            <p className="mt-2 text-[12px] text-ink-400">
+              Couldn&apos;t load — refresh to retry.
+            </p>
+          ) : (
+            <>
+              <div className="mt-1 text-2xl font-extrabold tabular-nums text-amber-300">
+                {(token?.totals.dexEarningsSol ?? 0).toLocaleString(undefined, {
+                  maximumFractionDigits: 4,
+                })}{" "}
+                <span className="text-[13px] font-bold text-ink-400">
+                  SOL earned
+                </span>
+              </div>
+              <p className="text-[11px] text-ink-400 mt-1">
+                Paid on-chain from {token?.totals.referredCount ?? 0} referee
+                {(token?.totals.referredCount ?? 0) === 1 ? "" : "s"}&apos;
+                swap fees — separate from badge earnings.
+              </p>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* ── Claim card ────────────────────────────────────────────── */}
+      <ClaimCard
+        pendingCents={pendingCents}
+        paidCents={paidCents}
+        demoClaim={demoClaim}
+      />
+
+      {/* ── Badge referrals ───────────────────────────────────────── */}
+      <section>
+        <h2 className="text-[13px] font-extrabold uppercase tracking-[0.12em] text-ink-300 mb-2 inline-flex items-center gap-1.5">
+          <BadgeCheck size={13} className="text-green-400" />
+          Active badge referrals
+        </h2>
+        {badgeRows.length === 0 ? (
+          <EmptyRow text="No active badge subscriptions are attributed to you yet — they appear the moment a referred purchase goes live." />
+        ) : (
+          <div className="space-y-1.5">
+            {badgeRows.map((r) => (
+              <Link
+                key={r.key}
+                href={`/profile/${r.username}`}
+                className="flex items-center gap-3 rounded-2xl border border-ink-700 bg-ink-900/40 hover:bg-ink-800/60 transition px-3 py-2.5"
+              >
+                <Avatar src={r.avatarUrl} alt={r.username} size={34} />
+                <div className="flex-1 min-w-0">
+                  <div className="text-[13px] font-bold truncate">
+                    {r.displayName ?? r.username}
+                    <span className="text-ink-400 font-semibold">
+                      {" "}
+                      @{r.username}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-ink-400 truncate">
+                    {r.tier === "MATRIX"
+                      ? "Matrix · $18/mo"
+                      : `Gold · ${r.orgName ?? "organization"}${
+                          typeof r.seats === "number"
+                            ? ` · ${r.seats} seat${r.seats === 1 ? "" : "s"}`
+                            : ""
+                        }`}
+                    {r.status === "GRACE_PERIOD" && (
+                      <span className="text-yellow-400"> · grace period</span>
+                    )}
+                  </div>
+                </div>
+                <div className="text-right shrink-0">
+                  <div className="text-[13px] font-extrabold tabular-nums text-green-300">
+                    +{usd(r.monthlyUsd)}
+                  </div>
+                  <div className="text-[10px] text-ink-500">/mo</div>
+                </div>
+              </Link>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* ── Token referrals ───────────────────────────────────────── */}
+      <section>
+        <h2 className="text-[13px] font-extrabold uppercase tracking-[0.12em] text-ink-300 mb-2 inline-flex items-center gap-1.5">
+          <Coins size={13} className="text-amber-300" />
+          Token referrals
+        </h2>
+        {tokenState === "loading" ? (
+          <div className="space-y-1.5">
+            {[0, 1].map((i) => (
+              <div
+                key={i}
+                className="h-[54px] rounded-2xl border border-ink-700 bg-ink-900/40 animate-pulse"
+              />
+            ))}
+          </div>
+        ) : tokenState === "error" || !token ? (
+          <EmptyRow text="Couldn't load token referrals — refresh to retry." />
+        ) : token.referred.length === 0 ? (
+          <EmptyRow text="Nobody has joined through your link yet — token referral earnings start with their first swap." />
+        ) : (
+          <div className="space-y-1.5">
+            {token.referred.map((r) => (
+              <Link
+                key={r.username}
+                href={`/profile/${r.username}`}
+                className="flex items-center gap-3 rounded-2xl border border-ink-700 bg-ink-900/40 hover:bg-ink-800/60 transition px-3 py-2.5"
+              >
+                <Avatar src={r.avatarUrl} alt={r.username} size={34} />
+                <div className="flex-1 min-w-0">
+                  <div className="text-[13px] font-bold truncate">
+                    {r.displayName ?? r.username}
+                    <span className="text-ink-400 font-semibold">
+                      {" "}
+                      @{r.username}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-ink-400">
+                    joined {new Date(r.joinedAt).toLocaleDateString()}
+                  </div>
+                </div>
+                <div className="text-right shrink-0 text-[11px] text-ink-300 tabular-nums">
+                  <div>
+                    {r.dexVolumeSol.toLocaleString(undefined, {
+                      maximumFractionDigits: 2,
+                    })}{" "}
+                    SOL DEX vol
+                  </div>
+                  <div className="text-ink-500">
+                    {r.launchVolumeSol.toLocaleString(undefined, {
+                      maximumFractionDigits: 2,
+                    })}{" "}
+                    SOL launch vol
+                  </div>
+                </div>
+              </Link>
+            ))}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
+
+/* ── ClaimCard ──────────────────────────────────────────────────────
+ * Claim v1 — one button, every state honest:
+ *   below $10  → disabled + progress hint
+ *   ready      → POST /api/affiliates/claim
+ *   503 CLAIMS_NOT_CONFIGURED → "opening soon" (payouts wallet unset)
+ *   503 PAYOUTS_UNDERFUNDED   → try later
+ *   409 / 429  → in-flight / slow down
+ *   202        → processing (tx broadcast, outcome pending — support)
+ *   200        → success + explorer link                              */
+function ClaimCard({
+  pendingCents,
+  paidCents,
+  demoClaim,
+}: {
+  pendingCents: number;
+  paidCents: number;
+  demoClaim?: ReferralsScreenProps["demoClaim"];
+}) {
+  type State =
+    | { s: "idle" }
+    | { s: "busy" }
+    | { s: "success"; sig: string; cents: number }
+    | { s: "processing"; sig: string | null }
+    | { s: "error"; message: string; soon?: boolean };
+  const [state, setState] = useState<State>(() =>
+    demoClaim === "not_configured"
+      ? {
+          s: "error",
+          soon: true,
+          message:
+            "Claims are opening soon — payouts are being configured. Your pending balance is safe and keeps accruing.",
+        }
+      : demoClaim === "processing"
+        ? { s: "processing", sig: "5DemoSig11111111111111111111111111111111111" }
+        : demoClaim === "success"
+          ? {
+              s: "success",
+              sig: "5DemoSig11111111111111111111111111111111111",
+              cents: pendingCents,
+            }
+          : { s: "idle" }
+  );
+
+  const belowMin = demoClaim === "below_min" || pendingCents < 1000;
+
+  async function claim() {
+    if (state.s === "busy" || belowMin || demoClaim) return;
+    setState({ s: "busy" });
+    try {
+      const res = await fetch("/api/affiliates/claim", { method: "POST" });
+      const data = (await res.json().catch(() => null)) as {
+        error?: string;
+        signature?: string;
+        claimedCents?: number;
+        status?: string;
+      } | null;
+      if (res.ok && data?.signature) {
+        setState({
+          s: "success",
+          sig: data.signature,
+          cents: data.claimedCents ?? pendingCents,
+        });
+        return;
+      }
+      if (res.status === 202) {
+        setState({ s: "processing", sig: data?.signature ?? null });
+        return;
+      }
+      if (data?.error === "CLAIMS_NOT_CONFIGURED") {
+        setState({
+          s: "error",
+          soon: true,
+          message:
+            "Claims are opening soon — payouts are being configured. Your pending balance is safe and keeps accruing.",
+        });
+        return;
+      }
+      setState({
+        s: "error",
+        message:
+          data?.error === "PAYOUTS_UNDERFUNDED"
+            ? "The payout wallet is being topped up — try again shortly."
+            : data?.error === "CLAIM_IN_PROGRESS"
+              ? "A claim is already in flight — give it a moment."
+              : data?.error === "RATE_LIMITED"
+                ? "Too many claim attempts — try again in a bit."
+                : data?.error === "NO_PAYOUT_WALLET"
+                  ? "Connect your Sigma Wallet first — payouts need a destination."
+                  : "Claim failed — nothing was sent. Try again.",
+      });
+    } catch {
+      setState({ s: "error", message: "Network error — try again." });
+    }
+  }
+
+  return (
+    <div className="rounded-2xl border border-green-500/30 bg-gradient-to-br from-green-500/10 via-green-500/5 to-transparent p-4">
+      <div className="flex flex-wrap items-center gap-4">
+        <div className="flex-1 min-w-[180px]">
+          <div className="text-[10px] uppercase tracking-[0.14em] text-ink-400 font-bold">
+            Pending rewards
+          </div>
+          <div className="text-3xl font-extrabold tabular-nums text-white">
+            {usd(pendingCents / 100)}
+          </div>
+          <div className="text-[11px] text-ink-400 mt-0.5 tabular-nums">
+            {usd(paidCents / 100)} claimed lifetime · paid in USDC to your
+            Sigma Wallet
+          </div>
+        </div>
+        {state.s === "success" ? (
+          <div className="text-right">
+            <div className="inline-flex items-center gap-1.5 text-green-300 text-[13px] font-extrabold">
+              <Check size={14} strokeWidth={3} />
+              {usd(state.cents / 100)} claimed
+            </div>
+            <a
+              href={`https://explorer.solana.com/tx/${state.sig}${EXPLORER_CLUSTER_PARAM}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="mt-1 flex items-center justify-end gap-1 text-[11px] text-ink-300 hover:text-white font-mono"
+            >
+              <ExternalLink size={11} />
+              {state.sig.slice(0, 8)}…
+            </a>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => void claim()}
+            disabled={state.s === "busy" || belowMin || state.s === "processing"}
+            className={cn(
+              "h-11 px-6 rounded-xl bg-green-500 text-black text-[14px] font-extrabold inline-flex items-center gap-2 transition-all duration-150 ease-out",
+              state.s === "busy"
+                ? "opacity-70 cursor-wait"
+                : belowMin || state.s === "processing"
+                  ? "opacity-40 cursor-not-allowed"
+                  : "hover:bg-green-400 active:scale-[0.97]"
+            )}
+          >
+            {state.s === "busy" ? (
+              <>
+                <Loader2 size={15} className="animate-spin" />
+                Claiming…
+              </>
+            ) : (
+              <>Claim {usd(pendingCents / 100)}</>
+            )}
+          </button>
+        )}
+      </div>
+      {belowMin && state.s === "idle" && (
+        <p className="mt-2 text-[11px] text-ink-400">
+          Claims open at $10.00 — {usd(Math.max(0, 10 - pendingCents / 100))}{" "}
+          to go.
+        </p>
+      )}
+      {state.s === "processing" && (
+        <p className="mt-2 text-[11px] text-yellow-300/90 flex items-start gap-1.5">
+          <TriangleAlert size={12} className="mt-0.5 shrink-0" />
+          The payout was broadcast but confirmation didn&apos;t come back —
+          it usually settles within a minute. Your rows are locked (never
+          paid twice); support finalizes any stragglers.
+          {state.sig && (
+            <a
+              href={`https://explorer.solana.com/tx/${state.sig}${EXPLORER_CLUSTER_PARAM}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline font-mono"
+            >
+              {state.sig.slice(0, 8)}…
+            </a>
+          )}
+        </p>
+      )}
+      {state.s === "error" && (
+        <p
+          className={cn(
+            "mt-2 text-[11px]",
+            state.soon ? "text-ink-300" : "text-red-400"
+          )}
+          role={state.soon ? undefined : "alert"}
+        >
+          {state.message}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function EmptyRow({ text }: { text: string }) {
+  return (
+    <div className="rounded-2xl border border-dashed border-ink-700 bg-ink-900/20 px-4 py-6 text-center text-[12px] text-ink-400">
+      <Users size={18} className="mx-auto mb-2 text-ink-500" />
+      {text}
+    </div>
+  );
+}
