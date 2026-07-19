@@ -92,10 +92,10 @@ export async function POST(
   // Recount ACTIVE rows AFTER the upsert — the old `_count.members + 1`
   // counted REMOVED rows too (every past member inflated the quantity →
   // over-billing) and double-counted an idempotent re-add.
+  const newSeatCount = await prisma.organizationMember.count({
+    where: { organizationId: org.id, status: "ACTIVE" },
+  });
   if (org.stripeSubscriptionId && org.seatSubscriptionItem) {
-    const newSeatCount = await prisma.organizationMember.count({
-      where: { organizationId: org.id, status: "ACTIVE" },
-    });
     try {
       await stripe.subscriptionItems.update(org.seatSubscriptionItem, {
         quantity: newSeatCount,
@@ -107,5 +107,17 @@ export async function POST(
     }
   }
 
-  return NextResponse.json({ member });
+  // Authoritative billing readout for the add UI. Stripe orgs prorate
+  // the new seat immediately; USDC orgs have NO mid-cycle charge — the
+  // seat bills at the NEXT renewal (the renewal quote recomputes
+  // $99 + $9 × ACTIVE seats), and the UI must say so up front so the
+  // owner isn't surprised by the bigger renewal.
+  const billing = {
+    seats: newSeatCount,
+    monthlyUsd: 99 + newSeatCount * 9,
+    method: org.stripeSubscriptionId ? ("stripe" as const) : ("usdc" as const),
+    billsAtNextRenewal: !org.stripeSubscriptionId,
+  };
+
+  return NextResponse.json({ member, billing });
 }

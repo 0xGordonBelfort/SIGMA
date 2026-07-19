@@ -239,8 +239,17 @@ export async function PATCH(
   }
 
   // Activate the org and create / update its subscription row.
+  // EXTEND-NOT-DUPLICATE (this endpoint is also the org's USDC RENEWAL
+  // rail): an early renewal keeps the remainder of the current period —
+  // the new period stacks on top of currentPeriodEnd; a first payment
+  // or a PAST_DUE/expired catch-up rolls from now. Mirrors the Matrix
+  // solana/create extend semantics so both USDC rails behave alike.
   const now = new Date();
-  const monthFromNow = new Date(now);
+  const base =
+    org.currentPeriodEnd && org.currentPeriodEnd > now
+      ? new Date(org.currentPeriodEnd)
+      : now;
+  const monthFromNow = new Date(base);
   monthFromNow.setMonth(monthFromNow.getMonth() + 1);
 
   const subRow = await prisma.subscription.upsert({
