@@ -341,19 +341,27 @@ export function PortfolioPanel({
         </button>
       )}
 
-      {/* Referrals CTA — pinned at the bottom of the dropdown; opens
-          the in-panel Referrals tab (totals, link, referred list).
-          Matches the left-nav "+ Create" button's proportions + brand
-          treatment (full width, h-11, rounded-xl, solid green, black
-          extrabold label, green glow + hover lift). */}
-      <button
-        type="button"
-        onClick={() => openTab("referrals")}
+      {/* Referrals CTA — pinned at the bottom of the dropdown; NAVIGATES
+          to the dedicated /referrals screen (recurring badge earnings,
+          token referrals, claim). The in-panel tab survives behind the
+          small "quick view" link below as a compact summary. Matches
+          the left-nav "+ Create" button's proportions + brand treatment
+          (full width, h-11, rounded-xl, solid green, black extrabold
+          label, green glow + hover lift). */}
+      <Link
+        href="/referrals"
         aria-label="Referrals"
         className="mt-3 w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-green-500 hover:bg-green-400 text-black font-extrabold text-[15px] tracking-tight transition-all duration-150 ease-out active:scale-[0.98] hover:-translate-y-px shadow-[0_10px_28px_-12px_rgba(74,222,128,0.7)]"
       >
         <Gift size={18} strokeWidth={2.75} />
         <span>Referrals</span>
+      </Link>
+      <button
+        type="button"
+        onClick={() => openTab("referrals")}
+        className="mt-1.5 w-full text-center text-[11px] font-semibold text-ink-400 hover:text-green-300 transition-colors"
+      >
+        Quick view in panel
       </button>
 
       {/* Account actions — only rendered when the caller supplies them

@@ -115,6 +115,83 @@ export async function getOrganizationReferrer(
   }
 }
 
+/** Ids of Subscriptions whose per-purchase referrer is `referrerId`.
+ *  Empty pre-migration (the fallback attribution comes from the signup
+ *  Affiliate rows, which callers query normally). */
+export async function listSubscriptionsReferredBy(
+  referrerId: string
+): Promise<string[]> {
+  if (!(await referrerColumnExists("Subscription"))) return [];
+  try {
+    const rows = await prisma.$queryRawUnsafe<{ id: string }[]>(
+      `SELECT "id" FROM "Subscription" WHERE "referrerId" = $1`,
+      referrerId
+    );
+    return rows.map((r) => r.id);
+  } catch {
+    return [];
+  }
+}
+
+/** Ids of Organizations whose per-purchase referrer is `referrerId`. */
+export async function listOrganizationsReferredBy(
+  referrerId: string
+): Promise<string[]> {
+  if (!(await referrerColumnExists("Organization"))) return [];
+  try {
+    const rows = await prisma.$queryRawUnsafe<{ id: string }[]>(
+      `SELECT "id" FROM "Organization" WHERE "referrerId" = $1`,
+      referrerId
+    );
+    return rows.map((r) => r.id);
+  } catch {
+    return [];
+  }
+}
+
+/** Bulk id -> referrerId map for Subscriptions (missing/unset -> absent
+ *  from the map). Empty pre-migration. */
+export async function getSubscriptionReferrers(
+  ids: string[]
+): Promise<Map<string, string>> {
+  const map = new Map<string, string>();
+  if (ids.length === 0) return map;
+  if (!(await referrerColumnExists("Subscription"))) return map;
+  try {
+    const rows = await prisma.$queryRawUnsafe<
+      { id: string; referrerId: string | null }[]
+    >(
+      `SELECT "id", "referrerId" FROM "Subscription" WHERE "id" = ANY($1::text[])`,
+      ids
+    );
+    for (const r of rows) if (r.referrerId) map.set(r.id, r.referrerId);
+  } catch {
+    /* graceful */
+  }
+  return map;
+}
+
+/** Bulk id -> referrerId map for Organizations. */
+export async function getOrganizationReferrers(
+  ids: string[]
+): Promise<Map<string, string>> {
+  const map = new Map<string, string>();
+  if (ids.length === 0) return map;
+  if (!(await referrerColumnExists("Organization"))) return map;
+  try {
+    const rows = await prisma.$queryRawUnsafe<
+      { id: string; referrerId: string | null }[]
+    >(
+      `SELECT "id", "referrerId" FROM "Organization" WHERE "id" = ANY($1::text[])`,
+      ids
+    );
+    for (const r of rows) if (r.referrerId) map.set(r.id, r.referrerId);
+  } catch {
+    /* graceful */
+  }
+  return map;
+}
+
 /**
  * Resolve who a payment's AffiliatePayout should pay, in priority order:
  *   1. the referrer named for THIS purchase (request input on the USDC
