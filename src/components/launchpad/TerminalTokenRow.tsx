@@ -80,6 +80,13 @@ import {
   standardItemActions,
 } from "./standardItemActions";
 import { getTerminalEntryByMint, type TerminalEntry } from "./terminalData";
+// Round 26: the @handle hover popover renders the TradeView V2 profile
+// card (the exact component the V2 header's creator hover uses) instead
+// of the old bespoke dev card. Benign import cycle: TradeViewV2 already
+// imports CreatorBadges from this file; both bindings are render-time
+// function references, never touched at module-eval time.
+import { Tv2ProfileHoverCard } from "./tradeViewV2/TradeViewV2";
+import { CueAgeStamp } from "@/components/cuecards/CueAgeStamp";
 
 function fmtCompact(n: number): string {
   if (!Number.isFinite(n)) return "—";
@@ -1076,108 +1083,39 @@ export function TerminalTokenRow({
                   drop :hover and close it mid-reach. */}
               <span
                 aria-hidden
-                className="pointer-events-none absolute left-0 top-full z-40 h-3 w-64 group-hover/dev:pointer-events-auto"
+                className="pointer-events-none absolute left-0 top-full z-40 h-3 w-[300px] group-hover/dev:pointer-events-auto"
               />
-              <Popover className="left-0 top-[calc(100%+8px)] w-64 p-4">
-                {/* X-style banner — gradient derived from the SAME handle
-                    hues as the avatar so they read as one identity. Links to
-                    the creator's full profile page. */}
-                {(() => {
-                  const { h1, h2 } = handleHues(launch.creator);
-                  return (
-                    <Link
-                      href={terminalLinks.profile(launch.creator)}
-                      onClick={(e) => e.stopPropagation()}
-                      aria-label={`@${launch.creator} profile`}
-                      className="relative z-0 block -mx-4 -mt-4 h-16"
-                      style={{
-                        background: `linear-gradient(135deg, hsl(${h1} 70% 42%), hsl(${h2} 72% 26%))`,
-                      }}
-                    >
-                      <div className="absolute inset-0 bg-gradient-to-t from-ink-950/85 via-ink-950/10 to-transparent" />
-                    </Link>
-                  );
-                })()}
-                <div className="relative z-10 -mt-7 flex items-end gap-3">
-                  <Link
-                    href={terminalLinks.profile(launch.creator)}
-                    onClick={(e) => e.stopPropagation()}
-                    aria-label={`@${launch.creator} profile`}
-                    className="shrink-0 rounded-xl transition hover:opacity-90"
-                  >
-                    <CreatorPfp
-                      handle={launch.creator}
-                      size={48}
-                      rounded="rounded-xl"
-                      className="ring-2 ring-ink-950"
-                    />
-                  </Link>
-                  <div className="min-w-0 flex-1 space-y-1.5 pb-0.5">
-                    <div className="flex items-center text-[13px] font-extrabold text-sky-400 leading-none">
-                      <span className="truncate">@{launch.creator}</span>
-                      <CreatorBadges handle={launch.creator} size={14} />
-                    </div>
-                    <div className="flex items-center gap-3 text-[10px] leading-none text-ink-400">
-                      <span className="inline-flex items-baseline gap-1">
-                        <span className="font-extrabold text-sky-400">{fmtCompact(entry.creatorFollowers)}</span>
-                        followers
-                      </span>
-                      <span className="inline-flex items-baseline gap-1">
-                        <span className="font-extrabold text-sky-400">{fmtCompact(entry.creatorFollowing)}</span>
-                        following
-                      </span>
-                    </div>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  aria-pressed={isFollowing}
-                  onClick={onFollowToggle}
-                  className={cn(
-                    "relative z-10 mt-3 w-full rounded-lg px-3.5 py-1.5 text-[11px] font-bold transition-all duration-150 active:scale-[0.98]",
-                    isFollowing
-                      ? "bg-white/10 text-white ring-1 ring-inset ring-white/20 hover:bg-white/[0.16]"
-                      : "bg-green-500 text-black hover:bg-green-400 shadow-[0_4px_14px_-4px_rgba(74,222,128,0.7)]"
-                  )}
-                >
-                  {isFollowing ? "Following" : "Follow"}
-                </button>
-                <div className="relative z-10 mt-3.5 pt-3 border-t border-ink-800 space-y-2.5 text-[10.5px]">
-                  {/* Dev wallet — realistic truncated address + click-to-copy */}
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold text-yellow-300">Dev wallet</span>
-                    <button
-                      type="button"
-                      title={`Copy ${entry.devWalletAddress}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        navigator.clipboard?.writeText(entry.devWalletAddress);
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded px-1 py-0.5 font-mono text-[10px] font-bold text-yellow-300 transition hover:bg-yellow-300/10 hover:text-yellow-200"
-                    >
-                      <Copy size={11} className="shrink-0 text-yellow-300/80" />
-                      {entry.devWallet}
-                    </button>
-                  </div>
-                  {/* Dev status — time since creation/migration */}
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold text-yellow-300">Dev status</span>
-                    <span className="font-bold tabular-nums text-yellow-300">
-                      <span className="text-yellow-300/70">{fmtAge(launch.launchedAt)} ago</span>
-                      <span className="mx-1 text-yellow-300/50">•</span>
-                      {entry.devMigrated ? "Migrated" : "Created"}
-                    </span>
-                  </div>
-                  {/* Dev position — time since last position action */}
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold text-yellow-300">Dev position</span>
-                    <span className="font-bold tabular-nums text-yellow-300">
-                      <span className="text-yellow-300/70">{fmtAgoMin(entry.devPositionAgoMin)} ago</span>
-                      <span className="mx-1 text-yellow-300/50">•</span>
-                      {entry.devSoldAgoMin != null ? "Sold" : "Holding"}
-                    </span>
-                  </div>
-                </div>
+              {/* Round 26 (user-authorized hover swap): the popover CONTENT
+                  is now the TradeView V2 profile card — the EXACT
+                  Tv2ProfileHoverCard the V2 header's creator hover renders
+                  (X-style banner header, framed avatar, blue @handle +
+                  badges, Following/Followers, wallet chip, Follow). The
+                  row KEEPS its own trigger/timing/anchoring: group/dev
+                  hover reveal + this Popover shell's viewport-safe
+                  vertical flip. Shell skin stripped (p-0/border-0/
+                  bg-transparent/shadow-none) — the V2 card carries its
+                  own. Data comes from the row: seeded creatorBadges (the
+                  same pair beside the @handle), real entry follower
+                  counts, the truncated dev wallet; no display name or
+                  avatar/banner exists in the row's data, so the handle
+                  doubles as the name and the V2 card's own seeded
+                  Tv2Img fallbacks paint the avatar + banner. The old
+                  card's Dev status/position diagnostic rows retire with
+                  it (they live on in the T10 safety popover's KV grid). */}
+              <Popover className="left-0 top-[calc(100%+8px)] w-[300px] rounded-2xl border-0 bg-transparent p-0 shadow-none backdrop-blur-none">
+                <Tv2ProfileHoverCard
+                  p={{
+                    name: launch.creator,
+                    handle: launch.creator,
+                    avatarUrl: null,
+                    bannerUrl: null,
+                    followers: entry.creatorFollowers,
+                    following: entry.creatorFollowing,
+                    wallet: entry.devWallet,
+                    badges: creatorBadges(launch.creator),
+                  }}
+                  follow={{ following: isFollowing, onToggle: onFollowToggle }}
+                />
               </Popover>
             </span>
             <span className="text-ink-700">·</span>
@@ -1197,6 +1135,15 @@ export function TerminalTokenRow({
             >
               {up ? "+" : ""}
               {launch.change24h.toFixed(0)}%
+            </span>
+            {/* Round 26 (user-authorized): the cue cards' standard creation
+                age stamp rides the RIGHT edge of this line — the bottom-
+                right corner column, directly ABOVE the tier-3 launch-
+                contract icons (which sit above the Fast Buy pill). Green
+                <1h / gray after, same component + data (launchedAt) as the
+                cue-card grids. The r16 icon stack + Fast Buy untouched. */}
+            <span className="ml-auto shrink-0">
+              <CueAgeStamp createdAt={launch.launchedAt} />
             </span>
           </div>
 

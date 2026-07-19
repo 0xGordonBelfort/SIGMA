@@ -231,7 +231,7 @@ export function tv2Hash(s: string): number {
   return h >>> 0;
 }
 
-interface Tv2Profile {
+export interface Tv2Profile {
   name: string;
   handle: string;
   avatarUrl: string | null;
@@ -246,13 +246,25 @@ interface Tv2Profile {
 // seeded follower counts for holder rows. Holder profiles are now built from the
 // real resolved identity, with "—" where nothing backs a value.)
 
-/** Green Follow / Following toggle (demo — local state; matches the app pill). */
-function FollowToggle({ className }: { className?: string }) {
-  const [following, setFollowing] = useState(false);
+/** Green Follow / Following toggle (matches the app pill). Uncontrolled by
+ *  default (local demo state); a host surface with its own follow state —
+ *  the Quick Trade board rows (round 26) — passes `follow` to drive it. */
+function FollowToggle({
+  className,
+  follow,
+}: {
+  className?: string;
+  follow?: { following: boolean; onToggle: (e: React.MouseEvent) => void };
+}) {
+  const [localFollowing, setLocalFollowing] = useState(false);
+  const following = follow ? follow.following : localFollowing;
   return (
     <button
       type="button"
-      onClick={() => setFollowing((f) => !f)}
+      aria-pressed={following}
+      onClick={(e) =>
+        follow ? follow.onToggle(e) : setLocalFollowing((f) => !f)
+      }
       className={cx(
         "h-9 rounded-lg text-[12.5px] font-bold transition",
         following
@@ -324,6 +336,36 @@ function ProfileCardHeader({ p }: { p: Tv2Profile }) {
   );
 }
 
+/** Round 26 — THE V2 X-style profile hover CARD, exported for reuse by other
+ *  surfaces' own hover triggers (the Quick Trade board rows swap their old
+ *  dev popover content for this exact component). Pure presentation: banner
+ *  header + framed avatar + name/@handle/badges + counts + wallet chip +
+ *  Follow. `follow` lets the host drive the toggle with its own state. */
+export function Tv2ProfileHoverCard({
+  p,
+  follow,
+  className,
+}: {
+  p: Tv2Profile;
+  follow?: { following: boolean; onToggle: (e: React.MouseEvent) => void };
+  className?: string;
+}) {
+  return (
+    <div
+      data-testid="tv2-profile-card"
+      className={cx(
+        "w-[300px] overflow-hidden rounded-2xl border border-[#232723] bg-[#151815] shadow-[0_28px_70px_-18px_rgba(0,0,0,0.95)]",
+        className
+      )}
+    >
+      <ProfileCardHeader p={p} />
+      <div className="px-3 pb-3 pt-1.5">
+        <FollowToggle className="w-full" follow={follow} />
+      </div>
+    </div>
+  );
+}
+
 /** Creator profile hover popover (#2) — wraps the creator avatar + BLUE @handle;
  *  on hover reveals the X-style profile card. */
 function CreatorProfileHover({
@@ -390,12 +432,10 @@ function CreatorProfileHover({
           aria-label={`@${TOKEN.creator} profile`}
           onMouseEnter={openNow}
           onMouseLeave={scheduleClose}
-          className="absolute left-0 top-[calc(100%+8px)] z-50 w-[300px] overflow-hidden rounded-2xl border border-[#232723] bg-[#151815] shadow-[0_28px_70px_-18px_rgba(0,0,0,0.95)]"
+          className="absolute left-0 top-[calc(100%+8px)] z-50"
         >
-          <ProfileCardHeader p={p} />
-          <div className="px-3 pb-3 pt-1.5">
-            <FollowToggle className="w-full" />
-          </div>
+          {/* Round 26: the card body is the shared/exported component. */}
+          <Tv2ProfileHoverCard p={p} />
         </div>
       )}
     </span>
