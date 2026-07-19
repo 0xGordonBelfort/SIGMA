@@ -540,13 +540,18 @@ function BigStat({
  * idiom, compact-notation values so they stay legible at ~1/3 the
  * footprint and never crowd the centered row-2 group, even at 1280. */
 function CornerStat({ label, value }: { label: string; value: string }) {
+  // Round 27: FIXED footprint — h-8 matches the nav TabButton height and the
+  // hard w-[96px] means the pair can sit right-pinned INSIDE row 2 without
+  // ever shifting when the swap-mode nav buttons change width. Label stacks
+  // over the value (two tight lines) so both pills stay narrow enough to
+  // clear the centered nav group even at 1280.
   return (
-    <div className="flex h-8 shrink-0 items-center gap-2 rounded-lg border border-[#4ade80]/20 bg-[#22c55e]/[0.06] px-3 shadow-[0_0_0_1px_rgba(74,222,128,0.05),0_10px_30px_-18px_rgba(74,222,128,0.5)] transition-colors hover:border-[#4ade80]/40">
-      <span className="flex items-center gap-1 whitespace-nowrap text-[9.5px] font-bold uppercase tracking-wide text-[#86efac]/80">
-        <TrendingUp size={10} className="shrink-0 text-[#86efac]" />
+    <div className="flex h-8 w-[96px] shrink-0 flex-col items-start justify-center gap-[3px] overflow-hidden rounded-lg border border-[#4ade80]/20 bg-[#22c55e]/[0.06] px-2.5 shadow-[0_0_0_1px_rgba(74,222,128,0.05),0_10px_30px_-18px_rgba(74,222,128,0.5)] transition-colors hover:border-[#4ade80]/40">
+      <span className="flex items-center gap-1 whitespace-nowrap text-[8px] font-bold uppercase leading-none tracking-wide text-[#86efac]/80">
+        <TrendingUp size={9} className="shrink-0 text-[#86efac]" />
         {label}
       </span>
-      <span className="whitespace-nowrap text-[14px] font-black leading-none tabular-nums text-white">
+      <span className="whitespace-nowrap text-[12.5px] font-black leading-none tabular-nums text-white">
         {value}
       </span>
     </div>
