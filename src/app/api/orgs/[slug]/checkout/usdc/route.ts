@@ -20,6 +20,7 @@ import {
   setOrganizationReferrer,
   resolvePayoutPayee,
   ensurePayoutAnchor,
+  markSubscriptionKindOrg,
 } from "@/lib/purchaseReferral";
 
 const BASE_USD = 99;
@@ -268,6 +269,11 @@ export async function PATCH(
       currentPeriodEnd: monthFromNow,
     },
   });
+
+  // Explicit ORG kind for the bookkeeping row — the stale client can't
+  // write the new enum label, so the bridge does (no-op pre-migration;
+  // the ACCESS default is harmless, badges key on GREEN_MATRIX only).
+  await markSubscriptionKindOrg(subRow.id);
 
   await prisma.organization.update({
     where: { id: org.id },

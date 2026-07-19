@@ -453,6 +453,15 @@ enum ReplyAudience {
   MENTIONED
 }
 
+// Who may see a post's CONTENT (creator subscriptions, phase 3).
+// Distinct from ReplyAudience (who may reply): a SUBSCRIBERS post is
+// visible-but-redacted to everyone (locked card, counts intact) and
+// fully readable only by the author + their active subscribers.
+enum PostAudience {
+  PUBLIC
+  SUBSCRIBERS
+}
+
 enum ContentDisclosure {
   NONE
   SENSITIVE
@@ -489,6 +498,12 @@ model Post {
   replyAudience     ReplyAudience     @default(PUBLIC)
   contentDisclosure ContentDisclosure @default(NONE)
   promotionalLabel  Boolean           @default(false)
+  // Creator subscriptions (badge-billing phase 3): SUBSCRIBERS posts are
+  // redacted for non-subscribers at the fetch layer (src/lib/posts.ts +
+  // src/lib/creatorSubs.ts) — body stripped, media stripped to placeholder,
+  // counts intact. Written via the raw-SQL bridge until the coordinated
+  // migration lands (docs/badge-system-migration.md).
+  audience          PostAudience      @default(PUBLIC)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -513,6 +528,8 @@ model Post {
   @@index([quotedPostId])
   // Ranked For You reads sort on the materialized score.
   @@index([feedScore])
+  // Subscriber-only content lookups per creator (phase 3).
+  @@index([authorId, audience])
 }
 
 model Like {
@@ -632,6 +649,12 @@ model Stream {
   // Privacy: when true, listeners must request access and the host must
   // approve before LiveKit tokens are issued for joining.
   requestAccessRequired   Boolean      @default(false)
+  // Creator subscriptions (phase 3): when true, only the creator's
+  // ACTIVE/GRACE subscribers (and hosts) get LiveKit tokens — enforced
+  // at the single choke point POST /api/streams/[id]/token (403
+  // SUBSCRIBER_ONLY). Written via the raw-SQL bridge until the
+  // coordinated migration lands (docs/badge-system-migration.md).
+  subscriberGateEnabled   Boolean      @default(false)
   // Super Chats: when false, the API rejects new super chats for this stream.
   // When true, USDC routes to superChatReceiverWallet if set, otherwise to
   // the creator's personal walletAddress, otherwise the platform treasury.
@@ -1169,10 +1192,14 @@ enum PaymentMethod {
 // GREEN_MATRIX is the $18/mo personal "Matrix" badge subscription — hollow
 // matrix-green checkmark next to the username, badge ONLY (the 2x Diamond
 // multiplier is an org-tier perk — see src/lib/badges.ts for the badge and
-// src/lib/subscriptionPerks.ts for the multiplier).
+// src/lib/subscriptionPerks.ts for the multiplier). ORG marks the org USDC
+// checkout's bookkeeping rows (previously they inherited the retired ACCESS
+// default) — written via the raw-SQL bridge until the coordinated migration
+// lands (docs/badge-system-migration.md).
 enum SubscriptionKind {
   ACCESS
   GREEN_MATRIX
+  ORG
 }
 
 model Subscription {
@@ -1239,6 +1266,66 @@ model Payment {
 // ──────────────────────────────────────────────────────────
 // AFFILIATE PROGRAM (39% of subscription revenue — see AFFILIATE_PERCENTAGE in src/lib/stripe.ts)
 // ──────────────────────────────────────────────────────────
+// ──────────────────────────────────────────────────────────
+// CREATOR SUBSCRIPTIONS (badge-billing phase 3) — fan-facing
+// per-creator monthly subs paid in USDC, split at payment time into
+// two SPL legs (creator net + platform fee, CREATOR_SUB_PLATFORM_FEE_BPS
+// in src/lib/pricing.ts). Plain id columns, NO relations on purpose:
+// all access goes through the raw-SQL bridge (src/lib/creatorSubs.ts)
+// until the coordinated migration lands (docs/badge-system-migration.md);
+// a later pass may add User relations once the client is regenerated.
+// ──────────────────────────────────────────────────────────
+
+// Per-creator monetization switch + price. Gated on the badge
+// entitlement (live GREEN_MATRIX or ACTIVE-org ownership) at write
+// time. Price changes GRANDFATHER existing subscribers — each
+// CreatorSubscription row carries the price it was sold at.
+model CreatorSubSettings {
+  userId        String   @id
+  enabled       Boolean  @default(false)
+  priceUsdCents Int
+  updatedAt     DateTime @updatedAt
+}
+
+// One row per (subscriber, creator) pair — renewals extend the row
+// (extend-not-duplicate, like every other USDC rail here). Lifecycle
+// reuses SubscriptionStatus: ACTIVE → GRACE_PERIOD (24h from period
+// end, badge-perk rule: content stays readable) → PAST_DUE, driven by
+// the renewals cron. priceUsdCents is the GRANDFATHERED price this
+// subscriber pays. referrerId records purchase-time referral entry for
+// consistency with phase 1 — NO payout accrual is specced for creator
+// subs (recorded only; flagged for product).
+model CreatorSubscription {
+  id               String             @id @default(cuid())
+  subscriberId     String
+  creatorId        String
+  status           SubscriptionStatus @default(ACTIVE)
+  method           PaymentMethod
+  priceUsdCents    Int
+  currentPeriodEnd DateTime
+  referrerId       String?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+
+  @@unique([subscriberId, creatorId])
+  @@index([creatorId, status])
+}
+
+// Ledger of verified on-chain creator-sub payments — one row per USDC
+// transaction (txSignature @unique = replay/idempotency guard), with
+// the fee split materialized for revenue reporting.
+model CreatorSubPayment {
+  id               String   @id @default(cuid())
+  subscriptionId   String
+  amountUsdCents   Int
+  platformFeeCents Int
+  creatorNetCents  Int
+  txSignature      String   @unique
+  createdAt        DateTime @default(now())
+
+  @@index([subscriptionId, createdAt])
+}
+
 model Affiliate {
   id         String   @id @default(cuid())
   // The user who owns the referral code (gets paid)

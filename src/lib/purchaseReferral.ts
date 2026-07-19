@@ -14,7 +14,7 @@ import "server-only";
 // SHARED generated client is intentionally stale — regenerating from a
 // worktree poisons the client's embedded .env path (hard rule), so
 // `npx prisma db push && npx prisma generate` must run FROM THE PRIMARY
-// CHECKOUT during a quiet window (exact steps: docs/referral-migration.md).
+// CHECKOUT during a quiet window (exact steps: docs/badge-system-migration.md).
 // Until then:
 //   • the generated client rejects `referrerId` in normal queries, so
 //     reads/writes go through $queryRawUnsafe/$executeRawUnsafe;
@@ -27,6 +27,7 @@ import "server-only";
 // AFTER the migration: replace these with ordinary prisma field access
 // and delete the probes.
 import { prisma } from "@/lib/prisma";
+import { pgEnumValueExists } from "@/lib/pgProbe";
 
 /** table -> "referrerId column exists" probe result, cached per process. */
 const columnReady = new Map<string, Promise<boolean>>();
@@ -113,6 +114,25 @@ export async function getOrganizationReferrer(
   } catch {
     return null;
   }
+}
+
+/** Mark an org USDC checkout's bookkeeping Subscription row with the
+ *  explicit ORG kind (P2 audit cleanup — they used to inherit the
+ *  retired ACCESS default). The stale Prisma client rejects unknown
+ *  enum values, so this is raw SQL gated on the enum label existing
+ *  (added by the consolidated migration); pre-migration it no-ops and
+ *  the row keeps the ACCESS default — harmless, badges key on
+ *  GREEN_MATRIX only. */
+export async function markSubscriptionKindOrg(
+  subscriptionId: string
+): Promise<void> {
+  if (!(await pgEnumValueExists("SubscriptionKind", "ORG"))) return;
+  await prisma
+    .$executeRawUnsafe(
+      `UPDATE "Subscription" SET "kind" = 'ORG'::"SubscriptionKind" WHERE "id" = $1`,
+      subscriptionId
+    )
+    .catch(() => {});
 }
 
 /** Ids of Subscriptions whose per-purchase referrer is `referrerId`.
