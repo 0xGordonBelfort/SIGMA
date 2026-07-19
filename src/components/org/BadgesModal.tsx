@@ -76,7 +76,24 @@ import { priceUsd } from "@/lib/pricing";
 interface BadgesModalProps {
   open: boolean;
   onClose: () => void;
+  /** Dev-preview only (/badges-preview): overrides the status fetch so
+   *  the Delta gray-out / active states are demoable sessionless. */
+  demo?: { goldOrg: { slug: string; status: string } | null };
 }
+
+/* House button idioms — reused, not bespoke (fix 3):
+ *   primary  = the left-nav "+ Create" / wallet-panel Referrals CTA
+ *              (solid green, black extrabold, glow + hover lift)
+ *   secondary= the wallet-panel Dashboard/Membership ghost
+ *              (translucent white fill, ink border, green hover ring) */
+const BTN_PRIMARY =
+  "w-full h-10 inline-flex items-center justify-center gap-2 rounded-xl bg-green-500 hover:bg-green-400 text-black text-[13px] font-extrabold tracking-tight transition-all duration-150 ease-out active:scale-[0.98] hover:-translate-y-px shadow-[0_10px_28px_-12px_rgba(74,222,128,0.7)]";
+const BTN_SECONDARY =
+  "w-full h-10 inline-flex items-center justify-center gap-2 rounded-xl bg-white/[0.05] border border-ink-700 hover:bg-white/[0.09] hover:border-green-400/40 text-white text-[12px] font-bold transition-all duration-150 ease-out active:scale-[0.98]";
+
+/** Exact payment-line copy (fix 4) — user-specified wording. */
+const PAY_LINE =
+  "Payable via Solana USDC with your Privy wallet or any other connected wallet.";
 
 /** Matrix CTA lifecycle. "active" is sticky for the session once the
  *  status endpoint (or a checkout 409 / verified USDC payment) confirms
@@ -103,7 +120,7 @@ const ATA_RENT_SOL = 0.00204;
  *  the lastValidBlockHeight bound so the spinner can't spin forever. */
 const CONFIRM_TIMEOUT_MS = 90_000;
 
-export function BadgesModal({ open, onClose }: BadgesModalProps) {
+export function BadgesModal({ open, onClose, demo }: BadgesModalProps) {
   const [matrixStatus, setMatrixStatus] = useState<MatrixStatus>("idle");
   const [matrixError, setMatrixError] = useState<string | null>(null);
   // Richer live-sub info from /api/me/subscriptions — lets the Active
@@ -122,13 +139,20 @@ export function BadgesModal({ open, onClose }: BadgesModalProps) {
 
   // Purchase-time referral — per-purchase attribution: always editable,
   // prefilled with the signup referrer as a convenience, validated live
-  // via /api/referrals/validate, sent with BOTH Matrix rails.
-  const [referralInput, setReferralInput] = useState("");
-  const [referralState, setReferralState] = useState<
-    "idle" | "checking" | "valid" | "invalid" | "self"
-  >("idle");
-  const [referralWho, setReferralWho] = useState<string | null>(null);
-  const [referralPrefilled, setReferralPrefilled] = useState(false);
+  // via /api/referrals/validate. ONE field per purchasing card (fix 1):
+  // the Matrix value rides both Matrix rails; the Gold value survives
+  // the /orgs/new handoff via sessionStorage (consumed + cleared by the
+  // org dashboard's activation card prefill).
+  const [matrixReferral, setMatrixReferral] = useState("");
+  const [goldReferral, setGoldReferral] = useState("");
+  // Signup referrer username — the ReferralFields' shared prefill.
+  const [prefillReferrer, setPrefillReferrer] = useState<string | null>(null);
+  // The viewer's owned org (ACTIVE|PAST_DUE) — drives the Delta card's
+  // gray-out (fix 2): Delta is purchasable only through a PAID org.
+  const [goldOrg, setGoldOrg] = useState<{
+    slug: string;
+    status: string;
+  } | null>(demo ? demo.goldOrg : null);
 
   const wallet = useSigmaWallet();
   // Same connection recipe as the trade path / WithdrawModal.
@@ -171,7 +195,7 @@ export function BadgesModal({ open, onClose }: BadgesModalProps) {
   // (signed out) and network errors degrade silently to the idle
   // storefront; the checkout 409s still backstop those cases.
   useEffect(() => {
-    if (!open || matrixStatus === "active") return;
+    if (!open || demo) return;
     let cancelled = false;
     fetch("/api/me/subscriptions")
       .then((r) => (r.ok ? r.json() : null))
@@ -183,9 +207,14 @@ export function BadgesModal({ open, onClose }: BadgesModalProps) {
               method: "STRIPE" | "SOLANA";
               currentPeriodEnd: string;
             } | null;
+            goldOrg?: { slug: string; status: string } | null;
           } | null
         ) => {
-          if (cancelled || !data?.matrix) return;
+          if (cancelled || !data) return;
+          if (data.goldOrg) {
+            setGoldOrg({ slug: data.goldOrg.slug, status: data.goldOrg.status });
+          }
+          if (!data.matrix) return;
           setMatrixStatus("active");
           setMatrixInfo({
             status: data.matrix.status,
@@ -203,65 +232,23 @@ export function BadgesModal({ open, onClose }: BadgesModalProps) {
 
   // Referral prefill — the signup referrer, when one exists, as a
   // per-purchase DEFAULT (fully editable; the buyer can clear or name
-  // someone else on every purchase). Only fills an untouched field.
+  // someone else on every purchase). Seeded into each ReferralField.
   useEffect(() => {
-    if (!open) return;
+    if (!open || demo) return;
     let cancelled = false;
     fetch("/api/referrals/validate")
       .then((r) => (r.ok ? r.json() : null))
-      .then(
-        (data: { default?: { username?: string } | null } | null) => {
-          if (cancelled || !data?.default?.username) return;
-          setReferralInput((v) => {
-            if (v.trim()) return v; // user already typed — never clobber
-            setReferralState("valid");
-            setReferralWho(data.default!.username!);
-            setReferralPrefilled(true);
-            return `@${data.default!.username}`;
-          });
+      .then((data: { default?: { username?: string } | null } | null) => {
+        if (!cancelled && data?.default?.username) {
+          setPrefillReferrer(data.default.username);
         }
-      )
+      })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
-
-  // Debounced live validation of a hand-typed referral entry.
-  useEffect(() => {
-    const value = referralInput.trim();
-    if (!value) {
-      setReferralState("idle");
-      setReferralWho(null);
-      return;
-    }
-    if (referralPrefilled) return; // prefill arrives pre-validated
-    setReferralState("checking");
-    const t = setTimeout(() => {
-      fetch(`/api/referrals/validate?ref=${encodeURIComponent(value)}`)
-        .then(async (r) => {
-          if (r.ok) {
-            const data = (await r.json()) as {
-              referrer?: { username?: string } | null;
-            };
-            if (data.referrer?.username) {
-              setReferralState("valid");
-              setReferralWho(data.referrer.username);
-              return;
-            }
-          }
-          setReferralState(r.status === 400 ? "self" : "invalid");
-          setReferralWho(null);
-        })
-        .catch(() => {
-          // Network blip — leave it unvalidated rather than scary-red;
-          // the server re-validates at checkout anyway.
-          setReferralState("idle");
-        });
-    }, 450);
-    return () => clearTimeout(t);
-  }, [referralInput, referralPrefilled]);
 
   async function startMatrixCheckout() {
     if (matrixStatus !== "idle") return;
@@ -273,7 +260,7 @@ export function BadgesModal({ open, onClose }: BadgesModalProps) {
         headers: { "content-type": "application/json" },
         // Purchase-time referral rides the checkout; the server resolves
         // + stamps it into the session metadata (400 on garbage input).
-        body: JSON.stringify({ referral: referralInput.trim() || null }),
+        body: JSON.stringify({ referral: matrixReferral.trim() || null }),
       });
       if (res.status === 400) {
         const data = (await res.json().catch(() => null)) as {
@@ -339,8 +326,11 @@ export function BadgesModal({ open, onClose }: BadgesModalProps) {
 
   // Disabled-state hint under the USDC button — one honest reason at a
   // time, mirroring WithdrawModal's CTA copy.
+  // Actionable state hints only — the static "how do I pay" line is
+  // the exact PAY_LINE copy (fix 4), so the old connect message is
+  // covered by it and no longer repeated here.
   const usdcHint = !walletConnected
-    ? "Connect your Sigma Wallet to pay with USDC."
+    ? null
     : !signerReady
       ? "Wallet signer not ready — sign in again."
       : usdcShort
@@ -363,7 +353,7 @@ export function BadgesModal({ open, onClose }: BadgesModalProps) {
         // Per-purchase referral — resolved server-side at the verify
         // step (invalid input degrades to no-referrer, never fails a
         // claim whose USDC already moved).
-        referral: referralInput.trim() || null,
+        referral: matrixReferral.trim() || null,
       }),
     });
     if (res.status === 409) {
@@ -717,12 +707,12 @@ export function BadgesModal({ open, onClose }: BadgesModalProps) {
                           (usdcStatus === "idle" && !canPayUsdc)
                         }
                         className={cn(
-                          "w-full h-9 inline-flex items-center justify-center gap-1.5 rounded-xl border border-green-400/60 bg-green-400/10 text-green-300 text-[12px] font-extrabold transition-all duration-150 ease-out",
+                          BTN_SECONDARY,
                           usdcStatus === "sending"
                             ? "opacity-70 cursor-wait"
                             : usdcStatus === "idle" && !canPayUsdc
                               ? "opacity-40 cursor-not-allowed"
-                              : "hover:bg-green-400/20 hover:border-green-300 active:scale-[0.97]"
+                              : ""
                         )}
                       >
                         {usdcStatus === "sending" ? (
@@ -751,47 +741,10 @@ export function BadgesModal({ open, onClose }: BadgesModalProps) {
                 <div className="space-y-2">
                   {/* Referral — optional, per-purchase, always editable.
                       Prefilled with the signup referrer when one exists. */}
-                  <div>
-                    <input
-                      type="text"
-                      value={referralInput}
-                      onChange={(e) => {
-                        setReferralPrefilled(false);
-                        setReferralInput(e.target.value);
-                      }}
-                      placeholder="Referral code or @handle (optional)"
-                      spellCheck={false}
-                      autoComplete="off"
-                      className={cn(
-                        "w-full h-8 rounded-lg border bg-ink-900/60 px-2.5 text-[11px] text-white placeholder:text-ink-600 outline-none transition",
-                        referralState === "invalid" || referralState === "self"
-                          ? "border-red-500/50 focus:border-red-400"
-                          : referralState === "valid"
-                            ? "border-green-400/40 focus:border-green-400/70"
-                            : "border-ink-700 focus:border-green-400/50"
-                      )}
-                    />
-                    {referralState !== "idle" && (
-                      <p
-                        className={cn(
-                          "mt-1 text-[10px] leading-snug",
-                          referralState === "valid"
-                            ? "text-green-300/90"
-                            : referralState === "checking"
-                              ? "text-ink-500"
-                              : "text-red-400"
-                        )}
-                      >
-                        {referralState === "checking"
-                          ? "Checking…"
-                          : referralState === "valid"
-                            ? `✓ Referred by @${referralWho}${referralPrefilled ? " (your signup referrer — editable)" : ""}`
-                            : referralState === "self"
-                              ? "That's you — name someone else."
-                              : "Unknown referral code or @handle."}
-                      </p>
-                    )}
-                  </div>
+                  <ReferralField
+                    prefill={prefillReferrer}
+                    onValue={setMatrixReferral}
+                  />
                   <button
                     type="button"
                     onClick={startMatrixCheckout}
@@ -799,12 +752,12 @@ export function BadgesModal({ open, onClose }: BadgesModalProps) {
                       matrixStatus === "loading" || usdcStatus === "sending"
                     }
                     className={cn(
-                      "w-full h-9 inline-flex items-center justify-center gap-2 rounded-xl bg-green-500 text-black text-[13px] font-extrabold transition-all duration-150 ease-out",
+                      BTN_PRIMARY,
                       matrixStatus === "loading"
                         ? "opacity-70 cursor-wait"
                         : usdcStatus === "sending"
                           ? "opacity-40 cursor-not-allowed"
-                          : "hover:bg-green-400 active:scale-[0.97]"
+                          : ""
                     )}
                   >
                     {matrixStatus === "loading" ? (
@@ -833,12 +786,12 @@ export function BadgesModal({ open, onClose }: BadgesModalProps) {
                       (usdcStatus === "idle" && !canPayUsdc)
                     }
                     className={cn(
-                      "w-full h-9 inline-flex items-center justify-center gap-1.5 rounded-xl border border-green-400/60 bg-green-400/10 text-green-300 text-[12px] font-extrabold transition-all duration-150 ease-out",
+                      BTN_SECONDARY,
                       usdcStatus === "sending"
                         ? "opacity-70 cursor-wait"
                         : usdcStatus === "idle" && !canPayUsdc
                           ? "opacity-40 cursor-not-allowed"
-                          : "hover:bg-green-400/20 hover:border-green-300 active:scale-[0.97]"
+                          : ""
                     )}
                   >
                     {usdcStatus === "sending" ? (
@@ -855,8 +808,13 @@ export function BadgesModal({ open, onClose }: BadgesModalProps) {
                       </>
                     )}
                   </button>
+                  {/* Exact payment-line copy (fix 4); actionable state
+                      hints (signer / insufficient USDC) stay below it. */}
+                  <p className="text-[10px] leading-snug text-ink-500">
+                    {PAY_LINE}
+                  </p>
                   {usdcHint && usdcStatus === "idle" && (
-                    <p className="text-[10px] leading-snug text-ink-500">
+                    <p className="text-[10px] leading-snug text-yellow-300/80">
                       {usdcHint}
                     </p>
                   )}
@@ -886,14 +844,33 @@ export function BadgesModal({ open, onClose }: BadgesModalProps) {
               </span>
             }
             blurb="Delta badges for every team member of your organization."
+            // Fix 2 — Delta seats are only purchasable THROUGH a paid
+            // Gold org, so the card grays out until the viewer owns an
+            // ACTIVE one; with one, the CTA goes straight to the org
+            // dashboard's team section.
+            disabled={goldOrg?.status !== "ACTIVE"}
+            note={
+              goldOrg?.status === "ACTIVE"
+                ? PAY_LINE
+                : "Requires an active Gold organization — add team members from your org dashboard."
+            }
             cta={
-              <Link
-                href="/orgs/new"
-                onClick={onClose}
-                className="w-full h-9 inline-flex items-center justify-center rounded-xl border border-green-400/60 bg-green-400/10 text-green-300 text-[13px] font-extrabold hover:bg-green-400/20 hover:border-green-300 transition-all duration-150 ease-out active:scale-[0.97]"
-              >
-                Add your team
-              </Link>
+              goldOrg?.status === "ACTIVE" ? (
+                <Link
+                  href={`/orgs/${goldOrg.slug}/dashboard`}
+                  onClick={onClose}
+                  className={BTN_PRIMARY}
+                >
+                  Manage your team
+                </Link>
+              ) : (
+                <div
+                  aria-disabled="true"
+                  className="w-full h-10 inline-flex items-center justify-center rounded-xl bg-white/[0.04] border border-ink-700 text-ink-500 text-[12px] font-bold cursor-not-allowed"
+                >
+                  Requires Gold
+                </div>
+              )
             }
           />
 
@@ -910,14 +887,35 @@ export function BadgesModal({ open, onClose }: BadgesModalProps) {
               <VerifiedCheck size={30} title="Gold checkmark" />
             }
             blurb="Organization gold checkmark — the top-tier mark, for your org and its owner."
+            note={PAY_LINE}
             cta={
-              <Link
-                href="/orgs/new"
-                onClick={onClose}
-                className="w-full h-9 inline-flex items-center justify-center rounded-xl border border-green-400/60 bg-green-400/10 text-green-300 text-[13px] font-extrabold hover:bg-green-400/20 hover:border-green-300 transition-all duration-150 ease-out active:scale-[0.97]"
-              >
-                Create your org
-              </Link>
+              <div className="space-y-2">
+                {/* Fix 1 — referral entry on Gold too. The value can't
+                    ride the Link's navigation, so it's handed off via
+                    sessionStorage and consumed (then cleared) by the
+                    org dashboard's activation-card prefill. */}
+                <ReferralField
+                  prefill={prefillReferrer}
+                  onValue={setGoldReferral}
+                />
+                <Link
+                  href="/orgs/new"
+                  onClick={() => {
+                    const v = goldReferral.trim();
+                    if (v) {
+                      try {
+                        sessionStorage.setItem("sigma:org-referral", v);
+                      } catch {
+                        /* storage blocked — the dashboard field stays editable */
+                      }
+                    }
+                    onClose();
+                  }}
+                  className={BTN_PRIMARY}
+                >
+                  Create your org
+                </Link>
+              </div>
             }
           />
         </div>
@@ -959,6 +957,8 @@ function TierCard({
   blurb,
   cta,
   error,
+  disabled = false,
+  note,
 }: {
   name: string;
   price: string;
@@ -971,6 +971,12 @@ function TierCard({
   /** Renders the 2× Diamond rewards chip — org tiers only (Gold +
    *  Team Delta). Matrix stays badge-only per subscriptionPerks.ts. */
   multiplier?: boolean;
+  /** Grayed-out presentation (Team Delta without an ACTIVE Gold org) —
+   *  reduced opacity, the caller supplies a non-interactive cta. */
+  disabled?: boolean;
+  /** Small standing line under the CTA — the payment-line copy, or the
+   *  disabled explainer. */
+  note?: string;
   preview: React.ReactNode;
   blurb: string;
   cta: React.ReactNode;
@@ -983,7 +989,8 @@ function TierCard({
         "relative flex flex-col rounded-2xl border bg-ink-900/60 p-4",
         active
           ? "border-green-400/60 shadow-[0_0_20px_-6px_rgba(74,222,128,0.45)]"
-          : "border-ink-700"
+          : "border-ink-700",
+        disabled && "opacity-55"
       )}
     >
       {tag && (
@@ -1026,9 +1033,129 @@ function TierCard({
 
       <div className="mt-3">{cta}</div>
 
+      {note && (
+        <p className="mt-2 text-[10px] leading-snug text-ink-500">{note}</p>
+      )}
+
       {error && (
         <p className="mt-2 text-[11px] leading-snug text-red-400" role="alert">
           {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/* ── ReferralField ─────────────────────────────────────────────────
+ * The per-card purchase-time referral entry (code or @handle): owns its
+ * own value + debounced /api/referrals/validate check, seeds once from
+ * the signup-referrer prefill, and reports the raw value upward via
+ * onValue for the card's checkout flow (Matrix rails / the Gold
+ * sessionStorage handoff). */
+function ReferralField({
+  prefill,
+  onValue,
+}: {
+  /** Signup referrer username (no @) — seeded once into an untouched field. */
+  prefill: string | null;
+  onValue: (value: string) => void;
+}) {
+  const [value, setValue] = useState("");
+  const [touched, setTouched] = useState(false);
+  const [state, setState] = useState<
+    "idle" | "checking" | "valid" | "invalid" | "self"
+  >("idle");
+  const [who, setWho] = useState<string | null>(null);
+  const [fromPrefill, setFromPrefill] = useState(false);
+
+  // Seed from the signup referrer once — never clobber typed input.
+  useEffect(() => {
+    if (!prefill || touched || value.trim()) return;
+    const v = `@${prefill}`;
+    setValue(v);
+    onValue(v);
+    setState("valid");
+    setWho(prefill);
+    setFromPrefill(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prefill]);
+
+  // Debounced live validation of hand-typed entries.
+  useEffect(() => {
+    const v = value.trim();
+    if (!v) {
+      setState("idle");
+      setWho(null);
+      return;
+    }
+    if (fromPrefill) return; // prefill arrives pre-validated
+    setState("checking");
+    const t = setTimeout(() => {
+      fetch(`/api/referrals/validate?ref=${encodeURIComponent(v)}`)
+        .then(async (r) => {
+          if (r.ok) {
+            const data = (await r.json()) as {
+              referrer?: { username?: string } | null;
+            };
+            if (data.referrer?.username) {
+              setState("valid");
+              setWho(data.referrer.username);
+              return;
+            }
+          }
+          setState(r.status === 400 ? "self" : "invalid");
+          setWho(null);
+        })
+        .catch(() => {
+          // Network blip — leave it unvalidated rather than scary-red;
+          // the server re-validates at checkout anyway.
+          setState("idle");
+        });
+    }, 450);
+    return () => clearTimeout(t);
+  }, [value, fromPrefill]);
+
+  return (
+    <div>
+      <input
+        type="text"
+        value={value}
+        onChange={(e) => {
+          setTouched(true);
+          setFromPrefill(false);
+          setValue(e.target.value);
+          onValue(e.target.value);
+        }}
+        placeholder="Referral code or @handle (optional)"
+        spellCheck={false}
+        autoComplete="off"
+        className={cn(
+          "w-full h-8 rounded-lg border bg-ink-900/60 px-2.5 text-[11px] text-white placeholder:text-ink-600 outline-none transition",
+          state === "invalid" || state === "self"
+            ? "border-red-500/50 focus:border-red-400"
+            : state === "valid"
+              ? "border-green-400/40 focus:border-green-400/70"
+              : "border-ink-700 focus:border-green-400/50"
+        )}
+      />
+      {state !== "idle" && (
+        <p
+          className={cn(
+            "mt-1 text-[10px] leading-snug",
+            state === "valid"
+              ? "text-green-300/90"
+              : state === "checking"
+                ? "text-ink-500"
+                : "text-red-400"
+          )}
+        >
+          {state === "checking"
+            ? "Checking…"
+            : state === "valid"
+              ? `✓ Referred by @${who}${fromPrefill ? " (your signup referrer — editable)" : ""}`
+              : state === "self"
+                ? "That's you — name someone else."
+                : "Unknown referral code or @handle."}
         </p>
       )}
     </div>
