@@ -1,0 +1,249 @@
+// Creator-subscription USDC checkout — two-phase, split-at-source.
+//
+//   GET (init) → the transfer params for ONE transaction with TWO SPL
+//   legs: the creator's net (93%) straight to their wallet's USDC ATA,
+//   the platform fee (7%, CREATOR_SUB_PLATFORM_FEE_BPS — never
+//   hardcoded) to the treasury. The platform never custodies the
+//   creator's share.
+//     {
+//       creator: { username, displayName },
+//       mint, amountUsd, amountAtomic,          // gross
+//       legs: [ { destination, amountAtomic, purpose } × 2 ],
+//       renewal: { currentPeriodEnd } | null,   // live sub → EXTENDS
+//       priceUsd,                               // grandfathered if live
+//     }
+//   POST { signature, walletAddress, referral? } → verify BOTH legs
+//   atomically (verifyUsdcTransfers + payer binding) → create/extend
+//   the CreatorSubscription + CreatorSubPayment ledger row.
+//
+// Price authority: a LIVE sub renews at its grandfathered price; a new
+// or fully-lapsed sub pays the creator's current price. Confirm
+// recomputes the same way — a price change mid-checkout fails
+// verification (402) rather than accepting a stale quote.
+//
+// Errors follow the house codes: 401 / 400 SELF_SUB / 404 NOT_FOUND /
+// 409 NOT_ENABLED / 409 CREATOR_WALLET_MISSING / 402
+// PAYMENT_NOT_VERIFIED / 503 NOT_MIGRATED / 500 config.
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { requireUser } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { verifyUsdcTransfers } from "@/lib/solana";
+import { resolveReferrer } from "@/lib/referral";
+import { payoutWallet } from "@/lib/referralCore";
+import { creatorSubSplit } from "@/lib/pricing";
+import {
+  creatorSubsMigrated,
+  creatorSubPaymentExists,
+  createOrExtendCreatorSub,
+  getCreatorSub,
+  getCreatorSubSettings,
+  insertCreatorSubPayment,
+} from "@/lib/creatorSubs";
+
+const ConfirmSchema = z.object({
+  signature: z.string().min(20),
+  walletAddress: z.string().min(32),
+  // Purchase-time referral (P1 consistency). RECORDED on the sub row
+  // only — creator-sub referral payouts are NOT specced (flagged).
+  referral: z.string().max(40).nullable().optional(),
+});
+
+/** Resolve the checkout target + amounts shared by GET and POST. */
+async function resolveCheckout(username: string, viewerId: string) {
+  const creator = await prisma.user.findUnique({
+    where: { username: username.toLowerCase() },
+    select: {
+      id: true,
+      username: true,
+      displayName: true,
+      embeddedWalletAddress: true,
+      walletAddress: true,
+    },
+  });
+  if (!creator) return { error: "NOT_FOUND" as const, status: 404 as const };
+  if (creator.id === viewerId) {
+    return { error: "SELF_SUB" as const, status: 400 as const };
+  }
+  if (!(await creatorSubsMigrated())) {
+    return { error: "NOT_MIGRATED" as const, status: 503 as const };
+  }
+  const settings = await getCreatorSubSettings(creator.id);
+  if (!settings?.enabled) {
+    return { error: "NOT_ENABLED" as const, status: 409 as const };
+  }
+  // Creator receives their 93% directly — embedded Sigma Wallet first,
+  // legacy external fallback (payoutWallet, the house rule).
+  const creatorWallet = payoutWallet({
+    id: creator.id,
+    embeddedWalletAddress: creator.embeddedWalletAddress,
+    walletAddress: creator.walletAddress,
+  });
+  if (!creatorWallet) {
+    return { error: "CREATOR_WALLET_MISSING" as const, status: 409 as const };
+  }
+  // Grandfathered price for a live sub; current price otherwise.
+  const existing = await getCreatorSub(viewerId, creator.id);
+  const live =
+    existing &&
+    (existing.status === "ACTIVE" || existing.status === "GRACE_PERIOD");
+  const priceUsdCents = live ? existing.priceUsdCents : settings.priceUsdCents;
+  return { creator, creatorWallet, existing, live, priceUsdCents };
+}
+
+export async function GET(
+  _req: Request,
+  { params }: { params: Promise<{ username: string }> }
+) {
+  let user;
+  try {
+    user = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+  const { username } = await params;
+  const resolved = await resolveCheckout(username, user.id);
+  if ("error" in resolved) {
+    return NextResponse.json(
+      { error: resolved.error },
+      { status: resolved.status }
+    );
+  }
+
+  const treasury = process.env.SOLANA_TREASURY_ADDRESS;
+  const mint = process.env.NEXT_PUBLIC_USDC_MINT;
+  if (!treasury || !mint) {
+    return NextResponse.json(
+      {
+        error:
+          "SOLANA_TREASURY_ADDRESS and NEXT_PUBLIC_USDC_MINT must be configured.",
+      },
+      { status: 500 }
+    );
+  }
+
+  const { priceUsdCents, creator, creatorWallet, existing, live } = resolved;
+  const { platformFeeCents, creatorNetCents } = creatorSubSplit(priceUsdCents);
+
+  return NextResponse.json({
+    creator: { username: creator.username, displayName: creator.displayName },
+    mint,
+    amountUsd: priceUsdCents / 100,
+    // cents → USDC atomic (6 decimals) = ×10^4.
+    amountAtomic: priceUsdCents * 10_000,
+    legs: [
+      {
+        destination: creatorWallet,
+        amountAtomic: creatorNetCents * 10_000,
+        purpose: "creator",
+      },
+      {
+        destination: treasury,
+        amountAtomic: platformFeeCents * 10_000,
+        purpose: "platform_fee",
+      },
+    ],
+    renewal:
+      live && existing
+        ? { currentPeriodEnd: existing.currentPeriodEnd.toISOString() }
+        : null,
+    priceUsd: priceUsdCents / 100,
+  });
+}
+
+export async function POST(
+  req: Request,
+  { params }: { params: Promise<{ username: string }> }
+) {
+  let user;
+  try {
+    user = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+  const { username } = await params;
+
+  let body: z.infer<typeof ConfirmSchema>;
+  try {
+    body = ConfirmSchema.parse(await req.json());
+  } catch {
+    return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+  }
+
+  // Replay/idempotency — one payment row per on-chain transfer.
+  if (await creatorSubPaymentExists(body.signature)) {
+    return NextResponse.json({ ok: true, alreadyApplied: true });
+  }
+
+  const resolved = await resolveCheckout(username, user.id);
+  if ("error" in resolved) {
+    return NextResponse.json(
+      { error: resolved.error },
+      { status: resolved.status }
+    );
+  }
+  const { priceUsdCents, creator, creatorWallet } = resolved;
+  const { platformFeeCents, creatorNetCents } = creatorSubSplit(priceUsdCents);
+
+  // BOTH legs verified atomically against the same signature, payer
+  // bound to the claimant's wallet — fail closed on RPC trouble.
+  let verified: boolean;
+  try {
+    verified = await verifyUsdcTransfers(
+      body.signature,
+      [
+        { ownerAddress: creatorWallet, minUsdc: creatorNetCents / 100 },
+        {
+          ownerAddress: process.env.SOLANA_TREASURY_ADDRESS ?? "",
+          minUsdc: platformFeeCents / 100,
+        },
+      ],
+      body.walletAddress
+    );
+  } catch {
+    return NextResponse.json(
+      { error: "VERIFICATION_UNAVAILABLE" },
+      { status: 502 }
+    );
+  }
+  if (!verified) {
+    return NextResponse.json(
+      { error: "PAYMENT_NOT_VERIFIED" },
+      { status: 402 }
+    );
+  }
+
+  // Referral — resolved AFTER the money is verified; invalid input
+  // degrades to null (never fails a claim whose USDC already moved).
+  // RECORDED ONLY: no payout accrual is specced for creator subs.
+  const referrer = body.referral?.trim()
+    ? await resolveReferrer(body.referral, user.id)
+    : null;
+
+  const sub = await createOrExtendCreatorSub({
+    subscriberId: user.id,
+    creatorId: creator.id,
+    priceUsdCents,
+    referrerId: referrer?.id ?? null,
+  });
+  if (!sub) {
+    return NextResponse.json({ error: "NOT_MIGRATED" }, { status: 503 });
+  }
+  await insertCreatorSubPayment({
+    subscriptionId: sub.id,
+    amountUsdCents: priceUsdCents,
+    platformFeeCents,
+    creatorNetCents,
+    txSignature: body.signature,
+  });
+
+  return NextResponse.json({
+    ok: true,
+    subscription: {
+      id: sub.id,
+      creatorUsername: creator.username,
+      currentPeriodEnd: sub.currentPeriodEnd.toISOString(),
+      priceUsd: priceUsdCents / 100,
+    },
+  });
+}
