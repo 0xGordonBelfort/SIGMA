@@ -46,6 +46,7 @@ export default async function OrgDashboardPage({
         badgeUrl: org.badgeUrl,
         status: org.status,
         currentPeriodEnd: org.currentPeriodEnd?.toISOString() ?? null,
+        hasStripe: !!org.stripeSubscriptionId,
       }}
       initialMembers={org.members.map((m) => ({
         id: m.id,

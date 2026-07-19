@@ -30,6 +30,19 @@ interface OrgSummary {
   badgeUrl: string | null;
   status: string;
   currentPeriodEnd: string | null;
+  /** True when the org bills through Stripe (auto-renews). USDC orgs
+   *  (false) renew manually — the billing card below turns into a
+   *  "Renew" surface near/past the period end. */
+  hasStripe: boolean;
+}
+
+/** Billing readout returned by the member-add API — authoritative
+ *  next-renewal quote so seat adds are never a billing surprise. */
+interface SeatBilling {
+  seats: number;
+  monthlyUsd: number;
+  method: "stripe" | "usdc";
+  billsAtNextRenewal: boolean;
 }
 
 interface MemberRow {
@@ -58,6 +71,8 @@ export function OrgDashboard({
   const [handle, setHandle] = useState("");
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Post-add billing readout ("bills at next renewal: $X/mo").
+  const [billingNote, setBillingNote] = useState<string | null>(null);
   // Checkout state
   const [usdcBusy, setUsdcBusy] = useState(false);
   const [stripeBusy, setStripeBusy] = useState(false);
@@ -161,6 +176,7 @@ export function OrgDashboard({
 
   async function add() {
     setError(null);
+    setBillingNote(null);
     if (!handle.trim()) return;
     setAdding(true);
     try {
@@ -171,13 +187,23 @@ export function OrgDashboard({
       });
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error ?? "Failed to add member");
+        throw new Error(humanizeCodeError(data.error ?? "Failed to add member"));
       }
       setMembers((m) => {
         if (m.some((x) => x.user.id === data.member.user.id)) return m;
         return [data.member, ...m];
       });
       setHandle("");
+      // Authoritative next-bill readout from the server — USDC seats
+      // bill at the NEXT renewal, Stripe seats prorate immediately.
+      const billing = data.billing as SeatBilling | undefined;
+      if (billing) {
+        setBillingNote(
+          billing.billsAtNextRenewal
+            ? `Seat added — bills at your next renewal: $${billing.monthlyUsd}/mo (${billing.seats} seat${billing.seats === 1 ? "" : "s"}).`
+            : `Seat added — prorated on your card now; new total $${billing.monthlyUsd}/mo (${billing.seats} seat${billing.seats === 1 ? "" : "s"}).`
+        );
+      }
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -195,6 +221,25 @@ export function OrgDashboard({
   }
 
   const monthlyGross = BASE_PRICE + members.length * SEAT_PRICE;
+
+  // Billing-card moments — see the card's comment block below. Only
+  // USDC orgs (no Stripe auto-renew) get the due-soon nudge; Stripe
+  // orgs renew themselves.
+  const RENEWAL_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+  const periodEnd = org.currentPeriodEnd ? new Date(org.currentPeriodEnd) : null;
+  const renewalDueSoon =
+    org.status === "ACTIVE" &&
+    !org.hasStripe &&
+    periodEnd !== null &&
+    periodEnd.getTime() - Date.now() < RENEWAL_WINDOW_MS;
+  const showBillingCard = org.status !== "ACTIVE" || renewalDueSoon;
+  const periodEndLabel = periodEnd
+    ? periodEnd.toLocaleDateString(undefined, {
+        month: "short",
+        day: "numeric",
+      })
+    : "soon";
+  const isRenewal = org.status === "PAST_DUE" || renewalDueSoon;
   // Whitelist trumps everything; otherwise apply the % off if a code is
   // applied. Rounded to cents-precision so the displayed total matches
   // what the API will charge.
@@ -463,6 +508,9 @@ export function OrgDashboard({
           </Button>
         </div>
         {error && <p className="mt-2 text-sm text-red-400">{error}</p>}
+        {billingNote && (
+          <p className="mt-2 text-sm text-green-300">{billingNote}</p>
+        )}
       </Card>
 
       {/* Member list */}
@@ -520,18 +568,34 @@ export function OrgDashboard({
         )}
       </div>
 
-      {/* Activation — moved to the bottom so creators configure their team
-          first, then choose a payment method. Dual rails: Stripe card and
-          USDC via connected wallet. */}
-      {org.status !== "ACTIVE" && (
+      {/* Activation / RENEWAL — moved to the bottom so creators configure
+          their team first, then choose a payment method. Dual rails:
+          Stripe card and USDC via connected wallet. The SAME card serves
+          three moments (the USDC PATCH extends-not-duplicates, so paying
+          from any of them just works):
+            • PENDING_PAYMENT / CANCELED → first activation
+            • PAST_DUE                  → overdue renewal (perks paused)
+            • ACTIVE USDC org within 7 days of currentPeriodEnd →
+              "renewal due soon" (USDC has no auto-renew; early renewal
+              stacks a full month on the remaining period) */}
+      {showBillingCard && (
         <Card className="p-5 border-yellow-500/40 bg-yellow-500/5">
           <div className="flex items-start gap-3">
             <AlertCircle size={18} className="text-yellow-400 mt-0.5" />
             <div className="flex-1 min-w-0">
-              <h3 className="font-semibold">Activate your badge program</h3>
+              <h3 className="font-semibold">
+                {org.status === "PAST_DUE"
+                  ? "Renew your badge program"
+                  : renewalDueSoon
+                    ? "Renewal due soon"
+                    : "Activate your badge program"}
+              </h3>
               <p className="text-sm text-ink-300 mt-1">
-                Your organization is set up but not yet billed. Choose how
-                you'd like to pay below.
+                {org.status === "PAST_DUE"
+                  ? "Your payment is overdue — the gold check, Δ badges and 2× Diamond rewards are paused until you renew. Your account is otherwise unaffected."
+                  : renewalDueSoon
+                    ? `Your USDC period ends ${periodEndLabel}. USDC doesn't auto-renew — renew now to keep everything live (renewing early stacks a full month on top of what's left).`
+                    : "Your organization is set up but not yet billed. Choose how you'd like to pay below."}
               </p>
               <div className="mt-3 rounded-2xl bg-black/40 border border-ink-700 px-4 py-3">
                 <div className="flex items-baseline justify-between gap-3">
@@ -719,7 +783,11 @@ export function OrgDashboard({
                   ) : (
                     <CreditCard size={16} />
                   )}
-                  {whitelisted ? "Activate (free)" : "Pay with card"}
+                  {whitelisted
+                    ? "Activate (free)"
+                    : isRenewal
+                      ? "Renew with card"
+                      : "Pay with card"}
                 </button>
                 <button
                   type="button"
@@ -734,7 +802,11 @@ export function OrgDashboard({
                   ) : (
                     <Wallet size={16} />
                   )}
-                  {whitelisted ? "Activate (free)" : "Pay with USDC"}
+                  {whitelisted
+                    ? "Activate (free)"
+                    : isRenewal
+                      ? "Renew now (USDC)"
+                      : "Pay with USDC"}
                 </button>
               </div>
 
@@ -752,8 +824,10 @@ export function OrgDashboard({
                 <p className="mt-2 text-sm text-red-400">{checkoutError}</p>
               )}
 
-              {/* Cancel — wipes the pending org. Only offered while not yet
-                  ACTIVE (the API enforces the same rule). */}
+              {/* Cancel — wipes the pending org. Only offered while the
+                  org has never activated (a PAST_DUE/renewal card must
+                  not dangle a delete next to the renew buttons). */}
+              {org.status === "PENDING_PAYMENT" && (
               <div className="mt-4 pt-3 border-t border-ink-700">
                 <button
                   type="button"
@@ -773,6 +847,7 @@ export function OrgDashboard({
                   organizations list.
                 </p>
               </div>
+              )}
             </div>
           </div>
         </Card>
