@@ -83,7 +83,17 @@ export async function POST(
     // SOLANA_SPL — must hold at least `tokenGateMinAmount` of the mint
     //              (defaults to 1 if creator forgot to set it).
     if (chain === "SOLANA_NFT" || chain === "SOLANA_SPL") {
-      if (!user.walletAddress) {
+      // BUG FIX: this used to check ONLY the legacy walletAddress —
+      // holders whose tokens live in the embedded Sigma Wallet (the
+      // wallet the app actually buys into) were locked out of gated
+      // rooms. Resolve BOTH wallets and let any passing one grant
+      // entry, exactly like the community gate
+      // (checkCommunityAccessForUser in src/lib/communities/gate.ts).
+      const wallets = [
+        (user as any).embeddedWalletAddress,
+        user.walletAddress,
+      ].filter((w): w is string => !!w);
+      if (wallets.length === 0) {
         return NextResponse.json(
           { error: "TOKEN_GATE_NO_WALLET" },
           { status: 403 }
@@ -93,11 +103,15 @@ export async function POST(
         chain === "SOLANA_SPL"
           ? Number((stream as any).tokenGateMinAmount) || 1
           : 1;
-      const holds = await walletHoldsSplMint({
-        walletAddress: user.walletAddress,
-        mintAddress: mint,
-        minAmount,
-      });
+      let holds = false;
+      for (const walletAddress of wallets) {
+        if (
+          await walletHoldsSplMint({ walletAddress, mintAddress: mint, minAmount })
+        ) {
+          holds = true;
+          break;
+        }
+      }
       if (!holds) {
         return NextResponse.json(
           { error: "TOKEN_GATE_FAILED", mint, minAmount, chain },
