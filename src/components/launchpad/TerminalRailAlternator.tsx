@@ -51,6 +51,27 @@ export function TerminalRailAlternator({
   const [active, setActive] = useState<ActiveRail>("trending");
   const trendingWrapRef = useRef<HTMLDivElement>(null);
   const boostWrapRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  // Round 28 perf: the alternator now mounts on every Terminal tab PLUS
+  // Profile + For You — pause every animation inside the slot while it is
+  // scrolled offscreen (compositor work for pixels nobody sees). Play-state
+  // pause also freezes the marquee's animationiteration clock, so the
+  // trending⇄boost handover simply resumes where it left off on scroll-in.
+  const [offscreen, setOffscreen] = useState(false);
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver(
+      ([entry]) => setOffscreen(!entry.isIntersecting),
+      // No margin: pause the instant the slot fully leaves the viewport.
+      // (With a positive margin, shallow-scroll pages — the board only
+      // scrolls ~324px — could never disengage the slot at all.)
+      { rootMargin: "0px" }
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
 
   // Dropdown category change → snap back to Trending so the re-theme/re-rank
   // is visible immediately (unless the new category ranks empty).
@@ -72,14 +93,21 @@ export function TerminalRailAlternator({
 
   return (
     <div
+      ref={rootRef}
       data-active-rail={active}
+      data-offscreen={offscreen ? "true" : undefined}
       // Round 28 containment fix: the single grid track must be pinned to
       // the CONTAINER width — minmax(0,1fr) — or it auto-sizes to the
       // marquees' w-max tracks (thousands of px), which blew the rails'
       // overflow-x-clip hosts wide open: the page-level horizontal scroll
       // on the Terminal, and the carousel bleeding under the Docking
       // Station column on For You/Profile. min-w-0 guards the flex side.
-      className="relative z-30 grid min-w-0 shrink-0 [grid-template-areas:'rail'] [grid-template-columns:minmax(0,1fr)]"
+      className={cn(
+        "relative z-30 grid min-w-0 shrink-0 [grid-template-areas:'rail'] [grid-template-columns:minmax(0,1fr)]",
+        // Offscreen → every animation inside the slot holds (see the
+        // IntersectionObserver above).
+        offscreen && "[&_*]:[animation-play-state:paused]"
+      )}
     >
       <div
         ref={trendingWrapRef}

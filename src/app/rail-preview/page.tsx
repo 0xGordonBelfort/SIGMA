@@ -20,6 +20,10 @@ export default function RailPreviewPage() {
           PageRailAlternator — standalone mount (as on Profile / For You)
         </div>
         <PageRailAlternator />
+        {/* Tall spacer (round 28): lets the offscreen-pause
+            IntersectionObserver be exercised — scroll the rail out and its
+            animations hold. Dev-only page, purely a test harness. */}
+        <div aria-hidden className="h-[1800px]" />
       </div>
     </div>
   );
