@@ -74,7 +74,8 @@ export async function resolveWalletIdentities(
       handle: u.username,
       displayName: u.displayName,
       avatarUrl: u.avatarUrl,
-      diamonds: u.greenDiamonds,
+      // Number()-wrapped: BigInt post-migration; identities are JSON-serialized.
+      diamonds: Number(u.greenDiamonds),
     };
     // A user may match on either column; index both so lookups by whichever
     // address the trade was signed with succeed.

@@ -90,7 +90,12 @@ model User {
   // scanner (500 per scan). Admin-granted via POST /api/diamonds/rewards/grant
   // (gated on canGiftPoints) and debited by POST /api/diamonds/vault/scan. Persisted
   // so the cost + awards are tamper-proof (the client can't fake a balance or a win).
-  greenDiamonds Int @default(0)
+  // BigInt (was Int — badge-billing phase 4, M1): whale balances from
+  // trading rewards + auction flows outgrow Int32. Every server read is
+  // Number()-wrapped for JSON (values stay far below 2^53 in practice);
+  // writes use plain JS numbers, which Prisma accepts for BigInt columns.
+  // Type ALTER rides the coordinated migration (docs/badge-system-migration.md).
+  greenDiamonds BigInt @default(0)
 
   // Diamonds: the manual-award ledger + the Vault-scan ledger (idempotency + audit).
   diamondRewardsSent     DiamondReward[]    @relation("DiamondRewardSender")
