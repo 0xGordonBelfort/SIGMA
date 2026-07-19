@@ -19,6 +19,7 @@ import {
 } from "@/lib/wallets";
 import { validateHandleFull } from "@/lib/handle-validation";
 import { getFounderUser } from "@/lib/admin";
+import { resolveReferrer } from "@/lib/referral";
 
 const Schema = z.object({
   username: z.string().min(3).max(20).regex(/^[a-z0-9_]+$/),
@@ -74,26 +75,9 @@ const Schema = z.object({
 // so 30 minutes is comfortably generous while still fatal to the attack.
 const REFERRER_ATTACH_WINDOW_MS = 30 * 60 * 1000;
 
-/** Resolve "referrer" input to a User by trying:
- *   1. Affiliate referralCode lookup
- *   2. Username lookup (strip @)
- */
-async function resolveReferrer(input: string | undefined, selfUserId: string) {
-  if (!input) return null;
-  const cleaned = input.trim().replace(/^@/, "");
-  if (!cleaned) return null;
-
-  // Try as referralCode first
-  let user = await prisma.user.findUnique({ where: { referralCode: cleaned } });
-  if (!user) {
-    // Try as username
-    user = await prisma.user.findUnique({
-      where: { username: cleaned.toLowerCase() },
-    });
-  }
-  if (!user || user.id === selfUserId) return null;
-  return user;
-}
+// resolveReferrer (code-or-@username, self-blocking) used to live here as
+// a private helper; it moved VERBATIM to src/lib/referral.ts so the badge
+// checkouts' purchase-time referral entry resolves exactly like signup.
 
 /** Mirror of the placeholder-username derivation getCurrentUser() uses
  *  when it lazily provisions a brand-new User row (src/lib/auth.ts —
@@ -348,7 +332,9 @@ export async function POST(req: Request) {
   }
 
   return NextResponse.json({
-    user: updated,
+    // greenDiamonds Number()-wrapped: BigInt post-migration; JSON can't
+    // carry BigInt (values ≪ 2^53).
+    user: { ...updated, greenDiamonds: Number(updated.greenDiamonds ?? 0) },
     referrerLinked: !!referrer,
     followedFounder,
   });

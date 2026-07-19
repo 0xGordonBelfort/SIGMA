@@ -10,9 +10,10 @@
 //   • Team Delta — $9/member/mo   — Δ badge for every ACTIVE org member
 //   • Gold       — $99/mo         — organization gold checkmark (org + owner)
 //
-// ALL three tiers carry the same universal perk — 2× Diamond rewards —
-// so every card wears an identical "2×" diamond chip rather than
-// treating the multiplier as a differentiator.
+// The 2× Diamond rewards multiplier is an ORG-tier perk: Gold and Team
+// Delta wear the "2×" diamond chip; Matrix deliberately does NOT — the
+// $18/mo tier buys the badge only (product decision, badge-billing
+// phase 1, matching src/lib/subscriptionPerks.ts).
 //
 // Portal + overlay mechanics follow the MaxAIModal precedent exactly
 // (createPortal to <body>, Esc + backdrop close, body scroll lock),
@@ -25,39 +26,116 @@
 // names in feeds.
 //
 // CTA wiring:
-//   • Matrix → POST /api/subscriptions/matrix/checkout
+//   • "Already active" state → GET /api/me/subscriptions on open (the
+//     real status endpoint — a live matrix entry flips the card to
+//     "Active ✓" before any checkout attempt; the checkout 409s below
+//     remain as backstops only).
+//   • Matrix (card) → POST /api/subscriptions/matrix/checkout
 //       200 { url }                  → window.location.assign(url)
 //       409 { error: ALREADY_SUBSCRIBED } → card flips to "Active ✓"
 //       503 { error: STRIPE_NOT_CONFIGURED } / network → inline error
-//     (There is no GET status endpoint under /api/subscriptions/** yet,
-//     so the 409 is the source of truth for "already subscribed".)
+//   • Matrix (USDC) → two-phase flow against /api/subscriptions/solana/create:
+//       1. GET  → { destination, mint, amountUsd, amountAtomic } (409 → Active)
+//       2. sign + send the SPL transfer with the Sigma Wallet — the
+//          EXACT WithdrawModal recipe (readWindowSigner bridge,
+//          idempotent dest-ATA create, SOL fee floor, blockhash confirm
+//          raced against a hard timeout, double-send guard, terminal
+//          unknown state that only ever re-runs the POST — re-SIGNING
+//          after a broadcast could move the money twice)
+//       3. POST { signature, walletAddress } → server verifies on-chain
+//          and creates/extends the GREEN_MATRIX sub → "Active ✓"
 //   • Gold + Team Delta → /orgs/new (the create-org flow already prices
-//     the $99 base + $9 seats), with a "Manage your organizations"
-//     footer link to /orgs.
+//     the $99 base + $9 seats, and its dashboard checkout takes card OR
+//     USDC), with a "Manage your organizations" footer link to /orgs.
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
-import { Loader2, Check } from "lucide-react";
+import {
+  Connection,
+  PublicKey,
+  Transaction,
+  TransactionExpiredBlockheightExceededError,
+} from "@solana/web3.js";
+import {
+  createAssociatedTokenAccountIdempotentInstruction,
+  createTransferInstruction,
+  getAssociatedTokenAddressSync,
+} from "@solana/spl-token";
+import { Loader2, Check, Wallet } from "lucide-react";
 import { VerifiedCheck } from "@/components/verification/VerifiedCheck";
 import { HollowCheckSeal } from "@/components/icons/HollowCheckSeal";
 import { DeltaGlyph } from "@/components/org/BadgeIcon";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { cn } from "@/lib/utils";
+import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { readWindowSigner } from "@/lib/solana/useSigma";
+import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
+import { priceUsd } from "@/lib/pricing";
 
 interface BadgesModalProps {
   open: boolean;
   onClose: () => void;
 }
 
-/** Matrix CTA lifecycle. "active" is sticky for the session once a 409
- *  confirms the viewer already holds the subscription — reopening the
- *  modal keeps showing "Active ✓" instead of re-offering checkout. */
+/** Matrix CTA lifecycle. "active" is sticky for the session once the
+ *  status endpoint (or a checkout 409 / verified USDC payment) confirms
+ *  the viewer holds the subscription — reopening the modal keeps
+ *  showing "Active ✓" instead of re-offering checkout. */
 type MatrixStatus = "idle" | "loading" | "active";
+
+/** USDC CTA lifecycle. "unknown" is the post-broadcast terminal state —
+ *  the transfer MAY have landed, so the button degrades to a POST-only
+ *  "Retry verification" (never re-signs; see WithdrawModal precedent). */
+type UsdcStatus = "idle" | "sending" | "unknown";
+
+/** Displayed/gating price for the Matrix tier — the server quotes the
+ *  canonical amount on GET, this is only the pre-flight balance gate. */
+const MATRIX_USD = priceUsd("membershipMonthly", "web");
+
+/** Same fee constants as WithdrawModal — conservative SOL floor for an
+ *  SPL transfer's network fee, and ATA rent when the treasury token
+ *  account needs creating (paid by the sender). */
+const USDC_FEE_FLOOR_SOL = 0.00001;
+const ATA_RENT_SOL = 0.00204;
+
+/** Hard ceiling on confirmation wait — belt-and-suspenders on top of
+ *  the lastValidBlockHeight bound so the spinner can't spin forever. */
+const CONFIRM_TIMEOUT_MS = 90_000;
 
 export function BadgesModal({ open, onClose }: BadgesModalProps) {
   const [matrixStatus, setMatrixStatus] = useState<MatrixStatus>("idle");
   const [matrixError, setMatrixError] = useState<string | null>(null);
+  // Richer live-sub info from /api/me/subscriptions — lets the Active
+  // card render the GRACE state honestly (badge still live per the
+  // perk rule, but the clock is running) and keep the USDC rail open
+  // as a RENEW action. Null when "active" came from a checkout 409.
+  const [matrixInfo, setMatrixInfo] = useState<{
+    status: "ACTIVE" | "GRACE_PERIOD";
+    method: "STRIPE" | "SOLANA";
+    currentPeriodEnd: string;
+  } | null>(null);
+  const [usdcStatus, setUsdcStatus] = useState<UsdcStatus>("idle");
+  const [usdcError, setUsdcError] = useState<string | null>(null);
+  // Signature held for the "unknown" state's POST-only retry.
+  const [usdcSig, setUsdcSig] = useState<string | null>(null);
+
+  // Purchase-time referral — per-purchase attribution: always editable,
+  // prefilled with the signup referrer as a convenience, validated live
+  // via /api/referrals/validate, sent with BOTH Matrix rails.
+  const [referralInput, setReferralInput] = useState("");
+  const [referralState, setReferralState] = useState<
+    "idle" | "checking" | "valid" | "invalid" | "self"
+  >("idle");
+  const [referralWho, setReferralWho] = useState<string | null>(null);
+  const [referralPrefilled, setReferralPrefilled] = useState(false);
+
+  const wallet = useSigmaWallet();
+  // Same connection recipe as the trade path / WithdrawModal.
+  const connection = useMemo(
+    () => new Connection(SOLANA_RPC_URL, "confirmed"),
+    []
+  );
 
   // Esc to close + body scroll lock — identical to MaxAIModal.
   useEffect(() => {
@@ -77,12 +155,113 @@ export function BadgesModal({ open, onClose }: BadgesModalProps) {
   // Clear transient state on each open: a stale error shouldn't greet
   // the user next time, and an in-flight "loading" (user navigated
   // back from Stripe via bfcache) should re-offer the button. The
-  // sticky "active" state survives on purpose.
+  // sticky "active" state survives on purpose — and so does the USDC
+  // "unknown" state (its signature may still land; only the POST-only
+  // retry is safe, never a fresh signing round).
   useEffect(() => {
     if (!open) return;
     setMatrixError(null);
     setMatrixStatus((s) => (s === "loading" ? "idle" : s));
+    setUsdcStatus((s) => (s === "sending" ? "idle" : s));
+    setUsdcError((e) => (usdcStatus === "unknown" ? e : null));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
+
+  // Real "already active" state — one status fetch per open. 401
+  // (signed out) and network errors degrade silently to the idle
+  // storefront; the checkout 409s still backstop those cases.
+  useEffect(() => {
+    if (!open || matrixStatus === "active") return;
+    let cancelled = false;
+    fetch("/api/me/subscriptions")
+      .then((r) => (r.ok ? r.json() : null))
+      .then(
+        (
+          data: {
+            matrix?: {
+              status: "ACTIVE" | "GRACE_PERIOD";
+              method: "STRIPE" | "SOLANA";
+              currentPeriodEnd: string;
+            } | null;
+          } | null
+        ) => {
+          if (cancelled || !data?.matrix) return;
+          setMatrixStatus("active");
+          setMatrixInfo({
+            status: data.matrix.status,
+            method: data.matrix.method,
+            currentPeriodEnd: data.matrix.currentPeriodEnd,
+          });
+        }
+      )
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  // Referral prefill — the signup referrer, when one exists, as a
+  // per-purchase DEFAULT (fully editable; the buyer can clear or name
+  // someone else on every purchase). Only fills an untouched field.
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    fetch("/api/referrals/validate")
+      .then((r) => (r.ok ? r.json() : null))
+      .then(
+        (data: { default?: { username?: string } | null } | null) => {
+          if (cancelled || !data?.default?.username) return;
+          setReferralInput((v) => {
+            if (v.trim()) return v; // user already typed — never clobber
+            setReferralState("valid");
+            setReferralWho(data.default!.username!);
+            setReferralPrefilled(true);
+            return `@${data.default!.username}`;
+          });
+        }
+      )
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  // Debounced live validation of a hand-typed referral entry.
+  useEffect(() => {
+    const value = referralInput.trim();
+    if (!value) {
+      setReferralState("idle");
+      setReferralWho(null);
+      return;
+    }
+    if (referralPrefilled) return; // prefill arrives pre-validated
+    setReferralState("checking");
+    const t = setTimeout(() => {
+      fetch(`/api/referrals/validate?ref=${encodeURIComponent(value)}`)
+        .then(async (r) => {
+          if (r.ok) {
+            const data = (await r.json()) as {
+              referrer?: { username?: string } | null;
+            };
+            if (data.referrer?.username) {
+              setReferralState("valid");
+              setReferralWho(data.referrer.username);
+              return;
+            }
+          }
+          setReferralState(r.status === 400 ? "self" : "invalid");
+          setReferralWho(null);
+        })
+        .catch(() => {
+          // Network blip — leave it unvalidated rather than scary-red;
+          // the server re-validates at checkout anyway.
+          setReferralState("idle");
+        });
+    }, 450);
+    return () => clearTimeout(t);
+  }, [referralInput, referralPrefilled]);
 
   async function startMatrixCheckout() {
     if (matrixStatus !== "idle") return;
@@ -91,7 +270,23 @@ export function BadgesModal({ open, onClose }: BadgesModalProps) {
     try {
       const res = await fetch("/api/subscriptions/matrix/checkout", {
         method: "POST",
+        headers: { "content-type": "application/json" },
+        // Purchase-time referral rides the checkout; the server resolves
+        // + stamps it into the session metadata (400 on garbage input).
+        body: JSON.stringify({ referral: referralInput.trim() || null }),
       });
+      if (res.status === 400) {
+        const data = (await res.json().catch(() => null)) as {
+          error?: string;
+        } | null;
+        setMatrixStatus("idle");
+        setMatrixError(
+          data?.error === "REFERRAL_INVALID"
+            ? "That referral code or @handle didn't resolve — fix or clear it."
+            : "Couldn't start checkout — please try again."
+        );
+        return;
+      }
       if (res.status === 409) {
         // ALREADY_SUBSCRIBED — the viewer holds an ACTIVE/GRACE_PERIOD
         // Matrix subscription. Not an error: flip the card to Active.
@@ -119,6 +314,296 @@ export function BadgesModal({ open, onClose }: BadgesModalProps) {
     } catch {
       setMatrixStatus("idle");
       setMatrixError("Network error — please try again.");
+    }
+  }
+
+  /* ── USDC (Sigma Wallet) payment ─────────────────────────────────── */
+
+  // A SOLANA sub in its grace window keeps the USDC rail open as a
+  // RENEW action even though the card shows Active — the server's
+  // extend-not-duplicate semantics make the payment a catch-up, and
+  // hiding the rail here would strand exactly the user the grace
+  // window exists for.
+  const graceRenewable =
+    matrixInfo?.status === "GRACE_PERIOD" && matrixInfo.method === "SOLANA";
+
+  // Signer readiness read per render (cheap global) so the CTA gates
+  // honestly while Privy boots / when signed out.
+  const signerReady = readWindowSigner() !== null;
+  const walletConnected = wallet.ready && !!wallet.address;
+  const usdcShort =
+    walletConnected &&
+    wallet.usdcBalance !== null &&
+    wallet.usdcBalance < MATRIX_USD;
+  const canPayUsdc = walletConnected && signerReady && !usdcShort;
+
+  // Disabled-state hint under the USDC button — one honest reason at a
+  // time, mirroring WithdrawModal's CTA copy.
+  const usdcHint = !walletConnected
+    ? "Connect your Sigma Wallet to pay with USDC."
+    : !signerReady
+      ? "Wallet signer not ready — sign in again."
+      : usdcShort
+        ? `Not enough USDC — $${MATRIX_USD} needed in your Sigma Wallet.`
+        : null;
+
+  /** Phase 2 of the USDC flow: hand the signature to the server for
+   *  on-chain verification. Idempotent server-side (keyed on the
+   *  signature), so the "unknown" state may safely re-run JUST this. */
+  async function claimUsdcPayment(
+    signature: string,
+    walletAddress: string
+  ): Promise<void> {
+    const res = await fetch("/api/subscriptions/solana/create", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        signature,
+        walletAddress,
+        // Per-purchase referral — resolved server-side at the verify
+        // step (invalid input degrades to no-referrer, never fails a
+        // claim whose USDC already moved).
+        referral: referralInput.trim() || null,
+      }),
+    });
+    if (res.status === 409) {
+      // ALREADY_SUBSCRIBED (Stripe-side) — not an error.
+      setUsdcStatus("idle");
+      setMatrixStatus("active");
+      return;
+    }
+    if (!res.ok) {
+      throw new Error(
+        res.status === 402
+          ? "The payment couldn't be verified on-chain yet."
+          : "The server couldn't record the payment."
+      );
+    }
+    setUsdcSig(null);
+    setUsdcError(null);
+    setUsdcStatus("idle");
+    setMatrixStatus("active");
+    // A grace-window renewal just cleared the arrears — reflect it so
+    // the yellow nudge disappears without a refetch.
+    setMatrixInfo((i) => (i ? { ...i, status: "ACTIVE" } : i));
+    void wallet.refresh();
+  }
+
+  /** POST-only retry for the terminal "unknown" state — never re-signs. */
+  async function retryUsdcClaim() {
+    if (usdcStatus !== "unknown" || !usdcSig || !wallet.address) return;
+    setUsdcError(null);
+    setUsdcStatus("sending");
+    try {
+      await claimUsdcPayment(usdcSig, wallet.address);
+    } catch (e) {
+      setUsdcError(
+        e instanceof Error && e.message
+          ? `${e.message} If the USDC left your wallet, retry in a minute — the payment is claimed by its signature, never charged twice.`
+          : "Verification failed — retry in a minute."
+      );
+      setUsdcStatus("unknown");
+    }
+  }
+
+  /** Full USDC flow: GET params → build + sign + send the SPL transfer
+   *  via the Sigma Wallet bridge → confirm → POST the signature. Also
+   *  the grace-window RENEW action (see graceRenewable). */
+  async function payWithUsdc() {
+    if (matrixStatus !== "idle" && !graceRenewable) return;
+    if (usdcStatus !== "idle") return;
+    setMatrixError(null);
+    setUsdcError(null);
+    setUsdcStatus("sending");
+    // Hoisted so the catch can tell pre-broadcast (retry trivially safe)
+    // from post-broadcast (re-signing could double-send) failures.
+    let sig: string | null = null;
+    try {
+      // 1) Server-quoted transfer params (treasury, mint, amount).
+      const initRes = await fetch("/api/subscriptions/solana/create");
+      if (initRes.status === 409) {
+        setUsdcStatus("idle");
+        setMatrixStatus("active");
+        return;
+      }
+      if (initRes.status === 401) {
+        throw new Error("Sign in to subscribe.");
+      }
+      const init = (await initRes.json().catch(() => null)) as {
+        destination?: unknown;
+        mint?: unknown;
+        amountUsd?: unknown;
+        amountAtomic?: unknown;
+      } | null;
+      if (
+        !initRes.ok ||
+        !init ||
+        typeof init.destination !== "string" ||
+        typeof init.mint !== "string" ||
+        typeof init.amountAtomic !== "number"
+      ) {
+        throw new Error("USDC payments aren't configured on this server yet.");
+      }
+      const amountUsd =
+        typeof init.amountUsd === "number" ? init.amountUsd : MATRIX_USD;
+
+      const sender = wallet.address;
+      const signer = readWindowSigner();
+      if (!sender || !signer) {
+        throw new Error(
+          "Sigma Wallet isn't ready to sign — close and reopen, or sign in again."
+        );
+      }
+      if ((wallet.usdcBalance ?? 0) < amountUsd) {
+        throw new Error(
+          `Not enough USDC — $${amountUsd} needed in your Sigma Wallet.`
+        );
+      }
+
+      // 2) Build the transfer — WithdrawModal's exact recipe.
+      const senderPk = new PublicKey(sender);
+      const destPk = new PublicKey(init.destination);
+      const mintPk = new PublicKey(init.mint);
+      const senderAta = getAssociatedTokenAddressSync(mintPk, senderPk);
+      // allowOwnerOffCurve: the treasury may be a program account.
+      const destAta = getAssociatedTokenAddressSync(mintPk, destPk, true);
+
+      const tx = new Transaction();
+      let destAtaExists = false;
+      let ataProbeSucceeded = true;
+      try {
+        destAtaExists =
+          (await connection.getAccountInfo(destAta, "confirmed")) !== null;
+      } catch {
+        destAtaExists = false;
+        ataProbeSucceeded = false;
+      }
+      if (!destAtaExists) {
+        // Creating the treasury ATA costs ~0.002 SOL rent on top of the
+        // fee, paid by the sender — fail readably instead of at preflight.
+        // Only enforced when the probe truly confirmed it's missing; on
+        // an RPC hiccup the idempotent create is a no-op on-chain.
+        if (
+          ataProbeSucceeded &&
+          (wallet.solBalance ?? 0) < ATA_RENT_SOL + USDC_FEE_FLOOR_SOL
+        ) {
+          throw new Error(
+            "You need ~0.0021 SOL in your Sigma Wallet to cover network fees for this payment."
+          );
+        }
+        tx.add(
+          createAssociatedTokenAccountIdempotentInstruction(
+            senderPk,
+            destAta,
+            destPk,
+            mintPk
+          )
+        );
+      } else if ((wallet.solBalance ?? 0) < USDC_FEE_FLOOR_SOL) {
+        throw new Error(
+          "You need a small amount of SOL in your Sigma Wallet to pay the network fee."
+        );
+      }
+      tx.add(
+        createTransferInstruction(
+          senderAta,
+          destAta,
+          senderPk,
+          BigInt(Math.round(init.amountAtomic))
+        )
+      );
+
+      // Fresh blockhash inside the send (never cached across retries).
+      const blockhash = await connection.getLatestBlockhash("confirmed");
+      tx.feePayer = senderPk;
+      tx.recentBlockhash = blockhash.blockhash;
+
+      // Sign via the bridge — Privy holds the key; we never see it.
+      const signed = await signer.signTransaction(tx);
+      const sentSig = await connection.sendRawTransaction(signed.serialize(), {
+        preflightCommitment: "confirmed",
+      });
+      sig = sentSig;
+
+      // Confirm — blockhash strategy raced against a hard timeout.
+      const conf = await Promise.race([
+        connection.confirmTransaction(
+          {
+            signature: sentSig,
+            blockhash: blockhash.blockhash,
+            lastValidBlockHeight: blockhash.lastValidBlockHeight,
+          },
+          "confirmed"
+        ),
+        new Promise<never>((_, reject) =>
+          setTimeout(
+            () => reject(new Error("Confirmation timed out.")),
+            CONFIRM_TIMEOUT_MS
+          )
+        ),
+      ]);
+      if (conf.value.err) {
+        throw new Error(
+          `Transfer failed on-chain: ${JSON.stringify(conf.value.err)}`
+        );
+      }
+
+      // 3) Verified transfer → claim the subscription.
+      await claimUsdcPayment(sentSig, sender);
+    } catch (e) {
+      const message =
+        e instanceof Error && e.message
+          ? e.message
+          : "Payment failed — please try again.";
+
+      // Nothing broadcast — retrying is trivially safe.
+      if (!sig) {
+        setUsdcError(message);
+        setUsdcStatus("idle");
+        return;
+      }
+
+      // Blockhash expiry is the ONE post-broadcast failure that proves
+      // the tx is dead, so it alone re-arms the full button.
+      if (e instanceof TransactionExpiredBlockheightExceededError) {
+        setUsdcError(
+          "The transaction expired before confirming — nothing was sent. You can safely try again."
+        );
+        setUsdcStatus("idle");
+        return;
+      }
+
+      // Post-broadcast, fate uncertain (or the claim POST failed after
+      // a confirmed transfer). Probe the signature once: if it landed
+      // clean, re-run the idempotent claim; on-chain failure re-arms.
+      try {
+        const st = await connection.getSignatureStatuses([sig]);
+        const status = st.value[0];
+        if (
+          status?.confirmationStatus === "confirmed" ||
+          status?.confirmationStatus === "finalized"
+        ) {
+          if (status.err) {
+            setUsdcError(
+              `Transfer failed on-chain: ${JSON.stringify(status.err)}`
+            );
+            setUsdcStatus("idle");
+            return;
+          }
+          await claimUsdcPayment(sig, wallet.address!);
+          return;
+        }
+      } catch {
+        // Probe/claim failed too — fall through to the unknown state.
+      }
+
+      // Terminal: the signed transfer may still land. The button
+      // degrades to a POST-only "Retry verification" — never re-signs.
+      setUsdcSig(sig);
+      setUsdcError(
+        `${message} The payment may still be settling (${sig.slice(0, 8)}…). Use "Retry verification" — the subscription is claimed by this signature and can never be charged twice.`
+      );
+      setUsdcStatus("unknown");
     }
   }
 
@@ -163,7 +648,8 @@ export function BadgesModal({ open, onClose }: BadgesModalProps) {
               Badges &amp; Subscriptions
             </h2>
             <p className="mt-0.5 text-[13px] text-ink-300">
-              Stand out and earn 2× Diamond Points on everything.
+              Stand out everywhere on Sigma — org tiers earn 2× Diamond
+              rewards.
             </p>
           </div>
           <button
@@ -199,35 +685,185 @@ export function BadgesModal({ open, onClose }: BadgesModalProps) {
             blurb="Personal verified badge — the hollow matrix-green seal next to your name, everywhere on Sigma."
             cta={
               matrixStatus === "active" ? (
-                // Active ✓ — the viewer already holds this tier.
-                <span className="w-full h-9 inline-flex items-center justify-center gap-1.5 rounded-xl border border-green-400/60 bg-green-400/10 text-green-300 text-[13px] font-extrabold">
-                  <Check size={14} strokeWidth={3} />
-                  Active
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  onClick={startMatrixCheckout}
-                  disabled={matrixStatus === "loading"}
-                  className={cn(
-                    "w-full h-9 inline-flex items-center justify-center gap-2 rounded-xl bg-green-500 text-black text-[13px] font-extrabold transition-all duration-150 ease-out",
-                    matrixStatus === "loading"
-                      ? "opacity-70 cursor-wait"
-                      : "hover:bg-green-400 active:scale-[0.97]"
-                  )}
-                >
-                  {matrixStatus === "loading" ? (
+                // Active ✓ — the viewer already holds this tier. In the
+                // GRACE window the badge is still live (perk rule) but
+                // the USDC rail stays open as a renew catch-up.
+                <div className="space-y-2">
+                  <span className="w-full h-9 inline-flex items-center justify-center gap-1.5 rounded-xl border border-green-400/60 bg-green-400/10 text-green-300 text-[13px] font-extrabold">
+                    <Check size={14} strokeWidth={3} />
+                    {graceRenewable ? "Active — grace" : "Active"}
+                  </span>
+                  {graceRenewable && (
                     <>
-                      <Loader2 size={14} className="animate-spin" />
-                      Redirecting…
+                      <p className="text-[10px] leading-snug text-yellow-300/90">
+                        Payment missed — your badge stays through{" "}
+                        {new Date(
+                          matrixInfo!.currentPeriodEnd
+                        ).toLocaleDateString(undefined, {
+                          month: "short",
+                          day: "numeric",
+                        })}
+                        &apos;s grace day. Renew to keep it.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void (usdcStatus === "unknown"
+                            ? retryUsdcClaim()
+                            : payWithUsdc())
+                        }
+                        disabled={
+                          usdcStatus === "sending" ||
+                          (usdcStatus === "idle" && !canPayUsdc)
+                        }
+                        className={cn(
+                          "w-full h-9 inline-flex items-center justify-center gap-1.5 rounded-xl border border-green-400/60 bg-green-400/10 text-green-300 text-[12px] font-extrabold transition-all duration-150 ease-out",
+                          usdcStatus === "sending"
+                            ? "opacity-70 cursor-wait"
+                            : usdcStatus === "idle" && !canPayUsdc
+                              ? "opacity-40 cursor-not-allowed"
+                              : "hover:bg-green-400/20 hover:border-green-300 active:scale-[0.97]"
+                        )}
+                      >
+                        {usdcStatus === "sending" ? (
+                          <>
+                            <Loader2 size={13} className="animate-spin" />
+                            Confirming…
+                          </>
+                        ) : usdcStatus === "unknown" ? (
+                          "Retry verification"
+                        ) : (
+                          <>
+                            <Wallet size={13} strokeWidth={2.5} />
+                            Renew with Sigma Wallet (USDC)
+                          </>
+                        )}
+                      </button>
+                      {usdcHint && usdcStatus === "idle" && (
+                        <p className="text-[10px] leading-snug text-ink-500">
+                          {usdcHint}
+                        </p>
+                      )}
                     </>
-                  ) : (
-                    "Get Matrix"
                   )}
-                </button>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {/* Referral — optional, per-purchase, always editable.
+                      Prefilled with the signup referrer when one exists. */}
+                  <div>
+                    <input
+                      type="text"
+                      value={referralInput}
+                      onChange={(e) => {
+                        setReferralPrefilled(false);
+                        setReferralInput(e.target.value);
+                      }}
+                      placeholder="Referral code or @handle (optional)"
+                      spellCheck={false}
+                      autoComplete="off"
+                      className={cn(
+                        "w-full h-8 rounded-lg border bg-ink-900/60 px-2.5 text-[11px] text-white placeholder:text-ink-600 outline-none transition",
+                        referralState === "invalid" || referralState === "self"
+                          ? "border-red-500/50 focus:border-red-400"
+                          : referralState === "valid"
+                            ? "border-green-400/40 focus:border-green-400/70"
+                            : "border-ink-700 focus:border-green-400/50"
+                      )}
+                    />
+                    {referralState !== "idle" && (
+                      <p
+                        className={cn(
+                          "mt-1 text-[10px] leading-snug",
+                          referralState === "valid"
+                            ? "text-green-300/90"
+                            : referralState === "checking"
+                              ? "text-ink-500"
+                              : "text-red-400"
+                        )}
+                      >
+                        {referralState === "checking"
+                          ? "Checking…"
+                          : referralState === "valid"
+                            ? `✓ Referred by @${referralWho}${referralPrefilled ? " (your signup referrer — editable)" : ""}`
+                            : referralState === "self"
+                              ? "That's you — name someone else."
+                              : "Unknown referral code or @handle."}
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={startMatrixCheckout}
+                    disabled={
+                      matrixStatus === "loading" || usdcStatus === "sending"
+                    }
+                    className={cn(
+                      "w-full h-9 inline-flex items-center justify-center gap-2 rounded-xl bg-green-500 text-black text-[13px] font-extrabold transition-all duration-150 ease-out",
+                      matrixStatus === "loading"
+                        ? "opacity-70 cursor-wait"
+                        : usdcStatus === "sending"
+                          ? "opacity-40 cursor-not-allowed"
+                          : "hover:bg-green-400 active:scale-[0.97]"
+                    )}
+                  >
+                    {matrixStatus === "loading" ? (
+                      <>
+                        <Loader2 size={14} className="animate-spin" />
+                        Redirecting…
+                      </>
+                    ) : (
+                      "Get Matrix"
+                    )}
+                  </button>
+
+                  {/* USDC rail — Sigma Wallet pays the same $18 on-chain.
+                      "unknown" degrades to the POST-only retry (never
+                      re-signs a broadcast transfer). */}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void (usdcStatus === "unknown"
+                        ? retryUsdcClaim()
+                        : payWithUsdc())
+                    }
+                    disabled={
+                      usdcStatus === "sending" ||
+                      matrixStatus === "loading" ||
+                      (usdcStatus === "idle" && !canPayUsdc)
+                    }
+                    className={cn(
+                      "w-full h-9 inline-flex items-center justify-center gap-1.5 rounded-xl border border-green-400/60 bg-green-400/10 text-green-300 text-[12px] font-extrabold transition-all duration-150 ease-out",
+                      usdcStatus === "sending"
+                        ? "opacity-70 cursor-wait"
+                        : usdcStatus === "idle" && !canPayUsdc
+                          ? "opacity-40 cursor-not-allowed"
+                          : "hover:bg-green-400/20 hover:border-green-300 active:scale-[0.97]"
+                    )}
+                  >
+                    {usdcStatus === "sending" ? (
+                      <>
+                        <Loader2 size={13} className="animate-spin" />
+                        Confirming…
+                      </>
+                    ) : usdcStatus === "unknown" ? (
+                      "Retry verification"
+                    ) : (
+                      <>
+                        <Wallet size={13} strokeWidth={2.5} />
+                        Pay with Sigma Wallet (USDC)
+                      </>
+                    )}
+                  </button>
+                  {usdcHint && usdcStatus === "idle" && (
+                    <p className="text-[10px] leading-snug text-ink-500">
+                      {usdcHint}
+                    </p>
+                  )}
+                </div>
               )
             }
-            error={matrixError}
+            error={matrixError ?? usdcError}
           />
 
           {/* 2 · Team Delta — $9 per member per month (org seat item) */}
@@ -235,6 +871,7 @@ export function BadgesModal({ open, onClose }: BadgesModalProps) {
             name="Team Delta"
             price="$9"
             per="/member/mo"
+            multiplier
             preview={
               // The REAL Δ glyph from BadgeIcon — exactly the amber
               // mark ACTIVE org members render next to their names in
@@ -266,6 +903,7 @@ export function BadgesModal({ open, onClose }: BadgesModalProps) {
             price="$99"
             per="/mo"
             tag="For organizations"
+            multiplier
             preview={
               // The REAL gold check — same component feeds render for
               // owners + orgs on an ACTIVE $99 subscription.
@@ -285,7 +923,10 @@ export function BadgesModal({ open, onClose }: BadgesModalProps) {
         </div>
 
         {/* ── Footer — secondary path to org management ───────────── */}
-        <div className="px-6 pb-5 flex items-center justify-center">
+        <div className="px-6 pb-5 flex flex-col items-center gap-1.5">
+          <p className="text-[11px] text-ink-500 text-center">
+            Gold and Team Delta check out in the org flow — card or USDC.
+          </p>
           <Link
             href="/orgs"
             onClick={onClose}
@@ -303,15 +944,17 @@ export function BadgesModal({ open, onClose }: BadgesModalProps) {
 
 /* ── TierCard ──────────────────────────────────────────────────────
  * One subscription tier: badge preview well on top, name + price line,
- * one-line pitch, the universal 2× Diamond chip, then the CTA. All
- * three cards share the exact same skeleton so nothing but the badge,
- * price and CTA differentiates them. */
+ * one-line pitch, the 2× Diamond chip on the org tiers (Gold + Team
+ * Delta — Matrix is badge-only), then the CTA. All three cards share
+ * the exact same skeleton so nothing but the badge, price, perk chip
+ * and CTA differentiates them. */
 function TierCard({
   name,
   price,
   per,
   tag,
   active = false,
+  multiplier = false,
   preview,
   blurb,
   cta,
@@ -325,6 +968,9 @@ function TierCard({
   tag?: string;
   /** Green ring treatment when the viewer already holds this tier. */
   active?: boolean;
+  /** Renders the 2× Diamond rewards chip — org tiers only (Gold +
+   *  Team Delta). Matrix stays badge-only per subscriptionPerks.ts. */
+  multiplier?: boolean;
   preview: React.ReactNode;
   blurb: string;
   cta: React.ReactNode;
@@ -369,12 +1015,14 @@ function TierCard({
         {blurb}
       </p>
 
-      {/* Universal perk chip — identical on every tier, because the 2×
-          multiplier is a shared benefit, not a differentiator. */}
-      <span className="mt-3 inline-flex items-center gap-1.5 self-start px-2 py-1 rounded-full border border-green-400/50 bg-green-400/10 text-green-300 text-[11px] font-bold">
-        <DiamondGlyph size={12} glow={false} />
-        2× Diamond rewards
-      </span>
+      {/* Org-tier perk chip — Gold + Team Delta only. Matrix renders no
+          chip: the $18 tier is badge-only (no Diamond multiplier). */}
+      {multiplier && (
+        <span className="mt-3 inline-flex items-center gap-1.5 self-start px-2 py-1 rounded-full border border-green-400/50 bg-green-400/10 text-green-300 text-[11px] font-bold">
+          <DiamondGlyph size={12} glow={false} />
+          2× Diamond rewards
+        </span>
+      )}
 
       <div className="mt-3">{cta}</div>
 

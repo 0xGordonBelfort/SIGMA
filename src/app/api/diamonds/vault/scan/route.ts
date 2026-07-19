@@ -50,7 +50,8 @@ const SCAN_WINDOW_MINUTES = 10;
 
 async function balanceOf(userId: string): Promise<number> {
   const u = await prisma.user.findUnique({ where: { id: userId }, select: { greenDiamonds: true } });
-  return u?.greenDiamonds ?? 0;
+  // Number()-wrapped: BigInt post-migration; the balance is JSON-serialized.
+  return Number(u?.greenDiamonds ?? 0);
 }
 
 // Credit the cost back and mark the scan refunded (a win we couldn't fulfil). The shared

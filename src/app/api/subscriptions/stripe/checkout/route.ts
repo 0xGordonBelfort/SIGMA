@@ -2,12 +2,12 @@
 //
 // REPURPOSED for the badge-revenue pivot: this used to mint the retired
 // $18 ACCESS membership (metadata.userId only → the webhook's legacy
-// branch → a kind=ACCESS row that grants NO badge and NO 2x multiplier —
-// real money for a product that no longer exists). It now creates the
-// SAME GREEN_MATRIX session shape as /api/subscriptions/matrix/checkout,
-// so the two surviving HTML-form surfaces (settings SubscriptionCard,
-// /subscribe SubscribeContent) sell the real Matrix tier: hollow
-// matrix-green seal + 2x Diamond rewards.
+// branch → a kind=ACCESS row that grants NO badge — real money for a
+// product that no longer exists). It now creates the SAME GREEN_MATRIX
+// session shape as /api/subscriptions/matrix/checkout, so the two
+// surviving HTML-form surfaces (settings SubscriptionCard, /subscribe
+// SubscribeContent) sell the real Matrix tier: the hollow matrix-green
+// seal (badge only — the 2x Diamond multiplier is an org-tier perk).
 //
 // Kept as a separate route (rather than repointing the forms) because
 // these callers are plain <form method="POST"> submissions that need a
@@ -42,8 +42,8 @@ export async function POST() {
   }
 
   // One live Matrix sub per user — same guard as the matrix route
-  // (GRACE_PERIOD still counts: the badge/multiplier honor it, so a
-  // second sub would double-bill). Form-post transport → redirect
+  // (GRACE_PERIOD still counts: the badge honors it, so a second
+  // sub would double-bill). Form-post transport → redirect
   // rather than a 409 JSON body. The webhook's
   // enforceSingleLiveMatrixSub backstop covers the check-then-act race.
   const existing = await prisma.subscription.findFirst({

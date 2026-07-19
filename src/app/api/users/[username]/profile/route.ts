@@ -9,6 +9,8 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { computePointsForUser } from "@/lib/points";
+import { getCurrentUser } from "@/lib/auth";
+import { resolvePostGates } from "@/lib/creatorSubs";
 
 export async function GET(
   _req: Request,
@@ -72,6 +74,14 @@ export async function GET(
     },
   });
 
+  // Subscriber-only redaction — the mini-profile preview must not leak
+  // locked bodies either (bespoke serializer, same fetch-layer rule).
+  const viewer = await getCurrentUser();
+  const { locked } = await resolvePostGates({
+    viewerId: viewer?.id ?? null,
+    posts: posts.map((p) => ({ id: p.id, authorId: user.id })),
+  });
+
   return NextResponse.json({
     profile: {
       id: user.id,
@@ -88,7 +98,8 @@ export async function GET(
       points,
       posts: posts.map((p) => ({
         id: p.id,
-        body: p.body,
+        body: locked.has(p.id) ? null : p.body,
+        gated: locked.has(p.id),
         createdAtIso: p.createdAt.toISOString(),
         likeCount: p._count.likes,
         replyCount: p._count.replies,

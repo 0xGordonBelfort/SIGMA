@@ -4,7 +4,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { requireUser } from "@/lib/auth";
+import { getCurrentUser, requireUser } from "@/lib/auth";
+import { resolvePostGates } from "@/lib/creatorSubs";
 import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 
 // Edit window for the body — server-side guard. The 3-dot menu also hides the
@@ -26,7 +27,38 @@ export async function GET(
     },
   });
   if (!post) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
-  return NextResponse.json({ post });
+
+  // Subscriber-only redaction — this raw-row endpoint must not leak a
+  // locked post's body/media urls either (same fetch-layer rule as
+  // shapePosts, applied to the bespoke serialization).
+  const viewer = await getCurrentUser();
+  const { gatedIds, locked } = await resolvePostGates({
+    viewerId: viewer?.id ?? null,
+    posts: [{ id: post.id, authorId: post.authorId }],
+  });
+  const gate = locked.get(post.id);
+  return NextResponse.json({
+    post: {
+      ...post,
+      body: gate ? null : post.body,
+      media: gate
+        ? post.media.map((m) => ({
+            ...m,
+            url: "",
+            thumbnailUrl: null,
+            placeholder: true,
+          }))
+        : post.media,
+      audience: gatedIds.has(post.id) ? "SUBSCRIBERS" : "PUBLIC",
+      gated: !!gate,
+      gate: gate
+        ? {
+            priceUsd:
+              gate.priceUsdCents != null ? gate.priceUsdCents / 100 : null,
+          }
+        : null,
+    },
+  });
 }
 
 const PatchSchema = z.object({
