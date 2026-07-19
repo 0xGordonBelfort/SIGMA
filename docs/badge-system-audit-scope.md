@@ -89,9 +89,12 @@ Money moves here; read this before the code.
 1. **Prompted-renewal model** (no auto-renew): USDC subs lapse into a
    24h GRACE (perk kept) → PAST_DUE. Revenue risk, not a security
    risk. See `docs/auto-renew-options.md` for the paths forward.
-2. **Pre-migration bridge**: until the coordinated migration
-   (`docs/badge-system-migration.md`) runs, new columns/tables no-op
-   gracefully; the code is honest about it (503s/hidden UI).
+2. **Migration bridge — RETIRED 2026-07-19**: the coordinated migration
+   landed and the raw-SQL bridge was replaced with native Prisma
+   access. What remains: one cached table probe (`pgTableExists` →
+   `creatorSubsMigrated()`) keeping creator-subs writes at an honest
+   503 on fresh un-pushed environments, plus graceful try/catch
+   degradation on feed-facing reads.
 3. In-memory rate limiters (claims 3/hr, hearts, posts) are
    per-process — a multi-instance deployment weakens them. Move to a
    shared store before scale-out.

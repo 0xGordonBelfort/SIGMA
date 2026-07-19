@@ -113,10 +113,18 @@ Only after these pass may the marked bridge cleanup
 
 ## After the migration
 
-1. Bridges start persisting automatically on the next fresh process.
-2. **Cleanup task:** replace the raw-SQL bridges with ordinary Prisma
-   access and delete `src/lib/pgProbe.ts`. Grep markers:
-   `TODO(referral-migration)` (P1) and `TODO(badge-migration)` (P3).
+> **STATUS 2026-07-19: MIGRATION LANDED + CLEANUP DONE.** Post-flight
+> proofs passed (bridge check PRESENT; 3 tables; ORG label;
+> greenDiamonds bigint; native-model row reads OK). The raw-SQL bridges
+> in `src/lib/purchaseReferral.ts` + `src/lib/creatorSubs.ts` were
+> replaced with native Prisma access; the marked casts were removed;
+> `src/lib/pgProbe.ts` was slimmed to a single table probe KEPT on
+> purpose (it backs `creatorSubsMigrated()`'s honest 503 on fresh,
+> not-yet-pushed environments). Remaining items below are optional.
+
+1. ~~Bridges start persisting automatically on the next fresh process.~~ ✅
+2. ~~**Cleanup task:** replace the raw-SQL bridges with ordinary Prisma
+   access.~~ ✅ done 2026-07-19 (pgProbe intentionally kept, see above).
 3. Optional backfills:
    - Stripe-rail referrerId self-heals on the next renewal (subscription
      metadata). Pre-migration USDC-rail referrers are unrecoverable —

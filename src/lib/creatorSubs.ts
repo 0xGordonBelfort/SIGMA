@@ -1,15 +1,20 @@
 import "server-only";
 
-// Creator subscriptions (badge-billing phase 3) — raw-SQL bridge + the
-// entitlement helpers. ALL access to the new tables/columns
-// (CreatorSubSettings / CreatorSubscription / CreatorSubPayment,
-// Post.audience, Stream.subscriberGateEnabled) goes through here: the
-// shared Prisma client is intentionally stale and the DB may not be
-// migrated yet, so every accessor probes information_schema (pgProbe)
-// and no-ops / returns empties pre-migration — :3060 demos what it can
-// and nothing 500s. Coordinated migration:
-// docs/badge-system-migration.md. TODO(badge-migration): replace with
-// ordinary Prisma access once the client is regenerated.
+// Creator subscriptions (badge-billing phase 3) — data access + the
+// entitlement helpers for CreatorSubSettings / CreatorSubscription /
+// CreatorSubPayment, Post.audience and Stream.subscriberGateEnabled.
+//
+// MIGRATION LANDED (2026-07-19): the coordinated schema migration +
+// client regeneration ran (docs/badge-system-migration.md), so this is
+// ordinary Prisma access now — the raw-SQL/probe bridge is retired.
+// TWO defenses deliberately remain (runtime protection, not type
+// workarounds):
+//   • creatorSubsMigrated() — one cached table probe gating the WRITE
+//     entry points' 503 NOT_MIGRATED contract, so a fresh environment
+//     whose DB hasn't been pushed yet degrades honestly instead of
+//     500ing;
+//   • try/catch graceful returns on READ paths that feed page renders
+//     (a creator-subs hiccup must never take a feed down with it).
 //
 // Entitlement rules (locked decisions):
 //   • ENABLING creator subs requires a live badge: GREEN_MATRIX sub
@@ -18,13 +23,13 @@ import "server-only";
 //   • VIEWING gated content: the author, plus subscribers whose row is
 //     ACTIVE or GRACE_PERIOD (grace keeps content readable — the same
 //     perk rule the badge tiers follow).
-import { randomUUID } from "crypto";
 import { prisma } from "@/lib/prisma";
-import { pgColumnExists, pgTableExists } from "@/lib/pgProbe";
+import { pgTableExists } from "@/lib/pgProbe";
 
-const LIVE = `('ACTIVE'::"SubscriptionStatus", 'GRACE_PERIOD'::"SubscriptionStatus")`;
+const LIVE_STATUSES = ["ACTIVE", "GRACE_PERIOD"] as const;
 
-/** All three creator-sub tables present? (They migrate together.) */
+/** Health gate for the 503 NOT_MIGRATED contract on write entry
+ *  points — kept post-migration as fresh-environment protection. */
 export function creatorSubsMigrated(): Promise<boolean> {
   return pgTableExists("CreatorSubSettings");
 }
@@ -65,36 +70,30 @@ export async function getCreatorSubSettings(
   return map.get(userId) ?? null;
 }
 
-/** Batch settings lookup — ONLY enabled creators land in the map. */
+/** Batch settings lookup — ONLY configured creators land in the map. */
 export async function getCreatorSubSettingsMap(
   userIds: string[]
 ): Promise<Map<string, CreatorSubSettingsRow>> {
   const map = new Map<string, CreatorSubSettingsRow>();
   if (userIds.length === 0) return map;
-  if (!(await creatorSubsMigrated())) return map;
   try {
-    const rows = await prisma.$queryRawUnsafe<
-      { userId: string; enabled: boolean; priceUsdCents: number }[]
-    >(
-      `SELECT "userId", "enabled", "priceUsdCents"
-       FROM "CreatorSubSettings" WHERE "userId" = ANY($1::text[])`,
-      userIds
-    );
+    const rows = await prisma.creatorSubSettings.findMany({
+      where: { userId: { in: userIds } },
+      select: { userId: true, enabled: true, priceUsdCents: true },
+    });
     for (const r of rows) {
-      map.set(r.userId, {
-        enabled: r.enabled,
-        priceUsdCents: r.priceUsdCents,
-      });
+      map.set(r.userId, { enabled: r.enabled, priceUsdCents: r.priceUsdCents });
     }
   } catch {
-    /* graceful */
+    /* feeds call this — degrade to empty */
   }
   return map;
 }
 
-/** Upsert the creator's settings. Returns false pre-migration (callers
- *  answer 503 NOT_MIGRATED). Price changes GRANDFATHER existing subs —
- *  their rows carry the price they were sold at. */
+/** Upsert the creator's settings. Returns false when the tables aren't
+ *  migrated (callers answer 503 NOT_MIGRATED) or the write failed.
+ *  Price changes GRANDFATHER existing subs — their rows carry the
+ *  price they were sold at. */
 export async function upsertCreatorSubSettings(
   userId: string,
   enabled: boolean,
@@ -102,15 +101,11 @@ export async function upsertCreatorSubSettings(
 ): Promise<boolean> {
   if (!(await creatorSubsMigrated())) return false;
   try {
-    await prisma.$executeRawUnsafe(
-      `INSERT INTO "CreatorSubSettings" ("userId", "enabled", "priceUsdCents", "updatedAt")
-       VALUES ($1, $2, $3, NOW())
-       ON CONFLICT ("userId")
-       DO UPDATE SET "enabled" = $2, "priceUsdCents" = $3, "updatedAt" = NOW()`,
-      userId,
-      enabled,
-      priceUsdCents
-    );
+    await prisma.creatorSubSettings.upsert({
+      where: { userId },
+      update: { enabled, priceUsdCents },
+      create: { userId, enabled, priceUsdCents },
+    });
     return true;
   } catch {
     return false;
@@ -133,17 +128,19 @@ export async function getCreatorSub(
   subscriberId: string,
   creatorId: string
 ): Promise<CreatorSubRow | null> {
-  if (!(await creatorSubsMigrated())) return null;
   try {
-    const rows = await prisma.$queryRawUnsafe<CreatorSubRow[]>(
-      `SELECT "id", "subscriberId", "creatorId", "status"::text AS "status",
-              "priceUsdCents", "currentPeriodEnd", "referrerId"
-       FROM "CreatorSubscription"
-       WHERE "subscriberId" = $1 AND "creatorId" = $2`,
-      subscriberId,
-      creatorId
-    );
-    return rows[0] ?? null;
+    return await prisma.creatorSubscription.findUnique({
+      where: { subscriberId_creatorId: { subscriberId, creatorId } },
+      select: {
+        id: true,
+        subscriberId: true,
+        creatorId: true,
+        status: true,
+        priceUsdCents: true,
+        currentPeriodEnd: true,
+        referrerId: true,
+      },
+    });
   } catch {
     return null;
   }
@@ -156,18 +153,18 @@ export async function getActiveCreatorSubsFor(
 ): Promise<Set<string>> {
   const set = new Set<string>();
   if (creatorIds.length === 0) return set;
-  if (!(await creatorSubsMigrated())) return set;
   try {
-    const rows = await prisma.$queryRawUnsafe<{ creatorId: string }[]>(
-      `SELECT "creatorId" FROM "CreatorSubscription"
-       WHERE "subscriberId" = $1 AND "creatorId" = ANY($2::text[])
-         AND "status" IN ${LIVE}`,
-      viewerId,
-      creatorIds
-    );
+    const rows = await prisma.creatorSubscription.findMany({
+      where: {
+        subscriberId: viewerId,
+        creatorId: { in: creatorIds },
+        status: { in: [...LIVE_STATUSES] },
+      },
+      select: { creatorId: true },
+    });
     for (const r of rows) set.add(r.creatorId);
   } catch {
-    /* graceful */
+    /* feeds call this — degrade to empty (locked stays locked) */
   }
   return set;
 }
@@ -187,14 +184,10 @@ export async function isSubscriber(
 export async function countActiveSubscribers(
   creatorId: string
 ): Promise<number> {
-  if (!(await creatorSubsMigrated())) return 0;
   try {
-    const rows = await prisma.$queryRawUnsafe<{ n: bigint }[]>(
-      `SELECT COUNT(*)::bigint AS "n" FROM "CreatorSubscription"
-       WHERE "creatorId" = $1 AND "status" IN ${LIVE}`,
-      creatorId
-    );
-    return Number(rows[0]?.n ?? 0n);
+    return await prisma.creatorSubscription.count({
+      where: { creatorId, status: { in: [...LIVE_STATUSES] } },
+    });
   } catch {
     return 0;
   }
@@ -206,58 +199,53 @@ export async function countActiveSubscribers(
  *  now. Re-activation clears the status. A NEW purchase re-prices the
  *  row at the creator's current price only when the previous sub fully
  *  lapsed (PAST_DUE/CANCELED/EXPIRED); live renewals keep the
- *  grandfathered price. Returns null pre-migration. */
+ *  grandfathered price. Returns null when the write couldn't land
+ *  (callers answer 503). */
 export async function createOrExtendCreatorSub(opts: {
   subscriberId: string;
   creatorId: string;
   priceUsdCents: number;
   referrerId: string | null;
 }): Promise<{ id: string; currentPeriodEnd: Date } | null> {
-  if (!(await creatorSubsMigrated())) return null;
   try {
     const existing = await getCreatorSub(opts.subscriberId, opts.creatorId);
     if (existing) {
       const now = new Date();
-      const wasLive =
-        existing.status === "ACTIVE" || existing.status === "GRACE_PERIOD";
+      const wasLive = (LIVE_STATUSES as readonly string[]).includes(
+        existing.status
+      );
       const base =
         existing.currentPeriodEnd > now
           ? new Date(existing.currentPeriodEnd)
           : now;
       const end = new Date(base);
       end.setMonth(end.getMonth() + 1);
-      await prisma.$executeRawUnsafe(
-        `UPDATE "CreatorSubscription"
-         SET "status" = 'ACTIVE'::"SubscriptionStatus",
-             "currentPeriodEnd" = $2,
-             "priceUsdCents" = $3,
-             "referrerId" = COALESCE($4, "referrerId"),
-             "updatedAt" = NOW()
-         WHERE "id" = $1`,
-        existing.id,
-        end,
-        wasLive ? existing.priceUsdCents : opts.priceUsdCents,
-        opts.referrerId
-      );
+      await prisma.creatorSubscription.update({
+        where: { id: existing.id },
+        data: {
+          status: "ACTIVE",
+          currentPeriodEnd: end,
+          priceUsdCents: wasLive ? existing.priceUsdCents : opts.priceUsdCents,
+          ...(opts.referrerId ? { referrerId: opts.referrerId } : {}),
+        },
+      });
       return { id: existing.id, currentPeriodEnd: end };
     }
-    const id = randomUUID();
     const end = new Date();
     end.setMonth(end.getMonth() + 1);
-    await prisma.$executeRawUnsafe(
-      `INSERT INTO "CreatorSubscription"
-         ("id", "subscriberId", "creatorId", "status", "method",
-          "priceUsdCents", "currentPeriodEnd", "referrerId", "createdAt", "updatedAt")
-       VALUES ($1, $2, $3, 'ACTIVE'::"SubscriptionStatus",
-               'SOLANA'::"PaymentMethod", $4, $5, $6, NOW(), NOW())`,
-      id,
-      opts.subscriberId,
-      opts.creatorId,
-      opts.priceUsdCents,
-      end,
-      opts.referrerId
-    );
-    return { id, currentPeriodEnd: end };
+    const created = await prisma.creatorSubscription.create({
+      data: {
+        subscriberId: opts.subscriberId,
+        creatorId: opts.creatorId,
+        status: "ACTIVE",
+        method: "SOLANA",
+        priceUsdCents: opts.priceUsdCents,
+        currentPeriodEnd: end,
+        referrerId: opts.referrerId,
+      },
+      select: { id: true },
+    });
+    return { id: created.id, currentPeriodEnd: end };
   } catch {
     return null;
   }
@@ -268,16 +256,15 @@ export async function cancelCreatorSub(
   subscriberId: string,
   creatorId: string
 ): Promise<boolean> {
-  if (!(await creatorSubsMigrated())) return false;
   try {
-    await prisma.$executeRawUnsafe(
-      `UPDATE "CreatorSubscription"
-       SET "status" = 'CANCELED'::"SubscriptionStatus", "updatedAt" = NOW()
-       WHERE "subscriberId" = $1 AND "creatorId" = $2
-         AND "status" IN ${LIVE}`,
-      subscriberId,
-      creatorId
-    );
+    await prisma.creatorSubscription.updateMany({
+      where: {
+        subscriberId,
+        creatorId,
+        status: { in: [...LIVE_STATUSES] },
+      },
+      data: { status: "CANCELED" },
+    });
     return true;
   } catch {
     return false;
@@ -289,13 +276,12 @@ export async function cancelCreatorSub(
 export async function creatorSubPaymentExists(
   txSignature: string
 ): Promise<boolean> {
-  if (!(await creatorSubsMigrated())) return false;
   try {
-    const rows = await prisma.$queryRawUnsafe<{ id: string }[]>(
-      `SELECT "id" FROM "CreatorSubPayment" WHERE "txSignature" = $1`,
-      txSignature
-    );
-    return rows.length > 0;
+    const row = await prisma.creatorSubPayment.findUnique({
+      where: { txSignature },
+      select: { id: true },
+    });
+    return !!row;
   } catch {
     return false;
   }
@@ -308,21 +294,20 @@ export async function insertCreatorSubPayment(opts: {
   creatorNetCents: number;
   txSignature: string;
 }): Promise<boolean> {
-  if (!(await creatorSubsMigrated())) return false;
   try {
-    await prisma.$executeRawUnsafe(
-      `INSERT INTO "CreatorSubPayment"
-         ("id", "subscriptionId", "amountUsdCents", "platformFeeCents",
-          "creatorNetCents", "txSignature", "createdAt")
-       VALUES ($1, $2, $3, $4, $5, $6, NOW())
-       ON CONFLICT ("txSignature") DO NOTHING`,
-      randomUUID(),
-      opts.subscriptionId,
-      opts.amountUsdCents,
-      opts.platformFeeCents,
-      opts.creatorNetCents,
-      opts.txSignature
-    );
+    // Upsert keyed on the unique signature = the old ON CONFLICT DO
+    // NOTHING idempotency (a replayed confirm can't double-ledger).
+    await prisma.creatorSubPayment.upsert({
+      where: { txSignature: opts.txSignature },
+      update: {},
+      create: {
+        subscriptionId: opts.subscriptionId,
+        amountUsdCents: opts.amountUsdCents,
+        platformFeeCents: opts.platformFeeCents,
+        creatorNetCents: opts.creatorNetCents,
+        txSignature: opts.txSignature,
+      },
+    });
     return true;
   } catch {
     return false;
@@ -331,23 +316,20 @@ export async function insertCreatorSubPayment(opts: {
 
 /* ── Post gating ──────────────────────────────────────────────────── */
 
-/** Which of these posts are SUBSCRIBERS-audience. Empty pre-migration
- *  (no gated post can exist before the column does). */
+/** Which of these posts are SUBSCRIBERS-audience. */
 export async function getGatedPostIds(
   postIds: string[]
 ): Promise<Set<string>> {
   const set = new Set<string>();
   if (postIds.length === 0) return set;
-  if (!(await pgColumnExists("Post", "audience"))) return set;
   try {
-    const rows = await prisma.$queryRawUnsafe<{ id: string }[]>(
-      `SELECT "id" FROM "Post"
-       WHERE "id" = ANY($1::text[]) AND "audience" = 'SUBSCRIBERS'::"PostAudience"`,
-      postIds
-    );
+    const rows = await prisma.post.findMany({
+      where: { id: { in: postIds }, audience: "SUBSCRIBERS" },
+      select: { id: true },
+    });
     for (const r of rows) set.add(r.id);
   } catch {
-    /* graceful */
+    /* feeds call this — degrade to empty */
   }
   return set;
 }
@@ -356,13 +338,8 @@ export async function setPostAudience(
   postId: string,
   audience: "PUBLIC" | "SUBSCRIBERS"
 ): Promise<boolean> {
-  if (!(await pgColumnExists("Post", "audience"))) return false;
   try {
-    await prisma.$executeRawUnsafe(
-      `UPDATE "Post" SET "audience" = $2::"PostAudience" WHERE "id" = $1`,
-      postId,
-      audience
-    );
+    await prisma.post.update({ where: { id: postId }, data: { audience } });
     return true;
   } catch {
     return false;
@@ -374,8 +351,7 @@ export async function setPostAudience(
  * posts, resolve (a) which are SUBSCRIBERS-audience at all (the
  * "Subscribers" pill on readable cards), (b) which of those the VIEWER
  * may not read in full (locked → body/media redacted), (c) the price
- * to show on locked cards. Bridge queries are page-scoped and batched;
- * pre-migration everything is empty and redaction is vacuous.
+ * to show on locked cards. Batched, page-scoped.
  */
 export async function resolvePostGates(opts: {
   viewerId: string | null;
@@ -418,16 +394,14 @@ export async function getStreamSubscriberGates(
 ): Promise<Set<string>> {
   const set = new Set<string>();
   if (streamIds.length === 0) return set;
-  if (!(await pgColumnExists("Stream", "subscriberGateEnabled"))) return set;
   try {
-    const rows = await prisma.$queryRawUnsafe<{ id: string }[]>(
-      `SELECT "id" FROM "Stream"
-       WHERE "id" = ANY($1::text[]) AND "subscriberGateEnabled" = true`,
-      streamIds
-    );
+    const rows = await prisma.stream.findMany({
+      where: { id: { in: streamIds }, subscriberGateEnabled: true },
+      select: { id: true },
+    });
     for (const r of rows) set.add(r.id);
   } catch {
-    /* graceful */
+    /* room lists call this — degrade to empty */
   }
   return set;
 }
@@ -436,13 +410,11 @@ export async function setStreamSubscriberGate(
   streamId: string,
   enabled: boolean
 ): Promise<boolean> {
-  if (!(await pgColumnExists("Stream", "subscriberGateEnabled"))) return false;
   try {
-    await prisma.$executeRawUnsafe(
-      `UPDATE "Stream" SET "subscriberGateEnabled" = $2 WHERE "id" = $1`,
-      streamId,
-      enabled
-    );
+    await prisma.stream.update({
+      where: { id: streamId },
+      data: { subscriberGateEnabled: enabled },
+    });
     return true;
   } catch {
     return false;
@@ -465,26 +437,21 @@ export async function runCreatorSubLifecycle(): Promise<{
   graced: number;
   lapsed: number;
 }> {
-  if (!(await creatorSubsMigrated())) return { graced: 0, lapsed: 0 };
-  const dayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  const now = new Date();
+  const dayAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000);
   try {
     // Collect the about-to-grace rows first so we can notify.
-    const toGrace = await prisma.$queryRawUnsafe<
-      { id: string; subscriberId: string }[]
-    >(
-      `SELECT "id", "subscriberId" FROM "CreatorSubscription"
-       WHERE "status" = 'ACTIVE'::"SubscriptionStatus"
-         AND "currentPeriodEnd" <= NOW()
-       LIMIT 500`
-    );
+    const toGrace = await prisma.creatorSubscription.findMany({
+      where: { status: "ACTIVE", currentPeriodEnd: { lte: now } },
+      select: { id: true, subscriberId: true },
+      take: 500,
+    });
     let graced = 0;
     if (toGrace.length) {
-      await prisma.$executeRawUnsafe(
-        `UPDATE "CreatorSubscription"
-         SET "status" = 'GRACE_PERIOD'::"SubscriptionStatus", "updatedAt" = NOW()
-         WHERE "id" = ANY($1::text[])`,
-        toGrace.map((r) => r.id)
-      );
+      await prisma.creatorSubscription.updateMany({
+        where: { id: { in: toGrace.map((r) => r.id) } },
+        data: { status: "GRACE_PERIOD" },
+      });
       graced = toGrace.length;
       // One renewal nudge per lapse — the status transition dedupes.
       for (const r of toGrace) {
@@ -499,14 +466,11 @@ export async function runCreatorSubLifecycle(): Promise<{
           .catch(() => {});
       }
     }
-    const lapsed = await prisma.$executeRawUnsafe(
-      `UPDATE "CreatorSubscription"
-       SET "status" = 'PAST_DUE'::"SubscriptionStatus", "updatedAt" = NOW()
-       WHERE "status" = 'GRACE_PERIOD'::"SubscriptionStatus"
-         AND "currentPeriodEnd" <= $1`,
-      dayAgo
-    );
-    return { graced, lapsed };
+    const lapsed = await prisma.creatorSubscription.updateMany({
+      where: { status: "GRACE_PERIOD", currentPeriodEnd: { lte: dayAgo } },
+      data: { status: "PAST_DUE" },
+    });
+    return { graced, lapsed: lapsed.count };
   } catch {
     return { graced: 0, lapsed: 0 };
   }

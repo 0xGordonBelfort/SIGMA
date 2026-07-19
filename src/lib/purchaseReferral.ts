@@ -9,76 +9,115 @@ import "server-only";
 // payee via resolvePayoutPayee() below (per-row referrer first, signup
 // Affiliate as the legacy fallback).
 //
-// ⚠️ TODO(referral-migration): every raw-SQL accessor in this file is a
-// TEMPORARY bridge. `referrerId` exists in prisma/schema.prisma but the
-// SHARED generated client is intentionally stale — regenerating from a
-// worktree poisons the client's embedded .env path (hard rule), so
-// `npx prisma db push && npx prisma generate` must run FROM THE PRIMARY
-// CHECKOUT during a quiet window (exact steps: docs/badge-system-migration.md).
-// Until then:
-//   • the generated client rejects `referrerId` in normal queries, so
-//     reads/writes go through $queryRawUnsafe/$executeRawUnsafe;
-//   • the COLUMN may not exist in the database yet, so every accessor
-//     probes information_schema once (cached) and no-ops/nulls out
-//     gracefully — nothing may 500 on an un-migrated DB. Pre-migration,
-//     first payments still honor the buyer's entered referrer (it rides
-//     the request / Stripe metadata); only cross-renewal persistence
-//     waits for the column.
-// AFTER the migration: replace these with ordinary prisma field access
-// and delete the probes.
+// MIGRATION LANDED (2026-07-19): the coordinated schema migration +
+// client regeneration ran (docs/badge-system-migration.md), so these are
+// ordinary Prisma queries now — the raw-SQL/probe bridge that carried
+// the pre-migration window is retired. The graceful failure modes stay
+// on purpose: referral attribution is ADVISORY, and neither a read
+// hiccup nor a write failure may take down the payment path (or a feed
+// render) that called it.
 import { prisma } from "@/lib/prisma";
-import { pgEnumValueExists } from "@/lib/pgProbe";
 
-/** table -> "referrerId column exists" probe result, cached per process. */
-const columnReady = new Map<string, Promise<boolean>>();
-
-function referrerColumnExists(table: "Subscription" | "Organization") {
-  let probe = columnReady.get(table);
-  if (!probe) {
-    probe = prisma
-      .$queryRawUnsafe<{ exists: boolean }[]>(
-        `SELECT EXISTS (
-           SELECT 1 FROM information_schema.columns
-           WHERE table_name = $1 AND column_name = 'referrerId'
-         ) AS "exists"`,
-        table
-      )
-      .then((rows) => !!rows[0]?.exists)
-      .catch(() => false);
-    columnReady.set(table, probe);
-  }
-  return probe;
+/** Mark an org USDC checkout's bookkeeping Subscription row with the
+ *  explicit ORG kind (they used to inherit the retired ACCESS default).
+ *  Best-effort: a failure never blocks the payment that called us. */
+export async function markSubscriptionKindOrg(
+  subscriptionId: string
+): Promise<void> {
+  await prisma.subscription
+    .update({ where: { id: subscriptionId }, data: { kind: "ORG" } })
+    .catch(() => {});
 }
 
-/** Store the purchase-time referrer on a Subscription row. No-ops when
- *  the column hasn't been migrated yet, or referrerId is null. */
+/** Ids of Subscriptions whose per-purchase referrer is `referrerId`. */
+export async function listSubscriptionsReferredBy(
+  referrerId: string
+): Promise<string[]> {
+  try {
+    const rows = await prisma.subscription.findMany({
+      where: { referrerId },
+      select: { id: true },
+    });
+    return rows.map((r) => r.id);
+  } catch {
+    return [];
+  }
+}
+
+/** Ids of Organizations whose per-purchase referrer is `referrerId`. */
+export async function listOrganizationsReferredBy(
+  referrerId: string
+): Promise<string[]> {
+  try {
+    const rows = await prisma.organization.findMany({
+      where: { referrerId },
+      select: { id: true },
+    });
+    return rows.map((r) => r.id);
+  } catch {
+    return [];
+  }
+}
+
+/** Bulk id -> referrerId map for Subscriptions (unset -> absent). */
+export async function getSubscriptionReferrers(
+  ids: string[]
+): Promise<Map<string, string>> {
+  const map = new Map<string, string>();
+  if (ids.length === 0) return map;
+  try {
+    const rows = await prisma.subscription.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, referrerId: true },
+    });
+    for (const r of rows) if (r.referrerId) map.set(r.id, r.referrerId);
+  } catch {
+    /* advisory read — degrade to empty */
+  }
+  return map;
+}
+
+/** Bulk id -> referrerId map for Organizations. */
+export async function getOrganizationReferrers(
+  ids: string[]
+): Promise<Map<string, string>> {
+  const map = new Map<string, string>();
+  if (ids.length === 0) return map;
+  try {
+    const rows = await prisma.organization.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, referrerId: true },
+    });
+    for (const r of rows) if (r.referrerId) map.set(r.id, r.referrerId);
+  } catch {
+    /* advisory read — degrade to empty */
+  }
+  return map;
+}
+
+/** Store the purchase-time referrer on a Subscription row. No-ops on
+ *  null (nothing to record); failures are swallowed (advisory write —
+ *  never blocks the payment path that called it). */
 export async function setSubscriptionReferrer(
   subscriptionId: string,
   referrerId: string | null | undefined
 ): Promise<void> {
   if (!referrerId) return;
-  if (!(await referrerColumnExists("Subscription"))) return;
-  await prisma
-    .$executeRawUnsafe(
-      `UPDATE "Subscription" SET "referrerId" = $1 WHERE "id" = $2`,
-      referrerId,
-      subscriptionId
-    )
+  await prisma.subscription
+    .update({ where: { id: subscriptionId }, data: { referrerId } })
     .catch(() => {});
 }
 
-/** The purchase-time referrer stored on a Subscription row, or null
- *  (unset, or pre-migration). */
+/** The purchase-time referrer stored on a Subscription row, or null. */
 export async function getSubscriptionReferrer(
   subscriptionId: string
 ): Promise<string | null> {
-  if (!(await referrerColumnExists("Subscription"))) return null;
   try {
-    const rows = await prisma.$queryRawUnsafe<{ referrerId: string | null }[]>(
-      `SELECT "referrerId" FROM "Subscription" WHERE "id" = $1`,
-      subscriptionId
-    );
-    return rows[0]?.referrerId ?? null;
+    const row = await prisma.subscription.findUnique({
+      where: { id: subscriptionId },
+      select: { referrerId: true },
+    });
+    return row?.referrerId ?? null;
   } catch {
     return null;
   }
@@ -90,13 +129,8 @@ export async function setOrganizationReferrer(
   referrerId: string | null | undefined
 ): Promise<void> {
   if (!referrerId) return;
-  if (!(await referrerColumnExists("Organization"))) return;
-  await prisma
-    .$executeRawUnsafe(
-      `UPDATE "Organization" SET "referrerId" = $1 WHERE "id" = $2`,
-      referrerId,
-      organizationId
-    )
+  await prisma.organization
+    .update({ where: { id: organizationId }, data: { referrerId } })
     .catch(() => {});
 }
 
@@ -104,112 +138,15 @@ export async function setOrganizationReferrer(
 export async function getOrganizationReferrer(
   organizationId: string
 ): Promise<string | null> {
-  if (!(await referrerColumnExists("Organization"))) return null;
   try {
-    const rows = await prisma.$queryRawUnsafe<{ referrerId: string | null }[]>(
-      `SELECT "referrerId" FROM "Organization" WHERE "id" = $1`,
-      organizationId
-    );
-    return rows[0]?.referrerId ?? null;
+    const row = await prisma.organization.findUnique({
+      where: { id: organizationId },
+      select: { referrerId: true },
+    });
+    return row?.referrerId ?? null;
   } catch {
     return null;
   }
-}
-
-/** Mark an org USDC checkout's bookkeeping Subscription row with the
- *  explicit ORG kind (P2 audit cleanup — they used to inherit the
- *  retired ACCESS default). The stale Prisma client rejects unknown
- *  enum values, so this is raw SQL gated on the enum label existing
- *  (added by the consolidated migration); pre-migration it no-ops and
- *  the row keeps the ACCESS default — harmless, badges key on
- *  GREEN_MATRIX only. */
-export async function markSubscriptionKindOrg(
-  subscriptionId: string
-): Promise<void> {
-  if (!(await pgEnumValueExists("SubscriptionKind", "ORG"))) return;
-  await prisma
-    .$executeRawUnsafe(
-      `UPDATE "Subscription" SET "kind" = 'ORG'::"SubscriptionKind" WHERE "id" = $1`,
-      subscriptionId
-    )
-    .catch(() => {});
-}
-
-/** Ids of Subscriptions whose per-purchase referrer is `referrerId`.
- *  Empty pre-migration (the fallback attribution comes from the signup
- *  Affiliate rows, which callers query normally). */
-export async function listSubscriptionsReferredBy(
-  referrerId: string
-): Promise<string[]> {
-  if (!(await referrerColumnExists("Subscription"))) return [];
-  try {
-    const rows = await prisma.$queryRawUnsafe<{ id: string }[]>(
-      `SELECT "id" FROM "Subscription" WHERE "referrerId" = $1`,
-      referrerId
-    );
-    return rows.map((r) => r.id);
-  } catch {
-    return [];
-  }
-}
-
-/** Ids of Organizations whose per-purchase referrer is `referrerId`. */
-export async function listOrganizationsReferredBy(
-  referrerId: string
-): Promise<string[]> {
-  if (!(await referrerColumnExists("Organization"))) return [];
-  try {
-    const rows = await prisma.$queryRawUnsafe<{ id: string }[]>(
-      `SELECT "id" FROM "Organization" WHERE "referrerId" = $1`,
-      referrerId
-    );
-    return rows.map((r) => r.id);
-  } catch {
-    return [];
-  }
-}
-
-/** Bulk id -> referrerId map for Subscriptions (missing/unset -> absent
- *  from the map). Empty pre-migration. */
-export async function getSubscriptionReferrers(
-  ids: string[]
-): Promise<Map<string, string>> {
-  const map = new Map<string, string>();
-  if (ids.length === 0) return map;
-  if (!(await referrerColumnExists("Subscription"))) return map;
-  try {
-    const rows = await prisma.$queryRawUnsafe<
-      { id: string; referrerId: string | null }[]
-    >(
-      `SELECT "id", "referrerId" FROM "Subscription" WHERE "id" = ANY($1::text[])`,
-      ids
-    );
-    for (const r of rows) if (r.referrerId) map.set(r.id, r.referrerId);
-  } catch {
-    /* graceful */
-  }
-  return map;
-}
-
-/** Bulk id -> referrerId map for Organizations. */
-export async function getOrganizationReferrers(
-  ids: string[]
-): Promise<Map<string, string>> {
-  const map = new Map<string, string>();
-  if (ids.length === 0) return map;
-  if (!(await referrerColumnExists("Organization"))) return map;
-  try {
-    const rows = await prisma.$queryRawUnsafe<
-      { id: string; referrerId: string | null }[]
-    >(
-      `SELECT "id", "referrerId" FROM "Organization" WHERE "id" = ANY($1::text[])`,
-      ids
-    );
-    for (const r of rows) if (r.referrerId) map.set(r.id, r.referrerId);
-  } catch {
-    /* graceful */
-  }
-  return map;
 }
 
 /**

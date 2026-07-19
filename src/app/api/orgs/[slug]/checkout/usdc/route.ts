@@ -223,7 +223,7 @@ export async function PATCH(
   // token gate had), and an account with no registered wallet gets a
   // clear 403 instead of an unexplainable 402.
   const payerWallets = [
-    (user as { embeddedWalletAddress?: string | null }).embeddedWalletAddress,
+    user.embeddedWalletAddress,
     user.walletAddress,
   ].filter((w): w is string => !!w);
   if (payerWallets.length === 0) {
