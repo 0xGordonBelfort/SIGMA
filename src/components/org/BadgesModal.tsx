@@ -106,6 +106,15 @@ const CONFIRM_TIMEOUT_MS = 90_000;
 export function BadgesModal({ open, onClose }: BadgesModalProps) {
   const [matrixStatus, setMatrixStatus] = useState<MatrixStatus>("idle");
   const [matrixError, setMatrixError] = useState<string | null>(null);
+  // Richer live-sub info from /api/me/subscriptions — lets the Active
+  // card render the GRACE state honestly (badge still live per the
+  // perk rule, but the clock is running) and keep the USDC rail open
+  // as a RENEW action. Null when "active" came from a checkout 409.
+  const [matrixInfo, setMatrixInfo] = useState<{
+    status: "ACTIVE" | "GRACE_PERIOD";
+    method: "STRIPE" | "SOLANA";
+    currentPeriodEnd: string;
+  } | null>(null);
   const [usdcStatus, setUsdcStatus] = useState<UsdcStatus>("idle");
   const [usdcError, setUsdcError] = useState<string | null>(null);
   // Signature held for the "unknown" state's POST-only retry.
@@ -166,9 +175,25 @@ export function BadgesModal({ open, onClose }: BadgesModalProps) {
     let cancelled = false;
     fetch("/api/me/subscriptions")
       .then((r) => (r.ok ? r.json() : null))
-      .then((data: { matrix?: unknown } | null) => {
-        if (!cancelled && data?.matrix) setMatrixStatus("active");
-      })
+      .then(
+        (
+          data: {
+            matrix?: {
+              status: "ACTIVE" | "GRACE_PERIOD";
+              method: "STRIPE" | "SOLANA";
+              currentPeriodEnd: string;
+            } | null;
+          } | null
+        ) => {
+          if (cancelled || !data?.matrix) return;
+          setMatrixStatus("active");
+          setMatrixInfo({
+            status: data.matrix.status,
+            method: data.matrix.method,
+            currentPeriodEnd: data.matrix.currentPeriodEnd,
+          });
+        }
+      )
       .catch(() => {});
     return () => {
       cancelled = true;
@@ -294,6 +319,14 @@ export function BadgesModal({ open, onClose }: BadgesModalProps) {
 
   /* ── USDC (Sigma Wallet) payment ─────────────────────────────────── */
 
+  // A SOLANA sub in its grace window keeps the USDC rail open as a
+  // RENEW action even though the card shows Active — the server's
+  // extend-not-duplicate semantics make the payment a catch-up, and
+  // hiding the rail here would strand exactly the user the grace
+  // window exists for.
+  const graceRenewable =
+    matrixInfo?.status === "GRACE_PERIOD" && matrixInfo.method === "SOLANA";
+
   // Signer readiness read per render (cheap global) so the CTA gates
   // honestly while Privy boots / when signed out.
   const signerReady = readWindowSigner() !== null;
@@ -350,6 +383,9 @@ export function BadgesModal({ open, onClose }: BadgesModalProps) {
     setUsdcError(null);
     setUsdcStatus("idle");
     setMatrixStatus("active");
+    // A grace-window renewal just cleared the arrears — reflect it so
+    // the yellow nudge disappears without a refetch.
+    setMatrixInfo((i) => (i ? { ...i, status: "ACTIVE" } : i));
     void wallet.refresh();
   }
 
@@ -371,9 +407,11 @@ export function BadgesModal({ open, onClose }: BadgesModalProps) {
   }
 
   /** Full USDC flow: GET params → build + sign + send the SPL transfer
-   *  via the Sigma Wallet bridge → confirm → POST the signature. */
+   *  via the Sigma Wallet bridge → confirm → POST the signature. Also
+   *  the grace-window RENEW action (see graceRenewable). */
   async function payWithUsdc() {
-    if (matrixStatus !== "idle" || usdcStatus !== "idle") return;
+    if (matrixStatus !== "idle" && !graceRenewable) return;
+    if (usdcStatus !== "idle") return;
     setMatrixError(null);
     setUsdcError(null);
     setUsdcStatus("sending");
@@ -647,11 +685,68 @@ export function BadgesModal({ open, onClose }: BadgesModalProps) {
             blurb="Personal verified badge — the hollow matrix-green seal next to your name, everywhere on Sigma."
             cta={
               matrixStatus === "active" ? (
-                // Active ✓ — the viewer already holds this tier.
-                <span className="w-full h-9 inline-flex items-center justify-center gap-1.5 rounded-xl border border-green-400/60 bg-green-400/10 text-green-300 text-[13px] font-extrabold">
-                  <Check size={14} strokeWidth={3} />
-                  Active
-                </span>
+                // Active ✓ — the viewer already holds this tier. In the
+                // GRACE window the badge is still live (perk rule) but
+                // the USDC rail stays open as a renew catch-up.
+                <div className="space-y-2">
+                  <span className="w-full h-9 inline-flex items-center justify-center gap-1.5 rounded-xl border border-green-400/60 bg-green-400/10 text-green-300 text-[13px] font-extrabold">
+                    <Check size={14} strokeWidth={3} />
+                    {graceRenewable ? "Active — grace" : "Active"}
+                  </span>
+                  {graceRenewable && (
+                    <>
+                      <p className="text-[10px] leading-snug text-yellow-300/90">
+                        Payment missed — your badge stays through{" "}
+                        {new Date(
+                          matrixInfo!.currentPeriodEnd
+                        ).toLocaleDateString(undefined, {
+                          month: "short",
+                          day: "numeric",
+                        })}
+                        &apos;s grace day. Renew to keep it.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void (usdcStatus === "unknown"
+                            ? retryUsdcClaim()
+                            : payWithUsdc())
+                        }
+                        disabled={
+                          usdcStatus === "sending" ||
+                          (usdcStatus === "idle" && !canPayUsdc)
+                        }
+                        className={cn(
+                          "w-full h-9 inline-flex items-center justify-center gap-1.5 rounded-xl border border-green-400/60 bg-green-400/10 text-green-300 text-[12px] font-extrabold transition-all duration-150 ease-out",
+                          usdcStatus === "sending"
+                            ? "opacity-70 cursor-wait"
+                            : usdcStatus === "idle" && !canPayUsdc
+                              ? "opacity-40 cursor-not-allowed"
+                              : "hover:bg-green-400/20 hover:border-green-300 active:scale-[0.97]"
+                        )}
+                      >
+                        {usdcStatus === "sending" ? (
+                          <>
+                            <Loader2 size={13} className="animate-spin" />
+                            Confirming…
+                          </>
+                        ) : usdcStatus === "unknown" ? (
+                          "Retry verification"
+                        ) : (
+                          <>
+                            <Wallet size={13} strokeWidth={2.5} />
+                            Renew with Sigma Wallet (USDC)
+                          </>
+                        )}
+                      </button>
+                      {usdcHint && usdcStatus === "idle" && (
+                        <p className="text-[10px] leading-snug text-ink-500">
+                          {usdcHint}
+                        </p>
+                      )}
+                    </>
+                  )}
+                </div>
               ) : (
                 <div className="space-y-2">
                   {/* Referral — optional, per-purchase, always editable.
