@@ -9,6 +9,10 @@ import { onStreamLive } from "@/lib/max/bot-lifecycle";
 import { startStreamEgress } from "@/lib/streams/egress";
 import { endOtherLiveStreamsForHost } from "@/lib/streams/endStream";
 import { isAgentCreator } from "@/lib/launchpad/agent";
+import {
+  getCreatorSubSettings,
+  setStreamSubscriberGate,
+} from "@/lib/creatorSubs";
 import { parsePinnedState } from "@/lib/pinned-state";
 import { syncStreamTokens } from "@/lib/stream/streamTokens";
 import { PUBLIC_USER_SELECT } from "@/lib/streams/publicUser";
@@ -65,6 +69,10 @@ const CreateSchema = z.object({
   // / DOGE_INSCRIPTION / ERC20 are reserved placeholders. We still accept
   // the legacy "SOLANA_NFT" value so streams created before the rename keep
   // working — the token endpoint treats them the same as SOLANA_SPL.
+  // Creator subscriptions (phase 3): flag the room subscribers-only.
+  // Requires the creator's subs to be enabled; enforced at token time,
+  // written via the raw-SQL bridge (pre-migration it can't be set).
+  subscriberGateEnabled: z.boolean().default(false),
   tokenGateEnabled: z.boolean().default(false),
   tokenGateChain: z
     .enum([
@@ -116,6 +124,19 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
   }
+  // Subscribers-only rooms require the creator's subs to be enabled
+  // (same rule as subscriber-only posts; also false pre-migration, so
+  // the flag honestly can't be set before the rollout).
+  if (data.subscriberGateEnabled) {
+    const settings = await getCreatorSubSettings(user.id);
+    if (!settings?.enabled) {
+      return NextResponse.json(
+        { error: "CREATOR_SUBS_NOT_ENABLED" },
+        { status: 403 }
+      );
+    }
+  }
+
   const tmpId = `s_${Date.now().toString(36)}`;
   const roomName = generateRoomName(tmpId);
 
@@ -222,6 +243,19 @@ export async function POST(req: Request) {
     },
     include: { hosts: true },
   });
+
+  // Subscribers-only flag — written via the raw-SQL bridge (the stale
+  // client doesn't know Stream.subscriberGateEnabled). Pre-migration
+  // the write refuses and the room stays public — consistent with the
+  // create form never offering the option then.
+  if (data.subscriberGateEnabled) {
+    const marked = await setStreamSubscriberGate(stream.id, true);
+    if (!marked) {
+      console.warn(
+        `[streams] subscriberGateEnabled column not migrated — stream ${stream.id} created public`
+      );
+    }
+  }
 
   // Index the tagged token into StreamToken so the launchpad counts this room
   // under the token's Live Spaces the moment it's LIVE (the count endpoint

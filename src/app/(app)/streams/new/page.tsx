@@ -13,6 +13,7 @@ import {
   Share2,
   Calendar,
   Lock,
+  BadgeCheck,
   Coins,
   Sparkles,
   Wallet,
@@ -46,7 +47,12 @@ type WalletChoice = "MINE" | "CHARITY";
  *    • REFERRAL_ONLY   — only users who joined via the host's
  *                        referral link can enter (UI captures intent;
  *                        backend gate is on the wiring roadmap). */
-type Privacy = "PUBLIC" | "REQUEST_ACCESS" | "TOKEN_GATE" | "REFERRAL_ONLY";
+type Privacy =
+  | "PUBLIC"
+  | "REQUEST_ACCESS"
+  | "TOKEN_GATE"
+  | "REFERRAL_ONLY"
+  | "SUBSCRIBERS";
 
 // Default scheduled time = tomorrow at 9 AM in the viewer's local zone.
 function defaultScheduleLocal(): { date: string; time: string } {
@@ -92,6 +98,22 @@ export default function NewStreamPage() {
   // (chain picker + mint/min-amount inputs) below the radio row when
   // selected. Referral Only shows an inline note explaining the gate.
   const [privacy, setPrivacy] = useState<Privacy>("PUBLIC");
+  // "Subscribers only" privacy is offered ONLY to creators with subs
+  // enabled (one settings fetch per mount; 401/pre-migration read as
+  // disabled and the choice stays hidden).
+  const [creatorSubsEnabled, setCreatorSubsEnabled] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/creator-subs/settings")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { enabled?: boolean } | null) => {
+        if (!cancelled) setCreatorSubsEnabled(!!data?.enabled);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [tokenGateChain, setTokenGateChain] = useState<
     | "SOLANA_NFT"
     | "SOLANA_SPL"
@@ -299,6 +321,7 @@ export default function NewStreamPage() {
     // Privacy → API field mapping.
     const requestAccessRequired = privacy === "REQUEST_ACCESS";
     const tokenGateEnabled = privacy === "TOKEN_GATE";
+    const subscriberGateEnabled = privacy === "SUBSCRIBERS";
 
     // Validate the token gate config client-side so the user gets a
     // clear error before we hit the API.
@@ -348,6 +371,7 @@ export default function NewStreamPage() {
         requestAccessRequired,
         superChatsEnabled,
         superChatReceiverWallet,
+        subscriberGateEnabled,
         tokenGateEnabled,
         tokenGateChain: tokenGateEnabled ? tokenGateChain : null,
         tokenGateMint: tokenGateEnabled ? tokenGateMint.trim() || null : null,
@@ -914,6 +938,17 @@ export default function NewStreamPage() {
                     title="Referral only"
                     subtitle="Only people who joined Sigma using your referral link can enter."
                   />
+                  {/* Creator subs (phase 3) — offered only when the
+                      host's creator subscriptions are enabled. */}
+                  {creatorSubsEnabled && (
+                    <PrivacyChoice
+                      active={privacy === "SUBSCRIBERS"}
+                      onSelect={() => setPrivacy("SUBSCRIBERS")}
+                      icon={<BadgeCheck size={14} className="text-green-400" />}
+                      title="Subscribers only"
+                      subtitle="Only your paid subscribers can join — enforced when they connect."
+                    />
+                  )}
                 </div>
 
                 {/* Token Gate sub-config — chain picker + mint /
