@@ -1000,9 +1000,10 @@ export function LaunchpadPageLayout({
 
   /* ── TradeView V2 (round 15) — ?v2=<mint> full-page early return ── */
   // The NEW expanded trade view (origin/main's tradeViewV2 set, verbatim
-  // except its wired back square). It brings its own TwoToneTheme +
-  // SigmaTopBar chrome, so it replaces the whole Terminal frame like the
-  // classic token view does; browser back (or its back square) pops the
+  // except its wired back square). It brings its own SigmaTopBar chrome
+  // (the two-tone palette now comes from the SHELL mount — round 27), so
+  // it replaces the whole Terminal frame like the classic token view
+  // does; browser back (or its back square) pops the
   // param and lands back on the DEX screener. Unresolvable mints fall
   // back to the $Bread design fixture rather than a dead end.
   if (v2Mint) {

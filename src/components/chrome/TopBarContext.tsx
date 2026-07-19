@@ -19,8 +19,10 @@
 //     kit's mock badge, Go Live → /streams/new.
 //
 // NOTE (TwoToneTheme): the kit hardcodes its green-charcoal palette, so
-// it renders correctly app-wide WITHOUT the route-scoped TwoToneTheme;
-// the theme stays preview/route-scoped (known caveat, unchanged).
+// it renders correctly with or without the theme. Round 27 closed the old
+// route-scoped caveat: AppShell now mounts <TwoToneTheme /> right beside
+// its <ShellTopBar />, so the palette is app-wide for every authed route;
+// only the standalone dev previews (own trees) still mount their own.
 
 import {
   createContext,
