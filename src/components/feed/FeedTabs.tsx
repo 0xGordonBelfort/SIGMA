@@ -30,6 +30,7 @@ import { ClipViewerModal } from "@/components/post/ClipViewerModal";
 import { Avatar } from "@/components/ui/Avatar";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { useNavDrawer } from "@/components/nav/NavDrawerContext";
+import { PageRailAlternator } from "@/components/launchpad/PageRailAlternator";
 import { LaunchCueCard } from "@/components/launchpad/LaunchCueCard";
 import { launchToPredictionShape } from "@/lib/launchpad/launchToPredictionShape";
 import {
@@ -372,6 +373,12 @@ export function FeedTabs({
           Clips
         </TabButton>
       </div>
+
+      {/* Round 27: the Terminal's alternating Trending ⇄ Dex Boost carousel
+          in the middle column — between the tab strip above and the feed
+          below (the right docking station flanks this column). Same shared
+          component + 196px slot/snap-back rules as the Terminal tabs. */}
+      <PageRailAlternator />
 
       {tab === "clips" ? (
         // ── CLIPS TAB ──

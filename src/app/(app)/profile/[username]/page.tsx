@@ -6,6 +6,7 @@ import { shapePosts, type ShapedPost } from "@/lib/posts";
 import { computePointsForUser } from "@/lib/points";
 import { ProfileHeader } from "./ProfileHeader";
 import { ProfileTabs, type ProfileTab } from "./ProfileTabs";
+import { PageRailAlternator } from "@/components/launchpad/PageRailAlternator";
 import {
   PostCard,
   type LinkedStream,
@@ -289,6 +290,14 @@ export default async function ProfilePage({
         }}
         isOwner={isOwner}
       />
+
+      {/* Round 27: the Terminal's alternating Trending ⇄ Dex Boost carousel,
+          directly under the profile's bio/header block — the same shared
+          component + slot/snap-back rules as the Terminal tabs (env-mock
+          sourced; card clicks land on the Terminal's TradeView V2). */}
+      <div className="px-4">
+        <PageRailAlternator />
+      </div>
 
       <div
         id="posts"
