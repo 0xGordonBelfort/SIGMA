@@ -97,9 +97,23 @@ export function OrgDashboard({
   const [refWho, setRefWho] = useState<string | null>(null);
   const [refPrefilled, setRefPrefilled] = useState(false);
 
-  // Prefill from the signup referrer (editable default, never clobbers
-  // anything the owner already typed).
+  // Prefill priority: (1) a referral the owner typed into the
+  // BadgesModal's Gold card — it can't ride the /orgs/new navigation,
+  // so the modal hands it off via sessionStorage and THIS consumes it
+  // (once, then clears; the debounced validator below re-checks it);
+  // (2) the signup referrer as the editable default. Neither ever
+  // clobbers something already typed here.
   useEffect(() => {
+    try {
+      const handoff = sessionStorage.getItem("sigma:org-referral");
+      if (handoff && handoff.trim()) {
+        sessionStorage.removeItem("sigma:org-referral");
+        setRefInput((v) => (v.trim() ? v : handoff.trim()));
+        return; // hand-off wins — skip the signup-default fetch
+      }
+    } catch {
+      /* storage blocked — fall through to the signup default */
+    }
     let cancelled = false;
     fetch("/api/referrals/validate")
       .then((r) => (r.ok ? r.json() : null))
