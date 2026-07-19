@@ -1,5 +1,6 @@
 // Stripe Checkout for the $18/mo GREEN_MATRIX badge subscription — the
-// hollow matrix-green checkmark + 2x Diamond rewards personal tier.
+// hollow matrix-green checkmark personal tier (badge only: the 2x
+// Diamond multiplier belongs to the org tiers — subscriptionPerks.ts).
 //
 // Contract (frozen — the settings/badge UI builds against this):
 //   200 { url }                         → redirect the browser to Stripe
@@ -40,8 +41,8 @@ export async function POST() {
   }
 
   // One live Matrix sub per user. GRACE_PERIOD still counts as subscribed —
-  // the badge/multiplier honor it, so selling a second sub during the grace
-  // window would double-bill.
+  // the badge honors it, so selling a second sub during the grace window
+  // would double-bill.
   const existing = await prisma.subscription.findFirst({
     where: {
       userId: user.id,
