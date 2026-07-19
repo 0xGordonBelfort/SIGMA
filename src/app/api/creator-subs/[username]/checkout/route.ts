@@ -195,6 +195,21 @@ export async function POST(
   const { priceUsdCents, creator, creatorWallet } = resolved;
   const { platformFeeCents, creatorNetCents } = creatorSubSplit(priceUsdCents);
 
+  // PAYER BINDING (P4 security fix): the claimed wallet must be one of
+  // the AUTHENTICATED user's registered wallets — otherwise a chain
+  // watcher could front-run someone else's split payment and claim the
+  // subscription for their own account.
+  const registeredWallets = [
+    (user as { embeddedWalletAddress?: string | null }).embeddedWalletAddress,
+    user.walletAddress,
+  ].filter((w): w is string => !!w);
+  if (!registeredWallets.includes(body.walletAddress)) {
+    return NextResponse.json(
+      { error: "WALLET_NOT_REGISTERED" },
+      { status: 403 }
+    );
+  }
+
   // BOTH legs verified atomically against the same signature, payer
   // bound to the claimant's wallet — fail closed on RPC trouble.
   let verified: boolean;

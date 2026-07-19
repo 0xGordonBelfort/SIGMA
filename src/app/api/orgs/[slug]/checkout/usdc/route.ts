@@ -216,13 +216,36 @@ export async function PATCH(
 
   // Verify the on-chain USDC transfer to the treasury before any DB
   // mutation. Fail closed: an RPC outage must never activate for free.
-  let verified: boolean;
+  //
+  // PAYER BINDING (P4 fix): try BOTH registered wallets — the old
+  // legacy-only `user.walletAddress` check failed honest payments made
+  // from the embedded Sigma Wallet (the same wallet-resolution bug the
+  // token gate had), and an account with no registered wallet gets a
+  // clear 403 instead of an unexplainable 402.
+  const payerWallets = [
+    (user as { embeddedWalletAddress?: string | null }).embeddedWalletAddress,
+    user.walletAddress,
+  ].filter((w): w is string => !!w);
+  if (payerWallets.length === 0) {
+    return NextResponse.json(
+      { error: "WALLET_NOT_REGISTERED" },
+      { status: 403 }
+    );
+  }
+  let verified = false;
   try {
-    verified = await verifyUsdcPayment({
-      signature: txHash,
-      expectedUsdc: expectedCents / 100,
-      fromWallet: user.walletAddress ?? "",
-    });
+    for (const fromWallet of payerWallets) {
+      if (
+        await verifyUsdcPayment({
+          signature: txHash,
+          expectedUsdc: expectedCents / 100,
+          fromWallet,
+        })
+      ) {
+        verified = true;
+        break;
+      }
+    }
   } catch {
     return NextResponse.json(
       { error: "VERIFICATION_UNAVAILABLE" },
