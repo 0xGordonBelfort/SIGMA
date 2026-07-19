@@ -40,6 +40,7 @@ import {
   getCreatorSubSettings,
   insertCreatorSubPayment,
 } from "@/lib/creatorSubs";
+import { usdcSignatureAlreadyUsed } from "@/lib/usdcReplay";
 
 const ConfirmSchema = z.object({
   signature: z.string().min(20),
@@ -170,9 +171,18 @@ export async function POST(
     return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
   }
 
-  // Replay/idempotency — one payment row per on-chain transfer.
+  // Replay/idempotency — same-surface retries stay honest no-ops…
   if (await creatorSubPaymentExists(body.signature)) {
     return NextResponse.json({ ok: true, alreadyApplied: true });
+  }
+  // …and a signature ANOTHER surface already redeemed (matrix/org
+  // Payment ledger, super chats) is a replay — one on-chain payment
+  // buys exactly one thing (see usdcReplay.ts).
+  if (await usdcSignatureAlreadyUsed(body.signature)) {
+    return NextResponse.json(
+      { error: "SIGNATURE_ALREADY_USED" },
+      { status: 409 }
+    );
   }
 
   const resolved = await resolveCheckout(username, user.id);
