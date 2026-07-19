@@ -23,11 +23,13 @@ import {
   Bell,
   Check,
   Loader2,
+  Lock,
   PictureInPicture2,
 } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, UserBadge } from "@/components/org/BadgeIcon";
 import { useQuoteCompose } from "@/components/post/QuoteComposeContext";
+import { CreatorSubscribeModal } from "@/components/creator-subs/CreatorSubscribeModal";
 import { PostActionsMenu } from "@/components/post/PostActionsMenu";
 import { ReactionButton, ReactionSummary } from "@/components/post/ReactionButton";
 import {
@@ -159,6 +161,15 @@ export interface PostCardData {
   contentDisclosure?: "NONE" | "SENSITIVE" | "AI_GENERATED" | "GRAPHIC";
   promotionalLabel?: boolean;
   editedAt?: string | null;
+  /** Creator subscriptions (phase 3): the post's content audience —
+   *  "SUBSCRIBERS" shows the pill even on readable (author/subscriber)
+   *  views. */
+  audience?: "PUBLIC" | "SUBSCRIBERS";
+  /** True when the fetch layer REDACTED this post for the viewer (body
+   *  null, media urls stripped) — renders the locked card + Subscribe
+   *  CTA in place of content. Counts/engagement stay live. */
+  gated?: boolean;
+  gate?: { priceUsd: number | null } | null;
   /** Fired when the user clicks the quote button — parent owns the compose modal. */
   onQuotePost?: never; // not on data; handled via prop on PostCard
 }
@@ -357,12 +368,22 @@ export function PostCard({
           <span className="text-ink-500">·</span>
           <span className="text-ink-400">{formatRelative(post.createdAt)}</span>
         </div>
+        {/* Gated embed — compact lock note (the quoted content was
+            redacted server-side; the full lock wall lives on the
+            top-level card, not inside quote frames). */}
+        {post.gated && (
+          <div className="mt-2 flex items-center gap-2 rounded-xl border border-green-500/30 bg-green-500/5 px-3 py-2 text-[12px] text-green-300 font-semibold">
+            <Lock size={12} />
+            Subscribers only
+            {post.gate?.priceUsd != null && ` · $${post.gate.priceUsd}/mo`}
+          </div>
+        )}
         {post.body && (
           <p className="mt-1 text-sm text-ink-100 whitespace-pre-wrap break-words line-clamp-4">
             {post.body}
           </p>
         )}
-        {post.media.length > 0 && (
+        {!post.gated && post.media.length > 0 && (
           <div className="mt-2 rounded-xl overflow-hidden border border-ink-600 aspect-video relative bg-ink-800">
             {post.media[0].kind === "video" ? (
               <video
@@ -424,10 +445,20 @@ export function PostCard({
           </div>
 
           {/* Disclosure + promotional pills — sit between the byline and the
-              body so they're impossible to miss. */}
+              body so they're impossible to miss. The Subscribers pill
+              marks readable subscriber-only posts (author / subscriber
+              view); gated viewers get the full lock card below instead. */}
           {(post.contentDisclosure && post.contentDisclosure !== "NONE") ||
-          post.promotionalLabel ? (
+          post.promotionalLabel ||
+          (post.audience === "SUBSCRIBERS" && !post.gated) ? (
             <div className="mt-1.5 flex flex-wrap gap-1.5">
+              {post.audience === "SUBSCRIBERS" && !post.gated && (
+                <DisclosurePill
+                  icon={<Lock size={11} />}
+                  label="Subscribers"
+                  className="border-green-500/50 text-green-300 bg-green-500/10"
+                />
+              )}
               {post.contentDisclosure === "SENSITIVE" && (
                 <DisclosurePill
                   icon={<Eye size={11} />}
@@ -458,6 +489,11 @@ export function PostCard({
               )}
             </div>
           ) : null}
+
+          {/* Locked content — the fetch layer stripped body/media for
+              this viewer; render the lock wall in their place. The
+              engagement bar below stays live (counts intact). */}
+          {post.gated && <GatedContentWall post={post} />}
 
           {post.body && (
             <p className="mt-1 text-white whitespace-pre-wrap break-words">
@@ -524,7 +560,7 @@ export function PostCard({
             <PostCard post={post.quotedPost} embedded />
           )}
 
-          {!isQcard && post.media.length > 0 && (
+          {!post.gated && !isQcard && post.media.length > 0 && (
             <div
               className={cn(
                 "mt-3 grid gap-1 rounded-2xl overflow-hidden border border-ink-600",
@@ -652,6 +688,70 @@ export function PostCard({
         />
       )}
     </article>
+  );
+}
+
+/* ── GatedContentWall ──────────────────────────────────────────────
+ * The locked-content stand-in for redacted subscriber-only posts —
+ * the LiveHero blur + community Lock-wall precedents fused: a blurred
+ * shimmer layer sized like content (taller when the post carries
+ * media), the lock + "Subscribers only · $X/mo" line, and the
+ * Subscribe CTA opening the item-2 USDC checkout. The body/media were
+ * stripped SERVER-side (nothing here to hide — this is presentation,
+ * not security). */
+function GatedContentWall({ post }: { post: PostCardData }) {
+  const [subOpen, setSubOpen] = useState(false);
+  const hasMedia = post.media.length > 0;
+  return (
+    <div
+      className={cn(
+        "relative mt-2 rounded-2xl border border-green-500/25 overflow-hidden",
+        hasMedia ? "h-[220px]" : "h-[120px]"
+      )}
+      // Stop the row's open-post-detail click navigation — the wall's
+      // only action is Subscribe.
+      onClick={(e) => e.stopPropagation()}
+    >
+      {/* Blur layer — abstract green-on-ink shimmer standing in for the
+          hidden content (urls never reached the client). */}
+      <div
+        aria-hidden
+        className="absolute inset-0 bg-gradient-to-br from-green-500/20 via-ink-800 to-green-400/10 blur-2xl scale-110"
+      />
+      <div className="absolute inset-0 bg-black/45 backdrop-blur-sm" />
+      <div className="relative h-full flex flex-col items-center justify-center gap-2 px-4 text-center">
+        <span className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-green-400/50 bg-green-400/10 text-green-300">
+          <Lock size={15} />
+        </span>
+        <div className="text-[13px] font-extrabold text-white">
+          Subscribers only
+          {post.gate?.priceUsd != null && (
+            <span className="text-green-300"> · ${post.gate.priceUsd}/mo</span>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={() => setSubOpen(true)}
+          className="h-8 px-3.5 rounded-full bg-green-500 hover:bg-green-400 text-black text-[12px] font-extrabold transition active:scale-[0.97]"
+        >
+          Subscribe to @{post.author.username}
+        </button>
+      </div>
+      <CreatorSubscribeModal
+        creator={{
+          username: post.author.username,
+          displayName: post.author.displayName,
+        }}
+        open={subOpen}
+        onClose={() => setSubOpen(false)}
+        onSubscribed={() => {
+          // Content is unlocked server-side now — the simplest honest
+          // refresh is a reload (matches the composer's post-create
+          // convention).
+          if (typeof window !== "undefined") window.location.reload();
+        }}
+      />
+    </div>
   );
 }
 

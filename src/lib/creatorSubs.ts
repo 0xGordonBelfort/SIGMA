@@ -371,21 +371,25 @@ export async function setPostAudience(
 
 /**
  * Batch gate resolution for the fetch-layer redaction: for a page of
- * posts, resolve (a) which are gated, (b) which authors the viewer may
- * read (author self / live sub), (c) the price to show on locked
- * cards. TWO bridge queries + one settings batch, page-scoped.
+ * posts, resolve (a) which are SUBSCRIBERS-audience at all (the
+ * "Subscribers" pill on readable cards), (b) which of those the VIEWER
+ * may not read in full (locked → body/media redacted), (c) the price
+ * to show on locked cards. Bridge queries are page-scoped and batched;
+ * pre-migration everything is empty and redaction is vacuous.
  */
 export async function resolvePostGates(opts: {
   viewerId: string | null;
   posts: { id: string; authorId: string }[];
-}): Promise<
-  Map<string, { priceUsdCents: number | null }>
-> {
-  // postId -> lock info for posts the viewer may NOT read in full.
+}): Promise<{
+  /** Every SUBSCRIBERS-audience post in the page. */
+  gatedIds: Set<string>;
+  /** postId -> lock info for posts the viewer may NOT read in full. */
+  locked: Map<string, { priceUsdCents: number | null }>;
+}> {
   const locked = new Map<string, { priceUsdCents: number | null }>();
-  if (opts.posts.length === 0) return locked;
+  if (opts.posts.length === 0) return { gatedIds: new Set(), locked };
   const gatedIds = await getGatedPostIds(opts.posts.map((p) => p.id));
-  if (gatedIds.size === 0) return locked;
+  if (gatedIds.size === 0) return { gatedIds, locked };
 
   const gatedPosts = opts.posts.filter((p) => gatedIds.has(p.id));
   const authorIds = [...new Set(gatedPosts.map((p) => p.authorId))];
@@ -404,7 +408,7 @@ export async function resolvePostGates(opts: {
       priceUsdCents: settings.get(p.authorId)?.priceUsdCents ?? null,
     });
   }
-  return locked;
+  return { gatedIds, locked };
 }
 
 /* ── Stream gating ────────────────────────────────────────────────── */
