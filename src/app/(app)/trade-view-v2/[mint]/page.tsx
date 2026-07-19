@@ -1,0 +1,120 @@
+// /trade-view-v2/[mint] — the expanded trading view, resolved from a REAL mint.
+//
+// Lives in the (app) route group so it inherits the real signed-in viewer and
+// the shared <AppShell> from (app)/layout.tsx. It previously sat outside the
+// group and mounted its own AppShell with a hardcoded "degen" preview viewer —
+// fine for a design sandbox, wrong for the official trading view, and it forced
+// a full shell remount on every navigation into it from an (app) page.
+//
+// Server component: one Prisma read (the same TokenLaunch row + serializeForCard
+// shape every launch surface consumes) plus the `createdBy` join so the creator
+// renders as a real @handle/avatar rather than a raw wallet — serializeForCard
+// only carries `creator: creatorAddress`, which downstream UI wrongly treats as a
+// handle (see lib/cuecards/data.ts for the same join).
+//
+// Honesty contract: a missing mint is a real 404 (notFound()), never a fixture
+// fallback. Fields the indexer doesn't aggregate (ATH, per-launch diamond/heart
+// totals) stay null and the UI hides them.
+
+import { notFound } from "next/navigation";
+import { prisma } from "@/lib/prisma";
+import { serializeForCard } from "@/lib/launchpad/serialize";
+import { TradeViewV2Preview } from "@/components/launchpad/tradeViewV2/TradeViewV2Preview";
+import type {
+  Tv2Creator,
+  Tv2TokenData,
+} from "@/components/launchpad/tradeViewV2/tokenContext";
+
+export const dynamic = "force-dynamic";
+
+// Cheap sanity guard only — NOT a base58 check. A strict base58 mint pattern
+// rejects 13 of the 22 real TokenLaunch rows currently seeded (every `Demo…`
+// mint contains an `l`, which base58 excludes), so it would 404 real tokens.
+// Existence is the database's call: findUnique on a junk string is an indexed
+// miss. This just bounds the input so we don't hand Postgres an essay.
+const MINT_RE = /^[A-Za-z0-9]{6,64}$/;
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ mint: string }>;
+}) {
+  const { mint } = await params;
+  if (!MINT_RE.test(mint)) return { title: "Token — Sigma" };
+  const row = await prisma.tokenLaunch
+    .findUnique({ where: { mint }, select: { name: true, ticker: true } })
+    .catch(() => null);
+  return {
+    title: row ? `${row.name} (${row.ticker}) — Sigma` : "Token — Sigma",
+  };
+}
+
+export default async function TradeViewV2MintPage({
+  params,
+}: {
+  params: Promise<{ mint: string }>;
+}) {
+  const { mint } = await params;
+  // Malformed input is a 404 without touching the DB; anything plausible goes
+  // to findUnique and lets the row's existence decide.
+  if (!MINT_RE.test(mint)) notFound();
+
+  const row = await prisma.tokenLaunch
+    .findUnique({
+      where: { mint },
+      include: {
+        createdBy: {
+          select: {
+            id: true,
+            username: true,
+            displayName: true,
+            avatarUrl: true,
+            bannerUrl: true,
+          },
+        },
+      },
+    })
+    .catch(() => null);
+  if (!row) notFound();
+
+  const launch = serializeForCard(row);
+
+  // Creator: resolve the real @handle/avatar + follower counts when a Sigma user
+  // owns the launch. Falls back to the bare wallet when nobody claims it.
+  let creator: Tv2Creator = {
+    wallet: row.creatorAddress ?? "",
+    handle: row.createdBy?.username ?? null,
+    displayName: row.createdBy?.displayName ?? null,
+    avatarUrl: row.createdBy?.avatarUrl ?? null,
+    bannerUrl: row.createdBy?.bannerUrl ?? null,
+    followers: 0,
+    following: 0,
+  };
+  if (row.createdBy?.id) {
+    const [followers, following] = await Promise.all([
+      prisma.follow.count({ where: { followingId: row.createdBy.id } }).catch(() => 0),
+      prisma.follow.count({ where: { followerId: row.createdBy.id } }).catch(() => 0),
+    ]);
+    creator = { ...creator, followers, following };
+  }
+
+  // The Community model only stores {launchId, gateMint, minHoldRaw,
+  // memberCount} — name/avatar/banner are reused from the launch, exactly as
+  // /c/[mint] does. Null when no community row exists yet.
+  const community = await prisma.community
+    .findFirst({ where: { launchId: row.id }, select: { memberCount: true } })
+    .catch(() => null);
+
+  const token: Tv2TokenData = {
+    launch,
+    creator,
+    communityMembers: community?.memberCount ?? null,
+    raisedSol:
+      row.raisedLamports != null ? Number(row.raisedLamports) / 1e9 : null,
+    // `description` is on the row but not in serializeForCard's shape — it's the
+    // About copy, and the only other source is /api/launchpad/metadata.
+    description: row.description ?? null,
+  };
+
+  return <TradeViewV2Preview token={token} />;
+}

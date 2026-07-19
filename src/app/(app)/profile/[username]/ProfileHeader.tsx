@@ -9,6 +9,7 @@ import { BadgeRow, UserBadge } from "@/components/org/BadgeIcon";
 import { Avatar } from "@/components/ui/Avatar";
 import { WalletMenu } from "@/components/profile/WalletMenu";
 import { PrimaryWalletCard } from "@/components/wallet/PrimaryWalletCard";
+import { CreatorSubscribeButton } from "@/components/creator-subs/CreatorSubscribeButton";
 import {
   ProfileCommunities,
   type ProfileCommunity,
@@ -229,6 +230,12 @@ export function ProfileHeader({
             </Button>
           ) : (
             <div className="flex items-center gap-2">
+              {/* Creator subscription — renders only when this creator
+                  has subs enabled (self-fetching; phase 3). */}
+              <CreatorSubscribeButton
+                username={user.username}
+                displayName={profile.displayName}
+              />
               {/* Notification bell — only meaningful when following */}
               {following && (
                 <div className="relative">

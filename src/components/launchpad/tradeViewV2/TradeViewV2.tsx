@@ -617,9 +617,11 @@ function MarketCapBlock() {
           real BondingCurveBar keeps its milestone diamond animations. */}
       {/* CHANGE #5: bonding section shifted 20px left. */}
       <div className="mr-5 w-[400px] shrink-0">
+        {/* Bonding while the curve is live; once the token has graduated to the
+            DEX the same bar flips to its ATH treatment (gold fill, full). */}
         <BondingBar
           seed={TOKEN.mint}
-          mode="bonding"
+          mode={TOKEN.phase === "graduated" ? "ath" : "bonding"}
           athValue={TOKEN.ath ?? undefined}
           raisedSol={TOKEN.raisedSol}
           graduationSol={TOKEN.graduationSol}

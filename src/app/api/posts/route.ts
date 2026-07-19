@@ -18,6 +18,7 @@ import {
 import { buildForYouPage } from "@/lib/feed/scoring";
 import { createNotification, fanoutNewPost } from "@/lib/notifications";
 import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
+import { getCreatorSubSettings, setPostAudience } from "@/lib/creatorSubs";
 
 export async function GET(req: Request) {
   const url = new URL(req.url);
@@ -63,6 +64,13 @@ export async function GET(req: Request) {
 
 const CreateSchema = z.object({
   body: z.string().max(500).nullable().optional(),
+  // Creator subscriptions (phase 3): who may READ the content.
+  // "SUBSCRIBERS" requires the author's creator subs to be enabled and
+  // is top-level-only (locked replies inside public threads would be
+  // unreadable noise). Distinct from the composer's destination
+  // `audience` field (EVERYONE/CLIPS/COMMUNITIES), which this schema
+  // deliberately ignores.
+  contentAudience: z.enum(["PUBLIC", "SUBSCRIBERS"]).optional(),
   quotedPostId: z.string().nullable().optional(),
   // Mint of a launch this post quotes — renders as a token Q-card on
   // the timeline (resolved against FakeSigmaLaunch in the shaper).
@@ -112,6 +120,19 @@ export async function POST(req: Request) {
     );
   }
 
+  // Subscriber-only content requires the author's creator subs to be
+  // ENABLED (and the tables migrated — getCreatorSubSettings reads
+  // empty pre-migration, so this 403s honestly then too).
+  if (body.contentAudience === "SUBSCRIBERS") {
+    const settings = await getCreatorSubSettings(user.id);
+    if (!settings?.enabled) {
+      return NextResponse.json(
+        { error: "CREATOR_SUBS_NOT_ENABLED" },
+        { status: 403 }
+      );
+    }
+  }
+
   // Rate limit AFTER auth (we need the userId for the key) + AFTER
   // cheap validation (malformed requests don't burn quota), BEFORE
   // the DB write. Bounds durable-post spam.
@@ -152,6 +173,20 @@ export async function POST(req: Request) {
       media: { orderBy: { position: "asc" } },
     },
   });
+
+  // Subscriber-only marker — written through the raw-SQL bridge (the
+  // stale client doesn't know Post.audience). If the column hasn't
+  // been migrated the write refuses and the post stays PUBLIC —
+  // consistent with the composer never offering the option then
+  // (settings read disabled pre-migration).
+  if (body.contentAudience === "SUBSCRIBERS") {
+    const marked = await setPostAudience(post.id, "SUBSCRIBERS");
+    if (!marked) {
+      console.warn(
+        `[posts] audience column not migrated — post ${post.id} created PUBLIC`
+      );
+    }
+  }
 
   // Quote post → notify the quoted author.
   if (post.quotedPostId) {

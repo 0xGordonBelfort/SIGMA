@@ -136,6 +136,9 @@ export function BondingBar({
   };
 
   const isAth = mode === "ath";
+  // A graduated token has finished the curve, so the ATH-style bar sits full.
+  // While bonding it tracks the token's real position.
+  const barProgress = isAth ? 100 : progress;
 
   return (
     <div>
@@ -151,12 +154,12 @@ export function BondingBar({
           <BondingCurveBar
             seed={seed}
             metrics={null}
-            progress={progress}
+            progress={barProgress}
             showPercent
             sparkler
             // Only the seeded demo climb loops; a controlled bar sits at the
             // token's real position.
-            loop={progress == null}
+            loop={barProgress == null}
             portalBursts
             onMilestone={(_milestone, diamonds, originRect) =>
               flyMilestoneToBalance(diamonds, originRect)
@@ -180,6 +183,8 @@ export function BondingBar({
             }
           />
         </div>
+        {/* No ATH aggregate is indexed, so the slot shows the value only when a
+            caller actually has one — never a fabricated high. */}
         {isAth && athValue && (
           <span className="shrink-0 text-[14px] font-bold tabular-nums text-white">
             {athValue}
@@ -190,11 +195,13 @@ export function BondingBar({
       {/* metrics — match the bottom-right card */}
       <div className="mt-1.5 flex items-center justify-between text-[12px] text-[#8b938b]">
         <span>
-          {raisedSol != null
-            ? `${raisedSol.toLocaleString(undefined, { maximumFractionDigits: 3 })} SOL in bonding curve`
-            : "Curve progress unavailable"}
+          {isAth
+            ? "Bonded — trading on the DEX"
+            : raisedSol != null
+              ? `${raisedSol.toLocaleString(undefined, { maximumFractionDigits: 3 })} SOL in bonding curve`
+              : "Curve progress unavailable"}
         </span>
-        {raisedSol != null && graduationSol != null && (
+        {!isAth && raisedSol != null && graduationSol != null && (
           <span>
             {Math.max(0, graduationSol - raisedSol).toLocaleString(undefined, {
               maximumFractionDigits: 2,

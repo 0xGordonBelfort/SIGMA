@@ -2,9 +2,10 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { requireUser } from "@/lib/auth";
+import { getCurrentUser, requireUser } from "@/lib/auth";
 import { createNotification } from "@/lib/notifications";
 import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
+import { resolvePostGates } from "@/lib/creatorSubs";
 
 export async function GET(
   _: Request,
@@ -26,7 +27,20 @@ export async function GET(
     },
     take: 100,
   });
-  return NextResponse.json({ comments });
+
+  // Subscriber-only redaction — replies are top-level-PUBLIC by
+  // creation rule, but the fetch layer doesn't trust that: any
+  // SUBSCRIBERS reply row (e.g. a future backfill) redacts here too.
+  const viewer = await getCurrentUser();
+  const { locked } = await resolvePostGates({
+    viewerId: viewer?.id ?? null,
+    posts: comments.map((c) => ({ id: c.id, authorId: c.authorId })),
+  });
+  return NextResponse.json({
+    comments: comments.map((c) =>
+      locked.has(c.id) ? { ...c, body: null, gated: true } : c
+    ),
+  });
 }
 
 const PostSchema = z.object({ body: z.string().min(1).max(500) });

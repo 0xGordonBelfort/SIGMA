@@ -43,9 +43,11 @@ class BidError extends Error {
   }
 }
 
-// Hard ceilings so a fat-fingered/overflow amount can't 500 or overflow the
-// greenDiamonds Int filter / BigInt(round) call.
-const MAX_BID_DISPLAY = 1e12;
+// Hard ceiling on bid amounts. HISTORY: this was an Int32-overflow guard
+// for the old greenDiamonds Int column; the column is BigInt now (phase 4,
+// M1), so the remaining constraints are JS number precision (amounts parse
+// as JS numbers — must stay ≪ 2^53) and plain sanity. Relaxed 1e12 → 1e15.
+const MAX_BID_DISPLAY = 1e15;
 
 const BidSchema = z.object({
   amount: z.number().positive().finite().max(MAX_BID_DISPLAY),

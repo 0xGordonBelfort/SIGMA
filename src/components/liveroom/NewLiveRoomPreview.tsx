@@ -1,0 +1,1467 @@
+"use client";
+
+// NewLiveRoomPreview — composes the new Live Room out of the verbatim-
+// copied chrome components + the one new ContentSlot.
+//
+// Layout (top → bottom), all inside a 520px dark phone frame:
+//   <LiveTopBar>   — absolute top band (LIVE / counts / title / ⋯ menu)
+//   <ContentSlot>  — the NEW switchable panel
+//   <SpeakerGrid>  — flex-1 scrolling 4-col grid (Host → Max → rest)
+//   <LiveActionBar>— absolute bottom bar (transparent variant)
+//
+// The frame applies the same containing-block trick LiveStreamShell
+// uses (transform / contain / isolation) so the absolute-positioned
+// TopBar + ActionBar resolve INSIDE the frame, not the viewport.
+//
+// No LiveKit connection — tiles fall back to avatar/initials.
+
+import { useEffect, useRef, useState } from "react";
+import type { MobileHost } from "@/components/stream/MobileLiveLayout";
+import type { UserBadge } from "@/components/org/BadgeIcon";
+import {
+  liveFairLaunches,
+  type FakeSigmaLaunch,
+} from "@/components/launchpad/fakeLaunches";
+import { LiveTopBar } from "./chrome/LiveTopBar";
+import { LiveActionBar, type SpamMode } from "./chrome/LiveActionBar";
+import { SpeakerGrid } from "./stage/SpeakerGrid";
+import {
+  ReactionsOverlay,
+  type FloatingReaction,
+} from "./stage/ReactionsOverlay";
+import { DecksDrawer } from "./decks/DecksDrawer";
+import type { DeckTarget } from "./decks/deckTarget";
+import {
+  ClipRecBubble,
+  CLIP_MAX_SEC,
+  CLIP_STUB_URL,
+  type ClipMode,
+} from "./clip/ClipRecorder";
+// The REAL old clip editor — review / trim / add title / post. It portals
+// full-screen (its authentic behavior); opened after recording stops.
+import { CreateClipModal } from "@/components/post/CreateClipModal";
+import {
+  ContentSlot,
+  type ContentMode,
+  type ChartToken,
+} from "./content/ContentSlot";
+// The EXISTING, battle-tested Super Chat composer from the old room — the
+// center Σ button opens this exact panel (same slider, quick-pick chips,
+// recipient picker, USDC/Stripe pay path, layout, and copy).
+import { SuperChatModal, type SuperChatSend } from "./money/SuperChatModal";
+import {
+  SuperChatCelebration,
+  type SuperChatAward,
+} from "./money/SuperChatCelebration";
+import type { IncomingSuperChat } from "./money/SuperChatSlideIn";
+// Max AI Super Chat read-aloud — the EXACT old-room voice engine (browser Web
+// Speech, British-male, "$N super chat from @user. <message>" intro phrasing).
+import {
+  speakSuperChat,
+  cancelAllSpeech,
+  type SuperChatSpeechController,
+} from "@/lib/sounds";
+// Bottom chat drawer (Live Chat / Stage Chat / Requests) — opened by the
+// bottom-left chat icon. Accepting a request promotes the listener onto the
+// stage (speaker/co-host) or into the video grid.
+import {
+  ChatDrawer,
+  MAX_SPEAKERS,
+  MAX_COHOSTS,
+  MAX_VIDEO_GUESTS,
+  type SpeakRequest,
+  type StageParticipant,
+} from "./chat/ChatDrawer";
+import type { VideoParticipant } from "./stage/VideoStageGrid";
+import { useCustomOverlays } from "@/lib/liveroom/useCustomOverlays";
+import type { LiveAd } from "@/lib/liveroom/useLiveAds";
+import { AdManagerModal } from "./ads/AdManagerModal";
+import { HostInfoModal } from "./host/HostInfoModal";
+import { MaxChatModal } from "./max/MaxChatModal";
+import { AudienceInviteSheet } from "./host/AudienceInviteSheet";
+
+const noop = () => {};
+
+// Persisted Max AI Super Chat preferences (⋯ → Max AI). Module-level so the
+// hydration effect can depend on stable references.
+const READ_ALOUD_KEY = "sigma:readSuperChatsAloud";
+const SHOW_OVERLAY_KEY = "sigma:showSuperChatsOverlay";
+
+// Preview demo advertisements — LOCAL state so the green-dot → play → return
+// loop is demoable out of the box. The REAL room reads the `useLiveAds` store
+// that the create-space Advanced → Advertisements field writes to. One enabled
+// video ad (green dot shows immediately) + one disabled image ad.
+const SEED_ADS: LiveAd[] = [
+  {
+    id: "ad-demo-video",
+    name: "Sigma — Trailer",
+    url: CLIP_STUB_URL,
+    kind: "video",
+    enabled: true,
+  },
+  {
+    id: "ad-demo-image",
+    name: "Anchor Harbor Presale",
+    url: "/Anchor.jpg",
+    kind: "image",
+    enabled: false,
+  },
+];
+
+// ── Mock participants ─────────────────────────────────────────────────
+// 6 MobileHost-shaped objects. Roles are derived by SpeakerGrid from
+// `speakerIds` (on-stage set); the creator flag marks the Host.
+// Fallback Host — used ONLY when nobody is logged in (currentUser === null).
+// When the viewer is signed in, the page passes their real profile down and
+// this mock is never rendered.
+// The canonical gold VerifiedCheck + amber Δ pair (the host's badges). Every
+// mock profile uses these so the Requests tab / speaker grid / video bubbles
+// all show the correct check + Delta, styled + placed exactly like the host's.
+const SIGMA_BADGES: UserBadge[] = [
+  { orgSlug: "sigma", orgName: "Sigma", badgeUrl: null, goldCheck: true },
+  { kind: "DELTA", orgSlug: "sigma", orgName: "Sigma", badgeUrl: null },
+];
+
+const MOCK_CREATOR: MobileHost = {
+  userId: "u-max",
+  username: "max",
+  displayName: "Max",
+  avatarUrl: null,
+  isCreator: true,
+  badges: SIGMA_BADGES,
+};
+
+const COHOST: MobileHost = {
+  userId: "u-devon",
+  username: "devon",
+  displayName: "Devon",
+  avatarUrl: null,
+  isCreator: false,
+  badges: SIGMA_BADGES,
+};
+
+const SPEAKER_IVY: MobileHost = {
+  userId: "u-ivy",
+  username: "ivy",
+  displayName: "Ivy",
+  avatarUrl: null,
+  isCreator: false,
+  badges: SIGMA_BADGES,
+};
+
+// Every mock profile carries the same gold-check + Δ pair as the host, so the
+// Requests tab, speaker grid, and video bubbles all render them consistently.
+const LISTENER_KAI: MobileHost = {
+  userId: "u-kai",
+  username: "kai",
+  displayName: "Kai",
+  avatarUrl: null,
+  isCreator: false,
+  badges: SIGMA_BADGES,
+};
+
+const LISTENER_LEA: MobileHost = {
+  userId: "u-lea",
+  username: "lea",
+  displayName: "Lea",
+  avatarUrl: null,
+  isCreator: false,
+  badges: SIGMA_BADGES,
+};
+
+const LISTENER_MO: MobileHost = {
+  userId: "u-mo",
+  username: "mo",
+  displayName: "Mo",
+  avatarUrl: null,
+  isCreator: false,
+  badges: SIGMA_BADGES,
+};
+
+// The stage/host model + the ✋ / pending-dot indicator sets are all derived
+// per-render inside the component from `stage` + the live `speakRequests`.
+
+// Listeners who can be promoted from the Requests tab.
+const LISTENERS: MobileHost[] = [LISTENER_KAI, LISTENER_LEA, LISTENER_MO];
+
+// Seed pending requests from the mock listeners (newest first via the
+// descending requestedAt — fixed values, not Date.now(), to stay SSR-stable).
+// Carries the listener's badges so the incoming row shows the check + Δ too.
+const mkReq = (
+  l: MobileHost,
+  kind: "speak" | "video",
+  requestedAt: number
+): SpeakRequest => ({
+  userId: l.userId,
+  username: l.username,
+  displayName: l.displayName,
+  avatarUrl: l.avatarUrl,
+  badges: l.badges,
+  kind,
+  requestedAt,
+});
+
+// NOTE: Kai is the audience viewer's identity (currentUserId when role =
+// "audience"), so Kai is intentionally NOT pre-seeded here — the bottom-nav
+// mic starts neutral and Kai's request only appears once the viewer taps
+// "Request to Speak" (which then also shows up in the Requests tab).
+const SEED_REQUESTS: SpeakRequest[] = [
+  mkReq(LISTENER_LEA, "speak", 3),
+  mkReq(LISTENER_MO, "video", 1),
+];
+
+// Mock incoming Super Chats (from OTHER viewers) — the preview cycles through
+// these to fire the public slide-in notification. The real room feeds these
+// from the live Super Chat event stream.
+const INCOMING_SUPERCHATS: {
+  username: string;
+  amountUsd: number;
+  message: string;
+}[] = [
+  { username: "kai", amountUsd: 20, message: "let's gooo 🚀 love this space" },
+  { username: "lea", amountUsd: 5, message: "gm from tokyo ☀️" },
+  { username: "degenmo", amountUsd: 50, message: "wen next drop? bullish af" },
+  { username: "whale", amountUsd: 100, message: "straight to Valhalla 🐳" },
+  { username: "juno", amountUsd: 15, message: "great alpha — thanks host!" },
+];
+
+// Preview-only tokens for the state selector so a reviewer can jump straight to
+// the Bonding Curve or Graduated top-bar WITHOUT going through the Link Token
+// picker. Bonding uses a realistic sub-$69K cap; graduated a large DEX cap.
+const _fairSeed = liveFairLaunches()[0] as FakeSigmaLaunch;
+const BONDING_PREVIEW_TOKEN: FakeSigmaLaunch = {
+  ..._fairSeed,
+  ticker: "SIGMA",
+  marketCapUsd: 42_000,
+};
+const GRADUATED_PREVIEW_TOKEN: FakeSigmaLaunch = {
+  ..._fairSeed,
+  ticker: "SIGMA",
+  marketCapUsd: 1_420_000,
+};
+
+// The signed-in viewer's real profile, fetched server-side by the page and
+// passed down. null when nobody is logged in → the mock Host is used.
+export type PreviewCurrentUser = {
+  id: string;
+  username: string;
+  displayName: string | null;
+  avatarUrl: string | null;
+  badges: UserBadge[];
+};
+
+export function NewLiveRoomPreview({
+  currentUser = null,
+  embedded = false,
+  paused = false,
+  onMinimize,
+  onClose,
+}: {
+  currentUser?: PreviewCurrentUser | null;
+  /** The room is mounted but PARKED (minimized to the floating bubble). It
+   *  stays rendered so audio survives, but all the preview's fake-data timers
+   *  (speaker rotator, incoming Super Chats) stop and the heavy Sigma app-share
+   *  iframe detaches — so a backgrounded room isn't burning the main thread. */
+  paused?: boolean;
+  /** When mounted inside the app (modal / dock / bubble surfaces via
+   *  LiveRoomHost) rather than the standalone /liveroom-v2-preview page:
+   *  hides the dev-only Host/Audience/token preview toggle bar and lets the
+   *  room fill its container (the surface owns sizing) instead of the
+   *  centered 520px phone frame. */
+  embedded?: boolean;
+  /** Minimize-to-bubble (the room's X). Wired by LiveRoomHost's surface
+   *  chrome; the room stays mounted so audio keeps playing. */
+  onMinimize?: () => void;
+  /** Fully leave/close the room (the ⋯ → End Space action when embedded). */
+  onClose?: () => void;
+}) {
+  // The signed-in VIEWER — the room's original creator + the chat author. The
+  // room HOST can change via hand-off, so the display host is `currentHost`
+  // (derived below from `currentHostId`), else the mock creator when logged out.
+  const viewer: MobileHost = currentUser
+    ? {
+        userId: currentUser.id,
+        username: currentUser.username,
+        displayName: currentUser.displayName ?? currentUser.username,
+        avatarUrl: currentUser.avatarUrl,
+        isCreator: true,
+        badges: currentUser.badges ?? [],
+      }
+    : MOCK_CREATOR;
+
+  const [contentMode, setContentMode] = useState<ContentMode>("video");
+  const [role, setRole] = useState<"host" | "audience">("host");
+  const [coPilotEnabled, setCoPilotEnabled] = useState(true);
+
+  // ── Max AI Super Chat: Read Aloud + Show as Overlay ──────────────────
+  // Two independent, persisted toggles (⋯ → Max AI), restored verbatim from the
+  // old room. Read Aloud → Max reads each new Super Chat with voice; Show as
+  // Overlay → each new Super Chat types out as a banner over the video. Both
+  // default OFF; the per-message Σ logo reads on demand regardless.
+  const [readAloud, setReadAloud] = useState(false);
+  const [showOverlayEnabled, setShowOverlayEnabled] = useState(false);
+  // Hydrate both toggles from localStorage AFTER mount (SSR-safe: server + first
+  // client render stay identical, then the saved choice syncs in).
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      const ra = window.localStorage.getItem(READ_ALOUD_KEY);
+      if (ra === "1") setReadAloud(true);
+      else if (ra === "0") setReadAloud(false);
+      const so = window.localStorage.getItem(SHOW_OVERLAY_KEY);
+      if (so === "1") setShowOverlayEnabled(true);
+      else if (so === "0") setShowOverlayEnabled(false);
+    } catch {
+      /* localStorage may be blocked — keep defaults */
+    }
+  }, []);
+  // The Super Chat currently typing out over the video (Show as Overlay). A new
+  // id restarts the typewriter; ContentSlot clears it via onOverlayDone.
+  const [overlaySuperChat, setOverlaySuperChat] =
+    useState<IncomingSuperChat | null>(null);
+  // Dedup guard for AUTO read-aloud — an id, once seen, is never auto-read again
+  // (survives re-renders + toggle flips). Manual Σ taps bypass this.
+  const readSuperChatIdsRef = useRef<Set<string>>(new Set());
+  // The in-flight speech controller, so a new readout / toggle-off cancels it.
+  const speechCtrlRef = useRef<SuperChatSpeechController | null>(null);
+  // Toggle handlers persist the choice; turning Read Aloud OFF cancels any
+  // in-flight readout, and Show Overlay OFF clears any typing banner.
+  const toggleReadAloud = () => {
+    setReadAloud((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(READ_ALOUD_KEY, next ? "1" : "0");
+      } catch {
+        /* ignore */
+      }
+      if (!next) cancelAllSpeech();
+      return next;
+    });
+  };
+  const toggleShowOverlay = () => {
+    setShowOverlayEnabled((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(SHOW_OVERLAY_KEY, next ? "1" : "0");
+      } catch {
+        /* ignore */
+      }
+      if (!next) setOverlaySuperChat(null);
+      return next;
+    });
+  };
+  // Read a Super Chat aloud with Max AI's voice (the sounds.ts engine composes
+  // the "$N super chat from @user. <message>" intro). Cancels any prior readout.
+  const readSuperChatNow = (sc: {
+    username: string;
+    amountUsd: number;
+    message: string;
+  }) => {
+    speechCtrlRef.current = speakSuperChat({
+      amountUsd: sc.amountUsd,
+      username: sc.username,
+      message: sc.message,
+    });
+  };
+  // Auto-read funnel for INCOMING chats: record the id eagerly (so an OFF→ON
+  // flip can't replay chats seen while off), then read only if the toggle is on.
+  const tryAutoReadSuperChat = (sc: IncomingSuperChat) => {
+    if (readSuperChatIdsRef.current.has(sc.id)) return;
+    readSuperChatIdsRef.current.add(sc.id);
+    if (!readAloud) return;
+    readSuperChatNow(sc);
+  };
+  // Cancel any in-flight readout when the room unmounts — Web Speech is a
+  // page-global singleton, so an SPA route change alone won't stop Max's voice
+  // (it would keep reading the chat aloud on the next page).
+  useEffect(() => {
+    return () => cancelAllSpeech();
+  }, []);
+  // The token linked to the room (⋯ → Link Token). null = a plain content
+  // creator room; linking one "upgrades" it to a token creator room and flips
+  // the top bar to the token identity + bonding curve (or the ATH bar once
+  // graduated). Starts unlinked so the upgrade flow is demoable.
+  const [attachedToken, setAttachedToken] = useState<FakeSigmaLaunch | null>(
+    null
+  );
+  // Preview: graduate the token → the bonding curve swaps to the ATH bar.
+  const [graduated, setGraduated] = useState(false);
+  // Preview: who tagged the token → the badge next to the ticker.
+  const [taggedBy, setTaggedBy] = useState<"creator" | "team" | "community">(
+    "creator"
+  );
+  // Content drawer (Super Chats / Pinned / …) pulled down over the video.
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const toggleDrawer = () => setDrawerOpen((v) => !v);
+  // Super Chat composer — opened by the center Σ button in the bottom action
+  // bar. `diamondTotal` is the top-bar counter that ticks up when a Super Chat
+  // awards the sender diamonds; `superChatAward` drives the frame-scoped
+  // diamond-explosion celebration (bumped on every send so it re-fires).
+  const [superChatOpen, setSuperChatOpen] = useState(false);
+  const [diamondTotal, setDiamondTotal] = useState(430);
+  const [superChatAward, setSuperChatAward] = useState<SuperChatAward | null>(
+    null
+  );
+  // A Super Chat from SOMEONE ELSE — drives the public slide-in notification
+  // (across the top of the video → into the drawer). `receivedSuperChats` is
+  // the running list that gets filed into the drawer's Super Chats pager.
+  const [incomingSuperChat, setIncomingSuperChat] =
+    useState<IncomingSuperChat | null>(null);
+  const [receivedSuperChats, setReceivedSuperChats] = useState<
+    IncomingSuperChat[]
+  >([]);
+  const incomingCounter = useRef(0);
+  // Fire one incoming Super Chat: show the slide-in, then (as it slides into
+  // the drawer) file it into the drawer list, then clear it so the next can play.
+  // Follow-up timeouts scheduled by fireIncomingSuperChat — tracked so an
+  // UNMOUNT can clear any in-flight ones (they call setState). Each self-removes
+  // once it fires, so the ref never accumulates dead ids over a long session.
+  const scFollowupTimers = useRef<number[]>([]);
+  const fireIncomingSuperChat = () => {
+    const n = (incomingCounter.current += 1);
+    const seed = INCOMING_SUPERCHATS[(n - 1) % INCOMING_SUPERCHATS.length];
+    const sc: IncomingSuperChat = { id: `in-${n}`, ...seed };
+    setIncomingSuperChat(sc);
+    // Max AI: auto-read aloud (dedup + Read-Aloud toggle) and, when Show as
+    // Overlay is on, type the chat out over the video.
+    tryAutoReadSuperChat(sc);
+    if (showOverlayEnabled) setOverlaySuperChat(sc);
+    const forget = (id: number) => {
+      scFollowupTimers.current = scFollowupTimers.current.filter(
+        (x) => x !== id
+      );
+    };
+    const t1 = window.setTimeout(() => {
+      setReceivedSuperChats((prev) => [sc, ...prev].slice(0, 8));
+      forget(t1);
+    }, 2800);
+    const t2 = window.setTimeout(() => {
+      setIncomingSuperChat((cur) => (cur?.id === sc.id ? null : cur));
+      forget(t2);
+    }, 4600);
+    scFollowupTimers.current.push(t1, t2);
+  };
+  // Auto-fire one shortly after load, then on a relaxed cadence, so the public
+  // notification is visible without any action (a ref keeps the interval
+  // pointed at the latest closure). Stops NEW fires while parked (minimized) —
+  // but in-flight follow-ups are deliberately left to run so a Super Chat that
+  // was on screen at minimize-time still clears (not frozen on restore).
+  const fireIncomingRef = useRef(fireIncomingSuperChat);
+  fireIncomingRef.current = fireIncomingSuperChat;
+  useEffect(() => {
+    if (paused) return;
+    const first = window.setTimeout(() => fireIncomingRef.current(), 3500);
+    const iv = window.setInterval(() => fireIncomingRef.current(), 13000);
+    return () => {
+      clearTimeout(first);
+      clearInterval(iv);
+    };
+  }, [paused]);
+  // On UNMOUNT only, clear any follow-up (setState) timeouts still pending.
+  useEffect(
+    () => () => {
+      scFollowupTimers.current.forEach((t) => clearTimeout(t));
+      scFollowupTimers.current = [];
+    },
+    []
+  );
+  // Bottom chat drawer (Live Chat / Stage Chat / Requests).
+  const [chatDrawerOpen, setChatDrawerOpen] = useState(false);
+  // Bottom Decks drawer (DEX / Swap / Creator Tokens / Pre-Sales / Predictions),
+  // opened by the far-right action-bar button.
+  const [decksOpen, setDecksOpen] = useState(false);
+  // Fullscreen / theater mode — the room frame fills the viewport and the video
+  // board expands to fill it. Overlays (Fast Chat + pinned bubbles) reflow
+  // because they are positioned as fractions of the board.
+  const [fullscreen, setFullscreen] = useState(false);
+  // Kick-style Fast Chat overlay on the video — toggled by the + in the Live
+  // Chat drawer header; lives here so it survives the drawer opening/closing.
+  const [fastChatOpen, setFastChatOpen] = useState(false);
+  // Esc exits fullscreen (matches the platform expectation for expanded video).
+  useEffect(() => {
+    if (!fullscreen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setFullscreen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [fullscreen]);
+  // A deep-link target for the Decks drawer — set when the viewer clicks a
+  // pinned/overlay bubble on the video (a FRESH object per click so re-clicking
+  // the same item re-applies). Drives instant "engage/buy" during the stream.
+  const [decksTarget, setDecksTarget] = useState<DeckTarget | null>(null);
+  const openDeckAt = (target: DeckTarget) => {
+    setChatDrawerOpen(false);
+    setDecksTarget(target);
+    setDecksOpen(true);
+  };
+  // "Create Clip" flow: the Video/Screen mode is picked inside the Plus popover
+  // → record (~2 min, bottom-right bubble) → review in the real editor.
+  const [clipPhase, setClipPhase] = useState<"idle" | "recording" | "review">(
+    "idle"
+  );
+  const [clipMode, setClipMode] = useState<ClipMode>("video");
+  const [clipElapsed, setClipElapsed] = useState(0);
+  // Floating emoji reactions (Plus menu → emoji picker) that rise over the
+  // speaker PFPs and fade. The parent owns the queue + cleanup.
+  const [floatingEmojis, setFloatingEmojis] = useState<FloatingReaction[]>([]);
+  // 3-state emoji mode: off (gray) + spam (green) both pop the emoji OVER the
+  // viewer's PFP (spam just keeps the picker open); float (blue) flutters
+  // emojis up off the profiles.
+  const [spamMode, setSpamMode] = useState<SpamMode>("off");
+  // The emoji currently popping over the viewer's OWN tile (off/spam modes) —
+  // a temporary tile reaction that fades after a beat, like the old room. The
+  // `key` is a per-click nonce so spamming the SAME emoji re-fires the pop.
+  const [selfReaction, setSelfReaction] = useState<{
+    emoji: string;
+    key: number;
+  } | null>(null);
+  const selfReactionTimer = useRef<number | null>(null);
+  const selfReactionNonce = useRef(0);
+  // Room heart counter (top bar) — hearts sent via the emoji picker's heart.
+  const [heartTotal, setHeartTotal] = useState(9200);
+  // Hearts sent this session toward the next diamond (every 25 → a diamond for
+  // the sender AND the host). Ref so rapid taps don't race a state update.
+  const heartsAccruedRef = useRef(0);
+  // Bumped whenever 25 hearts award a diamond — drives the top-bar green
+  // explosion + the diamond that flutters onto the diamond counter.
+  const [diamondAwardKey, setDiamondAwardKey] = useState(0);
+  // Pending incoming requests from listeners.
+  const [speakRequests, setSpeakRequests] =
+    useState<SpeakRequest[]>(SEED_REQUESTS);
+  // Everyone on stage (NOT the host), each with INDEPENDENT flags. Devon = a
+  // co-host, Ivy = a muted speaker.
+  const [stage, setStage] = useState<StageParticipant[]>([
+    // Both seeded video-ON so the Video content mode shows a populated 3-tile
+    // grid (host + Devon + Ivy) out of the box — that's where the X-style name
+    // bubbles + speaking fade live. Toggle either off in the Current Stage
+    // controls to see the 1-up / 2-up layouts.
+    { host: COHOST, cohost: true, video: true, muted: false },
+    { host: SPEAKER_IVY, cohost: false, video: true, muted: false },
+  ]);
+  // Which participant is the room host (hand-off flips this).
+  const [currentHostId, setCurrentHostId] = useState(viewer.userId);
+  // Host Info modal (with the hand-off flow).
+  const [hostInfoOpen, setHostInfoOpen] = useState(false);
+  // Max AI chat modal — opened by tapping the Max co-host avatar (anyone can
+  // chat with Max). Only shown when Max is enabled as a co-host.
+  const [maxChatOpen, setMaxChatOpen] = useState(false);
+  // Whether the viewer follows the host — toggled by the Follow button in the
+  // Host Info modal (audience only).
+  const [followingHost, setFollowingHost] = useState(false);
+  // Demo host profile figures surfaced in the Host Info modal (diamond PTS
+  // total + receive wallets). Local so Fast Refresh always re-evaluates it.
+  const HOST_INFO_DEMO = {
+    points: 128_400,
+    walletAddress: "8sX2kQ9mVnQ4rT7pZ1cLbW3hJ6yD5fA2gN0uE8sHkRq",
+    charityWalletAddress: "So1anaG1veF0rGoodC4useV4u1tPubKey11111111111",
+  };
+  // The host's camera for the solo VideoPanel (shown when nobody else is on
+  // video) reads the SAME source of truth as their grid tile — cameraOnIds —
+  // so toggling it in either view stays in sync across the solo↔grid switch.
+  // (Derived below, once currentHost + cameraOnIds are in scope.)
+  // The host's active branded overlay (a Preset picked from ⋯ → Overlays), or
+  // null. Rendered as a full-panel image over the video by ContentSlot.
+  const [activeOverlayUrl, setActiveOverlayUrl] = useState<string | null>(null);
+  // Keep the active overlay valid — if its Preset gets deleted (e.g. in another
+  // tab via the create-space form), fall back to "No overlay" so we never leave
+  // a dangling image over the video or an orphaned menu selection.
+  const { overlays: savedOverlays } = useCustomOverlays();
+  useEffect(() => {
+    if (
+      activeOverlayUrl &&
+      !savedOverlays.some((o) => o.url === activeOverlayUrl)
+    ) {
+      setActiveOverlayUrl(null);
+    }
+  }, [savedOverlays, activeOverlayUrl]);
+  // ── Advertisements (host video/image ads played on the video board) ──
+  // Preview uses local seeded ads; the real room reads the useLiveAds store the
+  // create-space Advanced → Advertisements field writes to. `activeAd` is the ad
+  // playing now (ContentSlot swaps it in over the feed, then clears on end);
+  // the green top-bar dot shows whenever any ad is enabled.
+  const [ads, setAds] = useState<LiveAd[]>(SEED_ADS);
+  const [activeAd, setActiveAd] = useState<LiveAd | null>(null);
+  const [adManagerOpen, setAdManagerOpen] = useState(false);
+  const enabledAds = ads.filter((a) => a.enabled);
+  const setAdEnabled = (id: string, enabled: boolean) =>
+    setAds((prev) => prev.map((a) => (a.id === id ? { ...a, enabled } : a)));
+  const removeAd = (id: string) =>
+    setAds((prev) => prev.filter((a) => a.id !== id));
+  // Preview-only: restore a demo ad from the manager's empty state.
+  const addSampleAd = () =>
+    setAds((prev) => [
+      ...prev,
+      {
+        id: `ad-${Date.now().toString(36)}`,
+        name: "Sample advertisement",
+        url: CLIP_STUB_URL,
+        kind: "video",
+        enabled: true,
+      },
+    ]);
+  // Preview-only: which video-grid tile is currently "talking". A small rotator
+  // (below) cycles this among the on-camera tiles so the X-style name bubbles
+  // demo their speak→show / idle→fade behavior. The real room feeds
+  // StageTile.speaking instead of this simulation.
+  const [speakingVideoId, setSpeakingVideoId] = useState<string | null>(null);
+  // Per-tile camera on/off in the video grid — the set of userIds whose camera
+  // is ON. Empty by default, so every tile STARTS OFF (profile picture shown,
+  // slash icon). Only the LOCAL user gets a toggle (see videoGridParticipants),
+  // so a host can never flip someone else's camera. The real room would
+  // publish/unpublish the LiveKit camera track instead.
+  const [cameraOnIds, setCameraOnIds] = useState<Set<string>>(new Set());
+  const toggleTileCamera = (userId: string) =>
+    setCameraOnIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(userId)) next.delete(userId);
+      else next.add(userId);
+      return next;
+    });
+  // Audience quick-invite: the tapped listener → Invite to Speak / Co-Host.
+  const [inviteTarget, setInviteTarget] = useState<MobileHost | null>(null);
+
+  const isHost = role === "host";
+
+  // ── Derived stage / host model ────────────────────────────────────────
+  // Look up any known participant by id — covers all mock users so a handed-off
+  // host (removed from `stage`) is still resolvable.
+  const participantsById = new Map<string, MobileHost>(
+    [viewer, COHOST, SPEAKER_IVY, ...LISTENERS].map((p) => [p.userId, p])
+  );
+  // Current room host (display) — isCreator:true so the grid renders "Host".
+  const currentHost: MobileHost = {
+    ...(participantsById.get(currentHostId) ?? viewer),
+    isCreator: true,
+  };
+  // The viewer is the acting host until they hand off → gates hand-off + End.
+  const isCurrentHost = currentHostId === viewer.userId;
+  const isCreator = isHost && isCurrentHost;
+  const currentUserId = isHost ? viewer.userId : LISTENER_KAI.userId;
+
+  // Co-hosts = hand-off targets.
+  const coHosts: MobileHost[] = stage
+    .filter((p) => p.cohost)
+    .map((p) => p.host);
+
+  // Counts (everyone on stage is at least a Speaker).
+  const speakerCount = stage.length;
+  const cohostCount = stage.filter((p) => p.cohost).length;
+  const videoCount = stage.filter((p) => p.video).length;
+
+  // Grid = host + stage + audience (mock listeners not on stage / not host).
+  const stageIds = new Set(stage.map((p) => p.host.userId));
+  const audience = LISTENERS.filter(
+    (l) => !stageIds.has(l.userId) && l.userId !== currentHostId
+  );
+  const hosts: MobileHost[] = [
+    currentHost,
+    ...stage.map((p) => ({ ...p.host, isCreator: false })),
+    ...audience,
+  ];
+  const speakerIds = new Set<string>([
+    currentHost.userId,
+    ...stage.map((p) => p.host.userId),
+  ]);
+  const hostMic = new Map<string, boolean>([
+    [currentHost.username, true],
+    ...stage.map((p) => [p.host.username, !p.muted] as [string, boolean]),
+  ]);
+  // Raised-hand (✋) + pending-dot indicators track the live requests.
+  const raisedHandUserIds = new Set(
+    speakRequests.filter((r) => r.kind === "speak").map((r) => r.userId)
+  );
+  const pendingRequestUserIds = new Set(
+    speakRequests.filter((r) => r.kind === "video").map((r) => r.userId)
+  );
+
+  // Video grid: host first, then everyone with video on (their role), capped at
+  // 4 (1/2/3/4 layout). Empty → Video mode keeps its placeholder.
+  const onVideo = stage.filter((p) => p.video);
+  const hostCameraOn = cameraOnIds.has(currentHost.userId);
+  // Show the host tile whenever the HOST's own camera is on (even with no video
+  // guests) so the solo host appears — in Video mode AND every Streamer Mode
+  // (which have no separate host fallback). Otherwise only when a guest is on
+  // camera; empty → Video mode's VideoPanel placeholder / Streamer "Facecam".
+  const showHostTile = hostCameraOn || onVideo.length > 0;
+  // Stable ordered id list of the on-camera tiles (host first) — drives the
+  // speaking rotator's dep and the per-tile `speaking` flag below.
+  const videoTileIds = showHostTile
+    ? [currentHost.userId, ...onVideo.map((p) => p.host.userId)].slice(0, 4)
+    : [];
+  const videoTileKey = videoTileIds.join("|");
+  const videoGridParticipants: VideoParticipant[] = showHostTile
+    ? [
+        {
+          host: currentHost,
+          speaking: speakingVideoId === currentHost.userId,
+          cameraOn: cameraOnIds.has(currentHost.userId),
+          // Toggle ONLY on the local user's own tile.
+          onToggleCamera:
+            currentHost.userId === currentUserId
+              ? () => toggleTileCamera(currentHost.userId)
+              : undefined,
+        },
+        ...onVideo.map((p) => ({
+          host: p.host,
+          role: (p.cohost ? "cohost" : "speaker") as "cohost" | "speaker",
+          speaking: speakingVideoId === p.host.userId,
+          cameraOn: cameraOnIds.has(p.host.userId),
+          onToggleCamera:
+            p.host.userId === currentUserId
+              ? () => toggleTileCamera(p.host.userId)
+              : undefined,
+        })),
+      ].slice(0, 4)
+    : [];
+
+  // Preview-only active-speaker rotator: cycle the "talking" tile every 2.8s so
+  // each non-active tile sits silent long enough (>4s) to fade its bubbles out,
+  // then snaps them back on its turn. Re-arms only when the on-camera set
+  // changes. The real room drives `speaking` from StageTile instead.
+  useEffect(() => {
+    const ids = videoTileKey ? videoTileKey.split("|") : [];
+    if (ids.length === 0) {
+      setSpeakingVideoId(null);
+      return;
+    }
+    let i = 0;
+    setSpeakingVideoId(ids[0]);
+    // Only RUN the rotator when the room is visible AND the video grid is
+    // actually on screen. It setState's the top-level component every 2.8s, so
+    // running it while parked (minimized) or while a non-video mode (chart /
+    // screen share / Sigma) is showing would re-render the whole ~1400-line
+    // tree for no visible benefit.
+    const showsVideoGrid =
+      contentMode === "video" ||
+      contentMode === "videochart" ||
+      contentMode === "streamer" ||
+      contentMode === "streamer2" ||
+      contentMode === "streamer3" ||
+      contentMode === "streamer4";
+    if (paused || !showsVideoGrid) return;
+    const iv = setInterval(() => {
+      i = (i + 1) % ids.length;
+      setSpeakingVideoId(ids[i]);
+    }, 2800);
+    return () => clearInterval(iv);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [videoTileKey, paused, contentMode]);
+
+  // ── Requests-tab actions (mock) ───────────────────────────────────────
+  const dropRequest = (userId: string) =>
+    setSpeakRequests((prev) => prev.filter((r) => r.userId !== userId));
+  // Audience "Request to Speak" (bottom-nav mic). Toggles MY pending speak
+  // request on/off — the button illuminates while it's live (myRequestPending)
+  // and stays lit until a host/co-host accepts me from the Requests tab, which
+  // promotes me onto the stage and drops the request. Only meaningful as an
+  // audience viewer (currentUserId = a listener); no-ops for the host.
+  const toggleSpeakRequest = () => {
+    const me = LISTENERS.find((l) => l.userId === currentUserId);
+    if (!me) return;
+    setSpeakRequests((prev) =>
+      prev.some((r) => r.userId === currentUserId)
+        ? prev.filter((r) => r.userId !== currentUserId)
+        : [...prev, mkReq(me, "speak", Date.now())]
+    );
+  };
+  // Accept → add as a SPEAKER only. Role changes happen in Current Stage.
+  const acceptRequest = (userId: string) => {
+    if (stage.length >= MAX_SPEAKERS) return;
+    const listener = LISTENERS.find((l) => l.userId === userId);
+    if (listener && !stage.some((p) => p.host.userId === userId)) {
+      setStage((prev) => [
+        ...prev,
+        { host: listener, cohost: false, video: false, muted: false },
+      ]);
+    }
+    dropRequest(userId);
+  };
+  const setFlag = (
+    userId: string,
+    key: "cohost" | "video" | "muted",
+    value: boolean
+  ) =>
+    setStage((prev) =>
+      prev.map((p) => (p.host.userId === userId ? { ...p, [key]: value } : p))
+    );
+  const toggleCohost = (userId: string) => {
+    const p = stage.find((x) => x.host.userId === userId);
+    if (!p) return;
+    if (!p.cohost && cohostCount >= MAX_COHOSTS) return;
+    setFlag(userId, "cohost", !p.cohost);
+  };
+  const toggleVideo = (userId: string) => {
+    const p = stage.find((x) => x.host.userId === userId);
+    if (!p) return;
+    if (!p.video && videoCount >= MAX_VIDEO_GUESTS) return;
+    setFlag(userId, "video", !p.video);
+    if (!p.video) setContentMode("video"); // surface the grid when turning on
+  };
+  const toggleMute = (userId: string) => {
+    const p = stage.find((x) => x.host.userId === userId);
+    if (!p) return;
+    setFlag(userId, "muted", !p.muted);
+  };
+  const removeFromStage = (userId: string) =>
+    setStage((prev) => prev.filter((p) => p.host.userId !== userId));
+
+  // Audience quick-invite (X-Spaces style): tap a listener → invite them
+  // straight onto the stage as a Speaker (or Co-Host), no request needed.
+  const inviteToStage = (userId: string, asCohost: boolean) => {
+    if (stage.length >= MAX_SPEAKERS) return;
+    if (asCohost && cohostCount >= MAX_COHOSTS) return;
+    const listener = LISTENERS.find((l) => l.userId === userId);
+    if (listener && !stage.some((p) => p.host.userId === userId)) {
+      setStage((prev) => [
+        ...prev,
+        { host: listener, cohost: asCohost, video: false, muted: false },
+      ]);
+    }
+    dropRequest(userId);
+    setInviteTarget(null);
+  };
+
+  // Super Chat sent → award diamonds 1:1 to the sender + creator, tick the
+  // top-bar diamond counter (the viewer's side), and fire the big diamond
+  // explosion. Mock: no real payment/award — the production money + grant path
+  // is a separate follow-up.
+  const handleSuperChatSend = (send: SuperChatSend) => {
+    setDiamondTotal((d) => d + send.diamonds);
+    setSuperChatAward((prev) => ({
+      key: (prev?.key ?? 0) + 1,
+      diamonds: send.diamonds,
+      senderUsername: viewer.username,
+      creatorUsername: currentHost.username,
+    }));
+    setSuperChatOpen(false);
+  };
+
+  // Float one emoji up over the speaker PFPs, auto-removing after `duration`.
+  const floatEmoji = (emoji: string, duration: number) => {
+    const id = `e-${Date.now()}-${Math.round(performance.now())}`;
+    const left = 30 + Math.random() * 40; // 30–70% spread
+    setFloatingEmojis((prev) => [...prev, { id, left, emoji, duration }]);
+    window.setTimeout(() => {
+      setFloatingEmojis((prev) => prev.filter((e) => e.id !== id));
+    }, duration);
+  };
+
+  // Pop an emoji OVER the viewer's own tile (fills the square, grows, fades) —
+  // the old-room self-reaction. Re-firing resets the timer so rapid picks keep
+  // the latest emoji showing.
+  const showSelfReaction = (emoji: string) => {
+    selfReactionNonce.current += 1;
+    setSelfReaction({ emoji, key: selfReactionNonce.current });
+    if (selfReactionTimer.current) {
+      window.clearTimeout(selfReactionTimer.current);
+    }
+    selfReactionTimer.current = window.setTimeout(
+      () => setSelfReaction(null),
+      1500
+    );
+  };
+
+  // Emoji reaction — behavior depends on the 3-state mode:
+  //   • off / spam → pop the emoji OVER your PFP (spam only differs in that the
+  //     picker stays open — handled in the picker)
+  //   • float      → flutter the emoji UP off the profiles, fading quickly
+  const onEmojiReact = (emoji: string) => {
+    if (spamMode === "float") {
+      floatEmoji(emoji, 1500);
+    } else {
+      showSelfReaction(emoji);
+    }
+  };
+
+  // Cycle the mode: off → spam → float → off.
+  const cycleSpamMode = () =>
+    setSpamMode((prev) =>
+      prev === "off" ? "spam" : prev === "spam" ? "float" : "off"
+    );
+
+  // Heart (emoji picker) → always bump the room heart counter + float a heart,
+  // regardless of the spam mode. Every 25 hearts earns 1 diamond for the sender
+  // (the viewer) AND 1 for the host (mock: only the viewer's top-bar counter is
+  // shown, so we tick it once and note the host's share).
+  const onHeart = () => {
+    setHeartTotal((t) => t + 1);
+    // The heart obeys the current mode like any other emoji: it flutters UP
+    // only in Float mode, and otherwise pops OVER the viewer's profile picture.
+    if (spamMode === "float") floatEmoji("❤️", 1500);
+    else showSelfReaction("❤️");
+    heartsAccruedRef.current += 1;
+    if (heartsAccruedRef.current >= 25) {
+      heartsAccruedRef.current = 0;
+      // Every 25 hearts → fire the top-bar green diamond explosion; one diamond
+      // flutters to the counter and LiveTopBar ticks it up on landing (the host
+      // earns their matching diamond off-screen in the real backend).
+      setDiamondAwardKey((k) => k + 1);
+    }
+  };
+
+  // ── Create-Clip flow ──────────────────────────────────────────────────
+  // The mode (Video / Screen) is chosen in the Plus popover, which calls this
+  // directly to begin recording.
+  const pickClipMode = (m: ClipMode) => {
+    setClipMode(m);
+    setClipElapsed(0);
+    setClipPhase("recording");
+  };
+  const stopClip = () => setClipPhase("review"); // X or timer → the editor
+  const closeClip = () => setClipPhase("idle");
+  // Recording timer — counts up once a second; caps at CLIP_MAX_SEC (~2 min).
+  useEffect(() => {
+    if (clipPhase !== "recording") return;
+    if (clipElapsed >= CLIP_MAX_SEC) {
+      setClipPhase("review");
+      return;
+    }
+    const t = window.setTimeout(() => setClipElapsed((s) => s + 1), 1000);
+    return () => window.clearTimeout(t);
+  }, [clipPhase, clipElapsed]);
+
+  // Leave the space (offered after hand-off). Production navigates to /streams;
+  // the preview just closes the panel so you stay on the page.
+  const onLeaveSpace = () => setHostInfoOpen(false);
+  // Host hand-off: the target co-host becomes host; the old host is added back
+  // to the stage as a co-host. "handoff" mode leaves immediately after.
+  const handOff = (targetUserId: string, mode: "transfer" | "handoff") => {
+    const target = stage.find(
+      (p) => p.host.userId === targetUserId && p.cohost
+    );
+    if (!target) return;
+    const oldHost = currentHost;
+    setStage((prev) => {
+      let next = prev.filter((p) => p.host.userId !== targetUserId);
+      if (!next.some((p) => p.host.userId === oldHost.userId)) {
+        next = [
+          ...next,
+          {
+            host: { ...oldHost, isCreator: false },
+            cohost: true,
+            video: false,
+            muted: false,
+          },
+        ];
+      }
+      return next;
+    });
+    setCurrentHostId(targetUserId);
+    if (mode === "handoff") onLeaveSpace();
+  };
+
+  // Host-controlled Video-lock: an audience member cannot change the
+  // content mode away from what the host set. In this preview the host
+  // "locks" video — so when viewing as audience, the menu pick is a
+  // no-op that keeps the current mode. (Simple preview rule.)
+  const handlePickContentMode = (next: ContentMode) => {
+    if (!isHost && contentMode === "video") return; // host locked video
+    setContentMode(next);
+  };
+
+  // Token passed to the top bar: null when detached; graduated overlays
+  // phase + an ATH price (above the current price) so the ATH bar has a
+  // target to climb toward.
+  // `graduated` is authoritative for the top-bar bar (bonding vs ATH) — force
+  // the phase either way so toggling it OFF also works for a token that was
+  // itself linked as a DEX/graduated variant.
+  const activeToken = !attachedToken
+    ? null
+    : graduated
+      ? {
+          ...attachedToken,
+          phase: "graduated" as const,
+          athUsd: attachedToken.athUsd ?? attachedToken.priceUsd * 1.6,
+        }
+      : { ...attachedToken, phase: "live" as const };
+  // Chart identity for the Chart / Video + Chart modes follows the linked
+  // token (null → no chart until a token is attached).
+  const activeChart: ChartToken | null = attachedToken
+    ? {
+        seed: attachedToken.mint,
+        up: attachedToken.change24h >= 0,
+        priceUsd: attachedToken.priceUsd,
+        ticker: attachedToken.ticker,
+      }
+    : null;
+
+  return (
+    <div
+      className={
+        embedded ? "w-full h-full" : "w-full flex flex-col items-center"
+      }
+    >
+      {/* Preview-only controls (plain, not app-styled). Hidden when the room is
+          embedded in the app (modal / dock / bubble surfaces). */}
+      {!embedded && (
+        <div className="mb-4 flex items-center gap-3">
+          <div className="inline-flex rounded-lg border border-neutral-700 overflow-hidden text-sm">
+            <button
+              type="button"
+              onClick={() => setRole("host")}
+              className={
+                "px-4 py-1.5 font-semibold transition " +
+                (role === "host"
+                  ? "bg-neutral-200 text-neutral-900"
+                  : "bg-neutral-900 text-neutral-400 hover:text-neutral-200")
+              }
+            >
+              Host
+            </button>
+            <button
+              type="button"
+              onClick={() => setRole("audience")}
+              className={
+                "px-4 py-1.5 font-semibold transition " +
+                (role === "audience"
+                  ? "bg-neutral-200 text-neutral-900"
+                  : "bg-neutral-900 text-neutral-400 hover:text-neutral-200")
+              }
+            >
+              Audience
+            </button>
+          </div>
+          {/* Token STATE preview — jump straight to each top-bar state so review
+            isn't blocked. The real "Link Token" picker lives ONLY in the room's
+            ⋯ menu; these three just preview: plain room / bonding curve / ATH. */}
+          <div className="inline-flex rounded-lg border border-neutral-700 overflow-hidden text-sm">
+            <button
+              type="button"
+              onClick={() => setAttachedToken(null)}
+              className={
+                "px-3 py-1.5 font-semibold transition " +
+                (!attachedToken
+                  ? "bg-neutral-200 text-neutral-900"
+                  : "bg-neutral-900 text-neutral-400 hover:text-neutral-200")
+              }
+            >
+              No Token
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAttachedToken(BONDING_PREVIEW_TOKEN);
+                setGraduated(false);
+              }}
+              className={
+                "px-3 py-1.5 font-semibold transition border-l border-neutral-700 " +
+                (attachedToken && !graduated
+                  ? "bg-neutral-200 text-neutral-900"
+                  : "bg-neutral-900 text-neutral-400 hover:text-neutral-200")
+              }
+            >
+              Bonding Curve
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAttachedToken(GRADUATED_PREVIEW_TOKEN);
+                setGraduated(true);
+              }}
+              className={
+                "px-3 py-1.5 font-semibold transition border-l border-neutral-700 " +
+                (attachedToken && graduated
+                  ? "bg-neutral-200 text-neutral-900"
+                  : "bg-neutral-900 text-neutral-400 hover:text-neutral-200")
+              }
+            >
+              Graduated
+            </button>
+          </div>
+          {/* Cycle who tagged the token → the badge (Creator / Team / Community). */}
+          <button
+            type="button"
+            onClick={() =>
+              setTaggedBy((t) =>
+                t === "creator"
+                  ? "team"
+                  : t === "team"
+                    ? "community"
+                    : "creator"
+              )
+            }
+            disabled={!attachedToken}
+            className={
+              "px-4 py-1.5 rounded-lg border text-sm font-semibold capitalize transition border-neutral-700 bg-neutral-900 text-neutral-300 hover:text-neutral-100" +
+              (!attachedToken ? " opacity-40 cursor-not-allowed" : "")
+            }
+          >
+            Tag: {taggedBy}
+          </button>
+          {/* Fire an incoming Super Chat (from another viewer) → the public
+            slide-in notification. Also auto-fires on a timer. */}
+          <button
+            type="button"
+            onClick={fireIncomingSuperChat}
+            className="px-4 py-1.5 rounded-lg border text-sm font-semibold transition border-green-700 bg-green-950/40 text-green-300 hover:bg-green-900/40"
+          >
+            Incoming SC →
+          </button>
+        </div>
+      )}
+
+      {/* 520px dark phone frame. Applies the containing-block trick so
+          the absolute TopBar / ActionBar resolve inside it. In fullscreen the
+          frame fixes to the viewport (no transformed ancestor above it), so it
+          truly fills the screen; the video board (absolute inset-0 inside)
+          then fills the frame and every overlay reflows with it. When embedded
+          (modal / dock / bubble) the surface owns sizing, so the frame just
+          fills its container (w-full h-full). */}
+      <div
+        className={
+          "overflow-hidden border border-ink-600 " +
+          (fullscreen
+            ? "fixed inset-0 z-[90] rounded-none"
+            : embedded
+              ? "relative w-full h-full rounded-2xl"
+              : "relative w-full max-w-[520px] mx-auto rounded-3xl shadow-[0_24px_60px_rgba(0,0,0,0.7),0_0_0_1px_rgba(74,222,128,0.15)]")
+        }
+        style={{
+          background: "#18181B",
+          // In fullscreen, inset-0 (top/right/bottom/left:0) sizes the frame to
+          // the viewport WITHOUT the 100vw scrollbar-gutter overflow that would
+          // clip the right edge on classic (non-overlay) scrollbars.
+          height: fullscreen
+            ? undefined
+            : embedded
+              ? "100%"
+              : "min(880px, 92vh)",
+          transform: "translateZ(0)",
+          contain: "layout style paint",
+          isolation: "isolate",
+        }}
+      >
+        {/* Chrome + content stacked in NORMAL FLOW (not absolute) so the
+            whole top cluster — LIVE pill, metrics, title — sits at the top
+            of the frame and rides UP together as the video grows. No magic
+            padding-top offset, no gap above the LIVE pill. paddingBottom
+            reserves room for the transparent (absolute) action bar. */}
+        <div className="h-full flex flex-col" style={{ paddingBottom: 96 }}>
+          <LiveTopBar
+            title="Sigma Live — The Social Σxchange"
+            token={activeToken}
+            host={{
+              username: currentHost.username,
+              displayName: currentHost.displayName ?? undefined,
+              avatarUrl: currentHost.avatarUrl,
+              badges: currentHost.badges,
+            }}
+            taggedBy={taggedBy}
+            floating={false}
+            listenerCount={1284}
+            heartTotal={heartTotal}
+            diamondAwardKey={diamondAwardKey}
+            diamondTotal={diamondTotal}
+            isHost={isHost}
+            isCreator={isCreator}
+            coPilotEnabled={coPilotEnabled}
+            readAloudEnabled={readAloud}
+            showOverlayEnabled={showOverlayEnabled}
+            pendingRequestsCount={speakRequests.length}
+            contentMode={contentMode}
+            onPickContentMode={handlePickContentMode}
+            onPickOverlay={setActiveOverlayUrl}
+            activeOverlayUrl={activeOverlayUrl}
+            onTapHostInfo={() => setHostInfoOpen(true)}
+            toggleReadAloud={toggleReadAloud}
+            toggleShowOverlay={toggleShowOverlay}
+            onToggleCoPilot={(next) => setCoPilotEnabled(next)}
+            onOpenMaxLoreEditor={noop}
+            onOpenRequests={isHost ? noop : undefined}
+            muteAllSpeakers={noop}
+            unmuteAllSpeakers={noop}
+            endSpace={onClose ?? noop}
+            onEditTitle={isCreator ? noop : undefined}
+            onRemoveToken={isCreator ? () => setAttachedToken(null) : undefined}
+            drawerOpen={drawerOpen}
+            onToggleDrawer={toggleDrawer}
+            onOpenTicker={noop}
+            hasAd={isCreator && enabledAds.length > 0}
+            onOpenAds={() => setAdManagerOpen(true)}
+            onManageAds={isCreator ? () => setAdManagerOpen(true) : undefined}
+          />
+
+          {/* NEW switchable content panel — taller now, sitting directly
+              under the title with a small cushion. Hosts a pull-down
+              drawer (Super Chats / Pinned / …) over the video. */}
+          <ContentSlot
+            mode={contentMode}
+            paused={paused}
+            chart={activeChart}
+            token={attachedToken}
+            videoOverlayUrl={activeOverlayUrl}
+            incomingSuperChat={incomingSuperChat}
+            receivedSuperChats={receivedSuperChats}
+            onReadSuperChat={readSuperChatNow}
+            onOpenDeck={openDeckAt}
+            overlaySuperChat={overlaySuperChat}
+            onOverlayDone={() => setOverlaySuperChat(null)}
+            activeAd={activeAd}
+            onAdEnded={() => setActiveAd(null)}
+            videoParticipants={videoGridParticipants}
+            videoHost={{
+              username: currentHost.username,
+              avatarUrl: currentHost.avatarUrl,
+            }}
+            hostCameraOn={cameraOnIds.has(currentHost.userId)}
+            onToggleHostCamera={() => toggleTileCamera(currentHost.userId)}
+            drawerOpen={drawerOpen}
+            onToggleDrawer={toggleDrawer}
+            fullscreen={fullscreen}
+            onToggleFullscreen={() =>
+              setFullscreen((v) => {
+                const next = !v;
+                // Entering fullscreen closes the bottom drawers so neither is
+                // left stranded (invisible + unusable) behind the expanded video.
+                if (next) {
+                  setChatDrawerOpen(false);
+                  setDecksOpen(false);
+                }
+                return next;
+              })
+            }
+            fastChatOpen={fastChatOpen}
+            onToggleFastChat={() => setFastChatOpen((v) => !v)}
+            canToggleFastChat={isHost}
+            recordingOverlay={
+              clipPhase === "recording" ? (
+                <ClipRecBubble
+                  elapsed={clipElapsed}
+                  max={CLIP_MAX_SEC}
+                  onStop={stopClip}
+                />
+              ) : undefined
+            }
+          />
+
+          {/* Speaker grid + the bottom chat drawer share this region so the
+              drawer slides up over the speakers, stopping just above the top
+              row (the grid's pt-3 is the cushion). */}
+          <div className="relative flex-1 min-h-0 flex flex-col">
+            <SpeakerGrid
+              hosts={hosts}
+              speakerIds={speakerIds}
+              currentUserId={currentUserId}
+              coPilotEnabled={coPilotEnabled}
+              hostMicByIdentity={hostMic}
+              raisedHandUserIds={raisedHandUserIds}
+              pendingRequestUserIds={pendingRequestUserIds}
+              selfReactionEmoji={selfReaction?.emoji ?? null}
+              selfReactionKey={selfReaction?.key}
+              onTapUser={(h) => {
+                // Inviting to stage is a host/co-host action — never available
+                // to a plain listener, and never targeting yourself. Tapping an
+                // AUDIENCE member opens the quick-invite sheet (X-Spaces style);
+                // on-stage tiles and your own tile do nothing here.
+                if (!isHost) return;
+                if (h.userId === currentUserId) return;
+                if (audience.some((a) => a.userId === h.userId))
+                  setInviteTarget(h);
+              }}
+              onOpenMaxCoPilotChat={() => setMaxChatOpen(true)}
+            />
+            <ChatDrawer
+              open={chatDrawerOpen}
+              onClose={() => setChatDrawerOpen(false)}
+              fastChatOn={fastChatOpen}
+              onToggleFastChat={() => setFastChatOpen((v) => !v)}
+              currentUser={{
+                username: viewer.username,
+                avatarUrl: viewer.avatarUrl,
+                badges: viewer.badges,
+              }}
+              isHost={isHost}
+              canSeeStage={isHost}
+              requests={speakRequests}
+              stage={stage}
+              speakerCount={speakerCount}
+              cohostCount={cohostCount}
+              videoCount={videoCount}
+              onAccept={acceptRequest}
+              onDecline={dropRequest}
+              onToggleCohost={toggleCohost}
+              onToggleVideo={toggleVideo}
+              onToggleMute={toggleMute}
+              onRemoveFromStage={removeFromStage}
+            />
+            {/* Decks drawer — slides up over the speakers just like the chat
+                drawer, opened by the far-right action-bar button. Its + menu now
+                owns the Link Token flow (the old ⋯-menu picker was removed). */}
+            <DecksDrawer
+              open={decksOpen}
+              onClose={() => setDecksOpen(false)}
+              target={decksTarget}
+              isHost={isHost}
+              onHeart={() => floatEmoji("❤️", 1500)}
+            />
+            {/* Floating emoji reactions rise over the speaker PFPs (z-35, over
+                the drawers so a burst is always visible). */}
+            <ReactionsOverlay reactions={floatingEmojis} />
+          </div>
+        </div>
+
+        {/* Click-outside-to-close: while a bottom drawer (Chat / Decks) is open,
+            a transparent full-frame catcher closes it on any click OUTSIDE the
+            drawer. z-[25] sits below the drawers + action bar (z-30) and the top
+            bar (z-40) — so those stay interactive — but above the video/speaker
+            grid, so tapping the video/background dismisses the drawer. */}
+        {(chatDrawerOpen || decksOpen) && (
+          <button
+            type="button"
+            aria-label="Close drawer"
+            onClick={() => {
+              setChatDrawerOpen(false);
+              setDecksOpen(false);
+            }}
+            className="absolute inset-0 z-[25] cursor-default"
+          />
+        )}
+
+        {/* Bottom action bar (absolute, transparent variant). */}
+        <LiveActionBar
+          isHost={isHost}
+          micOn={true}
+          toggleMic={noop}
+          myRequestPending={speakRequests.some(
+            (r) => r.userId === currentUserId
+          )}
+          toggleSpeakRequest={toggleSpeakRequest}
+          viewMode="AUDIO"
+          onOpenChat={() => {
+            // Toggle: tapping Chat again while it's open closes it.
+            setDecksOpen(false);
+            setChatDrawerOpen((v) => !v);
+          }}
+          onOpenSuperChat={() => setSuperChatOpen(true)}
+          onOpenCreateClip={pickClipMode}
+          onOpenPresale={noop}
+          onOpenDecks={() => {
+            // Toggle: tapping Decks again while it's open closes it.
+            setChatDrawerOpen(false);
+            setDecksOpen((v) => !v);
+          }}
+          onEmojiReact={onEmojiReact}
+          spamMode={spamMode}
+          onCycleSpamMode={cycleSpamMode}
+          onHeart={onHeart}
+          transparent
+        />
+
+        {/* Super Chat modal — the redesigned Live Room v2 composer (SOL/USDC +
+            Apple Pay top-up, 15% rake, diamond rewards). Scoped to the frame.
+            The production money component (`SuperChatComposer`) is untouched. */}
+        {superChatOpen && (
+          <SuperChatModal
+            hostUsername={currentHost.username}
+            hostAvatarUrl={currentHost.avatarUrl}
+            onClose={() => setSuperChatOpen(false)}
+            onSend={handleSuperChatSend}
+          />
+        )}
+
+        {/* Diamond-explosion celebration — fires on send, over the bonding
+            curve / top of the frame. Sits below the modal (which closes first)
+            and above the room; pointer-events-none. */}
+        <SuperChatCelebration award={superChatAward} />
+
+        {/* Create-Clip flow. The Video/Screen mode is picked inside the Plus
+            popover; the REC bubble + timer live on the video
+            (ContentSlot.recordingOverlay); stopping opens the REAL editor to
+            review / trim / title / post. */}
+        {/* Screen Record → a red capture ring frames the WHOLE room modal
+            (Video Record only rings the video panel, inside ContentSlot). */}
+        {clipPhase === "recording" && clipMode === "screen" && (
+          <div
+            className="pointer-events-none absolute inset-0 z-[60] rounded-3xl animate-pulse"
+            style={{ boxShadow: "inset 0 0 0 2px rgba(239,68,68,0.7)" }}
+            aria-hidden
+          />
+        )}
+        {clipPhase === "review" && (
+          <CreateClipModal
+            open
+            onClose={closeClip}
+            space={{
+              id: "preview",
+              title: "Sigma Live — The Social Σxchange",
+              backgroundUrl: currentHost.avatarUrl ?? null,
+              mode: "STAGE",
+              durationSec: Math.max(1, clipElapsed),
+              host: {
+                username: currentHost.username,
+                displayName: currentHost.displayName ?? null,
+                avatarUrl: currentHost.avatarUrl,
+                badges: currentHost.badges,
+              },
+            }}
+            viewerAvatarUrl={viewer.avatarUrl}
+            recordedVideoUrl={CLIP_STUB_URL}
+          />
+        )}
+
+        {/* Advertisements manager (⋯ → Advertisements) — play / enable / remove
+            the host's ads. Scoped to the frame like the other sheets. */}
+        <AdManagerModal
+          open={adManagerOpen}
+          onClose={() => setAdManagerOpen(false)}
+          ads={ads}
+          onSetEnabled={setAdEnabled}
+          onPlay={(ad) => {
+            setAdManagerOpen(false);
+            setActiveAd(ad);
+          }}
+          onRemove={removeAd}
+          onAddSample={addSampleAd}
+        />
+
+        {/* Host Info modal (opened from the ⋯ menu) — identity + the host
+            hand-off flow (Transfer Host / Hand Off & Leave). */}
+        <HostInfoModal
+          open={hostInfoOpen}
+          onClose={() => setHostInfoOpen(false)}
+          host={currentHost}
+          // Host controls show ONLY when the viewer is the acting host (the
+          // Host role AND the current host); audience members never see them.
+          isCurrentHost={isHost && isCurrentHost}
+          isCreator={isCreator}
+          coHosts={coHosts}
+          onTransfer={(userId) => handOff(userId, "transfer")}
+          onHandOffLeave={(userId) => handOff(userId, "handoff")}
+          onLeave={onLeaveSpace}
+          points={HOST_INFO_DEMO.points}
+          referralCode={`SIGMA-${currentHost.username.toUpperCase()}`}
+          walletAddress={HOST_INFO_DEMO.walletAddress}
+          charityWalletAddress={HOST_INFO_DEMO.charityWalletAddress}
+          isFollowing={followingHost}
+          onToggleFollow={() => setFollowingHost((v) => !v)}
+        />
+
+        {/* Max AI chat — opened by tapping the Max co-host avatar; anyone in the
+            room can chat. Pin is offered only to hosts / co-hosts / speakers (the
+            viewer is on stage), never to listeners. */}
+        <MaxChatModal
+          open={maxChatOpen}
+          onClose={() => setMaxChatOpen(false)}
+          currentUser={{
+            username: viewer.username,
+            displayName: viewer.displayName ?? undefined,
+            avatarUrl: viewer.avatarUrl,
+            badges: viewer.badges,
+          }}
+          canPin={isHost || speakerIds.has(currentUserId)}
+        />
+
+        {/* Audience quick-invite — opened by tapping a listener's avatar. */}
+        <AudienceInviteSheet
+          target={inviteTarget}
+          onClose={() => setInviteTarget(null)}
+          onInviteSpeaker={(userId) => inviteToStage(userId, false)}
+          onInviteCohost={(userId) => inviteToStage(userId, true)}
+          speakersFull={speakerCount >= MAX_SPEAKERS}
+          cohostsFull={cohostCount >= MAX_COHOSTS}
+        />
+      </div>
+    </div>
+  );
+}

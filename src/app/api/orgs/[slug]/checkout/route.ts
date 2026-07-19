@@ -18,9 +18,13 @@ import {
   bumpDiscountRedemption,
   isUserOrgWhitelisted,
 } from "@/lib/org-billing";
+import { resolveReferrer } from "@/lib/referral";
 
 const Schema = z.object({
   discountCode: z.string().min(1).max(40).nullable().optional(),
+  // Purchase-time referral entry (code or @handle) — distinct from the
+  // discount code: it never changes the price, it credits the referrer.
+  referral: z.string().max(40).nullable().optional(),
 });
 
 export async function POST(
@@ -35,9 +39,13 @@ export async function POST(
   }
 
   const { slug } = await params;
+  // Filtered count: seats are billed for ACTIVE members only — the bare
+  // `_count.members` also counted REMOVED rows and inflated the quote.
   const org = await prisma.organization.findUnique({
     where: { slug },
-    include: { _count: { select: { members: true } } },
+    include: {
+      _count: { select: { members: { where: { status: "ACTIVE" } } } },
+    },
   });
   if (!org) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
   if (org.ownerId !== user.id) {
@@ -50,6 +58,23 @@ export async function POST(
     parsed = Schema.parse(await req.json());
   } catch {
     /* no body, no discount */
+  }
+
+  // Purchase-time referral (optional) — resolved server-side, stamped
+  // into the Checkout metadata below; the webhook attaches it only when
+  // the buyer has no referrer yet (Affiliate.referredId is immutable).
+  // Invalid input is a hard 400 — typed attribution must never be
+  // silently dropped.
+  let purchaseReferrer: { id: string; referralCode: string } | null = null;
+  if (parsed.referral?.trim()) {
+    const resolvedRef = await resolveReferrer(parsed.referral, user.id);
+    if (!resolvedRef) {
+      return NextResponse.json({ error: "REFERRAL_INVALID" }, { status: 400 });
+    }
+    purchaseReferrer = {
+      id: resolvedRef.id,
+      referralCode: resolvedRef.referralCode,
+    };
   }
 
   // 1) Whitelist path — activate immediately, skip Stripe entirely.
@@ -75,7 +100,8 @@ export async function POST(
     );
   }
 
-  // Initial seat count = max(1, current active members)
+  // Initial seat count = max(1, current ACTIVE members) — the _count
+  // above is status-filtered, so removed members never bill a seat.
   const seats = Math.max(1, org._count.members);
 
   // 2) Optional discount code → mint a one-shot Stripe coupon at the
@@ -119,6 +145,10 @@ export async function POST(
       orgId: org.id,
       ownerId: user.id,
       kind: "org_subscription",
+      // Purchase-time referral — attached by the webhook's org branch
+      // before the first invoice's payout lookup.
+      purchaseReferrerId: purchaseReferrer?.id ?? "",
+      purchaseReferralCode: purchaseReferrer?.referralCode ?? "",
       ...(appliedDiscount
         ? {
             sigmaDiscountCode: appliedDiscount.code,
@@ -130,6 +160,10 @@ export async function POST(
       metadata: {
         orgId: org.id,
         ownerId: user.id,
+        // Duplicated onto the subscription so redeliveries/renewal
+        // events can re-attach idempotently.
+        purchaseReferrerId: purchaseReferrer?.id ?? "",
+        purchaseReferralCode: purchaseReferrer?.referralCode ?? "",
       },
     },
     ...(discountSession
