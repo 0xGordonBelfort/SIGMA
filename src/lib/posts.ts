@@ -33,6 +33,7 @@ import {
 } from "@/components/launchpad/fakeLaunches";
 import { serializeForCard } from "@/lib/launchpad/serialize";
 import { DEMO_MODE } from "@/lib/demoMode";
+import { resolvePostGates } from "@/lib/creatorSubs";
 
 /** Attribution for a feed entry that surfaced via someone's repost —
  *  drives the "X reposted" line above the card. */
@@ -155,6 +156,16 @@ export interface ShapedPost {
         a viewer token and subscribe to the right room. */
     roomName: string;
   } | null;
+  /** Creator subscriptions (phase 3): the post's content audience.
+   *  "SUBSCRIBERS" renders the small pill even for viewers who can
+   *  read it (author / live subscribers). */
+  audience: "PUBLIC" | "SUBSCRIBERS";
+  /** True when THIS viewer may not read the content — body is null,
+   *  media entries are stripped placeholders (kind/size only), counts
+   *  stay intact. PostCard renders the locked card. */
+  gated: boolean;
+  /** Lock-card info for gated posts. */
+  gate: { priceUsd: number | null } | null;
   quotedPost: ShapedPost | null;
   /** Token Q-card — resolved from `quotedLaunchMint` against REAL
    *  TokenLaunch rows (batched findMany → serializeForCard, the same
@@ -377,6 +388,21 @@ export async function shapePosts(
   // Badge lookups (authors of top-level posts only — quoted authors get badges in their own shape)
   const badgeMap = await getBadgesForUsers(rows.map((p) => p.author.id));
 
+  // ── SUBSCRIBER-ONLY REDACTION (creator subs, phase 3) ─────────────
+  // THE fetch-layer gate: every read path that flows through
+  // shapePosts (For You, Following, Clips, post detail + thread,
+  // profile pages, reminder refresh, quoted-post embeds via the
+  // recursion above) resolves gates HERE, so a locked post's body and
+  // media urls never reach a non-subscriber's client. Batched +
+  // probe-gated: pre-migration the sets are empty and nothing changes.
+  const { gatedIds: subOnlyIds, locked: lockedGates } = await resolvePostGates({
+    viewerId: me?.id ?? null,
+    posts: rows.map((p) => ({
+      id: p.id,
+      authorId: p.authorId ?? p.author.id,
+    })),
+  });
+
   // Per-post reaction breakdown — one groupBy across every visible
   // post in this batch so the chip row beneath each post can render
   // without N-per-post round trips. Defensive against the Prisma
@@ -413,23 +439,44 @@ export async function shapePosts(
 
   return rows.map((p) => {
     const linkedStream = p.streamId ? streamById.get(p.streamId) : null;
+    const gate = lockedGates.get(p.id);
+    const locked = gate !== undefined;
     return {
       id: p.id,
-      body: p.body,
+      // Locked posts leak NOTHING content-wise: body nulled, media urls
+      // stripped to sized placeholders (the card still reserves a blur
+      // area), counts left intact per the spec.
+      body: locked ? null : p.body,
       type: p.type,
       createdAt: p.createdAt.toISOString(),
       author: { ...p.author, badges: badgeMap.get(p.author.id) ?? [] },
-      media: (p.media ?? []).map((m: any) => ({
-        id: m.id,
-        url: m.url,
-        thumbnailUrl: m.thumbnailUrl,
-        kind: m.kind,
-        width: m.width,
-        height: m.height,
-        // Video length (persisted at create) — drives the Clip Studio's
-        // trim window when reacting to a video post.
-        durationSec: m.durationSec ?? null,
-      })),
+      media: (p.media ?? []).map((m: any) =>
+        locked
+          ? {
+              id: m.id,
+              url: "",
+              thumbnailUrl: null,
+              kind: m.kind,
+              width: m.width,
+              height: m.height,
+              durationSec: null,
+              placeholder: true,
+            }
+          : {
+              id: m.id,
+              url: m.url,
+              thumbnailUrl: m.thumbnailUrl,
+              kind: m.kind,
+              width: m.width,
+              height: m.height,
+              // Video length (persisted at create) — drives the Clip
+              // Studio's trim window when reacting to a video post.
+              durationSec: m.durationSec ?? null,
+            }
+      ),
+      audience: subOnlyIds.has(p.id) ? ("SUBSCRIBERS" as const) : ("PUBLIC" as const),
+      gated: locked,
+      gate: locked ? { priceUsd: gate.priceUsdCents != null ? gate.priceUsdCents / 100 : null } : null,
       counts: {
         likes: p._count?.likes ?? 0,
         comments: p._count?.replies ?? 0,

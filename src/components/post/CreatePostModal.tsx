@@ -34,6 +34,7 @@ import {
   Globe2,
   ImagePlus,
   Loader2,
+  Lock,
   PictureInPicture2,
   Save,
   Trash2,
@@ -79,13 +80,17 @@ const MEDIA_MAX = 4;
  *   • EVERYONE  — the user's main timeline (followers' For You feeds)
  *   • CLIPS     — the platform Clips reel
  *   • COMMUNITIES — into one of the user's joined communities
+ *   • SUBSCRIBERS — the timeline, CONTENT locked to the author's paid
+ *     subscribers (creator subs, phase 3). Only offered when the
+ *     author's creator subscriptions are enabled; maps to
+ *     { audience: "EVERYONE", contentAudience: "SUBSCRIBERS" } in the
+ *     submit payload (destination vs readability are separate axes).
  *
- * The selection is included in the submit payload, but the server
- * routing logic isn't wired up yet — the API still treats every post
- * as Timeline. Once the Clips + Communities publishing endpoints land
- * the selection drives where the row lives.
+ * The destination selection is included in the submit payload, but the
+ * server routing logic isn't wired up yet — the API still treats every
+ * post as Timeline. contentAudience IS live server-side.
  */
-type PostAudience = "EVERYONE" | "CLIPS" | "COMMUNITIES";
+type PostAudience = "EVERYONE" | "CLIPS" | "COMMUNITIES" | "SUBSCRIBERS";
 
 const AUDIENCE_OPTIONS: {
   id: PostAudience;
@@ -105,6 +110,12 @@ const AUDIENCE_OPTIONS: {
     label: "Communities",
     hint: "Pick a community to post into",
     icon: Users,
+  },
+  {
+    id: "SUBSCRIBERS",
+    label: "Subscribers only",
+    hint: "Locked to your paid subscribers",
+    icon: Lock,
   },
 ];
 
@@ -131,6 +142,23 @@ export function CreatePostModal({
   const [audience, setAudience] = useState<PostAudience>("EVERYONE");
   const [audienceOpen, setAudienceOpen] = useState(false);
   const audienceRootRef = useRef<HTMLDivElement>(null);
+  // "Subscribers only" is offered ONLY to creators with subs enabled
+  // (GET /api/creator-subs/settings — one lazy fetch per modal open;
+  // 401/pre-migration read as disabled and the option stays hidden).
+  const [creatorSubsEnabled, setCreatorSubsEnabled] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    fetch("/api/creator-subs/settings")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { enabled?: boolean } | null) => {
+        if (!cancelled) setCreatorSubsEnabled(!!data?.enabled);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
   // Clip Studio in reaction mode over the quoted post (React dock tile).
   // State-held so the source reference stays stable while the studio is
   // open (its reset-on-open keys on the reactionTo reference).
@@ -308,8 +336,12 @@ export function CreatePostModal({
           // handler ignores this field and still treats every post as
           // a Timeline entry; it's persisted on the wire so the
           // server can switch on it without another client round-trip
-          // when the routing logic ships.
-          audience,
+          // when the routing logic ships. "Subscribers only" is a
+          // timeline post whose READABILITY is locked — that axis
+          // rides the live contentAudience field below.
+          audience: audience === "SUBSCRIBERS" ? "EVERYONE" : audience,
+          contentAudience:
+            audience === "SUBSCRIBERS" ? "SUBSCRIBERS" : "PUBLIC",
           // TODO: when drafts ship, also pass `draftId: initialDraft?.id`
           // so the API can mark the source draft as posted/deleted.
         }),
@@ -386,7 +418,10 @@ export function CreatePostModal({
                 role="listbox"
                 className="absolute z-50 right-0 top-10 min-w-[240px] rounded-xl border border-ink-600 bg-ink-800 shadow-2xl py-1.5"
               >
-                {AUDIENCE_OPTIONS.map((o) => {
+                {AUDIENCE_OPTIONS.filter(
+                  // "Subscribers only" appears only for enabled creators.
+                  (o) => o.id !== "SUBSCRIBERS" || creatorSubsEnabled
+                ).map((o) => {
                   const Icon = o.icon;
                   const active = o.id === audience;
                   return (

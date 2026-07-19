@@ -4,6 +4,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
+import { resolvePostGates } from "@/lib/creatorSubs";
 
 const BodySchema = z.object({ postId: z.string().min(1) });
 
@@ -33,16 +34,48 @@ export async function GET() {
     },
   });
 
-  return NextResponse.json({
+  // Subscriber-only redaction — bookmarking a post never bypasses the
+  // gate (a lapsed subscriber's saved posts re-lock). Bespoke
+  // serializer → applies the same fetch-layer rule as shapePosts.
+  const { gatedIds, locked } = await resolvePostGates({
+    viewerId: user.id,
     posts: bookmarks.map((b) => ({
       id: b.post.id,
-      body: b.post.body,
-      type: b.post.type,
-      createdAt: b.post.createdAt.toISOString(),
-      bookmarked: true,
-      author: b.post.author,
-      media: b.post.media,
+      authorId: b.post.authorId,
     })),
+  });
+
+  return NextResponse.json({
+    posts: bookmarks.map((b) => {
+      const gate = locked.get(b.post.id);
+      return {
+        id: b.post.id,
+        body: gate ? null : b.post.body,
+        type: b.post.type,
+        createdAt: b.post.createdAt.toISOString(),
+        bookmarked: true,
+        author: b.post.author,
+        audience: gatedIds.has(b.post.id) ? "SUBSCRIBERS" : "PUBLIC",
+        gated: !!gate,
+        gate: gate
+          ? {
+              priceUsd:
+                gate.priceUsdCents != null ? gate.priceUsdCents / 100 : null,
+            }
+          : null,
+        media: gate
+          ? b.post.media.map((m) => ({
+              id: m.id,
+              url: "",
+              thumbnailUrl: null,
+              kind: m.kind,
+              width: m.width,
+              height: m.height,
+              placeholder: true,
+            }))
+          : b.post.media,
+      };
+    }),
   });
 }
 
