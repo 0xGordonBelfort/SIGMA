@@ -1,13 +1,33 @@
-// Verify a Solana USDC payment and create / extend a subscription period.
+// Verify a Solana USDC payment and create / extend a GREEN_MATRIX
+// subscription period — the USDC rail for the $18/mo Matrix badge tier
+// (the on-chain sibling of /api/subscriptions/matrix/checkout).
 // Frontend flow:
 //   1. GET this route → { destination, mint, amountUsd, amountAtomic }
 //      so the client can build the SPL transfer instruction without
 //      having to bake the treasury address into the bundle.
 //   2. User signs+sends USDC transfer of $18 to TREASURY_ADDRESS via
-//      Phantom (or any other Solana wallet) using the values above.
+//      the Sigma wallet (or Phantom etc.) using the values above.
 //   3. POST { signature, walletAddress } here once the tx is confirmed
-//   4. We verify on-chain, then create a Subscription + Payment row
-//      (and an AffiliatePayout if the user came in via a referral).
+//   4. We verify on-chain, then create (or extend) the GREEN_MATRIX
+//      Subscription + a Payment row (and an AffiliatePayout if the
+//      user came in via a referral).
+//
+// Amount: SUBSCRIPTION_PRICE_USD (env-driven, default $18) — per
+// src/lib/pricing.ts this env var IS the canonical server-side billed
+// amount; pricing.ts' PRICE_TABLE only controls what the UI displays.
+//
+// Duplicate protection (mirror of the Stripe routes' 409 contract +
+// enforceSingleLiveMatrixSub backstop):
+//   • live STRIPE Matrix sub → 409 ALREADY_SUBSCRIBED on GET and POST.
+//     Stripe auto-renews, so accepting USDC on top would double-bill.
+//   • live SOLANA Matrix sub → NOT a conflict: USDC has no auto-renew,
+//     so a payment while a SOLANA row is live (grace-window catch-up or
+//     early renewal) EXTENDS that row — +1 month on top of the current
+//     period, never a duplicate row. This is also why the webhook-style
+//     "cancel the newer dupe" backstop isn't mirrored here: every POST
+//     is backed by a distinct verified on-chain payment, so folding it
+//     into the period is strictly better than voiding it.
+//   • replayed signature → Payment.externalId dupe check (idempotent).
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth";
@@ -19,6 +39,20 @@ const Schema = z.object({
   signature: z.string().min(20),
   walletAddress: z.string().min(32),
 });
+
+/** The viewer's live Matrix sub, if any — GRACE_PERIOD still counts
+ *  (badge honors it), matching the Stripe checkout routes' guard. */
+async function findLiveMatrixSub(userId: string) {
+  return prisma.subscription.findFirst({
+    where: {
+      userId,
+      kind: "GREEN_MATRIX",
+      status: { in: ["ACTIVE", "GRACE_PERIOD"] },
+    },
+    orderBy: { createdAt: "asc" },
+    select: { id: true, method: true, currentPeriodEnd: true },
+  });
+}
 
 /**
  * GET — return the parameters the client needs to build the on-chain
@@ -35,10 +69,19 @@ const Schema = z.object({
  *   }
  */
 export async function GET() {
+  let user;
   try {
-    await requireUser();
+    user = await requireUser();
   } catch {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+
+  // Same 409 contract as the Stripe checkout routes — but only a STRIPE
+  // sub is a conflict (it auto-renews; paying USDC on top double-bills).
+  // A live SOLANA sub keeps the params flowing: the payment extends it.
+  const live = await findLiveMatrixSub(user.id);
+  if (live && live.method === "STRIPE") {
+    return NextResponse.json({ error: "ALREADY_SUBSCRIBED" }, { status: 409 });
   }
 
   const destination = process.env.SOLANA_TREASURY_ADDRESS;
@@ -63,6 +106,11 @@ export async function GET() {
     mint,
     amountUsd,
     amountAtomic,
+    // Present when a live SOLANA Matrix sub exists — the payment will
+    // EXTEND this period rather than start a fresh one.
+    renewal: live
+      ? { currentPeriodEnd: live.currentPeriodEnd.toISOString() }
+      : null,
   });
 }
 
@@ -88,6 +136,13 @@ export async function POST(req: Request) {
   const dupe = await prisma.payment.findUnique({ where: { externalId: signature } });
   if (dupe) return NextResponse.json({ ok: true, alreadyApplied: true });
 
+  // Stripe-sub conflict — same rule as GET (a redundant USDC payment
+  // for a tier Stripe is already auto-renewing must not be swallowed).
+  const preLive = await findLiveMatrixSub(user.id);
+  if (preLive && preLive.method === "STRIPE") {
+    return NextResponse.json({ error: "ALREADY_SUBSCRIBED" }, { status: 409 });
+  }
+
   const ok = await verifyUsdcPayment({
     signature,
     expectedUsdc: SUBSCRIPTION_PRICE_USD,
@@ -97,8 +152,6 @@ export async function POST(req: Request) {
 
   const amountUsdCents = SUBSCRIPTION_PRICE_USD * 100;
   const now = new Date();
-  const periodEnd = new Date(now);
-  periodEnd.setMonth(periodEnd.getMonth() + 1);
 
   const result = await prisma.$transaction(async (tx) => {
     // Save the wallet on the user if missing
@@ -109,15 +162,62 @@ export async function POST(req: Request) {
       });
     }
 
-    const sub = await tx.subscription.create({
-      data: {
+    // Re-check inside the transaction so two concurrent POSTs can't
+    // both take the create path (each is a distinct verified payment,
+    // so the loser of the race must EXTEND, not duplicate).
+    const live = await tx.subscription.findFirst({
+      where: {
         userId: user!.id,
+        kind: "GREEN_MATRIX",
+        status: { in: ["ACTIVE", "GRACE_PERIOD"] },
         method: "SOLANA",
-        status: "ACTIVE",
-        currentPeriodStart: now,
-        currentPeriodEnd: periodEnd,
       },
+      orderBy: { createdAt: "asc" },
     });
+
+    let sub;
+    if (live) {
+      // Extend: +1 month on top of whatever period is left (early
+      // renewal keeps the remainder; grace catch-up rolls from now).
+      const base =
+        live.currentPeriodEnd > now ? new Date(live.currentPeriodEnd) : now;
+      const periodEnd = new Date(base);
+      periodEnd.setMonth(periodEnd.getMonth() + 1);
+      sub = await tx.subscription.update({
+        where: { id: live.id },
+        data: {
+          status: "ACTIVE",
+          kind: "GREEN_MATRIX",
+          currentPeriodEnd: periodEnd,
+          // Successful renewal clears the grace deadline + the T-24h
+          // prompt flag — same lifecycle the Stripe invoice.paid
+          // handler applies (see stripe-webhook.ts).
+          gracePeriodEndsAt: null,
+          renewalPromptedAt: null,
+          canceledAt: null,
+        },
+      });
+    } else {
+      const periodEnd = new Date(now);
+      periodEnd.setMonth(periodEnd.getMonth() + 1);
+      // Explicit kind — the schema default is the retired ACCESS kind,
+      // which grants no badge (getBadgesForUsers filters on
+      // kind: GREEN_MATRIX). Row shape matches what the Stripe webhook
+      // path produces: status ACTIVE + real period bounds, externalId
+      // carries the payment-series anchor (first tx signature here,
+      // Stripe subscription id there).
+      sub = await tx.subscription.create({
+        data: {
+          userId: user!.id,
+          kind: "GREEN_MATRIX",
+          method: "SOLANA",
+          status: "ACTIVE",
+          externalId: signature,
+          currentPeriodStart: now,
+          currentPeriodEnd: periodEnd,
+        },
+      });
+    }
 
     const payment = await tx.payment.create({
       data: {
