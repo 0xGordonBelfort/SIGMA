@@ -35,9 +35,13 @@ export async function POST(
   }
 
   const { slug } = await params;
+  // Filtered count: seats are billed for ACTIVE members only — the bare
+  // `_count.members` also counted REMOVED rows and inflated the quote.
   const org = await prisma.organization.findUnique({
     where: { slug },
-    include: { _count: { select: { members: true } } },
+    include: {
+      _count: { select: { members: { where: { status: "ACTIVE" } } } },
+    },
   });
   if (!org) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
   if (org.ownerId !== user.id) {
@@ -75,7 +79,8 @@ export async function POST(
     );
   }
 
-  // Initial seat count = max(1, current active members)
+  // Initial seat count = max(1, current ACTIVE members) — the _count
+  // above is status-filtered, so removed members never bill a seat.
   const seats = Math.max(1, org._count.members);
 
   // 2) Optional discount code → mint a one-shot Stripe coupon at the
