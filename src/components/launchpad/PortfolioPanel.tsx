@@ -38,6 +38,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  BadgeCheck,
   Gift,
   LayoutDashboard,
   Repeat,
@@ -48,10 +49,11 @@ import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { WithdrawModal } from "@/components/wallet/WithdrawModal";
 import { PanelDashboardTab } from "@/components/wallet/PanelDashboardTab";
 import { PanelReferralsTab } from "@/components/wallet/PanelReferralsTab";
+import { PanelMembershipTab } from "@/components/wallet/PanelMembershipTab";
 
 /** Which in-panel view is showing. "wallet" is the classic panel;
  *  "dashboard" / "referrals" are the compact in-panel tabs. */
-type PanelView = "wallet" | "dashboard" | "referrals";
+type PanelView = "wallet" | "dashboard" | "referrals" | "membership";
 
 function shortAddr(a: string): string {
   if (a.length <= 9) return a;
@@ -112,7 +114,8 @@ export function PortfolioPanel({
   const [visited, setVisited] = useState<{
     dashboard: boolean;
     referrals: boolean;
-  }>({ dashboard: false, referrals: false });
+    membership: boolean;
+  }>({ dashboard: false, referrals: false, membership: false });
   // Anti-self-close guard for the footer mount: that popover is
   // bottom-anchored and closes ~160ms after mouseleave, so if a tab view
   // renders SHORTER than the wallet view (empty dashboard ≈ 190px, a
@@ -124,7 +127,7 @@ export function PortfolioPanel({
   // min-height so the panel never shrinks out from under the pointer.
   const walletViewRef = useRef<HTMLDivElement | null>(null);
   const [tabMinHeight, setTabMinHeight] = useState<number | null>(null);
-  const openTab = (v: "dashboard" | "referrals") => {
+  const openTab = (v: "dashboard" | "referrals" | "membership") => {
     const h = walletViewRef.current?.offsetHeight;
     if (h && h > 0) setTabMinHeight(h);
     setVisited((p) => (p[v] ? p : { ...p, [v]: true }));
@@ -341,6 +344,20 @@ export function PortfolioPanel({
         </button>
       )}
 
+      {/* Membership — opens the in-panel badge/subscription view
+          (Matrix status + cancel, Gold org team + billing, Delta seat,
+          renew nudges). Same ghost treatment as Dashboard; available
+          from BOTH mounts like Referrals. */}
+      <button
+        type="button"
+        onClick={() => openTab("membership")}
+        aria-label="Membership"
+        className="mt-3 w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-white/[0.05] border border-ink-700 hover:bg-white/[0.09] hover:border-green-400/40 text-white font-bold text-[14px] tracking-tight transition-all duration-150 ease-out active:scale-[0.98] hover:-translate-y-px"
+      >
+        <BadgeCheck size={18} strokeWidth={2.25} />
+        <span>Membership</span>
+      </button>
+
       {/* Referrals CTA — pinned at the bottom of the dropdown; NAVIGATES
           to the dedicated /referrals screen (recurring badge earnings,
           token referrals, claim). The in-panel tab survives behind the
@@ -391,6 +408,21 @@ export function PortfolioPanel({
               0x… Ethereum one), but DEX liquidity is added by the embedded
               SigmaWalletBridge signer, so LP reads must target it. */}
           <PanelDashboardTab walletAddress={wallet.address ?? null} />
+        </div>
+      )}
+
+      {/* ── MEMBERSHIP TAB — available from BOTH mounts. ──────────── */}
+      {visited.membership && (
+        <div
+          className={cn(view !== "membership" && "hidden")}
+          style={tabMinHeight != null ? { minHeight: tabMinHeight } : undefined}
+        >
+          <PanelTabHeader
+            title="Membership"
+            href="/settings"
+            onBack={() => setView("wallet")}
+          />
+          <PanelMembershipTab />
         </div>
       )}
 
