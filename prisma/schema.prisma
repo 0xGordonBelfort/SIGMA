@@ -351,6 +351,10 @@ model Organization {
   baseSubscriptionItem String? // price item id for $99 base
   seatSubscriptionItem String? // price item id for $9 per seat
   currentPeriodEnd     DateTime?
+  // Per-purchase referral attribution — the referrer named at this org's
+  // checkout; org renewal payouts go here (signup Affiliate is the legacy
+  // fallback). See Subscription.referrerId + docs/referral-migration.md.
+  referrerId           String?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -360,6 +364,7 @@ model Organization {
 
   @@index([ownerId])
   @@index([status])
+  @@index([referrerId])
 }
 
 model OrganizationMember {
@@ -1178,6 +1183,13 @@ model Subscription {
   method     PaymentMethod
   // Stripe subscription id OR Solana payment series id
   externalId String?            @unique
+  // Per-purchase referral attribution (badge-billing phase 1): the
+  // referrer named at THIS subscription's checkout — payouts for its
+  // renewals go here for the sub's lifetime. Nullable: legacy rows (and
+  // purchases with no entry) fall back to the signup Affiliate row.
+  // Plain id (no relation) — read/written via src/lib/purchaseReferral.ts
+  // until the coordinated migration runs (docs/referral-migration.md).
+  referrerId String?
 
   currentPeriodStart DateTime
   currentPeriodEnd   DateTime
@@ -1203,6 +1215,7 @@ model Subscription {
   // and Diamond-multiplier paths hit this on every render batch.
   @@index([userId, kind, status])
   @@index([status, gracePeriodEndsAt])
+  @@index([referrerId])
 }
 
 model Payment {

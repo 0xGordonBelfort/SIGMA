@@ -14,6 +14,13 @@ import {
   isUserOrgWhitelisted,
   applyPercentOffCents,
 } from "@/lib/org-billing";
+import { resolveReferrer } from "@/lib/referral";
+import {
+  getOrganizationReferrer,
+  setOrganizationReferrer,
+  resolvePayoutPayee,
+  ensurePayoutAnchor,
+} from "@/lib/purchaseReferral";
 
 const BASE_USD = 99;
 const SEAT_USD = 9;
@@ -122,6 +129,9 @@ const ConfirmSchema = z.object({
   // The discount code the client applied at init time, if any — needed to
   // recompute the exact amount the client was quoted (and paid) on-chain.
   discountCode: z.string().min(1).max(40).nullable().optional(),
+  // Purchase-time referral entry (code or @handle) — distinct from the
+  // discount code: never changes the price, credits the referrer.
+  referral: z.string().max(40).nullable().optional(),
 });
 
 // PATCH → confirm a USDC payment after the client signs and sends. We
@@ -148,7 +158,7 @@ export async function PATCH(
   } catch {
     return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
   }
-  const { txHash, discountCode } = confirmBody;
+  const { txHash, discountCode, referral } = confirmBody;
 
   // ACTIVE-members-only count — must match the init POST above so the
   // verified amount equals the quoted amount.
@@ -213,6 +223,21 @@ export async function PATCH(
     return NextResponse.json({ error: "PAYMENT_NOT_VERIFIED" }, { status: 402 });
   }
 
+  // Purchase-time referral (per-purchase attribution). Resolved AFTER
+  // on-chain verification — an invalid entry degrades to "no purchase
+  // referrer" (payout falls back per resolvePayoutPayee) instead of
+  // failing a confirm whose USDC already moved; the UI pre-validated
+  // via /api/referrals/validate. The resolved referrer is stored on the
+  // ORG row (rides its renewals until a later payment names someone
+  // else — graceful no-op until the column migration runs).
+  const resolvedRef = referral?.trim()
+    ? await resolveReferrer(referral, user.id)
+    : null;
+  const storedReferrerId = await getOrganizationReferrer(org.id);
+  if (resolvedRef) {
+    await setOrganizationReferrer(org.id, resolvedRef.id);
+  }
+
   // Activate the org and create / update its subscription row.
   const now = new Date();
   const monthFromNow = new Date(now);
@@ -257,25 +282,37 @@ export async function PATCH(
   });
 
   // Affiliate payout (20% — AFFILIATE_PERCENTAGE_ORG in
-  // src/lib/stripe.ts). Mirrors the Stripe webhook's org branch so
-  // both payment rails treat affiliates identically.
+  // src/lib/stripe.ts). Mirrors the Stripe webhook's org branch so both
+  // payment rails treat affiliates identically. PAYEE resolution is
+  // per-purchase: this payment's entered referrer → the org row's
+  // stored referrer → the signup Affiliate row (legacy fallback).
   const affiliate = await prisma.affiliate.findUnique({
     where: { referredId: user.id },
   });
-  if (affiliate) {
-    await prisma.affiliatePayout.upsert({
-      where: { id: `${payment.id}-affiliate` },
-      update: {},
-      create: {
-        id: `${payment.id}-affiliate`,
-        affiliateId: affiliate.id,
-        paymentId: payment.id,
-        payeeId: affiliate.referrerId,
-        amountUsdCents: affiliateCutCents(amountUsdCents, "org"),
-        method: "SOLANA",
-        status: "pending",
-      },
-    });
+  const payee = resolvePayoutPayee({
+    buyerId: user.id,
+    purchaseReferrerId: resolvedRef?.id,
+    storedReferrerId,
+    signupReferrerId: affiliate?.referrerId,
+  });
+  if (payee) {
+    const anchorId =
+      affiliate?.id ?? (await ensurePayoutAnchor(user.id, payee));
+    if (anchorId) {
+      await prisma.affiliatePayout.upsert({
+        where: { id: `${payment.id}-affiliate` },
+        update: {},
+        create: {
+          id: `${payment.id}-affiliate`,
+          affiliateId: anchorId,
+          paymentId: payment.id,
+          payeeId: payee,
+          amountUsdCents: affiliateCutCents(amountUsdCents, "org"),
+          method: "SOLANA",
+          status: "pending",
+        },
+      });
+    }
   }
 
   return NextResponse.json({ ok: true });

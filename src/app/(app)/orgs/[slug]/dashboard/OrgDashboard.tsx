@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
 import { useRouter } from "next/navigation";
@@ -14,6 +14,7 @@ import {
   Check,
   X,
   Tag,
+  UserPlus,
 } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { Card } from "@/components/ui/Card";
@@ -71,6 +72,68 @@ export function OrgDashboard({
   } | null>(null);
   const [whitelisted, setWhitelisted] = useState(false);
   const [validatingCode, setValidatingCode] = useState(false);
+  // Purchase-time referral — per-purchase attribution, distinct from the
+  // discount code (never changes the price; credits the referrer).
+  // Always editable; prefilled with the signup referrer as convenience.
+  const [refInput, setRefInput] = useState("");
+  const [refState, setRefState] = useState<
+    "idle" | "checking" | "valid" | "invalid" | "self"
+  >("idle");
+  const [refWho, setRefWho] = useState<string | null>(null);
+  const [refPrefilled, setRefPrefilled] = useState(false);
+
+  // Prefill from the signup referrer (editable default, never clobbers
+  // anything the owner already typed).
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/referrals/validate")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { default?: { username?: string } | null } | null) => {
+        if (cancelled || !data?.default?.username) return;
+        setRefInput((v) => {
+          if (v.trim()) return v;
+          setRefState("valid");
+          setRefWho(data.default!.username!);
+          setRefPrefilled(true);
+          return `@${data.default!.username}`;
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Debounced live validation of a hand-typed referral.
+  useEffect(() => {
+    const value = refInput.trim();
+    if (!value) {
+      setRefState("idle");
+      setRefWho(null);
+      return;
+    }
+    if (refPrefilled) return; // prefill arrives pre-validated
+    setRefState("checking");
+    const t = setTimeout(() => {
+      fetch(`/api/referrals/validate?ref=${encodeURIComponent(value)}`)
+        .then(async (r) => {
+          if (r.ok) {
+            const data = (await r.json()) as {
+              referrer?: { username?: string } | null;
+            };
+            if (data.referrer?.username) {
+              setRefState("valid");
+              setRefWho(data.referrer.username);
+              return;
+            }
+          }
+          setRefState(r.status === 400 ? "self" : "invalid");
+          setRefWho(null);
+        })
+        .catch(() => setRefState("idle"));
+    }, 450);
+    return () => clearTimeout(t);
+  }, [refInput, refPrefilled]);
 
   // Cancel a pending org — wipes the row server-side and returns to the
   // organizations list. Disabled once the org is ACTIVE (paying).
@@ -197,6 +260,7 @@ export function OrgDashboard({
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           discountCode: appliedCode?.code ?? null,
+          referral: refInput.trim() || null,
         }),
       });
       const data = await res.json();
@@ -295,9 +359,11 @@ export function OrgDashboard({
             headers: { "content-type": "application/json" },
             // The code determines the discounted amount the server
             // verifies on-chain — must match what was quoted at init.
+            // The referral rides the confirm: attached at verify time.
             body: JSON.stringify({
               txHash,
               discountCode: appliedCode?.code ?? null,
+              referral: refInput.trim() || null,
             }),
           }
         );
@@ -584,6 +650,59 @@ export function OrgDashboard({
                 </div>
               )}
 
+              {/* Referral — optional, per-purchase, clearly distinct from
+                  the discount code: it never changes the price, it names
+                  who gets credited for this purchase. Prefilled with the
+                  signup referrer; always editable. */}
+              {!whitelisted && (
+                <div className="mt-3">
+                  <div className="relative">
+                    <UserPlus
+                      size={12}
+                      className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-400 pointer-events-none"
+                    />
+                    <input
+                      value={refInput}
+                      onChange={(e) => {
+                        setRefPrefilled(false);
+                        setRefInput(e.target.value);
+                      }}
+                      placeholder="Referred by — code or @handle (optional, doesn't change the price)"
+                      spellCheck={false}
+                      autoComplete="off"
+                      className={
+                        "h-10 w-full rounded-full bg-ink-800 border pl-8 pr-3 text-white placeholder:text-ink-400 focus:outline-none text-sm " +
+                        (refState === "invalid" || refState === "self"
+                          ? "border-red-500/50 focus:border-red-400"
+                          : refState === "valid"
+                            ? "border-green-500/40 focus:border-green-400"
+                            : "border-ink-600 focus:border-white")
+                      }
+                    />
+                  </div>
+                  {refState !== "idle" && (
+                    <p
+                      className={
+                        "mt-1 pl-3 text-[11px] " +
+                        (refState === "valid"
+                          ? "text-green-300"
+                          : refState === "checking"
+                            ? "text-ink-400"
+                            : "text-red-400")
+                      }
+                    >
+                      {refState === "checking"
+                        ? "Checking…"
+                        : refState === "valid"
+                          ? `✓ Referred by @${refWho}${refPrefilled ? " (your signup referrer — editable)" : ""}`
+                          : refState === "self"
+                            ? "That's you — name someone else."
+                            : "Unknown referral code or @handle."}
+                    </p>
+                  )}
+                </div>
+              )}
+
               {/* Two-button checkout — Stripe card on the left, USDC on the right.
                   When whitelisted, both buttons activate for free. */}
               <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -701,6 +820,8 @@ function humanizeCodeError(code: string | undefined): string {
       return "Sign in to continue.";
     case "FORBIDDEN":
       return "You don't have permission to do that.";
+    case "REFERRAL_INVALID":
+      return "That referral code or @handle didn't resolve — fix or clear it.";
     default:
       return code ?? "Something went wrong.";
   }
