@@ -163,6 +163,24 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "ALREADY_SUBSCRIBED" }, { status: 409 });
   }
 
+  // PAYER BINDING (P4 security fix): the claimed wallet must be one of
+  // the AUTHENTICATED user's registered wallets. The old free-form
+  // walletAddress let anyone watch the chain for someone else's $18
+  // treasury transfer and front-run the confirm — stealing the credit
+  // (the victim's own claim then hit the idempotency no-op). The
+  // embedded Sigma Wallet is auto-registered for every account; an
+  // external wallet must be linked in settings before paying from it.
+  const registeredWallets = [
+    (user as { embeddedWalletAddress?: string | null }).embeddedWalletAddress,
+    user.walletAddress,
+  ].filter((w): w is string => !!w);
+  if (!registeredWallets.includes(walletAddress)) {
+    return NextResponse.json(
+      { error: "WALLET_NOT_REGISTERED" },
+      { status: 403 }
+    );
+  }
+
   const ok = await verifyUsdcPayment({
     signature,
     expectedUsdc: SUBSCRIPTION_PRICE_USD,
@@ -189,13 +207,9 @@ export async function POST(req: Request) {
   const now = new Date();
 
   const result = await prisma.$transaction(async (tx) => {
-    // Save the wallet on the user if missing
-    if (!user!.walletAddress) {
-      await tx.user.update({
-        where: { id: user!.id },
-        data: { walletAddress },
-      });
-    }
+    // (The legacy "save the wallet if missing" write is gone: payer
+    // binding above requires the wallet to already be registered, so
+    // there is nothing new to save.)
 
     // Re-check inside the transaction so two concurrent POSTs can't
     // both take the create path (each is a distinct verified payment,
