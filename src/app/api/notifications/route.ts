@@ -5,6 +5,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
+import { resolvePostGates } from "@/lib/creatorSubs";
 
 export async function GET(req: Request) {
   let me;
@@ -35,7 +36,7 @@ export async function GET(req: Request) {
         },
       },
       post: {
-        select: { id: true, body: true, parentPostId: true },
+        select: { id: true, body: true, parentPostId: true, authorId: true },
       },
       stream: {
         select: {
@@ -52,6 +53,18 @@ export async function GET(req: Request) {
     },
   });
 
+  // Subscriber-only redaction (P4 security sweep) — a MENTION/QUOTE
+  // notification can reference someone ELSE's gated post; the preview
+  // snippet must not leak its body to a non-subscribing recipient.
+  // (Like/comment notifications reference the RECIPIENT's own post,
+  // which resolvePostGates lets the author read — unaffected.)
+  const { locked } = await resolvePostGates({
+    viewerId: me.id,
+    posts: rows
+      .filter((n) => n.post)
+      .map((n) => ({ id: n.post!.id, authorId: n.post!.authorId })),
+  });
+
   return NextResponse.json({
     notifications: rows.map((n) => ({
       id: n.id,
@@ -62,10 +75,12 @@ export async function GET(req: Request) {
       post: n.post
         ? {
             id: n.post.id,
-            body: n.post.body
-              ? n.post.body.slice(0, 140) +
-                (n.post.body.length > 140 ? "…" : "")
-              : null,
+            body:
+              n.post.body && !locked.has(n.post.id)
+                ? n.post.body.slice(0, 140) +
+                  (n.post.body.length > 140 ? "…" : "")
+                : null,
+            gated: locked.has(n.post.id),
             isReply: !!n.post.parentPostId,
           }
         : null,
