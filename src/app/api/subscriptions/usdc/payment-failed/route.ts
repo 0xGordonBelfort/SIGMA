@@ -1,9 +1,10 @@
 // USDC subscription payment-failed handler.
 // Triggered by our Solana payment-watcher when a recurring USDC charge
 // against a SOLANA-method subscription doesn't land. Opens a 24-hour
-// grace window — the subscriber is still usable during that window.
-// A separate /freeze-overdue cron flips the account to frozen if the
-// window passes without payment.
+// grace window — the badge stays alive during that window. If the
+// window passes without payment, the /freeze-overdue cron flips the
+// sub to PAST_DUE — PERK-ONLY (the badge disappears; the account is
+// never frozen — see the cron's header for the retired-relic note).
 //
 // Auth: this is an internal endpoint called by either the payment
 // watcher or a manual admin trigger. We require the caller to present
