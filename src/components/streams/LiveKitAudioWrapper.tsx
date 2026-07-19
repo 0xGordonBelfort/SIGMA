@@ -50,6 +50,43 @@ function noteForError(code: string): string | null {
   }
 }
 
+/** The subscribers-only lock overlay — blurred cover + lock card +
+ *  Subscribe CTA. Exported so the dev preview gallery can render the
+ *  exact production overlay over a mock room cover. */
+export function SubscriberGateOverlay({
+  username,
+  priceUsd,
+  onSubscribeClick,
+}: {
+  username: string;
+  priceUsd: number | null;
+  onSubscribeClick: () => void;
+}) {
+  return (
+    <div className="absolute inset-0 z-30 bg-black/55 backdrop-blur-md rounded-[inherit] flex flex-col items-center justify-center gap-2.5 px-6 text-center">
+      <span className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-green-400/50 bg-green-400/10 text-green-300">
+        <Lock size={17} />
+      </span>
+      <div className="text-[14px] font-extrabold text-white">
+        Subscribers-only live room
+        {priceUsd != null && (
+          <span className="text-green-300"> · ${priceUsd}/mo</span>
+        )}
+      </div>
+      <p className="text-[12px] text-ink-300 max-w-[32ch]">
+        @{username} streams this room for their subscribers.
+      </p>
+      <button
+        type="button"
+        onClick={onSubscribeClick}
+        className="h-9 px-4 rounded-full bg-green-500 hover:bg-green-400 text-black text-[13px] font-extrabold transition active:scale-[0.97]"
+      >
+        Subscribe to @{username}
+      </button>
+    </div>
+  );
+}
+
 export function LiveKitAudioWrapper({
   streamId,
   children,
@@ -113,30 +150,11 @@ export function LiveKitAudioWrapper({
             lock card w/ Subscribe CTA (the gated-post wall's sibling). */}
         {subscribeTo && (
           <>
-            <div className="absolute inset-0 z-30 bg-black/55 backdrop-blur-md rounded-[inherit] flex flex-col items-center justify-center gap-2.5 px-6 text-center">
-              <span className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-green-400/50 bg-green-400/10 text-green-300">
-                <Lock size={17} />
-              </span>
-              <div className="text-[14px] font-extrabold text-white">
-                Subscribers-only live room
-                {state.phase === "blocked" && state.priceUsd != null && (
-                  <span className="text-green-300">
-                    {" "}
-                    · ${state.priceUsd}/mo
-                  </span>
-                )}
-              </div>
-              <p className="text-[12px] text-ink-300 max-w-[32ch]">
-                @{subscribeTo} streams this room for their subscribers.
-              </p>
-              <button
-                type="button"
-                onClick={() => setSubModalOpen(true)}
-                className="h-9 px-4 rounded-full bg-green-500 hover:bg-green-400 text-black text-[13px] font-extrabold transition active:scale-[0.97]"
-              >
-                Subscribe to @{subscribeTo}
-              </button>
-            </div>
+            <SubscriberGateOverlay
+              username={subscribeTo}
+              priceUsd={state.phase === "blocked" ? state.priceUsd ?? null : null}
+              onSubscribeClick={() => setSubModalOpen(true)}
+            />
             <CreatorSubscribeModal
               creator={{ username: subscribeTo }}
               open={subModalOpen}
