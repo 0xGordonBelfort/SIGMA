@@ -56,6 +56,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { isAdminUser } from "@/lib/admin";
+import { runCreatorSubLifecycle } from "@/lib/creatorSubs";
 
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 /** How long a USDC org may sit PAST_DUE before the row goes CANCELED. */
@@ -239,6 +240,13 @@ async function runRenewals() {
     data: { status: "CANCELED" },
   });
 
+  /* ─── PASS D — creator subscriptions (phase 3) ──────────────────
+   * Perk-only, driven from currentPeriodEnd alone: ACTIVE→GRACE at
+   * period end (+ one renewal notification; the transition is the
+   * dedupe), GRACE→PAST_DUE at +24h. Probe-gated no-op pre-migration.
+   * See runCreatorSubLifecycle. */
+  const creatorSubs = await runCreatorSubLifecycle();
+
   return NextResponse.json({
     ok: true,
     promptScanned: upcoming.length,
@@ -248,6 +256,8 @@ async function runRenewals() {
     orgsPastDue,
     orgRenewalQuotes,
     orgsCanceled: expiredOrgs.count,
+    creatorSubsGraced: creatorSubs.graced,
+    creatorSubsLapsed: creatorSubs.lapsed,
   });
 }
 
