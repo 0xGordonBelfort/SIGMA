@@ -1515,14 +1515,15 @@ function TerminalHeader({
           the same way. mt-9 (round-6 review): ~30px more breathing room
           under Row 1 — the sticky header block simply grows taller. ── */}
       <div className="relative mt-1 flex items-center justify-center gap-2.5">
-        {/* Round 13 (Swap only): compact TVL + Volume pills pinned to the
-            TOP-RIGHT corner — right edge of the content column, in the
-            band ABOVE this row (bottom-full), under the kit bar and above
-            the carousel. Living above the row keeps them clear of the
-            centered group at ANY viewport width (only ~106px of side
-            clearance exists beside the group at 1280). */}
+        {/* Round 27 (Swap only): the TVL + Volume pills moved DOWN from the
+            band above into THIS row — right-pinned on the same eye line as
+            the nav buttons (absolute right-0, vertically centered on the
+            row). Each pill is a FIXED h-8 (the TabButton height) × w-[96px]
+            block, so the pair never moves or resizes when the swap-mode nav
+            group changes width; at 1280 the two pills (198px incl. gap)
+            clear the centered group's right edge with room to spare. */}
         {liquidityMode && (
-          <div className="absolute bottom-full right-0 mb-0.5">
+          <div className="absolute right-0 top-1/2 -translate-y-1/2">
             <SwapCornerStats timeRange={liquidityTimeRange} />
           </div>
         )}
