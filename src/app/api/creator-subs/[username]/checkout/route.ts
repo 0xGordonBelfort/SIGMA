@@ -200,7 +200,7 @@ export async function POST(
   // watcher could front-run someone else's split payment and claim the
   // subscription for their own account.
   const registeredWallets = [
-    (user as { embeddedWalletAddress?: string | null }).embeddedWalletAddress,
+    user.embeddedWalletAddress,
     user.walletAddress,
   ].filter((w): w is string => !!w);
   if (!registeredWallets.includes(body.walletAddress)) {

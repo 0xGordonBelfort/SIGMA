@@ -95,7 +95,7 @@ export async function POST(
       // entry, exactly like the community gate
       // (checkCommunityAccessForUser in src/lib/communities/gate.ts).
       const wallets = [
-        (user as any).embeddedWalletAddress,
+        user.embeddedWalletAddress,
         user.walletAddress,
       ].filter((w): w is string => !!w);
       if (wallets.length === 0) {

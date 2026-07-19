@@ -171,7 +171,7 @@ export async function POST(req: Request) {
   // embedded Sigma Wallet is auto-registered for every account; an
   // external wallet must be linked in settings before paying from it.
   const registeredWallets = [
-    (user as { embeddedWalletAddress?: string | null }).embeddedWalletAddress,
+    user.embeddedWalletAddress,
     user.walletAddress,
   ].filter((w): w is string => !!w);
   if (!registeredWallets.includes(walletAddress)) {
