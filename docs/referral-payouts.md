@@ -27,6 +27,17 @@ Set the env var (server only, same shape as DIAMONDS_DISPENSER_SECRET_KEY):
 REFERRAL_PAYOUTS_SECRET_KEY=[12,34,…]   # the JSON byte array from referral-payouts.json
 ```
 
+⚠️ **Verify the value actually landed** (a 2026-07-19 check found the
+key present with an EMPTY value — dotenv also reads only ONE line, so
+a multi-line paste silently truncates to nothing). Without printing
+the secret:
+
+```sh
+grep -c '^REFERRAL_PAYOUTS_SECRET_KEY=\[' .env   # expect 1 — value starts with the JSON array
+```
+
+An empty/malformed value makes claims answer `503 CLAIMS_NOT_CONFIGURED`.
+
 Vercel: Settings → Environment Variables → add for Production →
 redeploy. Keep the float topped up — an underfunded wallet makes claims
 answer `503 PAYOUTS_UNDERFUNDED` (rows stay pending, nothing is lost).

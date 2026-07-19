@@ -57,9 +57,30 @@ pre-migration:
 
 ## The migration (user/coordinator step — quiet window)
 
-From the **primary checkout** (`~/Documents/Claude/Projects/sigma app 1`),
-with this branch's `prisma/schema.prisma` present (merge/cherry-pick
-first):
+### ⚠️ PRE-FLIGHT — do not skip (a real run failed on this)
+
+`prisma db push` pushes **whatever schema the checkout currently has**.
+On 2026-07-19 a run from the primary checkout "ran clean" but applied
+NOTHING: the checkout was on `feat/diamonds-integration`, whose
+schema has none of the badge-billing changes — so db push truthfully
+reported "already in sync" and `generate` rebuilt the client from the
+WRONG schema. A clean-looking run is NOT proof the migration happened.
+
+Before running, from the primary checkout, ALL of these must pass:
+
+```sh
+grep -c "model CreatorSubSettings" prisma/schema.prisma   # expect ≥ 1
+grep -c "greenDiamonds BigInt"     prisma/schema.prisma   # expect 1
+grep -c "^  ORG$"                  prisma/schema.prisma   # expect 1
+```
+
+If any is 0, the badge-billing branch's schema isn't present — merge or
+cherry-pick `feat/badge-billing-phase1` (or at minimum its
+`prisma/schema.prisma`) into the checkout first.
+
+### The run
+
+From the **primary checkout** (`~/Documents/Claude/Projects/sigma app 1`):
 
 ```sh
 cd "~/Documents/Claude/Projects/sigma app 1"
@@ -67,6 +88,28 @@ npx prisma db push        # adds all rows in the table above
 npx prisma generate       # regenerates the shared client
 # restart dev servers / redeploy so probes re-run and the new client loads
 ```
+
+### POST-FLIGHT — prove it took (read-only, from any worktree)
+
+```sh
+npx tsx scripts/referral-bridge-check.ts
+# MUST print: "Subscription.referrerId column exists: true" (and Organization)
+```
+
+and in SQL (covers P3/P4 too):
+
+```sql
+SELECT table_name FROM information_schema.tables
+WHERE table_name IN ('CreatorSubSettings','CreatorSubscription','CreatorSubPayment');
+-- expect 3 rows
+SELECT e.enumlabel FROM pg_type t JOIN pg_enum e ON e.enumtypid = t.oid
+WHERE t.typname = 'SubscriptionKind';   -- expect ACCESS, GREEN_MATRIX, ORG
+SELECT data_type FROM information_schema.columns
+WHERE table_name = 'User' AND column_name = 'greenDiamonds';  -- expect bigint
+```
+
+Only after these pass may the marked bridge cleanup
+(`TODO(referral-migration)` / `TODO(badge-migration)`) be performed.
 
 ## After the migration
 
