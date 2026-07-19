@@ -2468,9 +2468,22 @@ export function DexScreener({
           Instant Buy controls + the Volume / TXNS totals (which track the
           selected Time Range and sit at the table's right edge). */}
       <div className="relative flex shrink-0 items-center gap-3 pb-3">
-        {/* FAR LEFT — layout toggle → Filter. Absolute so the Time Range lines
-            up under the top-nav "DEX" tab (the ~221px logo + gap offset). */}
+        {/* FAR LEFT — Liquidity teardrop → layout toggle → Filter. Absolute so
+            the Time Range lines up under the top-nav "DEX" tab (the ~221px
+            logo + gap offset). Round 27: the Liquidity Pools quick-link moved
+            here from the right cluster — the LEFT end of the bar, on the same
+            vertical line as the screener rows below (left-0 = the table's
+            left edge). Behavior unchanged. */}
         <div className="absolute left-0 top-0 inline-flex h-10 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => onOpenLiquidity?.()}
+            aria-label="Liquidity pools"
+            title="Liquidity pools"
+            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-ink-700 bg-ink-800 text-sky-300 transition hover:-translate-y-0.5 hover:border-sky-400/50 hover:bg-sky-500/15 hover:text-sky-200 active:scale-[0.96]"
+          >
+            <Droplet size={17} fill="currentColor" strokeWidth={1.5} />
+          </button>
           <LayoutToggle compact={compact} onToggle={() => setCompact((c) => !c)} />
           <DexFilterMenu filters={filters} onChange={setFilters} />
         </div>
@@ -2501,21 +2514,10 @@ export function DexScreener({
           })}
         </div>
 
-        {/* RIGHT cluster — evenly spaced (gap-3): Liquidity → Volume → TXNS →
-            Instant Buy. The Volume / TXNS bubbles update with the selected Time
-            Range; Instant Buy sits at the far right where it originally was. */}
+        {/* RIGHT cluster — evenly spaced (gap-3): Volume → TXNS. (Round 27:
+            the Liquidity teardrop moved to the FAR-LEFT group.) The bubbles
+            update with the selected Time Range. */}
         <div className="ml-auto inline-flex items-center gap-3">
-          {/* Liquidity Pools quick-link — jump straight to pools from the DEX. */}
-          <button
-            type="button"
-            onClick={() => onOpenLiquidity?.()}
-            aria-label="Liquidity pools"
-            title="Liquidity pools"
-            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-ink-700 bg-ink-800 text-sky-300 transition hover:-translate-y-0.5 hover:border-sky-400/50 hover:bg-sky-500/15 hover:text-sky-200 active:scale-[0.96]"
-          >
-            <Droplet size={17} fill="currentColor" strokeWidth={1.5} />
-          </button>
-
           {/* Volume + TXNS bubbles — aggregate across the shown rows, scaled to
               the selected Time Range. */}
           <NavStat label={`${volWindow} Volume`} value={fmtUsd(totalVolume)} />
