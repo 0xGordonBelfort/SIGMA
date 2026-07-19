@@ -480,21 +480,26 @@ function decorate(n: NotificationRowData): Decorated {
           </ValueChip>
         ) : undefined,
       };
+    // Perk-only lapse copy (badge-billing phase 2): a lapse pauses the
+    // badge + perks, it NEVER touches account access — the old "keep
+    // access"/"avoid a freeze" wording described the retired gate.
+    // /renew resolves what's due server-side (org dashboard vs the
+    // Matrix pay modal) since notifications carry no payload.
     case "SUBSCRIPTION_RENEWAL_DUE":
       return {
         Icon: Bell,
         rgb: "251,191,36",
         summary:
-          "your Sigma membership renews in 24h — confirm payment to keep access.",
-        href: "/settings",
+          "your Sigma badge renews in 24h — renew to keep your badge & perks.",
+        href: "/renew",
       };
     case "SUBSCRIPTION_PAYMENT_FAILED":
       return {
         Icon: Bell,
         rgb: "248,113,113",
         summary:
-          "subscription payment failed — pay within 24h to avoid a freeze.",
-        href: "/settings",
+          "subscription payment failed — renew within 24h to keep your badge (your account stays active).",
+        href: "/renew",
       };
     default:
       return {
