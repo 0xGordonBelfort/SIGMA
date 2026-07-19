@@ -209,23 +209,34 @@ export function AppShell({
                     referralUrl={referralUrl ?? null}
                   />
 
-                  {/* ── MAIN CONTENT — single full-width column ───────────────
+                  {/* ── RIGHT-OF-SIDEBAR COLUMN (round 28) ────────────────────
+            The platform bar now lives ABOVE the main/dock row, so it
+            spans the FULL width right of the sidebar (the user report:
+            "the header only spans the middle column" — on dock pages
+            the bar used to stop at the dock border, with the dock's
+            sticky panels riding up beside it). TwoToneTheme rides here
+            with it (global style tag, shell-level since r27). */}
+                  <div className="flex min-w-0 flex-1 flex-col">
+                    <TwoToneTheme />
+                    <ShellTopBar fullBleed />
+                    <div className="flex min-w-0 flex-1">
+                      {/* ── MAIN CONTENT — single full-width column ───────────
             The app-wide standard layout: one full-width column to the
             right of the left nav (the Sigma Terminal layout). The width
             is fixed at SSR time — it no longer depends on any post-mount
             client state — so the layout paints correctly on first frame
             with no scrunch / reflow flash. Mobile keeps `pt-[64px]` for
             the fixed top bar. */}
-                  <MainColumn
-                    suppressMobileTopBar={suppressMobileTopBar}
-                    showFollowFounderPrompt={showFollowFounderPrompt}
-                    isDockPage={isDockPage}
-                    onOpenDrawer={() => setDrawerOpen(true)}
-                  >
-                    {children}
-                  </MainColumn>
+                      <MainColumn
+                        suppressMobileTopBar={suppressMobileTopBar}
+                        showFollowFounderPrompt={showFollowFounderPrompt}
+                        isDockPage={isDockPage}
+                        onOpenDrawer={() => setDrawerOpen(true)}
+                      >
+                        {children}
+                      </MainColumn>
 
-                  {/* ── DOCKING STATION — dock pages, wide desktop only ───────
+                      {/* ── DOCKING STATION — dock pages, wide desktop only ───
             Per-account configurable module column (Live Tokens /
             Trending / Live Spaces). The inner content column is
             EXACTLY 520px (w-[544px] minus p-4/pl-2) so a docked
@@ -234,9 +245,9 @@ export function AppShell({
             the main column. Hidden below 1440px — at that width the
             page renders exactly as today (no mobile work here).
             1440 = 288px nav + ≥576px main content + this column. */}
-                  {isDockPage && <DockColumn />}
+                      {isDockPage && <DockColumn />}
 
-                  {/* ── RIGHT SIDEBAR — xl+ only ──────────────────────────────
+                      {/* ── RIGHT SIDEBAR — xl+ only ──────────────────────────
             Contextual surface (trending / suggested accounts / live
             rooms / top clips) that adapts based on the current
             pathname. Only shows from xl breakpoint up so smaller
@@ -246,7 +257,9 @@ export function AppShell({
             (e.g. /prediction-markets's dynamic trade + stats rail).
             When no override is registered, falls back to the standard
             <RightSidebar />. */}
-                  <RightRailSlot />
+                      <RightRailSlot />
+                    </div>
+                  </div>
 
                   <BottomMobileNav
                     username={username}
@@ -360,19 +373,10 @@ function MainColumn({
       }`}
     >
       <MobileTopBar onOpenDrawer={onOpenDrawer} />
-      {/* Round 24 — the PLATFORM header: the Terminal's SigmaTopBar kit,
-          mounted once at the shell for every authed route (desktop).
-          Pages wire their own slots via useTopBarSlots; unwired pages get
-          the base bar (search → /search, shared ⭐ store, etc.).
-          Round 27 — the kit's green-charcoal TWO-TONE palette goes shell-
-          level with it (reversing r24's route-scoped choice): TwoToneTheme
-          is a global <style> remapping every ink-class surface, so one
-          mount here re-themes the whole authed app — sidebar, dock and all
-          pages — to the header palette. The per-route mounts inside the
-          shell tree are removed as redundant; the standalone dev previews
-          (own trees) keep theirs. */}
-      <TwoToneTheme />
-      <ShellTopBar />
+      {/* Round 24/27's PLATFORM header + shell-level TwoToneTheme moved UP
+          one level in round 28: they now render ABOVE this column's row (in
+          AppShell's right-of-sidebar wrapper) so the bar spans main + dock
+          instead of stopping at the dock border. */}
       {isDockPage ? (
         // Neutral wrapper: full width below the dock breakpoint (so
         // sub-1440px rendering is unchanged), centered reading column

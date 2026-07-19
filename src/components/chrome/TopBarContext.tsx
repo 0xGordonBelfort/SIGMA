@@ -134,14 +134,28 @@ function useBaseWatchlist(): TopBarWatchlist {
 /** The ONE platform header — mounted by the shell (AppShell MainColumn /
  *  the previews' PreviewShell). Desktop only; edge-to-edge of the main
  *  column (-mx-4 cancels its px-4, -mt-4 its lg:pt-4). */
-export function ShellTopBar() {
+export function ShellTopBar({
+  fullBleed = false,
+}: {
+  /** Round 28: AppShell mounts the bar ABOVE the main/dock row (so it spans
+   *  the full width right of the sidebar). That wrapper has no padding to
+   *  cancel — fullBleed drops the -mx/-mt/mb recipe (the bar's own px-4 +
+   *  the main column's lg:pt-4 handle the spacing). Preview shells that
+   *  still mount it INSIDE a px-4/pt-4 column keep the default. */
+  fullBleed?: boolean;
+}) {
   const ctx = useContext(TopBarCtx);
   const slots = ctx?.slots ?? null;
   const router = useRouter();
   const baseWatchlist = useBaseWatchlist();
   if (slots?.hidden) return null;
   return (
-    <div className="hidden lg:block -mx-4 lg:-mt-4 mb-3" data-testid="shell-top-bar">
+    <div
+      className={
+        fullBleed ? "hidden lg:block" : "hidden lg:block -mx-4 lg:-mt-4 mb-3"
+      }
+      data-testid="shell-top-bar"
+    >
       <SigmaTopBar
         search={slots?.search}
         onSearchChange={slots?.onSearchChange}
