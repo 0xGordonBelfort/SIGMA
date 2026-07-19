@@ -1162,8 +1162,9 @@ enum PaymentMethod {
 // What a Subscription row actually buys. The original $18 all-access gate
 // (ACCESS) is retired as a login wall, but historical rows keep their kind;
 // GREEN_MATRIX is the $18/mo personal "Matrix" badge subscription — hollow
-// matrix-green checkmark next to the username + 2x Diamond rewards (see
-// src/lib/badges.ts and src/lib/subscriptionPerks.ts).
+// matrix-green checkmark next to the username, badge ONLY (the 2x Diamond
+// multiplier is an org-tier perk — see src/lib/badges.ts for the badge and
+// src/lib/subscriptionPerks.ts for the multiplier).
 enum SubscriptionKind {
   ACCESS
   GREEN_MATRIX

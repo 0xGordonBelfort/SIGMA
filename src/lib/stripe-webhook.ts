@@ -5,7 +5,7 @@
 //       - kind "org_subscription" → flip the Organization ACTIVE, capture
 //         base/seat item ids (gold check + Δ seats derive from org status).
 //       - kind "GREEN_MATRIX"     → upsert the $18/mo personal Matrix badge
-//         Subscription row (hollow green check + 2x Diamonds).
+//         Subscription row (hollow green check — badge only, no 2x).
 //       - legacy metadata.userId  → the retired $18 ACCESS membership.
 //   • invoice.paid → record Payment + affiliate payout, roll the billing
 //     window forward (this is what keeps badges/multipliers alive monthly).
@@ -31,7 +31,7 @@ import type Stripe from "stripe";
  * explicit non-guarantee of event ordering + up-to-3-days of retries:
  * a redelivered invoice.paid that arrives AFTER the user canceled must
  * write CANCELED (the live truth we just retrieved), never a hardcoded
- * ACTIVE that would resurrect the badge + 2x multiplier forever.
+ * ACTIVE that would resurrect the badge forever.
  */
 function mapStripeStatus(
   status: Stripe.Subscription.Status
@@ -319,8 +319,8 @@ export async function processStripeEvent(event: Stripe.Event): Promise<void> {
         // Roll the billing window forward. Status mirrors the live
         // Stripe subscription (mapped === null leaves it untouched);
         // grace/renewal flags clear ONLY on a genuinely-active sub —
-        // badges.ts and subscriptionPerks.ts honor ACTIVE/GRACE_PERIOD
-        // rows and the freeze cron watches gracePeriodEndsAt.
+        // badges.ts honors ACTIVE/GRACE_PERIOD rows and the lapse
+        // cron watches gracePeriodEndsAt.
         // (renewalPromptedAt clears per its schema contract: reset on
         // every successful renewal.)
         await prisma.subscription.update({

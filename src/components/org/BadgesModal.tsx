@@ -10,9 +10,10 @@
 //   • Team Delta — $9/member/mo   — Δ badge for every ACTIVE org member
 //   • Gold       — $99/mo         — organization gold checkmark (org + owner)
 //
-// ALL three tiers carry the same universal perk — 2× Diamond rewards —
-// so every card wears an identical "2×" diamond chip rather than
-// treating the multiplier as a differentiator.
+// The 2× Diamond rewards multiplier is an ORG-tier perk: Gold and Team
+// Delta wear the "2×" diamond chip; Matrix deliberately does NOT — the
+// $18/mo tier buys the badge only (product decision, badge-billing
+// phase 1, matching src/lib/subscriptionPerks.ts).
 //
 // Portal + overlay mechanics follow the MaxAIModal precedent exactly
 // (createPortal to <body>, Esc + backdrop close, body scroll lock),
@@ -163,7 +164,8 @@ export function BadgesModal({ open, onClose }: BadgesModalProps) {
               Badges &amp; Subscriptions
             </h2>
             <p className="mt-0.5 text-[13px] text-ink-300">
-              Stand out and earn 2× Diamond Points on everything.
+              Stand out everywhere on Sigma — org tiers earn 2× Diamond
+              rewards.
             </p>
           </div>
           <button
@@ -235,6 +237,7 @@ export function BadgesModal({ open, onClose }: BadgesModalProps) {
             name="Team Delta"
             price="$9"
             per="/member/mo"
+            multiplier
             preview={
               // The REAL Δ glyph from BadgeIcon — exactly the amber
               // mark ACTIVE org members render next to their names in
@@ -266,6 +269,7 @@ export function BadgesModal({ open, onClose }: BadgesModalProps) {
             price="$99"
             per="/mo"
             tag="For organizations"
+            multiplier
             preview={
               // The REAL gold check — same component feeds render for
               // owners + orgs on an ACTIVE $99 subscription.
@@ -303,15 +307,17 @@ export function BadgesModal({ open, onClose }: BadgesModalProps) {
 
 /* ── TierCard ──────────────────────────────────────────────────────
  * One subscription tier: badge preview well on top, name + price line,
- * one-line pitch, the universal 2× Diamond chip, then the CTA. All
- * three cards share the exact same skeleton so nothing but the badge,
- * price and CTA differentiates them. */
+ * one-line pitch, the 2× Diamond chip on the org tiers (Gold + Team
+ * Delta — Matrix is badge-only), then the CTA. All three cards share
+ * the exact same skeleton so nothing but the badge, price, perk chip
+ * and CTA differentiates them. */
 function TierCard({
   name,
   price,
   per,
   tag,
   active = false,
+  multiplier = false,
   preview,
   blurb,
   cta,
@@ -325,6 +331,9 @@ function TierCard({
   tag?: string;
   /** Green ring treatment when the viewer already holds this tier. */
   active?: boolean;
+  /** Renders the 2× Diamond rewards chip — org tiers only (Gold +
+   *  Team Delta). Matrix stays badge-only per subscriptionPerks.ts. */
+  multiplier?: boolean;
   preview: React.ReactNode;
   blurb: string;
   cta: React.ReactNode;
@@ -369,12 +378,14 @@ function TierCard({
         {blurb}
       </p>
 
-      {/* Universal perk chip — identical on every tier, because the 2×
-          multiplier is a shared benefit, not a differentiator. */}
-      <span className="mt-3 inline-flex items-center gap-1.5 self-start px-2 py-1 rounded-full border border-green-400/50 bg-green-400/10 text-green-300 text-[11px] font-bold">
-        <DiamondGlyph size={12} glow={false} />
-        2× Diamond rewards
-      </span>
+      {/* Org-tier perk chip — Gold + Team Delta only. Matrix renders no
+          chip: the $18 tier is badge-only (no Diamond multiplier). */}
+      {multiplier && (
+        <span className="mt-3 inline-flex items-center gap-1.5 self-start px-2 py-1 rounded-full border border-green-400/50 bg-green-400/10 text-green-300 text-[11px] font-bold">
+          <DiamondGlyph size={12} glow={false} />
+          2× Diamond rewards
+        </span>
+      )}
 
       <div className="mt-3">{cta}</div>
 
