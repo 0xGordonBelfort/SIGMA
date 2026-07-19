@@ -47,7 +47,6 @@ import {
   Megaphone,
   Wallet,
   Gem,
-  Briefcase,
 } from "lucide-react";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { HollowCheckSeal } from "@/components/icons/HollowCheckSeal";
@@ -183,7 +182,10 @@ export function LeftSidebar({
     // Bag Work — the SOL/USDC/meme-coin bounty board. Sits at the end
     // of the crypto/earning block (Terminal → Portfolio → Marketplace →
     // Bag Work) so the earn surfaces read as one group.
-    { href: "/bag-work", label: "Bag Work", icon: Briefcase },
+    // Round 27 (user-authorized icon swap): lucide has no money-bag glyph,
+    // so Bag Work wears the inline MoneyBagIcon below — a tied sack + $ in
+    // lucide stroke conventions. Same 20px size/stroke as every other row.
+    { href: "/bag-work", label: "Bag Work", icon: MoneyBagIcon },
     // Direct Messages — promoted to a top-level nav item (was
     // previously tucked inside the Settings dropdown).
     {
@@ -392,36 +394,10 @@ export function LeftSidebar({
                     </span>
                   </button>
                 )}
-                {/* Clips — slotted directly under "Communities" (its
-                    long-standing position in the curated order). Same
-                    modal-not-route treatment as Max AI: tapping opens
-                    the TikTok-style vertical reel modal over whatever
-                    page the user is on. Identical premium row idiom. */}
-                {item.href === "/communities" && (
-                  <button
-                    type="button"
-                    onClick={() => setClipsOpen(true)}
-                    aria-label="Open Clips"
-                    className={cn(
-                      "flex items-center gap-4 px-4 py-2.5 rounded-xl text-base transition-all duration-150 ease-out w-full text-left will-change-transform hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.97]",
-                      // Active while the modal is open OR when deep-linked
-                      // onto the still-alive /clips route.
-                      clipsOpen || pathname.startsWith("/clips")
-                        ? "font-extrabold text-white hover:bg-white/[0.08] hover:shadow-[0_10px_24px_-10px_rgba(0,0,0,0.7)]"
-                        : "text-ink-200 hover:bg-white/[0.10] hover:text-white hover:shadow-[0_10px_24px_-10px_rgba(0,0,0,0.7)]"
-                    )}
-                  >
-                    <NavIconTile>
-                      <Film
-                        size={20}
-                        strokeWidth={
-                          clipsOpen || pathname.startsWith("/clips") ? 2.5 : 2
-                        }
-                      />
-                    </NavIconTile>
-                    <span className="flex-1">Clips</span>
-                  </button>
-                )}
+                {/* Clips — round 27 (user-authorized): relocated OUT of the
+                    main list into the bottom utility cluster (with the
+                    Organizations tile + Settings gear). Same modal-not-route
+                    behavior, now a compact 36×36 tile down there. */}
               </Fragment>
             );
           })}
@@ -475,6 +451,30 @@ export function LeftSidebar({
             Both share the exact 36×36 green-tile treatment so they read as a
             matched pair beneath the points bubble. */}
         <div className="mt-2 flex items-center justify-end gap-2">
+          {/* Clips — round 27 (user-authorized relocation from the main nav
+              list): the exact 36×36 green-tile treatment of its two cluster
+              neighbours, same behavior as the old row (opens the TikTok-style
+              reel modal — never navigates; active while the modal is open or
+              when deep-linked onto /clips). */}
+          <button
+            type="button"
+            onClick={() => setClipsOpen(true)}
+            aria-label="Open Clips"
+            title="Clips"
+            aria-haspopup="dialog"
+            aria-expanded={clipsOpen}
+            className={cn(
+              "h-9 w-9 inline-flex items-center justify-center rounded-lg border transition-all duration-150 ease-out active:scale-95",
+              clipsOpen || pathname.startsWith("/clips")
+                ? "border-green-300 bg-green-400/20 text-green-300"
+                : "border-green-400/50 bg-green-400/10 text-green-400 hover:border-green-300 hover:bg-green-400/20"
+            )}
+          >
+            <Film
+              size={18}
+              strokeWidth={clipsOpen || pathname.startsWith("/clips") ? 2.5 : 2}
+            />
+          </button>
           <OrganizationsIconButton pathname={pathname} />
           <SettingsGearMenu isAdmin={!!isAdmin} pathname={pathname} />
         </div>
@@ -502,6 +502,43 @@ export function LeftSidebar({
  * plain lucide icons inherit through `currentColor`). There is no
  * per-variant styling: the whole rail is one consistent green icon set.
  */
+/* ── MoneyBagIcon ────────────────────────────────────────────────
+ * Round 27 (user-authorized): the Bag Work row's icon. Lucide ships no
+ * money-bag glyph (Briefcase read as luggage), so this is a small inline
+ * SVG in lucide's stroke conventions — 24×24 viewBox, currentColor
+ * stroke, round caps/joins, strokeWidth prop — drawing a tied sack with
+ * a $ face. Accepts the same {size, strokeWidth} the nav render passes. */
+function MoneyBagIcon({
+  size = 20,
+  strokeWidth = 2,
+}: {
+  size?: number;
+  strokeWidth?: number;
+}) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={strokeWidth}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+      focusable="false"
+    >
+      {/* tied neck */}
+      <path d="M8 3h8l-1.9 3h-4.2L8 3Z" />
+      {/* sack body */}
+      <path d="M9.9 6h4.2c3 2.4 4.9 5.1 4.9 8a6.6 6.6 0 0 1-6.4 6.5h-1.2A6.6 6.6 0 0 1 5 14c0-2.9 1.9-5.6 4.9-8Z" />
+      {/* $ */}
+      <path d="M12 9.5v7.5" />
+      <path d="M13.9 11.3c-.4-.6-1.1-1-1.9-1-1.2 0-2.1.7-2.1 1.5 0 2.1 4.2 1.1 4.2 3.2 0 .8-1 1.5-2.1 1.5-.8 0-1.5-.4-1.9-1" />
+    </svg>
+  );
+}
+
 function NavIconTile({ children }: { children: React.ReactNode }) {
   return (
     <span className="relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-green-400/50 bg-green-400/10 text-green-400 transition-colors">
