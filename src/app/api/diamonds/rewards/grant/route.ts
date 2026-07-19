@@ -81,5 +81,10 @@ export async function POST(req: Request) {
     }),
   ]);
 
-  return NextResponse.json({ ok: true, reward, recipientBalance: updated.greenDiamonds });
+  // Number()-wrapped: BigInt post-migration; JSON can't carry BigInt.
+  return NextResponse.json({
+    ok: true,
+    reward,
+    recipientBalance: Number(updated.greenDiamonds),
+  });
 }

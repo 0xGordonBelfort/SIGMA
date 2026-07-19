@@ -332,7 +332,9 @@ export async function POST(req: Request) {
   }
 
   return NextResponse.json({
-    user: updated,
+    // greenDiamonds Number()-wrapped: BigInt post-migration; JSON can't
+    // carry BigInt (values ≪ 2^53).
+    user: { ...updated, greenDiamonds: Number(updated.greenDiamonds ?? 0) },
     referrerLinked: !!referrer,
     followedFounder,
   });

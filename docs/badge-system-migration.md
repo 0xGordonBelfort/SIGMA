@@ -13,9 +13,27 @@ branch added to `prisma/schema.prisma` across phases 1–3:
 | P3 | `CreatorSubPayment` table | verified on-chain payment ledger w/ fee split |
 | P3 | `PostAudience` enum + `Post.audience` (+`[authorId, audience]` index) | subscriber-only posts |
 | P3 | `Stream.subscriberGateEnabled` | subscriber-only live rooms |
+| P4 | `User.greenDiamonds` **Int → BigInt** (type ALTER) | whale balances outgrow Int32 (M1) |
 
-All additive: new tables, nullable/defaulted columns, appended enum
-values — `db push` rewrites nothing.
+Everything except the last row is additive (new tables, nullable/
+defaulted columns, appended enum values). The greenDiamonds row is a
+**widening type ALTER** — `int4 → int8` is lossless (every Int32 value
+fits in BigInt), no backfill needed; `db push` performs it in place.
+
+### greenDiamonds verify step (run right after `db push`)
+
+```sql
+-- type flipped:
+SELECT data_type FROM information_schema.columns
+WHERE table_name = 'User' AND column_name = 'greenDiamonds';  -- expect: bigint
+-- balances preserved (compare against a note taken before the run):
+SELECT COUNT(*), SUM("greenDiamonds") FROM "User";
+```
+
+Code compatibility: every server read is `Number()`-wrapped (BigInt
+doesn't JSON.stringify; balances stay far below 2^53), and writes use
+plain JS numbers, which Prisma accepts for BigInt columns — so the same
+code runs correctly against the Int column today and BigInt after.
 
 ## Why this needs a manual step
 
