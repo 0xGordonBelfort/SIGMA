@@ -28,6 +28,43 @@ export async function resolveReferrerByCode(
 }
 
 /**
+ * Resolve a referral input to a User by trying:
+ *   1. Affiliate referralCode lookup
+ *   2. Username lookup (strip @)
+ *
+ * EXTRACTED VERBATIM from the signup bootstrap's private resolveReferrer
+ * (src/app/api/me/bootstrap/route.ts imports this now) so purchase-time
+ * referral entry resolves EXACTLY like signup does. Unlike
+ * resolveReferrerByCode above, this accepts @usernames — so it must only
+ * ever be called from AUTHENTICATED surfaces (signup bootstrap, badge
+ * checkouts, the referral validate endpoint), where username lookup is
+ * nothing the caller couldn't already do via search; never expose it on
+ * an unauthenticated wallet-revealing path.
+ *
+ * Returns null for empty input, an unknown code/handle, or (when
+ * selfUserId is provided) a self-referral.
+ */
+export async function resolveReferrer(
+  input: string | undefined | null,
+  selfUserId?: string
+) {
+  if (!input) return null;
+  const cleaned = input.trim().replace(/^@/, "");
+  if (!cleaned) return null;
+
+  // Try as referralCode first
+  let user = await prisma.user.findUnique({ where: { referralCode: cleaned } });
+  if (!user) {
+    // Try as username
+    user = await prisma.user.findUnique({
+      where: { username: cleaned.toLowerCase() },
+    });
+  }
+  if (!user || user.id === selfUserId) return null;
+  return user;
+}
+
+/**
  * Resolve the referrer SOL wallet that should earn the on-chain referral fee
  * for a trader, in priority order:
  *   1. A ?ref=<code> link (runtime override) — if it resolves to a valid,

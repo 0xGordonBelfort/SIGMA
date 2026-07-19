@@ -111,6 +111,16 @@ export function BadgesModal({ open, onClose }: BadgesModalProps) {
   // Signature held for the "unknown" state's POST-only retry.
   const [usdcSig, setUsdcSig] = useState<string | null>(null);
 
+  // Purchase-time referral — per-purchase attribution: always editable,
+  // prefilled with the signup referrer as a convenience, validated live
+  // via /api/referrals/validate, sent with BOTH Matrix rails.
+  const [referralInput, setReferralInput] = useState("");
+  const [referralState, setReferralState] = useState<
+    "idle" | "checking" | "valid" | "invalid" | "self"
+  >("idle");
+  const [referralWho, setReferralWho] = useState<string | null>(null);
+  const [referralPrefilled, setReferralPrefilled] = useState(false);
+
   const wallet = useSigmaWallet();
   // Same connection recipe as the trade path / WithdrawModal.
   const connection = useMemo(
@@ -166,6 +176,68 @@ export function BadgesModal({ open, onClose }: BadgesModalProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
+  // Referral prefill — the signup referrer, when one exists, as a
+  // per-purchase DEFAULT (fully editable; the buyer can clear or name
+  // someone else on every purchase). Only fills an untouched field.
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    fetch("/api/referrals/validate")
+      .then((r) => (r.ok ? r.json() : null))
+      .then(
+        (data: { default?: { username?: string } | null } | null) => {
+          if (cancelled || !data?.default?.username) return;
+          setReferralInput((v) => {
+            if (v.trim()) return v; // user already typed — never clobber
+            setReferralState("valid");
+            setReferralWho(data.default!.username!);
+            setReferralPrefilled(true);
+            return `@${data.default!.username}`;
+          });
+        }
+      )
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  // Debounced live validation of a hand-typed referral entry.
+  useEffect(() => {
+    const value = referralInput.trim();
+    if (!value) {
+      setReferralState("idle");
+      setReferralWho(null);
+      return;
+    }
+    if (referralPrefilled) return; // prefill arrives pre-validated
+    setReferralState("checking");
+    const t = setTimeout(() => {
+      fetch(`/api/referrals/validate?ref=${encodeURIComponent(value)}`)
+        .then(async (r) => {
+          if (r.ok) {
+            const data = (await r.json()) as {
+              referrer?: { username?: string } | null;
+            };
+            if (data.referrer?.username) {
+              setReferralState("valid");
+              setReferralWho(data.referrer.username);
+              return;
+            }
+          }
+          setReferralState(r.status === 400 ? "self" : "invalid");
+          setReferralWho(null);
+        })
+        .catch(() => {
+          // Network blip — leave it unvalidated rather than scary-red;
+          // the server re-validates at checkout anyway.
+          setReferralState("idle");
+        });
+    }, 450);
+    return () => clearTimeout(t);
+  }, [referralInput, referralPrefilled]);
+
   async function startMatrixCheckout() {
     if (matrixStatus !== "idle") return;
     setMatrixError(null);
@@ -173,7 +245,23 @@ export function BadgesModal({ open, onClose }: BadgesModalProps) {
     try {
       const res = await fetch("/api/subscriptions/matrix/checkout", {
         method: "POST",
+        headers: { "content-type": "application/json" },
+        // Purchase-time referral rides the checkout; the server resolves
+        // + stamps it into the session metadata (400 on garbage input).
+        body: JSON.stringify({ referral: referralInput.trim() || null }),
       });
+      if (res.status === 400) {
+        const data = (await res.json().catch(() => null)) as {
+          error?: string;
+        } | null;
+        setMatrixStatus("idle");
+        setMatrixError(
+          data?.error === "REFERRAL_INVALID"
+            ? "That referral code or @handle didn't resolve — fix or clear it."
+            : "Couldn't start checkout — please try again."
+        );
+        return;
+      }
       if (res.status === 409) {
         // ALREADY_SUBSCRIBED — the viewer holds an ACTIVE/GRACE_PERIOD
         // Matrix subscription. Not an error: flip the card to Active.
@@ -236,7 +324,14 @@ export function BadgesModal({ open, onClose }: BadgesModalProps) {
     const res = await fetch("/api/subscriptions/solana/create", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ signature, walletAddress }),
+      body: JSON.stringify({
+        signature,
+        walletAddress,
+        // Per-purchase referral — resolved server-side at the verify
+        // step (invalid input degrades to no-referrer, never fails a
+        // claim whose USDC already moved).
+        referral: referralInput.trim() || null,
+      }),
     });
     if (res.status === 409) {
       // ALREADY_SUBSCRIBED (Stripe-side) — not an error.
@@ -559,6 +654,49 @@ export function BadgesModal({ open, onClose }: BadgesModalProps) {
                 </span>
               ) : (
                 <div className="space-y-2">
+                  {/* Referral — optional, per-purchase, always editable.
+                      Prefilled with the signup referrer when one exists. */}
+                  <div>
+                    <input
+                      type="text"
+                      value={referralInput}
+                      onChange={(e) => {
+                        setReferralPrefilled(false);
+                        setReferralInput(e.target.value);
+                      }}
+                      placeholder="Referral code or @handle (optional)"
+                      spellCheck={false}
+                      autoComplete="off"
+                      className={cn(
+                        "w-full h-8 rounded-lg border bg-ink-900/60 px-2.5 text-[11px] text-white placeholder:text-ink-600 outline-none transition",
+                        referralState === "invalid" || referralState === "self"
+                          ? "border-red-500/50 focus:border-red-400"
+                          : referralState === "valid"
+                            ? "border-green-400/40 focus:border-green-400/70"
+                            : "border-ink-700 focus:border-green-400/50"
+                      )}
+                    />
+                    {referralState !== "idle" && (
+                      <p
+                        className={cn(
+                          "mt-1 text-[10px] leading-snug",
+                          referralState === "valid"
+                            ? "text-green-300/90"
+                            : referralState === "checking"
+                              ? "text-ink-500"
+                              : "text-red-400"
+                        )}
+                      >
+                        {referralState === "checking"
+                          ? "Checking…"
+                          : referralState === "valid"
+                            ? `✓ Referred by @${referralWho}${referralPrefilled ? " (your signup referrer — editable)" : ""}`
+                            : referralState === "self"
+                              ? "That's you — name someone else."
+                              : "Unknown referral code or @handle."}
+                      </p>
+                    )}
+                  </div>
                   <button
                     type="button"
                     onClick={startMatrixCheckout}

@@ -34,10 +34,19 @@ import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { verifyUsdcPayment } from "@/lib/solana";
 import { affiliateCutCents, SUBSCRIPTION_PRICE_USD } from "@/lib/stripe";
+import { resolveReferrer } from "@/lib/referral";
+import {
+  getSubscriptionReferrer,
+  setSubscriptionReferrer,
+  resolvePayoutPayee,
+} from "@/lib/purchaseReferral";
 
 const Schema = z.object({
   signature: z.string().min(20),
   walletAddress: z.string().min(32),
+  // Purchase-time referral entry (code or @handle) — optional; attached
+  // at the verify step only when the buyer has no referrer yet.
+  referral: z.string().max(40).nullable().optional(),
 });
 
 /** The viewer's live Matrix sub, if any — GRACE_PERIOD still counts
@@ -130,7 +139,7 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
   }
-  const { signature, walletAddress } = parsed;
+  const { signature, walletAddress, referral } = parsed;
 
   // Idempotency
   const dupe = await prisma.payment.findUnique({ where: { externalId: signature } });
@@ -149,6 +158,21 @@ export async function POST(req: Request) {
     fromWallet: walletAddress,
   });
   if (!ok) return NextResponse.json({ error: "PAYMENT_NOT_VERIFIED" }, { status: 402 });
+
+  // Purchase-time referral (per-purchase attribution). Resolved AFTER
+  // the money is verified on-chain — an invalid entry must degrade to
+  // "no purchase referrer" (payout falls back per resolvePayoutPayee),
+  // never fail a claim whose USDC already moved. The UI pre-validated
+  // via /api/referrals/validate. Self-referral nulls out here.
+  const resolvedRef = referral?.trim()
+    ? await resolveReferrer(referral, user.id)
+    : null;
+  // A previous purchase's referrer stored on the live row (rides the
+  // renewals until the buyer names someone else). Pre-migration: null.
+  const storedReferrerId =
+    preLive && preLive.method === "SOLANA"
+      ? await getSubscriptionReferrer(preLive.id)
+      : null;
 
   const amountUsdCents = SUBSCRIPTION_PRICE_USD * 100;
   const now = new Date();
@@ -230,25 +254,75 @@ export async function POST(req: Request) {
       },
     });
 
-    // Affiliate payout (39% — see AFFILIATE_PERCENTAGE in src/lib/stripe.ts)
+    // Affiliate payout (39% — see AFFILIATE_PERCENTAGE in src/lib/stripe.ts).
+    // PAYEE resolution is per-purchase: this payment's entered referrer →
+    // the row's stored referrer (previous purchase) → the signup
+    // Affiliate row (legacy fallback). The signup row keeps recording
+    // signup attribution but has no payout authority when a purchase
+    // referrer exists.
     const affiliate = await tx.affiliate.findUnique({
       where: { referredId: user!.id },
     });
-    if (affiliate) {
-      await tx.affiliatePayout.create({
-        data: {
-          affiliateId: affiliate.id,
-          paymentId: payment.id,
-          payeeId: affiliate.referrerId,
-          amountUsdCents: affiliateCutCents(amountUsdCents),
-          method: "SOLANA",
-          status: "pending",
-        },
-      });
+    const payee = resolvePayoutPayee({
+      buyerId: user!.id,
+      purchaseReferrerId: resolvedRef?.id,
+      storedReferrerId,
+      signupReferrerId: affiliate?.referrerId,
+    });
+    if (payee) {
+      // AffiliatePayout.affiliateId is a required FK — anchor on the
+      // buyer's existing Affiliate row, or create one when the buyer
+      // never had signup attribution (see ensurePayoutAnchor's notes;
+      // done inline here so it rides the same transaction).
+      let anchorId = affiliate?.id ?? null;
+      if (!anchorId) {
+        const payeeUser = await tx.user.findUnique({
+          where: { id: payee },
+          select: { referralCode: true },
+        });
+        if (payeeUser) {
+          const anchor = await tx.affiliate.upsert({
+            where: { referredId: user!.id },
+            update: {},
+            create: {
+              referrerId: payee,
+              referredId: user!.id,
+              code: payeeUser.referralCode,
+            },
+            select: { id: true },
+          });
+          anchorId = anchor.id;
+        }
+      }
+      if (anchorId) {
+        // Deterministic id — a webhook-style replay can never mint a
+        // second payout for the same payment.
+        await tx.affiliatePayout.upsert({
+          where: { id: `${payment.id}-affiliate` },
+          update: {},
+          create: {
+            id: `${payment.id}-affiliate`,
+            affiliateId: anchorId,
+            paymentId: payment.id,
+            payeeId: payee,
+            amountUsdCents: affiliateCutCents(amountUsdCents),
+            method: "SOLANA",
+            status: "pending",
+          },
+        });
+      }
     }
 
     return { sub, payment };
   });
+
+  // Persist this purchase's referrer on the row — it rides the renewals
+  // until a later purchase names someone else. Outside the transaction
+  // on purpose: raw-SQL bridge (see purchaseReferral.ts), advisory, and
+  // a graceful no-op until the column migration runs.
+  if (resolvedRef) {
+    await setSubscriptionReferrer(result.sub.id, resolvedRef.id);
+  }
 
   return NextResponse.json({ ok: true, ...result });
 }
