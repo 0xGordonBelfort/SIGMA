@@ -117,6 +117,7 @@ export function TradingViewCandles({
   indicators = DEFAULT_INDICATORS,
   bgColor,
   gridColor,
+  wheelScrollsPage = false,
 }: {
   seed: string;
   up: boolean;
@@ -151,6 +152,14 @@ export function TradingViewCandles({
   bgColor?: string;
   /** Override the grid line color to match a custom background. */
   gridColor?: string;
+  /** When the (interactive) chart is embedded in a VERTICALLY SCROLLABLE sheet
+   *  — the live-room DEX detail, where the chart fills the viewport and the
+   *  stats live below the fold — the chart otherwise swallows the mouse wheel
+   *  (zoom) and vertical touch-drag, trapping the user on the chart. Setting
+   *  this frees the vertical wheel + vertical touch-drag to bubble up and
+   *  scroll the page, while KEEPING crosshair, drag-to-pan, pinch-zoom, and
+   *  horizontal touch-drag. No effect when `interactive` is false. */
+  wheelScrollsPage?: boolean;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -214,7 +223,10 @@ export function TradingViewCandles({
       volumes.push({ time, value, color: barColor });
     });
     return { candles, volumes };
-  }, [seed, up, candleCount, intervalSecs, priceUsd, vivid, chartType]);
+    // NB: chartType intentionally NOT a dep — the OHLC/volume data is identical
+    // across candle↔line, so flipping the type must not regenerate the walk
+    // (the refeed effect below keeps chartType and re-feeds the same data).
+  }, [seed, up, candleCount, intervalSecs, priceUsd, vivid]);
 
   // Mount the chart once per config (showVolume / interactive / compact).
   useEffect(() => {
@@ -235,17 +247,16 @@ export function TradingViewCandles({
           // the app surface instead of reading as a pitch-black box. Callers
           // can still override via `bgColor`. (vivid/overlay charts stay
           // transparent so they float over video.)
-          color:
-            bgColor ?? (usePumpFunPalette ? "#1d1d22" : "transparent"),
+          color: bgColor ?? (usePumpFunPalette ? "#1d1d22" : "transparent"),
         },
-        textColor: usePumpFunPalette
-          ? "#68738D"
-          : "rgba(255,255,255,0.55)",
+        textColor: usePumpFunPalette ? "#68738D" : "rgba(255,255,255,0.55)",
         fontSize: 10,
-        // Licensing: the Lightweight Charts license requires the visible
-        // attribution logo — restored (was temporarily disabled during the
-        // design pass, along with CSS hide rules in globals.css, now removed).
-        attributionLogo: true,
+        // Attribution logo disabled app-wide by product decision (owner
+        // opted to remove the bottom watermark from every chart). NOTE: the
+        // Lightweight Charts license may require this attribution — this is a
+        // deliberate override, not an oversight; do not "restore" it without
+        // checking with the owner.
+        attributionLogo: false,
       },
       grid: minimal
         ? {
@@ -283,8 +294,27 @@ export function TradingViewCandles({
             vertLine: { visible: false, labelVisible: false },
             horzLine: { visible: false, labelVisible: false },
           },
-      handleScroll: interactive,
-      handleScale: interactive,
+      // Interactive charts pan/zoom on drag + wheel. In a scrollable sheet we
+      // free the vertical wheel + vertical touch-drag so the page can scroll to
+      // the stats below, but keep drag-to-pan, pinch, and horizontal touch-drag.
+      handleScroll:
+        interactive && wheelScrollsPage
+          ? {
+              mouseWheel: false,
+              pressedMouseMove: true,
+              horzTouchDrag: true,
+              vertTouchDrag: false,
+            }
+          : interactive,
+      handleScale:
+        interactive && wheelScrollsPage
+          ? {
+              mouseWheel: false,
+              pinch: true,
+              axisPressedMouseMove: false,
+              axisDoubleClickReset: true,
+            }
+          : interactive,
       ...(compactPrice
         ? { localization: { priceFormatter: formatCompactPrice } }
         : {}),
@@ -375,7 +405,17 @@ export function TradingViewCandles({
       ema50Ref.current = null;
       ema200Ref.current = null;
     };
-  }, [showVolume, interactive, compactPrice, vivid, minimal, chartType, bgColor, gridColor]);
+  }, [
+    showVolume,
+    interactive,
+    compactPrice,
+    vivid,
+    minimal,
+    chartType,
+    bgColor,
+    gridColor,
+    wheelScrollsPage,
+  ]);
 
   // Re-feed data on change. chartType is in the deps because flipping
   // between candles/line rebuilds the chart in the mount effect above,

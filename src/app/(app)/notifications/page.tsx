@@ -29,6 +29,7 @@ import {
 } from "lucide-react";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
+import { resolvePostGates } from "@/lib/creatorSubs";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { Avatar } from "@/components/ui/Avatar";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
@@ -53,7 +54,7 @@ export default async function NotificationsPage() {
         },
       },
       post: {
-        select: { id: true, body: true, parentPostId: true },
+        select: { id: true, body: true, parentPostId: true, authorId: true },
       },
       stream: {
         select: {
@@ -78,6 +79,16 @@ export default async function NotificationsPage() {
     })
     .catch(() => {});
 
+  // Subscriber-only redaction (P4 security sweep) — a MENTION/QUOTE
+  // notification can reference someone ELSE's gated post; the preview
+  // line must not leak its body to a non-subscribing recipient.
+  const { locked } = await resolvePostGates({
+    viewerId: me.id,
+    posts: rows
+      .filter((n) => n.post)
+      .map((n) => ({ id: n.post!.id, authorId: n.post!.authorId })),
+  });
+
   // Shape real DB rows into the shared row type, then (demo mode only)
   // concat mocks and sort newest-first so they interleave naturally
   // with any real notifications that exist.
@@ -87,7 +98,8 @@ export default async function NotificationsPage() {
     read: n.read,
     createdAt: n.createdAt.toISOString(),
     actor: n.actor,
-    post: n.post,
+    post:
+      n.post && locked.has(n.post.id) ? { ...n.post, body: null } : n.post,
     stream: n.stream,
     callout: n.callout,
     conversationId: n.conversationId,
@@ -480,21 +492,26 @@ function decorate(n: NotificationRowData): Decorated {
           </ValueChip>
         ) : undefined,
       };
+    // Perk-only lapse copy (badge-billing phase 2): a lapse pauses the
+    // badge + perks, it NEVER touches account access — the old "keep
+    // access"/"avoid a freeze" wording described the retired gate.
+    // /renew resolves what's due server-side (org dashboard vs the
+    // Matrix pay modal) since notifications carry no payload.
     case "SUBSCRIPTION_RENEWAL_DUE":
       return {
         Icon: Bell,
         rgb: "251,191,36",
         summary:
-          "your Sigma membership renews in 24h — confirm payment to keep access.",
-        href: "/settings",
+          "your Sigma badge renews in 24h — renew to keep your badge & perks.",
+        href: "/renew",
       };
     case "SUBSCRIPTION_PAYMENT_FAILED":
       return {
         Icon: Bell,
         rgb: "248,113,113",
         summary:
-          "subscription payment failed — pay within 24h to avoid a freeze.",
-        href: "/settings",
+          "subscription payment failed — renew within 24h to keep your badge (your account stays active).",
+        href: "/renew",
       };
     default:
       return {

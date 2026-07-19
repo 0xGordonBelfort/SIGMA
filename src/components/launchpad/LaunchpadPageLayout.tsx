@@ -112,6 +112,7 @@ import type {
   TerminalEntry,
   TerminalTab,
 } from "./terminalData";
+import { isLiveTerminal } from "@/lib/terminal/source";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 import type { LivePredictionCardData } from "@/components/prediction-markets/LivePredictionCard";
 import {
@@ -592,10 +593,15 @@ export function LaunchpadPageLayout({
     return [...tokens, ...markets];
   }, [fairLaunches, presales, predictionMarkets]);
 
-  // Open the full-page trading view for a card. Cache the entry for an
-  // instant first paint, then push the mint into the URL (push — not
-  // replace — so browser-back returns to the board).
-  const openToken = useCallback(
+  // Open the expanded trading view for a card.
+  //
+  // /trade-view-v2/[mint] is the official expanded view, but it is MINT-KEYED
+  // and server-resolved: it can only render tokens that exist as TokenLaunch
+  // rows. Several surfaces here are fixture-backed and have no row —
+  // DexBoostRail's `<ticker>sigmadex` mints, and the whole terminal board when
+  // NEXT_PUBLIC_TERMINAL_DATA_SOURCE is "mock" (the default). Sending those to
+  // the route would be a guaranteed 404, so they keep the in-page ?token= view.
+  const openTokenInPage = useCallback(
     (entry: TerminalEntry) => {
       setEntryCache((prev) => ({ ...prev, [entry.launch.mint]: entry }));
       router.push(`${pathname}?tab=${activeTab}&token=${entry.launch.mint}`, {
@@ -626,6 +632,14 @@ export function LaunchpadPageLayout({
       router.push(`${pathname}?tab=${activeTab}&v2=${mint}`, { scroll: false });
     },
     [activeTab, router, pathname]
+  );
+
+  const openToken = useCallback(
+    (entry: TerminalEntry) => {
+      if (!isLiveTerminal) return openTokenInPage(entry);
+      router.push(`/trade-view-v2/${encodeURIComponent(entry.launch.mint)}`);
+    },
+    [openTokenInPage, router]
   );
 
   // Back to the board — drops the ?token param.

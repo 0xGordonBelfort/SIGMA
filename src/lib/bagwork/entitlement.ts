@@ -4,9 +4,11 @@ import "server-only";
 //
 // There is NO UserBadge table in this app — badge/entitlement state is
 // always DERIVED live from Subscription + Organization + OrganizationMember
-// (see src/lib/badges.ts + src/lib/subscriptionPerks.ts). This helper mirrors
-// getDiamondMultipliers()' three where-clauses VERBATIM so "I have the
-// checkmark" and "I can post a bounty" never diverge.
+// (see src/lib/badges.ts). This helper mirrors badges.ts' three badge
+// predicates VERBATIM so "I have the checkmark" and "I can post a bounty"
+// never diverge. (subscriptionPerks.ts is deliberately NOT the mirror
+// anymore: the 2x Diamond multiplier is org-tier-only, while bounty
+// posting — like the badge — stays a perk of ALL three paid tiers.)
 //
 // Access = ANY of:
 //   • MATRIX   — Subscription.kind GREEN_MATRIX, status ACTIVE|GRACE_PERIOD ($18/mo)

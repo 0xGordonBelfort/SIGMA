@@ -44,13 +44,19 @@ export async function POST(
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
   const { slug } = await params;
-  const org = await prisma.organization.findUnique({
-    where: { slug },
-    include: { _count: { select: { members: true } } },
-  });
+  const org = await prisma.organization.findUnique({ where: { slug } });
   if (!org) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
   if (org.ownerId !== user.id)
     return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
+
+  // Only a paid-up org may add seats. PENDING_PAYMENT / PAST_DUE /
+  // CANCELED orgs used to accept adds silently — minting Δ-eligible
+  // rows (and, on a later reactivation, surprise seat charges) for an
+  // org that isn't paying. 409: the org exists and the request is
+  // well-formed, but its billing state conflicts with adding seats.
+  if (org.status !== "ACTIVE") {
+    return NextResponse.json({ error: "ORG_NOT_ACTIVE" }, { status: 409 });
+  }
 
   // Malformed or invalid bodies are the client's fault — surface a 400
   // instead of letting the ZodError bubble up as an opaque 500.
@@ -82,9 +88,14 @@ export async function POST(
     },
   });
 
-  // Bump Stripe seat quantity, if there's an active subscription
+  // Sync the Stripe seat quantity, if there's an active subscription.
+  // Recount ACTIVE rows AFTER the upsert — the old `_count.members + 1`
+  // counted REMOVED rows too (every past member inflated the quantity →
+  // over-billing) and double-counted an idempotent re-add.
+  const newSeatCount = await prisma.organizationMember.count({
+    where: { organizationId: org.id, status: "ACTIVE" },
+  });
   if (org.stripeSubscriptionId && org.seatSubscriptionItem) {
-    const newSeatCount = (org._count.members ?? 0) + 1;
     try {
       await stripe.subscriptionItems.update(org.seatSubscriptionItem, {
         quantity: newSeatCount,
@@ -96,5 +107,17 @@ export async function POST(
     }
   }
 
-  return NextResponse.json({ member });
+  // Authoritative billing readout for the add UI. Stripe orgs prorate
+  // the new seat immediately; USDC orgs have NO mid-cycle charge — the
+  // seat bills at the NEXT renewal (the renewal quote recomputes
+  // $99 + $9 × ACTIVE seats), and the UI must say so up front so the
+  // owner isn't surprised by the bigger renewal.
+  const billing = {
+    seats: newSeatCount,
+    monthlyUsd: 99 + newSeatCount * 9,
+    method: org.stripeSubscriptionId ? ("stripe" as const) : ("usdc" as const),
+    billsAtNextRenewal: !org.stripeSubscriptionId,
+  };
+
+  return NextResponse.json({ member, billing });
 }

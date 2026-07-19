@@ -1,0 +1,428 @@
+"use client";
+
+// LiveRoomController — the ONE app-wide controller for the v2 live room.
+//
+// It owns a SINGLE, persistent room instance and presents it in one of three
+// surfaces without ever unmounting it:
+//   • modal      — mid-screen phone-frame over a backdrop (the default; opened
+//                  from anywhere that isn't the dock).
+//   • dock       — fills the Docking Station column (opened from a dock card).
+//   • minimized  — the room is PARKED (mounted but invisible, so audio/state
+//                  keep running) and a small floating bubble is shown instead:
+//                  top-right on desktop, bottom on mobile.
+//
+// The room element lives at ONE stable position in the tree the whole time it's
+// open; only its wrapper's geometry/visibility changes between surfaces. That's
+// what lets "minimize" keep audio alive — nothing remounts. (Today the room is
+// a visual mock with no real audio; when LiveKit lands its connection lives on
+// this same persistent instance and survives minimize for free.)
+//
+// Mounted once by AppShell (<LiveRoomHost/>), inside all app providers.
+
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import dynamic from "next/dynamic";
+import { X, Minus, Radio } from "lucide-react";
+import { cn } from "@/lib/utils";
+import type { PreviewCurrentUser } from "./NewLiveRoomPreview";
+
+// The heavy room graph stays out of the shared layout chunk — it only loads
+// once a room is actually opened.
+const NewLiveRoomPreview = dynamic(
+  () => import("./NewLiveRoomPreview").then((m) => m.NewLiveRoomPreview),
+  { ssr: false, loading: () => null }
+);
+
+/** Where the room lives when it is NOT minimized. */
+type HomeSurface = "modal" | "dock";
+/** The surface actually being presented right now. */
+export type LiveRoomSurface = HomeSurface | "minimized";
+
+/** Small display hints for the minimized bubble (optional — falls back to
+ *  generic "Live Room" copy). */
+export interface LiveRoomMeta {
+  title?: string;
+  hostName?: string;
+  hostAvatarUrl?: string | null;
+}
+
+interface OpenOpts {
+  /** "dock" when launched from the Docking Station; "modal" (default) elsewhere. */
+  surface?: HomeSurface;
+  meta?: LiveRoomMeta;
+}
+
+interface LiveRoomContextValue {
+  /** Non-null while a room is open. */
+  roomId: string | null;
+  surface: LiveRoomSurface;
+  meta: LiveRoomMeta | null;
+  /** Open (or re-target) the single live room. */
+  openRoom: (id: string, opts?: OpenOpts) => void;
+  /** Collapse to the floating bubble (audio keeps playing). */
+  minimize: () => void;
+  /** Restore from the bubble back to its home surface (modal/dock). */
+  restore: () => void;
+  /** Fully leave the room (unmounts it). */
+  close: () => void;
+  /** The Docking Station column registers its element so the dock surface can
+   *  be positioned exactly over it. */
+  registerDockSlot: (el: HTMLElement | null) => void;
+  dockSlotEl: HTMLElement | null;
+}
+
+const Ctx = createContext<LiveRoomContextValue | null>(null);
+
+export function LiveRoomProvider({ children }: { children: React.ReactNode }) {
+  const [roomId, setRoomId] = useState<string | null>(null);
+  const [homeSurface, setHomeSurface] = useState<HomeSurface>("modal");
+  const [minimized, setMinimized] = useState(false);
+  const [meta, setMeta] = useState<LiveRoomMeta | null>(null);
+  const [dockSlotEl, setDockSlotEl] = useState<HTMLElement | null>(null);
+
+  const openRoom = useCallback((id: string, opts?: OpenOpts) => {
+    setRoomId(id);
+    setHomeSurface(opts?.surface ?? "modal");
+    setMeta(opts?.meta ?? null);
+    setMinimized(false);
+  }, []);
+  const minimize = useCallback(() => setMinimized(true), []);
+  const restore = useCallback(() => setMinimized(false), []);
+  const close = useCallback(() => {
+    setRoomId(null);
+    setMinimized(false);
+    setMeta(null);
+  }, []);
+  const registerDockSlot = useCallback(
+    (el: HTMLElement | null) => setDockSlotEl(el),
+    []
+  );
+
+  // If the room's home is the dock but the dock isn't currently mounted (user
+  // navigated off a dock page or shrank below the dock breakpoint), fall back
+  // to the modal surface so the room is never stranded over a missing column.
+  const effectiveHome: HomeSurface =
+    homeSurface === "dock" && !dockSlotEl ? "modal" : homeSurface;
+  const surface: LiveRoomSurface = minimized ? "minimized" : effectiveHome;
+
+  const value = useMemo<LiveRoomContextValue>(
+    () => ({
+      roomId,
+      surface,
+      meta,
+      openRoom,
+      minimize,
+      restore,
+      close,
+      registerDockSlot,
+      dockSlotEl,
+    }),
+    [
+      roomId,
+      surface,
+      meta,
+      openRoom,
+      minimize,
+      restore,
+      close,
+      registerDockSlot,
+      dockSlotEl,
+    ]
+  );
+
+  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+}
+
+/** Access the live-room controller. Falls back to a hard navigation to the
+ *  legacy /streams/[id] route if used outside the provider (shouldn't happen
+ *  inside AppShell, but keeps stray call sites safe). */
+export function useLiveRoom(): LiveRoomContextValue {
+  const ctx = useContext(Ctx);
+  if (ctx) return ctx;
+  return {
+    roomId: null,
+    surface: "modal",
+    meta: null,
+    openRoom: (id) => {
+      if (typeof window !== "undefined")
+        window.location.href = `/streams/${id}`;
+    },
+    minimize: () => {},
+    restore: () => {},
+    close: () => {},
+    registerDockSlot: () => {},
+    dockSlotEl: null,
+  };
+}
+
+/** The persistent room mount + all three surfaces. Mounted once by AppShell. */
+export function LiveRoomHost({
+  currentUser,
+}: {
+  currentUser: PreviewCurrentUser | null;
+}) {
+  const { roomId, surface, meta, minimize, restore, close, dockSlotEl } =
+    useLiveRoom();
+
+  // Measure the dock column so the "dock" surface sits exactly over it.
+  const [dockRect, setDockRect] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
+  useEffect(() => {
+    if (surface !== "dock" || !dockSlotEl) {
+      setDockRect(null);
+      return;
+    }
+    const measure = () => {
+      const r = dockSlotEl.getBoundingClientRect();
+      // Bail out when the rect is unchanged so an idle observer/scroll/resize
+      // tick never re-renders the heavy room tree — the setState only commits
+      // when the column ACTUALLY moved (that identity guard is what makes the
+      // capture-phase scroll listener below cheap: it re-measures on any scroll
+      // but only re-positions the room when its rect really shifts).
+      setDockRect((prev) =>
+        prev &&
+        prev.left === r.left &&
+        prev.top === r.top &&
+        prev.width === r.width &&
+        prev.height === r.height
+          ? prev
+          : { left: r.left, top: r.top, width: r.width, height: r.height }
+      );
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(dockSlotEl);
+    window.addEventListener("resize", measure);
+    // Capture-phase scroll: any ancestor/main-column scroll can shift the
+    // sticky aside's viewport position (horizontally too), so re-measure — the
+    // identity guard above makes this a no-op re-render unless it truly moved.
+    window.addEventListener("scroll", measure, true);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", measure);
+      window.removeEventListener("scroll", measure, true);
+    };
+  }, [surface, dockSlotEl]);
+
+  if (!roomId) return null;
+
+  // Wrapper geometry per surface. The room element itself is identical across
+  // all of them (same tree position) — only this wrapper changes — so switching
+  // surfaces never unmounts the room.
+  //
+  // Center WITHOUT a CSS transform: a transform on this wrapper would make it
+  // the containing block for the room's OWN `position: fixed` fullscreen /
+  // theater mode, trapping it inside the 520px box instead of filling the
+  // viewport. `inset:0 + margin:auto` centers a fixed, fixed-size box
+  // transform-free, so the room's fullscreen still escapes to the viewport.
+  const centeredBoxStyle: React.CSSProperties = {
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    margin: "auto",
+    width: "min(520px, calc(100vw - 2rem))",
+    height: "min(880px, 92vh)",
+  };
+  let wrapCls = "fixed flex flex-col";
+  let wrapStyle: React.CSSProperties = centeredBoxStyle;
+  if (surface === "modal") {
+    wrapCls = "fixed z-[119] flex flex-col";
+    wrapStyle = centeredBoxStyle;
+  } else if (surface === "dock") {
+    // Positioned over the measured dock column. Hidden until measured.
+    wrapCls = "fixed z-[85] flex flex-col";
+    wrapStyle = dockRect
+      ? {
+          left: dockRect.left + 8,
+          top: dockRect.top + 8,
+          width: dockRect.width - 16,
+          height: dockRect.height - 16,
+        }
+      : {
+          ...centeredBoxStyle,
+          opacity: 0,
+          // visibility:hidden is INHERITED, so (unlike pointer-events:none) a
+          // descendant can't re-enable hit-testing — the parked box never
+          // becomes an invisible click trap over the page.
+          visibility: "hidden",
+        };
+  } else {
+    // minimized → park the room (mounted, but visibility:hidden so it's fully
+    // non-interactive AND can't trap clicks) so audio and state survive; the
+    // bubble below is what the user sees. `invisible` keeps layout (chart stays
+    // sized) and lets media keep playing, unlike display:none.
+    wrapCls =
+      "fixed z-[1] flex flex-col invisible opacity-0 pointer-events-none";
+    wrapStyle = centeredBoxStyle;
+  }
+
+  return (
+    <>
+      {/* Backdrop — only for the modal surface. Click to minimize (not close),
+          matching the "X keeps it alive" behavior. Always rendered so its
+          presence never shifts the room's tree position. */}
+      <div
+        aria-hidden
+        onClick={minimize}
+        className={cn(
+          "fixed inset-0 z-[118] bg-black/70 backdrop-blur-sm transition-opacity duration-200",
+          surface === "modal" ? "opacity-100" : "opacity-0 pointer-events-none"
+        )}
+      />
+
+      {/* The persistent room + its surface chrome (a slim title bar with the
+          minimize/close controls). Geometry changes per surface; the room
+          never unmounts. */}
+      <div className={wrapCls} style={wrapStyle}>
+        <div className="shrink-0 h-9 flex items-center gap-1.5 px-2 rounded-t-2xl border border-b-0 border-ink-700 bg-ink-950/95 backdrop-blur">
+          <Radio size={13} className="text-green-400 shrink-0" />
+          <span className="text-[11px] font-extrabold uppercase tracking-wider text-white/85 truncate">
+            {meta?.title ?? "Live Room"}
+          </span>
+          <div className="ml-auto flex items-center gap-1 shrink-0">
+            {/* X = minimize to the floating bubble (audio keeps playing). */}
+            <button
+              type="button"
+              onClick={minimize}
+              aria-label="Minimize live room"
+              title="Minimize (keeps playing)"
+              className="h-6 w-6 inline-flex items-center justify-center rounded-md text-ink-300 hover:text-white hover:bg-white/10 transition"
+            >
+              <Minus size={15} />
+            </button>
+            {/* Full leave/close. */}
+            <button
+              type="button"
+              onClick={close}
+              aria-label="Leave live room"
+              title="Leave room"
+              className="h-6 w-6 inline-flex items-center justify-center rounded-md text-ink-300 hover:text-white hover:bg-rose-500/25 transition"
+            >
+              <X size={15} />
+            </button>
+          </div>
+        </div>
+        <div className="flex-1 min-h-0">
+          {/* key={roomId} forces a FRESH room instance only on a genuine room
+              SWITCH (A → B). It deliberately does NOT include `surface`, so
+              minimize / dock / modal transitions keep the SAME instance mounted
+              — that's what preserves state (and, once wired, audio). */}
+          <NewLiveRoomPreview
+            key={roomId}
+            currentUser={currentUser}
+            embedded
+            paused={surface === "minimized"}
+            onMinimize={minimize}
+            onClose={close}
+          />
+        </div>
+      </div>
+
+      {/* Minimized bubble — desktop top-right, mobile bottom. Click to restore;
+          the little ✕ fully closes. Only rendered while minimized (it is not an
+          ancestor of the room, so mounting/unmounting it can't remount the
+          room). */}
+      {surface === "minimized" && (
+        <MinimizedBubble
+          meta={meta}
+          hostAvatarUrl={currentUser?.avatarUrl ?? null}
+          onRestore={restore}
+          onClose={close}
+        />
+      )}
+    </>
+  );
+}
+
+function MinimizedBubble({
+  meta,
+  hostAvatarUrl,
+  onRestore,
+  onClose,
+}: {
+  meta: LiveRoomMeta | null;
+  hostAvatarUrl: string | null;
+  onRestore: () => void;
+  onClose: () => void;
+}) {
+  const title = meta?.title ?? "Live Room";
+  const avatar = meta?.hostAvatarUrl ?? hostAvatarUrl;
+  return (
+    <div
+      className={cn(
+        "fixed z-[120]",
+        // Mobile: a bottom bubble that clears the bottom nav (h-[3.5rem]+gap).
+        "right-4 bottom-[calc(4.25rem_+_env(safe-area-inset-bottom))]",
+        // Desktop (lg+): top-right corner.
+        "lg:right-4 lg:top-4 lg:bottom-auto"
+      )}
+    >
+      <button
+        type="button"
+        onClick={onRestore}
+        aria-label="Restore live room"
+        className="group flex items-center gap-2.5 rounded-full border border-green-400/40 bg-ink-900/95 pl-2 pr-3 py-2 shadow-2xl shadow-black/60 backdrop-blur-md transition hover:border-green-400/70"
+      >
+        <span className="relative inline-flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full bg-ink-800 ring-1 ring-green-400/50">
+          {avatar ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={avatar}
+              alt=""
+              aria-hidden
+              className="h-full w-full object-cover"
+            />
+          ) : (
+            <Radio size={16} className="text-green-300" />
+          )}
+          {/* pulsing live ring */}
+          <span className="pointer-events-none absolute inset-0 rounded-full ring-2 ring-green-400/60 animate-ping" />
+        </span>
+        <span className="flex flex-col items-start leading-tight">
+          <span className="inline-flex items-center gap-1 text-[9px] font-extrabold uppercase tracking-[0.14em] text-green-300">
+            <span className="h-1.5 w-1.5 rounded-full bg-green-400 animate-pulse" />
+            Live
+          </span>
+          <span className="max-w-[130px] truncate text-[12px] font-bold text-white">
+            {title}
+          </span>
+        </span>
+        {/* animated equalizer — signals audio is still going in the background */}
+        <span className="ml-0.5 flex items-end gap-[2px]" aria-hidden>
+          {[0, 1, 2].map((i) => (
+            <span
+              key={i}
+              className="w-[3px] rounded-full bg-green-400/80"
+              style={{
+                height: 6 + i * 3,
+                animation: `liveroom-eq 900ms ease-in-out ${i * 150}ms infinite`,
+              }}
+            />
+          ))}
+        </span>
+      </button>
+      {/* Close (fully leave). */}
+      <button
+        type="button"
+        onClick={onClose}
+        aria-label="Leave live room"
+        className="absolute -right-1.5 -top-1.5 h-5 w-5 inline-flex items-center justify-center rounded-full border border-ink-600 bg-ink-950 text-ink-300 hover:text-white hover:bg-rose-500/30 transition"
+      >
+        <X size={11} />
+      </button>
+      <style>{`@keyframes liveroom-eq{0%,100%{transform:scaleY(0.5)}50%{transform:scaleY(1)}}`}</style>
+    </div>
+  );
+}

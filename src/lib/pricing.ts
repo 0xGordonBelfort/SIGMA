@@ -134,6 +134,33 @@ export function priceLabelMonthly(key: PriceKey, p: Platform): string {
   return `${formatUsd(priceUsd(key, p))} / month`;
 }
 
+/* ── Creator subscriptions (badge-billing phase 3) ─────────────────
+ * Fan-facing per-creator subscriptions. The platform keeps a flat fee
+ * of the gross, the creator receives the rest — split at PAYMENT time
+ * into two SPL transfer legs of one transaction (creator + treasury),
+ * so the platform never custodies the creator's share. */
+
+/** Platform fee on creator subscriptions, in basis points (700 = 7%).
+ *  NEVER hardcode 7%/93% anywhere — derive via creatorSubSplit(). */
+export const CREATOR_SUB_PLATFORM_FEE_BPS = 700;
+
+/** Creator-set monthly price bounds (USD). */
+export const CREATOR_SUB_MIN_USD = 1;
+export const CREATOR_SUB_MAX_USD = 500;
+
+/** Split a gross creator-sub amount (cents) into the platform fee and
+ *  the creator's net. Fee rounds DOWN so rounding dust always favors
+ *  the creator; the two legs always sum exactly to the gross. */
+export function creatorSubSplit(grossCents: number): {
+  platformFeeCents: number;
+  creatorNetCents: number;
+} {
+  const platformFeeCents = Math.floor(
+    (grossCents * CREATOR_SUB_PLATFORM_FEE_BPS) / 10_000
+  );
+  return { platformFeeCents, creatorNetCents: grossCents - platformFeeCents };
+}
+
 /**
  * The upsell shown to users on iOS / Android when they hit the
  * subscription paywall. Encourages them to subscribe on the web for

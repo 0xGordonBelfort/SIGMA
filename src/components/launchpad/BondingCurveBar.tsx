@@ -166,10 +166,21 @@ export function BondingCurveBar({
   // same point — seeded a few K below a milestone so the first reward
   // fires within ~5-12s of viewing.
   const controlled = progress != null && Number.isFinite(progress);
-  const start = useMemo(
-    () => (controlled ? (Math.max(0, Math.min(100, progress!)) / 100) * TARGET : seedStart(seed)),
+  /** The token's TRUE position on the curve, in TARGET units. */
+  const target = useMemo(
+    () =>
+      controlled
+        ? (Math.max(0, Math.min(100, progress!)) / 100) * TARGET
+        : seedStart(seed),
     [seed, controlled, progress]
   );
+  // Controlled bars REVEAL: they animate up from 0 to the real value on mount
+  // (and up to any new real value on refresh) rather than snapping. This is a
+  // presentation animation over a true resting value — the same thing any
+  // progress bar does — and it is what makes the milestone diamond bursts fire,
+  // since those trigger on the curve crossing a threshold. Snapping straight to
+  // the value skipped every milestone and left the bar inert.
+  const start = controlled ? 0 : target;
   const [value, setValue] = useState(start);
   const [bursts, setBursts] = useState<ActiveBurst[]>([]);
   // Bar's viewport rect at the moment a burst fires — used to position the
@@ -194,6 +205,41 @@ export function BondingCurveBar({
     setBursts([]);
     lastMilestoneIdxRef.current = milestoneIndexAt(start);
   }, [start]);
+
+  // Controlled reveal — ease up to the real value, firing each milestone it
+  // genuinely passes on the way. Runs once per target change, then rests.
+  useEffect(() => {
+    if (!controlled || paused) return;
+    let raf = 0;
+    let cancelled = false;
+    const from = 0;
+    const DUR = 1400;
+    let t0: number | null = null;
+    const step = (ts: number) => {
+      if (cancelled) return;
+      if (t0 === null) t0 = ts;
+      const p = Math.min(1, (ts - t0) / DUR);
+      // easeOutCubic — quick out of the gate, settles onto the true value
+      const eased = 1 - Math.pow(1 - p, 3);
+      setValue(from + (target - from) * eased);
+      if (p < 1) raf = window.requestAnimationFrame(step);
+      else setValue(target);
+    };
+    raf = window.requestAnimationFrame(step);
+    // Safety net: requestAnimationFrame is SUSPENDED in a background/hidden
+    // tab, so a page loaded out of focus would otherwise leave the bar pinned
+    // at 0% showing a progress the token doesn't have. This guarantees it
+    // settles on the true value either way (and the milestone effect, which
+    // keys on `value`, still fires when it lands).
+    const settle = window.setTimeout(() => {
+      if (!cancelled) setValue(target);
+    }, DUR + 400);
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(settle);
+    };
+  }, [controlled, target, paused]);
 
   // Auto-climb — simulated buys nudge the curve up every 2s until it
   // graduates at the 69K target, then stops. Held entirely while

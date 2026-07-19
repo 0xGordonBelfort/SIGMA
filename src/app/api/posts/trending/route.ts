@@ -5,6 +5,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { blockedAuthorIdsFor } from "@/lib/posts";
+import { resolvePostGates } from "@/lib/creatorSubs";
 
 export async function GET(req: Request) {
   const url = new URL(req.url);
@@ -50,22 +51,53 @@ export async function GET(req: Request) {
     })
     .slice(cursor * limit, cursor * limit + limit);
 
-  const shaped = ranked.map((p) => ({
-    id: p.id,
-    body: p.body,
-    type: p.type,
-    createdAt: p.createdAt.toISOString(),
-    bookmarked: me ? p.bookmarks.length > 0 : false,
-    author: p.author,
-    media: p.media.map((m) => ({
-      id: m.id,
-      url: m.url,
-      thumbnailUrl: m.thumbnailUrl,
-      kind: m.kind,
-      width: m.width,
-      height: m.height,
-    })),
-  }));
+  // Subscriber-only redaction — this route serializes body/media
+  // OUTSIDE shapePosts, so it applies the same fetch-layer gate
+  // itself (locked → body null, media urls stripped).
+  const { gatedIds, locked } = await resolvePostGates({
+    viewerId: me?.id ?? null,
+    posts: ranked.map((p) => ({ id: p.id, authorId: p.authorId })),
+  });
+
+  const shaped = ranked.map((p) => {
+    const gate = locked.get(p.id);
+    return {
+      id: p.id,
+      body: gate ? null : p.body,
+      type: p.type,
+      createdAt: p.createdAt.toISOString(),
+      bookmarked: me ? p.bookmarks.length > 0 : false,
+      author: p.author,
+      audience: gatedIds.has(p.id) ? "SUBSCRIBERS" : "PUBLIC",
+      gated: !!gate,
+      gate: gate
+        ? {
+            priceUsd:
+              gate.priceUsdCents != null ? gate.priceUsdCents / 100 : null,
+          }
+        : null,
+      media: p.media.map((m) =>
+        gate
+          ? {
+              id: m.id,
+              url: "",
+              thumbnailUrl: null,
+              kind: m.kind,
+              width: m.width,
+              height: m.height,
+              placeholder: true,
+            }
+          : {
+              id: m.id,
+              url: m.url,
+              thumbnailUrl: m.thumbnailUrl,
+              kind: m.kind,
+              width: m.width,
+              height: m.height,
+            }
+      ),
+    };
+  });
 
   // Use a numeric "page index" as the cursor for the trending feed
   return NextResponse.json({

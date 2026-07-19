@@ -1,0 +1,630 @@
+"use client";
+
+// LiveActionBar — the in-room bottom action bar for the new Live Room.
+//
+// COPIED VERBATIM from src/components/stream/MobileLiveLayout.tsx:
+//   • ActionBar        (~3003–3343)  → exported here as <LiveActionBar>
+//   • RoundIconButton  (~4158–4196)
+//   • PlusMenuButton   (~3504–3760)  + ACTION_REACTION_EMOJIS (~3471)
+//
+// The JSX + className strings + inline styles are byte-for-byte the
+// live-room originals so the bar is pixel-identical. The only change
+// is the public name (LiveActionBar instead of ActionBar) and the
+// sizing constants are re-declared locally (they're the same values
+// exported from MobileLiveLayout) so this file has no import back into
+// the old room.
+
+import { useEffect, useRef, useState } from "react";
+import {
+  BarChart3,
+  ChevronLeft,
+  Clapperboard,
+  MessageCircle,
+  Mic,
+  MicOff,
+  Monitor,
+  Pin,
+  Plus,
+  Video as VideoIcon,
+} from "lucide-react";
+import { cn } from "@/lib/utils";
+import type { ViewMode } from "@/components/stream/ViewModeSelector";
+import type { ClipMode } from "../clip/ClipRecorder";
+
+// ── Sizing constants (mirror MobileLiveLayout ~707–713) ──────────────
+const ACTION_BAR_PX = 76;
+const ACTION_BAR_BOTTOM_INSET_PX = 16;
+
+// ── ACTION_REACTION_EMOJIS (MobileLiveLayout ~3471) ──────────────────
+export const ACTION_REACTION_EMOJIS = [
+  "👏",
+  "😂",
+  "🔥",
+  "💀",
+  "👍",
+  "👎",
+  "😭",
+  "👊",
+  "✋",
+  "⭕",
+  "🙌",
+  "💯",
+  "👀",
+  "🤝",
+] as const;
+
+// 3-state reaction mode, cycled by the pill in the emoji picker. Off + Spam
+// both show the picked emoji OVER your profile picture (a pop that fills the
+// tile, grows slightly, then fades) — the ONLY difference is Spam keeps the
+// picker OPEN for rapid-fire. Float instead makes emojis flutter UP off the
+// profiles and fade quickly.
+//   • off   (gray)  → emoji over your PFP; picker CLOSES after each pick
+//   • spam  (green) → emoji over your PFP; picker STAYS OPEN (rapid-fire)
+//   • float (blue)  → emoji flutters up off the PFPs and fades quickly
+export type SpamMode = "off" | "spam" | "float";
+
+const SPAM_STYLES: Record<SpamMode, string> = {
+  off: "bg-white/5 text-white/55 ring-1 ring-white/10",
+  spam: "bg-green-500/20 text-green-300 ring-1 ring-green-400/70",
+  float: "bg-blue-500/20 text-blue-300 ring-1 ring-blue-400/70",
+};
+const SPAM_GLOW: Record<SpamMode, string | undefined> = {
+  off: undefined,
+  spam: "0 0 8px rgba(74,222,128,0.45), inset 0 0 4px rgba(74,222,128,0.18)",
+  float: "0 0 8px rgba(59,130,246,0.5), inset 0 0 4px rgba(59,130,246,0.2)",
+};
+const SPAM_LABEL: Record<SpamMode, string> = {
+  off: "Spam",
+  spam: "Spam",
+  float: "Float",
+};
+const SPAM_TITLE: Record<SpamMode, string> = {
+  off: "Spam off — tap to keep the picker open (tap again for Float)",
+  spam: "Spam on — picker stays open. Tap again for Float mode",
+  float: "Float — emojis flutter up off the profiles. Tap to turn off",
+};
+
+/* ── Action bar (in-room) ─────────────────────────────────────────── */
+
+export function LiveActionBar({
+  isHost,
+  micOn,
+  toggleMic,
+  myRequestPending,
+  toggleSpeakRequest,
+  busy,
+  viewMode,
+  onOpenChat,
+  onOpenSuperChat,
+  onOpenCreateClip,
+  onOpenPresale,
+  onOpenDecks,
+  onEmojiReact,
+  reactionEmojis,
+  spamMode,
+  onCycleSpamMode,
+  onHeart,
+  transparent,
+}: {
+  isHost: boolean;
+  micOn: boolean;
+  toggleMic: () => void | Promise<void>;
+  myRequestPending: boolean;
+  toggleSpeakRequest: () => void | Promise<void>;
+  busy?: boolean;
+  /** Active room view mode — drives the listener's middle-button
+   *  label: Audio → "Request to Speak", Video → "Request Video".
+   *  Hosts ignore this and stay on Mute / Unmute. */
+  viewMode: ViewMode;
+  onOpenChat: () => void;
+  /** Opens the SuperChatComposer modal — wired to the centered Σ
+   *  button. */
+  onOpenSuperChat: () => void;
+  /** Starts the clip recording flow with the chosen mode. The Video/Screen
+   *  choice is picked IN-PLACE inside the Plus popover (no separate modal). */
+  onOpenCreateClip: (mode: ClipMode) => void;
+  /** Opens the Presale + Predictions panel. (No longer wired to a
+   *  bar button — the rightmost slot now opens Decks — but kept so the
+   *  panel remains reachable programmatically.) */
+  onOpenPresale: () => void;
+  /** Opens the Decks command deck (compact DEX + prediction markets) —
+   *  wired to the rightmost action-bar button for everyone. Optional so
+   *  other ActionBar hosts (e.g. LaunchDetailModal) fall back to the
+   *  presale panel until they adopt Decks. */
+  onOpenDecks?: () => void;
+  /** Called with the picked emoji from the Plus menu's emoji
+   *  picker. Drives the existing flutter-across-screen reaction. */
+  onEmojiReact: (emoji: string) => void;
+  /** Override the emoji picker's set (e.g. the launchpad modal adds a
+   *  ❤️ that routes to its heart counter). Defaults to the standard set. */
+  reactionEmojis?: readonly string[];
+  /** 3-state reaction mode (off gray / spam green / float blue) — owned by the
+   *  parent, shown in the emoji picker's cycle pill. */
+  spamMode: SpamMode;
+  /** Cycle the mode (off → spam → float → off). */
+  onCycleSpamMode: () => void;
+  /** Send a heart — parent bumps the heart counter + diamond rewards. */
+  onHeart: () => void;
+  /** When true, the bar's solid black background + top border are
+   *  replaced with `bg-transparent` so the video / stage behind it
+   *  reads through. Used by the LaunchDetailModal in Full Video
+   *  mode (and any other view that wants the bar to behave as a
+   *  floating hover-state overlay instead of a hard footer band).
+   *  Default false — the standard solid black band the live room uses. */
+  transparent?: boolean;
+}) {
+  const micOnClick = isHost ? toggleMic : toggleSpeakRequest;
+
+  // The five nav buttons stay ALWAYS visible in the live room — NO idle
+  // auto-hide — so Chat / Mic / Σ / Plus / Decks are always reachable. (The
+  // old behavior hid the four side buttons on load + faded them after 4s.)
+  const controlsVisible = true;
+
+  // Listener label varies by mode:
+  //   • Audio → "Request to Speak"
+  //   • Video → "Request to Join Video"
+  const listenerRequestLabel =
+    viewMode === "STAGE" ? "Request to Join Video" : "Request to Speak";
+  const listenerCancelLabel =
+    viewMode === "STAGE" ? "Cancel join request" : "Cancel request to speak";
+  const micLabel = isHost
+    ? micOn
+      ? "Mute"
+      : "Unmute"
+    : myRequestPending
+      ? listenerCancelLabel
+      : listenerRequestLabel;
+
+  return (
+    // 2-button bar: Chat (left) + SigmaActionWheel (right). Mic,
+    // Emoji, and Heart used to live here as separate buttons —
+    // they've been collapsed into the radial wheel (Mic, Emoji,
+    // Create Clip, Super Chat). Heart reactions still fire from
+    // tap-anywhere-on-video; the dedicated heart bar button is gone.
+    //
+    // The bar floats ABOVE the home-indicator inset and stays the
+    // same height + chrome as before so room layout above doesn't
+    // need any adjustment.
+    <div
+      className={cn(
+        "absolute inset-x-0 z-30",
+        transparent
+          ? // Transparent floating overlay — used by the
+            // LaunchDetailModal's Full Video mode. The video reads
+            // straight through. No top border, no solid band; the
+            // buttons themselves carry the visual weight.
+            "bg-transparent"
+          : // Default solid band the live room uses.
+            "bg-black/95 backdrop-blur border-t border-ink-800"
+      )}
+      style={{
+        height: ACTION_BAR_PX,
+        bottom: `calc(env(safe-area-inset-bottom) + ${ACTION_BAR_BOTTOM_INSET_PX}px)`,
+        paddingTop: 8,
+        paddingBottom: 8,
+      }}
+    >
+      {/* 5-button bar — evenly distributed across the row:
+            Chat · Mic · Σ · Plus · Presale
+          Layout: `flex items-center justify-between` with all 5
+          buttons as direct siblings. justify-between anchors the
+          first (Chat) to the left edge and the last (Presale) to
+          the right edge, then distributes the middle 3 (Mic, Σ,
+          Plus) with equal gaps in between. Net effect: every
+          button is roughly 25% apart from its neighbors instead
+          of the prior layout where Chat+Mic clustered at the
+          left and Plus+Presale clustered at the right with Σ
+          floating absolutely-positioned in the middle.
+          Σ is now a regular inline flex child (no `absolute
+          left-1/2 -translate-x-1/2`) — flex distribution lands
+          it naturally near the center.
+          Auto-hide opacity is applied to each of the 4 side
+          buttons INDIVIDUALLY (wrapped in <span>s) instead of
+          the two cluster wrappers used before, so Σ stays
+          always-visible while the others fade. */}
+      <div className="flex items-center justify-between h-full max-w-md mx-auto px-4">
+        {/* Chat — leftmost. */}
+        <span
+          className={cn(
+            "transition-opacity duration-300",
+            controlsVisible ? "opacity-100" : "opacity-0 pointer-events-none"
+          )}
+        >
+          <RoundIconButton
+            label="Open chat"
+            onClick={onOpenChat}
+            icon={<MessageCircle size={16} />}
+            size="sm"
+          />
+        </span>
+
+        {/* Mic — between Chat and Σ. */}
+        <span
+          className={cn(
+            "transition-opacity duration-300",
+            controlsVisible ? "opacity-100" : "opacity-0 pointer-events-none"
+          )}
+        >
+          <button
+            type="button"
+            onClick={micOnClick}
+            disabled={busy}
+            aria-label={micLabel}
+            aria-pressed={isHost ? micOn : myRequestPending}
+            title={micLabel}
+            className={cn(
+              "h-9 w-9 rounded-full inline-flex items-center justify-center transition border",
+              isHost
+                ? micOn
+                  ? "bg-white text-black border-white"
+                  : "bg-red-500 text-white border-red-400 shadow-[0_0_10px_rgba(239,68,68,0.5)]"
+                : // Listeners "request to join" — never the muted-mic
+                  // slash. A pending request lights the button green
+                  // (request is live); resting is a neutral ink chip.
+                  myRequestPending
+                  ? "bg-green-500/20 text-green-300 border-green-400/60 shadow-[0_0_10px_rgba(74,222,128,0.4)]"
+                  : "bg-ink-800 text-ink-200 border-ink-700 hover:bg-ink-700",
+              busy && "opacity-40 cursor-not-allowed"
+            )}
+          >
+            {isHost ? (
+              micOn ? (
+                <Mic size={16} />
+              ) : (
+                <MicOff size={16} />
+              )
+            ) : viewMode === "STAGE" ? (
+              <VideoIcon size={16} />
+            ) : (
+              <Mic size={16} />
+            )}
+          </button>
+        </span>
+
+        {/* Σ Super Chat — center. Always visible UNLESS a drawer
+            (chat + ticker, presale + predictions) is open — at
+            which point Σ fades to opacity 0 + pointer-events-
+            none so it doesn't peek through behind the drawer's
+            translucent backdrop. Closing the drawer fades it
+            back in. The 4 side buttons follow their own auto-
+            hide logic and are independent of this gate.
+            Inline flex child #3 so justify-between positions it
+            naturally near center — 5 evenly-distributed items at
+            this container width land at the bar's midpoint. */}
+        <button
+          type="button"
+          onClick={onOpenSuperChat}
+          aria-label="Send a Super Chat"
+          title="Super Chat"
+          className={cn(
+            "rounded-2xl bg-transparent border-2 border-green-400 text-green-400 inline-flex items-center justify-center transition active:scale-95 hover:bg-green-400/10 shrink-0"
+          )}
+          style={{
+            height: 52,
+            width: 52,
+            boxShadow:
+              "0 0 12px rgba(74, 222, 128, 0.75), 0 0 26px rgba(74, 222, 128, 0.5)",
+          }}
+        >
+          <span
+            className="font-black leading-none select-none"
+            style={{
+              fontSize: 26,
+              lineHeight: 1,
+              fontFamily:
+                "Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif",
+              textShadow:
+                "0 0 6px rgba(74, 222, 128, 0.95), 0 0 14px rgba(74, 222, 128, 0.6)",
+            }}
+          >
+            Σ
+          </span>
+        </button>
+
+        {/* Plus — between Σ and Presale. */}
+        <span
+          className={cn(
+            "transition-opacity duration-300",
+            controlsVisible ? "opacity-100" : "opacity-0 pointer-events-none"
+          )}
+        >
+          <PlusMenuButton
+            onPickEmoji={onEmojiReact}
+            onCreateClip={onOpenCreateClip}
+            size="sm"
+            showHandRaise={isHost}
+            emojis={reactionEmojis}
+            spamMode={spamMode}
+            onCycleSpamMode={onCycleSpamMode}
+            onHeart={onHeart}
+          />
+        </span>
+
+        {/* Decks — rightmost. The right-drawer command deck (compact DEX +
+            prediction markets) for hosts and audience alike. */}
+        <span
+          className={cn(
+            "transition-opacity duration-300",
+            controlsVisible ? "opacity-100" : "opacity-0 pointer-events-none"
+          )}
+        >
+          <RoundIconButton
+            label={onOpenDecks ? "Open Decks" : "Open presale & predictions"}
+            onClick={onOpenDecks ?? onOpenPresale}
+            icon={<BarChart3 size={16} />}
+            size="sm"
+          />
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/* ── RoundIconButton (MobileLiveLayout ~4158–4196) ────────────────── */
+
+function RoundIconButton({
+  label,
+  disabled,
+  active,
+  onClick,
+  icon,
+  size = "md",
+}: {
+  label: string;
+  disabled?: boolean;
+  active?: boolean;
+  onClick: () => void | Promise<void>;
+  icon: React.ReactNode;
+  /** "sm" → smaller h-9 w-9 used in the new ActionBar layout where
+   *  the side buttons sit alongside the prominent center Σ. "md"
+   *  (default) keeps the legacy h-11 w-11 sizing for any other
+   *  callers. */
+  size?: "sm" | "md";
+}) {
+  const dim = size === "sm" ? "h-9 w-9" : "h-11 w-11";
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      title={label}
+      aria-label={label}
+      className={cn(
+        "rounded-full inline-flex items-center justify-center transition border",
+        dim,
+        active
+          ? "bg-white text-black border-white"
+          : "bg-ink-800 text-ink-200 border-ink-600 hover:bg-ink-700",
+        disabled && "opacity-40 cursor-not-allowed"
+      )}
+    >
+      {icon}
+    </button>
+  );
+}
+
+/* ── PlusMenuButton (MobileLiveLayout ~3504–3760) ─────────────────── */
+
+function PlusMenuButton({
+  onPickEmoji,
+  onCreateClip,
+  size = "md",
+  showHandRaise = true,
+  emojis = ACTION_REACTION_EMOJIS,
+  spamMode,
+  onCycleSpamMode,
+  onHeart,
+}: {
+  onPickEmoji: (emoji: string) => void;
+  onCreateClip: (mode: ClipMode) => void;
+  size?: "sm" | "md";
+  /** When false, ✋ is filtered out of the emoji grid (listeners
+   *  can't raise their hand from this picker). */
+  showHandRaise?: boolean;
+  /** Override the emoji set (e.g. the launchpad modal adds a ❤️). When
+   *  omitted, the standard live-room reaction set is used. */
+  emojis?: readonly string[];
+  /** 3-state reaction mode (off gray / spam green / float blue). Owned by the
+   *  parent so it can decide over-PFP pop vs. upward flutter. */
+  spamMode: SpamMode;
+  /** Cycle the mode: off → spam → float → off. */
+  onCycleSpamMode: () => void;
+  /** Send a heart — the parent bumps the room heart counter + diamond rewards
+   *  (25 hearts = 1 diamond to sender + 1 to host). */
+  onHeart: () => void;
+}) {
+  const [phase, setPhase] = useState<"closed" | "menu" | "emoji" | "clip">(
+    "closed"
+  );
+  const visibleEmojis = showHandRaise
+    ? emojis
+    : emojis.filter((e) => e !== "✋");
+  // Grid is 7 columns of h-10 (40px) cells with gap-1 (4px). Height is
+  // derived from the row count so the spam + heart sidebar matches the grid
+  // (default 14 → 2 rows → 84px).
+  const emojiRows = Math.max(1, Math.ceil(visibleEmojis.length / 7));
+  const GRID_HEIGHT_PX = emojiRows * 40 + (emojiRows - 1) * 4;
+  const dim = size === "sm" ? "h-9 w-9" : "h-11 w-11";
+  const close = () => setPhase("closed");
+  return (
+    <div className="relative">
+      <button
+        type="button"
+        onClick={() => setPhase((p) => (p === "closed" ? "menu" : "closed"))}
+        aria-label="More actions"
+        title="More"
+        aria-expanded={phase !== "closed"}
+        className={cn(
+          "rounded-full inline-flex items-center justify-center transition border bg-ink-800 border-ink-600 hover:bg-ink-700",
+          dim
+        )}
+      >
+        <Plus size={16} className="text-white" />
+      </button>
+      {phase !== "closed" && (
+        <>
+          {/* Backdrop — full-screen click target to dismiss. */}
+          <div className="fixed inset-0 z-40" onClick={close} aria-hidden />
+          {/* Popover — anchored above the action bar, centered
+              horizontally on the viewport. Width adapts to phase
+              (menu is narrow; emoji grid is wider). */}
+          <div
+            className="fixed left-1/2 -translate-x-1/2 z-50 rounded-2xl border border-white/10 bg-black/90 backdrop-blur-md shadow-2xl p-2"
+            style={{
+              width:
+                phase === "emoji" ? "min(92vw, 360px)" : "min(70vw, 240px)",
+              bottom: `calc(env(safe-area-inset-bottom) + ${ACTION_BAR_BOTTOM_INSET_PX}px + ${ACTION_BAR_PX}px + 12px)`,
+            }}
+            role="dialog"
+            aria-label={
+              phase === "menu"
+                ? "More actions"
+                : phase === "clip"
+                  ? "Create clip"
+                  : "Pick an emoji"
+            }
+          >
+            {phase === "menu" && (
+              <div className="flex flex-col gap-1">
+                <button
+                  type="button"
+                  onClick={() => setPhase("emoji")}
+                  className="w-full h-10 inline-flex items-center justify-center gap-2 rounded-lg hover:bg-white/10 active:scale-[0.99] transition text-[13px] font-bold text-white"
+                >
+                  <span className="text-lg leading-none" aria-hidden>
+                    😂
+                  </span>
+                  <span>Emoji</span>
+                </button>
+                <div
+                  className="h-px bg-white/10 my-0.5"
+                  role="separator"
+                  aria-hidden
+                />
+                <button
+                  type="button"
+                  onClick={() => setPhase("clip")}
+                  className="w-full h-10 inline-flex items-center justify-center gap-2 rounded-lg hover:bg-white/10 active:scale-[0.99] transition text-[13px] font-bold text-white"
+                >
+                  <Clapperboard size={15} className="text-red-400" />
+                  <span>Create Clip</span>
+                </button>
+              </div>
+            )}
+            {phase === "clip" && (
+              /* In-place page swap — the Video / Screen choice stays INSIDE
+                 this same small popover (no second modal). */
+              <div className="flex flex-col gap-1">
+                <button
+                  type="button"
+                  onClick={() => setPhase("menu")}
+                  className="w-full h-9 inline-flex items-center gap-2 px-1.5 rounded-lg hover:bg-white/10 transition text-[12px] font-bold text-white/70"
+                >
+                  <ChevronLeft size={15} className="shrink-0" />
+                  <span>Create Clip</span>
+                </button>
+                <div
+                  className="h-px bg-white/10 my-0.5"
+                  role="separator"
+                  aria-hidden
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    close();
+                    onCreateClip("video");
+                  }}
+                  className="w-full h-10 inline-flex items-center justify-center gap-2 rounded-lg hover:bg-white/10 active:scale-[0.99] transition text-[13px] font-bold text-white"
+                >
+                  <VideoIcon size={15} className="text-green-300" />
+                  <span>Video Record</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    close();
+                    onCreateClip("screen");
+                  }}
+                  className="w-full h-10 inline-flex items-center justify-center gap-2 rounded-lg hover:bg-white/10 active:scale-[0.99] transition text-[13px] font-bold text-white"
+                >
+                  <Monitor size={15} className="text-green-300" />
+                  <span>Screen Record</span>
+                </button>
+              </div>
+            )}
+            {phase === "emoji" && (
+              <div className="flex items-stretch gap-2">
+                {/* Emoji grid — `flex-1` lets it absorb the row's
+                    remaining width after the sidebar's fixed
+                    width is subtracted, so the grid doesn't
+                    overflow regardless of popover width. 7 cols
+                    × h-10 cells with gap-1. */}
+                <div className="grid grid-cols-7 gap-1 justify-items-center flex-1">
+                  {visibleEmojis.map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      onClick={() => {
+                        // Only "off" (gray) closes the picker; spam + float
+                        // keep it open for rapid-fire. The reaction fires either
+                        // way (the parent reads spamMode to decide the effect).
+                        if (spamMode === "off") close();
+                        onPickEmoji(emoji);
+                      }}
+                      className="h-10 w-full inline-flex items-center justify-center rounded-lg hover:bg-white/10 active:scale-95 transition text-2xl leading-none"
+                      aria-label={`React with ${emoji}`}
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+                </div>
+                {/* Right sidebar — the 3-state Spam button (gray → green →
+                    blue, cycled on tap) with the new Heart directly below it.
+                    Both stretch to the grid's height. */}
+                <div
+                  className="shrink-0 w-9 flex flex-col gap-1"
+                  style={{ height: GRID_HEIGHT_PX }}
+                >
+                  <button
+                    type="button"
+                    onClick={onCycleSpamMode}
+                    aria-pressed={spamMode !== "off"}
+                    aria-label={SPAM_TITLE[spamMode]}
+                    title={SPAM_TITLE[spamMode]}
+                    className={cn(
+                      "flex-1 w-full rounded-lg inline-flex flex-col items-center justify-center gap-0.5 transition select-none",
+                      SPAM_STYLES[spamMode]
+                    )}
+                    style={
+                      SPAM_GLOW[spamMode]
+                        ? { boxShadow: SPAM_GLOW[spamMode] }
+                        : undefined
+                    }
+                  >
+                    <Pin size={11} />
+                    <span className="text-[8px] font-extrabold uppercase tracking-widest leading-none">
+                      {SPAM_LABEL[spamMode]}
+                    </span>
+                  </button>
+                  {/* Heart — always increments the room heart counter +
+                      diamond rewards, regardless of the spam mode. */}
+                  <button
+                    type="button"
+                    onClick={onHeart}
+                    aria-label="Send a heart"
+                    title="Send a heart — every 25 hearts earns you and the host a diamond"
+                    className="flex-1 w-full rounded-lg inline-flex items-center justify-center bg-pink-500/10 ring-1 ring-pink-400/25 hover:bg-pink-500/20 active:scale-95 transition"
+                  >
+                    <span className="text-2xl leading-none" aria-hidden>
+                      ❤️
+                    </span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

@@ -14,6 +14,15 @@ import {
   isUserOrgWhitelisted,
   applyPercentOffCents,
 } from "@/lib/org-billing";
+import { resolveReferrer } from "@/lib/referral";
+import {
+  getOrganizationReferrer,
+  setOrganizationReferrer,
+  resolvePayoutPayee,
+  ensurePayoutAnchor,
+  markSubscriptionKindOrg,
+} from "@/lib/purchaseReferral";
+import { usdcSignatureAlreadyUsed } from "@/lib/usdcReplay";
 
 const BASE_USD = 99;
 const SEAT_USD = 9;
@@ -34,9 +43,13 @@ export async function POST(
   }
 
   const { slug } = await params;
+  // Filtered count: seats are billed for ACTIVE members only — the bare
+  // `_count.members` also counted REMOVED rows and inflated the quote.
   const org = await prisma.organization.findUnique({
     where: { slug },
-    include: { _count: { select: { members: true } } },
+    include: {
+      _count: { select: { members: { where: { status: "ACTIVE" } } } },
+    },
   });
   if (!org) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
   if (org.ownerId !== user.id) {
@@ -118,6 +131,9 @@ const ConfirmSchema = z.object({
   // The discount code the client applied at init time, if any — needed to
   // recompute the exact amount the client was quoted (and paid) on-chain.
   discountCode: z.string().min(1).max(40).nullable().optional(),
+  // Purchase-time referral entry (code or @handle) — distinct from the
+  // discount code: never changes the price, credits the referrer.
+  referral: z.string().max(40).nullable().optional(),
 });
 
 // PATCH → confirm a USDC payment after the client signs and sends. We
@@ -144,11 +160,15 @@ export async function PATCH(
   } catch {
     return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
   }
-  const { txHash, discountCode } = confirmBody;
+  const { txHash, discountCode, referral } = confirmBody;
 
+  // ACTIVE-members-only count — must match the init POST above so the
+  // verified amount equals the quoted amount.
   const org = await prisma.organization.findUnique({
     where: { slug },
-    include: { _count: { select: { members: true } } },
+    include: {
+      _count: { select: { members: { where: { status: "ACTIVE" } } } },
+    },
   });
   if (!org) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
   if (org.ownerId !== user.id) {
@@ -180,21 +200,52 @@ export async function PATCH(
   }
 
   // Idempotency — a signature that already produced a Payment row can't
-  // activate again (or be replayed from another payment surface).
+  // activate again (same-surface retries stay honest no-ops)…
   const dupe = await prisma.payment.findUnique({
     where: { externalId: txHash },
   });
   if (dupe) return NextResponse.json({ ok: true, alreadyApplied: true });
+  // …and a signature ANOTHER surface already redeemed (creator sub /
+  // super chat) is a replay — one payment, one purchase (usdcReplay.ts).
+  if (await usdcSignatureAlreadyUsed(txHash)) {
+    return NextResponse.json(
+      { error: "SIGNATURE_ALREADY_USED" },
+      { status: 409 }
+    );
+  }
 
   // Verify the on-chain USDC transfer to the treasury before any DB
   // mutation. Fail closed: an RPC outage must never activate for free.
-  let verified: boolean;
+  //
+  // PAYER BINDING (P4 fix): try BOTH registered wallets — the old
+  // legacy-only `user.walletAddress` check failed honest payments made
+  // from the embedded Sigma Wallet (the same wallet-resolution bug the
+  // token gate had), and an account with no registered wallet gets a
+  // clear 403 instead of an unexplainable 402.
+  const payerWallets = [
+    user.embeddedWalletAddress,
+    user.walletAddress,
+  ].filter((w): w is string => !!w);
+  if (payerWallets.length === 0) {
+    return NextResponse.json(
+      { error: "WALLET_NOT_REGISTERED" },
+      { status: 403 }
+    );
+  }
+  let verified = false;
   try {
-    verified = await verifyUsdcPayment({
-      signature: txHash,
-      expectedUsdc: expectedCents / 100,
-      fromWallet: user.walletAddress ?? "",
-    });
+    for (const fromWallet of payerWallets) {
+      if (
+        await verifyUsdcPayment({
+          signature: txHash,
+          expectedUsdc: expectedCents / 100,
+          fromWallet,
+        })
+      ) {
+        verified = true;
+        break;
+      }
+    }
   } catch {
     return NextResponse.json(
       { error: "VERIFICATION_UNAVAILABLE" },
@@ -205,9 +256,33 @@ export async function PATCH(
     return NextResponse.json({ error: "PAYMENT_NOT_VERIFIED" }, { status: 402 });
   }
 
+  // Purchase-time referral (per-purchase attribution). Resolved AFTER
+  // on-chain verification — an invalid entry degrades to "no purchase
+  // referrer" (payout falls back per resolvePayoutPayee) instead of
+  // failing a confirm whose USDC already moved; the UI pre-validated
+  // via /api/referrals/validate. The resolved referrer is stored on the
+  // ORG row (rides its renewals until a later payment names someone
+  // else — graceful no-op until the column migration runs).
+  const resolvedRef = referral?.trim()
+    ? await resolveReferrer(referral, user.id)
+    : null;
+  const storedReferrerId = await getOrganizationReferrer(org.id);
+  if (resolvedRef) {
+    await setOrganizationReferrer(org.id, resolvedRef.id);
+  }
+
   // Activate the org and create / update its subscription row.
+  // EXTEND-NOT-DUPLICATE (this endpoint is also the org's USDC RENEWAL
+  // rail): an early renewal keeps the remainder of the current period —
+  // the new period stacks on top of currentPeriodEnd; a first payment
+  // or a PAST_DUE/expired catch-up rolls from now. Mirrors the Matrix
+  // solana/create extend semantics so both USDC rails behave alike.
   const now = new Date();
-  const monthFromNow = new Date(now);
+  const base =
+    org.currentPeriodEnd && org.currentPeriodEnd > now
+      ? new Date(org.currentPeriodEnd)
+      : now;
+  const monthFromNow = new Date(base);
   monthFromNow.setMonth(monthFromNow.getMonth() + 1);
 
   const subRow = await prisma.subscription.upsert({
@@ -226,6 +301,11 @@ export async function PATCH(
       currentPeriodEnd: monthFromNow,
     },
   });
+
+  // Explicit ORG kind for the bookkeeping row — the stale client can't
+  // write the new enum label, so the bridge does (no-op pre-migration;
+  // the ACCESS default is harmless, badges key on GREEN_MATRIX only).
+  await markSubscriptionKindOrg(subRow.id);
 
   await prisma.organization.update({
     where: { id: org.id },
@@ -249,25 +329,37 @@ export async function PATCH(
   });
 
   // Affiliate payout (20% — AFFILIATE_PERCENTAGE_ORG in
-  // src/lib/stripe.ts). Mirrors the Stripe webhook's org branch so
-  // both payment rails treat affiliates identically.
+  // src/lib/stripe.ts). Mirrors the Stripe webhook's org branch so both
+  // payment rails treat affiliates identically. PAYEE resolution is
+  // per-purchase: this payment's entered referrer → the org row's
+  // stored referrer → the signup Affiliate row (legacy fallback).
   const affiliate = await prisma.affiliate.findUnique({
     where: { referredId: user.id },
   });
-  if (affiliate) {
-    await prisma.affiliatePayout.upsert({
-      where: { id: `${payment.id}-affiliate` },
-      update: {},
-      create: {
-        id: `${payment.id}-affiliate`,
-        affiliateId: affiliate.id,
-        paymentId: payment.id,
-        payeeId: affiliate.referrerId,
-        amountUsdCents: affiliateCutCents(amountUsdCents, "org"),
-        method: "SOLANA",
-        status: "pending",
-      },
-    });
+  const payee = resolvePayoutPayee({
+    buyerId: user.id,
+    purchaseReferrerId: resolvedRef?.id,
+    storedReferrerId,
+    signupReferrerId: affiliate?.referrerId,
+  });
+  if (payee) {
+    const anchorId =
+      affiliate?.id ?? (await ensurePayoutAnchor(user.id, payee));
+    if (anchorId) {
+      await prisma.affiliatePayout.upsert({
+        where: { id: `${payment.id}-affiliate` },
+        update: {},
+        create: {
+          id: `${payment.id}-affiliate`,
+          affiliateId: anchorId,
+          paymentId: payment.id,
+          payeeId: payee,
+          amountUsdCents: affiliateCutCents(amountUsdCents, "org"),
+          method: "SOLANA",
+          status: "pending",
+        },
+      });
+    }
   }
 
   return NextResponse.json({ ok: true });

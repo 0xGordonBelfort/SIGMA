@@ -8,6 +8,11 @@ import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { createLiveKitToken } from "@/lib/livekit";
 import { walletHoldsSplMint } from "@/lib/solana";
+import {
+  getCreatorSubSettings,
+  getStreamSubscriberGates,
+  isSubscriber,
+} from "@/lib/creatorSubs";
 
 const Schema = z.object({
   asHost: z.boolean().default(false),
@@ -83,7 +88,17 @@ export async function POST(
     // SOLANA_SPL — must hold at least `tokenGateMinAmount` of the mint
     //              (defaults to 1 if creator forgot to set it).
     if (chain === "SOLANA_NFT" || chain === "SOLANA_SPL") {
-      if (!user.walletAddress) {
+      // BUG FIX: this used to check ONLY the legacy walletAddress —
+      // holders whose tokens live in the embedded Sigma Wallet (the
+      // wallet the app actually buys into) were locked out of gated
+      // rooms. Resolve BOTH wallets and let any passing one grant
+      // entry, exactly like the community gate
+      // (checkCommunityAccessForUser in src/lib/communities/gate.ts).
+      const wallets = [
+        user.embeddedWalletAddress,
+        user.walletAddress,
+      ].filter((w): w is string => !!w);
+      if (wallets.length === 0) {
         return NextResponse.json(
           { error: "TOKEN_GATE_NO_WALLET" },
           { status: 403 }
@@ -93,11 +108,15 @@ export async function POST(
         chain === "SOLANA_SPL"
           ? Number((stream as any).tokenGateMinAmount) || 1
           : 1;
-      const holds = await walletHoldsSplMint({
-        walletAddress: user.walletAddress,
-        mintAddress: mint,
-        minAmount,
-      });
+      let holds = false;
+      for (const walletAddress of wallets) {
+        if (
+          await walletHoldsSplMint({ walletAddress, mintAddress: mint, minAmount })
+        ) {
+          holds = true;
+          break;
+        }
+      }
       if (!holds) {
         return NextResponse.json(
           { error: "TOKEN_GATE_FAILED", mint, minAmount, chain },
@@ -119,6 +138,35 @@ export async function POST(
       return NextResponse.json(
         { error: "TOKEN_GATE_UNKNOWN_CHAIN", chain },
         { status: 500 }
+      );
+    }
+  }
+
+  // Subscriber gate (creator subs, phase 3) — when the creator flagged
+  // this room subscribers-only, only their ACTIVE/GRACE subscribers
+  // (and hosts) get tokens. THE single enforcement choke point: every
+  // join path mints its token here. Probe-gated: pre-migration the
+  // column reads as off. 403 payload carries the creator + price so
+  // the client can render the Subscribe CTA without extra round-trips.
+  const subscriberGated = (
+    await getStreamSubscriberGates([stream.id])
+  ).has(stream.id);
+  if (subscriberGated && !verifiedHost) {
+    if (!(await isSubscriber(user.id, stream.creatorId))) {
+      const [creator, settings] = await Promise.all([
+        prisma.user.findUnique({
+          where: { id: stream.creatorId },
+          select: { username: true },
+        }),
+        getCreatorSubSettings(stream.creatorId),
+      ]);
+      return NextResponse.json(
+        {
+          error: "SUBSCRIBER_ONLY",
+          creatorUsername: creator?.username ?? null,
+          priceUsd: settings?.enabled ? settings.priceUsdCents / 100 : null,
+        },
+        { status: 403 }
       );
     }
   }

@@ -1,0 +1,3283 @@
+"use client";
+
+// DecksDrawer — the Live Room v2 right-side "Decks" command deck (preview).
+// (Cue-card ♥ is interactive; broadcast controls gated to host/co-host.)
+//
+// One drawer, sized/styled to match ChatDrawer EXACTLY (absolute inset-0 z-30,
+// translateY slide, charcoal blurred scrim, small square-rounded h-8 w-8 icon
+// tabs). Six tabs: DEX · Swap · Liquidity Pools · Creator Tokens · Pre-Sales ·
+// Predictions.
+//
+// Cards REPLICATE the app's existing designs (pump.fun-style square graph cards
+// = CreatorTokenCard; prediction cue cards = LivePredictionCard; DEX rows =
+// TerminalTokenRow) using the REAL `fakeLaunches` fixtures + the real Sparkline
+// + square-rounded Avatar, so the look is consistent. Every card carries a
+// 3-dot VERTICAL menu (Post / Quote Post / Send via DM / Pin / Overlay),
+// anchored in panel coordinates (ContentSlot.openMenuAt technique) so it is
+// never clipped by the scroll container. Tapping a card opens a detail view
+// (chart + metrics, or the Add Liquidity screen for a pool) INSIDE the drawer.
+// Vertical SNAP scrolling (2 cards per row) — no parallax. MOCK: no real trade.
+
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
+import {
+  CandlestickChart,
+  ArrowLeftRight,
+  Droplet,
+  Rocket,
+  Ticket,
+  TrendingUp,
+  TrendingDown,
+  Search,
+  ArrowDown,
+  ChevronLeft,
+  MoreVertical,
+  Repeat2,
+  Quote,
+  Send,
+  Pin,
+  PictureInPicture2,
+  Heart,
+  Plus,
+  Gem,
+  X,
+  Link2,
+  Image as ImageIcon,
+  Check,
+  Loader2,
+} from "lucide-react";
+import { cn } from "@/lib/utils";
+import { Sparkline } from "@/components/streams/Sparkline";
+import { LaunchMiniChart } from "@/components/launchpad/LaunchMiniChart";
+import {
+  ChartSurface,
+  type ChartToken,
+} from "@/components/liveroom/content/ContentSlot";
+import {
+  liveFairLaunches,
+  activePresales,
+  type FakeSigmaLaunch,
+} from "@/components/launchpad/fakeLaunches";
+// Diamond Marketplace — reuse the REAL demo market + buy modal + purchase hook
+// (demo branch = pure local state, no wallet/on-chain) so the in-drawer Buy
+// triggers the same purchase execution flow as /diamonds.
+import { demoDiamondMarket } from "@/lib/diamonds/demo";
+import type { DiamondBundleVM } from "@/lib/diamonds/types";
+import {
+  DiamondAccountProvider,
+  useDiamondAccount,
+} from "@/components/diamonds/DiamondAccountProvider";
+import { TierDiamondVideo } from "@/components/diamonds/TierDiamondVideo";
+import { TIERS, serialTag } from "@/lib/diamonds/tiers";
+import { formatSol, platformFee, sellerProceeds } from "@/lib/diamonds/format";
+import { Avatar } from "@/components/ui/Avatar";
+import type { DeckTarget } from "./deckTarget";
+
+type Tab =
+  "dex" | "swap" | "liquidity" | "creator" | "presales" | "predictions";
+
+const TABS: { id: Tab; label: string; icon: typeof CandlestickChart }[] = [
+  { id: "dex", label: "DEX", icon: CandlestickChart },
+  { id: "swap", label: "Swap", icon: ArrowLeftRight },
+  { id: "liquidity", label: "Liquidity Pools", icon: Droplet },
+  { id: "creator", label: "Creator Tokens", icon: Rocket },
+  { id: "presales", label: "Pre-Sales", icon: Ticket },
+  { id: "predictions", label: "Predictions", icon: TrendingUp },
+];
+
+/* ── Fixtures ─────────────────────────────────────────────────────────── */
+
+const _fair = liveFairLaunches();
+// The room's flagship token. Pinned bubbles + the preview top-bar reference
+// "$SIGMA", but the live fair-launch fixtures don't include it — so a click
+// deep-link couldn't resolve its chart. Seed it here (cloned shape, relabeled)
+// so clicking a $SIGMA bubble lands straight on its chart + Trade button.
+const SIGMA_TOKEN: FakeSigmaLaunch = {
+  ..._fair[0],
+  mint: "sigma-room-flagship",
+  ticker: "SIGMA",
+  name: "Sigma",
+  emoji: "Σ",
+  creator: "max",
+  // Null the cloned photo so TokenGraphic renders the "Σ" glyph, not WIF's image.
+  imageUrl: null,
+  logoUrl: null,
+};
+const DEX_TOKENS = [SIGMA_TOKEN, ..._fair];
+const PRESALES = activePresales();
+// The real demo Diamond Marketplace (12 collectibles + market stats). Client-safe
+// (types-only import); the drawer's ◆ tab renders these + the real buy flow.
+const DIAMOND_MARKET = demoDiamondMarket();
+
+// Past-tense confirmation copy for each card ⋮ action (shown in the toast).
+const CARD_ACTION_CONFIRM: Record<string, string> = {
+  Post: "Posted",
+  "Quote Post": "Quote posted",
+  React: "Opening Clip Studio…",
+  "Send via DM": "Sent via DM",
+  Pin: "Pinned to room",
+  Overlay: "Added as overlay",
+};
+
+interface DeckMarket {
+  id: string;
+  question: string;
+  category: string;
+  yesPct: number; // 0..100
+  volumeUsd: number;
+  closesIn: string;
+  series: number[]; // yes-probability history for the sparkline
+  fresh?: boolean;
+}
+const MARKETS: DeckMarket[] = [
+  {
+    id: "m-sol",
+    question: "Will $SIGMA cross $3M market cap today?",
+    category: "Crypto",
+    yesPct: 63,
+    volumeUsd: 8400,
+    closesIn: "2h 40m",
+    series: [48, 51, 49, 55, 58, 54, 60, 63],
+  },
+  {
+    id: "m-host",
+    question: "Does the host hit 2,000 listeners this stream?",
+    category: "Stream",
+    yesPct: 38,
+    volumeUsd: 2100,
+    closesIn: "58m",
+    fresh: true,
+    series: [50, 47, 44, 46, 41, 39, 40, 38],
+  },
+  {
+    id: "m-price",
+    question: "SOL above $160 by Friday close?",
+    category: "Crypto",
+    yesPct: 71,
+    volumeUsd: 14900,
+    closesIn: "2d 6h",
+    series: [60, 62, 65, 63, 68, 70, 69, 71],
+  },
+  {
+    id: "m-launch",
+    question: "Will a token graduate on stream tonight?",
+    category: "Launchpad",
+    yesPct: 55,
+    volumeUsd: 5200,
+    closesIn: "4h 10m",
+    series: [45, 48, 52, 50, 53, 54, 56, 55],
+  },
+];
+
+interface DeckPool {
+  id: string;
+  launch: FakeSigmaLaunch; // the token side of the pair
+  quote: "SOL" | "USDC"; // the paired asset
+  tvlUsd: number;
+  volume24hUsd: number;
+  aprPct: number;
+  feePct: number; // fee tier
+}
+// Pools reuse the real fair-launch tokens, each paired with SOL or USDC. TVL /
+// APR / volume are derived deterministically from the token's own numbers (no
+// RNG — stays SSR-stable).
+const POOLS: DeckPool[] = liveFairLaunches()
+  .slice(0, 8)
+  .map((l, i) => {
+    const tvlUsd = Math.max(5000, Math.round(l.marketCapUsd * 0.28));
+    const feePct = i % 3 === 0 ? 0.3 : i % 3 === 1 ? 1 : 0.05;
+    const apr = ((l.volumeUsd24h * (feePct / 100) * 365) / tvlUsd) * 100;
+    return {
+      id: `pool-${l.mint}`,
+      launch: l,
+      quote: i % 2 === 0 ? ("SOL" as const) : ("USDC" as const),
+      tvlUsd,
+      volume24hUsd: l.volumeUsd24h,
+      aprPct: Math.min(280, Math.max(6, Math.round(apr))),
+      feePct,
+    };
+  });
+
+/* ── Formatting ───────────────────────────────────────────────────────── */
+
+function fmtCompactUsd(n: number): string {
+  if (n >= 1_000_000_000) return `$${(n / 1e9).toFixed(2)}B`;
+  if (n >= 1_000_000) return `$${(n / 1e6).toFixed(1)}M`;
+  if (n >= 1_000) return `$${Math.round(n / 1e3)}K`;
+  return `$${Math.round(n)}`;
+}
+function fmtPrice(n: number): string {
+  if (!n) return "—";
+  if (n < 0.01) return `$${n.toPrecision(2)}`;
+  return `$${n.toFixed(n < 1 ? 4 : 2)}`;
+}
+function bondingPct(l: FakeSigmaLaunch): number {
+  if (l.phase === "presale" && l.raisedSol != null && l.graduationSol > 0) {
+    return Math.min(100, Math.round((l.raisedSol / l.graduationSol) * 100));
+  }
+  // Fair launches bond toward the ~$69K graduation target.
+  return Math.min(100, Math.round((l.marketCapUsd / 69_000) * 100));
+}
+function chunk2<T>(arr: T[]): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < arr.length; i += 2) out.push(arr.slice(i, i + 2));
+  return out;
+}
+
+/* ── A tapped subject (drives the in-drawer detail view). ─────────────── */
+
+type Subject =
+  | { kind: "token"; launch: FakeSigmaLaunch; tone: "green" | "blue" }
+  | { kind: "market"; market: DeckMarket }
+  | { kind: "pool"; pool: DeckPool };
+
+/* ── Drawer shell ─────────────────────────────────────────────────────── */
+
+export function DecksDrawer({
+  open,
+  onClose,
+  target,
+  isHost = false,
+  onHeart,
+}: {
+  open: boolean;
+  onClose: () => void;
+  /** A deep-link set when the viewer clicks a pinned/overlay bubble on the video
+   *  — jumps the drawer straight to the matching tab (+ that token's chart). A
+   *  fresh object per click re-applies even for the same tab. */
+  target?: DeckTarget | null;
+  /** Host / co-host. Gates the room-config "Link Token" option in the + menu —
+   *  audience members can still create their own token / pre-sale / prediction,
+   *  but can't attach a token to the room. */
+  isHost?: boolean;
+  /** Tapping a cue card's ♥ fires this — floats a heart up over the room and
+   *  gives the creator a diamond. Threaded to every card via DeckHeartContext. */
+  onHeart?: () => void;
+}) {
+  const [tab, setTab] = useState<Tab>("dex");
+  const [detail, setDetail] = useState<Subject | null>(null);
+  // The token a "Buy $TICKER" tapped through to the Swap tab — pre-fills the
+  // Swap's "You receive" side with that token (null → the default SIGMA mock).
+  const [swapToken, setSwapToken] = useState<FakeSigmaLaunch | null>(null);
+  // Shared search query — lives in the header row (on the same line as the tab
+  // icons) and filters whichever content tab is active. Reset on tab change so a
+  // leftover query never hides the new tab's cards.
+  const [query, setQuery] = useState("");
+  // The + action icon (FIRST in the tab row) opens a small popup: Create Token
+  // (a modal) or Link Token (the in-drawer token picker view). The ◆ icon (LAST)
+  // opens the Diamond Marketplace IN the drawer (no navigation).
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const [createTokenOpen, setCreateTokenOpen] = useState(false);
+  const [createPresaleOpen, setCreatePresaleOpen] = useState(false);
+  const [createPredictionOpen, setCreatePredictionOpen] = useState(false);
+  const [linkView, setLinkView] = useState(false);
+  const [diamondsView, setDiamondsView] = useState(false);
+  // Reset the + overlays / sub-views when the drawer closes so nothing reappears
+  // over the deck on reopen (the drawer stays mounted; only `open` toggles).
+  useEffect(() => {
+    if (!open) {
+      setCreateTokenOpen(false);
+      setCreatePresaleOpen(false);
+      setCreatePredictionOpen(false);
+      setPlusMenuOpen(false);
+      setLinkView(false);
+      setDiamondsView(false);
+      setDetail(null);
+      setQuery("");
+      setCardMenu(null);
+      setToast(null);
+    }
+  }, [open]);
+
+  // Deep-link: when a bubble on the video is clicked, jump straight to the
+  // matching tab (+ that token's chart), resetting any open sub-view/search.
+  // Runs once per fresh `target` object (a new click = a new object).
+  useEffect(() => {
+    if (!target) return;
+    setLinkView(false);
+    setDiamondsView(false);
+    setQuery("");
+    setDetail(null);
+    const findTok = (tk?: string) =>
+      tk
+        ? DEX_TOKENS.find((x) => x.ticker.toLowerCase() === tk.toLowerCase())
+        : undefined;
+    switch (target.kind) {
+      case "diamonds":
+        setDiamondsView(true);
+        break;
+      case "prediction":
+        setTab("predictions");
+        break;
+      case "presale":
+        setTab("presales");
+        break;
+      case "pool":
+        setTab("liquidity");
+        break;
+      case "token": {
+        setTab("creator");
+        const tok = findTok(target.ticker);
+        if (tok) setDetail({ kind: "token", launch: tok, tone: "green" });
+        break;
+      }
+      case "ticker": {
+        setTab("dex");
+        const tok =
+          findTok(target.ticker) ??
+          PRESALES.find(
+            (x) => x.ticker.toLowerCase() === target.ticker.toLowerCase()
+          );
+        if (tok)
+          setDetail({
+            kind: "token",
+            launch: tok,
+            tone: tok.phase === "presale" ? "blue" : "green",
+          });
+        break;
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [target]);
+
+  // The header search only renders on the tabs that actually FILTER by it (DEX /
+  // Creator / Pre-Sales / Liquidity — the grid/row panels), never on Swap or
+  // Predictions (which ignore `query`), and never while a sub-view is open
+  // (detail / Link Token / Diamonds each have their own layout). It's the last,
+  // right-aligned flex-1 element, so the left-packed icons never shift when it
+  // hides — no header reflow, just no dead/inert search box where it does
+  // nothing.
+  const showSearch =
+    !linkView &&
+    !diamondsView &&
+    !detail &&
+    (tab === "dex" ||
+      tab === "creator" ||
+      tab === "presales" ||
+      tab === "liquidity");
+  // Short + clean so it never gets clipped in the dense header search field.
+  const searchPlaceholder = "Search";
+
+  // Single shared 3-dot menu, anchored in panel coordinates (never clipped).
+  // `onAction` (when present) makes the menu items fire real actions — used by
+  // the Diamond cards; cards that pass no handler keep the menu as a preview.
+  const panelRef = useRef<HTMLDivElement>(null);
+  const [cardMenu, setCardMenu] = useState<{
+    style: CSSProperties;
+    onAction?: (action: string) => void;
+  } | null>(null);
+  const openCardMenuAt = (
+    rect: DOMRect,
+    onAction?: (action: string) => void
+  ) => {
+    const panel = panelRef.current;
+    // Worst-case menu height: the host/co-host menu is 6 rows + a divider +
+    // Overlay (~232px). Over-estimating just makes the menu flip up a touch
+    // earlier, which is safe.
+    const menuH = 236;
+    // The bottom action bar sits ON TOP of the drawer (it's a later sibling at
+    // the same z-layer), and the menu can't out-stack it from inside the
+    // drawer's z-30 context. So we reserve its band: near the bottom the menu
+    // opens UPWARD instead, keeping it fully in the content area and never
+    // clipped behind the nav. The bar is 76px tall AND offset 16px up from the
+    // panel bottom (bottom: env(safe-area-inset-bottom)+16px), so its TOP is at
+    // ~p.bottom-92; reserve a bit more to cover the safe-area inset on mobile.
+    const NAV_H = 104;
+    let style: CSSProperties = { right: 8, top: 8 };
+    if (panel) {
+      const p = panel.getBoundingClientRect();
+      const openUp = rect.bottom + menuH > p.bottom - NAV_H;
+      style = {
+        right: Math.max(6, p.right - rect.right),
+        top: openUp
+          ? Math.max(6, rect.top - p.top - menuH - 4)
+          : rect.bottom - p.top + 4,
+      };
+    }
+    setCardMenu({ style, onAction });
+  };
+
+  // Transient confirmation toast (bottom of the drawer) — fires when a card
+  // action runs so the host sees it took effect.
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showToast = (msg: string) => {
+    setToast(msg);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 1900);
+  };
+  // Clear a pending toast timer on unmount so it never fires after teardown.
+  useEffect(() => {
+    return () => {
+      if (toastTimer.current) clearTimeout(toastTimer.current);
+    };
+  }, []);
+
+  // Open the shared ⋮ menu for a Diamond NFT card, wiring every item to a real,
+  // acknowledged action (Post / Quote Post / Send via DM / Pin / Overlay).
+  const openDiamondMenu = (rect: DOMRect, bundle: DiamondBundleVM) => {
+    const label = `${TIERS[bundle.tier].short} ${serialTag(bundle.serial)}`;
+    openCardMenuAt(rect, (action) =>
+      showToast(`${CARD_ACTION_CONFIRM[action] ?? action} · ${label}`)
+    );
+  };
+
+  const openDetail = (s: Subject) => setDetail(s);
+  const goSwap = (launch: FakeSigmaLaunch | null) => {
+    setSwapToken(launch);
+    setDetail(null);
+    setTab("swap");
+  };
+
+  return (
+    <DeckHeartContext.Provider value={onHeart ?? null}>
+      <div
+        className="absolute inset-0 z-30 overflow-hidden"
+        aria-hidden={!open}
+        // inert (React 19): when closed, the off-screen drawer is fully removed
+        // from the tab order + hit-testing — not just aria-hidden — so its
+        // controls can't be Tab-focused behind the room.
+        inert={!open}
+        style={{ pointerEvents: open ? "auto" : "none" }}
+      >
+        <div
+          className="absolute inset-0 flex flex-col"
+          style={{
+            transform: open ? "translateY(0)" : "translateY(100%)",
+            transition: "transform 320ms cubic-bezier(0.4, 0, 0.2, 1)",
+          }}
+        >
+          {/* Charcoal blurred gradient scrim — matches ChatDrawer. */}
+          <div
+            className="absolute inset-0 pointer-events-none"
+            aria-hidden
+            style={{
+              zIndex: -1,
+              background:
+                "linear-gradient(0deg, rgba(24,24,27,0.92) 0%, rgba(24,24,27,0.58) 100%)",
+              backdropFilter: "blur(6px)",
+              WebkitBackdropFilter: "blur(6px)",
+            }}
+          />
+
+          {/* Header — grab handle strip, then the single tab row spanning the
+            width: + (Create / Link Token popup) · the six content tabs · ◆
+            (Diamond Marketplace). The + is FIRST, the ◆ is LAST. */}
+          <div className="relative shrink-0 px-2.5 pt-2 pb-2">
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close decks"
+              className="mx-auto mb-2 block py-0.5 cursor-pointer"
+            >
+              <span className="block h-1 w-10 rounded-full bg-white/35" />
+            </button>
+            {/* Icons stay LEFT-packed on every tab/view so hiding the search
+                field (on Swap / Predictions / sub-views) never slides them —
+                no header reflow when switching tabs. */}
+            <div className="flex items-center gap-1">
+              {/* + — FIRST. Opens the Create Token / Link Token popup. */}
+              <div className="relative shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setPlusMenuOpen((v) => !v)}
+                  aria-label="Create or link a token"
+                  aria-expanded={plusMenuOpen}
+                  aria-haspopup="menu"
+                  title="Create or link a token"
+                  className={cn(
+                    "h-[38px] w-[38px] rounded-lg inline-flex items-center justify-center border transition",
+                    plusMenuOpen
+                      ? "bg-ink-700 text-green-200 border-green-400/50"
+                      : "bg-ink-800 text-green-300 border-ink-700 hover:bg-ink-700"
+                  )}
+                >
+                  <Plus size={20} />
+                </button>
+                {plusMenuOpen && (
+                  <PlusMenu
+                    onClose={() => setPlusMenuOpen(false)}
+                    onCreateToken={() => {
+                      setPlusMenuOpen(false);
+                      setCreateTokenOpen(true);
+                    }}
+                    onCreatePreSale={() => {
+                      setPlusMenuOpen(false);
+                      setCreatePresaleOpen(true);
+                    }}
+                    onCreatePrediction={() => {
+                      setPlusMenuOpen(false);
+                      setCreatePredictionOpen(true);
+                    }}
+                    onLinkToken={() => {
+                      setPlusMenuOpen(false);
+                      setDetail(null);
+                      setLinkView(true);
+                    }}
+                    canLinkToken={isHost}
+                  />
+                )}
+              </div>
+              {/* The six content tabs. */}
+              {TABS.map((t) => {
+                const isActive = !linkView && !diamondsView && tab === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => {
+                      setDetail(null);
+                      setLinkView(false);
+                      setDiamondsView(false);
+                      setTab(t.id);
+                      setQuery("");
+                    }}
+                    aria-label={t.label}
+                    aria-pressed={isActive}
+                    title={t.label}
+                    className={cn(
+                      "relative h-[38px] w-[38px] shrink-0 rounded-lg inline-flex items-center justify-center border transition",
+                      isActive
+                        ? "bg-green-500 text-black border-green-400"
+                        : "bg-ink-800 text-ink-300 border-ink-700 hover:text-white"
+                    )}
+                  >
+                    <t.icon size={19} />
+                  </button>
+                );
+              })}
+              {/* ◆ — LAST. Opens the Diamond Marketplace IN the drawer (no nav). */}
+              <button
+                type="button"
+                onClick={() => {
+                  setDetail(null);
+                  setLinkView(false);
+                  setDiamondsView(true);
+                  setQuery("");
+                }}
+                aria-label="Diamond Marketplace"
+                aria-pressed={diamondsView}
+                title="Diamond Marketplace"
+                className={cn(
+                  "h-[38px] w-[38px] shrink-0 rounded-lg inline-flex items-center justify-center border transition",
+                  diamondsView
+                    ? "bg-green-500 text-black border-green-400"
+                    : "bg-ink-800 text-green-300 border-ink-700 hover:bg-ink-700 hover:text-white"
+                )}
+              >
+                <Gem size={18} />
+              </button>
+              {/* Shared search — SAME row as the icons, fills the remaining width.
+                Removing the per-panel search rows gives the cue cards more
+                vertical room. */}
+              {showSearch && (
+                <div className="flex-1 min-w-0 pl-0.5">
+                  <SearchField
+                    value={query}
+                    onChange={setQuery}
+                    placeholder={searchPlaceholder}
+                    dense
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Body (positioned so the card menu can anchor to it). */}
+          <div ref={panelRef} className="relative flex-1 min-h-0 flex flex-col">
+            {detail ? (
+              detail.kind === "pool" ? (
+                <AddLiquidityView
+                  pool={detail.pool}
+                  onBack={() => setDetail(null)}
+                />
+              ) : (
+                <DetailView subject={detail} onTrade={goSwap} />
+              )
+            ) : linkView ? (
+              <LinkTokenPanel
+                onBack={() => setLinkView(false)}
+                onSelect={() => setLinkView(false)}
+              />
+            ) : diamondsView ? (
+              <DiamondsPanel onMenu={openDiamondMenu} />
+            ) : tab === "dex" ? (
+              <DexPanel
+                query={query}
+                onOpen={openDetail}
+                onMenu={openCardMenuAt}
+              />
+            ) : tab === "swap" ? (
+              <SwapPanel token={swapToken} />
+            ) : tab === "liquidity" ? (
+              <LiquidityPanel
+                query={query}
+                onOpen={openDetail}
+                onMenu={openCardMenuAt}
+              />
+            ) : tab === "creator" ? (
+              <CardGridPanel
+                launches={DEX_TOKENS}
+                tone="green"
+                query={query}
+                onOpen={openDetail}
+                onMenu={openCardMenuAt}
+              />
+            ) : tab === "presales" ? (
+              <CardGridPanel
+                launches={PRESALES}
+                tone="blue"
+                query={query}
+                onOpen={openDetail}
+                onMenu={openCardMenuAt}
+              />
+            ) : (
+              <PredictionsPanel onOpen={openDetail} onMenu={openCardMenuAt} />
+            )}
+
+            {cardMenu && (
+              <CardActionMenu
+                style={cardMenu.style}
+                onClose={() => setCardMenu(null)}
+                onAction={cardMenu.onAction}
+                canModerate={isHost}
+              />
+            )}
+          </div>
+
+          {/* Action confirmation toast — bottom-center, auto-dismisses. */}
+          {toast && (
+            <div
+              className="pointer-events-none absolute bottom-3 left-1/2 z-[70] -translate-x-1/2"
+              role="status"
+              aria-live="polite"
+            >
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-green-400/40 bg-ink-800/95 px-3.5 py-2 text-[12px] font-semibold text-white shadow-2xl backdrop-blur">
+                <Check size={14} className="text-green-300" />
+                {toast}
+              </span>
+            </div>
+          )}
+
+          {/* Creation sheets — opened by the + action icon; cover the drawer. */}
+          {createTokenOpen && (
+            <CreateTokenModal onClose={() => setCreateTokenOpen(false)} />
+          )}
+          {createPresaleOpen && (
+            <CreatePreSaleModal onClose={() => setCreatePresaleOpen(false)} />
+          )}
+          {createPredictionOpen && (
+            <CreatePredictionModal
+              onClose={() => setCreatePredictionOpen(false)}
+            />
+          )}
+        </div>
+      </div>
+    </DeckHeartContext.Provider>
+  );
+}
+
+/* ── Create Token modal (preview) — opened by the + action icon ───────── */
+
+// Shared field styles for the in-drawer creation sheets.
+const CREATE_INPUT_CLS =
+  "w-full h-10 rounded-xl bg-ink-950 border border-ink-700 px-3 text-[13px] text-white placeholder:text-ink-500 focus:outline-none focus:border-green-400/60 transition";
+const CREATE_LABEL_CLS =
+  "text-[11px] font-bold uppercase tracking-wide text-ink-500 mb-1 block";
+
+type CreateAccent = "green" | "blue" | "orange";
+const CREATE_ACCENT: Record<
+  CreateAccent,
+  { chip: string; btn: string; glow: string }
+> = {
+  green: {
+    chip: "bg-green-500/15 text-green-300",
+    btn: "bg-green-500 text-black hover:bg-green-400",
+    glow: "0 0 16px rgba(74,222,128,0.4)",
+  },
+  blue: {
+    chip: "bg-blue-500/15 text-blue-300",
+    btn: "bg-blue-500 text-black hover:bg-blue-400",
+    glow: "0 0 16px rgba(96,165,250,0.4)",
+  },
+  orange: {
+    chip: "bg-orange-500/15 text-orange-300",
+    btn: "bg-orange-500 text-black hover:bg-orange-400",
+    glow: "0 0 16px rgba(251,146,60,0.4)",
+  },
+};
+
+// A generic in-drawer creation bottom-sheet — the shared shell behind Create
+// Token / Pre-Sale / Prediction. Covers the drawer (absolute inset-0 z-60) with
+// a header (icon + title + subtitle + close), a scrollable field body, and a
+// sticky accent CTA. Submit is a preview no-op (just closes).
+function CreateSheet({
+  title,
+  subtitle,
+  icon,
+  accent,
+  ctaLabel,
+  ctaIcon,
+  onClose,
+  children,
+}: {
+  title: string;
+  subtitle: string;
+  icon: ReactNode;
+  accent: CreateAccent;
+  ctaLabel: string;
+  ctaIcon: ReactNode;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const a = CREATE_ACCENT[accent];
+  return (
+    <div className="absolute inset-0 z-[60] overflow-hidden">
+      <div
+        className="absolute inset-0 bg-black/65 backdrop-blur-sm"
+        onClick={onClose}
+        aria-hidden
+      />
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        className="absolute inset-x-0 bottom-0 flex max-h-[94%] flex-col rounded-t-3xl border-t border-white/10 bg-ink-900"
+      >
+        <div className="shrink-0 px-4 pt-2 pb-3">
+          <div className="mx-auto mb-2 h-1 w-10 rounded-full bg-white/25" />
+          <div className="flex items-center gap-2.5">
+            <span
+              className={cn(
+                "h-9 w-9 shrink-0 rounded-xl inline-flex items-center justify-center",
+                a.chip
+              )}
+            >
+              {icon}
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="text-[15px] font-extrabold text-white leading-tight">
+                {title}
+              </div>
+              <div className="text-[11px] text-ink-400 leading-tight">
+                {subtitle}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close"
+              className="h-8 w-8 shrink-0 rounded-full inline-flex items-center justify-center text-ink-300 hover:text-white hover:bg-ink-800 transition"
+            >
+              <X size={18} />
+            </button>
+          </div>
+        </div>
+        <div className="flex-1 min-h-0 overflow-y-auto px-4 pb-3 space-y-3">
+          {children}
+        </div>
+        <div className="shrink-0 px-4 pt-2 pb-3 border-t border-white/5">
+          <button
+            type="button"
+            onClick={onClose}
+            className={cn(
+              "w-full h-12 rounded-2xl font-extrabold text-sm inline-flex items-center justify-center gap-2 active:scale-[0.99] transition",
+              a.btn
+            )}
+            style={{ boxShadow: a.glow }}
+          >
+            {ctaIcon}
+            {ctaLabel}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function CreateTokenModal({ onClose }: { onClose: () => void }) {
+  const [name, setName] = useState("");
+  const [ticker, setTicker] = useState("");
+  const [desc, setDesc] = useState("");
+  return (
+    <CreateSheet
+      title="Create Token"
+      subtitle="Launch a new token right from the room."
+      icon={<Rocket size={18} />}
+      accent="green"
+      ctaLabel="Create Token"
+      ctaIcon={<Rocket size={15} fill="currentColor" />}
+      onClose={onClose}
+    >
+      <button
+        type="button"
+        className="w-full aspect-[3/1] rounded-2xl border border-dashed border-ink-600 bg-ink-950/50 flex flex-col items-center justify-center gap-1 text-ink-500 hover:border-green-400/60 hover:text-ink-300 transition"
+      >
+        <ImageIcon size={20} />
+        <span className="text-[12px] font-semibold">Add token image</span>
+      </button>
+      <div className="grid grid-cols-2 gap-2">
+        <div>
+          <label className={CREATE_LABEL_CLS}>Name</label>
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Sigma Coin"
+            className={CREATE_INPUT_CLS}
+          />
+        </div>
+        <div>
+          <label className={CREATE_LABEL_CLS}>Ticker</label>
+          <input
+            value={ticker}
+            onChange={(e) => setTicker(e.target.value.toUpperCase())}
+            placeholder="SIGMA"
+            className={cn(CREATE_INPUT_CLS, "tabular-nums")}
+          />
+        </div>
+      </div>
+      <div>
+        <label className={CREATE_LABEL_CLS}>Description</label>
+        <textarea
+          value={desc}
+          onChange={(e) => setDesc(e.target.value)}
+          placeholder="What is this token about?"
+          rows={3}
+          className="w-full rounded-xl bg-ink-950 border border-ink-700 px-3 py-2 text-[13px] text-white placeholder:text-ink-500 focus:outline-none focus:border-green-400/60 transition resize-none"
+        />
+      </div>
+    </CreateSheet>
+  );
+}
+
+function CreatePreSaleModal({ onClose }: { onClose: () => void }) {
+  const [name, setName] = useState("");
+  const [ticker, setTicker] = useState("");
+  const [target, setTarget] = useState("");
+  const [duration, setDuration] = useState("24h");
+  return (
+    <CreateSheet
+      title="Create Pre-Sale"
+      subtitle="Raise SOL toward a launch target before you go live."
+      icon={<Ticket size={18} />}
+      accent="blue"
+      ctaLabel="Create Pre-Sale"
+      ctaIcon={<Ticket size={15} />}
+      onClose={onClose}
+    >
+      <div className="grid grid-cols-2 gap-2">
+        <div>
+          <label className={CREATE_LABEL_CLS}>Name</label>
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Anchor Harbor"
+            className={CREATE_INPUT_CLS}
+          />
+        </div>
+        <div>
+          <label className={CREATE_LABEL_CLS}>Ticker</label>
+          <input
+            value={ticker}
+            onChange={(e) => setTicker(e.target.value.toUpperCase())}
+            placeholder="ANCR"
+            className={cn(CREATE_INPUT_CLS, "tabular-nums")}
+          />
+        </div>
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        <div>
+          <label className={CREATE_LABEL_CLS}>Target (SOL)</label>
+          <input
+            value={target}
+            onChange={(e) => setTarget(e.target.value.replace(/[^\d.]/g, ""))}
+            placeholder="1000"
+            inputMode="decimal"
+            className={cn(CREATE_INPUT_CLS, "tabular-nums")}
+          />
+        </div>
+        <div>
+          <label className={CREATE_LABEL_CLS}>Duration</label>
+          <select
+            value={duration}
+            onChange={(e) => setDuration(e.target.value)}
+            className={cn(CREATE_INPUT_CLS, "appearance-none")}
+          >
+            <option value="12h">12 hours</option>
+            <option value="24h">24 hours</option>
+            <option value="3d">3 days</option>
+            <option value="7d">7 days</option>
+          </select>
+        </div>
+      </div>
+    </CreateSheet>
+  );
+}
+
+function CreatePredictionModal({ onClose }: { onClose: () => void }) {
+  const [question, setQuestion] = useState("");
+  const [category, setCategory] = useState("Crypto");
+  const [closesIn, setClosesIn] = useState("24h");
+  return (
+    <CreateSheet
+      title="Create Prediction"
+      subtitle="Open a YES / NO market for the room to trade."
+      icon={<TrendingUp size={18} />}
+      accent="orange"
+      ctaLabel="Create Prediction"
+      ctaIcon={<TrendingUp size={15} />}
+      onClose={onClose}
+    >
+      <div>
+        <label className={CREATE_LABEL_CLS}>Question</label>
+        <textarea
+          value={question}
+          onChange={(e) => setQuestion(e.target.value)}
+          placeholder="Will $SIGMA cross $3M market cap today?"
+          rows={2}
+          className="w-full rounded-xl bg-ink-950 border border-ink-700 px-3 py-2 text-[13px] text-white placeholder:text-ink-500 focus:outline-none focus:border-orange-400/60 transition resize-none"
+        />
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        <div>
+          <label className={CREATE_LABEL_CLS}>Category</label>
+          <select
+            value={category}
+            onChange={(e) => setCategory(e.target.value)}
+            className={cn(CREATE_INPUT_CLS, "appearance-none")}
+          >
+            <option>Crypto</option>
+            <option>Stream</option>
+            <option>Launchpad</option>
+            <option>Sports</option>
+          </select>
+        </div>
+        <div>
+          <label className={CREATE_LABEL_CLS}>Closes in</label>
+          <select
+            value={closesIn}
+            onChange={(e) => setClosesIn(e.target.value)}
+            className={cn(CREATE_INPUT_CLS, "appearance-none")}
+          >
+            <option value="1h">1 hour</option>
+            <option value="24h">24 hours</option>
+            <option value="3d">3 days</option>
+            <option value="7d">7 days</option>
+          </select>
+        </div>
+      </div>
+      {/* Both sides open at even odds — the market moves as the room trades. */}
+      <div className="grid grid-cols-2 gap-2">
+        <div className="rounded-xl border border-blue-400/35 bg-blue-500/[0.12] px-3 py-2 text-center">
+          <div className="text-[10px] font-extrabold uppercase tracking-wide text-blue-300">
+            Yes
+          </div>
+          <div className="text-[15px] font-extrabold tabular-nums text-blue-300">
+            $0.50
+          </div>
+        </div>
+        <div className="rounded-xl border border-orange-400/35 bg-orange-500/[0.12] px-3 py-2 text-center">
+          <div className="text-[10px] font-extrabold uppercase tracking-wide text-orange-300">
+            No
+          </div>
+          <div className="text-[15px] font-extrabold tabular-nums text-orange-300">
+            $0.50
+          </div>
+        </div>
+      </div>
+    </CreateSheet>
+  );
+}
+
+/* ── + popup — Create Token · Link Token ──────────────────────────────── */
+
+function PlusMenu({
+  onClose,
+  onCreateToken,
+  onCreatePreSale,
+  onCreatePrediction,
+  onLinkToken,
+  canLinkToken,
+}: {
+  onClose: () => void;
+  onCreateToken: () => void;
+  onCreatePreSale: () => void;
+  onCreatePrediction: () => void;
+  onLinkToken: () => void;
+  /** Host / co-host only. "Link Token" attaches a token to THIS room, so
+   *  audience members don't get it (they can still create their own). */
+  canLinkToken: boolean;
+}) {
+  const items: {
+    label: string;
+    icon: typeof Rocket;
+    color: string;
+    onClick: () => void;
+  }[] = [
+    {
+      label: "Create Token",
+      icon: Rocket,
+      color: "text-green-300",
+      onClick: onCreateToken,
+    },
+    {
+      label: "Create Pre-Sale",
+      icon: Ticket,
+      color: "text-blue-300",
+      onClick: onCreatePreSale,
+    },
+    {
+      label: "Create Prediction",
+      icon: TrendingUp,
+      color: "text-orange-300",
+      onClick: onCreatePrediction,
+    },
+    // Link Token = attach an existing token to the room → host / co-host only.
+    ...(canLinkToken
+      ? [
+          {
+            label: "Link Token",
+            icon: Link2,
+            color: "text-green-300",
+            onClick: onLinkToken,
+          },
+        ]
+      : []),
+  ];
+  return (
+    <>
+      {/* Outside-click backdrop. */}
+      <div className="fixed inset-0 z-40" onClick={onClose} aria-hidden />
+      <div
+        role="menu"
+        className="absolute top-full left-0 mt-1 z-50 min-w-[184px] rounded-xl border border-white/15 shadow-2xl py-1"
+        style={{ background: "#242429" }}
+      >
+        {items.map(({ label, icon: Icon, color, onClick }) => (
+          <button
+            key={label}
+            type="button"
+            role="menuitem"
+            onClick={onClick}
+            className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-ink-100 hover:bg-white/10 transition text-left"
+          >
+            <Icon size={15} className={cn("shrink-0", color)} />
+            {label}
+          </button>
+        ))}
+      </div>
+    </>
+  );
+}
+
+/* ── Link Token — in-drawer picker (DEX-tab style), opened from the + popup ─ */
+
+function LinkTokenPanel({
+  onBack,
+  onSelect,
+}: {
+  onBack: () => void;
+  onSelect: () => void;
+}) {
+  const [q, setQ] = useState("");
+  const shown = DEX_TOKENS.filter(
+    (t) =>
+      !q ||
+      t.ticker.toLowerCase().includes(q.toLowerCase()) ||
+      t.name.toLowerCase().includes(q.toLowerCase())
+  );
+  return (
+    <div className="flex-1 min-h-0 flex flex-col">
+      {/* Back header. */}
+      <div className="shrink-0 flex items-center gap-2 px-2 pt-1 pb-1">
+        <button
+          type="button"
+          onClick={onBack}
+          aria-label="Back"
+          className="h-8 w-8 rounded-full inline-flex items-center justify-center text-ink-300 hover:text-white hover:bg-ink-800 transition"
+        >
+          <ChevronLeft size={18} />
+        </button>
+        <div className="min-w-0 flex-1">
+          <div className="text-[14px] font-extrabold text-white truncate leading-tight">
+            Link a token
+          </div>
+          <div className="text-[11px] text-ink-400 truncate leading-tight">
+            Attach a token to the room.
+          </div>
+        </div>
+      </div>
+      <div className="shrink-0 px-3 pt-1 pb-2">
+        <SearchField
+          value={q}
+          onChange={setQ}
+          placeholder="Search token or ticker…"
+        />
+      </div>
+      <div className="flex-1 min-h-0 overflow-y-auto px-3 pb-3 space-y-2">
+        {shown.map((t) => (
+          <button
+            key={t.mint}
+            type="button"
+            onClick={onSelect}
+            className="w-full flex items-center gap-2.5 rounded-2xl border border-white/[0.07] bg-ink-800 p-2 cursor-pointer hover:border-white/20 transition text-left"
+          >
+            <TokenGraphic
+              launch={t}
+              className="shrink-0 w-[46px] h-[46px] rounded-xl ring-1 ring-inset ring-white/10"
+              fontSize={22}
+            />
+            <div className="min-w-0 flex-1">
+              <div className="text-[13px] font-extrabold text-white truncate">
+                ${t.ticker}
+              </div>
+              <div className="text-[11px] text-ink-400 truncate">{t.name}</div>
+            </div>
+            <div className="shrink-0 text-right">
+              <div className="text-[13px] font-extrabold text-white tabular-nums leading-none">
+                {fmtCompactUsd(t.marketCapUsd)}
+              </div>
+              <div className="text-[9px] text-ink-500 uppercase tracking-wide">
+                MC
+              </div>
+            </div>
+            <span className="shrink-0 inline-flex items-center rounded-lg bg-green-500/15 text-green-300 border border-green-400/40 text-[11px] font-extrabold px-2.5 h-8">
+              Link
+            </span>
+          </button>
+        ))}
+        {shown.length === 0 && (
+          <div className="pt-8 text-center text-[12px] text-ink-500">
+            No tokens found.
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ── Shared bits ──────────────────────────────────────────────────────── */
+
+const TINTS = [
+  { bg: "#22c55e22", fg: "#4ade80" },
+  { bg: "#a855f722", fg: "#c084fc" },
+  { bg: "#f59e0b22", fg: "#fbbf24" },
+  { bg: "#06b6d422", fg: "#22d3ee" },
+  { bg: "#ec489922", fg: "#f472b6" },
+  { bg: "#3b82f622", fg: "#60a5fa" },
+];
+
+function TokenGraphic({
+  launch,
+  className,
+  fontSize = 40,
+}: {
+  launch: FakeSigmaLaunch;
+  className?: string;
+  fontSize?: number;
+}) {
+  const tint = TINTS[launch.ticker.charCodeAt(0) % TINTS.length];
+  return (
+    <div
+      className={cn(
+        "overflow-hidden bg-ink-900 inline-flex items-center justify-center",
+        className
+      )}
+    >
+      {launch.imageUrl ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={launch.imageUrl}
+          alt={launch.ticker}
+          className="w-full h-full object-cover"
+        />
+      ) : (
+        <span
+          className="select-none leading-none"
+          style={{ fontSize, background: tint.bg, color: tint.fg }}
+        >
+          {launch.emoji}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function ChangePill({ change }: { change: number }) {
+  const up = change >= 0;
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center gap-0.5 font-bold tabular-nums",
+        up ? "text-green-400" : "text-rose-400"
+      )}
+    >
+      {up ? <TrendingUp size={13} /> : <TrendingDown size={13} />}
+      {up ? "+" : ""}
+      {change.toFixed(1)}%
+    </span>
+  );
+}
+
+/* ── Dense cue-card grammar (ported from the locked Docking Station design) ──
+   The app-wide "pump.fun-minimal" cue card: a borderless 5:3 art tile carrying a
+   7-segment LCD + state pill (+ live sparkline), then a text stack — title · ⋮,
+   $ticker, a hero metric, a 16px creator chip, and the ◆ / ♥ engagement row.
+   The four DEX card types (Creator Tokens · Pre-Sales · Liquidity Pools ·
+   Prediction Markets) all speak this grammar; only the accent + hero differ. The
+   Diamond Marketplace cards are intentionally NOT part of this — they keep the
+   video-tile design finalized separately. */
+
+// 7-segment LCD renderer (skewed, ghosted). Digits + "%" + "," per the artifact.
+const LCD_SEGS: Record<string, [number, number, number, number]> = {
+  A: [10, 0, 36, 14],
+  B: [42, 8, 14, 38],
+  C: [42, 54, 14, 38],
+  D: [10, 86, 36, 14],
+  E: [0, 54, 14, 38],
+  F: [0, 8, 14, 38],
+  G: [10, 43, 36, 14],
+};
+const LCD_DIGITS: Record<string, string> = {
+  "0": "ABCDEF",
+  "1": "BC",
+  "2": "ABGED",
+  "3": "ABCDG",
+  "4": "FGBC",
+  "5": "AFGCD",
+  "6": "AFGEDC",
+  "7": "ABC",
+  "8": "ABCDEFG",
+  "9": "ABCFGD",
+};
+function SevenSeg({
+  value,
+  height,
+  color,
+  ghost = true,
+}: {
+  value: string;
+  height: number;
+  color: string;
+  ghost?: boolean;
+}) {
+  const parts: ReactNode[] = [];
+  let x = 0;
+  let k = 0;
+  const gap = 16;
+  const seg = (xx: number, keys: string, alpha: number) => {
+    for (const key of keys) {
+      const s = LCD_SEGS[key];
+      parts.push(
+        <rect
+          key={k++}
+          x={xx + s[0]}
+          y={s[1]}
+          width={s[2]}
+          height={s[3]}
+          rx={7}
+          opacity={alpha < 1 ? alpha : undefined}
+        />
+      );
+    }
+  };
+  for (const ch of value) {
+    if (LCD_DIGITS[ch]) {
+      if (ghost) seg(x, "ABCDEFG", 0.09);
+      seg(x, LCD_DIGITS[ch], 1);
+      x += 56 + gap;
+    } else if (ch === "%") {
+      parts.push(
+        <circle
+          key={k++}
+          cx={x + 12}
+          cy={14}
+          r={11}
+          fill="none"
+          stroke={color}
+          strokeWidth={10}
+        />,
+        <circle
+          key={k++}
+          cx={x + 46}
+          cy={86}
+          r={11}
+          fill="none"
+          stroke={color}
+          strokeWidth={10}
+        />,
+        <line
+          key={k++}
+          x1={x + 52}
+          y1={2}
+          x2={x + 6}
+          y2={98}
+          stroke={color}
+          strokeWidth={10}
+          strokeLinecap="round"
+        />
+      );
+      x += 58 + gap;
+    } else if (ch === ",") {
+      parts.push(
+        <rect key={k++} x={x} y={90} width={13} height={24} rx={6.5} />
+      );
+      x += 13 + gap;
+    }
+  }
+  return (
+    <svg
+      viewBox={`-16 -6 ${x + 22} 126`}
+      height={height}
+      style={{ overflow: "visible", display: "block" }}
+      aria-hidden
+    >
+      <g transform="skewX(-6)" fill={color}>
+        {parts}
+      </g>
+    </svg>
+  );
+}
+
+// Seeded RNG → deterministic art (SSR-safe: the canvas only paints client-side).
+function seedFrom(str: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+function mulberry32(a: number) {
+  return function () {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const MOTIFS = ["sigma", "rings", "wave", "pixels", "grid"] as const;
+type Motif = (typeof MOTIFS)[number];
+function motifFor(seed: string): Motif {
+  return MOTIFS[seedFrom(seed) % MOTIFS.length];
+}
+// Art hue is per-type (green / teal / sky / indigo) with a small per-item jitter
+// so no two neighbours share the exact same wash. The LCD + pill accents are set
+// separately (they don't follow the art hue).
+function hueFor(seed: string, base: number): number {
+  return base + (seedFrom(seed + "h") % 22) - 11;
+}
+
+// The borderless motif art tile — a direct port of the artifact's `paintArt`.
+function paintArt(
+  canvas: HTMLCanvasElement,
+  seed: string,
+  hue: number,
+  motif: Motif
+) {
+  const W = (canvas.width = 480);
+  const H = (canvas.height = 288);
+  const g = canvas.getContext("2d");
+  if (!g) return;
+  const rnd = mulberry32(seedFrom(seed + "-dock"));
+  const col = (s: number, l: number, a: number) =>
+    `hsla(${hue},${s}%,${l}%,${a})`;
+  const base = g.createLinearGradient(0, 0, 0, H);
+  base.addColorStop(0, `hsl(${hue},12%,10%)`);
+  base.addColorStop(1, `hsl(${hue},9%,6%)`);
+  g.fillStyle = base;
+  g.fillRect(0, 0, W, H);
+  const glow = g.createRadialGradient(
+    W * 0.5,
+    H * 0.42,
+    10,
+    W * 0.5,
+    H * 0.42,
+    W * 0.55
+  );
+  glow.addColorStop(0, col(60, 45, 0.12));
+  glow.addColorStop(1, "transparent");
+  g.fillStyle = glow;
+  g.fillRect(0, 0, W, H);
+
+  if (motif === "grid") {
+    g.strokeStyle = col(70, 50, 0.42);
+    g.lineWidth = 1.4;
+    const hor = H * 0.46;
+    for (let i = 0; i <= 14; i++) {
+      const x = W * 0.5 + (i - 7) * (W / 7);
+      g.beginPath();
+      g.moveTo(W * 0.5 + (i - 7) * 16, hor);
+      g.lineTo(x, H);
+      g.stroke();
+    }
+    for (let j = 0; j < 9; j++) {
+      const y = hor + Math.pow(j / 8, 1.8) * (H - hor);
+      g.globalAlpha = 0.22 + j * 0.07;
+      g.beginPath();
+      g.moveTo(0, y);
+      g.lineTo(W, y);
+      g.stroke();
+    }
+    g.globalAlpha = 1;
+    const sun = g.createLinearGradient(0, hor - 90, 0, hor);
+    sun.addColorStop(0, col(75, 58, 0.8));
+    sun.addColorStop(1, col(75, 40, 0.12));
+    g.fillStyle = sun;
+    g.beginPath();
+    g.arc(W * 0.5, hor, H * 0.28, Math.PI, 0);
+    g.fill();
+    g.fillStyle = `hsl(${hue},12%,8%)`;
+    for (let s = 0; s < 4; s++)
+      g.fillRect(W * 0.5 - H * 0.3, hor - 14 - s * 18, H * 0.6, 6 + s);
+  } else if (motif === "rings") {
+    g.strokeStyle = col(65, 50, 0.42);
+    for (let r = H * 0.1; r < W * 0.62; r += H * 0.15) {
+      g.lineWidth = 1.4;
+      g.globalAlpha = 0.14 + 0.42 * (1 - r / (W * 0.62));
+      g.beginPath();
+      g.arc(W * 0.5, H * 0.5, r, 0, Math.PI * 2);
+      g.stroke();
+    }
+    g.globalAlpha = 1;
+    for (let b = 0; b < 6; b++) {
+      const a = rnd() * Math.PI * 2;
+      const d = H * 0.15 + rnd() * H * 0.45;
+      g.fillStyle = col(75, 60, 0.8);
+      g.shadowColor = col(75, 58, 0.7);
+      g.shadowBlur = 7;
+      g.beginPath();
+      g.arc(
+        W * 0.5 + Math.cos(a) * d,
+        H * 0.5 + Math.sin(a) * d,
+        3,
+        0,
+        Math.PI * 2
+      );
+      g.fill();
+      g.shadowBlur = 0;
+    }
+  } else if (motif === "wave") {
+    for (let w = 0; w < 4; w++) {
+      g.strokeStyle = col(68, 52, 0.18 + w * 0.15);
+      g.lineWidth = 1.6 + w * 0.6;
+      g.shadowColor = col(75, 52, 0.4);
+      g.shadowBlur = w === 3 ? 7 : 0;
+      g.beginPath();
+      const amp = H * 0.07 + w * H * 0.05;
+      const ph = rnd() * 6;
+      const yb = H * (0.28 + w * 0.15);
+      for (let x = 0; x <= W; x += 6) {
+        const y =
+          yb +
+          Math.sin(x / 62 + ph) * amp +
+          Math.sin(x / 24 + ph * 2) * amp * 0.3;
+        x === 0 ? g.moveTo(x, y) : g.lineTo(x, y);
+      }
+      g.stroke();
+      g.shadowBlur = 0;
+    }
+  } else if (motif === "pixels") {
+    const cell = Math.round(H / 14);
+    for (let y = 0; y < H; y += cell)
+      for (let x = 0; x < W; x += cell) {
+        const r = rnd();
+        if (r > 0.82) {
+          g.fillStyle = col(60, 16 + rnd() * 18, 0.7);
+          g.fillRect(x + 1, y + 1, cell - 2, cell - 2);
+        }
+        if (r > 0.968) {
+          g.fillStyle = col(75, 52, 0.85);
+          g.shadowColor = col(75, 52, 0.7);
+          g.shadowBlur = 9;
+          g.fillRect(x + 1, y + 1, cell - 2, cell - 2);
+          g.shadowBlur = 0;
+        }
+      }
+  } else {
+    // sigma
+    g.textAlign = "center";
+    g.textBaseline = "middle";
+    g.strokeStyle = col(65, 48, 0.15);
+    g.lineWidth = 3;
+    g.font = `900 ${H * 1.05}px Inter,system-ui,sans-serif`;
+    g.strokeText("Σ", W * 0.76, H * 0.56);
+    g.fillStyle = col(70, 50, 0.8);
+    g.shadowColor = col(75, 52, 0.6);
+    g.shadowBlur = 24;
+    g.font = `900 ${H * 0.62}px Inter,system-ui,sans-serif`;
+    g.fillText("Σ", W * 0.38, H * 0.54);
+    g.shadowBlur = 0;
+  }
+  for (let i = 0; i < 120; i++) {
+    g.fillStyle = `rgba(255,255,255,${rnd() * 0.05})`;
+    g.fillRect(rnd() * W, rnd() * H, 1.6, 1.6);
+  }
+  const vg = g.createRadialGradient(
+    W * 0.5,
+    H * 0.5,
+    H * 0.34,
+    W * 0.5,
+    H * 0.5,
+    W * 0.62
+  );
+  vg.addColorStop(0, "rgba(0,0,0,0)");
+  vg.addColorStop(1, "rgba(0,0,0,.42)");
+  g.fillStyle = vg;
+  g.fillRect(0, 0, W, H);
+}
+
+function MotifArt({
+  seed,
+  hue,
+  motif,
+  className,
+}: {
+  seed: string;
+  hue: number;
+  motif: Motif;
+  className?: string;
+}) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    if (ref.current) paintArt(ref.current, seed, hue, motif);
+  }, [seed, hue, motif]);
+  return (
+    <canvas
+      ref={ref}
+      aria-hidden
+      className={cn("absolute inset-0 h-full w-full", className)}
+    />
+  );
+}
+
+// The state / identity pill (top-right of the art) — LIVE · PRESALE · POOL.
+function CuePill({
+  tone,
+  label,
+  live,
+}: {
+  tone: "green" | "blue" | "sky";
+  label: string;
+  live?: boolean;
+}) {
+  const color =
+    tone === "blue"
+      ? "text-blue-300"
+      : tone === "sky"
+        ? "text-sky-300"
+        : "text-green-300";
+  const dot = tone === "blue" ? "bg-blue-400" : "bg-green-400";
+  return (
+    <span
+      className={cn(
+        "absolute right-1.5 top-1.5 inline-flex items-center gap-1 rounded-md bg-black/65 px-1.5 py-0.5 text-[8.5px] font-bold uppercase tracking-[0.08em] backdrop-blur-md",
+        color
+      )}
+    >
+      {tone === "sky" ? (
+        <Droplet size={9} />
+      ) : (
+        <span
+          className={cn(
+            "h-[5px] w-[5px] rounded-full",
+            dot,
+            live && "animate-pulse"
+          )}
+        />
+      )}
+      {label}
+    </span>
+  );
+}
+
+// The bond-% / odds LCD, glow-matched to its accent, pinned bottom-right of art.
+function CueLcd({
+  value,
+  accent,
+}: {
+  value: string;
+  accent: "green" | "blue" | "red" | "orange";
+}) {
+  const color =
+    accent === "blue"
+      ? "rgba(96,165,250,.62)"
+      : accent === "orange"
+        ? "rgba(251,146,60,.62)"
+        : accent === "red"
+          ? "rgba(248,113,113,.62)"
+          : "rgba(74,222,128,.62)";
+  const glow =
+    accent === "blue"
+      ? "rgba(96,165,250,.3)"
+      : accent === "orange"
+        ? "rgba(251,146,60,.3)"
+        : accent === "red"
+          ? "rgba(248,113,113,.3)"
+          : "rgba(74,222,128,.3)";
+  return (
+    <div
+      className="pointer-events-none absolute bottom-[5px] right-1.5 flex items-end"
+      style={{
+        filter: `drop-shadow(0 0 6px ${glow}) drop-shadow(0 1px 3px rgba(0,0,0,.8))`,
+      }}
+    >
+      <SevenSeg value={value} height={20} color={color} />
+    </div>
+  );
+}
+
+// 16px square-rounded creator chip — painted letter avatar, matching the artifact.
+function CueAvatar({ name, hue }: { name: string; hue: number }) {
+  return (
+    <span
+      className="relative block h-4 w-4 shrink-0 overflow-hidden rounded-[4px]"
+      style={{
+        background: `linear-gradient(135deg, hsl(${hue},22%,18%), hsl(${hue},18%,9%))`,
+      }}
+    >
+      <span
+        className="absolute inset-0 grid place-items-center text-[9px] font-black leading-none"
+        style={{ color: `hsla(${hue},65%,62%,.95)` }}
+      >
+        {(name[0] ?? "?").toUpperCase()}
+      </span>
+    </span>
+  );
+}
+
+// Fires the room's floating-heart animation (+ gives the creator a diamond)
+// when a card's ♥ is tapped. Provided by DecksDrawer so every cue card's heart
+// can reach the preview's reward bus without prop-drilling. null → hearts are
+// display-only (no handler wired).
+const DeckHeartContext = createContext<(() => void) | null>(null);
+
+// The ◆ (diamonds) / ♥ (hearts) engagement row that closes every cue card. The
+// ♥ is INTERACTIVE: tapping it bumps this card's heart AND diamond counts (the
+// +1 diamond goes to the creator), pops the heart, and fires the room's
+// floating-heart animation via DeckHeartContext.
+function CueStats({ hearts, diamonds }: { hearts: number; diamonds: number }) {
+  const onHeart = useContext(DeckHeartContext);
+  const [bump, setBump] = useState(0);
+  const [pop, setPop] = useState(false);
+  const tap = (e: ReactMouseEvent) => {
+    e.stopPropagation(); // don't open the card's detail view
+    setBump((b) => b + 1);
+    setPop(true);
+    onHeart?.(); // float a heart up + creator earns their diamond
+    window.setTimeout(() => setPop(false), 260);
+  };
+  return (
+    <div className="mt-[7px] flex items-center justify-between gap-1.5">
+      <span
+        className="inline-flex items-center gap-1 text-[11px] font-bold text-green-300"
+        title={`${fmtCount(diamonds + bump)} diamonds`}
+      >
+        <Gem size={11} />
+        {fmtCount(diamonds + bump)}
+      </span>
+      <button
+        type="button"
+        onClick={tap}
+        aria-label="Send a heart"
+        title={`${fmtCount(hearts + bump)} hearts — tap to send one`}
+        className={cn(
+          "inline-flex items-center gap-1 text-[11px] font-bold text-rose-300 transition active:scale-90 hover:text-rose-200",
+          pop && "scale-110"
+        )}
+      >
+        <Heart
+          size={11}
+          fill="currentColor"
+          className={cn(
+            "transition-transform duration-200",
+            pop && "scale-125"
+          )}
+        />
+        {fmtCount(hearts + bump)}
+      </button>
+    </div>
+  );
+}
+
+// The inline ⋮ menu button that sits in the card's title row (reports its rect so
+// the shared panel-anchored menu opens beside it, never clipped by the scroller).
+function InlineMenuButton({ onMenu }: { onMenu: (rect: DOMRect) => void }) {
+  return (
+    <button
+      type="button"
+      aria-label="Card options"
+      onClick={(e) => {
+        e.stopPropagation();
+        onMenu(e.currentTarget.getBoundingClientRect());
+      }}
+      className="grid h-5 w-5 shrink-0 place-items-center rounded-md bg-white/[0.03] text-ink-400 transition hover:bg-white/10 hover:text-white active:scale-95"
+      style={{ boxShadow: "inset 0 0 0 1px rgba(255,255,255,.1)" }}
+    >
+      <MoreVertical size={13} />
+    </button>
+  );
+}
+
+// Compact count formatter (4600 → 4.6K) for the ◆ / ♥ stats.
+function fmtCount(n: number): string {
+  if (n < 1000) return String(n);
+  const k = n / 1000;
+  if (k >= 9.95) return `${Math.round(k)}K`;
+  return `${k.toFixed(1).replace(/\.0$/, "")}K`;
+}
+// Deterministic engagement counts from the token's own numbers (SSR-stable).
+const heartsFor = (l: FakeSigmaLaunch) =>
+  Math.max(24, Math.round(l.marketCapUsd / 2600));
+const diamondsFor = (l: FakeSigmaLaunch) =>
+  Math.max(8, Math.round(l.volumeUsd24h / 1400));
+
+// The ⋯ trigger, rendered on every card. Reports its rect so the shared menu
+// anchors next to it.
+function CardMenuButton({ onMenu }: { onMenu: (rect: DOMRect) => void }) {
+  return (
+    <button
+      type="button"
+      aria-label="Card options"
+      onClick={(e) => {
+        e.stopPropagation();
+        onMenu(e.currentTarget.getBoundingClientRect());
+      }}
+      className="h-7 w-7 rounded-full inline-flex items-center justify-center bg-black/55 backdrop-blur-sm text-white/85 hover:text-white hover:bg-black/75 transition"
+    >
+      <MoreVertical size={15} />
+    </button>
+  );
+}
+
+// The single shared card menu. Post / Quote Post / React / Send via DM are
+// personal actions everyone gets; Pin ("Pinned to room") and Overlay (onto the
+// video) are broadcast / room-state controls, so they're HOST / CO-HOST ONLY
+// (canModerate) — audience members never see them, mirroring the Live Chat
+// message menu. Preview no-ops.
+function CardActionMenu({
+  style,
+  onClose,
+  onAction,
+  canModerate,
+}: {
+  style: CSSProperties;
+  onClose: () => void;
+  /** Fires the tapped action's label (Post / Quote Post / …). When absent the
+   *  item just closes (preview cards without a wired action). */
+  onAction?: (action: string) => void;
+  /** Host / co-host — may Pin + Overlay a card. Audience can't. */
+  canModerate: boolean;
+}) {
+  const items: { icon: typeof Repeat2; label: string }[] = [
+    { icon: Repeat2, label: "Post" },
+    { icon: Quote, label: "Quote Post" },
+    // Camera reaction over the card (Clip Studio green-screen/PiP). The
+    // drawer's actions are preview stubs; real launcher wiring arrives
+    // with the main-branch merge (ReactStudioLauncher lands there).
+    { icon: PictureInPicture2, label: "React" },
+    { icon: Send, label: "Send via DM" },
+    // Pin = "Pinned to room" (broadcast) → host / co-host only.
+    ...(canModerate ? [{ icon: Pin, label: "Pin" }] : []),
+  ];
+  const run = (label: string) => {
+    onAction?.(label);
+    onClose();
+  };
+  return (
+    <>
+      <div className="absolute inset-0 z-[75]" onClick={onClose} aria-hidden />
+      <div
+        role="menu"
+        className="absolute z-[80] min-w-[188px] rounded-xl border border-white/15 shadow-2xl py-1"
+        style={{ ...style, background: "#242429" }}
+      >
+        {items.map(({ icon: Icon, label }) => (
+          <button
+            key={label}
+            type="button"
+            role="menuitem"
+            onClick={() => run(label)}
+            className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-ink-100 hover:bg-white/10 transition text-left"
+          >
+            <Icon size={15} className="text-ink-300 shrink-0" />
+            {label}
+          </button>
+        ))}
+        {canModerate && (
+          <>
+            <div className="my-1 mx-2 h-px bg-white/10" aria-hidden />
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => run("Overlay")}
+              className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-green-300 hover:bg-green-500/10 transition text-left"
+            >
+              <PictureInPicture2
+                size={15}
+                className="text-green-300 shrink-0"
+              />
+              Overlay
+            </button>
+          </>
+        )}
+      </div>
+    </>
+  );
+}
+
+function SearchField({
+  value,
+  onChange,
+  placeholder,
+  dense,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  placeholder: string;
+  /** Header variant: 38px tall to line up with the tab icons. */
+  dense?: boolean;
+}) {
+  return (
+    <div className="relative">
+      <Search
+        size={15}
+        className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-500"
+      />
+      <input
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        className={cn(
+          "w-full rounded-full bg-ink-950 border border-ink-700 pl-9 pr-3 text-[13px] text-white placeholder:text-ink-500 focus:outline-none focus:border-green-400/60 transition",
+          dense ? "h-[38px]" : "h-10"
+        )}
+      />
+    </div>
+  );
+}
+
+/* ── DEX — search + rows (Market Cap most prominent) ──────────────────── */
+
+function DexPanel({
+  query,
+  onOpen,
+  onMenu,
+}: {
+  query: string;
+  onOpen: (s: Subject) => void;
+  onMenu: (rect: DOMRect) => void;
+}) {
+  const q = query.trim().toLowerCase();
+  const rows = DEX_TOKENS.filter(
+    (t) =>
+      !q ||
+      t.ticker.toLowerCase().includes(q) ||
+      t.name.toLowerCase().includes(q)
+  );
+  return (
+    <div className="flex-1 min-h-0 flex flex-col">
+      {/* Exactly TWO cards visible — each card is half the viewport height
+          (minus half the gap) with snap, so a third never peeks at the bottom. */}
+      <div className="flex-1 min-h-0 overflow-y-auto snap-y snap-mandatory scroll-pt-2 px-3 py-2 space-y-2.5">
+        {rows.map((t) => {
+          const up = t.change24h >= 0;
+          return (
+            <div
+              key={t.mint}
+              role="button"
+              tabIndex={0}
+              onClick={() =>
+                onOpen({ kind: "token", launch: t, tone: "green" })
+              }
+              onKeyDown={(e) => {
+                // Only when the ROW itself is focused — not a nested button.
+                if (e.target !== e.currentTarget) return;
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  onOpen({ kind: "token", launch: t, tone: "green" });
+                }
+              }}
+              className="h-[99px] w-full flex snap-start items-center gap-3 rounded-2xl border border-white/[0.07] bg-ink-800 px-3 cursor-pointer hover:border-white/20 transition"
+            >
+              <TokenGraphic
+                launch={t}
+                className="shrink-0 w-[68px] h-[68px] rounded-2xl ring-1 ring-inset ring-white/10"
+                fontSize={34}
+              />
+              <div className="min-w-0 flex-1">
+                {/* Name is the biggest, most prominent text; $TICKER to its
+                    right in smaller gray on the same line. */}
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-[18px] font-extrabold text-white truncate leading-tight">
+                    {t.name}
+                  </span>
+                  <span className="shrink-0 text-[13px] font-semibold text-ink-400 tabular-nums">
+                    ${t.ticker}
+                  </span>
+                  {t.isLive && (
+                    <span className="shrink-0 text-[8px] font-extrabold uppercase tracking-wider text-green-300 bg-green-500/15 border border-green-400/40 rounded px-1 py-px leading-none">
+                      Live
+                    </span>
+                  )}
+                </div>
+                {/* Market Cap on its own line below the name/ticker. */}
+                <div className="mt-1.5 flex items-baseline gap-1.5">
+                  <span className="text-[15px] font-extrabold text-white tabular-nums leading-none">
+                    {fmtCompactUsd(t.marketCapUsd)}
+                  </span>
+                  <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
+                    MC
+                  </span>
+                </div>
+              </div>
+              {/* Price + % — far right, big and prominent. */}
+              <div className="shrink-0 flex flex-col items-end gap-1">
+                <span className="text-[19px] font-extrabold text-white tabular-nums leading-none">
+                  {fmtPrice(t.priceUsd)}
+                </span>
+                <span
+                  className={cn(
+                    "inline-flex items-center gap-0.5 text-[15px] font-extrabold tabular-nums leading-none",
+                    up ? "text-green-400" : "text-rose-400"
+                  )}
+                >
+                  {up ? <TrendingUp size={16} /> : <TrendingDown size={16} />}
+                  {up ? "+" : ""}
+                  {t.change24h.toFixed(1)}%
+                </span>
+              </div>
+              <CardMenuButton onMenu={onMenu} />
+            </div>
+          );
+        })}
+        {rows.length === 0 && (
+          <div className="pt-8 text-center text-[12px] text-ink-500">
+            No tokens match “{query}”.
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ── Creator Tokens / Pre-Sales — 2-wide snap grid of square cards ────── */
+
+function CardGridPanel({
+  launches,
+  tone,
+  query,
+  onOpen,
+  onMenu,
+}: {
+  launches: FakeSigmaLaunch[];
+  tone: "green" | "blue";
+  query: string;
+  onOpen: (s: Subject) => void;
+  onMenu: (rect: DOMRect) => void;
+}) {
+  const q = query.trim().toLowerCase();
+  const shown = launches.filter(
+    (t) =>
+      !q ||
+      t.ticker.toLowerCase().includes(q) ||
+      t.name.toLowerCase().includes(q)
+  );
+  const rows = chunk2(shown);
+  return (
+    <div className="flex-1 min-h-0 flex flex-col">
+      {/* Vertical snap scrolling — each gesture lands on a whole pair of cards
+          (snap-always = scroll-snap-stop, scroll-pt matches the top pad so the
+          first row aligns cleanly; no half-cards left resting at the top). The
+          per-panel search row moved to the header, freeing this vertical space
+          so the cards get a comfortable cushion above + below. */}
+      <div className="flex-1 min-h-0 overflow-y-auto snap-y snap-mandatory px-3">
+        {rows.map((pair, i) => (
+          <div
+            key={i}
+            className="grid h-full snap-start snap-always grid-cols-2 content-center gap-x-2.5"
+          >
+            {pair.map((l) => (
+              <TokenCard
+                key={l.mint}
+                launch={l}
+                tone={tone}
+                onOpen={onOpen}
+                onMenu={onMenu}
+              />
+            ))}
+          </div>
+        ))}
+        {shown.length === 0 && (
+          <div className="pt-8 text-center text-[12px] text-ink-500">
+            Nothing here yet.
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function TokenCard({
+  launch,
+  tone,
+  onOpen,
+  onMenu,
+}: {
+  launch: FakeSigmaLaunch;
+  tone: "green" | "blue";
+  onOpen: (s: Subject) => void;
+  onMenu: (rect: DOMRect) => void;
+}) {
+  const isPresale = tone === "blue";
+  const pct = bondingPct(launch);
+  const hue = hueFor(launch.ticker, isPresale ? 168 : 142);
+  const motif = motifFor(launch.ticker);
+  const open = () => onOpen({ kind: "token", launch, tone });
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={open}
+      onKeyDown={(e) => {
+        // Only when the CARD itself is focused — not a nested ♥ / ⋮ / YES-NO
+        // button whose Enter/Space keydown bubbled up (that would open the
+        // detail view on top of the button's own action).
+        if (e.target !== e.currentTarget) return;
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          open();
+        }
+      }}
+      className="group relative min-w-0 cursor-pointer text-left transition-transform duration-150 hover:-translate-y-0.5"
+    >
+      {/* Borderless 5:3 art tile — motif art + spark + state pill + bond LCD. */}
+      <div className="relative aspect-[5/3] overflow-hidden rounded-[10px] bg-black">
+        <MotifArt
+          seed={launch.ticker}
+          hue={hue}
+          motif={motif}
+          className="transition-transform duration-300 group-hover:scale-[1.03]"
+        />
+        {/* Live price spark (creator tokens; presales lead with SOL-raised). */}
+        {!isPresale && launch.chartSeries.length > 1 && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[34%] opacity-90">
+            <Sparkline
+              points={launch.chartSeries}
+              className="h-full w-full"
+              strokeWidth={2}
+            />
+          </div>
+        )}
+        {isPresale ? (
+          <CuePill tone="blue" label="Presale" live />
+        ) : launch.isLive ? (
+          <CuePill tone="green" label="Live" live />
+        ) : null}
+        <CueLcd value={`${pct}%`} accent={isPresale ? "blue" : "green"} />
+      </div>
+
+      {/* Title · ⋮ */}
+      <div className="mt-[7px] flex min-w-0 items-center gap-1.5">
+        <span
+          className={cn(
+            "min-w-0 flex-1 truncate text-[12.5px] font-bold leading-[1.3] text-white transition-colors",
+            isPresale
+              ? "group-hover:text-blue-300"
+              : "group-hover:text-green-300"
+          )}
+        >
+          {launch.name}
+        </span>
+        <InlineMenuButton onMenu={onMenu} />
+      </div>
+      {/* $ticker */}
+      <div className="mt-px truncate text-[10.5px] font-medium text-ink-400">
+        ${launch.ticker}
+      </div>
+      {/* Hero metric — MC (creator) or SOL raised toward target (presale). */}
+      {isPresale ? (
+        <div className="mt-1 text-[14px] font-extrabold tabular-nums text-white">
+          {Math.round(launch.raisedSol ?? 0)} /{" "}
+          {Math.round(launch.graduationSol)}
+          <span className="ml-[3px] text-[9px] font-semibold tracking-wide text-ink-500">
+            SOL RAISED
+          </span>
+        </div>
+      ) : (
+        <div className="mt-1 text-[14px] font-extrabold tabular-nums text-white">
+          {fmtCompactUsd(launch.marketCapUsd)}
+          <span className="ml-[3px] text-[9px] font-semibold tracking-wide text-ink-500">
+            MC
+          </span>
+        </div>
+      )}
+      {/* Creator chip */}
+      <div className="mt-1.5 flex min-w-0 items-center gap-1.5">
+        <CueAvatar name={launch.creator} hue={hue} />
+        <span className="min-w-0 truncate text-[10.5px] font-semibold text-ink-300">
+          @{launch.creator}
+        </span>
+      </div>
+      <CueStats hearts={heartsFor(launch)} diamonds={diamondsFor(launch)} />
+    </div>
+  );
+}
+
+/* ── Predictions — 2-wide snap grid of cue cards ──────────────────────── */
+
+function PredictionsPanel({
+  onOpen,
+  onMenu,
+}: {
+  onOpen: (s: Subject) => void;
+  onMenu: (rect: DOMRect) => void;
+}) {
+  const rows = chunk2(MARKETS);
+  return (
+    <div className="flex-1 min-h-0 overflow-y-auto snap-y snap-mandatory scroll-pt-2 px-3 pt-2 pb-4">
+      {rows.map((pair, i) => (
+        <div
+          key={i}
+          className="grid snap-start snap-always grid-cols-2 gap-x-2.5 pb-3.5"
+        >
+          {pair.map((m) => (
+            <PredictionCard
+              key={m.id}
+              market={m}
+              onOpen={onOpen}
+              onMenu={onMenu}
+            />
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// Prediction cue card — deliberately NOT the media-tile grammar of the token
+// cards. A prediction has no logo/chart to show; the confusing odds chart + big
+// LCD % are gone. The resting card is just the QUESTION and two clean,
+// colour-matched YES / NO outcomes (blue Yes / orange No) — no raw "$0.63"
+// number cluttering the label. HOVERING (or focusing) an outcome swaps the
+// label IN PLACE for its implied probability + share price (e.g. "63% • $0.63"),
+// the way a trader reads it — no floating tooltip. Tapping opens the market.
+function OutcomeButton({
+  label,
+  pct,
+  price,
+  tone,
+  onClick,
+}: {
+  label: string;
+  /** Implied probability for this outcome, e.g. "63%". */
+  pct: string;
+  /** Share price for this outcome, e.g. "$0.63". */
+  price: string;
+  tone: "yes" | "no";
+  onClick: (e: ReactMouseEvent) => void;
+}) {
+  const c =
+    tone === "yes"
+      ? "border-blue-400/35 bg-blue-500/[0.13] text-blue-300 hover:bg-blue-500/25"
+      : "border-orange-400/35 bg-orange-500/[0.13] text-orange-300 hover:bg-orange-500/25";
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={`${label} — ${pct}, ${price}`}
+      className={cn(
+        "group/oc relative flex w-full items-center justify-center rounded-lg border px-2.5 py-2 transition active:scale-[0.98]",
+        c
+      )}
+    >
+      {/* Resting label — clean YES / NO. Hidden on hover/focus so the numbers
+          take its place. It stays in flow (drives the button height). The swap
+          is instant (both spans toggle in the same recalc) so the two texts
+          never cross-fade into a muddy overlap. */}
+      <span className="text-[13px] font-extrabold uppercase tracking-wide group-hover/oc:opacity-0 group-focus/oc:opacity-0">
+        {label}
+      </span>
+      {/* Hover / focus content — implied probability + share price, swapped IN
+          over the same spot (absolute inset-0, so the button never resizes and
+          there's no floating tooltip). */}
+      <span className="pointer-events-none absolute inset-0 flex items-center justify-center whitespace-nowrap text-[12px] font-extrabold tabular-nums opacity-0 group-hover/oc:opacity-100 group-focus/oc:opacity-100">
+        {pct} <span className="px-0.5 opacity-50">•</span> {price}
+      </span>
+    </button>
+  );
+}
+
+function PredictionCard({
+  market,
+  onOpen,
+  onMenu,
+}: {
+  market: DeckMarket;
+  onOpen: (s: Subject) => void;
+  onMenu: (rect: DOMRect) => void;
+}) {
+  const hue = hueFor(market.id, 220);
+  const motif = motifFor(market.id);
+  const open = () => onOpen({ kind: "market", market });
+  const bet = (e: ReactMouseEvent) => {
+    e.stopPropagation();
+    open();
+  };
+  // Outcome share price = implied probability, shown as the "current price".
+  const yesPrice = `$${(market.yesPct / 100).toFixed(2)}`;
+  const noPrice = `$${((100 - market.yesPct) / 100).toFixed(2)}`;
+  // Current winning side + its %, shown on the art's LCD (blue = YES ahead,
+  // orange = NO ahead). Ties (50/50) read as YES/blue.
+  const yesWinning = market.yesPct >= 50;
+  const winningPct = yesWinning ? market.yesPct : 100 - market.yesPct;
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={open}
+      onKeyDown={(e) => {
+        // Only when the CARD itself is focused — not a nested ♥ / ⋮ / YES-NO
+        // button whose Enter/Space keydown bubbled up (that would open the
+        // detail view on top of the button's own action).
+        if (e.target !== e.currentTarget) return;
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          open();
+        }
+      }}
+      className="group relative flex h-full min-w-0 cursor-pointer flex-col text-left transition-transform duration-150 hover:-translate-y-0.5"
+    >
+      {/* Borderless 5:3 graphic tile — same media grammar as the other DEX cards.
+          The confusing odds chart + big % LCD are gone; just the art. */}
+      <div className="relative aspect-[5/3] overflow-hidden rounded-[10px] bg-black">
+        <MotifArt
+          seed={market.id}
+          hue={hue}
+          motif={motif}
+          className="transition-transform duration-300 group-hover:scale-[1.03]"
+        />
+        {market.fresh && (
+          <span className="absolute left-1.5 top-1.5 inline-flex items-center rounded-md bg-black/65 px-1.5 py-0.5 text-[8.5px] font-bold uppercase tracking-[0.08em] text-green-300 backdrop-blur-md">
+            New
+          </span>
+        )}
+        {/* Current winning % on the calculator/7-seg LCD, bottom-right of the
+            art — blue when YES is ahead, orange when NO is ahead. */}
+        <CueLcd
+          value={`${winningPct}%`}
+          accent={yesWinning ? "blue" : "orange"}
+        />
+      </div>
+
+      {/* Question · ⋮ — hovering the question reveals a tooltip with the FULL
+          (un-clamped) question plus the odds split & resolution facts. */}
+      <div className="mt-[7px] flex min-w-0 items-start gap-1.5">
+        <div className="group/q relative min-w-0 flex-1">
+          <span className="block text-[12.5px] font-bold leading-[1.3] text-white line-clamp-2 transition-colors group-hover:text-green-300">
+            {market.question}
+          </span>
+          <div className="pointer-events-none absolute left-0 right-0 top-full z-30 mt-1 hidden group-hover/q:block">
+            <div className="rounded-lg border border-ink-700 bg-ink-900 p-2 shadow-xl">
+              <span className="block text-[11px] font-bold leading-snug text-white">
+                {market.question}
+              </span>
+              <span className="mt-1 block text-[10px] font-medium leading-snug text-ink-400">
+                {market.yesPct}% YES · {100 - market.yesPct}% NO ·{" "}
+                {market.category} · {fmtCompactUsd(market.volumeUsd)} vol ·
+                resolves {market.closesIn}
+              </span>
+            </div>
+          </div>
+        </div>
+        <InlineMenuButton onMenu={onMenu} />
+      </div>
+      {/* Meta — category · volume · closes. */}
+      <div className="mt-px truncate text-[10.5px] font-medium text-ink-400">
+        {market.category} · {fmtCompactUsd(market.volumeUsd)} · ends{" "}
+        {market.closesIn}
+      </div>
+      {/* Two clean colour-matched YES / NO outcomes (blue Yes / orange No);
+          each reveals its probability + price on hover. Pinned to the bottom so
+          paired cards line up. */}
+      <div className="mt-auto grid grid-cols-2 gap-1.5 pt-2">
+        <OutcomeButton
+          label="Yes"
+          pct={`${market.yesPct}%`}
+          price={yesPrice}
+          tone="yes"
+          onClick={bet}
+        />
+        <OutcomeButton
+          label="No"
+          pct={`${100 - market.yesPct}%`}
+          price={noPrice}
+          tone="no"
+          onClick={bet}
+        />
+      </div>
+      <CueStats
+        hearts={Math.max(24, Math.round(market.volumeUsd / 90))}
+        diamonds={Math.max(8, Math.round(market.volumeUsd / 420))}
+      />
+    </div>
+  );
+}
+
+/* ── Liquidity Pools — DEX-tab-style ROWS (square graphic + info + a green
+      Add Liquidity button); tapping a row → the in-drawer Add Liquidity. ──── */
+
+function LiquidityPanel({
+  query,
+  onOpen,
+  onMenu,
+}: {
+  query: string;
+  onOpen: (s: Subject) => void;
+  onMenu: (rect: DOMRect) => void;
+}) {
+  const q = query.trim().toLowerCase();
+  const shown = POOLS.filter(
+    (p) =>
+      !q ||
+      p.launch.ticker.toLowerCase().includes(q) ||
+      p.launch.name.toLowerCase().includes(q) ||
+      p.quote.toLowerCase().includes(q)
+  );
+  const rows = chunk2(shown);
+  return (
+    <div className="flex-1 min-h-0 flex flex-col">
+      <div className="flex-1 min-h-0 overflow-y-auto snap-y snap-mandatory px-3">
+        {rows.map((pair, i) => (
+          <div
+            key={i}
+            className="grid h-full snap-start snap-always grid-cols-2 content-center gap-x-2.5"
+          >
+            {pair.map((p) => (
+              <PoolCard key={p.id} pool={p} onOpen={onOpen} onMenu={onMenu} />
+            ))}
+          </div>
+        ))}
+        {shown.length === 0 && (
+          <div className="pt-8 text-center text-[12px] text-ink-500">
+            No pools found.
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// Liquidity Pool cue card — dense grammar (sky accent). No spark/LCD/hero-ticker
+// (a pool has no bonding curve or price line); the fee · APR line + TVL hero +
+// provider chip carry it. Tapping opens the in-drawer Add Liquidity screen.
+function PoolCard({
+  pool,
+  onOpen,
+  onMenu,
+}: {
+  pool: DeckPool;
+  onOpen: (s: Subject) => void;
+  onMenu: (rect: DOMRect) => void;
+}) {
+  const { launch, quote } = pool;
+  const seed = `${launch.ticker}-pool`;
+  const hue = hueFor(seed, 198);
+  const motif = motifFor(seed);
+  const open = () => onOpen({ kind: "pool", pool });
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={open}
+      onKeyDown={(e) => {
+        // Only when the CARD itself is focused — not a nested ♥ / ⋮ / YES-NO
+        // button whose Enter/Space keydown bubbled up (that would open the
+        // detail view on top of the button's own action).
+        if (e.target !== e.currentTarget) return;
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          open();
+        }
+      }}
+      className="group relative min-w-0 cursor-pointer text-left transition-transform duration-150 hover:-translate-y-0.5"
+    >
+      <div className="relative aspect-[5/3] overflow-hidden rounded-[10px] bg-black">
+        <MotifArt
+          seed={seed}
+          hue={hue}
+          motif={motif}
+          className="transition-transform duration-300 group-hover:scale-[1.03]"
+        />
+        <CuePill tone="sky" label="Pool" />
+      </div>
+
+      {/* Pair · ⋮ */}
+      <div className="mt-[7px] flex min-w-0 items-center gap-1.5">
+        <span className="min-w-0 flex-1 truncate text-[12.5px] font-bold leading-[1.3] text-white transition-colors group-hover:text-sky-300">
+          ${launch.ticker} <span className="text-ink-500">/ {quote}</span>
+        </span>
+        <InlineMenuButton onMenu={onMenu} />
+      </div>
+      <div className="mt-px truncate text-[10.5px] font-medium text-ink-400">
+        {pool.feePct}% fee · APR {pool.aprPct}%
+      </div>
+      <div className="mt-1 text-[14px] font-extrabold tabular-nums text-white">
+        {fmtCompactUsd(pool.tvlUsd)}
+        <span className="ml-[3px] text-[9px] font-semibold tracking-wide text-ink-500">
+          TVL
+        </span>
+      </div>
+      <div className="mt-1.5 flex min-w-0 items-center gap-1.5">
+        <CueAvatar name={launch.creator} hue={hue} />
+        <span className="min-w-0 truncate text-[10.5px] font-semibold text-ink-300">
+          @{launch.creator}
+        </span>
+      </div>
+      <CueStats
+        hearts={heartsFor(launch)}
+        diamonds={Math.max(6, Math.round(pool.volume24hUsd / 2200))}
+      />
+    </div>
+  );
+}
+
+/* ── Add Liquidity (in-drawer) — pool stats + deposit pair + CTA ───────── */
+
+function AddLiquidityView({
+  pool,
+  onBack,
+}: {
+  pool: DeckPool;
+  onBack: () => void;
+}) {
+  const { launch, quote } = pool;
+  const [amtA, setAmtA] = useState("");
+  const [amtB, setAmtB] = useState("");
+  return (
+    <div className="flex-1 min-h-0 flex flex-col">
+      {/* Back header. */}
+      <div className="shrink-0 flex items-center gap-2 px-2 pt-1 pb-2">
+        <button
+          type="button"
+          onClick={onBack}
+          aria-label="Back"
+          className="h-8 w-8 rounded-full inline-flex items-center justify-center text-ink-300 hover:text-white hover:bg-ink-800 transition"
+        >
+          <ChevronLeft size={18} />
+        </button>
+        <div className="min-w-0 flex-1">
+          <div className="text-[14px] font-extrabold text-white truncate leading-tight">
+            Add Liquidity
+          </div>
+          <div className="text-[11px] text-ink-400 truncate leading-tight">
+            ${launch.ticker} / {quote} · {pool.feePct}% fee
+          </div>
+        </div>
+      </div>
+
+      <div className="flex-1 min-h-0 overflow-y-auto px-3 pb-3 space-y-3">
+        {/* Pool stats. */}
+        <div className="grid grid-cols-3 gap-2">
+          <Metric label="TVL" value={fmtCompactUsd(pool.tvlUsd)} />
+          <Metric label="APR" value={`${pool.aprPct}%`} tone="green" />
+          <Metric label="24h vol" value={fmtCompactUsd(pool.volume24hUsd)} />
+        </div>
+
+        {/* Deposit pair. */}
+        <div className="rounded-2xl border border-ink-700 bg-ink-950 p-3 space-y-2">
+          <div className="text-[10px] uppercase tracking-widest text-ink-500 font-bold">
+            Deposit
+          </div>
+          <div className="rounded-xl bg-ink-900 border border-ink-800 px-3 py-2.5">
+            <div className="flex items-center gap-2">
+              <input
+                value={amtA}
+                onChange={(e) => setAmtA(e.target.value)}
+                inputMode="decimal"
+                placeholder="0.0"
+                className="flex-1 min-w-0 bg-transparent text-[22px] font-extrabold text-white tabular-nums focus:outline-none placeholder:text-ink-600"
+              />
+              <span className="shrink-0 inline-flex items-center gap-1.5 rounded-full bg-ink-800 border border-ink-700 pl-1 pr-2.5 py-1">
+                <span className="h-5 w-5 rounded-full inline-flex items-center justify-center text-[10px] font-black bg-green-500/25 text-green-200">
+                  {launch.emoji}
+                </span>
+                <span className="text-[12px] font-bold text-white">
+                  {launch.ticker}
+                </span>
+              </span>
+            </div>
+            <div className="mt-1 text-[10px] text-ink-500">
+              Balance 0 {launch.ticker}
+            </div>
+          </div>
+          <div className="flex justify-center -my-1">
+            <span className="h-7 w-7 rounded-full inline-flex items-center justify-center bg-ink-800 border border-ink-700 text-ink-200 text-[15px] font-black leading-none">
+              +
+            </span>
+          </div>
+          <div className="rounded-xl bg-ink-900 border border-ink-800 px-3 py-2.5">
+            <div className="flex items-center gap-2">
+              <input
+                value={amtB}
+                onChange={(e) => setAmtB(e.target.value)}
+                inputMode="decimal"
+                placeholder="0.0"
+                className="flex-1 min-w-0 bg-transparent text-[22px] font-extrabold text-white tabular-nums focus:outline-none placeholder:text-ink-600"
+              />
+              <span className="shrink-0 inline-flex items-center gap-1.5 rounded-full bg-ink-800 border border-ink-700 pl-1 pr-2.5 py-1">
+                <span className="h-5 w-5 rounded-full inline-flex items-center justify-center text-[10px] font-black bg-violet-500/25 text-violet-200">
+                  {quote === "SOL" ? "◎" : "$"}
+                </span>
+                <span className="text-[12px] font-bold text-white">
+                  {quote}
+                </span>
+              </span>
+            </div>
+            <div className="mt-1 text-[10px] text-ink-500">
+              Balance {quote === "SOL" ? "0.35 SOL" : "40 USDC"}
+            </div>
+          </div>
+        </div>
+
+        {/* Summary. */}
+        <div className="rounded-2xl border border-ink-800 bg-ink-950/60 px-3 py-2.5 space-y-1.5">
+          <div className="flex items-center justify-between text-[11px] text-ink-400">
+            <span>Pool share</span>
+            <span className="tabular-nums text-ink-200">~0.00%</span>
+          </div>
+          <div className="flex items-center justify-between text-[11px] text-ink-400">
+            <span>LP tokens</span>
+            <span className="tabular-nums text-ink-200">—</span>
+          </div>
+          <div className="flex items-center justify-between text-[11px] text-ink-400">
+            <span>Fee tier</span>
+            <span className="tabular-nums text-ink-200">{pool.feePct}%</span>
+          </div>
+        </div>
+      </div>
+
+      {/* CTA. */}
+      <div className="shrink-0 px-3 pt-2 pb-3 border-t border-white/5">
+        <button
+          type="button"
+          className="w-full h-12 rounded-2xl bg-teal-400 text-black font-extrabold text-sm inline-flex items-center justify-center gap-2 hover:bg-teal-300 active:scale-[0.99] transition"
+          style={{ boxShadow: "0 0 16px rgba(45,212,191,0.4)" }}
+        >
+          <Droplet size={15} fill="currentColor" />
+          Add Liquidity
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/* ── Detail view (in-drawer) — chart + metrics + Trade → Swap ─────────── */
+
+function DetailView({
+  subject,
+  onTrade,
+}: {
+  // Pools route to AddLiquidityView, so this view only handles token / market.
+  subject: Exclude<Subject, { kind: "pool" }>;
+  // Receives the token being bought (or null for a market) so the Swap it opens
+  // is pre-filled with THIS token, not a hardcoded default.
+  onTrade: (launch: FakeSigmaLaunch | null) => void;
+}) {
+  const isToken = subject.kind === "token";
+  const series = isToken ? subject.launch.chartSeries : subject.market.series;
+  const tone = isToken ? subject.tone : "green";
+  // Chart identity for the full ChartSurface (seed drives the synthetic OHLC/line
+  // exactly like the room's Chart mode).
+  const chartToken: ChartToken | null = isToken
+    ? {
+        seed: subject.launch.mint,
+        up: subject.launch.change24h >= 0,
+        priceUsd: subject.launch.priceUsd,
+        ticker: subject.launch.ticker,
+      }
+    : null;
+
+  return (
+    <div className="flex-1 min-h-0 flex flex-col">
+      {/* No back arrow — clicking the DEX (or any) tab returns to the bubbles. */}
+      {subject.kind === "token" ? (
+        // Single scroll region: the chart fills the ENTIRE initial viewport so
+        // opening a token shows a large, clean chart first; the stats grid lives
+        // BELOW the fold and is only revealed once the user scrolls down.
+        <div className="flex-1 min-h-0 overflow-y-auto">
+          {/* Chart — the app's FULL ChartSurface: green line + grid + the same
+              top-bar tools (drawing / indicators / chart type + timeframe) as
+              the room's expanded chart view. Opens on the green line
+              (initialChartType="line"). h-full pins it to EXACTLY the visible
+              height so the whole chart (incl. its bottom axis) is in view and
+              the metrics below start off-screen. min-h is a small floor only.
+              pl-2.5 gives the chart the SAME 10px left cushion as the + icon in
+              the toolbar above (the toolbar row is px-2.5) so the line doesn't
+              bleed into the drawer edge and lines up with the other UI. */}
+          <div className="relative w-full h-full min-h-[200px] pl-2.5">
+            {/* key by mint so switching tokens (incl. deep-links) remounts the
+                chart on the new symbol instead of keeping the prior ticker. */}
+            <ChartSurface
+              key={subject.launch.mint}
+              chart={chartToken}
+              active
+              initialChartType="line"
+              hideSearch
+              scrollFriendly
+            />
+
+            {/* Compact market readout — top-right corner. Market cap + 24h
+                change, kept subtle (small text on a faint blurred chip) so it
+                doesn't fight the chart. Non-interactive so it never blocks a
+                pan/scroll gesture over the chart. */}
+            <div className="pointer-events-none absolute right-[21px] top-1.5 z-[60] flex flex-col items-end gap-0.5 rounded-lg bg-black/40 px-2 py-1 backdrop-blur-sm">
+              <div className="flex items-baseline gap-1 leading-none">
+                <span className="text-[8px] font-bold uppercase tracking-wider text-ink-500">
+                  MC
+                </span>
+                <span className="text-[11px] font-extrabold tabular-nums text-white">
+                  {fmtCompactUsd(subject.launch.marketCapUsd)}
+                </span>
+              </div>
+              <span
+                className={cn(
+                  "text-[10px] font-extrabold leading-none tabular-nums",
+                  subject.launch.change24h >= 0
+                    ? "text-green-400"
+                    : "text-rose-400"
+                )}
+              >
+                {subject.launch.change24h >= 0 ? "+" : ""}
+                {subject.launch.change24h.toFixed(1)}%
+              </span>
+            </div>
+          </div>
+
+          {/* Metrics — below the fold; scroll down to reveal. */}
+          <div className="px-3 pt-3 pb-1">
+            <div className="grid grid-cols-2 gap-2">
+              <Metric
+                label="Market cap"
+                value={fmtCompactUsd(subject.launch.marketCapUsd)}
+                big
+              />
+              <Metric
+                label="24h"
+                value={`${subject.launch.change24h >= 0 ? "+" : ""}${subject.launch.change24h.toFixed(1)}%`}
+                tone={subject.launch.change24h >= 0 ? "green" : "rose"}
+                big
+              />
+              <Metric label="Price" value={fmtPrice(subject.launch.priceUsd)} />
+              <Metric
+                label="24h volume"
+                value={fmtCompactUsd(subject.launch.volumeUsd24h)}
+              />
+              <Metric
+                label="Holders"
+                value={subject.launch.holders.toLocaleString()}
+              />
+              <Metric
+                label="Bonding"
+                value={`${bondingPct(subject.launch)}%`}
+              />
+            </div>
+          </div>
+        </div>
+      ) : (
+        // Market (prediction) — a simple green probability line + its metrics.
+        <div className="flex-1 min-h-0 overflow-y-auto px-3 pt-1.5 pb-3 space-y-3">
+          <LaunchMiniChart
+            mint={subject.market.id}
+            series={series}
+            height={176}
+          />
+          <div className="grid grid-cols-2 gap-2">
+            <Metric
+              label="Yes"
+              value={`${subject.market.yesPct}%`}
+              tone="green"
+              big
+            />
+            <Metric
+              label="No"
+              value={`${100 - subject.market.yesPct}%`}
+              tone="rose"
+              big
+            />
+            <Metric
+              label="Volume"
+              value={fmtCompactUsd(subject.market.volumeUsd)}
+            />
+            <Metric label="Closes in" value={subject.market.closesIn} />
+          </div>
+        </div>
+      )}
+
+      {/* Trade → Swap. */}
+      <div className="shrink-0 px-3 pt-2 pb-3 border-t border-white/5">
+        <button
+          type="button"
+          onClick={() => onTrade(isToken ? subject.launch : null)}
+          className={cn(
+            "w-full h-12 rounded-2xl font-extrabold text-sm inline-flex items-center justify-center gap-2 active:scale-[0.99] transition",
+            tone === "blue"
+              ? "bg-sky-500 text-black hover:bg-sky-400"
+              : "bg-green-500 text-black hover:bg-green-400"
+          )}
+          style={{
+            boxShadow:
+              tone === "blue"
+                ? "0 0 16px rgba(56,189,248,0.4)"
+                : "0 0 16px rgba(74,222,128,0.4)",
+          }}
+        >
+          {isToken ? `Buy $${subject.launch.ticker}` : "Trade"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function Metric({
+  label,
+  value,
+  big,
+  tone,
+}: {
+  label: string;
+  value: string;
+  big?: boolean;
+  tone?: "green" | "rose";
+}) {
+  return (
+    <div className="rounded-xl border border-ink-800 bg-ink-950 px-3 py-2">
+      <div className="text-[10px] font-bold uppercase tracking-wide text-ink-500">
+        {label}
+      </div>
+      <div
+        className={cn(
+          "font-extrabold tabular-nums leading-tight mt-0.5",
+          big ? "text-[18px]" : "text-[14px]",
+          tone === "green"
+            ? "text-green-400"
+            : tone === "rose"
+              ? "text-rose-400"
+              : "text-white"
+        )}
+      >
+        {value}
+      </div>
+    </div>
+  );
+}
+
+/* ── Swap ─────────────────────────────────────────────────────────────── */
+
+function SwapPanel({ token }: { token?: FakeSigmaLaunch | null }) {
+  const [from, setFrom] = useState("1.0");
+  // Pre-fill the "You receive" side with whatever token got tapped through from
+  // a "Buy $TICKER" CTA (null → the SIGMA default). Amounts are a live estimate
+  // off the token's price so it's not a fixed hardcoded figure.
+  const SOL_USD = 168;
+  const ticker = token?.ticker ?? "SIGMA";
+  const priceUsd = token?.priceUsd ?? 0.0021;
+  const glyph = ticker === "SIGMA" ? "Σ" : ticker.charAt(0).toUpperCase();
+  const solIn = Math.max(0, parseFloat(from) || 0);
+  const usdIn = solIn * SOL_USD;
+  const receive = priceUsd > 0 ? usdIn / priceUsd : 0;
+  const fmt0 = (n: number) =>
+    n.toLocaleString(undefined, { maximumFractionDigits: 0 });
+  const receiveFmt = fmt0(receive);
+  const rateFmt = fmt0(priceUsd > 0 ? SOL_USD / priceUsd : 0);
+  return (
+    <div className="flex-1 min-h-0 overflow-y-auto px-3 pt-1 pb-3 space-y-2">
+      <div className="rounded-2xl border border-ink-700 bg-ink-950 p-3 space-y-2">
+        <div className="rounded-xl bg-ink-900 border border-ink-800 px-3 py-2.5">
+          <div className="text-[10px] uppercase tracking-widest text-ink-500 font-bold mb-1">
+            You pay
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              value={from}
+              onChange={(e) => setFrom(e.target.value)}
+              inputMode="decimal"
+              className="flex-1 min-w-0 bg-transparent text-[22px] font-extrabold text-white tabular-nums focus:outline-none"
+            />
+            <span className="shrink-0 inline-flex items-center gap-1.5 rounded-full bg-ink-800 border border-ink-700 pl-1 pr-2.5 py-1">
+              <span className="h-5 w-5 rounded-full inline-flex items-center justify-center text-[10px] font-black bg-violet-500/25 text-violet-200">
+                ◎
+              </span>
+              <span className="text-[12px] font-bold text-white">SOL</span>
+            </span>
+          </div>
+          <div className="mt-1 text-[10px] text-ink-500">Balance 0.35 SOL</div>
+        </div>
+        <div className="flex justify-center -my-1">
+          <span className="h-7 w-7 rounded-full inline-flex items-center justify-center bg-ink-800 border border-ink-700 text-ink-200">
+            <ArrowDown size={14} />
+          </span>
+        </div>
+        <div className="rounded-xl bg-ink-900 border border-ink-800 px-3 py-2.5">
+          <div className="text-[10px] uppercase tracking-widest text-ink-500 font-bold mb-1">
+            You receive
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="flex-1 min-w-0 text-[22px] font-extrabold text-green-300 tabular-nums">
+              {receiveFmt}
+            </div>
+            <span className="shrink-0 inline-flex items-center gap-1.5 rounded-full bg-ink-800 border border-ink-700 pl-1 pr-2.5 py-1">
+              <span className="h-5 w-5 rounded-full inline-flex items-center justify-center text-[10px] font-black bg-green-500/25 text-green-200">
+                {glyph}
+              </span>
+              <span className="text-[12px] font-bold text-white">{ticker}</span>
+            </span>
+          </div>
+          <div className="mt-1 text-[10px] text-ink-500">
+            ≈ ${usdIn.toFixed(2)}
+          </div>
+        </div>
+      </div>
+      <div className="flex items-center justify-between px-1 text-[11px] text-ink-400">
+        <span>Rate</span>
+        <span className="tabular-nums text-ink-200">
+          1 SOL ≈ {rateFmt} {ticker}
+        </span>
+      </div>
+      <div className="flex items-center justify-between px-1 text-[11px] text-ink-400">
+        <span>Slippage</span>
+        <span className="tabular-nums text-ink-200">0.5%</span>
+      </div>
+      <button
+        type="button"
+        className="w-full h-12 rounded-2xl bg-green-500 text-black font-extrabold text-sm hover:bg-green-400 active:scale-[0.99] transition"
+        style={{ boxShadow: "0 0 16px rgba(74,222,128,0.4)" }}
+      >
+        Swap
+      </button>
+    </div>
+  );
+}
+
+/* ── Diamond Marketplace (in-drawer) — real demo NFTs + real buy flow ──────
+   Opened by the ◆ icon. Renders the REAL demoDiamondMarket() collectibles as a
+   2-wide grid of NFT cards (art + metrics + a Buy button BELOW each). Buy swaps
+   the drawer body to an in-drawer confirmation SCREEN for that NFT (NOT a
+   full-screen modal) whose confirm runs the REAL purchase execution
+   (useDiamondAccount().buy → demo branch = local SOL debit + mark owned). The
+   whole thing is wrapped in its own DiamondAccountProvider (onchainLive=false),
+   which useDiamondAccount requires, so no wallet / RPC / env is touched. */
+function DiamondsPanel({
+  onMenu,
+}: {
+  onMenu: (rect: DOMRect, bundle: DiamondBundleVM) => void;
+}) {
+  return (
+    <DiamondAccountProvider
+      initialSolBalance={DIAMOND_MARKET.solBalance}
+      onchainLive={false}
+    >
+      <DiamondsMarket onMenu={onMenu} />
+    </DiamondAccountProvider>
+  );
+}
+
+function DiamondsMarket({
+  onMenu,
+}: {
+  onMenu: (rect: DOMRect, bundle: DiamondBundleVM) => void;
+}) {
+  const { spendFor, isOwned, buy } = useDiamondAccount();
+  const [buyTarget, setBuyTarget] = useState<DiamondBundleVM | null>(null);
+
+  // Buy → an in-drawer confirmation SCREEN for that NFT (replaces the grid,
+  // stays inside the same drawer — no full-screen modal / body portal).
+  if (buyTarget) {
+    return (
+      <DiamondBuyView
+        key={buyTarget.id}
+        bundle={buyTarget}
+        spend={spendFor(buyTarget)}
+        onConfirm={() => buy(buyTarget)}
+        onBack={() => setBuyTarget(null)}
+      />
+    );
+  }
+
+  const rows = chunk2(DIAMOND_MARKET.bundles);
+  const s = DIAMOND_MARKET.stats;
+  return (
+    <div className="flex-1 min-h-0 flex flex-col">
+      {/* Slim market stats — ONE compact line so it doesn't push the NFT cards
+          down (the taller 3-tile header was cropping the cards' Buy area). */}
+      <div className="shrink-0 flex items-center justify-center gap-2 px-3 pt-2 pb-1.5 text-[11px] tabular-nums">
+        <span className="text-ink-400">
+          Floor{" "}
+          <span className="font-bold text-white">
+            {formatSol(s.floorSol)} SOL
+          </span>
+        </span>
+        <span className="text-ink-600">·</span>
+        <span className="text-ink-400">
+          Vol{" "}
+          <span className="font-bold text-green-300">
+            {formatSol(s.volume24hSol)} SOL
+          </span>
+        </span>
+        <span className="text-ink-600">·</span>
+        <span className="text-ink-400">
+          <span className="font-bold text-white">
+            {s.listings.toLocaleString()}
+          </span>{" "}
+          listings
+        </span>
+      </div>
+      {/* NFT grid — 2-wide snap scroll. Each card is the collectible's real tier
+          video; its metrics + Buy button reveal ON HOVER (overlaid on the card,
+          not below it), so nothing gets cut off. */}
+      <div className="flex-1 min-h-0 overflow-y-auto snap-y snap-mandatory scroll-pt-2 px-3 pt-1 pb-4">
+        {rows.map((pair, i) => (
+          <div
+            key={i}
+            className="snap-start snap-always grid grid-cols-2 gap-1.5 pb-1.5"
+          >
+            {pair.map((b) => (
+              <NftCard
+                key={b.id}
+                bundle={b}
+                owned={isOwned(b.id)}
+                onBuy={() => setBuyTarget(b)}
+                onMenu={(rect) => onMenu(rect, b)}
+              />
+            ))}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/* In-drawer purchase confirmation for ONE collectible — replaces the grid while
+   buying. Mirrors DiamondBuyModal's logic (SOL price breakdown, 10% fee split,
+   affordability gate, confirm → busy → success) but rendered as a drawer
+   sub-view (back header + scroll body + bottom CTA), so the flow never leaves
+   the drawer. Confirm runs the REAL purchase execution passed in from the
+   provider; on success it marks the piece owned (grid card reads "Owned"). */
+function DiamondBuyView({
+  bundle,
+  spend,
+  onConfirm,
+  onBack,
+}: {
+  bundle: DiamondBundleVM;
+  spend: {
+    solBalance: number;
+    walletConnected: boolean;
+    balanceLoading: boolean;
+    feeBufferSol: number;
+  };
+  onConfirm: () => void | Promise<void>;
+  onBack: () => void;
+}) {
+  const t = TIERS[bundle.tier];
+  const rgb = `rgb(${t.rgb})`;
+  const price = bundle.priceSol;
+  const fee = platformFee(price);
+  const sellerGets = sellerProceeds(price);
+  const needed = price + spend.feeBufferSol;
+  const balanceKnown = spend.walletConnected && !spend.balanceLoading;
+  const canAfford = balanceKnown && spend.solBalance >= needed;
+
+  const [purchased, setPurchased] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const confirm = async () => {
+    if (!canAfford || purchased || busy) return;
+    setError(null);
+    setBusy(true);
+    try {
+      await onConfirm();
+      setPurchased(true);
+    } catch (e) {
+      setError(
+        e instanceof Error ? e.message : "Purchase failed. Please try again."
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="flex-1 min-h-0 flex flex-col">
+      {/* Back header. */}
+      <div className="shrink-0 flex items-center gap-2 px-2 pt-1 pb-2">
+        <button
+          type="button"
+          onClick={onBack}
+          aria-label="Back"
+          className="h-8 w-8 rounded-full inline-flex items-center justify-center text-ink-300 hover:text-white hover:bg-ink-800 transition"
+        >
+          <ChevronLeft size={18} />
+        </button>
+        <div className="min-w-0 flex-1">
+          <div className="text-[14px] font-extrabold text-white truncate leading-tight">
+            {purchased ? "Purchased" : "Confirm purchase"}
+          </div>
+          <div className="text-[11px] text-ink-400 truncate leading-tight">
+            {t.label} · {serialTag(bundle.serial)}
+          </div>
+        </div>
+      </div>
+
+      <div className="flex-1 min-h-0 overflow-y-auto px-3 pb-3 space-y-3">
+        {/* Collectible art. */}
+        <div className="flex flex-col items-center pt-1">
+          <div
+            className="relative grid h-[104px] w-[104px] place-items-center overflow-hidden rounded-2xl"
+            style={{
+              background: t.cardBg,
+              boxShadow: `inset 0 0 24px ${rgb}22`,
+            }}
+          >
+            {/* The collectible's real tier NFT video (gem fallback). */}
+            <TierDiamondVideo tier={t} gemSize={60} />
+            {purchased && (
+              <span
+                className="absolute -bottom-1 -right-1 grid h-8 w-8 place-items-center rounded-full text-black ring-4 ring-ink-900"
+                style={{ background: rgb }}
+              >
+                <Check size={16} strokeWidth={3} />
+              </span>
+            )}
+          </div>
+          <div className="mt-2.5 text-center">
+            <div className="text-[16px] font-extrabold text-white leading-tight">
+              {t.label}
+            </div>
+            <div className="mt-0.5 inline-flex items-center gap-1.5 text-[11px] text-ink-400">
+              <span className="tabular-nums" style={{ color: rgb }}>
+                {serialTag(bundle.serial)}
+              </span>
+              <span className="text-ink-600">·</span>
+              from
+              <Avatar
+                src={bundle.seller.avatarUrl}
+                alt={bundle.seller.username}
+                size={16}
+                className="ring-1 ring-ink-700"
+              />
+              <span className="font-semibold text-ink-200">
+                @{bundle.seller.username}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {purchased ? (
+          <div className="rounded-2xl border border-ink-800 bg-ink-950/60 px-3 py-3 text-center">
+            <div className="text-[14px] font-extrabold" style={{ color: rgb }}>
+              Purchased!
+            </div>
+            <p className="mt-1 text-[12px] text-ink-300">
+              {t.label} {serialTag(bundle.serial)} is now in your collection.
+            </p>
+          </div>
+        ) : (
+          <>
+            {/* Price breakdown — buyer pays the full ask; seller nets it minus
+                the 10% platform fee. */}
+            <div className="rounded-2xl border border-ink-800 bg-ink-950/60 px-3 py-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[13px] font-semibold text-ink-200">
+                  You pay
+                </span>
+                <span className="text-[15px] font-extrabold tabular-nums text-white">
+                  {formatSol(price)}{" "}
+                  <span className="text-ink-400 font-bold">SOL</span>
+                </span>
+              </div>
+              <div className="h-px bg-white/5" />
+              <div className="flex items-center justify-between text-[12px]">
+                <span className="text-ink-400">Seller receives</span>
+                <span className="tabular-nums font-semibold text-ink-300">
+                  {formatSol(sellerGets)} SOL
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-[12px]">
+                <span className="text-ink-400">Platform fee (10%)</span>
+                <span className="tabular-nums font-semibold text-ink-300">
+                  {formatSol(fee)} SOL
+                </span>
+              </div>
+            </div>
+
+            {/* Balance / affordability. */}
+            <div className="flex items-center justify-between px-1 text-[12px]">
+              <span className="text-ink-400">Your SOL balance</span>
+              {spend.balanceLoading ? (
+                <span className="inline-flex items-center gap-1.5 font-bold text-ink-400">
+                  <Loader2 size={12} className="animate-spin" /> Checking…
+                </span>
+              ) : (
+                <span
+                  className={cn(
+                    "tabular-nums font-bold",
+                    canAfford ? "text-ink-200" : "text-rose-400"
+                  )}
+                >
+                  {formatSol(spend.solBalance)} SOL
+                </span>
+              )}
+            </div>
+            {balanceKnown && !canAfford && (
+              <p className="px-1 text-[12px] font-semibold text-rose-400">
+                {needed - spend.solBalance < 0.01
+                  ? "You need a little more SOL to complete this purchase."
+                  : `You need ${formatSol(needed - spend.solBalance)} more SOL to buy this.`}
+              </p>
+            )}
+            {error && (
+              <p className="px-1 text-center text-[12px] font-semibold text-rose-400">
+                {error}
+              </p>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* CTA. */}
+      <div className="shrink-0 px-3 pt-2 pb-3 border-t border-white/5">
+        {purchased ? (
+          <button
+            type="button"
+            onClick={onBack}
+            className="w-full h-12 rounded-2xl font-extrabold text-sm text-black active:scale-[0.99] transition"
+            style={{ background: rgb, boxShadow: `0 0 16px ${rgb}66` }}
+          >
+            Done
+          </button>
+        ) : canAfford ? (
+          <button
+            type="button"
+            onClick={confirm}
+            disabled={busy}
+            className="w-full h-12 rounded-2xl font-extrabold text-sm text-black active:scale-[0.99] transition disabled:cursor-wait disabled:opacity-70"
+            style={{ background: rgb, boxShadow: `0 0 16px ${rgb}66` }}
+          >
+            {busy ? "Confirming…" : "Confirm purchase"}
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled
+            className="w-full h-12 rounded-2xl bg-ink-800 text-sm font-extrabold text-rose-300/80 ring-1 ring-inset ring-rose-500/30 cursor-not-allowed"
+          >
+            Insufficient SOL
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function NftCard({
+  bundle,
+  owned,
+  onBuy,
+  onMenu,
+}: {
+  bundle: DiamondBundleVM;
+  owned: boolean;
+  onBuy: () => void;
+  /** Opens the ⋮ actions menu (Post / Quote Post / Send via DM / Pin / Overlay). */
+  onMenu: (rect: DOMRect) => void;
+}) {
+  const t = TIERS[bundle.tier];
+  const rgb = `rgb(${t.rgb})`;
+  return (
+    <div
+      className="group relative aspect-square w-full overflow-hidden rounded-xl ring-1 ring-inset ring-white/5"
+      style={{ background: t.cardBg }}
+    >
+      {/* The collectible's REAL tier NFT video fills the card (the animated
+          gem is the fallback under reduced motion / decode failure). */}
+      <TierDiamondVideo tier={t} gemSize={46} />
+
+      {/* Always-on minimal chrome — tier badge + owned. Clean by default. */}
+      <span
+        className="absolute top-1.5 left-1.5 z-10 px-1.5 py-0.5 rounded-md bg-black/55 backdrop-blur-sm text-[8px] font-extrabold uppercase tracking-wider"
+        style={{ color: rgb }}
+      >
+        {t.short}
+      </span>
+      {/* Top-right — Owned badge (if any) + the ⋮ actions menu, overlaid on the
+          graphic (always visible, z-30 above the hover overlay). */}
+      <div className="absolute top-1.5 right-1.5 z-30 flex items-center gap-1">
+        {owned && (
+          <span className="px-1.5 py-0.5 rounded-md bg-black/60 text-[8px] font-extrabold uppercase tracking-wider text-white">
+            Owned
+          </span>
+        )}
+        <CardMenuButton onMenu={onMenu} />
+      </div>
+
+      {/* Hover reveal — full metrics + Buy, OVERLAID on the card (never adds
+          height, so nothing is cut off). pointer-events are gated so the hidden
+          Buy isn't clickable while the card is clean. */}
+      <div
+        className="absolute inset-0 z-20 flex flex-col justify-end p-2 opacity-0 pointer-events-none transition-opacity duration-200 group-hover:opacity-100 group-hover:pointer-events-auto"
+        style={{
+          background:
+            "linear-gradient(0deg, rgba(0,0,0,0.92) 0%, rgba(0,0,0,0.55) 42%, rgba(0,0,0,0) 74%)",
+        }}
+      >
+        <div className="flex items-center justify-between gap-1">
+          <span className="text-[12px] font-extrabold text-white truncate">
+            {t.label}
+          </span>
+          <span className="shrink-0 text-[10px] font-bold text-ink-300 tabular-nums">
+            {serialTag(bundle.serial)}
+          </span>
+        </div>
+        <div className="mt-0.5 flex items-center gap-1.5 min-w-0">
+          <Avatar
+            src={bundle.seller.avatarUrl}
+            alt={bundle.seller.username}
+            size={14}
+            className="shrink-0 ring-1 ring-white/15"
+          />
+          <span className="truncate text-[10px] text-ink-300">
+            @{bundle.seller.username}
+          </span>
+          <span className="ml-auto shrink-0 text-[13px] font-extrabold text-white tabular-nums leading-none">
+            {formatSol(bundle.priceSol)}
+            <span className="ml-0.5 text-[9px] font-bold text-ink-400">
+              SOL
+            </span>
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (!owned) onBuy();
+          }}
+          disabled={owned}
+          className="mt-1.5 h-8 w-full rounded-lg text-[12px] font-extrabold text-black transition active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-ink-700 disabled:text-ink-400"
+          style={owned ? undefined : { background: rgb }}
+        >
+          {owned ? "Owned" : "Buy"}
+        </button>
+      </div>
+    </div>
+  );
+}

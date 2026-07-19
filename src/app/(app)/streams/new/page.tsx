@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useMemo, useState, useRef } from "react";
 import { useRouter } from "next/navigation";
 import {
   Camera,
@@ -13,6 +13,7 @@ import {
   Share2,
   Calendar,
   Lock,
+  BadgeCheck,
   Coins,
   Sparkles,
   Wallet,
@@ -25,6 +26,10 @@ import { Input, Textarea } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/lib/utils";
 import { MaxAvatar } from "@/components/max/MaxAvatar";
+import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { loadStoredWallet } from "@/lib/wallet/connectWallet";
+import { CustomOverlaysField } from "@/components/liveroom/overlays/CustomOverlaysField";
+import { LiveAdsField } from "@/components/liveroom/ads/LiveAdsField";
 
 type RecordOption = "LIVE_ONLY" | "LIVE_AND_RECORD";
 type Mode = "NOW" | "SCHEDULE";
@@ -42,7 +47,12 @@ type WalletChoice = "MINE" | "CHARITY";
  *    • REFERRAL_ONLY   — only users who joined via the host's
  *                        referral link can enter (UI captures intent;
  *                        backend gate is on the wiring roadmap). */
-type Privacy = "PUBLIC" | "REQUEST_ACCESS" | "TOKEN_GATE" | "REFERRAL_ONLY";
+type Privacy =
+  | "PUBLIC"
+  | "REQUEST_ACCESS"
+  | "TOKEN_GATE"
+  | "REFERRAL_ONLY"
+  | "SUBSCRIBERS";
 
 // Default scheduled time = tomorrow at 9 AM in the viewer's local zone.
 function defaultScheduleLocal(): { date: string; time: string } {
@@ -88,6 +98,22 @@ export default function NewStreamPage() {
   // (chain picker + mint/min-amount inputs) below the radio row when
   // selected. Referral Only shows an inline note explaining the gate.
   const [privacy, setPrivacy] = useState<Privacy>("PUBLIC");
+  // "Subscribers only" privacy is offered ONLY to creators with subs
+  // enabled (one settings fetch per mount; 401/pre-migration read as
+  // disabled and the choice stays hidden).
+  const [creatorSubsEnabled, setCreatorSubsEnabled] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/creator-subs/settings")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { enabled?: boolean } | null) => {
+        if (!cancelled) setCreatorSubsEnabled(!!data?.enabled);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [tokenGateChain, setTokenGateChain] = useState<
     | "SOLANA_NFT"
     | "SOLANA_SPL"
@@ -182,18 +208,31 @@ export default function NewStreamPage() {
     setCreatorWalletParam(sp.get("creatorWallet"));
   }, []);
 
-  // Pre-select Creator vs Community once both wallets are known — only the
-  // token's actual creator gets "Creator".
+  // Every wallet the viewer controls, lowercased: the legacy external wallet
+  // (myWallet), the embedded Privy "Sigma Wallet", and any connected external
+  // wallet. Previously ONLY the legacy wallet was compared, so a creator whose
+  // token is tied to their auto-generated Privy wallet was wrongly locked out of
+  // "Creator Live" (mirrors the server's isAgentCreator, which checks both).
+  const sigmaWallet = useSigmaWallet();
+  const myWallets = useMemo(() => {
+    const stored = loadStoredWallet()?.address ?? null;
+    return new Set(
+      [myWallet, sigmaWallet.address, stored]
+        .filter((w): w is string => !!w)
+        .map((w) => w.toLowerCase())
+    );
+  }, [myWallet, sigmaWallet.address]);
+
+  // The viewer can pick "Creator Live" only if ANY of their wallets IS the
+  // token's creator wallet.
+  const isCreatorViewer =
+    !!creatorWalletParam && myWallets.has(creatorWalletParam.toLowerCase());
+
+  // Pre-select Creator vs Community once the wallets are known.
   useEffect(() => {
     if (!creatorWalletParam) return;
-    setSpaceType(
-      myWallet && myWallet === creatorWalletParam ? "CREATOR" : "COMMUNITY"
-    );
-  }, [creatorWalletParam, myWallet]);
-
-  // The viewer can pick "Creator Live" only if their wallet IS the token's creator.
-  const isCreatorViewer =
-    !!myWallet && !!creatorWalletParam && myWallet === creatorWalletParam;
+    setSpaceType(isCreatorViewer ? "CREATOR" : "COMMUNITY");
+  }, [creatorWalletParam, isCreatorViewer]);
 
   // Upload state
   const [uploading, setUploading] = useState(false);
@@ -282,14 +321,12 @@ export default function NewStreamPage() {
     // Privacy → API field mapping.
     const requestAccessRequired = privacy === "REQUEST_ACCESS";
     const tokenGateEnabled = privacy === "TOKEN_GATE";
+    const subscriberGateEnabled = privacy === "SUBSCRIBERS";
 
     // Validate the token gate config client-side so the user gets a
     // clear error before we hit the API.
     if (tokenGateEnabled) {
-      if (
-        tokenGateChain !== "SOLANA_NFT" &&
-        tokenGateChain !== "SOLANA_SPL"
-      ) {
+      if (tokenGateChain !== "SOLANA_NFT" && tokenGateChain !== "SOLANA_SPL") {
         setError(
           "Only Solana gating is live right now — pick Solana NFT or SPL Token."
         );
@@ -306,9 +343,7 @@ export default function NewStreamPage() {
       if (tokenGateChain === "SOLANA_SPL") {
         const min = Number(tokenGateMinAmount);
         if (!min || min <= 0) {
-          setError(
-            "Set a minimum token balance (e.g. 100, 500, 1000000)."
-          );
+          setError("Set a minimum token balance (e.g. 100, 500, 1000000).");
           return;
         }
       }
@@ -336,6 +371,7 @@ export default function NewStreamPage() {
         requestAccessRequired,
         superChatsEnabled,
         superChatReceiverWallet,
+        subscriberGateEnabled,
         tokenGateEnabled,
         tokenGateChain: tokenGateEnabled ? tokenGateChain : null,
         tokenGateMint: tokenGateEnabled ? tokenGateMint.trim() || null : null,
@@ -700,6 +736,14 @@ export default function NewStreamPage() {
 
           {advancedOpen && (
             <div className="border-t border-ink-700 px-4 py-4 space-y-5">
+              {/* ── Custom Overlays — preload branded overlays that become
+                     selectable Presets in the live room's ⋯ → Overlays menu. */}
+              <CustomOverlaysField />
+
+              {/* ── Advertisements — upload video/image ads playable in the
+                     live room (⋯ → Advertisements + the green top-bar dot). */}
+              <LiveAdsField />
+
               {/* ── Schedule for later ──────────────────────────── */}
               <div>
                 <label className="flex items-center gap-3 px-3 py-2.5 rounded-xl border border-ink-600 hover:bg-ink-800/40 transition cursor-pointer">
@@ -717,8 +761,8 @@ export default function NewStreamPage() {
                       Schedule for later
                     </div>
                     <div className="text-xs text-ink-400">
-                      Pick a future date and time. Otherwise the space goes
-                      live immediately.
+                      Pick a future date and time. Otherwise the space goes live
+                      immediately.
                     </div>
                   </div>
                 </label>
@@ -894,6 +938,17 @@ export default function NewStreamPage() {
                     title="Referral only"
                     subtitle="Only people who joined Sigma using your referral link can enter."
                   />
+                  {/* Creator subs (phase 3) — offered only when the
+                      host's creator subscriptions are enabled. */}
+                  {creatorSubsEnabled && (
+                    <PrivacyChoice
+                      active={privacy === "SUBSCRIBERS"}
+                      onSelect={() => setPrivacy("SUBSCRIBERS")}
+                      icon={<BadgeCheck size={14} className="text-green-400" />}
+                      title="Subscribers only"
+                      subtitle="Only your paid subscribers can join — enforced when they connect."
+                    />
+                  )}
                 </div>
 
                 {/* Token Gate sub-config — chain picker + mint /
@@ -954,8 +1009,8 @@ export default function NewStreamPage() {
                           <span className="text-white font-semibold">
                             Note —
                           </span>{" "}
-                          viewers must hold at least one NFT from this mint
-                          in their connected Solana wallet to join. Verified
+                          viewers must hold at least one NFT from this mint in
+                          their connected Solana wallet to join. Verified
                           against the live RPC at join time.
                         </p>
                       </div>
@@ -992,9 +1047,9 @@ export default function NewStreamPage() {
                             <span className="text-white font-semibold">
                               Note —
                             </span>{" "}
-                            works for meme coins, alt coins, and utility
-                            tokens. Viewers must hold at least this amount of
-                            the token in their connected Solana wallet.
+                            works for meme coins, alt coins, and utility tokens.
+                            Viewers must hold at least this amount of the token
+                            in their connected Solana wallet.
                           </p>
                         </div>
                       </>
@@ -1066,7 +1121,9 @@ export default function NewStreamPage() {
                   <input
                     type="checkbox"
                     checked={showTradingViewDefault}
-                    onChange={(e) => setShowTradingViewDefault(e.target.checked)}
+                    onChange={(e) =>
+                      setShowTradingViewDefault(e.target.checked)
+                    }
                     className="h-4 w-4 accent-white"
                   />
                   <CandlestickChart size={14} className="text-green-300" />
@@ -1076,8 +1133,8 @@ export default function NewStreamPage() {
                     </div>
                     <div className="text-xs text-ink-400">
                       Opens this room straight into the live chart + swap for $
-                      {taggedToken.ticker}. Off → it opens as a normal video/audio
-                      stream.
+                      {taggedToken.ticker}. Off → it opens as a normal
+                      video/audio stream.
                     </div>
                   </div>
                 </label>
@@ -1336,8 +1393,8 @@ function CoPilotSection({
             </span>
           </div>
           <div className="text-xs text-ink-400">
-            Max joins as a co-host with the green diamond avatar — can
-            answer questions, summarize, fact-check.
+            Max joins as a co-host with the green diamond avatar — can answer
+            questions, summarize, fact-check.
           </div>
         </div>
       </label>

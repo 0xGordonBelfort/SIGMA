@@ -73,10 +73,17 @@ export async function verifyUsdcPayment(opts: {
  * the treasury) must receive the combined total — one leg can't satisfy
  * both. Returns false if the tx is missing/failed or any recipient is
  * short; RPC errors propagate so callers can fail closed.
+ *
+ * `fromWallet` (optional, creator-sub checkout): when provided, the tx
+ * must be SIGNED by that wallet — the same payer binding
+ * verifyUsdcPayment enforces, so a public treasury-crediting signature
+ * can't be replayed by a different account as their own payment.
+ * Omitted = legacy recipient-only behavior (existing callers unchanged).
  */
 export async function verifyUsdcTransfers(
   signature: string,
-  expected: { ownerAddress: string; minUsdc: number }[]
+  expected: { ownerAddress: string; minUsdc: number }[],
+  fromWallet?: string
 ): Promise<boolean> {
   if (expected.length === 0) return false;
 
@@ -85,6 +92,15 @@ export async function verifyUsdcTransfers(
     { maxSupportedTransactionVersion: 0 }
   );
   if (!tx || tx.meta?.err) return false;
+
+  if (fromWallet) {
+    const payer = fromWallet.trim();
+    if (!payer) return false;
+    const signedByPayer = tx.transaction.message.accountKeys.some(
+      (k) => k.signer && k.pubkey.toBase58() === payer
+    );
+    if (!signedByPayer) return false;
+  }
 
   const requiredByOwner = new Map<string, bigint>();
   for (const e of expected) {

@@ -45,6 +45,7 @@ import { AccountEmailCard } from "./AccountEmailCard";
 import { BlockedAccountsRow } from "./BlockedAccountsRow";
 import { DeleteAccountRow } from "./DeleteAccountRow";
 import { SubscriptionsPanel } from "./SubscriptionsPanel";
+import { CreatorSubsCard } from "./CreatorSubsCard";
 import { StreamSetupCard } from "./StreamSetupCard";
 import { SigmaWalletSection } from "./SigmaWalletSection";
 import { FounderBadgeCard } from "./FounderBadgeCard";
@@ -245,6 +246,12 @@ export default async function SettingsPage() {
           joinedAtIso: m.addedAt.toISOString(),
         }))}
       />
+
+      {/* ── 3b. CREATOR SUBSCRIPTIONS — monetization card (phase 3).
+          Client-fetching (GET /api/creator-subs/settings) and rendered
+          inline like SubscriptionsPanel: the card owns its own chrome,
+          entitlement/lock states included. */}
+      <CreatorSubsCard />
 
       {/* ── 4. FOUNDER BADGE ─────────────────────────────────────
           Standalone card — visual content (the badge image upload),

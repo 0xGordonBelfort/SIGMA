@@ -1,5 +1,6 @@
 // Stripe Checkout for the $18/mo GREEN_MATRIX badge subscription — the
-// hollow matrix-green checkmark + 2x Diamond rewards personal tier.
+// hollow matrix-green checkmark personal tier (badge only: the 2x
+// Diamond multiplier belongs to the org tiers — subscriptionPerks.ts).
 //
 // Contract (frozen — the settings/badge UI builds against this):
 //   200 { url }                         → redirect the browser to Stripe
@@ -13,16 +14,47 @@
 // window.location's to `url`. The webhook's enforceSingleLiveMatrixSub
 // backstop covers the check-then-act window of the 409 guard below.
 import { NextResponse } from "next/server";
+import { z } from "zod";
 import { stripe, matrixPriceId } from "@/lib/stripe";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { resolveReferrer } from "@/lib/referral";
 
-export async function POST() {
+// Optional body — { referral } is the purchase-time referral entry
+// (code or @handle). The body may be absent entirely (legacy callers).
+const BodySchema = z.object({
+  referral: z.string().max(40).nullable().optional(),
+});
+
+export async function POST(req: Request) {
   let user;
   try {
     user = await requireUser();
   } catch {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+
+  // Purchase-time referral (optional). Resolved server-side and stamped
+  // into the Checkout metadata; the webhook attaches it when (and only
+  // when) the buyer has no referrer yet — Affiliate.referredId is
+  // immutable, so an existing signup referrer always wins. An INVALID
+  // entry is a 400 (never silently drop attribution the buyer typed);
+  // a buyer who already has a referrer sends nothing (the UI locks the
+  // field), but a stale submit is tolerated and simply won't override.
+  let referralInput: string | null = null;
+  try {
+    const raw = await req.text();
+    if (raw) referralInput = BodySchema.parse(JSON.parse(raw)).referral ?? null;
+  } catch {
+    return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+  }
+  let purchaseReferrer: { id: string; referralCode: string } | null = null;
+  if (referralInput?.trim()) {
+    const resolved = await resolveReferrer(referralInput, user.id);
+    if (!resolved) {
+      return NextResponse.json({ error: "REFERRAL_INVALID" }, { status: 400 });
+    }
+    purchaseReferrer = { id: resolved.id, referralCode: resolved.referralCode };
   }
 
   // Honest 503 when the rails aren't wired: no secret key, or neither
@@ -40,8 +72,8 @@ export async function POST() {
   }
 
   // One live Matrix sub per user. GRACE_PERIOD still counts as subscribed —
-  // the badge/multiplier honor it, so selling a second sub during the grace
-  // window would double-bill.
+  // the badge honors it, so selling a second sub during the grace window
+  // would double-bill.
   const existing = await prisma.subscription.findFirst({
     where: {
       userId: user.id,
@@ -84,11 +116,19 @@ export async function POST() {
         kind: "GREEN_MATRIX",
         affiliateId: affiliate?.id ?? "",
         referrerId: affiliate?.referrerId ?? "",
+        // Purchase-time referral — resolved above; the webhook attaches
+        // it (empty-update upsert) before the first payout lookup.
+        purchaseReferrerId: purchaseReferrer?.id ?? "",
+        purchaseReferralCode: purchaseReferrer?.referralCode ?? "",
       },
       subscription_data: {
         metadata: {
           sigmaUserId: user.id,
           kind: "GREEN_MATRIX",
+          // Duplicated onto the subscription itself so the invoice.paid
+          // self-heal path (session event lost/late) can still attach.
+          purchaseReferrerId: purchaseReferrer?.id ?? "",
+          purchaseReferralCode: purchaseReferrer?.referralCode ?? "",
         },
       },
       success_url: `${process.env.NEXT_PUBLIC_APP_URL}/settings?matrix=success`,
