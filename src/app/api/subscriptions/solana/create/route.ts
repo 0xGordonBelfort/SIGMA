@@ -40,6 +40,7 @@ import {
   setSubscriptionReferrer,
   resolvePayoutPayee,
 } from "@/lib/purchaseReferral";
+import { usdcSignatureAlreadyUsed } from "@/lib/usdcReplay";
 
 const Schema = z.object({
   signature: z.string().min(20),
@@ -141,9 +142,19 @@ export async function POST(req: Request) {
   }
   const { signature, walletAddress, referral } = parsed;
 
-  // Idempotency
+  // Idempotency — same-surface retries (matrix/org share the Payment
+  // ledger) stay honest no-ops…
   const dupe = await prisma.payment.findUnique({ where: { externalId: signature } });
   if (dupe) return NextResponse.json({ ok: true, alreadyApplied: true });
+  // …but a signature ANOTHER surface already redeemed (creator sub /
+  // super chat — both can credit the treasury) is a replay: one
+  // on-chain payment buys exactly one thing (see usdcReplay.ts).
+  if (await usdcSignatureAlreadyUsed(signature)) {
+    return NextResponse.json(
+      { error: "SIGNATURE_ALREADY_USED" },
+      { status: 409 }
+    );
+  }
 
   // Stripe-sub conflict — same rule as GET (a redundant USDC payment
   // for a tier Stripe is already auto-renewing must not be swallowed).

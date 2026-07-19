@@ -13,6 +13,7 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { broadcastSuperChat } from "@/lib/super-chats";
 import { verifyUsdcTransfers } from "@/lib/solana";
+import { usdcSignatureAlreadyUsed } from "@/lib/usdcReplay";
 
 const ConfirmSchema = z.object({
   txHash: z.string().min(20).max(200),
@@ -50,13 +51,22 @@ export async function POST(
     return NextResponse.json({ error: "WRONG_METHOD" }, { status: 400 });
   }
 
-  // One on-chain payment funds at most one super chat.
+  // One on-chain payment funds at most one super chat…
   const reused = await prisma.superChat.findFirst({
     where: { txHash, status: "PAID", NOT: { id: sc.id } },
     select: { id: true },
   });
   if (reused) {
     return NextResponse.json({ error: "TX_ALREADY_USED" }, { status: 409 });
+  }
+  // …and at most one thing ANYWHERE: a signature the badge/org/creator
+  // checkouts already redeemed can't double as a super chat (all these
+  // surfaces can credit the same treasury — see usdcReplay.ts).
+  if (await usdcSignatureAlreadyUsed(txHash)) {
+    return NextResponse.json(
+      { error: "SIGNATURE_ALREADY_USED" },
+      { status: 409 }
+    );
   }
 
   const stream = await prisma.stream.findUnique({

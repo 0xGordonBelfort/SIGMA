@@ -22,6 +22,7 @@ import {
   ensurePayoutAnchor,
   markSubscriptionKindOrg,
 } from "@/lib/purchaseReferral";
+import { usdcSignatureAlreadyUsed } from "@/lib/usdcReplay";
 
 const BASE_USD = 99;
 const SEAT_USD = 9;
@@ -199,11 +200,19 @@ export async function PATCH(
   }
 
   // Idempotency — a signature that already produced a Payment row can't
-  // activate again (or be replayed from another payment surface).
+  // activate again (same-surface retries stay honest no-ops)…
   const dupe = await prisma.payment.findUnique({
     where: { externalId: txHash },
   });
   if (dupe) return NextResponse.json({ ok: true, alreadyApplied: true });
+  // …and a signature ANOTHER surface already redeemed (creator sub /
+  // super chat) is a replay — one payment, one purchase (usdcReplay.ts).
+  if (await usdcSignatureAlreadyUsed(txHash)) {
+    return NextResponse.json(
+      { error: "SIGNATURE_ALREADY_USED" },
+      { status: 409 }
+    );
+  }
 
   // Verify the on-chain USDC transfer to the treasury before any DB
   // mutation. Fail closed: an RPC outage must never activate for free.
