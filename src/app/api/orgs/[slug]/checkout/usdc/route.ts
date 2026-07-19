@@ -34,9 +34,13 @@ export async function POST(
   }
 
   const { slug } = await params;
+  // Filtered count: seats are billed for ACTIVE members only — the bare
+  // `_count.members` also counted REMOVED rows and inflated the quote.
   const org = await prisma.organization.findUnique({
     where: { slug },
-    include: { _count: { select: { members: true } } },
+    include: {
+      _count: { select: { members: { where: { status: "ACTIVE" } } } },
+    },
   });
   if (!org) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
   if (org.ownerId !== user.id) {
@@ -146,9 +150,13 @@ export async function PATCH(
   }
   const { txHash, discountCode } = confirmBody;
 
+  // ACTIVE-members-only count — must match the init POST above so the
+  // verified amount equals the quoted amount.
   const org = await prisma.organization.findUnique({
     where: { slug },
-    include: { _count: { select: { members: true } } },
+    include: {
+      _count: { select: { members: { where: { status: "ACTIVE" } } } },
+    },
   });
   if (!org) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
   if (org.ownerId !== user.id) {
