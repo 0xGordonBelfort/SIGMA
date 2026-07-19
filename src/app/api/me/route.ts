@@ -10,10 +10,17 @@ import {
 } from "@/lib/wallets";
 import { validateHandleFull } from "@/lib/handle-validation";
 
+/** JSON-safe user row: greenDiamonds becomes BigInt post-migration and
+ *  BigInt doesn't JSON.stringify — Number()-wrap it (values ≪ 2^53).
+ *  Works identically against the pre-migration Int column. */
+function jsonSafeUser<T extends { greenDiamonds?: unknown }>(u: T) {
+  return { ...u, greenDiamonds: Number(u.greenDiamonds ?? 0) };
+}
+
 export async function GET() {
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
-  return NextResponse.json({ user });
+  return NextResponse.json({ user: jsonSafeUser(user) });
 }
 
 const PatchSchema = z.object({
@@ -155,5 +162,5 @@ export async function PATCH(req: Request) {
     where: { id: user.id },
     data,
   });
-  return NextResponse.json({ user: updated });
+  return NextResponse.json({ user: jsonSafeUser(updated) });
 }

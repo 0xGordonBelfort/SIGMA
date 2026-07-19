@@ -427,10 +427,10 @@ export async function computePointsForUser(
       where: { id: userId },
       select: { embeddedWalletAddress: true, walletAddress: true },
     }),
-    // 2x Diamond multiplier for badge subscribers (Matrix sub / org owner /
-    // org seat) — fetched in the same parallel batch, applied ONCE at the
-    // end. Skipped entirely (hard 1, zero queries) when the caller asked
-    // for a multiplier-free total.
+    // 2x Diamond multiplier for org-tier subscribers (org owner / org
+    // seat — Matrix is badge-only) — fetched in the same parallel batch,
+    // applied ONCE at the end. Skipped entirely (hard 1, zero queries)
+    // when the caller asked for a multiplier-free total.
     opts?.applyMultiplier === false
       ? Promise.resolve(1)
       : getDiamondMultiplier(userId),
@@ -485,11 +485,12 @@ export async function computePointsForUser(
   // because the engine recomputes lifetime totals from scratch with no
   // time dimension, the 2x is RETROACTIVE — subscribing doubles a user's
   // ENTIRE historical balance and lapsing halves it back. That means a
-  // single $18 month timed to the halving snapshot would double a
-  // multi-year balance for the redemption. Coverage-window gating was
-  // considered and rejected here: the frozen subscriptionPerks contract is
-  // deliberately current-status ("covered NOW → 2x", batched, max 3
-  // queries), so windowing would need a different contract. The exploit
+  // single org-tier month ($99 base, or one $9 seat) timed to the halving
+  // snapshot would double a multi-year balance for the redemption.
+  // Coverage-window gating was considered and rejected here: the frozen
+  // subscriptionPerks contract is deliberately current-status ("covered
+  // NOW → 2x", batched, max 2 queries), so windowing would need a
+  // different contract. The exploit
   // is instead closed at the snapshot boundary: any halving-snapshot /
   // redemption code MUST call computePointsForUser(s) with
   // { applyMultiplier: false } to read multiplier-free totals. The
@@ -610,9 +611,9 @@ export async function computePointsForUsers(
       where: { id: { in: userIds } },
       select: { id: true, embeddedWalletAddress: true, walletAddress: true },
     }),
-    // 2x Diamond multiplier per user (Matrix sub / org owner / org seat).
-    // Skipped entirely (empty map → everyone defaults to 1, zero queries)
-    // when the caller asked for multiplier-free totals.
+    // 2x Diamond multiplier per user (org owner / org seat — Matrix is
+    // badge-only). Skipped entirely (empty map → everyone defaults to 1,
+    // zero queries) when the caller asked for multiplier-free totals.
     opts?.applyMultiplier === false
       ? Promise.resolve(new Map<string, number>())
       : getDiamondMultipliers(userIds),

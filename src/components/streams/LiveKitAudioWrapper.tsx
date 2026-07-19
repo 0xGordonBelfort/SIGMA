@@ -19,11 +19,20 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { LiveKitRoom, RoomAudioRenderer } from "@livekit/components-react";
 import "@livekit/components-styles";
+import { Lock } from "lucide-react";
+import { CreatorSubscribeModal } from "@/components/creator-subs/CreatorSubscribeModal";
 
 type State =
   | { phase: "loading" }
   | { phase: "connected"; token: string }
-  | { phase: "blocked"; note: string | null };
+  | {
+      phase: "blocked";
+      note: string | null;
+      /** SUBSCRIBER_ONLY — the creator's username for the Subscribe
+       *  CTA overlay (creator subs, phase 3). */
+      subscribeTo?: string | null;
+      priceUsd?: number | null;
+    };
 
 /** Map a token-endpoint error code to a viewer-facing CTA, or null to stay
  *  silent (not-found / demo / transient — the grid just shows muted). */
@@ -41,6 +50,43 @@ function noteForError(code: string): string | null {
   }
 }
 
+/** The subscribers-only lock overlay — blurred cover + lock card +
+ *  Subscribe CTA. Exported so the dev preview gallery can render the
+ *  exact production overlay over a mock room cover. */
+export function SubscriberGateOverlay({
+  username,
+  priceUsd,
+  onSubscribeClick,
+}: {
+  username: string;
+  priceUsd: number | null;
+  onSubscribeClick: () => void;
+}) {
+  return (
+    <div className="absolute inset-0 z-30 bg-black/55 backdrop-blur-md rounded-[inherit] flex flex-col items-center justify-center gap-2.5 px-6 text-center">
+      <span className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-green-400/50 bg-green-400/10 text-green-300">
+        <Lock size={17} />
+      </span>
+      <div className="text-[14px] font-extrabold text-white">
+        Subscribers-only live room
+        {priceUsd != null && (
+          <span className="text-green-300"> · ${priceUsd}/mo</span>
+        )}
+      </div>
+      <p className="text-[12px] text-ink-300 max-w-[32ch]">
+        @{username} streams this room for their subscribers.
+      </p>
+      <button
+        type="button"
+        onClick={onSubscribeClick}
+        className="h-9 px-4 rounded-full bg-green-500 hover:bg-green-400 text-black text-[13px] font-extrabold transition active:scale-[0.97]"
+      >
+        Subscribe to @{username}
+      </button>
+    </div>
+  );
+}
+
 export function LiveKitAudioWrapper({
   streamId,
   children,
@@ -49,6 +95,10 @@ export function LiveKitAudioWrapper({
   children: ReactNode;
 }) {
   const [state, setState] = useState<State>({ phase: "loading" });
+  // Bumped after a successful subscribe so the token fetch re-runs and
+  // the room connects without a manual reload.
+  const [retryNonce, setRetryNonce] = useState(0);
+  const [subModalOpen, setSubModalOpen] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -62,7 +112,18 @@ export function LiveKitAudioWrapper({
       .then(({ ok, d }) => {
         if (cancelled) return;
         if (ok && d?.token) setState({ phase: "connected", token: d.token });
-        else setState({ phase: "blocked", note: noteForError(d?.error ?? "") });
+        else if (d?.error === "SUBSCRIBER_ONLY") {
+          // Subscriber-gated room — full lock overlay with the
+          // Subscribe CTA rather than a passive note.
+          setState({
+            phase: "blocked",
+            note: null,
+            subscribeTo: d.creatorUsername ?? null,
+            priceUsd: d.priceUsd ?? null,
+          });
+        } else {
+          setState({ phase: "blocked", note: noteForError(d?.error ?? "") });
+        }
       })
       .catch(() => {
         if (!cancelled) setState({ phase: "blocked", note: null });
@@ -70,11 +131,13 @@ export function LiveKitAudioWrapper({
     return () => {
       cancelled = true;
     };
-  }, [streamId]);
+  }, [streamId, retryNonce]);
 
   const serverUrl = process.env.NEXT_PUBLIC_LIVEKIT_URL;
 
   if (state.phase !== "connected" || !serverUrl) {
+    const subscribeTo =
+      state.phase === "blocked" ? state.subscribeTo ?? null : null;
     return (
       <div className="relative h-full">
         {children}
@@ -82,6 +145,26 @@ export function LiveKitAudioWrapper({
           <div className="pointer-events-none absolute bottom-3 left-1/2 z-30 -translate-x-1/2 rounded-full bg-black/70 px-3 py-1 text-xs font-semibold text-white backdrop-blur">
             {state.note}
           </div>
+        )}
+        {/* Subscriber gate — blurred cover over the room visual + the
+            lock card w/ Subscribe CTA (the gated-post wall's sibling). */}
+        {subscribeTo && (
+          <>
+            <SubscriberGateOverlay
+              username={subscribeTo}
+              priceUsd={state.phase === "blocked" ? state.priceUsd ?? null : null}
+              onSubscribeClick={() => setSubModalOpen(true)}
+            />
+            <CreatorSubscribeModal
+              creator={{ username: subscribeTo }}
+              open={subModalOpen}
+              onClose={() => setSubModalOpen(false)}
+              onSubscribed={() => {
+                setSubModalOpen(false);
+                setRetryNonce((n) => n + 1); // re-mint the token → join
+              }}
+            />
+          </>
         )}
       </div>
     );

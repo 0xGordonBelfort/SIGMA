@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { resolveEarnCredits } from "@/lib/diamonds/credit";
 
 export const dynamic = "force-dynamic";
 
@@ -59,6 +60,14 @@ export async function POST(
     // fail P2002 and the whole transaction (heart + count + diamond mint)
     // rolls back — no double-minted diamonds.
     const hourBucket = Math.floor(Date.now() / HEART_COOLDOWN_MS);
+    // EARN-time 2× multiplier (org badge tiers, subscriptionPerks) —
+    // resolved BEFORE the atomic write via the shared credit helper so
+    // the doubled amount rides the same race-proof transaction. Never
+    // retroactive: the credited value is final at mint time.
+    const [posterCredit, hearterCredit] = await resolveEarnCredits([
+      { userId: bounty.posterUserId, amount: 1 },
+      { userId: user.id, amount: 1 },
+    ]);
     const [, updated] = await prisma.$transaction([
       prisma.bountyHeart.create({ data: { bountyId: id, userId: user.id, hourBucket } }),
       prisma.bounty.update({
@@ -66,15 +75,17 @@ export async function POST(
         data: { heartCount: { increment: 1 } },
         select: { heartCount: true },
       }),
-      // Both sides of the interaction earn: 1 diamond to the creator…
+      // Both sides of the interaction earn: 1 diamond (×multiplier) to
+      // the creator…
       prisma.user.update({
         where: { id: bounty.posterUserId },
-        data: { greenDiamonds: { increment: 1 } },
+        data: { greenDiamonds: { increment: posterCredit.credited } },
       }),
-      // …and 1 diamond to the hearter (self-hearts are blocked above).
+      // …and 1 diamond (×multiplier) to the hearter (self-hearts are
+      // blocked above).
       prisma.user.update({
         where: { id: user.id },
-        data: { greenDiamonds: { increment: 1 } },
+        data: { greenDiamonds: { increment: hearterCredit.credited } },
       }),
     ]);
     return NextResponse.json({ ok: true, hearts: updated.heartCount });

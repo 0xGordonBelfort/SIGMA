@@ -5,7 +5,7 @@
 //       - kind "org_subscription" → flip the Organization ACTIVE, capture
 //         base/seat item ids (gold check + Δ seats derive from org status).
 //       - kind "GREEN_MATRIX"     → upsert the $18/mo personal Matrix badge
-//         Subscription row (hollow green check + 2x Diamonds).
+//         Subscription row (hollow green check — badge only, no 2x).
 //       - legacy metadata.userId  → the retired $18 ACCESS membership.
 //   • invoice.paid → record Payment + affiliate payout, roll the billing
 //     window forward (this is what keeps badges/multipliers alive monthly).
@@ -18,6 +18,14 @@
 // module must assume the event is already authenticated.
 import { stripe, affiliateCutCents } from "@/lib/stripe";
 import { prisma } from "@/lib/prisma";
+import {
+  setSubscriptionReferrer,
+  setOrganizationReferrer,
+  getSubscriptionReferrer,
+  getOrganizationReferrer,
+  resolvePayoutPayee,
+  ensurePayoutAnchor,
+} from "@/lib/purchaseReferral";
 import type Stripe from "stripe";
 
 /**
@@ -31,7 +39,7 @@ import type Stripe from "stripe";
  * explicit non-guarantee of event ordering + up-to-3-days of retries:
  * a redelivered invoice.paid that arrives AFTER the user canceled must
  * write CANCELED (the live truth we just retrieved), never a hardcoded
- * ACTIVE that would resurrect the badge + 2x multiplier forever.
+ * ACTIVE that would resurrect the badge forever.
  */
 function mapStripeStatus(
   status: Stripe.Subscription.Status
@@ -91,6 +99,24 @@ async function enforceSingleLiveMatrixSub(userId: string): Promise<void> {
   }
 }
 
+// Purchase-time referral — PER-PURCHASE attribution. The badge checkouts
+// let the buyer name a referrer for EACH purchase; the checkout route
+// resolves it server-side and stamps { purchaseReferrerId,
+// purchaseReferralCode } into the session AND subscription metadata.
+// Here that referrer is written onto the purchased row itself
+// (Subscription.referrerId / Organization.referrerId — the referrer
+// rides that row's renewals), and every invoice.paid resolves its
+// payout payee via resolvePayoutPayee(): purchase metadata → stored row
+// referrer → signup Affiliate row (LEGACY fallback only). The signup
+// Affiliate row keeps recording signup attribution but no longer has
+// payout authority for badge subscriptions.
+//
+// NOTE: purchase-time entry deliberately SKIPS the signup bootstrap's
+// 30-minute account-age window — that window exists to stop an
+// established account from retroactively minting attribution via the
+// free bootstrap replay, whereas this path is explicit buyer intent
+// expressed inside a PAID checkout, resolved and stamped server-side.
+
 export async function processStripeEvent(event: Stripe.Event): Promise<void> {
   switch (event.type) {
     case "checkout.session.completed": {
@@ -124,6 +150,15 @@ export async function processStripeEvent(event: Stripe.Event): Promise<void> {
             currentPeriodEnd: new Date(stripeSub.current_period_end * 1000),
           },
         });
+        // Purchase-time referral — stored on the ORG row itself (the
+        // named referrer rides this org's renewals; per-purchase model,
+        // graceful no-op pre-migration).
+        await setOrganizationReferrer(
+          orgId,
+          session.metadata?.purchaseReferrerId ||
+            stripeSub.metadata?.purchaseReferrerId ||
+            null
+        );
         break;
       }
 
@@ -145,7 +180,7 @@ export async function processStripeEvent(event: Stripe.Event): Promise<void> {
         // update leaves the existing status alone and create assumes
         // ACTIVE (checkout just completed — payment settled).
         const mapped = mapStripeStatus(stripeSub.status);
-        await prisma.subscription.upsert({
+        const subRow = await prisma.subscription.upsert({
           where: { externalId: subId },
           update: {
             ...(mapped ? { status: mapped } : {}),
@@ -166,7 +201,18 @@ export async function processStripeEvent(event: Stripe.Event): Promise<void> {
             currentPeriodStart: new Date(stripeSub.current_period_start * 1000),
             currentPeriodEnd: new Date(stripeSub.current_period_end * 1000),
           },
+          select: { id: true },
         });
+        // Purchase-time referral — stored on THIS subscription row (the
+        // named referrer rides its renewals; per-purchase model,
+        // graceful no-op pre-migration — invoice.paid can still pay the
+        // right referrer from the Stripe subscription's own metadata).
+        await setSubscriptionReferrer(
+          subRow.id,
+          session.metadata?.purchaseReferrerId ||
+            stripeSub.metadata?.purchaseReferrerId ||
+            null
+        );
         // Duplicate-subscription backstop — see enforceSingleLiveMatrixSub.
         await enforceSingleLiveMatrixSub(sigmaUserId);
         // Deliberately NO notification here: NotificationType has no
@@ -243,24 +289,42 @@ export async function processStripeEvent(event: Stripe.Event): Promise<void> {
 
         // Affiliate payout (20% — AFFILIATE_PERCENTAGE_ORG in
         // src/lib/stripe.ts). $99 * 0.20 = $19.80 → 1980¢, marketed
-        // as "$20/mo to the referrer".
+        // as "$20/mo to the referrer". PAYEE resolution is per-purchase:
+        // the Stripe subscription's own purchase metadata → the org
+        // row's stored referrerId → the signup Affiliate row (legacy
+        // fallback). Keep the org row's column in sync opportunistically
+        // (covers a migration that ran after checkout).
+        await setOrganizationReferrer(
+          org.id,
+          stripeSub.metadata?.purchaseReferrerId || null
+        );
         const orgAffiliate = await prisma.affiliate.findUnique({
           where: { referredId: org.ownerId },
         });
-        if (orgAffiliate) {
-          await prisma.affiliatePayout.upsert({
-            where: { id: `${orgPayment.id}-affiliate` },
-            update: {},
-            create: {
-              id: `${orgPayment.id}-affiliate`,
-              affiliateId: orgAffiliate.id,
-              paymentId: orgPayment.id,
-              payeeId: orgAffiliate.referrerId,
-              amountUsdCents: affiliateCutCents(invoice.amount_paid, "org"),
-              method: "STRIPE",
-              status: "pending",
-            },
-          });
+        const orgPayee = resolvePayoutPayee({
+          buyerId: org.ownerId,
+          purchaseReferrerId: stripeSub.metadata?.purchaseReferrerId,
+          storedReferrerId: await getOrganizationReferrer(org.id),
+          signupReferrerId: orgAffiliate?.referrerId,
+        });
+        if (orgPayee) {
+          const anchorId =
+            orgAffiliate?.id ?? (await ensurePayoutAnchor(org.ownerId, orgPayee));
+          if (anchorId) {
+            await prisma.affiliatePayout.upsert({
+              where: { id: `${orgPayment.id}-affiliate` },
+              update: {},
+              create: {
+                id: `${orgPayment.id}-affiliate`,
+                affiliateId: anchorId,
+                paymentId: orgPayment.id,
+                payeeId: orgPayee,
+                amountUsdCents: affiliateCutCents(invoice.amount_paid, "org"),
+                method: "STRIPE",
+                status: "pending",
+              },
+            });
+          }
         }
         break;
       }
@@ -319,8 +383,8 @@ export async function processStripeEvent(event: Stripe.Event): Promise<void> {
         // Roll the billing window forward. Status mirrors the live
         // Stripe subscription (mapped === null leaves it untouched);
         // grace/renewal flags clear ONLY on a genuinely-active sub —
-        // badges.ts and subscriptionPerks.ts honor ACTIVE/GRACE_PERIOD
-        // rows and the freeze cron watches gracePeriodEndsAt.
+        // badges.ts honors ACTIVE/GRACE_PERIOD rows and the lapse
+        // cron watches gracePeriodEndsAt.
         // (renewalPromptedAt clears per its schema contract: reset on
         // every successful renewal.)
         await prisma.subscription.update({
@@ -352,23 +416,43 @@ export async function processStripeEvent(event: Stripe.Event): Promise<void> {
 
       // Affiliate payout (39% — AFFILIATE_PERCENTAGE in src/lib/stripe.ts).
       // $18 * 0.39 = $7.02 → 702¢, marketed as "$7/mo to the referrer".
+      // PAYEE resolution is per-purchase: the Stripe subscription's own
+      // purchase metadata (survives every renewal AND the ordering race
+      // where invoice.paid lands before checkout.session.completed) →
+      // the row's stored referrerId → the signup Affiliate row (legacy
+      // fallback). The row's column is synced opportunistically so a
+      // late-run migration backfills itself on the next renewal.
+      await setSubscriptionReferrer(
+        sub.id,
+        stripeSub.metadata?.purchaseReferrerId || null
+      );
       const affiliate = await prisma.affiliate.findUnique({
         where: { referredId: sub.userId },
       });
-      if (affiliate) {
-        await prisma.affiliatePayout.upsert({
-          where: { id: `${payment.id}-affiliate` },
-          update: {},
-          create: {
-            id: `${payment.id}-affiliate`,
-            affiliateId: affiliate.id,
-            paymentId: payment.id,
-            payeeId: affiliate.referrerId,
-            amountUsdCents: affiliateCutCents(invoice.amount_paid, "membership"),
-            method: "STRIPE",
-            status: "pending",
-          },
-        });
+      const payee = resolvePayoutPayee({
+        buyerId: sub.userId,
+        purchaseReferrerId: stripeSub.metadata?.purchaseReferrerId,
+        storedReferrerId: await getSubscriptionReferrer(sub.id),
+        signupReferrerId: affiliate?.referrerId,
+      });
+      if (payee) {
+        const anchorId =
+          affiliate?.id ?? (await ensurePayoutAnchor(sub.userId, payee));
+        if (anchorId) {
+          await prisma.affiliatePayout.upsert({
+            where: { id: `${payment.id}-affiliate` },
+            update: {},
+            create: {
+              id: `${payment.id}-affiliate`,
+              affiliateId: anchorId,
+              paymentId: payment.id,
+              payeeId: payee,
+              amountUsdCents: affiliateCutCents(invoice.amount_paid, "membership"),
+              method: "STRIPE",
+              status: "pending",
+            },
+          });
+        }
       }
       break;
     }

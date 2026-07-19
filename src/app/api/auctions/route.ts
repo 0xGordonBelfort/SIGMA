@@ -18,9 +18,10 @@ export async function GET() {
   return NextResponse.json({ auctions });
 }
 
-// Amount ceilings mirror the bid route — a fat-fingered/overflow value can't
-// 500 or overflow the greenDiamonds Int / BigInt(round) call.
-const MAX_AMOUNT = 1e12;
+// Amount ceilings mirror the bid route. HISTORY: an Int32-overflow guard for
+// the old greenDiamonds Int column; BigInt now (phase 4, M1) — the remaining
+// constraints are JS number precision (≪ 2^53) + sanity. Relaxed 1e12 → 1e15.
+const MAX_AMOUNT = 1e15;
 
 const OddsSchema = z
   .array(

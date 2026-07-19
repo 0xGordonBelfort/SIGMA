@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { getBadgesForUsers } from "@/lib/badges";
+import { resolvePostGates } from "@/lib/creatorSubs";
 import { PostCard, PostCardData } from "@/components/post/PostCard";
 
 export const dynamic = "force-dynamic";
@@ -27,22 +28,53 @@ export default async function BookmarksPage() {
 
   const badgeMap = await getBadgesForUsers(bookmarks.map((b) => b.post.author.id));
 
-  const posts: PostCardData[] = bookmarks.map((b) => ({
-    id: b.post.id,
-    body: b.post.body,
-    type: b.post.type,
-    createdAt: b.post.createdAt.toISOString(),
-    bookmarked: true,
-    author: { ...b.post.author, badges: badgeMap.get(b.post.author.id) ?? [] },
-    media: b.post.media.map((m) => ({
-      id: m.id,
-      url: m.url,
-      thumbnailUrl: m.thumbnailUrl,
-      kind: m.kind,
-      width: m.width,
-      height: m.height,
-    })),
-  }));
+  // Subscriber-only redaction (P4 security sweep) — this server page
+  // shapes rows OUTSIDE shapePosts and was leaking gated bodies/media;
+  // a lapsed subscriber's bookmarks must re-lock here exactly like the
+  // /api/bookmarks route.
+  const { gatedIds, locked } = await resolvePostGates({
+    viewerId: user.id,
+    posts: bookmarks.map((b) => ({ id: b.post.id, authorId: b.post.authorId })),
+  });
+
+  const posts: PostCardData[] = bookmarks.map((b) => {
+    const gate = locked.get(b.post.id);
+    return {
+      id: b.post.id,
+      body: gate ? null : b.post.body,
+      type: b.post.type,
+      createdAt: b.post.createdAt.toISOString(),
+      bookmarked: true,
+      author: { ...b.post.author, badges: badgeMap.get(b.post.author.id) ?? [] },
+      audience: gatedIds.has(b.post.id) ? "SUBSCRIBERS" : "PUBLIC",
+      gated: !!gate,
+      gate: gate
+        ? {
+            priceUsd:
+              gate.priceUsdCents != null ? gate.priceUsdCents / 100 : null,
+          }
+        : null,
+      media: b.post.media.map((m) =>
+        gate
+          ? {
+              id: m.id,
+              url: "",
+              thumbnailUrl: null,
+              kind: m.kind,
+              width: m.width,
+              height: m.height,
+            }
+          : {
+              id: m.id,
+              url: m.url,
+              thumbnailUrl: m.thumbnailUrl,
+              kind: m.kind,
+              width: m.width,
+              height: m.height,
+            }
+      ),
+    };
+  });
 
   return (
     <div>
