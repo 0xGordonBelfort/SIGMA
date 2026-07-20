@@ -111,6 +111,12 @@ export function LiveSpaceCard({
   const host = space.creator;
   const { openRoom } = useLiveRoom();
   return (
+    // Round 32 (item 8, user redesign of the previously-locked card): the
+    // info no longer OVERLAYS the graphic. Cue-card grammar instead — a
+    // clean art block on top (cover image / gradient, nothing printed over
+    // it), then title · host · listeners · badges stacked in a content
+    // block underneath, exactly like the rail cards. ONE component — every
+    // mount (live grid, feed items, dock module) inherits this shape.
     <button
       type="button"
       aria-label={`Open ${space.title} — join the live room`}
@@ -124,72 +130,74 @@ export function LiveSpaceCard({
           },
         })
       }
-      className="relative rounded-2xl overflow-hidden border border-ink-600 hover:border-white transition aspect-[16/10] block w-full text-left"
-      style={
-        space.backgroundUrl
-          ? {
-              backgroundImage: `url(${space.backgroundUrl})`,
-              backgroundSize: "cover",
-              backgroundPosition: "center",
-            }
-          : undefined
-      }
+      className="group block w-full overflow-hidden rounded-2xl border border-ink-600 bg-ink-800 text-left transition hover:border-white/50"
     >
+      {/* ── ART — clean, no overlaid info. ── */}
       <div
-        className={
+        className="relative aspect-[16/9] w-full"
+        style={
           space.backgroundUrl
-            ? "absolute inset-0 bg-gradient-to-t from-black via-black/50 to-black/10"
-            : "absolute inset-0 bg-gradient-to-br from-ink-700 to-ink-900"
+            ? {
+                backgroundImage: `url(${space.backgroundUrl})`,
+                backgroundSize: "cover",
+                backgroundPosition: "center",
+              }
+            : undefined
         }
-      />
-      <div className="relative h-full p-4 flex flex-col justify-between">
+      >
+        {!space.backgroundUrl && (
+          <div className="absolute inset-0 bg-gradient-to-br from-ink-700 to-ink-900" />
+        )}
+      </div>
+
+      {/* ── INFO BLOCK — badges row, title, host row. ── */}
+      <div className="p-3">
         <div className="flex items-center gap-2">
           <LiveBadge />
-          <span className="text-[11px] uppercase text-ink-200 font-semibold tracking-wide">
+          <span className="text-[10px] uppercase text-ink-300 font-semibold tracking-wide">
             {space.mode === "AUDIO" ? "Audio space" : "Video room"}
           </span>
-          <span className="ml-auto text-[11px] text-white bg-black/60 border border-ink-400 px-2 py-0.5 rounded-full inline-flex items-center gap-1">
+          <span className="ml-auto inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.06] px-2 py-0.5 text-[11px] tabular-nums text-white">
             <Headphones size={11} />
             {space.listenerEstimate}
           </span>
         </div>
 
-        <div>
-          <div className="flex items-center gap-2 mb-2">
-            <Avatar
-              src={host.avatarUrl}
-              alt={host.username}
-              size={32}
-              className="ring-2 ring-black"
-            />
-            <div className="min-w-0">
-              <div className="text-xs font-bold text-white truncate">
-                {host.displayName ?? host.username}
-              </div>
-              <div className="text-[10px] text-ink-300 truncate">
-                @{host.username}
-              </div>
+        <h3
+          className="mt-2 text-[14px] font-bold leading-snug text-white whitespace-nowrap overflow-hidden text-ellipsis"
+          title={space.title}
+        >
+          {truncateLiveTitle(space.title)}
+        </h3>
+
+        <div className="mt-2 flex items-center gap-2">
+          <Avatar
+            src={host.avatarUrl}
+            alt={host.username}
+            size={26}
+            className="ring-1 ring-white/10"
+          />
+          <div className="min-w-0">
+            <div className="text-[12px] font-bold text-white truncate leading-tight">
+              {host.displayName ?? host.username}
             </div>
-            {space.hosts.length > 1 && (
-              <div className="ml-auto flex -space-x-2">
-                {space.hosts.slice(1, 4).map((h) => (
-                  <Avatar
-                    key={h.id}
-                    src={h.avatarUrl}
-                    alt={h.username}
-                    size={24}
-                    className="ring-2 ring-black"
-                  />
-                ))}
-              </div>
-            )}
+            <div className="text-[10px] text-ink-400 truncate leading-tight">
+              @{host.username}
+            </div>
           </div>
-          <h3
-            className="text-base font-bold text-white drop-shadow whitespace-nowrap overflow-hidden text-ellipsis"
-            title={space.title}
-          >
-            {truncateLiveTitle(space.title)}
-          </h3>
+          {space.hosts.length > 1 && (
+            <div className="ml-auto flex -space-x-2">
+              {space.hosts.slice(1, 4).map((h) => (
+                <Avatar
+                  key={h.id}
+                  src={h.avatarUrl}
+                  alt={h.username}
+                  size={20}
+                  className="ring-2 ring-ink-800"
+                />
+              ))}
+            </div>
+          )}
         </div>
       </div>
     </button>

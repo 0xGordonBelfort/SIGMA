@@ -1,45 +1,47 @@
 "use client";
 
 // LiveTokensModule — dock module: the most active fair-launch tokens as
-// the v2 LIVE ROOM's DEX-drawer BUBBLES (round 30, item 2): the drawer's
-// own TokenCard (5:3 motif art + spark + pill + bond LCD + title/⋮ + MC +
-// creator chip + ◆/♥ CueStats), REUSED from the liveroom decks stack —
-// not cloned — in the locked 2-up snap-band grammar (DockCueBands).
-// Per-bubble extras: the standardized ⋮ menu (the locked six options) and
-// a ♥ that reaches the app-wide DiamondRewards bus (DeckHeartContext →
-// rewardFromHeart). Clicks keep the module's original destination (the
-// token's community page).
+// the EXACT Quick Trade cue-card rows (round 32, item 11): the REAL
+// TerminalTokenRow — the Terminal board's dense horizontal banner bubble
+// (bonding-ring art + contract chip + name/$TICKER + ◆♥⋮ + creator/age/24h
+// + MC/VOL/HOLDERS + T10/gauge/socials + Fast Buy, every hover state) —
+// REUSED, not cloned, stacked vertically 5–6 rows. The row is w-full
+// fluid and the Terminal board runs it in ~310–420px columns, so the
+// dock's wider ~470px inner column needs NO size adaptation — only this
+// stacked container. The row owns its own ♥→diamond bus wiring and the
+// standardized ⋮ menu, so r30's DeckHeartContext bridge + menu clone are
+// gone with the drawer bubbles. Row clicks land on the Terminal's ?v2=
+// TradeView (the Quick Trade destination); Fast Buy keeps the board's
+// pre-deploy console stub on this surface.
 //
-// Data: /api/launchpad/live?kind=fair (volume-desc, createdAt-desc —
-// same ordering /dex renders). Polled on a 45s interval through a
-// module-level shared cache (the useSolUsd pattern): N mounted
-// consumers produce at most ONE fetch per window, and one interval
-// runs while ANY consumer is mounted.
+// Data (UNCHANGED): /api/launchpad/live?kind=fair (volume-desc,
+// createdAt-desc — same ordering /dex renders). Polled on a 45s interval
+// through a module-level shared cache (the useSolUsd pattern): N mounted
+// consumers produce at most ONE fetch per window, and one interval runs
+// while ANY consumer is mounted.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { RotateCw } from "lucide-react";
 import { DEMO_MODE } from "@/lib/demoMode";
-import { terminalLinks } from "@/lib/terminal/source";
 import {
   liveFairLaunches,
   type FakeSigmaLaunch,
 } from "@/components/launchpad/fakeLaunches";
 import type { LaunchCardData } from "@/lib/launchpad/serialize";
+import { TerminalTokenRow } from "@/components/launchpad/TerminalTokenRow";
 import {
-  DeckHeartContext,
-  TokenCard as DeckTokenCard,
-} from "@/components/liveroom/decks/DecksDrawer";
-import {
-  flashItemToast,
-  standardItemActions,
-} from "@/components/launchpad/standardItemActions";
-import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
-import { DockCueBands } from "./DockCueBands";
+  terminalEntryFromLaunch,
+  type TerminalEntry,
+} from "@/components/launchpad/terminalData";
+import { DockDensityContext } from "./DockCueBands";
 
 const REFRESH_MS = 45_000;
-// Round 30 (item 1): every dock module caps at 4 cards (2 snap bands).
-const MAX_CARDS = 4;
+// Round 32 (item 11): 5–6 quick-trade rows stacked vertically.
+const MAX_CARDS = 6;
+// Board default quick-buy amount (SOL) — mirrors TerminalBoard's toolbar
+// initial value; the dock has no per-column toolbar.
+const QUICK_BUY_SOL = 1;
 
 /* ── shared module cache (one fetch per window across all mounts) ── */
 
@@ -117,59 +119,35 @@ function useLiveLaunches(): CacheState & { retry: () => void } {
 export function LiveTokensModule() {
   const { launches, failed, retry } = useLiveLaunches();
   const router = useRouter();
-  const rewards = useDiamondRewards();
+  const { moduleCount } = useContext(DockDensityContext);
 
-  // Bubble data — FakeSigmaLaunch shape (serializeForCard rows satisfy it;
-  // the demo path uses the fixture set directly).
-  const cards = useMemo<FakeSigmaLaunch[] | null>(() => {
+  // Row data — FakeSigmaLaunch shape (serializeForCard rows satisfy it;
+  // the demo path uses the fixture set directly), adapted to the board's
+  // TerminalEntry through the SAME terminalEntryFromLaunch the rails use.
+  // Graduated rows keep their bucket so the lifecycle fee/gauge read right.
+  const entries = useMemo<TerminalEntry[] | null>(() => {
     if (launches === null) return null;
-    if (launches.length === 0)
-      return DEMO_MODE ? liveFairLaunches().slice(0, MAX_CARDS) : [];
-    return (launches as unknown as FakeSigmaLaunch[]).slice(0, MAX_CARDS);
+    // Same demo-fallback guard as before: fixtures only when the API
+    // resolved empty under DEMO_MODE.
+    const rows: FakeSigmaLaunch[] =
+      launches.length === 0
+        ? DEMO_MODE
+          ? liveFairLaunches()
+          : []
+        : (launches as unknown as FakeSigmaLaunch[]);
+    return rows
+      .slice(0, MAX_CARDS)
+      .map((l) =>
+        terminalEntryFromLaunch(
+          l,
+          (l as { status?: string }).status === "GRADUATED"
+            ? "graduated"
+            : "mid"
+        )
+      );
   }, [launches]);
 
-  // ── ♥ bridge — DeckHeartContext → the app-wide DiamondRewards bus. The
-  // drawer's CueStats fires the context callback with NO args, so a
-  // capture-phase listener on the module root stashes the tapped heart
-  // button's rect just before the callback runs; rewardFromHeart then
-  // flies the reward from that exact spot.
-  const rootRef = useRef<HTMLDivElement>(null);
-  const lastHeartRectRef = useRef<DOMRect | null>(null);
-  useEffect(() => {
-    const el = rootRef.current;
-    if (!el) return;
-    const onDown = (e: Event) => {
-      const btn = (e.target as HTMLElement).closest?.(
-        'button[aria-label="Send a heart"]'
-      );
-      if (btn) lastHeartRectRef.current = btn.getBoundingClientRect();
-    };
-    el.addEventListener("click", onDown, true);
-    return () => el.removeEventListener("click", onDown, true);
-  }, []);
-  const onHeart = () => {
-    const heartRect = lastHeartRectRef.current;
-    if (heartRect) rewards?.rewardFromHeart({ heartRect });
-  };
-
-  // ── standardized ⋮ menu (the locked six options) ──
-  const [menu, setMenu] = useState<{
-    rect: DOMRect;
-    launch: FakeSigmaLaunch;
-  } | null>(null);
-  useEffect(() => {
-    if (!menu) return;
-    const close = () => setMenu(null);
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && close();
-    window.addEventListener("keydown", onKey);
-    window.addEventListener("scroll", close, true);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener("scroll", close, true);
-    };
-  }, [menu]);
-
-  if (cards === null && failed) {
+  if (entries === null && failed) {
     return (
       <div className="px-3 py-6 text-center">
         <p className="text-[11px] text-ink-400">
@@ -187,21 +165,27 @@ export function LiveTokensModule() {
     );
   }
 
-  if (cards === null) {
+  if (entries === null) {
     return (
-      <div className="grid grid-cols-2 gap-3 p-3 animate-pulse" aria-hidden>
-        {Array.from({ length: 2 }).map((_, i) => (
-          <div key={i}>
-            <div className="aspect-[5/3] rounded-[10px] bg-ink-800" />
-            <div className="mt-2 h-2.5 w-20 rounded-full bg-ink-800" />
-            <div className="mt-1.5 h-2 w-14 rounded-full bg-ink-800" />
+      <div className="flex flex-col gap-2 p-3 animate-pulse" aria-hidden>
+        {Array.from({ length: 3 }).map((_, i) => (
+          <div
+            key={i}
+            className="flex items-center gap-3 rounded-2xl border border-white/[0.07] bg-ink-800 p-2"
+          >
+            <div className="h-16 w-16 shrink-0 rounded-xl bg-ink-700" />
+            <div className="min-w-0 flex-1 space-y-2">
+              <div className="h-3 w-28 rounded-full bg-ink-700" />
+              <div className="h-2.5 w-40 rounded-full bg-ink-700/70" />
+            </div>
+            <div className="h-8 w-20 shrink-0 rounded-lg bg-ink-700" />
           </div>
         ))}
       </div>
     );
   }
 
-  if (cards.length === 0) {
+  if (entries.length === 0) {
     return (
       <p className="px-3 py-6 text-center text-[11px] text-ink-400">
         Nothing live right now.
@@ -210,70 +194,37 @@ export function LiveTokensModule() {
   }
 
   return (
-    <div ref={rootRef} className="p-3" data-testid="dock-live-tokens-bubbles">
-      <DeckHeartContext.Provider value={onHeart}>
-        <DockCueBands>
-          {cards.map((l) => (
-            <DeckTokenCard
-              key={l.mint}
-              launch={l}
-              tone="green"
-              // Clicks keep the module's original destination — the
-              // token's community page.
-              onOpen={() => router.push(terminalLinks.community(l.mint))}
-              onMenu={(rect) => setMenu({ rect, launch: l })}
-            />
-          ))}
-        </DockCueBands>
-      </DeckHeartContext.Provider>
-
-      {/* The standardized ⋮ menu — the locked six options, positioned at
-          the tapped ⋮ (fixed = viewport coords; closes on outside click /
-          Esc / scroll). Actions ack via the board's flashItemToast. */}
-      {menu && (
-        <>
-          <div
-            className="fixed inset-0 z-[90]"
-            aria-hidden
-            onClick={() => setMenu(null)}
-          />
-          <div
-            role="menu"
-            className="fixed z-[95] min-w-[196px] rounded-xl border border-ink-700 bg-ink-800 py-1 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.85)]"
-            style={{
-              top: Math.min(menu.rect.bottom + 6, window.innerHeight - 250),
-              left: Math.min(menu.rect.left - 150, window.innerWidth - 210),
-            }}
-          >
-            {standardItemActions({
-              onPost: () => flashItemToast(`Posted $${menu.launch.ticker}`),
-              onQuotePost: () =>
-                flashItemToast(`Quote post — $${menu.launch.ticker}`),
-              onSendDM: () => flashItemToast(`Sent $${menu.launch.ticker} via DM`),
-              onPinLiveRoom: () =>
-                flashItemToast(`Pin to Live Room — coming soon`),
-              onVideoOverlay: () =>
-                flashItemToast("Video Overlay — coming to Live Rooms"),
-              onReactVideo: () =>
-                flashItemToast(`React with Video — $${menu.launch.ticker}`),
-            }).map(({ label, icon: Icon, onClick }) => (
-              <button
-                key={label}
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  onClick?.();
-                  setMenu(null);
-                }}
-                className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-[13px] font-semibold text-ink-100 transition hover:bg-white/10"
-              >
-                <Icon size={15} className="shrink-0 text-ink-300" />
-                {label}
-              </button>
-            ))}
-          </div>
-        </>
-      )}
+    // Round 32 (item 9): with ≥2 modules docked the stack caps its height
+    // and scrolls INTERNALLY (the dock column itself never grows); a lone
+    // module has the vertical room for all 5–6 rows uncapped.
+    <div
+      className={
+        "flex flex-col gap-2 p-3 " +
+        (moduleCount >= 2 ? "max-h-[320px] overflow-y-auto overscroll-contain" : "")
+      }
+      data-testid="dock-live-tokens-rows"
+    >
+      {entries.map((entry) => (
+        <TerminalTokenRow
+          key={entry.launch.mint}
+          entry={entry}
+          quickBuySol={QUICK_BUY_SOL}
+          // Rows land on the Terminal's ?v2= TradeView — the same
+          // destination Quick Trade board rows use (was the community
+          // page in the r30 bubble treatment).
+          onOpen={(e) =>
+            router.push(`/launchpad?tab=dex&v2=${e.launch.mint}`, {
+              scroll: false,
+            })
+          }
+          // Pre-deploy console stub — the same behavior the Terminal
+          // preview's Fast Buy uses for mock/unwired entries.
+          onFastBuy={(e) => {
+            // eslint-disable-next-line no-console
+            console.info("[Dock] Fast buy:", e.launch.ticker);
+          }}
+        />
+      ))}
     </div>
   );
 }

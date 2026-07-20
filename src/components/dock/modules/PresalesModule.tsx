@@ -5,6 +5,11 @@
 // dataset via activePresales); presale clicks ride the cards' default
 // destination (the V2 trade view since round 28 — contribute-flow depth
 // remains the standing r28 flag).
+//
+// Round 32 (item 9): the r30 4-card cap is gone — the module surfaces the
+// full active-presale set and DockCueBands scrolls the overflow INSIDE
+// the module band (2-band viewport when this is the lone module, 1-band
+// when paired; y-snap preserved either way).
 
 import { useMemo } from "react";
 import { activePresales } from "@/components/launchpad/fakeLaunches";
@@ -13,7 +18,7 @@ import { PreSaleCueCard } from "@/components/cuecards/PreSaleCueCard";
 import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
 import { DockCueBands } from "./DockCueBands";
 
-const MAX_CARDS = 4;
+const MAX_CARDS = 12;
 
 export function PresalesModule() {
   const vms = useMemo(

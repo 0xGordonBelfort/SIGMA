@@ -92,7 +92,11 @@ export function LiveSpacesModule() {
   }
 
   return (
-    <div className="grid grid-cols-2 gap-3 px-2 py-2">
+    // Round 32 (item 10): sized to the redesigned LiveSpaceCard (art on
+    // top, info block below) — the same two-up grid the live page uses,
+    // with the module's standard p-3 inset so the pair splits the dock's
+    // inner width cleanly (no card ever wider than its half-column).
+    <div className="grid grid-cols-2 gap-3 p-3">
       {display.map((s) => (
         <LiveSpaceCard key={s.id} space={s} context="dock" />
       ))}
