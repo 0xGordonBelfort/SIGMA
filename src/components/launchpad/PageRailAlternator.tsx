@@ -20,6 +20,7 @@
 import { useCallback, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import { TerminalRailAlternator } from "./TerminalRailAlternator";
+import type { TrendingCategory } from "./TrendingCueRail";
 import { activePresales } from "./fakeLaunches";
 import {
   terminalEntryFromLaunch,
@@ -27,7 +28,15 @@ import {
 } from "./terminalData";
 import { isLiveTerminal } from "@/lib/terminal/source";
 
-export function PageRailAlternator() {
+export function PageRailAlternator({
+  category = "trending",
+}: {
+  /** Round 30 (item 3): a host page's trending-dropdown selection — For
+   *  You registers the Terminal's TopRailCategoryDropdown in the shell
+   *  bar and threads its state here so the pick re-themes this carousel
+   *  exactly like the Terminal's. Default stays "trending". */
+  category?: TrendingCategory;
+} = {}) {
   const router = useRouter();
 
   const presaleEntries = useMemo<TerminalEntry[]>(
@@ -50,7 +59,7 @@ export function PageRailAlternator() {
   return (
     <TerminalRailAlternator
       onOpen={onOpen}
-      category="trending"
+      category={category}
       presaleEntries={presaleEntries}
     />
   );

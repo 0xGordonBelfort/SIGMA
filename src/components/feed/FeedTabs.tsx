@@ -23,6 +23,7 @@
 //
 // Keyboard- and swipe-friendly across all three tabs.
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { Compass, Loader2, Play } from "lucide-react";
 import { PostCard, PostCardData } from "@/components/post/PostCard";
 import { LiveSpaceCard, type LiveSpaceCardData } from "./LiveSpacesGrid";
@@ -31,6 +32,16 @@ import { Avatar } from "@/components/ui/Avatar";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { useNavDrawer } from "@/components/nav/NavDrawerContext";
 import { PageRailAlternator } from "@/components/launchpad/PageRailAlternator";
+// Round 30 (item 3): For You registers the Terminal's trending dropdown +
+// gold Σ boost into the shell bar's slots — same placement/order as the
+// Terminal (Σ next to ⚡ quick-buy, dropdown right of the watchlist ⭐).
+import {
+  useTopBarSlots,
+  type TopBarSlots,
+} from "@/components/chrome/TopBarContext";
+import { TopRailCategoryDropdown } from "@/components/launchpad/LaunchpadPageLayout";
+import { PurchaseDexBoostsModal } from "@/components/launchpad/PurchaseDexBoostsModal";
+import type { TrendingCategory } from "@/components/launchpad/TrendingCueRail";
 import { LaunchCueCard } from "@/components/launchpad/LaunchCueCard";
 import { launchToPredictionShape } from "@/lib/launchpad/launchToPredictionShape";
 import {
@@ -71,6 +82,40 @@ export function FeedTabs({
 }) {
   const drawer = useNavDrawer();
   const [tab, setTab] = useState<Tab>("foryou");
+
+  // Round 30 (item 3): shell-bar slots — the Terminal's trending-category
+  // dropdown (re-themes THIS page's carousel) + the gold Σ boost button.
+  // Only these two slots are registered; every other bar control keeps the
+  // shell defaults.
+  const [railCategory, setRailCategory] =
+    useState<TrendingCategory>("trending");
+  const [boostsOpen, setBoostsOpen] = useState(false);
+  const router = useRouter();
+  const trendingSlotNode = useMemo(
+    () => (
+      <TopRailCategoryDropdown
+        value={railCategory}
+        onChange={(c) => {
+          // Mirror the Terminal: Predictions isn't a token-carousel
+          // signal — jump to the Terminal's Predictions tab.
+          if (c === "predictions") {
+            router.push("/launchpad?tab=predictions");
+            return;
+          }
+          setRailCategory(c);
+        }}
+      />
+    ),
+    [railCategory, router]
+  );
+  const topBarSlots = useMemo<TopBarSlots>(
+    () => ({
+      trendingSlot: trendingSlotNode,
+      onBoost: () => setBoostsOpen(true),
+    }),
+    [trendingSlotNode]
+  );
+  useTopBarSlots(topBarSlots);
 
   // Demo-mode seed: pad the initial For You feed with the mock
   // fixture. Real DB items (when present) appear FIRST so the user
@@ -383,8 +428,15 @@ export function FeedTabs({
           offsets it out of BOTH the centered 680px dock-page cap and
           main's px-4. */}
       <FullMainBleed>
-        <PageRailAlternator />
+        <PageRailAlternator category={railCategory} />
       </FullMainBleed>
+
+      {/* Round 30 (item 3): the gold Σ boost modal, opened from the shell
+          bar's slot registered above. */}
+      <PurchaseDexBoostsModal
+        open={boostsOpen}
+        onClose={() => setBoostsOpen(false)}
+      />
 
       {tab === "clips" ? (
         // ── CLIPS TAB ──
