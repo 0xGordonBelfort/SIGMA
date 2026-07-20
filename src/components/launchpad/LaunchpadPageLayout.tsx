@@ -1257,18 +1257,18 @@ export function LaunchpadPageLayout({
           {header}
           {/* Round 12: the alternating carousel is UNIVERSAL — it mounts
               below the nav on every tab, Swap included (above the swap
-              panel/chart content). Round 29 (user): EXCEPT the All Pools +
-              My Positions liquidity sub-tabs — the pool tables want the
-              vertical room, so the carousel renders only on Swap here. */}
+              panel/chart content). Round 31 (user): that includes the All
+              Pools + My Positions liquidity sub-tabs again — r29's "hide
+              it there" read the instruction wrong (the "larger bubbles"
+              it asked to remove were the TVL/Volume pills, not this rail),
+              so the universal rule is restored. */}
           {/* Round 17: rail-card clicks land on TradeView V2 (the ?v2=
               flow the DEX screener uses) — was the classic ?token= view. */}
-          {liquidityTab === "swap" && (
-            <TerminalRailAlternator
-              onOpen={openTokenV2}
-              category={topRailCategory}
-              presaleEntries={presaleEntries}
-            />
-          )}
+          <TerminalRailAlternator
+            onOpen={openTokenV2}
+            category={topRailCategory}
+            presaleEntries={presaleEntries}
+          />
           <div className="min-h-0 flex-1">
             <LiquiditySection
               chromeless
@@ -1542,6 +1542,26 @@ function TerminalHeader({
   // centered nav row (+ Swap sub-tabs/controls). The old in-header bar,
   // ⭐ watchlist memos, ⌘K handler and boost-modal mount all live at the
   // layout level now.
+  //
+  // Round 31 (item 4): r29 gated the TVL/Volume pills behind `@[940px]` —
+  // but the Tailwind container-queries plugin is NOT registered in this
+  // build (plugins: []), so the variant never matched and the `hidden`
+  // base class display:none'd the pills on EVERY tab. Recreate the same
+  // "bow out when the main column narrows" intent with viewport gates +
+  // live rail state instead. Measured geometry: the widest centered group
+  // (the board row with Predictions active) is ~738px, the pill pair is
+  // ~198px + breathing room, so the pair clears the group once the main
+  // column (viewport − 288px left nav − px-4 − 432px while an override
+  // rail is slid out) reaches ~1150px → thresholds 1470px (rail in) /
+  // 1900px (rail out). Reading railOpen/rightRail here is what makes the
+  // pair bow out the moment the edge toggle slides the rail across.
+  const { rightRail: cornerRail, railOpen: cornerRailOpen } =
+    useRightRailOverride();
+  const railOut = cornerRailOpen && cornerRail != null;
+  // Round 31 (item 4): REMOVED on the All Pools / My Positions liquidity
+  // sub-tabs — the pool tables carry their own stat strip; the pair stays
+  // a constant fixture on Quick Trade / DEX / Swap / the cue-card tabs.
+  const showCornerStats = !(liquidityMode && liquidityTab !== "swap");
   return (
     <div
       className={cn(
@@ -1567,13 +1587,20 @@ function TerminalHeader({
             1280 the two pills (198px incl. gap) clear the centered group's
             right edge with room to spare. Round 29 (user): rendered on
             EVERY tab — not just Swap — so the row geometry is identical
-            across DEX ↔ Swap ↔ board switches (no jump). Container-gated
-            (@[940px] of the main column): when the ws3 right rail slides
-            out and narrows the column, the pills bow out instead of
-            colliding with the centered tab group. */}
-        <div className="absolute right-0 top-1/2 hidden -translate-y-1/2 @[940px]:block">
-          <SwapCornerStats timeRange={liquidityTimeRange} />
-        </div>
+            across DEX ↔ Swap ↔ board switches (no jump). Round 31: gated
+            by VIEWPORT width + live rail state (see showCornerStats /
+            railOut above — the r29 container-query gate was inert and hid
+            the pills everywhere), and removed on All Pools/My Positions. */}
+        {showCornerStats && (
+          <div
+            className={cn(
+              "absolute right-0 top-1/2 hidden -translate-y-1/2",
+              railOut ? "min-[1900px]:block" : "min-[1470px]:block"
+            )}
+          >
+            <SwapCornerStats timeRange={liquidityTimeRange} />
+          </div>
+        )}
         <div
           role="tablist"
           aria-label="Sigma Terminal sections"
