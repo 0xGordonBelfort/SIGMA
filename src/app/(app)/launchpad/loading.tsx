@@ -9,8 +9,13 @@
 // "trending", but LaunchpadPageLayout remaps "trending" → "dex", so the
 // board that first paints is the DEX tab (DexScreener), NOT the 3-column
 // TerminalBoard. So this silhouette matches DexScreener:
-//   • the Terminal header (SIGMA/TΣRMINAL wordmark copied 1:1, tab-pill row
-//     + search as ghosts on the same eyeline),
+//   • the Terminal nav row (round 31): the retired SIGMA TΣRMINAL wordmark
+//     is GONE from the live chrome (row 1 is the shell-level SigmaTopBar,
+//     rendered by AppShell — NOT by this fallback), so the header ghost is
+//     ONLY the current row 2 — the CENTERED tab-pill group plus the
+//     right-pinned TVL/Volume pill pair, same geometry as TerminalHeader.
+//     (This file used to repaint the old wordmark header here, which is
+//     exactly what flashed the retired logo on every cold load.)
 //   • TWO pinned h-14 rail strips — the trending cue rail (tokens) AND the
 //     always-on Dex Boost rail beneath it,
 //   • DexScreener's body: a SECOND nav bar (Time Range + sub-tab pills left,
@@ -19,7 +24,6 @@
 // All inside the same fixed-height flex column so nothing shifts on swap.
 //
 // Pure presentational JSX, no client JS — ships in the initial chunk.
-import { Search } from "lucide-react";
 
 /** One h-14 rail card placeholder — mirrors the 256×56 cue cards both the
  *  TrendingCueRail and DexBoostRail render. */
@@ -59,46 +63,35 @@ export default function LaunchpadLoading() {
     // Same fixed-height flex column as the real board tabs, so the page
     // never parallax-scrolls during the swap.
     <div className="flex h-[calc(100vh-5.5rem)] flex-col lg:h-[calc(100vh-2.5rem)]">
-      {/* ── Terminal header: wordmark (copied 1:1 from TerminalHeader) +
-          tab-pill + search ghosts on the same eyeline. ── */}
-      <div className="-mx-4 bg-ink-900 px-4 pt-2 pb-2">
-        <div className="flex items-center">
-          <div className="flex shrink-0 items-center gap-2.5">
-            {/* Cube-logo slot — the rotating 3D cube is client-side, so a
-                same-size ghost holds its box. */}
-            <div className="h-[46px] w-[46px] shrink-0 rounded-xl bg-ink-800 animate-pulse" />
-            <div className="leading-none">
-              <span className="block text-[22px] font-black leading-[1.05] tracking-[0.22em] text-white">
-                SIGMA
-              </span>
-              <span className="block text-[22px] font-black leading-[1.05] tracking-[0.22em] text-white">
-                T<span className="text-green-400">Σ</span>RMINAL
-              </span>
+      {/* ── Terminal nav ghost — the CURRENT row-2 chrome only (round 31).
+          Row 1 (search / trending / Σ / wallet) is the shell-level
+          SigmaTopBar, rendered by AppShell around this fallback, so the
+          fallback must NOT paint its own header — the old wordmark block
+          here is what flashed the retired SIGMA TΣRMINAL logo on cold
+          loads. This mirrors TerminalHeader: a centered tab-pill group
+          (h-8 pills in the p-1 bordered tray) + the right-pinned h-8
+          TVL/Volume pill pair on the same eyeline. ── */}
+      <div className="-mx-4 bg-ink-900 px-4 pt-2 pb-0.5">
+        <div className="relative mt-1 flex items-center justify-center gap-2.5">
+          {/* Right-pinned TVL + Volume pill ghosts — same fixed h-8 ×
+              w-[96px] rects as SwapCornerStats' CornerStat pills. */}
+          <div className="absolute right-0 top-1/2 hidden -translate-y-1/2 min-[1470px]:block">
+            <div className="flex items-center gap-1.5 animate-pulse">
+              <div className="h-8 w-[96px] rounded-lg border border-[#4ade80]/20 bg-[#22c55e]/[0.06]" />
+              <div className="h-8 w-[96px] rounded-lg border border-[#4ade80]/20 bg-[#22c55e]/[0.06]" />
             </div>
           </div>
-
-          {/* Tab pill row ghost — same container geometry as the real
-              tablist (DEX · Swap · Trenches | Creators · Pre-Sales ·
-              Predictions). */}
-          <div className="ml-3 inline-flex shrink-0 translate-y-[12px] gap-1 rounded-xl border border-ink-700 bg-ink-800 p-1 animate-pulse">
-            <div className="h-7 w-14 rounded-lg bg-ink-700/70" />
-            <div className="h-7 w-16 rounded-lg bg-ink-700/70" />
-            <div className="h-7 w-20 rounded-lg bg-ink-700/70" />
-            <div className="h-7 w-20 rounded-lg bg-ink-700/70" />
-            <div className="h-7 w-20 rounded-lg bg-ink-700/70" />
-            <div className="h-7 w-24 rounded-lg bg-ink-700/70" />
-          </div>
-
-          {/* Search — real chrome (readOnly) so the box stays pinned. */}
-          <div className="ml-2 flex h-[42px] min-w-[64px] max-w-[360px] flex-1 translate-y-[12px] items-center gap-2 rounded-lg border border-ink-700 bg-ink-800 px-2.5">
-            <Search size={13} className="shrink-0 text-ink-500" />
-            <input
-              readOnly
-              tabIndex={-1}
-              aria-hidden
-              placeholder="Search DEX tokens..."
-              className="min-w-0 flex-1 bg-transparent text-[12px] text-white placeholder:text-ink-500 focus:outline-none"
-            />
+          {/* Centered tablist ghost — DEX · Swap · Quick Trade | Creators ·
+              Pre-Sales · Predictions · Perps. */}
+          <div className="inline-flex shrink-0 gap-1 rounded-xl border border-ink-700 bg-ink-800 p-1 animate-pulse">
+            <div className="h-8 w-14 rounded-lg bg-ink-700/70" />
+            <div className="h-8 w-16 rounded-lg bg-ink-700/70" />
+            <div className="h-8 w-24 rounded-lg bg-ink-700/70" />
+            <div className="mx-1 h-4 w-px self-center bg-ink-600" />
+            <div className="h-8 w-20 rounded-lg bg-ink-700/70" />
+            <div className="h-8 w-20 rounded-lg bg-ink-700/70" />
+            <div className="h-8 w-24 rounded-lg bg-ink-700/70" />
+            <div className="h-8 w-16 rounded-lg bg-ink-700/70" />
           </div>
         </div>
       </div>
