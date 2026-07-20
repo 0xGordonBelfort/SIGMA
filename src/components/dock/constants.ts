@@ -70,14 +70,15 @@ export function isDockModuleId(v: unknown): v is DockModuleId {
 }
 
 /** What anonymous viewers and accounts without a saved UserDockConfig
- *  row see. Leads with the locked dock design's cue-card modules (r29)
- *  so Predictions/DEX/presale docks are visible out of the box; the
+ *  row see. Round 34 (item 2, user): LIVE TOKENS leads — the real
+ *  quick-trade rows are the first thing visible when a page arrives
+ *  with the dock open. The locked cue-card modules (r29) follow; the
  *  520×910 shell scrolls internally, so a fuller default is fine. */
 export const DEFAULT_DOCK_MODULES: DockModuleId[] = [
+  "live-tokens",
   "tokens",
   "presales",
   "predictions",
-  "live-tokens",
 ];
 
 /** The locked design's Customize library is six modules deep; the old
