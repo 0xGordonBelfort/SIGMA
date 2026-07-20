@@ -637,10 +637,12 @@ export function TerminalTokenRow({
           ? { tone: "green" as const, label: "Cashback", icon: <HandCoins size={18} /> }
           : null;
 
-  // Round 37 (item 2): these three blocks render in DIFFERENT spots per
-  // density — board: badges in the tier-1 cluster, contract under the
-  // art; dock (dense): a right-edge vertical cluster (⋮ tier 1 → the
-  // badges tier 2 → the contract tier 3). Extracted once so both
+  // Round 37 (item 2) / round 38 (item 3, amended): the badges render in
+  // DIFFERENT spots per density — board: teardrop+communities in the
+  // tier-1 cluster; dock (dense): the tier-2 right slot under the ⋮. The
+  // contract chip sits under the art in BOTH densities (the r38
+  // amendment reverted r37's dense re-seat), and dense tier-3's right
+  // edge hosts the launch-contract icon instead. Extracted once so both
   // placements share the exact same markup + popovers.
   const contractChip = (
     <>
@@ -971,10 +973,11 @@ export function TerminalTokenRow({
             </Popover>
           </div>
 
-          {/* Round 37 (item 2): dock density re-seats the contract
-              chip to the card's right-edge cluster (tier 3) — see
-              contractChip above. Board keeps it here under the art. */}
-          {!dense && contractChip}
+          {/* Round 38 (item 3, amended): the contract chip lives HERE —
+              under the art — in BOTH densities. r37 had re-seated it to
+              the dense right-edge cluster; the amendment restores the
+              board placement so dock rows match the board exactly. */}
+          {contractChip}
         </div>
 
         {/* Right: a clean four-tier stack — identity, creator, headline
@@ -1210,8 +1213,21 @@ export function TerminalTokenRow({
                 title={`${launch.holders.toLocaleString()} holders`}
               />
             </div>
-            {(dense || launchFeature || features.pairUsdc) && (
-              <span className="flex shrink-0 items-center gap-1">
+            {(launchFeature || features.pairUsdc) && (
+              // Round 38 (item 3b): in dock density this is the launch-
+              // contract icon's slot in the right-edge vertical stack —
+              // ⋮ (tier 1) → teardrop → communities (tier 2) → THIS icon
+              // (tier 3) → Fast Buy (tier 4). flex-row-reverse pins the
+              // launch icon to the right EDGE in dense (the USDC pair
+              // marker rides inboard of it); the board's order + markup
+              // are untouched. The r37 contract chip left this cluster —
+              // it's back under the art (see the amendment above).
+              <span
+                className={cn(
+                  "flex shrink-0 items-center gap-1",
+                  dense && "flex-row-reverse"
+                )}
+              >
                 {launchFeature && (
                   <FeatureIcon
                     tone={launchFeature.tone}
@@ -1226,10 +1242,6 @@ export function TerminalTokenRow({
                     icon={<CircleDollarSign size={18} />}
                   />
                 )}
-                {/* Round 37 (item 2): dock density — the contract chip
-                    lands here, the bottom of the right-edge vertical
-                    cluster (⋮ → teardrop+communities → contract). */}
-                {dense && contractChip}
               </span>
             )}
           </div>
