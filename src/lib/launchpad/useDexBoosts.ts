@@ -114,11 +114,18 @@ export interface DexBoostsApi {
 }
 
 export function useDexBoosts(): DexBoostsApi {
-  const [state, setState] = useState<BoostState>(() => readStorage());
+  // Hydration-safe (round 33 drive-by fix): start EMPTY — identical to
+  // the server render — and read localStorage in the mount effect below.
+  // Reading it in the useState initializer made the FIRST client render
+  // diverge from SSR whenever purchased boosts existed (e.g. after the
+  // trenches preview's seeds), so DexBoostRail appeared client-side only
+  // and React threw a hydration mismatch on every carousel page.
+  const [state, setState] = useState<BoostState>(EMPTY);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
     const refresh = () => setState(readStorage());
+    refresh();
     window.addEventListener("storage", refresh);
     window.addEventListener(SYNC_EVENT, refresh);
     return () => {
