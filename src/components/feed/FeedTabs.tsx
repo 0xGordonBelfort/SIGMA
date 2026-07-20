@@ -332,7 +332,12 @@ export function FeedTabs({
         : clipsLoaded && clipsPosts.length === 0;
 
   return (
-    <div ref={swipeRef}>
+    // Round 33 (item 1): FIXED PANES on desktop — this root joins the
+    // shell's height chain (AppShell caps the page at the viewport on
+    // /feed), the tab strip + carousel pin as normal flex rows, and the
+    // tab content below scrolls in its own internal region. Mobile keeps
+    // the flowing page (all lg:-scoped).
+    <div ref={swipeRef} className="lg:flex lg:flex-1 lg:min-h-0 lg:flex-col">
       {/* Mobile fixed header — Sigma logo on the far left, the three
           tabs filling the remaining width on the same horizontal
           eyeline. Replaces the standalone MobileTopBar on this page
@@ -368,7 +373,7 @@ export function FeedTabs({
       {/* Desktop tab strip — same minimal underline treatment as the
           mobile row (the LeftSidebar owns page-level navigation; this
           strip switches the feed surfaces in place). */}
-      <div className="hidden lg:grid grid-cols-3 border-b border-ink-600 -mx-4">
+      <div className="hidden lg:grid grid-cols-3 border-b border-ink-600 -mx-4 lg:shrink-0">
         <TabButton active={tab === "foryou"} onClick={() => setTab("foryou")}>
           For you
         </TabButton>
@@ -391,12 +396,23 @@ export function FeedTabs({
           ResizeObserver sizes the wrapper to <main>'s border box and
           offsets it out of BOTH the centered 680px dock-page cap and
           main's px-4. */}
-      <FullMainBleed>
-        {/* No category prop — the carousel reads the app-wide trending
-            store the shell bar's default dropdown writes (round 32). */}
-        <PageRailAlternator />
-      </FullMainBleed>
+      <div className="lg:shrink-0">
+        <FullMainBleed>
+          {/* No category prop — the carousel reads the app-wide trending
+              store the shell bar's default dropdown writes (round 32). */}
+          <PageRailAlternator />
+        </FullMainBleed>
+      </div>
 
+      {/* Round 33 (item 1): the ONLY scrolling region on the desktop
+          feed — everything above (bar / tab strip / carousel) is pinned.
+          Invisible scrollbar per the house pattern (no-scrollbar +
+          inline scrollbarWidth). Inert on mobile. */}
+      <div
+        data-testid="feed-scroll-region"
+        className="lg:flex-1 lg:min-h-0 lg:overflow-y-auto no-scrollbar"
+        style={{ scrollbarWidth: "none" }}
+      >
       {tab === "clips" ? (
         // ── CLIPS TAB ──
         // Static thumbnail cards only — no autoplaying <video>
@@ -497,6 +513,7 @@ export function FeedTabs({
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 }

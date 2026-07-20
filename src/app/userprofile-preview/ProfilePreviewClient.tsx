@@ -58,21 +58,30 @@ export function ProfilePreviewClient() {
         viewerBadges={[]}
         linkedAccounts={[]}
       >
-        <div className="-mx-4">
-          <ProfileHeader
-            key={owner ? "owner" : "visitor"}
-            user={STUB_USER}
-            isOwner={owner}
-            railSlot={
-              <FullMainBleed>
-                <PageRailAlternator />
-              </FullMainBleed>
-            }
-          />
-          <div className="border-t border-ink-600 mt-4 overflow-x-hidden">
-            <ProfileTabs username="degen" active="posts" />
-            <div className="px-6 py-16 text-center text-ink-400">
-              No posts in the preview — header/tab styling review only.
+        {/* Round 33 (item 1): FIXED PANES — mirrors the real profile
+            page byte-for-byte: pinned carousel up top, then the ONLY
+            scrolling region (banner + identity + tabs) below it. */}
+        <div className="-mx-4 lg:flex lg:flex-1 lg:min-h-0 lg:flex-col">
+          <div className="lg:shrink-0">
+            <FullMainBleed>
+              <PageRailAlternator />
+            </FullMainBleed>
+          </div>
+          <div
+            data-testid="profile-scroll-region"
+            className="lg:flex-1 lg:min-h-0 lg:overflow-y-auto no-scrollbar"
+            style={{ scrollbarWidth: "none" }}
+          >
+            <ProfileHeader
+              key={owner ? "owner" : "visitor"}
+              user={STUB_USER}
+              isOwner={owner}
+            />
+            <div className="border-t border-ink-600 mt-4 overflow-x-hidden">
+              <ProfileTabs username="degen" active="posts" />
+              <div className="px-6 py-16 text-center text-ink-400">
+                No posts in the preview — header/tab styling review only.
+              </div>
             </div>
           </div>
         </div>

@@ -15,13 +15,36 @@ export const DOCK_PAGE_PREFIXES = [
   "/profile",
   "/notifications",
   "/clips",
-  // Dev-only layout replica of /feed (round 28) — the route itself 404s in
-  // production, so this entry is inert there.
+  // Dev-only layout replicas of /feed and /profile — the routes 404 in
+  // production, so these entries are inert there. /userprofile-preview
+  // joined in round 33 so the profile replica carries the dock column
+  // (and its orb toggle) exactly like the real /profile it mirrors.
   "/foryou-preview",
+  "/userprofile-preview",
 ] as const;
 
 export function isDockPath(pathname: string): boolean {
   return DOCK_PAGE_PREFIXES.some(
+    (p) => pathname === p || pathname.startsWith(`${p}/`)
+  );
+}
+
+/** Round 33 (item 1): pages with the FIXED-PANES desktop layout — the
+ *  shell bar, the trending carousel and the dock column are all pinned,
+ *  and only the middle content region below the carousel scrolls (its
+ *  own internal overflow-y region; the page itself never scrolls at
+ *  lg+). Must be a subset of DOCK_PAGE_PREFIXES — AppShell's height
+ *  plumbing runs through MainColumn's dock-page wrapper. */
+export const FIXED_PANE_PREFIXES = [
+  "/feed",
+  "/profile",
+  // Dev-only replicas of the two pages above (404 in production).
+  "/foryou-preview",
+  "/userprofile-preview",
+] as const;
+
+export function isFixedPanePath(pathname: string): boolean {
+  return FIXED_PANE_PREFIXES.some(
     (p) => pathname === p || pathname.startsWith(`${p}/`)
   );
 }

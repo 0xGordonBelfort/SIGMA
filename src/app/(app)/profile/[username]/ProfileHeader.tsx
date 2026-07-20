@@ -84,15 +84,9 @@ interface UserSummary {
 export function ProfileHeader({
   user,
   isOwner,
-  railSlot,
 }: {
   user: UserSummary;
   isOwner: boolean;
-  /** Round 32 (items 3-4, amended): the page's trending-carousel mount
-   *  (wrapped in FullMainBleed for the For You flush-edge treatment).
-   *  Rendered FIRST — directly under the fixed shell header, like For
-   *  You — with the banner + X-stagger identity block below it. */
-  railSlot?: React.ReactNode;
 }) {
   const [bannerUrl, setBannerUrl] = useState(user.bannerUrl);
   // Editable identity fields — local copies so an Edit Profile save
@@ -209,8 +203,10 @@ export function ProfileHeader({
           faint hairline) → the identity block in the classic X stagger —
           the PFP straddles the banner's bottom edge (half over, half
           below), the action cluster right-aligned on the same band, and
-          handle/bio/stat tiles flowing beneath. */}
-      {railSlot && <div>{railSlot}</div>}
+          handle/bio/stat tiles flowing beneath.
+          Round 33 (item 1): the carousel mount (the old railSlot prop)
+          moved UP to the page level — it's PINNED there while this whole
+          header scrolls inside the page's internal region. */}
 
       <div className="px-4 mt-4">
         {/* Banner — rounded plate with a faint border. Still driven by the

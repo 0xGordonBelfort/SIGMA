@@ -258,7 +258,28 @@ export default async function ProfilePage({
   const posts = pinnedRow ? shapedAll.slice(1) : shapedAll;
 
   return (
-    <div className="-mx-4">
+    // Round 33 (item 1): FIXED PANES — this root joins AppShell's
+    // desktop height chain; the carousel below pins directly under the
+    // fixed shell bar and everything after it (banner, identity, tabs,
+    // posts) scrolls in its own internal region. Mobile keeps the
+    // flowing page (all lg:-scoped).
+    <div className="-mx-4 lg:flex lg:flex-1 lg:min-h-0 lg:flex-col">
+      {/* Round 32 (items 3-4, amended): the Trending ⇄ Dex Boost carousel
+          LEADS the page — directly under the fixed shell header, exactly
+          like For You — wrapped in FullMainBleed so it runs flush to the
+          main column's edges. Round 33: hoisted out of ProfileHeader's
+          railSlot so it stays PINNED while the header scrolls. */}
+      <div className="lg:shrink-0">
+        <FullMainBleed>
+          <PageRailAlternator />
+        </FullMainBleed>
+      </div>
+
+      <div
+        data-testid="profile-scroll-region"
+        className="lg:flex-1 lg:min-h-0 lg:overflow-y-auto no-scrollbar"
+        style={{ scrollbarWidth: "none" }}
+      >
       <ProfileHeader
         user={{
           id: user.id,
@@ -290,16 +311,6 @@ export default async function ProfilePage({
           communities: promotedCommunities,
         }}
         isOwner={isOwner}
-        // Round 32 (items 3-4, amended): the Trending ⇄ Dex Boost carousel
-        // LEADS the page — directly under the fixed shell header, exactly
-        // like For You — wrapped in FullMainBleed so it runs flush to the
-        // main column's edges. The banner + X-stagger identity block render
-        // below it. Card clicks still land on the Terminal's TradeView V2.
-        railSlot={
-          <FullMainBleed>
-            <PageRailAlternator />
-          </FullMainBleed>
-        }
       />
 
       <div
@@ -354,6 +365,7 @@ export default async function ProfilePage({
             <PostCard key={p.id} post={p} viewerUserId={me?.id} />
           ));
         })()}
+      </div>
       </div>
     </div>
   );

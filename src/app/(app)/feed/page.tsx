@@ -20,7 +20,10 @@ export default async function FeedPage() {
   });
 
   return (
-    <div>
+    // lg:contents — round 33 (item 1): on desktop this wrapper melts away
+    // so FeedTabs joins AppShell's fixed-panes height chain directly (the
+    // carousel pins; the feed scrolls in its own internal region).
+    <div className="lg:contents">
       <FeedTabs
         initialForYou={items}
         initialForYouCursor={nextCursor}
