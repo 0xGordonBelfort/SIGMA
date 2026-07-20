@@ -26,22 +26,27 @@ export function ProfileTabs({
   active: ProfileTab;
 }) {
   return (
-    <div className="sticky top-0 z-10 bg-black/85 backdrop-blur border-b border-ink-600 grid grid-cols-5">
+    // Round 32 (item 6): the black-plate strip (full-bleed bg-black/85 +
+    // underline indicator) becomes a row of rounded-square TILE buttons —
+    // the house ghost-tile idiom (translucent gray rest, solid ink-700
+    // active per DashboardTabs/PortfolioTabs). Still sticky under the
+    // shell bar; the translucent ink backdrop keeps posts legible as
+    // they scroll beneath.
+    // Round 32 (amendment): the shell bar is FIXED on desktop (60px), so
+    // this row pins beneath it rather than sliding underneath.
+    <div className="sticky top-0 lg:top-[60px] z-10 bg-ink-900/90 backdrop-blur border-b border-white/5 px-3 py-2 flex items-center gap-1.5">
       {TABS.map((t) => (
         <Link
           key={t.id}
           href={`/profile/${username}${t.id === "posts" ? "" : `?tab=${t.id}`}`}
           className={cn(
-            "h-12 text-xs sm:text-sm font-bold relative transition flex items-center justify-center",
+            "h-9 flex-1 min-w-0 rounded-lg text-xs sm:text-sm font-bold transition-all duration-150 ease-out flex items-center justify-center active:scale-[0.97]",
             active === t.id
-              ? "text-white"
-              : "text-ink-400 hover:bg-ink-800/40"
+              ? "bg-ink-700 text-white shadow-[0_1px_0_rgba(255,255,255,0.04)]"
+              : "bg-white/[0.05] border border-white/10 text-ink-400 hover:bg-white/[0.09] hover:text-white"
           )}
         >
           {t.label}
-          {active === t.id && (
-            <span className="absolute bottom-0 left-1/2 -translate-x-1/2 h-1 w-12 rounded-full bg-white" />
-          )}
         </Link>
       ))}
     </div>

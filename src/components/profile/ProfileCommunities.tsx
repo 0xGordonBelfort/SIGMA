@@ -109,7 +109,9 @@ export function ProfileCommunities({
           <Link
             href="/communities"
             title="Find communities to promote on your profile"
-            className="inline-flex items-center gap-1.5 rounded-full border border-dashed border-ink-600 px-3 py-1 text-[12px] font-semibold text-ink-400 transition-colors hover:border-ink-500 hover:text-white"
+            // Round 32 (item 5): rounded-square corners — the house tile
+            // idiom (matches the Edit button), not a pill.
+            className="inline-flex items-center gap-1.5 rounded-lg border border-dashed border-ink-600 bg-white/[0.03] px-3 py-1 text-[12px] font-semibold text-ink-400 transition-colors hover:border-ink-500 hover:bg-white/[0.06] hover:text-white"
           >
             <Plus size={13} />
             {communities.length === 0 ? "Add communities" : "Manage"}

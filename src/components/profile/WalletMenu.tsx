@@ -122,10 +122,10 @@ export function WalletMenu({
 
   return (
     <div className="relative inline-flex" ref={rootRef}>
-      {/* Trigger — clean wallet icon only, no visible address.
-          Same h-7 / rounded-full / px-2 / border styling as the
-          previous chip so the right-cluster's vertical rhythm is
-          unchanged. */}
+      {/* Trigger — clean wallet icon only, no visible address. Round 32
+          (item 2): ghost-tile treatment — rounded square + translucent
+          gray fill, matching the DM button beside it (was a near-black
+          rounded-full chip). */}
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
@@ -133,7 +133,7 @@ export function WalletMenu({
         aria-label="Show wallets"
         aria-expanded={open}
         aria-haspopup="menu"
-        className="inline-flex items-center justify-center w-7 h-7 rounded-full border border-ink-500 bg-ink-900/40 text-white hover:border-white transition"
+        className="inline-flex items-center justify-center w-7 h-7 rounded-lg border border-white/10 bg-white/[0.06] text-white hover:bg-white/10 transition"
       >
         <Wallet size={13} />
       </button>

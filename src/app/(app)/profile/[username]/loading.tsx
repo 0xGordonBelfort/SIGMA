@@ -33,28 +33,31 @@ function PostRowSkeleton() {
 
 export default function ProfileLoading() {
   return (
-    // `-mx-4` matches the page wrapper so the banner runs edge-to-edge.
+    // `-mx-4` matches the page wrapper so the full-bleed strips line up.
     <div className="-mx-4 animate-pulse">
-      {/* ── Banner + overlapping avatar — same geometry as ProfileBanner
-          (aspect-[3/1] banner, 96px rounded-2xl avatar ring). ── */}
-      <div className="relative">
-        <div className="w-full aspect-[3/1] bg-ink-800" />
-        <div className="px-4 -mt-12 sm:-mt-16 relative">
-          <div className="inline-block ring-4 ring-black rounded-2xl">
-            <div className="h-24 w-24 rounded-2xl bg-ink-700" />
-          </div>
-        </div>
+      {/* ── Trending-carousel strip ghost (round 32 amended order: the
+          carousel LEADS, directly under the fixed shell bar). ── */}
+      <div className="flex gap-2 overflow-hidden">
+        {Array.from({ length: 6 }).map((_, i) => (
+          <div
+            key={i}
+            className="h-14 w-[256px] shrink-0 rounded-xl border border-white/10 bg-ink-800"
+          />
+        ))}
       </div>
 
-      {/* ── Identity row — display name + @handle on the left, the
-          Edit profile / Follow button cluster on the right. ── */}
-      <div className="px-4 mt-3">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0 space-y-2">
-            <div className="h-5 w-44 rounded-full bg-ink-800" />
-            <div className="h-3.5 w-28 rounded-full bg-ink-800" />
-          </div>
-          <div className="h-8 w-24 shrink-0 rounded-full bg-ink-800" />
+      {/* ── Banner plate + X-stagger identity: rounded bordered banner,
+          96px avatar straddling its bottom edge, actions right, then
+          name/@handle lines. ── */}
+      <div className="px-4 mt-4">
+        <div className="w-full aspect-[3/1] rounded-2xl border border-white/10 bg-ink-800" />
+        <div className="flex items-end justify-between gap-3">
+          <div className="-mt-12 ml-2 h-24 w-24 shrink-0 rounded-2xl bg-ink-700 ring-4 ring-ink-900" />
+          <div className="h-8 w-24 shrink-0 rounded-lg bg-ink-800 mt-3" />
+        </div>
+        <div className="mt-3 space-y-2">
+          <div className="h-5 w-44 rounded-full bg-ink-800" />
+          <div className="h-3.5 w-28 rounded-full bg-ink-800" />
         </div>
 
         {/* Bio lines. */}
@@ -82,13 +85,11 @@ export default function ProfileLoading() {
         </div>
       </div>
 
-      {/* ── Tabs bar — same h-12 five-column strip as ProfileTabs. ── */}
+      {/* ── Tabs bar — the round-32 tile row (five rounded-lg tiles). ── */}
       <div className="border-t border-ink-600 mt-4">
-        <div className="grid grid-cols-5 border-b border-ink-600">
+        <div className="border-b border-white/5 px-3 py-2 flex items-center gap-1.5">
           {Array.from({ length: 5 }).map((_, i) => (
-            <div key={i} className="flex h-12 items-center justify-center">
-              <div className="h-3 w-12 rounded-full bg-ink-800" />
-            </div>
+            <div key={i} className="h-9 flex-1 rounded-lg bg-ink-800" />
           ))}
         </div>
 
