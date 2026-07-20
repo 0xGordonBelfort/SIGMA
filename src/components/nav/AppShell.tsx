@@ -513,8 +513,13 @@ function DockColumn() {
         className={cn(
           "h-full w-[544px] overflow-y-auto p-4 pl-2 border-l border-ink-700/60",
           "origin-top-right transition-[transform,opacity] duration-300 ease-out",
+          // Round 34 (item 1): NO transform classes at rest — an identity
+          // transform still makes this wrapper the containing block for
+          // fixed-position descendants (it localized the ＋ dropdown's
+          // old click-away backdrop to the dock column). `transform:none`
+          // ⇄ translate/scale still tweens fine.
           showExtended
-            ? "translate-x-0 translate-y-0 scale-100 opacity-100"
+            ? "opacity-100"
             : "translate-x-10 -translate-y-3 scale-90 opacity-0"
         )}
       >

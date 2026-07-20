@@ -16,6 +16,7 @@
 //               stack (latest-edit-wins guard so a stale failure can't
 //               clobber a newer optimistic state).
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { ChevronDown, ChevronUp, Plus, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { DOCK_MODULES } from "@/components/dock/modules";
@@ -242,18 +243,88 @@ function AddModuleButton({
   docked: DockModuleId[];
   onAdd: (id: DockModuleId) => void;
 }) {
+  // Round 34 (item 1): the dropdown is PORTALED to <body> — the
+  // ItemActionsMenu recipe (fixed z-[210] + viewport clamp + flip-up),
+  // left-anchored to the ＋. In-place absolute positioning left it
+  // inside THREE nested clip contexts (the r33 retract tween's
+  // overflow-hidden aside, the column's overflow-y-auto inner box, the
+  // dock shell's own scroll area) AND under the tween wrapper's
+  // transform, which turns `fixed` descendants into locally-positioned
+  // ones — the click-away backdrop only covered the dock column. The
+  // portal escapes all of it and renders above everything.
   const [open, setOpen] = useState(false);
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   const available = DOCK_MODULES.filter((m) => !docked.includes(m.id));
   const disabled = docked.length >= MAX_DOCK_MODULES || available.length === 0;
 
+  function openMenu() {
+    const el = triggerRef.current;
+    if (el) {
+      const r = el.getBoundingClientRect();
+      setPos({ top: r.bottom + 6, left: r.left });
+    }
+    setOpen(true);
+  }
+
+  // Post-open measurement: clamp inside the viewport and flip up when the
+  // list would spill past the bottom edge (ItemActionsMenu's recipe,
+  // left-anchored for the dock's top-LEFT ＋).
+  useEffect(() => {
+    if (!open) return;
+    const menu = menuRef.current;
+    const trigger = triggerRef.current;
+    if (!menu || !trigger) return;
+    const mh = menu.offsetHeight;
+    const mw = menu.offsetWidth;
+    const r = trigger.getBoundingClientRect();
+    let top = r.bottom + 6;
+    if (top + mh > window.innerHeight - 8) top = Math.max(8, r.top - mh - 6);
+    const left = Math.max(8, Math.min(window.innerWidth - mw - 8, r.left));
+    setPos((p) => (p && p.top === top && p.left === left ? p : { top, left }));
+  }, [open]);
+
+  // Viewport-anchored (position:fixed) — close whenever the anchor could
+  // move or the user dismisses: outside scroll, resize, Escape.
+  useEffect(() => {
+    if (!open) return;
+    const close = () => setOpen(false);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    const onScroll = (e: Event) => {
+      if (
+        menuRef.current &&
+        e.target instanceof Node &&
+        menuRef.current.contains(e.target)
+      )
+        return;
+      close();
+    };
+    window.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    window.addEventListener("resize", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("scroll", onScroll, { capture: true });
+      window.removeEventListener("resize", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
   return (
-    <div className="relative">
+    <>
       <button
+        ref={triggerRef}
         type="button"
         aria-label="Add module"
         title="Add module"
+        aria-haspopup="menu"
+        aria-expanded={open}
         disabled={disabled}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => (open ? setOpen(false) : openMenu())}
         className={cn(
           "h-8 w-8 rounded-full border border-ink-700 bg-ink-900/60 inline-flex items-center justify-center text-ink-300 transition-colors",
           disabled
@@ -263,30 +334,41 @@ function AddModuleButton({
       >
         <Plus className="h-4 w-4" />
       </button>
-      {open && !disabled && (
-        <>
-          {/* Click-away backdrop — same lightweight pattern the nav
-              dropdowns use. */}
-          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          {/* Anchored LEFT since round 33 — the button lives in the
-              dock's top-left corner now. */}
-          <div className="absolute left-0 top-[calc(100%+6px)] z-50 w-56 p-1 rounded-2xl bg-ink-700 border border-ink-600 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]">
-            {available.map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                onClick={() => {
-                  onAdd(m.id);
-                  setOpen(false);
-                }}
-                className="w-full text-left px-3 py-2 rounded-xl text-sm font-semibold text-ink-200 hover:bg-white/10 hover:text-white transition-colors"
-              >
-                {m.title}
-              </button>
-            ))}
-          </div>
-        </>
-      )}
-    </div>
+      {mounted &&
+        open &&
+        !disabled &&
+        pos &&
+        createPortal(
+          <>
+            <div
+              className="fixed inset-0 z-[209]"
+              onClick={() => setOpen(false)}
+            />
+            <div
+              ref={menuRef}
+              role="menu"
+              aria-label="Add a dock module"
+              className="fixed z-[210] w-56 p-1 rounded-2xl bg-ink-700 border border-ink-600 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]"
+              style={{ top: pos.top, left: pos.left }}
+            >
+              {available.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onAdd(m.id);
+                    setOpen(false);
+                  }}
+                  className="w-full text-left px-3 py-2 rounded-xl text-sm font-semibold text-ink-200 hover:bg-white/10 hover:text-white transition-colors"
+                >
+                  {m.title}
+                </button>
+              ))}
+            </div>
+          </>,
+          document.body
+        )}
+    </>
   );
 }
