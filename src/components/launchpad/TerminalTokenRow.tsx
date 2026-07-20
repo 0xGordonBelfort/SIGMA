@@ -377,6 +377,7 @@ export function TerminalTokenRow({
   onOpen,
   onFastBuy,
   quickBuySol = 0,
+  dense = false,
 }: {
   entry: TerminalEntry;
   onOpen: (entry: TerminalEntry) => void;
@@ -384,6 +385,13 @@ export function TerminalTokenRow({
   /** Active quick-buy amount (SOL) from the column toolbar — shown on the
    *  Fast Buy button and spent by the parent's onFastBuy handler. */
   quickBuySol?: number;
+  /** Round 35 (item 2): dock-context density. The dock's ~456px rows are
+   *  narrower than the board's columns, so `dense` (a) drops the r26
+   *  right-edge CueAgeStamp — the tier-2 creator line already carries the
+   *  green age, so the stamp read as a SECOND "days live" on the right —
+   *  and (b) compacts the Fast Buy pill so it stops crunching the card.
+   *  The board never passes this; its rendering is byte-identical. */
+  dense?: boolean;
 }) {
   const { launch, features } = entry;
   const up = launch.change24h >= 0;
@@ -1141,10 +1149,15 @@ export function TerminalTokenRow({
                 right corner column, directly ABOVE the tier-3 launch-
                 contract icons (which sit above the Fast Buy pill). Green
                 <1h / gray after, same component + data (launchedAt) as the
-                cue-card grids. The r16 icon stack + Fast Buy untouched. */}
-            <span className="ml-auto shrink-0">
-              <CueAgeStamp createdAt={launch.launchedAt} />
-            </span>
+                cue-card grids. The r16 icon stack + Fast Buy untouched.
+                Round 35 (item 2): SKIPPED in dock density — the creator
+                line's green age two spans left already says it, so the
+                dock rows showed the age twice. */}
+            {!dense && (
+              <span className="ml-auto shrink-0">
+                <CueAgeStamp createdAt={launch.launchedAt} />
+              </span>
+            )}
           </div>
 
           {/* Tier 3 — headline market stats; feature glyphs ride the right
@@ -1296,6 +1309,7 @@ export function TerminalTokenRow({
               ticker={launch.ticker}
               tradeFee={tradeFee}
               amountSol={quickBuySol}
+              compact={dense}
               onBuy={(e) => {
                 e.stopPropagation();
                 onFastBuy(entry);
@@ -1470,12 +1484,17 @@ function FastBuyButton({
   ticker,
   tradeFee,
   amountSol,
+  compact = false,
   onBuy,
 }: {
   ticker: string;
   tradeFee: TradeFeeBreakdown;
   /** Quick-buy amount (SOL) threaded from the column toolbar. */
   amountSol: number;
+  /** Round 35 (item 2): dock-density variant — tighter paddings, smaller
+   *  type + bolt, so the pill stops crunching the dock's ~456px rows.
+   *  Board rows never pass it. */
+  compact?: boolean;
   onBuy: (e: React.MouseEvent) => void;
 }) {
   return (
@@ -1489,9 +1508,14 @@ function FastBuyButton({
           tradeFee.tier.label
         })`}
         onClick={onBuy}
-        className="h-8 pl-2.5 pr-3.5 inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-b from-green-400 to-green-500 text-black text-[14px] font-extrabold tabular-nums transition-all duration-150 ease-out hover:-translate-y-px hover:from-green-300 hover:to-green-400 active:scale-95"
+        className={cn(
+          "inline-flex items-center rounded-xl bg-gradient-to-b from-green-400 to-green-500 text-black font-extrabold tabular-nums transition-all duration-150 ease-out hover:-translate-y-px hover:from-green-300 hover:to-green-400 active:scale-95",
+          compact
+            ? "h-7 pl-1.5 pr-2 gap-1 text-[12px]"
+            : "h-8 pl-2.5 pr-3.5 gap-1.5 text-[14px]"
+        )}
       >
-        <Zap size={16} className="text-black" fill="currentColor" />
+        <Zap size={compact ? 13 : 16} className="text-black" fill="currentColor" />
         {amountSol} SOL
       </button>
     </FeeHoverPopover>

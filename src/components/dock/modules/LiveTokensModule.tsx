@@ -209,6 +209,10 @@ export function LiveTokensModule() {
           key={entry.launch.mint}
           entry={entry}
           quickBuySol={QUICK_BUY_SOL}
+          // Round 35 (item 2): dock density — one age per row (the creator
+          // line's green age stays; the right-edge CueAgeStamp goes) and a
+          // compact Fast Buy pill sized for the 456px rows.
+          dense
           // Rows land on the Terminal's ?v2= TradeView — the same
           // destination Quick Trade board rows use (was the community
           // page in the r30 bubble treatment).
