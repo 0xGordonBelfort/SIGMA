@@ -15,6 +15,18 @@
 //          parimutuel wallet sheet, decided by market.engine) — in place of
 //          the token view's buy/sell panel, plus a V2-style stats card.
 //
+// ROUND 31 layout redo (user: "currently broken — stretched engagement
+// metrics + stretched chart"):
+//   • The chart now renders the TALL PredictionPriceChart canvas — a
+//     measured-width, FIXED 340px-high plot (V2's ChartSection idiom of a
+//     fixed chart band, no stretch-fill) instead of the compact 320×90
+//     rail canvas letterboxed across the wide column.
+//   • The engagement strip uses the row's "cluster" layout — a compact,
+//     content-width icon group under a card label — instead of "spread",
+//     which justify-between'd five icons across the full ~750px card.
+//   • Column grammar is pinned to TradeViewV2's exactly: max-w-[1720px],
+//     grid-cols-[minmax(0,1fr)_400px], gap-5, cards on #151815.
+//
 // FLAGGED first-pass gaps (reported): no URL deep-link (in-page takeover
 // state, back square/Esc return to the grid); no top-traders panel yet
 // (useTraders is modal-local); bet depth == the existing InlineTrade
@@ -158,17 +170,30 @@ export function MarketViewV2({
                 </span>
               </div>
               <div className="mt-3">
+                {/* Round 31: the TALL canvas — fixed 340px-high measured-
+                    width plot, the V2 fixed-chart-band treatment (the
+                    compact 320×90 rail canvas letterboxed out here). */}
                 <PredictionPriceChart
                   slug={market.slug}
                   fallbackOutcomes={localOutcomes}
                   activity={[]}
+                  tall
                 />
               </div>
             </div>
 
-            {/* Engagement row (hearts/reposts/calls) + live chat + news. */}
-            <div className={`${CARD} p-4`}>
-              <MarketEngagementRow market={market} />
+            {/* Engagement row (hearts/reposts/calls) + live chat + news.
+                Round 31: "cluster" layout — a compact content-width icon
+                group beside the card label, not five icons spread across
+                the full column. */}
+            <div
+              className={`${CARD} flex flex-wrap items-center gap-x-6 gap-y-2 p-4`}
+              data-testid="market-v2-engagement"
+            >
+              <span className="text-[13px] font-bold uppercase tracking-wider text-[#8b938b]">
+                Engagement
+              </span>
+              <MarketEngagementRow market={market} layout="cluster" />
             </div>
             <MarketChatNewsPanel market={market} />
           </div>
