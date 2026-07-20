@@ -376,9 +376,15 @@ export function FeedTabs({
 
       {/* Round 27: the Terminal's alternating Trending ⇄ Dex Boost carousel
           in the middle column — between the tab strip above and the feed
-          below (the right docking station flanks this column). Same shared
-          component + 196px slot/snap-back rules as the Terminal tabs. */}
-      <PageRailAlternator />
+          below. Round 29 (ws6, user): FLUSH to the left-nav border and the
+          dock border — a measured full-bleed (the `@container` utility is
+          inert in this build, so container units can't do it in CSS): a
+          ResizeObserver sizes the wrapper to <main>'s border box and
+          offsets it out of BOTH the centered 680px dock-page cap and
+          main's px-4. */}
+      <FullMainBleed>
+        <PageRailAlternator />
+      </FullMainBleed>
 
       {tab === "clips" ? (
         // ── CLIPS TAB ──
@@ -604,6 +610,42 @@ function toReelClip(post: PostCardData): MockClip[] {
       postedRel: formatRelative(post.createdAt),
     },
   ];
+}
+
+/** Round 29 (ws6): sizes its child to <main>'s full border box (flush to
+ *  the left-nav border and the dock border), escaping the dock pages'
+ *  centered 680px cap + main's px-4. Measured (ResizeObserver) because the
+ *  Tailwind `@container` utility is inert in this build, so container
+ *  units can't express "the main column's width" in pure CSS. Renders
+ *  unbled until the first client measure (SSR-safe). */
+function FullMainBleed({ children }: { children: React.ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [bleed, setBleed] = useState<{ w: number; ml: number } | null>(null);
+  useEffect(() => {
+    const el = ref.current;
+    const main = el?.closest("main");
+    const host = el?.parentElement;
+    if (!el || !main || !host) return;
+    const compute = () => {
+      const mr = main.getBoundingClientRect();
+      const hr = host.getBoundingClientRect();
+      setBleed({ w: Math.round(mr.width), ml: Math.round(mr.left - hr.left) });
+    };
+    compute();
+    const ro = new ResizeObserver(compute);
+    ro.observe(main);
+    ro.observe(host);
+    return () => ro.disconnect();
+  }, []);
+  return (
+    <div
+      ref={ref}
+      data-testid="full-main-bleed"
+      style={bleed ? { width: bleed.w, marginLeft: bleed.ml } : undefined}
+    >
+      {children}
+    </div>
+  );
 }
 
 function TabButton({

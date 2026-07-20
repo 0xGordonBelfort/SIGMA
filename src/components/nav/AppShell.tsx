@@ -427,8 +427,19 @@ function DockColumn() {
       className="hidden min-[1440px]:block shrink-0 w-[544px] sticky top-0 h-screen overflow-y-auto p-4 pl-2 border-l border-ink-700/60"
     >
       {wideDesktop && (
-        <div className={dockRoomActive ? "hidden" : "contents"}>
-          <DockStation />
+        // Round 29 (ws6, user): the dock is the LOCKED 520×910 modal-parity
+        // shell — exactly 520 wide × 910 tall, rounded-24 bordered like the
+        // live/clips modals, its modules scrolling INSIDE — instead of the
+        // old full-height open column. max-h guards short viewports (the
+        // shell shrinks rather than clipping the page). The docked live
+        // room still hides the module stack exactly as before.
+        <div className={dockRoomActive ? "hidden" : undefined}>
+          <div
+            data-testid="dock-shell"
+            className="h-[910px] max-h-[calc(100vh-2rem)] w-[520px] overflow-y-auto rounded-[24px] border border-ink-700 bg-ink-900/80 p-3 shadow-[0_28px_70px_-30px_rgba(0,0,0,0.9)] backdrop-blur-sm"
+          >
+            <DockStation />
+          </div>
         </div>
       )}
     </aside>

@@ -146,9 +146,18 @@ export function DockStation() {
           className="rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm overflow-hidden"
         >
           <header className="flex items-center justify-between gap-2 h-10 px-4 border-b border-ink-700/60">
-            <h2 className="text-[10px] uppercase font-extrabold tracking-wider text-white/85 truncate">
-              {def.title}
-            </h2>
+            {/* Round 29 (ws6): icon tile + title — the locked module-panel
+                chrome. */}
+            <div className="flex min-w-0 items-center gap-2">
+              {def.icon && (
+                <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border border-green-400/50 bg-green-400/10 text-green-400">
+                  {def.icon}
+                </span>
+              )}
+              <h2 className="text-[10px] uppercase font-extrabold tracking-wider text-white/85 truncate">
+                {def.title}
+              </h2>
+            </div>
             <div className="flex items-center gap-0.5 shrink-0">
               <DockIconButton
                 label="Move up"

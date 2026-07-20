@@ -34,6 +34,10 @@ export const DOCK_MODULE_IDS = [
   "trending",
   "live-spaces",
   "clips",
+  // Round 29 (ws6): the locked dock design's cue-card modules.
+  "tokens",
+  "presales",
+  "predictions",
 ] as const satisfies readonly DockModuleId[];
 
 export function isDockModuleId(v: unknown): v is DockModuleId {
