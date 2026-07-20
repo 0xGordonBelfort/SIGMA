@@ -13,7 +13,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Headphones, Mic, Plus, Video, X } from "lucide-react";
+import { Headphones, Mic, Plus, Search, Video, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { pravatarFor } from "@/components/prediction-markets/MarketChatNewsPanel";
 import type { LiveSpaces, LiveSpaceRoom } from "./liveSpaces";
@@ -23,6 +23,11 @@ export interface LiveSpacesDrawerProps {
   onClose: () => void;
   ticker: string;
   spaces: LiveSpaces;
+  /** Round 36 (item 4): GLOBAL mode — the drawer lists ALL live spaces
+   *  (a flat, ticker-tagged list) instead of one token's creator/
+   *  community split. Provided by the header-global open; the expanded
+   *  trading views omit it and keep the scoped `spaces` listing. */
+  globalRooms?: LiveSpaceRoom[] | null;
   /** The button the dropdown anchors under + slides down from. */
   anchorRef: React.RefObject<HTMLElement | null>;
   /** Join/open a room. Wired to the live modal for now. */
@@ -89,6 +94,12 @@ function RoomBubble({
           <span className="truncate text-[13px] font-extrabold text-white">
             @{room.handle}
           </span>
+          {/* Round 36: global rooms carry their token as a chip. */}
+          {room.ticker && (
+            <span className="shrink-0 rounded-full bg-white/[0.06] px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wide text-ink-200 ring-1 ring-inset ring-white/15">
+              ${room.ticker}
+            </span>
+          )}
           {/* Badge — green for the creator, blue for community. */}
           <span
             className={cn(
@@ -101,9 +112,9 @@ function RoomBubble({
             {creator ? "Creator" : "Community"}
           </span>
         </div>
-        {/* "Live Audio" / "Live Video" label. */}
+        {/* Room title (global list) or the "Live Audio/Video" label. */}
         <div className="mt-0.5 truncate text-[11px] font-semibold text-ink-400">
-          {mediaLabel}
+          {room.title ? `${room.title} · ${mediaLabel}` : mediaLabel}
         </div>
       </div>
 
@@ -121,6 +132,7 @@ export function LiveSpacesDrawer({
   onClose,
   ticker,
   spaces,
+  globalRooms,
   anchorRef,
   onJoin,
   onCreate,
@@ -129,6 +141,8 @@ export function LiveSpacesDrawer({
   const [entered, setEntered] = useState(false);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  // Round 36: free-text search over the listed rooms (title/host/token).
+  const [query, setQuery] = useState("");
 
   useEffect(() => setMounted(true), []);
 
@@ -143,6 +157,7 @@ export function LiveSpacesDrawer({
   useEffect(() => {
     if (!open) {
       setEntered(false);
+      setQuery("");
       return;
     }
     measure();
@@ -179,14 +194,33 @@ export function LiveSpacesDrawer({
 
   if (!mounted || !open || !pos) return null;
 
-  const { creator, community, totalListeners } = spaces;
-  const roomCount = (creator ? 1 : 0) + community.length;
+  // Round 36: global vs scoped listing + the shared search filter.
+  const isGlobal = globalRooms != null;
+  const q = query.trim().toLowerCase();
+  const matches = (r: LiveSpaceRoom) =>
+    !q ||
+    r.handle.toLowerCase().includes(q) ||
+    (r.displayName ?? "").toLowerCase().includes(q) ||
+    (r.title ?? "").toLowerCase().includes(q) ||
+    // Scoped rooms carry no ticker — the drawer's token stands in.
+    (r.ticker ?? ticker).toLowerCase().includes(q);
+
+  const { creator, community } = spaces;
+  const filteredGlobal = isGlobal ? globalRooms.filter(matches) : [];
+  const filteredCreator = !isGlobal && creator && matches(creator) ? creator : null;
+  const filteredCommunity = !isGlobal ? community.filter(matches) : [];
+  const totalListeners = isGlobal
+    ? globalRooms.reduce((sum, r) => sum + r.listeners, 0)
+    : spaces.totalListeners;
+  const roomCount = isGlobal
+    ? globalRooms.length
+    : (creator ? 1 : 0) + community.length;
 
   return createPortal(
     <div
       ref={panelRef}
       role="dialog"
-      aria-label={`Live Spaces for ${ticker}`}
+      aria-label={isGlobal ? "Live Spaces — all rooms" : `Live Spaces for ${ticker}`}
       style={{
         top: pos.top,
         left: pos.left,
@@ -221,8 +255,12 @@ export function LiveSpacesDrawer({
           <button
             type="button"
             onClick={() => onCreate?.()}
-            aria-label="Start a Live Space for this token"
-            title="Start a Live Space for this token"
+            aria-label={
+              isGlobal ? "Start a Live Space" : "Start a Live Space for this token"
+            }
+            title={
+              isGlobal ? "Start a Live Space" : "Start a Live Space for this token"
+            }
             className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-ink-700/60 bg-ink-900/60 text-white transition hover:border-ink-600 hover:bg-ink-700"
           >
             <Plus size={16} />
@@ -233,41 +271,89 @@ export function LiveSpacesDrawer({
             {totalListeners.toLocaleString()}
           </span>{" "}
           listening · {roomCount} live {roomCount === 1 ? "room" : "rooms"} ·{" "}
-          <span className="font-bold text-white">${ticker}</span>
+          <span className="font-bold text-white">
+            {isGlobal ? "all tokens" : `$${ticker}`}
+          </span>
         </p>
+        {/* Round 36: search — filters by space title, host and token. */}
+        <div className="mt-2.5 flex h-9 items-center gap-2 rounded-xl border border-ink-700 bg-ink-900/70 px-2.5 transition focus-within:border-green-400/45">
+          <Search size={13} className="shrink-0 text-ink-400" />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={
+              isGlobal ? "Search spaces, hosts, tokens…" : "Search spaces + hosts…"
+            }
+            aria-label="Search live spaces"
+            data-testid="spaces-search"
+            className="w-full bg-transparent text-[12.5px] font-medium text-white placeholder:text-ink-500 focus:outline-none"
+          />
+        </div>
       </div>
 
       {/* Rooms */}
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-3">
-        {creator && (
-          <div className="space-y-1.5">
-            <div className="px-1 text-[10px] font-extrabold uppercase tracking-[0.14em] text-green-300/80">
-              Creator
+        {isGlobal ? (
+          filteredGlobal.length > 0 ? (
+            <div className="space-y-1.5" data-testid="spaces-global-list">
+              <div className="px-1 text-[10px] font-extrabold uppercase tracking-[0.14em] text-green-300/80">
+                All live spaces · {filteredGlobal.length}
+              </div>
+              <div className="space-y-1.5">
+                {filteredGlobal.map((r, i) => (
+                  <RoomBubble key={`${r.handle}-${r.ticker}-${i}`} room={r} onJoin={onJoin} />
+                ))}
+              </div>
             </div>
-            <RoomBubble room={creator} onJoin={onJoin} />
-          </div>
-        )}
+          ) : (
+            <div className="rounded-xl border border-ink-700 bg-white/[0.02] px-4 py-8 text-center">
+              <p className="text-[13px] text-ink-300">
+                {q ? `No spaces match "${query.trim()}".` : "No live rooms yet."}
+              </p>
+              {!q && (
+                <p className="mt-1 text-[12px] text-ink-500">
+                  Be the first to start one.
+                </p>
+              )}
+            </div>
+          )
+        ) : (
+          <>
+            {filteredCreator && (
+              <div className="space-y-1.5">
+                <div className="px-1 text-[10px] font-extrabold uppercase tracking-[0.14em] text-green-300/80">
+                  Creator
+                </div>
+                <RoomBubble room={filteredCreator} onJoin={onJoin} />
+              </div>
+            )}
 
-        {community.length > 0 && (
-          <div className="space-y-1.5">
-            <div className="px-1 text-[10px] font-extrabold uppercase tracking-[0.14em] text-blue-300/80">
-              Community · {community.length}
-            </div>
-            <div className="space-y-1.5">
-              {community.map((r, i) => (
-                <RoomBubble key={`${r.handle}-${i}`} room={r} onJoin={onJoin} />
-              ))}
-            </div>
-          </div>
-        )}
+            {filteredCommunity.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="px-1 text-[10px] font-extrabold uppercase tracking-[0.14em] text-blue-300/80">
+                  Community · {filteredCommunity.length}
+                </div>
+                <div className="space-y-1.5">
+                  {filteredCommunity.map((r, i) => (
+                    <RoomBubble key={`${r.handle}-${i}`} room={r} onJoin={onJoin} />
+                  ))}
+                </div>
+              </div>
+            )}
 
-        {!creator && community.length === 0 && (
-          <div className="rounded-xl border border-ink-700 bg-white/[0.02] px-4 py-8 text-center">
-            <p className="text-[13px] text-ink-300">No live rooms yet.</p>
-            <p className="mt-1 text-[12px] text-ink-500">
-              Be the first to start one for ${ticker}.
-            </p>
-          </div>
+            {!filteredCreator && filteredCommunity.length === 0 && (
+              <div className="rounded-xl border border-ink-700 bg-white/[0.02] px-4 py-8 text-center">
+                <p className="text-[13px] text-ink-300">
+                  {q ? `No spaces match "${query.trim()}".` : "No live rooms yet."}
+                </p>
+                {!q && (
+                  <p className="mt-1 text-[12px] text-ink-500">
+                    Be the first to start one for ${ticker}.
+                  </p>
+                )}
+              </div>
+            )}
+          </>
         )}
       </div>
     </div>,

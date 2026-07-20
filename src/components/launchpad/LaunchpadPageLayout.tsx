@@ -57,7 +57,10 @@ import { useDockUx } from "@/components/dock/DockUxContext";
 import { DockTokenSemiView } from "@/components/dock/DockSemiExpanded";
 import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
 import { useTerminalMode } from "@/components/nav/TerminalModeContext";
-import { buildLiveSpaces } from "@/components/launchpad/liveSpaces";
+import {
+  buildGlobalDemoSpaces,
+  buildLiveSpaces,
+} from "@/components/launchpad/liveSpaces";
 import { LiveSpacesDrawer } from "@/components/launchpad/LiveSpacesDrawer";
 import { useLiveRooms } from "@/components/launchpad/useLiveRooms";
 import { cn } from "@/lib/utils";
@@ -764,9 +767,13 @@ export function LaunchpadPageLayout({
     setDockOverride,
     setDockExtended: setDockExtendedUx,
   } = useDockUx();
-  // Predictions' in-embed MarketViewV2 takeover (child state) — reported
-  // up so the dock bows out beside the full market page.
-  const [predictionsV2Open, setPredictionsV2Open] = useState(false);
+  // Predictions' in-embed MarketViewV2 takeover (child state) — the OPEN
+  // MARKET is reported up (round 36: not just a boolean) so the dock bows
+  // out beside the full market page AND the Live Spaces drawer can scope
+  // itself to that market's spaces.
+  const [predictionsV2Market, setPredictionsV2Market] =
+    useState<LivePredictionCardData | null>(null);
+  const predictionsV2Open = predictionsV2Market != null;
   const isCueDockTab =
     activeTab === "creator" || activeTab === "presale" || isPredictionsTab;
   // Full-frame takeovers (?v2= / ?token= / liquidity / create) drop the
@@ -961,6 +968,28 @@ export function LaunchpadPageLayout({
   // useLiveRooms + buildLiveSpaces anchored on the page's top launch.
   const anchorLaunch = fairLaunches[0] ?? presales[0] ?? null;
   const liveRooms = useLiveRooms(anchorLaunch?.mint, anchorLaunch?.creator);
+  // Round 36 (item 4): the header drawer's DEFAULT listing is GLOBAL —
+  // all live spaces across the Terminal's launch pool (demo-labeled
+  // aggregation until a global live-rooms endpoint exists). The
+  // per-token scoped listing applies ONLY inside an expanded trading
+  // view: TradeViewV2 mounts its own scoped drawer, and the predictions
+  // embed's MarketViewV2 scopes THIS drawer via predictionsV2Market.
+  const globalSpaceRooms = useMemo(
+    () => buildGlobalDemoSpaces([...liveFair, ...livePresales]),
+    [liveFair, livePresales]
+  );
+  const marketSpaces = useMemo(
+    () =>
+      predictionsV2Market
+        ? buildLiveSpaces({
+            mint: `market-${predictionsV2Market.id}`,
+            creator:
+              predictionsV2Market.category?.toLowerCase() || "predictions",
+            imageUrl: predictionsV2Market.imageUrl,
+          })
+        : null,
+    [predictionsV2Market]
+  );
   const liveSpaces = useMemo(
     () => (anchorLaunch ? buildLiveSpaces(anchorLaunch, liveRooms) : null),
     [anchorLaunch, liveRooms]
@@ -1009,7 +1038,12 @@ export function LaunchpadPageLayout({
             onBoost: () => setBoostsOpen(true),
             ...(liveSpaces
               ? {
-                  liveSpacesCount: liveSpaces.totalListeners,
+                  // Round 36: the badge counts what the drawer will list —
+                  // the GLOBAL total by default, the scoped market's
+                  // spaces while MarketViewV2 is open.
+                  liveSpacesCount: marketSpaces
+                    ? marketSpaces.totalListeners
+                    : globalSpaceRooms.reduce((s, r) => s + r.listeners, 0),
                   onLiveSpaces: () => setSpacesOpen((v) => !v),
                   liveSpacesButtonRef: liveSpacesBtnRef,
                 }
@@ -1026,6 +1060,8 @@ export function LaunchpadPageLayout({
       topBarWatchlist,
       trendingSlotNode,
       liveSpaces,
+      marketSpaces,
+      globalSpaceRooms,
       startLiveSpace,
     ]
   );
@@ -1245,8 +1281,18 @@ export function LaunchpadPageLayout({
         <LiveSpacesDrawer
           open={spacesOpen}
           onClose={() => setSpacesOpen(false)}
-          ticker={anchorLaunch.ticker}
-          spaces={liveSpaces}
+          // Round 36 (item 4): GLOBAL by default — all live spaces w/ the
+          // new search bar. Scoped ONLY while an expanded trading view is
+          // up: the predictions embed's MarketViewV2 scopes this drawer
+          // to that market's spaces (the ?v2= token view brings its own
+          // scoped drawer inside TradeViewV2's chrome).
+          ticker={
+            predictionsV2Market
+              ? predictionsV2Market.displayNumber ?? "MARKET"
+              : anchorLaunch.ticker
+          }
+          spaces={marketSpaces ?? liveSpaces}
+          globalRooms={predictionsV2Market ? undefined : globalSpaceRooms}
           anchorRef={liveSpacesBtnRef}
           // Round 35 (item 4): a Space click POPULATES THE FULL DOCK with
           // that room — the v2 live room's existing docked-takeover
@@ -1420,9 +1466,10 @@ export function LaunchpadPageLayout({
                 autoSuggest={suggestPrediction}
                 onSuggestConsumed={() => setSuggestPrediction(false)}
                 wide
-                // Round 35 (item 4): the embed reports its in-page
-                // MarketViewV2 takeover so the dock bows out beside it.
-                onV2ActiveChange={setPredictionsV2Open}
+                // Round 35/36: the embed reports the OPEN MarketViewV2
+                // market so the dock bows out beside it and the Live
+                // Spaces drawer scopes to it.
+                onV2MarketChange={setPredictionsV2Market}
               />
             </Suspense>
           </div>

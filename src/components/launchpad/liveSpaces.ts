@@ -10,8 +10,22 @@
 //      the drawer is always testable. (Drop the demo call once live data is
 //      the norm; the real path needs no further work.)
 
-import type { FakeSigmaLaunch } from "./fakeLaunches";
 import type { LiveRoomsInfo } from "./useLiveRooms";
+
+/** Minimal anchor the demo builders read — FakeSigmaLaunch satisfies it,
+ *  and non-launch anchors (round 36: the predictions embed's market shim)
+ *  can supply just these fields. */
+export interface SpacesAnchor {
+  mint: string;
+  creator: string;
+  imageUrl?: string | null;
+  activeStreamId?: string | null;
+  liveMode?: "audio" | "video" | null;
+  mockHost?: {
+    displayName?: string | null;
+    avatarUrl?: string | null;
+  } | null;
+}
 
 export interface LiveSpaceRoom {
   /** Stream id (deep-link / join target). Null for mock/demo rooms. */
@@ -28,6 +42,11 @@ export interface LiveSpaceRoom {
   media: "audio" | "video";
   /** True for the token creator's own room (green), false for community (blue). */
   isCreator: boolean;
+  /** Round 36 (global drawer): the room's title line + the token it's
+   *  about. Set on the global all-spaces list; scoped per-token rooms
+   *  omit both (the drawer's header already names the token). */
+  title?: string | null;
+  ticker?: string | null;
 }
 
 export interface LiveSpaces {
@@ -66,12 +85,12 @@ function hashStr(s: string): number {
 }
 
 export function buildLiveSpaces(
-  launch: FakeSigmaLaunch,
-  live: LiveRoomsInfo
+  launch: SpacesAnchor,
+  live?: LiveRoomsInfo
 ): LiveSpaces {
   // REAL path — the endpoint returned actual LIVE rooms for this token, with
   // real hosts + live listener counts. Use them.
-  if (live.rooms.length > 0) {
+  if (live && live.rooms.length > 0) {
     return buildFromRealRooms(live);
   }
   // DEMO fallback — deterministic per-mint rooms so the drawer is fully
@@ -115,7 +134,7 @@ function buildFromRealRooms(live: LiveRoomsInfo): LiveSpaces {
 
 /** Deterministic demo rooms (creator + a few community) so the drawer always
  *  has content to test against, keyed off the mint so it's stable. */
-function buildDemoSpaces(launch: FakeSigmaLaunch): LiveSpaces {
+function buildDemoSpaces(launch: SpacesAnchor): LiveSpaces {
   const h = hashStr(launch.mint);
   const communityN = 1 + (h % 4); // 1..4 demo community rooms
 
@@ -148,4 +167,42 @@ function buildDemoSpaces(launch: FakeSigmaLaunch): LiveSpaces {
     creator.listeners + community.reduce((sum, r) => sum + r.listeners, 0);
 
   return { creator, community, totalListeners };
+}
+
+/* ── Round 36: the GLOBAL all-spaces list ─────────────────────────
+ * Backs the header drawer's new default (list EVERY live space, not one
+ * token's). DEMO-LABELED: no global live-rooms endpoint exists yet, so
+ * this aggregates the same deterministic per-mint demo rooms across the
+ * Terminal's launch pool, tagging each with its token's ticker + a
+ * derived room title (the search facets). Swap the aggregation for a
+ * real "all live rooms" endpoint when one lands — the drawer's global
+ * mode consumes plain LiveSpaceRoom[]s either way. */
+
+const ROOM_TITLES = [
+  "Trading",
+  "Charting",
+  "Deep dive:",
+  "Community call:",
+  "Launch talk:",
+  "Alpha hour:",
+];
+
+export function buildGlobalDemoSpaces(
+  launches: ReadonlyArray<SpacesAnchor & { ticker: string }>
+): LiveSpaceRoom[] {
+  const rooms: LiveSpaceRoom[] = [];
+  for (const l of launches.slice(0, 10)) {
+    const s = buildDemoSpaces(l);
+    const h = hashStr(`${l.mint}:global`);
+    const title = (i: number) =>
+      `${ROOM_TITLES[(h + i) % ROOM_TITLES.length]} $${l.ticker}`;
+    if (s.creator) {
+      rooms.push({ ...s.creator, ticker: l.ticker, title: title(0) });
+    }
+    if (s.community[0]) {
+      rooms.push({ ...s.community[0], ticker: l.ticker, title: title(1) });
+    }
+  }
+  // Busiest rooms first, capped so the drawer stays scannable.
+  return rooms.sort((a, b) => b.listeners - a.listeners).slice(0, 14);
 }

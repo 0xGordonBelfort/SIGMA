@@ -23,12 +23,16 @@
 //   Right:  <TradePanel/> · <StatsCard/> · <AuditCard/> · <CalloutsCard/>
 // ─────────────────────────────────────────────────────────────────────────────
 
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
 import { BondingBar } from "./BondingBar";
 import { HeaderActionRow } from "./HeaderActionRow";
 import { SigmaTopBar } from "@/components/chrome/SigmaTopBar";
+import { LiveSpacesDrawer } from "@/components/launchpad/LiveSpacesDrawer";
+import { buildLiveSpaces } from "@/components/launchpad/liveSpaces";
+import { useLiveRooms } from "@/components/launchpad/useLiveRooms";
+import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
 import Tv2AdPanel from "./Tv2AdPanel";
 import { CreatorBadges } from "@/components/launchpad/TerminalTokenRow";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
@@ -2596,6 +2600,28 @@ function CalloutsCard() {
 
 export function TradeViewV2() {
   const TOKEN = useTv2Display();
+  // Round 36 (item 4): this EXPANDED view's Live Spaces cluster is REAL
+  // and SCOPED to its own token (the header-global drawer lists all
+  // spaces; expanded views list theirs). Same data path as the Terminal
+  // header used pre-r36: live rooms endpoint first, per-mint demo rooms
+  // as the labeled fallback.
+  const [spacesOpen, setSpacesOpen] = useState(false);
+  const spacesBtnRef = useRef<HTMLButtonElement>(null);
+  const liveRooms = useLiveRooms(TOKEN.mint, TOKEN.creator);
+  const spaces = useMemo(
+    () =>
+      buildLiveSpaces(
+        {
+          mint: TOKEN.mint,
+          creator: TOKEN.creator.replace(/^@/, ""),
+          imageUrl: TOKEN.imageUrl,
+        },
+        liveRooms
+      ),
+    [TOKEN.mint, TOKEN.creator, TOKEN.imageUrl, liveRooms]
+  );
+  const { openRoom } = useLiveRoom();
+  const bareTicker = TOKEN.ticker.replace(/^\$/, "");
   return (
     // CHANGE #1: the Pump sidebar is gone — this page now renders inside our
     // app's <AppShell> (the real LeftSidebar). Full-bleed here cancels <main>'s
@@ -2609,9 +2635,42 @@ export function TradeViewV2() {
       <div className="-mx-4 lg:-mt-4">
         {/* DIVERGENCE from origin/main (trenches-preview round 15): the bar's
             back square is wired so the in-Terminal mount (DEX-tab click →
-            this view) can exit back to the board; upstream mounts it unwired. */}
-        <SigmaTopBar onBack={() => window.history.back()} />
+            this view) can exit back to the board; upstream mounts it unwired.
+            Round 36: the Live Spaces cluster is wired too — SCOPED to this
+            token (see the drawer mount below). */}
+        <SigmaTopBar
+          onBack={() => window.history.back()}
+          liveSpacesCount={spaces.totalListeners}
+          onLiveSpaces={() => setSpacesOpen((v) => !v)}
+          liveSpacesButtonRef={spacesBtnRef}
+        />
       </div>
+
+      {/* Scoped Live Spaces drawer — THIS token's rooms only (the round-36
+          global listing lives on the header-global open outside expanded
+          views). Joining opens the v2 live room modal over this view. */}
+      <LiveSpacesDrawer
+        open={spacesOpen}
+        onClose={() => setSpacesOpen(false)}
+        ticker={bareTicker}
+        spaces={spaces}
+        anchorRef={spacesBtnRef}
+        onJoin={(room) => {
+          setSpacesOpen(false);
+          openRoom(room.streamId ?? `space-${room.handle}`, {
+            surface: "modal",
+            meta: {
+              title: `@${room.handle}'s space`,
+              hostName: room.displayName ?? room.handle,
+              hostAvatarUrl: room.avatarUrl ?? null,
+            },
+          });
+        }}
+        onCreate={() => {
+          setSpacesOpen(false);
+          window.location.href = "/streams/new";
+        }}
+      />
 
       <div className="mx-auto w-full max-w-[1720px] px-6 py-5">
         {/* TOP ROW (CHANGE #4): token header (chart-column width) + ad slot.
