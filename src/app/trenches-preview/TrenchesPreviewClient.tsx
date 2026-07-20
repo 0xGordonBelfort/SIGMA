@@ -42,7 +42,12 @@ import {
 } from "@/components/nav/TerminalModeContext";
 import { QuoteComposeProvider } from "@/components/post/QuoteComposeContext";
 import { RightRailOverrideProvider } from "@/components/nav/RightRailOverrideContext";
-import { RightRailSlot } from "@/components/nav/AppShell";
+import { DockColumn, RightRailSlot } from "@/components/nav/AppShell";
+import { DockUxProvider } from "@/components/dock/DockUxContext";
+import {
+  LiveRoomProvider,
+  LiveRoomHost,
+} from "@/components/liveroom/LiveRoomController";
 import { MaxShellOrb } from "@/components/max/MaxShellOrb";
 import { TwoToneTheme } from "@/components/chrome/TwoToneTheme";
 import {
@@ -225,6 +230,13 @@ function PreviewShell({ children }: { children: ReactNode }) {
   const { liquidityMode } = useTerminalMode();
   return (
     <TopBarProvider>
+    {/* Round 35 (item 4): the preview shell mirrors AppShell's dock stack —
+        DockUxProvider + the (page-requested) DockColumn + the live-room
+        controller — so the Terminal's cue tabs demo the in-dock semi-
+        expanded views AND the Spaces→dock takeover on this sessionless
+        server exactly like the authed shell. */}
+    <DockUxProvider>
+    <LiveRoomProvider>
       <div
         className={cn(
           "min-h-screen bg-ink-900 flex justify-center",
@@ -254,16 +266,34 @@ function PreviewShell({ children }: { children: ReactNode }) {
             <main className="@container flex-1 min-w-0 w-full px-4 pb-6 lg:pt-4 lg:border-l lg:border-ink-700/60">
               {children}
             </main>
+            {/* Round 35 (item 4): the page-requested dock column — null
+                until the Terminal's cue tabs register via pageDock. */}
+            <DockColumn />
             <RightRailSlot />
           </div>
         </div>
 
         {/* Round 33 (item 6): the shell-level Max orb travels to every
-            page — this preview shell mirrors AppShell's mount. No dock
-            column here, so the orb opens the Max AI modal (its native
-            behavior; no DockUxProvider needed — the hook no-ops). */}
+            page — this preview shell mirrors AppShell's mount. Round 35:
+            with the dock providers above, it toggles the dock whenever
+            the Terminal's cue tabs request the column (pageDock), and
+            opens the Max AI modal everywhere else. */}
         <MaxShellOrb />
+
+        {/* v2 live room host — lets the Spaces→dock takeover run on this
+            sessionless preview (demo identity, mirroring AppShell). */}
+        <LiveRoomHost
+          currentUser={{
+            id: "preview-user",
+            username: "degen",
+            displayName: "Degen",
+            avatarUrl: null,
+            badges: [],
+          }}
+        />
       </div>
+    </LiveRoomProvider>
+    </DockUxProvider>
     </TopBarProvider>
   );
 }
