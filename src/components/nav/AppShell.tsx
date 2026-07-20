@@ -33,7 +33,7 @@ import { DiamondRewardsProvider } from "@/components/rewards/DiamondRewards";
 import { ShellTopBar, TopBarProvider } from "@/components/chrome/TopBarContext";
 import { TwoToneTheme } from "@/components/chrome/TwoToneTheme";
 import { useTerminalMode } from "./TerminalModeContext";
-import { isDockPath } from "@/components/dock/constants";
+import { isDockPath, isFixedPanePath } from "@/components/dock/constants";
 import { cn } from "@/lib/utils";
 import type { PostCardData } from "@/components/post/PostCard";
 import type { UserBadge } from "@/components/org/BadgeIcon";
@@ -154,6 +154,12 @@ export function AppShell({
   // three-column treatment: nav | reading-width main | 520px dock.
   // Everything else keeps today's two-column layout untouched.
   const isDockPage = isDockPath(pathname ?? "");
+  // Round 33 (item 1): For You + Profile run the FIXED-PANES desktop
+  // layout — the page itself never scrolls (lg+); the bar, the carousel
+  // and the dock are all pinned and only the middle content region
+  // scrolls in its own internal overflow-y area. Mobile is untouched
+  // (every class below is lg:-scoped).
+  const isFixedPane = isFixedPanePath(pathname ?? "");
 
   function openCompose() {
     setQuotedPost(null);
@@ -185,6 +191,9 @@ export function AppShell({
       <div
         className={cn(
           "min-h-screen flex justify-center",
+          // Fixed-panes pages: the viewport IS the page — nothing at the
+          // page level ever scrolls (probe: scrollHeight == clientHeight).
+          isFixedPane && "lg:h-screen lg:overflow-hidden",
           liquidityMode && "liquidity-theme"
         )}
       >
@@ -216,10 +225,23 @@ export function AppShell({
             the bar used to stop at the dock border, with the dock's
             sticky panels riding up beside it). TwoToneTheme rides here
             with it (global style tag, shell-level since r27). */}
-                  <div className="flex min-w-0 flex-1 flex-col">
+                  <div
+                    className={cn(
+                      "flex min-w-0 flex-1 flex-col",
+                      isFixedPane && "lg:min-h-0"
+                    )}
+                  >
                     <TwoToneTheme />
                     <ShellTopBar fullBleed />
-                    <div className="flex min-w-0 flex-1">
+                    <div
+                      className={cn(
+                        "flex min-w-0 flex-1",
+                        // Fixed panes: the main/dock row is exactly the
+                        // viewport minus the 60px bar; children manage
+                        // their own internal overflow.
+                        isFixedPane && "lg:min-h-0 lg:overflow-hidden"
+                      )}
+                    >
                       {/* ── MAIN CONTENT — single full-width column ───────────
             The app-wide standard layout: one full-width column to the
             right of the left nav (the Sigma Terminal layout). The width
@@ -231,6 +253,7 @@ export function AppShell({
                         suppressMobileTopBar={suppressMobileTopBar}
                         showFollowFounderPrompt={showFollowFounderPrompt}
                         isDockPage={isDockPage}
+                        fixedPanes={isFixedPane}
                         onOpenDrawer={() => setDrawerOpen(true)}
                       >
                         {children}
@@ -347,6 +370,7 @@ function MainColumn({
   suppressMobileTopBar,
   showFollowFounderPrompt,
   isDockPage,
+  fixedPanes,
   onOpenDrawer,
   children,
 }: {
@@ -357,6 +381,13 @@ function MainColumn({
    *  width feed read as too stretched next to the dock. Non-dock
    *  pages render exactly as before. */
   isDockPage?: boolean;
+  /** Round 33 (item 1): fixed-panes pages get a height-constrained
+   *  flex column instead of a growing one — the page content inside
+   *  (FeedTabs / the profile page) pins its carousel and scrolls the
+   *  region below it internally. Always paired with isDockPage (the
+   *  fixed-pane pages are all dock pages). lg:-scoped; mobile keeps
+   *  the normal flowing column. */
+  fixedPanes?: boolean;
   onOpenDrawer: () => void;
   children: React.ReactNode;
 }) {
@@ -368,9 +399,17 @@ function MainColumn({
   );
   return (
     <main
-      className={`@container flex-1 min-w-0 w-full px-4 pb-[calc(5rem_+_env(safe-area-inset-bottom))] lg:pb-6 lg:pt-4 lg:border-l lg:border-ink-700/60 ${
+      className={cn(
+        "@container flex-1 min-w-0 w-full px-4 pb-[calc(5rem_+_env(safe-area-inset-bottom))] lg:pt-4 lg:border-l lg:border-ink-700/60",
+        // Fixed panes: the column is exactly the row's height and never
+        // scrolls itself — the page content's internal region does. The
+        // lg bottom padding goes to 0 so the scroll region reaches the
+        // viewport edge (its own content keeps breathing room).
+        fixedPanes
+          ? "lg:h-full lg:min-h-0 lg:flex lg:flex-col lg:overflow-hidden lg:pb-0"
+          : "lg:pb-6",
         suppressMobileTopBar ? "" : "pt-[64px]"
-      }`}
+      )}
     >
       <MobileTopBar onOpenDrawer={onOpenDrawer} />
       {/* Round 24/27's PLATFORM header + shell-level TwoToneTheme moved UP
@@ -381,8 +420,14 @@ function MainColumn({
         // Neutral wrapper: full width below the dock breakpoint (so
         // sub-1440px rendering is unchanged), centered reading column
         // beside the dock above it. Keep the breakpoint in sync with
-        // the dock <aside> in AppShell.
-        <div className="w-full min-[1440px]:max-w-[680px] min-[1440px]:mx-auto">
+        // the dock <aside> in AppShell. On fixed-panes pages it joins
+        // the height chain so the page content can flex against it.
+        <div
+          className={cn(
+            "w-full min-[1440px]:max-w-[680px] min-[1440px]:mx-auto",
+            fixedPanes && "lg:flex-1 lg:min-h-0 lg:flex lg:flex-col"
+          )}
+        >
           {content}
         </div>
       ) : (
