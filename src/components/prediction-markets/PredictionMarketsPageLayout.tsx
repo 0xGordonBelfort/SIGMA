@@ -36,6 +36,7 @@ import {
 import { PredictionPageRightRail } from "./PredictionPageRightRail";
 import { CreatePredictionComposer } from "./CreatePredictionComposer";
 import { ExpandedMarketModal } from "./ExpandedMarketModal";
+import { MarketViewV2 } from "./MarketViewV2";
 import { isPaperMarket } from "@/lib/predictions/marketMode";
 import { PaperBadge, PaperExplainerLine } from "./PaperBadge";
 import { cn } from "@/lib/utils";
@@ -145,6 +146,17 @@ export function PredictionMarketsPageLayout({
     expandedMarketId == null
       ? null
       : markets.find((m) => m.id === expandedMarketId) ?? null;
+
+  // Round 29 (ws2, user): clicking a market CUE CARD goes STRAIGHT to the
+  // expanded TradeView V2 market page (MarketViewV2) — an in-page takeover
+  // replacing this whole layout (back square / Esc return to the grid).
+  // ExpandedMarketModal remains reachable from the right rail's Expand and
+  // the non-binary tiles. FLAGGED: no URL deep-link yet (state-only).
+  const [v2MarketId, setV2MarketId] = useState<string | null>(null);
+  const v2Market =
+    v2MarketId == null
+      ? null
+      : markets.find((m) => m.id === v2MarketId) ?? null;
 
   // Free-text search over the loaded market set. Layered on TOP of
   // the category tab filter so the two compose: "Crypto + 'sol'"
@@ -264,6 +276,19 @@ export function PredictionMarketsPageLayout({
     );
   }
 
+  // Round 29 (ws2): the V2 market page takes over the whole layout when a
+  // cue card is clicked. Placed after every hook (all hooks above run
+  // unconditionally); back square / Esc pops back to the grid state.
+  if (v2Market) {
+    return (
+      <MarketViewV2
+        market={v2Market}
+        onBack={() => setV2MarketId(null)}
+        hidePaper={wide}
+      />
+    );
+  }
+
   return (
     // Middle column — lives inside AppShell's <main> (max-w-[640px]).
     // Each card sits in its own vertically-stacked container so the
@@ -318,7 +343,12 @@ export function PredictionMarketsPageLayout({
         // bet surface: select + open the ExpandedMarketModal.
         const cueVM = cardLayout === "grid" ? cueVMById.get(m.id) : undefined;
         if (cueVM) {
-          const select = () => setSelectedId(m.id);
+          // Round 29 (ws2): a body click keeps the rail selection AND lands
+          // on the full V2 market page.
+          const select = () => {
+            setSelectedId(m.id);
+            setV2MarketId(m.id);
+          };
           return (
             <div
               key={m.id}
@@ -351,8 +381,10 @@ export function PredictionMarketsPageLayout({
                 onToast={engagement.showToast}
                 hoverLift={false}
                 onBet={() => {
+                  // Round 29 (ws2): YES/NO also lands the V2 market page —
+                  // its right column IS the real bet ticket (InlineTrade).
                   setSelectedId(m.id);
-                  setExpandedMarketId(m.id);
+                  setV2MarketId(m.id);
                 }}
               />
             </div>
