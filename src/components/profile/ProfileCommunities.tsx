@@ -46,21 +46,23 @@ function tintFor(seed: string): string {
   return TINTS[h % TINTS.length];
 }
 
-function CommunityAvatar({ c }: { c: ProfileCommunity }) {
+/** Round 37 (item 3): the sq-rounded profile-bubble avatar — a 56px
+ *  square-rounded art tile (the collections-card avatar idiom). */
+function CommunityBubbleAvatar({ c }: { c: ProfileCommunity }) {
   if (c.imageUrl) {
     // eslint-disable-next-line @next/next/no-img-element
     return (
       <img
         src={c.imageUrl}
         alt=""
-        className="h-6 w-6 shrink-0 rounded-full object-cover ring-1 ring-inset ring-white/10"
+        className="h-14 w-14 shrink-0 rounded-xl object-cover ring-1 ring-inset ring-white/10 transition group-hover:ring-green-400/40"
       />
     );
   }
   const letter = (c.ticker ?? c.name).trim().charAt(0).toUpperCase() || "•";
   return (
     <span
-      className={`grid h-6 w-6 shrink-0 place-items-center rounded-full text-[11px] font-extrabold ring-1 ring-inset ring-white/10 ${tintFor(
+      className={`grid h-14 w-14 shrink-0 place-items-center rounded-xl text-[22px] font-extrabold ring-1 ring-inset ring-white/10 transition group-hover:ring-green-400/40 ${tintFor(
         c.mint
       )}`}
     >
@@ -81,40 +83,52 @@ export function ProfileCommunities({
   // start promoting communities from their own profile.
   if (communities.length === 0 && !isOwner) return null;
 
+  // Round 37 (item 3): the chips row becomes TWO sq-rounded profile
+  // bubbles — the top two communities as square-rounded avatar tiles
+  // linking to their /c/[mint] hubs, with a "+N" tile when the user
+  // belongs to more (judgment call: it routes to /communities where the
+  // full list lives).
+  const featured = communities.slice(0, 2);
+  const extra = communities.length - featured.length;
+
   return (
     <div className="mt-3">
       <div className="mb-1.5 inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-ink-500">
         <Users size={12} />
         Communities
       </div>
-      <div className="flex flex-wrap gap-2">
-        {communities.map((c) => (
+      <div className="flex items-start gap-2.5" data-testid="profile-community-bubbles">
+        {featured.map((c) => (
           <Link
             key={c.mint}
             href={`/c/${c.mint}`}
             title={`${c.name} · ${compactCount(c.memberCount)} members`}
-            className="group inline-flex items-center gap-2 rounded-full bg-ink-900/60 py-1 pl-1 pr-3 ring-1 ring-inset ring-white/5 transition-transform transition-colors will-change-transform hover:-translate-y-px hover:bg-ink-800"
+            className="group flex w-16 flex-col items-center gap-1 transition-transform will-change-transform hover:-translate-y-px"
           >
-            <CommunityAvatar c={c} />
-            <span className="max-w-[9rem] truncate text-[13px] font-semibold text-white">
-              {c.name}
-            </span>
-            <span className="tabular-nums text-[11px] font-semibold text-ink-400 group-hover:text-ink-300">
-              {compactCount(c.memberCount)}
+            <CommunityBubbleAvatar c={c} />
+            <span className="w-full truncate text-center text-[10px] font-bold text-ink-300 transition-colors group-hover:text-white">
+              {c.ticker ? `$${c.ticker}` : c.name}
             </span>
           </Link>
         ))}
+
+        {extra > 0 && (
+          <Link
+            href="/communities"
+            title={`${extra} more ${extra === 1 ? "community" : "communities"}`}
+            className="grid h-14 w-14 shrink-0 place-items-center rounded-xl bg-white/[0.04] text-[13px] font-extrabold text-ink-300 ring-1 ring-inset ring-white/10 transition hover:bg-white/[0.08] hover:text-white"
+          >
+            +{extra}
+          </Link>
+        )}
 
         {isOwner && (
           <Link
             href="/communities"
             title="Find communities to promote on your profile"
-            // Round 32 (item 5): rounded-square corners — the house tile
-            // idiom (matches the Edit button), not a pill.
-            className="inline-flex items-center gap-1.5 rounded-lg border border-dashed border-ink-600 bg-white/[0.03] px-3 py-1 text-[12px] font-semibold text-ink-400 transition-colors hover:border-ink-500 hover:bg-white/[0.06] hover:text-white"
+            className="grid h-14 w-14 shrink-0 place-items-center rounded-xl border border-dashed border-ink-600 bg-white/[0.03] text-ink-400 transition-colors hover:border-ink-500 hover:bg-white/[0.06] hover:text-white"
           >
-            <Plus size={13} />
-            {communities.length === 0 ? "Add communities" : "Manage"}
+            <Plus size={16} />
           </Link>
         )}
       </div>

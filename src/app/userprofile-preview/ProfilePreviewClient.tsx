@@ -11,7 +11,15 @@ import Link from "next/link";
 import { AppShell } from "@/components/nav/AppShell";
 import { TerminalModeProvider } from "@/components/nav/TerminalModeContext";
 import { ProfileHeader } from "@/app/(app)/profile/[username]/ProfileHeader";
-import { ProfileTabs } from "@/app/(app)/profile/[username]/ProfileTabs";
+import {
+  ProfileTabs,
+  type ProfileTab,
+} from "@/app/(app)/profile/[username]/ProfileTabs";
+import {
+  ProfileCalloutsList,
+  type ProfileCalloutRow,
+} from "@/components/profile/ProfileCalloutsList";
+import { ProfileHoldings } from "@/components/profile/ProfileHoldings";
 import { FullMainBleed } from "@/components/feed/FeedTabs";
 import { PageRailAlternator } from "@/components/launchpad/PageRailAlternator";
 
@@ -46,8 +54,19 @@ const STUB_USER = {
   ],
 };
 
+// Demo callout rows for the replica (the real page queries the Callout
+// model — see profile/[username]/page.tsx).
+const DEMO_CALLOUTS: ProfileCalloutRow[] = [
+  { id: "c1", subjectName: "$GRIND", subjectKind: "TOKEN", calledAtMarketCapUsd: 2_400_000, lastMultipleAwarded: 5, status: "OPEN", createdAt: "2026-07-14T10:00:00.000Z" },
+  { id: "c2", subjectName: "Will BTC clear $150K by Q3?", subjectKind: "MARKET", calledAtMarketCapUsd: 0, lastMultipleAwarded: 1, status: "OPEN", createdAt: "2026-07-12T18:30:00.000Z" },
+  { id: "c3", subjectName: "$WOJAK", subjectKind: "TOKEN", calledAtMarketCapUsd: 850_000, lastMultipleAwarded: 12, status: "RESOLVED", createdAt: "2026-06-28T09:15:00.000Z" },
+];
+
 export function ProfilePreviewClient() {
   const [owner, setOwner] = useState(false);
+  // Round 37 (item 3): the replica's tabs switch client state so all
+  // five bodies are reviewable without the server round-trip.
+  const [tab, setTab] = useState<ProfileTab>("posts");
   return (
     <TerminalModeProvider>
       <AppShell
@@ -79,10 +98,30 @@ export function ProfilePreviewClient() {
               isOwner={owner}
             />
             <div className="border-t border-ink-600 mt-4 overflow-x-hidden">
-              <ProfileTabs username="degen" active="posts" />
-              <div className="px-6 py-16 text-center text-ink-400">
-                No posts in the preview — header/tab styling review only.
-              </div>
+              <ProfileTabs username="degen" active={tab} onSelect={setTab} />
+              {tab === "callouts" ? (
+                // DEMO rows — the real page reads the Callout model.
+                <ProfileCalloutsList rows={DEMO_CALLOUTS} />
+              ) : tab === "holdings" ? (
+                // ProfileHoldings self-labels its demo data.
+                <ProfileHoldings />
+              ) : tab === "media" ? (
+                <div className="grid grid-cols-3 gap-1 px-4 py-4" data-testid="profile-media-grid">
+                  {["from-green-500/30 to-emerald-800/40", "from-sky-500/30 to-blue-800/40", "from-violet-500/30 to-purple-800/40", "from-amber-500/30 to-orange-800/40", "from-rose-500/30 to-red-800/40", "from-teal-500/30 to-cyan-800/40"].map((g, i) => (
+                    <div
+                      key={i}
+                      className={`aspect-square rounded-xl bg-gradient-to-br ${g} ring-1 ring-inset ring-white/10`}
+                      aria-label={`Demo media tile ${i + 1}`}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <div className="px-6 py-16 text-center text-ink-400">
+                  {tab === "posts"
+                    ? "No posts in the preview — header/tab styling review only."
+                    : "No replies in the preview."}
+                </div>
+              )}
             </div>
           </div>
         </div>

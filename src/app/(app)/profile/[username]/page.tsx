@@ -6,6 +6,8 @@ import { shapePosts, type ShapedPost } from "@/lib/posts";
 import { computePointsForUser } from "@/lib/points";
 import { ProfileHeader } from "./ProfileHeader";
 import { ProfileTabs, type ProfileTab } from "./ProfileTabs";
+import { ProfileCalloutsList } from "@/components/profile/ProfileCalloutsList";
+import { ProfileHoldings } from "@/components/profile/ProfileHoldings";
 import { PageRailAlternator } from "@/components/launchpad/PageRailAlternator";
 import { FullMainBleed } from "@/components/feed/FeedTabs";
 import {
@@ -34,12 +36,14 @@ function toPostCardData(p: ShapedPost): PostCardData {
 
 export const dynamic = "force-dynamic";
 
+// Round 37 (item 3): Posts · Replies · Media · Call Outs · Holdings —
+// Media merges the old Videos+Photos filters; Highlights leaves the row.
 const VALID_TABS: ProfileTab[] = [
   "posts",
   "replies",
-  "highlights",
-  "videos",
-  "photos",
+  "media",
+  "callouts",
+  "holdings",
 ];
 
 const POSTS_PAGE_SIZE = 30;
@@ -94,32 +98,18 @@ export default async function ProfilePage({
     case "replies":
       where = { authorId: user.id, parentPostId: { not: null } };
       break;
-    case "highlights":
-      // Real highlight filter — author has explicitly added these via the
-      // 3-dot menu. Most recently highlighted appears first.
+    case "media":
+      // Round 37: merged Videos + Photos — every post carrying media.
       where = {
         authorId: user.id,
         parentPostId: null,
-        highlightedAt: { not: null },
-      };
-      orderBy = { highlightedAt: "desc" };
-      break;
-    case "videos":
-      where = {
-        authorId: user.id,
-        parentPostId: null,
-        type: { in: ["VIDEO", "MIXED"] },
-      };
-      break;
-    case "photos":
-      where = {
-        authorId: user.id,
-        parentPostId: null,
-        type: { in: ["PHOTO", "MIXED"] },
+        type: { in: ["VIDEO", "PHOTO", "MIXED"] },
       };
       break;
     case "posts":
     default:
+      // callouts / holdings render non-post bodies below — the post query
+      // still runs with the default filter but its rows aren't rendered.
       where = { authorId: user.id, parentPostId: null };
       break;
   }
@@ -242,6 +232,17 @@ export default async function ProfilePage({
     }),
   ]);
 
+  // Round 37 (item 3): the Call Outs tab reads the user's REAL callout
+  // record (the Callout model the 📣 flow writes), newest first.
+  const calloutRows =
+    tab === "callouts"
+      ? await prisma.callout.findMany({
+          where: { userId: user.id },
+          orderBy: { createdAt: "desc" },
+          take: 30,
+        })
+      : [];
+
   // Drop the pinned post from the chronological list (it renders
   // separately at the top) and trim back down to the page size.
   const chronologicalRows = (
@@ -324,6 +325,23 @@ export default async function ProfilePage({
         className="border-t border-ink-600 mt-4 scroll-mt-16 overflow-x-hidden"
       >
         <ProfileTabs username={user.username} active={tab} />
+        {/* Round 37 (item 3): non-post tab bodies — the user's REAL
+            callout record, and the (demo-labeled, portfolio-parity)
+            holdings list. */}
+        {tab === "callouts" && (
+          <ProfileCalloutsList
+            rows={calloutRows.map((c) => ({
+              id: c.id,
+              subjectName: c.subjectName ?? c.subjectId.slice(0, 10),
+              subjectKind: c.subjectKind as "TOKEN" | "MARKET",
+              calledAtMarketCapUsd: c.calledAtMarketCapUsd,
+              lastMultipleAwarded: c.lastMultipleAwarded,
+              status: c.status,
+              createdAt: c.createdAt.toISOString(),
+            }))}
+          />
+        )}
+        {tab === "holdings" && <ProfileHoldings />}
         {/* Pinned post — only on the Posts tab, only when one exists. */}
         {tab === "posts" && shapedPinned && (
           <PostCard
@@ -348,16 +366,16 @@ export default async function ProfilePage({
                   avatarUrl: user.avatarUrl,
                 })
               : [];
+          // Round 37: callouts/holdings render their own bodies above —
+          // the post list only serves the post-backed tabs.
+          if (tab === "callouts" || tab === "holdings") return null;
           const renderable = [...mockEndedPosts, ...posts.map(toPostCardData)];
           if (renderable.length === 0 && !shapedPinned) {
             return (
               <div className="px-6 py-16 text-center text-ink-400">
                 {tab === "posts" && "No posts yet."}
                 {tab === "replies" && "No replies yet."}
-                {tab === "highlights" &&
-                  "No highlights yet — pick standout posts via the 3-dot menu."}
-                {tab === "videos" && "No videos yet."}
-                {tab === "photos" && "No photos yet."}
+                {tab === "media" && "No photos or videos yet."}
               </div>
             );
           }
