@@ -1,9 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ProfileBanner } from "@/components/profile/ProfileBanner";
 import { Button } from "@/components/ui/Button";
 import { BadgeRow, UserBadge } from "@/components/org/BadgeIcon";
 import { Avatar } from "@/components/ui/Avatar";
@@ -84,9 +84,15 @@ interface UserSummary {
 export function ProfileHeader({
   user,
   isOwner,
+  railSlot,
 }: {
   user: UserSummary;
   isOwner: boolean;
+  /** Round 32 (items 3-4, amended): the page's trending-carousel mount
+   *  (wrapped in FullMainBleed for the For You flush-edge treatment).
+   *  Rendered FIRST — directly under the fixed shell header, like For
+   *  You — with the banner + X-stagger identity block below it. */
+  railSlot?: React.ReactNode;
 }) {
   const [bannerUrl, setBannerUrl] = useState(user.bannerUrl);
   // Editable identity fields — local copies so an Edit Profile save
@@ -197,34 +203,55 @@ export function ProfileHeader({
 
   return (
     <div>
-      <ProfileBanner
-        bannerUrl={bannerUrl}
-        avatarUrl={profile.avatarUrl}
-        username={user.username}
-        editable={isOwner}
-        onBannerChange={setBannerUrl}
-      />
+      {/* Round 32 (items 3-4, amended): EVERYTHING sits below the carousel.
+          Order: (fixed shell header above) → trending carousel, directly
+          under the header exactly like For You → banner plate (rounded +
+          faint hairline) → the identity block in the classic X stagger —
+          the PFP straddles the banner's bottom edge (half over, half
+          below), the action cluster right-aligned on the same band, and
+          handle/bio/stat tiles flowing beneath. */}
+      {railSlot && <div>{railSlot}</div>}
 
-      <div className="px-4 mt-3">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            {/* Display name + larger badges with breathing room */}
-            <h1 className="text-xl font-bold flex items-center gap-2 flex-wrap">
-              <span className="truncate">
-                {profile.displayName || user.username}
-              </span>
-              {user.badges && user.badges.length > 0 && (
-                <BadgeRow badges={user.badges} size={24} />
-              )}
-            </h1>
-            <p className="text-ink-400 mt-0.5">@{user.username}</p>
+      <div className="px-4 mt-4">
+        {/* Banner — rounded plate with a faint border. Still driven by the
+            same bannerUrl state the Edit Profile modal updates. */}
+        <div className="relative w-full overflow-hidden rounded-2xl border border-white/10 bg-ink-800 aspect-[3/1]">
+          {bannerUrl ? (
+            <Image
+              src={bannerUrl}
+              alt={`${user.username}'s banner`}
+              fill
+              sizes="(max-width: 768px) 100vw, 768px"
+              className="object-cover"
+            />
+          ) : (
+            <div className="h-full w-full bg-gradient-to-br from-ink-700 to-ink-900" />
+          )}
+        </div>
+
+        {/* Stagger band — avatar overlapping the banner edge (h-24 avatar,
+            -mt-12 = exactly half over), actions right on the same band. */}
+        <div className="flex items-end justify-between gap-3">
+          <div className="relative -mt-12 ml-2 shrink-0">
+            <div className="rounded-2xl ring-4 ring-ink-900">
+              <Avatar
+                src={profile.avatarUrl}
+                alt={user.username}
+                size={96}
+                className="!rounded-2xl"
+              />
+            </div>
           </div>
 
+          <div className="pt-3">
           {isOwner ? (
             <Button
               variant="secondary"
               size="sm"
               onClick={() => setEditOpen(true)}
+              // Round 32 (item 1): rounded-square (house tile idiom) — not
+              // the Button default pill.
+              className="rounded-lg"
             >
               Edit profile
             </Button>
@@ -242,9 +269,11 @@ export function ProfileHeader({
                   <button
                     onClick={() => setNotifMenuOpen((v) => !v)}
                     className={cn(
-                      "h-8 w-8 rounded-full border inline-flex items-center justify-center transition",
+                      // Round 32 (item 2): ghost-tile treatment — rounded
+                      // square + translucent gray, matching the house tiles.
+                      "h-8 w-8 rounded-lg border inline-flex items-center justify-center transition",
                       notifyOn === "NONE"
-                        ? "border-ink-400 text-white hover:bg-ink-700"
+                        ? "border-white/10 bg-white/[0.06] text-white hover:bg-white/10"
                         : "bg-white text-black border-white"
                     )}
                     aria-label="Notification preferences"
@@ -293,6 +322,9 @@ export function ProfileHeader({
                 onClick={handleMessage}
                 disabled={startingDm}
                 aria-label="Message"
+                // Round 32 (item 2): ghost-tile treatment — rounded square,
+                // translucent gray fill (not the solid secondary plate).
+                className="rounded-lg border-white/10 bg-white/[0.06] hover:bg-white/10"
               >
                 {startingDm ? (
                   <Loader2 size={14} className="animate-spin" />
@@ -328,6 +360,20 @@ export function ProfileHeader({
               )}
             </div>
           )}
+          </div>
+        </div>
+
+        {/* Name + handle — beneath the staggered avatar (X order). */}
+        <div className="mt-3">
+          <h1 className="text-xl font-bold flex items-center gap-2 flex-wrap">
+            <span className="truncate">
+              {profile.displayName || user.username}
+            </span>
+            {user.badges && user.badges.length > 0 && (
+              <BadgeRow badges={user.badges} size={24} />
+            )}
+          </h1>
+          <p className="text-ink-400 mt-0.5">@{user.username}</p>
         </div>
 
         {profile.bio && (
@@ -394,7 +440,9 @@ export function ProfileHeader({
                   disabled={startingDm}
                   title="Direct message"
                   aria-label="Direct message"
-                  className="h-7 w-7 rounded-full border border-ink-500 text-white inline-flex items-center justify-center hover:bg-ink-700 transition disabled:opacity-60"
+                  // Round 32 (item 2): ghost tile — translucent gray, not
+                  // a bare border reading as solid black.
+                  className="h-7 w-7 rounded-lg border border-white/10 bg-white/[0.06] text-white inline-flex items-center justify-center hover:bg-white/10 transition disabled:opacity-60"
                 >
                   {startingDm ? (
                     <Loader2 size={12} className="animate-spin" />
@@ -417,7 +465,9 @@ export function ProfileHeader({
                 href="/messages"
                 title="Direct messages"
                 aria-label="Direct messages"
-                className="h-7 w-7 rounded-full border border-ink-500 text-white inline-flex items-center justify-center hover:bg-ink-700 transition"
+                // Round 32 (item 2): ghost tile — matches the visitor DM
+                // button's translucent treatment.
+                className="h-7 w-7 rounded-lg border border-white/10 bg-white/[0.06] text-white inline-flex items-center justify-center hover:bg-white/10 transition"
               >
                 <MessageCircle size={12} />
               </Link>
@@ -621,12 +671,14 @@ function InlineBellMenu({
         aria-label="Notification preferences"
         disabled={!following}
         className={cn(
-          "h-7 w-7 rounded-full border inline-flex items-center justify-center transition",
+          // Round 32 (item 2): ghost tile — same translucent rounded-square
+          // treatment as the DM + wallet buttons on this eye line.
+          "h-7 w-7 rounded-lg border inline-flex items-center justify-center transition",
           !following
-            ? "border-ink-600 text-ink-500 cursor-not-allowed opacity-60"
+            ? "border-white/10 bg-white/[0.03] text-ink-500 cursor-not-allowed opacity-60"
             : isOn
               ? "border-white bg-white text-black"
-              : "border-ink-500 text-white hover:bg-ink-700"
+              : "border-white/10 bg-white/[0.06] text-white hover:bg-white/10"
         )}
       >
         {isOn ? <Bell size={12} /> : <BellOff size={12} />}

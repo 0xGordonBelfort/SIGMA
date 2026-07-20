@@ -7,6 +7,7 @@ import { computePointsForUser } from "@/lib/points";
 import { ProfileHeader } from "./ProfileHeader";
 import { ProfileTabs, type ProfileTab } from "./ProfileTabs";
 import { PageRailAlternator } from "@/components/launchpad/PageRailAlternator";
+import { FullMainBleed } from "@/components/feed/FeedTabs";
 import {
   PostCard,
   type LinkedStream,
@@ -289,15 +290,17 @@ export default async function ProfilePage({
           communities: promotedCommunities,
         }}
         isOwner={isOwner}
+        // Round 32 (items 3-4, amended): the Trending ⇄ Dex Boost carousel
+        // LEADS the page — directly under the fixed shell header, exactly
+        // like For You — wrapped in FullMainBleed so it runs flush to the
+        // main column's edges. The banner + X-stagger identity block render
+        // below it. Card clicks still land on the Terminal's TradeView V2.
+        railSlot={
+          <FullMainBleed>
+            <PageRailAlternator />
+          </FullMainBleed>
+        }
       />
-
-      {/* Round 27: the Terminal's alternating Trending ⇄ Dex Boost carousel,
-          directly under the profile's bio/header block — the same shared
-          component + slot/snap-back rules as the Terminal tabs (env-mock
-          sourced; card clicks land on the Terminal's TradeView V2). */}
-      <div className="px-4">
-        <PageRailAlternator />
-      </div>
 
       <div
         id="posts"
