@@ -20,8 +20,16 @@
 // Polymarket reference. X-axis labels are derived from the
 // timeframe window — relative ("12m ago"), then absolute once
 // timeframe spans days/weeks.
+//
+// SIZES (round 31): the default "compact" canvas is the original fixed
+// 320×90 viewBox — right for the ~400px rail / modal mounts, but a
+// letterboxed postage stamp inside MarketViewV2's wide chart column.
+// `tall` renders a MEASURED canvas instead: the viewBox tracks the
+// container's real pixel width (ResizeObserver) at a fixed 340px
+// height, so the plot fills the V2 chart card edge-to-edge with no
+// stretching or letterboxing and type stays at natural pixel size.
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -85,12 +93,17 @@ export interface PredictionPriceChartProps {
    *  priceAtBet). Capped to top-N by stake when rendered so a
    *  busy market doesn't crowd the chart into noise. */
   activity?: ActivityMarker[];
+  /** Round 31: full-height V2 canvas (measured width × 340px, larger
+   *  type) for MarketViewV2's wide chart card. Default stays the
+   *  compact 320×90 rail/modal canvas. */
+  tall?: boolean;
 }
 
 export function PredictionPriceChart({
   slug,
   fallbackOutcomes,
   activity = [],
+  tall = false,
 }: PredictionPriceChartProps) {
   const [timeframe, setTimeframe] = useState<Timeframe>("1D");
   const [data, setData] = useState<ChartResponse | null>(null);
@@ -154,6 +167,7 @@ export function PredictionPriceChart({
         series={data?.series ?? []}
         fallbackOutcomes={fallbackOutcomes}
         activity={activity}
+        tall={tall}
       />
 
       {/* Legend — outcome label + color swatch + current price.
@@ -179,30 +193,77 @@ export function PredictionPriceChart({
 
 /* ── Canvas: the actual SVG ──────────────────────────────────── */
 
-const VIEW_W = 320;
-const VIEW_H = 90;
-// Inner plot area — leave room for the right-aligned Y axis labels.
-const PADDING = { top: 8, right: 32, bottom: 12, left: 4 };
-const PLOT_W = VIEW_W - PADDING.left - PADDING.right;
-const PLOT_H = VIEW_H - PADDING.top - PADDING.bottom;
+// Compact (rail / modal) canvas — the original fixed geometry.
+const COMPACT = {
+  viewH: 90,
+  padding: { top: 8, right: 32, bottom: 12, left: 4 },
+  heightClass: "h-[90px]",
+  axisFont: 8,
+  line: 1.5,
+  dot: 2.5,
+} as const;
+// Tall (MarketViewV2) canvas — measured width, fixed 340px height,
+// type/marks at natural pixel size for the wide card.
+const TALL = {
+  viewH: 340,
+  padding: { top: 16, right: 48, bottom: 20, left: 8 },
+  heightClass: "h-[340px]",
+  axisFont: 11,
+  line: 2,
+  dot: 3.5,
+} as const;
 
 function ChartCanvas({
   loading,
   series,
   fallbackOutcomes,
   activity,
+  tall,
 }: {
   loading: boolean;
   series: ChartSeries[];
   fallbackOutcomes: PredictionPriceChartProps["fallbackOutcomes"];
   activity: ActivityMarker[];
+  tall: boolean;
 }) {
+  const spec = tall ? TALL : COMPACT;
+  // Tall mode: the viewBox width tracks the container's real pixel
+  // width so the plot fills the card exactly (aspect matches the
+  // element → no letterbox, no stretch). Compact keeps the fixed 320.
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const [measuredW, setMeasuredW] = useState(0);
+  useEffect(() => {
+    if (!tall) return;
+    const el = hostRef.current;
+    if (!el) return;
+    const measure = () => setMeasuredW(el.clientWidth);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [tall]);
+  // Floor only guards the pre-measure first frame — it must sit BELOW any
+  // real column width (the 1280 two-column mount measures ~403px) or the
+  // canvas letterboxes exactly like the bug this mode replaces.
+  const VIEW_W = tall ? Math.max(measuredW, 320) : 320;
+  const VIEW_H = spec.viewH;
+  const PADDING = spec.padding;
+  const PLOT_W = VIEW_W - PADDING.left - PADDING.right;
+  const PLOT_H = VIEW_H - PADDING.top - PADDING.bottom;
+  // Activity-marker scale — the compact sizes read as noise on the big
+  // canvas, so scale the discs/pills up with it.
+  const mk = tall ? 1.7 : 1;
   // Derive the effective set of (color, line points) to draw.
   // When series is empty (no snapshots in window), fall back to a
   // flat line at each outcome's currentPrice so the user still
   // sees the chart shape.
   const lines = useMemo(() => {
-    if (series.length > 0) {
+    // A series list whose every entry has ZERO points in the window (a
+    // fresh market on a short timeframe) draws nothing — treat it like
+    // the no-series case so the flat currentPrice baseline renders
+    // instead of an empty plot (round 31; the tall canvas made this
+    // pre-existing gap glaring).
+    if (series.some((s) => s.points.length > 0)) {
       return series
         .slice(0, OUTCOME_COLORS.length)
         .map((s, i) => ({
@@ -265,16 +326,23 @@ function ChartCanvas({
 
   if (loading) {
     return (
-      <div className="h-[90px] flex items-center justify-center text-ink-400">
+      <div
+        ref={hostRef}
+        className={cn(
+          spec.heightClass,
+          "flex items-center justify-center text-ink-400"
+        )}
+      >
         <Loader2 size={14} className="animate-spin" />
       </div>
     );
   }
 
   return (
+    <div ref={hostRef}>
     <svg
       viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
-      className="w-full h-[90px]"
+      className={cn("block w-full", spec.heightClass)}
       role="img"
       aria-label="Prediction market price chart"
     >
@@ -294,8 +362,8 @@ function ChartCanvas({
             />
             <text
               x={VIEW_W - 2}
-              y={yPx + 3}
-              fontSize={8}
+              y={yPx + spec.axisFont / 2.5}
+              fontSize={spec.axisFont}
               fill="rgba(255,255,255,0.45)"
               textAnchor="end"
               fontFamily="system-ui, sans-serif"
@@ -325,17 +393,17 @@ function ChartCanvas({
               d={path}
               fill="none"
               stroke={line.color}
-              strokeWidth={1.5}
+              strokeWidth={spec.line}
               strokeLinecap="round"
               strokeLinejoin="round"
               vectorEffect="non-scaling-stroke"
             />
             {/* Live dot at the right end — small filled circle.
                 Pulses subtly via animate. */}
-            <circle cx={lastX} cy={lastY} r={2.5} fill={line.color}>
+            <circle cx={lastX} cy={lastY} r={spec.dot} fill={line.color}>
               <animate
                 attributeName="r"
-                values="2.5;3.5;2.5"
+                values={`${spec.dot};${spec.dot + 1};${spec.dot}`}
                 dur="2s"
                 repeatCount="indefinite"
               />
@@ -374,15 +442,15 @@ function ChartCanvas({
               <circle
                 cx={x}
                 cy={y}
-                r={5}
+                r={5 * mk}
                 fill="#0f172a"
                 stroke={sideColor}
                 strokeWidth={1.5}
               />
               <text
                 x={x}
-                y={y + 2}
-                fontSize={6}
+                y={y + 2 * mk}
+                fontSize={6 * mk}
                 fontWeight={700}
                 fill="white"
                 textAnchor="middle"
@@ -392,19 +460,19 @@ function ChartCanvas({
               </text>
               {/* Stake pill above the avatar */}
               <rect
-                x={x - 14}
-                y={y - 14}
-                width={28}
-                height={8}
-                rx={2}
+                x={x - 14 * mk}
+                y={y - 14 * mk}
+                width={28 * mk}
+                height={8 * mk}
+                rx={2 * mk}
                 fill="rgba(0,0,0,0.85)"
                 stroke={sideColor}
                 strokeWidth={0.5}
               />
               <text
                 x={x}
-                y={y - 8}
-                fontSize={6}
+                y={y - 8 * mk}
+                fontSize={6 * mk}
                 fontWeight={700}
                 fill={sideColor}
                 textAnchor="middle"
@@ -416,6 +484,7 @@ function ChartCanvas({
           );
         })}
     </svg>
+    </div>
   );
 }
 
