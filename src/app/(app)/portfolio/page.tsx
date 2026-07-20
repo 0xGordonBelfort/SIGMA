@@ -24,5 +24,7 @@ export default async function PortfolioPage() {
   // Number()-wrapped: BigInt post-migration; RSC props can't carry BigInt.
   const data = { ...getPortfolioDemo(), greenDiamonds: Number(user.greenDiamonds) };
 
-  return <PortfolioView data={data} bannerUrl={user.bannerUrl} />;
+  // Round 30 (user): the auto banner-in-hero is removed — PortfolioView
+  // renders its flat header again (the profile banner elsewhere untouched).
+  return <PortfolioView data={data} />;
 }
