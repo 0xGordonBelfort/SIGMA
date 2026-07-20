@@ -200,7 +200,7 @@ export function DiamondHero({ stats }: { stats: DiamondMarketStats }) {
               Rare collectibles
             </span>
             <h1 className="text-3xl font-extrabold leading-[1.03] text-white drop-shadow-[0_2px_14px_rgba(0,0,0,0.7)] lg:text-5xl">
-              Diamond Marketplace
+              Sigma Diamonds
             </h1>
             <p className="max-w-md text-sm font-medium text-ink-300">
               Reveal rare Gold, Blue &amp; Green diamonds in The Vault — then trade
