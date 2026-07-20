@@ -1,5 +1,7 @@
+"use client";
+
 // ProfileCommunities — the x.com-style "promoted communities" row that sits
-// directly under a profile's bio. Each chip is a token-gated community the user
+// directly under a profile's bio. Each card is a token-gated community the user
 // wants to feature on their profile; tapping it opens the canonical community
 // hub at /c/[mint].
 //
@@ -10,8 +12,10 @@
 // page seeds this from demo data under DEMO_MODE so the design is reviewable.
 // The owner gets a subtle "add" affordance that opens the (future) picker.
 
+import { useState } from "react";
 import Link from "next/link";
-import { Plus, Users } from "lucide-react";
+import { ArrowLeftRight, Plus, Users } from "lucide-react";
+import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 
 export interface ProfileCommunity {
   /** SPL mint of the community's launch — the /c/[mint] route key. */
@@ -21,6 +25,12 @@ export interface ProfileCommunity {
   imageUrl: string | null;
   ticker?: string | null;
   memberCount: number;
+  /** The community creator's Sigma @handle — rendered in the house
+   *  blue-handle style on the card (round 38, item 1). */
+  creatorHandle: string;
+  /** The creator's badges (Δ team seats, org tiles, gold checks) — rendered
+   *  through the canonical BadgeRow so per-org Δ art stays data-driven. */
+  creatorBadges?: UserBadge[];
 }
 
 /** Compact member count — "1,234", then "12.3K", then "1.2M". */
@@ -46,8 +56,8 @@ function tintFor(seed: string): string {
   return TINTS[h % TINTS.length];
 }
 
-/** Round 37 (item 3): the sq-rounded profile-bubble avatar — a 56px
- *  square-rounded art tile (the collections-card avatar idiom). */
+/** Round 38 (item 1, amendment 2): the community pfp — the sq-rounded
+ *  avatar idiom at 40px, sized for the single-eyeline cards. */
 function CommunityBubbleAvatar({ c }: { c: ProfileCommunity }) {
   if (c.imageUrl) {
     // eslint-disable-next-line @next/next/no-img-element
@@ -55,14 +65,14 @@ function CommunityBubbleAvatar({ c }: { c: ProfileCommunity }) {
       <img
         src={c.imageUrl}
         alt=""
-        className="h-14 w-14 shrink-0 rounded-xl object-cover ring-1 ring-inset ring-white/10 transition group-hover:ring-green-400/40"
+        className="h-10 w-10 shrink-0 rounded-lg object-cover ring-1 ring-inset ring-white/10 transition group-hover:ring-green-400/40"
       />
     );
   }
   const letter = (c.ticker ?? c.name).trim().charAt(0).toUpperCase() || "•";
   return (
     <span
-      className={`grid h-14 w-14 shrink-0 place-items-center rounded-xl text-[22px] font-extrabold ring-1 ring-inset ring-white/10 transition group-hover:ring-green-400/40 ${tintFor(
+      className={`grid h-10 w-10 shrink-0 place-items-center rounded-lg text-[16px] font-extrabold ring-1 ring-inset ring-white/10 transition group-hover:ring-green-400/40 ${tintFor(
         c.mint
       )}`}
     >
@@ -78,18 +88,26 @@ export function ProfileCommunities({
   communities: ProfileCommunity[];
   isOwner: boolean;
 }) {
+  // Amendment 2's swap control — a pair-window offset into the list. The
+  // ⇄ button advances the window by two (wrapping), so every promoted
+  // community is reachable while the feature keeps ONE eyeline.
+  const [offset, setOffset] = useState(0);
+
   // Nothing to show and not the owner → render nothing (no empty chrome on a
   // visitor's view). The owner always sees the "add" affordance so they can
   // start promoting communities from their own profile.
   if (communities.length === 0 && !isOwner) return null;
 
-  // Round 37 (item 3): the chips row becomes TWO sq-rounded profile
-  // bubbles — the top two communities as square-rounded avatar tiles
-  // linking to their /c/[mint] hubs, with a "+N" tile when the user
-  // belongs to more (judgment call: it routes to /communities where the
-  // full list lives).
-  const featured = communities.slice(0, 2);
-  const extra = communities.length - featured.length;
+  // Round 38 (item 1, amendment 2 — supersedes the 3-across grid): ONE
+  // ROW, never wrapping. MAX TWO cards side by side — each ~35% shorter
+  // than the grid build (40px sq-rounded pfp, p-1.5) but keeping the
+  // pfp + name + blue @handle + canonical Δ/org badges — plus a compact
+  // ⇄ swap button on the same eyeline that cycles which pair shows.
+  const n = communities.length;
+  const shown =
+    n <= 2
+      ? communities
+      : [communities[offset % n], communities[(offset + 1) % n]];
 
   return (
     <div className="mt-3">
@@ -97,38 +115,59 @@ export function ProfileCommunities({
         <Users size={12} />
         Communities
       </div>
-      <div className="flex items-start gap-2.5" data-testid="profile-community-bubbles">
-        {featured.map((c) => (
+      <div
+        className="flex items-center gap-2"
+        data-testid="profile-community-bubbles"
+      >
+        {shown.map((c) => (
           <Link
             key={c.mint}
             href={`/c/${c.mint}`}
-            title={`${c.name} · ${compactCount(c.memberCount)} members`}
-            className="group flex w-16 flex-col items-center gap-1 transition-transform will-change-transform hover:-translate-y-px"
+            title={`${c.name} · ${compactCount(c.memberCount)} members · by @${c.creatorHandle}`}
+            className="group flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-white/10 bg-white/[0.03] p-1.5 transition hover:-translate-y-px hover:border-green-400/40 hover:bg-white/[0.06]"
           >
             <CommunityBubbleAvatar c={c} />
-            <span className="w-full truncate text-center text-[10px] font-bold text-ink-300 transition-colors group-hover:text-white">
-              {c.ticker ? `$${c.ticker}` : c.name}
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[12.5px] font-extrabold leading-tight text-white">
+                {c.ticker ? `$${c.ticker}` : c.name}
+              </span>
+              {/* Creator row — blue @handle + canonical badges (Δ team
+                  seats render the shared DeltaGlyph via BadgeIcon). */}
+              <span className="mt-0.5 flex min-w-0 items-center">
+                <span className="truncate text-[10.5px] font-semibold text-blue-400">
+                  @{c.creatorHandle}
+                </span>
+                {c.creatorBadges && c.creatorBadges.length > 0 && (
+                  <BadgeRow badges={c.creatorBadges} size={11} max={2} />
+                )}
+              </span>
             </span>
           </Link>
         ))}
 
-        {extra > 0 && (
-          <Link
-            href="/communities"
-            title={`${extra} more ${extra === 1 ? "community" : "communities"}`}
-            className="grid h-14 w-14 shrink-0 place-items-center rounded-xl bg-white/[0.04] text-[13px] font-extrabold text-ink-300 ring-1 ring-inset ring-white/10 transition hover:bg-white/[0.08] hover:text-white"
+        {/* ⇄ — swaps which pair of communities shows (wrapping window).
+            Only meaningful when there are more than two to rotate to. */}
+        {n > 2 && (
+          <button
+            type="button"
+            onClick={() => setOffset((o) => (o + 2) % n)}
+            title={`Show other communities (${n} total)`}
+            aria-label={`Show other communities (${n} total)`}
+            data-testid="profile-community-swap"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.06] text-ink-300 transition hover:bg-white/10 hover:text-white active:scale-95"
           >
-            +{extra}
-          </Link>
+            <ArrowLeftRight size={14} />
+          </button>
         )}
 
         {isOwner && (
           <Link
             href="/communities"
             title="Find communities to promote on your profile"
-            className="grid h-14 w-14 shrink-0 place-items-center rounded-xl border border-dashed border-ink-600 bg-white/[0.03] text-ink-400 transition-colors hover:border-ink-500 hover:bg-white/[0.06] hover:text-white"
+            aria-label="Find communities to promote on your profile"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-dashed border-ink-600 bg-white/[0.03] text-ink-400 transition hover:border-ink-500 hover:bg-white/[0.06] hover:text-white"
           >
-            <Plus size={16} />
+            <Plus size={14} />
           </Link>
         )}
       </div>

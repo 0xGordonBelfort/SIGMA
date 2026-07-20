@@ -48,9 +48,50 @@ const STUB_USER = {
   mutualFollowers: [],
   mutualCount: 0,
   points: 12480,
+  // Round 38 (item 1): v2 cards carry the creator's blue @handle + their
+  // canonical badges (Δ team seats through the shared DeltaGlyph).
   communities: [
-    { mint: "So1aRideVault1111111111111111111111111111", name: "Solana Riders", imageUrl: null, ticker: "RIDE", memberCount: 12840 },
-    { mint: "SigmaDegen222222222222222222222222222222222", name: "Sigma Degens", imageUrl: null, ticker: "SIGMA", memberCount: 3120 },
+    {
+      mint: "So1aRideVault1111111111111111111111111111",
+      name: "Solana Riders",
+      imageUrl: null,
+      ticker: "RIDE",
+      memberCount: 12840,
+      creatorHandle: "solrider",
+      creatorBadges: [
+        { kind: "DELTA" as const, orgSlug: "delta-labs", orgName: "Delta Labs", badgeUrl: null },
+      ],
+    },
+    {
+      mint: "SigmaDegen222222222222222222222222222222222",
+      name: "Sigma Degens",
+      imageUrl: null,
+      ticker: "SIGMA",
+      memberCount: 3120,
+      creatorHandle: "degenqueen",
+      creatorBadges: [
+        { kind: "FOUNDER" as const, orgSlug: "founder", orgName: "Sigma Founder", badgeUrl: null, goldCheck: true },
+      ],
+    },
+    {
+      mint: "MatrixGreen3333333333333333333333333333333",
+      name: "Matrix Green",
+      imageUrl: null,
+      ticker: "MATRX",
+      memberCount: 874,
+      creatorHandle: "neo_trades",
+    },
+    {
+      mint: "TrenchLords444444444444444444444444444444444",
+      name: "Trench Lords",
+      imageUrl: null,
+      ticker: "TRNCH",
+      memberCount: 5480,
+      creatorHandle: "trenchlord",
+      creatorBadges: [
+        { kind: "DELTA" as const, orgSlug: "trench-labs", orgName: "Trench Labs", badgeUrl: null },
+      ],
+    },
   ],
 };
 
