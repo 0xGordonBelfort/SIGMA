@@ -3,13 +3,25 @@
 // Renders the Live tab's grid of currently-active spaces.
 // Each card shows: background image, host avatar, listener count, title.
 // Cards link to /streams/[id].
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
 import { Avatar } from "@/components/ui/Avatar";
 import { LiveBadge } from "@/components/ui/LiveBadge";
-import { Headphones, Loader2 } from "lucide-react";
+import { Heart, Headphones, Loader2 } from "lucide-react";
+import { cn } from "@/lib/utils";
 import { MOCK_LIVE_SPACES, truncateLiveTitle } from "@/lib/mock-content";
 import { DEMO_MODE } from "@/lib/demoMode";
+import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
+import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
+import {
+  seedDiamonds,
+  seedHearts,
+} from "@/components/launchpad/EngagementCounters";
+import { ItemActionsMenu } from "@/components/launchpad/ItemActionsMenu";
+import {
+  flashItemToast,
+  standardItemActions,
+} from "@/components/launchpad/standardItemActions";
 
 export interface LiveSpaceCardData {
   id: string;
@@ -110,6 +122,25 @@ export function LiveSpaceCard({
 }) {
   const host = space.creator;
   const { openRoom } = useLiveRoom();
+  // Round 37 (item 1): the card carries the timeline metric row now —
+  // ♥ first, ◆ second-to-last, ⋮ vertical last. Heart fires the
+  // app-standard reward flight to the row's own ◆ counter.
+  const rewards = useDiamondRewards();
+  const heartRef = useRef<HTMLButtonElement>(null);
+  const diamondRef = useRef<HTMLSpanElement>(null);
+  const [hearted, setHearted] = useState(false);
+  const [heartBump, setHeartBump] = useState(0);
+  const hearts = seedHearts(space.id) + heartBump;
+  const diamonds = seedDiamonds(space.id) + heartBump;
+  const join = () =>
+    openRoom(space.id, {
+      surface: context === "dock" ? "dock" : "modal",
+      meta: {
+        title: space.title,
+        hostName: host.displayName ?? host.username,
+        hostAvatarUrl: host.avatarUrl,
+      },
+    });
   return (
     // Round 32 (item 8, user redesign of the previously-locked card): the
     // info no longer OVERLAYS the graphic. Cue-card grammar instead — a
@@ -117,20 +148,21 @@ export function LiveSpaceCard({
     // it), then title · host · listeners · badges stacked in a content
     // block underneath, exactly like the rail cards. ONE component — every
     // mount (live grid, feed items, dock module) inherits this shape.
-    <button
-      type="button"
+    // Round 37: root is a div[role=button] (was <button>) so the new
+    // metric row's interactive children don't nest buttons — the house
+    // guard against the nested-button hydration warning.
+    <div
+      role="button"
+      tabIndex={0}
       aria-label={`Open ${space.title} — join the live room`}
-      onClick={() =>
-        openRoom(space.id, {
-          surface: context === "dock" ? "dock" : "modal",
-          meta: {
-            title: space.title,
-            hostName: host.displayName ?? host.username,
-            hostAvatarUrl: host.avatarUrl,
-          },
-        })
-      }
-      className="group block w-full overflow-hidden rounded-2xl border border-ink-600 bg-ink-800 text-left transition hover:border-white/50"
+      onClick={join}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          join();
+        }
+      }}
+      className="group block w-full cursor-pointer overflow-hidden rounded-2xl border border-ink-600 bg-ink-800 text-left transition hover:border-white/50"
     >
       {/* ── ART — clean, no overlaid info. ── */}
       <div
@@ -199,7 +231,77 @@ export function LiveSpaceCard({
             </div>
           )}
         </div>
+
+        {/* ── Metric row (round 37): ♥ first · ◆ second-to-last · ⋮
+            vertical last — the timeline cue-card grammar. Clicks stop
+            here so taps never join the room by accident. */}
+        <div
+          className="mt-2.5 flex items-center gap-4 border-t border-white/[0.06] pt-2"
+          data-testid="live-space-metrics"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            ref={heartRef}
+            aria-pressed={hearted}
+            aria-label={hearted ? "Hearted" : "Heart this space"}
+            title={`${hearts.toLocaleString()} hearts`}
+            onClick={() => {
+              if (hearted) return;
+              setHearted(true);
+              setHeartBump((b) => b + 1);
+              const rect = heartRef.current?.getBoundingClientRect() ?? null;
+              if (rect) {
+                rewards?.rewardFromHeart({
+                  heartRect: rect,
+                  creatorRect:
+                    diamondRef.current?.getBoundingClientRect() ?? null,
+                });
+              }
+            }}
+            className={cn(
+              "inline-flex items-center gap-1 text-[11px] font-extrabold tabular-nums transition-all duration-150 active:scale-90",
+              hearted ? "text-rose-200" : "text-rose-300 hover:text-rose-200"
+            )}
+          >
+            <Heart size={12} fill="currentColor" strokeWidth={0} />
+            <span key={hearts} className="sigma-count-pop">
+              {hearts.toLocaleString()}
+            </span>
+          </button>
+
+          <span
+            ref={diamondRef}
+            className="ml-auto inline-flex items-center gap-1 text-[11px] font-extrabold tabular-nums text-green-300"
+            title={`${diamonds.toLocaleString()} diamond reward points`}
+          >
+            <DiamondGlyph size={11} glow />
+            <span key={diamonds} className="sigma-count-pop">
+              {diamonds.toLocaleString()}
+            </span>
+          </span>
+
+          {/* ⋮ — the standard six. Space-post flows aren't wired yet, so
+              the unwired actions surface the house toast (flagged). */}
+          <ItemActionsMenu
+            label={space.title}
+            triggerIconSize={14}
+            actions={standardItemActions({
+              onPost: () => flashItemToast("Post — coming to Live Spaces"),
+              onQuotePost: () =>
+                flashItemToast("Quote Post — coming to Live Spaces"),
+              onSendDM: () =>
+                flashItemToast("Send via DM — coming to Live Spaces"),
+              onPinLiveRoom: () =>
+                flashItemToast("Pin to Live Room — coming to Live Spaces"),
+              onVideoOverlay: () =>
+                flashItemToast("Video Overlay — coming to Live Rooms"),
+              onReactVideo: () =>
+                flashItemToast("React with Video — coming to Live Spaces"),
+            })}
+          />
+        </div>
       </div>
-    </button>
+    </div>
   );
 }

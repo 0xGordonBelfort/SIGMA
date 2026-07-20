@@ -37,12 +37,14 @@ import {
   Link as LinkIcon,
   Megaphone,
   MessageCircle,
-  MoreHorizontal,
+  MoreVertical,
   PictureInPicture2,
   Quote,
   Repeat2,
   Send,
 } from "lucide-react";
+import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
+import { seedDiamonds } from "@/components/launchpad/EngagementCounters";
 import { createPortal } from "react-dom";
 import { createClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/utils";
@@ -140,6 +142,11 @@ export function MarketEngagementRow({
     null
   );
   const [shareMenuOpen, setShareMenuOpen] = useState(false);
+  // Round 37: the ◆ diamond metric (second-to-last slot) — the market's
+  // seeded diamonds plus every fresh heart this session (a heart mints a
+  // diamond, the cue-card economy).
+  const [diamondBump, setDiamondBump] = useState(0);
+  const diamondCount = seedDiamonds(market.id) + diamondBump;
   const repostBtnRef = useRef<HTMLDivElement>(null);
   const shareBtnRef = useRef<HTMLDivElement>(null);
   // 📣 Call feedback toast — { tone, text }. Auto-dismisses.
@@ -315,6 +322,10 @@ export function MarketEngagementRow({
 
   function handleHeart(e: React.MouseEvent) {
     stop(e);
+    // Round 37: a fresh heart mints a diamond into the row's ◆ metric
+    // (the cue-card economy) — visual bump; the server aggregate stays
+    // heart-driven.
+    if (!activeKinds.has("HEART")) setDiamondBump((b) => b + 1);
     postEngagement("HEART");
   }
   function handleReply(e: React.MouseEvent) {
@@ -604,13 +615,33 @@ export function MarketEngagementRow({
           />
         )}
 
-        {/* 3-dot menu — Bookmark (moved here from the row) +
-            outbound distribution actions (Share / Copy link / Send
-            via DM). Each share action records a SHARE engagement so
-            the count + diamond rewards bump uniformly. */}
+        {/* ◆ — the diamond metric, SECOND-TO-LAST (round 37 timeline
+            grammar: heart first, diamond second-to-last, ⋮ vertical
+            at the end). Borderless house idiom. */}
+        <span
+          data-testid="engagement-diamonds"
+          className={cn(
+            "inline-flex items-center font-bold tabular-nums text-green-300",
+            compact ? "gap-1 text-[10px]" : "gap-1.5 text-[11px]"
+          )}
+          title={`${diamondCount.toLocaleString()} diamond reward points`}
+        >
+          <DiamondGlyph size={iconSize - 2} glow />
+          <span key={diamondCount} className="sigma-count-pop">
+            {diamondCount >= 1000
+              ? `${(diamondCount / 1000).toFixed(1)}K`
+              : diamondCount.toLocaleString()}
+          </span>
+        </span>
+
+        {/* ⋮ menu — VERTICAL dots (round 37, the EllipsisVertical
+            idiom), last slot. Bookmark + outbound distribution actions
+            (Share / Copy link / Send via DM). Each share action records
+            a SHARE engagement so the count + diamond rewards bump
+            uniformly. */}
         <div ref={shareBtnRef} className="relative">
           <EngagementButton
-            icon={<MoreHorizontal size={iconSize + 2} strokeWidth={2} />}
+            icon={<MoreVertical size={iconSize + 2} strokeWidth={2} />}
             count={counts.shareCount}
             active={false}
             activeClass="text-blue-300"
