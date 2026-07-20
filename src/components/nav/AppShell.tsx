@@ -34,6 +34,8 @@ import { ShellTopBar, TopBarProvider } from "@/components/chrome/TopBarContext";
 import { TwoToneTheme } from "@/components/chrome/TwoToneTheme";
 import { useTerminalMode } from "./TerminalModeContext";
 import { isDockPath, isFixedPanePath } from "@/components/dock/constants";
+import { DockUxProvider, useDockUx } from "@/components/dock/DockUxContext";
+import { MaxShellOrb } from "@/components/max/MaxShellOrb";
 import { cn } from "@/lib/utils";
 import type { PostCardData } from "@/components/post/PostCard";
 import type { UserBadge } from "@/components/org/BadgeIcon";
@@ -188,6 +190,7 @@ export function AppShell({
       <LiveRoomProvider>
       <RightRailOverrideProvider>
       <TopBarProvider>
+      <DockUxProvider>
       <div
         className={cn(
           "min-h-screen flex justify-center",
@@ -351,7 +354,14 @@ export function AppShell({
             } satisfies PreviewCurrentUser
           }
         />
+
+        {/* Round 33 (items 3-6): Max's orb floats top-right in the
+            header gap band on EVERY page. On dock pages (≥1440px) it
+            toggles the Docking Station; everywhere else it opens the
+            Max AI modal — its native job. */}
+        <MaxShellOrb dockCapable={isDockPage} />
       </div>
+      </DockUxProvider>
       </TopBarProvider>
       </RightRailOverrideProvider>
       </LiveRoomProvider>
@@ -447,6 +457,7 @@ function DockColumn() {
   const [wideDesktop, setWideDesktop] = useState(false);
   const asideRef = useRef<HTMLElement | null>(null);
   const { registerDockSlot, roomId, surface } = useLiveRoom();
+  const { dockExtended } = useDockUx();
   useEffect(() => {
     const mql = window.matchMedia("(min-width: 1440px)");
     setWideDesktop(mql.matches);
@@ -466,9 +477,15 @@ function DockColumn() {
   // docking station". Hide with CSS (not unmount) so DockStation keeps its
   // config + doesn't refetch /api/me/dock (nor flash) on every minimize/restore.
   const dockRoomActive = roomId != null && surface === "dock";
+  // Round 33 (item 4): the Max orb retracts/extends the column. A docked
+  // live room forces it open — LiveRoomHost positions a fixed overlay over
+  // this aside's rect, so retracting underneath would strand the room.
+  const showExtended = dockExtended || dockRoomActive;
   return (
     <aside
       ref={asideRef}
+      data-testid="dock-column"
+      data-dock-extended={showExtended ? "true" : "false"}
       // Round 30 (item 1): the column sits UNDER the 60px shell bar (r28
       // layout), so h-screen overflowed the page by exactly 60px — the
       // "page scrolls because of the dock" report. Height accounts for the
@@ -476,8 +493,31 @@ function DockColumn() {
       // Round 32 (amendment): the shell bar is FIXED now (sticky, never
       // scrolls away), so the column pins BELOW it (top-[60px]) — its
       // 100vh-60px height then fits the remaining viewport exactly.
-      className="hidden min-[1440px]:block shrink-0 w-[544px] sticky top-[60px] h-[calc(100vh-60px)] overflow-y-auto p-4 pl-2 border-l border-ink-700/60"
+      // Round 33 (item 4): the aside is the RETRACT tween — width 544↔0
+      // over ~300ms (the RightRailSlot drawer recipe: fixed-width inner
+      // box, overflow-hidden outer, so module content never reflows
+      // mid-slide; the main column + carousel DO reflow wider, which is
+      // the point). DockStation stays MOUNTED while retracted, so band
+      // snap + per-module scroll state survive toggle cycles.
+      className={cn(
+        "hidden min-[1440px]:block shrink-0 sticky top-[60px] h-[calc(100vh-60px)] overflow-hidden",
+        "transition-[width] duration-300 ease-out",
+        showExtended ? "w-[544px]" : "w-0"
+      )}
     >
+      {/* Inner box: the column's old chrome (padding + left border +
+          internal scroll) at a FIXED 544px, plus a transform tween that
+          shrinks it toward the TOP-RIGHT — i.e. toward the orb — while
+          the width clips. */}
+      <div
+        className={cn(
+          "h-full w-[544px] overflow-y-auto p-4 pl-2 border-l border-ink-700/60",
+          "origin-top-right transition-[transform,opacity] duration-300 ease-out",
+          showExtended
+            ? "translate-x-0 translate-y-0 scale-100 opacity-100"
+            : "translate-x-10 -translate-y-3 scale-90 opacity-0"
+        )}
+      >
       {wideDesktop && (
         // Round 29 (ws6, user): the dock is the LOCKED 520×910 modal-parity
         // shell — exactly 520 wide × 910 tall, rounded-24 bordered like the
@@ -497,6 +537,7 @@ function DockColumn() {
           </div>
         </div>
       )}
+      </div>
     </aside>
   );
 }

@@ -7,6 +7,7 @@
 // are the real components, not mocks.
 
 import { useState } from "react";
+import Link from "next/link";
 import { AppShell } from "@/components/nav/AppShell";
 import { TerminalModeProvider } from "@/components/nav/TerminalModeContext";
 import { ProfileHeader } from "@/app/(app)/profile/[username]/ProfileHeader";
@@ -94,6 +95,15 @@ export function ProfilePreviewClient() {
         >
           Viewing as: {owner ? "Owner" : "Visitor"} — switch
         </button>
+
+        {/* Preview-only chrome: client-side hop to the For You replica —
+            exercises the round-33 auto-retract-on-navigation rule. */}
+        <Link
+          href="/foryou-preview"
+          className="fixed bottom-28 right-6 z-[200] rounded-lg border border-white/15 bg-ink-800 px-3 py-2 text-[12px] font-bold text-white shadow-2xl hover:bg-ink-700 transition"
+        >
+          → For You preview
+        </Link>
       </AppShell>
     </TerminalModeProvider>
   );

@@ -43,6 +43,7 @@ import {
 import { QuoteComposeProvider } from "@/components/post/QuoteComposeContext";
 import { RightRailOverrideProvider } from "@/components/nav/RightRailOverrideContext";
 import { RightRailSlot } from "@/components/nav/AppShell";
+import { MaxShellOrb } from "@/components/max/MaxShellOrb";
 import { TwoToneTheme } from "@/components/chrome/TwoToneTheme";
 import {
   ShellTopBar,
@@ -256,6 +257,12 @@ function PreviewShell({ children }: { children: ReactNode }) {
             <RightRailSlot />
           </div>
         </div>
+
+        {/* Round 33 (item 6): the shell-level Max orb travels to every
+            page — this preview shell mirrors AppShell's mount. No dock
+            column here, so the orb opens the Max AI modal (its native
+            behavior; no DockUxProvider needed — the hook no-ops). */}
+        <MaxShellOrb />
       </div>
     </TopBarProvider>
   );
