@@ -53,6 +53,14 @@ import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import { tunedInFor } from "@/lib/mock-content";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { formatRelative, cn } from "@/lib/utils";
+// Round 38 (item 2): LIVE stream shares render the ONE canonical space
+// card (info below art + the r37 ♥/◆/⋮ metric row) instead of the old
+// overlay-grammar variant — same component the dock module + feed's
+// space items mount, so every surface stays in lockstep.
+import {
+  LiveSpaceCard,
+  type LiveSpaceCardData,
+} from "@/components/feed/LiveSpacesGrid";
 
 export interface LinkedStream {
   id: string;
@@ -916,11 +924,11 @@ function formatNumber(n: number): string {
  * Live-space card embedded inside a Post when post.streamId is set.
  *
  * Three states with three different shapes:
- *   • LIVE  — big aspect-[16/9] card. Glowing LIVE pill + title on
- *             the left, headphones + listener count + audience
- *             stack on the right, host avatar + @handle + "Host"
- *             pill at the bottom. The wrapping Link is the entire
- *             tap target.
+ *   • LIVE  — round 38 (item 2): the CANONICAL LiveSpaceCard (the one
+ *             component the dock module + feed space items mount) —
+ *             info below art + the r37 ♥/◆/⋮ metric row, joining the
+ *             v2 room through LiveRoomController. (A hostless LIVE row
+ *             — degenerate data — falls through to the big card.)
  *   • ENDED — same big card as LIVE so past spaces feel like part
  *             of the same visual family. Differences vs LIVE:
  *               - "Ended" badge replaces the LIVE pill (top-left)
@@ -938,6 +946,36 @@ function LiveSpaceCardOverlay({ stream }: { stream: LinkedStream }) {
   const isEnded = stream.status === "ENDED";
   const hasRecording = isEnded && !!stream.recordingUrl;
   const primaryHost = stream.hosts[0];
+
+  // Round 38 (item 2): the r37 audit's stale mount — LIVE shares in the
+  // timeline (feed embeds + profile sections) still rendered the pre-r32
+  // overlay grammar (info printed ON the art, no metric row, legacy
+  // /streams link). They now mount the ONE canonical LiveSpaceCard: info
+  // below art, ♥ first / ◆ second-to-last / vertical ⋮, and the join
+  // routed through the v2 LiveRoomController like every other card.
+  // ENDED keeps the big recording card below (recording link + Clip);
+  // SCHEDULED keeps its reminder layout — neither is a live space card.
+  if (isLive && primaryHost) {
+    const space: LiveSpaceCardData = {
+      id: stream.id,
+      title: stream.title,
+      // LinkedStream's richer view modes (STAGE/PODCAST/TRADE) are all
+      // camera-on rooms — the card's binary reads them as VIDEO.
+      mode:
+        stream.viewMode && stream.viewMode !== "AUDIO" ? "VIDEO" : "AUDIO",
+      backgroundUrl: stream.backgroundUrl,
+      startedAt: null,
+      creator: primaryHost,
+      hosts: stream.hosts,
+      listenerEstimate: stream.listenerCount ?? 0,
+      viewerHasReminder: stream.viewerHasReminder,
+    };
+    return (
+      <div className="mt-4">
+        <LiveSpaceCard space={space} />
+      </div>
+    );
+  }
   const targetHref = isLive
     ? `/streams/${stream.id}`
     : hasRecording
