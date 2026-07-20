@@ -182,7 +182,13 @@ export function ItemActionsMenu({
                     }}
                     // Round 24 (standard ⋮): compact rows + a fixed icon
                     // COLUMN so labels align across every menu app-wide.
-                    className="w-full whitespace-nowrap text-left px-3 py-[7px] text-[13px] font-medium text-white hover:bg-ink-700/70 inline-flex items-center gap-2.5"
+                    // Round 37 (item 4): block-level `flex` with NO w-full —
+                    // a percentage width inside the wrapper's max-content
+                    // sizing hits the cyclic-percentage fallback and
+                    // stretched the whole menu to the available viewport
+                    // space (~700px). Block boxes stretch to the menu's
+                    // width on their own.
+                    className="flex whitespace-nowrap text-left px-3 py-[7px] text-[13px] font-medium text-white hover:bg-ink-700/70 items-center gap-2.5"
                   >
                     <span className="inline-flex w-[18px] shrink-0 items-center justify-center text-ink-300">
                       <Icon size={14} />
