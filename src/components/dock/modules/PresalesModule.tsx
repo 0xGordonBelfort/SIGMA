@@ -11,6 +11,7 @@ import { activePresales } from "@/components/launchpad/fakeLaunches";
 import { launchToPresaleCueVM } from "@/components/cuecards/adapters";
 import { PreSaleCueCard } from "@/components/cuecards/PreSaleCueCard";
 import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
+import { DockCueBands } from "./DockCueBands";
 
 const MAX_CARDS = 4;
 
@@ -26,7 +27,7 @@ export function PresalesModule() {
   const eng = useCardEngagement(baselines);
   return (
     <div className="p-3" data-testid="dock-presales-module">
-      <div className="grid grid-cols-2 gap-3">
+      <DockCueBands>
         {vms.map((vm) => (
           <PreSaleCueCard
             key={vm.mint}
@@ -40,7 +41,7 @@ export function PresalesModule() {
             onToast={eng.showToast}
           />
         ))}
-      </div>
+      </DockCueBands>
       {eng.toastPortal}
     </div>
   );

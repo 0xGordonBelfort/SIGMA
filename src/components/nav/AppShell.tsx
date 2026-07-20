@@ -424,7 +424,11 @@ function DockColumn() {
   return (
     <aside
       ref={asideRef}
-      className="hidden min-[1440px]:block shrink-0 w-[544px] sticky top-0 h-screen overflow-y-auto p-4 pl-2 border-l border-ink-700/60"
+      // Round 30 (item 1): the column sits UNDER the 60px shell bar (r28
+      // layout), so h-screen overflowed the page by exactly 60px — the
+      // "page scrolls because of the dock" report. Height accounts for the
+      // bar; the shell inside clamps to min(910px, what fits).
+      className="hidden min-[1440px]:block shrink-0 w-[544px] sticky top-0 h-[calc(100vh-60px)] overflow-y-auto p-4 pl-2 border-l border-ink-700/60"
     >
       {wideDesktop && (
         // Round 29 (ws6, user): the dock is the LOCKED 520×910 modal-parity
@@ -436,7 +440,10 @@ function DockColumn() {
         <div className={dockRoomActive ? "hidden" : undefined}>
           <div
             data-testid="dock-shell"
-            className="h-[910px] max-h-[calc(100vh-2rem)] w-[520px] overflow-y-auto rounded-[24px] border border-ink-700 bg-ink-900/80 p-3 shadow-[0_28px_70px_-30px_rgba(0,0,0,0.9)] backdrop-blur-sm"
+            // min(910, viewport − bar 60 − aside padding 32): 910 is the
+            // locked target on tall viewports; shorter screens shrink the
+            // shell instead of scrolling the page (round 30, item 1).
+            className="h-[min(910px,calc(100vh-92px))] w-[520px] overflow-y-auto rounded-[24px] border border-ink-700 bg-ink-900/80 p-3 shadow-[0_28px_70px_-30px_rgba(0,0,0,0.9)] backdrop-blur-sm"
           >
             <DockStation />
           </div>

@@ -1,9 +1,14 @@
 "use client";
 
-// LiveTokensModule — dock module: compact list of the most active
-// fair-launch tokens. Row layout cloned from DexPageRightRail's
-// "Other live launches" rail (artwork + ticker/name + price/MC +
-// 24h delta), sized for the dock's 520px column.
+// LiveTokensModule — dock module: the most active fair-launch tokens as
+// the v2 LIVE ROOM's DEX-drawer BUBBLES (round 30, item 2): the drawer's
+// own TokenCard (5:3 motif art + spark + pill + bond LCD + title/⋮ + MC +
+// creator chip + ◆/♥ CueStats), REUSED from the liveroom decks stack —
+// not cloned — in the locked 2-up snap-band grammar (DockCueBands).
+// Per-bubble extras: the standardized ⋮ menu (the locked six options) and
+// a ♥ that reaches the app-wide DiamondRewards bus (DeckHeartContext →
+// rewardFromHeart). Clicks keep the module's original destination (the
+// token's community page).
 //
 // Data: /api/launchpad/live?kind=fair (volume-desc, createdAt-desc —
 // same ordering /dex renders). Polled on a 45s interval through a
@@ -11,18 +16,30 @@
 // consumers produce at most ONE fetch per window, and one interval
 // runs while ANY consumer is mounted.
 
-import { useEffect, useMemo, useState } from "react";
-import Link from "next/link";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { RotateCw } from "lucide-react";
-import { cn } from "@/lib/utils";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { terminalLinks } from "@/lib/terminal/source";
-import { TokenGraphic } from "@/components/launchpad/TokenGraphic";
-import { liveFairLaunches } from "@/components/launchpad/fakeLaunches";
+import {
+  liveFairLaunches,
+  type FakeSigmaLaunch,
+} from "@/components/launchpad/fakeLaunches";
 import type { LaunchCardData } from "@/lib/launchpad/serialize";
+import {
+  DeckHeartContext,
+  TokenCard as DeckTokenCard,
+} from "@/components/liveroom/decks/DecksDrawer";
+import {
+  flashItemToast,
+  standardItemActions,
+} from "@/components/launchpad/standardItemActions";
+import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
+import { DockCueBands } from "./DockCueBands";
 
 const REFRESH_MS = 45_000;
-const MAX_ROWS = 8;
+// Round 30 (item 1): every dock module caps at 4 cards (2 snap bands).
+const MAX_CARDS = 4;
 
 /* ── shared module cache (one fetch per window across all mounts) ── */
 
@@ -97,55 +114,62 @@ function useLiveLaunches(): CacheState & { retry: () => void } {
 
 /* ── rows ─────────────────────────────────────────────────────── */
 
-interface TokenRow {
-  mint: string;
-  ticker: string;
-  name: string;
-  emoji: string;
-  logoUrl: string | null;
-  priceUsd: number;
-  change24h: number;
-  marketCapUsd: number;
-}
-
-// DEMO_MODE-ONLY: same fixture set /dex falls back to when the
-// TokenLaunch table is empty (fakeLaunches.liveFairLaunches).
-function fixtureRows(): TokenRow[] {
-  return liveFairLaunches()
-    .slice(0, MAX_ROWS)
-    .map((l) => ({
-      mint: l.mint,
-      ticker: l.ticker,
-      name: l.name,
-      emoji: l.emoji,
-      // Token's own artwork only — never the creator's face
-      // (fixture `imageUrl` is the host photo).
-      logoUrl: l.logoUrl ?? null,
-      priceUsd: l.priceUsd,
-      change24h: l.change24h,
-      marketCapUsd: l.marketCapUsd,
-    }));
-}
-
 export function LiveTokensModule() {
   const { launches, failed, retry } = useLiveLaunches();
+  const router = useRouter();
+  const rewards = useDiamondRewards();
 
-  const rows = useMemo<TokenRow[] | null>(() => {
+  // Bubble data — FakeSigmaLaunch shape (serializeForCard rows satisfy it;
+  // the demo path uses the fixture set directly).
+  const cards = useMemo<FakeSigmaLaunch[] | null>(() => {
     if (launches === null) return null;
-    if (launches.length === 0) return DEMO_MODE ? fixtureRows() : [];
-    return launches.slice(0, MAX_ROWS).map((l) => ({
-      mint: l.mint,
-      ticker: l.ticker,
-      name: l.name,
-      emoji: l.emoji,
-      logoUrl: l.imageUrl,
-      priceUsd: l.priceUsd,
-      change24h: l.change24h,
-      marketCapUsd: l.marketCapUsd,
-    }));
+    if (launches.length === 0)
+      return DEMO_MODE ? liveFairLaunches().slice(0, MAX_CARDS) : [];
+    return (launches as unknown as FakeSigmaLaunch[]).slice(0, MAX_CARDS);
   }, [launches]);
 
-  if (rows === null && failed) {
+  // ── ♥ bridge — DeckHeartContext → the app-wide DiamondRewards bus. The
+  // drawer's CueStats fires the context callback with NO args, so a
+  // capture-phase listener on the module root stashes the tapped heart
+  // button's rect just before the callback runs; rewardFromHeart then
+  // flies the reward from that exact spot.
+  const rootRef = useRef<HTMLDivElement>(null);
+  const lastHeartRectRef = useRef<DOMRect | null>(null);
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    const onDown = (e: Event) => {
+      const btn = (e.target as HTMLElement).closest?.(
+        'button[aria-label="Send a heart"]'
+      );
+      if (btn) lastHeartRectRef.current = btn.getBoundingClientRect();
+    };
+    el.addEventListener("click", onDown, true);
+    return () => el.removeEventListener("click", onDown, true);
+  }, []);
+  const onHeart = () => {
+    const heartRect = lastHeartRectRef.current;
+    if (heartRect) rewards?.rewardFromHeart({ heartRect });
+  };
+
+  // ── standardized ⋮ menu (the locked six options) ──
+  const [menu, setMenu] = useState<{
+    rect: DOMRect;
+    launch: FakeSigmaLaunch;
+  } | null>(null);
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && close();
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [menu]);
+
+  if (cards === null && failed) {
     return (
       <div className="px-3 py-6 text-center">
         <p className="text-[11px] text-ink-400">
@@ -163,24 +187,21 @@ export function LiveTokensModule() {
     );
   }
 
-  if (rows === null) {
+  if (cards === null) {
     return (
-      <ul className="px-1.5 py-1.5 space-y-0.5 animate-pulse" aria-hidden>
-        {Array.from({ length: 5 }).map((_, i) => (
-          <li key={i} className="flex items-center gap-2.5 px-2 py-1.5">
-            <div className="h-8 w-8 rounded-md bg-ink-800 shrink-0" />
-            <div className="flex-1 space-y-1.5">
-              <div className="h-2.5 w-16 rounded-full bg-ink-800" />
-              <div className="h-2 w-24 rounded-full bg-ink-800" />
-            </div>
-            <div className="h-2.5 w-12 rounded-full bg-ink-800" />
-          </li>
+      <div className="grid grid-cols-2 gap-3 p-3 animate-pulse" aria-hidden>
+        {Array.from({ length: 2 }).map((_, i) => (
+          <div key={i}>
+            <div className="aspect-[5/3] rounded-[10px] bg-ink-800" />
+            <div className="mt-2 h-2.5 w-20 rounded-full bg-ink-800" />
+            <div className="mt-1.5 h-2 w-14 rounded-full bg-ink-800" />
+          </div>
         ))}
-      </ul>
+      </div>
     );
   }
 
-  if (rows.length === 0) {
+  if (cards.length === 0) {
     return (
       <p className="px-3 py-6 text-center text-[11px] text-ink-400">
         Nothing live right now.
@@ -189,70 +210,70 @@ export function LiveTokensModule() {
   }
 
   return (
-    <ul className="px-1.5 py-1.5 space-y-0.5">
-      {rows.map((t) => {
-        const up = t.change24h >= 0;
-        return (
-          <li key={t.mint}>
-            <Link
-              href={terminalLinks.community(t.mint)}
-              className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg hover:bg-white/5 transition"
-            >
-              <TokenGraphic
-                logoUrl={t.logoUrl}
-                emoji={t.emoji}
-                size={32}
-                rounded="rounded-md"
-                className="ring-1 ring-white/10"
-              />
-              <span className="flex-1 min-w-0">
-                <span className="block text-[12px] font-bold text-white truncate leading-tight">
-                  ${t.ticker}
-                </span>
-                <span className="block text-[10px] text-ink-400 truncate leading-tight">
-                  {t.name}
-                </span>
-              </span>
-              <span className="shrink-0 text-right">
-                <span className="block text-[12px] font-bold tabular-nums text-white leading-tight">
-                  {formatPrice(t.priceUsd)}
-                </span>
-                <span className="block text-[9px] text-ink-400 tabular-nums leading-tight">
-                  ${formatCompact(t.marketCapUsd)} MC
-                </span>
-              </span>
-              <span
-                className={cn(
-                  "shrink-0 w-[52px] text-right text-[11px] font-extrabold tabular-nums",
-                  up ? "text-green-300" : "text-rose-300"
-                )}
+    <div ref={rootRef} className="p-3" data-testid="dock-live-tokens-bubbles">
+      <DeckHeartContext.Provider value={onHeart}>
+        <DockCueBands>
+          {cards.map((l) => (
+            <DeckTokenCard
+              key={l.mint}
+              launch={l}
+              tone="green"
+              // Clicks keep the module's original destination — the
+              // token's community page.
+              onOpen={() => router.push(terminalLinks.community(l.mint))}
+              onMenu={(rect) => setMenu({ rect, launch: l })}
+            />
+          ))}
+        </DockCueBands>
+      </DeckHeartContext.Provider>
+
+      {/* The standardized ⋮ menu — the locked six options, positioned at
+          the tapped ⋮ (fixed = viewport coords; closes on outside click /
+          Esc / scroll). Actions ack via the board's flashItemToast. */}
+      {menu && (
+        <>
+          <div
+            className="fixed inset-0 z-[90]"
+            aria-hidden
+            onClick={() => setMenu(null)}
+          />
+          <div
+            role="menu"
+            className="fixed z-[95] min-w-[196px] rounded-xl border border-ink-700 bg-ink-800 py-1 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.85)]"
+            style={{
+              top: Math.min(menu.rect.bottom + 6, window.innerHeight - 250),
+              left: Math.min(menu.rect.left - 150, window.innerWidth - 210),
+            }}
+          >
+            {standardItemActions({
+              onPost: () => flashItemToast(`Posted $${menu.launch.ticker}`),
+              onQuotePost: () =>
+                flashItemToast(`Quote post — $${menu.launch.ticker}`),
+              onSendDM: () => flashItemToast(`Sent $${menu.launch.ticker} via DM`),
+              onPinLiveRoom: () =>
+                flashItemToast(`Pin to Live Room — coming soon`),
+              onVideoOverlay: () =>
+                flashItemToast("Video Overlay — coming to Live Rooms"),
+              onReactVideo: () =>
+                flashItemToast(`React with Video — $${menu.launch.ticker}`),
+            }).map(({ label, icon: Icon, onClick }) => (
+              <button
+                key={label}
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onClick?.();
+                  setMenu(null);
+                }}
+                className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-[13px] font-semibold text-ink-100 transition hover:bg-white/10"
               >
-                {up ? "+" : ""}
-                {t.change24h.toFixed(1)}%
-              </span>
-            </Link>
-          </li>
-        );
-      })}
-    </ul>
+                <Icon size={15} className="shrink-0 text-ink-300" />
+                {label}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
   );
-}
-
-/* ── helpers (same formatting rules as DexPageRightRail) ──────── */
-
-function formatPrice(n: number): string {
-  if (!Number.isFinite(n) || n <= 0) return "$0";
-  if (n < 0.0001) return `$${n.toExponential(2)}`;
-  if (n < 0.01) return `$${n.toFixed(6)}`;
-  if (n < 1) return `$${n.toFixed(4)}`;
-  if (n < 100) return `$${n.toFixed(2)}`;
-  return `$${formatCompact(n)}`;
-}
-
-function formatCompact(n: number): string {
-  if (!Number.isFinite(n)) return "—";
-  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1)}B`;
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
-  return n.toFixed(0);
 }
