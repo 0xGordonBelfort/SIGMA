@@ -50,8 +50,40 @@ export function DockCueBands({ children }: { children: ReactNode }) {
     return () => ro.disconnect();
   }, [paired, bands.length]);
 
+  // Round 30 perf: bands scrolled out of the snap viewport hold their
+  // animations (sparks/tickers/pulses) — the r28 offscreen-pause pattern,
+  // scoped to this container via per-band IntersectionObserver.
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [hiddenBands, setHiddenBands] = useState<Set<number>>(new Set());
+  useEffect(() => {
+    const root = containerRef.current;
+    if (!root || !paired) {
+      setHiddenBands(new Set());
+      return;
+    }
+    const els = [...root.children] as HTMLElement[];
+    const io = new IntersectionObserver(
+      (entries) => {
+        setHiddenBands((prev) => {
+          const next = new Set(prev);
+          for (const e of entries) {
+            const i = els.indexOf(e.target as HTMLElement);
+            if (i < 0) continue;
+            if (e.isIntersecting) next.delete(i);
+            else next.add(i);
+          }
+          return next;
+        });
+      },
+      { root, threshold: 0.05 }
+    );
+    els.forEach((el) => io.observe(el));
+    return () => io.disconnect();
+  }, [paired, bands.length]);
+
   return (
     <div
+      ref={containerRef}
       data-testid="dock-cue-bands"
       data-paired={paired ? "true" : "false"}
       className={
@@ -65,7 +97,10 @@ export function DockCueBands({ children }: { children: ReactNode }) {
         <div
           key={i}
           ref={i === 0 ? firstBandRef : undefined}
-          className="grid snap-start snap-always grid-cols-2 gap-3 pb-3 last:pb-0"
+          className={
+            "grid snap-start snap-always grid-cols-2 gap-3 pb-3 last:pb-0" +
+            (hiddenBands.has(i) ? " [&_*]:[animation-play-state:paused]" : "")
+          }
         >
           {pair}
         </div>
