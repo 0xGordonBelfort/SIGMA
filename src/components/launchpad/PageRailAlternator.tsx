@@ -27,17 +27,21 @@ import {
   type TerminalEntry,
 } from "./terminalData";
 import { isLiveTerminal } from "@/lib/terminal/source";
+import { useTrendingCategory } from "@/lib/launchpad/useTrendingCategory";
 
 export function PageRailAlternator({
-  category = "trending",
+  category,
 }: {
-  /** Round 30 (item 3): a host page's trending-dropdown selection — For
-   *  You registers the Terminal's TopRailCategoryDropdown in the shell
-   *  bar and threads its state here so the pick re-themes this carousel
-   *  exactly like the Terminal's. Default stays "trending". */
+  /** Optional host-page override of the trending selection. Round 32
+   *  (item 7): when ABSENT the carousel reads the app-wide trending-
+   *  category store — the shell bar's DEFAULT dropdown writes it, so
+   *  every PageRailAlternator mount (profile, For You) re-themes from
+   *  the standard header without any per-page threading. */
   category?: TrendingCategory;
 } = {}) {
   const router = useRouter();
+  const [globalCategory] = useTrendingCategory();
+  const effectiveCategory = category ?? globalCategory;
 
   const presaleEntries = useMemo<TerminalEntry[]>(
     () =>
@@ -59,7 +63,7 @@ export function PageRailAlternator({
   return (
     <TerminalRailAlternator
       onOpen={onOpen}
-      category={category}
+      category={effectiveCategory}
       presaleEntries={presaleEntries}
     />
   );

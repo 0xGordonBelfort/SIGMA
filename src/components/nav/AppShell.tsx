@@ -428,7 +428,10 @@ function DockColumn() {
       // layout), so h-screen overflowed the page by exactly 60px — the
       // "page scrolls because of the dock" report. Height accounts for the
       // bar; the shell inside clamps to min(910px, what fits).
-      className="hidden min-[1440px]:block shrink-0 w-[544px] sticky top-0 h-[calc(100vh-60px)] overflow-y-auto p-4 pl-2 border-l border-ink-700/60"
+      // Round 32 (amendment): the shell bar is FIXED now (sticky, never
+      // scrolls away), so the column pins BELOW it (top-[60px]) — its
+      // 100vh-60px height then fits the remaining viewport exactly.
+      className="hidden min-[1440px]:block shrink-0 w-[544px] sticky top-[60px] h-[calc(100vh-60px)] overflow-y-auto p-4 pl-2 border-l border-ink-700/60"
     >
       {wideDesktop && (
         // Round 29 (ws6, user): the dock is the LOCKED 520×910 modal-parity

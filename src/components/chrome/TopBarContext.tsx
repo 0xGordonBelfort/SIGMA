@@ -46,6 +46,12 @@ import {
   type TerminalEntry,
 } from "@/components/launchpad/terminalData";
 import { buildDexRows } from "@/components/launchpad/dexScreenerData";
+import { TopRailCategoryDropdown } from "@/components/launchpad/TopRailCategoryDropdown";
+import {
+  getRailMountCount,
+  useTrendingCategory,
+} from "@/lib/launchpad/useTrendingCategory";
+import { PurchaseDexBoostsModal } from "@/components/launchpad/PurchaseDexBoostsModal";
 
 export interface TopBarSlots {
   /** Suppress the shell bar (full-frame views with their own chrome). */
@@ -148,11 +154,49 @@ export function ShellTopBar({
   const slots = ctx?.slots ?? null;
   const router = useRouter();
   const baseWatchlist = useBaseWatchlist();
+  // Round 32 (item 7): the trending dropdown + gold Σ boost are SHELL
+  // DEFAULTS now — the For You/Terminal header configuration is the
+  // app-wide standard, so pages that register nothing still get both.
+  // The default dropdown reads/writes the GLOBAL trending-category store:
+  //   • pages WITH a carousel mounted (profile / For You / the Terminal
+  //     rails all read that store) re-theme in place;
+  //   • carousel-less pages navigate to the Terminal, which lands already
+  //     themed via the same store (Predictions always jumps to the
+  //     Terminal's Predictions tab, mirroring the Terminal's dropdown).
+  // The default gold Σ opens the same PurchaseDexBoostsModal the Terminal
+  // uses, mounted here (lazily) for pages that don't host their own.
+  const [baseCategory, setBaseCategory] = useTrendingCategory();
+  const [baseBoostsOpen, setBaseBoostsOpen] = useState(false);
+  const baseTrendingSlot = (
+    <TopRailCategoryDropdown
+      value={baseCategory}
+      onChange={(c) => {
+        if (c === "predictions") {
+          router.push("/launchpad?tab=predictions");
+          return;
+        }
+        setBaseCategory(c);
+        // No carousel on this page to re-theme — act like the Terminal by
+        // going there (its rail picks the selection up from the store).
+        if (getRailMountCount() === 0) router.push("/launchpad");
+      }}
+    />
+  );
   if (slots?.hidden) return null;
   return (
+    // Round 32 (amendment): the platform bar is FIXED on scroll app-wide —
+    // sticky at the top of the scroll flow with the page content sliding
+    // beneath it (the SigmaTopBar plate is opaque #0e100e, so nothing
+    // ghosts through). z-50 clears page-level sticky chrome (the Terminal
+    // row-2 header is z-40 and offsets itself below this bar). Both mount
+    // flavors stick: AppShell's above-the-row fullBleed mount AND the
+    // preview shells' in-main mount (its -mt-4 just parks it flush before
+    // sticking).
     <div
       className={
-        fullBleed ? "hidden lg:block" : "hidden lg:block -mx-4 lg:-mt-4 mb-3"
+        fullBleed
+          ? "sticky top-0 z-50 hidden lg:block"
+          : "sticky top-0 z-50 hidden lg:block -mx-4 lg:-mt-4 mb-3"
       }
       data-testid="shell-top-bar"
     >
@@ -174,13 +218,21 @@ export function ShellTopBar({
         searchInputRef={slots?.searchInputRef}
         onBack={slots?.onBack ?? (() => window.history.back())}
         watchlist={slots?.watchlist ?? baseWatchlist}
-        trendingSlot={slots?.trendingSlot}
-        onBoost={slots?.onBoost}
+        trendingSlot={slots?.trendingSlot ?? baseTrendingSlot}
+        onBoost={slots?.onBoost ?? (() => setBaseBoostsOpen(true))}
         liveSpacesCount={slots?.liveSpacesCount}
         onLiveSpaces={slots?.onLiveSpaces ?? (() => router.push("/streams"))}
         liveSpacesButtonRef={slots?.liveSpacesButtonRef}
         onGoLive={slots?.onGoLive ?? (() => router.push("/streams/new"))}
       />
+      {/* Default gold-Σ boost modal — mounted only while open, and only
+          when the page didn't register its own onBoost handler. */}
+      {!slots?.onBoost && baseBoostsOpen && (
+        <PurchaseDexBoostsModal
+          open={baseBoostsOpen}
+          onClose={() => setBaseBoostsOpen(false)}
+        />
+      )}
     </div>
   );
 }

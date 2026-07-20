@@ -30,6 +30,7 @@ import { cn } from "@/lib/utils";
 import { TrendingCueRail, type TrendingCategory } from "./TrendingCueRail";
 import { DexBoostRail } from "./DexBoostRail";
 import { type TerminalEntry } from "./terminalData";
+import { useRegisterRailMount } from "@/lib/launchpad/useTrendingCategory";
 
 type ActiveRail = "trending" | "boost";
 
@@ -48,6 +49,10 @@ export function TerminalRailAlternator({
   category: TrendingCategory;
   presaleEntries: TerminalEntry[];
 }) {
+  // Round 32 (item 7): count this carousel in the app-wide store so the
+  // shell bar's default trending dropdown knows whether the current page
+  // has a rail to re-theme (no rail → the pick navigates to the Terminal).
+  useRegisterRailMount();
   const [active, setActive] = useState<ActiveRail>("trending");
   const trendingWrapRef = useRef<HTMLDivElement>(null);
   const boostWrapRef = useRef<HTMLDivElement>(null);

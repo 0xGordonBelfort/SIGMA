@@ -23,7 +23,6 @@
 //
 // Keyboard- and swipe-friendly across all three tabs.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
 import { Compass, Loader2, Play } from "lucide-react";
 import { PostCard, PostCardData } from "@/components/post/PostCard";
 import { LiveSpaceCard, type LiveSpaceCardData } from "./LiveSpacesGrid";
@@ -32,16 +31,8 @@ import { Avatar } from "@/components/ui/Avatar";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { useNavDrawer } from "@/components/nav/NavDrawerContext";
 import { PageRailAlternator } from "@/components/launchpad/PageRailAlternator";
-// Round 30 (item 3): For You registers the Terminal's trending dropdown +
-// gold Σ boost into the shell bar's slots — same placement/order as the
-// Terminal (Σ next to ⚡ quick-buy, dropdown right of the watchlist ⭐).
-import {
-  useTopBarSlots,
-  type TopBarSlots,
-} from "@/components/chrome/TopBarContext";
-import { TopRailCategoryDropdown } from "@/components/launchpad/LaunchpadPageLayout";
-import { PurchaseDexBoostsModal } from "@/components/launchpad/PurchaseDexBoostsModal";
-import type { TrendingCategory } from "@/components/launchpad/TrendingCueRail";
+// Round 32 (item 7): the r30 slot registration (trending dropdown + gold Σ)
+// moved to the SHELL as defaults — no per-page top-bar wiring here anymore.
 import { LaunchCueCard } from "@/components/launchpad/LaunchCueCard";
 import { launchToPredictionShape } from "@/lib/launchpad/launchToPredictionShape";
 import {
@@ -83,39 +74,12 @@ export function FeedTabs({
   const drawer = useNavDrawer();
   const [tab, setTab] = useState<Tab>("foryou");
 
-  // Round 30 (item 3): shell-bar slots — the Terminal's trending-category
-  // dropdown (re-themes THIS page's carousel) + the gold Σ boost button.
-  // Only these two slots are registered; every other bar control keeps the
-  // shell defaults.
-  const [railCategory, setRailCategory] =
-    useState<TrendingCategory>("trending");
-  const [boostsOpen, setBoostsOpen] = useState(false);
-  const router = useRouter();
-  const trendingSlotNode = useMemo(
-    () => (
-      <TopRailCategoryDropdown
-        value={railCategory}
-        onChange={(c) => {
-          // Mirror the Terminal: Predictions isn't a token-carousel
-          // signal — jump to the Terminal's Predictions tab.
-          if (c === "predictions") {
-            router.push("/launchpad?tab=predictions");
-            return;
-          }
-          setRailCategory(c);
-        }}
-      />
-    ),
-    [railCategory, router]
-  );
-  const topBarSlots = useMemo<TopBarSlots>(
-    () => ({
-      trendingSlot: trendingSlotNode,
-      onBoost: () => setBoostsOpen(true),
-    }),
-    [trendingSlotNode]
-  );
-  useTopBarSlots(topBarSlots);
+  // Round 32 (item 7): the r30 per-page slot registration is GONE — the
+  // trending dropdown + gold Σ boost are SHELL DEFAULTS now (TopBarContext
+  // renders both whenever a page registers nothing). The default dropdown
+  // writes the app-wide trending-category store, which the carousel below
+  // reads directly, so the For You wiring this page used to thread by hand
+  // now happens through the standard header for free.
 
   // Demo-mode seed: pad the initial For You feed with the mock
   // fixture. Real DB items (when present) appear FIRST so the user
@@ -428,15 +392,10 @@ export function FeedTabs({
           offsets it out of BOTH the centered 680px dock-page cap and
           main's px-4. */}
       <FullMainBleed>
-        <PageRailAlternator category={railCategory} />
+        {/* No category prop — the carousel reads the app-wide trending
+            store the shell bar's default dropdown writes (round 32). */}
+        <PageRailAlternator />
       </FullMainBleed>
-
-      {/* Round 30 (item 3): the gold Σ boost modal, opened from the shell
-          bar's slot registered above. */}
-      <PurchaseDexBoostsModal
-        open={boostsOpen}
-        onClose={() => setBoostsOpen(false)}
-      />
 
       {tab === "clips" ? (
         // ── CLIPS TAB ──
@@ -669,8 +628,10 @@ function toReelClip(post: PostCardData): MockClip[] {
  *  centered 680px cap + main's px-4. Measured (ResizeObserver) because the
  *  Tailwind `@container` utility is inert in this build, so container
  *  units can't express "the main column's width" in pure CSS. Renders
- *  unbled until the first client measure (SSR-safe). */
-function FullMainBleed({ children }: { children: React.ReactNode }) {
+ *  unbled until the first client measure (SSR-safe).
+ *  Round 32 (item 3): exported — the profile page wraps ITS carousel in
+ *  the same treatment so both carousels bleed identically. */
+export function FullMainBleed({ children }: { children: React.ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   const [bleed, setBleed] = useState<{ w: number; ml: number } | null>(null);
   useEffect(() => {
