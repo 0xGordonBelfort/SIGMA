@@ -56,7 +56,7 @@ export function PredictionMarketsPageLayout({
   autoSuggest = false,
   onSuggestConsumed,
   wide = false,
-  onV2ActiveChange,
+  onV2MarketChange,
 }: {
   markets: LivePredictionCardData[];
   /** When flipped true (e.g. by the universal "Create Prediction
@@ -73,9 +73,10 @@ export function PredictionMarketsPageLayout({
    *  exactly 5 per row instead of auto-filling ~7 across the wide
    *  column. The standalone /prediction-markets page is unchanged. */
   wide?: boolean;
-  /** Round 35 (item 4, Terminal embed): reports the in-page MarketViewV2
-   *  takeover so the parent can drop the dock column beside it. */
-  onV2ActiveChange?: (open: boolean) => void;
+  /** Round 35/36 (Terminal embed): reports the in-page MarketViewV2
+   *  takeover's OPEN MARKET (null when closed) so the parent can drop
+   *  the dock column beside it + scope the Live Spaces drawer to it. */
+  onV2MarketChange?: (market: LivePredictionCardData | null) => void;
 }) {
   // Selected-market state. First card wins by default so users see
   // a real DETAIL right rail on page load, not the bare DEFAULT
@@ -167,12 +168,13 @@ export function PredictionMarketsPageLayout({
       ? null
       : markets.find((m) => m.id === v2MarketId) ?? null;
   const v2Active = v2Market != null;
-  // Round 35 (item 4, Terminal embed): report the in-page V2 takeover up
-  // so the Terminal can drop the dock column beside the full market page.
+  // Round 35/36 (Terminal embed): report the open V2 market up so the
+  // Terminal can drop the dock column beside the full market page and
+  // scope the Live Spaces drawer to it.
   useEffect(() => {
-    onV2ActiveChange?.(v2Active);
-    return () => onV2ActiveChange?.(false);
-  }, [v2Active, onV2ActiveChange]);
+    onV2MarketChange?.(v2Market);
+    return () => onV2MarketChange?.(null);
+  }, [v2Market, onV2MarketChange]);
 
   // Round 35 (item 4, Terminal embed): the DOCK's semi-expanded market.
   // Set by a cue-card click (wide mode only); stays null until the first
