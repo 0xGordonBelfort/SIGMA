@@ -138,11 +138,14 @@ export function DockStation() {
     // into the 2-up snap-band density.
     <DockDensityContext.Provider value={{ moduleCount: docked.length }}>
     <div className="flex flex-col gap-3">
-      <div className="flex items-center justify-between px-1">
+      {/* Round 33 (item 2): the ＋ moved to the dock's TOP-LEFT corner —
+          the top-right spot now belongs to the Max orb floating in the
+          header gap band, which retracts/extends the whole dock. */}
+      <div className="flex items-center gap-2 px-1">
+        <AddModuleButton docked={modules} onAdd={add} />
         <span className="text-[10px] uppercase font-extrabold tracking-wider text-ink-400">
           Dock
         </span>
-        <AddModuleButton docked={modules} onAdd={add} />
       </div>
 
       {docked.map((def, i) => (
@@ -265,7 +268,9 @@ function AddModuleButton({
           {/* Click-away backdrop — same lightweight pattern the nav
               dropdowns use. */}
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          <div className="absolute right-0 top-[calc(100%+6px)] z-50 w-56 p-1 rounded-2xl bg-ink-700 border border-ink-600 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]">
+          {/* Anchored LEFT since round 33 — the button lives in the
+              dock's top-left corner now. */}
+          <div className="absolute left-0 top-[calc(100%+6px)] z-50 w-56 p-1 rounded-2xl bg-ink-700 border border-ink-600 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]">
             {available.map((m) => (
               <button
                 key={m.id}
