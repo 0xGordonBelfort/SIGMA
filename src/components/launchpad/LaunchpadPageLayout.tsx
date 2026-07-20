@@ -78,7 +78,6 @@ import {
   LiquiditySection,
   LIQUIDITY_NAV_TABS,
   FilterMenu,
-  SwapCornerStats,
   type LiquidityTab,
   type ChipKey,
   type TimeRange,
@@ -1219,7 +1218,6 @@ export function LaunchpadPageLayout({
       onLiquidityTabChange={setLiquidityTab}
       onExitLiquidity={() => setLiquidityOpen(false)}
       liquidityControls={liquidityControls}
-      liquidityTimeRange={poolTimeRange}
     />
   );
 
@@ -1545,7 +1543,6 @@ function TerminalHeader({
   onLiquidityTabChange,
   onExitLiquidity,
   liquidityControls,
-  liquidityTimeRange = "24h",
 }: {
   activeTab: LaunchpadTab;
   onTabChange: (next: LaunchpadTab) => void;
@@ -1562,9 +1559,6 @@ function TerminalHeader({
   /** Filter + Search controls, rendered on the far right of the tabs row
    *  in Swap mode (parent owns the state). */
   liquidityControls?: React.ReactNode;
-  /** Pool time range (parent-owned) — drives the corner Volume pill's
-   *  label/multiplier in Swap mode. */
-  liquidityTimeRange?: TimeRange;
 }) {
   // Round 24: Row 1 (the SigmaTopBar kit) moved to the SHELL — the layout
   // registers its wiring via useTopBarSlots and this header keeps ONLY the
@@ -1572,25 +1566,10 @@ function TerminalHeader({
   // ⭐ watchlist memos, ⌘K handler and boost-modal mount all live at the
   // layout level now.
   //
-  // Round 31 (item 4): r29 gated the TVL/Volume pills behind `@[940px]` —
-  // but the Tailwind container-queries plugin is NOT registered in this
-  // build (plugins: []), so the variant never matched and the `hidden`
-  // base class display:none'd the pills on EVERY tab. Recreate the same
-  // "bow out when the main column narrows" intent with viewport gates +
-  // live rail state instead. Measured geometry: the widest centered group
-  // (the board row with Predictions active) is ~738px, the pill pair is
-  // ~198px + breathing room, so the pair clears the group once the main
-  // column (viewport − 288px left nav − px-4 − 432px while an override
-  // rail is slid out) reaches ~1150px → thresholds 1470px (rail in) /
-  // 1900px (rail out). Reading railOpen/rightRail here is what makes the
-  // pair bow out the moment the edge toggle slides the rail across.
-  const { rightRail: cornerRail, railOpen: cornerRailOpen } =
-    useRightRailOverride();
-  const railOut = cornerRailOpen && cornerRail != null;
-  // Round 31 (item 4): REMOVED on the All Pools / My Positions liquidity
-  // sub-tabs — the pool tables carry their own stat strip; the pair stays
-  // a constant fixture on Quick Trade / DEX / Swap / the cue-card tabs.
-  const showCornerStats = !(liquidityMode && liquidityTab !== "swap");
+  // Round 36 (item 2, user): the row-2 TVL/Volume pills are GONE — the
+  // r31 viewport/rail gates predate the dock column (round 35), which
+  // mounts on the cue tabs and overlapped the pair. The figures remain
+  // on the All Pools / My Positions stat strip (their original home).
   return (
     <div
       className={cn(
@@ -1612,27 +1591,10 @@ function TerminalHeader({
           the same way. mt-9 (round-6 review): ~30px more breathing room
           under Row 1 — the sticky header block simply grows taller. ── */}
       <div className="relative mt-1 flex items-center justify-center gap-2.5">
-        {/* Round 27: the TVL + Volume pills right-pinned on the nav eye
-            line (absolute right-0, vertically centered). Each pill is a
-            FIXED h-8 (the TabButton height) × w-[96px] block, so the pair
-            never moves or resizes when the nav group changes width; at
-            1280 the two pills (198px incl. gap) clear the centered group's
-            right edge with room to spare. Round 29 (user): rendered on
-            EVERY tab — not just Swap — so the row geometry is identical
-            across DEX ↔ Swap ↔ board switches (no jump). Round 31: gated
-            by VIEWPORT width + live rail state (see showCornerStats /
-            railOut above — the r29 container-query gate was inert and hid
-            the pills everywhere), and removed on All Pools/My Positions. */}
-        {showCornerStats && (
-          <div
-            className={cn(
-              "absolute right-0 top-1/2 hidden -translate-y-1/2",
-              railOut ? "min-[1900px]:block" : "min-[1470px]:block"
-            )}
-          >
-            <SwapCornerStats timeRange={liquidityTimeRange} />
-          </div>
-        )}
+        {/* Round 36 (item 2): the r27 TVL + Volume corner pills are GONE
+            from this row on every tab (they collided with the round-35
+            dock column on the cue tabs; the r31 gates predate it). The
+            figures live on in the All Pools / My Positions stat strip. */}
         <div
           role="tablist"
           aria-label="Sigma Terminal sections"
