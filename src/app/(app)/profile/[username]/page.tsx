@@ -80,11 +80,40 @@ export default async function ProfilePage({
   // communities workstream wired server-side (Community model + a promoted-
   // communities relation). Until then, seed a few under DEMO_MODE so the design
   // is reviewable; production renders an empty section (owner sees "Add").
+  // Round 38 (item 1): v2 cards carry the creator's blue @handle + their
+  // canonical badges (Δ team seats through the shared DeltaGlyph).
   const promotedCommunities = DEMO_MODE
     ? [
-        { mint: "So1aRideVault1111111111111111111111111111", name: "Solana Riders", imageUrl: null, ticker: "RIDE", memberCount: 12840 },
-        { mint: "SigmaDegen222222222222222222222222222222222", name: "Sigma Degens", imageUrl: null, ticker: "SIGMA", memberCount: 3120 },
-        { mint: "MatrixGreen3333333333333333333333333333333", name: "Matrix Green", imageUrl: null, ticker: "MATRX", memberCount: 874 },
+        {
+          mint: "So1aRideVault1111111111111111111111111111",
+          name: "Solana Riders",
+          imageUrl: null,
+          ticker: "RIDE",
+          memberCount: 12840,
+          creatorHandle: "solrider",
+          creatorBadges: [
+            { kind: "DELTA" as const, orgSlug: "delta-labs", orgName: "Delta Labs", badgeUrl: null },
+          ],
+        },
+        {
+          mint: "SigmaDegen222222222222222222222222222222222",
+          name: "Sigma Degens",
+          imageUrl: null,
+          ticker: "SIGMA",
+          memberCount: 3120,
+          creatorHandle: "degenqueen",
+          creatorBadges: [
+            { kind: "FOUNDER" as const, orgSlug: "founder", orgName: "Sigma Founder", badgeUrl: null, goldCheck: true },
+          ],
+        },
+        {
+          mint: "MatrixGreen3333333333333333333333333333333",
+          name: "Matrix Green",
+          imageUrl: null,
+          ticker: "MATRX",
+          memberCount: 874,
+          creatorHandle: "neo_trades",
+        },
       ]
     : [];
 
