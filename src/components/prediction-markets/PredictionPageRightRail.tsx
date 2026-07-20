@@ -73,6 +73,9 @@ import { seededBondingPct } from "@/components/launchpad/CreatorTokenCard";
 export interface PredictionPageRightRailProps {
   /** Currently focused market — drives DETAIL mode. Null = DEFAULT mode. */
   selectedMarket: LivePredictionCardData | null;
+  /** Round 29 (ws3): market whose chat/news renders in DEFAULT mode (no
+   *  selection) — usually the top market, so the surface is never empty. */
+  fallbackMarket?: LivePredictionCardData | null;
   /** Clear the selection (go back to DEFAULT mode). */
   onClearSelection: () => void;
   /** Click handler for the expand button in the pinned-detail
@@ -87,18 +90,19 @@ export interface PredictionPageRightRailProps {
 
 export function PredictionPageRightRail({
   selectedMarket,
+  fallbackMarket = null,
   onClearSelection,
   onExpand,
   hidePaper = false,
 }: PredictionPageRightRailProps) {
-  // DETAIL mode (a market is pinned) renders three distinct
-  // sections, each its own rounded plate — pinned market detail,
-  // chat/news toggle, crypto-micro mini cue card. The chat panel
-  // gets `flex-1` so it absorbs all spare vertical space, which
-  // is the right behavior for a scrolling messages surface.
+  // Round 29 (ws3, user): the 5-minute crypto up/down (SOL/BTC) section is
+  // GONE from both modes — the rail is live chat + news instead.
   //
-  // DEFAULT mode (no selection) collapses sections 1+2 into the
-  // top-traders surface, with the same crypto-micro panel below.
+  // DETAIL mode (a market is pinned): pinned detail plate + the chat/news
+  // toggle filling the rest.
+  // DEFAULT mode (no selection): top-traders surface + chat/news for the
+  // top market (fallbackMarket), so the conversation surface is always
+  // present.
   if (selectedMarket) {
     return (
       <div className="h-full w-full flex flex-col gap-3">
@@ -115,10 +119,6 @@ export function PredictionPageRightRail({
         <div className="flex-1 min-h-0 rounded-2xl border border-ink-700 bg-ink-800 backdrop-blur-sm overflow-hidden flex flex-col">
           <MarketChatNewsPanel market={selectedMarket} />
         </div>
-        {/* Section 3 — crypto micro mini cue card. */}
-        <div className="shrink-0 rounded-2xl border border-ink-700 bg-ink-800 backdrop-blur-sm">
-          <CryptoMicroPanel />
-        </div>
       </div>
     );
   }
@@ -127,9 +127,11 @@ export function PredictionPageRightRail({
       <div className="flex-1 min-h-0 overflow-y-auto rounded-2xl border border-ink-700 bg-ink-800 backdrop-blur-sm">
         <DefaultModeContent hidePaper={hidePaper} />
       </div>
-      <div className="shrink-0 rounded-2xl border border-ink-700 bg-ink-800 backdrop-blur-sm">
-        <CryptoMicroPanel />
-      </div>
+      {fallbackMarket && (
+        <div className="flex-1 min-h-0 rounded-2xl border border-ink-700 bg-ink-800 backdrop-blur-sm overflow-hidden flex flex-col">
+          <MarketChatNewsPanel market={fallbackMarket} />
+        </div>
+      )}
     </div>
   );
 }

@@ -41,6 +41,8 @@ import {
   useTerminalMode,
 } from "@/components/nav/TerminalModeContext";
 import { QuoteComposeProvider } from "@/components/post/QuoteComposeContext";
+import { RightRailOverrideProvider } from "@/components/nav/RightRailOverrideContext";
+import { RightRailSlot } from "@/components/nav/AppShell";
 import { TwoToneTheme } from "@/components/chrome/TwoToneTheme";
 import {
   ShellTopBar,
@@ -175,6 +177,7 @@ export function TrenchesPreviewClient({
     // it blue exactly as in production).
     <DiamondRewardsProvider>
       <TerminalModeProvider>
+        <RightRailOverrideProvider>
         <QuoteComposeProvider value={PREVIEW_QUOTE_COMPOSE}>
           {/* Round 9: route-scoped green-charcoal remap (the platform
               header kit's palette) — re-tints every ink-* surface on
@@ -200,6 +203,7 @@ export function TrenchesPreviewClient({
             </Suspense>
           </PreviewShell>
         </QuoteComposeProvider>
+        </RightRailOverrideProvider>
       </TerminalModeProvider>
     </DiamondRewardsProvider>
   );
@@ -239,14 +243,19 @@ function PreviewShell({ children }: { children: ReactNode }) {
           embeddedWalletAddress={null}
           referralUrl={null}
         />
-        {/* MainColumn's classes (AppShell) minus the mobile top bar — this
-            desktop review page has no drawer to open. Round 24: the shell
-            mounts the ONE platform SigmaTopBar exactly like AppShell's
-            MainColumn does; the Terminal registers its slots into it. */}
-        <main className="@container flex-1 min-w-0 w-full px-4 pb-6 lg:pt-4 lg:border-l lg:border-ink-700/60">
-          <ShellTopBar />
-          {children}
-        </main>
+        {/* Mirrors AppShell's r28 right-of-sidebar column: the platform bar
+            spans main + rail, and the r29 RightRailSlot (slide toggle +
+            drawer) sits beside the main column so the Terminal's V2 right
+            rail works on this preview exactly as on the authed shell. */}
+        <div className="flex min-w-0 flex-1 flex-col">
+          <ShellTopBar fullBleed />
+          <div className="flex min-w-0 flex-1">
+            <main className="@container flex-1 min-w-0 w-full px-4 pb-6 lg:pt-4 lg:border-l lg:border-ink-700/60">
+              {children}
+            </main>
+            <RightRailSlot />
+          </div>
+        </div>
       </div>
     </TopBarProvider>
   );
