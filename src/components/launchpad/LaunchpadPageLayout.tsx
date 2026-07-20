@@ -727,7 +727,11 @@ export function LaunchpadPageLayout({
   /* ── Right rail (Q-card tabs only) + full-width board ──────────── */
   const { setRightRail, setWideMode } = useRightRailOverride();
 
-  const railSource = isPresaleTab ? presales : fairLaunches;
+  // Round 35 fix: resolve selections against the LIVE lists (props + the
+  // round-19 sim inserts) — the SAME pool the cue grid renders. Against
+  // the raw props, clicking a sim-inserted card resolved to null and the
+  // dock semi-view never populated.
+  const railSource = isPresaleTab ? livePresales : liveFair;
   const railKey = isPresaleTab ? "presale" : "creator";
   const selectedMint = isPresaleTab
     ? selectedByTab.presale
@@ -810,6 +814,7 @@ export function LaunchpadPageLayout({
     setDockOverride(
       <DockTokenSemiView
         token={entryToTv2Token(entry)}
+        spark={entry.priceSeries}
         presale={isPresaleTab}
         onExpand={() => openTokenV2(entry)}
       />

@@ -91,12 +91,18 @@ function SemiHeader({
 
 export function DockTokenSemiView({
   token,
+  spark,
   presale = false,
   onExpand,
 }: {
   /** Prepared by the Terminal via its entryToTv2Token mapper — the same
    *  value the r29 rail fed Tv2TokenProvider. */
   token: Tv2TokenData;
+  /** Price series for the compact chart — the Terminal passes the
+   *  entry's always-populated normalized priceSeries (the bonding-curve
+   *  hover sparkline data); launch.chartSeries is often empty on
+   *  terminal-derived entries. */
+  spark?: number[];
   presale?: boolean;
   /** Navigate to the full TradeView V2 (?v2=<mint>). */
   onExpand: () => void;
@@ -149,16 +155,24 @@ export function DockTokenSemiView({
         />
 
         {/* Compact chart — the spark-scale area chart over the same
-            series the cue cards draw. */}
-        {l.chartSeries && l.chartSeries.length >= 2 && (
-          <div className={cn(CARD, "p-3")} data-testid="dock-semi-chart">
-            <TokenAreaSparkline
-              points={l.chartSeries}
-              height={90}
-              className="block h-[110px] w-full"
-            />
-          </div>
-        )}
+            series the cue cards / hover mini-charts draw. */}
+        {(() => {
+          const points =
+            spark && spark.length >= 2
+              ? spark
+              : l.chartSeries && l.chartSeries.length >= 2
+                ? l.chartSeries
+                : null;
+          return points ? (
+            <div className={cn(CARD, "p-3")} data-testid="dock-semi-chart">
+              <TokenAreaSparkline
+                points={points}
+                height={90}
+                className="block h-[110px] w-full"
+              />
+            </div>
+          ) : null;
+        })()}
 
         {/* Key stats + the WORKING quick-trade ticket — the V2 right
             column's own components, reused verbatim (r29 rail recipe). */}
