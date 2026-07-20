@@ -12,12 +12,11 @@
 //     (glowing DiamondGlyph + green count, sigma-count-pop on change).
 //     Diamonds = the pool's seed + every heart earned over the baseline
 //     (a heart mints a diamond — the cue-card economy).
-//   • ⇄ — the repost count as a PLAIN icon (the bubble/chip + its little
-//     3-item menu are GONE — matching the white-icon idiom of the Chart/
-//     Swap neighbors). Tap = instant Post / Undo toggle (green while
-//     reposted). The full action set lives in the standardized ⋮
-//     (PoolItemMenu below), which hosts mount to the RIGHT of the ＋ Add
-//     button.
+//   • Round 37 (item 4): the r36 ⇄ Post/Undo toggle is REMOVED — the
+//     strip is ♥ + ◆ only. Reposting lives exclusively in the
+//     standardized ⋮ (PoolItemMenu below, mounted to the RIGHT of the
+//     ＋ Add button); its Post action toggles to an undo when already
+//     reposted.
 //
 // Counts + the reposted flag come from usePoolEngagement (seed-by-poolId +
 // shared delta store), so the SAME pool shows the SAME state everywhere and
@@ -25,7 +24,7 @@
 
 import { useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Heart, Quote, Repeat2, X } from "lucide-react";
+import { Heart, Quote, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
@@ -70,16 +69,11 @@ export function PoolEngagementRow({
 }) {
   const rewards = useDiamondRewards();
   const heartRef = useRef<HTMLButtonElement>(null);
-  const repostRef = useRef<HTMLButtonElement>(null);
   const diamondRef = useRef<HTMLSpanElement>(null);
 
   const baseHearts = seedHearts(poolId);
   const baseShares = seedShares(poolId);
-  const { hearts, shares, hearted, reposted } = usePoolEngagement(
-    poolId,
-    baseHearts,
-    baseShares
-  );
+  const { hearts, hearted } = usePoolEngagement(poolId, baseHearts, baseShares);
   // A heart mints a diamond (the cue-card economy): the displayed metric is
   // the seed plus every heart earned over the baseline, so it increments in
   // lockstep with the flight landing on the counter — on every surface.
@@ -96,26 +90,6 @@ export function PoolEngagementRow({
         heartRect: rect,
         creatorRect: diamondRef.current?.getBoundingClientRect() ?? null,
       });
-    }
-  };
-
-  // Instant Post / Undo toggle — the choice-menu lives in the ⋮ now.
-  const onRepostToggle = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (reposted) {
-      const id = clearRepost(poolId);
-      if (id) removeLiquidityRepost(id);
-      return;
-    }
-    const id = addLiquidityRepost(buildRepost("repost"));
-    if (setRepost(poolId, id)) {
-      const rect = repostRef.current?.getBoundingClientRect() ?? null;
-      if (rect) {
-        rewards?.rewardFromHeart({
-          heartRect: rect,
-          creatorRect: diamondRef.current?.getBoundingClientRect() ?? null,
-        });
-      }
     }
   };
 
@@ -165,29 +139,8 @@ export function PoolEngagementRow({
         </span>
       </span>
 
-      {/* ⇄ — plain repost icon + count (white-icon idiom, green once
-          reposted). Instant Post / Undo; the full menu is the ⋮. */}
-      <button
-        type="button"
-        ref={repostRef}
-        onClick={onRepostToggle}
-        aria-pressed={reposted}
-        aria-label={reposted ? "Undo repost" : "Repost this pool"}
-        title={`${shares.toLocaleString()} reposts${
-          reposted ? " · you reposted this — tap to undo" : ""
-        }`}
-        className={cn(
-          "inline-flex items-center gap-1 text-[11px] font-extrabold tabular-nums transition-all duration-150 active:scale-90",
-          reposted
-            ? "text-[#86efac]"
-            : "text-ink-300 hover:text-white"
-        )}
-      >
-        <Repeat2 size={13} strokeWidth={2.5} />
-        <span key={shares} className="sigma-count-pop">
-          {fmtCompact(shares)}
-        </span>
-      </button>
+      {/* Round 37 (item 4): the r36 ⇄ Post/Undo toggle is GONE — reposting
+          lives ONLY in the standardized ⋮ now; the strip is ♥ + ◆. */}
     </div>
   );
 }
@@ -223,13 +176,15 @@ export function PoolItemMenu({
   );
 
   const doPost = () => {
+    // Round 37: with the row's ⇄ toggle gone, Post is the ONLY repost
+    // affordance — so it toggles: already posted → undo.
     if (reposted) {
-      flashItemToast("Already posted — tap the repost icon to undo");
+      const id = clearRepost(poolId);
+      if (id) removeLiquidityRepost(id);
+      flashItemToast("Repost removed");
       return;
     }
     const id = addLiquidityRepost(buildRepost("repost"));
-    // The row's ⇄ icon carries the reward FX; the menu path just confirms
-    // (it has no stable row anchor to fly from).
     if (setRepost(poolId, id)) flashItemToast("Posted to the feed");
   };
 
