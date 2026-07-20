@@ -19,6 +19,7 @@
 //     the same header grammar with YES/NO price chips.
 
 import { useEffect, useState } from "react";
+import dynamic from "next/dynamic";
 import { Maximize2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
@@ -26,11 +27,12 @@ import {
   type Tv2TokenData,
 } from "@/components/launchpad/tradeViewV2/tokenContext";
 import {
-  StatsCard,
   TradePanel,
+  tv2DemoSeries,
   tv2FmtPrice,
+  type ChartUi,
 } from "@/components/launchpad/tradeViewV2/TradeViewV2";
-import { TokenAreaSparkline } from "@/components/launchpad/TokenAreaSparkline";
+import { useTv2Series } from "@/components/launchpad/tradeViewV2/useTv2Series";
 import type {
   LivePredictionCardData,
   LivePredictionCardOutcome,
@@ -42,6 +44,97 @@ import { InlineTrade } from "@/components/prediction-markets/PredictionPageRight
  *  it isn't exported and importing a string wouldn't survive review
  *  better than matching it). */
 const CARD = "rounded-2xl border border-[#232723] bg-[#151815]";
+
+// The REAL expanded-trading-view chart engine (lightweight-charts), in a
+// dock-sized mount — dynamic ssr:false, the same guard every other Tv2Chart
+// consumer uses (the r27 Swap adaptation precedent).
+const DockTv2Chart = dynamic(
+  () => import("@/components/launchpad/tradeViewV2/Tv2Chart"),
+  { ssr: false, loading: () => null }
+);
+
+// Static, control-less ChartUi for the compact mount: V2's default look
+// (candles + grid + volume + crosshair, MCap axis), no indicator/callout
+// chrome — the ⤢ Expand is where the full controls live.
+const DOCK_CHART_UI: ChartUi = {
+  chartType: "candles",
+  setChartType: () => {},
+  showGrid: true,
+  setShowGrid: () => {},
+  showVolume: true,
+  setShowVolume: () => {},
+  crosshair: true,
+  setCrosshair: () => {},
+  indicators: [],
+  toggleIndicator: () => {},
+  showBubbles: false,
+  setShowBubbles: () => {},
+  priceMode: false,
+  setPriceMode: () => {},
+  rangeLabel: "1D",
+};
+
+/** The dock chart's data: the indexer's REAL series first (the exact
+ *  useTv2Series chain the full V2 renders), falling back to the V2's own
+ *  procedural per-mint demo series so mock/preview entries — which have
+ *  no indexed trades — still chart instead of sitting empty. */
+function DockSemiTv2Chart({ token }: { token: Tv2TokenData }) {
+  const l = token.launch;
+  const mcapScale =
+    l.priceUsd > 0 && l.marketCapUsd > 0 ? l.marketCapUsd : null;
+  const real = useTv2Series(l.mint, "1D", mcapScale, []);
+  const series =
+    real.series ?? (real.loading ? null : tv2DemoSeries(l.mint)["1D"]);
+  return (
+    <div
+      className={cn(CARD, "overflow-hidden p-1.5")}
+      data-testid="dock-semi-tv2-chart"
+    >
+      <div className="relative h-[240px] w-full select-none">
+        {series && <DockTv2Chart series={series} ui={DOCK_CHART_UI} />}
+      </div>
+    </div>
+  );
+}
+
+/** One cell of the identity bubble's metrics row. */
+function BubbleStat({
+  label,
+  value,
+  tone,
+}: {
+  label: string;
+  value: string;
+  tone?: "up" | "down";
+}) {
+  return (
+    <div className="rounded-xl border border-white/[0.05] bg-ink-900/60 px-2.5 py-1.5">
+      <div className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
+        {label}
+      </div>
+      <div
+        className={cn(
+          "mt-0.5 text-[13px] font-extrabold tabular-nums",
+          tone === "up"
+            ? "text-green-400"
+            : tone === "down"
+              ? "text-rose-400"
+              : "text-white"
+        )}
+      >
+        {value}
+      </div>
+    </div>
+  );
+}
+
+function fmtUsdCompact(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return "—";
+  if (n >= 1_000_000_000) return `$${(n / 1_000_000_000).toFixed(2)}B`;
+  if (n >= 1_000_000) return `$${(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 1_000) return `$${(n / 1_000).toFixed(1)}K`;
+  return `$${n.toFixed(2)}`;
+}
 
 /* ── Shared header ──────────────────────────────────────────────── */
 
@@ -91,18 +184,12 @@ function SemiHeader({
 
 export function DockTokenSemiView({
   token,
-  spark,
   presale = false,
   onExpand,
 }: {
   /** Prepared by the Terminal via its entryToTv2Token mapper — the same
    *  value the r29 rail fed Tv2TokenProvider. */
   token: Tv2TokenData;
-  /** Price series for the compact chart — the Terminal passes the
-   *  entry's always-populated normalized priceSeries (the bonding-curve
-   *  hover sparkline data); launch.chartSeries is often empty on
-   *  terminal-derived entries. */
-  spark?: number[];
   presale?: boolean;
   /** Navigate to the full TradeView V2 (?v2=<mint>). */
   onExpand: () => void;
@@ -111,72 +198,71 @@ export function DockTokenSemiView({
   const up = l.change24h >= 0;
   return (
     <Tv2TokenProvider value={token}>
+      {/* Round 36 (item 3): bubble → REAL chart → swap. The v1 compact
+          header + sparkline + StatsCard stack is gone — the identity
+          banner carries the metrics now. */}
       <div className="flex flex-col gap-3" data-testid="dock-semi-token">
-        <SemiHeader
-          art={
-            l.imageUrl ? (
+        {/* ── FULL-WIDTH creator token bubble — identity + metrics ── */}
+        <div className={cn(CARD, "p-3")} data-testid="dock-semi-bubble">
+          <div className="flex items-center gap-3">
+            {l.imageUrl ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
                 src={l.imageUrl}
                 alt=""
                 aria-hidden
-                className="h-11 w-11 shrink-0 rounded-xl border border-white/10 bg-ink-900 object-cover"
+                className="h-12 w-12 shrink-0 rounded-xl border border-white/10 bg-ink-900 object-cover"
               />
             ) : (
               <span
                 aria-hidden
-                className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-ink-900 text-[22px]"
+                className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-ink-900 text-[24px]"
               >
                 {l.emoji}
               </span>
-            )
-          }
-          kicker={presale ? "Pre-Sale" : "Token"}
-          title={l.name}
-          sub={
-            <span className="flex items-center gap-2 tabular-nums">
-              <span className="font-bold text-ink-300">${l.ticker}</span>
-              <span className="text-ink-500">·</span>
-              <span className="font-bold text-white">
-                {tv2FmtPrice(l.priceUsd)}
-              </span>
-              <span
-                className={cn(
-                  "font-bold",
-                  up ? "text-green-400" : "text-rose-400"
-                )}
-              >
-                {up ? "+" : ""}
-                {l.change24h.toFixed(1)}%
-              </span>
-            </span>
-          }
-          onExpand={onExpand}
-        />
-
-        {/* Compact chart — the spark-scale area chart over the same
-            series the cue cards / hover mini-charts draw. */}
-        {(() => {
-          const points =
-            spark && spark.length >= 2
-              ? spark
-              : l.chartSeries && l.chartSeries.length >= 2
-                ? l.chartSeries
-                : null;
-          return points ? (
-            <div className={cn(CARD, "p-3")} data-testid="dock-semi-chart">
-              <TokenAreaSparkline
-                points={points}
-                height={90}
-                className="block h-[110px] w-full"
-              />
+            )}
+            <div className="min-w-0 flex-1">
+              <div className="text-[9px] font-extrabold uppercase tracking-wider text-ink-500">
+                {presale ? "Pre-Sale" : "Creator Token"}
+              </div>
+              <div className="truncate text-[16px] font-extrabold leading-tight text-white">
+                {l.name}
+              </div>
+              <div className="truncate text-[12px] font-bold text-ink-400">
+                ${l.ticker}
+                <span className="mx-1.5 text-ink-600">·</span>
+                <span className="font-semibold text-ink-500">
+                  @{l.creator}
+                </span>
+              </div>
             </div>
-          ) : null;
-        })()}
+            {/* ⤢ Expand — the SECOND click: the full TradeView V2. */}
+            <button
+              type="button"
+              data-testid="dock-semi-expand"
+              aria-label="Expand to the full view"
+              title="Expand"
+              onClick={onExpand}
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-ink-700 bg-ink-900/60 text-ink-300 transition-colors hover:bg-white/10 hover:text-white"
+            >
+              <Maximize2 className="h-4 w-4" />
+            </button>
+          </div>
+          <div className="mt-3 grid grid-cols-3 gap-2">
+            <BubbleStat label="Market Cap" value={fmtUsdCompact(l.marketCapUsd)} />
+            <BubbleStat label="Price" value={tv2FmtPrice(l.priceUsd)} />
+            <BubbleStat
+              label="24h"
+              value={`${up ? "+" : ""}${l.change24h.toFixed(1)}%`}
+              tone={up ? "up" : "down"}
+            />
+          </div>
+        </div>
 
-        {/* Key stats + the WORKING quick-trade ticket — the V2 right
-            column's own components, reused verbatim (r29 rail recipe). */}
-        <StatsCard />
+        {/* ── The REAL expanded-trading-view chart, dock-sized ── */}
+        <DockSemiTv2Chart token={token} />
+
+        {/* ── The swap panel — the V2 right column's own ticket ── */}
         <TradePanel />
       </div>
     </Tv2TokenProvider>
