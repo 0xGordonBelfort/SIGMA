@@ -21,7 +21,7 @@
 import { useMemo } from "react";
 import { cn } from "@/lib/utils";
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
-import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext";
+import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
 import { CUE_GRID_4COL_CLASS, CUE_GRID_5COL_CLASS } from "./PageChrome";
 import { CreatorTokenCueCard } from "./CreatorTokenCueCard";
 import { PreSaleCueCard } from "./PreSaleCueCard";
@@ -68,19 +68,24 @@ export function TerminalQCardGrid({
   // Round 19 — pump.fun-style conveyor FLIP: insertions slide into slot
   // 1 while every other card shifts one slot; drops animate the shift.
   const registerFlip = useGridFlip(vms.map((v) => v.mint));
-  // Round 29 (ws3): rail-open state drives the 5→4 column drop.
-  const { railOpen } = useRightRailOverride();
+  // Round 35 (item 4): the DOCK drives the 5→4 column drop now (the r29
+  // slide-out rail is gone from these tabs) — 4/row while the dock column
+  // is present (pageDock, ≥1440px) AND extended; 5/row when retracted.
+  const { dockExtended, pageDock } = useDockUx();
+  const wideDesktop = useWideDesktop();
+  const dockNarrows = pageDock && dockExtended && wideDesktop;
 
   return (
     <>
       {/* 5-per-row cap (round 7): the Terminal's full-width column let the
           locked auto-fill grid flow ~7 across — capped column template,
-          cards themselves untouched. Round 29 (ws3): while the right rail
-          is slid OUT the grid drops to 4/row so cards keep their size. */}
+          cards themselves untouched. Round 35: while the dock column is
+          OPEN the grid drops to 4/row so cards keep their size (the r29
+          rail-driven drop, re-driven by dockExtended). */}
       <div
-        className={cn("py-3", railOpen ? CUE_GRID_4COL_CLASS : CUE_GRID_5COL_CLASS)}
+        className={cn("py-3", dockNarrows ? CUE_GRID_4COL_CLASS : CUE_GRID_5COL_CLASS)}
         data-testid="terminal-cue-grid"
-        data-cols={railOpen ? "4" : "5"}
+        data-cols={dockNarrows ? "4" : "5"}
       >
         {vms.map((vm, i) => {
           const launch = launches[i];

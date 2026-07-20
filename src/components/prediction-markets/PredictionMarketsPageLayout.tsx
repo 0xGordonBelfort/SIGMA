@@ -27,6 +27,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Plus, Search, X } from "lucide-react";
 import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext";
+import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
+import { DockMarketSemiView } from "@/components/dock/DockSemiExpanded";
 import { useEscrow } from "@/lib/escrow/useEscrow";
 import type { CreateMarketPayload } from "./CreatePredictionComposer";
 import {
@@ -54,6 +56,7 @@ export function PredictionMarketsPageLayout({
   autoSuggest = false,
   onSuggestConsumed,
   wide = false,
+  onV2ActiveChange,
 }: {
   markets: LivePredictionCardData[];
   /** When flipped true (e.g. by the universal "Create Prediction
@@ -70,6 +73,9 @@ export function PredictionMarketsPageLayout({
    *  exactly 5 per row instead of auto-filling ~7 across the wide
    *  column. The standalone /prediction-markets page is unchanged. */
   wide?: boolean;
+  /** Round 35 (item 4, Terminal embed): reports the in-page MarketViewV2
+   *  takeover so the parent can drop the dock column beside it. */
+  onV2ActiveChange?: (open: boolean) => void;
 }) {
   // Selected-market state. First card wins by default so users see
   // a real DETAIL right rail on page load, not the bare DEFAULT
@@ -160,6 +166,45 @@ export function PredictionMarketsPageLayout({
     v2MarketId == null
       ? null
       : markets.find((m) => m.id === v2MarketId) ?? null;
+  const v2Active = v2Market != null;
+  // Round 35 (item 4, Terminal embed): report the in-page V2 takeover up
+  // so the Terminal can drop the dock column beside the full market page.
+  useEffect(() => {
+    onV2ActiveChange?.(v2Active);
+    return () => onV2ActiveChange?.(false);
+  }, [v2Active, onV2ActiveChange]);
+
+  // Round 35 (item 4, Terminal embed): the DOCK's semi-expanded market.
+  // Set by a cue-card click (wide mode only); stays null until the first
+  // click so the dock keeps its module stack on arrival. Clicking another
+  // card swaps it; the ⤢ Expand inside lands on the full MarketViewV2.
+  const [dockSemiId, setDockSemiId] = useState<string | null>(null);
+  const {
+    setDockOverride,
+    setDockExtended: setDockExtendedUx,
+    dockExtended,
+    pageDock,
+  } = useDockUx();
+  const wideDesktop = useWideDesktop();
+  const dockSemiMarket =
+    wide && dockSemiId
+      ? markets.find((m) => m.id === dockSemiId) ?? null
+      : null;
+  useEffect(() => {
+    if (!wide) return;
+    if (!dockSemiMarket || v2Active) {
+      setDockOverride(null);
+      return;
+    }
+    setDockOverride(
+      <DockMarketSemiView
+        market={dockSemiMarket}
+        hidePaper
+        onExpand={() => setV2MarketId(dockSemiMarket.id)}
+      />
+    );
+    return () => setDockOverride(null);
+  }, [wide, dockSemiMarket, v2Active, setDockOverride]);
 
   // Free-text search over the loaded market set. Layered on TOP of
   // the category tab filter so the two compose: "Crypto + 'sol'"
@@ -228,6 +273,10 @@ export function PredictionMarketsPageLayout({
   // away restores the default <RightSidebar />.
   const { setRightRail, railOpen } = useRightRailOverride();
   useEffect(() => {
+    // Round 35 (item 4): the Terminal embed registers NO right rail — the
+    // dock column replaces it. Standalone /prediction-markets keeps its
+    // pinned rail unchanged.
+    if (wide) return;
     setRightRail(
       <div
         // Mirror the standard RightSidebar's slot dimensions + position
@@ -319,16 +368,25 @@ export function PredictionMarketsPageLayout({
       )}
       {/* Card grid */}
       <div
+        data-testid="predictions-cue-grid"
+        data-cols={
+          cardLayout === "grid" && wide
+            ? pageDock && dockExtended && wideDesktop
+              ? "4"
+              : "5"
+            : undefined
+        }
         className={cn(
           "py-3",
           // Grid mode: the standalone page keeps the LOCKED auto-fill cue
           // grid (it adapts to the max-w-[640px] column); the Terminal
           // embed caps at exactly 5 per row (round-7 review — auto-fill
-          // flowed ~7 across the wide column) — 4 while the right rail is
-          // slid out (round 29 ws3), so cards keep their size.
+          // flowed ~7 across the wide column) — 4 while the DOCK column is
+          // open (round 35; was the r29 rail-driven drop), so cards keep
+          // their size.
           cardLayout === "grid"
             ? wide
-              ? railOpen
+              ? pageDock && dockExtended && wideDesktop
                 ? CUE_GRID_4COL_CLASS
                 : CUE_GRID_5COL_CLASS
               : "grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-x-4 gap-y-[26px]"
@@ -354,10 +412,18 @@ export function PredictionMarketsPageLayout({
         const cueVM = cardLayout === "grid" ? cueVMById.get(m.id) : undefined;
         if (cueVM) {
           // Round 29 (ws2): a body click keeps the rail selection AND lands
-          // on the full V2 market page.
+          // on the full V2 market page. Round 35 (item 4): in the Terminal
+          // embed the click populates the DOCK's semi-expanded ticket
+          // instead (extending the dock if retracted); the full V2 is the
+          // semi-view's ⤢ Expand. Standalone keeps the direct V2 landing.
           const select = () => {
             setSelectedId(m.id);
-            setV2MarketId(m.id);
+            if (wide) {
+              setDockSemiId(m.id);
+              setDockExtendedUx(true);
+            } else {
+              setV2MarketId(m.id);
+            }
           };
           return (
             <div
@@ -393,8 +459,9 @@ export function PredictionMarketsPageLayout({
                 onBet={() => {
                   // Round 29 (ws2): YES/NO also lands the V2 market page —
                   // its right column IS the real bet ticket (InlineTrade).
-                  setSelectedId(m.id);
-                  setV2MarketId(m.id);
+                  // Round 35: in the embed both routes go through the dock
+                  // semi-view (its ticket is the same InlineTrade).
+                  select();
                 }}
               />
             </div>

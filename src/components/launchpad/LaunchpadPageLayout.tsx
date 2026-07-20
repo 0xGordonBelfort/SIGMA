@@ -53,6 +53,9 @@ import {
   Users,
 } from "lucide-react";
 import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext";
+import { useDockUx } from "@/components/dock/DockUxContext";
+import { DockTokenSemiView } from "@/components/dock/DockSemiExpanded";
+import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
 import { useTerminalMode } from "@/components/nav/TerminalModeContext";
 import { buildLiveSpaces } from "@/components/launchpad/liveSpaces";
 import { LiveSpacesDrawer } from "@/components/launchpad/LiveSpacesDrawer";
@@ -100,8 +103,7 @@ import {
   type TopBarSlots,
 } from "@/components/chrome/TopBarContext";
 import { TradeViewV2Preview } from "./tradeViewV2/TradeViewV2Preview";
-import { StatsCard, TradePanel, TV2_DEMO_TOKEN } from "./tradeViewV2/TradeViewV2";
-import { Tv2TokenProvider } from "./tradeViewV2/tokenContext";
+import { TV2_DEMO_TOKEN } from "./tradeViewV2/TradeViewV2";
 import type { Tv2TokenData } from "./tradeViewV2/tokenContext";
 import { buildDexRows } from "./dexScreenerData";
 import { SigmaBadge } from "@/components/ui/SigmaBadge";
@@ -488,15 +490,15 @@ export function LaunchpadPageLayout({
   // standalone-page component), which owns its own selected-market /
   // expanded-modal / category / map / right-rail state internally.
 
-  // Per-tab selection for the Q-card tabs (Creator / Pre-Sale) — drives
-  // the shared right rail. Board tabs don't use this.
+  // Per-tab selection for the Q-card tabs (Creator / Pre-Sale). Round 35
+  // (item 4): selection now drives the DOCK's semi-expanded ticket view
+  // (the r29 right rail it used to feed is gone from these tabs), so it
+  // starts EMPTY — the dock shows the module stack until the first card
+  // click populates it.
   const [selectedByTab, setSelectedByTab] = useState<{
     creator: string | null;
     presale: string | null;
-  }>(() => ({
-    creator: fairLaunches[0]?.mint ?? null,
-    presale: presales[0]?.mint ?? null,
-  }));
+  }>({ creator: null, presale: null });
 
   const onBoardTab = isBoardTab(activeTab);
   const isPresaleTab = activeTab === "presale";
@@ -734,83 +736,86 @@ export function LaunchpadPageLayout({
     () => railSource.find((l) => l.mint === selectedMint) ?? null,
     [railSource, selectedMint]
   );
-  const clearSelection = useCallback(() => {
-    setSelectedByTab((prev) => ({ ...prev, [railKey]: null }));
-  }, [railKey]);
-
-  // Round 29 (ws3, user): the Creators/Pre-Sales right column now carries
-  // the expanded TradeView V2's OWN right-column components — the StatsCard
-  // bubble + the TradePanel swap panel (reused, not re-implemented) inside
-  // a Tv2TokenProvider built from the selected launch (falls back to the
-  // top launch so the rail is never empty). Sized to fit without scrolling
-  // at 1280+ (overflow-auto is only a safety net). The old
-  // SharedLaunchRightRail (live chat / calls) is retired from this slot.
-  const railLaunch = selectedLaunch ?? railSource[0] ?? null;
-  const launchRailContent = useMemo(() => {
-    if (!railLaunch) return null;
-    return (
-      <div
-        className="flex shrink-0 w-[432px] sticky top-0 h-[calc(100vh-60px)] flex-col gap-4 overflow-y-auto p-4 pl-2"
-        data-testid="launch-v2-rail"
-      >
-        <Tv2TokenProvider
-          value={entryToTv2Token(terminalEntryFromLaunch(railLaunch))}
-        >
-          <StatsCard />
-          <TradePanel />
-        </Tv2TokenProvider>
-      </div>
-    );
-  }, [railLaunch]);
-
-  const railContent = launchRailContent;
-
-  // Layout per tab:
-  //   • Board tabs + the full-page token view → edge-to-edge (wide), no
-  //     right rail (the parent owns it = null).
-  //   • Q-card tabs (Creator / Pre-Sale) → wide + the shared launch rail.
-  //   • Predictions tab → the embedded PredictionMarketsPageLayout runs
-  //     edge-to-edge (wideMode true) so the cue-card grid can fan out
-  //     to 4 columns in the middle. It OWNS its own right rail via the
-  //     override context, so the parent must NOT touch the rail here
-  //     (early-return without a cleanup so the child's registration
-  //     survives this effect).
-  //   • Create mode owns its own rail.
+  // Round 35 (item 4): the r29 slide-out right rail is GONE from the
+  // Creators/Pre-Sales/Predictions tabs — the DOCK COLUMN replaces it.
+  // Every Terminal surface now runs wide with no override rail (create
+  // mode still owns its own).
   useEffect(() => {
     if (createOpen) return;
-    // The Liquidity view spans the full column and must NEVER have the Q-card
-    // / Predictions right rail beside it. It can be opened from ANY tab — the
-    // token-view "Add Liquidity" deep-link lands here with `activeTab` still
-    // on whichever tab the token was opened from (often Creators / Pre-Sales,
-    // a non-board tab). So force wide + no-rail whenever liquidity is open,
-    // regardless of `activeTab`. Without this, a non-board `activeTab` mounts
-    // the 432px rail under the liquidity view and squeezes the shared header
-    // (overlapping search, mis-sized tabs).
-    if (isPredictionsTab && !tokenMint && !liquidityOpen) {
-      setWideMode(true);
-      return;
-    }
-    if (onBoardTab || tokenMint || liquidityOpen) {
-      setWideMode(true);
-      setRightRail(null);
-    } else {
-      setWideMode(true);
-      setRightRail(railContent);
-    }
+    setWideMode(true);
+    setRightRail(null);
     return () => {
       setRightRail(null);
       setWideMode(false);
     };
-  }, [
-    createOpen,
-    onBoardTab,
-    tokenMint,
-    isPredictionsTab,
-    liquidityOpen,
-    railContent,
-    setRightRail,
-    setWideMode,
-  ]);
+  }, [createOpen, setRightRail, setWideMode]);
+
+  /* ── Round 35 (item 4): the DOCK on the cue tabs ─────────────────
+     The three cue tabs mount the Docking Station column on /launchpad
+     via the pageDock registration; clicking a cue card populates it
+     with the SEMI-EXPANDED in-dock ticket (DockTokenSemiView here;
+     the Predictions embed registers its own market variant). The full
+     V2 view is now the semi-view's ⤢ Expand — two clicks, not one. */
+  const {
+    setPageDock,
+    setDockOverride,
+    setDockExtended: setDockExtendedUx,
+  } = useDockUx();
+  // Predictions' in-embed MarketViewV2 takeover (child state) — reported
+  // up so the dock bows out beside the full market page.
+  const [predictionsV2Open, setPredictionsV2Open] = useState(false);
+  const isCueDockTab =
+    activeTab === "creator" || activeTab === "presale" || isPredictionsTab;
+  // Full-frame takeovers (?v2= / ?token= / liquidity / create) drop the
+  // dock with the rest of the Terminal chrome.
+  const fullTakeover = Boolean(
+    v2Mint || tokenMint || liquidityOpen || createOpen
+  );
+  useEffect(() => {
+    setPageDock(isCueDockTab && !fullTakeover && !predictionsV2Open);
+    return () => setPageDock(false);
+  }, [setPageDock, isCueDockTab, fullTakeover, predictionsV2Open]);
+
+  // Round 35 (item 4): Spaces from the top-right Live Spaces drawer dock
+  // the v2 live room (the id convention LiveSpaceCard uses — streamId
+  // when real, a handle-derived id for mock rooms so the preview room
+  // still opens).
+  const { openRoom } = useLiveRoom();
+  const openLiveRoomFromDrawer = useCallback(
+    (room: { streamId: string | null; handle: string; displayName?: string | null; avatarUrl?: string | null }) => {
+      openRoom(room.streamId ?? `space-${room.handle}`, {
+        surface: "dock",
+        meta: {
+          title: `@${room.handle}'s space`,
+          hostName: room.displayName ?? room.handle,
+          hostAvatarUrl: room.avatarUrl ?? null,
+        },
+      });
+    },
+    [openRoom]
+  );
+
+  // The token/presale semi-view rides the Q-tab selection (empty until
+  // the first card click; selecting another card swaps the content).
+  const semiLaunch =
+    (activeTab === "creator" || activeTab === "presale") && !fullTakeover
+      ? selectedLaunch
+      : null;
+  useEffect(() => {
+    if (!semiLaunch) {
+      setDockOverride(null);
+      return;
+    }
+    const entry = terminalEntryFromLaunch(semiLaunch);
+    setDockOverride(
+      <DockTokenSemiView
+        token={entryToTv2Token(entry)}
+        presale={isPresaleTab}
+        onExpand={() => openTokenV2(entry)}
+      />
+    );
+    return () => setDockOverride(null);
+  }, [semiLaunch, isPresaleTab, openTokenV2, setDockOverride]);
 
   /* ── Q-card grid (Creator / Pre-Sale) ──────────────────────────── */
   // liveFair/livePresales = the props plus any round-19 sim inserts
@@ -1241,9 +1246,16 @@ export function LaunchpadPageLayout({
           ticker={anchorLaunch.ticker}
           spaces={liveSpaces}
           anchorRef={liveSpacesBtnRef}
+          // Round 35 (item 4): a Space click POPULATES THE FULL DOCK with
+          // that room — the v2 live room's existing docked-takeover
+          // semantics (LiveRoomHost overlays the dock column; the module
+          // stack hides behind it; the controller falls back to the
+          // modal surface when no dock column is visible, e.g. board
+          // tabs or sub-1440px). Was: router.push to the legacy
+          // /streams/<id> page.
           onJoin={(room) => {
             setSpacesOpen(false);
-            router.push(room.streamId ? `/streams/${room.streamId}` : "/streams");
+            openLiveRoomFromDrawer(room);
           }}
           onCreate={() => {
             setSpacesOpen(false);
@@ -1406,6 +1418,9 @@ export function LaunchpadPageLayout({
                 autoSuggest={suggestPrediction}
                 onSuggestConsumed={() => setSuggestPrediction(false)}
                 wide
+                // Round 35 (item 4): the embed reports its in-page
+                // MarketViewV2 takeover so the dock bows out beside it.
+                onV2ActiveChange={setPredictionsV2Open}
               />
             </Suspense>
           </div>
@@ -1486,9 +1501,14 @@ export function LaunchpadPageLayout({
                 launches={visibleQ}
                 isPresale={isPresaleTab}
                 selectedMint={selectedMint}
+                // Round 35 (item 4): a card click no longer navigates to
+                // the full V2 — it selects the card AND extends/populates
+                // the DOCK with the semi-expanded ticket (the override
+                // effect above renders it from this selection). The full
+                // view is the semi-view's ⤢ Expand.
                 onOpenLaunch={(l) => {
                   setSelectedByTab((prev) => ({ ...prev, [railKey]: l.mint }));
-                  openToken(terminalEntryFromLaunch(l));
+                  setDockExtendedUx(true);
                 }}
               />
             )}
