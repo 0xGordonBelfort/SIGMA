@@ -13,6 +13,7 @@
 import { useMemo, useState } from "react";
 import { Gem, Search, Plus } from "lucide-react";
 import { DiamondBundleCard } from "./DiamondBundleCard";
+import { DiamondHero } from "./DiamondHero";
 import { DiamondBuyModal } from "./DiamondBuyModal";
 import { DiamondExplosion } from "./DiamondExplosion";
 import { DiamondVault } from "./DiamondVault";
@@ -228,11 +229,13 @@ export function DiamondsView({
           the Collections backend lands). */}
       {tab === "market" && <DiamondsMarketplaceLanding search={globalSearch} />}
 
-      {/* Diamonds (default) — the clean diamonds layout: the Diamonds
-          carousel up top, then the collectibles browse grid. The old hero
-          banner retires for the clean look. */}
+      {/* Diamonds (default) — round 30 (user): the Sigma Diamonds HERO
+          banner returns to the first page (the integration arc had retired
+          it for the clean look; the user wants it back atop the default
+          tab), then the Diamonds carousel + the collectibles browse grid. */}
       {tab === "diamonds" && (
         <div className="space-y-10">
+          <DiamondHero stats={data.stats} />
           <div>
             <DiamondsRail search={globalSearch} />
           </div>

@@ -55,13 +55,8 @@ const ALLOC_COLORS = {
 
 export function PortfolioView({
   data,
-  bannerUrl,
 }: {
   data: PortfolioData;
-  /** The viewer's profile banner — painted behind the net-worth hero at
-   *  ~65% opacity so every Portfolio page feels personal to the account.
-   *  Null → the hero keeps its flat ink-800 surface. */
-  bannerUrl?: string | null;
 }) {
   const [tab, setTab] = useState<PortfolioTab>("overview");
   const [copied, setCopied] = useState(false);
@@ -225,24 +220,11 @@ export function PortfolioView({
         </div>
       </div>
 
-      {/* ── Net-worth hero ── personalized: the viewer's profile banner
-          bleeds edge-to-edge behind the metrics + allocation bar at ~65%
-          opacity, under a diagonal ink scrim that keeps the numbers legible.
-          No banner → the flat ink-800 surface is unchanged. */}
+      {/* ── Net-worth hero ── round 30 (user): the auto profile-banner
+          backdrop is REMOVED — stretching the profile banner behind the
+          hero distorted it. The hero is the flat ink-800 surface again;
+          the banner itself (profile page etc.) is untouched. */}
       <div className="relative mb-3 overflow-hidden rounded-2xl border border-white/[0.08] bg-ink-800">
-        {bannerUrl && (
-          <>
-            <div
-              aria-hidden
-              className="pointer-events-none absolute inset-0 bg-cover bg-center opacity-[0.55]"
-              style={{ backgroundImage: `url("${bannerUrl}")` }}
-            />
-            <div
-              aria-hidden
-              className="pointer-events-none absolute inset-0 bg-gradient-to-br from-ink-900/92 via-ink-900/70 to-ink-900/88"
-            />
-          </>
-        )}
         {/* Share ⋯ — push these stats to the feed or a DM. Pinned to the
             hero's top-right, above the banner scrim. */}
         <div className="absolute right-3 top-3 z-10">
