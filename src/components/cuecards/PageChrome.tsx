@@ -53,3 +53,9 @@ export const CUE_GRID_CLASS =
  *  board are untouched. */
 export const CUE_GRID_5COL_CLASS =
   "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 min-[1100px]:grid-cols-5 gap-x-4 gap-y-[26px] px-[60px]";
+
+/** Round 29 (ws3): the 4-per-row variant used while the right rail is slid
+ *  OUT — the cards keep their 5-col size instead of shrinking to share the
+ *  narrower column with the rail. Same gaps/cushion as the 5-col class. */
+export const CUE_GRID_4COL_CLASS =
+  "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-3 min-[1100px]:grid-cols-4 gap-x-4 gap-y-[26px] px-[60px]";

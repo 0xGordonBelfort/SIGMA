@@ -67,7 +67,6 @@ const LaunchCreateInline = lazy(() =>
   import("./LaunchCreateInline").then((m) => ({ default: m.LaunchCreateInline }))
 );
 import { TerminalQCardGrid } from "@/components/cuecards/TerminalQCardGrid";
-import { SharedLaunchRightRail } from "./SharedLaunchRightRail";
 import { TerminalBoard } from "./TerminalBoard";
 import { DexScreener } from "./DexScreener";
 import { DEMO_MODE } from "@/lib/demoMode";
@@ -99,7 +98,8 @@ import {
   type TopBarSlots,
 } from "@/components/chrome/TopBarContext";
 import { TradeViewV2Preview } from "./tradeViewV2/TradeViewV2Preview";
-import { TV2_DEMO_TOKEN } from "./tradeViewV2/TradeViewV2";
+import { StatsCard, TradePanel, TV2_DEMO_TOKEN } from "./tradeViewV2/TradeViewV2";
+import { Tv2TokenProvider } from "./tradeViewV2/tokenContext";
 import type { Tv2TokenData } from "./tradeViewV2/tokenContext";
 import { buildDexRows } from "./dexScreenerData";
 import { SigmaBadge } from "@/components/ui/SigmaBadge";
@@ -734,18 +734,30 @@ export function LaunchpadPageLayout({
     setSelectedByTab((prev) => ({ ...prev, [railKey]: null }));
   }, [railKey]);
 
-  const launchRailContent = useMemo(
-    () => (
-      <div className="hidden xl:flex shrink-0 w-[432px] sticky top-0 h-screen p-4 pl-2">
-        <SharedLaunchRightRail
-          selectedLaunch={selectedLaunch}
-          onClearSelection={clearSelection}
-          context={isPresaleTab ? "presale" : "launchpad"}
-        />
+  // Round 29 (ws3, user): the Creators/Pre-Sales right column now carries
+  // the expanded TradeView V2's OWN right-column components — the StatsCard
+  // bubble + the TradePanel swap panel (reused, not re-implemented) inside
+  // a Tv2TokenProvider built from the selected launch (falls back to the
+  // top launch so the rail is never empty). Sized to fit without scrolling
+  // at 1280+ (overflow-auto is only a safety net). The old
+  // SharedLaunchRightRail (live chat / calls) is retired from this slot.
+  const railLaunch = selectedLaunch ?? railSource[0] ?? null;
+  const launchRailContent = useMemo(() => {
+    if (!railLaunch) return null;
+    return (
+      <div
+        className="flex shrink-0 w-[432px] sticky top-0 h-screen flex-col gap-4 overflow-y-auto p-4 pl-2"
+        data-testid="launch-v2-rail"
+      >
+        <Tv2TokenProvider
+          value={entryToTv2Token(terminalEntryFromLaunch(railLaunch))}
+        >
+          <StatsCard />
+          <TradePanel />
+        </Tv2TokenProvider>
       </div>
-    ),
-    [selectedLaunch, isPresaleTab, clearSelection]
-  );
+    );
+  }, [railLaunch]);
 
   const railContent = launchRailContent;
 
@@ -1555,8 +1567,11 @@ function TerminalHeader({
             1280 the two pills (198px incl. gap) clear the centered group's
             right edge with room to spare. Round 29 (user): rendered on
             EVERY tab — not just Swap — so the row geometry is identical
-            across DEX ↔ Swap ↔ board switches (no jump). */}
-        <div className="absolute right-0 top-1/2 -translate-y-1/2">
+            across DEX ↔ Swap ↔ board switches (no jump). Container-gated
+            (@[940px] of the main column): when the ws3 right rail slides
+            out and narrows the column, the pills bow out instead of
+            colliding with the centered tab group. */}
+        <div className="absolute right-0 top-1/2 hidden -translate-y-1/2 @[940px]:block">
           <SwapCornerStats timeRange={liquidityTimeRange} />
         </div>
         <div

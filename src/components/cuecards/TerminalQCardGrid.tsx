@@ -21,7 +21,8 @@
 import { useMemo } from "react";
 import { cn } from "@/lib/utils";
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
-import { CUE_GRID_5COL_CLASS } from "./PageChrome";
+import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext";
+import { CUE_GRID_4COL_CLASS, CUE_GRID_5COL_CLASS } from "./PageChrome";
 import { CreatorTokenCueCard } from "./CreatorTokenCueCard";
 import { PreSaleCueCard } from "./PreSaleCueCard";
 import { useCardEngagement } from "./useCardEngagement";
@@ -67,13 +68,20 @@ export function TerminalQCardGrid({
   // Round 19 — pump.fun-style conveyor FLIP: insertions slide into slot
   // 1 while every other card shifts one slot; drops animate the shift.
   const registerFlip = useGridFlip(vms.map((v) => v.mint));
+  // Round 29 (ws3): rail-open state drives the 5→4 column drop.
+  const { railOpen } = useRightRailOverride();
 
   return (
     <>
       {/* 5-per-row cap (round 7): the Terminal's full-width column let the
           locked auto-fill grid flow ~7 across — capped column template,
-          cards themselves untouched. */}
-      <div className={cn("py-3", CUE_GRID_5COL_CLASS)} data-testid="terminal-cue-grid">
+          cards themselves untouched. Round 29 (ws3): while the right rail
+          is slid OUT the grid drops to 4/row so cards keep their size. */}
+      <div
+        className={cn("py-3", railOpen ? CUE_GRID_4COL_CLASS : CUE_GRID_5COL_CLASS)}
+        data-testid="terminal-cue-grid"
+        data-cols={railOpen ? "4" : "5"}
+      >
         {vms.map((vm, i) => {
           const launch = launches[i];
           const isSelected = vm.mint === selectedMint;

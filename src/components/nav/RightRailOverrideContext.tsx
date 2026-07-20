@@ -38,6 +38,12 @@ interface RightRailOverrideContextValue {
    *  detect it by pathname. */
   wideMode: boolean;
   setWideMode: (v: boolean) => void;
+  /** Round 29 (ws3): override rails are HIDDEN by default — a slim edge
+   *  toggle in RightRailSlot slides them out/in (~300ms). Pages read this
+   *  to adapt their layout (the Terminal cue grids drop 5→4 per row while
+   *  the rail is out so cards keep their size). */
+  railOpen: boolean;
+  setRailOpen: (v: boolean) => void;
 }
 
 const Ctx = createContext<RightRailOverrideContextValue>({
@@ -45,6 +51,8 @@ const Ctx = createContext<RightRailOverrideContextValue>({
   setRightRail: () => {},
   wideMode: false,
   setWideMode: () => {},
+  railOpen: false,
+  setRailOpen: () => {},
 });
 
 export function RightRailOverrideProvider({
@@ -54,6 +62,7 @@ export function RightRailOverrideProvider({
 }) {
   const [rightRail, setRightRailState] = useState<ReactNode | null>(null);
   const [wideMode, setWideModeState] = useState(false);
+  const [railOpen, setRailOpen] = useState(false);
   const setRightRail = useCallback((node: ReactNode | null) => {
     setRightRailState(node);
   }, []);
@@ -64,8 +73,8 @@ export function RightRailOverrideProvider({
   // The setters are already useCallback-stable; values flip only when a
   // page explicitly overrides.
   const value = useMemo(
-    () => ({ rightRail, setRightRail, wideMode, setWideMode }),
-    [rightRail, setRightRail, wideMode, setWideMode]
+    () => ({ rightRail, setRightRail, wideMode, setWideMode, railOpen, setRailOpen }),
+    [rightRail, setRightRail, wideMode, setWideMode, railOpen]
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

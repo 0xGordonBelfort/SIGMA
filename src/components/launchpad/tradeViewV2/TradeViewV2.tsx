@@ -1978,8 +1978,10 @@ function HolderModal({
 
 /* ═══════════════════════════ RIGHT COLUMN ═══════════════════════════════ */
 
-/** Buy/Sell trade panel — the big $0, balance, Add SOL, preset chips. */
-function TradePanel() {
+/** Buy/Sell trade panel — the big $0, balance, Add SOL, preset chips.
+ *  Round 29 (ws3): exported — the Terminal's Creators/Pre-Sales right
+ *  rail mounts it (inside a Tv2TokenProvider) as its swap panel. */
+export function TradePanel() {
   const [side, setSide] = useState<"buy" | "sell">("buy");
   const [amount, setAmount] = useState(0);
   const [pctPreset, setPctPreset] = useState<string | null>(null);
@@ -2182,8 +2184,10 @@ function SplitRow({
   );
 }
 
-/** Stats card — timeframe selector + price change/volume + 3 split rows. */
-function StatsCard() {
+/** Stats card — timeframe selector + price change/volume + 3 split rows.
+ *  Round 29 (ws3): exported — the Terminal's Creators/Pre-Sales right
+ *  rail mounts it (inside a Tv2TokenProvider) as its stats bubble. */
+export function StatsCard() {
   const TOKEN = useTv2Display();
   // The timeframe selector was previously a dead control — it set state nothing
   // read, so every window rendered identical numbers. It now drives the query.

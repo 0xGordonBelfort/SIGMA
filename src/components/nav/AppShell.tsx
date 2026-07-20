@@ -452,8 +452,43 @@ function DesktopLiveRoomModalSlot() {
  *  rail via useRightRailOverride() (e.g. the Sigma Terminal create
  *  preview / the Predictions trade rail); when none is registered the
  *  slot renders nothing. */
-function RightRailSlot() {
-  const { rightRail } = useRightRailOverride();
-  if (rightRail) return <>{rightRail}</>;
-  return null;
+/** Round 29 (ws3): override rails are hidden by default behind a slim
+ *  edge toggle. Clicking it slides the rail out/in (~300ms) via the
+ *  animatable 0fr↔1fr grid-track trick (works for any rail width); the
+ *  open state lives in RightRailOverrideContext so pages can adapt
+ *  (e.g. the Terminal cue grids drop 5→4 per row while it's out). */
+export function RightRailSlot() {
+  const { rightRail, railOpen, setRailOpen } = useRightRailOverride();
+  if (!rightRail) return null;
+  return (
+    <div className="hidden xl:flex shrink-0 items-stretch">
+      {/* Slim edge toggle — a vertical grab tab, sticky mid-viewport. */}
+      <button
+        type="button"
+        onClick={() => setRailOpen(!railOpen)}
+        aria-label={railOpen ? "Hide right rail" : "Show right rail"}
+        aria-expanded={railOpen}
+        data-testid="right-rail-toggle"
+        className="sticky top-1/2 z-40 h-16 w-4 shrink-0 -translate-y-1/2 self-start rounded-l-lg border border-r-0 border-ink-700 bg-ink-800 text-ink-400 transition-colors hover:bg-ink-700 hover:text-white"
+      >
+        <span className="text-[10px] leading-none" aria-hidden>
+          {railOpen ? "›" : "‹"}
+        </span>
+      </button>
+      <div
+        data-testid="right-rail-drawer"
+        data-open={railOpen ? "true" : "false"}
+        // Explicit width tween (every registered rail is the standard
+        // 432px column) — fr-track tricks contribute no width inside a
+        // flex row. The inner box stays 432 so content never reflows
+        // mid-slide; overflow-hidden clips it while closed/animating.
+        className={cn(
+          "overflow-hidden transition-[width] duration-300 ease-out",
+          railOpen ? "w-[432px]" : "w-0"
+        )}
+      >
+        <div className="w-[432px]">{rightRail}</div>
+      </div>
+    </div>
+  );
 }

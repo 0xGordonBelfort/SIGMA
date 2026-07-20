@@ -42,7 +42,10 @@ import { PaperBadge, PaperExplainerLine } from "./PaperBadge";
 import { cn } from "@/lib/utils";
 import { PredictionMarketCueCard } from "@/components/cuecards/PredictionMarketCueCard";
 import { useGridFlip } from "@/components/cuecards/useGridFlip";
-import { CUE_GRID_5COL_CLASS } from "@/components/cuecards/PageChrome";
+import {
+  CUE_GRID_4COL_CLASS,
+  CUE_GRID_5COL_CLASS,
+} from "@/components/cuecards/PageChrome";
 import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
 import { marketToCueVM } from "@/components/cuecards/adapters";
 
@@ -223,17 +226,21 @@ export function PredictionMarketsPageLayout({
   // Re-registers whenever selectedId or markets change so the rail
   // always reflects current state. Clears on unmount so navigating
   // away restores the default <RightSidebar />.
-  const { setRightRail } = useRightRailOverride();
+  const { setRightRail, railOpen } = useRightRailOverride();
   useEffect(() => {
     setRightRail(
       <div
         // Mirror the standard RightSidebar's slot dimensions + position
         // so the override lands in the same place. AppShell renders
-        // the right-rail slot above xl breakpoint only.
-        className="hidden xl:flex shrink-0 w-[432px] sticky top-0 h-screen p-4 pl-2"
+        // the right-rail slot above xl breakpoint only (round 29 ws3:
+        // behind the slide toggle — hidden until slid out).
+        className="flex shrink-0 w-[432px] sticky top-0 h-screen p-4 pl-2"
       >
         <PredictionPageRightRail
           selectedMarket={selectedMarket}
+          // Round 29 (ws3): chat + news need a market even with nothing
+          // pinned — fall back to the top market.
+          fallbackMarket={markets[0] ?? null}
           onClearSelection={() => setSelectedId(null)}
           onExpand={(id) => setExpandedMarketId(id)}
           // Terminal embed (wide): the rail reads paper-free (round 18).
@@ -242,7 +249,7 @@ export function PredictionMarketsPageLayout({
       </div>
     );
     return () => setRightRail(null);
-  }, [setRightRail, selectedMarket]);
+  }, [setRightRail, selectedMarket, markets, wide]);
 
   if (markets.length === 0) {
     return (
@@ -317,10 +324,13 @@ export function PredictionMarketsPageLayout({
           // Grid mode: the standalone page keeps the LOCKED auto-fill cue
           // grid (it adapts to the max-w-[640px] column); the Terminal
           // embed caps at exactly 5 per row (round-7 review — auto-fill
-          // flowed ~7 across the wide column).
+          // flowed ~7 across the wide column) — 4 while the right rail is
+          // slid out (round 29 ws3), so cards keep their size.
           cardLayout === "grid"
             ? wide
-              ? CUE_GRID_5COL_CLASS
+              ? railOpen
+                ? CUE_GRID_4COL_CLASS
+                : CUE_GRID_5COL_CLASS
               : "grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-x-4 gap-y-[26px]"
             : "space-y-3"
         )}
