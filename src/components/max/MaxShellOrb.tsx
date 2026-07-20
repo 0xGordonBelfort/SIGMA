@@ -18,10 +18,10 @@
 //     under 1440px where the column is CSS-hidden — the orb falls back
 //     to its native job and opens the Max AI modal.
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { MaxOrb } from "./MaxOrb";
 import { MaxAIModal } from "./MaxAIModal";
-import { useDockUx } from "@/components/dock/DockUxContext";
+import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
 
 export function MaxShellOrb({
   dockCapable = false,
@@ -30,20 +30,16 @@ export function MaxShellOrb({
    *  passes its isDockPage). Preview shells without a dock omit it. */
   dockCapable?: boolean;
 }) {
-  const { dockExtended, toggleDock } = useDockUx();
+  // Round 35 (item 4): pageDock — a page-requested dock column (the
+  // Terminal's cue tabs) — makes the orb a dock toggle exactly like the
+  // route-level dock pages.
+  const { dockExtended, toggleDock, pageDock } = useDockUx();
   const [maxOpen, setMaxOpen] = useState(false);
 
-  // Same matchMedia gate as DockColumn — the dock column only exists at
-  // ≥1440px; below that the orb reverts to opening Max.
-  const [wideDesktop, setWideDesktop] = useState(false);
-  useEffect(() => {
-    const mql = window.matchMedia("(min-width: 1440px)");
-    setWideDesktop(mql.matches);
-    const onChange = (e: MediaQueryListEvent) => setWideDesktop(e.matches);
-    mql.addEventListener("change", onChange);
-    return () => mql.removeEventListener("change", onChange);
-  }, []);
-  const togglesDock = dockCapable && wideDesktop;
+  // Same ≥1440px gate as DockColumn — the dock column only exists there;
+  // below it the orb reverts to opening Max.
+  const wideDesktop = useWideDesktop();
+  const togglesDock = (dockCapable || pageDock) && wideDesktop;
 
   return (
     <>
