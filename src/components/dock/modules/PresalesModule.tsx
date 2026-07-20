@@ -1,0 +1,47 @@
+"use client";
+
+// PresalesModule — round 29 (ws6): pre-sale cue cards in the dock. Same
+// recipe as TokensModule (2-up dense grid, real cuecards family, env-mock
+// dataset via activePresales); presale clicks ride the cards' default
+// destination (the V2 trade view since round 28 — contribute-flow depth
+// remains the standing r28 flag).
+
+import { useMemo } from "react";
+import { activePresales } from "@/components/launchpad/fakeLaunches";
+import { launchToPresaleCueVM } from "@/components/cuecards/adapters";
+import { PreSaleCueCard } from "@/components/cuecards/PreSaleCueCard";
+import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
+
+const MAX_CARDS = 4;
+
+export function PresalesModule() {
+  const vms = useMemo(
+    () => activePresales().slice(0, MAX_CARDS).map(launchToPresaleCueVM),
+    []
+  );
+  const baselines = useMemo(
+    () => vms.map((v) => ({ id: v.mint, hearts: v.hearts, diamonds: v.diamonds })),
+    [vms]
+  );
+  const eng = useCardEngagement(baselines);
+  return (
+    <div className="p-3" data-testid="dock-presales-module">
+      <div className="grid grid-cols-2 gap-3">
+        {vms.map((vm) => (
+          <PreSaleCueCard
+            key={vm.mint}
+            vm={vm}
+            hearts={eng.heartsOf(vm.mint, vm.hearts)}
+            diamonds={eng.diamondsOf(vm.mint, vm.diamonds)}
+            hearted={eng.isHearted(vm.mint)}
+            onHeart={eng.onHeart}
+            onStar={eng.onStar}
+            onDemoProfile={eng.onDemoProfile}
+            onToast={eng.showToast}
+          />
+        ))}
+      </div>
+      {eng.toastPortal}
+    </div>
+  );
+}
