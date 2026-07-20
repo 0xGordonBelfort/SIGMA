@@ -1659,7 +1659,10 @@ function CueAvatar({ name, hue }: { name: string; hue: number }) {
 // when a card's ♥ is tapped. Provided by DecksDrawer so every cue card's heart
 // can reach the preview's reward bus without prop-drilling. null → hearts are
 // display-only (no handler wired).
-const DeckHeartContext = createContext<(() => void) | null>(null);
+// Round 30 (dock item 2): exported so the Docking Station's Live Tokens
+// module can provide the room-outside equivalent (the app-wide
+// DiamondRewards bus) to the drawer bubbles it reuses.
+export const DeckHeartContext = createContext<(() => void) | null>(null);
 
 // The ◆ (diamonds) / ♥ (hearts) engagement row that closes every cue card. The
 // ♥ is INTERACTIVE: tapping it bumps this card's heart AND diamond counts (the
@@ -2027,7 +2030,10 @@ function CardGridPanel({
   );
 }
 
-function TokenCard({
+// Round 30 (dock item 2): exported — the Docking Station's Live Tokens
+// module renders THESE bubbles (the v2 live room's DEX-drawer 2-up band
+// card grammar) instead of cloning them.
+export function TokenCard({
   launch,
   tone,
   onOpen,

@@ -14,6 +14,7 @@ import type { LivePredictionCardData } from "@/components/prediction-markets/Liv
 import { marketToCueVM } from "@/components/cuecards/adapters";
 import { PredictionMarketCueCard } from "@/components/cuecards/PredictionMarketCueCard";
 import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
+import { DockCueBands } from "./DockCueBands";
 
 const MAX_CARDS = 4;
 
@@ -70,7 +71,7 @@ export function PredictionsModule() {
   }
   return (
     <div className="p-3" data-testid="dock-predictions-module">
-      <div className="grid grid-cols-2 gap-3">
+      <DockCueBands>
         {vms.map((vm) => (
           <PredictionMarketCueCard
             key={vm.id}
@@ -85,7 +86,7 @@ export function PredictionsModule() {
             onBet={() => router.push("/prediction-markets")}
           />
         ))}
-      </div>
+      </DockCueBands>
       {eng.toastPortal}
     </div>
   );

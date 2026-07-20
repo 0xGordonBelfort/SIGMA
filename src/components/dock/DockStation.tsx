@@ -20,6 +20,7 @@ import { ChevronDown, ChevronUp, Plus, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { DOCK_MODULES } from "@/components/dock/modules";
 import type { DockModuleId } from "@/components/dock/modules";
+import { DockDensityContext } from "@/components/dock/modules/DockCueBands";
 import { ClipsModule } from "@/components/dock/modules/ClipsModule";
 import {
   DEFAULT_DOCK_MODULES,
@@ -132,6 +133,10 @@ export function DockStation() {
   }
 
   return (
+    // Round 30 (item 1): the docked-module count reaches the cue-card
+    // modules via context (they're content-only) — ≥2 modules flips them
+    // into the 2-up snap-band density.
+    <DockDensityContext.Provider value={{ moduleCount: docked.length }}>
     <div className="flex flex-col gap-3">
       <div className="flex items-center justify-between px-1">
         <span className="text-[10px] uppercase font-extrabold tracking-wider text-ink-400">
@@ -191,6 +196,7 @@ export function DockStation() {
         </div>
       )}
     </div>
+    </DockDensityContext.Provider>
   );
 }
 

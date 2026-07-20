@@ -13,8 +13,10 @@ import { liveFairLaunches } from "@/components/launchpad/fakeLaunches";
 import { launchToTokenCueVM } from "@/components/cuecards/adapters";
 import { CreatorTokenCueCard } from "@/components/cuecards/CreatorTokenCueCard";
 import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
+import { DockCueBands } from "./DockCueBands";
 
-const MAX_CARDS = 6;
+// Round 30 (item 1): every module caps at 4 cards (2 snap bands).
+const MAX_CARDS = 4;
 
 export function TokensModule() {
   const vms = useMemo(
@@ -28,7 +30,7 @@ export function TokensModule() {
   const eng = useCardEngagement(baselines);
   return (
     <div className="p-3" data-testid="dock-tokens-module">
-      <div className="grid grid-cols-2 gap-3">
+      <DockCueBands>
         {vms.map((vm) => (
           <CreatorTokenCueCard
             key={vm.mint}
@@ -42,7 +44,7 @@ export function TokensModule() {
             onToast={eng.showToast}
           />
         ))}
-      </div>
+      </DockCueBands>
       {eng.toastPortal}
     </div>
   );

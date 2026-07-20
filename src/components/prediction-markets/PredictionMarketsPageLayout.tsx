@@ -234,7 +234,7 @@ export function PredictionMarketsPageLayout({
         // so the override lands in the same place. AppShell renders
         // the right-rail slot above xl breakpoint only (round 29 ws3:
         // behind the slide toggle — hidden until slid out).
-        className="flex shrink-0 w-[432px] sticky top-0 h-screen p-4 pl-2"
+        className="flex shrink-0 w-[432px] sticky top-0 h-[calc(100vh-60px)] p-4 pl-2"
       >
         <PredictionPageRightRail
           selectedMarket={selectedMarket}

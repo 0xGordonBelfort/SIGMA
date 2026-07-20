@@ -746,7 +746,7 @@ export function LaunchpadPageLayout({
     if (!railLaunch) return null;
     return (
       <div
-        className="flex shrink-0 w-[432px] sticky top-0 h-screen flex-col gap-4 overflow-y-auto p-4 pl-2"
+        className="flex shrink-0 w-[432px] sticky top-0 h-[calc(100vh-60px)] flex-col gap-4 overflow-y-auto p-4 pl-2"
         data-testid="launch-v2-rail"
       >
         <Tv2TokenProvider
