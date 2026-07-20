@@ -315,6 +315,7 @@ export function CreatorPfp({
 function BondingCurveFrame({ pct }: { pct: number }) {
   const clamped = Math.max(0, Math.min(100, pct));
   const complete = clamped >= 99.5;
+
   return (
     <>
       <svg
@@ -636,74 +637,13 @@ export function TerminalTokenRow({
           ? { tone: "green" as const, label: "Cashback", icon: <HandCoins size={18} /> }
           : null;
 
-  return (
+  // Round 37 (item 2): these three blocks render in DIFFERENT spots per
+  // density — board: badges in the tier-1 cluster, contract under the
+  // art; dock (dense): a right-edge vertical cluster (⋮ tier 1 → the
+  // badges tier 2 → the contract tier 3). Extracted once so both
+  // placements share the exact same markup + popovers.
+  const contractChip = (
     <>
-    <div
-      role="button"
-      tabIndex={0}
-      onClick={open}
-      onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          open();
-        }
-      }}
-      className="group/card relative w-full text-left rounded-2xl border border-white/[0.07] bg-ink-800 p-2 cursor-pointer transition-all duration-200 ease-out hover:-translate-y-0.5 hover:border-white/15 hover:bg-ink-700/70 hover:shadow-[0_16px_36px_-16px_rgba(0,0,0,0.78),0_0_0_1px_rgba(74,222,128,0.10)] hover:z-30 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-400/60"
-    >
-      {/* ── Body: square graphic + contract on the LEFT, a clean breathing
-          stack on the RIGHT. The card keeps its short-and-wide footprint;
-          a tidy gap + p-2.5 give every element room. ── */}
-      <div className="flex items-stretch gap-3">
-        {/* Left: prominent square graphic with the bonding ring, and the
-            truncated contract sitting BELOW it (hover reveals the full
-            address). Explicit h/w so the graphic box can never collapse. */}
-        <div className="shrink-0 self-start flex w-[90px] flex-col items-center gap-1">
-          <div className="group/img relative h-[90px] w-[90px]">
-            <div className="relative h-full w-full overflow-hidden rounded-xl bg-ink-900 ring-1 ring-inset ring-white/10">
-              {launch.imageUrl ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={launch.imageUrl}
-                  alt=""
-                  aria-hidden
-                  loading="lazy"
-                  decoding="async"
-                  className="absolute inset-0 h-full w-full object-cover"
-                />
-              ) : (
-                <span
-                  className="absolute inset-0 flex items-center justify-center text-[50px] leading-none"
-                  aria-hidden
-                >
-                  {launch.emoji}
-                </span>
-              )}
-            </div>
-
-            {/* Bonding-curve progress — a green line tracing the graphic's
-                perimeter with a Sigma mark pinned to the bottom-right.
-                GRADUATED cards have no curve, so they skip it. */}
-            {entry.bucket !== "graduated" && (
-              <BondingCurveFrame pct={entry.bondingPct} />
-            )}
-
-            {/* full-art popover */}
-            <Popover className="left-0 top-[calc(100%+6px)] w-44">
-              <div className="h-44 w-full overflow-hidden rounded-lg bg-ink-900 ring-1 ring-inset ring-white/10 relative">
-                {launch.imageUrl ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img src={launch.imageUrl} alt="" aria-hidden loading="lazy" decoding="async" className="absolute inset-0 h-full w-full object-cover" />
-                ) : (
-                  <span className="absolute inset-0 flex items-center justify-center text-[80px]" aria-hidden>
-                    {launch.emoji}
-                  </span>
-                )}
-              </div>
-              <div className="mt-2 text-[11px] font-extrabold text-white">{launch.name}</div>
-              <div className="text-[10px] text-ink-400">${launch.ticker}</div>
-            </Popover>
-          </div>
-
           {/* truncated contract — Pump.fun style: legible mono + copy icon,
               click to copy, hover reveals the full address. */}
           <span className="group/mint relative">
@@ -724,24 +664,10 @@ export function TerminalTokenRow({
               <div className="break-all font-mono text-[10px] font-semibold text-white">{contractAddr}</div>
             </Popover>
           </span>
-        </div>
-
-        {/* Right: a clean four-tier stack — identity, creator, headline
-            stats, and an action footer. */}
-        <div className="min-w-0 flex-1 flex flex-col justify-between gap-1 py-0.5">
-          {/* Tier 1 — big bold name + ticker on the LEFT; a tight cluster
-              on the RIGHT holding the engagement stats (Diamonds then
-              Hearts) immediately followed by the vertical ⋮ menu. */}
-          <div className="flex items-center gap-2 min-w-0">
-            <h3 className="min-w-0 truncate text-[16px] font-black tracking-tight leading-tight text-white">
-              {launch.name}
-            </h3>
-            <span className="shrink-0 rounded-md bg-white/[0.06] px-1.5 py-[3px] text-[10px] font-bold tracking-wide text-ink-300 ring-1 ring-inset ring-white/10">
-              ${launch.ticker}
-            </span>
-
-            {/* right cluster — Liquidity, Communities, Diamonds, Hearts, menu */}
-            <div className="ml-auto flex shrink-0 items-center gap-1.5">
+    </>
+  );
+  const liquidityBadge = (
+    <>
               {/* Liquidity — a water-droplet badge styled like the Community
                   badge (green rounded square, blue border). Hovering reveals
                   the user's LP position, or an "Add Liquidity" CTA when they
@@ -822,6 +748,10 @@ export function TerminalTokenRow({
                   )}
                 </Popover>
               </span>
+    </>
+  );
+  const communitiesBadge = (
+    <>
               {/* Communities — links to THIS token's community page, keyed
                   by mint so it always resolves to the right token. Styled to
                   match the diamond bubble (green rounded square). Hovering
@@ -970,6 +900,105 @@ export function TerminalTokenRow({
                  )}
                 </Popover>
               </span>
+    </>
+  );
+
+  return (
+    <>
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={open}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          open();
+        }
+      }}
+      className="group/card relative w-full text-left rounded-2xl border border-white/[0.07] bg-ink-800 p-2 cursor-pointer transition-all duration-200 ease-out hover:-translate-y-0.5 hover:border-white/15 hover:bg-ink-700/70 hover:shadow-[0_16px_36px_-16px_rgba(0,0,0,0.78),0_0_0_1px_rgba(74,222,128,0.10)] hover:z-30 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-400/60"
+    >
+      {/* ── Body: square graphic + contract on the LEFT, a clean breathing
+          stack on the RIGHT. The card keeps its short-and-wide footprint;
+          a tidy gap + p-2.5 give every element room. ── */}
+      <div className="flex items-stretch gap-3">
+        {/* Left: prominent square graphic with the bonding ring, and the
+            truncated contract sitting BELOW it (hover reveals the full
+            address). Explicit h/w so the graphic box can never collapse. */}
+        <div className="shrink-0 self-start flex w-[90px] flex-col items-center gap-1">
+          <div className="group/img relative h-[90px] w-[90px]">
+            <div className="relative h-full w-full overflow-hidden rounded-xl bg-ink-900 ring-1 ring-inset ring-white/10">
+              {launch.imageUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={launch.imageUrl}
+                  alt=""
+                  aria-hidden
+                  loading="lazy"
+                  decoding="async"
+                  className="absolute inset-0 h-full w-full object-cover"
+                />
+              ) : (
+                <span
+                  className="absolute inset-0 flex items-center justify-center text-[50px] leading-none"
+                  aria-hidden
+                >
+                  {launch.emoji}
+                </span>
+              )}
+            </div>
+
+            {/* Bonding-curve progress — a green line tracing the graphic's
+                perimeter with a Sigma mark pinned to the bottom-right.
+                GRADUATED cards have no curve, so they skip it. */}
+            {entry.bucket !== "graduated" && (
+              <BondingCurveFrame pct={entry.bondingPct} />
+            )}
+
+            {/* full-art popover */}
+            <Popover className="left-0 top-[calc(100%+6px)] w-44">
+              <div className="h-44 w-full overflow-hidden rounded-lg bg-ink-900 ring-1 ring-inset ring-white/10 relative">
+                {launch.imageUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={launch.imageUrl} alt="" aria-hidden loading="lazy" decoding="async" className="absolute inset-0 h-full w-full object-cover" />
+                ) : (
+                  <span className="absolute inset-0 flex items-center justify-center text-[80px]" aria-hidden>
+                    {launch.emoji}
+                  </span>
+                )}
+              </div>
+              <div className="mt-2 text-[11px] font-extrabold text-white">{launch.name}</div>
+              <div className="text-[10px] text-ink-400">${launch.ticker}</div>
+            </Popover>
+          </div>
+
+          {/* Round 37 (item 2): dock density re-seats the contract
+              chip to the card's right-edge cluster (tier 3) — see
+              contractChip above. Board keeps it here under the art. */}
+          {!dense && contractChip}
+        </div>
+
+        {/* Right: a clean four-tier stack — identity, creator, headline
+            stats, and an action footer. */}
+        <div className="min-w-0 flex-1 flex flex-col justify-between gap-1 py-0.5">
+          {/* Tier 1 — big bold name + ticker on the LEFT; a tight cluster
+              on the RIGHT holding the engagement stats (Diamonds then
+              Hearts) immediately followed by the vertical ⋮ menu. */}
+          <div className="flex items-center gap-2 min-w-0">
+            <h3 className="min-w-0 truncate text-[16px] font-black tracking-tight leading-tight text-white">
+              {launch.name}
+            </h3>
+            <span className="shrink-0 rounded-md bg-white/[0.06] px-1.5 py-[3px] text-[10px] font-bold tracking-wide text-ink-300 ring-1 ring-inset ring-white/10">
+              ${launch.ticker}
+            </span>
+
+            {/* right cluster — Liquidity, Communities, Diamonds, Hearts, menu */}
+            <div className="ml-auto flex shrink-0 items-center gap-1.5">
+              {/* Round 37 (item 2): the teardrop + communities badges
+                  move to tier 2's right edge in dock density (directly
+                  under this tier's ⋮) — see liquidityBadge /
+                  communitiesBadge above. Board keeps them here. */}
+              {!dense && liquidityBadge}
+              {!dense && communitiesBadge}
               <span
                 ref={diamondChipRef}
                 // Round 16 (user): borderless — the old bg + ring chip plate
@@ -1152,8 +1181,17 @@ export function TerminalTokenRow({
                 cue-card grids. The r16 icon stack + Fast Buy untouched.
                 Round 35 (item 2): SKIPPED in dock density — the creator
                 line's green age two spans left already says it, so the
-                dock rows showed the age twice. */}
-            {!dense && (
+                dock rows showed the age twice.
+                Round 37 (item 2): in dock density this right slot hosts
+                the teardrop + communities badges instead — the middle of
+                the right-edge vertical cluster (⋮ above in tier 1, the
+                contract below in tier 3). */}
+            {dense ? (
+              <span className="ml-auto flex shrink-0 items-center gap-1.5">
+                {liquidityBadge}
+                {communitiesBadge}
+              </span>
+            ) : (
               <span className="ml-auto shrink-0">
                 <CueAgeStamp createdAt={launch.launchedAt} />
               </span>
@@ -1172,7 +1210,7 @@ export function TerminalTokenRow({
                 title={`${launch.holders.toLocaleString()} holders`}
               />
             </div>
-            {(launchFeature || features.pairUsdc) && (
+            {(dense || launchFeature || features.pairUsdc) && (
               <span className="flex shrink-0 items-center gap-1">
                 {launchFeature && (
                   <FeatureIcon
@@ -1188,6 +1226,10 @@ export function TerminalTokenRow({
                     icon={<CircleDollarSign size={18} />}
                   />
                 )}
+                {/* Round 37 (item 2): dock density — the contract chip
+                    lands here, the bottom of the right-edge vertical
+                    cluster (⋮ → teardrop+communities → contract). */}
+                {dense && contractChip}
               </span>
             )}
           </div>
