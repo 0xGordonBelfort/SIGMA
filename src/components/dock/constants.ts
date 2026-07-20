@@ -47,7 +47,16 @@ export function isDockModuleId(v: unknown): v is DockModuleId {
 }
 
 /** What anonymous viewers and accounts without a saved UserDockConfig
- *  row see. */
-export const DEFAULT_DOCK_MODULES: DockModuleId[] = ["live-tokens", "trending"];
+ *  row see. Leads with the locked dock design's cue-card modules (r29)
+ *  so Predictions/DEX/presale docks are visible out of the box; the
+ *  520×910 shell scrolls internally, so a fuller default is fine. */
+export const DEFAULT_DOCK_MODULES: DockModuleId[] = [
+  "tokens",
+  "presales",
+  "predictions",
+  "live-tokens",
+];
 
-export const MAX_DOCK_MODULES = 3;
+/** The locked design's Customize library is six modules deep; the old
+ *  3-cap predates the internally-scrolling modal-parity shell. */
+export const MAX_DOCK_MODULES = 6;
