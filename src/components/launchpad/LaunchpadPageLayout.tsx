@@ -1245,15 +1245,18 @@ export function LaunchpadPageLayout({
           {header}
           {/* Round 12: the alternating carousel is UNIVERSAL — it mounts
               below the nav on every tab, Swap included (above the swap
-              panel/chart content, which stays exactly as round 11 left
-              it). */}
+              panel/chart content). Round 29 (user): EXCEPT the All Pools +
+              My Positions liquidity sub-tabs — the pool tables want the
+              vertical room, so the carousel renders only on Swap here. */}
           {/* Round 17: rail-card clicks land on TradeView V2 (the ?v2=
               flow the DEX screener uses) — was the classic ?token= view. */}
-          <TerminalRailAlternator
-            onOpen={openTokenV2}
-            category={topRailCategory}
-            presaleEntries={presaleEntries}
-          />
+          {liquidityTab === "swap" && (
+            <TerminalRailAlternator
+              onOpen={openTokenV2}
+              category={topRailCategory}
+              presaleEntries={presaleEntries}
+            />
+          )}
           <div className="min-h-0 flex-1">
             <LiquiditySection
               chromeless
@@ -1301,7 +1304,12 @@ export function LaunchpadPageLayout({
             // no-op Instant Buy). Outside demo mode — the real beta — show an
             // honest placeholder until the screener is wired to live on-chain
             // data rather than impersonating tokens that aren't on the platform.
-            DEMO_MODE || forceDexScreener ? (
+            // Round 29 (user, investor demos): the fabricated screener ALSO
+            // renders for logged-in browsing on a dev build running the mock
+            // terminal data source. Prod posture unchanged (DEMO_MODE only).
+            DEMO_MODE ||
+            forceDexScreener ||
+            (process.env.NODE_ENV === "development" && !isLiveTerminal) ? (
               <DexScreener
                 searchQuery={searchQuery}
                 // Round 15: DEX-tab clicks land on the NEW TradeView V2
@@ -1540,18 +1548,17 @@ function TerminalHeader({
           the same way. mt-9 (round-6 review): ~30px more breathing room
           under Row 1 — the sticky header block simply grows taller. ── */}
       <div className="relative mt-1 flex items-center justify-center gap-2.5">
-        {/* Round 27 (Swap only): the TVL + Volume pills moved DOWN from the
-            band above into THIS row — right-pinned on the same eye line as
-            the nav buttons (absolute right-0, vertically centered on the
-            row). Each pill is a FIXED h-8 (the TabButton height) × w-[96px]
-            block, so the pair never moves or resizes when the swap-mode nav
-            group changes width; at 1280 the two pills (198px incl. gap)
-            clear the centered group's right edge with room to spare. */}
-        {liquidityMode && (
-          <div className="absolute right-0 top-1/2 -translate-y-1/2">
-            <SwapCornerStats timeRange={liquidityTimeRange} />
-          </div>
-        )}
+        {/* Round 27: the TVL + Volume pills right-pinned on the nav eye
+            line (absolute right-0, vertically centered). Each pill is a
+            FIXED h-8 (the TabButton height) × w-[96px] block, so the pair
+            never moves or resizes when the nav group changes width; at
+            1280 the two pills (198px incl. gap) clear the centered group's
+            right edge with room to spare. Round 29 (user): rendered on
+            EVERY tab — not just Swap — so the row geometry is identical
+            across DEX ↔ Swap ↔ board switches (no jump). */}
+        <div className="absolute right-0 top-1/2 -translate-y-1/2">
+          <SwapCornerStats timeRange={liquidityTimeRange} />
+        </div>
         <div
           role="tablist"
           aria-label="Sigma Terminal sections"
