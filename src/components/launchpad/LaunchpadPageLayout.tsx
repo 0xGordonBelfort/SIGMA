@@ -1867,7 +1867,9 @@ function CreatorsFilterBar({
  * DEX, blue label) and "Trending Sigma" (clean Σ badge) — alongside Top
  * Gainers, Top Volume, Golden Hour, etc. Picking one re-themes + re-ranks
  * the top carousel only. Closes on outside-click or Escape. */
-function TopRailCategoryDropdown({
+// Round 30 (item 3): exported — For You registers the same dropdown into
+// the shell bar's trending slot (it re-themes that page's carousel).
+export function TopRailCategoryDropdown({
   value,
   onChange,
 }: {
