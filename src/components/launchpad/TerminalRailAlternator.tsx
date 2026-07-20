@@ -114,7 +114,10 @@ export function TerminalRailAlternator({
         aria-hidden={active !== "trending"}
         className={cn(
           "[grid-area:rail] transition-opacity duration-[250ms] ease-out",
-          active !== "trending" && "pointer-events-none opacity-0"
+          // Round 30 perf: the hidden side's CARD animations (LIVE dots,
+          // sparks, tickers) also hold — r6 removed only the marquee.
+          active !== "trending" &&
+            "pointer-events-none opacity-0 [&_*]:[animation-play-state:paused]"
         )}
       >
         <TrendingCueRail
@@ -132,7 +135,8 @@ export function TerminalRailAlternator({
         aria-hidden={active !== "boost"}
         className={cn(
           "[grid-area:rail] transition-opacity duration-[250ms] ease-out",
-          active !== "boost" && "pointer-events-none opacity-0"
+          active !== "boost" &&
+            "pointer-events-none opacity-0 [&_*]:[animation-play-state:paused]"
         )}
       >
         <DexBoostRail
