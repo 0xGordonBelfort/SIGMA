@@ -155,7 +155,14 @@ export function ItemActionsMenu({
               ref={menuRef}
               role="menu"
               aria-label="Item options"
-              className={`fixed z-[210] rounded-xl border border-ink-600 bg-ink-800 shadow-2xl py-1 ${
+              // Round 37 (item 4): w-max — the platform-wide width fix.
+              // position:fixed + a `right` offset + width:auto let the
+              // browser's shrink-to-fit STRETCH the menu across the
+              // whole space left of the trigger (a ~700px-wide menu on
+              // board rows / pool rows / cue cards). width:max-content
+              // pins it to its widest label; the min-w floor keeps the
+              // house proportions.
+              className={`fixed z-[210] w-max rounded-xl border border-ink-600 bg-ink-800 shadow-2xl py-1 ${
                 dense ? "min-w-[7.5rem]" : "min-w-[180px]"
               }`}
               style={{ top: pos.top, right: pos.right }}
