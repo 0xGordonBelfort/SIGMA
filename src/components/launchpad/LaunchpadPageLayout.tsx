@@ -813,7 +813,6 @@ export function LaunchpadPageLayout({
     setDockOverride(
       <DockTokenSemiView
         token={entryToTv2Token(entry)}
-        spark={entry.priceSeries}
         presale={isPresaleTab}
         onExpand={() => openTokenV2(entry)}
       />

@@ -962,9 +962,11 @@ function tv2BuildSeries(tf: (typeof TV2_TF)[number], mint: string): Series {
   return tv2SeriesFrom(candles, callouts);
 }
 
-/** Memoized per-mint demo series (built lazily, only for the fixture). */
+/** Memoized per-mint demo series (built lazily, only for the fixture).
+ *  Exported since round 36: the dock's semi-expanded chart uses it as the
+ *  fallback when the indexer has no trades for a (mock/preview) mint. */
 const TV2_DEMO_SERIES_CACHE = new Map<string, Record<string, Series>>();
-function tv2DemoSeries(mint: string): Record<string, Series> {
+export function tv2DemoSeries(mint: string): Record<string, Series> {
   let hit = TV2_DEMO_SERIES_CACHE.get(mint);
   if (!hit) {
     hit = Object.fromEntries(TV2_TF.map((tf) => [tf.key, tv2BuildSeries(tf, mint)]));
