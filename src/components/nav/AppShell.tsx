@@ -34,7 +34,11 @@ import { ShellTopBar, TopBarProvider } from "@/components/chrome/TopBarContext";
 import { TwoToneTheme } from "@/components/chrome/TwoToneTheme";
 import { useTerminalMode } from "./TerminalModeContext";
 import { isDockPath, isFixedPanePath } from "@/components/dock/constants";
-import { DockUxProvider, useDockUx } from "@/components/dock/DockUxContext";
+import {
+  DockUxProvider,
+  useDockUx,
+  useWideDesktop,
+} from "@/components/dock/DockUxContext";
 import { MaxShellOrb } from "@/components/max/MaxShellOrb";
 import { cn } from "@/lib/utils";
 import type { PostCardData } from "@/components/post/PostCard";
@@ -270,8 +274,11 @@ export function AppShell({
             everywhere else. Sticky + self-scrolling, independent of
             the main column. Hidden below 1440px — at that width the
             page renders exactly as today (no mobile work here).
-            1440 = 288px nav + ≥576px main content + this column. */}
-                      {isDockPage && <DockColumn />}
+            1440 = 288px nav + ≥576px main content + this column.
+            Round 35 (item 4): always mounted — it renders null unless
+            the ROUTE is a dock page OR the current PAGE requested the
+            column via DockUxContext (the Terminal's cue tabs). */}
+                      <DockColumn routeDock={isDockPage} />
 
                       {/* ── RIGHT SIDEBAR — xl+ only ──────────────────────────
             Contextual surface (trending / suggested accounts / live
@@ -452,26 +459,28 @@ function MainColumn({
  *  stable from first paint, but DockStation itself only mounts once
  *  the viewport is actually wide enough — sub-1440px visitors never
  *  download the dock module chunk or fetch /api/me/dock. */
-function DockColumn() {
-  // Same matchMedia pattern as AudioSpaceLayout's desktop gate.
-  const [wideDesktop, setWideDesktop] = useState(false);
+export function DockColumn({
+  routeDock = false,
+}: {
+  /** True when the ROUTE is a DOCK_PAGE_PREFIXES page. Pages can also
+   *  request the column at runtime via DockUxContext.setPageDock (round
+   *  35 — the Terminal's cue tabs); either flag mounts it. */
+  routeDock?: boolean;
+}) {
+  // Shared ≥1440px gate (was a local matchMedia — round 35 DRY).
+  const wideDesktop = useWideDesktop();
   const asideRef = useRef<HTMLElement | null>(null);
   const { registerDockSlot, roomId, surface } = useLiveRoom();
-  const { dockExtended } = useDockUx();
-  useEffect(() => {
-    const mql = window.matchMedia("(min-width: 1440px)");
-    setWideDesktop(mql.matches);
-    const onChange = (e: MediaQueryListEvent) => setWideDesktop(e.matches);
-    mql.addEventListener("change", onChange);
-    return () => mql.removeEventListener("change", onChange);
-  }, []);
+  const { dockExtended, pageDock, dockOverride } = useDockUx();
+  const showColumn = routeDock || pageDock;
   // Register this column as the "open-in-dock" surface target — but only while
-  // the dock is actually visible (≥1440px). When it isn't, the controller falls
-  // back to the modal surface so a docked room is never stranded.
+  // the dock is actually visible (≥1440px + mounted). When it isn't, the
+  // controller falls back to the modal surface so a docked room is never
+  // stranded.
   useEffect(() => {
-    registerDockSlot(wideDesktop ? asideRef.current : null);
+    registerDockSlot(wideDesktop && showColumn ? asideRef.current : null);
     return () => registerDockSlot(null);
-  }, [registerDockSlot, wideDesktop]);
+  }, [registerDockSlot, wideDesktop, showColumn]);
   // When a live room is docked, LiveRoomHost renders it (fixed) over this
   // column — hide the module stack behind it so the room "populates the entire
   // docking station". Hide with CSS (not unmount) so DockStation keeps its
@@ -481,6 +490,9 @@ function DockColumn() {
   // live room forces it open — LiveRoomHost positions a fixed overlay over
   // this aside's rect, so retracting underneath would strand the room.
   const showExtended = dockExtended || dockRoomActive;
+  // Neither the route nor the page wants the column here (after hooks —
+  // registration above must keep running for cleanups).
+  if (!showColumn) return null;
   return (
     <aside
       ref={asideRef}
@@ -538,7 +550,16 @@ function DockColumn() {
             // shell instead of scrolling the page (round 30, item 1).
             className="h-[min(910px,calc(100vh-92px))] w-[520px] overflow-y-auto rounded-[24px] border border-ink-700 bg-ink-900/80 p-3 shadow-[0_28px_70px_-30px_rgba(0,0,0,0.9)] backdrop-blur-sm"
           >
-            <DockStation />
+            {/* Round 35 (item 4): a page-owned SEMI-EXPANDED view (the
+                in-dock ticket) replaces the module stack while set. The
+                stack stays MOUNTED (CSS-hidden) so its module scroll /
+                config state survives selecting + deselecting cards. */}
+            <div className={dockOverride != null ? "hidden" : undefined}>
+              <DockStation />
+            </div>
+            {dockOverride != null && (
+              <div data-testid="dock-semi-view">{dockOverride}</div>
+            )}
           </div>
         </div>
       )}

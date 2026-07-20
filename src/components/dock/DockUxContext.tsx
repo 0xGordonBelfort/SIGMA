@@ -28,6 +28,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useState,
   type ReactNode,
@@ -38,6 +39,20 @@ interface DockUxValue {
   dockExtended: boolean;
   setDockExtended: (v: boolean) => void;
   toggleDock: () => void;
+  /** Round 35 (item 4): a PAGE-requested dock column — the Terminal's
+   *  Creators/Pre-Sales/Predictions tabs mount the dock on /launchpad
+   *  (not a DOCK_PAGE_PREFIXES route) by registering here. DockColumn
+   *  renders when EITHER the route or the page asks for it; the orb
+   *  toggles in both cases. */
+  pageDock: boolean;
+  setPageDock: (v: boolean) => void;
+  /** Round 35 (item 4): page-owned SEMI-EXPANDED dock content (the
+   *  in-dock ticket views). While non-null, DockColumn renders this
+   *  INSTEAD of the module stack (which stays mounted, CSS-hidden, so
+   *  its state survives). Cleared by the owning page on deselect /
+   *  unmount. */
+  dockOverride: ReactNode | null;
+  setDockOverride: (node: ReactNode | null) => void;
 }
 
 const DockUxCtx = createContext<DockUxValue | null>(null);
@@ -57,14 +72,20 @@ export function DockUxProvider({ children }: { children: ReactNode }) {
     sessionDockExtended = v;
     setState(v);
   }, []);
+  const [pageDock, setPageDock] = useState(false);
+  const [dockOverride, setDockOverride] = useState<ReactNode | null>(null);
 
   const value = useMemo(
     () => ({
       dockExtended,
       setDockExtended,
       toggleDock: () => setDockExtended(!dockExtended),
+      pageDock,
+      setPageDock,
+      dockOverride,
+      setDockOverride,
     }),
-    [dockExtended, setDockExtended]
+    [dockExtended, setDockExtended, pageDock, dockOverride]
   );
   return <DockUxCtx.Provider value={value}>{children}</DockUxCtx.Provider>;
 }
@@ -73,10 +94,28 @@ const NO_PROVIDER_FALLBACK: DockUxValue = {
   dockExtended: true,
   setDockExtended: () => {},
   toggleDock: () => {},
+  pageDock: false,
+  setPageDock: () => {},
+  dockOverride: null,
+  setDockOverride: () => {},
 };
 
 /** Safe without a provider (the standalone preview shells mount the orb
  *  but have no dock column): reads as extended with no-op setters. */
 export function useDockUx(): DockUxValue {
   return useContext(DockUxCtx) ?? NO_PROVIDER_FALLBACK;
+}
+
+/** Shared ≥1440px gate — the breakpoint where the dock column exists.
+ *  Used by DockColumn, the orb, and the cue grids' 4/5-per-row budget. */
+export function useWideDesktop(): boolean {
+  const [wide, setWide] = useState(false);
+  useEffect(() => {
+    const mql = window.matchMedia("(min-width: 1440px)");
+    setWide(mql.matches);
+    const onChange = (e: MediaQueryListEvent) => setWide(e.matches);
+    mql.addEventListener("change", onChange);
+    return () => mql.removeEventListener("change", onChange);
+  }, []);
+  return wide;
 }
