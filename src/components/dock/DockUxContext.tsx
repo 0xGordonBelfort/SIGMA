@@ -2,23 +2,23 @@
 
 // DockUxContext — round 33: shell-level Docking Station presentation
 // state. The dock column is either EXTENDED (the locked 520×910 shell
-// visible, as it has always rendered) or RETRACTED (the column tweens to
-// width 0 and only the Max orb floating in the header gap band marks its
-// spot). The orb (MaxShellOrb) toggles the state on dock pages;
-// DockColumn (AppShell) renders it.
+// visible) or RETRACTED (the column tweens to width 0 and only the Max
+// orb in the header gap band marks its spot). The orb (MaxShellOrb)
+// toggles the state on dock pages; DockColumn (AppShell) renders it.
 //
-// Arrival policy (round 33, items 4 + 5):
-//   • The FIRST shell mount of a browser session — a hard page load —
-//     arrives EXTENDED, so the dock shows exactly as before this round.
-//   • Every later arrival starts RETRACTED:
-//       – under the persistent (app)-layout AppShell, client-side
-//         navigations keep the provider mounted, so the pathname effect
-//         below retracts on every route change after the first;
-//       – the dev previews mount AppShell per-page, so navigating
-//         between them REMOUNTS the provider — the module-scope
-//         first-mount flag catches that (a remount inside a live JS
-//         session can only follow a client-side navigation).
-//   A hard RELOAD is a fresh JS context, so it lands extended again.
+// Arrival policy (round 34, item 2 — REPLACES round 33's
+// retract-on-navigation rule):
+//   • Dock-bearing pages arrive with the dock EXTENDED by default —
+//     every arrival, hard load or client-side, so the dock's content
+//     (Live Tokens first) is immediately visible.
+//   • The orb is the manual toggle, and the user's explicit choice is
+//     REMEMBERED for the rest of the browser session: retract once and
+//     every subsequent arrival stays retracted until the user
+//     re-extends (and vice versa). The choice lives in a module-scope
+//     flag, so it survives both the persistent (app)-layout shell
+//     (plain state would too) AND the dev previews' per-page AppShell
+//     remounts. A hard reload is a fresh JS context — back to the
+//     extended default.
 //
 // The state deliberately lives at the shell level (not in DockColumn)
 // so it survives the dock column unmounting/remounting and so the orb —
@@ -26,14 +26,12 @@
 
 import {
   createContext,
+  useCallback,
   useContext,
-  useEffect,
   useMemo,
-  useRef,
   useState,
   type ReactNode,
 } from "react";
-import { usePathname } from "next/navigation";
 
 interface DockUxValue {
   /** Whether the Docking Station column is extended (visible). */
@@ -44,42 +42,29 @@ interface DockUxValue {
 
 const DockUxCtx = createContext<DockUxValue | null>(null);
 
-// Browser-session flag — flips true once any DockUxProvider has run its
-// mount effect. Only ever written in the browser: the server must keep
-// computing the same initial state (extended) for every request, and
-// hydration then matches because the client's first mount also reads
-// the flag as false.
-let shellHasMounted = false;
+// The session's dock preference. Starts extended (the default); only a
+// user toggle writes it — and only in the browser, so SSR keeps
+// computing the same deterministic initial state for every request
+// (hydration then matches: the client's first read is also `true`
+// until the user has toggled).
+let sessionDockExtended = true;
 
 export function DockUxProvider({ children }: { children: ReactNode }) {
-  const [dockExtended, setDockExtended] = useState(
-    () => typeof window === "undefined" || !shellHasMounted
+  const [dockExtended, setState] = useState(
+    () => typeof window === "undefined" || sessionDockExtended
   );
-  useEffect(() => {
-    shellHasMounted = true;
+  const setDockExtended = useCallback((v: boolean) => {
+    sessionDockExtended = v;
+    setState(v);
   }, []);
-
-  // Persistent-shell case: the (app) layout keeps ONE AppShell across
-  // client-side navigations, so the provider never remounts — retract
-  // whenever the pathname CHANGES from the one we last saw. Compared
-  // (not a boolean "first run" ref guard) because StrictMode's dev
-  // effect replay re-runs this effect with refs intact — a plain guard
-  // trips on the replay and retracts the dock on the initial load.
-  const pathname = usePathname();
-  const prevPath = useRef(pathname);
-  useEffect(() => {
-    if (prevPath.current === pathname) return;
-    prevPath.current = pathname;
-    setDockExtended(false);
-  }, [pathname]);
 
   const value = useMemo(
     () => ({
       dockExtended,
       setDockExtended,
-      toggleDock: () => setDockExtended((v) => !v),
+      toggleDock: () => setDockExtended(!dockExtended),
     }),
-    [dockExtended]
+    [dockExtended, setDockExtended]
   );
   return <DockUxCtx.Provider value={value}>{children}</DockUxCtx.Provider>;
 }
