@@ -45,7 +45,7 @@ import { PublicKey, LAMPORTS_PER_SOL } from "@solana/web3.js";
 import { useSigmaDex } from "@/lib/solana/useSigmaDex";
 import { NoWalletError, TxError } from "@/lib/solana/useSigma";
 import { type LiquidityRepost } from "@/lib/liquidityReposts";
-import { PoolEngagementRow } from "./PoolEngagementRow";
+import { PoolEngagementRow, PoolItemMenu } from "./PoolEngagementRow";
 import { SigmaCubeWatermark } from "./SigmaCubeWatermark";
 import {
   getLiquiditySummary,
@@ -1104,6 +1104,13 @@ function PoolsTable({
                 <GreenButton onClick={() => onAdd(p)}>
                   <Plus size={13} /> Add
                 </GreenButton>
+                {/* Round 36: THE standard ⋮ (six options), right of ＋ —
+                    replaces the repost mini-menu. */}
+                <PoolItemMenu
+                  poolId={p.id}
+                  label={`$${p.ticker}-${p.quote} pool`}
+                  buildRepost={(kind, note) => poolRepostPayload(p, kind, note)}
+                />
               </div>
             </div>
           </RowShell>
@@ -1226,7 +1233,8 @@ function PoolCueCard({
         </div>
       </div>
 
-      {/* ── Actions (bottom): heart + repost on the right, then tools ── */}
+      {/* ── Actions (bottom): ♥ ◆ ⇄ metrics, tools, ＋ Add, then the
+          standard ⋮ (round 36 — replaces the repost mini-menu). ── */}
       <div className="flex items-center gap-1.5">
         <PoolEngagementRow
           poolId={pool.id}
@@ -1248,6 +1256,11 @@ function PoolCueCard({
         >
           <Plus size={13} /> Add
         </GreenButton>
+        <PoolItemMenu
+          poolId={pool.id}
+          label={`$${pool.ticker}-${pool.quote} pool`}
+          buildRepost={(kind, note) => poolRepostPayload(pool, kind, note)}
+        />
       </div>
     </div>
   );
