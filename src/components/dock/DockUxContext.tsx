@@ -61,14 +61,15 @@ export function DockUxProvider({ children }: { children: ReactNode }) {
 
   // Persistent-shell case: the (app) layout keeps ONE AppShell across
   // client-side navigations, so the provider never remounts — retract
-  // on every pathname change after the first render instead.
+  // whenever the pathname CHANGES from the one we last saw. Compared
+  // (not a boolean "first run" ref guard) because StrictMode's dev
+  // effect replay re-runs this effect with refs intact — a plain guard
+  // trips on the replay and retracts the dock on the initial load.
   const pathname = usePathname();
-  const firstPath = useRef(true);
+  const prevPath = useRef(pathname);
   useEffect(() => {
-    if (firstPath.current) {
-      firstPath.current = false;
-      return;
-    }
+    if (prevPath.current === pathname) return;
+    prevPath.current = pathname;
     setDockExtended(false);
   }, [pathname]);
 
