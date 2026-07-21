@@ -46,8 +46,10 @@ function useInView<T extends Element>() {
 // The listing's tier reveal clip, filling the card media (object-cover, solid). It plays
 // only while near the viewport; off-screen, blocked, or under reduced motion it shows the
 // framed floating gem (the original card look). Mirrors the play().catch fallback used by
-// the Vault/hero clips.
-function TierMediaVideo({ tier }: { tier: TierMeta }) {
+// the Vault/hero clips. Exported so the Collections landing's Diamonds rail card
+// (TrendingDiamondCard) fills its square with the SAME real tier media, IO-gated — the
+// marquee's off-screen cards stay paused instead of decoding all at once.
+export function TierMediaVideo({ tier }: { tier: TierMeta }) {
   const { ref: ioRef, inView } = useInView<HTMLDivElement>();
   const videoRef = useRef<HTMLVideoElement>(null);
   const [failed, setFailed] = useState(false);

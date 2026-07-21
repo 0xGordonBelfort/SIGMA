@@ -23,7 +23,7 @@ import { DiamondCube } from "./DiamondCube";
 import { DiamondLeaderboard } from "./DiamondLeaderboard";
 import { DiamondMarketTabs, type DiamondTab } from "./DiamondMarketTabs";
 import { AuctionsView } from "@/components/auctions/AuctionsView";
-import { DiamondsMarketplaceLanding, DiamondsRail } from "@/components/collections/DiamondsMarketplaceLanding";
+import { DiamondsMarketplaceLanding } from "@/components/collections/DiamondsMarketplaceLanding";
 import { MyListings } from "./MyListings";
 import { isDiamondsOnchain } from "@/lib/diamonds/onchain/config";
 import {
@@ -229,16 +229,13 @@ export function DiamondsView({
           the Collections backend lands). */}
       {tab === "market" && <DiamondsMarketplaceLanding search={globalSearch} />}
 
-      {/* Diamonds (default) — round 30 (user): the Sigma Diamonds HERO
-          banner returns to the first page (the integration arc had retired
-          it for the clean look; the user wants it back atop the default
-          tab), then the Diamonds carousel + the collectibles browse grid. */}
+      {/* Diamonds (default) — the Sigma Diamonds HERO banner sits directly
+          above the collectibles browse grid. The Diamonds carousel/rail was
+          removed from this tab (round 39, user) — it lives on the Collections
+          tab's landing, so the default tab reads hero → browse with no rail. */}
       {tab === "diamonds" && (
         <div className="space-y-10">
           <DiamondHero stats={data.stats} />
-          <div>
-            <DiamondsRail search={globalSearch} />
-          </div>
 
           {isDiamondsOnchain() ? <MyListings /> : null}
 
