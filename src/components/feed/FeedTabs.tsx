@@ -521,8 +521,10 @@ export function FeedTabs({
 /** Discovery card — the injected token / prediction-market /
  *  live-space items. Each branch reuses the EXACT live component +
  *  frame PostCard already renders for the matching Q-card, under a
- *  minimal muted "Discover" tag. */
-function DiscoveryCard({
+ *  minimal muted "Discover" tag.
+ *  Exported so the /cue-card-review dev tool mounts the REAL For You
+ *  timeline bubble (not a re-implementation). */
+export function DiscoveryCard({
   item,
 }: {
   item: Exclude<FeedItem, { kind: "post" }>;
@@ -563,8 +565,10 @@ function DiscoveryCard({
 /** Static clip thumbnail — poster frame + play glyph, author +
  *  caption overlay. Never plays inline; the click target opens the
  *  ClipViewerModal reel. The <video> below is purely a poster
- *  surface (preload="metadata", no autoplay, pointer-events-none). */
-function ClipThumbCard({
+ *  surface (preload="metadata", no autoplay, pointer-events-none).
+ *  Exported so the /cue-card-review dev tool mounts the REAL Clips-tab
+ *  timeline thumbnail bubble. */
+export function ClipThumbCard({
   post,
   onOpen,
 }: {

@@ -39,6 +39,13 @@ import { launchToPredictionShape } from "@/lib/launchpad/launchToPredictionShape
 import { LaunchCueCard } from "@/components/launchpad/LaunchCueCard";
 import { LivePredictionCard } from "@/components/prediction-markets/LivePredictionCard";
 import { MarketEngagementRow } from "@/components/prediction-markets/MarketEngagementRow";
+// Real local-function timeline bubbles, exported from FeedTabs so the tool
+// mounts the EXACT For You / Clips bubbles (no re-implementation).
+import {
+  DiscoveryCard,
+  ClipThumbCard,
+  type FeedItem,
+} from "@/components/feed/FeedTabs";
 
 // Diamond Marketplace
 import { DiamondBundleCard } from "@/components/diamonds/DiamondBundleCard";
@@ -81,7 +88,11 @@ import type {
 } from "@/lib/streams/liveTypes";
 import type { LiquidityRepost } from "@/lib/liquidityReposts";
 import { FAKE_PUMP_MAX } from "@/lib/fake-pump-max";
-import { MOCK_FOR_YOU_POSTS, MOCK_CLIPS } from "@/lib/mock-content";
+import {
+  MOCK_FOR_YOU_POSTS,
+  MOCK_CLIPS,
+  MOCK_TRENDING_POSTS,
+} from "@/lib/mock-content";
 import { FAKE_LIVE_SPACES } from "@/lib/fake-live-spaces";
 import { FAKE_ENDED_SPACES } from "@/lib/fake-ended-spaces";
 import { demoBounties } from "@/lib/bagwork/demo";
@@ -153,6 +164,22 @@ const lootAuction =
 // ── mock data for the newly catalogued variants ──────────────────────
 const pumpMaxLaunch = FAKE_PUMP_MAX[0] ?? null;
 const feedPost = MOCK_FOR_YOU_POSTS[0] ?? null;
+
+// ── For You timeline bubbles (DiscoveryCard + ClipThumbCard) ─────────
+// The DiscoveryCard renders server-served FeedItem kinds (token / market /
+// space). Build one token + one market item from the existing seeds.
+const discoveryTokenItem: FeedItem = {
+  kind: "token",
+  id: "review-discovery-token",
+  launch: tokenLaunch,
+};
+const discoveryMarketItem: FeedItem | null = demoMarket
+  ? { kind: "market", id: "review-discovery-market", market: demoMarket }
+  : null;
+// A VIDEO PostCardData for the Clips-tab thumbnail bubble.
+const clipThumbPost =
+  MOCK_TRENDING_POSTS.find((p) => p.media.some((m) => m.kind === "video")) ??
+  null;
 
 // Streams VMs — mapped from the SAME client-safe seeds the server assembler
 // (livePageData.ts, which is server-only and can't be imported here) uses.
@@ -436,6 +463,37 @@ export const reviewVariants: ReviewVariant[] = [
         <NeedsContext label="No demo market available for the market embed." />
       ),
   },
+  {
+    id: "discovery-token-bubble",
+    label: l("discovery-token-bubble"),
+    category: c("discovery-token-bubble"),
+    renderWidth: 600,
+    render: () => <DiscoveryCard item={discoveryTokenItem} />,
+  },
+  {
+    id: "discovery-market-bubble",
+    label: l("discovery-market-bubble"),
+    category: c("discovery-market-bubble"),
+    renderWidth: 600,
+    render: () =>
+      discoveryMarketItem ? (
+        <DiscoveryCard item={discoveryMarketItem} />
+      ) : (
+        <NeedsContext label="No demo market available for the discovery bubble." />
+      ),
+  },
+  {
+    id: "clip-thumb-card",
+    label: l("clip-thumb-card"),
+    category: c("clip-thumb-card"),
+    renderWidth: 260,
+    render: () =>
+      clipThumbPost ? (
+        <ClipThumbCard post={clipThumbPost} onOpen={noop} />
+      ) : (
+        <NeedsContext label="No video post seed available for the clip thumbnail." />
+      ),
+  },
 
   // ── Marketplace ───────────────────────────────────────────────────
   {
@@ -550,6 +608,13 @@ export const reviewVariants: ReviewVariant[] = [
     render: () => <CreatorTokenCard launch={tokenLaunch} compact />,
   },
   {
+    id: "creator-token-card-dense",
+    label: l("creator-token-card-dense"),
+    category: c("creator-token-card-dense"),
+    renderWidth: 200,
+    render: () => <CreatorTokenCard launch={tokenLaunch} dense />,
+  },
+  {
     id: "launch-cue-card",
     label: l("launch-cue-card"),
     category: c("launch-cue-card"),
@@ -566,6 +631,18 @@ export const reviewVariants: ReviewVariant[] = [
         <LivePredictionCard market={embedMarket} />
       ) : (
         <NeedsContext label="No demo market available for the prediction card." />
+      ),
+  },
+  {
+    id: "live-prediction-card-dense",
+    label: l("live-prediction-card-dense"),
+    category: c("live-prediction-card-dense"),
+    renderWidth: 240,
+    render: () =>
+      embedMarket ? (
+        <LivePredictionCard market={embedMarket} compact dense />
+      ) : (
+        <NeedsContext label="No demo market available for the dense prediction tile." />
       ),
   },
   {
