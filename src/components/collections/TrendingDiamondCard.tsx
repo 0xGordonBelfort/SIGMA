@@ -10,6 +10,7 @@
 
 import { Heart } from "lucide-react";
 import { TIERS } from "@/lib/diamonds/tiers";
+import { TierMediaVideo } from "@/components/diamonds/DiamondBundleCard";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { BadgeRow } from "@/components/org/BadgeIcon";
 import { formatCompactAmount } from "@/lib/bagwork/format";
@@ -67,12 +68,15 @@ export function TrendingDiamondCard({
         className="relative aspect-square w-full overflow-hidden rounded-xl border border-ink-700 transition-shadow duration-200 group-hover:shadow-[0_18px_44px_-16px_rgba(0,0,0,0.85)]"
         style={{ background: t.cardBg }}
       >
+        {/* the REAL per-tier reveal clip (same source + renderer as the
+            collectibles grid), object-cover filling the square. IO-gated:
+            off-screen marquee cards pause instead of all decoding at once.
+            Framed floating gem is the load / reduced-motion / failure fallback. */}
         <div
           aria-hidden
-          className="absolute inset-0 grid place-items-center text-[54px] transition-transform duration-300 group-hover:scale-[1.05]"
-          style={{ color: `rgba(${t.rgb},0.95)`, filter: `drop-shadow(0 0 24px rgba(${t.glowRgb},0.45))` }}
+          className="absolute inset-0 transition-transform duration-300 group-hover:scale-[1.05]"
         >
-          ◆
+          <TierMediaVideo tier={t} />
         </div>
 
 

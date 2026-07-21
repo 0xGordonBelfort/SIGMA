@@ -130,8 +130,11 @@ export function AuctionsView({ canCreate, canLoot, viewerId }: { canCreate: bool
 
   return (
     <div className="space-y-4">
-      {/* ── Sub-hero: CRT title + value-first stat boxes (BagWorkHero grammar) ── */}
-      <section className="relative overflow-hidden rounded-3xl border border-ink-800 bg-black px-6 py-5">
+      {/* ── Sub-hero: CRT title + value-first stat boxes (BagWorkHero grammar).
+          flex-col + justify-center + min-h give it a full banner height and
+          keep the content vertically centred, so switching in from the taller
+          Diamonds hero no longer collapses it to a thin strip under the tabs. ── */}
+      <section className="relative flex min-h-[240px] flex-col justify-center overflow-hidden rounded-3xl border border-ink-800 bg-black px-6 py-7">
         <div
           aria-hidden
           className="absolute inset-0"

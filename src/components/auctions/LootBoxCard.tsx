@@ -41,9 +41,9 @@ export function LootBoxCard({
       {!auction.demo ? (
         <Link href={`/diamonds/auctions/${auction.id}`} className="absolute inset-0 z-0 rounded-2xl" aria-label={auction.title} />
       ) : null}
-      {/* Media — spinning loot cube on the tier tone */}
+      {/* Media — SQUARE spinning loot cube on the tier tone (matches the collectibles card grammar) */}
       <div
-        className="relative aspect-video w-full overflow-hidden rounded-xl border border-ink-700 transition-shadow duration-200 group-hover:shadow-[0_18px_44px_-16px_rgba(0,0,0,0.85)]"
+        className="relative aspect-square w-full overflow-hidden rounded-xl border border-ink-700 transition-shadow duration-200 group-hover:shadow-[0_18px_44px_-16px_rgba(0,0,0,0.85)]"
         style={auctionMediaStyle(auction.tier)}
       >
         <div className="absolute inset-0 grid place-items-center transition-transform duration-300 group-hover:scale-[1.06]">
