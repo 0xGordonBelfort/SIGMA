@@ -16,8 +16,20 @@
 // (props, JSX, tailwind classes) — not scraped from the DOM. Update a spec
 // here if the component's design changes.
 
-export type ReviewCategory = "Timeline" | "Marketplace";
-export type ReviewStatus = "pending" | "approved" | "rejected";
+export type ReviewCategory =
+  | "Timeline"
+  | "Marketplace"
+  | "Launchpad"
+  | "Streams"
+  | "LiveRoom"
+  | "Portfolio"
+  | "Other";
+export type ReviewStatus =
+  | "pending"
+  | "approved"
+  | "rejected"
+  | "removed"
+  | "needs-redesign";
 
 /** Snapshot of the live card node captured at the moment of approval —
  *  what was actually on screen (bounding rect + a few key computed styles). */
@@ -37,6 +49,11 @@ export interface CapturedComputed {
  *  putting the API-written file in its HMR graph. */
 export interface ReviewOutcome {
   status: ReviewStatus;
+  /** Shared reviewer comment — required for "removed" and "needs-redesign",
+   *  optional for "rejected". Approvals carry none. */
+  comment?: string;
+  /** @deprecated superseded by `comment`; kept so pre-existing localStorage /
+   *  registry entries written before the shared-comment refactor still read. */
   rejectionNote?: string;
   approvedAt?: string;
   capturedComputed?: CapturedComputed;
@@ -317,6 +334,254 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
     hoverStates: "Hover reveals metrics sheet; heart via useCollectionHeart; share menu.",
     metricPlacement: "Rank badge; ◆♥ on hover sheet; creator below.",
     note: "ORPHAN: defined but mounted nowhere in the app — included here so the design is still reviewed. Requires a `rank` prop.",
+  },
+
+  // ── Launchpad ───────────────────────────────────────────────────────
+  {
+    id: "creator-token-card",
+    label: "CreatorTokenCard (launchpad, compact)",
+    category: "Launchpad",
+    aspectRatio: "art 1:1; compact card ~200–240px wide; art + content-below",
+    layout:
+      "The FULL launchpad token/presale card (DexTokenList + presale drawer). Procedural art on top, bonding-curve progress, ticker/MC below. Mounted `compact` here — the exact prop the two live call sites (DexTokenList, LaunchModalPresaleDrawer) pass.",
+    spacing: "compact grid cell; internal gaps ~4–6px; hover-lift.",
+    typography: "$TICKER bold; bonding % + MC numerals; @creator small.",
+    colors: "Matrix-green forward; hue-tinted art; bonding LCD green when climbing.",
+    hoverStates: "Whole-card hover-lift; ⋮ menu; ♥ heart; opens the launch detail modal.",
+    metricPlacement: "◆ diamonds LEFT, ♥ hearts RIGHT; bonding progress; footerCta slot.",
+    note: "Distinct from the cuecards/CreatorTokenCueCard — this is the launchpad-family card (bonding curve UI). Live usage is always `compact`.",
+  },
+  {
+    id: "launch-cue-card",
+    label: "LaunchCueCard (standalone)",
+    category: "Launchpad",
+    aspectRatio: "art 1:1; ~240–280px wide standalone; art + content-below",
+    layout:
+      "The launch cue card as it renders on its own (not the compact PostCard embed). Borderless art, ticker, price/bond band below. The `compact` variant is the timeline embed already catalogued as post-embed-token; THIS entry reviews the full standalone form.",
+    spacing: "standalone width; hover-lift; internal cue gaps.",
+    typography: "$TICKER bold; price/MC; @creator.",
+    colors: "Cue-card matrix chrome; hue-tinted art.",
+    hoverStates: "Hover-lift; ⋮ menu; ♥ heart; ★ star.",
+    metricPlacement: "◆ diamonds LEFT, ♥ hearts RIGHT; ⋮ + ★ overlays.",
+    note: "Every live usage passes `compact`; the full (non-compact) card is reviewed here for completeness.",
+  },
+  {
+    id: "live-prediction-card",
+    label: "LivePredictionCard (standalone)",
+    category: "Launchpad",
+    aspectRatio: "auto-height market card; ~340–380px wide standalone",
+    layout:
+      "The full prediction-market card used on the predictions page (PredictionMarketsPageLayout) — question, YES/NO odds bars, volume, ends label, paper-trade controls. The `compact` embed is catalogued as post-embed-market; this reviews the standalone full card.",
+    spacing: "standalone width; stacked rows; odds bar full-width.",
+    typography: "Question weight; odds %; volume + ends small caps.",
+    colors: "YES green / NO rose odds tints; ink surface.",
+    hoverStates: "YES/NO tap → bet intent; ⋮ menu; pin toggle.",
+    metricPlacement: "Odds bars primary; volume + ends; ♥ + engagement; pin.",
+    note: "Mounts without Privy (useEscrow/useSigmaWallet are non-null stubs). Reuses the demo market from PHASE2_DEMO_QCARDS.",
+  },
+  {
+    id: "liquidity-repost-card",
+    label: "LiquidityRepostCard",
+    category: "Launchpad",
+    aspectRatio: "w-full feed row; auto height; target container ~460px",
+    layout:
+      "Timeline feed card for a liquidity-add repost/quote: emoji/image + $TICKER header, pool stats (TVL, APR, 24h volume, fee bps), optional quote note. Rendered when a user reposts adding liquidity to a pool.",
+    spacing: "rounded-2xl border; padded stat grid; note block.",
+    typography: "$TICKER bold; stat numerals tabular; note body.",
+    colors: "Ink surface; green APR/positive stats; fee-tier chip.",
+    hoverStates: "Card hover; ⋮ remove (removeLiquidityRepost); pool link.",
+    metricPlacement: "Pool stats grid (TVL/APR/Vol/fee); quote note below header.",
+    note: "No dedicated seed exists (reads localStorage in prod) — mounted with a mock LiquidityRepost built from an existing launch ticker.",
+  },
+  {
+    id: "pump-max-card",
+    label: "PumpMaxCard",
+    category: "Launchpad",
+    aspectRatio: "w-full feed card; ~360–400px wide",
+    layout:
+      "Pump.Max feed card: hero art with LIVE pill + market-stats overlay (cap/ATH/24h) on graduated launches, raise progress bar, Rocket FAB, host-only Pin/Overlay buttons. Full pump.fun-style launch card.",
+    spacing: "hero art; overlaid chrome; progress bar; FAB bottom-right.",
+    typography: "$TICKER bold; raise x/60 SOL; market-stats numerals.",
+    colors: "Green LIVE + Buy CTA; violet Rocket FAB; hue art.",
+    hoverStates: "Rocket FAB → create/presale; Pin/Overlay host toggles; buy CTA.",
+    metricPlacement: "Market-stats pill overlay; raise progress; Rocket FAB; Pin/Overlay top-right.",
+    note: "Mounted with FAKE_PUMP_MAX[0] (the graduated 'Vibing Pepe' marquee). Host-only toggles omitted (no onTogglePin passed) → no host UI.",
+  },
+  {
+    id: "tv2-profile-hover-card",
+    label: "Tv2ProfileHoverCard (trade-view v2)",
+    category: "Launchpad",
+    aspectRatio: "fixed 300px wide popover card (~200–240px tall)",
+    layout:
+      "X-style creator/holder profile card surfaced on @handle hover in TradeViewV2 (and the holder modal): banner, square-rounded framed avatar, name + BLUE @handle + badges, follower/following counts, wallet address, Follow toggle.",
+    spacing: "w-[300px]; 74px banner; p-3 body; full-width Follow button.",
+    typography: "Name bold; @handle blue; follower/following numerals; wallet mono.",
+    colors: "Dark #151815 surface; green Follow pill; blue @handle.",
+    hoverStates: "Follow toggle (local demo state unless `follow` passed).",
+    metricPlacement: "Follower/following counts; wallet; badges by handle; Follow CTA.",
+    note: "Renders standalone given a `p: Tv2Profile` (no Tv2 context needed) — mounted directly as the resting popover with a mock profile.",
+  },
+
+  // ── Streams ─────────────────────────────────────────────────────────
+  {
+    id: "live-card",
+    label: "LiveCard (streams grid)",
+    category: "Streams",
+    aspectRatio: "art 16:9; w-full; target container ~320px",
+    layout:
+      "The /streams grid live-stream card: 16:9 cover (VIDEO plays inline / AUDIO shows graphic) with LIVE badge + host + viewer count overlaid, title + host row + token chip (token lives) below, reactions row.",
+    spacing: "aspect-[16/9] media; info block padded; reactions row.",
+    typography: "Title truncated; host displayName; viewer count; ticker chip.",
+    colors: "Ink surface; red LIVE badge; green token/market chip.",
+    hoverStates: "Card click → onOpen (room); ⋮ LiveCardMenu share; ♥ reactions.",
+    metricPlacement: "LIVE + viewers overlay; ◆ + ♥ in reactions row; ⋮ menu.",
+    note: "Mounted with a LiveStreamCardVM mapped from FAKE_LIVE_SPACES[0] (same mapping livePageData uses).",
+  },
+  {
+    id: "clip-card",
+    label: "ClipCard (streams grid)",
+    category: "Streams",
+    aspectRatio: "portrait clip poster (~9:16 thumb); fixed grid tile",
+    layout:
+      "Trending-clips tile: poster thumbnail (plays the clip muted on hover with a sound toggle), duration/view badge, author row below.",
+    spacing: "portrait poster; author row below; view count chip.",
+    typography: "Title clamp; view count; @author small.",
+    colors: "Ink surface; poster gradient fallback; play glyph.",
+    hoverStates: "Hover plays muted preview + sound toggle; author link.",
+    metricPlacement: "Views + duration overlay; @author below.",
+    note: "Mounted with a ClipCardVM mapped from MOCK_CLIPS[0].",
+  },
+  {
+    id: "replay-card",
+    label: "ReplayCard (streams grid)",
+    category: "Streams",
+    aspectRatio: "art 16:9; w-full; target container ~320px",
+    layout:
+      "Past-stream replay card: 16:9 cover with REPLAY badge + duration, title + host row below, 'tuned in' total, reactions row. Card click opens the recording / clip editor.",
+    spacing: "aspect-[16/9] media; info block; reactions row.",
+    typography: "Title; host displayName; tuned-in total; duration badge.",
+    colors: "Ink surface; muted REPLAY badge (vs red LIVE); gold host check.",
+    hoverStates: "Card click → recording; ⋮ share; ♥ reactions.",
+    metricPlacement: "REPLAY + duration overlay; ◆ + ♥ reactions; tuned-in count.",
+    note: "Mounted with a ReplayCardVM mapped from FAKE_ENDED_SPACES[0].",
+  },
+
+  // ── LiveRoom ────────────────────────────────────────────────────────
+  {
+    id: "decks-token-card",
+    label: "DecksDrawer TokenCard (live-room DEX)",
+    category: "LiveRoom",
+    aspectRatio: "art 1:1; dense ~180–210px cue tile; art + content-below",
+    layout:
+      "The token cue card inside the live-room Decks (DEX) drawer. Cue-card grammar (procedural art + ticker + bonding LCD), tone green (token) or blue (presale). Card click → onOpen(Subject) opens the in-drawer trade ticket; ⋮ → onMenu(rect).",
+    spacing: "dense cue tile; tight internal gaps; y-snap band context.",
+    typography: "$TICKER bold; bonding % LCD; MC ticker.",
+    colors: "tone green (142 hue) / blue (168 hue) matrix art; bonding LCD.",
+    hoverStates: "Card focus/click opens the trade ticket; ⋮ menu; ♥ / YES-NO nested buttons stop propagation.",
+    metricPlacement: "◆ diamonds LEFT, ♥ hearts RIGHT; ⋮ menu; bonding progress.",
+    note: "Exported TokenCard from the 3k-line DecksDrawer — mounted standalone with FAKE_SIGMA_LAUNCHES[0], tone green, no-op onOpen/onMenu.",
+  },
+  {
+    id: "pinned-token-card",
+    label: "PinnedTokenCard (pinned bar)",
+    category: "LiveRoom",
+    aspectRatio: "w-full pinned slide; fixed PINNED_SLIDE_H; target ~300px",
+    layout:
+      "The token card in the modal/live-room pinned area: image/emoji + $TICKER + name on the left, market cap + 24h change + sparkline, footnote, ⋯ ItemActionsMenu. Card body click → onActivate (DEX swap).",
+    spacing: "PINNED_SLIDE_H row; px-3 gap-2.5; border-2 (green up / rose down).",
+    typography: "$TICKER bold; MC + 24h numerals; footnote tiny.",
+    colors: "black/80 blur surface; green up / rose down border + spark.",
+    hoverStates: "Body click → onActivate; ⋯ menu (actions) stops propagation.",
+    metricPlacement: "MC + 24h + sparkline; ⋯ actions menu; footnote.",
+    note: "Mounted with an inline mock (emoji/ticker/MC/change/series) + a single ItemAction. Renders w-full → mounted at ~300px.",
+  },
+  {
+    id: "agent-pinned-bubble",
+    label: "AgentPinnedBubble (pinned bar)",
+    category: "LiveRoom",
+    aspectRatio: "pill bubble; auto width; single row",
+    layout:
+      "A compact '$TICKER Agent' pill bubble in the pinned bar with a status dot (active/paused). Tapping routes to the agent surface.",
+    spacing: "pill padding; status dot + label row.",
+    typography: "'$TICKER Agent' bold; status label tiny.",
+    colors: "green dot/glow when active; muted when paused.",
+    hoverStates: "onClick routes; hover pill highlight.",
+    metricPlacement: "Status dot + label only (a bubble, not a metric card).",
+    note: "Simple bubble — mounted with ticker + status='active'.",
+  },
+  {
+    id: "pinned-overlay-bubble",
+    label: "PinnedOverlayBubble (over-video pin)",
+    category: "LiveRoom",
+    aspectRatio: "floating chip; auto width; single row",
+    layout:
+      "The draggable floating pin chip overlaid on the live-room video: item label + close (✕). Host can drag to reposition; clicking the body (not the ✕) routes the item (token → DEX swap, Max answer → thread).",
+    spacing: "chip padding; ✕ affordance right.",
+    typography: "Item label; sublabel tiny.",
+    colors: "translucent chip over video; ink text.",
+    hoverStates: "Body click → onActivate; ✕ → onClose; host drag when draggable.",
+    metricPlacement: "Label + ✕ (a positioning chip, not a metric card).",
+    note: "Mounted with a mock PinnedItem (kind 'token') and no-op onClose; draggable off, resting position.",
+  },
+
+  // ── Portfolio ───────────────────────────────────────────────────────
+  {
+    id: "collectible-card",
+    label: "CollectibleCard (portfolio grid)",
+    category: "Portfolio",
+    aspectRatio: "media 1:1 (aspect-square) + text row; grid tile ~200–240px",
+    layout:
+      "Diamond collectible tile in the portfolio grid: square tier-diamond video on top (TierDiamondVideo, gemSize 52), tier short-name + serial tag below.",
+    spacing: "aspect-square media; px-3 py-2.5 detail row; rounded-2xl border.",
+    typography: "Tier short-name bold (tier-colored); serial tag tabular tiny.",
+    colors: "Tier tone gold/blue/green (rgb + cardBg); border tinted.",
+    hoverStates: "hover -translate-y-0.5 lift; TierDiamondVideo plays.",
+    metricPlacement: "Tier name + serial only (owned collectible, no market metrics).",
+    note: "Mounted with tier 'gold', serial 142 (DiamondTier = gold|blue|green).",
+  },
+
+  // ── Other ───────────────────────────────────────────────────────────
+  {
+    id: "bounty-card",
+    label: "BountyCard (Bag Work board)",
+    category: "Other",
+    aspectRatio: "w-full board card; auto height; target container ~380px",
+    layout:
+      "Bag Work bounty board card: graphic/featured-token header, title + description, reward chip, status pill (open/claimed/review/approved/done/expired/canceled), winner-slots, deadline, and status-driven action buttons (claim/submit/review/redeem…).",
+    spacing: "rounded card; header art; body + deliverables; action row.",
+    typography: "Title bold; reward amount; status pill; slot/deadline meta.",
+    colors: "Status-tinted pills (green open, amber claimed, blue review, rose expired); ◆♥ counts.",
+    hoverStates: "Card hover; action buttons → onAction(kind, bounty); busy state.",
+    metricPlacement: "Reward chip; status pill; ♥ + ◆ counts; action buttons.",
+    note: "Mounted with demoBounties(null).available[0]; onAction is a no-op.",
+  },
+  {
+    id: "kpi-cue-card",
+    label: "KpiCueCard (Founder dashboard KPI)",
+    category: "Other",
+    aspectRatio: "w-full KPI tile; auto height; target container ~260px",
+    layout:
+      "Premium textured KPI cue card (Founder Dashboard KPI row + Revenue inner tiles): gradient body with inset top rim-light, dimensional icon disc, label + big value + delta. Optional href makes it a clickable Link with focus ring.",
+    spacing: "padded tile; icon disc left; value + delta stack.",
+    typography: "Label small caps; value large bold; delta tinted.",
+    colors: "Tone default/brand(green)/live(rose)/muted; rim-light highlight; halo shadow on hover.",
+    hoverStates: "Hover composites brighter border + -3px lift + 1.015 scale + tone halo; clickable adds active scale-down + focus ring.",
+    metricPlacement: "Icon + label + value + delta (a stat cue card, not a content card).",
+    note: "Explicitly a 'cue card' by name/design (premium glass KPI). Mounted with an icon + demo KPI values, tone 'brand'.",
+  },
+  {
+    id: "mobile-feed-card",
+    label: "MobileFeedCard (mobile For You)",
+    category: "Timeline",
+    aspectRatio: "w-full mobile post card; auto height; target container ~380px",
+    layout:
+      "The mobile-layout feed post card: author row, post text, media (image/video) block, engagement bar. The mobile counterpart of PostCard for the For You feed.",
+    spacing: "full-width mobile card; media block; engagement row.",
+    typography: "@author bold; body text; engagement counts small.",
+    colors: "Ink surface; media frame; engagement icons.",
+    hoverStates: "Media play; engagement buttons (reply/repost/heart/bookmark/share).",
+    metricPlacement: "Engagement bar below media; author + timestamp header.",
+    note: "Mounted with MOCK_FOR_YOU_POSTS[0] (existing PostCardData seed).",
   },
 ];
 

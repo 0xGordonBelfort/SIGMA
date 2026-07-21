@@ -30,6 +30,9 @@ export type { CapturedComputed, ReviewCategory, ReviewOutcome, ReviewStatus };
 /** A full canonical entry = base spec + review outcome. */
 export interface ReviewedCardSpec extends BaseCardSpec {
   status: ReviewStatus;
+  /** Shared reviewer comment (rejected / removed / needs-redesign). */
+  comment?: string;
+  /** @deprecated legacy field, superseded by `comment`. */
   rejectionNote?: string;
   approvedAt?: string;
   capturedComputed?: CapturedComputed;
@@ -40,7 +43,20 @@ export interface ReviewedCardSpec extends BaseCardSpec {
 // marker comments and the `= { … };` shape intact; the route serializes this
 // object as JSON so it can round-trip reliably.
 // <REVIEW-OUTCOMES-START>
-export const reviewOutcomes: Record<string, ReviewOutcome> = {};
+export const reviewOutcomes: Record<string, ReviewOutcome> = {
+  "mobile-feed-card": {
+    "status": "removed",
+    "comment": "we were considering using a instagram style feed for the for you section, but we went with the x/twitter style feed for the \"for you\" section."
+  },
+  "pump-max-card": {
+    "status": "removed",
+    "comment": "old concept"
+  },
+  "creator-token-card": {
+    "status": "removed",
+    "comment": "old concept"
+  }
+};
 // <REVIEW-OUTCOMES-END>
 
 /** Canonical merged registry: base spec + outcome, keyed by variant id. */

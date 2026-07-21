@@ -23,8 +23,20 @@ const FILE = path.join(
 const OUTCOMES_RE =
   /(export const reviewOutcomes: Record<string, ReviewOutcome> = )([\s\S]*?)(;)/;
 
+const VALID_STATUSES = [
+  "approved",
+  "rejected",
+  "pending",
+  "removed",
+  "needs-redesign",
+] as const;
+type StoredStatus = (typeof VALID_STATUSES)[number];
+
 type StoredOutcome = {
-  status: "approved" | "rejected" | "pending";
+  status: StoredStatus;
+  /** Shared reviewer comment (rejected / removed / needs-redesign). */
+  comment?: string;
+  /** @deprecated legacy field kept for back-compat reads. */
   rejectionNote?: string;
   approvedAt?: string;
   capturedComputed?: {
@@ -54,7 +66,7 @@ export async function POST(req: Request) {
   const status = body.status;
   if (
     typeof id !== "string" ||
-    (status !== "approved" && status !== "rejected" && status !== "pending")
+    !VALID_STATUSES.includes(status as StoredStatus)
   ) {
     return NextResponse.json(
       { error: "id (string) and valid status required" },
@@ -64,7 +76,10 @@ export async function POST(req: Request) {
 
   // Allowlist the fields we persist — never write arbitrary POST content into
   // source.
-  const outcome: StoredOutcome = { status };
+  const outcome: StoredOutcome = { status: status as StoredStatus };
+  if (typeof body.comment === "string") {
+    outcome.comment = body.comment;
+  }
   if (typeof body.rejectionNote === "string") {
     outcome.rejectionNote = body.rejectionNote;
   }
