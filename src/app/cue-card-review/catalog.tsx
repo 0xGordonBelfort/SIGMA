@@ -8,8 +8,12 @@
 // (avoids SSR/Date hydration diffs).
 
 import type { ReactNode } from "react";
+import { TrendingUp } from "lucide-react";
 
-import { reviewCardBaseSpecById } from "@/lib/cuecards/reviewCardBaseSpecs";
+import {
+  reviewCardBaseSpecById,
+  type ReviewCategory,
+} from "@/lib/cuecards/reviewCardBaseSpecs";
 
 // Timeline / cuecards family
 import { CreatorTokenCueCard } from "@/components/cuecards/CreatorTokenCueCard";
@@ -50,10 +54,42 @@ import { demoCollections } from "@/lib/collections/demo";
 import { demoAuctions } from "@/lib/auctions/demo";
 import { demoDiamondMarket } from "@/lib/diamonds/demo";
 
+// ── Newly catalogued variants (Launchpad / Streams / LiveRoom / Portfolio / Other) ──
+import { CreatorTokenCard } from "@/components/launchpad/CreatorTokenCard";
+import { LiquidityRepostCard } from "@/components/launchpad/LiquidityRepostCard";
+import { PumpMaxCard } from "@/app/(app)/pump-max/PumpMaxCard";
+import { Tv2ProfileHoverCard, type Tv2Profile } from "@/components/launchpad/tradeViewV2/TradeViewV2";
+import { MobileFeedCard } from "@/components/feed/MobileFeedCard";
+import { LiveCard } from "@/components/streams/LiveCard";
+import { ClipCard } from "@/components/streams/ClipCard";
+import { ReplayCard } from "@/components/streams/ReplayCard";
+import { TokenCard as DecksTokenCard } from "@/components/liveroom/decks/DecksDrawer";
+import {
+  PinnedTokenCard,
+  AgentPinnedBubble,
+  PinnedOverlayBubble,
+} from "@/components/launchpad/PinnedItemsBar";
+import { CollectibleCard } from "@/components/portfolio/PortfolioPanels";
+import { BountyCard } from "@/components/bagwork/BountyCard";
+import { KpiCueCard } from "@/app/(app)/admin/_components/KpiCueCard";
+import type { ItemAction } from "@/components/launchpad/ItemActionsMenu";
+import type { PinnedItem } from "@/components/launchpad/pinnedItems";
+import type {
+  LiveStreamCardVM,
+  ClipCardVM,
+  ReplayCardVM,
+} from "@/lib/streams/liveTypes";
+import type { LiquidityRepost } from "@/lib/liquidityReposts";
+import { FAKE_PUMP_MAX } from "@/lib/fake-pump-max";
+import { MOCK_FOR_YOU_POSTS, MOCK_CLIPS } from "@/lib/mock-content";
+import { FAKE_LIVE_SPACES } from "@/lib/fake-live-spaces";
+import { FAKE_ENDED_SPACES } from "@/lib/fake-ended-spaces";
+import { demoBounties } from "@/lib/bagwork/demo";
+
 export interface ReviewVariant {
   id: string;
   label: string;
-  category: "Timeline" | "Marketplace";
+  category: ReviewCategory;
   /** Width of the centering box we mount the card in (its real render size). */
   renderWidth: number;
   render: () => ReactNode;
@@ -113,6 +149,117 @@ const auctions = demoAuctions();
 const nftAuction = auctions.find((a) => a.kind === "NFT") ?? auctions[0] ?? null;
 const lootAuction =
   auctions.find((a) => a.kind === "LOOT_BOX") ?? auctions[0] ?? null;
+
+// ── mock data for the newly catalogued variants ──────────────────────
+const pumpMaxLaunch = FAKE_PUMP_MAX[0] ?? null;
+const feedPost = MOCK_FOR_YOU_POSTS[0] ?? null;
+
+// Streams VMs — mapped from the SAME client-safe seeds the server assembler
+// (livePageData.ts, which is server-only and can't be imported here) uses.
+const fakeSpace = FAKE_LIVE_SPACES[0] ?? null;
+const liveStreamVM: LiveStreamCardVM | null = fakeSpace
+  ? {
+      id: fakeSpace.id,
+      title: fakeSpace.title,
+      backgroundUrl: fakeSpace.backgroundUrl,
+      mode: fakeSpace.mode,
+      host: {
+        id: fakeSpace.creator.id,
+        username: fakeSpace.creator.username,
+        displayName: fakeSpace.creator.displayName,
+        avatarUrl: fakeSpace.creator.avatarUrl,
+      },
+      viewerCount: fakeSpace.listenerCount,
+      audienceSample: fakeSpace.audienceSample,
+      startedAt: fakeSpace.startedAt,
+      spaceType: "COMMUNITY",
+      isTokenLive: false,
+      token: null,
+      showTradingViewDefault: false,
+      isBridge: false,
+      heartCount: 2400,
+      diamondCount: 5200,
+    }
+  : null;
+
+const clipSeed = MOCK_CLIPS[0] ?? null;
+const clipVM: ClipCardVM | null = clipSeed
+  ? {
+      id: clipSeed.id,
+      title: clipSeed.title,
+      thumbnailUrl: clipSeed.thumbnailUrl,
+      videoUrl: clipSeed.videoUrl,
+      views: clipSeed.views,
+      author: {
+        username: clipSeed.authorUsername,
+        displayName: clipSeed.authorDisplayName,
+        avatarUrl: clipSeed.authorAvatarUrl,
+        badges: clipSeed.authorBadges,
+      },
+    }
+  : null;
+
+const endedSeed = FAKE_ENDED_SPACES[0] ?? null;
+const replayVM: ReplayCardVM | null = endedSeed
+  ? {
+      id: endedSeed.id,
+      title: endedSeed.title,
+      backgroundUrl: endedSeed.backgroundUrl,
+      host: {
+        id: "__demo_host_0xfounder__",
+        username: "0xfounder",
+        displayName: "Founder",
+        avatarUrl: "https://picsum.photos/seed/founder-avatar/200/200",
+      },
+      recordingUrl: endedSeed.recordingUrl,
+      tunedInTotal: 1240,
+      endedAt: endedSeed.endedAt,
+      heartCount: 2400,
+      diamondCount: 5200,
+    }
+  : null;
+
+// LiquidityRepost has no seed (localStorage-backed in prod) — build a mock
+// from the type, reusing an existing launch's ticker.
+const liquidityRepost: LiquidityRepost = {
+  id: "review-repost-1",
+  poolId: "review-pool-1",
+  ticker: tokenLaunch.ticker,
+  quote: "SOL",
+  emoji: "💧",
+  imageUrl: null,
+  feeBps: 30,
+  tvlUsd: 184_500,
+  apr: 42.6,
+  volume24hUsd: 92_400,
+  kind: "quote",
+  note: "Deep liquidity, tight spread — added to the pool.",
+  createdAt: Date.now() - 30 * 60_000,
+};
+
+const pinnedActions: ItemAction[] = [
+  { label: "Open swap", icon: TrendingUp, onClick: noop },
+];
+const pinnedItem: PinnedItem = {
+  id: "token:review",
+  kind: "token",
+  label: `$${tokenLaunch.ticker}`,
+  sublabel: tokenLaunch.name,
+};
+
+const tv2Profile: Tv2Profile = {
+  name: "Satoshi",
+  handle: "satoshi",
+  avatarUrl: null,
+  bannerUrl: null,
+  followers: 128_400,
+  following: 312,
+  wallet: "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
+  badges: [],
+};
+
+const bountyBundle = demoBounties(null);
+const bounty = bountyBundle.available[0] ?? bountyBundle.mine[0] ?? null;
 
 function NeedsContext({ label }: { label: string }) {
   return (
@@ -391,6 +538,202 @@ export const reviewVariants: ReviewVariant[] = [
         <TrendingCueCard collection={collection} rank={1} onEngagement={noop} />
       ) : (
         <NeedsContext label="No demo collection available." />
+      ),
+  },
+
+  // ── Launchpad ─────────────────────────────────────────────────────
+  {
+    id: "creator-token-card",
+    label: l("creator-token-card"),
+    category: c("creator-token-card"),
+    renderWidth: 224,
+    render: () => <CreatorTokenCard launch={tokenLaunch} compact />,
+  },
+  {
+    id: "launch-cue-card",
+    label: l("launch-cue-card"),
+    category: c("launch-cue-card"),
+    renderWidth: 280,
+    render: () => <LaunchCueCard launch={embedLaunch} />,
+  },
+  {
+    id: "live-prediction-card",
+    label: l("live-prediction-card"),
+    category: c("live-prediction-card"),
+    renderWidth: 360,
+    render: () =>
+      embedMarket ? (
+        <LivePredictionCard market={embedMarket} />
+      ) : (
+        <NeedsContext label="No demo market available for the prediction card." />
+      ),
+  },
+  {
+    id: "liquidity-repost-card",
+    label: l("liquidity-repost-card"),
+    category: c("liquidity-repost-card"),
+    renderWidth: 460,
+    render: () => <LiquidityRepostCard repost={liquidityRepost} />,
+  },
+  {
+    id: "pump-max-card",
+    label: l("pump-max-card"),
+    category: c("pump-max-card"),
+    renderWidth: 380,
+    render: () =>
+      pumpMaxLaunch ? (
+        <PumpMaxCard launch={pumpMaxLaunch} />
+      ) : (
+        <NeedsContext label="No FAKE_PUMP_MAX entry available." />
+      ),
+  },
+  {
+    id: "tv2-profile-hover-card",
+    label: l("tv2-profile-hover-card"),
+    category: c("tv2-profile-hover-card"),
+    renderWidth: 300,
+    render: () => <Tv2ProfileHoverCard p={tv2Profile} />,
+  },
+
+  // ── Streams ───────────────────────────────────────────────────────
+  {
+    id: "live-card",
+    label: l("live-card"),
+    category: c("live-card"),
+    renderWidth: 320,
+    render: () =>
+      liveStreamVM ? (
+        <LiveCard stream={liveStreamVM} onOpen={noop} />
+      ) : (
+        <NeedsContext label="No FAKE_LIVE_SPACES seed available." />
+      ),
+  },
+  {
+    id: "clip-card",
+    label: l("clip-card"),
+    category: c("clip-card"),
+    renderWidth: 200,
+    render: () =>
+      clipVM ? (
+        <ClipCard clip={clipVM} />
+      ) : (
+        <NeedsContext label="No MOCK_CLIPS seed available." />
+      ),
+  },
+  {
+    id: "replay-card",
+    label: l("replay-card"),
+    category: c("replay-card"),
+    renderWidth: 320,
+    render: () =>
+      replayVM ? (
+        <ReplayCard replay={replayVM} />
+      ) : (
+        <NeedsContext label="No FAKE_ENDED_SPACES seed available." />
+      ),
+  },
+
+  // ── LiveRoom ──────────────────────────────────────────────────────
+  {
+    id: "decks-token-card",
+    label: l("decks-token-card"),
+    category: c("decks-token-card"),
+    renderWidth: 210,
+    render: () => (
+      <DecksTokenCard
+        launch={tokenLaunch}
+        tone="green"
+        onOpen={noop}
+        onMenu={noop}
+      />
+    ),
+  },
+  {
+    id: "pinned-token-card",
+    label: l("pinned-token-card"),
+    category: c("pinned-token-card"),
+    renderWidth: 300,
+    render: () => (
+      <PinnedTokenCard
+        emoji="🐸"
+        ticker={tokenLaunch.ticker}
+        name={tokenLaunch.name}
+        marketCapUsd={2_840_000}
+        change24h={12.4}
+        chartSeries={[3, 4, 3.5, 5, 6, 5.5, 7, 8, 7.5, 9]}
+        footnote="Pinned by host"
+        menuLabel={`$${tokenLaunch.ticker}`}
+        actions={pinnedActions}
+        onActivate={noop}
+      />
+    ),
+  },
+  {
+    id: "agent-pinned-bubble",
+    label: l("agent-pinned-bubble"),
+    category: c("agent-pinned-bubble"),
+    renderWidth: 220,
+    render: () => (
+      <AgentPinnedBubble ticker={tokenLaunch.ticker} status="active" onClick={noop} />
+    ),
+  },
+  {
+    id: "pinned-overlay-bubble",
+    label: l("pinned-overlay-bubble"),
+    category: c("pinned-overlay-bubble"),
+    renderWidth: 260,
+    render: () => (
+      <PinnedOverlayBubble item={pinnedItem} onClose={noop} onActivate={noop} />
+    ),
+  },
+
+  // ── Portfolio ─────────────────────────────────────────────────────
+  {
+    id: "collectible-card",
+    label: l("collectible-card"),
+    category: c("collectible-card"),
+    renderWidth: 220,
+    render: () => <CollectibleCard tier="gold" serial={142} />,
+  },
+
+  // ── Other ─────────────────────────────────────────────────────────
+  {
+    id: "bounty-card",
+    label: l("bounty-card"),
+    category: c("bounty-card"),
+    renderWidth: 380,
+    render: () =>
+      bounty ? (
+        <BountyCard bounty={bounty} onAction={noop} />
+      ) : (
+        <NeedsContext label="No demo bounty available." />
+      ),
+  },
+  {
+    id: "kpi-cue-card",
+    label: l("kpi-cue-card"),
+    category: c("kpi-cue-card"),
+    renderWidth: 260,
+    render: () => (
+      <KpiCueCard
+        icon={<TrendingUp size={18} />}
+        label="Revenue (30d)"
+        value="$284.5K"
+        delta="+12.4%"
+        tone="brand"
+      />
+    ),
+  },
+  {
+    id: "mobile-feed-card",
+    label: l("mobile-feed-card"),
+    category: c("mobile-feed-card"),
+    renderWidth: 380,
+    render: () =>
+      feedPost ? (
+        <MobileFeedCard post={feedPost} />
+      ) : (
+        <NeedsContext label="No MOCK_FOR_YOU_POSTS seed available." />
       ),
   },
 ];

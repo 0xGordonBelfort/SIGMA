@@ -34,15 +34,61 @@ function loadOutcomes(): OutcomeMap {
 const STATUS_TONE: Record<ReviewStatus, string> = {
   pending: "text-ink-400 border-white/15 bg-white/5",
   approved: "text-emerald-300 border-emerald-400/40 bg-emerald-400/10",
+  "needs-redesign": "text-amber-300 border-amber-400/40 bg-amber-400/10",
+  removed: "text-slate-300 border-slate-400/40 bg-slate-400/10",
   rejected: "text-rose-300 border-rose-400/40 bg-rose-400/10",
 };
+
+const STATUS_LABEL: Record<ReviewStatus, string> = {
+  pending: "pending",
+  approved: "approved",
+  "needs-redesign": "needs redesign",
+  removed: "old / to be removed",
+  rejected: "rejected",
+};
+
+// The three decisions that carry a shared reviewer comment (Approve carries
+// none). "removed" + "needs-redesign" REQUIRE a comment; "rejected" is optional.
+const COMMENT_STATUSES = ["needs-redesign", "removed", "rejected"] as const;
+type CommentStatus = (typeof COMMENT_STATUSES)[number];
+const COMMENT_REQUIRED: ReadonlySet<CommentStatus> = new Set([
+  "needs-redesign",
+  "removed",
+]);
+
+// The statuses surfaced in the flagged list, in the order their groups render.
+const FLAGGED_STATUSES: CommentStatus[] = ["needs-redesign", "removed", "rejected"];
+
+// The three comment-carrying decision buttons (Approve is rendered separately).
+const DECISION_BTNS: { status: CommentStatus; label: string; cls: string; active: string }[] = [
+  {
+    status: "needs-redesign",
+    label: "Needs redesign",
+    cls: "border-amber-400/50 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20",
+    active: "ring-2 ring-amber-400/70",
+  },
+  {
+    status: "removed",
+    label: "Old / remove",
+    cls: "border-slate-400/50 bg-slate-500/10 text-slate-200 hover:bg-slate-500/20",
+    active: "ring-2 ring-slate-300/70",
+  },
+  {
+    status: "rejected",
+    label: "Reject",
+    cls: "border-rose-400/50 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20",
+    active: "ring-2 ring-rose-400/70",
+  },
+];
 
 export function CueCardReviewClient() {
   const [mounted, setMounted] = useState(false);
   const [index, setIndex] = useState(0);
   const [outcomes, setOutcomes] = useState<OutcomeMap>({});
-  const [rejecting, setRejecting] = useState(false);
-  const [note, setNote] = useState("");
+  // Which commented decision (needs-redesign / removed / rejected) is currently
+  // being composed for the current variant; null = no comment panel open.
+  const [pending, setPending] = useState<CommentStatus | null>(null);
+  const [comment, setComment] = useState("");
   const [serverNote, setServerNote] = useState<string | null>(null);
   const cardHostRef = useRef<HTMLDivElement | null>(null);
 
@@ -116,29 +162,47 @@ export function CueCardReviewClient() {
       approvedAt: new Date().toISOString(),
       capturedComputed: captureComputed(),
     });
-    setRejecting(false);
+    setPending(null);
+    setComment("");
   }, [current.id, captureComputed, setOutcome]);
 
-  const confirmReject = useCallback(() => {
+  // Open (or toggle-closed) the comment panel for one of the commented
+  // decisions, pre-seeding the box with any comment already stored.
+  const startDecision = useCallback(
+    (s: CommentStatus) => {
+      setPending((cur) => {
+        if (cur === s) return null;
+        const existing = outcomes[current.id];
+        setComment(existing?.comment ?? existing?.rejectionNote ?? "");
+        return s;
+      });
+    },
+    [current.id, outcomes],
+  );
+
+  const confirmDecision = useCallback(() => {
+    if (!pending) return;
+    const trimmed = comment.trim();
+    if (COMMENT_REQUIRED.has(pending) && !trimmed) return;
     setOutcome(current.id, {
-      status: "rejected",
-      rejectionNote: note.trim() || undefined,
+      status: pending,
+      comment: trimmed || undefined,
     });
-    setRejecting(false);
-    setNote("");
-  }, [current.id, note, setOutcome]);
+    setPending(null);
+    setComment("");
+  }, [pending, comment, current.id, setOutcome]);
 
   const go = useCallback(
     (dir: 1 | -1) => {
-      setRejecting(false);
-      setNote("");
+      setPending(null);
+      setComment("");
       setServerNote(null);
       setIndex((i) => (i + dir + total) % total);
     },
     [total],
   );
 
-  // Arrow-key navigation (ignored while typing a rejection note).
+  // Keyboard shortcuts (ignored while typing a comment).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
@@ -146,25 +210,34 @@ export function CueCardReviewClient() {
       if (e.key === "ArrowRight") go(1);
       else if (e.key === "ArrowLeft") go(-1);
       else if (e.key === "a" || e.key === "A") approve();
-      else if (e.key === "r" || e.key === "R") setRejecting(true);
+      else if (e.key === "n" || e.key === "N") startDecision("needs-redesign");
+      else if (e.key === "o" || e.key === "O") startDecision("removed");
+      else if (e.key === "r" || e.key === "R") startDecision("rejected");
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [go, approve]);
+  }, [go, approve, startDecision]);
 
   const reviewedCount = useMemo(
-    () =>
-      Object.values(outcomes).filter(
-        (o) => o.status === "approved" || o.status === "rejected",
-      ).length,
+    () => Object.values(outcomes).filter((o) => o.status !== "pending").length,
     [outcomes],
   );
-  const rejected = useMemo(
+  // Everything flagged (needs-redesign / removed / rejected), grouped by status.
+  const flaggedByStatus = useMemo(() => {
+    const groups: Record<CommentStatus, { v: (typeof reviewVariants)[number]; o: ReviewOutcome }[]> =
+      { "needs-redesign": [], removed: [], rejected: [] };
+    for (const v of reviewVariants) {
+      const o = outcomes[v.id];
+      if (o && (COMMENT_STATUSES as readonly string[]).includes(o.status)) {
+        groups[o.status as CommentStatus].push({ v, o });
+      }
+    }
+    return groups;
+  }, [outcomes]);
+  const flaggedCount = useMemo(
     () =>
-      reviewVariants
-        .map((v) => ({ v, o: outcomes[v.id] }))
-        .filter((x) => x.o?.status === "rejected"),
-    [outcomes],
+      FLAGGED_STATUSES.reduce((n, s) => n + flaggedByStatus[s].length, 0),
+    [flaggedByStatus],
   );
 
   const exportJson = useCallback(() => {
@@ -234,7 +307,7 @@ export function CueCardReviewClient() {
           <span
             className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider ${STATUS_TONE[status]}`}
           >
-            {status}
+            {STATUS_LABEL[status]}
           </span>
           <span className="text-xs text-ink-500">
             {index + 1} / {total}
@@ -305,12 +378,16 @@ export function CueCardReviewClient() {
               </div>
             ) : null}
 
-            {currentOutcome?.status === "rejected" && currentOutcome.rejectionNote ? (
-              <div className="rounded-2xl border border-rose-400/30 bg-rose-400/5 p-4 text-xs text-rose-200">
-                <div className="mb-1 text-[11px] font-bold uppercase tracking-wider text-rose-300">
-                  Rejection note
+            {currentOutcome &&
+            (COMMENT_STATUSES as readonly string[]).includes(currentOutcome.status) &&
+            (currentOutcome.comment || currentOutcome.rejectionNote) ? (
+              <div
+                className={`rounded-2xl border p-4 text-xs ${STATUS_TONE[currentOutcome.status]}`}
+              >
+                <div className="mb-1 text-[11px] font-bold uppercase tracking-wider">
+                  {STATUS_LABEL[currentOutcome.status]} — comment
                 </div>
-                {currentOutcome.rejectionNote}
+                {currentOutcome.comment ?? currentOutcome.rejectionNote}
               </div>
             ) : null}
 
@@ -320,7 +397,7 @@ export function CueCardReviewClient() {
           </aside>
         </div>
 
-        {/* Decision controls */}
+        {/* Decision controls — all four decisions */}
         <div className="mt-6 flex flex-wrap items-center gap-3">
           <button
             onClick={() => go(-1)}
@@ -330,16 +407,21 @@ export function CueCardReviewClient() {
           </button>
           <button
             onClick={approve}
-            className="rounded-xl bg-emerald-500 px-8 py-3 text-sm font-black uppercase tracking-wide text-black hover:bg-emerald-400"
+            className="rounded-xl bg-emerald-500 px-7 py-3 text-sm font-black uppercase tracking-wide text-black hover:bg-emerald-400"
           >
             Approve
           </button>
-          <button
-            onClick={() => setRejecting((v) => !v)}
-            className="rounded-xl border border-rose-400/50 bg-rose-500/10 px-6 py-3 text-sm font-bold text-rose-300 hover:bg-rose-500/20"
-          >
-            Reject / Edit
-          </button>
+          {DECISION_BTNS.map((b) => (
+            <button
+              key={b.status}
+              onClick={() => startDecision(b.status)}
+              className={`rounded-xl border px-5 py-3 text-sm font-bold ${b.cls} ${
+                pending === b.status ? b.active : ""
+              }`}
+            >
+              {b.label}
+            </button>
+          ))}
           <button
             onClick={() => go(1)}
             className="ml-auto rounded-xl border border-white/15 bg-white/5 px-4 py-3 text-sm font-semibold hover:bg-white/10"
@@ -348,70 +430,103 @@ export function CueCardReviewClient() {
           </button>
         </div>
 
-        {rejecting ? (
-          <div className="mt-4 rounded-2xl border border-rose-400/30 bg-rose-500/5 p-4">
-            <label className="mb-2 block text-[11px] font-bold uppercase tracking-wider text-rose-300">
-              Flag for redesign — note (optional)
+        {pending ? (
+          <div
+            className={`mt-4 rounded-2xl border p-4 ${STATUS_TONE[pending]}`}
+          >
+            <label className="mb-2 block text-[11px] font-bold uppercase tracking-wider">
+              {STATUS_LABEL[pending]} — comment
+              {COMMENT_REQUIRED.has(pending) ? " (required)" : " (optional)"}
             </label>
             <textarea
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
+              value={comment}
+              onChange={(e) => setComment(e.target.value)}
               rows={3}
-              placeholder="What needs to change before this variant is approved?"
-              className="w-full rounded-lg border border-white/15 bg-[#0a0c0f] p-3 text-sm text-white outline-none focus:border-rose-400/60"
+              placeholder={
+                pending === "needs-redesign"
+                  ? "What needs to change before this variant is approved?"
+                  : pending === "removed"
+                    ? "Why is this variant old / to be removed?"
+                    : "Why is this variant rejected?"
+              }
+              className="w-full rounded-lg border border-white/15 bg-[#0a0c0f] p-3 text-sm text-white outline-none focus:border-white/40"
             />
-            <div className="mt-2 flex gap-2">
+            <div className="mt-2 flex items-center gap-2">
               <button
-                onClick={confirmReject}
-                className="rounded-lg bg-rose-500 px-4 py-2 text-sm font-bold text-white hover:bg-rose-400"
+                onClick={confirmDecision}
+                disabled={COMMENT_REQUIRED.has(pending) && !comment.trim()}
+                className="rounded-lg bg-white px-4 py-2 text-sm font-bold text-black hover:bg-white/90 disabled:cursor-not-allowed disabled:opacity-40"
               >
-                Confirm reject
+                Confirm {STATUS_LABEL[pending]}
               </button>
               <button
                 onClick={() => {
-                  setRejecting(false);
-                  setNote("");
+                  setPending(null);
+                  setComment("");
                 }}
                 className="rounded-lg border border-white/15 px-4 py-2 text-sm text-ink-300 hover:bg-white/5"
               >
                 Cancel
               </button>
+              {COMMENT_REQUIRED.has(pending) && !comment.trim() ? (
+                <span className="text-[11px] text-ink-500">
+                  A comment is required for this decision.
+                </span>
+              ) : null}
             </div>
           </div>
         ) : null}
 
         {/* Keyboard hint */}
         <div className="mt-6 text-[11px] text-ink-600">
-          Keys: ← / → navigate · A approve · R reject
+          Keys: ← / → navigate · A approve · N needs redesign · O old/remove · R
+          reject
         </div>
 
-        {/* Flagged-for-redesign list */}
-        {rejected.length > 0 ? (
-          <div className="mt-8 rounded-2xl border border-rose-400/20 bg-rose-500/5 p-4">
-            <div className="mb-3 text-[11px] font-bold uppercase tracking-wider text-rose-300">
-              Flagged for redesign ({rejected.length})
+        {/* Flagged list — removed + needs-redesign + rejected, grouped by status */}
+        {flaggedCount > 0 ? (
+          <div className="mt-8 rounded-2xl border border-white/10 bg-white/[0.02] p-4">
+            <div className="mb-3 text-[11px] font-bold uppercase tracking-wider text-ink-300">
+              Flagged ({flaggedCount})
             </div>
-            <ul className="space-y-2">
-              {rejected.map(({ v, o }) => (
-                <li
-                  key={v.id}
-                  className="flex flex-wrap items-baseline gap-2 text-xs"
-                >
-                  <button
-                    onClick={() =>
-                      setIndex(reviewVariants.findIndex((x) => x.id === v.id))
-                    }
-                    className="font-semibold text-rose-200 underline-offset-2 hover:underline"
-                  >
-                    {v.label}
-                  </button>
-                  <span className="text-ink-500">{v.category}</span>
-                  {o?.rejectionNote ? (
-                    <span className="text-ink-400">— {o.rejectionNote}</span>
-                  ) : null}
-                </li>
-              ))}
-            </ul>
+            <div className="space-y-4">
+              {FLAGGED_STATUSES.map((s) =>
+                flaggedByStatus[s].length > 0 ? (
+                  <div key={s}>
+                    <div
+                      className={`mb-2 inline-block rounded-full border px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider ${STATUS_TONE[s]}`}
+                    >
+                      {STATUS_LABEL[s]} ({flaggedByStatus[s].length})
+                    </div>
+                    <ul className="space-y-2">
+                      {flaggedByStatus[s].map(({ v, o }) => (
+                        <li
+                          key={v.id}
+                          className="flex flex-wrap items-baseline gap-2 text-xs"
+                        >
+                          <button
+                            onClick={() =>
+                              setIndex(
+                                reviewVariants.findIndex((x) => x.id === v.id),
+                              )
+                            }
+                            className="font-semibold text-ink-100 underline-offset-2 hover:underline"
+                          >
+                            {v.label}
+                          </button>
+                          <span className="text-ink-500">{v.category}</span>
+                          {o.comment ?? o.rejectionNote ? (
+                            <span className="text-ink-400">
+                              — {o.comment ?? o.rejectionNote}
+                            </span>
+                          ) : null}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null,
+              )}
+            </div>
           </div>
         ) : null}
       </main>
