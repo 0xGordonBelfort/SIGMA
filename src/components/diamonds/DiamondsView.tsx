@@ -196,7 +196,11 @@ export function DiamondsView({
   };
 
   return (
-    <div className="mx-auto max-w-[1600px]">
+    // pt-4 sets the header→nav gap to match the Sigma Terminal (/trenches):
+    // the shell bar's mb-3 (12px) + this 16px padding = a 28px bar→nav gap,
+    // the same measured spacing the Terminal's row-1→row-2 uses. Padding (not
+    // a top margin) so it can't collapse into the shell bar's bottom margin.
+    <div className="mx-auto max-w-[1600px] pt-4">
       {/* ── Header row — ONE persistent CENTERED eyeline on every tab:
           tabs | short search | List, ~30px above the content. ── */}
       <div className="mb-[30px] flex flex-wrap items-center justify-center gap-3">
