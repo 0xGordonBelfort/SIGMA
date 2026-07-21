@@ -347,20 +347,18 @@ export function DiamondsRail({ search = "" }: { search?: string }) {
         .sort((a, b) => b.hearts - a.hearts),
     [dRows, q]
   );
-  const scrollBy = (dx: number) => () => railRef.current?.scrollBy({ left: dx, behavior: "smooth" });
+  // Labelless rail (no SectionHead): the strip auto-marquees and scrolls by
+  // wheel/trackpad, so it needs no title or arrow controls of its own.
   return (
-    <>
-      <SectionHead title="Diamonds" hint="individual diamonds · hover for the creator · sample data" onLeft={scrollBy(-368)} onRight={scrollBy(368)} />
-      <div ref={railRef} className="flex gap-3.5 overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-        {[...ranked, ...ranked, ...ranked, ...ranked, ...ranked, ...ranked].map((d, i) => (
-          <TrendingDiamondCard
-            key={`${d.id}-${Math.floor(i / Math.max(ranked.length, 1))}`}
-            diamond={d}
-            onEngagement={bumpEngagement}
-          />
-        ))}
-      </div>
-    </>
+    <div ref={railRef} className="flex gap-3.5 overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      {[...ranked, ...ranked, ...ranked, ...ranked, ...ranked, ...ranked].map((d, i) => (
+        <TrendingDiamondCard
+          key={`${d.id}-${Math.floor(i / Math.max(ranked.length, 1))}`}
+          diamond={d}
+          onEngagement={bumpEngagement}
+        />
+      ))}
+    </div>
   );
 }
 
@@ -487,9 +485,10 @@ export function DiamondsMarketplaceLanding({
       {/* ── the Diamonds rail (shared with the Diamonds tab) ── */}
       <DiamondsRail search={search} />
 
-      {/* ── Collections carousel (minting drops) ── */}
-      <SectionHead title="Collections" hint="live LED mint windows · sample data" onLeft={scroll(mintRail, -664)} onRight={scroll(mintRail, 664)} />
-      <div ref={mintRail} className="flex gap-4 overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      {/* ── Collections carousel (minting drops) — labelless, sits close under
+          the Diamonds rail (mt-5); auto-marquees + wheel-scrolls, so no title
+          or arrow controls of its own. ── */}
+      <div ref={mintRail} className="mt-5 flex gap-4 overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {[...minting, ...minting, ...minting, ...minting].map((c, i) => (
           <MintingCueCard
             key={`${c.id}-${Math.floor(i / Math.max(minting.length, 1))}`}
