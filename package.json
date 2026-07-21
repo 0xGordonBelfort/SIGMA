@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
+    "dev:review": "next dev -p 3051",
     "dev:server": "cd server && npm run dev",
     "dev:all": "concurrently \"npm:dev\" \"npm:dev:server\"",
     "dev:clean": "npm run clean && next dev",
