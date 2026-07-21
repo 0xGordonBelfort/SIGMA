@@ -221,6 +221,54 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
     metricPlacement: "MarketEngagementRow below (repost/heart/bookmark/share); prediction card carries odds + volume.",
     note: "LivePredictionCard calls useEscrow/useSigmaWallet (non-null stubs — mounts without Privy). Supabase client as above.",
   },
+  {
+    id: "discovery-token-bubble",
+    label: "DiscoveryCard token (For You compact bubble)",
+    category: "Timeline",
+    aspectRatio: "full-bleed feed row; h-[280px] compact LaunchCueCard frame + engagement row; target container ~600px",
+    layout:
+      "The For You TIMELINE discovery injection for a token (NOT a user quote-post): a full-width feed row (border-b, px-4 py-3) tagged with a muted ▲ Compass 'DISCOVER' eyebrow, then a compact LaunchCueCard inside an h-[280px] rounded-2xl bordered frame, with a MarketEngagementRow (hideReply, max-w-md) beneath. Rendered by the local DiscoveryCard (FeedTabs) for server-served FeedItem kind:'token'.",
+    spacing:
+      "border-b border-ink-600 row; px-4 py-3; DISCOVER eyebrow mb-2; h-[280px] cue frame; mt-1 gap to engagement row (max-w-md).",
+    typography:
+      "'DISCOVER' eyebrow 11px bold uppercase tracking-wider ink-400; compact cue ticker text-[16px] (vs 19px full); engagement counts small.",
+    colors: "border-ink-600 row divider; border-ink-700 cue frame; ink-400 eyebrow; cue-card matrix chrome; ink engagement icons.",
+    hoverStates: "Compact cue-card internal hovers (hover-lift, ⋮ menu, ★); engagement row buttons (repost/heart/bookmark/share).",
+    metricPlacement:
+      "DISCOVER eyebrow top; cue card carries its own ◆ diamonds LEFT / ♥ hearts RIGHT; MarketEngagementRow below (reply hidden / repost / heart / bookmark / share).",
+    note: "Mounts the REAL exported DiscoveryCard with a kind:'token' FeedItem (FAKE_SIGMA_LAUNCHES[0]). SAME inner compact LaunchCueCard as post-embed-token, but a DISTINCT surface: the algorithmic For You Discover injection (Compass eyebrow + full feed-row chrome), not a PostCard quote embed. MarketEngagementRow builds a supabase browser client (guarded; needs NEXT_PUBLIC_SUPABASE_* via symlinked .env).",
+  },
+  {
+    id: "discovery-market-bubble",
+    label: "DiscoveryCard market (For You compact bubble)",
+    category: "Timeline",
+    aspectRatio: "full-bleed feed row; auto-height compact LivePredictionCard frame + engagement row; target container ~600px",
+    layout:
+      "The For You TIMELINE discovery injection for a prediction market: a full-width feed row (border-b, px-4 py-3) with the ▲ Compass 'DISCOVER' eyebrow, a compact LivePredictionCard inside a rounded-2xl bordered frame (auto-height, h-[210px] hero), and a MarketEngagementRow (hideReply, max-w-md) beneath. Rendered by DiscoveryCard (FeedTabs) for FeedItem kind:'market'.",
+    spacing:
+      "border-b border-ink-600 row; px-4 py-3; DISCOVER eyebrow mb-2; compact card gap-2.5 p-2.5; h-[210px] hero; mt-1 gap to engagement row (max-w-md).",
+    typography:
+      "'DISCOVER' eyebrow 11px bold uppercase; compact question text-[14px] line-clamp-2; odds %; volume + ends small caps.",
+    colors: "border-ink-600 divider; border-ink-700 frame; ink-400 eyebrow; YES/NO odds tints; ink engagement icons.",
+    hoverStates: "Compact odds tiles; YES/NO tap → bet intent; ⋮ menu; engagement row buttons.",
+    metricPlacement:
+      "DISCOVER eyebrow top; prediction card carries odds + volume + ♥/◆ footer; MarketEngagementRow below (repost/heart/bookmark/share).",
+    note: "Mounts the REAL exported DiscoveryCard with a kind:'market' FeedItem (PHASE2 DEMO_MARKET). SAME inner compact LivePredictionCard as post-embed-market, DISTINCT surface (Discover injection vs quote embed). LivePredictionCard uses useEscrow/useSigmaWallet stubs (no Privy). Supabase as above.",
+  },
+  {
+    id: "clip-thumb-card",
+    label: "ClipThumbCard (For You Clips bubble)",
+    category: "Timeline",
+    aspectRatio: "portrait 3:4 (aspect-[3/4]); w-full grid tile in a 2-up / 3-up clips grid",
+    layout:
+      "The Clips-tab timeline thumbnail bubble: a full-tile <button> with a static poster <video> (preload='metadata', muted, NO autoplay, pointer-events-none) filling the tile, a bottom scrim, a centered circular play glyph, and an author row + 2-line caption overlaid bottom-left. Click opens the ClipViewerModal reel (never plays inline).",
+    spacing: "aspect-[3/4] tile; rounded-2xl border-ink-600; play glyph 48px centered; author/caption inset left-3 right-3 bottom-3; grid gap-3.",
+    typography: "@author 11px ink-200 truncate; caption 13px font-semibold white line-clamp-2 drop-shadow.",
+    colors: "bg-ink-900 tile; border-ink-600 → hover:border-white; bottom black/85→transparent scrim; play glyph black/55 backdrop-blur, white ring on hover black/80.",
+    hoverStates: "Whole-tile hover brightens border to white + darkens play glyph bg; click → onOpen (ClipViewerModal reel).",
+    metricPlacement: "Play glyph center; @author + caption overlay bottom-left (a poster bubble — no heart/diamond metrics on the tile itself).",
+    note: "Mounts the REAL exported ClipThumbCard with a VIDEO PostCardData (MOCK_TRENDING_POSTS[2], id p_tr_3) + no-op onOpen. Returns null if the post has no video media (seed does).",
+  },
 
   // ── Diamond Marketplace ─────────────────────────────────────────────
   {
@@ -350,6 +398,34 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
     hoverStates: "Whole-card hover-lift; ⋮ menu; ♥ heart; opens the launch detail modal.",
     metricPlacement: "◆ diamonds LEFT, ♥ hearts RIGHT; bonding progress; footerCta slot.",
     note: "Distinct from the cuecards/CreatorTokenCueCard — this is the launchpad-family card (bonding curve UI). Live usage is always `compact`.",
+  },
+  {
+    id: "creator-token-card-dense",
+    label: "CreatorTokenCard — dense (Terminal Q-card grid)",
+    category: "Launchpad",
+    aspectRatio: "art 1:1 (aspect-square, glyph fontSize 56 vs 96); shrunk card ~180–210px; art + content-below",
+    layout:
+      "The `dense` variant of the launchpad CreatorTokenCard — the shrunk Creator / Pre-Sale Q-card the Sigma Terminal grid renders. NO card surface (bg-transparent, blends into the page like pump.fun; the grid fades a surface in on hover) vs the solid bg-ink-800 of the default/compact. Square art with a smaller emoji glyph (56 vs 96), watchlist ★ top-LEFT and LIVE pill top-RIGHT (swapped from the non-dense corners).",
+    spacing: "gap-2.5 p-2.5 (NOT the compact gap-2); aspect-square art; dense grid cell ~180–210px.",
+    typography: "$TICKER bold; glyph 56px (vs 96 default); bonding % + MC numerals; @creator small.",
+    colors: "bg-transparent (surface fades in on hover); matrix-green forward; hue-tinted art; bonding LCD green when climbing.",
+    hoverStates: "Grid wrapper fades a surface + media wash in on hover; whole-card hover-lift; ⋮ menu; ♥ heart; opens the launch detail modal.",
+    metricPlacement: "◆ diamonds LEFT, ♥ hearts RIGHT; ★ star top-LEFT, LIVE pill top-RIGHT (dense corner swap); bonding progress.",
+    note: "Prop-variant of the already-catalogued creator-token-card (which mounts `compact`). Mounted here with `dense` (no `compact`) — the exact prop the Terminal Creators/Pre-Sales Q-card grid passes. Distinct visual: transparent surface, smaller glyph, swapped ★/LIVE corners.",
+  },
+  {
+    id: "live-prediction-card-dense",
+    label: "LivePredictionCard — compact+dense (small-surface tile)",
+    category: "Launchpad",
+    aspectRatio: "art 5:3 (aspect-[5/3] vs h-[210px] in plain compact); 2-up grid tile ~half-drawer width",
+    layout:
+      "The tightest LivePredictionCard state — `compact` AND `dense` — used in the live Presale drawer's 2-column market grid (matching CreatorTokenCard compact's 5:3 hero so tokens + markets share hero proportions side by side). Same compact question/odds/footer body as post-embed-market but with a 5:3 aspect banner and tighter gap-1.5 p-2 padding. YES/NO taps route through onBetIntent (drawer transforms in place instead of opening the internal bet modal).",
+    spacing: "gap-1.5 p-2 (vs gap-2.5 p-2.5 in plain compact); aspect-[5/3] hero (vs h-[210px]); 2-up grid gap-3.",
+    typography: "Question text-[14px] line-clamp-2; odds %; volume + ends small caps (compact footer).",
+    colors: "bg-ink-800 surface; YES/NO odds tints; blue pin ring when pinned.",
+    hoverStates: "Grid tile hover-lift (parent); YES/NO tap → onBetIntent; ⋮ menu.",
+    metricPlacement: "Compact odds tiles; volume · time-left · ♥ hearts · ◆ diamonds footer; NO internal bet modal (onBetIntent intercepts).",
+    note: "Prop-variant of the already-catalogued live-prediction-card / post-embed-market. Mounted with `compact dense` — the exact props LaunchModalPresaleDrawer's 2-up grid passes. Distinct visual: 5:3 banner + tighter padding.",
   },
   {
     id: "launch-cue-card",
