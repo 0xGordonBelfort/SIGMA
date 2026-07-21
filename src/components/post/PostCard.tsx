@@ -709,7 +709,7 @@ export function PostCard({
  * Subscribe CTA opening the item-2 USDC checkout. The body/media were
  * stripped SERVER-side (nothing here to hide — this is presentation,
  * not security). */
-function GatedContentWall({ post }: { post: PostCardData }) {
+export function GatedContentWall({ post }: { post: PostCardData }) {
   const [subOpen, setSubOpen] = useState(false);
   const hasMedia = post.media.length > 0;
   return (
@@ -940,7 +940,7 @@ function formatNumber(n: number): string {
  *   • SCHEDULED — keeps the tighter 200px layout (no listeners yet,
  *             no Join CTA, just title + reminder button + date).
  */
-function LiveSpaceCardOverlay({ stream }: { stream: LinkedStream }) {
+export function LiveSpaceCardOverlay({ stream }: { stream: LinkedStream }) {
   const isLive = stream.status === "LIVE";
   const isScheduled = stream.status === "SCHEDULED";
   const isEnded = stream.status === "ENDED";
@@ -1358,7 +1358,7 @@ export function ReminderToggleButton({
  * overlays sit on top of it; the gradient veil rendered by the parent
  * keeps the text legible whatever shows underneath.
  */
-function LiveCardWrapper({
+export function LiveCardWrapper({
   href,
   className,
   backgroundUrl,

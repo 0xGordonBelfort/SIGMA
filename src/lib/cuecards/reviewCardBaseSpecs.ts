@@ -269,6 +269,100 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
     metricPlacement: "Play glyph center; @author + caption overlay bottom-left (a poster bubble — no heart/diamond metrics on the tile itself).",
     note: "Mounts the REAL exported ClipThumbCard with a VIDEO PostCardData (MOCK_TRENDING_POSTS[2], id p_tr_3) + no-op onOpen. Returns null if the post has no video media (seed does).",
   },
+  {
+    id: "pool-engagement-row",
+    label: "PoolEngagementRow (pool repost metric strip)",
+    category: "Timeline",
+    aspectRatio: "inline flex row; auto width; ~1 line tall; target container ~220px",
+    layout:
+      "The r36/r37 engagement strip shared by every liquidity-pool surface (Pools-tab table rows + Pools grid cue cards): a horizontal flex (gap-2) of a ♥ heart button + a ◆ diamond counter. The r36 ⇄ Post/Undo repost toggle was REMOVED (r37 item 4) — reposting now lives ONLY in the standardized ⋮ PoolItemMenu mounted to the RIGHT of the ＋ Add button (a sibling dropdown, not part of this strip).",
+    spacing:
+      "flex items-center gap-2; heart+count and diamond+count each gap-1; text-[11px]; no chip/plate padding (borderless idiom).",
+    typography:
+      "font-extrabold tabular-nums text-[11px]; sigma-count-pop keyed on count change; Heart glyph 12px, DiamondGlyph 11px.",
+    colors:
+      "♥ rose-300 (rose-200 when hearted); ◆ green-300 with a glowing DiamondGlyph; fully borderless (the old r-bubble/chip plate is gone).",
+    hoverStates:
+      "♥ hover:text-rose-200 + active:scale-90 + scale-110 fill when hearted; tap = once-per-hour heart that fires the app-standard reward sequence (heart floats up, diamond burst, one diamond FLIES to THIS row's ◆ counter via the DiamondRewards bus). Needs DiamondRewardsProvider (the tool wraps everything in it).",
+    metricPlacement:
+      "♥ hearts LEFT, ◆ diamonds RIGHT — a heart mints a diamond (the cue-card economy). The repost affordance is intentionally NOT on this strip; it's the sibling ⋮ PoolItemMenu.",
+    note: "The r36 REPOST + ♥ + ◆ pool strip the user wanted reviewable. Mounted with poolId 'review-pool-BONK' + a buildRepost stub returning a mock RepostPayload from FAKE_SIGMA_LAUNCHES[0]. Counts come from usePoolEngagement/seedHearts/seedDiamonds (deterministic seed-by-poolId, localStorage-backed). Category = Timeline (chose not to add a new 'Repost' category — the tool cycles linearly, category is only a chip label). The actual repost/quote actions live in the ⋮ PoolItemMenu (a pure dropdown, excluded like the other menus).",
+  },
+  {
+    id: "gated-content-wall",
+    label: "GatedContentWall (subscriber-locked post)",
+    category: "Timeline",
+    aspectRatio: "w-full; h-[120px] (no media) or h-[220px] (has media); target container ~560px",
+    layout:
+      "The locked-content stand-in for redacted subscriber-only timeline posts: a blurred green-on-ink shimmer layer (bg-gradient blur-2xl scale-110 + black/45 backdrop-blur) sized like content, with a centered lock disc, a 'Subscribers only · $X/mo' line, and a 'Subscribe to @handle' pill. Body/media were stripped SERVER-side — this is presentation, not security.",
+    spacing:
+      "mt-2 rounded-2xl border border-green-500/25 overflow-hidden; h-[120px] (text) / h-[220px] (media); relative content is a centered flex-col gap-2 px-4.",
+    typography:
+      "'Subscribers only' text-[13px] font-extrabold white; price green-300; Subscribe pill text-[12px] font-extrabold.",
+    colors:
+      "green-500/25 border; green-500/20→green-400/10 shimmer gradient; green-400/10 lock disc w/ green-300 Lock; green-500 (hover green-400) Subscribe pill, black text.",
+    hoverStates:
+      "Subscribe pill hover:bg-green-400 + active:scale-[0.97] → opens CreatorSubscribeModal (item-2 USDC checkout). The wall stops the row's open-post click-through — its only action is Subscribe.",
+    metricPlacement:
+      "Lock disc + copy + Subscribe CTA centered (a locked bubble — no heart/diamond metrics on the wall itself; the PostCard engagement bar stays live below it).",
+    note: "Local fn in PostCard.tsx (exported for review). Mounted with a mock gated PostCardData (gate.priceUsd 9, one image → the taller h-[220px] variant). CreatorSubscribeModal mounts closed.",
+  },
+  {
+    id: "live-space-overlay-ended",
+    label: "LiveSpaceCardOverlay — ENDED (past-space recording card)",
+    category: "Timeline",
+    aspectRatio: "w-full aspect-[16/9] min-h-[240px]; target container ~560px",
+    layout:
+      "The timeline live-space embed (post.stream) in its ENDED state: the big 16:9 recording card, rendered THROUGH LiveCardWrapper. 'ENDED' pill top-left, large text-4xl title, a Headphones 'Tuned In' total pill top-right (demo-mode only), host avatar + @handle + 'Host' badge bottom-left, and a 'Clip' button bottom-right when a recording exists. Whole card links to the recording.",
+    spacing:
+      "px-7 py-6; gradient veil over the background graphic; rounded-2xl border-ink-600; hover:border-white; between-rows justify-between.",
+    typography:
+      "title text-xl lg:text-4xl font-extrabold tracking-tight; ENDED pill 10px extrabold; Tuned In count tabular-nums; @handle text-sm font-semibold.",
+    colors:
+      "ink surface + black/30→black/85 gradient veil; muted ENDED pill (ink-700/90 border-ink-500 ink-200); white title drop-shadow; Host badge white/10.",
+    hoverStates:
+      "hover:border-white; 'Clip' button (stops propagation + preventDefault, opens its own ClipViewerModal); whole-card Link → recording (click-guarded by the tool).",
+    metricPlacement:
+      "ENDED pill top-left + 'Tuned In' count top-right; host row bottom-left; Clip button bottom-right.",
+    note: "Local fn in PostCard.tsx (exported). Mounted with a mock ENDED LinkedStream (recordingUrl set, one host). This is the surface LiveCardWrapper actually produces in production — the overlay's LIVE state instead delegates to the already-catalogued LiveSpaceCard (see live-space-card). The 'Tuned In' chip is omitted unless NEXT_PUBLIC_DEMO_MODE=1 (tunedInTotal falls to null).",
+  },
+  {
+    id: "live-space-overlay-scheduled",
+    label: "LiveSpaceCardOverlay — SCHEDULED (upcoming space card)",
+    category: "Timeline",
+    aspectRatio: "w-full; min-h-[200px] compact; target container ~560px",
+    layout:
+      "The timeline live-space embed in its SCHEDULED state: a compact 'Upcoming' card (NOT the big 16:9 card — this branch is a plain Link, not LiveCardWrapper). 'Upcoming' pill, title, host avatar + name, a Calendar 'Today · 7 PM EDT' schedule label, and the primary Set-Reminder toggle.",
+    spacing:
+      "px-6 py-7 min-h-[200px] flex-col gap-5; rounded-2xl border-ink-600; hover:border-white; gradient veil.",
+    typography:
+      "title text-lg font-bold; Upcoming pill 10px extrabold; schedule label text-sm font-semibold; host name text-sm.",
+    colors:
+      "ink surface + gradient veil; ink-600 Upcoming pill (ink-200); Calendar + label white/90; green primary Set-Reminder button.",
+    hoverStates:
+      "hover:border-white; ReminderToggleButton (POSTs to set a reminder on click — resting state shown); whole-card Link (click-guarded).",
+    metricPlacement:
+      "Upcoming pill top; host row middle (no listeners yet); schedule label + Set-Reminder button on the bottom row.",
+    note: "Local fn in PostCard.tsx (exported). Mounted with a mock SCHEDULED LinkedStream (scheduledFor ~2h out, one host). The overlay's LIVE state delegates to the catalogued LiveSpaceCard; ENDED is the sibling live-space-overlay-ended entry.",
+  },
+  {
+    id: "live-card-wrapper",
+    label: "LiveCardWrapper (live/ended card shell)",
+    category: "Timeline",
+    aspectRatio: "w-full aspect-[16/9] min-h-[240px]; target container ~560px",
+    layout:
+      "The wrapper primitive behind the LIVE/ENDED big card: a whole-card Link that paints the background graphic and picks a per-viewMode overlay strategy — AUDIO = graphic only, STAGE/PODCAST = lazy HostCameraPreview (IntersectionObserver-gated), TRADE = a low-opacity ChartPlaceholder sparkline. The gradient veil + card content are supplied as children by LiveSpaceCardOverlay.",
+    spacing:
+      "className-driven (aspect-[16/9] min-h-[240px] rounded-2xl border-ink-600 hover:border-white); background cover; overlays absolute inset.",
+    typography: "n/a — chrome-only shell; content typography comes from the children slot.",
+    colors:
+      "background image cover; ink-700→ink-900 fallback gradient; TRADE chart = dim green sparkline (ChartPlaceholder dim).",
+    hoverStates:
+      "hover:border-white (className); Link nav (click-guarded); camera preview mounts only when in-view for STAGE/PODCAST.",
+    metricPlacement:
+      "n/a — a background/overlay-strategy shell, not a metric card. Content (pills/host/counts) is slotted by the caller.",
+    note: "Local fn in PostCard.tsx (exported). Isolated here with viewMode='TRADE' (its unique chart-overlay branch — no LiveKit connection) + a representative LIVE content child. The wrapper's REAL full production output (host row + Tuned In pill + Clip button) is shown by live-space-overlay-ended (viewMode AUDIO). STAGE/PODCAST would open a LiveKit connection, so this isolation entry uses TRADE.",
+  },
 
   // ── Diamond Marketplace ─────────────────────────────────────────────
   {
