@@ -46,6 +46,18 @@ import {
   ClipThumbCard,
   type FeedItem,
 } from "@/components/feed/FeedTabs";
+// The pool repost metric strip (r36) + the local-function PostCard timeline
+// surfaces (gated wall + live-space overlay states + the live/ended wrapper
+// shell) — all exported from their source files so the tool mounts the EXACT
+// components (no re-implementation).
+import { PoolEngagementRow } from "@/components/launchpad/PoolEngagementRow";
+import {
+  GatedContentWall,
+  LiveSpaceCardOverlay,
+  LiveCardWrapper,
+  type PostCardData,
+  type LinkedStream,
+} from "@/components/post/PostCard";
 
 // Diamond Marketplace
 import { DiamondBundleCard } from "@/components/diamonds/DiamondBundleCard";
@@ -288,6 +300,88 @@ const tv2Profile: Tv2Profile = {
 const bountyBundle = demoBounties(null);
 const bounty = bountyBundle.available[0] ?? bountyBundle.mine[0] ?? null;
 
+// ── Pool repost metric strip (PoolEngagementRow) ─────────────────────
+// The strip is prop-driven: a poolId (seed key) + a buildRepost stub that
+// returns the feed-card payload the sibling ⋮ PoolItemMenu would post.
+const reviewPoolId = "review-pool-BONK";
+const buildPoolRepost = (
+  kind: "repost" | "quote",
+  note?: string,
+): Omit<LiquidityRepost, "id" | "createdAt"> => ({
+  poolId: reviewPoolId,
+  ticker: tokenLaunch.ticker,
+  quote: "SOL",
+  emoji: "💧",
+  imageUrl: null,
+  feeBps: 30,
+  tvlUsd: 184_500,
+  apr: 42.6,
+  volume24hUsd: 92_400,
+  kind,
+  note,
+});
+
+// ── Gated subscriber-locked timeline post (GatedContentWall) ─────────
+// A redacted PostCardData: body/media were stripped server-side, gate carries
+// the price. One image media → the taller h-[220px] wall variant.
+const gatedPost: PostCardData = {
+  id: "review-gated-post",
+  body: null,
+  type: "PHOTO",
+  createdAt: new Date(Date.now() - 90 * 60_000).toISOString(),
+  author: {
+    id: "review-creator",
+    username: "satoshi",
+    displayName: "Satoshi",
+    avatarUrl: null,
+  },
+  media: [
+    {
+      id: "review-gated-media",
+      url: "",
+      thumbnailUrl: null,
+      kind: "image",
+      width: 1200,
+      height: 800,
+    },
+  ],
+  audience: "SUBSCRIBERS",
+  gated: true,
+  gate: { priceUsd: 9 },
+};
+
+// ── Timeline live-space embed states (LiveSpaceCardOverlay) ──────────
+const overlayHost = {
+  id: "review-host-0xfounder",
+  username: "0xfounder",
+  displayName: "Founder",
+  avatarUrl: "https://picsum.photos/seed/founder-avatar/200/200",
+};
+const endedStream: LinkedStream = {
+  id: "review-stream-ended",
+  title: "Post-mortem: how we shipped the DEX in a weekend",
+  backgroundUrl: "https://picsum.photos/seed/ended-space/1280/720",
+  status: "ENDED",
+  recordingUrl: "https://example.com/recordings/review-stream-ended",
+  recordingEnabled: true,
+  hosts: [overlayHost],
+  listenerCount: 0,
+  audience: [],
+  viewMode: "AUDIO",
+};
+const scheduledStream: LinkedStream = {
+  id: "review-stream-scheduled",
+  title: "Weekly alpha call — memecoin rotations & new launches",
+  backgroundUrl: "https://picsum.photos/seed/scheduled-space/1280/720",
+  status: "SCHEDULED",
+  recordingUrl: null,
+  recordingEnabled: false,
+  hosts: [overlayHost],
+  scheduledFor: new Date(Date.now() + 2 * 60 * 60_000).toISOString(),
+  viewerHasReminder: false,
+  viewMode: "AUDIO",
+};
+
 function NeedsContext({ label }: { label: string }) {
   return (
     <div className="flex h-40 w-full items-center justify-center rounded-2xl border border-dashed border-amber-500/50 bg-amber-500/5 px-6 text-center text-sm text-amber-300">
@@ -493,6 +587,69 @@ export const reviewVariants: ReviewVariant[] = [
       ) : (
         <NeedsContext label="No video post seed available for the clip thumbnail." />
       ),
+  },
+  {
+    id: "pool-engagement-row",
+    label: l("pool-engagement-row"),
+    category: c("pool-engagement-row"),
+    renderWidth: 220,
+    render: () => (
+      <PoolEngagementRow poolId={reviewPoolId} buildRepost={buildPoolRepost} />
+    ),
+  },
+  {
+    id: "gated-content-wall",
+    label: l("gated-content-wall"),
+    category: c("gated-content-wall"),
+    renderWidth: 560,
+    render: () => <GatedContentWall post={gatedPost} />,
+  },
+  {
+    id: "live-space-overlay-ended",
+    label: l("live-space-overlay-ended"),
+    category: c("live-space-overlay-ended"),
+    renderWidth: 560,
+    render: () => <LiveSpaceCardOverlay stream={endedStream} />,
+  },
+  {
+    id: "live-space-overlay-scheduled",
+    label: l("live-space-overlay-scheduled"),
+    category: c("live-space-overlay-scheduled"),
+    renderWidth: 560,
+    render: () => <LiveSpaceCardOverlay stream={scheduledStream} />,
+  },
+  {
+    id: "live-card-wrapper",
+    label: l("live-card-wrapper"),
+    category: c("live-card-wrapper"),
+    renderWidth: 560,
+    // Isolate the wrapper primitive: viewMode="TRADE" shows its unique
+    // low-opacity chart-overlay strategy (no LiveKit). The children are a
+    // representative LIVE content slot — the wrapper's real full production
+    // content is shown by live-space-overlay-ended.
+    render: () => (
+      <LiveCardWrapper
+        href="#"
+        className="group block rounded-2xl overflow-hidden border border-ink-600 relative hover:border-white transition w-full aspect-[16/9] min-h-[240px]"
+        backgroundUrl="https://picsum.photos/seed/trade-space/1280/720"
+        streamId="review-stream-wrapper"
+        roomName={null}
+        cameraHostIdentity={null}
+        hostCameraOn={false}
+        viewMode="TRADE"
+      >
+        <div className="absolute inset-0 bg-gradient-to-b from-black/30 via-black/55 to-black/85 pointer-events-none" />
+        <div className="relative flex h-full flex-col justify-between px-7 py-6">
+          <span className="self-start inline-flex items-center gap-1.5 rounded-md bg-ink-600 px-2.5 py-1 text-[10px] font-extrabold tracking-wider text-white">
+            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-green-400" />
+            LIVE · TRADE
+          </span>
+          <h3 className="text-xl font-bold leading-tight text-white drop-shadow">
+            Trade-mode room — wrapper chart-overlay strategy
+          </h3>
+        </div>
+      </LiveCardWrapper>
+    ),
   },
 
   // ── Marketplace ───────────────────────────────────────────────────
