@@ -411,8 +411,17 @@ export const reviewOutcomes: Record<string, ReviewOutcome> = {
     "comment": "old design, i have a screenshot to show you"
   },
   "post-embed-token": {
-    "status": "needs-redesign",
-    "comment": "needs full redesign"
+    "status": "approved",
+    "approvedAt": "2026-07-22T06:36:34.813Z",
+    "capturedComputed": {
+      "width": 600,
+      "height": 202,
+      "borderRadius": "0px",
+      "padding": "0px",
+      "backgroundColor": "rgba(0, 0, 0, 0)",
+      "boxShadow": "none",
+      "capturedAt": "2026-07-22T06:36:34.813Z"
+    }
   },
   "live-space-card": {
     "status": "removed",
