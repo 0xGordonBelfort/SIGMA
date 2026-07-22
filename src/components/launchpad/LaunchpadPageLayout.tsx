@@ -171,7 +171,7 @@ const BOARD_TABS: readonly LaunchpadTab[] = ["trending", "dex", "multidex"];
  *  gaps (creator socials/avatars, ad media, description) fall back to the
  *  TV2_DEMO_TOKEN fixture — the same source the /trade-view-v2 design
  *  sandbox renders. Honest-null fields stay null so the view hides them. */
-function entryToTv2Token(entry: TerminalEntry): Tv2TokenData {
+export function entryToTv2Token(entry: TerminalEntry): Tv2TokenData {
   const l = entry.launch;
   const d = TV2_DEMO_TOKEN;
   return {

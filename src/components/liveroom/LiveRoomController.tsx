@@ -346,7 +346,7 @@ export function LiveRoomHost({
   );
 }
 
-function MinimizedBubble({
+export function MinimizedBubble({
   meta,
   hostAvatarUrl,
   onRestore,

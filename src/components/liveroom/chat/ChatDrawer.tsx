@@ -409,7 +409,7 @@ export function ChatDrawer({
 
 /* ── Live Chat tab (Kik-style rows + composer) ───────────────────────── */
 
-function LiveChatTab({
+export function LiveChatTab({
   currentUser,
   open,
   canModerate,
@@ -673,7 +673,7 @@ function ChatMsgMenu({
   );
 }
 
-function StageChatTab({
+export function StageChatTab({
   currentUser,
   canPost,
   open,
@@ -1032,7 +1032,7 @@ function StageChatTab({
 
 /* ── Requests tab (host / co-host only) ──────────────────────────────── */
 
-function RequestsTab({
+export function RequestsTab({
   requests,
   stage,
   speakerCount,
