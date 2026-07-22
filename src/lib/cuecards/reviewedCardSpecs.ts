@@ -58,7 +58,7 @@ export const reviewOutcomes: Record<string, ReviewOutcome> = {
   },
   "presale-cue-card": {
     "status": "approved",
-    "approvedAt": "2026-07-22T02:58:16.865Z",
+    "approvedAt": "2026-07-22T05:32:54.154Z",
     "capturedComputed": {
       "width": 224,
       "height": 372,
@@ -66,7 +66,7 @@ export const reviewOutcomes: Record<string, ReviewOutcome> = {
       "padding": "0px",
       "backgroundColor": "rgba(0, 0, 0, 0)",
       "boxShadow": "none",
-      "capturedAt": "2026-07-22T02:58:16.865Z"
+      "capturedAt": "2026-07-22T05:32:54.155Z"
     }
   },
   "dock-token-semi-view": {
@@ -82,8 +82,17 @@ export const reviewOutcomes: Record<string, ReviewOutcome> = {
     "comment": "overall looks good, i like the avatar size. please note this, but the engagement metrics at the bottom need to be included and i need to see the diamond counter and animation placed on the bottom row, right before the 3 dot menu in the engagement row"
   },
   "topbar-reward-fx": {
-    "status": "removed",
-    "comment": "i need a more in-depth look at this. 1. the diamond icon/ counter is wrong design.. and this also does not look like the current live room i have most recently approved..\n\ni think this is a old stale  version"
+    "status": "approved",
+    "approvedAt": "2026-07-22T04:29:25.067Z",
+    "capturedComputed": {
+      "width": 311,
+      "height": 55,
+      "borderRadius": "16px",
+      "padding": "0px",
+      "backgroundColor": "rgb(24, 24, 27)",
+      "boxShadow": "none",
+      "capturedAt": "2026-07-22T04:29:25.068Z"
+    }
   },
   "reactions-overlay": {
     "status": "needs-redesign",
@@ -96,6 +105,374 @@ export const reviewOutcomes: Record<string, ReviewOutcome> = {
   "minimized-bubble": {
     "status": "needs-redesign",
     "comment": "dont mind the design, should be rectangle w rounded corners.. but i have to note this is the old live room again"
+  },
+  "requests-tab": {
+    "status": "approved",
+    "approvedAt": "2026-07-22T04:33:15.982Z",
+    "capturedComputed": {
+      "width": 291,
+      "height": 291,
+      "borderRadius": "16px",
+      "padding": "0px",
+      "backgroundColor": "rgb(13, 19, 16)",
+      "boxShadow": "none",
+      "capturedAt": "2026-07-22T04:33:15.983Z"
+    }
+  },
+  "stage-max-chat": {
+    "status": "approved",
+    "approvedAt": "2026-07-22T04:33:24.903Z",
+    "capturedComputed": {
+      "width": 291,
+      "height": 291,
+      "borderRadius": "16px",
+      "padding": "0px",
+      "backgroundColor": "rgb(13, 19, 16)",
+      "boxShadow": "none",
+      "capturedAt": "2026-07-22T04:33:24.904Z"
+    }
+  },
+  "live-chat-row": {
+    "status": "needs-redesign",
+    "comment": "send bar should be more on brand, rectangle rounded corners"
+  },
+  "token-intel-callouts": {
+    "status": "approved",
+    "approvedAt": "2026-07-22T04:35:00.741Z",
+    "capturedComputed": {
+      "width": 311,
+      "height": 311,
+      "borderRadius": "16px",
+      "padding": "8px",
+      "backgroundColor": "rgb(13, 19, 16)",
+      "boxShadow": "none",
+      "capturedAt": "2026-07-22T04:35:00.741Z"
+    }
+  },
+  "decks-nft-card": {
+    "status": "approved",
+    "approvedAt": "2026-07-22T04:35:05.755Z",
+    "capturedComputed": {
+      "width": 199,
+      "height": 199,
+      "borderRadius": "12px",
+      "padding": "0px",
+      "backgroundColor": "rgba(0, 0, 0, 0)",
+      "boxShadow": "rgb(255, 255, 255) 0px 0px 0px 0px inset, rgba(255, 255, 255, 0.05) 0px 0px 0px ",
+      "capturedAt": "2026-07-22T04:35:05.756Z"
+    }
+  },
+  "decks-pool-card": {
+    "status": "needs-redesign",
+    "comment": "new version is more square, this seems like an older version. two cue cards should fit side by side and be more square."
+  },
+  "decks-prediction-card": {
+    "status": "needs-redesign",
+    "comment": "new version is more square, this seems like an older version. two cue cards should fit side by side and be more square."
+  },
+  "decks-dex-row": {
+    "status": "needs-redesign",
+    "comment": "seems squished in this view? if this is correct it needs a second look"
+  },
+  "ad-player-overlay": {
+    "status": "needs-redesign",
+    "comment": "not sure about the skip concept. this is forced marketing"
+  },
+  "superchat-celebration": {
+    "status": "approved",
+    "approvedAt": "2026-07-22T04:40:20.145Z",
+    "capturedComputed": {
+      "width": 360,
+      "height": 300,
+      "borderRadius": "16px",
+      "padding": "0px",
+      "backgroundColor": "rgb(13, 19, 16)",
+      "boxShadow": "none",
+      "capturedAt": "2026-07-22T04:40:20.145Z"
+    }
+  },
+  "superchat-slide-in": {
+    "status": "approved",
+    "approvedAt": "2026-07-22T04:40:25.186Z",
+    "capturedComputed": {
+      "width": 298,
+      "height": 166,
+      "borderRadius": "16px",
+      "padding": "0px",
+      "backgroundColor": "rgb(13, 19, 16)",
+      "boxShadow": "none",
+      "capturedAt": "2026-07-22T04:40:25.186Z"
+    }
+  },
+  "chart-pin-card": {
+    "status": "needs-redesign",
+    "comment": "needs work. 3 dot menu. actual small green chart not on the graphic.."
+  },
+  "superchat-card": {
+    "status": "approved",
+    "approvedAt": "2026-07-22T04:41:28.953Z",
+    "capturedComputed": {
+      "width": 340,
+      "height": 70,
+      "borderRadius": "0px",
+      "padding": "0px",
+      "backgroundColor": "rgba(0, 0, 0, 0)",
+      "boxShadow": "none",
+      "capturedAt": "2026-07-22T04:41:28.954Z"
+    }
+  },
+  "pinned-bubble-post": {
+    "status": "needs-redesign",
+    "comment": "needs a proper 3 dot menu in the top right. no post badge needed. proper @ handle  with affiliate badges. text should be legible"
+  },
+  "pinned-bubble-market": {
+    "status": "needs-redesign",
+    "comment": "move % to bottom right. yes text directly to the left. proper 3 dot menu in the top right. place the market badge in top left.  and show the @ handle in blue from the person who created it."
+  },
+  "pinned-bubble-pool": {
+    "status": "needs-redesign",
+    "comment": "move tvl text and metric to bottom right, same eyeline.  proper 3 dot menu in the top right. place the pool badge in top left.  and show the creator  @ handle in blue from the person who created it."
+  },
+  "pinned-bubble-presale": {
+    "status": "needs-redesign",
+    "comment": "move % plus text to bottom right. text directly to the left. proper 3 dot menu in the top right. place the presale badge in top left.  and show the @ handle in blue from the person who created it."
+  },
+  "max-cohost-tile": {
+    "status": "approved",
+    "approvedAt": "2026-07-22T04:51:32.388Z",
+    "capturedComputed": {
+      "width": 120,
+      "height": 159,
+      "borderRadius": "0px",
+      "padding": "0px",
+      "backgroundColor": "rgba(0, 0, 0, 0)",
+      "boxShadow": "none",
+      "capturedAt": "2026-07-22T04:51:32.388Z"
+    }
+  },
+  "speaker-tile": {
+    "status": "approved",
+    "approvedAt": "2026-07-22T04:51:39.177Z",
+    "capturedComputed": {
+      "width": 120,
+      "height": 158,
+      "borderRadius": "0px",
+      "padding": "0px",
+      "backgroundColor": "rgba(0, 0, 0, 0)",
+      "boxShadow": "none",
+      "capturedAt": "2026-07-22T04:51:39.177Z"
+    }
+  },
+  "content-slot-streamer": {
+    "status": "needs-redesign",
+    "comment": "make face cam 15% smaller"
+  },
+  "content-slot-chart": {
+    "status": "approved",
+    "approvedAt": "2026-07-22T04:52:45.442Z",
+    "capturedComputed": {
+      "width": 311,
+      "height": 233,
+      "borderRadius": "0px",
+      "padding": "12px 16px 0px",
+      "backgroundColor": "rgba(0, 0, 0, 0)",
+      "boxShadow": "none",
+      "capturedAt": "2026-07-22T04:52:45.442Z"
+    }
+  },
+  "kpi-cue-card": {
+    "status": "needs-redesign",
+    "comment": "add a 3 dot menu to the top right with all the normal options. so it can be shared as a netric on the feed."
+  },
+  "bounty-card": {
+    "status": "needs-redesign",
+    "comment": "needs full redesign"
+  },
+  "collectible-card": {
+    "status": "needs-redesign",
+    "comment": "no metrics until hover (or tap for mobile)"
+  },
+  "pinned-overlay-bubble": {
+    "status": "needs-redesign",
+    "comment": "looks good, but i am concerned its too big"
+  },
+  "agent-pinned-bubble": {
+    "status": "needs-redesign",
+    "comment": "should be dark color green border, no need for the badge inside the bubble. would also like to what account created it.. and make sure its just the ticker so it stays small on camera"
+  },
+  "pinned-token-card": {
+    "status": "approved",
+    "approvedAt": "2026-07-22T05:02:01.419Z",
+    "capturedComputed": {
+      "width": 300,
+      "height": 64,
+      "borderRadius": "12px",
+      "padding": "0px 12px",
+      "backgroundColor": "rgba(0, 0, 0, 0.8)",
+      "boxShadow": "rgba(74, 222, 128, 0.18) 0px 0px 14px 0px, rgba(74, 222, 128, 0.08) 0px 0px 0px ",
+      "capturedAt": "2026-07-22T05:02:01.419Z"
+    }
+  },
+  "decks-token-card": {
+    "status": "needs-redesign",
+    "comment": "needs to be more square like the real creator tokens.. bring the bonding % down same eyeline as the mc but on the right side. make sure heart and diamond metric/ animations work properly"
+  },
+  "replay-card": {
+    "status": "approved",
+    "approvedAt": "2026-07-22T05:04:01.609Z",
+    "capturedComputed": {
+      "width": 320,
+      "height": 258,
+      "borderRadius": "0px",
+      "padding": "0px",
+      "backgroundColor": "rgba(0, 0, 0, 0)",
+      "boxShadow": "none",
+      "capturedAt": "2026-07-22T05:04:01.609Z"
+    }
+  },
+  "clip-card": {
+    "status": "approved",
+    "approvedAt": "2026-07-22T05:04:18.312Z",
+    "capturedComputed": {
+      "width": 200,
+      "height": 163,
+      "borderRadius": "0px",
+      "padding": "0px",
+      "backgroundColor": "rgba(0, 0, 0, 0)",
+      "boxShadow": "none",
+      "capturedAt": "2026-07-22T05:04:18.313Z"
+    }
+  },
+  "live-card": {
+    "status": "approved",
+    "approvedAt": "2026-07-22T05:04:44.897Z",
+    "capturedComputed": {
+      "width": 320,
+      "height": 258,
+      "borderRadius": "0px",
+      "padding": "0px",
+      "backgroundColor": "rgba(0, 0, 0, 0)",
+      "boxShadow": "none",
+      "capturedAt": "2026-07-22T05:04:44.898Z"
+    }
+  },
+  "tv2-profile-hover-card": {
+    "status": "needs-redesign",
+    "comment": "wallet should be truncated, boarder on avatar is somewhat too thick. add diamon and heart metrics that correlate to that account"
+  },
+  "liquidity-repost-card": {
+    "status": "needs-redesign",
+    "comment": "show the creator info and @ handle somehwere."
+  },
+  "live-prediction-card-dense": {
+    "status": "removed",
+    "comment": "old design"
+  },
+  "live-prediction-card": {
+    "status": "approved",
+    "approvedAt": "2026-07-22T05:09:41.350Z",
+    "capturedComputed": {
+      "width": 360,
+      "height": 0,
+      "borderRadius": "0px",
+      "padding": "0px",
+      "backgroundColor": "rgb(0, 0, 0)",
+      "boxShadow": "none",
+      "capturedAt": "2026-07-22T05:09:41.350Z"
+    }
+  },
+  "launch-cue-card": {
+    "status": "needs-redesign",
+    "comment": "im confused on what this is supposed to be, the design for this should be up to date"
+  },
+  "creator-token-card-dense": {
+    "status": "approved",
+    "approvedAt": "2026-07-22T05:12:01.891Z",
+    "capturedComputed": {
+      "width": 200,
+      "height": 329,
+      "borderRadius": "0px",
+      "padding": "10px",
+      "backgroundColor": "rgba(0, 0, 0, 0)",
+      "boxShadow": "none",
+      "capturedAt": "2026-07-22T05:12:01.891Z"
+    }
+  },
+  "discovery-market-bubble": {
+    "status": "removed",
+    "comment": "old design"
+  },
+  "discovery-token-bubble": {
+    "status": "needs-redesign",
+    "comment": "needs full redesign"
+  },
+  "post-embed-market": {
+    "status": "needs-redesign",
+    "comment": "old design, i have a screenshot to show you"
+  },
+  "post-embed-token": {
+    "status": "needs-redesign",
+    "comment": "needs full redesign"
+  },
+  "live-space-card": {
+    "status": "removed",
+    "comment": "bad design, scheck for other design."
+  },
+  "terminal-token-row-dense": {
+    "status": "approved",
+    "approvedAt": "2026-07-22T05:31:03.290Z",
+    "capturedComputed": {
+      "width": 456,
+      "height": 137,
+      "borderRadius": "16px",
+      "padding": "8px",
+      "backgroundColor": "rgb(36, 36, 41)",
+      "boxShadow": "none",
+      "capturedAt": "2026-07-22T05:31:03.290Z"
+    }
+  },
+  "terminal-token-row-board": {
+    "status": "needs-redesign",
+    "comment": "old/ incorrect. feels smushes in width and missing some metrics like telegram, website, sol scan etc..."
+  },
+  "trending-rail-card": {
+    "status": "approved",
+    "approvedAt": "2026-07-22T05:32:43.302Z",
+    "capturedComputed": {
+      "width": 212,
+      "height": 160,
+      "borderRadius": "12px",
+      "padding": "0px",
+      "backgroundColor": "rgba(0, 0, 0, 0)",
+      "boxShadow": "none",
+      "capturedAt": "2026-07-22T05:32:43.303Z"
+    }
+  },
+  "prediction-market-cue-card": {
+    "status": "approved",
+    "approvedAt": "2026-07-22T05:32:47.005Z",
+    "capturedComputed": {
+      "width": 224,
+      "height": 388,
+      "borderRadius": "0px",
+      "padding": "0px",
+      "backgroundColor": "rgba(0, 0, 0, 0)",
+      "boxShadow": "none",
+      "capturedAt": "2026-07-22T05:32:47.006Z"
+    }
+  },
+  "presale-timeline-embed": {
+    "status": "approved",
+    "approvedAt": "2026-07-22T05:32:49.813Z",
+    "capturedComputed": {
+      "width": 224,
+      "height": 372,
+      "borderRadius": "0px",
+      "padding": "0px",
+      "backgroundColor": "rgba(0, 0, 0, 0)",
+      "boxShadow": "none",
+      "capturedAt": "2026-07-22T05:32:49.813Z"
+    }
   }
 };
 // <REVIEW-OUTCOMES-END>
