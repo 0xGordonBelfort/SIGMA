@@ -271,7 +271,16 @@ export function CueCardReviewClient() {
           <div className="text-xs text-ink-500">
             dev-only design QA · {total} variants
           </div>
-          <div className="ml-auto flex items-center gap-2">
+          <div className="ml-auto flex items-center gap-3">
+            {/* Variant counter — PERSISTENTLY rendered here in the sticky
+                header. It is never gated on mounted/loading/transition state
+                and never sits in the reflowing label row below, so the index
+                stays put (no flicker/disappear) while cycling Prev/Next.
+                tabular-nums keeps the digit widths stable too. */}
+            <div className="rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-bold tabular-nums">
+              <span className="text-emerald-300">{index + 1}</span>
+              <span className="text-ink-500"> / {total}</span>
+            </div>
             <button
               onClick={exportJson}
               className="rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-semibold text-ink-200 hover:bg-white/10"
@@ -309,14 +318,14 @@ export function CueCardReviewClient() {
           >
             {STATUS_LABEL[status]}
           </span>
-          <span className="text-xs text-ink-500">
-            {index + 1} / {total}
-          </span>
         </div>
 
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_320px]">
-          {/* Isolated viewport */}
-          <div className="flex min-h-[440px] flex-col items-center justify-center rounded-2xl border border-white/10 bg-[#12151a] p-10">
+          {/* Isolated viewport — FIXED height so the stage never grows/shrinks
+              per card (a 372px cue card vs a 600×430 embed no longer shifts
+              everything below). The card stays centered; anything taller than
+              the stage scrolls inside it (overflow-auto). */}
+          <div className="flex h-[560px] flex-col items-center justify-center overflow-auto rounded-2xl border border-white/10 bg-[#12151a] p-10">
             {mounted ? (
               // Anchor-click guard: neutralize whole-card <a>/Link navigation so
               // a stray click can't lose the review page. Buttons still work.
@@ -364,6 +373,18 @@ export function CueCardReviewClient() {
                   </div>
                 ) : null}
               </dl>
+            </div>
+
+            {/* WHERE IT APPEARS — the real mount site(s) for this variant, plus
+                any dev preview route that shows it live. Sourced from the
+                hand-authored, grep-verified baseSpec.context. */}
+            <div className="rounded-2xl border border-sky-400/25 bg-sky-400/[0.06] p-4">
+              <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-sky-300">
+                <span aria-hidden>📍</span> Where it appears
+              </div>
+              <p className="text-xs leading-relaxed text-ink-200">
+                {baseSpec.context}
+              </p>
             </div>
 
             {currentOutcome?.capturedComputed ? (
