@@ -36,6 +36,7 @@ import { CueCardReactions, type HeartTapRects } from "./CueCardReactions";
 import { CueCardStar } from "./CueCardStar";
 import { CueAgeStamp } from "./CueAgeStamp";
 import { CreatorRow } from "./CreatorRow";
+import { CreatorProfileHoverBubble } from "./CreatorProfileHoverBubble";
 
 // Round 28 (user): the V2 trade view is the DEFAULT token destination —
 // live DB mints go to the real mint-keyed route; mock/fixture mints open
@@ -368,30 +369,37 @@ export function CreatorTokenCueCard({
                   MC
                 </span>
               </div>
-              {/* blue @handle + low-opacity green "creator" badge right after
-                  it (afterHandle), on the same eyeline. */}
-              <CreatorRow
-                ref={pfpRef}
+              {/* blue @handle + low-opacity green "creator" badge, wrapped in
+                  the platform-standard creator profile hover bubble
+                  (Tv2ProfileHoverCard: banner, avatar, name, @handle, badges,
+                  follower/following, dev-wallet, Diamond Points, Follow). */}
+              <CreatorProfileHoverBubble
                 creator={vm.creator}
-                onDemoProfile={onDemoProfile}
-                className="mt-[9px]"
-                truncateHandle={10}
-                pfpClassName="h-6 w-6"
-                handleClassName="text-blue-400 hover:text-blue-300"
-                afterHandle={
-                  <span className="shrink-0 rounded-[4px] bg-green-500/15 px-1.5 py-[1px] text-[9px] font-bold uppercase tracking-[0.06em] text-green-400/80">
-                    creator
-                  </span>
-                }
-              />
+                diamonds={vm.diamonds}
+                className="mt-[9px] inline-flex max-w-full"
+              >
+                <CreatorRow
+                  ref={pfpRef}
+                  creator={vm.creator}
+                  onDemoProfile={onDemoProfile}
+                  truncateHandle={10}
+                  pfpClassName="h-6 w-6"
+                  handleClassName="text-blue-400 hover:text-blue-300"
+                  afterHandle={
+                    <span className="shrink-0 rounded-[4px] bg-green-500/15 px-1.5 py-[1px] text-[9px] font-bold uppercase tracking-[0.06em] text-green-400/80">
+                      creator
+                    </span>
+                  }
+                />
+              </CreatorProfileHoverBubble>
             </div>
 
-            {/* MIDDLE — compact "scrunched" chart, vertically centered. w-[67px]
-                is 20% wider than the prior w-14; mr-[74px] nudges it ~22px
-                farther LEFT (toward the left stats). It expands sideways on
-                hover inside this fixed-height column, so the MC / creator rows
-                never move and the card height stays fixed. */}
-            <div className="mr-[74px] flex w-[67px] shrink-0 items-center">
+            {/* MIDDLE — compact "scrunched" chart, vertically centered. w-[77px]
+                (another 15% wider); mr-[74px] nudges it ~22px farther LEFT
+                (toward the left stats). It expands sideways on hover inside this
+                fixed-height column, so the MC / creator rows never move and the
+                card height stays fixed. */}
+            <div className="mr-[74px] flex w-[77px] shrink-0 items-center">
               <CueCardSpark
                 ticker={vm.ticker}
                 change24hPct={vm.change24hPct}
