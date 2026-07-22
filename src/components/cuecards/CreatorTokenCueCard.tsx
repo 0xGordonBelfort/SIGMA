@@ -219,6 +219,7 @@ export function CreatorTokenCueCard({
   onOpen,
   hoverLift = true,
   onStar,
+  layout = "grid",
 }: {
   vm: TokenCueCardVM;
   hearts: number;
@@ -245,6 +246,11 @@ export function CreatorTokenCueCard({
     rects: HeartTapRects,
     creatorRect?: DOMRect | null
   ) => void;
+  /** "grid" (default, vertical: art on top) vs "timeline" (horizontal:
+   *  clean art square on the LEFT with only a status badge, content column
+   *  on the RIGHT, reactions spanning the bottom) — the reposted-in-timeline
+   *  layout. Reuses every primitive; only the arrangement changes. */
+  layout?: "grid" | "timeline";
 }) {
   const pfpRef = useRef<HTMLSpanElement>(null);
   const diamondChipRef = useRef<HTMLSpanElement>(null);
@@ -281,6 +287,97 @@ export function CreatorTokenCueCard({
   );
   const titleClass =
     "min-w-0 flex-1 truncate text-left text-[15px] font-bold leading-[1.3] tracking-[-0.01em] text-white transition-colors hover:text-green-300";
+
+  // ── TIMELINE (horizontal) layout — reposted in the For You feed ──────────
+  // Same primitives as the grid card, re-arranged: a clean art SQUARE on the
+  // left (only a status badge top-left — no star, no ⋮, no % on the art), the
+  // content column on the right (name · $ticker+age · MC + bond% LCD · creator),
+  // and the ◆-left/♥-right reactions row spanning the bottom.
+  if (layout === "timeline") {
+    return (
+      <article
+        data-testid="creator-token-card"
+        className="group relative min-w-0 text-left"
+      >
+        <div className="flex gap-3">
+          {/* clean art square — ONLY a status badge in the top-left */}
+          <div
+            ref={artWrapRef}
+            className="relative h-[108px] w-[108px] shrink-0 overflow-hidden rounded-xl bg-black"
+          >
+            <span className="absolute inset-0 block">
+              <CueCardArt
+                ticker={vm.ticker}
+                motif={vm.motif}
+                hue={vm.hue}
+                imageUrl={vm.imageUrl}
+                tag="thumb"
+              />
+            </span>
+            <CueCardSpark ticker={vm.ticker} change24hPct={vm.change24hPct} />
+            {vm.creatorLive ? (
+              <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-1 rounded-md bg-black/65 px-1.5 py-[3px] text-[9px] font-extrabold uppercase tracking-[0.08em] text-white backdrop-blur-md ring-1 ring-green-400/50">
+                <span className="h-1 w-1 rounded-full bg-green-400 animate-pulse" />
+                LIVE
+              </span>
+            ) : (
+              <span className="absolute left-1.5 top-1.5 inline-flex items-center rounded-md bg-black/60 px-1.5 py-[3px] text-[9px] font-extrabold uppercase tracking-[0.08em] text-ink-200 backdrop-blur-md ring-1 ring-white/15">
+                Token
+              </span>
+            )}
+          </div>
+
+          {/* content column */}
+          <div className="flex min-w-0 flex-1 flex-col">
+            <div className="min-w-0 truncate text-[15px] font-bold leading-[1.25] tracking-[-0.01em] text-white">
+              {vm.name}
+            </div>
+            <div className="mt-0.5 flex items-center justify-between gap-2 text-[12px] font-medium text-ink-400">
+              <span className="min-w-0 truncate">${vm.ticker}</span>
+              <CueAgeStamp createdAt={vm.launchedAt} />
+            </div>
+            <div className="mt-[7px] flex items-center justify-between gap-2">
+              <div className="min-w-0 text-[17px] font-extrabold tracking-[-0.01em] tabular-nums text-white">
+                {formatUsdCompact(vm.marketCapUsd)}
+                <span className="ml-1 text-[10px] font-semibold tracking-[0.04em] text-ink-500">
+                  MC
+                </span>
+              </div>
+              {!vm.graduated && (
+                <CueBondLCD
+                  value={`${vm.bondPct}%`}
+                  color={LCD_GREEN}
+                  glow={GLOW_GREEN}
+                  inline
+                  height={15}
+                />
+              )}
+            </div>
+            <CreatorRow
+              ref={pfpRef}
+              creator={vm.creator}
+              onDemoProfile={onDemoProfile}
+              className="mt-[9px]"
+              truncateHandle={10}
+              trailing={<CueFeatureGlyphs features={vm.features} />}
+            />
+          </div>
+        </div>
+
+        <CueCardReactions
+          id={vm.mint}
+          hearts={hearts}
+          diamonds={diamonds}
+          hearted={hearted}
+          onHeart={(id, rects) =>
+            onHeart(id, rects, pfpRef.current?.getBoundingClientRect() ?? null)
+          }
+          className="mt-2.5"
+          diamondRef={diamondChipRef}
+        />
+      </article>
+    );
+  }
 
   return (
     <article
