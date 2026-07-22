@@ -54,21 +54,22 @@ export function CueCardSpark({
   // preserveAspectRatio-none SVG stretches smoothly between footprints.
   // Timeline card: the green line is OFF the art — a COMPACT ("scrunched")
   // chart that lives in its own vertically-centered column between the left
-  // text and the right LIVE/% column. On hover it expands ~48px outward
-  // (h-6 24px -> 72px, growing 24px up + 24px down from the centre). Because
-  // the parent column is centered and taller (~108px) than the chart, that
-  // growth stays INSIDE the column — the card height never changes and the
-  // market cap / creator rows are never pushed down. Growth is VERTICAL only:
-  // the width is pinned to the column so it can never touch the metrics on
-  // either side.
+  // text and the right LIVE/% column. On hover it expands ~28px OUTWARD —
+  // sideways (4px left + 24px right), NOT up and down. The chart is absolutely
+  // positioned inside a fixed h-6 footprint, so widening it changes nothing in
+  // layout: the height is constant and the card never grows. The spread is
+  // deliberately asymmetric — the left gutter is only 12px vs 64px on the
+  // right — so it stays ~8px clear of the metrics on BOTH sides.
   if (placement === "mini") {
     return (
-      <div
-        aria-hidden
-        data-testid="cue-spark"
-        className="pointer-events-none h-6 w-full opacity-80 transition-[height,opacity,filter] duration-200 ease-out group-hover:h-[72px] group-hover:opacity-100 group-hover:[filter:drop-shadow(0_0_5px_rgba(74,222,128,0.5))]"
-      >
-        <Sparkline points={points} strokeWidth={1.75} className="h-full w-full" />
+      <div className="relative h-6 w-full">
+        <div
+          aria-hidden
+          data-testid="cue-spark"
+          className="pointer-events-none absolute inset-y-0 left-0 right-0 opacity-80 transition-[left,right,opacity,filter] duration-200 ease-out group-hover:-left-1 group-hover:-right-6 group-hover:opacity-100 group-hover:[filter:drop-shadow(0_0_5px_rgba(74,222,128,0.5))]"
+        >
+          <Sparkline points={points} strokeWidth={1.75} className="h-full w-full" />
+        </div>
       </div>
     );
   }

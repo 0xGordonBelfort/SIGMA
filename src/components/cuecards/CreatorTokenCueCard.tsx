@@ -96,35 +96,47 @@ export function toQuotedLaunch(
  *  is a one-line change — swap the precedence pick for a filter. */
 function CueFeatureGlyphs({
   features,
+  all = false,
 }: {
   features?: TokenCueCardVM["features"];
+  /** false (default, locked r16 grid convention) → only the highest-precedence
+   *  launch-contract icon. true (timeline card) → EVERY contract the token
+   *  actually carries: Big Red, Golden Hour, agentic, cashback. The USDC pair
+   *  marker always renders alongside when present. */
+  all?: boolean;
 }) {
   if (!features) return null;
-  const launch = features.goldenHour
-    ? { label: "Golden Hour", cls: "text-yellow-300", glow: "rgba(250,204,21,0.55)", icon: <AlarmClock size={13} /> }
-    : features.bigRed
-      ? { label: "Big Red", cls: "text-rose-300", glow: "rgba(248,113,113,0.55)", icon: <Target size={13} /> }
-      : features.tokenizedAgent
-        ? { label: "Tokenized Agent", cls: "text-green-300", glow: "rgba(74,222,128,0.55)", icon: <Bot size={13} /> }
-        : features.cashback
-          ? { label: "Cashback", cls: "text-green-300", glow: "rgba(74,222,128,0.55)", icon: <HandCoins size={13} /> }
-          : null;
-  if (!launch && !features.pairUsdc) return null;
+  // Order IS the r16 precedence, so slice(0,1) reproduces the grid behaviour.
+  const contracts = [
+    features.goldenHour && { key: "goldenHour", label: "Golden Hour", cls: "text-yellow-300", glow: "rgba(250,204,21,0.55)", icon: <AlarmClock size={13} /> },
+    features.bigRed && { key: "bigRed", label: "Big Red", cls: "text-rose-300", glow: "rgba(248,113,113,0.55)", icon: <Target size={13} /> },
+    features.tokenizedAgent && { key: "tokenizedAgent", label: "Tokenized Agent", cls: "text-green-300", glow: "rgba(74,222,128,0.55)", icon: <Bot size={13} /> },
+    features.cashback && { key: "cashback", label: "Cashback", cls: "text-green-300", glow: "rgba(74,222,128,0.55)", icon: <HandCoins size={13} /> },
+  ].filter(Boolean) as {
+    key: string;
+    label: string;
+    cls: string;
+    glow: string;
+    icon: ReactNode;
+  }[];
+  const shown = all ? contracts : contracts.slice(0, 1);
+  if (shown.length === 0 && !features.pairUsdc) return null;
   return (
     <span
       className="inline-flex items-center gap-1"
       data-testid="cue-feature-icons"
     >
-      {launch && (
+      {shown.map((c) => (
         <span
-          aria-label={launch.label}
-          title={launch.label}
-          className={cn("inline-flex", launch.cls)}
-          style={{ filter: `drop-shadow(0 0 5px ${launch.glow})` }}
+          key={c.key}
+          aria-label={c.label}
+          title={c.label}
+          className={cn("inline-flex", c.cls)}
+          style={{ filter: `drop-shadow(0 0 5px ${c.glow})` }}
         >
-          {launch.icon}
+          {c.icon}
         </span>
-      )}
+      ))}
       {features.pairUsdc && (
         <span
           aria-label="USDC pair"
@@ -304,7 +316,7 @@ export function CreatorTokenCueCard({
               the card's top-right corner, in the right-hand column) */}
           <div
             ref={artWrapRef}
-            className="relative h-[108px] w-[108px] shrink-0 overflow-hidden rounded-xl bg-black"
+            className="relative h-[130px] w-[130px] shrink-0 overflow-hidden rounded-xl bg-black"
           >
             <span className="absolute inset-0 block">
               <CueCardArt
@@ -351,13 +363,16 @@ export function CreatorTokenCueCard({
                 </span>
               </div>
               {/* no `trailing` — the contract/USDC glyphs moved to the
-                  bottom-right corner, beside the bond-% */}
+                  bottom-right corner, beside the bond-%. Blue @handle + a
+                  20%-larger avatar (h-5 w-5 -> h-6 w-6). */}
               <CreatorRow
                 ref={pfpRef}
                 creator={vm.creator}
                 onDemoProfile={onDemoProfile}
                 className="mt-[9px]"
                 truncateHandle={10}
+                pfpClassName="h-6 w-6"
+                handleClassName="text-blue-400 hover:text-blue-300"
               />
             </div>
 
@@ -390,7 +405,7 @@ export function CreatorTokenCueCard({
                   in the far-right corner. (These glyphs used to ride the
                   creator row's trailing slot.) */}
               <div className="mt-auto flex items-center gap-1.5">
-                <CueFeatureGlyphs features={vm.features} />
+                <CueFeatureGlyphs features={vm.features} all />
                 {!vm.graduated && (
                   <CueBondLCD
                     value={`${vm.bondPct}%`}
