@@ -350,13 +350,14 @@ export function CreatorTokenCueCard({
                   MC
                 </span>
               </div>
+              {/* no `trailing` — the contract/USDC glyphs moved to the
+                  bottom-right corner, beside the bond-% */}
               <CreatorRow
                 ref={pfpRef}
                 creator={vm.creator}
                 onDemoProfile={onDemoProfile}
                 className="mt-[9px]"
                 truncateHandle={10}
-                trailing={<CueFeatureGlyphs features={vm.features} />}
               />
             </div>
 
@@ -366,7 +367,7 @@ export function CreatorTokenCueCard({
                 left, 24px on the right). It expands ~24px outward on hover
                 INSIDE this centered column, so the MC / creator rows never
                 move and the card height stays fixed. */}
-            <div className="mr-3 flex w-14 shrink-0 items-center">
+            <div className="mr-[52px] flex w-14 shrink-0 items-center">
               <CueCardSpark
                 ticker={vm.ticker}
                 change24hPct={vm.change24hPct}
@@ -379,13 +380,18 @@ export function CreatorTokenCueCard({
                 corner so the column is anchored at both ends. */}
             <div className="flex shrink-0 flex-col items-end">
               {vm.creatorLive && (
-                <span className="inline-flex items-center gap-1 rounded-md bg-black/55 px-1.5 py-[3px] text-[9px] font-extrabold uppercase tracking-[0.08em] text-green-300 backdrop-blur-md">
+                <span className="inline-flex items-center gap-1 rounded-md bg-black/55 px-1.5 py-[3px] text-[9px] font-extrabold uppercase tracking-[0.08em] text-white backdrop-blur-md">
                   <span className="h-1 w-1 animate-pulse rounded-full bg-green-400" />
                   LIVE
                 </span>
               )}
-              {!vm.graduated && (
-                <div className="mt-auto">
+              {/* BOTTOM-right corner: the launch-contract icon + USDC pair
+                  marker sit to the LEFT of the bond-%, so the percentage lands
+                  in the far-right corner. (These glyphs used to ride the
+                  creator row's trailing slot.) */}
+              <div className="mt-auto flex items-center gap-1.5">
+                <CueFeatureGlyphs features={vm.features} />
+                {!vm.graduated && (
                   <CueBondLCD
                     value={`${vm.bondPct}%`}
                     color={LCD_GREEN}
@@ -393,8 +399,8 @@ export function CreatorTokenCueCard({
                     inline
                     height={15}
                   />
-                </div>
-              )}
+                )}
+              </div>
             </div>
           </div>
         </div>

@@ -54,17 +54,19 @@ export function CueCardSpark({
   // preserveAspectRatio-none SVG stretches smoothly between footprints.
   // Timeline card: the green line is OFF the art — a COMPACT ("scrunched")
   // chart that lives in its own vertically-centered column between the left
-  // text and the right LIVE/% column. On hover it expands ~24px outward
-  // (h-6 24px -> h-12 48px, growing 12px up + 12px down from the centre).
-  // Because the parent column is centered and much taller (~108px) than the
-  // chart, that growth stays INSIDE the column — the card height never
-  // changes and the market cap / creator rows are never pushed down.
+  // text and the right LIVE/% column. On hover it expands ~48px outward
+  // (h-6 24px -> 72px, growing 24px up + 24px down from the centre). Because
+  // the parent column is centered and taller (~108px) than the chart, that
+  // growth stays INSIDE the column — the card height never changes and the
+  // market cap / creator rows are never pushed down. Growth is VERTICAL only:
+  // the width is pinned to the column so it can never touch the metrics on
+  // either side.
   if (placement === "mini") {
     return (
       <div
         aria-hidden
         data-testid="cue-spark"
-        className="pointer-events-none h-6 w-full opacity-80 transition-[height,opacity,filter] duration-200 ease-out group-hover:h-12 group-hover:opacity-100 group-hover:[filter:drop-shadow(0_0_5px_rgba(74,222,128,0.5))]"
+        className="pointer-events-none h-6 w-full opacity-80 transition-[height,opacity,filter] duration-200 ease-out group-hover:h-[72px] group-hover:opacity-100 group-hover:[filter:drop-shadow(0_0_5px_rgba(74,222,128,0.5))]"
       >
         <Sparkline points={points} strokeWidth={1.75} className="h-full w-full" />
       </div>
