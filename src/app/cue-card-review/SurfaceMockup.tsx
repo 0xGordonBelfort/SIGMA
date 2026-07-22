@@ -14,8 +14,9 @@
 // chrome is pure decoration (pointer-events-none) — the only interactive node
 // is the live card passed as `children`.
 
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 
+import { NewLiveRoomPreview } from "@/components/liveroom/NewLiveRoomPreview";
 import type { ReviewCategory } from "@/lib/cuecards/reviewCardBaseSpecs";
 
 type Surface =
@@ -29,15 +30,7 @@ type Surface =
   | "streams"
   | "portfolio"
   | "neutral"
-  | "lr-board-fill"
-  | "lr-board-corner"
-  | "lr-board-center"
-  | "lr-topbar"
-  | "lr-float-bl"
-  | "lr-float-br"
-  | "lr-drawer"
-  | "lr-speakers"
-  | "lr-chat";
+  | "liveroom";
 
 // ── per-variant surface map (grep-verified real mount sites) ──────────────
 const SURFACE_BY_ID: Record<string, Surface> = {
@@ -101,39 +94,37 @@ const SURFACE_BY_ID: Record<string, Surface> = {
   "bounty-card": "neutral",
   "kpi-cue-card": "neutral",
 
-  // Live Room — board (video panel)
-  "content-slot-chart": "lr-board-fill",
-  "content-slot-streamer": "lr-board-fill",
-  "ad-player-overlay": "lr-board-fill",
-  "pinned-overlay-bubble": "lr-board-corner",
-  "agent-pinned-bubble": "lr-board-corner",
-  "superchat-slide-in": "lr-board-center",
-  "superchat-celebration": "lr-board-center",
-  "reactions-overlay": "lr-board-center",
-  "topbar-reward-fx": "lr-topbar",
-  "minimized-bubble": "lr-float-bl",
-  "clip-rec-bubble": "lr-float-br",
-  // Live Room — content / DEX drawer
-  "pinned-token-card": "lr-drawer",
-  "decks-token-card": "lr-drawer",
-  "pinned-bubble-presale": "lr-drawer",
-  "pinned-bubble-pool": "lr-drawer",
-  "pinned-bubble-market": "lr-drawer",
-  "pinned-bubble-post": "lr-drawer",
-  "superchat-card": "lr-drawer",
-  "chart-pin-card": "lr-drawer",
-  "decks-dex-row": "lr-drawer",
-  "decks-prediction-card": "lr-drawer",
-  "decks-pool-card": "lr-drawer",
-  "decks-nft-card": "lr-drawer",
-  "token-intel-callouts": "lr-drawer",
-  // Live Room — speaker grid
-  "speaker-tile": "lr-speakers",
-  "max-cohost-tile": "lr-speakers",
-  // Live Room — chat / requests
-  "live-chat-row": "lr-chat",
-  "stage-max-chat": "lr-chat",
-  "requests-tab": "lr-chat",
+  // Live Room — all 29 variants route to the real-room backdrop; the exact
+  // per-variant slot (region + %coords) lives in LIVEROOM_SLOTS below.
+  "content-slot-chart": "liveroom",
+  "content-slot-streamer": "liveroom",
+  "ad-player-overlay": "liveroom",
+  "pinned-overlay-bubble": "liveroom",
+  "agent-pinned-bubble": "liveroom",
+  "superchat-slide-in": "liveroom",
+  "superchat-celebration": "liveroom",
+  "reactions-overlay": "liveroom",
+  "topbar-reward-fx": "liveroom",
+  "minimized-bubble": "liveroom",
+  "clip-rec-bubble": "liveroom",
+  "pinned-token-card": "liveroom",
+  "decks-token-card": "liveroom",
+  "pinned-bubble-presale": "liveroom",
+  "pinned-bubble-pool": "liveroom",
+  "pinned-bubble-market": "liveroom",
+  "pinned-bubble-post": "liveroom",
+  "superchat-card": "liveroom",
+  "chart-pin-card": "liveroom",
+  "decks-dex-row": "liveroom",
+  "decks-prediction-card": "liveroom",
+  "decks-pool-card": "liveroom",
+  "decks-nft-card": "liveroom",
+  "token-intel-callouts": "liveroom",
+  "speaker-tile": "liveroom",
+  "max-cohost-tile": "liveroom",
+  "live-chat-row": "liveroom",
+  "stage-max-chat": "liveroom",
+  "requests-tab": "liveroom",
 };
 
 const CATEGORY_FALLBACK: Record<ReviewCategory, Surface> = {
@@ -141,7 +132,7 @@ const CATEGORY_FALLBACK: Record<ReviewCategory, Surface> = {
   Marketplace: "market",
   Launchpad: "grid",
   Streams: "streams",
-  LiveRoom: "lr-drawer",
+  LiveRoom: "liveroom",
   Portfolio: "portfolio",
   Other: "neutral",
 };
@@ -229,26 +220,6 @@ function SkRow() {
     </div>
   );
 }
-function SkSpeaker() {
-  return (
-    <div className="flex flex-col items-center gap-1">
-      <div className={`h-12 w-12 rounded-full ${SK}`} />
-      <Line w="w-10" h="h-1.5" />
-    </div>
-  );
-}
-function SkChat() {
-  return (
-    <div className="flex items-start gap-1.5">
-      <div className={`h-5 w-5 shrink-0 rounded-full ${SK}`} />
-      <div className="flex-1 space-y-1">
-        <Line w="w-2/3" h="h-1.5" />
-        <Line w="w-1/2" h="h-1.5" />
-      </div>
-    </div>
-  );
-}
-
 // ── the live-card slot: crisp card + emerald highlight + "appears here" tag ─
 function Slot({
   children,
@@ -547,146 +518,269 @@ function NeutralSurface({ children }: { children: ReactNode }) {
   );
 }
 
-function LiveRoomShell({
-  slot,
-  children,
-  slotWidth,
-}: {
-  slot: Surface;
-  children: ReactNode;
-  slotWidth: number;
-}) {
-  const drawerW = Math.min(Math.max(slotWidth + 24, 210), 340);
-  const boardFill = slot === "lr-board-fill";
+// ── Live Room v2 — the REAL room as the backdrop ───────────────────────────
+// The Live Room preview is NOT a hand-drawn skeleton (the old one had the wrong
+// orientation entirely). It MOUNTS the real production room — NewLiveRoomPreview
+// (embedded + paused) — faded behind the stage, and overlays the crisp reviewed
+// bubble at its exact production slot. The real room is a PORTRAIT 520x880 phone
+// frame (top bar -> video board -> speaker grid -> bottom action bar; drawers
+// pull DOWN over the board or slide UP over the speakers — there is no right
+// drawer). Scaled to the 560px stage it lands at a 331x560 footprint. Every slot
+// coordinate below is a % of that room rectangle (scale-invariant), sourced from
+// a full layout audit of the room source.
+
+const ROOM_W = 520;
+const ROOM_H = 880;
+const STAGE_H = 560;
+const ROOM_SCALE = STAGE_H / ROOM_H; // 0.636 — height is the binding constraint
+const FOOT_W = Math.round(ROOM_W * ROOM_SCALE); // 331
+
+type LrRegion =
+  | "top-bar"
+  | "stage-board"
+  | "over-board"
+  | "speaker-grid"
+  | "content-drawer"
+  | "dex-drawer"
+  | "chat"
+  | "requests"
+  | "whole-room"
+  | "app-corner";
+
+type LrSlot = {
+  region: LrRegion;
+  anchor: "centroid" | "top-left" | "right";
+  /** position as % of the room rectangle (0,0 = frame top-left) */
+  L?: number;
+  T: number;
+  R?: number;
+  /** width as % of the room rect — enables fit-scaling of wide cards */
+  W?: number;
+  /** paint the charcoal drawer scrim so it reads as "inside a drawer" */
+  scrim?: "board" | "bottom";
+  /** rendered OUTSIDE the room frame (controller-level app chrome) */
+  offRoom?: boolean;
+  note?: string;
+};
+
+// Every one of the 29 Live Room variants -> its exact production slot.
+const LIVEROOM_SLOTS: Record<string, LrSlot> = {
+  "content-slot-chart": { region: "stage-board", anchor: "top-left", L: 3, T: 13, W: 94 },
+  "content-slot-streamer": { region: "stage-board", anchor: "top-left", L: 3, T: 13, W: 94 },
+  "speaker-tile": { region: "speaker-grid", anchor: "centroid", L: 15, T: 53 },
+  "max-cohost-tile": { region: "speaker-grid", anchor: "centroid", L: 38, T: 53 },
+  "pinned-token-card": {
+    region: "stage-board",
+    anchor: "top-left",
+    L: 6,
+    T: 15,
+    note: "trade-modal pinned bar, not a native v2-room child; v2 analog = a content-drawer pin",
+  },
+  "pinned-bubble-presale": { region: "content-drawer", anchor: "centroid", L: 50, T: 34, scrim: "board" },
+  "pinned-bubble-pool": { region: "content-drawer", anchor: "centroid", L: 50, T: 34, scrim: "board" },
+  "pinned-bubble-market": { region: "content-drawer", anchor: "centroid", L: 50, T: 34, scrim: "board" },
+  "pinned-bubble-post": { region: "content-drawer", anchor: "centroid", L: 50, T: 34, scrim: "board" },
+  "agent-pinned-bubble": {
+    region: "stage-board",
+    anchor: "top-left",
+    L: 6,
+    T: 15,
+    note: "trade-modal pinned bar, not a native v2-room child; v2 analog = a content-drawer pin",
+  },
+  "pinned-overlay-bubble": { region: "over-board", anchor: "right", R: 5, T: 16 },
+  "superchat-card": { region: "content-drawer", anchor: "centroid", L: 50, T: 24, scrim: "board" },
+  "chart-pin-card": { region: "content-drawer", anchor: "centroid", L: 50, T: 31, scrim: "board" },
+  "superchat-slide-in": { region: "over-board", anchor: "top-left", L: 5, T: 14.5, W: 90 },
+  "superchat-celebration": { region: "whole-room", anchor: "centroid", L: 50, T: 40 },
+  "ad-player-overlay": { region: "over-board", anchor: "top-left", L: 3, T: 13, W: 94 },
+  "reactions-overlay": { region: "speaker-grid", anchor: "centroid", L: 50, T: 68 },
+  "topbar-reward-fx": { region: "top-bar", anchor: "centroid", L: 50, T: 8 },
+  "minimized-bubble": {
+    region: "app-corner",
+    anchor: "right",
+    R: 0,
+    T: 0,
+    offRoom: true,
+    note: "rendered by LiveRoomController, fixed to the viewport top-right — outside the room frame",
+  },
+  "clip-rec-bubble": { region: "over-board", anchor: "right", R: 5, T: 43 },
+  "decks-token-card": { region: "dex-drawer", anchor: "top-left", L: 6, T: 52, W: 88, scrim: "bottom" },
+  "decks-dex-row": { region: "dex-drawer", anchor: "top-left", L: 3, T: 50, W: 94, scrim: "bottom" },
+  "decks-prediction-card": { region: "dex-drawer", anchor: "top-left", L: 6, T: 52, W: 60, scrim: "bottom" },
+  "decks-pool-card": { region: "dex-drawer", anchor: "top-left", L: 6, T: 52, W: 88, scrim: "bottom" },
+  "decks-nft-card": { region: "dex-drawer", anchor: "top-left", L: 6, T: 52, W: 60, scrim: "bottom" },
+  "token-intel-callouts": { region: "content-drawer", anchor: "top-left", L: 3, T: 16, W: 94, scrim: "board" },
+  "live-chat-row": { region: "chat", anchor: "top-left", L: 6, T: 52, W: 88, scrim: "bottom" },
+  "stage-max-chat": { region: "chat", anchor: "top-left", L: 6, T: 52, W: 88, scrim: "bottom" },
+  "requests-tab": { region: "requests", anchor: "top-left", L: 6, T: 52, W: 88, scrim: "bottom" },
+};
+
+const DEFAULT_LR_SLOT: LrSlot = {
+  region: "content-drawer",
+  anchor: "centroid",
+  L: 50,
+  T: 40,
+};
+
+const REGION_TAG: Record<LrRegion, string> = {
+  "top-bar": "top bar",
+  "stage-board": "stage board (video)",
+  "over-board": "over the video",
+  "speaker-grid": "speaker grid",
+  "content-drawer": "content drawer (pulls down)",
+  "dex-drawer": "Decks / DEX drawer (slides up)",
+  chat: "chat drawer (slides up)",
+  requests: "requests tab (in chat drawer)",
+  "whole-room": "over the whole room",
+  "app-corner": "parked-room app pill",
+};
+
+const REGION_CAPTION: Record<LrRegion, string> = {
+  "top-bar":
+    "Top bar — the LIVE identity + listener/heart/diamond counters across the top of the room frame.",
+  "stage-board":
+    "Stage board — the video/chart panel directly under the top bar (upper third of the room).",
+  "over-board":
+    "Over the video — floats on the stage board (a corner or edge of the video panel).",
+  "speaker-grid":
+    "Speaker grid — the 4-across participant tiles filling the middle of the room (Host is top-left, Max next to it).",
+  "content-drawer":
+    "Content drawer — the panel that pulls DOWN over the video (Super Chats up top, Pinned below).",
+  "dex-drawer":
+    "Decks (DEX) drawer — the panel that slides UP over the speakers from the far-right action button.",
+  chat: "Chat drawer — the panel that slides UP over the speakers from the chat button.",
+  requests: "Requests tab — inside the chat drawer (host / co-host only).",
+  "whole-room": "Floats over the entire room frame.",
+  "app-corner":
+    "Floating app pill — pinned to the viewport top-right, outside the room (parked-room state).",
+};
+
+export function isLiveRoomVariant(id: string, category: ReviewCategory): boolean {
+  return id in LIVEROOM_SLOTS || category === "LiveRoom";
+}
+
+/** Precise one-line position caption for a Live Room variant (for the tool's
+ *  "Where it appears" line). Returns null for non-Live-Room variants. */
+export function liveRoomPositionCaption(id: string): string | null {
+  const slot = LIVEROOM_SLOTS[id];
+  if (!slot) return null;
+  const base = REGION_CAPTION[slot.region];
+  return slot.note ? `${base} (${slot.note})` : base;
+}
+
+/** The REAL production Live Room, mounted ONCE, faded + scaled to the 331x560
+ *  footprint behind the review stage. `active` toggles visibility (kept mounted
+ *  either way so navigating between Live Room variants never remounts the
+ *  ~1400-line tree). Non-interactive: paused (timers off + heavy iframe
+ *  detached), pointer-events-none, aria-hidden. */
+export function LiveRoomBackdrop({ active }: { active: boolean }) {
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden p-3">
-      {/* top bar */}
-      <div className="mb-2 flex items-center gap-2">
-        {slot === "lr-topbar" ? (
-          <>
-            <Faint className="flex items-center gap-2">
-              <Dot s="h-6 w-6" />
-              <Line w="w-24" h="h-2.5" />
-            </Faint>
-            <div className="ml-auto">
-              <Slot tag="in the top bar">{children}</Slot>
-            </div>
-          </>
-        ) : (
-          <Faint className="flex w-full items-center gap-2">
-            <Dot s="h-6 w-6" />
-            <Line w="w-28" h="h-2.5" />
-            <div className="ml-auto flex gap-2">
-              <Line w="w-14" h="h-5" />
-              <Line w="w-10" h="h-5" />
-            </div>
-          </Faint>
-        )}
+    <div
+      aria-hidden
+      className="pointer-events-none absolute left-1/2 top-0 z-0 h-full -translate-x-1/2 overflow-hidden"
+      style={{ width: FOOT_W, visibility: active ? "visible" : "hidden" }}
+    >
+      <div
+        style={{
+          width: ROOM_W,
+          height: ROOM_H,
+          transform: `scale(${ROOM_SCALE})`,
+          transformOrigin: "top left",
+          opacity: 0.34,
+          filter: "saturate(0.9)",
+        }}
+      >
+        <NewLiveRoomPreview currentUser={null} embedded paused />
       </div>
+    </div>
+  );
+}
 
-      {/* body: stage + drawer */}
-      <div className="flex min-h-0 flex-1 gap-3">
-        {/* stage column */}
-        <div className="flex min-w-0 flex-1 flex-col gap-2">
-          {/* video board */}
-          <div className="relative min-h-0 flex-1 overflow-hidden rounded-2xl border border-white/10 bg-white/[0.02]">
-            {boardFill ? (
-              <div className="absolute inset-2 flex items-center justify-center">
-                <Slot tag="fills the video board" className="max-h-full">
-                  {children}
-                </Slot>
-              </div>
-            ) : (
-              <Faint className="absolute inset-3 flex items-center justify-center">
-                <div className="text-center">
-                  <div className={`mx-auto mb-2 h-10 w-10 rounded-full ${SK}`} />
-                  <Line w="w-24" h="h-2" />
-                </div>
-              </Faint>
-            )}
-            {slot === "lr-board-corner" ? (
-              <div className="absolute right-3 top-6">
-                <Slot tag="pinned to the board corner">{children}</Slot>
-              </div>
-            ) : null}
-            {slot === "lr-board-center" ? (
-              <div className="absolute bottom-5 left-1/2 -translate-x-1/2">
-                <Slot tag="over the video board">{children}</Slot>
-              </div>
-            ) : null}
-            {slot === "lr-float-bl" ? (
-              <div className="absolute bottom-3 left-3">
-                <Slot tag="floating bubble">{children}</Slot>
-              </div>
-            ) : null}
-            {slot === "lr-float-br" ? (
-              <div className="absolute bottom-3 right-3">
-                <Slot tag="floating bubble">{children}</Slot>
-              </div>
-            ) : null}
-          </div>
+// The charcoal drawer scrim — makes a drawer-region bubble read as "inside a
+// drawer" that pulls down over the board (board) or slides up over the
+// speakers (bottom). Coords are % of the 331px footprint.
+function DrawerScrim({ kind }: { kind: "board" | "bottom" }) {
+  const box =
+    kind === "board"
+      ? { left: "3%", top: "9%", width: "94%", height: "38%" }
+      : { left: "3%", top: "48%", width: "94%", height: "41%" };
+  return (
+    <div
+      className="pointer-events-none absolute rounded-2xl border border-white/10"
+      style={{
+        ...box,
+        background:
+          "linear-gradient(0deg, rgba(24,24,27,0.94) 0%, rgba(24,24,27,0.62) 100%)",
+        backdropFilter: "blur(3px)",
+      }}
+    >
+      <div className="mx-auto mt-1.5 h-1 w-10 rounded-full bg-white/20" />
+    </div>
+  );
+}
 
-          {/* speaker row */}
-          {slot === "lr-speakers" ? (
-            <div className="flex items-center gap-3">
-              <Slot tag="a tile in the speaker row">{children}</Slot>
-              <Faint className="flex gap-2">
-                {Array.from({ length: 3 }).map((_, i) => (
-                  <SkSpeaker key={i} />
-                ))}
-              </Faint>
-            </div>
-          ) : (
-            <Faint className="flex gap-3">
-              {Array.from({ length: 5 }).map((_, i) => (
-                <SkSpeaker key={i} />
-              ))}
-            </Faint>
-          )}
+/** Transparent overlay that positions the crisp reviewed bubble on the real
+ *  faded room (mounted separately as LiveRoomBackdrop). Aligns to the SAME
+ *  centered 331px footprint so every % coord lands on the real feature. */
+function LiveRoomOverlay({
+  variantId,
+  slotWidth,
+  children,
+}: {
+  variantId: string;
+  slotWidth: number;
+  children: ReactNode;
+}) {
+  const slot = LIVEROOM_SLOTS[variantId] ?? DEFAULT_LR_SLOT;
+
+  // Off-room pill (minimized-bubble): sit at the stage top-right, off the frame.
+  if (slot.offRoom) {
+    return (
+      <div className="absolute inset-0 z-10">
+        <span className="pointer-events-none absolute left-3 top-3 text-[10px] uppercase tracking-widest text-white/25">
+          app viewport
+        </span>
+        <div className="pointer-events-auto absolute right-4 top-4">
+          <Slot tag={REGION_TAG[slot.region]}>{children}</Slot>
         </div>
+      </div>
+    );
+  }
 
-        {/* drawer / chat column */}
-        <div
-          className="flex shrink-0 flex-col overflow-hidden rounded-2xl border border-white/10 bg-white/[0.02] p-2"
-          style={{ width: drawerW }}
-        >
-          {slot === "lr-drawer" ? (
-            <>
-              <Faint className="mb-2 flex gap-2">
-                <Line w="w-14" h="h-3" />
-                <Line w="w-14" h="h-3" />
-              </Faint>
-              <Slot tag="in the content drawer" className="w-full">
-                {children}
-              </Slot>
-            </>
-          ) : slot === "lr-chat" ? (
-            <>
-              <Faint className="mb-2">
-                <Line w="w-16" h="h-3" />
-              </Faint>
-              <Faint className="space-y-2">
-                <SkChat />
-                <SkChat />
-              </Faint>
-              <div className="my-2">
-                <Slot tag="a row in the chat / requests panel" className="w-full">
-                  {children}
-                </Slot>
-              </div>
-              <Faint className="space-y-2">
-                <SkChat />
-              </Faint>
-            </>
-          ) : (
-            <Faint className="space-y-2">
-              <Line w="w-16" h="h-3" />
-              <SkChat />
-              <SkChat />
-              <SkChat />
-              <SkChat />
-            </Faint>
-          )}
+  // fit-scale wide cards so a full-width board/drawer card doesn't overflow the
+  // 331px footprint; point-anchored bubbles render at natural size.
+  const targetW = slot.W ? (slot.W / 100) * FOOT_W : null;
+  const sc = targetW ? Math.min(1, targetW / slotWidth) : 1;
+
+  const pos: CSSProperties = {};
+  if (slot.anchor === "centroid") {
+    pos.left = `${slot.L}%`;
+    pos.top = `${slot.T}%`;
+    pos.transform = `translate(-50%, -50%) scale(${sc})`;
+    pos.transformOrigin = "center";
+  } else if (slot.anchor === "right") {
+    pos.right = `${slot.R}%`;
+    pos.top = `${slot.T}%`;
+    pos.transform = `scale(${sc})`;
+    pos.transformOrigin = "top right";
+  } else {
+    pos.left = `${slot.L}%`;
+    pos.top = `${slot.T}%`;
+    pos.transform = `scale(${sc})`;
+    pos.transformOrigin = "top left";
+  }
+
+  return (
+    <div className="absolute inset-0 z-10">
+      {/* centered footprint frame — same box as LiveRoomBackdrop, so % coords
+          land on the real room feature underneath. */}
+      <div
+        className="absolute left-1/2 top-0 h-full -translate-x-1/2"
+        style={{ width: FOOT_W }}
+      >
+        {slot.scrim ? <DrawerScrim kind={slot.scrim} /> : null}
+        <div className="pointer-events-auto absolute" style={pos}>
+          <Slot tag={REGION_TAG[slot.region]}>{children}</Slot>
         </div>
       </div>
     </div>
@@ -738,13 +832,17 @@ export function SurfaceMockup({
     case "neutral":
       body = <NeutralSurface>{children}</NeutralSurface>;
       break;
-    default:
-      // all lr-* slots share the Live Room shell
+    case "liveroom":
+      // Transparent overlay positioned over the real faded room, which is
+      // mounted once as <LiveRoomBackdrop/> behind the stage (in the client).
       body = (
-        <LiveRoomShell slot={s} slotWidth={slotWidth}>
+        <LiveRoomOverlay variantId={variantId} slotWidth={slotWidth}>
           {children}
-        </LiveRoomShell>
+        </LiveRoomOverlay>
       );
+      break;
+    default:
+      body = <NeutralSurface>{children}</NeutralSurface>;
   }
   return <div className="h-full w-full">{body}</div>;
 }

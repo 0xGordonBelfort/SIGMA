@@ -16,7 +16,12 @@ import {
   type ReviewStatus,
 } from "@/lib/cuecards/reviewCardBaseSpecs";
 import { reviewVariants } from "./catalog";
-import { SurfaceMockup } from "./SurfaceMockup";
+import {
+  SurfaceMockup,
+  LiveRoomBackdrop,
+  isLiveRoomVariant,
+  liveRoomPositionCaption,
+} from "./SurfaceMockup";
 
 const LS_KEY = "sigma:cue-card-review:v1";
 
@@ -346,23 +351,32 @@ export function CueCardReviewClient() {
               className="relative h-[560px] overflow-hidden rounded-2xl border border-white/10 bg-[#12151a]"
             >
               {mounted ? (
-                <SurfaceMockup
-                  variantId={current.id}
-                  category={current.category}
-                  slotWidth={current.renderWidth}
-                >
-                  {/* `relative` so absolutely-positioned overlay cards (the
-                      PinnedOverlayBubble / AgentPinnedBubble family) anchor to
-                      THIS render-width box; ref captures the real card's
-                      computed layout on approval. */}
-                  <div
-                    className="relative"
-                    style={{ width: current.renderWidth }}
-                    ref={cardHostRef}
+                <>
+                  {/* The REAL Live Room, mounted once + faded, shown only for
+                      Live Room variants (visibility toggles; it never
+                      remounts). Non-Live-Room variants keep their own faint
+                      surface wireframe and this stays hidden behind it. */}
+                  <LiveRoomBackdrop
+                    active={isLiveRoomVariant(current.id, current.category)}
+                  />
+                  <SurfaceMockup
+                    variantId={current.id}
+                    category={current.category}
+                    slotWidth={current.renderWidth}
                   >
-                    {current.render()}
-                  </div>
-                </SurfaceMockup>
+                    {/* `relative` so absolutely-positioned overlay cards (the
+                        PinnedOverlayBubble / AgentPinnedBubble family) anchor to
+                        THIS render-width box; ref captures the real card's
+                        computed layout on approval. */}
+                    <div
+                      className="relative"
+                      style={{ width: current.renderWidth }}
+                      ref={cardHostRef}
+                    >
+                      {current.render()}
+                    </div>
+                  </SurfaceMockup>
+                </>
               ) : (
                 <div className="flex h-full items-center justify-center text-sm text-ink-500">
                   Loading card…
@@ -374,7 +388,10 @@ export function CueCardReviewClient() {
                 below. The full, untruncated context is in the aside. */}
             <p className="mt-2 line-clamp-2 h-9 text-[11px] leading-snug text-ink-400">
               <span className="font-bold text-sky-300">📍 Where it appears — </span>
-              {baseSpec.context}
+              {/* For Live Room variants, the precise in-room position (the real
+                  room is shown live behind the card); the full grep-verified
+                  mount context stays in the aside. */}
+              {liveRoomPositionCaption(current.id) ?? baseSpec.context}
             </p>
           </div>
 
