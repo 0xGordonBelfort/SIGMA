@@ -312,8 +312,8 @@ export function CreatorTokenCueCard({
         className="group relative min-w-0 text-left"
       >
         <div className="flex gap-3">
-          {/* clean art square — no badge at all now (the LIVE pill moved to
-              the card's top-right corner, in the right-hand column) */}
+          {/* art square — the LIVE pill sits back in its TOP-LEFT corner
+              (borderless, white text + green pulse dot) */}
           <div
             ref={artWrapRef}
             className="relative h-[108px] w-[108px] shrink-0 overflow-hidden rounded-xl bg-black"
@@ -327,6 +327,12 @@ export function CreatorTokenCueCard({
                 tag="thumb"
               />
             </span>
+            {vm.creatorLive && (
+              <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-1 rounded-md bg-black/55 px-1.5 py-[3px] text-[9px] font-extrabold uppercase tracking-[0.08em] text-white backdrop-blur-md">
+                <span className="h-1 w-1 animate-pulse rounded-full bg-green-400" />
+                LIVE
+              </span>
+            )}
           </div>
 
           {/* content — three zones: [left text] · [middle mini-chart] ·
@@ -362,9 +368,8 @@ export function CreatorTokenCueCard({
                   MC
                 </span>
               </div>
-              {/* no `trailing` — the contract/USDC glyphs moved to the
-                  bottom-right corner, beside the bond-%. Blue @handle + a
-                  20%-larger avatar (h-5 w-5 -> h-6 w-6). */}
+              {/* blue @handle + low-opacity green "creator" badge right after
+                  it (afterHandle), on the same eyeline. */}
               <CreatorRow
                 ref={pfpRef}
                 creator={vm.creator}
@@ -373,16 +378,20 @@ export function CreatorTokenCueCard({
                 truncateHandle={10}
                 pfpClassName="h-6 w-6"
                 handleClassName="text-blue-400 hover:text-blue-300"
+                afterHandle={
+                  <span className="shrink-0 rounded-[4px] bg-green-500/15 px-1.5 py-[1px] text-[9px] font-bold uppercase tracking-[0.06em] text-green-400/80">
+                    creator
+                  </span>
+                }
               />
             </div>
 
-            {/* MIDDLE — compact "scrunched" chart, vertically centered. mr-3
-                nudges it LEFT so it reads as cohesively centred in the space
-                between the left stats and the right column (12px clear on the
-                left, 24px on the right). It expands ~24px outward on hover
-                INSIDE this centered column, so the MC / creator rows never
-                move and the card height stays fixed. */}
-            <div className="mr-[52px] flex w-14 shrink-0 items-center">
+            {/* MIDDLE — compact "scrunched" chart, vertically centered. w-[67px]
+                is 20% wider than the prior w-14; mr-[74px] nudges it ~22px
+                farther LEFT (toward the left stats). It expands sideways on
+                hover inside this fixed-height column, so the MC / creator rows
+                never move and the card height stays fixed. */}
+            <div className="mr-[74px] flex w-[67px] shrink-0 items-center">
               <CueCardSpark
                 ticker={vm.ticker}
                 change24hPct={vm.change24hPct}
@@ -390,23 +399,13 @@ export function CreatorTokenCueCard({
               />
             </div>
 
-            {/* RIGHT column — LIVE pill at the card's TOP-right corner (no
-                border); the bond-% LCD is pushed (mt-auto) to the BOTTOM-right
-                corner so the column is anchored at both ends. */}
+            {/* RIGHT column — the smart-contract symbols sit in the card's
+                TOP-right corner; the bond-% LCD is pushed (mt-auto) to the
+                BOTTOM-right corner, anchoring the column at both ends. */}
             <div className="flex shrink-0 flex-col items-end">
-              {vm.creatorLive && (
-                <span className="inline-flex items-center gap-1 rounded-md bg-black/55 px-1.5 py-[3px] text-[9px] font-extrabold uppercase tracking-[0.08em] text-white backdrop-blur-md">
-                  <span className="h-1 w-1 animate-pulse rounded-full bg-green-400" />
-                  LIVE
-                </span>
-              )}
-              {/* BOTTOM-right corner: the launch-contract icon + USDC pair
-                  marker sit to the LEFT of the bond-%, so the percentage lands
-                  in the far-right corner. (These glyphs used to ride the
-                  creator row's trailing slot.) */}
-              <div className="mt-auto flex items-center gap-1.5">
-                <CueFeatureGlyphs features={vm.features} all />
-                {!vm.graduated && (
+              <CueFeatureGlyphs features={vm.features} all />
+              {!vm.graduated && (
+                <div className="mt-auto">
                   <CueBondLCD
                     value={`${vm.bondPct}%`}
                     color={LCD_GREEN}
@@ -414,8 +413,8 @@ export function CreatorTokenCueCard({
                     inline
                     height={15}
                   />
-                )}
-              </div>
+                </div>
+              )}
             </div>
           </div>
         </div>

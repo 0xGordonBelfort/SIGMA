@@ -81,6 +81,9 @@ export const CreatorRow = forwardRef<
      *  h-5 w-5); `handleClassName` recolours the @handle (default ink-300). */
     pfpClassName?: string;
     handleClassName?: string;
+    /** Inline slot rendered immediately AFTER the @handle, on the same
+     *  eyeline (e.g. the timeline card's low-opacity "creator" badge). */
+    afterHandle?: ReactNode;
   }
 >(function CreatorRow(
   {
@@ -91,6 +94,7 @@ export const CreatorRow = forwardRef<
     trailing,
     pfpClassName,
     handleClassName,
+    afterHandle,
   },
   pfpRef
 ) {
@@ -133,6 +137,7 @@ export const CreatorRow = forwardRef<
           <Link href={`/profile/${creator.handle}`} className={handleClass}>
             @{shownHandle}
           </Link>
+          {afterHandle}
           {creator.badges && creator.badges.length > 0 && (
             <BadgeRow badges={creator.badges} size={12} />
           )}
@@ -162,6 +167,7 @@ export const CreatorRow = forwardRef<
           >
             @{shownHandle}
           </button>
+          {afterHandle}
           {creator.badges && creator.badges.length > 0 && (
             <BadgeRow badges={creator.badges} size={12} />
           )}
