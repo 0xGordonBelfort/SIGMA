@@ -34,6 +34,10 @@ import { PageRailAlternator } from "@/components/launchpad/PageRailAlternator";
 // Round 32 (item 7): the r30 slot registration (trending dropdown + gold Σ)
 // moved to the SHELL as defaults — no per-page top-bar wiring here anymore.
 import { LaunchCueCard } from "@/components/launchpad/LaunchCueCard";
+import {
+  TimelineLaunchCard,
+  TimelineMarketCard,
+} from "@/components/cuecards/TimelineCueCards";
 import { launchToPredictionShape } from "@/lib/launchpad/launchToPredictionShape";
 import {
   LivePredictionCard,
@@ -536,8 +540,8 @@ export function DiscoveryCard({
       </div>
       {item.kind === "token" ? (
         <>
-          <div className="h-[280px] rounded-2xl overflow-hidden border border-ink-700">
-            <LaunchCueCard launch={item.launch} compact />
+          <div className="rounded-2xl border border-ink-700 p-3">
+            <TimelineLaunchCard launch={item.launch} />
           </div>
           <div className="mt-1 max-w-md">
             <MarketEngagementRow
@@ -548,8 +552,8 @@ export function DiscoveryCard({
         </>
       ) : item.kind === "market" ? (
         <>
-          <div className="rounded-2xl overflow-hidden border border-ink-700">
-            <LivePredictionCard market={item.market} compact />
+          <div className="rounded-2xl border border-ink-700 p-3">
+            <TimelineMarketCard market={item.market} />
           </div>
           <div className="mt-1 max-w-md">
             <MarketEngagementRow market={item.market} hideReply />

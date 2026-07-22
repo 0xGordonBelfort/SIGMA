@@ -44,7 +44,7 @@ import {
 import { PostCard, PostCardData } from "@/components/post/PostCard";
 import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
 import { SigmaMark } from "@/components/ui/SigmaMark";
-import { LaunchCueCard } from "@/components/launchpad/LaunchCueCard";
+import { TimelineLaunchCard } from "@/components/cuecards/TimelineCueCards";
 import { reactionSourceFromPost } from "@/lib/reaction-sources";
 import type { ReactionSourceClip } from "@/lib/clip-studio";
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
@@ -477,10 +477,11 @@ export function CreatePostModal({
 
           {/* Quoted post embedded preview */}
           {quotedPost && <PostCard post={quotedPost} embedded />}
-          {/* Quoted token — the Q-card preview the timeline will render */}
+          {/* Quoted token — the Q-card preview the timeline will render
+              (the horizontal timeline cue card, matching the real feed). */}
           {quotedLaunch && (
-            <div className="mt-1">
-              <LaunchCueCard launch={quotedLaunch} compact />
+            <div className="mt-1 rounded-2xl border border-ink-700 p-3">
+              <TimelineLaunchCard launch={quotedLaunch} />
             </div>
           )}
 
