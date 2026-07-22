@@ -40,6 +40,10 @@ import { MOCK_LIVE_SPACES } from "@/lib/mock-content";
 import { PHASE2_DEMO_QCARDS } from "@/components/feed/phase2DemoQCards";
 import { launchToPredictionShape } from "@/lib/launchpad/launchToPredictionShape";
 import { LaunchCueCard } from "@/components/launchpad/LaunchCueCard";
+import {
+  TimelineLaunchCard,
+  TimelineMarketCard,
+} from "@/components/cuecards/TimelineCueCards";
 import { LivePredictionCard } from "@/components/prediction-markets/LivePredictionCard";
 import { MarketEngagementRow } from "@/components/prediction-markets/MarketEngagementRow";
 // Real local-function timeline bubbles, exported from FeedTabs so the tool
@@ -785,11 +789,11 @@ export const reviewVariants: ReviewVariant[] = [
     id: "presale-timeline-embed",
     label: l("presale-timeline-embed"),
     category: c("presale-timeline-embed"),
-    renderWidth: 224,
+    renderWidth: 380,
     // The presale from the user's For You screenshot — the REAL cuecards
-    // PreSaleCueCard mounted with the ANCR reference data. Distinct from
-    // presale-cue-card (launchpad/terminal grid data); this pins the ANCR
-    // seed to the shared-in-a-post timeline surface.
+    // PreSaleCueCard mounted with the ANCR reference data, in the HORIZONTAL
+    // timeline layout the feed now renders (art+PRESALE-badge left, content
+    // right, ◆/♥ bottom). Distinct from presale-cue-card (the vertical grid).
     render: () => (
       <PreSaleCueCard
         vm={ancrTimelinePresaleVM}
@@ -800,6 +804,7 @@ export const reviewVariants: ReviewVariant[] = [
         onStar={noop}
         onDemoProfile={noop}
         onToast={noop}
+        layout="timeline"
       />
     ),
   },
@@ -898,8 +903,8 @@ export const reviewVariants: ReviewVariant[] = [
     renderWidth: 600,
     render: () => (
       <div>
-        <div className="h-[280px] overflow-hidden rounded-2xl border border-ink-700">
-          <LaunchCueCard launch={embedLaunch} compact />
+        <div className="rounded-2xl border border-ink-700 p-3">
+          <TimelineLaunchCard launch={embedLaunch} />
         </div>
         <div className="mt-1 max-w-md">
           <MarketEngagementRow
@@ -918,8 +923,8 @@ export const reviewVariants: ReviewVariant[] = [
     render: () =>
       embedMarket ? (
         <div>
-          <div className="overflow-hidden rounded-2xl border border-ink-700">
-            <LivePredictionCard market={embedMarket} compact />
+          <div className="rounded-2xl border border-ink-700 p-3">
+            <TimelineMarketCard market={embedMarket} />
           </div>
           <div className="mt-1 max-w-md">
             <MarketEngagementRow market={embedMarket} hideReply />
