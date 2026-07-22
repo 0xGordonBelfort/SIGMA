@@ -314,11 +314,6 @@ export function CreatorTokenCueCard({
                 tag="thumb"
               />
             </span>
-            <CueCardSpark
-              ticker={vm.ticker}
-              change24hPct={vm.change24hPct}
-              placement="center"
-            />
             {vm.creatorLive ? (
               <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-1 rounded-md bg-black/65 px-1.5 py-[3px] text-[9px] font-extrabold uppercase tracking-[0.08em] text-white backdrop-blur-md ring-1 ring-green-400/50">
                 <span className="h-1 w-1 rounded-full bg-green-400 animate-pulse" />
@@ -344,6 +339,15 @@ export function CreatorTokenCueCard({
             </div>
             <div className="mt-0.5 text-[12px] font-medium text-ink-400">
               <span className="min-w-0 truncate">${vm.ticker}</span>
+            </div>
+            {/* green live chart — OFF the art now, sitting in the MIDDLE of the
+                content metrics; small at rest, ENLARGES on hover. */}
+            <div className="mt-1.5">
+              <CueCardSpark
+                ticker={vm.ticker}
+                change24hPct={vm.change24hPct}
+                placement="inline"
+              />
             </div>
             <div className="mt-[7px] flex items-center justify-between gap-2">
               <div className="min-w-0 text-[17px] font-extrabold tracking-[-0.01em] tabular-nums text-white">
