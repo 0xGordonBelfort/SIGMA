@@ -348,10 +348,14 @@ function ProfileCardHeader({ p }: { p: Tv2Profile }) {
 export function Tv2ProfileHoverCard({
   p,
   follow,
+  diamonds,
   className,
 }: {
   p: Tv2Profile;
   follow?: { following: boolean; onToggle: (e: React.MouseEvent) => void };
+  /** Optional Diamond Points row (◆ N) shown above the Follow button. Omitted
+   *  on the token-page creator hover; the cue-card creator hover passes it. */
+  diamonds?: number;
   className?: string;
 }) {
   return (
@@ -363,7 +367,16 @@ export function Tv2ProfileHoverCard({
       )}
     >
       <ProfileCardHeader p={p} />
-      <div className="px-3 pb-3 pt-1.5">
+      <div className="space-y-2 px-3 pb-3 pt-1.5">
+        {diamonds != null && (
+          <div className="flex items-center gap-1.5 rounded-lg border border-[#232723] bg-[#161916] px-2.5 py-1.5 text-[12.5px]">
+            <DiamondGlyph size={13} className="text-green-300" />
+            <span className="font-bold tabular-nums text-white">
+              {fmtCount(diamonds)}
+            </span>
+            <span className="text-[#8b938b]">Diamond Points</span>
+          </div>
+        )}
         <FollowToggle className="w-full" follow={follow} />
       </div>
     </div>
