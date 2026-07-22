@@ -20,10 +20,11 @@ export function CueCardSpark({
   ticker: string;
   change24hPct: number;
   /** "corner" (default, grid grammar: absolute overlay tucked in the art's
-   *  bottom-right → hovers into the bottom half). "inline" (timeline card:
-   *  NOT on the art — a normal-flow mini chart that sits among the content
-   *  metrics; small at rest, ENLARGES (taller) on hover, same 300ms + glow). */
-  placement?: "corner" | "inline";
+   *  bottom-right → hovers into the bottom half). "mini" (timeline card: NOT
+   *  on the art — a COMPACT chart that sits in its own vertically-centered
+   *  column between the left text and the right LIVE/% column; it expands only
+   *  slightly on hover, WITHIN that column, so the card height never changes). */
+  placement?: "corner" | "mini";
 }) {
   const points = useMemo(() => {
     const rnd = mulberry32(seedFrom(`${ticker}-spark`));
@@ -51,18 +52,20 @@ export function CueCardSpark({
   // top edge (no visible seam mid-art). The endpoint dot is gone (rest +
   // hover). Pure inset/opacity transitions (~300ms);
   // preserveAspectRatio-none SVG stretches smoothly between footprints.
-  // Timeline card: the green line is OFF the art — a normal-flow mini chart
-  // that sits among the content metrics. Small at rest (h-5); on card hover
-  // it ENLARGES taller (h-11) with the same 300ms ease + green glow. No
-  // legibility scrim needed (it's on the card surface, not the artwork).
-  if (placement === "inline") {
+  // Timeline card: the green line is OFF the art — a COMPACT ("scrunched")
+  // chart that lives in its own vertically-centered column between the left
+  // text and the right LIVE/% column. It grows only SLIGHTLY on hover, and
+  // because the parent column is centered and taller than the chart, that
+  // growth stays inside the column — the card height never changes and the
+  // market cap / creator rows are never pushed down.
+  if (placement === "mini") {
     return (
       <div
         aria-hidden
         data-testid="cue-spark"
-        className="pointer-events-none h-5 w-full overflow-hidden opacity-90 transition-[height,filter] duration-300 ease-out group-hover:h-11 group-hover:[filter:drop-shadow(0_0_6px_rgba(74,222,128,0.55))]"
+        className="pointer-events-none h-6 w-full opacity-80 transition-[height,opacity,filter] duration-200 ease-out group-hover:h-8 group-hover:opacity-100 group-hover:[filter:drop-shadow(0_0_5px_rgba(74,222,128,0.5))]"
       >
-        <Sparkline points={points} strokeWidth={2} className="h-full w-full" />
+        <Sparkline points={points} strokeWidth={1.75} className="h-full w-full" />
       </div>
     );
   }
