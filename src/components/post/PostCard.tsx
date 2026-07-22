@@ -552,7 +552,7 @@ export function PostCard({
                   <TimelineMarketCard market={quotedMarket} />
                 </div>
               ) : null}
-              <div className="mt-1 max-w-md">
+              <div className="mt-1 px-3">
                 {quotedLaunch ? (
                   <MarketEngagementRow
                     market={launchToPredictionShape(quotedLaunch)}

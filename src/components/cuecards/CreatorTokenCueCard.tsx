@@ -364,17 +364,9 @@ export function CreatorTokenCueCard({
           </div>
         </div>
 
-        <CueCardReactions
-          id={vm.mint}
-          hearts={hearts}
-          diamonds={diamonds}
-          hearted={hearted}
-          onHeart={(id, rects) =>
-            onHeart(id, rects, pfpRef.current?.getBoundingClientRect() ?? null)
-          }
-          className="mt-2.5"
-          diamondRef={diamondChipRef}
-        />
+        {/* No ◆/♥ reactions row in the timeline layout — the heart +
+            diamond metrics live in the PostCard engagement row below,
+            alongside the other actions (no duplicate). */}
       </article>
     );
   }
