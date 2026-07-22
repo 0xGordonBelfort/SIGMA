@@ -326,10 +326,20 @@ export function CreatorTokenCueCard({
               <div className="min-w-0 truncate text-[15px] font-bold leading-[1.25] tracking-[-0.01em] text-white">
                 {vm.name}
               </div>
-              {/* ticker + launch age on ONE eyeline — gap-3 puts the age 12px
-                  to the right of the ticker */}
+              {/* ONE eyeline: $ticker · 24h change · launch age (gap-3 = 12px
+                  between each). The 24h Δ is a PLAIN metric — no chip/pill,
+                  just green-up / rose-down text. */}
               <div className="mt-0.5 flex items-baseline gap-3 text-[12px] font-medium text-ink-400">
                 <span className="min-w-0 shrink truncate">${vm.ticker}</span>
+                <span
+                  className={cn(
+                    "shrink-0 font-semibold tabular-nums",
+                    vm.change24hPct >= 0 ? "text-green-400" : "text-rose-400"
+                  )}
+                >
+                  {vm.change24hPct >= 0 ? "+" : ""}
+                  {vm.change24hPct.toFixed(1)}%
+                </span>
                 <span className="shrink-0">
                   <CueAgeStamp createdAt={vm.launchedAt} />
                 </span>
@@ -350,10 +360,13 @@ export function CreatorTokenCueCard({
               />
             </div>
 
-            {/* MIDDLE — compact "scrunched" chart, vertically centered. It
-                expands slightly on hover INSIDE this centered column, so the
-                MC / creator rows never move and the card height is fixed. */}
-            <div className="flex w-14 shrink-0 items-center">
+            {/* MIDDLE — compact "scrunched" chart, vertically centered. mr-3
+                nudges it LEFT so it reads as cohesively centred in the space
+                between the left stats and the right column (12px clear on the
+                left, 24px on the right). It expands ~24px outward on hover
+                INSIDE this centered column, so the MC / creator rows never
+                move and the card height stays fixed. */}
+            <div className="mr-3 flex w-14 shrink-0 items-center">
               <CueCardSpark
                 ticker={vm.ticker}
                 change24hPct={vm.change24hPct}
@@ -361,9 +374,10 @@ export function CreatorTokenCueCard({
               />
             </div>
 
-            {/* RIGHT column — LIVE pill in the card's top-right corner (NO
-                border) with the bond-% LCD beneath it */}
-            <div className="flex shrink-0 flex-col items-end gap-2">
+            {/* RIGHT column — LIVE pill at the card's TOP-right corner (no
+                border); the bond-% LCD is pushed (mt-auto) to the BOTTOM-right
+                corner so the column is anchored at both ends. */}
+            <div className="flex shrink-0 flex-col items-end">
               {vm.creatorLive && (
                 <span className="inline-flex items-center gap-1 rounded-md bg-black/55 px-1.5 py-[3px] text-[9px] font-extrabold uppercase tracking-[0.08em] text-green-300 backdrop-blur-md">
                   <span className="h-1 w-1 animate-pulse rounded-full bg-green-400" />
@@ -371,13 +385,15 @@ export function CreatorTokenCueCard({
                 </span>
               )}
               {!vm.graduated && (
-                <CueBondLCD
-                  value={`${vm.bondPct}%`}
-                  color={LCD_GREEN}
-                  glow={GLOW_GREEN}
-                  inline
-                  height={15}
-                />
+                <div className="mt-auto">
+                  <CueBondLCD
+                    value={`${vm.bondPct}%`}
+                    color={LCD_GREEN}
+                    glow={GLOW_GREEN}
+                    inline
+                    height={15}
+                  />
+                </div>
               )}
             </div>
           </div>
