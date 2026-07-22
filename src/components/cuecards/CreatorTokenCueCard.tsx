@@ -300,7 +300,8 @@ export function CreatorTokenCueCard({
         className="group relative min-w-0 text-left"
       >
         <div className="flex gap-3">
-          {/* clean art square — ONLY a status badge in the top-left */}
+          {/* clean art square — no badge at all now (the LIVE pill moved to
+              the card's top-right corner, in the right-hand column) */}
           <div
             ref={artWrapRef}
             className="relative h-[108px] w-[108px] shrink-0 overflow-hidden rounded-xl bg-black"
@@ -314,48 +315,61 @@ export function CreatorTokenCueCard({
                 tag="thumb"
               />
             </span>
-            {vm.creatorLive ? (
-              <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-1 rounded-md bg-black/65 px-1.5 py-[3px] text-[9px] font-extrabold uppercase tracking-[0.08em] text-white backdrop-blur-md ring-1 ring-green-400/50">
-                <span className="h-1 w-1 rounded-full bg-green-400 animate-pulse" />
-                LIVE
-              </span>
-            ) : (
-              <span className="absolute left-1.5 top-1.5 inline-flex items-center rounded-md bg-black/60 px-1.5 py-[3px] text-[9px] font-extrabold uppercase tracking-[0.08em] text-ink-200 backdrop-blur-md ring-1 ring-white/15">
-                Token
-              </span>
-            )}
           </div>
 
-          {/* content column */}
-          <div className="flex min-w-0 flex-1 flex-col">
-            {/* name (left) + launch time (TOP-RIGHT) */}
-            <div className="flex items-baseline justify-between gap-2">
-              <div className="min-w-0 flex-1 truncate text-[15px] font-bold leading-[1.25] tracking-[-0.01em] text-white">
+          {/* content — three zones: [left text] · [middle mini-chart] ·
+              [right LIVE/% column]. gap-3 keeps the chart from touching
+              either side. */}
+          <div className="flex min-w-0 flex-1 gap-3">
+            {/* LEFT text column */}
+            <div className="flex min-w-0 flex-1 flex-col">
+              <div className="min-w-0 truncate text-[15px] font-bold leading-[1.25] tracking-[-0.01em] text-white">
                 {vm.name}
               </div>
-              <div className="shrink-0 text-[12px] font-medium text-ink-400">
-                <CueAgeStamp createdAt={vm.launchedAt} />
+              {/* ticker + launch age on ONE eyeline — gap-3 puts the age 12px
+                  to the right of the ticker */}
+              <div className="mt-0.5 flex items-baseline gap-3 text-[12px] font-medium text-ink-400">
+                <span className="min-w-0 shrink truncate">${vm.ticker}</span>
+                <span className="shrink-0">
+                  <CueAgeStamp createdAt={vm.launchedAt} />
+                </span>
               </div>
-            </div>
-            <div className="mt-0.5 text-[12px] font-medium text-ink-400">
-              <span className="min-w-0 truncate">${vm.ticker}</span>
-            </div>
-            {/* green live chart — OFF the art now, sitting in the MIDDLE of the
-                content metrics; small at rest, ENLARGES on hover. */}
-            <div className="mt-1.5">
-              <CueCardSpark
-                ticker={vm.ticker}
-                change24hPct={vm.change24hPct}
-                placement="inline"
-              />
-            </div>
-            <div className="mt-[7px] flex items-center justify-between gap-2">
-              <div className="min-w-0 text-[17px] font-extrabold tracking-[-0.01em] tabular-nums text-white">
+              <div className="mt-[7px] min-w-0 text-[17px] font-extrabold tracking-[-0.01em] tabular-nums text-white">
                 {formatUsdCompact(vm.marketCapUsd)}
                 <span className="ml-1 text-[10px] font-semibold tracking-[0.04em] text-ink-500">
                   MC
                 </span>
               </div>
+              <CreatorRow
+                ref={pfpRef}
+                creator={vm.creator}
+                onDemoProfile={onDemoProfile}
+                className="mt-[9px]"
+                truncateHandle={10}
+                trailing={<CueFeatureGlyphs features={vm.features} />}
+              />
+            </div>
+
+            {/* MIDDLE — compact "scrunched" chart, vertically centered. It
+                expands slightly on hover INSIDE this centered column, so the
+                MC / creator rows never move and the card height is fixed. */}
+            <div className="flex w-14 shrink-0 items-center">
+              <CueCardSpark
+                ticker={vm.ticker}
+                change24hPct={vm.change24hPct}
+                placement="mini"
+              />
+            </div>
+
+            {/* RIGHT column — LIVE pill in the card's top-right corner (NO
+                border) with the bond-% LCD beneath it */}
+            <div className="flex shrink-0 flex-col items-end gap-2">
+              {vm.creatorLive && (
+                <span className="inline-flex items-center gap-1 rounded-md bg-black/55 px-1.5 py-[3px] text-[9px] font-extrabold uppercase tracking-[0.08em] text-green-300 backdrop-blur-md">
+                  <span className="h-1 w-1 animate-pulse rounded-full bg-green-400" />
+                  LIVE
+                </span>
+              )}
               {!vm.graduated && (
                 <CueBondLCD
                   value={`${vm.bondPct}%`}
@@ -366,14 +380,6 @@ export function CreatorTokenCueCard({
                 />
               )}
             </div>
-            <CreatorRow
-              ref={pfpRef}
-              creator={vm.creator}
-              onDemoProfile={onDemoProfile}
-              className="mt-[9px]"
-              truncateHandle={10}
-              trailing={<CueFeatureGlyphs features={vm.features} />}
-            />
           </div>
         </div>
 
