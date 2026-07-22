@@ -316,7 +316,7 @@ export function CreatorTokenCueCard({
               the card's top-right corner, in the right-hand column) */}
           <div
             ref={artWrapRef}
-            className="relative h-[130px] w-[130px] shrink-0 overflow-hidden rounded-xl bg-black"
+            className="relative h-[108px] w-[108px] shrink-0 overflow-hidden rounded-xl bg-black"
           >
             <span className="absolute inset-0 block">
               <CueCardArt
