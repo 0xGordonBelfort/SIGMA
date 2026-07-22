@@ -16,6 +16,7 @@ import {
   type ReviewStatus,
 } from "@/lib/cuecards/reviewCardBaseSpecs";
 import { reviewVariants } from "./catalog";
+import { SurfaceMockup } from "./SurfaceMockup";
 
 const LS_KEY = "sigma:cue-card-review:v1";
 
@@ -306,55 +307,82 @@ export function CueCardReviewClient() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-[1200px] px-6 py-8">
-        {/* Card label + category */}
-        <div className="mb-4 flex flex-wrap items-center gap-3">
-          <span className="rounded-full border border-sky-400/30 bg-sky-400/10 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-sky-300">
+      <main className="mx-auto max-w-[1200px] px-6 py-5">
+        {/* Card label + category — LOCKED to a single line (h-9, no wrap) so a
+            long label never reflows the row and shifts everything below on
+            Prev/Next. The label truncates; full label is always readable in
+            the sticky header counter context + spec panel. */}
+        <div className="mb-3 flex h-9 items-center gap-3">
+          <span className="shrink-0 rounded-full border border-sky-400/30 bg-sky-400/10 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-sky-300">
             {current.category}
           </span>
-          <h1 className="text-lg font-bold">{current.label}</h1>
+          <h1 className="min-w-0 flex-1 truncate text-lg font-bold" title={current.label}>
+            {current.label}
+          </h1>
           <span
-            className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider ${STATUS_TONE[status]}`}
+            className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider ${STATUS_TONE[status]}`}
           >
             {STATUS_LABEL[status]}
           </span>
         </div>
 
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_320px]">
-          {/* Isolated viewport — FIXED height so the stage never grows/shrinks
-              per card (a 372px cue card vs a 600×430 embed no longer shifts
-              everything below). The card stays centered; anything taller than
-              the stage scrolls inside it (overflow-auto). */}
-          <div className="flex h-[560px] flex-col items-center justify-center overflow-auto rounded-2xl border border-white/10 bg-[#12151a] p-10">
-            {mounted ? (
-              // Anchor-click guard: neutralize whole-card <a>/Link navigation so
-              // a stray click can't lose the review page. Buttons still work.
-              <div
-                onClickCapture={(e) => {
-                  const a = (e.target as HTMLElement).closest("a[href]");
-                  if (a) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                  }
-                }}
-                // `relative` + min-h so absolutely-positioned cards (the
-                // PinnedOverlayBubble / AgentPinnedBubble overlay family,
-                // built to pin to a video-frame corner) anchor to THIS
-                // centered render-width box instead of escaping up the tree
-                // to the viewport's right edge (which left the box empty).
-                className="relative flex min-h-[160px] items-center justify-center"
-                style={{ width: current.renderWidth }}
-                ref={cardHostRef}
-              >
-                {current.render()}
-              </div>
-            ) : (
-              <div className="text-sm text-ink-500">Loading card…</div>
-            )}
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-[1fr_320px]">
+          {/* LEFT: the card rendered CRISP inside a faint wireframe of its real
+              surrounding UI (SurfaceMockup) — the visual "where it appears".
+              The stage is a FIXED 560px box the mockup fills; it never resizes
+              per card, so navigation can't shift anything. Tall cards clip
+              inside the box (overflow-hidden) rather than push the page. */}
+          <div>
+            {/* Anchor-click guard: neutralize whole-card <a>/Link navigation so
+                a stray click can't lose the review page. Buttons still work. */}
+            <div
+              onClickCapture={(e) => {
+                const a = (e.target as HTMLElement).closest("a[href]");
+                if (a) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                }
+              }}
+              className="relative h-[560px] overflow-hidden rounded-2xl border border-white/10 bg-[#12151a]"
+            >
+              {mounted ? (
+                <SurfaceMockup
+                  variantId={current.id}
+                  category={current.category}
+                  slotWidth={current.renderWidth}
+                >
+                  {/* `relative` so absolutely-positioned overlay cards (the
+                      PinnedOverlayBubble / AgentPinnedBubble family) anchor to
+                      THIS render-width box; ref captures the real card's
+                      computed layout on approval. */}
+                  <div
+                    className="relative"
+                    style={{ width: current.renderWidth }}
+                    ref={cardHostRef}
+                  >
+                    {current.render()}
+                  </div>
+                </SurfaceMockup>
+              ) : (
+                <div className="flex h-full items-center justify-center text-sm text-ink-500">
+                  Loading card…
+                </div>
+              )}
+            </div>
+            {/* Quick pointer under the stage — clamped to 2 lines (fixed h-9)
+                so a long context string can never reflow the decision bar
+                below. The full, untruncated context is in the aside. */}
+            <p className="mt-2 line-clamp-2 h-9 text-[11px] leading-snug text-ink-400">
+              <span className="font-bold text-sky-300">📍 Where it appears — </span>
+              {baseSpec.context}
+            </p>
           </div>
 
-          {/* Spec + controls panel */}
-          <aside className="flex flex-col gap-4">
+          {/* RIGHT: spec + controls — FIXED 560px height with internal scroll,
+              so the variable-length spec / context / captured / comment blocks
+              are absorbed here (grid row is always exactly 560px, never grows
+              or shrinks between variants). */}
+          <aside className="flex h-[560px] flex-col gap-3 overflow-y-auto pr-1">
             <div className="rounded-2xl border border-white/10 bg-[#12151a] p-4">
               <div className="mb-2 text-[11px] font-bold uppercase tracking-wider text-ink-500">
                 Authored spec
