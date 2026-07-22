@@ -50,6 +50,7 @@ export function PredictionMarketCueCard({
   onBet: onBetOverride,
   hoverLift = true,
   onStar,
+  layout = "grid",
 }: {
   vm: MarketCueCardVM;
   hearts: number;
@@ -77,6 +78,11 @@ export function PredictionMarketCueCard({
     rects: HeartTapRects,
     creatorRect?: DOMRect | null
   ) => void;
+  /** "grid" (default, vertical) vs "timeline" (horizontal: clean art
+   *  square on the LEFT with only the PREDICTION badge, content column on
+   *  the RIGHT with the odds LCD moved off the art onto the YES/NO row,
+   *  reactions spanning the bottom) — the reposted-in-feed layout. */
+  layout?: "grid" | "timeline";
 }) {
   const pfpRef = useRef<HTMLSpanElement>(null);
   const diamondChipRef = useRef<HTMLSpanElement>(null);
@@ -114,6 +120,114 @@ export function PredictionMarketCueCard({
       </span>
     );
   };
+
+  // ── TIMELINE (horizontal) layout — reposted in the For You feed ──────────
+  // Same primitives as the grid market card, re-arranged: a clean art SQUARE
+  // on the left (only the PREDICTION badge top-left — no star/⋮/BuyTicker and
+  // the odds LCD is OFF the art), the content column on the right (question ·
+  // category/vol/ends+age · YES/NO + winning-side odds LCD · creator), and the
+  // ◆-left/♥-right reactions row spanning the bottom.
+  if (layout === "timeline") {
+    return (
+      <article
+        data-testid="market-card"
+        data-winning={winningSide}
+        className="group relative min-w-0 text-left"
+      >
+        <div className="flex gap-3">
+          {/* clean art square — ONLY the PREDICTION badge in the top-left */}
+          <div
+            ref={artWrapRef}
+            className="relative h-[108px] w-[108px] shrink-0 overflow-hidden rounded-xl bg-black"
+          >
+            <span className="absolute inset-0 block">
+              <CueCardArt
+                ticker={vm.slug}
+                motif={vm.motif}
+                hue={vm.hue}
+                imageUrl={vm.imageUrl}
+                tag="thumb"
+              />
+            </span>
+            <span className="absolute left-1.5 top-1.5 inline-flex items-center rounded-md bg-black/65 px-1.5 py-[3px] text-[9px] font-extrabold uppercase tracking-[0.08em] text-white backdrop-blur-md ring-1 ring-white/20">
+              Prediction
+            </span>
+          </div>
+
+          {/* content column */}
+          <div className="flex min-w-0 flex-1 flex-col">
+            <h3 className="min-w-0 text-[14px] font-bold leading-[1.25] tracking-[-0.01em] text-white [display:-webkit-box] [-webkit-box-orient:vertical] [-webkit-line-clamp:2] overflow-hidden">
+              {vm.question}
+            </h3>
+            <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px] font-medium tabular-nums text-ink-400">
+              <span className="min-w-0 truncate">
+                {vm.category} · {formatUsdCompact(vm.volumeUsd)} vol · ends{" "}
+                {vm.endsLabel}
+              </span>
+              <CueAgeStamp createdAt={vm.createdAt} />
+            </div>
+            {/* YES/NO (flip to $ on hover) + winning-side odds LCD (moved
+                off the art onto this eyeline, mirroring the token bond%) */}
+            <div className="mt-[7px] flex items-center justify-between gap-2">
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => onBet("YES")}
+                  data-testid="bet-yes"
+                  className="group/yes rounded-[7px] bg-blue-400/10 px-3.5 py-1 text-[10.5px] font-extrabold tabular-nums text-blue-300 transition hover:bg-blue-400/20"
+                >
+                  <span className="group-hover/yes:hidden">YES</span>
+                  <span className="hidden group-hover/yes:inline">
+                    {fmtPrice(vm.yesPriceUsd)}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onBet("NO")}
+                  data-testid="bet-no"
+                  className="group/no rounded-[7px] bg-orange-400/10 px-3.5 py-1 text-[10.5px] font-extrabold tabular-nums text-orange-300 transition hover:bg-orange-400/20"
+                >
+                  <span className="group-hover/no:hidden">NO</span>
+                  <span className="hidden group-hover/no:inline">
+                    {fmtPrice(vm.noPriceUsd)}
+                  </span>
+                </button>
+              </div>
+              <CueBondLCD
+                value={`${oddsPct}%`}
+                color={yesWinning ? LCD_YES_BLUE : LCD_NO_ORANGE}
+                glow={yesWinning ? GLOW_YES : GLOW_NO}
+                testId={yesWinning ? "odds-lcd-yes" : "odds-lcd-no"}
+                inline
+                height={15}
+              />
+            </div>
+            {vm.creator && (
+              <CreatorRow
+                ref={pfpRef}
+                creator={vm.creator}
+                onDemoProfile={onDemoProfile}
+                className="mt-[9px]"
+                truncateHandle={10}
+              />
+            )}
+          </div>
+        </div>
+
+        <CueCardReactions
+          id={vm.id}
+          hearts={hearts}
+          diamonds={diamonds}
+          hearted={hearted}
+          onHeart={(id, rects) =>
+            onHeart(id, rects, pfpRef.current?.getBoundingClientRect() ?? null)
+          }
+          className="mt-2.5"
+          diamondRef={diamondChipRef}
+        />
+      </article>
+    );
+  }
 
   return (
     <article
