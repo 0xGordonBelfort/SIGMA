@@ -7,13 +7,7 @@
 // produced by each `render()` and only mounted after the tool flags `mounted`
 // (avoids SSR/Date hydration diffs).
 
-import {
-  useEffect,
-  useRef,
-  useState,
-  type ReactNode,
-  type RefObject,
-} from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { TrendingUp } from "lucide-react";
 
 import {
@@ -82,6 +76,7 @@ import {
   DRAWER_PINNED,
   DRAWER_SUPERCHATS,
   type ChartToken,
+  type ContentMode,
 } from "@/components/liveroom/content/ContentSlot";
 import { SpeakerTile } from "@/components/liveroom/stage/SpeakerTile";
 import type { MobileHost } from "@/components/stream/MobileLiveLayout";
@@ -124,7 +119,7 @@ import {
   ReactionsOverlay,
   type FloatingReaction,
 } from "@/components/liveroom/stage/ReactionsOverlay";
-import { TopBarRewardFx } from "@/components/liveroom/chrome/TopBarRewardFx";
+import { LiveTopBar } from "@/components/liveroom/chrome/LiveTopBar";
 import { DockTokenSemiView } from "@/components/dock/DockSemiExpanded";
 import { entryToTv2Token } from "@/components/launchpad/LaunchpadPageLayout";
 
@@ -671,58 +666,75 @@ function SuperChatCelebrationDemo() {
   );
 }
 
-// TopBarRewardFx renders nothing at rest (fx keyed by heart/diamond deltas).
-// Draw a mock top bar with the required refs + spam hearts on an interval so
-// the +N / diamond-burst / +1 beats fire.
+// The reward layer isn't a standalone card — it lives ON the real Live Room top
+// bar (LiveTopBar wires TopBarRewardFx internally). So mount the ACTUAL top bar
+// (creator identity + room title + LIVE + listeners + hearts + diamonds + ⋯
+// menu) and drive hearts in realistic FLURRIES: a burst of taps (the "+N" pops
+// and accumulates), then an idle gap (the "+N" floats away), and the green
+// diamond EXPLOSION + one diamond fluttering to the counter fire ONLY when a new
+// 25-heart milestone is crossed (diamondAwardKey) — never a constant burst.
+const TOPBAR_HEART_START = 9213; // just under a 25-milestone → first explosion
+// after ~one flurry, then periodically.
+const TOPBAR_FLURRY = 12; // ticks of tapping per flurry
+const TOPBAR_IDLE = 12; // ticks of idle (so the "+N" floats away between flurries)
 function TopBarRewardFxDemo() {
-  const rootRef = useRef<HTMLDivElement | null>(null);
-  const heartRef = useRef<HTMLSpanElement | null>(null);
-  const diamondRef = useRef<HTMLSpanElement | null>(null);
-  const [hearts, setHearts] = useState(0);
-  const [diamonds, setDiamonds] = useState(0);
+  const [hearts, setHearts] = useState(TOPBAR_HEART_START);
   const [awardKey, setAwardKey] = useState(0);
-  const prevMilestone = useRef(0);
+  const milestone = useRef(Math.floor(TOPBAR_HEART_START / 25));
+  const tick = useRef(0);
   useEffect(() => {
-    const t = window.setInterval(() => {
+    const iv = window.setInterval(() => {
+      tick.current += 1;
+      // flurry → idle → flurry … only tap hearts during the flurry window.
+      if (tick.current % (TOPBAR_FLURRY + TOPBAR_IDLE) >= TOPBAR_FLURRY) return;
       setHearts((h) => {
-        const next = h + 3;
-        const milestone = Math.floor(next / 25);
-        if (milestone > prevMilestone.current) {
-          prevMilestone.current = milestone;
-          setAwardKey((k) => k + 1);
+        const next = h + 1;
+        const m = Math.floor(next / 25);
+        if (m > milestone.current) {
+          milestone.current = m;
+          setAwardKey((k) => k + 1); // ONE diamond explosion per 25-heart milestone
         }
         return next;
       });
-    }, 900);
-    return () => window.clearInterval(t);
+    }, 200);
+    return () => window.clearInterval(iv);
   }, []);
   return (
     <div
-      ref={rootRef}
-      className="relative flex h-[64px] w-full items-center justify-end gap-4 rounded-2xl border border-white/10 bg-[#0d1310] px-4"
+      className="overflow-hidden rounded-2xl border border-ink-600"
+      style={{ width: 505, background: "#18181B" }}
     >
-      <span className="text-[11px] font-bold uppercase tracking-wider text-ink-400">
-        Live top bar (mock)
-      </span>
-      <span
-        ref={heartRef}
-        className="inline-flex items-center gap-1 text-sm font-extrabold tabular-nums text-pink-300"
-      >
-        ♥ {hearts}
-      </span>
-      <span
-        ref={diamondRef}
-        className="inline-flex items-center gap-1 text-sm font-extrabold tabular-nums text-green-300"
-      >
-        ◆ {diamonds}
-      </span>
-      <TopBarRewardFx
+      <LiveTopBar
+        title="Sigma Live — The Social Σxchange"
+        token={null}
+        host={{ username: "max", displayName: "Max", avatarUrl: null }}
+        taggedBy="creator"
+        floating={false}
+        listenerCount={1284}
         heartTotal={hearts}
         diamondAwardKey={awardKey}
-        heartRef={heartRef as RefObject<HTMLElement | null>}
-        diamondRef={diamondRef as RefObject<HTMLElement | null>}
-        rootRef={rootRef as RefObject<HTMLElement | null>}
-        onDiamondLanded={() => setDiamonds((d) => d + 1)}
+        diamondTotal={430}
+        isHost
+        isCreator
+        coPilotEnabled
+        readAloudEnabled={false}
+        showOverlayEnabled={false}
+        pendingRequestsCount={0}
+        contentMode={"video" as ContentMode}
+        onPickContentMode={noop}
+        onTapHostInfo={noop}
+        toggleReadAloud={noop}
+        toggleShowOverlay={noop}
+        onToggleCoPilot={noop}
+        onOpenMaxLoreEditor={noop}
+        muteAllSpeakers={noop}
+        unmuteAllSpeakers={noop}
+        endSpace={noop}
+        drawerOpen={false}
+        onToggleDrawer={noop}
+        onOpenTicker={noop}
+        hasAd={false}
+        onOpenAds={noop}
       />
     </div>
   );
@@ -1594,7 +1606,7 @@ export const reviewVariants: ReviewVariant[] = [
     id: "topbar-reward-fx",
     label: l("topbar-reward-fx"),
     category: c("topbar-reward-fx"),
-    renderWidth: 380,
+    renderWidth: 505,
     render: () => <TopBarRewardFxDemo />,
   },
 

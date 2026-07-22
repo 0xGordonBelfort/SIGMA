@@ -594,7 +594,7 @@ const LIVEROOM_SLOTS: Record<string, LrSlot> = {
   "superchat-celebration": { region: "whole-room", anchor: "centroid", L: 50, T: 40 },
   "ad-player-overlay": { region: "over-board", anchor: "top-left", L: 3, T: 13, W: 94 },
   "reactions-overlay": { region: "speaker-grid", anchor: "centroid", L: 50, T: 68 },
-  "topbar-reward-fx": { region: "top-bar", anchor: "centroid", L: 50, T: 8 },
+  "topbar-reward-fx": { region: "top-bar", anchor: "top-left", L: 3, T: 1, W: 94 },
   "minimized-bubble": {
     region: "app-corner",
     anchor: "right",
