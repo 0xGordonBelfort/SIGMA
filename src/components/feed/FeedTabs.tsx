@@ -543,7 +543,7 @@ export function DiscoveryCard({
           <div className="rounded-2xl border border-ink-700 p-3">
             <TimelineLaunchCard launch={item.launch} />
           </div>
-          <div className="mt-1 max-w-md">
+          <div className="mt-1 px-3">
             <MarketEngagementRow
               market={launchToPredictionShape(item.launch)}
               hideReply
@@ -555,7 +555,7 @@ export function DiscoveryCard({
           <div className="rounded-2xl border border-ink-700 p-3">
             <TimelineMarketCard market={item.market} />
           </div>
-          <div className="mt-1 max-w-md">
+          <div className="mt-1 px-3">
             <MarketEngagementRow market={item.market} hideReply />
           </div>
         </>

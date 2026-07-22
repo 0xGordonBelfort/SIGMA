@@ -906,7 +906,7 @@ export const reviewVariants: ReviewVariant[] = [
         <div className="rounded-2xl border border-ink-700 p-3">
           <TimelineLaunchCard launch={embedLaunch} />
         </div>
-        <div className="mt-1 max-w-md">
+        <div className="mt-1 px-3">
           <MarketEngagementRow
             market={launchToPredictionShape(embedLaunch)}
             hideReply
@@ -926,7 +926,7 @@ export const reviewVariants: ReviewVariant[] = [
           <div className="rounded-2xl border border-ink-700 p-3">
             <TimelineMarketCard market={embedMarket} />
           </div>
-          <div className="mt-1 max-w-md">
+          <div className="mt-1 px-3">
             <MarketEngagementRow market={embedMarket} hideReply />
           </div>
         </div>
