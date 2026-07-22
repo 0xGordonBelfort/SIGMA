@@ -328,6 +328,12 @@ export function CueCardReviewClient() {
                     e.stopPropagation();
                   }
                 }}
+                // `relative` + min-h so absolutely-positioned cards (the
+                // PinnedOverlayBubble / AgentPinnedBubble overlay family,
+                // built to pin to a video-frame corner) anchor to THIS
+                // centered render-width box instead of escaping up the tree
+                // to the viewport's right edge (which left the box empty).
+                className="relative flex min-h-[160px] items-center justify-center"
                 style={{ width: current.renderWidth }}
                 ref={cardHostRef}
               >
