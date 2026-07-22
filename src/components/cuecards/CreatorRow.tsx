@@ -76,9 +76,22 @@ export const CreatorRow = forwardRef<
     /** Round 22: far-right slot on the same row (the creator card's
      *  launch-contract + USDC icons). */
     trailing?: ReactNode;
+    /** Optional presentation overrides so a surface can restyle the identity
+     *  without forking the row. `pfpClassName` sizes the avatar box (default
+     *  h-5 w-5); `handleClassName` recolours the @handle (default ink-300). */
+    pfpClassName?: string;
+    handleClassName?: string;
   }
 >(function CreatorRow(
-  { creator, onDemoProfile, className, truncateHandle, trailing },
+  {
+    creator,
+    onDemoProfile,
+    className,
+    truncateHandle,
+    trailing,
+    pfpClassName,
+    handleClassName,
+  },
   pfpRef
 ) {
   const shownHandle =
@@ -88,9 +101,17 @@ export const CreatorRow = forwardRef<
   // The ref wrapper is the DiamondRewards flight target; the visual box
   // itself is the shared CreatorPfp (round 23 — one presentation, no forks).
   const pfpBox: ReactNode = (
-    <span ref={pfpRef} className="block h-5 w-5 shrink-0">
+    <span
+      ref={pfpRef}
+      className={cn("block shrink-0", pfpClassName ?? "h-5 w-5")}
+    >
       <CreatorPfp creator={creator} />
     </span>
+  );
+  // Shared @handle typography; the colour is overridable per surface.
+  const handleClass = cn(
+    "min-w-0 truncate text-[12px] font-semibold transition hover:underline hover:underline-offset-2",
+    handleClassName ?? "text-ink-300 hover:text-white"
   );
 
   return (
@@ -109,10 +130,7 @@ export const CreatorRow = forwardRef<
           >
             {pfpBox}
           </Link>
-          <Link
-            href={`/profile/${creator.handle}`}
-            className="min-w-0 truncate text-[12px] font-semibold text-ink-300 transition hover:text-white hover:underline hover:underline-offset-2"
-          >
+          <Link href={`/profile/${creator.handle}`} className={handleClass}>
             @{shownHandle}
           </Link>
           {creator.badges && creator.badges.length > 0 && (
@@ -140,7 +158,7 @@ export const CreatorRow = forwardRef<
               e.stopPropagation();
               onDemoProfile(creator.handle);
             }}
-            className="min-w-0 truncate text-left text-[12px] font-semibold text-ink-300 transition hover:text-white hover:underline hover:underline-offset-2"
+            className={cn("text-left", handleClass)}
           >
             @{shownHandle}
           </button>
