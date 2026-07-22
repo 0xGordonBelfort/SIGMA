@@ -43,6 +43,10 @@ import { reactionSourceFromPost } from "@/lib/reaction-sources";
 import type { ReactionSourceClip } from "@/lib/clip-studio";
 import { LaunchCueCard } from "@/components/launchpad/LaunchCueCard";
 import { tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
+import {
+  TimelineLaunchCard,
+  TimelineMarketCard,
+} from "@/components/cuecards/TimelineCueCards";
 import { launchToPredictionShape } from "@/lib/launchpad/launchToPredictionShape";
 import {
   LivePredictionCard,
@@ -510,13 +514,14 @@ export function PostCard({
             </p>
           )}
 
-          {/* Token / prediction-market Q-card. The quoter's text (if
-              any) sits above via the body block, then the cue card,
-              with MarketEngagementRow beneath it so the 📣 Call button
-              appears in the engagement bar. The token card keeps the
-              full-bleed h-[280px] frame; the prediction card now uses
-              the image-top CreatorTokenCard-style layout, which sizes
-              to its own content (no fixed height). */}
+          {/* Token / pre-sale / prediction-market Q-card. The quoter's
+              text (if any) sits above via the body block, then the
+              HORIZONTAL timeline cue card (TimelineLaunchCard /
+              TimelineMarketCard — cuecards layout="timeline": clean art
+              square left, content column right, ◆/♥ reactions bottom),
+              inside a padded border frame that sizes to its own content.
+              MarketEngagementRow sits beneath so the 📣 Call button
+              appears in the engagement bar. */}
           {isQcard && (
             <div className="mt-3">
               {quotedLaunch ? (
@@ -538,13 +543,13 @@ export function PostCard({
                       router.push(tokenHref(quotedLaunch.mint));
                     }
                   }}
-                  className="h-[280px] rounded-2xl overflow-hidden border border-ink-700 cursor-pointer"
+                  className="rounded-2xl border border-ink-700 cursor-pointer p-3"
                 >
-                  <LaunchCueCard launch={quotedLaunch} compact />
+                  <TimelineLaunchCard launch={quotedLaunch} />
                 </div>
               ) : quotedMarket ? (
-                <div className="rounded-2xl overflow-hidden border border-ink-700">
-                  <LivePredictionCard market={quotedMarket} compact />
+                <div className="rounded-2xl border border-ink-700 p-3">
+                  <TimelineMarketCard market={quotedMarket} />
                 </div>
               ) : null}
               <div className="mt-1 max-w-md">
