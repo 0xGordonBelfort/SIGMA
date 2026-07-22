@@ -24,7 +24,7 @@ import {
   launchToPresaleCueVM,
   marketToCueVM,
 } from "@/components/cuecards/adapters";
-import type { MarketCueCardVM } from "@/lib/cuecards/types";
+import type { MarketCueCardVM, PresaleCueCardVM } from "@/lib/cuecards/types";
 import {
   TrendingRailCard,
   railStatsForEntry,
@@ -126,6 +126,28 @@ const tokenLaunch = FAKE_SIGMA_LAUNCHES[0];
 const presaleLaunch = FAKE_SIGMA_LAUNCHES[3] ?? FAKE_SIGMA_LAUNCHES[0];
 const tokenCueVM = launchToTokenCueVM(tokenLaunch);
 const presaleCueVM = launchToPresaleCueVM(presaleLaunch);
+
+// The EXACT presale from the user's For You screenshot — the ANCR seed
+// (src/lib/cuecards/seeds.ts): Anchor Harbor / $ANCR, 312 / 500 SOL raised,
+// 62% filled, @harbormaster, ♥1.9K ◆3.2K. Hand-built as a PresaleCueCardVM
+// so the reviewed card matches the screenshot pixel-for-pixel (rings motif,
+// hue 160) rather than reusing the launchpad's FAKE_SIGMA_LAUNCHES presale.
+const ancrTimelinePresaleVM: PresaleCueCardVM = {
+  kind: "presale",
+  mint: "review-ancr-timeline-presale",
+  name: "Anchor Harbor",
+  ticker: "ANCR",
+  imageUrl: null,
+  raisedSol: 312,
+  targetSol: 500,
+  bondPct: 62,
+  creator: { handle: "harbormaster", avatarUrl: null, isReal: false },
+  hearts: 1900,
+  diamonds: 3200,
+  motif: "rings",
+  hue: 160,
+  launchedAt: new Date(Date.now() - 3 * 24 * 60 * 60_000).toISOString(),
+};
 
 const demoMarket = PHASE2_DEMO_QCARDS[2]?.quotedMarket ?? null;
 const FALLBACK_MARKET_VM: MarketCueCardVM = {
@@ -423,6 +445,28 @@ export const reviewVariants: ReviewVariant[] = [
         vm={presaleCueVM}
         hearts={presaleCueVM.hearts}
         diamonds={presaleCueVM.diamonds}
+        hearted={false}
+        onHeart={noop}
+        onStar={noop}
+        onDemoProfile={noop}
+        onToast={noop}
+      />
+    ),
+  },
+  {
+    id: "presale-timeline-embed",
+    label: l("presale-timeline-embed"),
+    category: c("presale-timeline-embed"),
+    renderWidth: 224,
+    // The presale from the user's For You screenshot — the REAL cuecards
+    // PreSaleCueCard mounted with the ANCR reference data. Distinct from
+    // presale-cue-card (launchpad/terminal grid data); this pins the ANCR
+    // seed to the shared-in-a-post timeline surface.
+    render: () => (
+      <PreSaleCueCard
+        vm={ancrTimelinePresaleVM}
+        hearts={ancrTimelinePresaleVM.hearts}
+        diamonds={ancrTimelinePresaleVM.diamonds}
         hearted={false}
         onHeart={noop}
         onStar={noop}

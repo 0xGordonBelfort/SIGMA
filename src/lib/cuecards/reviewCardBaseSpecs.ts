@@ -79,6 +79,10 @@ export interface BaseCardSpec {
   hoverStates: string;
   /** Order of the metric affordances (heart / diamond / menu / star …). */
   metricPlacement: string;
+  /** Where this variant actually appears in the app — the REAL mount
+   *  site(s) (grep-verified), plus any dev preview route that shows it
+   *  live. Surfaced in the tool's "WHERE IT APPEARS" panel. */
+  context: string;
   /** Render / mounting caveat surfaced in the tool (needs-context, orphan…). */
   note?: string;
 }
@@ -87,6 +91,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   // ── Timeline / cuecards family ──────────────────────────────────────
   {
     id: "creator-token-cue-card",
+    context: "Sigma Terminal -> Creators tab, responsive cue-card grid (CreatorTokensView, tokens-only); also the Docking Station -> Tokens module (2-up dense) and the Launchpad Creator Tokens page. Live: /trenches-preview (Terminal Creators tab).",
     label: "CreatorTokenCueCard",
     category: "Timeline",
     aspectRatio: "art 1:1 (aspect-square w-full); card ~200–240px wide, art + content-below",
@@ -105,6 +110,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "presale-cue-card",
+    context: "Launchpad -> Pre-Sales page grid (PreSalesView), Sigma Terminal -> Pre-Sales tab (TerminalQCardGrid), and the Docking Station -> Presales module (presales-only page separation). Live: /trenches-preview (Pre-Sales tab).",
     label: "PreSaleCueCard",
     category: "Timeline",
     aspectRatio: "art 1:1 (aspect-square w-full); card ~200–240px wide, art + content-below",
@@ -119,7 +125,24 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
     metricPlacement: "◆ diamonds LEFT, ♥ hearts RIGHT; ⋮ menu overlay; ★ star bottom-right.",
   },
   {
+    id: "presale-timeline-embed",
+    context: "For You timeline -> a Sigma Pre-Sale shared/embedded in a post (the user's @earlybird screenshot). This seven-seg PreSaleCueCard grammar is what the Launchpad Pre-Sales grid / Terminal Pre-Sales tab / Docking Station Presales module render today; the timeline itself currently renders a shared launch via PostCard->LaunchCueCard compact (progress-bar chrome, not the 7-seg LCD). Live today: /trenches-preview (Pre-Sales grid). Design target: /foryou-preview.",
+    label: "PreSaleCueCard — timeline embed (shared in a post)",
+    category: "Timeline",
+    aspectRatio: "art 1:1 (aspect-square w-full); card ~224px wide, art + content-below",
+    layout:
+      "The pre-sale cue card as it reads in the user's For You screenshot — the SAME cuecards-family PreSaleCueCard grammar (borderless square art, blue PRESALE pill top-right, NO spark, ★ bottom-right), with the hero line 'raised / target SOL RAISED' and a right-aligned blue 7-seg fill-% LCD, a creator row, and the ◆/♥ reactions row + ⋮ menu. Mounted with the screenshot's exact reference: Anchor Harbor / $ANCR, 312 / 500 SOL, 62%, @harbormaster, ♥1.9K ◆3.2K.",
+    spacing: "card ~224px; art aspect-square; hero raise line mt-[7px]; creator row mt-[9px]; reactions mt-2.5.",
+    typography:
+      "$ANCR bold; 'Anchor Harbor' title 15px; '312 / 500 SOL RAISED' 17px extrabold tabular-nums; 62% on the blue 7-seg LCD (CueBondLCD, LCD_BLUE); @harbormaster small.",
+    colors: "hue 160 'rings' motif art; blue fill-% LCD (LCD_BLUE) + blue GLOW; PRESALE pill blue dot; green matrix chrome.",
+    hoverStates: "Hover-lift; ⋮ lazy-arm menu (share/quote-post the presale); ★ favorite toggle; heart reward FX (DiamondRewardsProvider).",
+    metricPlacement: "◆ diamonds LEFT, ♥ hearts RIGHT (CueCardReactions); PRESALE pill top-right; ★ star bottom-right; ⋮ menu on the title row.",
+    note: "The presale from the user's screenshot (For You post by @earlybird sharing the Anchor Harbor presale). IMPORTANT render-path finding: the timeline does NOT currently mount this seven-seg PreSaleCueCard — a *shared launch* in a post renders through PostCard→LaunchCueCard `compact` (full-bleed art + blue Presale pill + a linear raise progress bar, NO 7-seg LCD; see post-embed-token / discovery-token-bubble), and DiscoveryCard has token/market/space kinds only (no presale branch). This exact PreSaleCueCard grammar is what the Launchpad Pre-Sales grid / Sigma Terminal Pre-Sales tab / Docking Station Presales module render (see presale-cue-card). Catalogued here — distinct from presale-cue-card (which uses FAKE_SIGMA_LAUNCHES[3]) — because the user's screenshot pins the ANCR seed to a TIMELINE post surface. Mounted with a hand-built PresaleCueCardVM (ANCR seed values from lib/cuecards/seeds.ts).",
+  },
+  {
     id: "prediction-market-cue-card",
+    context: "Predictions page grid (MarketsView / PredictionMarketsPageLayout), Sigma Terminal -> Predictions tab, and the Docking Station -> Predictions module. Live: /trenches-preview (Predictions tab).",
     label: "PredictionMarketCueCard",
     category: "Timeline",
     aspectRatio: "art 1:1 (aspect-square w-full); card ~200–240px wide, art + content-below",
@@ -136,6 +159,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "trending-rail-card",
+    context: "Sigma Terminal trending rail above the board -> the Dex-Boost carousel (DexBoostRail) + TrendingCueRail. Live: /trenches-preview, /rail-preview.",
     label: "TrendingRailCard",
     category: "Timeline",
     aspectRatio: "212 × 132 art (fixed w-[212px], art h-[132px]); ~212 × 156 total",
@@ -151,6 +175,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "terminal-token-row-board",
+    context: "Sigma Terminal -> DEX board (TerminalBoard) -> the 3-column quick-trade token list. Live: /trenches-preview.",
     label: "TerminalTokenRow — board (default)",
     category: "Timeline",
     aspectRatio: "w-full row; 90×90 token image; ~110–120px tall; target container ~380px",
@@ -166,6 +191,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "terminal-token-row-dense",
+    context: "Docking Station -> Live Tokens module (LiveTokensModule) -> the dense rows sized for the 520px dock column. Live: dock (Live Tokens module).",
     label: "TerminalTokenRow — dense (dock)",
     category: "Timeline",
     aspectRatio: "w-full row; 90×90 token image; compacted; target container ~456px (dock column)",
@@ -180,6 +206,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "live-space-card",
+    context: "For You timeline -> Live Spaces grid (LiveSpacesGrid in FeedTabs) and the Docking Station -> Live Spaces module; also the Launchpad live rail. Live: /foryou-preview.",
     label: "LiveSpaceCard",
     category: "Timeline",
     aspectRatio: "art 16:9 (aspect-[16/9]); w-full; target container ~250–360px",
@@ -195,6 +222,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "post-embed-token",
+    context: "For You / profile timeline -> a token shared as a quote-post or repost, embedded in a PostCard (quotedLaunch -> LaunchCueCard compact). Live: /foryou-preview.",
     label: "PostCard token embed (LaunchCueCard + MarketEngagementRow)",
     category: "Timeline",
     aspectRatio: "fixed h-[280px] cue frame + engagement row (max-w-md); target container ~600px",
@@ -209,6 +237,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "post-embed-market",
+    context: "For You / profile timeline -> a prediction market shared as a quote-post/repost, embedded in a PostCard (quotedMarket -> LivePredictionCard compact). Live: /foryou-preview.",
     label: "PostCard market embed (LivePredictionCard + MarketEngagementRow)",
     category: "Timeline",
     aspectRatio: "auto-height compact cue frame + engagement row (max-w-md); target container ~600px",
@@ -223,6 +252,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "discovery-token-bubble",
+    context: "For You timeline -> an algorithmic Discover token injection (DiscoveryCard, kind:token) the ranked feed splices between organic posts. Live: /foryou-preview.",
     label: "DiscoveryCard token (For You compact bubble)",
     category: "Timeline",
     aspectRatio: "full-bleed feed row; h-[280px] compact LaunchCueCard frame + engagement row; target container ~600px",
@@ -240,6 +270,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "discovery-market-bubble",
+    context: "For You timeline -> an algorithmic Discover prediction-market injection (DiscoveryCard, kind:market). Live: /foryou-preview.",
     label: "DiscoveryCard market (For You compact bubble)",
     category: "Timeline",
     aspectRatio: "full-bleed feed row; auto-height compact LivePredictionCard frame + engagement row; target container ~600px",
@@ -257,6 +288,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "clip-thumb-card",
+    context: "For You -> Clips tab -> the poster-thumbnail grid tile (ClipThumbCard in FeedTabs) that opens the ClipViewerModal reel. Live: /foryou-preview (Clips tab).",
     label: "ClipThumbCard (For You Clips bubble)",
     category: "Timeline",
     aspectRatio: "portrait 3:4 (aspect-[3/4]); w-full grid tile in a 2-up / 3-up clips grid",
@@ -271,6 +303,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "pool-engagement-row",
+    context: "Launchpad -> Liquidity Pools view (LiquiditySection) -> the heart/diamond metric strip on every pool table row + pool cue card. Live: Launchpad Pools tab.",
     label: "PoolEngagementRow (pool repost metric strip)",
     category: "Timeline",
     aspectRatio: "inline flex row; auto width; ~1 line tall; target container ~220px",
@@ -290,6 +323,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "gated-content-wall",
+    context: "For You / profile timeline -> the locked stand-in a PostCard renders for a redacted subscriber-only post (GatedContentWall). Live: /foryou-preview (when a gated post is present).",
     label: "GatedContentWall (subscriber-locked post)",
     category: "Timeline",
     aspectRatio: "w-full; h-[120px] (no media) or h-[220px] (has media); target container ~560px",
@@ -309,6 +343,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "live-space-overlay-ended",
+    context: "For You / profile timeline -> a linked live space in its ENDED state, embedded in a PostCard (post.stream) via LiveSpaceCardOverlay; also the profile page. Live: /foryou-preview / profile.",
     label: "LiveSpaceCardOverlay — ENDED (past-space recording card)",
     category: "Timeline",
     aspectRatio: "w-full aspect-[16/9] min-h-[240px]; target container ~560px",
@@ -328,6 +363,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "live-space-overlay-scheduled",
+    context: "For You / profile timeline -> a linked live space in its SCHEDULED (upcoming) state, embedded in a PostCard via LiveSpaceCardOverlay. Live: /foryou-preview / profile.",
     label: "LiveSpaceCardOverlay — SCHEDULED (upcoming space card)",
     category: "Timeline",
     aspectRatio: "w-full; min-h-[200px] compact; target container ~560px",
@@ -347,6 +383,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "live-card-wrapper",
+    context: "Internal shell behind the timeline live/ended space card (PostCard -> LiveCardWrapper) -> not mounted on its own; isolated here to review its per-viewMode overlay strategy.",
     label: "LiveCardWrapper (live/ended card shell)",
     category: "Timeline",
     aspectRatio: "w-full aspect-[16/9] min-h-[240px]; target container ~560px",
@@ -367,6 +404,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   // ── Diamond Marketplace ─────────────────────────────────────────────
   {
     id: "diamond-bundle-card",
+    context: "Diamond Marketplace -> market grid (DiamondsView) -> the tier-media bundle listing tiles. Live: /marketplace-preview.",
     label: "DiamondBundleCard",
     category: "Marketplace",
     aspectRatio: "media 1:1 (aspect-square w-full); grid cell ~200–240px",
@@ -381,6 +419,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "trending-diamond-card",
+    context: "Diamond Marketplace landing -> trending diamonds rail (DiamondsMarketplaceLanding). Live: /diamonds-preview, /marketplace-preview.",
     label: "TrendingDiamondCard",
     category: "Marketplace",
     aspectRatio: "media 1:1 (168×168); fixed w-[168px]; ~168 × 200 total",
@@ -395,6 +434,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "diamond-profile-card",
+    context: "Diamond Marketplace -> Vault + Leaderboard -> the hover/click profile popover over a @handle (DiamondVault, DiamondLeaderboard). Live: /marketplace-preview.",
     label: "DiamondProfileCard",
     category: "Marketplace",
     aspectRatio: "trigger = caller-sized; popover fixed 244px wide (~240px tall)",
@@ -409,6 +449,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "auction-card",
+    context: "Diamond Marketplace -> Auctions tab grid (AuctionsView). Live: /marketplace-preview (Auctions tab).",
     label: "AuctionCard",
     category: "Marketplace",
     aspectRatio: "media 1:1 (aspect-square w-full); grid cell ~220–260px",
@@ -423,6 +464,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "loot-box-card",
+    context: "Diamond Marketplace -> Auctions tab -> the loot-box auction tiles (AuctionsView, kind LOOT_BOX). Live: /marketplace-preview (Auctions tab).",
     label: "LootBoxCard",
     category: "Marketplace",
     aspectRatio: "media 1:1 (aspect-square w-full); grid cell ~220–260px",
@@ -437,6 +479,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "collection-card",
+    context: "Diamond Marketplace -> Collections launchpad grid (CollectionsPreview / collections view). Live: /collections-preview.",
     label: "CollectionCard",
     category: "Marketplace",
     aspectRatio: "media 1:1 (aspect-square w-full) + text block below; grid cell ~260–320px",
@@ -451,6 +494,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "minting-cue-card",
+    context: "Diamond Marketplace landing -> featured minting collection (DiamondsMarketplaceLanding). Live: /diamonds-preview.",
     label: "MintingCueCard",
     category: "Marketplace",
     aspectRatio: "square 1:1 (316×316); fixed w-[316px]; chrome OVERLAID on the square",
@@ -465,6 +509,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "trending-cue-card",
+    context: "ORPHAN -> defined but mounted nowhere in the app today (no live surface). Reviewed here so the design stays on record.",
     label: "TrendingCueCard",
     category: "Marketplace",
     aspectRatio: "media 1:1 (168×168); fixed w-[168px]; ~168 × 220 total",
@@ -481,6 +526,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   // ── Launchpad ───────────────────────────────────────────────────────
   {
     id: "creator-token-card",
+    context: "Launchpad -> DEX token list (DexTokenList) + the launch-modal presale drawer, always mounted in compact mode. Per review: flagged old concept, superseded by the cuecards CreatorTokenCueCard.",
     label: "CreatorTokenCard (launchpad, compact)",
     category: "Launchpad",
     aspectRatio: "art 1:1; compact card ~200–240px wide; art + content-below",
@@ -495,6 +541,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "creator-token-card-dense",
+    context: "Sigma Terminal -> Creators / Pre-Sales Q-card grid (TerminalQCardGrid) -> the transparent-surface dense variant. Live: /trenches-preview.",
     label: "CreatorTokenCard — dense (Terminal Q-card grid)",
     category: "Launchpad",
     aspectRatio: "art 1:1 (aspect-square, glyph fontSize 56 vs 96); shrunk card ~180–210px; art + content-below",
@@ -509,6 +556,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "live-prediction-card-dense",
+    context: "Launch-modal Presale drawer -> the 2-up market grid (LaunchModalPresaleDrawer) -> the tightest compact+dense market tile.",
     label: "LivePredictionCard — compact+dense (small-surface tile)",
     category: "Launchpad",
     aspectRatio: "art 5:3 (aspect-[5/3] vs h-[210px] in plain compact); 2-up grid tile ~half-drawer width",
@@ -523,6 +571,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "launch-cue-card",
+    context: "The full (non-compact) LaunchCueCard. Every live mount passes compact (the timeline PostCard / Discovery embeds); the standalone full card is reviewed here for completeness.",
     label: "LaunchCueCard (standalone)",
     category: "Launchpad",
     aspectRatio: "art 1:1; ~240–280px wide standalone; art + content-below",
@@ -537,6 +586,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "live-prediction-card",
+    context: "Predictions page -> the full market card (PredictionMarketsPageLayout / MarketViewV2). Live: predictions page.",
     label: "LivePredictionCard (standalone)",
     category: "Launchpad",
     aspectRatio: "auto-height market card; ~340–380px wide standalone",
@@ -551,6 +601,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "liquidity-repost-card",
+    context: "For You / profile timeline -> the feed card an add-liquidity repost/quote produces (posted from LiquiditySection; localStorage-backed in prod).",
     label: "LiquidityRepostCard",
     category: "Launchpad",
     aspectRatio: "w-full feed row; auto height; target container ~460px",
@@ -565,6 +616,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "pump-max-card",
+    context: "Pump.Max feed (/pump-max, MaxFeed). Per review: flagged old concept / removed.",
     label: "PumpMaxCard",
     category: "Launchpad",
     aspectRatio: "w-full feed card; ~360–400px wide",
@@ -579,6 +631,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "tv2-profile-hover-card",
+    context: "Trade View V2 + Sigma Terminal token rows -> the profile popover on @handle hover (TradeViewV2, TerminalTokenRow). Live: /trenches-preview.",
     label: "Tv2ProfileHoverCard (trade-view v2)",
     category: "Launchpad",
     aspectRatio: "fixed 300px wide popover card (~200–240px tall)",
@@ -595,6 +648,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   // ── Streams ─────────────────────────────────────────────────────────
   {
     id: "live-card",
+    context: "/streams page -> live grid (StreamsView) -> the 16:9 live-stream card. Live: /streams.",
     label: "LiveCard (streams grid)",
     category: "Streams",
     aspectRatio: "art 16:9; w-full; target container ~320px",
@@ -609,6 +663,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "clip-card",
+    context: "/streams page -> trending clips grid (StreamsView). Live: /streams.",
     label: "ClipCard (streams grid)",
     category: "Streams",
     aspectRatio: "portrait clip poster (~9:16 thumb); fixed grid tile",
@@ -623,6 +678,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "replay-card",
+    context: "/streams page -> replays grid (StreamsView) + ReplayModal; also the Diamond Vault. Live: /streams.",
     label: "ReplayCard (streams grid)",
     category: "Streams",
     aspectRatio: "art 16:9; w-full; target container ~320px",
@@ -639,6 +695,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   // ── LiveRoom ────────────────────────────────────────────────────────
   {
     id: "decks-token-card",
+    context: "Live Room -> Decks (DEX) drawer token cue card (DecksDrawer). Live: /liveroom-v2-preview.",
     label: "DecksDrawer TokenCard (live-room DEX)",
     category: "LiveRoom",
     aspectRatio: "art 1:1; dense ~180–210px cue tile; art + content-below",
@@ -653,6 +710,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "pinned-token-card",
+    context: "Live Room / Launch Detail modal -> pinned items bar (PinnedItemsBar, LaunchDetailModal) -> the host-pinned token slide. Live: /liveroom-v2-preview.",
     label: "PinnedTokenCard (pinned bar)",
     category: "LiveRoom",
     aspectRatio: "w-full pinned slide; fixed PINNED_SLIDE_H; target ~300px",
@@ -667,6 +725,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "agent-pinned-bubble",
+    context: "Live Room / Launch Detail modal -> pinned items bar (PinnedItemsBar) -> the $TICKER Agent status pill. Live: /liveroom-v2-preview.",
     label: "AgentPinnedBubble (pinned bar)",
     category: "LiveRoom",
     aspectRatio: "pill bubble; auto width; single row",
@@ -681,6 +740,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "pinned-overlay-bubble",
+    context: "Live Room -> the draggable pin chip overlaid on the video (PinnedItemsBar / LaunchDetailModal). Live: /liveroom-v2-preview.",
     label: "PinnedOverlayBubble (over-video pin)",
     category: "LiveRoom",
     aspectRatio: "floating chip; auto width; single row",
@@ -697,6 +757,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   // ── Portfolio ───────────────────────────────────────────────────────
   {
     id: "collectible-card",
+    context: "/portfolio -> collectibles grid (PortfolioPanels) -> an owned diamond collectible tile. Live: /portfolio.",
     label: "CollectibleCard (portfolio grid)",
     category: "Portfolio",
     aspectRatio: "media 1:1 (aspect-square) + text row; grid tile ~200–240px",
@@ -713,6 +774,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   // ── Other ───────────────────────────────────────────────────────────
   {
     id: "bounty-card",
+    context: "Bag Work bounty board (/bagwork, BagWorkPageLayout). Live: /bagwork.",
     label: "BountyCard (Bag Work board)",
     category: "Other",
     aspectRatio: "w-full board card; auto height; target container ~380px",
@@ -727,6 +789,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "kpi-cue-card",
+    context: "Founder / admin dashboard -> KPI row + Revenue inner tiles (admin page, KpiCueCard). No dedicated dev preview route.",
     label: "KpiCueCard (Founder dashboard KPI)",
     category: "Other",
     aspectRatio: "w-full KPI tile; auto height; target container ~260px",
@@ -741,6 +804,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "mobile-feed-card",
+    context: "Mobile For You feed post card (MobileFeedCard). Per review: removed -> the For You feed uses the X/Twitter-style layout, not this Instagram-style card.",
     label: "MobileFeedCard (mobile For You)",
     category: "Timeline",
     aspectRatio: "w-full mobile post card; auto height; target container ~380px",
