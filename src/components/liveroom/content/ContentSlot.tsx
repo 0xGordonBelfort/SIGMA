@@ -867,7 +867,7 @@ function SuperChatTypewriterOverlay({
 
 /* ── content drawer — pulls down over the video ─────────────────────── */
 
-const DRAWER_SUPERCHATS = [
+export const DRAWER_SUPERCHATS = [
   {
     id: "s1",
     username: "whale",
@@ -893,7 +893,7 @@ const DRAWER_SUPERCHATS = [
 
 /* One pinned item per LOCKED bubble type (approved 2026-07-12, artifact
    806b0267 v7-final-lock) + the POST type carried over from the old drawer. */
-type PinnedItem =
+export type PinnedItem =
   | {
       kind: "token";
       id: string;
@@ -930,7 +930,7 @@ type PinnedItem =
       body: string;
     };
 
-const DRAWER_PINNED: PinnedItem[] = [
+export const DRAWER_PINNED: PinnedItem[] = [
   {
     kind: "token",
     id: "t1",
@@ -2064,7 +2064,7 @@ function LetterArt({ name }: { name: string }) {
 }
 
 /* ── one pinned bubble per locked type ───────────────────────────────── */
-function PinnedItemBubble({
+export function PinnedItemBubble({
   item,
   onOpenMenu,
   onOpenDeck,
@@ -2281,7 +2281,7 @@ function PinnedItemBubble({
 }
 
 /* ── Super Chat bubble — the 52px THIN slide, green ring, finalized Σ. ── */
-function SuperChatCard({
+export function SuperChatCard({
   sc,
   onOpenMenu,
   onRead,
@@ -2517,7 +2517,7 @@ function SuperChatCard({
 
 /* Pinned CHART card (chart pin-dot) — restyled onto the same 88px grammar
    so it doesn't break the carousel's visual rhythm; × unpins. */
-function ChartPinCard({
+export function ChartPinCard({
   ticker,
   onUnpin,
   onActivate,
@@ -3283,7 +3283,7 @@ function fmtAge(sec: number): string {
   return `${Math.floor(h / 24)}d ago`;
 }
 
-function TokenCalloutsPanel({
+export function TokenCalloutsPanel({
   token,
   onOpenMenu,
 }: {

@@ -137,7 +137,7 @@ interface DeckMarket {
   series: number[]; // yes-probability history for the sparkline
   fresh?: boolean;
 }
-const MARKETS: DeckMarket[] = [
+export const MARKETS: DeckMarket[] = [
   {
     id: "m-sol",
     question: "Will $SIGMA cross $3M market cap today?",
@@ -189,7 +189,7 @@ interface DeckPool {
 // Pools reuse the real fair-launch tokens, each paired with SOL or USDC. TVL /
 // APR / volume are derived deterministically from the token's own numbers (no
 // RNG — stays SSR-stable).
-const POOLS: DeckPool[] = liveFairLaunches()
+export const POOLS: DeckPool[] = liveFairLaunches()
   .slice(0, 8)
   .map((l, i) => {
     const tvlUsd = Math.max(5000, Math.round(l.marketCapUsd * 0.28));
@@ -1871,7 +1871,7 @@ function SearchField({
 
 /* ── DEX — search + rows (Market Cap most prominent) ──────────────────── */
 
-function DexPanel({
+export function DexPanel({
   query,
   onOpen,
   onMenu,
@@ -2223,7 +2223,7 @@ function OutcomeButton({
   );
 }
 
-function PredictionCard({
+export function PredictionCard({
   market,
   onOpen,
   onMenu,
@@ -2386,7 +2386,7 @@ function LiquidityPanel({
 // Liquidity Pool cue card — dense grammar (sky accent). No spark/LCD/hero-ticker
 // (a pool has no bonding curve or price line); the fee · APR line + TVL hero +
 // provider chip carry it. Tapping opens the in-drawer Add Liquidity screen.
-function PoolCard({
+export function PoolCard({
   pool,
   onOpen,
   onMenu,
@@ -3195,7 +3195,7 @@ function DiamondBuyView({
   );
 }
 
-function NftCard({
+export function NftCard({
   bundle,
   owned,
   onBuy,

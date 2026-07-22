@@ -7,7 +7,13 @@
 // produced by each `render()` and only mounted after the tool flags `mounted`
 // (avoids SSR/Date hydration diffs).
 
-import type { ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { TrendingUp } from "lucide-react";
 
 import {
@@ -30,7 +36,10 @@ import {
   railStatsForEntry,
 } from "@/components/launchpad/TrendingRailCard";
 import { TerminalTokenRow } from "@/components/launchpad/TerminalTokenRow";
-import { terminalColumns } from "@/components/launchpad/terminalData";
+import {
+  terminalColumns,
+  terminalEntryFromLaunch,
+} from "@/components/launchpad/terminalData";
 import { FAKE_SIGMA_LAUNCHES } from "@/components/launchpad/fakeLaunches";
 import { LiveSpaceCard } from "@/components/feed/LiveSpacesGrid";
 import { MOCK_LIVE_SPACES } from "@/lib/mock-content";
@@ -52,12 +61,72 @@ import {
 // components (no re-implementation).
 import { PoolEngagementRow } from "@/components/launchpad/PoolEngagementRow";
 import {
+  PostCard,
   GatedContentWall,
   LiveSpaceCardOverlay,
   LiveCardWrapper,
   type PostCardData,
   type LinkedStream,
 } from "@/components/post/PostCard";
+
+// ── Live Room v2 surfaces (ContentSlot board + drawers + overlays + tiles) ──
+// Real components, exported from their source files so the tool mounts the
+// EXACT live-room nodes (no re-implementation). Several were local functions
+// given an `export` for this catalog (minimal, no behavior change).
+import {
+  ContentSlot,
+  PinnedItemBubble,
+  SuperChatCard,
+  ChartPinCard,
+  TokenCalloutsPanel,
+  DRAWER_PINNED,
+  DRAWER_SUPERCHATS,
+  type ChartToken,
+} from "@/components/liveroom/content/ContentSlot";
+import { SpeakerTile } from "@/components/liveroom/stage/SpeakerTile";
+import type { MobileHost } from "@/components/stream/MobileLiveLayout";
+import { MaxCoHostTile } from "@/components/max/MaxCoHostTile";
+import {
+  SuperChatSlideIn,
+  type IncomingSuperChat,
+} from "@/components/liveroom/money/SuperChatSlideIn";
+import {
+  SuperChatCelebration,
+  type SuperChatAward,
+} from "@/components/liveroom/money/SuperChatCelebration";
+import { AdPlayerOverlay } from "@/components/liveroom/ads/AdPlayerOverlay";
+import type { LiveAd } from "@/lib/liveroom/useLiveAds";
+import {
+  DexPanel,
+  PredictionCard as DecksPredictionCard,
+  PoolCard as DecksPoolCard,
+  NftCard as DecksNftCard,
+  MARKETS as DECKS_MARKETS,
+  POOLS as DECKS_POOLS,
+} from "@/components/liveroom/decks/DecksDrawer";
+import { DiamondAccountProvider } from "@/components/diamonds/DiamondAccountProvider";
+import {
+  LiveChatTab,
+  StageChatTab,
+  RequestsTab,
+  type SpeakRequest,
+  type StageParticipant,
+} from "@/components/liveroom/chat/ChatDrawer";
+import {
+  MinimizedBubble,
+  type LiveRoomMeta,
+} from "@/components/liveroom/LiveRoomController";
+import {
+  ClipRecBubble,
+  CLIP_MAX_SEC,
+} from "@/components/liveroom/clip/ClipRecorder";
+import {
+  ReactionsOverlay,
+  type FloatingReaction,
+} from "@/components/liveroom/stage/ReactionsOverlay";
+import { TopBarRewardFx } from "@/components/liveroom/chrome/TopBarRewardFx";
+import { DockTokenSemiView } from "@/components/dock/DockSemiExpanded";
+import { entryToTv2Token } from "@/components/launchpad/LaunchpadPageLayout";
 
 // Diamond Marketplace
 import { DiamondBundleCard } from "@/components/diamonds/DiamondBundleCard";
@@ -408,6 +477,253 @@ function NeedsContext({ label }: { label: string }) {
   return (
     <div className="flex h-40 w-full items-center justify-center rounded-2xl border border-dashed border-amber-500/50 bg-amber-500/5 px-6 text-center text-sm text-amber-300">
       {label}
+    </div>
+  );
+}
+
+// ── Live Room v2 mock seeds (drawn from the real exported literals) ───
+const speakerHost: MobileHost = {
+  userId: "review-speaker-1",
+  username: "devon",
+  displayName: "Devon",
+  avatarUrl: null,
+  isCreator: false,
+  badges: [],
+};
+
+const contentChartToken: ChartToken = {
+  seed: tokenLaunch.mint,
+  up: true,
+  priceUsd: tokenLaunch.priceUsd ?? 0.42,
+  ticker: tokenLaunch.ticker,
+};
+const contentVideoHost = { username: "satoshi", avatarUrl: null };
+
+// One PinnedItemBubble per uncatalogued kind, from the real DRAWER_PINNED.
+const pinnedPresaleItem = DRAWER_PINNED.find((i) => i.kind === "presale")!;
+const pinnedPoolItem = DRAWER_PINNED.find((i) => i.kind === "pool")!;
+const pinnedMarketItem = DRAWER_PINNED.find((i) => i.kind === "market")!;
+const pinnedPostItem = DRAWER_PINNED.find((i) => i.kind === "post")!;
+const drawerSuperChat = DRAWER_SUPERCHATS[0]!;
+
+const incomingSuperChat: IncomingSuperChat = {
+  id: "review-sc-1",
+  username: "whale",
+  amountUsd: 50,
+  message: "buy the dip legends 🌊 straight to Valhalla from here",
+};
+
+// An IMAGE ad (avoids a network video autoplay inside the review tool).
+const reviewImageAd: LiveAd = {
+  id: "review-ad-image",
+  name: "Anchor Harbor",
+  url: "https://picsum.photos/seed/review-ad/1280/720",
+  kind: "image",
+  enabled: true,
+};
+
+// Decks-drawer card seeds (real exported literals).
+const decksMarket = DECKS_MARKETS[0] ?? null;
+const decksPool = DECKS_POOLS[0] ?? null;
+const decksNftBundle = demoDiamondMarket().bundles[0] ?? null;
+
+// Chat surfaces + requests roster.
+const chatUser = { username: "satoshi", avatarUrl: null };
+const mkHost = (username: string, displayName: string): MobileHost => ({
+  userId: `review-${username}`,
+  username,
+  displayName,
+  avatarUrl: null,
+  isCreator: false,
+  badges: [],
+});
+const reviewStage: StageParticipant[] = [
+  { host: mkHost("devon", "Devon"), cohost: true, video: false, muted: false },
+  { host: mkHost("ivy", "Ivy"), cohost: false, video: true, muted: false },
+  { host: mkHost("kai", "Kai"), cohost: false, video: false, muted: true },
+];
+const reviewRequests: SpeakRequest[] = [
+  {
+    userId: "review-req-1",
+    username: "lea",
+    displayName: "Lea",
+    avatarUrl: null,
+    kind: "speak",
+    requestedAt: Date.now() - 60_000,
+    badges: [],
+  },
+  {
+    userId: "review-req-2",
+    username: "juno",
+    displayName: "Juno",
+    avatarUrl: null,
+    kind: "video",
+    requestedAt: Date.now() - 30_000,
+    badges: [],
+  },
+];
+
+const minimizedMeta: LiveRoomMeta = {
+  title: "Sigma Live · $SIGMA launch room",
+  hostName: "Satoshi",
+  hostAvatarUrl: null,
+};
+
+const floatingReactions: FloatingReaction[] = [
+  { id: "fr1", left: 20, emoji: "🔥", duration: 1500 },
+  { id: "fr2", left: 45, emoji: "🚀", duration: 2200 },
+  { id: "fr3", left: 68, emoji: "💎", duration: 1800 },
+  { id: "fr4", left: 82, emoji: "❤️", duration: 2600 },
+];
+
+// ── Timeline PostCard mocks (base + quoted embed + presale Q-card) ────
+const basePost: PostCardData = {
+  id: "review-postcard-base",
+  body: "gm — shipped the DEX swap ticket into the live-room drawer today. one-tap buy from any pinned token 🟢 no context-switch. what should we wire up next?",
+  type: "PHOTO",
+  createdAt: new Date(Date.now() - 42 * 60_000).toISOString(),
+  author: {
+    id: "review-author-satoshi",
+    username: "satoshi",
+    displayName: "Satoshi",
+    avatarUrl: null,
+    badges: [],
+  },
+  media: [
+    {
+      id: "review-postcard-media",
+      url: "https://picsum.photos/seed/review-post/1200/800",
+      thumbnailUrl: null,
+      kind: "image",
+      width: 1200,
+      height: 800,
+    },
+  ],
+  counts: { likes: 128, comments: 24, bookmarks: 12, reposts: 9 },
+  viewer: { liked: false, bookmarked: false, reposted: false },
+  reactions: [
+    { emoji: "🔥", count: 42 },
+    { emoji: "🚀", count: 18 },
+  ],
+};
+
+const quotedInnerPost: PostCardData = {
+  id: "review-quoted-inner",
+  body: "the bonding curve just crossed $2M — buyback kicks in now. two-sided liquidity from creator fees. this is the model.",
+  type: "TEXT",
+  createdAt: new Date(Date.now() - 3 * 60 * 60_000).toISOString(),
+  author: {
+    id: "review-quoted-author",
+    username: "harbormaster",
+    displayName: "Harbor Master",
+    avatarUrl: null,
+    badges: [],
+  },
+  media: [],
+};
+
+// The KEY-FINDING presale Q-card: a shared presale in a post → quotedLaunch
+// phase='presale' → LaunchCueCard compact isPresale branch.
+const presaleQuotedLaunch =
+  FAKE_SIGMA_LAUNCHES.find((x) => x.kind === "max" && x.phase === "presale") ??
+  presaleLaunch;
+const presaleQcardPost: PostCardData = {
+  id: "review-postcard-presale",
+  body: "aped the presale — early is a feeling 🪝 anchor harbor filling fast",
+  type: "TEXT",
+  createdAt: new Date(Date.now() - 15 * 60_000).toISOString(),
+  author: {
+    id: "review-presale-author",
+    username: "earlybird",
+    displayName: "Early Bird",
+    avatarUrl: null,
+    badges: [],
+  },
+  media: [],
+  quotedLaunch: presaleQuotedLaunch,
+};
+
+// ── In-dock token view (feature branch) — the exact mapper chain the
+// Terminal feeds Tv2TokenProvider. ──────────────────────────────────
+const dockToken = entryToTv2Token(terminalEntryFromLaunch(tokenLaunch));
+
+// ── Animation harnesses ──────────────────────────────────────────────
+// SuperChatCelebration is a one-shot burst (auto-clears ~6s) — re-fire the
+// award key on an interval so the diamond burst keeps replaying for review.
+function SuperChatCelebrationDemo() {
+  const [award, setAward] = useState<SuperChatAward>({
+    key: 1,
+    diamonds: 250,
+    senderUsername: "whale",
+    creatorUsername: "satoshi",
+  });
+  useEffect(() => {
+    const t = window.setInterval(
+      () => setAward((a) => ({ ...a, key: a.key + 1 })),
+      7000,
+    );
+    return () => window.clearInterval(t);
+  }, []);
+  return (
+    <div className="relative h-[300px] w-full overflow-hidden rounded-2xl border border-white/10 bg-[#0d1310]">
+      <SuperChatCelebration award={award} />
+    </div>
+  );
+}
+
+// TopBarRewardFx renders nothing at rest (fx keyed by heart/diamond deltas).
+// Draw a mock top bar with the required refs + spam hearts on an interval so
+// the +N / diamond-burst / +1 beats fire.
+function TopBarRewardFxDemo() {
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const heartRef = useRef<HTMLSpanElement | null>(null);
+  const diamondRef = useRef<HTMLSpanElement | null>(null);
+  const [hearts, setHearts] = useState(0);
+  const [diamonds, setDiamonds] = useState(0);
+  const [awardKey, setAwardKey] = useState(0);
+  const prevMilestone = useRef(0);
+  useEffect(() => {
+    const t = window.setInterval(() => {
+      setHearts((h) => {
+        const next = h + 3;
+        const milestone = Math.floor(next / 25);
+        if (milestone > prevMilestone.current) {
+          prevMilestone.current = milestone;
+          setAwardKey((k) => k + 1);
+        }
+        return next;
+      });
+    }, 900);
+    return () => window.clearInterval(t);
+  }, []);
+  return (
+    <div
+      ref={rootRef}
+      className="relative flex h-[64px] w-full items-center justify-end gap-4 rounded-2xl border border-white/10 bg-[#0d1310] px-4"
+    >
+      <span className="text-[11px] font-bold uppercase tracking-wider text-ink-400">
+        Live top bar (mock)
+      </span>
+      <span
+        ref={heartRef}
+        className="inline-flex items-center gap-1 text-sm font-extrabold tabular-nums text-pink-300"
+      >
+        ♥ {hearts}
+      </span>
+      <span
+        ref={diamondRef}
+        className="inline-flex items-center gap-1 text-sm font-extrabold tabular-nums text-green-300"
+      >
+        ◆ {diamonds}
+      </span>
+      <TopBarRewardFx
+        heartTotal={hearts}
+        diamondAwardKey={awardKey}
+        heartRef={heartRef as RefObject<HTMLElement | null>}
+        diamondRef={diamondRef as RefObject<HTMLElement | null>}
+        rootRef={rootRef as RefObject<HTMLElement | null>}
+        onDiamondLanded={() => setDiamonds((d) => d + 1)}
+      />
     </div>
   );
 }
@@ -1013,5 +1329,306 @@ export const reviewVariants: ReviewVariant[] = [
       ) : (
         <NeedsContext label="No MOCK_FOR_YOU_POSTS seed available." />
       ),
+  },
+
+  // ── Live Room v2 (ContentSlot board / SpeakerGrid / drawers / overlays) ──
+  {
+    id: "content-slot-chart",
+    label: l("content-slot-chart"),
+    category: c("content-slot-chart"),
+    renderWidth: 400,
+    render: () => <ContentSlot mode="chart" chart={contentChartToken} />,
+  },
+  {
+    id: "content-slot-streamer",
+    label: l("content-slot-streamer"),
+    category: c("content-slot-streamer"),
+    renderWidth: 400,
+    render: () => (
+      <ContentSlot
+        mode="streamer"
+        chart={contentChartToken}
+        videoHost={contentVideoHost}
+      />
+    ),
+  },
+  {
+    id: "speaker-tile",
+    label: l("speaker-tile"),
+    category: c("speaker-tile"),
+    renderWidth: 120,
+    render: () => (
+      <SpeakerTile host={speakerHost} isSpeaker role="speaker" micOn />
+    ),
+  },
+  {
+    id: "max-cohost-tile",
+    label: l("max-cohost-tile"),
+    category: c("max-cohost-tile"),
+    renderWidth: 120,
+    render: () => <MaxCoHostTile micOn />,
+  },
+  {
+    id: "pinned-bubble-presale",
+    label: l("pinned-bubble-presale"),
+    category: c("pinned-bubble-presale"),
+    renderWidth: 340,
+    render: () => <PinnedItemBubble item={pinnedPresaleItem} />,
+  },
+  {
+    id: "pinned-bubble-pool",
+    label: l("pinned-bubble-pool"),
+    category: c("pinned-bubble-pool"),
+    renderWidth: 340,
+    render: () => <PinnedItemBubble item={pinnedPoolItem} />,
+  },
+  {
+    id: "pinned-bubble-market",
+    label: l("pinned-bubble-market"),
+    category: c("pinned-bubble-market"),
+    renderWidth: 340,
+    render: () => <PinnedItemBubble item={pinnedMarketItem} />,
+  },
+  {
+    id: "pinned-bubble-post",
+    label: l("pinned-bubble-post"),
+    category: c("pinned-bubble-post"),
+    renderWidth: 340,
+    render: () => <PinnedItemBubble item={pinnedPostItem} />,
+  },
+  {
+    id: "superchat-card",
+    label: l("superchat-card"),
+    category: c("superchat-card"),
+    renderWidth: 340,
+    render: () => <SuperChatCard sc={drawerSuperChat} onRead={noop} />,
+  },
+  {
+    id: "chart-pin-card",
+    label: l("chart-pin-card"),
+    category: c("chart-pin-card"),
+    renderWidth: 340,
+    render: () => <ChartPinCard ticker="SIGMA" onUnpin={noop} onActivate={noop} />,
+  },
+  {
+    id: "superchat-slide-in",
+    label: l("superchat-slide-in"),
+    category: c("superchat-slide-in"),
+    renderWidth: 360,
+    render: () => (
+      <div className="relative h-[200px] w-full overflow-hidden rounded-2xl border border-white/10 bg-[#0d1310]">
+        <SuperChatSlideIn sc={incomingSuperChat} onRead={noop} />
+      </div>
+    ),
+  },
+  {
+    id: "superchat-celebration",
+    label: l("superchat-celebration"),
+    category: c("superchat-celebration"),
+    renderWidth: 360,
+    render: () => <SuperChatCelebrationDemo />,
+  },
+  {
+    id: "ad-player-overlay",
+    label: l("ad-player-overlay"),
+    category: c("ad-player-overlay"),
+    renderWidth: 380,
+    render: () => (
+      <div className="relative aspect-video w-full overflow-hidden rounded-2xl border border-white/10 bg-black">
+        <AdPlayerOverlay ad={reviewImageAd} onEnded={noop} />
+      </div>
+    ),
+  },
+  {
+    id: "decks-dex-row",
+    label: l("decks-dex-row"),
+    category: c("decks-dex-row"),
+    renderWidth: 360,
+    render: () => (
+      <div className="flex h-[220px] w-full flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#0d1310]">
+        <DexPanel query="" onOpen={noop} onMenu={noop} />
+      </div>
+    ),
+  },
+  {
+    id: "decks-prediction-card",
+    label: l("decks-prediction-card"),
+    category: c("decks-prediction-card"),
+    renderWidth: 220,
+    render: () =>
+      decksMarket ? (
+        <DecksPredictionCard market={decksMarket} onOpen={noop} onMenu={noop} />
+      ) : (
+        <NeedsContext label="No Decks MARKETS seed available." />
+      ),
+  },
+  {
+    id: "decks-pool-card",
+    label: l("decks-pool-card"),
+    category: c("decks-pool-card"),
+    renderWidth: 220,
+    render: () =>
+      decksPool ? (
+        <DecksPoolCard pool={decksPool} onOpen={noop} onMenu={noop} />
+      ) : (
+        <NeedsContext label="No Decks POOLS seed available." />
+      ),
+  },
+  {
+    id: "decks-nft-card",
+    label: l("decks-nft-card"),
+    category: c("decks-nft-card"),
+    renderWidth: 200,
+    render: () =>
+      decksNftBundle ? (
+        <DiamondAccountProvider initialSolBalance={12} onchainLive={false}>
+          <DecksNftCard
+            bundle={decksNftBundle}
+            owned={false}
+            onBuy={noop}
+            onMenu={noop}
+          />
+        </DiamondAccountProvider>
+      ) : (
+        <NeedsContext label="No demo diamond bundle available." />
+      ),
+  },
+  {
+    id: "token-intel-callouts",
+    label: l("token-intel-callouts"),
+    category: c("token-intel-callouts"),
+    renderWidth: 340,
+    render: () => (
+      <div className="h-[340px] w-full overflow-hidden rounded-2xl border border-white/10 bg-[#0d1310] p-2">
+        <TokenCalloutsPanel token={tokenLaunch} onOpenMenu={noop} />
+      </div>
+    ),
+  },
+  {
+    id: "live-chat-row",
+    label: l("live-chat-row"),
+    category: c("live-chat-row"),
+    renderWidth: 360,
+    render: () => (
+      <div className="flex h-[360px] w-full flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#0d1310]">
+        <LiveChatTab currentUser={chatUser} open canModerate />
+      </div>
+    ),
+  },
+  {
+    id: "stage-max-chat",
+    label: l("stage-max-chat"),
+    category: c("stage-max-chat"),
+    renderWidth: 360,
+    render: () => (
+      <div className="flex h-[360px] w-full flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#0d1310]">
+        <StageChatTab currentUser={chatUser} canPost open />
+      </div>
+    ),
+  },
+  {
+    id: "requests-tab",
+    label: l("requests-tab"),
+    category: c("requests-tab"),
+    renderWidth: 360,
+    render: () => (
+      <div className="flex h-[360px] w-full flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#0d1310]">
+        <RequestsTab
+          requests={reviewRequests}
+          stage={reviewStage}
+          speakerCount={3}
+          cohostCount={1}
+          videoCount={1}
+          onAccept={noop}
+          onDecline={noop}
+          onToggleCohost={noop}
+          onToggleVideo={noop}
+          onToggleMute={noop}
+          onRemoveFromStage={noop}
+        />
+      </div>
+    ),
+  },
+  {
+    id: "minimized-bubble",
+    label: l("minimized-bubble"),
+    category: c("minimized-bubble"),
+    renderWidth: 320,
+    // MinimizedBubble is position:fixed — the translateZ(0) transform makes the
+    // fixed pill anchor to THIS box (viewport corner otherwise).
+    render: () => (
+      <div
+        className="relative h-[150px] w-full overflow-hidden rounded-2xl border border-white/10 bg-[#0d1310]"
+        style={{ transform: "translateZ(0)" }}
+      >
+        <MinimizedBubble
+          meta={minimizedMeta}
+          hostAvatarUrl={null}
+          onRestore={noop}
+          onClose={noop}
+        />
+      </div>
+    ),
+  },
+  {
+    id: "clip-rec-bubble",
+    label: l("clip-rec-bubble"),
+    category: c("clip-rec-bubble"),
+    renderWidth: 240,
+    render: () => (
+      <ClipRecBubble elapsed={37} max={CLIP_MAX_SEC} onStop={noop} />
+    ),
+  },
+  {
+    id: "reactions-overlay",
+    label: l("reactions-overlay"),
+    category: c("reactions-overlay"),
+    renderWidth: 320,
+    render: () => (
+      <div className="relative h-[380px] w-full overflow-hidden rounded-2xl border border-white/10 bg-[#0d1310]">
+        <ReactionsOverlay reactions={floatingReactions} />
+      </div>
+    ),
+  },
+  {
+    id: "topbar-reward-fx",
+    label: l("topbar-reward-fx"),
+    category: c("topbar-reward-fx"),
+    renderWidth: 380,
+    render: () => <TopBarRewardFxDemo />,
+  },
+
+  // ── Timeline (PostCard base + embeds) ───────────────────────────────
+  {
+    id: "postcard-base",
+    label: l("postcard-base"),
+    category: c("postcard-base"),
+    renderWidth: 600,
+    render: () => <PostCard post={basePost} viewerUserId="review-viewer" />,
+  },
+  {
+    id: "postcard-quoted-embed",
+    label: l("postcard-quoted-embed"),
+    category: c("postcard-quoted-embed"),
+    renderWidth: 560,
+    render: () => <PostCard post={quotedInnerPost} embedded />,
+  },
+  {
+    id: "postcard-presale-qcard",
+    label: l("postcard-presale-qcard"),
+    category: c("postcard-presale-qcard"),
+    renderWidth: 560,
+    render: () => (
+      <PostCard post={presaleQcardPost} viewerUserId="review-viewer" />
+    ),
+  },
+
+  // ── Launchpad / Dock (feature-branch dock view) ─────────────────────
+  {
+    id: "dock-token-semi-view",
+    label: l("dock-token-semi-view"),
+    category: c("dock-token-semi-view"),
+    renderWidth: 460,
+    render: () => <DockTokenSemiView token={dockToken} onExpand={noop} />,
   },
 ];
