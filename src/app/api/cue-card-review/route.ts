@@ -124,7 +124,34 @@ export async function POST(req: Request) {
       OUTCOMES_RE,
       (_full, p1: string, _p2: string, p3: string) => p1 + serialized + p3,
     );
-    await fs.writeFile(FILE, next, "utf8");
+
+    // Integrity guard. This working tree is served by MULTIPLE dev servers at
+    // once (:3050, :3051, and other sessions), all pointed at THIS one file.
+    // Concurrent read-modify-writes previously corrupted the trailing
+    // `reviewedCardList` line. Refuse to persist any result whose spliced
+    // outcomes don't round-trip through the same regex + JSON, or that doesn't
+    // still end with the canonical registry tail — never make the file worse.
+    const TAIL = "reviewCardBaseSpecs.map((base) => reviewedCardSpecs[base.id]);";
+    const recheck = next.match(OUTCOMES_RE);
+    let roundTrips = false;
+    try {
+      roundTrips = !!recheck && typeof JSON.parse(recheck[2].trim()) === "object";
+    } catch {
+      roundTrips = false;
+    }
+    if (!roundTrips || !next.trimEnd().endsWith(TAIL)) {
+      return NextResponse.json(
+        { error: "registry integrity check failed — write refused (concurrent writer?)" },
+        { status: 409 },
+      );
+    }
+
+    // Atomic write: stage to a pid-unique temp file, then rename over the
+    // target (rename is atomic on POSIX). This stops two concurrent writers
+    // from interleaving into a single half-written file.
+    const tmp = `${FILE}.${process.pid}.tmp`;
+    await fs.writeFile(tmp, next, "utf8");
+    await fs.rename(tmp, FILE);
 
     return NextResponse.json({ ok: true, id, outcomes: existing });
   } catch (err) {
