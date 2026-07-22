@@ -62,7 +62,7 @@ export function CueCardSpark({
   // right — so it stays ~8px clear of the metrics on BOTH sides.
   if (placement === "mini") {
     return (
-      <div className="relative h-6 w-full">
+      <div className="relative h-[29px] w-full">
         <div
           aria-hidden
           data-testid="cue-spark"
