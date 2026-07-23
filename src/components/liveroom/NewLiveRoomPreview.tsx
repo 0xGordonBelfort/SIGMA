@@ -74,7 +74,7 @@ import {
 } from "./chat/ChatDrawer";
 import type { VideoParticipant } from "./stage/VideoStageGrid";
 import { useCustomOverlays } from "@/lib/liveroom/useCustomOverlays";
-import type { LiveAd } from "@/lib/liveroom/useLiveAds";
+import { DEFAULT_AD_CONFIG, type LiveAd } from "@/lib/liveroom/useLiveAds";
 import { AdManagerModal } from "./ads/AdManagerModal";
 import { HostInfoModal } from "./host/HostInfoModal";
 import { MaxChatModal } from "./max/MaxChatModal";
@@ -581,7 +581,28 @@ export function NewLiveRoomPreview({
   // playing now (ContentSlot swaps it in over the feed, then clears on end);
   // the green top-bar dot shows whenever any ad is enabled.
   const [ads, setAds] = useState<LiveAd[]>(SEED_ADS);
-  const [activeAd, setActiveAd] = useState<LiveAd | null>(null);
+  // Ad playback QUEUE — plays one or more ads back-to-back. `activeAd` is the
+  // front of the queue; advanceAd() steps to the next and clears at the end.
+  const [adPlayback, setAdPlayback] = useState<{
+    queue: LiveAd[];
+    index: number;
+  }>({ queue: [], index: 0 });
+  const activeAd = adPlayback.queue[adPlayback.index] ?? null;
+  const adQueuePosition =
+    adPlayback.queue.length > 0
+      ? { index: adPlayback.index, total: adPlayback.queue.length }
+      : null;
+  const playAds = (list: LiveAd[]) =>
+    setAdPlayback({ queue: list, index: 0 });
+  const advanceAd = () =>
+    setAdPlayback((p) => {
+      const next = p.index + 1;
+      if (next >= p.queue.length) return { queue: [], index: 0 };
+      return { queue: p.queue, index: next };
+    });
+  // Creator skip policy: the real room reads useLiveAds config; this preview
+  // uses the default (a 5s gated skip) so the gate + queue are demoable here.
+  const adConfig = DEFAULT_AD_CONFIG;
   const [adManagerOpen, setAdManagerOpen] = useState(false);
   const enabledAds = ads.filter((a) => a.enabled);
   const setAdEnabled = (id: string, enabled: boolean) =>
@@ -1198,7 +1219,12 @@ export function NewLiveRoomPreview({
             overlaySuperChat={overlaySuperChat}
             onOverlayDone={() => setOverlaySuperChat(null)}
             activeAd={activeAd}
-            onAdEnded={() => setActiveAd(null)}
+            onAdEnded={advanceAd}
+            adOptions={{
+              skippable: adConfig.skippable,
+              skipAfterSec: adConfig.skipAfterSec,
+              queuePosition: adQueuePosition,
+            }}
             videoParticipants={videoGridParticipants}
             videoHost={{
               username: currentHost.username,
@@ -1409,7 +1435,11 @@ export function NewLiveRoomPreview({
           onSetEnabled={setAdEnabled}
           onPlay={(ad) => {
             setAdManagerOpen(false);
-            setActiveAd(ad);
+            playAds([ad]);
+          }}
+          onPlayAll={() => {
+            setAdManagerOpen(false);
+            playAds(enabledAds);
           }}
           onRemove={removeAd}
           onAddSample={addSampleAd}
