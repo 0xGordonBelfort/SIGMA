@@ -242,6 +242,10 @@ export interface Tv2Profile {
   bannerUrl: string | null;
   followers: number | null;
   following: number | null;
+  /** Account engagement metrics shown in the profile-card header stat row
+   *  (diamond points earned + hearts received). Omit on surfaces without them. */
+  diamonds?: number | null;
+  hearts?: number | null;
   wallet: string;
   badges?: UserBadge[];
 }
@@ -306,7 +310,7 @@ function ProfileCardHeader({ p }: { p: Tv2Profile }) {
           src={p.avatarUrl}
           alt=""
           seed={p.handle}
-          className="relative z-10 -mt-9 h-16 w-16 rounded-xl object-cover text-[22px] ring-4 ring-[#151815]"
+          className="relative z-10 -mt-9 h-16 w-16 rounded-xl object-cover text-[22px] ring-2 ring-[#151815]"
         />
         <div className="mt-2 flex items-center gap-1.5">
           <span className="truncate text-[15px] font-bold text-white">{p.name}</span>
@@ -331,9 +335,28 @@ function ProfileCardHeader({ p }: { p: Tv2Profile }) {
             </span>{" "}
             <span className="text-[#8b938b]">Followers</span>
           </span>
+          {p.diamonds != null && (
+            <span className="inline-flex items-center gap-1" title="Diamond Points">
+              <DiamondGlyph size={12} className="text-green-300" />
+              <span className="font-bold tabular-nums text-white">
+                {fmtCount(p.diamonds)}
+              </span>
+            </span>
+          )}
+          {p.hearts != null && (
+            <span className="inline-flex items-center gap-1" title="Hearts">
+              <Heart size={12} className="fill-rose-500 text-rose-500" />
+              <span className="font-bold tabular-nums text-white">
+                {fmtCount(p.hearts)}
+              </span>
+            </span>
+          )}
         </div>
         <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg border border-[#232723] bg-[#161916] px-2.5 py-1.5 font-mono text-[11px] font-semibold text-[#8b938b]">
-          {p.wallet} <Copy size={11} className="text-[#5f665f]" />
+          {p.wallet.length > 13
+            ? `${p.wallet.slice(0, 4)}…${p.wallet.slice(-4)}`
+            : p.wallet}{" "}
+          <Copy size={11} className="text-[#5f665f]" />
         </div>
       </div>
     </div>

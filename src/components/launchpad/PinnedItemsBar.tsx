@@ -500,12 +500,15 @@ export function PinnedTokenCard({
 export function AgentPinnedBubble({
   ticker,
   status = "active",
+  creator,
   onClick,
 }: {
-  /** The token's ticker (no $) — shown as "$TICKER Agent". */
+  /** The token's ticker (no $) — shown as "$TICKER". */
   ticker: string;
   /** Drives the status dot + label. */
   status?: "active" | "paused";
+  /** Handle of the account that created the agent (no leading @). */
+  creator?: string;
   onClick?: () => void;
 }) {
   const active = status === "active";
@@ -515,36 +518,33 @@ export function AgentPinnedBubble({
       onClick={onClick}
       aria-label={`Open ${ticker} Tokenized Agent dashboard`}
       className={cn(
-        "group relative w-full overflow-hidden rounded-xl border-2 border-fuchsia-400/60 flex items-center gap-2.5 px-3 text-left transition",
+        "group relative w-full overflow-hidden rounded-xl border-2 border-emerald-500/70 flex items-center gap-2.5 px-3 text-left transition",
         PINNED_SLIDE_H
       )}
       style={{
         background:
-          "linear-gradient(110deg, rgba(192,38,211,0.22), rgba(124,58,237,0.22) 55%, rgba(0,0,0,0.65))",
+          "linear-gradient(110deg, rgba(6,78,59,0.55), rgba(0,0,0,0.88) 62%)",
         boxShadow:
-          "0 0 16px rgba(217, 70, 239, 0.28), inset 0 0 0 1px rgba(217,70,239,0.12)",
+          "0 0 16px rgba(16, 185, 129, 0.25), inset 0 0 0 1px rgba(16,185,129,0.14)",
       }}
     >
       <span
-        className="relative shrink-0 grid place-items-center rounded-lg bg-black/50 text-fuchsia-200"
+        className="relative shrink-0 grid place-items-center rounded-lg bg-black/50 text-emerald-300"
         style={{ width: 36, height: 36 }}
         aria-hidden
       >
-        <Bot size={20} className="drop-shadow-[0_0_6px_rgba(217,70,239,0.8)]" />
+        <Bot size={20} className="drop-shadow-[0_0_6px_rgba(16,185,129,0.8)]" />
       </span>
 
       <div className="relative min-w-0 flex-1 flex flex-col leading-tight">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <span className="shrink-0 text-[8px] uppercase font-extrabold tracking-[0.18em] text-fuchsia-200 px-1.5 py-0.5 rounded bg-fuchsia-500/20 border border-fuchsia-400/40">
-            Agent
-          </span>
-          <span className="min-w-0 truncate text-[12.5px] font-extrabold text-white">
-            ${ticker}
-          </span>
-        </div>
-        <span className="truncate text-[10.5px] text-fuchsia-100/70 mt-0.5">
-          Tokenized buyback &amp; burn agent
+        <span className="min-w-0 truncate text-[12.5px] font-extrabold text-white">
+          ${ticker}
         </span>
+        {creator ? (
+          <span className="min-w-0 truncate text-[10.5px] font-semibold text-blue-400 mt-0.5">
+            @{creator}
+          </span>
+        ) : null}
       </div>
 
       <span className="relative shrink-0 inline-flex items-center gap-1.5 pr-0.5">
@@ -761,7 +761,7 @@ export function PinnedOverlayBubble({
   return (
     <div
       className={cn(
-        "absolute right-3 z-20 max-w-[220px] rounded-2xl border-2 border-green-500/45 bg-black/85 backdrop-blur-md pl-2.5 pr-8 py-2 flex items-center gap-2",
+        "absolute right-3 z-20 max-w-[190px] rounded-xl border border-green-500/45 bg-black/85 backdrop-blur-md pl-2 pr-7 py-1.5 flex items-center gap-1.5",
         onActivate && !draggable && "cursor-pointer"
       )}
       onClick={(e) => {
@@ -791,9 +791,9 @@ export function PinnedOverlayBubble({
           onClose();
         }}
         aria-label="Remove overlay"
-        className="absolute top-1.5 right-1.5 h-6 w-6 inline-flex items-center justify-center rounded-full text-ink-300 hover:text-white hover:bg-white/10 transition"
+        className="absolute top-1 right-1 h-5 w-5 inline-flex items-center justify-center rounded-full text-ink-300 hover:text-white hover:bg-white/10 transition"
       >
-        <X size={12} />
+        <X size={11} />
       </button>
       {face.img ? (
         /* eslint-disable-next-line @next/next/no-img-element */
@@ -802,23 +802,23 @@ export function PinnedOverlayBubble({
           alt=""
           aria-hidden
           className="shrink-0 rounded-lg object-cover bg-ink-900"
-          style={{ width: 28, height: 28 }}
+          style={{ width: 22, height: 22 }}
         />
       ) : (
         <div
-          className="shrink-0 grid place-items-center rounded-lg bg-ink-900 text-[15px]"
-          style={{ width: 28, height: 28 }}
+          className="shrink-0 grid place-items-center rounded-lg bg-ink-900 text-[13px]"
+          style={{ width: 22, height: 22 }}
           aria-hidden
         >
           {face.emoji ?? "📌"}
         </div>
       )}
       <div className="min-w-0 flex flex-col leading-tight">
-        <span className="min-w-0 truncate text-[12px] font-extrabold text-white">
+        <span className="min-w-0 truncate text-[11px] font-extrabold text-white">
           {item.label}
         </span>
         {item.sublabel && (
-          <span className="min-w-0 truncate text-[10px] text-ink-300 mt-0.5">
+          <span className="min-w-0 truncate text-[9.5px] text-ink-300 mt-0.5">
             {item.sublabel}
           </span>
         )}

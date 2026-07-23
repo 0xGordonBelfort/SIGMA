@@ -373,7 +373,7 @@ export function MinimizedBubble({
         type="button"
         onClick={onRestore}
         aria-label="Restore live room"
-        className="group flex items-center gap-2.5 rounded-full border border-green-400/40 bg-ink-900/95 pl-2 pr-3 py-2 shadow-2xl shadow-black/60 backdrop-blur-md transition hover:border-green-400/70"
+        className="group flex items-center gap-2.5 rounded-2xl border border-green-400/40 bg-ink-900/95 pl-2 pr-3 py-2 shadow-2xl shadow-black/60 backdrop-blur-md transition hover:border-green-400/70"
       >
         <span className="relative inline-flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full bg-ink-800 ring-1 ring-green-400/50">
           {avatar ? (

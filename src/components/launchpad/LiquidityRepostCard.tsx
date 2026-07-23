@@ -9,6 +9,7 @@
 import { useRouter } from "next/navigation";
 import { Droplets, X } from "lucide-react";
 import { SigmaMark } from "@/components/ui/SigmaMark";
+import { CreatorRow } from "@/components/cuecards/CreatorRow";
 import {
   removeLiquidityRepost,
   type LiquidityRepost,
@@ -38,6 +39,13 @@ export function LiquidityRepostCard({ repost }: { repost: LiquidityRepost }) {
   const router = useRouter();
   return (
     <div className="border-b border-ink-800 px-4 py-3">
+      {repost.creator && (
+        <CreatorRow
+          creator={repost.creator}
+          onDemoProfile={() => {}}
+          className="mb-2"
+        />
+      )}
       {repost.kind === "quote" && repost.note ? (
         <div className="mb-2 text-[14px] leading-snug text-white">
           {repost.note}

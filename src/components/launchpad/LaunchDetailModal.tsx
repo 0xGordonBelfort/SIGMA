@@ -931,6 +931,7 @@ export function LaunchDetailModal({
     showAgent && launch ? (
       <AgentPinnedBubble
         ticker={launch.ticker}
+        creator={launch.creator}
         onClick={() => setAgentDashOpen(true)}
       />
     ) : undefined;

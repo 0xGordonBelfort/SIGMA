@@ -357,6 +357,7 @@ const liquidityRepost: LiquidityRepost = {
   quote: "SOL",
   emoji: "💧",
   imageUrl: null,
+  creator: { handle: "sigmawhale", avatarUrl: null, isReal: false },
   feeBps: 30,
   tvlUsd: 184_500,
   apr: 42.6,
@@ -383,6 +384,8 @@ const tv2Profile: Tv2Profile = {
   bannerUrl: null,
   followers: 128_400,
   following: 312,
+  diamonds: 48_200,
+  hearts: 9_640,
   wallet: "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
   badges: [],
 };
@@ -609,7 +612,7 @@ const basePost: PostCardData = {
 const quotedInnerPost: PostCardData = {
   id: "review-quoted-inner",
   body: "the bonding curve just crossed $2M — buyback kicks in now. two-sided liquidity from creator fees. this is the model.",
-  type: "TEXT",
+  type: "PHOTO",
   createdAt: new Date(Date.now() - 3 * 60 * 60_000).toISOString(),
   author: {
     id: "review-quoted-author",
@@ -618,7 +621,16 @@ const quotedInnerPost: PostCardData = {
     avatarUrl: null,
     badges: [],
   },
-  media: [],
+  media: [
+    {
+      id: "review-quoted-media",
+      url: "https://picsum.photos/seed/review-quote/1200/800",
+      thumbnailUrl: null,
+      kind: "image",
+      width: 1200,
+      height: 800,
+    },
+  ],
 };
 
 // The KEY-FINDING presale Q-card: a shared presale in a post → quotedLaunch
@@ -853,7 +865,7 @@ export const reviewVariants: ReviewVariant[] = [
     id: "terminal-token-row-board",
     label: l("terminal-token-row-board"),
     category: c("terminal-token-row-board"),
-    renderWidth: 380,
+    renderWidth: 460,
     render: () =>
       boardEntry ? (
         <TerminalTokenRow
@@ -1285,7 +1297,7 @@ export const reviewVariants: ReviewVariant[] = [
     category: c("agent-pinned-bubble"),
     renderWidth: 220,
     render: () => (
-      <AgentPinnedBubble ticker={tokenLaunch.ticker} status="active" onClick={noop} />
+      <AgentPinnedBubble ticker={tokenLaunch.ticker} status="active" creator={tokenLaunch.creator} onClick={noop} />
     ),
   },
   {
@@ -1591,9 +1603,25 @@ export const reviewVariants: ReviewVariant[] = [
     id: "clip-rec-bubble",
     label: l("clip-rec-bubble"),
     category: c("clip-rec-bubble"),
-    renderWidth: 240,
+    renderWidth: 320,
     render: () => (
-      <ClipRecBubble elapsed={37} max={CLIP_MAX_SEC} onStop={noop} />
+      // In-context placement preview so the REC bubble's REAL position is
+      // reviewable: a mock video board with a bottom-left @handle name bubble,
+      // and the REC bubble bottom-left RAISED above it (never covering it).
+      <div className="relative h-[190px] w-full overflow-hidden rounded-xl bg-[#0d1310]">
+        <div
+          className="pointer-events-none absolute inset-0 z-10 rounded-xl animate-pulse"
+          style={{ boxShadow: "inset 0 0 0 2px rgba(239,68,68,0.75)" }}
+          aria-hidden
+        />
+        <div className="absolute bottom-2 left-2 z-20 inline-flex items-center gap-1 rounded-md bg-gradient-to-t from-black/80 to-black/40 px-1.5 py-0.5 text-[11px] font-bold text-white">
+          @satoshi
+          <span className="ml-0.5 inline-block h-3 w-3 rounded-[3px] bg-amber-400" />
+        </div>
+        <div className="absolute bottom-10 left-2 z-30">
+          <ClipRecBubble elapsed={37} max={CLIP_MAX_SEC} onStop={noop} />
+        </div>
+      </div>
     ),
   },
   {

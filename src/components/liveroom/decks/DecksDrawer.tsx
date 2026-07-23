@@ -1604,9 +1604,11 @@ function CuePill({
 function CueLcd({
   value,
   accent,
+  inline = false,
 }: {
   value: string;
   accent: "green" | "blue" | "red" | "orange";
+  inline?: boolean;
 }) {
   const color =
     accent === "blue"
@@ -1626,12 +1628,16 @@ function CueLcd({
           : "rgba(74,222,128,.3)";
   return (
     <div
-      className="pointer-events-none absolute bottom-[5px] right-1.5 flex items-end"
+      className={
+        inline
+          ? "pointer-events-none flex shrink-0 items-end"
+          : "pointer-events-none absolute bottom-[5px] right-1.5 flex items-end"
+      }
       style={{
         filter: `drop-shadow(0 0 6px ${glow}) drop-shadow(0 1px 3px rgba(0,0,0,.8))`,
       }}
     >
-      <SevenSeg value={value} height={20} color={color} />
+      <SevenSeg value={value} height={inline ? 15 : 20} color={color} />
     </div>
   );
 }
@@ -1686,7 +1692,9 @@ function CueStats({ hearts, diamonds }: { hearts: number; diamonds: number }) {
         title={`${fmtCount(diamonds + bump)} diamonds`}
       >
         <Gem size={11} />
-        {fmtCount(diamonds + bump)}
+        <span key={diamonds + bump} className="sigma-count-pop tabular-nums">
+          {fmtCount(diamonds + bump)}
+        </span>
       </span>
       <button
         type="button"
@@ -1706,7 +1714,9 @@ function CueStats({ hearts, diamonds }: { hearts: number; diamonds: number }) {
             pop && "scale-125"
           )}
         />
-        {fmtCount(hearts + bump)}
+        <span key={hearts + bump} className="sigma-count-pop tabular-nums">
+          {fmtCount(hearts + bump)}
+        </span>
       </button>
     </div>
   );
@@ -2066,8 +2076,9 @@ export function TokenCard({
       }}
       className="group relative min-w-0 cursor-pointer text-left transition-transform duration-150 hover:-translate-y-0.5"
     >
-      {/* Borderless 5:3 art tile — motif art + spark + state pill + bond LCD. */}
-      <div className="relative aspect-[5/3] overflow-hidden rounded-[10px] bg-black">
+      {/* Borderless SQUARE art tile — motif art + spark + state pill (bond %
+          moved off the art onto the MC eyeline, matching the real creator cue card). */}
+      <div className="relative aspect-square overflow-hidden rounded-[10px] bg-black">
         <MotifArt
           seed={launch.ticker}
           hue={hue}
@@ -2089,7 +2100,6 @@ export function TokenCard({
         ) : launch.isLive ? (
           <CuePill tone="green" label="Live" live />
         ) : null}
-        <CueLcd value={`${pct}%`} accent={isPresale ? "blue" : "green"} />
       </div>
 
       {/* Title · ⋮ */}
@@ -2110,23 +2120,28 @@ export function TokenCard({
       <div className="mt-px truncate text-[10.5px] font-medium text-ink-400">
         ${launch.ticker}
       </div>
-      {/* Hero metric — MC (creator) or SOL raised toward target (presale). */}
-      {isPresale ? (
-        <div className="mt-1 text-[14px] font-extrabold tabular-nums text-white">
-          {Math.round(launch.raisedSol ?? 0)} /{" "}
-          {Math.round(launch.graduationSol)}
-          <span className="ml-[3px] text-[9px] font-semibold tracking-wide text-ink-500">
-            SOL RAISED
-          </span>
-        </div>
-      ) : (
-        <div className="mt-1 text-[14px] font-extrabold tabular-nums text-white">
-          {fmtCompactUsd(launch.marketCapUsd)}
-          <span className="ml-[3px] text-[9px] font-semibold tracking-wide text-ink-500">
-            MC
-          </span>
-        </div>
-      )}
+      {/* Hero metric on the LEFT — MC (creator) or SOL raised (presale) — with
+          the bonding-% LCD right-aligned on the SAME eyeline (moved off the art,
+          matching the creator-token cue card). */}
+      <div className="mt-1 flex items-center justify-between gap-2">
+        {isPresale ? (
+          <div className="min-w-0 text-[14px] font-extrabold tabular-nums text-white">
+            {Math.round(launch.raisedSol ?? 0)} /{" "}
+            {Math.round(launch.graduationSol)}
+            <span className="ml-[3px] text-[9px] font-semibold tracking-wide text-ink-500">
+              SOL RAISED
+            </span>
+          </div>
+        ) : (
+          <div className="min-w-0 text-[14px] font-extrabold tabular-nums text-white">
+            {fmtCompactUsd(launch.marketCapUsd)}
+            <span className="ml-[3px] text-[9px] font-semibold tracking-wide text-ink-500">
+              MC
+            </span>
+          </div>
+        )}
+        <CueLcd value={`${pct}%`} accent={isPresale ? "blue" : "green"} inline />
+      </div>
       {/* Creator chip */}
       <div className="mt-1.5 flex min-w-0 items-center gap-1.5">
         <CueAvatar name={launch.creator} hue={hue} />
@@ -2263,9 +2278,9 @@ export function PredictionCard({
       }}
       className="group relative flex h-full min-w-0 cursor-pointer flex-col text-left transition-transform duration-150 hover:-translate-y-0.5"
     >
-      {/* Borderless 5:3 graphic tile — same media grammar as the other DEX cards.
-          The confusing odds chart + big % LCD are gone; just the art. */}
-      <div className="relative aspect-[5/3] overflow-hidden rounded-[10px] bg-black">
+      {/* Borderless SQUARE graphic tile — matches the real creator-token cue cards
+          (aspect-square). The confusing odds chart + big % LCD are gone; just the art. */}
+      <div className="relative aspect-square overflow-hidden rounded-[10px] bg-black">
         <MotifArt
           seed={market.id}
           hue={hue}
@@ -2417,7 +2432,7 @@ export function PoolCard({
       }}
       className="group relative min-w-0 cursor-pointer text-left transition-transform duration-150 hover:-translate-y-0.5"
     >
-      <div className="relative aspect-[5/3] overflow-hidden rounded-[10px] bg-black">
+      <div className="relative aspect-square overflow-hidden rounded-xl bg-black">
         <MotifArt
           seed={seed}
           hue={hue}
