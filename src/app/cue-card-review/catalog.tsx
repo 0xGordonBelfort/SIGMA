@@ -1698,3 +1698,121 @@ export const reviewVariants: ReviewVariant[] = [
     render: () => <DockTokenSemiView token={dockToken} onExpand={noop} />,
   },
 ];
+
+// ─────────────────────────────────────────────────────────────────────
+// Open-items review — the four variants still open for redesign, each shown
+// in its REAL surrounding UI (not isolated) so the reviewer can see exactly
+// where it lives and what it should look like. Rendered by the client's
+// "Open Items" tab; label + grep-verified "Where it appears" come from
+// reviewCardBaseSpecById, and each carries its original flag note.
+// ─────────────────────────────────────────────────────────────────────
+
+export interface OpenReviewItem {
+  /** Matches a reviewCardBaseSpecs id (drives label + Where-it-appears). */
+  id: string;
+  /** The reviewer's original flag note (why this is still open). */
+  flagNote: string;
+  /** One line describing the mock surround shown in this panel. */
+  contextNote: string;
+  render: () => ReactNode;
+}
+
+// A second organic post for the discovery-feed context (distinct from basePost
+// so the two feed rows aren't identical).
+const openFeedPost = MOCK_FOR_YOU_POSTS[1] ?? feedPost ?? basePost;
+
+export const openReviewItems: OpenReviewItem[] = [
+  {
+    id: "decks-dex-row",
+    flagNote:
+      "seems squished in this view? if this is correct it needs a second look",
+    contextNote:
+      "inside a mock of the Live Room's pull-down Decks drawer with the DEX tab active — the pool rows as they read over the video board.",
+    render: () => (
+      <div className="mx-auto w-full max-w-[380px] overflow-hidden rounded-2xl border border-white/10 bg-[#0d1310] shadow-2xl shadow-black/50">
+        <div className="flex justify-center pt-2">
+          <div className="h-1 w-10 rounded-full bg-white/25" />
+        </div>
+        <div className="flex items-center gap-1 px-3 pb-1.5 pt-2 text-[11px] font-bold">
+          {["Drawer", "DEX", "Callouts", "Trades"].map((t) => (
+            <span
+              key={t}
+              className={
+                "rounded-full px-2.5 py-1 " +
+                (t === "DEX"
+                  ? "bg-green-500/20 text-green-300"
+                  : "text-ink-400")
+              }
+            >
+              {t}
+            </span>
+          ))}
+        </div>
+        <div className="h-[280px] overflow-hidden border-t border-white/[0.06]">
+          <DexPanel query="" onOpen={noop} onMenu={noop} />
+        </div>
+      </div>
+    ),
+  },
+  {
+    id: "bounty-card",
+    flagNote: "needs full redesign",
+    contextNote:
+      "on a mock of the Bag Work bounties board — the card as one tile in the responsive grid.",
+    render: () =>
+      bounty ? (
+        <div className="w-full rounded-2xl border border-white/10 bg-[#0b0e12] p-4">
+          <div className="mb-3 flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <span className="text-[15px] font-black text-white">Bag Work</span>
+              <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-ink-300">
+                Bounties
+              </span>
+            </div>
+            <span className="rounded-full border border-white/15 px-2.5 py-1 text-[11px] font-semibold text-ink-300">
+              Open · Newest
+            </span>
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <BountyCard bounty={bounty} onAction={noop} />
+            <div className="hidden min-h-[160px] rounded-2xl border border-dashed border-white/10 bg-white/[0.02] sm:block" />
+          </div>
+        </div>
+      ) : (
+        <NeedsContext label="No demo bounty available." />
+      ),
+  },
+  {
+    id: "discovery-token-bubble",
+    flagNote: "needs full redesign",
+    contextNote:
+      "spliced between two organic For You posts — its real placement as the algorithmic DISCOVER token injection.",
+    render: () => (
+      <div className="mx-auto w-full max-w-[600px] overflow-hidden rounded-2xl border border-white/10 bg-[#0a0c0f]">
+        <PostCard post={basePost} viewerUserId="review-viewer" />
+        <DiscoveryCard item={discoveryTokenItem} />
+        <PostCard post={openFeedPost} viewerUserId="review-viewer" />
+      </div>
+    ),
+  },
+  {
+    id: "reactions-overlay",
+    flagNote:
+      "floating emojis go up the entire screen and constitute a video overlay — a clipper mid-edit would catch them as normal floating emojis for the rest of the audience.",
+    contextNote:
+      "floating over a mock live-room video board — the emojis rise the full height and are also captured into the recording/overlay.",
+    render: () => (
+      <div className="relative mx-auto aspect-video w-full max-w-[520px] overflow-hidden rounded-2xl border border-white/10 bg-[#0d1310]">
+        <div className="absolute inset-0 bg-gradient-to-br from-[#132018] via-[#0c110e] to-[#0a0c0f]" />
+        <span className="absolute left-2 top-2 z-10 inline-flex items-center gap-1.5 rounded-md bg-black/60 px-2 py-1 text-[10px] font-extrabold uppercase tracking-widest text-white">
+          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-green-400" />
+          Live
+        </span>
+        <span className="absolute bottom-2 left-2 z-10 inline-flex items-center gap-1 rounded-md bg-gradient-to-t from-black/80 to-black/40 px-2 py-1 text-[11px] font-bold text-white">
+          @satoshi · Host
+        </span>
+        <ReactionsOverlay reactions={floatingReactions} />
+      </div>
+    ),
+  },
+];
