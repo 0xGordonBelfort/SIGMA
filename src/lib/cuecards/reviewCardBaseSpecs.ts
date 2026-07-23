@@ -178,7 +178,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
     context: "Sigma Terminal -> DEX board (TerminalBoard) -> the 3-column quick-trade token list. Live: /trenches-preview.",
     label: "TerminalTokenRow — board (default)",
     category: "Timeline",
-    aspectRatio: "w-full row; 90×90 token image; ~110–120px tall; target container ~460px",
+    aspectRatio: "w-full row; 90×90 token image; ~110–120px tall; target container ~380px",
     layout:
       "Horizontal quick-trade row: fixed 90×90 token art on the LEFT, 4-row right stack (name/ticker, tier cluster incl. liquidity + community badges, metrics, Fast Buy). Age stamp on the right edge. rounded-2xl border, p-2.",
     spacing: "p-2 root; 90px art; right stack rows with small gaps; full-width in a 3-col board (lg:grid-cols-3).",
@@ -568,21 +568,6 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
     hoverStates: "Grid tile hover-lift (parent); YES/NO tap → onBetIntent; ⋮ menu.",
     metricPlacement: "Compact odds tiles; volume · time-left · ♥ hearts · ◆ diamonds footer; NO internal bet modal (onBetIntent intercepts).",
     note: "Prop-variant of the already-catalogued live-prediction-card / post-embed-market. Mounted with `compact dense` — the exact props LaunchModalPresaleDrawer's 2-up grid passes. Distinct visual: 5:3 banner + tighter padding.",
-  },
-  {
-    id: "launch-cue-card",
-    context: "The full (non-compact) LaunchCueCard. Every live mount passes compact (the timeline PostCard / Discovery embeds); the standalone full card is reviewed here for completeness.",
-    label: "LaunchCueCard (standalone)",
-    category: "Launchpad",
-    aspectRatio: "art 1:1; ~240–280px wide standalone; art + content-below",
-    layout:
-      "The launch cue card as it renders on its own (not the compact PostCard embed). Borderless art, ticker, price/bond band below. The `compact` variant is the timeline embed already catalogued as post-embed-token; THIS entry reviews the full standalone form.",
-    spacing: "standalone width; hover-lift; internal cue gaps.",
-    typography: "$TICKER bold; price/MC; @creator.",
-    colors: "Cue-card matrix chrome; hue-tinted art.",
-    hoverStates: "Hover-lift; ⋮ menu; ♥ heart; ★ star.",
-    metricPlacement: "◆ diamonds LEFT, ♥ hearts RIGHT; ⋮ + ★ overlays.",
-    note: "Every live usage passes `compact`; the full (non-compact) card is reviewed here for completeness.",
   },
   {
     id: "live-prediction-card",

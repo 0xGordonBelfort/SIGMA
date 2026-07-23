@@ -33,7 +33,6 @@ import { useNavDrawer } from "@/components/nav/NavDrawerContext";
 import { PageRailAlternator } from "@/components/launchpad/PageRailAlternator";
 // Round 32 (item 7): the r30 slot registration (trending dropdown + gold Σ)
 // moved to the SHELL as defaults — no per-page top-bar wiring here anymore.
-import { LaunchCueCard } from "@/components/launchpad/LaunchCueCard";
 import {
   TimelineLaunchCard,
   TimelineMarketCard,
