@@ -15,7 +15,7 @@ import {
   type ReviewOutcome,
   type ReviewStatus,
 } from "@/lib/cuecards/reviewCardBaseSpecs";
-import { reviewVariants } from "./catalog";
+import { reviewVariants, openReviewItems } from "./catalog";
 import {
   SurfaceMockup,
   LiveRoomBackdrop,
@@ -89,6 +89,9 @@ const DECISION_BTNS: { status: CommentStatus; label: string; cls: string; active
 
 export function CueCardReviewClient() {
   const [mounted, setMounted] = useState(false);
+  // Top-level tab: the linear variant reviewer vs. the "Open Items" gallery
+  // (the four still-open variants shown in their real surrounding UI).
+  const [view, setView] = useState<"variants" | "open">("variants");
   const [index, setIndex] = useState(0);
   const [outcomes, setOutcomes] = useState<OutcomeMap>({});
   // Which commented decision (needs-redesign / removed / rejected) is currently
@@ -211,6 +214,7 @@ export function CueCardReviewClient() {
   // Keyboard shortcuts (ignored while typing a comment).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (view !== "variants") return;
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === "TEXTAREA" || t.tagName === "INPUT")) return;
       if (e.key === "ArrowRight") go(1);
@@ -222,7 +226,7 @@ export function CueCardReviewClient() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [go, approve, startDecision]);
+  }, [go, approve, startDecision, view]);
 
   const reviewedCount = useMemo(
     () => Object.values(outcomes).filter((o) => o.status !== "pending").length,
@@ -277,16 +281,43 @@ export function CueCardReviewClient() {
           <div className="text-xs text-ink-500">
             dev-only design QA · {total} variants
           </div>
+          {/* Tab toggle — linear reviewer vs. the Open Items gallery. */}
+          <div className="flex items-center gap-0.5 rounded-lg border border-white/10 bg-white/5 p-0.5">
+            <button
+              onClick={() => setView("variants")}
+              className={
+                "rounded-md px-2.5 py-1 text-xs font-semibold transition " +
+                (view === "variants"
+                  ? "bg-white/10 text-white"
+                  : "text-ink-400 hover:text-ink-200")
+              }
+            >
+              Variants
+            </button>
+            <button
+              onClick={() => setView("open")}
+              className={
+                "rounded-md px-2.5 py-1 text-xs font-semibold transition " +
+                (view === "open"
+                  ? "bg-amber-400/20 text-amber-200"
+                  : "text-ink-400 hover:text-ink-200")
+              }
+            >
+              Open Items · {openReviewItems.length}
+            </button>
+          </div>
           <div className="ml-auto flex items-center gap-3">
             {/* Variant counter — PERSISTENTLY rendered here in the sticky
                 header. It is never gated on mounted/loading/transition state
                 and never sits in the reflowing label row below, so the index
                 stays put (no flicker/disappear) while cycling Prev/Next.
                 tabular-nums keeps the digit widths stable too. */}
-            <div className="rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-bold tabular-nums">
-              <span className="text-emerald-300">{index + 1}</span>
-              <span className="text-ink-500"> / {total}</span>
-            </div>
+            {view === "variants" && (
+              <div className="rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-bold tabular-nums">
+                <span className="text-emerald-300">{index + 1}</span>
+                <span className="text-ink-500"> / {total}</span>
+              </div>
+            )}
             <button
               onClick={exportJson}
               className="rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-semibold text-ink-200 hover:bg-white/10"
@@ -295,24 +326,30 @@ export function CueCardReviewClient() {
             </button>
           </div>
         </div>
-        {/* Progress bar */}
-        <div className="mx-auto max-w-[1200px] px-6 pb-3">
-          <div className="mb-1 flex items-center justify-between text-[11px] text-ink-400">
-            <span>
-              {reviewedCount} of {total} variants reviewed
-            </span>
-            <span>{pct}%</span>
+        {/* Progress bar (variant reviewer only). */}
+        {view === "variants" && (
+          <div className="mx-auto max-w-[1200px] px-6 pb-3">
+            <div className="mb-1 flex items-center justify-between text-[11px] text-ink-400">
+              <span>
+                {reviewedCount} of {total} variants reviewed
+              </span>
+              <span>{pct}%</span>
+            </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+              <div
+                className="h-full rounded-full bg-emerald-400 transition-all"
+                style={{ width: `${pct}%` }}
+              />
+            </div>
           </div>
-          <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
-            <div
-              className="h-full rounded-full bg-emerald-400 transition-all"
-              style={{ width: `${pct}%` }}
-            />
-          </div>
-        </div>
+        )}
       </header>
 
       <main className="mx-auto max-w-[1200px] px-6 py-5">
+        {view === "open" ? (
+          <OpenItemsView mounted={mounted} />
+        ) : (
+          <>
         {/* Card label + category — LOCKED to a single line (h-9, no wrap) so a
             long label never reflows the row and shifts everything below on
             Prev/Next. The label truncates; full label is always readable in
@@ -601,7 +638,91 @@ export function CueCardReviewClient() {
             </div>
           </div>
         ) : null}
+          </>
+        )}
       </main>
+    </div>
+  );
+}
+
+// The "Open Items" tab — the four still-open variants, each rendered inside its
+// REAL surrounding UI (drawer / board / feed / video overlay) so the reviewer
+// sees where it lives, with a "Where it appears" panel + the original flag note.
+function OpenItemsView({ mounted }: { mounted: boolean }) {
+  return (
+    <div className="space-y-6">
+      <div className="rounded-2xl border border-amber-400/25 bg-amber-400/[0.05] p-4 text-sm leading-relaxed text-amber-100/90">
+        The four review items still open for redesign, each shown in its{" "}
+        <span className="font-semibold text-amber-200">
+          real surrounding UI
+        </span>{" "}
+        so you can see exactly where it lives and what it should look like.
+        Approve or re-flag them from the Variants tab.
+      </div>
+      {openReviewItems.map((item) => {
+        const base = reviewCardBaseSpecById[item.id];
+        if (!base) return null;
+        return (
+          <section
+            key={item.id}
+            className="rounded-2xl border border-white/10 bg-[#12151a] p-4"
+          >
+            <div className="mb-3 flex flex-wrap items-center gap-3">
+              <span className="shrink-0 rounded-full border border-sky-400/30 bg-sky-400/10 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-sky-300">
+                {base.category}
+              </span>
+              <h2 className="text-lg font-bold">{base.label}</h2>
+              <span className="rounded-full border border-amber-400/40 bg-amber-400/10 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-amber-300">
+                needs redesign
+              </span>
+            </div>
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_320px]">
+              {/* In-context stage — the component in its real surround. Anchor
+                  clicks are neutralized so a stray click can't leave the tool. */}
+              <div
+                onClickCapture={(e) => {
+                  const a = (e.target as HTMLElement).closest("a[href]");
+                  if (a) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                  }
+                }}
+                className="relative overflow-hidden rounded-xl border border-white/10 bg-[#0a0c0f] p-4"
+              >
+                {mounted ? (
+                  item.render()
+                ) : (
+                  <div className="flex h-40 items-center justify-center text-sm text-ink-500">
+                    Loading…
+                  </div>
+                )}
+              </div>
+              {/* Where it appears + the original flag note. */}
+              <aside className="space-y-3">
+                <div className="rounded-xl border border-sky-400/25 bg-sky-400/[0.06] p-3">
+                  <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-sky-300">
+                    <span aria-hidden>📍</span> Where it appears
+                  </div>
+                  <p className="text-xs leading-relaxed text-ink-200">
+                    {base.context}
+                  </p>
+                  <p className="mt-2 border-t border-white/10 pt-2 text-[11px] italic leading-relaxed text-sky-200/70">
+                    In this preview: {item.contextNote}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-amber-400/25 bg-amber-400/[0.05] p-3">
+                  <div className="mb-1 text-[11px] font-bold uppercase tracking-wider text-amber-300">
+                    Flagged
+                  </div>
+                  <p className="text-xs leading-relaxed text-amber-100/80">
+                    “{item.flagNote}”
+                  </p>
+                </div>
+              </aside>
+            </div>
+          </section>
+        );
+      })}
     </div>
   );
 }
