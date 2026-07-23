@@ -595,7 +595,8 @@ export function ContentSlot({
         )}
 
         {/* Clip recording — a pulsing red capture ring frames the video and the
-            REC bubble pins to the bottom-right corner, overlaid on the feed. */}
+            REC bubble pins to the BOTTOM-LEFT, raised above the bottom-left
+            @handle name bubble so it never covers a speaker's handle/badges. */}
         {recordingOverlay && (
           <>
             <div
@@ -603,7 +604,7 @@ export function ContentSlot({
               style={{ boxShadow: "inset 0 0 0 2px rgba(239,68,68,0.75)" }}
               aria-hidden
             />
-            <div className="absolute bottom-2 right-2 z-40">
+            <div className="absolute bottom-10 left-2 z-40">
               {recordingOverlay}
             </div>
           </>
@@ -910,8 +911,18 @@ export type PinnedItem =
       sub: string;
       pct: number;
       raised: string;
+      /** @handle of the presale creator (rendered in blue). */
+      creator?: string;
     }
-  | { kind: "pool"; id: string; title: string; sub: string; tvl: string }
+  | {
+      kind: "pool";
+      id: string;
+      title: string;
+      sub: string;
+      tvl: string;
+      /** @handle of the pool creator (rendered in blue). */
+      creator?: string;
+    }
   | {
       kind: "market";
       id: string;
@@ -919,6 +930,8 @@ export type PinnedItem =
       sub: string;
       pct: number;
       side: "YES" | "NO";
+      /** @handle of the market creator (rendered in blue). */
+      creatorHandle?: string;
     }
   | { kind: "max"; id: string; question: string; answer: string }
   | {
@@ -928,6 +941,8 @@ export type PinnedItem =
       displayName: string;
       createdAtRel: string;
       body: string;
+      /** Affiliate / org badges shown beside the @handle. */
+      badges?: UserBadge[];
     };
 
 export const DRAWER_PINNED: PinnedItem[] = [
@@ -947,6 +962,7 @@ export const DRAWER_PINNED: PinnedItem[] = [
     sub: "Anchor Harbor · ends in 2d",
     pct: 62,
     raised: "312/500 SOL",
+    creator: "anchorharbor",
   },
   {
     kind: "pool",
@@ -954,6 +970,7 @@ export const DRAWER_PINNED: PinnedItem[] = [
     title: "GRIND-SOL",
     sub: "0.30% fee · APR 14.2%",
     tvl: "$2.4M",
+    creator: "grindlord",
   },
   {
     kind: "market",
@@ -962,6 +979,7 @@ export const DRAWER_PINNED: PinnedItem[] = [
     sub: "Crypto · Vol $8K · 2h 40m left",
     pct: 63,
     side: "YES",
+    creatorHandle: "juno",
   },
   {
     kind: "max",
@@ -976,6 +994,10 @@ export const DRAWER_PINNED: PinnedItem[] = [
     displayName: "Jax",
     createdAtRel: "2m",
     body: "gm degens — $SIGMA about to send. pinned for the room 🚀 drop your wallets 👇",
+    badges: [
+      { kind: "ORG", orgSlug: "sigma", orgName: "Sigma", badgeUrl: null, goldCheck: true },
+      { kind: "DELTA", orgSlug: "sigma", orgName: "Sigma", badgeUrl: null },
+    ],
   },
 ];
 
@@ -1807,6 +1829,7 @@ function PinnedBubble({
   stat,
   underlay,
   corner,
+  topLeft,
   height = 88,
   onOpenMenu,
   menuLabel = "Pinned item options",
@@ -1820,6 +1843,9 @@ function PinnedBubble({
   underlay?: ReactNode;
   /** Pinned to the bubble's top-right corner (token: CREATOR pill). */
   corner?: ReactNode;
+  /** Pinned to the bubble's top-LEFT corner (market/pool/presale: kind badge,
+   *  per review — badge top-left, ⋮ menu top-right, metric bottom-right). */
+  topLeft?: ReactNode;
   /** 88 locked; the token bubble runs 101 (+15%) per user. */
   height?: number;
   onOpenMenu?: (rect: DOMRect) => void;
@@ -1865,6 +1891,11 @@ function PinnedBubble({
             {corner}
           </div>
         )}
+        {topLeft && (
+          <div className="absolute" style={{ top: 8, left: 10, zIndex: 3 }}>
+            {topLeft}
+          </div>
+        )}
         {/* 48×48 borderless art canvas. */}
         <div
           className="relative shrink-0 overflow-hidden"
@@ -1905,6 +1936,33 @@ function PinnedBubble({
         </div>
       </div>
     </div>
+  );
+}
+
+/* ⋮ kebab for the top-right corner slot — shared by the pinned market / pool /
+   presale / post bubbles (review: "proper 3 dot menu in the top right"). Calls
+   `onOpen` (the drawer's Overlay/Unpin/Send-DM sheet) when wired; renders as a
+   no-op affordance in the review catalog so the ⋮ is still visible. */
+function PinnedMenuBtn({
+  onOpen,
+  label,
+}: {
+  onOpen?: (rect: DOMRect) => void;
+  label: string;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      onClick={(e) => {
+        e.stopPropagation();
+        onOpen?.(e.currentTarget.getBoundingClientRect());
+      }}
+      className="inline-flex items-center justify-center text-ink-500 hover:text-white transition"
+      style={{ width: 20, height: 20 }}
+    >
+      <MoreVertical size={16} aria-hidden />
+    </button>
   );
 }
 
@@ -2148,27 +2206,38 @@ export function PinnedItemBubble({
       return (
         <PinnedBubble
           art={<PresaleArt />}
-          onOpenMenu={open}
           onActivate={activate}
+          topLeft={<IdentityPill type="presale" />}
+          corner={<PinnedMenuBtn onOpen={open} label="Pinned presale options" />}
           mid={
             <>
-              <TitleLine pill="presale">{item.title}</TitleLine>
-              <SubLine>{item.sub}</SubLine>
+              <TitleLine>{item.title}</TitleLine>
+              <SubLine>
+                {item.creator && (
+                  <>
+                    <span className="font-semibold text-blue-400">
+                      @{item.creator}
+                    </span>
+                    {" · "}
+                  </>
+                )}
+                {item.sub}
+              </SubLine>
             </>
           }
-          stat={
-            <>
-              <SevenSegLCD
-                value={`${item.pct}%`}
-                color="rgba(96,165,250,0.62)"
-              />
+          rightAction={
+            <div className="flex items-center" style={{ gap: 6 }}>
               <span
                 className="text-ink-500 tabular-nums"
                 style={{ fontSize: 9, fontWeight: 700 }}
               >
                 {item.raised}
               </span>
-            </>
+              <SevenSegLCD
+                value={`${item.pct}%`}
+                color="rgba(96,165,250,0.62)"
+              />
+            </div>
           }
         />
       );
@@ -2176,16 +2245,33 @@ export function PinnedItemBubble({
       return (
         <PinnedBubble
           art={<PoolArt />}
-          onOpenMenu={open}
           onActivate={activate}
+          topLeft={<IdentityPill type="pool" />}
+          corner={<PinnedMenuBtn onOpen={open} label="Pinned pool options" />}
           mid={
             <>
-              <TitleLine pill="pool">{item.title}</TitleLine>
-              <SubLine>{item.sub}</SubLine>
+              <TitleLine>{item.title}</TitleLine>
+              <SubLine>
+                {item.creator && (
+                  <>
+                    <span className="font-semibold text-blue-400">
+                      @{item.creator}
+                    </span>
+                    {" · "}
+                  </>
+                )}
+                {item.sub}
+              </SubLine>
             </>
           }
-          stat={
-            <>
+          rightAction={
+            <div className="flex items-baseline" style={{ gap: 5 }}>
+              <span
+                className="text-ink-500"
+                style={{ fontSize: 9, fontWeight: 700 }}
+              >
+                TVL
+              </span>
               <span
                 className="tabular-nums"
                 style={{
@@ -2197,13 +2283,7 @@ export function PinnedItemBubble({
               >
                 {item.tvl}
               </span>
-              <span
-                className="text-ink-500"
-                style={{ fontSize: 9, fontWeight: 700 }}
-              >
-                TVL
-              </span>
-            </>
+            </div>
           }
         />
       );
@@ -2215,23 +2295,34 @@ export function PinnedItemBubble({
       return (
         <PinnedBubble
           art={<MarketArt />}
-          onOpenMenu={open}
           onActivate={activate}
+          topLeft={<IdentityPill type="market" />}
+          corner={<PinnedMenuBtn onOpen={open} label="Pinned market options" />}
           mid={
             <>
-              <TitleLine pill="market" size={11.5} weight={700} clamp2>
+              <TitleLine size={11.5} weight={700} clamp2>
                 {item.question}
               </TitleLine>
-              <SubLine>{item.sub}</SubLine>
+              <SubLine>
+                {item.creatorHandle && (
+                  <>
+                    <span className="font-semibold text-blue-400">
+                      @{item.creatorHandle}
+                    </span>
+                    {" · "}
+                  </>
+                )}
+                {item.sub}
+              </SubLine>
             </>
           }
-          stat={
-            <>
-              <SevenSegLCD value={`${item.pct}%`} color={lcd} />
+          rightAction={
+            <div className="flex items-center" style={{ gap: 5 }}>
               <span style={{ fontSize: 9, fontWeight: 800, color: label }}>
                 {item.side}
               </span>
-            </>
+              <SevenSegLCD value={`${item.pct}%`} color={lcd} />
+            </div>
           }
         />
       );
@@ -2265,14 +2356,59 @@ export function PinnedItemBubble({
       return (
         <PinnedBubble
           art={<LetterArt name={item.username} />}
-          onOpenMenu={open}
           onActivate={activate}
+          corner={<PinnedMenuBtn onOpen={open} label="Pinned post options" />}
           mid={
             <>
-              <TitleLine pill="post">{item.displayName}</TitleLine>
-              <SubLine>
-                @{item.username} · {item.createdAtRel} · {item.body}
-              </SubLine>
+              {/* Author line: displayName + affiliate badges, blue @handle · time. */}
+              <div
+                className="flex items-center"
+                style={{ gap: 5, paddingRight: 22 }}
+              >
+                <span
+                  className="truncate"
+                  style={{
+                    display: "block",
+                    minWidth: 0,
+                    fontSize: 13,
+                    fontWeight: 800,
+                    color: "#fff",
+                    lineHeight: 1.2,
+                  }}
+                >
+                  {item.displayName}
+                </span>
+                {item.badges && item.badges.length > 0 && (
+                  <BadgeRow badges={item.badges} size={13} />
+                )}
+                <span
+                  className="shrink-0"
+                  style={{ fontSize: 11, fontWeight: 700, color: "#60a5fa" }}
+                >
+                  @{item.username}
+                </span>
+                <span
+                  className="shrink-0"
+                  style={{ fontSize: 10.5, color: MUTED }}
+                >
+                  · {item.createdAtRel}
+                </span>
+              </div>
+              {/* Body — legible: brighter ink + 2-line clamp (was muted 1-line). */}
+              <span
+                style={{
+                  display: "-webkit-box",
+                  WebkitBoxOrient: "vertical" as const,
+                  WebkitLineClamp: 2,
+                  overflow: "hidden",
+                  fontSize: 11.5,
+                  color: INK_300,
+                  marginTop: 3,
+                  lineHeight: 1.35,
+                }}
+              >
+                {item.body}
+              </span>
             </>
           }
         />
@@ -2529,7 +2665,24 @@ export function ChartPinCard({
 }) {
   return (
     <PinnedBubble
-      art={<TokenArt label={ticker.slice(0, 1).toUpperCase()} />}
+      art={
+        <div
+          className="absolute inset-0"
+          style={{
+            background: "linear-gradient(160deg,#0c1a13 0%,#08120c 100%)",
+            boxShadow: "inset 0 0 0 1px rgba(74,222,128,0.18)",
+          }}
+        >
+          {/* An ACTUAL small green line chart as the graphic (per review): the
+              standard green Sparkline filled across the whole 48px art canvas,
+              not a ticker-letter tile with a sparkline strip stuck at the base. */}
+          <Sparkline
+            points={TOKEN_SPARK}
+            strokeWidth={1.75}
+            className="absolute inset-x-1.5 inset-y-2"
+          />
+        </div>
+      }
       corner={<IdentityPill type="creator" />}
       onActivate={onActivate}
       mid={
@@ -2541,7 +2694,7 @@ export function ChartPinCard({
       rightAction={
         <button
           type="button"
-          aria-label={`Unpin ${ticker} chart`}
+          aria-label={`${ticker} chart options`}
           onClick={(e) => {
             e.stopPropagation();
             onUnpin();
@@ -2549,7 +2702,7 @@ export function ChartPinCard({
           className="relative shrink-0 -mr-1 inline-flex items-center justify-center rounded-md text-ink-500 hover:text-white transition"
           style={{ width: 20, height: 28 }}
         >
-          <X size={15} aria-hidden />
+          <MoreVertical size={16} aria-hidden />
         </button>
       }
     />
@@ -3957,8 +4110,8 @@ function StreamerLayout({
       <div
         className="absolute bottom-2 right-2 z-10 rounded-lg overflow-hidden shadow-lg"
         style={{
-          width: 188,
-          height: 116,
+          width: 160,
+          height: 99,
           border: "1.5px solid rgba(255,255,255,0.22)",
         }}
       >

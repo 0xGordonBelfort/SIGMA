@@ -268,15 +268,22 @@ export function CollectibleCard({
   serial: number;
 }) {
   const meta = TIERS[tier];
+  const [revealed, setRevealed] = useState(false);
   return (
     <div
-      className="group overflow-hidden rounded-2xl border transition-transform duration-150 ease-out will-change-transform hover:-translate-y-0.5"
+      className="group relative overflow-hidden rounded-2xl border transition-transform duration-150 ease-out will-change-transform hover:-translate-y-0.5"
       style={{ borderColor: `rgba(${meta.rgb},0.3)` }}
+      onClick={() => setRevealed((v) => !v)}
     >
       <div className="aspect-square" style={{ background: meta.cardBg }}>
         <TierDiamondVideo tier={meta} gemSize={52} />
       </div>
-      <div className="flex items-center justify-between gap-2 px-3 py-2.5">
+      <div
+        className={cn(
+          "absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-gradient-to-t from-black/80 via-black/45 to-transparent px-3 pb-2.5 pt-6 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100",
+          revealed && "opacity-100"
+        )}
+      >
         <div>
           <div className="text-[12px] font-bold" style={{ color: `rgb(${meta.rgb})` }}>
             {meta.short}

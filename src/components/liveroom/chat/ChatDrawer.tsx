@@ -1380,14 +1380,14 @@ function Composer({
           placeholder={placeholder}
           autoCapitalize="sentences"
           autoCorrect="on"
-          className="flex-1 h-11 rounded-full bg-zinc-800 border border-zinc-700 px-4 text-white text-sm placeholder:text-zinc-400 focus:outline-none focus:border-white transition"
+          className="flex-1 h-11 rounded-xl bg-zinc-800 border border-zinc-700 px-4 text-white text-sm placeholder:text-zinc-400 focus:outline-none focus:border-green-400 transition"
         />
         <button
           type="button"
           aria-label="Send message"
           disabled={!draft.trim()}
           onClick={onSend}
-          className="h-11 w-11 shrink-0 rounded-full bg-white text-black inline-flex items-center justify-center hover:bg-zinc-100 active:scale-95 transition disabled:opacity-40 disabled:cursor-not-allowed"
+          className="h-11 w-11 shrink-0 rounded-xl bg-green-500 text-black inline-flex items-center justify-center hover:bg-green-400 active:scale-95 transition disabled:opacity-40 disabled:cursor-not-allowed"
         >
           <Send size={18} />
         </button>

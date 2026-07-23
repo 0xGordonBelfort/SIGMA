@@ -27,6 +27,7 @@ import {
   PictureInPicture2,
 } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
+import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { BadgeRow, UserBadge } from "@/components/org/BadgeIcon";
 import { useQuoteCompose } from "@/components/post/QuoteComposeContext";
 import { CreatorSubscribeModal } from "@/components/creator-subs/CreatorSubscribeModal";
@@ -40,6 +41,7 @@ import { ChartPlaceholder } from "@/components/stream/ChartPlaceholder";
 import { ClipButton } from "@/components/post/ClipButton";
 import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
 import { reactionSourceFromPost } from "@/lib/reaction-sources";
+import { seedFrom } from "@/lib/cuecards/seeds";
 import type { ReactionSourceClip } from "@/lib/clip-studio";
 import { LaunchCueCard } from "@/components/launchpad/LaunchCueCard";
 import { tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
@@ -263,6 +265,13 @@ export function PostCard({
   const [bookmarkCount, setBookmarkCount] = useState(initialCounts.bookmarks);
   const [repostCount, setRepostCount] = useState(initialCounts.reposts);
 
+  // Diamond counter shown in the engagement row (just before the ⋮ menu, per
+  // review): the cue-card economy — a fresh heart from the viewer MINTS a
+  // diamond, so the count ticks up (with a sigma-count-pop) the moment they
+  // react. Base is deterministic per post.
+  const baseDiamonds = 40 + (seedFrom(`${post.id}-diamonds`) % 4000);
+  const diamondCount = baseDiamonds + (liked ? 1 : 0);
+
   async function toggleBookmark() {
     const next = !bookmarked;
     setBookmarked(next);
@@ -373,7 +382,7 @@ export function PostCard({
         className="block mt-3 rounded-2xl border border-ink-600 px-3 py-2.5 hover:bg-ink-800/40 transition"
       >
         <div className="flex items-center gap-2 text-xs">
-          <Avatar src={post.author.avatarUrl} alt={post.author.username} size={20} />
+          <Avatar src={post.author.avatarUrl} alt={post.author.username} size={32} />
           <span className="font-bold text-white truncate">
             {post.author.displayName ?? post.author.username}
           </span>
@@ -672,6 +681,20 @@ export function PostCard({
                   label={bookmarked ? "Remove bookmark" : "Bookmark"}
                 />
               </div>
+              {/* ◆ diamond counter — earned diamonds for this post, on the
+                  bottom row right before the ⋮ menu; a fresh heart mints one
+                  (count pops). */}
+              <span
+                className="inline-flex shrink-0 items-center gap-1 text-[13px] font-bold text-green-300"
+                title={`${diamondCount} diamonds earned`}
+              >
+                <DiamondGlyph size={13} />
+                <span key={diamondCount} className="sigma-count-pop tabular-nums">
+                  {diamondCount >= 1000
+                    ? `${(diamondCount / 1000).toFixed(1)}K`
+                    : diamondCount}
+                </span>
+              </span>
               {!embedded && (
                 <PostActionsMenu
                   postId={post.id}

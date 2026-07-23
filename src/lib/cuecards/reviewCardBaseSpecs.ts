@@ -178,7 +178,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
     context: "Sigma Terminal -> DEX board (TerminalBoard) -> the 3-column quick-trade token list. Live: /trenches-preview.",
     label: "TerminalTokenRow — board (default)",
     category: "Timeline",
-    aspectRatio: "w-full row; 90×90 token image; ~110–120px tall; target container ~380px",
+    aspectRatio: "w-full row; 90×90 token image; ~110–120px tall; target container ~460px",
     layout:
       "Horizontal quick-trade row: fixed 90×90 token art on the LEFT, 4-row right stack (name/ticker, tier cluster incl. liquidity + community badges, metrics, Fast Buy). Age stamp on the right edge. rounded-2xl border, p-2.",
     spacing: "p-2 root; 90px art; right stack rows with small gaps; full-width in a 3-col board (lg:grid-cols-3).",
@@ -1151,12 +1151,12 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "clip-rec-bubble",
-    context: "Live Room -> the REC bubble overlaid on the bottom-right of the ContentSlot video board while a clip records (a pulsing red capture ring frames the panel too). Live: /liveroom-v2-preview.",
+    context: "Live Room -> the REC bubble overlaid on the bottom-left of the ContentSlot video board while a clip records (a pulsing red capture ring frames the panel too). Live: /liveroom-v2-preview.",
     label: "ClipRecBubble (clip recording indicator)",
     category: "LiveRoom",
     aspectRatio: "inline pill; auto width; ~28px tall",
     layout:
-      "A red-ringed dark-glass pill: a flashing red dot + 'REC' + elapsed / max mm:ss + a stop × button. Overlaid bottom-right of the video board during capture.",
+      "A red-ringed dark-glass pill: a flashing red dot + 'REC' + elapsed / max mm:ss + a stop × button. Overlaid bottom-left (raised above the @handle name bubble) during capture.",
     spacing: "inline-flex pl-2 pr-1 py-1 gap-1.5 rounded-full; × 20px.",
     typography: "'REC' 10px uppercase tracking-widest red; time 11px extrabold tabular.",
     colors: "black/75 glass + red-400/60 ring + red glow; red-500 flashing dot; white time.",

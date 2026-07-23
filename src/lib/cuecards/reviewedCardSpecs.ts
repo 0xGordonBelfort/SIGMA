@@ -399,8 +399,17 @@ export const reviewOutcomes: Record<string, ReviewOutcome> = {
     }
   },
   "discovery-market-bubble": {
-    "status": "removed",
-    "comment": "old design"
+    "status": "approved",
+    "approvedAt": "2026-07-23T19:35:34.262Z",
+    "capturedComputed": {
+      "width": 600,
+      "height": 224,
+      "borderRadius": "0px",
+      "padding": "12px 16px",
+      "backgroundColor": "rgba(0, 0, 0, 0)",
+      "boxShadow": "none",
+      "capturedAt": "2026-07-23T19:35:34.264Z"
+    }
   },
   "discovery-token-bubble": {
     "status": "needs-redesign",
@@ -482,6 +491,10 @@ export const reviewOutcomes: Record<string, ReviewOutcome> = {
       "boxShadow": "none",
       "capturedAt": "2026-07-22T05:32:49.813Z"
     }
+  },
+  "live-card-wrapper": {
+    "status": "needs-redesign",
+    "comment": "needs work, and i need more context"
   }
 };
 // <REVIEW-OUTCOMES-END>
