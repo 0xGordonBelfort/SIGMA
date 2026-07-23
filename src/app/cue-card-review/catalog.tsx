@@ -1453,10 +1453,39 @@ export const reviewVariants: ReviewVariant[] = [
     id: "ad-player-overlay",
     label: l("ad-player-overlay"),
     category: c("ad-player-overlay"),
-    renderWidth: 380,
+    renderWidth: 560,
+    // Two states side-by-side: creator-skippable (a 5s YouTube-style gate that
+    // flips "Skip in Ns" → "Skip Ad", plus the "1 / 2" back-to-back queue chip)
+    // and fully forced (no skip control at all).
     render: () => (
-      <div className="relative aspect-video w-full overflow-hidden rounded-2xl border border-white/10 bg-black">
-        <AdPlayerOverlay ad={reviewImageAd} onEnded={noop} />
+      <div className="grid grid-cols-2 gap-3">
+        <div>
+          <div className="mb-1 text-[11px] font-semibold text-ink-400">
+            Skippable — 5s gate + queue
+          </div>
+          <div className="relative aspect-video w-full overflow-hidden rounded-2xl border border-white/10 bg-black">
+            <AdPlayerOverlay
+              ad={reviewImageAd}
+              onEnded={noop}
+              skippable
+              skipAfterSec={5}
+              queuePosition={{ index: 0, total: 2 }}
+            />
+          </div>
+        </div>
+        <div>
+          <div className="mb-1 text-[11px] font-semibold text-ink-400">
+            Forced — no skip
+          </div>
+          <div className="relative aspect-video w-full overflow-hidden rounded-2xl border border-white/10 bg-black">
+            <AdPlayerOverlay
+              ad={reviewImageAd}
+              onEnded={noop}
+              skippable={false}
+              queuePosition={{ index: 1, total: 2 }}
+            />
+          </div>
+        </div>
       </div>
     ),
   },

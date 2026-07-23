@@ -16,6 +16,7 @@ export function AdManagerModal({
   ads,
   onSetEnabled,
   onPlay,
+  onPlayAll,
   onRemove,
   onAddSample,
 }: {
@@ -24,10 +25,13 @@ export function AdManagerModal({
   ads: LiveAd[];
   onSetEnabled: (id: string, enabled: boolean) => void;
   onPlay: (ad: LiveAd) => void;
+  /** Play every ENABLED ad back-to-back as one queue. */
+  onPlayAll?: () => void;
   onRemove: (id: string) => void;
   /** Preview-only: seed a sample ad so the flow is demoable in-room. */
   onAddSample?: () => void;
 }) {
+  const enabledCount = ads.filter((a) => a.enabled).length;
   return (
     <div
       className="absolute inset-0 z-[60] overflow-hidden"
@@ -77,6 +81,18 @@ export function AdManagerModal({
             </button>
           </div>
         </div>
+
+        {onPlayAll && enabledCount >= 2 && (
+          <div className="shrink-0 px-3 pb-2">
+            <button
+              type="button"
+              onClick={onPlayAll}
+              className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-green-500 px-3 py-2 text-[12px] font-bold text-black transition hover:bg-green-400"
+            >
+              <Play size={13} /> Play all {enabledCount} back-to-back
+            </button>
+          </div>
+        )}
 
         <div className="flex-1 min-h-0 overflow-y-auto px-3 pb-4 space-y-2">
           {ads.length === 0 ? (

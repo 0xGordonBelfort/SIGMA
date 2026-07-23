@@ -8,18 +8,29 @@
 // Rendered by ContentSlot at z-[50], above the drawers, keyed by ad id.
 
 import { useEffect, useRef, useState } from "react";
-import { Megaphone, X } from "lucide-react";
+import { Megaphone, ChevronRight } from "lucide-react";
 import type { LiveAd } from "@/lib/liveroom/useLiveAds";
 
 // How long an IMAGE ad shows before auto-returning to the live feed (videos
 // play to their natural end instead).
 const IMAGE_AD_SEC = 8;
 
+/** The creator's playback policy + queue position, threaded from the room to
+ *  each AdPlayerOverlay mount. Spread onto the player: `{...adOptions}`. */
+export interface AdPlaybackOptions {
+  skippable?: boolean;
+  skipAfterSec?: number;
+  queuePosition?: { index: number; total: number } | null;
+}
+
 export function AdPlayerOverlay({
   ad,
   onEnded,
   zClassName = "z-[50]",
   skipInset = false,
+  skippable = true,
+  skipAfterSec = 5,
+  queuePosition,
 }: {
   ad: LiveAd;
   onEnded: () => void;
@@ -31,12 +42,47 @@ export function AdPlayerOverlay({
    *  (the hover fullscreen button, z-30). Set by the Streamer-Mode background
    *  variant, where the ad sits below those controls instead of over them. */
   skipInset?: boolean;
+  /** Creator policy (Advanced → Advertisements). false → the ad is FULLY
+   *  FORCED: no Skip control at all (it still auto-returns when the video ends
+   *  or the image window elapses). true → a delayed, YouTube-style Skip gate. */
+  skippable?: boolean;
+  /** Seconds a viewer must watch before Skip appears (skippable only). */
+  skipAfterSec?: number;
+  /** "Ad N of M" chip for a multi-ad back-to-back queue (shown when total>1). */
+  queuePosition?: { index: number; total: number } | null;
 }) {
   // Keep onEnded in a ref so the image timer effect runs once (on mount) and
   // never re-arms because the parent passed a fresh closure.
   const onEndedRef = useRef(onEnded);
   onEndedRef.current = onEnded;
   const [imgProgress, setImgProgress] = useState(0);
+
+  // Skip gate — when skippable, the Skip button appears only after the viewer
+  // has watched `skipAfterSec` seconds (YouTube-style). `skipIn` counts down to
+  // 0; when forced (skippable=false) there is no gate and no button. Resets per
+  // ad (keyed on ad.id) so each ad in a queue re-arms its own gate.
+  const [skipIn, setSkipIn] = useState(() =>
+    skippable ? Math.max(0, skipAfterSec) : 0
+  );
+  useEffect(() => {
+    if (!skippable) {
+      setSkipIn(0);
+      return;
+    }
+    setSkipIn(Math.max(0, skipAfterSec));
+    if (skipAfterSec <= 0) return;
+    const iv = window.setInterval(() => {
+      setSkipIn((s) => {
+        if (s <= 1) {
+          window.clearInterval(iv);
+          return 0;
+        }
+        return s - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(iv);
+  }, [ad.id, skippable, skipAfterSec]);
+  const canSkip = skippable && skipIn <= 0;
 
   // Image ads: kick a progress bar to 100% (CSS transition animates it) and
   // auto-return to the live feed after the window.
@@ -76,24 +122,45 @@ export function AdPlayerOverlay({
         />
       )}
 
-      {/* "Advertisement" badge — top-left. */}
-      <span className="absolute top-2 left-2 z-10 inline-flex items-center gap-1.5 rounded-md bg-black/70 px-2 py-1 text-[10px] font-extrabold uppercase tracking-widest text-white">
-        <Megaphone size={12} className="text-green-300" />
-        Advertisement
-      </span>
+      {/* "Advertisement" badge + optional "N / M" queue chip — top-left. */}
+      <div className="absolute top-2 left-2 z-10 flex items-center gap-1.5">
+        <span className="inline-flex items-center gap-1.5 rounded-md bg-black/70 px-2 py-1 text-[10px] font-extrabold uppercase tracking-widest text-white">
+          <Megaphone size={12} className="text-green-300" />
+          Advertisement
+        </span>
+        {queuePosition && queuePosition.total > 1 && (
+          <span className="inline-flex items-center rounded-md bg-black/70 px-2 py-1 text-[10px] font-bold tabular-nums text-white/80">
+            {queuePosition.index + 1} / {queuePosition.total}
+          </span>
+        )}
+      </div>
 
-      {/* Skip — top-right. Returns to the live feed immediately (also the
-          fallback if autoplay is blocked so the board never gets stuck). */}
-      <button
-        type="button"
-        onClick={() => onEndedRef.current()}
-        aria-label="Skip advertisement"
-        className={`absolute ${
-          skipInset ? "top-12" : "top-2"
-        } right-2 z-10 inline-flex items-center gap-1 rounded-full bg-black/70 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-black/85 transition`}
-      >
-        Skip <X size={13} />
-      </button>
+      {/* Skip gate — top-right. FORCED ads (skippable=false) render NO control.
+          Otherwise a non-interactive "Skip in Ns" countdown becomes an active
+          "Skip Ad ▸" button once skipAfterSec elapses (also the fallback if
+          autoplay is blocked so the board never gets stuck). */}
+      {skippable &&
+        (canSkip ? (
+          <button
+            type="button"
+            onClick={() => onEndedRef.current()}
+            aria-label="Skip advertisement"
+            className={`absolute ${
+              skipInset ? "top-12" : "top-2"
+            } right-2 z-10 inline-flex items-center gap-1 rounded-full bg-black/70 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-black/85 transition`}
+          >
+            Skip Ad <ChevronRight size={14} />
+          </button>
+        ) : (
+          <span
+            aria-live="polite"
+            className={`absolute ${
+              skipInset ? "top-12" : "top-2"
+            } right-2 z-10 inline-flex items-center gap-1 rounded-full bg-black/70 px-3 py-1.5 text-[11px] font-semibold tabular-nums text-white/70`}
+          >
+            Skip in {skipIn}s
+          </span>
+        ))}
 
       {/* Image progress bar — bottom edge, fills over the ad window. */}
       {ad.kind === "image" && (

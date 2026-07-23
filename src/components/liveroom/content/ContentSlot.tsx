@@ -108,7 +108,7 @@ import {
 // drawer) — used for the pinned token/chart bubbles.
 import { Sparkline } from "@/components/streams/Sparkline";
 // Host advertisement player — plays full-panel over the video board.
-import { AdPlayerOverlay } from "../ads/AdPlayerOverlay";
+import { AdPlayerOverlay, type AdPlaybackOptions } from "../ads/AdPlayerOverlay";
 import type { LiveAd } from "@/lib/liveroom/useLiveAds";
 import type { DeckTarget } from "../decks/deckTarget";
 import { useLiveChat } from "../chat/liveChatStore";
@@ -164,6 +164,7 @@ export function ContentSlot({
   onOverlayDone,
   activeAd,
   onAdEnded,
+  adOptions,
   onOpenDeck,
   fullscreen = false,
   onToggleFullscreen,
@@ -228,6 +229,9 @@ export function ContentSlot({
   /** Fired when the ad finishes (video ended / image window elapsed / Skip) so
    *  the parent can clear `activeAd` and return to the live feed. */
   onAdEnded?: () => void;
+  /** Creator ad-playback policy (skippable + skip-gate seconds) + the active
+   *  ad's queue position — threaded to every AdPlayerOverlay mount. */
+  adOptions?: AdPlaybackOptions;
   /** Clicking a pinned/overlay bubble deep-links into the Decks (DEX) drawer at
    *  the matching tab + item — the frictionless "engage/buy" path. */
   onOpenDeck?: (target: DeckTarget) => void;
@@ -357,6 +361,7 @@ export function ContentSlot({
             participants={videoParticipants}
             ad={activeAd}
             onAdEnded={onAdEnded}
+            adOptions={adOptions}
           />
         )}
         {mode === "streamer2" && (
@@ -364,6 +369,7 @@ export function ContentSlot({
             participants={videoParticipants}
             ad={activeAd}
             onAdEnded={onAdEnded}
+            adOptions={adOptions}
           />
         )}
         {mode === "streamer3" && (
@@ -371,6 +377,7 @@ export function ContentSlot({
             participants={videoParticipants}
             ad={activeAd}
             onAdEnded={onAdEnded}
+            adOptions={adOptions}
           />
         )}
         {mode === "streamer4" && (
@@ -378,6 +385,7 @@ export function ContentSlot({
             participants={videoParticipants}
             ad={activeAd}
             onAdEnded={onAdEnded}
+            adOptions={adOptions}
           />
         )}
         {mode === "screenshare" && <PlainScreenShareLayout />}
@@ -621,6 +629,7 @@ export function ContentSlot({
             key={activeAd.id}
             ad={activeAd}
             onEnded={() => onAdEnded?.()}
+            {...adOptions}
           />
         )}
 
@@ -4087,10 +4096,12 @@ function StreamerLayout({
   participants,
   ad,
   onAdEnded,
+  adOptions,
 }: {
   participants?: VideoParticipant[];
   ad?: LiveAd | null;
   onAdEnded?: () => void;
+  adOptions?: AdPlaybackOptions;
 }) {
   return (
     <div className="relative h-full w-full" style={{ background: INK_900 }}>
@@ -4103,6 +4114,7 @@ function StreamerLayout({
           onEnded={() => onAdEnded?.()}
           zClassName="z-0"
           skipInset
+          {...adOptions}
         />
       ) : (
         <ScreenShareMain />
@@ -4128,10 +4140,12 @@ function StreamerLayout2({
   participants,
   ad,
   onAdEnded,
+  adOptions,
 }: {
   participants?: VideoParticipant[];
   ad?: LiveAd | null;
   onAdEnded?: () => void;
+  adOptions?: AdPlaybackOptions;
 }) {
   return (
     <div className="relative h-full w-full" style={{ background: INK_900 }}>
@@ -4142,6 +4156,7 @@ function StreamerLayout2({
           onEnded={() => onAdEnded?.()}
           zClassName="z-0"
           skipInset
+          {...adOptions}
         />
       ) : (
         <ScreenShareMain />
@@ -4167,10 +4182,12 @@ function StreamerLayout3({
   participants,
   ad,
   onAdEnded,
+  adOptions,
 }: {
   participants?: VideoParticipant[];
   ad?: LiveAd | null;
   onAdEnded?: () => void;
+  adOptions?: AdPlaybackOptions;
 }) {
   return (
     <div
@@ -4184,6 +4201,7 @@ function StreamerLayout3({
           onEnded={() => onAdEnded?.()}
           zClassName="z-0"
           skipInset
+          {...adOptions}
         />
       )}
       {/* LEFT — facecams (portrait: 2 cams stack vertically) */}
@@ -4329,10 +4347,12 @@ function StreamerLayout4({
   participants,
   ad,
   onAdEnded,
+  adOptions,
 }: {
   participants?: VideoParticipant[];
   ad?: LiveAd | null;
   onAdEnded?: () => void;
+  adOptions?: AdPlaybackOptions;
 }) {
   return (
     <div
@@ -4347,6 +4367,7 @@ function StreamerLayout4({
           onEnded={() => onAdEnded?.()}
           zClassName="z-0"
           skipInset
+          {...adOptions}
         />
       )}
       {/* Upper / middle */}

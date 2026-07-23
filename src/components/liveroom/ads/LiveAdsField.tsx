@@ -12,7 +12,12 @@
 
 import { useRef, useState } from "react";
 import { Film, ImagePlus, Info, Trash2, Loader2 } from "lucide-react";
-import { useLiveAds, MAX_ADS } from "@/lib/liveroom/useLiveAds";
+import {
+  useLiveAds,
+  MAX_ADS,
+  SKIP_AFTER_MIN,
+  SKIP_AFTER_MAX,
+} from "@/lib/liveroom/useLiveAds";
 
 const ACCEPT =
   "image/png,image/jpeg,image/webp,video/mp4,video/webm,video/quicktime";
@@ -20,7 +25,8 @@ const HINT =
   "Upload a short video or image (MP4/WebM up to 64 MB, or PNG/JPG). It plays full-screen on the video board when you tap the green dot, then returns to the live feed.";
 
 export function LiveAdsField() {
-  const { ads, add, remove, setEnabled, rename, isFull } = useLiveAds();
+  const { ads, add, remove, setEnabled, rename, isFull, adConfig, setAdConfig } =
+    useLiveAds();
   const inputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -81,6 +87,62 @@ export function LiveAdsField() {
         room&apos;s top bar; tapping it plays the ad on the video board (up to{" "}
         {MAX_ADS}).
       </p>
+
+      {/* Playback policy — viewer skip gate. When off, ads are fully forced;
+          when on, viewers get a Skip button after the delay below. */}
+      <div className="mb-3 rounded-xl border border-ink-700 bg-ink-900/40 p-2.5">
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-[13px] font-semibold text-white">
+              Allow viewers to skip ads
+            </div>
+            <div className="text-[11px] leading-snug text-ink-400">
+              {adConfig.skippable
+                ? "Viewers can skip after the delay below."
+                : "Ads are forced — viewers can’t skip."}
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={adConfig.skippable}
+            onClick={() => setAdConfig({ skippable: !adConfig.skippable })}
+            aria-label="Allow viewers to skip ads"
+            className={
+              "relative h-6 w-11 shrink-0 rounded-full transition " +
+              (adConfig.skippable ? "bg-green-500" : "bg-ink-700")
+            }
+          >
+            <span
+              className={
+                "absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all " +
+                (adConfig.skippable ? "left-[22px]" : "left-0.5")
+              }
+            />
+          </button>
+        </div>
+        {adConfig.skippable && (
+          <label className="mt-2.5 flex items-center justify-between gap-3 border-t border-ink-700/70 pt-2.5">
+            <span className="text-[12px] font-medium text-ink-200">
+              Skip after
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <input
+                type="number"
+                min={SKIP_AFTER_MIN}
+                max={SKIP_AFTER_MAX}
+                value={adConfig.skipAfterSec}
+                onChange={(e) =>
+                  setAdConfig({ skipAfterSec: Number(e.target.value) })
+                }
+                aria-label="Skip after seconds"
+                className="h-8 w-16 rounded-lg border border-ink-700 bg-ink-900 px-2 text-center text-sm font-semibold text-white focus:border-green-400 focus:outline-none"
+              />
+              <span className="text-[12px] text-ink-400">seconds</span>
+            </span>
+          </label>
+        )}
+      </div>
 
       {ads.length > 0 && (
         <ul className="mb-3 space-y-2">
