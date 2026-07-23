@@ -66,6 +66,11 @@ import {
   activePresales,
   type FakeSigmaLaunch,
 } from "@/components/launchpad/fakeLaunches";
+// The LOCKED, approved timeline creator-token cue card (shipped in the For You
+// post-embed) + its VM adapter — reused verbatim in the DEX rows so the design
+// stays byte-identical, only proportionally scaled to the narrower panel.
+import { CreatorTokenCueCard } from "@/components/cuecards/CreatorTokenCueCard";
+import { launchToTokenCueVM } from "@/components/cuecards/adapters";
 // Diamond Marketplace — reuse the REAL demo market + buy modal + purchase hook
 // (demo branch = pure local state, no wallet/on-chain) so the in-drawer Buy
 // triggers the same purchase execution flow as /diamonds.
@@ -1881,6 +1886,57 @@ function SearchField({
 
 /* ── DEX — search + rows (Market Cap most prominent) ──────────────────── */
 
+// Scales its child DOWN to fit the available width while preserving EVERY ratio
+// (a uniform CSS transform, not a re-layout) — used to drop the full-size,
+// LOCKED timeline creator-token cue card into the narrower decks-panel row so
+// its layout, metrics and proportions stay byte-identical, just smaller. The
+// child renders at `naturalWidth` (absolutely positioned so it never widens the
+// row); the wrapper's height tracks the scaled child height.
+function ScaleToFit({
+  naturalWidth,
+  children,
+}: {
+  naturalWidth: number;
+  children: ReactNode;
+}) {
+  const outerRef = useRef<HTMLDivElement>(null);
+  const innerRef = useRef<HTMLDivElement>(null);
+  const [scale, setScale] = useState(0);
+  const [height, setHeight] = useState<number | undefined>(undefined);
+  useEffect(() => {
+    const outer = outerRef.current;
+    const inner = innerRef.current;
+    if (!outer || !inner) return;
+    const measure = () => {
+      const w = outer.clientWidth;
+      const s = w > 0 ? Math.min(1, w / naturalWidth) : 1;
+      setScale(s);
+      setHeight(inner.offsetHeight * s);
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(outer);
+    ro.observe(inner);
+    return () => ro.disconnect();
+  }, [naturalWidth]);
+  return (
+    <div ref={outerRef} className="relative w-full" style={{ height }}>
+      <div
+        ref={innerRef}
+        className="absolute left-0 top-0"
+        style={{
+          width: naturalWidth,
+          transform: `scale(${scale || 1})`,
+          transformOrigin: "top left",
+          visibility: scale ? "visible" : "hidden",
+        }}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
 export function DexPanel({
   query,
   onOpen,
@@ -1903,7 +1959,6 @@ export function DexPanel({
           (minus half the gap) with snap, so a third never peeks at the bottom. */}
       <div className="flex-1 min-h-0 overflow-y-auto snap-y snap-mandatory scroll-pt-2 px-3 py-2 space-y-2.5">
         {rows.map((t) => {
-          const up = t.change24h >= 0;
           return (
             <div
               key={t.mint}
@@ -1920,56 +1975,42 @@ export function DexPanel({
                   onOpen({ kind: "token", launch: t, tone: "green" });
                 }
               }}
-              className="h-[99px] w-full flex snap-start items-center gap-3 rounded-2xl border border-white/[0.07] bg-ink-800 px-3 cursor-pointer hover:border-white/20 transition"
+              className="relative w-full flex snap-start items-start gap-1 rounded-2xl border border-white/[0.07] bg-ink-800 px-3 py-2.5 cursor-pointer hover:border-white/20 transition"
             >
-              <TokenGraphic
-                launch={t}
-                className="shrink-0 w-[68px] h-[68px] rounded-2xl ring-1 ring-inset ring-white/10"
-                fontSize={34}
-              />
+              {/* The LOCKED, approved horizontal timeline creator-token cue card
+                  (the same design shipped in the For You post-embed), scaled down
+                  cohesively to fit the narrower decks-panel width — layout,
+                  metrics + ratios stay identical, just proportionally smaller. */}
               <div className="min-w-0 flex-1">
-                {/* Name is the biggest, most prominent text; $TICKER to its
-                    right in smaller gray on the same line. */}
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="text-[18px] font-extrabold text-white truncate leading-tight">
-                    {t.name}
-                  </span>
-                  <span className="shrink-0 text-[13px] font-semibold text-ink-400 tabular-nums">
-                    ${t.ticker}
-                  </span>
-                  {t.isLive && (
-                    <span className="shrink-0 text-[8px] font-extrabold uppercase tracking-wider text-green-300 bg-green-500/15 border border-green-400/40 rounded px-1 py-px leading-none">
-                      Live
-                    </span>
-                  )}
-                </div>
-                {/* Market Cap on its own line below the name/ticker. */}
-                <div className="mt-1.5 flex items-baseline gap-1.5">
-                  <span className="text-[15px] font-extrabold text-white tabular-nums leading-none">
-                    {fmtCompactUsd(t.marketCapUsd)}
-                  </span>
-                  <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
-                    MC
-                  </span>
-                </div>
+                <ScaleToFit naturalWidth={480}>
+                  <CreatorTokenCueCard
+                    vm={launchToTokenCueVM(t)}
+                    hearts={0}
+                    diamonds={0}
+                    hearted={false}
+                    onHeart={() => {}}
+                    onDemoProfile={() => {}}
+                    onToast={() => {}}
+                    onOpen={() =>
+                      onOpen({ kind: "token", launch: t, tone: "green" })
+                    }
+                    layout="timeline"
+                  />
+                </ScaleToFit>
               </div>
-              {/* Price + % — far right, big and prominent. */}
-              <div className="shrink-0 flex flex-col items-end gap-1">
-                <span className="text-[19px] font-extrabold text-white tabular-nums leading-none">
-                  {fmtPrice(t.priceUsd)}
-                </span>
-                <span
-                  className={cn(
-                    "inline-flex items-center gap-0.5 text-[15px] font-extrabold tabular-nums leading-none",
-                    up ? "text-green-400" : "text-rose-400"
-                  )}
-                >
-                  {up ? <TrendingUp size={16} /> : <TrendingDown size={16} />}
-                  {up ? "+" : ""}
-                  {t.change24h.toFixed(1)}%
-                </span>
-              </div>
-              <CardMenuButton onMenu={onMenu} />
+              {/* Standard 3-dot menu — borderless, in the row's TOP-RIGHT corner;
+                  opens the same shared decks card menu via onMenu. */}
+              <button
+                type="button"
+                aria-label="Card options"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onMenu(e.currentTarget.getBoundingClientRect());
+                }}
+                className="-mr-1 mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-md text-ink-400 transition hover:bg-white/10 hover:text-white active:scale-95"
+              >
+                <MoreVertical size={16} />
+              </button>
             </div>
           );
         })}
