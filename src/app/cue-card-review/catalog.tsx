@@ -39,7 +39,6 @@ import { LiveSpaceCard } from "@/components/feed/LiveSpacesGrid";
 import { MOCK_LIVE_SPACES } from "@/lib/mock-content";
 import { PHASE2_DEMO_QCARDS } from "@/components/feed/phase2DemoQCards";
 import { launchToPredictionShape } from "@/lib/launchpad/launchToPredictionShape";
-import { LaunchCueCard } from "@/components/launchpad/LaunchCueCard";
 import {
   TimelineLaunchCard,
   TimelineMarketCard,
@@ -865,7 +864,7 @@ export const reviewVariants: ReviewVariant[] = [
     id: "terminal-token-row-board",
     label: l("terminal-token-row-board"),
     category: c("terminal-token-row-board"),
-    renderWidth: 460,
+    renderWidth: 380,
     render: () =>
       boardEntry ? (
         <TerminalTokenRow
@@ -1159,13 +1158,6 @@ export const reviewVariants: ReviewVariant[] = [
     category: c("creator-token-card-dense"),
     renderWidth: 200,
     render: () => <CreatorTokenCard launch={tokenLaunch} dense />,
-  },
-  {
-    id: "launch-cue-card",
-    label: l("launch-cue-card"),
-    category: c("launch-cue-card"),
-    renderWidth: 280,
-    render: () => <LaunchCueCard launch={embedLaunch} />,
   },
   {
     id: "live-prediction-card",
