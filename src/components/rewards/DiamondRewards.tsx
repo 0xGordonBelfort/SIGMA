@@ -297,9 +297,25 @@ export function DiamondRewardsProvider({
         burstTtl
       );
 
-      // (2) One diamond flies to the token/call creator (the recipient).
+      // (2) One diamond flies to the token/call creator (the recipient), and a
+      //     "+N" label pops at the creator as it lands — the FIRST of the two
+      //     reward labels (the retail user's pops at the PTS counter in step 3).
       if (reward.creatorRect) {
-        spawn(diamondFrom, center(reward.creatorRect), amount, 0);
+        const creatorTo = center(reward.creatorRect);
+        spawn(diamondFrom, creatorTo, amount, 0);
+        const arriveCreator = amount * FLY_STAGGER + FLY_DURATION;
+        window.setTimeout(() => {
+          seq.current += 1;
+          const popId = `pc${seq.current}`;
+          setPops((p) => [
+            ...p,
+            { id: popId, x: creatorTo.x, y: creatorTo.y - 4, amount },
+          ]);
+          window.setTimeout(
+            () => setPops((p) => p.filter((x) => x.id !== popId)),
+            2400
+          );
+        }, arriveCreator);
       }
 
       // (3) One diamond flies down to the user's footer PTS counter, then

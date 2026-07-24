@@ -1977,6 +1977,7 @@ export function DexPanel({
           return (
             <div
               key={t.mint}
+              data-dex-row
               role="button"
               tabIndex={0}
               onClick={() =>
@@ -2042,10 +2043,21 @@ export function DexPanel({
                   aria-label={`Heart $${vm.ticker} — earn a diamond`}
                   onClick={(e) => {
                     e.stopPropagation();
-                    eng.onHeart(vm.mint, {
-                      heartRect: e.currentTarget.getBoundingClientRect(),
-                      diamondRect: null,
-                    });
+                    // The diamond explosion originates from the ◆ counter
+                    // (bottom-left art overlay) and one "+1" flies to the token
+                    // art (the creator) — both located via scoped data-attrs so
+                    // the FX targets their real on-screen (scaled) positions.
+                    const row = e.currentTarget.closest("[data-dex-row]");
+                    const dEl = row?.querySelector("[data-cue-diamond]");
+                    const aEl = row?.querySelector("[data-cue-art]");
+                    eng.onHeart(
+                      vm.mint,
+                      {
+                        heartRect: e.currentTarget.getBoundingClientRect(),
+                        diamondRect: dEl?.getBoundingClientRect() ?? null,
+                      },
+                      aEl?.getBoundingClientRect() ?? null
+                    );
                   }}
                   className={cn(
                     "inline-flex items-center gap-[3px] rounded-md px-0.5 text-[11px] font-bold tabular-nums transition active:scale-95",
