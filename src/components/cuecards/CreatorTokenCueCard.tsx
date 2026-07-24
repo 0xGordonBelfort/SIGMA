@@ -415,6 +415,7 @@ export function CreatorTokenCueCard({
               (borderless, white text + green pulse dot) */}
           <div
             ref={artWrapRef}
+            data-cue-art
             className="relative h-[108px] w-[108px] shrink-0 rounded-xl"
           >
             {/* Art IMAGE is clipped by its own span so the bonding-ring's Sigma
@@ -471,10 +472,15 @@ export function CreatorTokenCueCard({
                 </span>
                 <span
                   ref={diamondChipRef}
+                  data-cue-diamond
                   title={`${diamonds.toLocaleString()} diamonds`}
-                  className="absolute bottom-1 left-1 z-10 inline-flex items-center gap-[3px] rounded bg-black/55 px-1 py-0.5 text-[10px] font-bold tabular-nums text-green-300 opacity-0 backdrop-blur-sm transition-opacity duration-200 group-hover:opacity-100"
+                  className="absolute bottom-1 left-1 z-10 inline-flex items-center gap-[3px] rounded-md bg-black/65 px-1.5 py-0.5 text-[12px] font-extrabold tabular-nums text-green-300 opacity-0 backdrop-blur-sm transition-opacity duration-200 group-hover:opacity-100"
+                  style={{
+                    textShadow:
+                      "0 1px 3px rgba(0,0,0,0.9), 0 0 6px rgba(74,222,128,0.5)",
+                  }}
                 >
-                  <DiamondGlyph size={11} className="shrink-0" />
+                  <DiamondGlyph size={12} className="shrink-0" />
                   <span key={diamonds} className="sigma-count-pop">
                     {formatCount(diamonds)}
                   </span>

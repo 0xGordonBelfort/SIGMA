@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { DiamondRewardsProvider } from "@/components/rewards/DiamondRewards";
+import { PreviewPtsCounter } from "@/components/collections/PreviewPtsCounter";
 import {
   reviewCardBaseSpecById,
   type CapturedComputed,
@@ -743,6 +744,10 @@ export default function CueCardReviewApp() {
   return (
     <DiamondRewardsProvider>
       <CueCardReviewClient />
+      {/* Stand-in nav diamond counter (bottom-left) so the reward's flown
+          diamond + "retail user +1" have a real on-screen target here, exactly
+          as the left-nav PTS counter does in the app shell. */}
+      <PreviewPtsCounter />
     </DiamondRewardsProvider>
   );
 }
