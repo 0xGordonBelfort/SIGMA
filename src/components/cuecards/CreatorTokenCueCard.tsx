@@ -228,61 +228,69 @@ export function CueBondLCD({
   );
 }
 
-/** Bonding-curve progress ring for the DEX-row art: a green rounded-rect stroke
- *  that hugs the 108px art border and animates its fill to `pct` on mount, with
- *  a small rounded Sigma logo orbiting the graphic. Rendered ONLY while the token
- *  is still on the bonding curve (the caller hides it once graduated). The
- *  orbiting wrapper spins forward; the logo spins in reverse (same duration) so
- *  it stays upright as it travels around. */
+/** Bonding-curve progress ring for the DEX-row art — the EXACT proven
+ *  implementation from the Sigma Terminal quick-trade rows (TerminalTokenRow's
+ *  BondingCurveFrame), copied verbatim so the animation + appearance match: a
+ *  green rounded-rect trace begins at the bottom-right corner (where the Sigma
+ *  mark sits, glowing green once fully bonded) and fills as the bonding % updates
+ *  (0.7s CSS transition on stroke-dashoffset). Rendered only pre-graduation. */
 function ArtBondRing({ pct }: { pct: number }) {
-  const p = Math.max(0, Math.min(100, pct));
+  const clamped = Math.max(0, Math.min(100, pct));
+  const complete = clamped >= 99.5;
+
   return (
     <>
       <svg
-        viewBox="0 0 108 108"
-        className="pointer-events-none absolute inset-0 z-[6] h-full w-full"
+        viewBox="0 0 100 100"
         fill="none"
         aria-hidden
+        className="pointer-events-none absolute inset-0 h-full w-full"
       >
+        {/* faint groove showing the full circuit still to fill */}
         <rect
-          x="2.5"
-          y="2.5"
-          width="103"
-          height="103"
-          rx="10.5"
-          stroke="rgba(74,222,128,0.16)"
-          strokeWidth="3"
+          x="2"
+          y="2"
+          width="96"
+          height="96"
+          rx="8"
+          className="stroke-white/10"
+          strokeWidth="0.9"
         />
+        {/* green progress trace — hairline ~1.2px stroke */}
         <rect
-          x="2.5"
-          y="2.5"
-          width="103"
-          height="103"
-          rx="10.5"
-          stroke="#4ade80"
-          strokeWidth="3"
-          strokeLinecap="round"
+          x="2"
+          y="2"
+          width="96"
+          height="96"
+          rx="8"
           pathLength={100}
+          transform="rotate(180 50 50)"
+          strokeLinecap="round"
           strokeDasharray="100"
-          strokeDashoffset={100 - p}
+          className={cn(
+            "drop-shadow-[0_0_1.5px_rgba(34,197,94,0.5)]",
+            complete ? "stroke-green-300" : "stroke-green-400"
+          )}
+          strokeWidth="1.3"
           style={{
-            transition: "stroke-dashoffset 900ms cubic-bezier(0.22,1,0.36,1)",
-            filter: "drop-shadow(0 0 3px rgba(74,222,128,0.45))",
+            strokeDashoffset: 100 - clamped,
+            transition: "stroke-dashoffset 0.7s cubic-bezier(0.22,1,0.36,1)",
           }}
         />
       </svg>
-      {/* small rounded Sigma logo orbiting the graphic (inset-[9px] → orbit
-          radius ~45px, so it stays clear of the art edges + the corner chips). */}
-      <div
-        className="pointer-events-none absolute inset-[9px] z-[7] motion-safe:[animation:cue-orbit_9s_linear_infinite]"
-        aria-hidden
+      {/* Sigma mark anchored to the bottom-right corner — the trace's
+          start/finish point. Glows green once fully bonded. */}
+      <span
+        className="pointer-events-none absolute -bottom-1 -right-1 z-[8] inline-flex rounded-md ring-1 ring-black/60"
+        title={`${clamped.toFixed(0)}% bonded`}
       >
-        <span
-          className="absolute left-1/2 top-0 block -translate-x-1/2 -translate-y-1/2 rounded-[5px] shadow-[0_0_6px_rgba(74,222,128,0.6)] motion-safe:[animation:cue-orbit_9s_linear_infinite_reverse]"
-        >
-          <SigmaMark size={14} fill="#0a1712" stroke="#4ade80" glyphFill="#86efac" />
-        </span>
-      </div>
+        <SigmaMark
+          size={20}
+          fill="#0a0a0a"
+          stroke={complete ? "#86efac" : "#22c55e"}
+          glyphFill={complete ? "#86efac" : "#22c55e"}
+        />
+      </span>
     </>
   );
 }
@@ -408,9 +416,12 @@ export function CreatorTokenCueCard({
               (borderless, white text + green pulse dot) */}
           <div
             ref={artWrapRef}
-            className="relative h-[108px] w-[108px] shrink-0 overflow-hidden rounded-xl bg-black"
+            className="relative h-[108px] w-[108px] shrink-0 rounded-xl"
           >
-            <span className="absolute inset-0 block">
+            {/* Art IMAGE is clipped by its own span so the bonding-ring's Sigma
+                mark can poke out of the bottom-right corner (matching the proven
+                TerminalTokenRow graphic, whose wrapper isn't overflow-hidden). */}
+            <span className="absolute inset-0 block overflow-hidden rounded-xl bg-black">
               <CueCardArt
                 ticker={vm.ticker}
                 motif={vm.motif}
@@ -466,7 +477,9 @@ export function CreatorTokenCueCard({
                 </span>
                 {/* ♥ heart — bottom-right, hover; the SAME upward-flutter +
                     diamond-explosion reward as the reactions row (bumps the ◆
-                    counter above). Replaces the old bond % (now the ring). */}
+                    counter above). Replaces the old bond % (now the ring).
+                    Shifted left (right-6) to clear the bonding ring's Sigma
+                    mark, which anchors the extreme bottom-right corner. */}
                 <button
                   type="button"
                   aria-label="Heart — earn a diamond"
@@ -480,7 +493,8 @@ export function CreatorTokenCueCard({
                     });
                   }}
                   className={cn(
-                    "pointer-events-auto absolute bottom-1 right-1 z-10 inline-flex items-center gap-[3px] rounded bg-black/55 px-1 py-0.5 text-[10px] font-bold tabular-nums opacity-0 backdrop-blur-sm transition-opacity duration-200 group-hover:opacity-100",
+                    "pointer-events-auto absolute bottom-1 z-10 inline-flex items-center gap-[3px] rounded bg-black/55 px-1 py-0.5 text-[10px] font-bold tabular-nums opacity-0 backdrop-blur-sm transition-opacity duration-200 group-hover:opacity-100",
+                    artOverlays && !vm.graduated ? "right-6" : "right-1",
                     hearted ? "text-rose-200" : "text-rose-300 hover:text-rose-200"
                   )}
                 >
