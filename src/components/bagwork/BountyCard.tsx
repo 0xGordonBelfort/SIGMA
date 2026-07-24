@@ -20,7 +20,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Ban, Heart, Users, Trophy, Check } from "lucide-react";
-import { CircleAvatar } from "./CircleAvatar";
+import { SquareAvatar } from "./SquareAvatar";
 import { BadgeRow } from "@/components/org/BadgeIcon";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
@@ -264,10 +264,11 @@ export function BountyCard({
 
   return (
     <article className="group flex flex-col gap-2.5 transition-transform duration-200 ease-out will-change-transform hover:-translate-y-1">
-      {/* Media — chunky 4:3, image-first */}
+      {/* Media — SQUARE 1:1, image-first (matches the predictions / creator-
+          token / pre-sale cue cards' aspect-square art). */}
       <div
         className={cn(
-          "relative aspect-[4/3] w-full overflow-hidden rounded-xl bg-ink-950 ring-1 ring-inset transition-shadow duration-200 group-hover:shadow-[0_18px_44px_-16px_rgba(0,0,0,0.85)]",
+          "relative aspect-square w-full overflow-hidden rounded-xl bg-ink-950 ring-1 ring-inset transition-shadow duration-200 group-hover:shadow-[0_18px_44px_-16px_rgba(0,0,0,0.85)]",
           mine ? "ring-green-400/45" : "ring-white/5 group-hover:ring-white/15"
         )}
       >
@@ -324,67 +325,34 @@ export function BountyCard({
           </span>
         ) : null}
 
-        {/* Diamonds — bottom-left, exact platform glyph (unfilled DiamondGlyph).
-            The DiamondRewards burst originates from this chip's rect. */}
-        <span
-          ref={diamondChipRef}
-          title="Diamonds earned from hearts — you and the creator each get 1 per heart"
-          className="absolute bottom-2 left-2 z-10 inline-flex items-center gap-1.5 text-[14px] font-extrabold tabular-nums text-green-300"
-          style={{ filter: "drop-shadow(0 1px 6px rgba(0,0,0,0.95))", textShadow: "0 0 8px rgba(74,222,128,0.5)" }}
-        >
-          <DiamondGlyph size={16} className="shrink-0" />
-          <span key={diamonds} className="sigma-count-pop inline-block">{formatCompactAmount(diamonds)}</span>
-          {/* Platform "+1" chip — same reward pulse as the 4U cue cards. */}
-          {rewardPulse > 0 ? (
-            <span
-              key={`p-${rewardPulse}`}
-              className="sigma-bond-reward pointer-events-none absolute -top-4 left-1 text-[12px] font-extrabold text-green-300"
-            >
-              +1
-            </span>
-          ) : null}
-        </span>
-
-        {/* Hearts — bottom-right, tappable. Fires the app-wide reward bus. */}
-        <button
-          ref={heartBtnRef}
-          type="button"
-          onClick={onHeart}
-          title="Heart this bounty — you and the creator each earn a diamond. Once per hour."
-          aria-label="Heart this bounty"
-          className="absolute bottom-2 right-2 z-10 inline-flex items-center gap-1.5 text-[14px] font-extrabold tabular-nums text-rose-300 transition-all duration-150 ease-out will-change-transform hover:-translate-y-px hover:scale-110 hover:text-rose-200 active:scale-90"
-          style={{ filter: "drop-shadow(0 1px 6px rgba(0,0,0,0.95))" }}
-        >
-          <Heart size={15} fill="currentColor" strokeWidth={0} />
-          <span key={hearts} className="sigma-count-pop inline-block">{formatCompactAmount(hearts)}</span>
-        </button>
-
-        {note ? (
-          <span className="absolute bottom-8 right-2 z-20 rounded-md bg-black/85 px-1.5 py-0.5 text-[10px] font-bold text-rose-200">
-            {note}
-          </span>
-        ) : null}
       </div>
 
-      {/* Content — floating, title-first with the share menu on the title line */}
+      {/* Content — creator row first (below the graphic's bottom-left), then
+          the title, then the metrics. */}
       <div className="flex flex-1 flex-col px-0.5">
-        <div className="flex items-start gap-1.5">
-          <h3 className="min-w-0 flex-1 line-clamp-2 pr-8 text-[15px] font-extrabold leading-snug text-white">{bounty.title}</h3>
-          {/* Vertical three-dot menu — Post · Quote Post · React · Send via DM · Share to Live Room */}
-          <span className="-mr-1 -mt-0.5 shrink-0">
-            <BountyShareMenu bounty={bounty} />
-          </span>
-        </div>
-
-        <div className="mt-1.5 flex items-center gap-2">
-          {/* Ref'd wrapper: the rewards bus flies the creator's diamond here. */}
-          <span ref={creatorRef} className="shrink-0">
-            <CircleAvatar src={bounty.poster.avatarUrl} alt={bounty.poster.username} size={34} />
+        {/* Creator row — avatar + @handle + affiliate badges as a single row;
+            the ⋮ menu is kept at the top-right of the card (this topmost content
+            row). The rewards bus flies the creator's diamond to the avatar. */}
+        <div className="flex items-center gap-2">
+          <span ref={creatorRef} className="inline-flex shrink-0">
+            <SquareAvatar
+              src={bounty.poster.avatarUrl}
+              alt={bounty.poster.username}
+              size={24}
+              radius={6}
+            />
           </span>
           <span className="min-w-0 truncate text-[12px] font-semibold text-ink-300">@{bounty.poster.username}</span>
           <BadgeRow badges={displayBadges} size={14} max={2} />
           <span className="ml-auto shrink-0 text-[10.5px] tabular-nums text-ink-500">{timeAgo(bounty.createdAt)}</span>
+          {/* Vertical three-dot menu — Post · Quote Post · React · Send via DM · Share to Live Room */}
+          <span className="-mr-1 shrink-0">
+            <BountyShareMenu bounty={bounty} />
+          </span>
         </div>
+
+        {/* Title — directly below the creator row, single-line truncate. */}
+        <h3 className="mt-1.5 truncate text-[15px] font-extrabold leading-snug text-white">{bounty.title}</h3>
 
         <p className="mt-1.5 line-clamp-2 text-[12px] leading-relaxed text-ink-400">{bounty.description}</p>
 
@@ -445,6 +413,50 @@ export function BountyCard({
 
           <div className="flex shrink-0 items-center gap-2">
             <Actions bounty={bounty} busy={busy} act={act} />
+          </div>
+        </div>
+
+        {/* Reactions — ◆ diamonds at the very bottom-LEFT of the whole card, ♥
+            heart at the very bottom-RIGHT, outside the graphic (cue-card
+            ◆-left / ♥-right grammar). The ◆ chip = the DiamondRewards burst
+            origin; the ♥ button fires the app-wide reward bus. */}
+        <div className="mt-2.5 flex items-center justify-between">
+          <span
+            ref={diamondChipRef}
+            title="Diamonds earned from hearts — you and the creator each get 1 per heart"
+            className="relative inline-flex items-center gap-1.5 text-[14px] font-extrabold tabular-nums text-green-300"
+            style={{ textShadow: "0 0 8px rgba(74,222,128,0.4)" }}
+          >
+            <DiamondGlyph size={16} className="shrink-0" />
+            <span key={diamonds} className="sigma-count-pop inline-block">{formatCompactAmount(diamonds)}</span>
+            {/* Platform "+1" chip — same reward pulse as the 4U cue cards. */}
+            {rewardPulse > 0 ? (
+              <span
+                key={`p-${rewardPulse}`}
+                className="sigma-bond-reward pointer-events-none absolute -top-4 left-1 text-[12px] font-extrabold text-green-300"
+              >
+                +1
+              </span>
+            ) : null}
+          </span>
+
+          <div className="relative inline-flex items-center">
+            {note ? (
+              <span className="absolute -top-6 right-0 z-20 whitespace-nowrap rounded-md bg-black/85 px-1.5 py-0.5 text-[10px] font-bold text-rose-200">
+                {note}
+              </span>
+            ) : null}
+            <button
+              ref={heartBtnRef}
+              type="button"
+              onClick={onHeart}
+              title="Heart this bounty — you and the creator each earn a diamond. Once per hour."
+              aria-label="Heart this bounty"
+              className="inline-flex items-center gap-1.5 text-[14px] font-extrabold tabular-nums text-rose-300 transition-all duration-150 ease-out will-change-transform hover:-translate-y-px hover:scale-110 hover:text-rose-200 active:scale-90"
+            >
+              <Heart size={15} fill="currentColor" strokeWidth={0} />
+              <span key={hearts} className="sigma-count-pop inline-block">{formatCompactAmount(hearts)}</span>
+            </button>
           </div>
         </div>
       </div>
