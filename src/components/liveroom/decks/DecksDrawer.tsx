@@ -56,6 +56,7 @@ import {
   Loader2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { formatCount } from "@/lib/streams/format";
 import { Sparkline } from "@/components/streams/Sparkline";
 import { LaunchMiniChart } from "@/components/launchpad/LaunchMiniChart";
 import {
@@ -2019,20 +2020,54 @@ export function DexPanel({
                   />
                 </ScaleToFit>
               </div>
-              {/* Borderless ⋮ menu — top-right of the row. The contract glyph +
-                  bond % now overlay the LEFT ART on hover (with the watchlist ★
-                  and ◆ diamond counter). */}
-              <button
-                type="button"
-                aria-label="Card options"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onMenu(e.currentTarget.getBoundingClientRect());
-                }}
-                className="mt-0.5 grid h-6 w-6 shrink-0 self-start place-items-center rounded-md text-ink-400 transition hover:bg-white/10 hover:text-white active:scale-95"
-              >
-                <MoreVertical size={16} />
-              </button>
+              {/* Right rail: the borderless ⋮ menu on top, and the ALWAYS-
+                  visible ♥ heart + counter directly below it — pinned to the
+                  row's true bottom-right corner (no hover reveal, no background
+                  bubble). The contract glyph + bond % overlay the LEFT ART on
+                  hover (with the watchlist ★ + ◆ diamond counter). */}
+              <div className="flex shrink-0 flex-col items-end justify-between self-stretch">
+                <button
+                  type="button"
+                  aria-label="Card options"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onMenu(e.currentTarget.getBoundingClientRect());
+                  }}
+                  className="grid h-6 w-6 place-items-center rounded-md text-ink-400 transition hover:bg-white/10 hover:text-white active:scale-95"
+                >
+                  <MoreVertical size={16} />
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Heart $${vm.ticker} — earn a diamond`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    eng.onHeart(vm.mint, {
+                      heartRect: e.currentTarget.getBoundingClientRect(),
+                      diamondRect: null,
+                    });
+                  }}
+                  className={cn(
+                    "inline-flex items-center gap-[3px] rounded-md px-0.5 text-[11px] font-bold tabular-nums transition active:scale-95",
+                    eng.isHearted(vm.mint)
+                      ? "text-rose-300"
+                      : "text-ink-400 hover:text-rose-300"
+                  )}
+                >
+                  <Heart
+                    size={14}
+                    fill={eng.isHearted(vm.mint) ? "currentColor" : "none"}
+                    strokeWidth={2}
+                    className="shrink-0"
+                  />
+                  <span
+                    key={eng.heartsOf(vm.mint, vm.hearts)}
+                    className="sigma-count-pop"
+                  >
+                    {formatCount(eng.heartsOf(vm.mint, vm.hearts))}
+                  </span>
+                </button>
+              </div>
             </div>
           );
         })}
