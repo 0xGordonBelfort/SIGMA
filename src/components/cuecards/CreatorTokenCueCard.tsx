@@ -20,6 +20,7 @@ import {
   Bot,
   CircleDollarSign,
   HandCoins,
+  Heart,
   Target,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -27,6 +28,7 @@ import { isLiveTerminal } from "@/lib/terminal/source";
 import { formatUsdCompact } from "@/lib/communities/format";
 import { formatCount } from "@/lib/streams/format";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
+import { SigmaMark } from "@/components/ui/SigmaMark";
 import type { LaunchCardData } from "@/lib/launchpad/serialize";
 import type { PresaleCueCardVM, TokenCueCardVM } from "@/lib/cuecards/types";
 import { CueCardArt } from "./CueCardArt";
@@ -226,6 +228,65 @@ export function CueBondLCD({
   );
 }
 
+/** Bonding-curve progress ring for the DEX-row art: a green rounded-rect stroke
+ *  that hugs the 108px art border and animates its fill to `pct` on mount, with
+ *  a small rounded Sigma logo orbiting the graphic. Rendered ONLY while the token
+ *  is still on the bonding curve (the caller hides it once graduated). The
+ *  orbiting wrapper spins forward; the logo spins in reverse (same duration) so
+ *  it stays upright as it travels around. */
+function ArtBondRing({ pct }: { pct: number }) {
+  const p = Math.max(0, Math.min(100, pct));
+  return (
+    <>
+      <svg
+        viewBox="0 0 108 108"
+        className="pointer-events-none absolute inset-0 z-[6] h-full w-full"
+        fill="none"
+        aria-hidden
+      >
+        <rect
+          x="2.5"
+          y="2.5"
+          width="103"
+          height="103"
+          rx="10.5"
+          stroke="rgba(74,222,128,0.16)"
+          strokeWidth="3"
+        />
+        <rect
+          x="2.5"
+          y="2.5"
+          width="103"
+          height="103"
+          rx="10.5"
+          stroke="#4ade80"
+          strokeWidth="3"
+          strokeLinecap="round"
+          pathLength={100}
+          strokeDasharray="100"
+          strokeDashoffset={100 - p}
+          style={{
+            transition: "stroke-dashoffset 900ms cubic-bezier(0.22,1,0.36,1)",
+            filter: "drop-shadow(0 0 3px rgba(74,222,128,0.45))",
+          }}
+        />
+      </svg>
+      {/* small rounded Sigma logo orbiting the graphic (inset-[9px] → orbit
+          radius ~45px, so it stays clear of the art edges + the corner chips). */}
+      <div
+        className="pointer-events-none absolute inset-[9px] z-[7] motion-safe:[animation:cue-orbit_9s_linear_infinite]"
+        aria-hidden
+      >
+        <span
+          className="absolute left-1/2 top-0 block -translate-x-1/2 -translate-y-1/2 rounded-[5px] shadow-[0_0_6px_rgba(74,222,128,0.6)] motion-safe:[animation:cue-orbit_9s_linear_infinite_reverse]"
+        >
+          <SigmaMark size={14} fill="#0a1712" stroke="#4ade80" glyphFill="#86efac" />
+        </span>
+      </div>
+    </>
+  );
+}
+
 export function CreatorTokenCueCard({
   vm,
   hearts,
@@ -358,6 +419,9 @@ export function CreatorTokenCueCard({
                 tag="thumb"
               />
             </span>
+            {/* Bonding-curve progress ring + orbiting Sigma logo — shown only
+                while the token is on the curve; gone once it graduates to DEX. */}
+            {artOverlays && !vm.graduated && <ArtBondRing pct={vm.bondPct} />}
             {vm.creatorLive && (
               <span
                 className={cn(
@@ -400,17 +464,36 @@ export function CreatorTokenCueCard({
                     {formatCount(diamonds)}
                   </span>
                 </span>
-                {!vm.graduated && (
-                  <span className="pointer-events-none absolute bottom-1 right-1 z-10 opacity-0 transition-opacity duration-200 group-hover:opacity-100">
-                    <CueBondLCD
-                      value={`${vm.bondPct}%`}
-                      color={LCD_GREEN}
-                      glow={GLOW_GREEN}
-                      inline
-                      height={13}
-                    />
+                {/* ♥ heart — bottom-right, hover; the SAME upward-flutter +
+                    diamond-explosion reward as the reactions row (bumps the ◆
+                    counter above). Replaces the old bond % (now the ring). */}
+                <button
+                  type="button"
+                  aria-label="Heart — earn a diamond"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onHeart(vm.mint, {
+                      heartRect: e.currentTarget.getBoundingClientRect(),
+                      diamondRect:
+                        diamondChipRef.current?.getBoundingClientRect() ?? null,
+                    });
+                  }}
+                  className={cn(
+                    "pointer-events-auto absolute bottom-1 right-1 z-10 inline-flex items-center gap-[3px] rounded bg-black/55 px-1 py-0.5 text-[10px] font-bold tabular-nums opacity-0 backdrop-blur-sm transition-opacity duration-200 group-hover:opacity-100",
+                    hearted ? "text-rose-200" : "text-rose-300 hover:text-rose-200"
+                  )}
+                >
+                  <Heart
+                    size={11}
+                    fill="currentColor"
+                    strokeWidth={0}
+                    className={cn("shrink-0", hearted && "scale-110")}
+                  />
+                  <span key={hearts} className="sigma-count-pop">
+                    {formatCount(hearts)}
                   </span>
-                )}
+                </button>
               </>
             )}
           </div>

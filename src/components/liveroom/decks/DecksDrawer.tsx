@@ -2001,7 +2001,7 @@ export function DexPanel({
                 <ScaleToFit naturalWidth={400}>
                   <CreatorTokenCueCard
                     vm={vm}
-                    hearts={vm.hearts}
+                    hearts={eng.heartsOf(vm.mint, vm.hearts)}
                     diamonds={eng.diamondsOf(vm.mint, vm.diamonds)}
                     hearted={eng.isHearted(vm.mint)}
                     onHeart={eng.onHeart}
