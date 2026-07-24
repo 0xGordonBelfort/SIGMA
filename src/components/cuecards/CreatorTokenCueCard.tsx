@@ -25,6 +25,8 @@ import {
 import { cn } from "@/lib/utils";
 import { isLiveTerminal } from "@/lib/terminal/source";
 import { formatUsdCompact } from "@/lib/communities/format";
+import { formatCount } from "@/lib/streams/format";
+import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import type { LaunchCardData } from "@/lib/launchpad/serialize";
 import type { PresaleCueCardVM, TokenCueCardVM } from "@/lib/cuecards/types";
 import { CueCardArt } from "./CueCardArt";
@@ -241,6 +243,7 @@ export function CreatorTokenCueCard({
   hideBond = false,
   chartMarginRight = 74,
   prominent = false,
+  artOverlays = false,
 }: {
   vm: TokenCueCardVM;
   hearts: number;
@@ -285,6 +288,12 @@ export function CreatorTokenCueCard({
    *  so a decluttered row (creator hidden) fills its real estate; the ticker
    *  stops truncating and shows full. Default false keeps the post-embed sizes. */
   prominent?: boolean;
+  /** TIMELINE-only (DEX row): move the contract glyph + bond LCD ONTO the left
+   *  art and add a hover-only overlay set — watchlist ★ top-left (float-up +
+   *  diamond reward on add), contract glyph top-right, ◆ diamond counter
+   *  bottom-left (the reward's flight target), bond % bottom-right. Needs the
+   *  caller's real onStar + diamonds (useCardEngagement). Default false. */
+  artOverlays?: boolean;
 }) {
   const pfpRef = useRef<HTMLSpanElement>(null);
   const diamondChipRef = useRef<HTMLSpanElement>(null);
@@ -350,10 +359,59 @@ export function CreatorTokenCueCard({
               />
             </span>
             {vm.creatorLive && (
-              <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-1 rounded-md bg-black/55 px-1.5 py-[3px] text-[9px] font-extrabold uppercase tracking-[0.08em] text-white backdrop-blur-md">
+              <span
+                className={cn(
+                  "absolute left-1.5 top-1.5 inline-flex items-center gap-1 rounded-md bg-black/55 px-1.5 py-[3px] text-[9px] font-extrabold uppercase tracking-[0.08em] text-white backdrop-blur-md",
+                  // DEX row: the ★ owns the top-left on hover, so the LIVE pill
+                  // fades out to make room.
+                  artOverlays &&
+                    "transition-opacity duration-200 group-hover:opacity-0"
+                )}
+              >
                 <span className="h-1 w-1 animate-pulse rounded-full bg-green-400" />
                 LIVE
               </span>
+            )}
+            {/* DEX-row hover overlays on the art — all fade in on group-hover.
+                ★ TL (float-up + diamond reward), contract glyph TR, ◆ counter
+                BL (the reward's flight target), bond % BR — modest sizes. */}
+            {artOverlays && (
+              <>
+                <CueCardStar
+                  id={vm.mint}
+                  label={`$${vm.ticker}`}
+                  corner="top-right"
+                  positionClass="left-1 top-1"
+                  appearOnHover
+                  onStar={onStar}
+                  diamondRef={diamondChipRef}
+                  artRef={artWrapRef}
+                />
+                <span className="pointer-events-none absolute right-1 top-1 z-10 opacity-0 transition-opacity duration-200 group-hover:opacity-100">
+                  <CueFeatureGlyphs features={vm.features} size={13} />
+                </span>
+                <span
+                  ref={diamondChipRef}
+                  title={`${diamonds.toLocaleString()} diamonds`}
+                  className="absolute bottom-1 left-1 z-10 inline-flex items-center gap-[3px] rounded bg-black/55 px-1 py-0.5 text-[10px] font-bold tabular-nums text-green-300 opacity-0 backdrop-blur-sm transition-opacity duration-200 group-hover:opacity-100"
+                >
+                  <DiamondGlyph size={11} className="shrink-0" />
+                  <span key={diamonds} className="sigma-count-pop">
+                    {formatCount(diamonds)}
+                  </span>
+                </span>
+                {!vm.graduated && (
+                  <span className="pointer-events-none absolute bottom-1 right-1 z-10 opacity-0 transition-opacity duration-200 group-hover:opacity-100">
+                    <CueBondLCD
+                      value={`${vm.bondPct}%`}
+                      color={LCD_GREEN}
+                      glow={GLOW_GREEN}
+                      inline
+                      height={13}
+                    />
+                  </span>
+                )}
+              </>
             )}
           </div>
 
@@ -473,7 +531,8 @@ export function CreatorTokenCueCard({
             {/* RIGHT column — the smart-contract symbols sit in the card's
                 TOP-right corner; the bond-% LCD is pushed (mt-auto) to the
                 BOTTOM-right corner, anchoring the column at both ends. */}
-            {(!hideGlyphs || (!hideBond && !vm.graduated)) && (
+            {!artOverlays &&
+              (!hideGlyphs || (!hideBond && !vm.graduated)) && (
               <div className="flex shrink-0 flex-col items-end">
                 {!hideGlyphs && <CueFeatureGlyphs features={vm.features} all />}
                 {!hideBond && !vm.graduated && (

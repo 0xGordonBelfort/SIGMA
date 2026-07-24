@@ -22,6 +22,7 @@ import {
   createContext,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -69,14 +70,9 @@ import {
 // The LOCKED, approved timeline creator-token cue card (shipped in the For You
 // post-embed) + its VM adapter — reused verbatim in the DEX rows so the design
 // stays byte-identical, only proportionally scaled to the narrower panel.
-import {
-  CreatorTokenCueCard,
-  CueFeatureGlyphs,
-  CueBondLCD,
-  LCD_GREEN,
-  GLOW_GREEN,
-} from "@/components/cuecards/CreatorTokenCueCard";
+import { CreatorTokenCueCard } from "@/components/cuecards/CreatorTokenCueCard";
 import { launchToTokenCueVM } from "@/components/cuecards/adapters";
+import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
 // Diamond Marketplace — reuse the REAL demo market + buy modal + purchase hook
 // (demo branch = pure local state, no wallet/on-chain) so the in-drawer Buy
 // triggers the same purchase execution flow as /diamonds.
@@ -1959,6 +1955,17 @@ export function DexPanel({
       t.ticker.toLowerCase().includes(q) ||
       t.name.toLowerCase().includes(q)
   );
+  // Star/diamond engagement on the shared DiamondRewards bus (null-safe without
+  // a provider) — powers the on-art hover ★ reward + ◆ counter.
+  const engagementBaseline = useMemo(
+    () =>
+      DEX_TOKENS.map((t) => {
+        const vm = launchToTokenCueVM(t);
+        return { id: vm.mint, hearts: vm.hearts, diamonds: vm.diamonds };
+      }),
+    []
+  );
+  const eng = useCardEngagement(engagementBaseline);
   return (
     <div className="flex-1 min-h-0 flex flex-col">
       {/* Exactly TWO cards visible — each card is half the viewport height
@@ -1994,53 +2001,38 @@ export function DexPanel({
                 <ScaleToFit naturalWidth={400}>
                   <CreatorTokenCueCard
                     vm={vm}
-                    hearts={0}
-                    diamonds={0}
-                    hearted={false}
-                    onHeart={() => {}}
-                    onDemoProfile={() => {}}
-                    onToast={() => {}}
+                    hearts={vm.hearts}
+                    diamonds={eng.diamondsOf(vm.mint, vm.diamonds)}
+                    hearted={eng.isHearted(vm.mint)}
+                    onHeart={eng.onHeart}
+                    onDemoProfile={eng.onDemoProfile}
+                    onToast={eng.showToast}
+                    onStar={eng.onStar}
                     onOpen={() =>
                       onOpen({ kind: "token", launch: t, tone: "green" })
                     }
                     layout="timeline"
                     hideCreator
-                    hideGlyphs
-                    hideBond
                     prominent
+                    artOverlays
                     chartMarginRight={14}
                   />
                 </ScaleToFit>
               </div>
-              {/* Right cluster — ONE contract glyph (+ USDC if paired) LEFT of
-                  the borderless ⋮ menu at the TOP; the enlarged bonding-% LCD in
-                  the BOTTOM-right corner. No @handle (removed from the row) — the
-                  glyph/⋮ shift up to fill the freed space. */}
-              <div className="flex shrink-0 flex-col items-end justify-between py-0.5">
-                <div className="flex items-center gap-1.5">
-                  <CueFeatureGlyphs features={vm.features} size={16} />
-                  <button
-                    type="button"
-                    aria-label="Card options"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onMenu(e.currentTarget.getBoundingClientRect());
-                    }}
-                    className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-ink-400 transition hover:bg-white/10 hover:text-white active:scale-95"
-                  >
-                    <MoreVertical size={16} />
-                  </button>
-                </div>
-                {!vm.graduated && (
-                  <CueBondLCD
-                    value={`${vm.bondPct}%`}
-                    color={LCD_GREEN}
-                    glow={GLOW_GREEN}
-                    inline
-                    height={24}
-                  />
-                )}
-              </div>
+              {/* Borderless ⋮ menu — top-right of the row. The contract glyph +
+                  bond % now overlay the LEFT ART on hover (with the watchlist ★
+                  and ◆ diamond counter). */}
+              <button
+                type="button"
+                aria-label="Card options"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onMenu(e.currentTarget.getBoundingClientRect());
+                }}
+                className="mt-0.5 grid h-6 w-6 shrink-0 self-start place-items-center rounded-md text-ink-400 transition hover:bg-white/10 hover:text-white active:scale-95"
+              >
+                <MoreVertical size={16} />
+              </button>
             </div>
           );
         })}
@@ -2050,6 +2042,7 @@ export function DexPanel({
           </div>
         )}
       </div>
+      {eng.toastPortal}
     </div>
   );
 }
