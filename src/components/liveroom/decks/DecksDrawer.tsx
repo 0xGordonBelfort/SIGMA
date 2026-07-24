@@ -1991,7 +1991,7 @@ export function DexPanel({
                   bigger + unscaled for legibility. Ratios of what remains stay
                   identical. */}
               <div className="min-w-0 flex-1 self-center">
-                <ScaleToFit naturalWidth={350}>
+                <ScaleToFit naturalWidth={400}>
                   <CreatorTokenCueCard
                     vm={vm}
                     hearts={0}
@@ -2007,32 +2007,29 @@ export function DexPanel({
                     hideCreator
                     hideGlyphs
                     hideBond
-                    chartMarginRight={34}
+                    prominent
+                    chartMarginRight={14}
                   />
                 </ScaleToFit>
               </div>
-              {/* Right cluster — blue @handle + ONE contract glyph (+ USDC if
-                  paired) + the borderless ⋮ menu at the TOP; the enlarged
-                  bonding-% LCD pushed into the BOTTOM-right corner. */}
+              {/* Right cluster — ONE contract glyph (+ USDC if paired) LEFT of
+                  the borderless ⋮ menu at the TOP; the enlarged bonding-% LCD in
+                  the BOTTOM-right corner. No @handle (removed from the row) — the
+                  glyph/⋮ shift up to fill the freed space. */}
               <div className="flex shrink-0 flex-col items-end justify-between py-0.5">
-                <div className="flex flex-col items-end gap-1">
-                  <span className="max-w-[72px] truncate text-[11px] font-semibold leading-none text-blue-400">
-                    @{vm.creator.handle}
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <CueFeatureGlyphs features={vm.features} size={16} />
-                    <button
-                      type="button"
-                      aria-label="Card options"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onMenu(e.currentTarget.getBoundingClientRect());
-                      }}
-                      className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-ink-400 transition hover:bg-white/10 hover:text-white active:scale-95"
-                    >
-                      <MoreVertical size={16} />
-                    </button>
-                  </div>
+                <div className="flex items-center gap-1.5">
+                  <CueFeatureGlyphs features={vm.features} size={16} />
+                  <button
+                    type="button"
+                    aria-label="Card options"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onMenu(e.currentTarget.getBoundingClientRect());
+                    }}
+                    className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-ink-400 transition hover:bg-white/10 hover:text-white active:scale-95"
+                  >
+                    <MoreVertical size={16} />
+                  </button>
                 </div>
                 {!vm.graduated && (
                   <CueBondLCD
@@ -2040,7 +2037,7 @@ export function DexPanel({
                     color={LCD_GREEN}
                     glow={GLOW_GREEN}
                     inline
-                    height={22}
+                    height={24}
                   />
                 )}
               </div>
