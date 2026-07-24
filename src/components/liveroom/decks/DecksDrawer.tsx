@@ -72,6 +72,7 @@ import {
 // post-embed) + its VM adapter — reused verbatim in the DEX rows so the design
 // stays byte-identical, only proportionally scaled to the narrower panel.
 import { CreatorTokenCueCard } from "@/components/cuecards/CreatorTokenCueCard";
+import { CueAgeStamp } from "@/components/cuecards/CueAgeStamp";
 import { launchToTokenCueVM } from "@/components/cuecards/adapters";
 import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
 // Diamond Marketplace — reuse the REAL demo market + buy modal + purchase hook
@@ -2027,17 +2028,26 @@ export function DexPanel({
                   bubble). The contract glyph + bond % overlay the LEFT ART on
                   hover (with the watchlist ★ + ◆ diamond counter). */}
               <div className="flex shrink-0 flex-col items-end justify-between self-stretch">
-                <button
-                  type="button"
-                  aria-label="Card options"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onMenu(e.currentTarget.getBoundingClientRect());
-                  }}
-                  className="grid h-6 w-6 place-items-center rounded-md text-ink-400 transition hover:bg-white/10 hover:text-white active:scale-95"
-                >
-                  <MoreVertical size={16} />
-                </button>
+                {/* Top-right corner: days-since-launch age directly LEFT of the
+                    ⋮ menu (moved off the eyeline for legibility). */}
+                <div className="flex items-center gap-1.5">
+                  <CueAgeStamp
+                    createdAt={vm.launchedAt}
+                    sizeClass="text-[12px]"
+                    staleClass="text-ink-400"
+                  />
+                  <button
+                    type="button"
+                    aria-label="Card options"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onMenu(e.currentTarget.getBoundingClientRect());
+                    }}
+                    className="grid h-6 w-6 place-items-center rounded-md text-ink-400 transition hover:bg-white/10 hover:text-white active:scale-95"
+                  >
+                    <MoreVertical size={16} />
+                  </button>
+                </div>
                 <button
                   type="button"
                   aria-label={`Heart $${vm.ticker} — earn a diamond`}
