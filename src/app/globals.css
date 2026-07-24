@@ -146,16 +146,6 @@ body {
   animation: sigma-fade-in 140ms ease-out forwards;
 }
 
-/* cue-orbit — a full-turn rotation used to orbit the small Sigma logo around a
-   cue-card's bonding-curve progress ring (DEX-row art). The orbiting wrapper
-   spins forward; the logo itself spins in `reverse` at the same duration so it
-   stays upright while it travels around the graphic. */
-@keyframes cue-orbit {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 /* Opacity-only fade — for full-screen modal backdrops (`absolute inset-0`).
    sigma-fade-in's translate(-50%) is for `left-1/2`-centred popovers and would
    shift an inset-0 backdrop half its width off to the left. */
