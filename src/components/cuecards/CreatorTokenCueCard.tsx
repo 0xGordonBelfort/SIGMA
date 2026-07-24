@@ -50,7 +50,7 @@ export const tokenHref = (mint: string) =>
 // LOCKED LCD colors (V15): green fill for live curves, blue for pre-sales.
 export const LCD_GREEN = "rgba(74,222,128,.62)";
 export const LCD_BLUE = "rgba(96,165,250,.62)";
-const GLOW_GREEN =
+export const GLOW_GREEN =
   "drop-shadow(0 0 6px rgba(74,222,128,0.3)) drop-shadow(0 1px 3px rgba(0,0,0,0.8))";
 const GLOW_BLUE =
   "drop-shadow(0 0 6px rgba(96,165,250,0.3)) drop-shadow(0 1px 3px rgba(0,0,0,0.8))";
@@ -95,9 +95,10 @@ export function toQuotedLaunch(
  *  type). Compact 13px bare glyphs in the board's tone colors + glow.
  *  NOTE: rendering EVERY applicable launch icon (not just the winner)
  *  is a one-line change — swap the precedence pick for a filter. */
-function CueFeatureGlyphs({
+export function CueFeatureGlyphs({
   features,
   all = false,
+  size = 13,
 }: {
   features?: TokenCueCardVM["features"];
   /** false (default, locked r16 grid convention) → only the highest-precedence
@@ -105,14 +106,16 @@ function CueFeatureGlyphs({
    *  actually carries: Big Red, Golden Hour, agentic, cashback. The USDC pair
    *  marker always renders alongside when present. */
   all?: boolean;
+  /** Icon px size (default 13; the DEX-panel row passes 16 to match its ⋮). */
+  size?: number;
 }) {
   if (!features) return null;
   // Order IS the r16 precedence, so slice(0,1) reproduces the grid behaviour.
   const contracts = [
-    features.goldenHour && { key: "goldenHour", label: "Golden Hour", cls: "text-yellow-300", glow: "rgba(250,204,21,0.55)", icon: <AlarmClock size={13} /> },
-    features.bigRed && { key: "bigRed", label: "Big Red", cls: "text-rose-300", glow: "rgba(248,113,113,0.55)", icon: <Target size={13} /> },
-    features.tokenizedAgent && { key: "tokenizedAgent", label: "Tokenized Agent", cls: "text-green-300", glow: "rgba(74,222,128,0.55)", icon: <Bot size={13} /> },
-    features.cashback && { key: "cashback", label: "Cashback", cls: "text-green-300", glow: "rgba(74,222,128,0.55)", icon: <HandCoins size={13} /> },
+    features.goldenHour && { key: "goldenHour", label: "Golden Hour", cls: "text-yellow-300", glow: "rgba(250,204,21,0.55)", icon: <AlarmClock size={size} /> },
+    features.bigRed && { key: "bigRed", label: "Big Red", cls: "text-rose-300", glow: "rgba(248,113,113,0.55)", icon: <Target size={size} /> },
+    features.tokenizedAgent && { key: "tokenizedAgent", label: "Tokenized Agent", cls: "text-green-300", glow: "rgba(74,222,128,0.55)", icon: <Bot size={size} /> },
+    features.cashback && { key: "cashback", label: "Cashback", cls: "text-green-300", glow: "rgba(74,222,128,0.55)", icon: <HandCoins size={size} /> },
   ].filter(Boolean) as {
     key: string;
     label: string;
@@ -145,7 +148,7 @@ function CueFeatureGlyphs({
           className="inline-flex text-sky-300"
           style={{ filter: "drop-shadow(0 0 5px rgba(56,189,248,0.55))" }}
         >
-          <CircleDollarSign size={13} />
+          <CircleDollarSign size={size} />
         </span>
       )}
     </span>
@@ -233,6 +236,10 @@ export function CreatorTokenCueCard({
   hoverLift = true,
   onStar,
   layout = "grid",
+  hideCreator = false,
+  hideGlyphs = false,
+  hideBond = false,
+  chartMarginRight = 74,
 }: {
   vm: TokenCueCardVM;
   hearts: number;
@@ -264,6 +271,15 @@ export function CreatorTokenCueCard({
    *  on the RIGHT, reactions spanning the bottom) — the reposted-in-timeline
    *  layout. Reuses every primitive; only the arrangement changes. */
   layout?: "grid" | "timeline";
+  /** TIMELINE-only chrome overrides (defaults keep the approved post-embed
+   *  layout untouched). The Live Room DEX-panel row hides the in-card creator
+   *  row, contract glyphs and bond LCD — it renders those itself, in the row —
+   *  and nudges the middle chart rightward via a smaller right margin. */
+  hideCreator?: boolean;
+  hideGlyphs?: boolean;
+  hideBond?: boolean;
+  /** The middle chart's right margin (px). Default 74; smaller shifts it right. */
+  chartMarginRight?: number;
 }) {
   const pfpRef = useRef<HTMLSpanElement>(null);
   const diamondChipRef = useRef<HTMLSpanElement>(null);
@@ -373,25 +389,27 @@ export function CreatorTokenCueCard({
                   the platform-standard creator profile hover bubble
                   (Tv2ProfileHoverCard: banner, avatar, name, @handle, badges,
                   follower/following, dev-wallet, Diamond Points, Follow). */}
-              <CreatorProfileHoverBubble
-                creator={vm.creator}
-                diamonds={vm.diamonds}
-                className="mt-[9px] inline-flex max-w-full"
-              >
-                <CreatorRow
-                  ref={pfpRef}
+              {!hideCreator && (
+                <CreatorProfileHoverBubble
                   creator={vm.creator}
-                  onDemoProfile={onDemoProfile}
-                  truncateHandle={10}
-                  pfpClassName="h-6 w-6"
-                  handleClassName="text-blue-400 hover:text-blue-300"
-                  afterHandle={
-                    <span className="shrink-0 rounded-[4px] bg-green-500/15 px-1.5 py-[1px] text-[9px] font-bold uppercase tracking-[0.06em] text-green-400/80">
-                      creator
-                    </span>
-                  }
-                />
-              </CreatorProfileHoverBubble>
+                  diamonds={vm.diamonds}
+                  className="mt-[9px] inline-flex max-w-full"
+                >
+                  <CreatorRow
+                    ref={pfpRef}
+                    creator={vm.creator}
+                    onDemoProfile={onDemoProfile}
+                    truncateHandle={10}
+                    pfpClassName="h-6 w-6"
+                    handleClassName="text-blue-400 hover:text-blue-300"
+                    afterHandle={
+                      <span className="shrink-0 rounded-[4px] bg-green-500/15 px-1.5 py-[1px] text-[9px] font-bold uppercase tracking-[0.06em] text-green-400/80">
+                        creator
+                      </span>
+                    }
+                  />
+                </CreatorProfileHoverBubble>
+              )}
             </div>
 
             {/* MIDDLE — compact "scrunched" chart, vertically centered. w-[77px]
@@ -399,7 +417,10 @@ export function CreatorTokenCueCard({
                 (toward the left stats). It expands sideways on hover inside this
                 fixed-height column, so the MC / creator rows never move and the
                 card height stays fixed. */}
-            <div className="mr-[74px] flex w-[77px] shrink-0 items-center">
+            <div
+              className="flex w-[77px] shrink-0 items-center"
+              style={{ marginRight: chartMarginRight }}
+            >
               <CueCardSpark
                 ticker={vm.ticker}
                 change24hPct={vm.change24hPct}
@@ -410,20 +431,22 @@ export function CreatorTokenCueCard({
             {/* RIGHT column — the smart-contract symbols sit in the card's
                 TOP-right corner; the bond-% LCD is pushed (mt-auto) to the
                 BOTTOM-right corner, anchoring the column at both ends. */}
-            <div className="flex shrink-0 flex-col items-end">
-              <CueFeatureGlyphs features={vm.features} all />
-              {!vm.graduated && (
-                <div className="mt-auto">
-                  <CueBondLCD
-                    value={`${vm.bondPct}%`}
-                    color={LCD_GREEN}
-                    glow={GLOW_GREEN}
-                    inline
-                    height={15}
-                  />
-                </div>
-              )}
-            </div>
+            {(!hideGlyphs || (!hideBond && !vm.graduated)) && (
+              <div className="flex shrink-0 flex-col items-end">
+                {!hideGlyphs && <CueFeatureGlyphs features={vm.features} all />}
+                {!hideBond && !vm.graduated && (
+                  <div className="mt-auto">
+                    <CueBondLCD
+                      value={`${vm.bondPct}%`}
+                      color={LCD_GREEN}
+                      glow={GLOW_GREEN}
+                      inline
+                      height={15}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
