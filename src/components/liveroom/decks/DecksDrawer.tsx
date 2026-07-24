@@ -69,7 +69,13 @@ import {
 // The LOCKED, approved timeline creator-token cue card (shipped in the For You
 // post-embed) + its VM adapter — reused verbatim in the DEX rows so the design
 // stays byte-identical, only proportionally scaled to the narrower panel.
-import { CreatorTokenCueCard } from "@/components/cuecards/CreatorTokenCueCard";
+import {
+  CreatorTokenCueCard,
+  CueFeatureGlyphs,
+  CueBondLCD,
+  LCD_GREEN,
+  GLOW_GREEN,
+} from "@/components/cuecards/CreatorTokenCueCard";
 import { launchToTokenCueVM } from "@/components/cuecards/adapters";
 // Diamond Marketplace — reuse the REAL demo market + buy modal + purchase hook
 // (demo branch = pure local state, no wallet/on-chain) so the in-drawer Buy
@@ -1959,6 +1965,7 @@ export function DexPanel({
           (minus half the gap) with snap, so a third never peeks at the bottom. */}
       <div className="flex-1 min-h-0 overflow-y-auto snap-y snap-mandatory scroll-pt-2 px-3 py-2 space-y-2.5">
         {rows.map((t) => {
+          const vm = launchToTokenCueVM(t);
           return (
             <div
               key={t.mint}
@@ -1975,16 +1982,18 @@ export function DexPanel({
                   onOpen({ kind: "token", launch: t, tone: "green" });
                 }
               }}
-              className="relative w-full flex snap-start items-start gap-1 rounded-2xl border border-white/[0.07] bg-ink-800 px-3 py-2.5 cursor-pointer hover:border-white/20 transition"
+              className="relative w-full flex snap-start items-stretch gap-2 rounded-2xl border border-white/[0.07] bg-ink-800 px-3 py-2.5 cursor-pointer hover:border-white/20 transition"
             >
-              {/* The LOCKED, approved horizontal timeline creator-token cue card
-                  (the same design shipped in the For You post-embed), scaled down
-                  cohesively to fit the narrower decks-panel width — layout,
-                  metrics + ratios stay identical, just proportionally smaller. */}
-              <div className="min-w-0 flex-1">
-                <ScaleToFit naturalWidth={480}>
+              {/* The LOCKED, approved timeline creator-token cue card (For You
+                  post-embed), scaled to fit — but with the in-card creator row,
+                  contract glyphs + bond LCD hidden and the middle chart nudged
+                  right; the row renders those chrome bits itself (right cluster),
+                  bigger + unscaled for legibility. Ratios of what remains stay
+                  identical. */}
+              <div className="min-w-0 flex-1 self-center">
+                <ScaleToFit naturalWidth={350}>
                   <CreatorTokenCueCard
-                    vm={launchToTokenCueVM(t)}
+                    vm={vm}
                     hearts={0}
                     diamonds={0}
                     hearted={false}
@@ -1995,22 +2004,46 @@ export function DexPanel({
                       onOpen({ kind: "token", launch: t, tone: "green" })
                     }
                     layout="timeline"
+                    hideCreator
+                    hideGlyphs
+                    hideBond
+                    chartMarginRight={34}
                   />
                 </ScaleToFit>
               </div>
-              {/* Standard 3-dot menu — borderless, in the row's TOP-RIGHT corner;
-                  opens the same shared decks card menu via onMenu. */}
-              <button
-                type="button"
-                aria-label="Card options"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onMenu(e.currentTarget.getBoundingClientRect());
-                }}
-                className="-mr-1 mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-md text-ink-400 transition hover:bg-white/10 hover:text-white active:scale-95"
-              >
-                <MoreVertical size={16} />
-              </button>
+              {/* Right cluster — blue @handle + ONE contract glyph (+ USDC if
+                  paired) + the borderless ⋮ menu at the TOP; the enlarged
+                  bonding-% LCD pushed into the BOTTOM-right corner. */}
+              <div className="flex shrink-0 flex-col items-end justify-between py-0.5">
+                <div className="flex flex-col items-end gap-1">
+                  <span className="max-w-[72px] truncate text-[11px] font-semibold leading-none text-blue-400">
+                    @{vm.creator.handle}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <CueFeatureGlyphs features={vm.features} size={16} />
+                    <button
+                      type="button"
+                      aria-label="Card options"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onMenu(e.currentTarget.getBoundingClientRect());
+                      }}
+                      className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-ink-400 transition hover:bg-white/10 hover:text-white active:scale-95"
+                    >
+                      <MoreVertical size={16} />
+                    </button>
+                  </div>
+                </div>
+                {!vm.graduated && (
+                  <CueBondLCD
+                    value={`${vm.bondPct}%`}
+                    color={LCD_GREEN}
+                    glow={GLOW_GREEN}
+                    inline
+                    height={22}
+                  />
+                )}
+              </div>
             </div>
           );
         })}
