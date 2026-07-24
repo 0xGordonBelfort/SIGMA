@@ -519,7 +519,7 @@ export function CreatorTokenCueCard({
                 className={cn(
                   "flex items-baseline font-medium text-ink-400",
                   prominent
-                    ? "gap-2 mt-1 text-[14px] font-semibold text-ink-300"
+                    ? "gap-2.5 mt-1 text-[16px] font-semibold text-ink-300"
                     : "gap-3 mt-0.5 text-[12px]"
                 )}
               >
@@ -542,13 +542,14 @@ export function CreatorTokenCueCard({
                   {vm.change24hPct >= 0 ? "+" : ""}
                   {vm.change24hPct.toFixed(1)}%
                 </span>
-                <span className="shrink-0">
-                  <CueAgeStamp
-                    createdAt={vm.launchedAt}
-                    sizeClass={prominent ? "text-[13px]" : undefined}
-                    staleClass={prominent ? "text-ink-400" : undefined}
-                  />
-                </span>
+                {/* Age moves to the DEX row's top-right corner (left of the ⋮)
+                    in `prominent` mode — rendered by DexPanel — so the eyeline
+                    is just $ticker · 24h%. The post-embed card keeps it here. */}
+                {!prominent && (
+                  <span className="shrink-0">
+                    <CueAgeStamp createdAt={vm.launchedAt} />
+                  </span>
+                )}
               </div>
               <div
                 className={cn(
