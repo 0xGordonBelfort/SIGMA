@@ -240,6 +240,7 @@ export function CreatorTokenCueCard({
   hideGlyphs = false,
   hideBond = false,
   chartMarginRight = 74,
+  prominent = false,
 }: {
   vm: TokenCueCardVM;
   hearts: number;
@@ -280,6 +281,10 @@ export function CreatorTokenCueCard({
   hideBond?: boolean;
   /** The middle chart's right margin (px). Default 74; smaller shifts it right. */
   chartMarginRight?: number;
+  /** TIMELINE-only: enlarge the title/ticker/24h/MC and vertically center them
+   *  so a decluttered row (creator hidden) fills its real estate; the ticker
+   *  stops truncating and shows full. Default false keeps the post-embed sizes. */
+  prominent?: boolean;
 }) {
   const pfpRef = useRef<HTMLSpanElement>(null);
   const diamondChipRef = useRef<HTMLSpanElement>(null);
@@ -356,16 +361,43 @@ export function CreatorTokenCueCard({
               [right LIVE/% column]. gap-3 keeps the chart from touching
               either side. */}
           <div className="flex min-w-0 flex-1 gap-3">
-            {/* LEFT text column */}
-            <div className="flex min-w-0 flex-1 flex-col">
-              <div className="min-w-0 truncate text-[15px] font-bold leading-[1.25] tracking-[-0.01em] text-white">
+            {/* LEFT text column — `prominent` (DEX row) enlarges every metric
+                and vertically centers them to fill the decluttered height. */}
+            <div
+              className={cn(
+                "flex min-w-0 flex-1 flex-col",
+                prominent && "justify-center"
+              )}
+            >
+              <div
+                className={cn(
+                  "min-w-0 truncate font-bold leading-[1.25] tracking-[-0.01em] text-white",
+                  prominent ? "text-[21px]" : "text-[15px]"
+                )}
+              >
                 {vm.name}
               </div>
               {/* ONE eyeline: $ticker · 24h change · launch age (gap-3 = 12px
                   between each). The 24h Δ is a PLAIN metric — no chip/pill,
-                  just green-up / rose-down text. */}
-              <div className="mt-0.5 flex items-baseline gap-3 text-[12px] font-medium text-ink-400">
-                <span className="min-w-0 shrink truncate">${vm.ticker}</span>
+                  just green-up / rose-down text. `prominent` shows the FULL
+                  ticker (no truncate). */}
+              <div
+                className={cn(
+                  "flex items-baseline font-medium text-ink-400",
+                  prominent
+                    ? "gap-2 mt-1 text-[13.5px]"
+                    : "gap-3 mt-0.5 text-[12px]"
+                )}
+              >
+                <span
+                  className={
+                    prominent
+                      ? "shrink-0 whitespace-nowrap font-semibold text-ink-300"
+                      : "min-w-0 shrink truncate"
+                  }
+                >
+                  ${vm.ticker}
+                </span>
                 <span
                   className={cn(
                     "shrink-0 font-semibold tabular-nums",
@@ -379,9 +411,19 @@ export function CreatorTokenCueCard({
                   <CueAgeStamp createdAt={vm.launchedAt} />
                 </span>
               </div>
-              <div className="mt-[7px] min-w-0 text-[17px] font-extrabold tracking-[-0.01em] tabular-nums text-white">
+              <div
+                className={cn(
+                  "min-w-0 font-extrabold tracking-[-0.01em] tabular-nums text-white",
+                  prominent ? "mt-1.5 text-[25px]" : "mt-[7px] text-[17px]"
+                )}
+              >
                 {formatUsdCompact(vm.marketCapUsd)}
-                <span className="ml-1 text-[10px] font-semibold tracking-[0.04em] text-ink-500">
+                <span
+                  className={cn(
+                    "ml-1 font-semibold tracking-[0.04em] text-ink-500",
+                    prominent ? "text-[11px]" : "text-[10px]"
+                  )}
+                >
                   MC
                 </span>
               </div>
