@@ -20,7 +20,6 @@ import {
   Bot,
   CircleDollarSign,
   HandCoins,
-  Heart,
   Target,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -462,7 +461,12 @@ export function CreatorTokenCueCard({
                   diamondRef={diamondChipRef}
                   artRef={artWrapRef}
                 />
-                <span className="pointer-events-none absolute right-1 top-1 z-10 opacity-0 transition-opacity duration-200 group-hover:opacity-100">
+                {/* Contract glyph(s) in a square rounded bubble — SAME
+                    treatment as the watchlist ★ (h-6 / rounded-md / bg-black/60
+                    / backdrop-blur) so the icons stay legible over bright PFPs.
+                    min-w keeps it square for one icon; it grows for the +USDC
+                    marker. */}
+                <span className="pointer-events-none absolute right-1 top-1 z-10 inline-flex h-6 min-w-[24px] items-center justify-center rounded-md bg-black/60 px-1 backdrop-blur-sm opacity-0 transition-opacity duration-200 group-hover:opacity-100">
                   <CueFeatureGlyphs features={vm.features} size={13} />
                 </span>
                 <span
@@ -622,40 +626,9 @@ export function CreatorTokenCueCard({
           </div>
         </div>
 
-        {/* ♥ heart + counter — pinned to the whole CARD's bottom-right corner
-            (the art's bonding ring + corner Sigma sit at the card's bottom-
-            LEFT, so this clears them entirely). Hover-reveal; fires the SAME
-            upward-flutter + diamond-explosion reward, its bursts flying to the
-            ◆ counter on the art. DEX row only (artOverlays). */}
-        {artOverlays && (
-          <button
-            type="button"
-            aria-label="Heart — earn a diamond"
-            onClick={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              onHeart(vm.mint, {
-                heartRect: e.currentTarget.getBoundingClientRect(),
-                diamondRect:
-                  diamondChipRef.current?.getBoundingClientRect() ?? null,
-              });
-            }}
-            className={cn(
-              "pointer-events-auto absolute bottom-1 right-1 z-20 inline-flex items-center gap-[3px] rounded bg-black/55 px-1.5 py-0.5 text-[11px] font-bold tabular-nums opacity-0 backdrop-blur-sm transition-opacity duration-200 group-hover:opacity-100",
-              hearted ? "text-rose-200" : "text-rose-300 hover:text-rose-200"
-            )}
-          >
-            <Heart
-              size={12}
-              fill="currentColor"
-              strokeWidth={0}
-              className={cn("shrink-0", hearted && "scale-110")}
-            />
-            <span key={hearts} className="sigma-count-pop">
-              {formatCount(hearts)}
-            </span>
-          </button>
-        )}
+        {/* NB: the DEX row's ♥ heart + counter is rendered by DexPanel in the
+            row's right rail (always-visible, directly below the ⋮ menu) — not
+            here — so it sits in the row's true bottom-right corner. */}
       </article>
     );
   }
