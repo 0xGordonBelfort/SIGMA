@@ -1998,7 +1998,7 @@ export function DexPanel({
                   bigger + unscaled for legibility. Ratios of what remains stay
                   identical. */}
               <div className="min-w-0 flex-1 self-center">
-                <ScaleToFit naturalWidth={400}>
+                <ScaleToFit naturalWidth={420}>
                   <CreatorTokenCueCard
                     vm={vm}
                     hearts={eng.heartsOf(vm.mint, vm.hearts)}
