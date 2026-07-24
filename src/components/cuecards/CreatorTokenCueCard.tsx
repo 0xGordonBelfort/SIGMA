@@ -475,39 +475,8 @@ export function CreatorTokenCueCard({
                     {formatCount(diamonds)}
                   </span>
                 </span>
-                {/* ♥ heart — bottom-right, hover; the SAME upward-flutter +
-                    diamond-explosion reward as the reactions row (bumps the ◆
-                    counter above). Replaces the old bond % (now the ring).
-                    Shifted left (right-6) to clear the bonding ring's Sigma
-                    mark, which anchors the extreme bottom-right corner. */}
-                <button
-                  type="button"
-                  aria-label="Heart — earn a diamond"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    onHeart(vm.mint, {
-                      heartRect: e.currentTarget.getBoundingClientRect(),
-                      diamondRect:
-                        diamondChipRef.current?.getBoundingClientRect() ?? null,
-                    });
-                  }}
-                  className={cn(
-                    "pointer-events-auto absolute bottom-1 z-10 inline-flex items-center gap-[3px] rounded bg-black/55 px-1 py-0.5 text-[10px] font-bold tabular-nums opacity-0 backdrop-blur-sm transition-opacity duration-200 group-hover:opacity-100",
-                    artOverlays && !vm.graduated ? "right-6" : "right-1",
-                    hearted ? "text-rose-200" : "text-rose-300 hover:text-rose-200"
-                  )}
-                >
-                  <Heart
-                    size={11}
-                    fill="currentColor"
-                    strokeWidth={0}
-                    className={cn("shrink-0", hearted && "scale-110")}
-                  />
-                  <span key={hearts} className="sigma-count-pop">
-                    {formatCount(hearts)}
-                  </span>
-                </button>
+                {/* ♥ heart lives at the CARD's bottom-right corner (rendered
+                    once, below) — clear of this art's bonding ring + Sigma. */}
               </>
             )}
           </div>
@@ -540,14 +509,14 @@ export function CreatorTokenCueCard({
                 className={cn(
                   "flex items-baseline font-medium text-ink-400",
                   prominent
-                    ? "gap-2 mt-1 text-[13.5px]"
+                    ? "gap-2 mt-1 text-[14px] font-semibold text-ink-300"
                     : "gap-3 mt-0.5 text-[12px]"
                 )}
               >
                 <span
                   className={
                     prominent
-                      ? "shrink-0 whitespace-nowrap font-semibold text-ink-300"
+                      ? "shrink-0 whitespace-nowrap font-bold text-ink-200"
                       : "min-w-0 shrink truncate"
                   }
                 >
@@ -555,7 +524,8 @@ export function CreatorTokenCueCard({
                 </span>
                 <span
                   className={cn(
-                    "shrink-0 font-semibold tabular-nums",
+                    "shrink-0 tabular-nums",
+                    prominent ? "font-bold" : "font-semibold",
                     vm.change24hPct >= 0 ? "text-green-400" : "text-rose-400"
                   )}
                 >
@@ -563,7 +533,11 @@ export function CreatorTokenCueCard({
                   {vm.change24hPct.toFixed(1)}%
                 </span>
                 <span className="shrink-0">
-                  <CueAgeStamp createdAt={vm.launchedAt} />
+                  <CueAgeStamp
+                    createdAt={vm.launchedAt}
+                    sizeClass={prominent ? "text-[13px]" : undefined}
+                    staleClass={prominent ? "text-ink-400" : undefined}
+                  />
                 </span>
               </div>
               <div
@@ -648,9 +622,40 @@ export function CreatorTokenCueCard({
           </div>
         </div>
 
-        {/* No ◆/♥ reactions row in the timeline layout — the heart +
-            diamond metrics live in the PostCard engagement row below,
-            alongside the other actions (no duplicate). */}
+        {/* ♥ heart + counter — pinned to the whole CARD's bottom-right corner
+            (the art's bonding ring + corner Sigma sit at the card's bottom-
+            LEFT, so this clears them entirely). Hover-reveal; fires the SAME
+            upward-flutter + diamond-explosion reward, its bursts flying to the
+            ◆ counter on the art. DEX row only (artOverlays). */}
+        {artOverlays && (
+          <button
+            type="button"
+            aria-label="Heart — earn a diamond"
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onHeart(vm.mint, {
+                heartRect: e.currentTarget.getBoundingClientRect(),
+                diamondRect:
+                  diamondChipRef.current?.getBoundingClientRect() ?? null,
+              });
+            }}
+            className={cn(
+              "pointer-events-auto absolute bottom-1 right-1 z-20 inline-flex items-center gap-[3px] rounded bg-black/55 px-1.5 py-0.5 text-[11px] font-bold tabular-nums opacity-0 backdrop-blur-sm transition-opacity duration-200 group-hover:opacity-100",
+              hearted ? "text-rose-200" : "text-rose-300 hover:text-rose-200"
+            )}
+          >
+            <Heart
+              size={12}
+              fill="currentColor"
+              strokeWidth={0}
+              className={cn("shrink-0", hearted && "scale-110")}
+            />
+            <span key={hearts} className="sigma-count-pop">
+              {formatCount(hearts)}
+            </span>
+          </button>
+        )}
       </article>
     );
   }

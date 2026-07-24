@@ -4,7 +4,19 @@
 // ticker line (right side, under the ⋮): "2m" / "17m" / "2h" / "3d" from
 // the item's created time. GREEN inside the first hour, gray after.
 
-export function CueAgeStamp({ createdAt }: { createdAt?: string | null }) {
+export function CueAgeStamp({
+  createdAt,
+  // Font-size utility for the stamp. Defaults to the standard 11px used on
+  // every cue card; the prominent DEX row passes a larger size for legibility.
+  sizeClass = "text-[11px]",
+  // Color for the post-first-hour ("stale") state. Defaults to the standard
+  // dim ink-500; the prominent DEX row passes a brighter ink for legibility.
+  staleClass = "text-ink-500",
+}: {
+  createdAt?: string | null;
+  sizeClass?: string;
+  staleClass?: string;
+}) {
   if (!createdAt) return null;
   const ms = Date.now() - new Date(createdAt).getTime();
   if (!Number.isFinite(ms)) return null;
@@ -22,8 +34,10 @@ export function CueAgeStamp({ createdAt }: { createdAt?: string | null }) {
       data-fresh={fresh ? "true" : "false"}
       title={new Date(createdAt).toLocaleString()}
       className={
-        "shrink-0 text-[11px] font-bold tabular-nums " +
-        (fresh ? "text-green-400" : "text-ink-500")
+        "shrink-0 font-bold tabular-nums " +
+        sizeClass +
+        " " +
+        (fresh ? "text-green-400" : staleClass)
       }
     >
       {label}
