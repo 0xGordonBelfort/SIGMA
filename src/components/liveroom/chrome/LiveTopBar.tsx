@@ -94,6 +94,7 @@ export function LiveTopBar({
   muteAllSpeakers,
   unmuteAllSpeakers,
   endSpace,
+  onLeave,
   onEditTitle,
   onRemoveToken,
   drawerOpen,
@@ -104,6 +105,7 @@ export function LiveTopBar({
   onManageAds,
   host,
   taggedBy,
+  roomId,
 }: {
   title: string;
   /** When set, the room has a token attached → the title becomes the
@@ -147,6 +149,10 @@ export function LiveTopBar({
   muteAllSpeakers?: () => void | Promise<void>;
   unmuteAllSpeakers?: () => void | Promise<void>;
   endSpace?: () => void | Promise<void>;
+  /** Non-creator ⋯ → Leave Space. Embedded rooms wire this to the
+   *  controller's close() so leaving actually dismisses the room surface;
+   *  when absent the menu falls back to navigating to /streams. */
+  onLeave?: () => void;
   onEditTitle?: () => void;
   /** Host: detach the current token (⋯ → Remove Token). Linking a token now
    *  lives inside the DEX/Decks drawer's + menu, not this menu. */
@@ -177,6 +183,9 @@ export function LiveTopBar({
   /** Who tagged the attached token — drives the small badge next to the
    *  ticker (Creator / Team / Community). */
   taggedBy?: "creator" | "team" | "community";
+  /** The opened room's id — ⋯ → Share Space copies the room's real
+   *  /streams/[id] link (falls back to the current page URL when absent). */
+  roomId?: string | null;
 }) {
   // Milestone diamonds accumulate onto the top-right counter — each bonding
   // milestone (and every 25-heart reward) flies a diamond to the counter,
@@ -300,9 +309,11 @@ export function LiveTopBar({
               muteAllSpeakers={muteAllSpeakers}
               unmuteAllSpeakers={unmuteAllSpeakers}
               endSpace={endSpace}
+              onLeave={onLeave}
               onEditTitle={onEditTitle}
               onRemoveToken={onRemoveToken}
               hasToken={!!token}
+              roomId={roomId}
             />
             {/* Content-drawer toggle — small circular down-arrow to the
                 right of the ⋯ menu; rotates up when the drawer is open. */}
@@ -722,9 +733,11 @@ function LiveTitleRowMenu({
   muteAllSpeakers,
   unmuteAllSpeakers,
   endSpace,
+  onLeave,
   onEditTitle,
   onRemoveToken,
   hasToken,
+  roomId,
 }: {
   isCreator: boolean;
   isHost: boolean;
@@ -748,7 +761,9 @@ function LiveTitleRowMenu({
   muteAllSpeakers?: () => void | Promise<void>;
   unmuteAllSpeakers?: () => void | Promise<void>;
   endSpace?: () => void | Promise<void>;
+  onLeave?: () => void;
   onEditTitle?: () => void;
+  roomId?: string | null;
 }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
@@ -765,7 +780,14 @@ function LiveTitleRowMenu({
   // Local mute-all state — flips between "Mute" and "Unmute" so a
   // single menu item replaces the previous pair.
   const [allMuted, setAllMuted] = useState(false);
-  const onLeave = () => router.push("/streams");
+  // Leave (non-creator). Embedded rooms must CLOSE the controller surface —
+  // otherwise the room modal stays mounted over whatever page loads next — so
+  // the wired onLeave (LiveRoomController.close) wins; the standalone preview
+  // falls back to navigating to the /streams directory.
+  const leaveSpace = () => {
+    if (onLeave) onLeave();
+    else router.push("/streams");
+  };
 
   // In the real room this is Video / STAGE only; the preview keeps it
   // simple and always allows the Super Chat Ticker toggle state. We
@@ -787,11 +809,16 @@ function LiveTitleRowMenu({
     }
   };
 
-  // Share — preview copies a placeholder invite string to clipboard.
+  // Share — copies the room's REAL link: the /streams/[id] deep link when the
+  // controller opened a room, else the current page URL (standalone preview).
+  // Never a placeholder string — the "Link copied!" confirmation must be true.
   const onShare = async () => {
     try {
       if (navigator?.clipboard?.writeText) {
-        await navigator.clipboard.writeText("Join my Space");
+        const url = roomId
+          ? `${window.location.origin}/streams/${roomId}`
+          : window.location.href;
+        await navigator.clipboard.writeText(url);
         setShareCopied(true);
         window.setTimeout(() => setShareCopied(false), 1800);
       }
@@ -1390,7 +1417,7 @@ function LiveTitleRowMenu({
                     if (isCreator) {
                       if (endSpace) void endSpace();
                     } else {
-                      onLeave();
+                      leaveSpace();
                     }
                   }}
                   className={cn(

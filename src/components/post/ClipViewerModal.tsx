@@ -40,6 +40,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Bookmark,
+  Loader2,
   MessageCircle,
   PictureInPicture2,
   Volume2,
@@ -359,17 +360,24 @@ function ClipViewerItem({
   const [chromeVisible, setChromeVisible] = useState(true);
   const idleTimerRef = useRef<number | null>(null);
 
-  // Mock engagement state — bumps locally on toggle so the UI
-  // feels real without a backend. The Heart toggles via short-tap
-  // (`liked`); `userReactions` is the TikTok-style stack of
-  // additional emojis the viewer picked from the long-press
+  // Engagement state. Clips backed by a timeline Post (`clip.postId`
+  // set — the feed's Clips tab) seed from the post's REAL counts +
+  // the viewer's persisted state, and the like/repost/bookmark
+  // toggles below persist through the same APIs PostCard uses. Mock
+  // fixtures / Clip-table reels have no Post row, so they keep the
+  // local-only demo numbers and toggles. The Heart toggles via
+  // short-tap (`liked`); `userReactions` is the TikTok-style stack
+  // of additional emojis the viewer picked from the long-press
   // picker. The heart icon never gets replaced — picked emojis
   // accumulate as bubbles below the count.
-  const [liked, setLiked] = useState(false);
+  const [liked, setLiked] = useState(clip.viewer?.liked ?? false);
   const [userReactions, setUserReactions] = useState<string[]>([]);
-  const [bookmarked, setBookmarked] = useState(false);
-  const [reposted, setReposted] = useState(false);
-  const [repostCount, setRepostCount] = useState(12);
+  const [bookmarked, setBookmarked] = useState(
+    clip.viewer?.bookmarked ?? false
+  );
+  const [bookmarkCount, setBookmarkCount] = useState(clip.bookmarks ?? 7);
+  const [reposted, setReposted] = useState(clip.viewer?.reposted ?? false);
+  const [repostCount, setRepostCount] = useState(clip.reposts ?? 12);
   /** Quote composer open state. Opens when the user picks "Quote
    *  clip" from the repost menu; closes after they post or
    *  cancel. */
@@ -422,8 +430,23 @@ function ClipViewerItem({
     [reel, clip.id]
   );
 
-  // Keep the live <video> mute property synced with state.
+  // Mirror of `muted` for the IntersectionObserver callback below — the
+  // observer mounts once ([] deps), so reading the state value there
+  // would freeze the initial `true` forever: scrolling away and back to
+  // an unmuted clip would force-mute the video while the toggle still
+  // showed unmuted.
+  const mutedRef = useRef(muted);
+  // Whether this item is currently the snapped-in-view one (written by
+  // the observer). Read by the comments-close effect below so it only
+  // resumes playback on the visible item — that effect runs on mount for
+  // EVERY item in the reel, and an unguarded play() would start (and
+  // fully fetch) all ~30 videos at once.
+  const visibleRef = useRef(false);
+
+  // Keep the live <video> mute property (and the observer's mirror)
+  // synced with state.
   useEffect(() => {
+    mutedRef.current = muted;
     const v = videoRef.current;
     if (v) v.muted = muted;
   }, [muted]);
@@ -450,15 +473,17 @@ function ClipViewerItem({
       (entries) => {
         for (const entry of entries) {
           if (entry.isIntersecting && entry.intersectionRatio >= 0.6) {
+            visibleRef.current = true;
             const v = videoRef.current;
             if (v) {
-              v.muted = muted;
+              v.muted = mutedRef.current;
               v.play().catch(() => {
                 /* autoplay blocked — poster shows */
               });
             }
             bumpChrome();
           } else {
+            visibleRef.current = false;
             const v = videoRef.current;
             if (v && !v.paused) v.pause();
             if (idleTimerRef.current !== null) {
@@ -482,12 +507,15 @@ function ClipViewerItem({
   }, []);
 
   // Pause playback while the comment drawer is open so audio
-  // doesn't fight with reading.
+  // doesn't fight with reading. Resuming is gated on this item being
+  // the visible one — this effect also runs on mount (commentsOpen
+  // false) for every item in the reel, and only the snapped clip may
+  // play; off-screen items stay on preload="metadata".
   useEffect(() => {
     const v = videoRef.current;
     if (!v) return;
     if (commentsOpen) v.pause();
-    else v.play().catch(() => {});
+    else if (visibleRef.current) v.play().catch(() => {});
   }, [commentsOpen]);
 
   return (
@@ -548,6 +576,19 @@ function ClipViewerItem({
         {muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
       </button>
 
+      {/* "Rendering…" badge — shown while the encode worker still owes
+          this clip its final MP4 (renderStatus PENDING/RENDERING): what
+          plays underneath is the un-encoded master, without the studio's
+          filters/text/reaction composite. Same pill chrome as the mute
+          toggle beside it; always visible, like the toggle. */}
+      {(clip.renderStatus === "PENDING" ||
+        clip.renderStatus === "RENDERING") && (
+        <div className="absolute top-3 left-14 z-30 h-9 px-3 rounded-full bg-black/65 backdrop-blur border border-white/30 inline-flex items-center gap-1.5 text-white">
+          <Loader2 size={12} className="animate-spin" />
+          <span className="text-[11px] font-bold">Rendering…</span>
+        </div>
+      )}
+
       {/* Creator info — bottom-left, fades after 5s. */}
       <div
         className={cn(
@@ -604,12 +645,27 @@ function ClipViewerItem({
             // count. Picked emojis stay in their stack — they're
             // independent of ❤️ so the user can keep an emoji
             // reaction without having "liked" the clip too.
-            setLiked((wasLiked) => {
-              setLikeCount((c) =>
-                wasLiked ? Math.max(0, c - 1) : c + 1
-              );
-              return !wasLiked;
-            });
+            // Optimistic toggle + rollback against the real like API
+            // when the clip is backed by a timeline Post (same
+            // grammar as the repost handler below — a bare POST
+            // lights a ❤️ server-side). Mock fixtures / Clip-table
+            // reels keep the local-only demo toggle.
+            const next = !liked;
+            setLiked(next);
+            setLikeCount((c) => (next ? c + 1 : Math.max(0, c - 1)));
+            if (!clip.postId) return;
+            fetch(`/api/posts/${clip.postId}/like`, {
+              method: next ? "POST" : "DELETE",
+            })
+              .then((res) => {
+                if (!res.ok) throw new Error();
+              })
+              .catch(() => {
+                setLiked(!next);
+                setLikeCount((c) =>
+                  next ? Math.max(0, c - 1) : c + 1
+                );
+              });
           }}
           onTogglePickedEmoji={(emoji: ReactionEmoji) => {
             // Add if not present, remove if it's already in the
@@ -624,7 +680,9 @@ function ClipViewerItem({
         />
         <ActionButton
           label="Comment"
-          count={42}
+          // Real count for Post-backed clips; the demo number only on
+          // mock fixtures (which have no backend to count against).
+          count={clip.comments ?? 42}
           active={commentsOpen}
           onClick={() => setCommentsOpen(true)}
           icon={<MessageCircle size={22} />}
@@ -665,10 +723,31 @@ function ClipViewerItem({
         />
         <ActionButton
           label="Bookmark"
-          count={bookmarked ? 8 : 7}
+          count={bookmarkCount}
           active={bookmarked}
           activeColor="text-yellow-300"
-          onClick={() => setBookmarked((v) => !v)}
+          onClick={() => {
+            // Optimistic toggle + rollback against the real bookmarks
+            // API when the clip is backed by a timeline Post (same
+            // grammar as PostCard.toggleBookmark). Mock fixtures /
+            // Clip-table reels keep the local-only demo toggle.
+            const next = !bookmarked;
+            setBookmarked(next);
+            setBookmarkCount((c) => c + (next ? 1 : -1));
+            if (!clip.postId) return;
+            fetch("/api/bookmarks", {
+              method: next ? "POST" : "DELETE",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ postId: clip.postId }),
+            })
+              .then((res) => {
+                if (!res.ok) throw new Error();
+              })
+              .catch(() => {
+                setBookmarked(!next);
+                setBookmarkCount((c) => c - (next ? 1 : -1));
+              });
+          }}
           icon={
             <Bookmark
               size={22}

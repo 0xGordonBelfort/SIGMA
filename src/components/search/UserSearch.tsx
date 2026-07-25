@@ -21,6 +21,9 @@ export function UserSearch({ autoFocus = true }: { autoFocus?: boolean }) {
   const [results, setResults] = useState<SearchUser[]>([]);
   const [loading, setLoading] = useState(false);
   const [startingDm, setStartingDm] = useState<string | null>(null);
+  // DM-start failure (blocked, signed out, network) — surfaced inline with
+  // the NewMessageModal.openDM error grammar instead of a silent dead end.
+  const [dmError, setDmError] = useState<string | null>(null);
   const router = useRouter();
 
   // Debounce 200ms
@@ -42,19 +45,29 @@ export function UserSearch({ autoFocus = true }: { autoFocus?: boolean }) {
     return () => clearTimeout(t);
   }, [q]);
 
-  async function startDm(userId: string) {
-    setStartingDm(userId);
+  // Mirrors NewMessageModal.openDM: check res.ok + the conversation id,
+  // and fall through to a shared inline error on refusal (403 BLOCKED,
+  // 404, 401) or a network rejection — never a silent spinner-stop.
+  async function startDm(u: SearchUser) {
+    setStartingDm(u.id);
+    setDmError(null);
     try {
       const res = await fetch("/api/conversations", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ userId }),
+        body: JSON.stringify({ userId: u.id }),
       });
-      const { conversation } = await res.json();
-      if (conversation?.id) router.push(`/messages/${conversation.id}`);
-    } finally {
-      setStartingDm(null);
+      const data = await res.json().catch(() => null);
+      const id: string | undefined = data?.conversation?.id;
+      if (res.ok && id) {
+        router.push(`/messages/${id}`);
+        return;
+      }
+    } catch {
+      /* fall through to the shared error state */
     }
+    setDmError(`Couldn't start a conversation with @${u.username}. Try again.`);
+    setStartingDm(null);
   }
 
   return (
@@ -72,6 +85,13 @@ export function UserSearch({ autoFocus = true }: { autoFocus?: boolean }) {
           className="h-11 w-full rounded-full bg-ink-800 border border-ink-600 pl-10 pr-4 text-white placeholder:text-ink-400 focus:outline-none focus:border-white transition"
         />
       </div>
+
+      {/* DM-start failure — the NewMessageModal inline-error recipe. */}
+      {dmError && (
+        <p role="alert" className="mt-3 text-[12.5px] text-red-400">
+          {dmError}
+        </p>
+      )}
 
       <div className="mt-4 -mx-4">
         {loading && (
@@ -116,7 +136,7 @@ export function UserSearch({ autoFocus = true }: { autoFocus?: boolean }) {
               )}
             </div>
             <button
-              onClick={() => startDm(u.id)}
+              onClick={() => startDm(u)}
               disabled={startingDm === u.id}
               className="h-9 w-9 rounded-full border border-ink-600 text-white hover:bg-ink-700 transition flex items-center justify-center"
               aria-label={`Message @${u.username}`}

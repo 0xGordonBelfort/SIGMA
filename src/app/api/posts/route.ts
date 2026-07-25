@@ -16,7 +16,11 @@ import {
   shapePosts,
 } from "@/lib/posts";
 import { buildForYouPage } from "@/lib/feed/scoring";
-import { createNotification, fanoutNewPost } from "@/lib/notifications";
+import {
+  createNotification,
+  fanoutMentions,
+  fanoutNewPost,
+} from "@/lib/notifications";
 import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 import { getCreatorSubSettings, setPostAudience } from "@/lib/creatorSubs";
 
@@ -189,12 +193,14 @@ export async function POST(req: Request) {
   }
 
   // Quote post → notify the quoted author.
+  let quotedAuthorId: string | null = null;
   if (post.quotedPostId) {
     const quoted = await prisma.post.findUnique({
       where: { id: post.quotedPostId },
       select: { authorId: true },
     });
     if (quoted) {
+      quotedAuthorId = quoted.authorId;
       createNotification({
         recipientId: quoted.authorId,
         actorId: user.id,
@@ -203,6 +209,16 @@ export async function POST(req: Request) {
       }).catch(() => {});
     }
   }
+
+  // @-mention fanout — everyone named in the body gets a MENTION bell
+  // (pref-gated inside createNotification). The quoted author is
+  // excluded: they were just rung with the richer QUOTE above.
+  fanoutMentions({
+    actorId: user.id,
+    postId: post.id,
+    body: post.body,
+    excludeIds: quotedAuthorId ? [quotedAuthorId] : [],
+  }).catch(() => {});
 
   // Reminder fanout — for top-level (non-reply) posts, notify followers who
   // have notifyOn != NONE on this author.

@@ -114,8 +114,15 @@ export function ClipQuoteComposer({
   if (!mounted || !open) return null;
 
   return createPortal(
+    // Rendered at EVERY viewport — /clips (this composer's reel host) is
+    // the designated sub-lg surface and its repost menu offers "Quote
+    // clip" there too. An lg-only `hidden` here opened an invisible
+    // modal below 1024px: the open-effect still locked body scroll and
+    // focused the unseeable textarea, with no touch path to dismiss.
+    // The compact max-w-md sheet already fits narrow viewports (px-4
+    // gutter), and the backdrop + X give touch users a close path.
     <div
-      className="fixed inset-0 z-[160] hidden lg:flex items-center justify-center px-4 py-6"
+      className="fixed inset-0 z-[160] flex items-center justify-center px-4 py-6"
       role="dialog"
       aria-modal="true"
       aria-label="Quote clip"

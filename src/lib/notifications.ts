@@ -128,6 +128,57 @@ export async function fanoutNewPost(args: {
   );
 }
 
+/** Handle grammar for @-mention parsing. Usernames are stored lowercase,
+ *  charset [a-z0-9_], max 20 chars (signup strips + slices in auth.ts;
+ *  /api/me enforces 3–20 on handle changes — but signup-generated handles
+ *  can be shorter, so no minimum here). Trailing (?![a-z0-9_]) stops the
+ *  match at the first non-handle char so "@maya's" resolves "maya";
+ *  non-existent handles are dropped by the DB lookup below. */
+const MENTION_RE = /@([a-z0-9_]{1,20})(?![a-z0-9_])/gi;
+
+/**
+ * Fan out MENTION notifications for every @handle named in a post or
+ * comment body. Recipients resolve against real usernames (unknown
+ * handles are silently dropped); per-recipient gating (notifMentions
+ * pref + self-suppression) happens inside createNotification.
+ */
+export async function fanoutMentions(args: {
+  actorId: string;
+  /** The post/comment the mention lives in — what the bell row links to. */
+  postId: string;
+  body: string | null | undefined;
+  /** Recipients already rung with a richer type for this same write
+   *  (REPLY to the parent author, QUOTE to the quoted author) — skipped
+   *  so one submit never double-notifies the same person. */
+  excludeIds?: string[];
+}) {
+  if (!args.body) return;
+  const handles = new Set<string>();
+  for (const m of args.body.matchAll(MENTION_RE)) {
+    handles.add(m[1].toLowerCase());
+  }
+  if (handles.size === 0) return;
+
+  const mentioned = await prisma.user.findMany({
+    where: { username: { in: [...handles] } },
+    select: { id: true },
+  });
+  const exclude = new Set(args.excludeIds ?? []);
+
+  await Promise.all(
+    mentioned
+      .filter((u) => !exclude.has(u.id))
+      .map((u) =>
+        createNotification({
+          recipientId: u.id,
+          actorId: args.actorId,
+          type: "MENTION",
+          postId: args.postId,
+        })
+      )
+  );
+}
+
 /**
  * Fan out FOLLOW_LIVE notifications when a creator goes live. Recipients =
  * everyone following the creator who has notifFollowsLive on.

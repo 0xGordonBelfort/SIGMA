@@ -16,12 +16,16 @@ import { requireUser } from "@/lib/auth";
 import { createNotification } from "@/lib/notifications";
 import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 
-// 9-emoji whitelist — same set the long-press picker shows on mobile.
+// 11-emoji whitelist — same set the long-press picker shows on mobile
+// (REACTION_EMOJIS in src/components/post/ReactionButton.tsx — keep the
+// two lists in sync, or a picked emoji silently reconciles to ❤️).
 // Anything outside this list falls back to ❤️ so a malformed client
 // can't poison the row with arbitrary text.
 const ALLOWED_EMOJIS = [
   "❤️",
   "😂",
+  "🔥",
+  "💯",
   "😢",
   "😡",
   "💀",

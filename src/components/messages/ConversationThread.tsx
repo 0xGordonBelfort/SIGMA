@@ -36,6 +36,9 @@ interface Other {
   badges?: UserBadge[];
 }
 
+/** Page size of GET /api/conversations/[id]/messages (its default take). */
+const DM_PAGE_SIZE = 50;
+
 interface Props {
   conversationId: string;
   currentUserId: string;
@@ -58,6 +61,11 @@ export function ConversationThread({
   const [draft, setDraft] = useState("");
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
+  // Older-history pagination — the API caps each page at 50 (its default
+  // take) and supports ?cursor=<createdAt>; scrolling to the top pulls
+  // the next page and prepends it.
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
   // A shared card staged from the Share sheet — pre-loaded in the composer,
   // ready to send (with an optional typed note).
   const [pendingCard, setPendingCard] = useState<DMAttachment | null>(null);
@@ -68,6 +76,12 @@ export function ConversationThread({
   // mint a colliding temp id (Date.now() can repeat within a millisecond).
   const inFlightRef = useRef(false);
   const tempSeq = useRef(0);
+  // Set when a state update PREPENDS older history, so the auto-scroll
+  // effect below skips its jump-to-bottom for that render.
+  const prependingRef = useRef(false);
+  // Synchronous guard for the scroll-top fetch (scroll events fire far
+  // faster than React re-renders the async loadingOlder state).
+  const loadingOlderRef = useRef(false);
 
   // Pick up a card handed off from the Share sheet (one-shot).
   useEffect(() => {
@@ -83,10 +97,52 @@ export function ConversationThread({
     fetch(`/api/conversations/${conversationId}/messages`)
       .then((r) => r.json())
       .then((d) => {
-        setMessages(d.messages ?? []);
+        const rows: Message[] = d.messages ?? [];
+        setMessages(rows);
+        // The API serves its default 50-message page — a full page means
+        // older history (probably) exists above it.
+        setHasMore(rows.length >= DM_PAGE_SIZE);
         setLoading(false);
       });
   }, [conversationId]);
+
+  /** Pull the page BEFORE the oldest loaded message and prepend it,
+   *  keeping the viewport anchored on the row the user was looking at. */
+  async function loadOlder() {
+    const el = scrollRef.current;
+    const oldest = messages.find((m) => !m.pending);
+    if (!oldest || loadingOlderRef.current || !hasMore) return;
+    loadingOlderRef.current = true;
+    setLoadingOlder(true);
+    try {
+      const res = await fetch(
+        `/api/conversations/${conversationId}/messages?cursor=${encodeURIComponent(
+          oldest.createdAt
+        )}`
+      );
+      if (!res.ok) return;
+      const d = await res.json();
+      const older: Message[] = d.messages ?? [];
+      if (older.length < DM_PAGE_SIZE) setHasMore(false);
+      if (older.length === 0) return;
+      const prevHeight = el?.scrollHeight ?? 0;
+      const prevTop = el?.scrollTop ?? 0;
+      prependingRef.current = true;
+      setMessages((prev) => {
+        const seen = new Set(prev.map((x) => x.id));
+        return [...older.filter((x) => !seen.has(x.id)), ...prev];
+      });
+      // Re-anchor after React paints the taller list.
+      requestAnimationFrame(() => {
+        if (el) el.scrollTop = el.scrollHeight - prevHeight + prevTop;
+      });
+    } catch {
+      /* leave hasMore as-is — the next scroll-up retries */
+    } finally {
+      loadingOlderRef.current = false;
+      setLoadingOlder(false);
+    }
+  }
 
   // Realtime subscription
   useEffect(() => {
@@ -94,6 +150,17 @@ export function ConversationThread({
       .channel(`dm:${conversationId}`)
       .on("broadcast", { event: "message" }, (payload) => {
         const m = payload.payload as Message;
+        // The viewer is reading this thread right now — advance the
+        // server-side read cursor (GET /api/conversations/[id] marks the
+        // thread read + clears its MESSAGE bell notifications) so the
+        // sidebar row and Messages badge don't flag the open, visible
+        // thread as unread.
+        if (
+          m.sender.id !== currentUserId &&
+          document.visibilityState === "visible"
+        ) {
+          fetch(`/api/conversations/${conversationId}`).catch(() => {});
+        }
         setMessages((prev) => {
           if (prev.some((x) => x.id === m.id)) return prev;
           // The sender receives an echo of its OWN message, and the broadcast
@@ -114,8 +181,13 @@ export function ConversationThread({
     };
   }, [conversationId, supabase, currentUserId]);
 
-  // Auto-scroll on new message
+  // Auto-scroll on new message — skipped when the change was a
+  // prepend of older history (loadOlder re-anchors the viewport itself).
   useEffect(() => {
+    if (prependingRef.current) {
+      prependingRef.current = false;
+      return;
+    }
     scrollRef.current?.scrollTo({
       top: scrollRef.current.scrollHeight,
       behavior: "smooth",
@@ -249,7 +321,14 @@ export function ConversationThread({
       </header>
 
       {/* Messages */}
-      <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-4">
+      <div
+        ref={scrollRef}
+        onScroll={(e) => {
+          // Near the top with more history above → pull the next page.
+          if (e.currentTarget.scrollTop <= 60) void loadOlder();
+        }}
+        className="flex-1 overflow-y-auto px-4 py-4"
+      >
         {loading ? (
           <ThreadSkeleton />
         ) : messages.length === 0 ? (
@@ -258,6 +337,12 @@ export function ConversationThread({
           </div>
         ) : (
           <div className="flex flex-col">
+            {/* Older-page spinner — the NewMessageModal loading-row recipe. */}
+            {loadingOlder && (
+              <div className="flex justify-center py-2">
+                <Loader2 size={18} className="animate-spin text-ink-400" />
+              </div>
+            )}
             {threadItems.map((it, i) =>
               it.kind === "divider" ? (
                 <DayDivider key={it.key} label={it.label} />

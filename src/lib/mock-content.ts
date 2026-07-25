@@ -643,11 +643,28 @@ export interface MockClip {
   durationSec: number;
   views: number;
   likes: number;
+  /** Real engagement counts threaded from the backing Post's
+   *  `post.counts` when the reel is built from real video posts
+   *  (the feed's Clips tab). Absent on mock fixtures + Clip-table
+   *  rows, which keep the local-only demo numbers. */
+  comments?: number;
+  reposts?: number;
+  bookmarks?: number;
+  /** Viewer's persisted engagement state on the backing Post — seeds
+   *  the rail toggles so they survive close/reopen instead of
+   *  resetting. Absent on mock fixtures + Clip-table rows. */
+  viewer?: { liked: boolean; reposted: boolean; bookmarked: boolean };
   authorUsername: string;
   authorDisplayName: string;
   authorAvatarUrl: string;
   authorBadges?: UserBadge[];
   postedRel: string;
+  /** Clip Studio render lifecycle (PENDING → RENDERING → READY |
+   *  FAILED). While PENDING/RENDERING the videoUrl is still the
+   *  un-encoded master — none of the studio's edits are baked in — so
+   *  the reel badges the clip as "Rendering…". Absent/null = plain
+   *  upload (nothing to render) or mock fixture. */
+  renderStatus?: string | null;
 }
 
 // Public Google "GTV" sample bucket — six small MP4s licensed for

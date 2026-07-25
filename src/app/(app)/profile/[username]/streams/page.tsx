@@ -15,7 +15,10 @@ export default async function ProfileStreamsPage({
 }: {
   params: Promise<{ username: string }>;
 }) {
-  const { username } = await params;
+  const { username: rawUsername } = await params;
+  // Usernames are stored lowercase — normalize the route param so
+  // capitalized links resolve instead of 404ing.
+  const username = rawUsername.toLowerCase();
   const user = await prisma.user.findUnique({
     where: { username },
     include: {

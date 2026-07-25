@@ -43,12 +43,11 @@ import {
   Plus,
   UserMinus,
   MoreVertical,
-  Repeat2,
-  Quote,
-  Pin,
-  PictureInPicture2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+// Real "Send via DM" engine — recipient picker + the conversations API,
+// portaled to <body> (z-[200]) so it sits above the room surface.
+import { useShareDM } from "@/components/launchpad/useShareDM";
 import { AuthorAvatar } from "@/components/ui/AuthorAvatar";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
@@ -373,13 +372,7 @@ export function ChatDrawer({
         </div>
 
         {/* Tab content. */}
-        {tab === "live" && (
-          <LiveChatTab
-            currentUser={currentUser}
-            open={open}
-            canModerate={canSeeStage}
-          />
-        )}
+        {tab === "live" && <LiveChatTab currentUser={currentUser} open={open} />}
         {tab === "stage" && canSeeStage && (
           <StageChatTab
             currentUser={currentUser}
@@ -412,12 +405,9 @@ export function ChatDrawer({
 export function LiveChatTab({
   currentUser,
   open,
-  canModerate,
 }: {
   currentUser: CurrentUser;
   open: boolean;
-  /** Host / co-host / speaker — may Pin + Overlay a message. Audience can't. */
-  canModerate: boolean;
 }) {
   // Shared with the Fast Chat overlay — sends here appear there and vice-versa.
   const messages = useLiveChat();
@@ -426,14 +416,16 @@ export function LiveChatTab({
     username: string;
     bodySnippet: string;
   } | null>(null);
-  // A single shared per-message ⋮ menu (Post / Quote Post / Send via DM / Pin /
-  // Overlay) — same infra as the Stage tab: one state so opening one closes any
-  // other, anchored in panel coordinates + rendered at panel level so it is
-  // never clipped by the messages scroller.
+  // A single shared per-message ⋮ menu (Send via DM) — same infra as the Stage
+  // tab: one state so opening one closes any other, anchored in panel
+  // coordinates + rendered at panel level so it is never clipped by the
+  // messages scroller.
   const [msgMenu, setMsgMenu] = useState<{
     id: string;
     style: CSSProperties;
   } | null>(null);
+  // Real DM share (recipient picker + conversations API).
+  const { shareViaDM, dmModal } = useShareDM();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
 
@@ -450,7 +442,8 @@ export function LiveChatTab({
 
   const openMsgMenuAt = (id: string, rect: DOMRect) => {
     const panel = panelRef.current;
-    const menuH = 240;
+    // Single-item menu (~44px); slight over-estimate just flips it up earlier.
+    const menuH = 56;
     let style: CSSProperties = { right: 8, top: 8 };
     if (panel) {
       const p = panel.getBoundingClientRect();
@@ -464,6 +457,11 @@ export function LiveChatTab({
     }
     setMsgMenu({ id, style });
   };
+
+  // The message the open ⋮ menu belongs to (share payload source).
+  const menuMsg = msgMenu
+    ? (messages.find((m) => m.id === msgMenu.id) ?? null)
+    : null;
 
   const send = () => {
     const body = draft.trim();
@@ -554,24 +552,28 @@ export function LiveChatTab({
         reply={reply}
         onCancelReply={() => setReply(null)}
       />
-      {msgMenu && (
+      {msgMenu && menuMsg && (
         <ChatMsgMenu
           style={msgMenu.style}
-          canModerate={canModerate}
+          onShareDM={() =>
+            shareViaDM({
+              title: `@${menuMsg.username}`,
+              subtitle: "Live Chat",
+              avatarUrl: menuMsg.avatarUrl ?? undefined,
+              message: `"${menuMsg.body}" — @${menuMsg.username} in Live Chat`,
+            })
+          }
           onClose={() => setMsgMenu(null)}
         />
       )}
+      {dmModal}
     </div>
   );
 }
 
 /* ── Stage Chat tab (Max AI + on-stage members) ──────────────────────── */
 
-// Per-message ⋯ menu — same options as the content-card action sheet
-// (Repost / Quote Post / React / Send via DM / Pin / Overlay). Self-contained open
-// state; opens upward so recent messages (near the composer) stay unclipped.
-// Actions are preview no-ops (real repost/DM/pin/overlay need the room engines).
-// The ⋯ trigger on each stage message. Reports its on-screen rect to the
+// The ⋯ trigger on each chat message. Reports its on-screen rect to the
 // parent so the SINGLE shared menu can anchor next to it (open up / down
 // depending on room) — mirroring ContentSlot's openMenuAt so it is never
 // clipped by the messages' overflow-y-auto scroller.
@@ -604,33 +606,23 @@ function MsgMenuButton({
 // The single per-message action menu, styled to match ContentSlot's
 // CardActionSheet + the Decks drawer's card menu. Anchored via `style` (panel
 // coordinates) and rendered OUTSIDE the scroll container so it is never clipped.
-// Shared by the Live + Stage chat tabs. Actions are preview no-ops (the real
-// engines live in the room).
+// Shared by the Live + Stage chat tabs.
 //
-// Pin (moderation) and Overlay (push onto the broadcast) are STAGE-only —
-// gated by `canModerate` (host / co-host / speaker). Audience members get just
-// the personal actions (Post / Quote Post / React / Send via DM); on the Stage
-// tab everyone present is a stage member, so canModerate is always true there.
+// Send via DM is the one WIRED action (the real recipient picker +
+// conversations API via useShareDM). The old Post / Quote Post / React / Pin /
+// Overlay items are HIDDEN until their engines (ReactStudioLauncher, the posts
+// API, the room pin/overlay state) are wired into the room — unwired items that
+// silently closed the menu read as broken.
 function ChatMsgMenu({
   style,
-  canModerate,
+  onShareDM,
   onClose,
 }: {
   style: CSSProperties;
-  canModerate: boolean;
+  /** Opens the real Share-via-DM modal pre-loaded with this message. */
+  onShareDM: () => void;
   onClose: () => void;
 }) {
-  const items: { icon: typeof Repeat2; label: string }[] = [
-    { icon: Repeat2, label: "Post" },
-    { icon: Quote, label: "Quote Post" },
-    // Camera reaction over the message (Clip Studio green-screen/PiP). The
-    // menu's actions are preview stubs; real launcher wiring arrives with
-    // the main-branch merge (ReactStudioLauncher lands there).
-    { icon: PictureInPicture2, label: "React" },
-    { icon: Send, label: "Send via DM" },
-    // Pin = moderation; stage-only.
-    ...(canModerate ? [{ icon: Pin, label: "Pin" }] : []),
-  ];
   return (
     <>
       <div className="absolute inset-0 z-40" onClick={onClose} aria-hidden />
@@ -639,35 +631,18 @@ function ChatMsgMenu({
         className="absolute z-50 min-w-[184px] rounded-xl border border-white/15 shadow-2xl py-1"
         style={{ ...style, background: "#242429" }}
       >
-        {items.map(({ icon: Icon, label }) => (
-          <button
-            key={label}
-            type="button"
-            role="menuitem"
-            onClick={onClose}
-            className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-ink-100 hover:bg-white/10 transition text-left"
-          >
-            <Icon size={15} className="text-ink-300 shrink-0" />
-            {label}
-          </button>
-        ))}
-        {canModerate && (
-          <>
-            <div className="my-1 mx-2 h-px bg-white/10" aria-hidden />
-            <button
-              type="button"
-              role="menuitem"
-              onClick={onClose}
-              className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-green-300 hover:bg-green-500/10 transition text-left"
-            >
-              <PictureInPicture2
-                size={15}
-                className="text-green-300 shrink-0"
-              />
-              Overlay
-            </button>
-          </>
-        )}
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            onShareDM();
+            onClose();
+          }}
+          className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-ink-100 hover:bg-white/10 transition text-left"
+        >
+          <Send size={15} className="text-ink-300 shrink-0" />
+          Send via DM
+        </button>
       </div>
     </>
   );
@@ -698,6 +673,8 @@ export function StageChatTab({
     id: string;
     style: CSSProperties;
   } | null>(null);
+  // Real DM share (recipient picker + conversations API).
+  const { shareViaDM, dmModal } = useShareDM();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const isPrivate = visibility === "private";
@@ -717,7 +694,8 @@ export function StageChatTab({
   // openMenuAt) so it is never clipped by the messages scroller.
   const openMsgMenuAt = (id: string, rect: DOMRect) => {
     const panel = panelRef.current;
-    const menuH = 200;
+    // Single-item menu (~44px); slight over-estimate just flips it up earlier.
+    const menuH = 56;
     let style: CSSProperties = { right: 8, top: 8 };
     if (panel) {
       const p = panel.getBoundingClientRect();
@@ -1017,15 +995,28 @@ export function StageChatTab({
         </div>
       )}
 
-      {/* Single shared per-message ⋯ menu, anchored in panel coordinates. The
-          Stage tab is host/co-host/speaker-only, so Pin + Overlay always show. */}
-      {msgMenu && (
-        <ChatMsgMenu
-          style={msgMenu.style}
-          canModerate
-          onClose={() => setMsgMenu(null)}
-        />
-      )}
+      {/* Single shared per-message ⋯ menu, anchored in panel coordinates. */}
+      {msgMenu &&
+        (() => {
+          const m = messages.find((x) => x.id === msgMenu.id);
+          if (!m) return null;
+          const uname = m.kind === "max" ? "maxai" : (m.senderUsername ?? "user");
+          return (
+            <ChatMsgMenu
+              style={msgMenu.style}
+              onShareDM={() =>
+                shareViaDM({
+                  title: `@${uname}`,
+                  subtitle: "Stage Chat",
+                  avatarUrl: m.senderAvatarUrl ?? undefined,
+                  message: `"${m.body}" — @${uname} in Stage Chat`,
+                })
+              }
+              onClose={() => setMsgMenu(null)}
+            />
+          );
+        })()}
+      {dmModal}
     </div>
   );
 }

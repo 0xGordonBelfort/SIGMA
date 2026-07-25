@@ -332,6 +332,7 @@ export function LiveRoomHost({
             key={roomId}
             currentUser={currentUser}
             embedded
+            roomId={roomId}
             roomMeta={meta}
             paused={surface === "minimized"}
             onMinimize={minimize}
