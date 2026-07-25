@@ -87,11 +87,20 @@ export function getComputeUnitPriceMicroLamports(
     return Math.max(1, Math.round(total / ASSUMED_COMPUTE_UNITS));
   }
   // maxCap: the level's base price, capped so total never exceeds maxCapSol.
+  // A cap of 0 means "spend nothing on priority fee" — it must floor at the
+  // 1 µLamport minimum (exactly what exactFee 0 resolves to), NOT fall back
+  // to the level's full base price: the modal shows $0.00 for a 0 cap, so
+  // the old `capPerCu || base` silently attached e.g. turbo's 200,000
+  // µLamports/CU to every tx while the UI claimed zero. Only a non-finite
+  // cap (missing/corrupt stored config) falls back to base.
   const base = LEVEL_BASE_MICROLAMPORTS[cfg.level];
   const capPerCu = Math.floor(
     (Math.max(0, cfg.maxCapSol) * MICROLAMPORTS_PER_SOL) / ASSUMED_COMPUTE_UNITS
   );
-  return Math.max(1, Math.min(base, capPerCu || base));
+  return Math.max(
+    1,
+    Math.min(base, Number.isFinite(capPerCu) ? capPerCu : base)
+  );
 }
 
 /** Estimated total priority fee in SOL for the current/passed config (for the

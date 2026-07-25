@@ -6,6 +6,7 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { createNotification } from "@/lib/notifications";
+import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 import { DMAttachmentSchema, parseDMAttachment } from "@/lib/dmAttachment";
 
 async function assertParticipant(conversationId: string, userId: string) {
@@ -80,6 +81,13 @@ export async function POST(
   } catch {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
+
+  // Rate limit right after auth — every accepted send writes a message, a
+  // Notification row per recipient, and two realtime broadcasts, so the cap
+  // has to sit ahead of the participant/block reads a flood would otherwise
+  // fan out. Same limiter + 429 body as the other social writes.
+  const gate = rateLimit(`dm:${user.id}`, SOCIAL_LIMITS.dm);
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   const { id } = await params;
   const allowed = await assertParticipant(id, user.id);

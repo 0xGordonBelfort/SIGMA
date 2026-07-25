@@ -539,14 +539,20 @@ function ClipViewerItem({
           bars while the video loads (or whenever it can't). An
           unloaded <video> paints nothing, so this shows through
           full-bleed until frames decode and cover it. */}
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img
-        src={clip.thumbnailUrl}
-        alt=""
-        aria-hidden
-        draggable={false}
-        className="absolute inset-0 w-full h-full object-cover select-none"
-      />
+      {/* Only when there IS a poster: timeline video posts without a
+          thumbnail arrive with thumbnailUrl "" (FeedTabs' toReelClip), and
+          an empty src resolves to the CURRENT DOCUMENT URL — the browser
+          refetches the page itself as an image. */}
+      {clip.thumbnailUrl ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={clip.thumbnailUrl}
+          alt=""
+          aria-hidden
+          draggable={false}
+          className="absolute inset-0 w-full h-full object-cover select-none"
+        />
+      ) : null}
 
       {/* Full-bleed looping video. */}
       <video

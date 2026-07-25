@@ -13,16 +13,39 @@ function LoginInner() {
   const supabase = createClient();
   const router = useRouter();
   const params = useSearchParams();
-  const next = params.get("next") ?? "/feed";
+  // Only same-origin paths are honoured: `next` lands in router.replace()
+  // below, so an absolute or protocol-relative value would turn the login
+  // screen into an open redirect.
+  const nextParam = params.get("next");
+  const next =
+    nextParam && nextParam.startsWith("/") && !nextParam.startsWith("//")
+      ? nextParam
+      : "/feed";
+  // /auth/callback bounces every failed code exchange back here as
+  // ?error=auth_callback (expired / already-used magic link, failed OAuth
+  // exchange). Surface it instead of dropping the user on a pristine form
+  // while they wait for a sign-in that already failed.
+  const callbackError = params.get("error");
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(
+    callbackError === "auth_callback"
+      ? "That sign-in link expired or was already used — request a new one."
+      : callbackError
+        ? "Sign-in failed. Please try again."
+        : null
+  );
+  // Success / neutral slot, kept separate from `error` so confirmations
+  // don't render in the red error styling.
+  const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [magicLoading, setMagicLoading] = useState(false);
 
   async function handleEmailLogin(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    setNotice(null);
     setLoading(true);
     const { error } = await supabase.auth.signInWithPassword({ email, password });
     setLoading(false);
@@ -32,13 +55,18 @@ function LoginInner() {
 
   async function handleMagicLink() {
     setError(null);
+    setNotice(null);
     if (!email) return setError("Enter an email first");
+    setMagicLoading(true);
     const { error } = await supabase.auth.signInWithOtp({
       email,
-      options: { emailRedirectTo: `${window.location.origin}/auth/callback?next=${next}` },
+      options: {
+        emailRedirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(next)}`,
+      },
     });
+    setMagicLoading(false);
     if (error) setError(error.message);
-    else setError("Check your email for the magic link.");
+    else setNotice("Check your email for the magic link.");
   }
 
   return (
@@ -71,12 +99,16 @@ function LoginInner() {
 
         <button
           onClick={handleMagicLink}
-          className="w-full mt-3 text-sm text-ink-300 hover:text-white"
+          disabled={magicLoading}
+          className="w-full mt-3 text-sm text-ink-300 hover:text-white disabled:opacity-50 disabled:pointer-events-none"
         >
-          Or send me a magic link
+          {magicLoading ? "Sending magic link…" : "Or send me a magic link"}
         </button>
 
         {error && <p className="mt-4 text-red-400 text-sm text-center">{error}</p>}
+        {notice && (
+          <p className="mt-4 text-green-400 text-sm text-center">{notice}</p>
+        )}
 
         <p className="mt-8 text-center text-sm text-ink-400">
           New here?{" "}

@@ -11,7 +11,11 @@ export const metadata: Metadata = {
   openGraph: {
     title: "Sigma — The Social Σxchange",
     description: "Trade memes, make live predictions, mine Diamonds. The fastest-growing social DeFi layer on Solana.",
-    images: ["/og.png"],
+    // No `images` entry on purpose: public/og.png has never existed (public/
+    // ships Anchor.jpg, diamonds/ and sigma-logo.svg only), so every shared
+    // link resolved its OpenGraph image to a 404 — and several scrapers cache
+    // that failure. Re-add `images: ["/og.png"]` the moment a real 1200×630
+    // public/og.png lands; until then a card with no image beats a broken one.
   },
 };
 

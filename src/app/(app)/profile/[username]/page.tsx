@@ -83,7 +83,8 @@ export default async function ProfilePage({
   // which token-gated communities a user features on their profile — needs the
   // communities workstream wired server-side (Community model + a promoted-
   // communities relation). Until then, seed a few under DEMO_MODE so the design
-  // is reviewable; production renders an empty section (owner sees "Add").
+  // is reviewable; production passes an empty list and the section hides itself
+  // entirely (owners included — there's no promote picker to send them to yet).
   // Round 38 (item 1): v2 cards carry the creator's blue @handle + their
   // canonical badges (Δ team seats through the shared DeltaGlyph).
   const promotedCommunities = DEMO_MODE

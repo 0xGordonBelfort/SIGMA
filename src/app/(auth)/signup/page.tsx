@@ -309,13 +309,18 @@ function SignupInner() {
         }
       }
 
-      // Signup is complete — drop the user straight into the product.
+      // Signup is complete — hand off to the post-signup welcome screen
+      // (/welcome: handle confirmation + Sigma Wallet intro, then a single
+      // "Browse Sigma" CTA into /feed). This is the only entry point to
+      // that screen; before this it was orphaned dead code.
       // There is no longer a mandatory subscription gate: the old $18
       // access wall was retired and the (app) layout lets everyone in
       // for free. Sigma Membership is now an OPTIONAL cosmetic badge the
       // user can buy later from Settings → Subscribe (the checkout rails
       // in SubscribeContent stay, they're just no longer a signup step).
-      router.replace("/feed");
+      router.replace(
+        `/welcome?handle=${encodeURIComponent(username)}&fresh=1`
+      );
     } catch (err) {
       setError((err as Error).message);
     } finally {

@@ -5,8 +5,9 @@
 // engagement bus; data from the new GET /api/prediction-markets/open
 // (the same getOpenPredictionMarkets rows every markets surface renders;
 // binary markets only — marketToCueVM returns null for the rest).
-// Clicks route to the markets surface (the ws2 V2 market page has no URL
-// deep-link yet — the standing ws2 flag).
+// Clicks route to the markets surface carrying the market id
+// (/prediction-markets?market=<id> → that market's V2 page); the chosen
+// YES/NO side still isn't preselected there (standing ws2 flag).
 
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -62,7 +63,25 @@ export function PredictionsModule() {
       </div>
     );
   }
-  if (markets !== null && vms.length === 0) {
+  // In flight — pulse skeleton in the sibling modules' grammar
+  // (LiveTokensModule / TrendingModule) instead of an empty panel body.
+  if (markets === null) {
+    return (
+      <div className="grid grid-cols-2 gap-2 p-3 animate-pulse" aria-hidden>
+        {Array.from({ length: 2 }).map((_, i) => (
+          <div
+            key={i}
+            className="rounded-2xl border border-white/[0.07] bg-ink-800 p-2 space-y-2"
+          >
+            <div className="h-24 w-full rounded-xl bg-ink-700" />
+            <div className="h-3 w-3/4 rounded-full bg-ink-700" />
+            <div className="h-2.5 w-1/2 rounded-full bg-ink-700/70" />
+          </div>
+        ))}
+      </div>
+    );
+  }
+  if (vms.length === 0) {
     return (
       <div className="px-3 py-6 text-center text-[11px] text-ink-400">
         No open markets right now.
@@ -83,7 +102,16 @@ export function PredictionsModule() {
             onStar={eng.onStar}
             onDemoProfile={eng.onDemoProfile}
             onToast={eng.showToast}
-            onBet={() => router.push("/prediction-markets")}
+            // YES/NO carries the MARKET through: /prediction-markets reads
+            // ?market= and lands on that market's V2 page (the same place a
+            // cue-card YES/NO tap lands on the page itself). The chosen
+            // SIDE still isn't preselected — InlineTrade has no initial-side
+            // prop — so it isn't faked into the URL.
+            onBet={() =>
+              router.push(
+                `/prediction-markets?market=${encodeURIComponent(vm.id)}`
+              )
+            }
           />
         ))}
       </DockCueBands>

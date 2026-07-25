@@ -158,6 +158,12 @@ export const SOCIAL_LIMITS = {
   follow: { max: 60, windowMs: 60_000 },
   /** Block/unblock toggle (POST upsert + DELETE clear share a bucket). */
   block: { max: 60, windowMs: 60_000 },
+  /** DM send. Each message fans out a Notification row + realtime
+   *  broadcast per recipient, so this is a durable write like a post —
+   *  generous enough for a fast back-and-forth, closed to floods. */
+  dm: { max: 60, windowMs: 60_000 },
+  /** Conversation create (1:1 or a group of up to 20). */
+  convoCreate: { max: 20, windowMs: 10 * 60_000 },
 } as const;
 
 // ── Swapping for a shared store (multi-instance) ─────────────────

@@ -100,6 +100,10 @@ export function ProfileHeader({
   });
   const [editOpen, setEditOpen] = useState(false);
   const [startingDm, setStartingDm] = useState(false);
+  // DM-start failure (blocked either direction, signed out, network) —
+  // surfaced inline with the NewMessageModal.openDM / UserSearch.startDm
+  // error grammar instead of a silent spinner-stop.
+  const [dmError, setDmError] = useState<string | null>(null);
   const [following, setFollowing] = useState(user.viewerFollows);
   const [followersCount, setFollowersCount] = useState(user.followersCount);
   const [hoveringFollowing, setHoveringFollowing] = useState(false);
@@ -133,19 +137,31 @@ export function ProfileHeader({
     };
   }, [isOwner]);
 
+  // Mirrors UserSearch.startDm / NewMessageModal.openDM: check res.ok +
+  // the conversation id, and fall through to a shared inline error on
+  // refusal (403 BLOCKED, 404, 401) or a network rejection.
   async function handleMessage() {
     setStartingDm(true);
+    setDmError(null);
     try {
       const res = await fetch("/api/conversations", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ userId: user.id }),
       });
-      const { conversation } = await res.json();
-      if (conversation?.id) router.push(`/messages/${conversation.id}`);
-    } finally {
-      setStartingDm(false);
+      const data = await res.json().catch(() => null);
+      const id: string | undefined = data?.conversation?.id;
+      if (res.ok && id) {
+        router.push(`/messages/${id}`);
+        return;
+      }
+    } catch {
+      /* fall through to the shared error state */
     }
+    setDmError(
+      `Couldn't start a conversation with @${user.username}. Try again.`
+    );
+    setStartingDm(false);
   }
 
   async function toggleFollow() {
@@ -312,7 +328,7 @@ export function ProfileHeader({
         {/* Promoted communities — x.com-style chips the user features on
             their profile, directly under the bio and above the wallet
             identity card. */}
-        <ProfileCommunities communities={user.communities} isOwner={isOwner} />
+        <ProfileCommunities communities={user.communities} />
 
         {/* Sigma Wallet — the primary, prominently-placed wallet on
             every profile. Sits right after the bio and *above* the
@@ -401,12 +417,17 @@ export function ProfileHeader({
                 <MessageCircle size={12} />
               </Link>
             )}
-            {user.walletAddress && (
+            {(user.walletAddress ||
+              user.bitcoinAddress ||
+              user.ethereumAddress ||
+              user.dogecoinAddress) && (
               // Wallet dropdown — chain logo trigger that opens a menu
-              // listing every wallet the user has saved. Solana is
-              // always present; BTC / ETH / DOGE rows only appear when
-              // populated. Each row is one tap away from copying that
-              // chain's address to the clipboard.
+              // listing every wallet the user has saved. Every row (legacy
+              // Solana, BTC / ETH / DOGE) only appears when populated, so
+              // the gate has to check ALL of them: post-Privy accounts have
+              // walletAddress = null and would otherwise never surface the
+              // BTC/ETH/DOGE addresses they saved in /settings. Each row is
+              // one tap away from copying that chain's address.
               <WalletMenu
                 walletAddress={user.walletAddress}
                 bitcoinAddress={user.bitcoinAddress}
@@ -444,6 +465,15 @@ export function ProfileHeader({
             </Link>
           </div>
         </div>
+
+        {/* DM-start failure — the UserSearch / NewMessageModal inline-error
+            recipe, so a blocked (or signed-out) visitor gets a reason
+            instead of a dead Message button. */}
+        {dmError && (
+          <p role="alert" className="mt-3 text-[12.5px] text-red-400">
+            {dmError}
+          </p>
+        )}
 
         {/* Mutual followers row — only when viewer is signed in and not the owner */}
         {!isOwner && user.mutualCount > 0 && (
@@ -556,7 +586,9 @@ function NotifChoice({
   return (
     <button
       onClick={onClick}
-      className="w-full text-left px-3 py-2 hover:bg-ink-800 flex items-start gap-2"
+      // Hover must contrast with the menu's own bg-ink-800 surface —
+      // ink-700 is the house "hover / active surface" token.
+      className="w-full text-left px-3 py-2 hover:bg-ink-700 flex items-start gap-2"
     >
       <span className="w-4 h-4 mt-0.5 inline-flex items-center justify-center">
         {active && <Check size={14} className="text-white" />}
@@ -645,14 +677,14 @@ function InlineBellMenu({
                 onSet("NONE");
                 setOpen(false);
               }}
-              className="w-full text-left px-3 py-2 hover:bg-ink-800 text-[12px] text-ink-300 inline-flex items-center gap-2"
+              className="w-full text-left px-3 py-2 hover:bg-ink-700 text-[12px] text-ink-300 inline-flex items-center gap-2"
             >
               <BellOff size={12} /> Turn off reminders
             </button>
             <Link
               href="/settings#reminders"
               onClick={() => setOpen(false)}
-              className="w-full text-left px-3 py-2 hover:bg-ink-800 text-[12px] text-ink-300 inline-flex items-center gap-2"
+              className="w-full text-left px-3 py-2 hover:bg-ink-700 text-[12px] text-ink-300 inline-flex items-center gap-2"
             >
               <Bell size={12} /> Manage all notification settings
             </Link>

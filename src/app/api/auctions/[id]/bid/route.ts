@@ -276,6 +276,32 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         err.code === "INSUFFICIENT_DIAMONDS"
           ? "Not enough diamonds — your balance covers the whole bid while you lead."
           : "Someone bid at the same moment — check the new minimum and go again.";
+      // BID_RACE means the row moved under us — re-read it so the loser gets
+      // the FRESH minimum in the same field BID_TOO_LOW uses (BidModal reads
+      // `minNext` for both). Without it the input refills with the stale
+      // minimum and the retry bounces off BID_TOO_LOW.
+      if (err.code === "BID_RACE") {
+        const fresh = await prisma.auction
+          .findUnique({
+            where: { id },
+            select: { startPrice: true, currentBid: true, minIncrement: true },
+          })
+          .catch(() => null);
+        if (fresh) {
+          const freshMin =
+            fresh.currentBid != null
+              ? fresh.currentBid + fresh.minIncrement
+              : fresh.startPrice;
+          return NextResponse.json(
+            {
+              error: err.code,
+              message,
+              minNext: toDisplay(freshMin, currency),
+            },
+            { status }
+          );
+        }
+      }
       return NextResponse.json({ error: err.code, message }, { status });
     }
     // txSig @unique → the same signed memo can't place two bids.

@@ -15,7 +15,7 @@
 //     double-check at a glance.
 //   • Big diamond + the live amount in extra-bold tabular nums
 //     dominates the body, so dragging the slider feels weighty.
-//   • Slider 1–1000 with snap-to-25 stepping (matches the Hearts
+//   • Slider 25–1000 with snap-to-25 stepping (matches the Hearts
 //     milestone bucket size used elsewhere in the engagement
 //     scoreboard so values feel familiar).
 //   • Single full-width green "Send Gift" CTA — primary action,
@@ -29,12 +29,18 @@ import { useEffect, useState } from "react";
 import { Loader2, X } from "lucide-react";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 
-const MIN_AMOUNT = 1;
-const MAX_AMOUNT = 1000;
 // Slider step matches the 25-heart milestone bucket size used by
 // the points engine elsewhere — keeps the value feel familiar to
 // hosts who think in "25 hearts = 2 points" terms.
 const STEP = 25;
+// MIN must sit ON the step grid: a range input's valid values are
+// min + k·step, so the old min=1 produced 1/26/51/…/976 — the
+// advertised 1,000 max was unreachable and every quick-pick chip
+// (25/100/500/1000) fell off-grid, so one nudge after tapping a chip
+// jumped the amount to 76/101/… and broke the chip highlight.
+// 25 = one bucket, and the API still accepts 1..1000.
+const MIN_AMOUNT = STEP;
+const MAX_AMOUNT = 1000;
 const DEFAULT_AMOUNT = 100;
 
 export function GiftPointsModal({
@@ -154,7 +160,7 @@ export function GiftPointsModal({
             </span>
           </div>
 
-          {/* Slider — 1 to 1000, step 25. Min/max labels sit beneath
+          {/* Slider — 25 to 1000, step 25. Min/max labels sit beneath
               the track so the host can eyeball the range without
               hunting. The native input gets a dark green accent so
               it picks up Sigma's brand color in browsers that

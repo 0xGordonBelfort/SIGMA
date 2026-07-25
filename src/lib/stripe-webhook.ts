@@ -479,19 +479,26 @@ export async function processStripeEvent(event: Stripe.Event): Promise<void> {
 
     case "customer.subscription.updated": {
       const sub = event.data.object as Stripe.Subscription;
-      // Reflect status changes (past_due, etc.) on the org row
+      // Reflect status changes (past_due, etc.) on the org row. Statuses
+      // go through the SAME mapStripeStatus the personal branch below
+      // uses, so the two branches can't disagree: an unmapped status
+      // (incomplete, paused…) now leaves the org's status untouched
+      // instead of stomping it to PENDING_PAYMENT, and "trialing" stays
+      // ACTIVE — a trialing org is in good standing and must keep the
+      // owner's gold check and every member's Δ badge (both derive from
+      // org status). OrgStatus has no EXPIRED member, so Stripe "unpaid"
+      // lands on PAST_DUE, the org enum's overdue state (the dashboard's
+      // "your payment is overdue" renewal card) rather than
+      // PENDING_PAYMENT, which reads as "set up but not yet billed".
+      // currentPeriodEnd still refreshes on every event.
+      const orgMapped = mapStripeStatus(sub.status);
+      const orgStatus =
+        orgMapped === "EXPIRED" ? ("PAST_DUE" as const) : orgMapped;
       await prisma.organization
         .update({
           where: { stripeSubscriptionId: sub.id },
           data: {
-            status:
-              sub.status === "active"
-                ? "ACTIVE"
-                : sub.status === "past_due"
-                  ? "PAST_DUE"
-                  : sub.status === "canceled"
-                    ? "CANCELED"
-                    : "PENDING_PAYMENT",
+            ...(orgStatus ? { status: orgStatus } : {}),
             currentPeriodEnd: new Date(sub.current_period_end * 1000),
           },
         })

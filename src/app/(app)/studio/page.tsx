@@ -180,11 +180,13 @@ export default async function StudioPage() {
             Use the <strong>Post</strong> button anywhere in the app.
           </p>
         </Card>
-        <Card className="p-4">
-          <Video size={20} className="mb-2" />
-          <h3 className="font-semibold">Past streams</h3>
-          <p className="text-sm text-ink-400">Recap and re-post highlights</p>
-        </Card>
+        <Link href={`/profile/${user.username}/streams`}>
+          <Card className="p-4 hover:bg-ink-700/40 transition cursor-pointer h-full">
+            <Video size={20} className="mb-2" />
+            <h3 className="font-semibold">Past streams</h3>
+            <p className="text-sm text-ink-400">Recap and re-post highlights</p>
+          </Card>
+        </Link>
         <Link href="/settings">
           <Card className="p-4 hover:bg-ink-700/40 transition cursor-pointer h-full">
             <BarChart3 size={20} className="mb-2" />

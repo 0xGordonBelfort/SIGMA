@@ -597,7 +597,20 @@ export function PostCard({
 
           {/* Live-space share card */}
           {!isQcard && post.stream && (
-            <LiveSpaceCardOverlay stream={post.stream} />
+            <LiveSpaceCardOverlay
+              stream={post.stream}
+              // Un-setting a reminder DELETES the auto-created reminder post
+              // server-side. When the deleted post IS this bubble, drop it the
+              // same way PostActionsMenu's delete does — otherwise it stays
+              // rendered and interactive over a row that no longer exists.
+              onReminderRemoved={
+                onDeleted
+                  ? (deletedPostId) => {
+                      if (deletedPostId === post.id) onDeleted(post.id);
+                    }
+                  : undefined
+              }
+            />
           )}
 
           {/* Quoted post embed */}
@@ -992,7 +1005,15 @@ function formatNumber(n: number): string {
  *   • SCHEDULED — keeps the tighter 200px layout (no listeners yet,
  *             no Join CTA, just title + reminder button + date).
  */
-export function LiveSpaceCardOverlay({ stream }: { stream: LinkedStream }) {
+export function LiveSpaceCardOverlay({
+  stream,
+  onReminderRemoved,
+}: {
+  stream: LinkedStream;
+  /** Fired after the viewer un-sets their reminder, with the id of the
+   *  reminder post the server deleted (null when there wasn't one). */
+  onReminderRemoved?: (deletedPostId: string | null) => void;
+}) {
   const isLive = stream.status === "LIVE";
   const isScheduled = stream.status === "SCHEDULED";
   const isEnded = stream.status === "ENDED";
@@ -1325,6 +1346,7 @@ export function LiveSpaceCardOverlay({ stream }: { stream: LinkedStream }) {
           <ReminderToggleButton
             streamId={stream.id}
             initialReminded={!!stream.viewerHasReminder}
+            onUnreminded={onReminderRemoved}
             primary
           />
         </div>
@@ -1348,6 +1370,7 @@ export function ReminderToggleButton({
   initialReminded,
   primary,
   size = "md",
+  onUnreminded,
 }: {
   streamId: string;
   initialReminded: boolean;
@@ -1355,6 +1378,10 @@ export function ReminderToggleButton({
   primary?: boolean;
   /** "sm" — compact pill for grid cards. "md" — full-height button. */
   size?: "sm" | "md";
+  /** Fired after a successful un-set, carrying the id of the reminder post
+   *  the server deleted (null when the reminder had none). Hosts that render
+   *  that post use it to drop the now-dead bubble. */
+  onUnreminded?: (deletedPostId: string | null) => void;
 }) {
   const [reminded, setReminded] = useState(initialReminded);
   const [busy, setBusy] = useState(false);
@@ -1380,6 +1407,15 @@ export function ReminderToggleButton({
         return;
       }
       if (!res.ok) throw new Error();
+      // Un-setting also DELETES the auto-created reminder post. Hand its id
+      // up so a host rendering that post can drop the bubble — leaving it
+      // mounted makes ♥ / bookmark / Reply act on a deleted row.
+      if (!next && onUnreminded) {
+        const data: { deletedPostId?: string | null } | null = await res
+          .json()
+          .catch(() => null);
+        onUnreminded(data?.deletedPostId ?? null);
+      }
     } catch {
       setReminded(!next); // rollback
     } finally {

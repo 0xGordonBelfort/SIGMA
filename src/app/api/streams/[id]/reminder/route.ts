@@ -115,12 +115,12 @@ export async function DELETE(
   }
   const { id: streamId } = await params;
   const m = reminderModel();
-  if (!m) return NextResponse.json({ reminded: false });
+  if (!m) return NextResponse.json({ reminded: false, deletedPostId: null });
   const existing = await m.findUnique({
     where: { userId_streamId: { userId: me.id, streamId } },
   });
   if (!existing) {
-    return NextResponse.json({ reminded: false });
+    return NextResponse.json({ reminded: false, deletedPostId: null });
   }
   // Delete the reminder row + the post it spawned. We do them in a
   // transaction so neither survives a partial failure.
@@ -130,5 +130,11 @@ export async function DELETE(
     }
     await (tx as any).streamReminder.delete({ where: { id: existing.id } });
   });
-  return NextResponse.json({ reminded: false });
+  // Report WHICH post went away so a client rendering that bubble can drop
+  // it (the row is gone — ♥ / bookmark / Reply on it would hit a deleted
+  // post). Clients that don't care simply ignore the extra field.
+  return NextResponse.json({
+    reminded: false,
+    deletedPostId: existing.postId ?? null,
+  });
 }
