@@ -1561,7 +1561,7 @@ export const reviewVariants: ReviewVariant[] = [
     renderWidth: 360,
     render: () => (
       <div className="flex h-[360px] w-full flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#0d1310]">
-        <LiveChatTab currentUser={chatUser} open canModerate />
+        <LiveChatTab currentUser={chatUser} open />
       </div>
     ),
   },

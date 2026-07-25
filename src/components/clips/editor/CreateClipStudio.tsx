@@ -620,6 +620,10 @@ export function CreateClipStudio({
   const [caption, setCaption] = useState("");
   const [postDest, setPostDest] = useState<ClipPostDestination>("BOTH");
   const [posting, setPosting] = useState(false);
+  /** Inline post-failure message — the sheet stays open with the edit
+   *  intact so Post can retry (grammar: ClipQuoteComposer's inline
+   *  submit error). Null = no failure surfaced. */
+  const [postError, setPostError] = useState<string | null>(null);
   const [burstKey, setBurstKey] = useState(0);
 
   const [previewCaptionIndex, setPreviewCaptionIndex] = useState(0);
@@ -902,6 +906,7 @@ export function CreateClipStudio({
     setCaption("");
     setPostDest("BOTH");
     setPosting(false);
+    setPostError(null);
     setBurstKey(0); // else the post celebration replays on reopen
     setPlayheadPct(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -925,6 +930,15 @@ export function CreateClipStudio({
     stopRecording();
     stopCamera();
   }, [open, stopCamera, stopRecording]);
+
+  // Reaction take cap-stop — the REC interval's updater only clamps
+  // recSec (pure updater; see startRecording), so the side effect of
+  // actually stopping the MediaRecorder at the 2:00 cap lives here.
+  // Without it the pill pins at 2:00 / 2:00 while the camera keeps
+  // capturing an arbitrarily long take.
+  useEffect(() => {
+    if (recording && recSec >= REACTION_MAX_SEC) stopRecording();
+  }, [recording, recSec, stopRecording]);
 
   useEffect(
     () => () => {
@@ -1167,9 +1181,10 @@ export function CreateClipStudio({
     // camera take (if any) is uploaded first (/api/clips/upload → public
     // URL, stamped into the render job), then the Clip row is created
     // (videoUrl = the un-encoded master) with the full editor state as
-    // Clip.editPayload for the future encode worker. Any failure at either
-    // step — unauthed preview, offline, S3 unconfigured — degrades to the
-    // legacy stubbed close; posting never blocks the UX.
+    // Clip.editPayload for the future encode worker. Only a non-http
+    // master with no take (mock/demo media — nothing to persist) keeps
+    // the legacy stubbed close; a real upload/POST failure surfaces
+    // inline below instead of silently discarding the edit.
     const sourceUrl = reaction
       ? (reaction.source.videoUrl ?? null)
       : (recordedVideoUrl ?? space.audioPreviewUrl ?? null);
@@ -1180,50 +1195,50 @@ export function CreateClipStudio({
     // Video-less reaction sources (image/text posts) can still persist a
     // Clip when a camera take exists — the uploaded take becomes the
     // master until the encode worker renders the composite.
-    const request = isHttp(sourceUrl) || takeBlob
-      ? (async () => {
+    //
+    // The request resolves to an OUTCOME (never rejects): a real failure —
+    // expired session, rate limit, offline, take upload down — keeps the
+    // sheet open with an inline error so the edit is never silently
+    // discarded; the celebration only fires on 2xx.
+    type PostOutcome = { ok: true } | { ok: false; error: string };
+    const request: Promise<PostOutcome> = isHttp(sourceUrl) || takeBlob
+      ? (async (): Promise<PostOutcome> => {
           let uploadedTakeUrl: string | null = null;
           if (takeBlob && payload.reaction) {
-            try {
-              const form = new FormData();
-              form.append(
-                "file",
-                new File([takeBlob], "take.webm", {
-                  type: takeBlob.type || "video/webm",
-                })
-              );
-              const up = await fetch("/api/clips/upload", {
-                method: "POST",
-                body: form,
-              });
-              if (up.ok) {
-                const { publicUrl } = (await up.json()) as {
-                  publicUrl?: string;
-                };
-                uploadedTakeUrl = publicUrl ?? null;
-                payload.reaction.takeUrl = uploadedTakeUrl;
-              } else if (process.env.NODE_ENV !== "production") {
-                console.debug(
-                  `[clip-studio] take upload ${up.status} — posting without takeUrl`
-                );
-              }
-            } catch {
-              if (process.env.NODE_ENV !== "production") {
-                console.debug(
-                  "[clip-studio] take upload unreachable — posting without takeUrl"
-                );
-              }
+            const form = new FormData();
+            form.append(
+              "file",
+              new File([takeBlob], "take.webm", {
+                type: takeBlob.type || "video/webm",
+              })
+            );
+            const up = await fetch("/api/clips/upload", {
+              method: "POST",
+              body: form,
+            }).catch(() => null);
+            if (!up?.ok) {
+              // The recorded take is part of what the user built (and IS
+              // the master for video-less sources) — surface the failure
+              // instead of silently posting without it. The blob stays in
+              // takeBlobRef, so Post retries cleanly.
+              return {
+                ok: false,
+                error:
+                  "Couldn't upload your camera take — check your connection and try again.",
+              };
             }
+            const { publicUrl } = (await up.json().catch(() => ({}))) as {
+              publicUrl?: string;
+            };
+            uploadedTakeUrl = publicUrl ?? null;
+            payload.reaction.takeUrl = uploadedTakeUrl;
           }
           const masterUrl = isHttp(sourceUrl) ? sourceUrl : uploadedTakeUrl;
           if (!isHttp(masterUrl)) {
-            if (process.env.NODE_ENV !== "production") {
-              console.debug(
-                "[clip-studio] no http master URL — payload only",
-                payload
-              );
-            }
-            return;
+            return {
+              ok: false,
+              error: "Couldn't upload your camera take — try again.",
+            };
           }
           const res = await fetch("/api/clips", {
             method: "POST",
@@ -1241,33 +1256,64 @@ export function CreateClipStudio({
               editPayload: payload,
             }),
           });
+          if (!res.ok) {
+            return {
+              ok: false,
+              error:
+                res.status === 401
+                  ? "Sign in to post clips."
+                  : res.status === 429
+                    ? "Clip limit reached — try again in about an hour."
+                    : "Couldn't post your clip — try again.",
+            };
+          }
+          if (process.env.NODE_ENV !== "production") {
+            console.debug("[clip-studio] clip persisted with render payload");
+          }
+          return { ok: true };
+        })().catch(
+          (): PostOutcome => ({
+            ok: false,
+            error:
+              "Couldn't post your clip — check your connection and try again.",
+          })
+        )
+      : (() => {
+          // No addressable master and nothing recorded — the legacy demo
+          // stub (mock/blob media has nothing to persist); keep its
+          // celebrate-and-close.
           if (process.env.NODE_ENV !== "production") {
             console.debug(
-              res.ok
-                ? "[clip-studio] clip persisted with render payload"
-                : `[clip-studio] POST /api/clips ${res.status} — stubbed close`
+              "[clip-studio] no http master URL — payload only",
+              payload
             );
           }
-        })().catch(() => {
-          if (process.env.NODE_ENV !== "production") {
-            console.debug("[clip-studio] POST unreachable — stubbed close");
-          }
-        })
-      : Promise.resolve(
-          process.env.NODE_ENV !== "production"
-            ? console.debug("[clip-studio] no http master URL — payload only", payload)
-            : undefined
-        );
-    // Keep the legacy 1.2s posting rhythm as the FLOOR so the celebration
-    // reads, but never close before the request settles.
+          return Promise.resolve<PostOutcome>({ ok: true });
+        })();
+    // Keep the legacy 1.2s posting rhythm as the FLOOR so the pending state
+    // reads, but never resolve before the request settles.
     const minDelay = new Promise<void>((r) => {
       window.setTimeout(r, 1200);
     });
     setPosting(true);
-    setBurstKey((k) => k + 1); // diamond celebration over the CTA
-    void Promise.allSettled([request, minDelay]).then(() => {
-      setPosting(false);
-      onClose();
+    setPostError(null);
+    void Promise.allSettled([request, minDelay]).then(([settled]) => {
+      const outcome: PostOutcome =
+        settled.status === "fulfilled"
+          ? settled.value
+          : { ok: false, error: "Couldn't post your clip — try again." };
+      if (!outcome.ok) {
+        setPosting(false);
+        setPostError(outcome.error);
+        return;
+      }
+      // 2xx (or the demo stub): diamond celebration over the CTA, then a
+      // short hold so the burst reads before the sheet closes.
+      setBurstKey((k) => k + 1);
+      window.setTimeout(() => {
+        setPosting(false);
+        onClose();
+      }, 900);
     });
   }, [
     posting,
@@ -1724,6 +1770,13 @@ export function CreateClipStudio({
               </button>
             ))}
           </div>
+
+          {/* Inline post error — same grammar as ClipQuoteComposer's
+              inline submit error; the sheet stays open with the edit
+              intact so the CTA doubles as retry. */}
+          {postError && (
+            <p className="text-[11px] font-bold text-rose-300">{postError}</p>
+          )}
 
           <div className="relative">
             <button

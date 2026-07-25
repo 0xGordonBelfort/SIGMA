@@ -180,13 +180,9 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
               }
             />
           )}
-          {isAuthor && (
-            <MenuItem
-              icon={<Pin size={14} />}
-              label="Pin to Live Space"
-              onClick={() => console.log("Pin to Live Space:", props.postId)}
-            />
-          )}
+          {/* "Pin to Live Space" is intentionally absent — the item was a
+              dead-end (console.log, menu stayed open). It returns when the
+              pin-to-live-room flow is wired to a real API. */}
           {isAuthor && (
             <MenuItem
               icon={<Star size={14} />}

@@ -126,16 +126,6 @@ const PRESALES = activePresales();
 // (types-only import); the drawer's ◆ tab renders these + the real buy flow.
 const DIAMOND_MARKET = demoDiamondMarket();
 
-// Past-tense confirmation copy for each card ⋮ action (shown in the toast).
-const CARD_ACTION_CONFIRM: Record<string, string> = {
-  Post: "Posted",
-  "Quote Post": "Quote posted",
-  React: "Opening Clip Studio…",
-  "Send via DM": "Sent via DM",
-  Pin: "Pinned to room",
-  Overlay: "Added as overlay",
-};
-
 interface DeckMarket {
   id: string;
   question: string;
@@ -380,8 +370,10 @@ export function DecksDrawer({
   const searchPlaceholder = "Search";
 
   // Single shared 3-dot menu, anchored in panel coordinates (never clipped).
-  // `onAction` (when present) makes the menu items fire real actions — used by
-  // the Diamond cards; cards that pass no handler keep the menu as a preview.
+  // `onAction` (when present) overrides what a tapped item does; without one
+  // the render site below falls back to an HONEST "isn't available yet" toast —
+  // no item is wired to a real post/DM/pin engine in the room yet, and a tap
+  // must never claim success or silently do nothing.
   const panelRef = useRef<HTMLDivElement>(null);
   const [cardMenu, setCardMenu] = useState<{
     style: CSSProperties;
@@ -433,15 +425,6 @@ export function DecksDrawer({
       if (toastTimer.current) clearTimeout(toastTimer.current);
     };
   }, []);
-
-  // Open the shared ⋮ menu for a Diamond NFT card, wiring every item to a real,
-  // acknowledged action (Post / Quote Post / Send via DM / Pin / Overlay).
-  const openDiamondMenu = (rect: DOMRect, bundle: DiamondBundleVM) => {
-    const label = `${TIERS[bundle.tier].short} ${serialTag(bundle.serial)}`;
-    openCardMenuAt(rect, (action) =>
-      showToast(`${CARD_ACTION_CONFIRM[action] ?? action} · ${label}`)
-    );
-  };
 
   const openDetail = (s: Subject) => setDetail(s);
   const goSwap = (launch: FakeSigmaLaunch | null) => {
@@ -624,7 +607,10 @@ export function DecksDrawer({
                 }}
               />
             ) : diamondsView ? (
-              <DiamondsPanel onMenu={openDiamondMenu} />
+              // Diamond cards used to wire the ⋮ items to a fake "Posted /
+              // Sent via DM / Pinned" success toast with no action behind it —
+              // now they share the honest not-available fallback below.
+              <DiamondsPanel onMenu={(rect) => openCardMenuAt(rect)} />
             ) : tab === "dex" ? (
               <DexPanel
                 query={query}
@@ -663,7 +649,12 @@ export function DecksDrawer({
               <CardActionMenu
                 style={cardMenu.style}
                 onClose={() => setCardMenu(null)}
-                onAction={cardMenu.onAction}
+                // No card action is wired to a real engine yet — tell the user
+                // so instead of closing silently (or faking a confirmation).
+                onAction={
+                  cardMenu.onAction ??
+                  ((action) => showToast(`${action} isn't available in rooms yet`))
+                }
                 canModerate={isHost}
               />
             )}
@@ -734,7 +725,9 @@ const CREATE_ACCENT: Record<
 // A generic in-drawer creation bottom-sheet — the shared shell behind Create
 // Token / Pre-Sale / Prediction. Covers the drawer (absolute inset-0 z-60) with
 // a header (icon + title + subtitle + close), a scrollable field body, and a
-// sticky accent CTA. Submit is a preview no-op (just closes).
+// sticky accent CTA. The real creation flows aren't wired into the room yet, so
+// the CTA shows an honest "isn't available yet" notice and KEEPS the sheet (and
+// the user's input) open — it must never silently close and discard the form.
 function CreateSheet({
   title,
   subtitle,
@@ -755,6 +748,9 @@ function CreateSheet({
   children: ReactNode;
 }) {
   const a = CREATE_ACCENT[accent];
+  // Set when the CTA is pressed — creation isn't wired up yet, and silently
+  // closing (discarding the filled form) read as a broken core action.
+  const [notLive, setNotLive] = useState(false);
   return (
     <div className="absolute inset-0 z-[60] overflow-hidden">
       <div
@@ -801,9 +797,20 @@ function CreateSheet({
           {children}
         </div>
         <div className="shrink-0 px-4 pt-2 pb-3 border-t border-white/5">
+          {/* Honest not-available notice — same error-line grammar as the
+              DiamondBuyView purchase error below. */}
+          {notLive && (
+            <p
+              role="status"
+              className="mb-2 px-1 text-center text-[12px] font-semibold text-rose-400"
+            >
+              {ctaLabel} isn&apos;t available in rooms yet — nothing was
+              created.
+            </p>
+          )}
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => setNotLive(true)}
             className={cn(
               "w-full h-12 rounded-2xl font-extrabold text-sm inline-flex items-center justify-center gap-2 active:scale-[0.99] transition",
               a.btn
@@ -1793,7 +1800,8 @@ function CardMenuButton({ onMenu }: { onMenu: (rect: DOMRect) => void }) {
 // personal actions everyone gets; Pin ("Pinned to room") and Overlay (onto the
 // video) are broadcast / room-state controls, so they're HOST / CO-HOST ONLY
 // (canModerate) — audience members never see them, mirroring the Live Chat
-// message menu. Preview no-ops.
+// message menu. None is wired to a real engine yet — the drawer passes an
+// honest "isn't available yet" toast as the onAction fallback.
 function CardActionMenu({
   style,
   onClose,
@@ -2613,6 +2621,9 @@ function AddLiquidityView({
   const { launch, quote } = pool;
   const [amtA, setAmtA] = useState("");
   const [amtB, setAmtB] = useState("");
+  // The real liquidity flow isn't wired into the room yet — the CTA says so
+  // honestly instead of doing nothing (it previously had no onClick at all).
+  const [notLive, setNotLive] = useState(false);
   return (
     <div className="flex-1 min-h-0 flex flex-col">
       {/* Back header. */}
@@ -2718,8 +2729,20 @@ function AddLiquidityView({
 
       {/* CTA. */}
       <div className="shrink-0 px-3 pt-2 pb-3 border-t border-white/5">
+        {/* Honest not-available notice — same error-line grammar as the
+            DiamondBuyView purchase error. */}
+        {notLive && (
+          <p
+            role="status"
+            className="mb-2 px-1 text-center text-[12px] font-semibold text-rose-400"
+          >
+            Adding liquidity isn&apos;t available in rooms yet — no deposit was
+            made.
+          </p>
+        )}
         <button
           type="button"
+          onClick={() => setNotLive(true)}
           className="w-full h-12 rounded-2xl bg-teal-400 text-black font-extrabold text-sm inline-flex items-center justify-center gap-2 hover:bg-teal-300 active:scale-[0.99] transition"
           style={{ boxShadow: "0 0 16px rgba(45,212,191,0.4)" }}
         >
@@ -2935,6 +2958,9 @@ function Metric({
 
 function SwapPanel({ token }: { token?: FakeSigmaLaunch | null }) {
   const [from, setFrom] = useState("1.0");
+  // The real trade stack isn't wired into the room yet — the CTA says so
+  // honestly instead of doing nothing (it previously had no onClick at all).
+  const [notLive, setNotLive] = useState(false);
   // Pre-fill the "You receive" side with whatever token got tapped through from
   // a "Buy $TICKER" CTA (null → the SIGMA default). Amounts are a live estimate
   // off the token's price so it's not a fixed hardcoded figure.
@@ -3007,8 +3033,19 @@ function SwapPanel({ token }: { token?: FakeSigmaLaunch | null }) {
         <span>Slippage</span>
         <span className="tabular-nums text-ink-200">0.5%</span>
       </div>
+      {/* Honest not-available notice — same error-line grammar as the
+          DiamondBuyView purchase error. */}
+      {notLive && (
+        <p
+          role="status"
+          className="px-1 text-center text-[12px] font-semibold text-rose-400"
+        >
+          Swaps aren&apos;t available in rooms yet — no trade was made.
+        </p>
+      )}
       <button
         type="button"
+        onClick={() => setNotLive(true)}
         className="w-full h-12 rounded-2xl bg-green-500 text-black font-extrabold text-sm hover:bg-green-400 active:scale-[0.99] transition"
         style={{ boxShadow: "0 0 16px rgba(74,222,128,0.4)" }}
       >

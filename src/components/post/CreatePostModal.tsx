@@ -13,7 +13,7 @@
 // previous modal is preserved:
 //   • dirty-check close → confirmation sheet (Save to drafts / Delete /
 //     Cancel); drafts backend still stubbed (see saveDraft TODO)
-//   • audience picker (Everyone / Clips / Communities) rides the payload
+//   • audience picker (Everyone / Subscribers-only) rides the payload
 //   • up to 4 media, uploaded via /api/upload/post-media, then
 //     POST /api/posts { body, media, quotedPostId, quotedLaunchMint,
 //     audience } → onCreated → close → feed reload
@@ -38,7 +38,6 @@ import {
   PictureInPicture2,
   Save,
   Trash2,
-  Users,
   X,
 } from "lucide-react";
 import { PostCard, PostCardData } from "@/components/post/PostCard";
@@ -92,7 +91,12 @@ const MEDIA_MAX = 4;
  *
  * The destination selection is included in the submit payload, but the
  * server routing logic isn't wired up yet — the API still treats every
- * post as Timeline. contentAudience IS live server-side.
+ * post as Timeline. contentAudience IS live server-side. Until the
+ * routing ships the picker only OFFERS Everyone / Subscribers-only:
+ * Clips/Communities stay in the union so the options can return
+ * without churn, but showing them published the post somewhere other
+ * than promised (a "Clips" post never reached the reel, and
+ * "Communities" never had its picker step).
  */
 type PostAudience = "EVERYONE" | "CLIPS" | "COMMUNITIES" | "SUBSCRIBERS";
 
@@ -108,13 +112,8 @@ const AUDIENCE_OPTIONS: {
     hint: "Timeline · followers' feeds",
     icon: Globe2,
   },
-  { id: "CLIPS", label: "Clips", hint: "Platform Clips reel", icon: Film },
-  {
-    id: "COMMUNITIES",
-    label: "Communities",
-    hint: "Pick a community to post into",
-    icon: Users,
-  },
+  // Clips / Communities destinations are HIDDEN until the server
+  // actually routes on `audience` (see the PostAudience doc above).
   {
     id: "SUBSCRIBERS",
     label: "Subscribers only",

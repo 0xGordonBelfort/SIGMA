@@ -27,20 +27,53 @@ export function UserList({
 }) {
   const [users, setUsers] = useState<UserRow[]>([]);
   const [loading, setLoading] = useState(true);
+  // Load failure (non-OK response, network error, non-JSON body) — a 500
+  // or a nonexistent user must never masquerade as an empty list, and a
+  // network rejection must never strand the spinner forever.
+  const [error, setError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
   const [pendingId, setPendingId] = useState<string | null>(null);
+  // Follow-toggle failure — surfaced inline (the CommunityPage
+  // join/leave banner grammar) instead of a silent rollback.
+  const [followError, setFollowError] = useState<string | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
     fetch(endpoint)
-      .then((r) => r.json())
-      .then((d) => {
-        setUsers(d.users ?? []);
+      .then(async (r) => {
+        const d = await r.json().catch(() => null);
+        if (!r.ok || !d) {
+          throw new Error(
+            r.status === 404
+              ? "This account doesn't exist."
+              : "Couldn't load this list."
+          );
+        }
+        if (!cancelled) {
+          setUsers(d.users ?? []);
+          setLoading(false);
+        }
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        setError(
+          e instanceof Error && e.message
+            ? e.message
+            : "Couldn't load this list."
+        );
         setLoading(false);
       });
-  }, [endpoint]);
+    return () => {
+      cancelled = true;
+    };
+  }, [endpoint, reloadKey]);
 
   async function toggleFollow(u: UserRow) {
     const next = !u.viewerFollows;
     setPendingId(u.id);
+    setFollowError(null);
     setUsers((arr) =>
       arr.map((x) => (x.id === u.id ? { ...x, viewerFollows: next } : x))
     );
@@ -52,6 +85,9 @@ export function UserList({
     } catch {
       setUsers((arr) =>
         arr.map((x) => (x.id === u.id ? { ...x, viewerFollows: !next } : x))
+      );
+      setFollowError(
+        `Couldn't ${next ? "follow" : "unfollow"} @${u.username}. Try again.`
       );
     } finally {
       setPendingId(null);
@@ -65,6 +101,26 @@ export function UserList({
       </div>
     );
 
+  if (error)
+    return (
+      // Inline error + Retry — PanelDashboardTab's InlineError recipe.
+      <div className="px-4 py-6">
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-2 rounded-lg border border-red-400/25 bg-red-400/[0.06] px-2.5 py-2"
+        >
+          <span className="text-[11px] text-red-300">{error}</span>
+          <button
+            type="button"
+            onClick={() => setReloadKey((k) => k + 1)}
+            className="shrink-0 text-[11px] font-bold text-white hover:text-green-300 transition-colors"
+          >
+            Retry
+          </button>
+        </div>
+      </div>
+    );
+
   if (users.length === 0)
     return (
       <div className="px-6 py-16 text-center text-ink-400">{emptyText}</div>
@@ -72,6 +128,15 @@ export function UserList({
 
   return (
     <div className="-mx-4">
+      {/* Follow/unfollow failure — the CommunityPage errorBanner grammar. */}
+      {followError && (
+        <div
+          role="alert"
+          className="mx-4 mb-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-sm text-amber-200"
+        >
+          {followError}
+        </div>
+      )}
       {users.map((u) => (
         <div
           key={u.id}

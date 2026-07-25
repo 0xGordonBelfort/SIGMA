@@ -139,7 +139,14 @@ export function FeedTabs({
     }
   }
 
-  const [loading, setLoading] = useState(false);
+  // Per-tab loading flags. One shared flag let an in-flight For You
+  // page fetch make the Following/Clips INITIAL load (fired only from
+  // the tab-change effect below) bail on its guard with
+  // `followingLoaded`/`clipsLoaded` still false — nothing retried and
+  // the tab stayed permanently blank until switched away and back.
+  const [forYouLoading, setForYouLoading] = useState(false);
+  const [followingLoading, setFollowingLoading] = useState(false);
+  const [clipsLoading, setClipsLoading] = useState(false);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const swipeRef = useRef<HTMLDivElement>(null);
 
@@ -154,8 +161,8 @@ export function FeedTabs({
   }, [tab]);
 
   async function loadForYou() {
-    if (forYouCursor === null || forYouDone || loading) return;
-    setLoading(true);
+    if (forYouCursor === null || forYouDone || forYouLoading) return;
+    setForYouLoading(true);
     try {
       const res = await fetch(
         `/api/posts?page=${forYouCursor}&limit=${PAGE_SIZE}`
@@ -179,14 +186,14 @@ export function FeedTabs({
       setForYouCursor(nextCursor);
       if (nextCursor === null) setForYouDone(true);
     } finally {
-      setLoading(false);
+      setForYouLoading(false);
     }
   }
 
   async function loadFollowing(cursor: string | null, replace = false) {
-    if (loading) return;
+    if (followingLoading) return;
     if (!replace && (cursor === null || followingDone)) return;
-    setLoading(true);
+    setFollowingLoading(true);
     try {
       let next: PostCardData[] = [];
       let nextCursor: string | null = null;
@@ -220,14 +227,14 @@ export function FeedTabs({
       }
       setFollowingLoaded(true);
     } finally {
-      setLoading(false);
+      setFollowingLoading(false);
     }
   }
 
   async function loadClips(cursor: string | null, replace = false) {
-    if (loading) return;
+    if (clipsLoading) return;
     if (!replace && (cursor === null || clipsDone)) return;
-    setLoading(true);
+    setClipsLoading(true);
     try {
       const url = cursor
         ? `/api/posts?type=clips&cursor=${encodeURIComponent(cursor)}&limit=${PAGE_SIZE}`
@@ -244,7 +251,7 @@ export function FeedTabs({
       }
       setClipsLoaded(true);
     } finally {
-      setLoading(false);
+      setClipsLoading(false);
     }
   }
 
@@ -317,6 +324,13 @@ export function FeedTabs({
     [clipsPosts]
   );
 
+  // The sentinel spinner shows the CURRENT tab's in-flight state only.
+  const loading =
+    tab === "foryou"
+      ? forYouLoading
+      : tab === "following"
+        ? followingLoading
+        : clipsLoading;
   const done =
     tab === "foryou"
       ? forYouDone
@@ -665,6 +679,18 @@ function toReelClip(post: PostCardData): MockClip[] {
       durationSec: 0,
       views: 0,
       likes: post.counts?.likes ?? 0,
+      // Real counts + viewer state so the viewer rail shows the post's
+      // actual engagement (not the mock-fixture demo numbers) and the
+      // viewer's persisted toggles survive close/reopen.
+      comments: post.counts?.comments ?? 0,
+      reposts: post.counts?.reposts ?? 0,
+      bookmarks: post.counts?.bookmarks ?? 0,
+      viewer: {
+        liked: post.viewer?.liked ?? false,
+        reposted: post.viewer?.reposted ?? false,
+        // Legacy fallback mirrors PostCard's initial state.
+        bookmarked: post.viewer?.bookmarked ?? !!post.bookmarked,
+      },
       authorUsername: post.author.username,
       authorDisplayName: post.author.displayName ?? post.author.username,
       authorAvatarUrl: post.author.avatarUrl ?? "",

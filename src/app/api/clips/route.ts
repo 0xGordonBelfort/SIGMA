@@ -55,6 +55,10 @@ export async function GET() {
       durationSec: true,
       views: true,
       createdAt: true,
+      // Render lifecycle (PENDING → RENDERING → READY | FAILED; null =
+      // plain upload) — until READY, videoUrl is still the un-encoded
+      // master, so clients badge the clip as still rendering.
+      renderStatus: true,
       author: { select: { username: true, displayName: true, avatarUrl: true } },
     },
     orderBy: [{ views: "desc" }, { createdAt: "desc" }],

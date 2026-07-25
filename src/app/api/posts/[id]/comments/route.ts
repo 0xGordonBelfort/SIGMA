@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser, requireUser } from "@/lib/auth";
-import { createNotification } from "@/lib/notifications";
+import { createNotification, fanoutMentions } from "@/lib/notifications";
 import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 import { resolvePostGates } from "@/lib/creatorSubs";
 
@@ -145,6 +145,16 @@ export async function POST(
     actorId: me.id,
     type: "REPLY",
     postId: comment.id,
+  }).catch(() => {});
+
+  // @-mention fanout — everyone named in the reply gets a MENTION bell
+  // (pref-gated inside createNotification). The parent author is
+  // excluded: they were just rung with the richer REPLY above.
+  fanoutMentions({
+    actorId: me.id,
+    postId: comment.id,
+    body,
+    excludeIds: [parent.authorId],
   }).catch(() => {});
 
   return NextResponse.json({ comment });

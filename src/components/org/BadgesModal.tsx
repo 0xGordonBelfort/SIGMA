@@ -161,11 +161,14 @@ export function BadgesModal({ open, onClose, demo }: BadgesModalProps) {
     []
   );
 
-  // Esc to close + body scroll lock — identical to MaxAIModal.
+  // Esc to close + body scroll lock — identical to MaxAIModal, except
+  // close is refused while a signed USDC transfer is confirming (the
+  // GiftPointsModal `!busy` guard): closing mid-flight would re-arm the
+  // Pay button on reopen and invite a second $18 broadcast.
   useEffect(() => {
     if (!open) return;
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape" && usdcStatus !== "sending") onClose();
     }
     window.addEventListener("keydown", onKey);
     const prev = document.body.style.overflow;
@@ -174,20 +177,22 @@ export function BadgesModal({ open, onClose, demo }: BadgesModalProps) {
       window.removeEventListener("keydown", onKey);
       document.body.style.overflow = prev;
     };
-  }, [open, onClose]);
+  }, [open, onClose, usdcStatus]);
 
   // Clear transient state on each open: a stale error shouldn't greet
   // the user next time, and an in-flight "loading" (user navigated
   // back from Stripe via bfcache) should re-offer the button. The
-  // sticky "active" state survives on purpose — and so does the USDC
-  // "unknown" state (its signature may still land; only the POST-only
-  // retry is safe, never a fresh signing round).
+  // sticky "active" state survives on purpose — and so do the USDC
+  // "sending" and "unknown" states (a signed transfer may still be
+  // settling; re-arming Pay here would invite a second broadcast, and
+  // only the POST-only retry is safe, never a fresh signing round).
   useEffect(() => {
     if (!open) return;
     setMatrixError(null);
     setMatrixStatus((s) => (s === "loading" ? "idle" : s));
-    setUsdcStatus((s) => (s === "sending" ? "idle" : s));
-    setUsdcError((e) => (usdcStatus === "unknown" ? e : null));
+    setUsdcError((e) =>
+      usdcStatus === "unknown" || usdcStatus === "sending" ? e : null
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
@@ -609,11 +614,15 @@ export function BadgesModal({ open, onClose, demo }: BadgesModalProps) {
       aria-modal="true"
       aria-label="Badges and subscriptions"
     >
-      {/* Backdrop — dim + blur so the tier cards get full attention. */}
+      {/* Backdrop — dim + blur so the tier cards get full attention.
+          Ignored while a USDC transfer is confirming (see the Esc guard). */}
       <button
         type="button"
         aria-label="Close badges"
-        onClick={onClose}
+        onClick={() => {
+          if (usdcStatus === "sending") return;
+          onClose();
+        }}
         className="absolute inset-0 bg-black/60 backdrop-blur-sm cursor-default"
       />
 
@@ -646,7 +655,8 @@ export function BadgesModal({ open, onClose, demo }: BadgesModalProps) {
             type="button"
             aria-label="Close"
             onClick={onClose}
-            className="h-9 w-9 shrink-0 rounded-full inline-flex items-center justify-center bg-ink-800 border border-ink-700 hover:border-green-500/55 text-ink-300 hover:text-white transition"
+            disabled={usdcStatus === "sending"}
+            className="h-9 w-9 shrink-0 rounded-full inline-flex items-center justify-center bg-ink-800 border border-ink-700 hover:border-green-500/55 text-ink-300 hover:text-white transition disabled:opacity-60"
           >
             <span className="text-[16px] leading-none font-bold">×</span>
           </button>

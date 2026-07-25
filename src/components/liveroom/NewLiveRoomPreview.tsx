@@ -37,9 +37,13 @@ import {
   CLIP_STUB_URL,
   type ClipMode,
 } from "./clip/ClipRecorder";
-// The REAL old clip editor — review / trim / add title / post. It portals
+// The clip editor — review / trim / add title / post. It portals
 // full-screen (its authentic behavior); opened after recording stops.
-import { CreateClipModal } from "@/components/post/CreateClipModal";
+// V2 Clip Studio (drop-in prop superset of the legacy CreateClipModal —
+// same alias grammar as ClipViewerModal): unlike the legacy editor's
+// placeholder handlePost (sleep + close, clip silently lost), the
+// studio really POSTs /api/clips.
+import { CreateClipStudio as CreateClipModal } from "@/components/clips/editor/CreateClipStudio";
 import {
   ContentSlot,
   type ContentMode,
@@ -256,12 +260,16 @@ export type PreviewCurrentUser = {
 export function NewLiveRoomPreview({
   currentUser = null,
   embedded = false,
+  roomId = null,
   roomMeta = null,
   paused = false,
   onMinimize,
   onClose,
 }: {
   currentUser?: PreviewCurrentUser | null;
+  /** The OPENED room's id (from LiveRoomController) — builds the room's real
+   *  /streams/[id] link for the ⋯ → Share Space copy action. */
+  roomId?: string | null;
   /** The OPENED room's identity (title / host / listener count / viewer role)
    *  from LiveRoomController's openRoom meta. Consumed when embedded so the
    *  room renders the space that was actually clicked — not the viewer's own
@@ -1002,9 +1010,13 @@ export function NewLiveRoomPreview({
     return () => window.clearTimeout(t);
   }, [clipPhase, clipElapsed]);
 
-  // Leave the space (offered after hand-off). Production navigates to /streams;
-  // the preview just closes the panel so you stay on the page.
-  const onLeaveSpace = () => setHostInfoOpen(false);
+  // Leave the space (offered after hand-off). Embedded rooms CLOSE the
+  // controller surface (same as ⋯ → Leave Space) so leaving actually leaves;
+  // the standalone preview just closes the panel so you stay on the page.
+  const onLeaveSpace = () => {
+    setHostInfoOpen(false);
+    onClose?.();
+  };
   // Host hand-off: the target co-host becomes host; the old host is added back
   // to the stage as a co-host. "handoff" mode leaves immediately after.
   const handOff = (targetUserId: string, mode: "transfer" | "handoff") => {
@@ -1261,7 +1273,14 @@ export function NewLiveRoomPreview({
             muteAllSpeakers={noop}
             unmuteAllSpeakers={noop}
             endSpace={onClose ?? noop}
-            onEditTitle={isCreator ? noop : undefined}
+            // Non-creator Leave Space must CLOSE the embedded room surface
+            // (same controller close() as End Space) — a bare navigation left
+            // the room modal open over the /streams page underneath. The
+            // standalone preview (no onClose) keeps the /streams fallback.
+            onLeave={onClose}
+            // Edit Title is HIDDEN until a real title editor is wired — a
+            // noop item that closed the menu with no editor read as broken.
+            onEditTitle={undefined}
             onRemoveToken={isCreator ? () => setAttachedToken(null) : undefined}
             drawerOpen={drawerOpen}
             onToggleDrawer={toggleDrawer}
@@ -1269,6 +1288,7 @@ export function NewLiveRoomPreview({
             hasAd={isCreator && enabledAds.length > 0}
             onOpenAds={() => setAdManagerOpen(true)}
             onManageAds={isCreator ? () => setAdManagerOpen(true) : undefined}
+            roomId={roomId}
           />
 
           {/* NEW switchable content panel — taller now, sitting directly

@@ -15,7 +15,10 @@ export default async function ProfileReferralsPage({
 }: {
   params: Promise<{ username: string }>;
 }) {
-  const { username } = await params;
+  const { username: rawUsername } = await params;
+  // Usernames are stored lowercase — normalize the route param so
+  // capitalized links resolve instead of 404ing.
+  const username = rawUsername.toLowerCase();
   const [me, user] = await Promise.all([
     getCurrentUser(),
     prisma.user.findUnique({

@@ -125,7 +125,11 @@ export function EditProfileModal({
     if (saving || uploading) return;
     setError(null);
     const name = displayName.trim();
-    if (!name) {
+    // Only reject a blank name when the user actually CLEARED an existing
+    // one — new accounts start with displayName = null (auth.ts sets none),
+    // so an untouched empty field must not block avatar/bio/banner saves
+    // (an unchanged name is never sent in the payload anyway).
+    if (!name && (initial.displayName ?? "") !== "") {
       setError("Display name can’t be blank.");
       return;
     }

@@ -47,6 +47,9 @@ interface ApiClip {
   durationSec: number | null;
   views: number;
   createdAt: string;
+  /** Render lifecycle (PENDING → RENDERING → READY | FAILED); null =
+   *  plain upload. Until READY the videoUrl is the un-encoded master. */
+  renderStatus: string | null;
   author: {
     username: string;
     displayName: string | null;
@@ -80,6 +83,7 @@ function shapeClip(c: ApiClip): MockClip {
     authorDisplayName: c.author.displayName ?? c.author.username,
     authorAvatarUrl: c.author.avatarUrl ?? "",
     postedRel: relTime(c.createdAt),
+    renderStatus: c.renderStatus,
   };
 }
 

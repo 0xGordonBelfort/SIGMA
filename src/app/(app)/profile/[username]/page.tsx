@@ -55,7 +55,11 @@ export default async function ProfilePage({
   params: Promise<{ username: string }>;
   searchParams: Promise<{ tab?: string }>;
 }) {
-  const { username } = await params;
+  const { username: rawUsername } = await params;
+  // Usernames are stored lowercase (signup + handle changes normalize),
+  // so normalize the route param too — /profile/JohnDoe must resolve to
+  // @johndoe instead of 404ing.
+  const username = rawUsername.toLowerCase();
   const sp = await searchParams;
   const rawTab = (sp?.tab ?? "posts").toLowerCase() as ProfileTab;
   const tab: ProfileTab = VALID_TABS.includes(rawTab) ? rawTab : "posts";

@@ -43,6 +43,10 @@ async function realClips(): Promise<MockClip[]> {
       durationSec: true,
       views: true,
       createdAt: true,
+      // Render lifecycle (mirrors GET /api/clips) — until READY the
+      // videoUrl is still the un-encoded master, so the reel badges the
+      // clip as still rendering.
+      renderStatus: true,
       author: { select: { username: true, displayName: true, avatarUrl: true } },
     },
     orderBy: [{ views: "desc" }, { createdAt: "desc" }],
@@ -60,6 +64,7 @@ async function realClips(): Promise<MockClip[]> {
     authorDisplayName: c.author.displayName ?? c.author.username,
     authorAvatarUrl: c.author.avatarUrl ?? "",
     postedRel: relTime(c.createdAt),
+    renderStatus: c.renderStatus,
   }));
 }
 

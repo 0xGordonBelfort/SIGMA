@@ -105,7 +105,6 @@ export function ProfileHeader({
   const [hoveringFollowing, setHoveringFollowing] = useState(false);
   const [followLoading, setFollowLoading] = useState(false);
   const [notifyOn, setNotifyOn] = useState<NotifyOn>(user.notifyOn);
-  const [notifMenuOpen, setNotifMenuOpen] = useState(false);
   const [points, setPoints] = useState(user.points);
   const router = useRouter();
   // Wallet copy is now handled inline by <WalletMenu> per-chain.
@@ -172,7 +171,6 @@ export function ProfileHeader({
   async function setNotificationPref(pref: NotifyOn) {
     const prev = notifyOn;
     setNotifyOn(pref);
-    setNotifMenuOpen(false);
     try {
       const res = await fetch(`/api/users/${user.username}/follow`, {
         method: "PATCH",
@@ -259,75 +257,10 @@ export function ProfileHeader({
                 username={user.username}
                 displayName={profile.displayName}
               />
-              {/* Notification bell — only meaningful when following */}
-              {following && (
-                <div className="relative">
-                  <button
-                    onClick={() => setNotifMenuOpen((v) => !v)}
-                    className={cn(
-                      // Round 32 (item 2): ghost-tile treatment — rounded
-                      // square + translucent gray, matching the house tiles.
-                      "h-8 w-8 rounded-lg border inline-flex items-center justify-center transition",
-                      notifyOn === "NONE"
-                        ? "border-white/10 bg-white/[0.06] text-white hover:bg-white/10"
-                        : "bg-white text-black border-white"
-                    )}
-                    aria-label="Notification preferences"
-                  >
-                    {notifyOn === "NONE" ? (
-                      <BellOff size={14} />
-                    ) : (
-                      <Bell size={14} />
-                    )}
-                  </button>
-                  {notifMenuOpen && (
-                    <>
-                      <div
-                        className="fixed inset-0 z-30"
-                        onClick={() => setNotifMenuOpen(false)}
-                      />
-                      <div className="absolute z-40 mt-1 right-0 w-56 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1">
-                        <NotifChoice
-                          active={notifyOn === "NONE"}
-                          onClick={() => setNotificationPref("NONE")}
-                          title="Off"
-                          subtitle="No notifications"
-                        />
-                        <NotifChoice
-                          active={notifyOn === "POSTS"}
-                          onClick={() => setNotificationPref("POSTS")}
-                          title="Posts only"
-                          subtitle="Notify me about new posts"
-                        />
-                        <NotifChoice
-                          active={notifyOn === "POSTS_AND_REPLIES"}
-                          onClick={() =>
-                            setNotificationPref("POSTS_AND_REPLIES")
-                          }
-                          title="Posts and replies"
-                          subtitle="Notify me about both"
-                        />
-                      </div>
-                    </>
-                  )}
-                </div>
-              )}
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={handleMessage}
-                disabled={startingDm}
-                aria-label="Message"
-                // Round 32 (item 2): ghost-tile treatment — rounded square,
-                // translucent gray fill (not the solid secondary plate).
-                className="rounded-lg border-white/10 bg-white/[0.06] hover:bg-white/10"
-              >
-                {startingDm ? (
-                  <Loader2 size={14} className="animate-spin" />
-                ) : (
-                  <MessageCircle size={14} />
-                )}
-              </Button>
+              {/* Bell + DM live ONCE, in the meta row below (the round-32
+                  spec cluster) — this band previously duplicated both,
+                  giving visitors two bells with divergent menus and two
+                  DM buttons wired to the same handlers. */}
               {following ? (
                 <button
                   onClick={toggleFollow}
