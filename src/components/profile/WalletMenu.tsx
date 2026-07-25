@@ -152,7 +152,9 @@ export function WalletMenu({
               type="button"
               role="menuitem"
               onClick={() => copy(w)}
-              className="w-full flex items-center gap-2.5 px-3 py-2 hover:bg-ink-800 transition text-left"
+              // Hover must contrast with the menu's own bg-ink-800 surface —
+              // ink-700 is the house "hover / active surface" token.
+              className="w-full flex items-center gap-2.5 px-3 py-2 hover:bg-ink-700 transition text-left"
             >
               <w.Logo size={16} className="text-white shrink-0" />
               <div className="flex-1 min-w-0">

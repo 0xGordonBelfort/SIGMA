@@ -10,11 +10,16 @@
 // workstream (Community model + a "promoted communities" relation or a
 // created-launches/memberships read) wired server-side; until then the profile
 // page seeds this from demo data under DEMO_MODE so the design is reviewable.
-// The owner gets a subtle "add" affordance that opens the (future) picker.
+//
+// There is deliberately NO owner "add" affordance yet: the promote picker
+// doesn't exist, so the old dashed "+" dead-ended on the /communities
+// directory and left owners staring at a section that could never fill.
+// The whole block stays hidden until there's something real to show; the
+// "+" comes back with the picker.
 
 import { useState } from "react";
 import Link from "next/link";
-import { ArrowLeftRight, Plus, Users } from "lucide-react";
+import { ArrowLeftRight, Users } from "lucide-react";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 
 export interface ProfileCommunity {
@@ -83,20 +88,18 @@ function CommunityBubbleAvatar({ c }: { c: ProfileCommunity }) {
 
 export function ProfileCommunities({
   communities,
-  isOwner,
 }: {
   communities: ProfileCommunity[];
-  isOwner: boolean;
 }) {
   // Amendment 2's swap control — a pair-window offset into the list. The
   // ⇄ button advances the window by two (wrapping), so every promoted
   // community is reachable while the feature keeps ONE eyeline.
   const [offset, setOffset] = useState(0);
 
-  // Nothing to show and not the owner → render nothing (no empty chrome on a
-  // visitor's view). The owner always sees the "add" affordance so they can
-  // start promoting communities from their own profile.
-  if (communities.length === 0 && !isOwner) return null;
+  // Nothing to show → render nothing, owner included: without a promote
+  // picker the owner-only variant was a "Communities" label wrapped around
+  // a single dead "+".
+  if (communities.length === 0) return null;
 
   // Round 38 (item 1, amendment 2 — supersedes the 3-across grid): ONE
   // ROW, never wrapping. MAX TWO cards side by side — each ~35% shorter
@@ -158,17 +161,6 @@ export function ProfileCommunities({
           >
             <ArrowLeftRight size={14} />
           </button>
-        )}
-
-        {isOwner && (
-          <Link
-            href="/communities"
-            title="Find communities to promote on your profile"
-            aria-label="Find communities to promote on your profile"
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-dashed border-ink-600 bg-white/[0.03] text-ink-400 transition hover:border-ink-500 hover:bg-white/[0.06] hover:text-white"
-          >
-            <Plus size={14} />
-          </Link>
         )}
       </div>
     </div>

@@ -23,7 +23,7 @@
 // of main with snap-scrolling parallax. A bottom-anchored sticky
 // trade sheet lands in a follow-up slice.
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Plus, Search, X } from "lucide-react";
 import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext";
@@ -164,8 +164,25 @@ export function PredictionMarketsPageLayout({
   // expanded TradeView V2 market page (MarketViewV2) — an in-page takeover
   // replacing this whole layout (back square / Esc return to the grid).
   // ExpandedMarketModal remains reachable from the right rail's Expand and
-  // the non-binary tiles. FLAGGED: no URL deep-link yet (state-only).
+  // the non-binary tiles. FLAGGED: no URL deep-link OUT yet (the takeover
+  // stays state-only) — but a deep-link IN is honored, see below.
   const [v2MarketId, setV2MarketId] = useState<string | null>(null);
+  // Deep-link IN — off-page surfaces that reference ONE market (the dock's
+  // Predictions module YES/NO) link /prediction-markets?market=<id>. Read
+  // once on mount and land exactly where a cue-card tap lands: the market
+  // selected in the rail AND its V2 market page open. Query read off
+  // window.location (the streams/new precedent) rather than
+  // useSearchParams so no Suspense boundary is required. Applied once so a
+  // router.refresh() can't re-open the takeover after the user backs out.
+  const deepLinkApplied = useRef(false);
+  useEffect(() => {
+    if (wide || deepLinkApplied.current || typeof window === "undefined") return;
+    const id = new URLSearchParams(window.location.search).get("market");
+    if (!id || !markets.some((m) => m.id === id)) return;
+    deepLinkApplied.current = true;
+    setSelectedId(id);
+    setV2MarketId(id);
+  }, [wide, markets]);
   const v2Market =
     v2MarketId == null
       ? null

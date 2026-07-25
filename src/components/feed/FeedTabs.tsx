@@ -24,7 +24,7 @@
 // Keyboard- and swipe-friendly across all three tabs.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Compass, Loader2, Play } from "lucide-react";
+import { Compass, Loader2, Play, RotateCw } from "lucide-react";
 import { PostCard, PostCardData } from "@/components/post/PostCard";
 import { tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
 import { LiveSpaceCard, type LiveSpaceCardData } from "./LiveSpacesGrid";
@@ -108,6 +108,9 @@ export function FeedTabs({
     initialForYouCursor
   );
   const [forYouDone, setForYouDone] = useState(initialForYouCursor === null);
+  // Load failure (network / non-2xx). Kept separate from `done` so a
+  // failed page NEVER latches the tab into its "caught up"/empty state.
+  const [forYouFailed, setForYouFailed] = useState(false);
 
   // Following state — ISO feed-timestamp cursor from the server.
   const [followingPosts, setFollowingPosts] = useState<PostCardData[]>([]);
@@ -122,6 +125,7 @@ export function FeedTabs({
   const [clipsCursor, setClipsCursor] = useState<string | null>(null);
   const [clipsDone, setClipsDone] = useState(false);
   const [clipsLoaded, setClipsLoaded] = useState(false);
+  const [clipsFailed, setClipsFailed] = useState(false);
   // Which clip is expanded into the ClipViewerModal reel; null = none.
   const [expandedClipId, setExpandedClipId] = useState<string | null>(null);
 
@@ -167,6 +171,13 @@ export function FeedTabs({
       const res = await fetch(
         `/api/posts?page=${forYouCursor}&limit=${PAGE_SIZE}`
       );
+      // A 5xx/401 body carries no `items` — treating it as an empty page
+      // would latch `done` and end pagination silently. Surface it instead
+      // and leave the cursor where it is so Retry re-requests the SAME page.
+      if (!res.ok) {
+        setForYouFailed(true);
+        return;
+      }
       const data = await res.json();
       const next: FeedItem[] = data.items ?? [];
       setForYouItems((prev) => {
@@ -185,6 +196,11 @@ export function FeedTabs({
       const nextCursor = (data.nextCursor as number | null) ?? null;
       setForYouCursor(nextCursor);
       if (nextCursor === null) setForYouDone(true);
+      setForYouFailed(false);
+    } catch {
+      // Network / non-JSON — same treatment as a bad status (this fetch
+      // used to reject unhandled and stop pagination with no feedback).
+      setForYouFailed(true);
     } finally {
       setForYouLoading(false);
     }
@@ -240,6 +256,13 @@ export function FeedTabs({
         ? `/api/posts?type=clips&cursor=${encodeURIComponent(cursor)}&limit=${PAGE_SIZE}`
         : `/api/posts?type=clips&limit=${PAGE_SIZE}`;
       const res = await fetch(url);
+      // Same reasoning as loadForYou: an error body has no `posts`, and
+      // treating it as an empty page latched clipsDone + clipsLoaded — the
+      // tab then showed "No clips yet" permanently with no retry path.
+      if (!res.ok) {
+        setClipsFailed(true);
+        return;
+      }
       const data = await res.json();
       const next: PostCardData[] = data.posts ?? [];
       setClipsPosts((prev) => (replace ? next : [...prev, ...next]));
@@ -250,6 +273,9 @@ export function FeedTabs({
         setClipsCursor(next[next.length - 1].createdAt);
       }
       setClipsLoaded(true);
+      setClipsFailed(false);
+    } catch {
+      setClipsFailed(true);
     } finally {
       setClipsLoading(false);
     }
@@ -444,7 +470,12 @@ export function FeedTabs({
             </div>
           )}
 
-          <div className="grid grid-cols-2 @[640px]:grid-cols-3 gap-3 py-4">
+          {/* 3-up on desktop: the `@[640px]:` container-query variant this
+              grid used emits NO CSS (the container-queries plugin isn't
+              registered in tailwind.config), so the grid was stuck at 2
+              columns everywhere. Same viewport-breakpoint grammar the rest
+              of the file uses (lg: = the desktop feed). */}
+          <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 py-4">
             {clipsPosts.map((p) => (
               <ClipThumbCard
                 key={p.id}
@@ -453,6 +484,17 @@ export function FeedTabs({
               />
             ))}
           </div>
+
+          {clipsFailed && !clipsLoading && (
+            <FeedLoadError
+              label="Couldn't load clips."
+              onRetry={() =>
+                clipsPosts.length === 0
+                  ? loadClips(null, true)
+                  : loadClips(clipsCursor)
+              }
+            />
+          )}
 
           <div
             ref={sentinelRef}
@@ -519,6 +561,13 @@ export function FeedTabs({
                 />
               ))}
 
+          {tab === "foryou" && forYouFailed && !forYouLoading && (
+            <FeedLoadError
+              label="Couldn't load more posts."
+              onRetry={() => loadForYou()}
+            />
+          )}
+
           <div
             ref={sentinelRef}
             className="h-12 flex items-center justify-center"
@@ -533,6 +582,32 @@ export function FeedTabs({
         </div>
       )}
       </div>
+    </div>
+  );
+}
+
+/** Feed load failure + Retry — the dock modules' failed-state grammar
+ *  (TrendingModule / LiveTokensModule: muted line + pill Retry button
+ *  with the RotateCw glyph), sized for the feed column. Rendered instead
+ *  of latching the tab into a false "caught up"/empty state. */
+function FeedLoadError({
+  label,
+  onRetry,
+}: {
+  label: string;
+  onRetry: () => void;
+}) {
+  return (
+    <div className="px-6 py-10 text-center">
+      <p className="text-sm text-ink-400">{label}</p>
+      <button
+        type="button"
+        onClick={onRetry}
+        className="mt-2 inline-flex items-center gap-1 px-2.5 h-6 rounded-full bg-white/5 border border-white/15 text-[10px] font-bold text-ink-200 hover:bg-white/10 hover:text-white transition"
+      >
+        <RotateCw size={10} />
+        Retry
+      </button>
     </div>
   );
 }

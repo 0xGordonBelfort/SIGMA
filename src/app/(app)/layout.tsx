@@ -7,6 +7,7 @@ import { getBadgesForUser } from "@/lib/badges";
 import { computePointsForUser } from "@/lib/points";
 import { prisma } from "@/lib/prisma";
 import { redirect } from "next/navigation";
+import { headers } from "next/headers";
 import { unstable_cache } from "next/cache";
 
 // 30s-cached wrappers for the shell chrome ONLY (drawer-header PTS pill +
@@ -32,7 +33,21 @@ export default async function AppLayout({
   children: React.ReactNode;
 }) {
   const user = await getCurrentUser();
-  if (!user) redirect("/login");
+  if (!user) {
+    // Preserve the destination. The middleware only appends ?next= for its
+    // own protectedPaths list (/feed, /streams, /profile, /settings), so a
+    // shared link to any OTHER (app) route — /posts/[id], /diamonds,
+    // /diamonds/auctions/[id], /launchpad, /bag-work, /c/[mint] — fell to
+    // this redirect bare and dropped the user on /feed after signing in.
+    // src/lib/supabase/middleware.ts stamps the pathname on x-pathname for
+    // exactly this purpose; fall back to a plain /login if it's missing.
+    const pathname = (await headers()).get("x-pathname");
+    redirect(
+      pathname && pathname.startsWith("/") && !pathname.startsWith("//")
+        ? `/login?next=${encodeURIComponent(pathname)}`
+        : "/login"
+    );
+  }
 
   // ── Access gate RETIRED 2026-07-01 ───────────────────────────
   // The $18 subscription gate that used to live here (redirect to

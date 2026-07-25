@@ -18,7 +18,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Gavel, Loader2, TriangleAlert, X, Zap } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { auctionCurrencyGlyph, formatBid } from "@/lib/auctions/format";
+import { auctionCurrencyGlyph, ended, formatBid } from "@/lib/auctions/format";
 import { sendBidMemoTx } from "@/lib/auctions/bidTx";
 import { toRawUnits } from "@/lib/auctions/clientUnits";
 import type { AuctionBidEvent } from "@/lib/auctions/realtime";
@@ -52,10 +52,14 @@ export function BidModal({
   const glyph = auctionCurrencyGlyph(auction.currency);
   const isSol = auction.currency === "SOL";
 
-  // Live top-of-book — seeded from the card, kept hot by the channel.
+  // Live top-of-book — seeded from the card, kept hot by the channel. The
+  // LEADER is state for the same reason the amount is: opened from the board,
+  // the auction prop is a frozen click-time snapshot, so a prop-read caption
+  // would keep naming the old leader while the price above it repriced live.
   const [currentBid, setCurrentBid] = useState(auction.currentBid);
   const [bids, setBids] = useState(auction.bids);
   const [endsAt, setEndsAt] = useState(auction.endsAt);
+  const [topBidder, setTopBidder] = useState(auction.topBidder);
   const [ladder, setLadder] = useState<BidRowVM[]>([]);
   const [ladderLoading, setLadderLoading] = useState(!auction.demo);
 
@@ -74,7 +78,17 @@ export function BidModal({
   const [phase, setPhase] = useState<Phase>("form");
   const [error, setError] = useState<string | null>(null);
   const [extendedFlash, setExtendedFlash] = useState(false);
+  // The clock can die while the modal is open (the card that opened it may
+  // already read "Ended") — the server rejects those bids with ENDED, so the
+  // CTA must go with the clock instead of walking a SOL bidder into a wallet
+  // signature (and its fee) for a doomed bid.
+  const [isOver, setIsOver] = useState(() => ended(auction.endsAt));
   const busy = phase === "signing" || phase === "posting";
+  // Only the server write blocks dismissal. The wallet sign step awaits a
+  // promise that can hang forever (extension killed / bridge stuck), and
+  // gating close on it traps the modal on "Approve in your wallet…" with no
+  // way out short of a page reload.
+  const blockClose = phase === "posting";
   // Track whether the viewer touched the input — quick-bumps and live
   // repricing keep it in sync until they type by hand.
   const touched = useRef(false);
@@ -134,6 +148,7 @@ export function BidModal({
       setCurrentBid(e.currentBid);
       setBids(e.bids);
       setEndsAt(e.endsAt);
+      setTopBidder(e.bidder);
       if (e.extended) {
         setExtendedFlash(true);
         window.setTimeout(() => setExtendedFlash(false), 2500);
@@ -164,7 +179,7 @@ export function BidModal({
 
   /* ── esc/backdrop ── */
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !busy && onClose();
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !blockClose && onClose();
     document.addEventListener("keydown", onKey);
     const prev = document.body.style.overflow;
     document.body.style.overflow = "hidden";
@@ -172,7 +187,20 @@ export function BidModal({
       document.removeEventListener("keydown", onKey);
       document.body.style.overflow = prev;
     };
-  }, [onClose, busy]);
+  }, [onClose, blockClose]);
+
+  /* ── the clock dying closes bidding locally (AuctionDetailView grammar);
+       re-armed on every endsAt so an anti-snipe extension reopens it ── */
+  useEffect(() => {
+    const ms = new Date(endsAt).getTime() - Date.now();
+    if (ms <= 0) {
+      setIsOver(true);
+      return;
+    }
+    setIsOver(false);
+    const t = window.setTimeout(() => setIsOver(true), ms + 500);
+    return () => window.clearTimeout(t);
+  }, [endsAt]);
 
   function pickBump(kind: "min" | "p5" | "p10") {
     setBump(kind);

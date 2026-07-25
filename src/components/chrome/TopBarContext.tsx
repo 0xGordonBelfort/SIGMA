@@ -263,7 +263,19 @@ export function ShellTopBar({
                 )
         }
         searchInputRef={slots?.searchInputRef ?? baseSearchRef}
-        onBack={slots?.onBack ?? (() => window.history.back())}
+        // Cold deep links (shared URL opened in a fresh tab) have nothing to
+        // pop — history.back() would be a silent no-op, so fall back to the
+        // app root instead of leaving a dead button.
+        onBack={
+          slots?.onBack ??
+          (() => {
+            if (typeof window !== "undefined" && window.history.length > 1) {
+              window.history.back();
+              return;
+            }
+            router.push("/");
+          })
+        }
         watchlist={slots?.watchlist ?? baseWatchlist}
         trendingSlot={slots?.trendingSlot ?? baseTrendingSlot}
         onBoost={slots?.onBoost ?? (() => setBaseBoostsOpen(true))}
