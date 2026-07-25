@@ -137,6 +137,7 @@ export function CreatePostModal({
   // drafts" are independent terminal actions.
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [savingDraft, setSavingDraft] = useState(false);
+  const [draftError, setDraftError] = useState<string | null>(null);
   // Audience picker — defaults to "Everyone" (the user's timeline).
   // Selection rides along in the submit payload as `audience`.
   const [audience, setAudience] = useState<PostAudience>("EVERYONE");
@@ -194,6 +195,7 @@ export function CreatePostModal({
       setMedia([]);
       setError(null);
       setConfirmOpen(false);
+      setDraftError(null);
       setAudience("EVERYONE");
       setAudienceOpen(false);
       setReactSource(null);
@@ -231,40 +233,43 @@ export function CreatePostModal({
     onClose();
   }
 
-  /** Save-to-drafts path from the confirmation sheet.
-   *
-   *  TODO: Backend draft logic hooks in here.
-   *  Replace the in-memory stub below with a real call once the
-   *  Drafts API ships. Suggested shape:
-   *
-   *    await fetch("/api/drafts", {
-   *      method: initialDraft ? "PATCH" : "POST",
-   *      headers: { "content-type": "application/json" },
-   *      body: JSON.stringify({
-   *        id: initialDraft?.id,
-   *        body: body.trim() || null,
-   *        media: <upload first, then attach urls>,
-   *        quotedPostId: quotedPost?.id ?? null,
-   *      }),
-   *    });
-   *
-   *  Schema: either a new `Draft` table (recommended — keeps Post
-   *  semantics clean) or a `Post.isDraft Boolean @default(false)` flag
-   *  with `Post.publishedAt DateTime?`. Drafts table is preferred so
-   *  the timeline / feed queries don't need a `where: { isDraft: false }`
-   *  filter on every read.
-   */
+  /** Save-to-drafts path from the confirmation sheet — persists to the
+   *  real Drafts API (PostDraft table). Editing an existing draft
+   *  PATCHes it; otherwise a new draft row is created. Media is not yet
+   *  round-tripped (upload-then-attach still TODO) — text + quote refs
+   *  are what a draft restores today. On failure the sheet stays open
+   *  with an inline error so the user's content is never lost. */
   async function saveDraft() {
     setSavingDraft(true);
+    setDraftError(null);
     try {
-      // --- BACKEND HOOK ---
-      // Replace this no-op with a fetch to /api/drafts when the
-      // Drafts API is implemented. For now we just close the modal
-      // so the frontend flow can be validated end-to-end.
-      await new Promise((r) => setTimeout(r, 250)); // simulate latency
-      // ---------------------
+      const res = await fetch(
+        initialDraft ? `/api/drafts/${initialDraft.id}` : "/api/drafts",
+        {
+          method: initialDraft ? "PATCH" : "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            body: body.trim() || null,
+            quotedPostId: quotedPost?.id ?? null,
+            quotedLaunchMint: quotedLaunch?.mint ?? null,
+          }),
+        }
+      );
+      if (!res.ok) {
+        throw new Error(
+          res.status === 401
+            ? "Sign in to save drafts."
+            : "Couldn't save the draft. Try again."
+        );
+      }
       setConfirmOpen(false);
       onClose();
+    } catch (e) {
+      setDraftError(
+        e instanceof Error && e.message
+          ? e.message
+          : "Couldn't save the draft. Try again."
+      );
     } finally {
       setSavingDraft(false);
     }
@@ -633,6 +638,11 @@ export function CreatePostModal({
                   You can save what you&apos;ve written as a draft and come
                   back to finish it later, or discard everything.
                 </p>
+                {draftError && (
+                  <p className="text-[12px] font-bold text-rose-300 mt-2">
+                    {draftError}
+                  </p>
+                )}
               </div>
               <div className="border-t border-ink-700">
                 <button
