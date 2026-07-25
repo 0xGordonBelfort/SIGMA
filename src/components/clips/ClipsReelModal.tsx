@@ -93,8 +93,17 @@ function shapeClip(c: ApiClip): MockClip {
  *  empty/errored fetch in demo mode. Resets to `null` when inactive so
  *  a re-activation can never surface a stale reel. Shared by this
  *  modal and the dock's ClipsModule. */
-export function useFetchedClips(active: boolean): MockClip[] | null {
+export function useFetchedClips(active: boolean): {
+  clips: MockClip[] | null;
+  /** True when the last fetch FAILED (≠ an empty reel). */
+  error: boolean;
+  reload: () => void;
+} {
   const [clips, setClips] = useState<MockClip[] | null>(null);
+  // A failed/refused fetch is NOT an empty reel — the two used to render
+  // the same "No clips yet" copy with no retry.
+  const [loadError, setLoadError] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     if (!active) {
@@ -105,29 +114,41 @@ export function useFetchedClips(active: boolean): MockClip[] | null {
     setClips(null);
     (async () => {
       let shaped: MockClip[] = [];
+      let failed = false;
       try {
         const res = await fetch("/api/clips");
         if (res.ok) {
           const data = (await res.json()) as { clips?: ApiClip[] };
           shaped = (data.clips ?? []).map(shapeClip);
+        } else {
+          failed = true;
         }
       } catch {
-        /* network error — fall through to the demo/empty fallback */
+        failed = true;
       }
       if (!cancelled) {
+        setLoadError(failed);
         setClips(shaped.length === 0 && DEMO_MODE ? MOCK_CLIPS : shaped);
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [active]);
+  }, [active, reloadKey]);
 
-  return clips;
+  return {
+    clips,
+    error: loadError,
+    reload: () => {
+      setClips(null);
+      setLoadError(false);
+      setReloadKey((k) => k + 1);
+    },
+  };
 }
 
 export function ClipsReelModal({ open, onClose }: Props) {
-  const clips = useFetchedClips(open);
+  const { clips, error: loadError, reload } = useFetchedClips(open);
 
   // Body scroll lock + Esc for the FULL open lifetime — the loading/
   // empty shell must behave like the viewer it mimics, not just look
@@ -205,12 +226,22 @@ export function ClipsReelModal({ open, onClose }: Props) {
         ) : (
           <div className="px-8 text-center">
             <p className="text-sm font-semibold text-ink-200 mb-1">
-              No clips yet
+              {loadError ? "Couldn't load clips" : "No clips yet"}
             </p>
             <p className="text-xs text-ink-400 max-w-[18rem] mx-auto">
-              Clips land here once creators record Spaces and cut
-              highlights — or React to any post to create the first one.
+              {loadError
+                ? "Something went wrong fetching the reel."
+                : "Clips land here once creators record Spaces and cut highlights — or React to any post to create the first one."}
             </p>
+            {loadError && (
+              <button
+                type="button"
+                onClick={reload}
+                className="mt-3 rounded-full border border-ink-600 px-4 py-1.5 text-xs font-bold text-white transition hover:bg-white/[0.06]"
+              >
+                Try again
+              </button>
+            )}
           </div>
         )}
       </div>

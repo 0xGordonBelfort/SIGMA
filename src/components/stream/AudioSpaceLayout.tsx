@@ -2929,14 +2929,14 @@ export function AudioSpaceLayout({
             {isHost && (
               <div className="grid grid-cols-2 gap-2">
                 <button
-                  onClick={() => alert("You're a host — speak any time.")}
+                  onClick={() => setMicError("You're a host — speak any time.")}
                   className="h-11 rounded-full border border-ink-400 text-white hover:bg-ink-700 transition text-xs font-bold leading-tight inline-flex flex-col items-center justify-center"
                 >
                   <span>Raise</span>
                   <span>hand</span>
                 </button>
                 <button
-                  onClick={() => alert("You're already a speaker.")}
+                  onClick={() => setMicError("You're already a speaker.")}
                   className="h-11 rounded-full border border-ink-400 text-white hover:bg-ink-700 transition text-xs font-bold leading-tight inline-flex flex-col items-center justify-center"
                 >
                   <span>Request</span>

@@ -108,6 +108,10 @@ export function AdPlayerOverlay({
         <video
           src={ad.url}
           autoPlay
+          // MUTED autoplay — browsers block unmuted autoplay, and a
+          // rejected play() left the ad frozen on screen with no way past
+          // it (the board only advances on ended/error).
+          muted
           playsInline
           onEnded={() => onEndedRef.current()}
           onError={() => onEndedRef.current()}

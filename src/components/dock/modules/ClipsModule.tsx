@@ -18,7 +18,7 @@ import { ClipReel } from "@/components/post/ClipViewerModal";
 import { useFetchedClips } from "@/components/clips/ClipsReelModal";
 
 export function ClipsModule({ fill = false }: { fill?: boolean }) {
-  const clips = useFetchedClips(true);
+  const { clips } = useFetchedClips(true);
 
   return (
     <div
