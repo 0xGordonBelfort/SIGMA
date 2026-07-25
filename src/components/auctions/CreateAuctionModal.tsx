@@ -267,7 +267,28 @@ export function CreateAuctionModal({
           body: JSON.stringify(signature ? { signature } : {}),
         });
         const data = await res.json().catch(() => ({}) as Record<string, never>);
-        if (!res.ok) throw new Error(data.message ?? data.error ?? "Listing could not be confirmed.");
+        if (!res.ok) {
+          // Terminal confirm failures — retrying the confirm can NEVER
+          // succeed, so drop the pending signature instead of trapping the
+          // modal in an unwinnable retry loop.
+          if (data.error === "TX_STALE") {
+            // The server rejects listing attestations older than 10 minutes.
+            setSentSig(null);
+            writePending(null);
+            fail("sign", "That listing signature went stale — your draft is saved; retry to sign a fresh one.");
+            return;
+          }
+          if (res.status === 404 || data.error === "NOT_FOUND") {
+            // The draft row is gone server-side — nothing left to confirm.
+            setSentSig(null);
+            setAuctionId(null);
+            setSnapshot(null);
+            writePending(null);
+            fail("create", "This draft no longer exists — go back, review your auction, and list it again.");
+            return;
+          }
+          throw new Error(data.message ?? data.error ?? "Listing could not be confirmed.");
+        }
         writePending(null);
         finish();
       } catch (e) {
@@ -383,6 +404,23 @@ export function CreateAuctionModal({
     if (failStage === "create") void ensureRow();
     else if (failStage === "confirm" && auctionId) void confirmListing(auctionId, sentSig ?? undefined);
     else void list();
+  }
+
+  /** Abandon a pending listing entirely: best-effort delete the DRAFT
+   *  server-side, clear the persisted pending record, and restart at step 1
+   *  — the escape hatch when a landed signature can no longer confirm. */
+  function discardPending() {
+    if (busy) return;
+    if (auctionId) void fetch(`/api/auctions/${auctionId}`, { method: "DELETE" }).catch(() => {});
+    writePending(null);
+    setSentSig(null);
+    setAuctionId(null);
+    setSnapshot(null);
+    setNeedsSignature(true);
+    setFailStage(null);
+    setError(null);
+    setPhase("review");
+    setStep(1);
   }
 
   const canFire = phase === "review" && !!auctionId;
@@ -821,6 +859,16 @@ export function CreateAuctionModal({
                       className="inline-flex h-10 items-center gap-1.5 rounded-full px-4 text-sm font-bold text-ink-300 transition hover:bg-ink-700 hover:text-white"
                     >
                       <ArrowLeft size={15} /> Back
+                    </button>
+                  ) : sentSig && (phase === "review" || phase === "failed") ? (
+                    // Pending-confirm escape hatch — a stale/orphaned signature
+                    // must never trap the modal on step 3 forever.
+                    <button
+                      type="button"
+                      onClick={discardPending}
+                      className="inline-flex h-10 items-center gap-1.5 rounded-full px-4 text-sm font-bold text-ink-300 transition hover:bg-ink-700 hover:text-white"
+                    >
+                      <Trash2 size={14} /> Discard listing
                     </button>
                   ) : (
                     <span />

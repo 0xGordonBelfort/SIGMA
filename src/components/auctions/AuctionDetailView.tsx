@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
+import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
   Gavel,
@@ -78,20 +79,40 @@ export function AuctionDetailView({
       setBids(e.bids);
       setEndsAt(e.endsAt);
       setTopBidder(e.bidder === "you" ? "you" : e.bidder);
-      setHistory((rows) =>
-        [
-          { id: `live-${e.bids}`, bidder: e.bidder, amount: e.currentBid, at: new Date().toISOString(), outbid: false },
+      setHistory((rows) => {
+        // Key by bidder+count (never count alone) so the viewer's synthetic
+        // row and a broadcast can't collide on the same React key; skip
+        // anything already inserted.
+        const rowId = `live-${e.bidderUserId || e.bidder}-${e.bids}`;
+        if (rows.some((r) => r.id === rowId)) return rows;
+        return [
+          { id: rowId, bidder: e.bidder, amount: e.currentBid, at: new Date().toISOString(), outbid: false },
           ...rows.map((r) => ({ ...r, outbid: true })),
-        ].slice(0, 40)
-      );
+        ].slice(0, 40);
+      });
+      // A bid landing after the local clock-zero flip (anti-snipe war) means
+      // the auction is genuinely still live — restore the live layout.
+      if (auction.status === "LIVE" && new Date(e.endsAt).getTime() > Date.now()) {
+        setEnded(false);
+      }
       if (e.extended) {
         setExtendedFlash(true);
         window.setTimeout(() => setExtendedFlash(false), 2500);
       }
     },
-    [auction.id]
+    [auction.id, auction.status]
   );
-  useAuctionChannel(auction.demo ? null : auction.id, onLive);
+  // The channel echoes the viewer's OWN bid too — onPlaced already applied it
+  // (bidder "you"), so skip the self-echo to avoid a duplicate ladder row and
+  // the top-bidder flipping from "you" to the handle (mirrors BidModal.onLive).
+  const onChannel = useCallback(
+    (e: AuctionBidEvent) => {
+      if (viewerId && e.bidderUserId === viewerId) return;
+      onLive(e);
+    },
+    [viewerId, onLive]
+  );
+  useAuctionChannel(auction.demo ? null : auction.id, onChannel);
 
   // Flip to the ended/settled layout the moment the clock hits zero locally
   // (the settle cron will fill in the winner within ~a minute).
@@ -105,6 +126,18 @@ export function AuctionDetailView({
     const t = window.setTimeout(() => setEnded(true), ms + 500);
     return () => window.clearTimeout(t);
   }, [endsAt, isLive]);
+
+  // Locally ended but the server snapshot still says LIVE — the outcome
+  // (winner / no-sale) isn't known until the close cron settles it. Refresh
+  // the server data until the status flips; never declare the result locally.
+  const router = useRouter();
+  const settling = ended && auction.status === "LIVE" && !auction.demo;
+  useEffect(() => {
+    if (!settling) return;
+    router.refresh();
+    const t = window.setInterval(() => router.refresh(), 5000);
+    return () => window.clearInterval(t);
+  }, [settling, router]);
 
   const minNext = useMemo(
     () => (bids === 0 ? currentBid : currentBid + auction.minIncrement),
@@ -253,6 +286,15 @@ export function AuctionDetailView({
               claimError={claimError}
               onClaim={claim}
             />
+          ) : settling ? (
+            <div className="rounded-2xl border border-ink-700 bg-ink-900/40 px-5 py-5 text-center">
+              <p className="flex items-center justify-center gap-2 text-[14px] font-bold text-ink-300">
+                <Loader2 size={14} className="animate-spin" /> Auction closing
+              </p>
+              <p className="mt-1 text-[12.5px] text-ink-500">
+                {bids > 0 ? "Settling the winning bid…" : "Settling…"} The result will appear here automatically.
+              </p>
+            </div>
           ) : settled ? (
             <div className="rounded-2xl border border-ink-700 bg-ink-900/40 px-5 py-5 text-center">
               <p className="text-[14px] font-bold text-ink-300">No sale</p>
