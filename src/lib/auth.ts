@@ -35,40 +35,61 @@ export const getCurrentUser = cache(async () => {
   });
   let created = false;
   if (!user) {
-    try {
-      user = await prisma.user.create({
-        data: {
-          supabaseId: authUser.id,
-          email: authUser.email ?? `${authUser.id}@anon.sigma`,
-          username: (authUser.email?.split("@")[0] ?? authUser.id.slice(0, 8))
-            .toLowerCase()
-            .replace(/[^a-z0-9_]/g, "")
-            .slice(0, 20),
-        },
-      });
-      created = true;
-    } catch (err) {
-      // Two concurrent first-login requests can race the create. The old
-      // atomic upsert absorbed that — fall back to the row the winner
-      // provisioned and let the email-sync below reconcile it.
-      if (
-        !(
-          err instanceof Prisma.PrismaClientKnownRequestError &&
-          err.code === "P2002"
-        )
-      ) {
-        throw err;
+    // Base handle from the email local-part. Can be EMPTY after stripping
+    // (e.g. "总裁@qq.com") — fall back to an id-derived handle.
+    const base =
+      (authUser.email?.split("@")[0] ?? authUser.id.slice(0, 8))
+        .toLowerCase()
+        .replace(/[^a-z0-9_]/g, "")
+        .slice(0, 20) || `user_${authUser.id.slice(0, 8)}`;
+    // P2002 here has TWO distinct causes and they need opposite handling:
+    //   • concurrent first-login race on THIS account (supabaseId unique) →
+    //     adopt the row the winning request provisioned;
+    //   • username taken by a DIFFERENT account (max@gmail vs max@yahoo) →
+    //     retry with a suffixed handle. The old code treated every P2002 as
+    //     the race, found no row for this supabaseId, and rethrew — bricking
+    //     the login with a permanent 500 on every request.
+    for (let attempt = 0; attempt < 4 && !user; attempt++) {
+      const username =
+        attempt === 0
+          ? base
+          : `${base.slice(0, 15)}_${Math.random().toString(36).slice(2, 6)}`;
+      try {
+        user = await prisma.user.create({
+          data: {
+            supabaseId: authUser.id,
+            email: authUser.email ?? `${authUser.id}@anon.sigma`,
+            username,
+          },
+        });
+        created = true;
+      } catch (err) {
+        if (
+          !(
+            err instanceof Prisma.PrismaClientKnownRequestError &&
+            err.code === "P2002"
+          )
+        ) {
+          throw err;
+        }
+        const winner = await prisma.user.findUnique({
+          where: { supabaseId: authUser.id },
+        });
+        if (winner) {
+          user = winner;
+          break;
+        }
+        if (attempt === 3) throw err;
       }
-      user = await prisma.user.findUnique({
-        where: { supabaseId: authUser.id },
-      });
-      if (!user) throw err;
     }
+    if (!user) return null; // unreachable, but keeps the types honest
   }
   // Email-sync — mirrors the old upsert's update branch (a fresh create is
   // skipped so a no-email signup keeps its @anon.sigma placeholder, exactly
-  // as before).
-  if (!created && user.email !== syncedEmail) {
+  // as before). `syncedEmail &&` guards the no-email case: without it a
+  // second no-email account blanks its placeholder and 500s on the email
+  // unique constraint.
+  if (!created && syncedEmail && user.email !== syncedEmail) {
     user = await prisma.user.update({
       where: { supabaseId: authUser.id },
       data: { email: syncedEmail },
