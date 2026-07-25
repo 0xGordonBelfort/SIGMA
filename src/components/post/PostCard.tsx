@@ -1008,7 +1008,9 @@ export function LiveSpaceCardOverlay({ stream }: { stream: LinkedStream }) {
     };
     return (
       <div className="mt-4">
-        <LiveSpaceCard space={space} />
+        {/* hideMetrics: the post engagement bar below this card already
+            carries ♥/◆ — the in-card row would double the pair (K1). */}
+        <LiveSpaceCard space={space} hideMetrics />
       </div>
     );
   }
@@ -1238,55 +1240,56 @@ export function LiveSpaceCardOverlay({ stream }: { stream: LinkedStream }) {
     );
   }
 
-  // ─── SCHEDULED state — compact 200px layout with Reminder CTA ────
+  // ─── SCHEDULED state — compact layout with Reminder CTA ────
   // (LIVE + ENDED both render the big card above; this branch is
   // SCHEDULED-only.)
+  // Locked cue-card grammar (this was the LAST card on the retired
+  // pre-r32 overlay): the GRAPHIC is its own clean rounded block — the
+  // only bordered element — and the title / host / schedule / CTA sit
+  // BELOW it on plain surface, matching every sibling timeline card.
   return (
-    <Link
-      href={targetHref}
-      className={wrapperClass}
-      style={
-        stream.backgroundUrl
-          ? {
-              backgroundImage: `url(${stream.backgroundUrl})`,
-              backgroundSize: "cover",
-              backgroundPosition: "center",
-            }
-          : undefined
-      }
-    >
+    <Link href={targetHref} className="group mt-4 block">
       <div
-        className={
+        className="relative h-[132px] overflow-hidden rounded-2xl border border-ink-600 transition group-hover:border-white"
+        style={
           stream.backgroundUrl
-            ? "absolute inset-0 bg-gradient-to-b from-black/35 via-black/55 to-black/85"
-            : "absolute inset-0 bg-gradient-to-br from-ink-700 to-ink-900"
+            ? {
+                backgroundImage: `url(${stream.backgroundUrl})`,
+                backgroundSize: "cover",
+                backgroundPosition: "center",
+              }
+            : undefined
         }
-      />
-      <div className="relative px-6 py-7 flex flex-col gap-5 min-h-[200px]">
-        <div>
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-ink-600 text-ink-200 text-[10px] font-extrabold tracking-wider">
-            Upcoming
-          </span>
-        </div>
+      >
+        <div
+          className={
+            stream.backgroundUrl
+              ? "absolute inset-0 bg-gradient-to-b from-black/10 via-black/20 to-black/45"
+              : "absolute inset-0 bg-gradient-to-br from-ink-700 to-ink-900"
+          }
+        />
+        <span className="absolute left-4 top-4 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-ink-600 text-ink-200 text-[10px] font-extrabold tracking-wider">
+          Upcoming
+        </span>
+      </div>
 
-        <div className="space-y-2">
-          <h3 className="text-lg font-bold text-white drop-shadow leading-snug line-clamp-2">
-            {stream.title}
-          </h3>
-          {primaryHost && (
-            <div className="flex items-center gap-2">
-              <Avatar
-                src={primaryHost.avatarUrl}
-                alt={primaryHost.username}
-                size={24}
-                className="ring-2 ring-black"
-              />
-              <span className="text-sm text-white/90 truncate">
-                {primaryHost.displayName ?? `@${primaryHost.username}`}
-              </span>
-            </div>
-          )}
-        </div>
+      <div className="mt-3 flex flex-col gap-2">
+        <h3 className="text-lg font-bold text-white leading-snug line-clamp-2">
+          {stream.title}
+        </h3>
+        {primaryHost && (
+          <div className="flex items-center gap-2">
+            <Avatar
+              src={primaryHost.avatarUrl}
+              alt={primaryHost.username}
+              size={24}
+              className="ring-2 ring-black"
+            />
+            <span className="text-sm text-white/90 truncate">
+              {primaryHost.displayName ?? `@${primaryHost.username}`}
+            </span>
+          </div>
+        )}
 
         <div className="flex items-center justify-between gap-3 pt-1">
           <span className="text-sm text-white/90 inline-flex items-center gap-1.5 truncate">

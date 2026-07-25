@@ -27,7 +27,7 @@ import { auctionPill, PILL_TONE, PILL_TIP } from "@/lib/auctions/state";
 import type { AuctionBidEvent } from "@/lib/auctions/realtime";
 import type { AuctionDetailVM, BidRowVM } from "@/lib/auctions/types";
 import { DigitalClock } from "@/components/bagwork/DigitalClock";
-import { CircleAvatar } from "@/components/bagwork/CircleAvatar";
+import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow } from "@/components/org/BadgeIcon";
 import { LootBox3D } from "@/components/ui/LootBox3D";
 import { auctionMediaStyle } from "./AuctionCard";
@@ -266,7 +266,7 @@ export function AuctionDetailView({
           <div>
             <h1 className="text-[22px] font-extrabold leading-tight text-white">{auction.title}</h1>
             <div className="mt-2 flex items-center gap-2">
-              <CircleAvatar src={auction.seller.avatarUrl} alt={auction.seller.username} size={26} />
+              <Avatar src={auction.seller.avatarUrl} alt={auction.seller.username} size={26} />
               <span className="text-[12.5px] font-semibold text-ink-300">@{auction.seller.username}</span>
               <BadgeRow badges={auction.seller.badges} size={13} max={2} />
               <span className="ml-auto text-[11px] font-semibold uppercase tracking-wide text-ink-500">
