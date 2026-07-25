@@ -2,9 +2,11 @@
 
 // PresalesModule — round 29 (ws6): pre-sale cue cards in the dock. Same
 // recipe as TokensModule (2-up dense grid, real cuecards family, env-mock
-// dataset via activePresales); presale clicks ride the cards' default
-// destination (the V2 trade view since round 28 — contribute-flow depth
-// remains the standing r28 flag).
+// dataset via activePresales); presale clicks land on the Terminal's
+// in-page ?v2= TradeView via onOpen — same reasoning as TokensModule:
+// the cards' default tokenHref 404s fixture mints on the mint-keyed
+// route under the live data source (contribute-flow depth remains the
+// standing r28 flag).
 //
 // Round 32 (item 9): the r30 4-card cap is gone — the module surfaces the
 // full active-presale set and DockCueBands scrolls the overflow INSIDE
@@ -12,6 +14,7 @@
 // when paired; y-snap preserved either way).
 
 import { useMemo } from "react";
+import { useRouter } from "next/navigation";
 import { activePresales } from "@/components/launchpad/fakeLaunches";
 import { launchToPresaleCueVM } from "@/components/cuecards/adapters";
 import { PreSaleCueCard } from "@/components/cuecards/PreSaleCueCard";
@@ -21,6 +24,7 @@ import { DockCueBands } from "./DockCueBands";
 const MAX_CARDS = 12;
 
 export function PresalesModule() {
+  const router = useRouter();
   const vms = useMemo(
     () => activePresales().slice(0, MAX_CARDS).map(launchToPresaleCueVM),
     []
@@ -44,6 +48,16 @@ export function PresalesModule() {
             onStar={eng.onStar}
             onDemoProfile={eng.onDemoProfile}
             onToast={eng.showToast}
+            // Cards land on the Terminal's ?v2= TradeView — the same
+            // destination LiveTokensModule rows use — so every rendered
+            // card navigates (the default tokenHref would 404 the mock
+            // mints on the mint-keyed route when the terminal data
+            // source is live).
+            onOpen={() =>
+              router.push(`/launchpad?tab=dex&v2=${vm.mint}`, {
+                scroll: false,
+              })
+            }
           />
         ))}
       </DockCueBands>

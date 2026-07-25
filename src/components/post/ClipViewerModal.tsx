@@ -382,6 +382,24 @@ function ClipViewerItem({
   // (edit this clip's source), "react" = the rail's React action (this
   // clip becomes the base layer, your camera composites over it).
   const [editorMode, setEditorMode] = useState<null | "clip" | "react">(null);
+  // Real source duration measured off the reel's own <video> element at
+  // editor-open time. API rows can arrive with durationSec 0 (shapeClip's
+  // honest `?? 0` for unmeasured Clip rows) — without this the studio
+  // timeline falls back to its 4:32 placeholder and the trim window can
+  // exceed the real video length. The reel video has loaded metadata by
+  // the time either editor entry point is clickable.
+  const [measuredDurationSec, setMeasuredDurationSec] = useState<number | null>(
+    null
+  );
+  const openEditor = useCallback((mode: "clip" | "react") => {
+    const v = videoRef.current;
+    setMeasuredDurationSec(
+      v && Number.isFinite(v.duration) && v.duration > 0
+        ? Math.max(1, Math.round(v.duration))
+        : null
+    );
+    setEditorMode(mode);
+  }, []);
 
   // Report this item's overlay state to the parent so arrow-key snap
   // navigation stands down while the studio / comments / quote
@@ -615,22 +633,34 @@ function ClipViewerItem({
           reposted={reposted}
           count={repostCount}
           onRepost={() => {
-            // Bare repost (no caption). Toggles state + bumps the
-            // count. Production posts to /api/posts with
-            // `repostedClipId` and no body.
-            setReposted((wasReposted) => {
-              setRepostCount((c) => c + (wasReposted ? -1 : 1));
-              return !wasReposted;
-            });
+            // Bare repost (no caption). Optimistic toggle + rollback
+            // against the real repost API when the clip is backed by a
+            // timeline Post (same grammar as PostCard.toggleRepost).
+            // Mock fixtures / Clip-table reels have no Post row, so
+            // they keep the local-only demo toggle.
+            const next = !reposted;
+            setReposted(next);
+            setRepostCount((c) => c + (next ? 1 : -1));
+            if (!clip.postId) return;
+            fetch(`/api/posts/${clip.postId}/repost`, {
+              method: next ? "POST" : "DELETE",
+            })
+              .then((res) => {
+                if (!res.ok) throw new Error();
+              })
+              .catch(() => {
+                setReposted(!next);
+                setRepostCount((c) => c - (next ? 1 : -1));
+              });
           }}
           onQuote={() => setQuoteOpen(true)}
-          onReact={() => setEditorMode("react")}
+          onReact={() => openEditor("react")}
         />
         <ActionButton
           label="React"
           active={editorMode === "react"}
           activeColor="text-green-300"
-          onClick={() => setEditorMode("react")}
+          onClick={() => openEditor("react")}
           icon={<PictureInPicture2 size={22} />}
         />
         <ActionButton
@@ -669,7 +699,7 @@ function ClipViewerItem({
           className="pointer-events-auto h-[52px] w-[52px] rounded-2xl"
           onClick={(e) => {
             e.stopPropagation();
-            setEditorMode("clip");
+            openEditor("clip");
           }}
         />
       </div>
@@ -721,7 +751,14 @@ function ClipViewerItem({
           becomes the base layer + the camera composites on top). The
           MockClip is mapped into the SpaceForClip shape the editor
           expects; reactionTo/reactionCatalog are memoized above so the
-          studio's reset-on-open never refires mid-session. */}
+          studio's reset-on-open never refires mid-session.
+
+          These are VIDEO clips, so the clip's video is handed to the
+          studio as `recordedVideoUrl` — the same recorded-clip path the
+          live room's Create Clip flow uses — making it the live base
+          layer (trim scrubs it, speed/filters preview for real). `mode:
+          "STAGE"` keeps the audio-space visuals (soundwave + host PFP)
+          off the canvas AND out of the export payload. */}
       <CreateClipModal
         open={editorMode !== null}
         onClose={() => setEditorMode(null)}
@@ -729,8 +766,11 @@ function ClipViewerItem({
           id: clip.id,
           title: clip.title,
           backgroundUrl: clip.thumbnailUrl,
-          mode: "AUDIO",
-          durationSec: clip.durationSec,
+          mode: "STAGE",
+          durationSec:
+            clip.durationSec > 0
+              ? clip.durationSec
+              : (measuredDurationSec ?? undefined),
           audioPreviewUrl: clip.videoUrl,
           host: {
             username: clip.authorUsername,
@@ -739,16 +779,19 @@ function ClipViewerItem({
             badges: clip.authorBadges,
           },
         }}
+        recordedVideoUrl={clip.videoUrl}
         reactionTo={editorMode === "react" ? reactionSource : null}
         reactionCatalog={reactionCatalog}
       />
 
       {/* Quote composer — opens when the user picks "Quote clip"
-          from the rail's repost menu. Posting flips the local
-          `reposted` state to true + bumps the count so the
-          engagement rail reflects the action without a backend.
-          The composer itself handles its own caption state +
-          fake-network spinner. */}
+          from the rail's repost menu. The onSubmit here runs the
+          REAL quote-post (POST /api/posts with quotedPostId — the
+          same call CreatePostModal's quote flow makes); only after
+          it succeeds does the local `reposted` state flip + the
+          count bump. Mock fixtures / Clip-table reels have no Post
+          row to quote, so they reject honestly instead of faking a
+          publish (the composer surfaces the error inline). */}
       <ClipQuoteComposer
         open={quoteOpen}
         onClose={() => setQuoteOpen(false)}
@@ -761,7 +804,22 @@ function ClipViewerItem({
           authorAvatarUrl: clip.authorAvatarUrl,
           authorBadges: clip.authorBadges,
         }}
-        onSubmit={() => {
+        onSubmit={async (caption) => {
+          if (!clip.postId) {
+            throw new Error("This clip can't be quoted yet.");
+          }
+          const res = await fetch("/api/posts", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              body: caption || null,
+              quotedPostId: clip.postId,
+            }),
+          });
+          if (!res.ok) {
+            const data = await res.json().catch(() => ({}));
+            throw new Error(data.error ?? "Failed to post");
+          }
           if (!reposted) {
             setReposted(true);
             setRepostCount((c) => c + 1);

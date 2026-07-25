@@ -11,8 +11,11 @@
 // stacked container. The row owns its own ♥→diamond bus wiring and the
 // standardized ⋮ menu, so r30's DeckHeartContext bridge + menu clone are
 // gone with the drawer bubbles. Row clicks land on the Terminal's ?v2=
-// TradeView (the Quick Trade destination); Fast Buy keeps the board's
-// pre-deploy console stub on this surface.
+// TradeView (the Quick Trade destination); Fast Buy runs the SAME real
+// on-chain quick-buy path the Terminal board does
+// (LaunchpadPageLayout.handleFastBuy — quoteBuy → slippage guard → buy,
+// house-toast feedback; mock/unconfigured entries get the honest demo
+// toast instead of a purchase).
 //
 // Data (UNCHANGED): /api/launchpad/live?kind=fair (volume-desc,
 // createdAt-desc — same ordering /dex renders). Polled on a 45s interval
@@ -20,17 +23,23 @@
 // consumers produce at most ONE fetch per window, and one interval runs
 // while ANY consumer is mounted.
 
-import { useContext, useEffect, useMemo, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { RotateCw } from "lucide-react";
+import { PublicKey } from "@solana/web3.js";
 import { DEMO_MODE } from "@/lib/demoMode";
+import { NoWalletError, TxError, useSigma } from "@/lib/solana/useSigma";
+import { applySlippage } from "@/lib/solana/marketDecode";
+import { getActivePreset } from "@/lib/launchpad/tradePresets";
 import {
   liveFairLaunches,
   type FakeSigmaLaunch,
 } from "@/components/launchpad/fakeLaunches";
 import type { LaunchCardData } from "@/lib/launchpad/serialize";
 import { TerminalTokenRow } from "@/components/launchpad/TerminalTokenRow";
+import { flashItemToast } from "@/components/launchpad/standardItemActions";
 import {
+  getTerminalEntryByMint,
   terminalEntryFromLaunch,
   type TerminalEntry,
 } from "@/components/launchpad/terminalData";
@@ -120,6 +129,62 @@ export function LiveTokensModule() {
   const { launches, failed, retry } = useLiveLaunches();
   const router = useRouter();
   const { moduleCount } = useContext(DockDensityContext);
+
+  // ── Fast Buy — verbatim the Terminal's quick-buy flow ────────────
+  // Mirrors LaunchpadPageLayout.handleFastBuy line-for-line (solAmount
+  // fixed at the dock's QUICK_BUY_SOL — no per-column toolbar here):
+  // real on-chain buy ONLY when the program env is configured AND the
+  // entry is a real DB-backed launch (mock-dataset entries have no
+  // market). Otherwise the demo stub says so via the house toast. The
+  // slippage guard reaches the chain as min_tokens_out: the curve quote
+  // scaled by the ACTIVE trade preset's tolerance (tradePresets store).
+  const sigma = useSigma();
+  const handleFastBuy = useCallback(
+    (entry: TerminalEntry) => {
+      const solAmount = QUICK_BUY_SOL;
+      const isMockEntry = getTerminalEntryByMint(entry.launch.mint) !== null;
+      if (!sigma.configured || isMockEntry || !(solAmount > 0)) {
+        // Quick buy — stubbed for mock mints (no server buy path). Honest
+        // on-screen feedback via the house bottom-center toast (the same
+        // flashItemToast the board rows use for unwired ⋮ actions).
+        flashItemToast(
+          `Fast Buy $${entry.launch.ticker} — demo board, trading not live yet`
+        );
+        return;
+      }
+      void (async () => {
+        // Same wallet gate as the DEX screener's quick-buy row (DexScreener
+        // onBuy): not connected → open the connect flow, don't fire a
+        // buy that is guaranteed to throw NoWalletError.
+        if (!sigma.ready) {
+          await sigma.connect();
+          return;
+        }
+        flashItemToast(`Buying ${solAmount} SOL of $${entry.launch.ticker}…`);
+        const mint = new PublicKey(entry.launch.mint);
+        const quote = await sigma.quoteBuy(mint, solAmount);
+        const minTokensOut = applySlippage(quote, getActivePreset().slippagePct);
+        await sigma.buy(mint, solAmount, { minTokensOut });
+        flashItemToast(
+          `Buy confirmed — ${solAmount} SOL of $${entry.launch.ticker}`
+        );
+      })().catch((err) => {
+        console.error("[Dock] Fast buy failed:", err);
+        // Failure copy mirrors the V2 trade panel's error branching
+        // (NoWalletError / TxError / Error) — surfaced as the house toast.
+        flashItemToast(
+          err instanceof NoWalletError
+            ? "Fast Buy failed — wallet not ready. Reconnect and try again."
+            : err instanceof TxError
+              ? `Fast Buy failed — ${err.code}: ${err.message}`
+              : err instanceof Error && err.message
+                ? `Fast Buy failed — ${err.message}`
+                : "Fast Buy failed — trade failed."
+        );
+      });
+    },
+    [sigma]
+  );
 
   // Row data — FakeSigmaLaunch shape (serializeForCard rows satisfy it;
   // the demo path uses the fixture set directly), adapted to the board's
@@ -221,12 +286,10 @@ export function LiveTokensModule() {
               scroll: false,
             })
           }
-          // Pre-deploy console stub — the same behavior the Terminal
-          // preview's Fast Buy uses for mock/unwired entries.
-          onFastBuy={(e) => {
-            // eslint-disable-next-line no-console
-            console.info("[Dock] Fast buy:", e.launch.ticker);
-          }}
+          // The Terminal board's REAL quick-buy flow (see handleFastBuy
+          // above) — was a silent console stub that no-oped on the real
+          // launches this module fetches.
+          onFastBuy={handleFastBuy}
         />
       ))}
     </div>
