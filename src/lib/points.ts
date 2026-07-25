@@ -530,6 +530,9 @@ export async function computePointsForUsers(
 ): Promise<Map<string, number>> {
   if (userIds.length === 0) return new Map();
   const giftsClient = (prisma as any).pointGift;
+  // CalloutReward — Diamond Points earned from 📣 calls. Summed straight in,
+  // same as gifts, so profile (computePointsForUser) and leaderboard agree.
+  const calloutRewardsClient = (prisma as any).calloutReward;
   // Batch each metric with a groupBy. Hearts use _sum on the count column
   // since each StreamHeart row aggregates many taps from one (stream,user)
   // pair.
@@ -542,6 +545,7 @@ export async function computePointsForUsers(
     referrals,
     heartsSent,
     giftsByRecipientRaw,
+    calloutsByUserRaw,
     // Reward splitting (creator side) + hearts received + market
     // engagement — gated on engager quality and capped per UTC day via
     // the same SQL computePointsForUser uses, so profile + leaderboard
@@ -604,6 +608,20 @@ export async function computePointsForUsers(
           where: { recipientId: { in: userIds } },
         })
       : Promise.resolve([] as { recipientId: string; _sum: { amount: number | null } }[]),
+    // Diamond Points from callouts per user. `.catch` so a not-yet-migrated
+    // table degrades to 0 instead of breaking the whole leaderboard calc
+    // (matches the defensive pattern in computePointsForUser above).
+    calloutRewardsClient?.groupBy
+      ? calloutRewardsClient
+          .groupBy({
+            by: ["userId"],
+            _sum: { amount: true },
+            where: { userId: { in: userIds } },
+          })
+          .catch(
+            () => [] as { userId: string; _sum: { amount: number | null } }[]
+          )
+      : Promise.resolve([] as { userId: string; _sum: { amount: number | null } }[]),
     // Gated + capped engagement categories, computed in SQL.
     computeGatedEngagementPoints(userIds),
     // Each user's Solana wallets (embedded + legacy) for trade matching.
@@ -620,6 +638,10 @@ export async function computePointsForUsers(
   ]);
   const giftsByRecipient = giftsByRecipientRaw as Array<{
     recipientId: string;
+    _sum: { amount: number | null };
+  }>;
+  const calloutsByUser = calloutsByUserRaw as Array<{
+    userId: string;
     _sum: { amount: number | null };
   }>;
 
@@ -646,6 +668,11 @@ export async function computePointsForUsers(
   // Admin-awarded point gifts — straight sum, no multiplier.
   for (const r of giftsByRecipient) {
     add(r.recipientId, r._sum.amount ?? 0);
+  }
+
+  // Callout rewards — straight sum, same as computePointsForUser.
+  for (const r of calloutsByUser) {
+    add(r.userId, r._sum.amount ?? 0);
   }
 
   // ── Gated + capped engagement: reward splitting (creator side) for

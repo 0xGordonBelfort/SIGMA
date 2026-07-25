@@ -2,16 +2,14 @@
 
 // Distribute Points — compact founder surface for spot-granting
 // points to a specific user. Workflow:
-//   1. Search by @handle (debounced; hits /api/admin/users?q=…)
+//   1. Search by @handle (debounced; hits the real
+//      /api/admin/users/search route, joined with /api/points/search
+//      for each hit's live Diamond Points balance)
 //   2. Pick a result → the panel shows their current balance + a
 //      few engagement signals (posts, followers, points, joined).
-//   3. Type a grant amount + a short reason → Distribute.
-//
-// Today the grant action is a stub (console.info + optimistic
-// local update) because the points-ledger write endpoint is still
-// pending. The search hits the existing /api/admin/users route if
-// it's available, otherwise falls back to a mocked result so the
-// surface stays alive during development.
+//   3. Type a grant amount + a short reason → Distribute, which
+//      POSTs to /api/points/gift (the same endpoint GiftPointsModal
+//      uses) and records a real PointGift row.
 //
 // Visual language stays consistent with the rest of the redesigned
 // admin canvas: cue-card chrome, ink-900 wells, green focus + ring,
@@ -27,56 +25,25 @@ interface UserHit {
   username: string;
   displayName: string | null;
   avatarUrl: string | null;
-  points: number;
+  // null = balance unknown (the points join didn't cover this hit,
+  // e.g. an email-only match) — rendered as "—", never fabricated.
+  points: number | null;
   postCount: number;
   followerCount: number;
   createdAt: string;
 }
 
-// Stub fallback used only when /api/admin/users isn't reachable.
-// Lets the UI stay demo-able even when the API isn't wired yet.
-const MOCK_RESULTS: UserHit[] = [
-  {
-    id: "u-alphavega",
-    username: "alphavega",
-    displayName: "Alpha Vega",
-    avatarUrl: null,
-    points: 12_450,
-    postCount: 38,
-    followerCount: 1284,
-    createdAt: "2025-08-14T00:00:00Z",
-  },
-  {
-    id: "u-degenpriest",
-    username: "degenpriest",
-    displayName: "Degen Priest",
-    avatarUrl: null,
-    points: 8_920,
-    postCount: 22,
-    followerCount: 612,
-    createdAt: "2025-10-02T00:00:00Z",
-  },
-  {
-    id: "u-chartwitch",
-    username: "chartwitch",
-    displayName: "Chart Witch",
-    avatarUrl: null,
-    points: 6_140,
-    postCount: 41,
-    followerCount: 901,
-    createdAt: "2025-11-21T00:00:00Z",
-  },
-];
-
 export function DistributePointsPanel() {
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<UserHit[]>([]);
   const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
   const [selected, setSelected] = useState<UserHit | null>(null);
 
   const [grantAmount, setGrantAmount] = useState("100");
   const [grantReason, setGrantReason] = useState("");
   const [granting, setGranting] = useState(false);
+  const [grantError, setGrantError] = useState<string | null>(null);
   const [history, setHistory] = useState<
     { id: string; username: string; amount: number; reason: string; at: number }[]
   >([]);
@@ -94,31 +61,61 @@ export function DistributePointsPanel() {
       return;
     }
     setSearching(true);
+    setSearchError(null);
     tRef.current = window.setTimeout(async () => {
       try {
-        // Try the real endpoint first. If it's missing or 4xx, fall
-        // back to filtering the mock pool so the panel is still
-        // demo-able during development.
-        const res = await fetch(
-          `/api/admin/users?q=${encodeURIComponent(q)}&take=5`,
-          { cache: "no-store" }
-        );
-        if (res.ok) {
-          const data = (await res.json()) as { users?: UserHit[] };
-          setHits(data.users ?? []);
-        } else {
-          setHits(
-            MOCK_RESULTS.filter((u) =>
-              u.username.toLowerCase().includes(q.toLowerCase())
-            )
-          );
+        // Real admin search for the account rows, joined with the
+        // leaderboard search for each hit's live Diamond Points
+        // balance (the admin route doesn't compute points).
+        const [adminRes, pointsRes] = await Promise.all([
+          fetch(`/api/admin/users/search?q=${encodeURIComponent(q)}`, {
+            cache: "no-store",
+          }),
+          fetch(`/api/points/search?q=${encodeURIComponent(q)}`, {
+            cache: "no-store",
+          }).catch(() => null),
+        ]);
+        if (!adminRes.ok) {
+          const data = await adminRes.json().catch(() => ({}));
+          setHits([]);
+          setSearchError(data.error ?? `Search failed (${adminRes.status})`);
+          return;
         }
-      } catch {
+        const data = (await adminRes.json()) as {
+          users?: Array<{
+            id: string;
+            username: string;
+            displayName: string | null;
+            avatarUrl: string | null;
+            postCount: number;
+            followerCount: number;
+            createdAt: string;
+          }>;
+        };
+        // Best-effort points join — a hit the leaderboard search
+        // didn't cover stays null and renders as "—".
+        const pointsById = new Map<string, number>();
+        if (pointsRes?.ok) {
+          const pts = (await pointsRes.json().catch(() => ({}))) as {
+            results?: Array<{ id: string; points: number }>;
+          };
+          for (const r of pts.results ?? []) pointsById.set(r.id, r.points);
+        }
         setHits(
-          MOCK_RESULTS.filter((u) =>
-            u.username.toLowerCase().includes(q.toLowerCase())
-          )
+          (data.users ?? []).slice(0, 5).map((u) => ({
+            id: u.id,
+            username: u.username,
+            displayName: u.displayName,
+            avatarUrl: u.avatarUrl,
+            points: pointsById.get(u.id) ?? null,
+            postCount: u.postCount,
+            followerCount: u.followerCount,
+            createdAt: u.createdAt,
+          }))
         );
+      } catch {
+        setHits([]);
+        setSearchError("Search failed — check your connection and try again.");
       } finally {
         setSearching(false);
       }
@@ -132,37 +129,54 @@ export function DistributePointsPanel() {
     setSelected(null);
     setGrantAmount("100");
     setGrantReason("");
+    setGrantError(null);
   }
 
-  function distribute() {
-    if (!selected) return;
+  async function distribute() {
+    if (!selected || granting) return;
     const amt = Number(grantAmount);
     if (!Number.isFinite(amt) || amt <= 0) return;
     setGranting(true);
-    // Stub — real POST to /api/admin/points/grant goes here.
-    window.setTimeout(() => {
-      setGranting(false);
+    setGrantError(null);
+    try {
+      // Same endpoint + error grammar as GiftPointsModal — records a
+      // real PointGift row that computePointsForUser(s) sums in.
+      const reason = grantReason.trim();
+      const res = await fetch("/api/points/gift", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          recipientId: selected.id,
+          amount: amt,
+          ...(reason ? { context: reason } : {}),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error ?? `Grant failed (${res.status})`);
+      }
       setHistory((prev) =>
         [
           {
             id: `grant-${Date.now()}`,
             username: selected.username,
             amount: amt,
-            reason: grantReason.trim() || "—",
+            reason: reason || "—",
             at: Date.now(),
           },
           ...prev,
         ].slice(0, 5)
       );
-      setSelected({ ...selected, points: selected.points + amt });
-      setGrantReason("");
-      // eslint-disable-next-line no-console
-      console.info("[DistributePoints] would grant:", {
-        userId: selected.id,
-        amount: amt,
-        reason: grantReason,
+      setSelected({
+        ...selected,
+        points: selected.points != null ? selected.points + amt : null,
       });
-    }, 600);
+      setGrantReason("");
+    } catch (err) {
+      setGrantError((err as Error).message);
+    } finally {
+      setGranting(false);
+    }
   }
 
   const grantNum = Number(grantAmount);
@@ -209,6 +223,10 @@ export function DistributePointsPanel() {
             <div className="px-4 py-4 text-[12px] text-ink-400 inline-flex items-center gap-2">
               <Loader2 size={12} className="animate-spin" /> Searching…
             </div>
+          ) : searchError ? (
+            <div className="px-4 py-4 text-[12px] text-red-300">
+              {searchError}
+            </div>
           ) : hits.length === 0 ? (
             <div className="px-4 py-4 text-[12px] text-ink-400">
               No users match &ldquo;{query.trim()}&rdquo;.
@@ -232,7 +250,7 @@ export function DistributePointsPanel() {
                     </div>
                   </div>
                   <div className="text-[12px] font-extrabold text-green-300 tabular-nums shrink-0">
-                    {u.points.toLocaleString()} pts
+                    {u.points != null ? u.points.toLocaleString() : "—"} pts
                   </div>
                 </button>
               ))}
@@ -275,7 +293,11 @@ export function DistributePointsPanel() {
           </div>
 
           <div className="grid grid-cols-3 gap-2 mt-3">
-            <StatTile label="Points" value={selected.points.toLocaleString()} tone="brand" />
+            <StatTile
+              label="Points"
+              value={selected.points != null ? selected.points.toLocaleString() : "—"}
+              tone="brand"
+            />
             <StatTile label="Posts" value={selected.postCount.toLocaleString()} />
             <StatTile
               label="Followers"
@@ -336,6 +358,12 @@ export function DistributePointsPanel() {
               )}
             </button>
           </div>
+
+          {grantError && (
+            <p className="text-[12px] text-red-300 leading-relaxed text-center mt-2">
+              {grantError}
+            </p>
+          )}
         </div>
       )}
 

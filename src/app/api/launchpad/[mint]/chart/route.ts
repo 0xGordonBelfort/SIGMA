@@ -26,6 +26,8 @@ const MAX_POINTS = 200;
 // to the chart's right edge) and forward-fill handles the rest. The
 // real fix is SQL-side bucketing (time_bucket / width_bucket).
 const MAX_TRADE_ROWS = 20_000;
+/** Matches the on-chain mint init (src/lib/launchpad/aggregateSweep.ts:30). */
+const TOKEN_DECIMALS = 6;
 const DAY = 24 * 60 * 60_000;
 const VALID_RANGES: Record<string, number> = {
   "1m": 60_000,
@@ -77,26 +79,76 @@ export async function GET(
   // bucketing into a Postgres GROUP BY with time_bucket (TimescaleDB)
   // or a width_bucket fallback.
   const windowStart = new Date(Date.now() - VALID_RANGES[range]!);
-  const trades = await prisma.tokenTrade.findMany({
-    where: {
-      mint,
-      createdAt: { gte: windowStart },
-    },
-    select: {
-      createdAt: true,
-      pricePerToken: true,
-      side: true,
-      solLamports: true,
-      tokensRaw: true,
-    },
-    orderBy: { createdAt: "desc" },
-    take: MAX_TRADE_ROWS,
-  });
-  if (trades.length === MAX_TRADE_ROWS) {
+  // BOTH real tapes, merged — the curve tape (TokenTrade) FREEZES at
+  // graduation, so a TokenTrade-only scan would flatline every
+  // GRADUATED token's chart at the graduation moment while the Trades
+  // tab (which already merges the DexSwap tape — see
+  // ../trades/route.ts) keeps streaming live AMM fills. Each tape is
+  // read newest-first at MAX_TRADE_ROWS so a truncated window keeps
+  // the chart's right edge.
+  const [curveRows, swapRows] = await Promise.all([
+    prisma.tokenTrade.findMany({
+      where: {
+        mint,
+        createdAt: { gte: windowStart },
+      },
+      select: {
+        createdAt: true,
+        pricePerToken: true,
+        solLamports: true,
+      },
+      orderBy: { createdAt: "desc" },
+      take: MAX_TRADE_ROWS,
+    }),
+    prisma.dexSwap.findMany({
+      where: {
+        mint,
+        createdAt: { gte: windowStart },
+      },
+      select: {
+        createdAt: true,
+        solLamports: true,
+        tokensRaw: true,
+      },
+      orderBy: { createdAt: "desc" },
+      take: MAX_TRADE_ROWS,
+    }),
+  ]);
+
+  // Normalize both tapes onto TokenTrade's pricePerToken raw scale
+  // (SOL-per-whole-token * 1e15 — the trades route's unit notes).
+  // DexSwap has no price column, so derive the realized rate from the
+  // fill itself (SOL in/out over tokens out/in), exactly as
+  // ../trades/route.ts does; zero-token swaps can't price and are
+  // skipped rather than plotted as a bogus 0.
+  const merged = [
+    ...curveRows.map((t) => ({
+      ts: t.createdAt.getTime(),
+      priceRaw: Number(t.pricePerToken),
+      solLamports: t.solLamports,
+    })),
+    ...swapRows
+      .filter((s) => Number(s.tokensRaw) > 0)
+      .map((s) => ({
+        ts: s.createdAt.getTime(),
+        priceRaw:
+          (Number(s.solLamports) /
+            1e9 /
+            (Number(s.tokensRaw) / 10 ** TOKEN_DECIMALS)) *
+          1e15,
+        solLamports: s.solLamports,
+      })),
+  ].sort((a, b) => b.ts - a.ts);
+  const truncatedScan =
+    curveRows.length >= MAX_TRADE_ROWS ||
+    swapRows.length >= MAX_TRADE_ROWS ||
+    merged.length > MAX_TRADE_ROWS;
+  if (truncatedScan) {
     console.warn(
       `[/api/launchpad/${mint}/chart] trade scan truncated at ${MAX_TRADE_ROWS} rows (range=${range}) — oldest trades in window dropped`
     );
   }
+  const trades = merged.slice(0, MAX_TRADE_ROWS);
   trades.reverse();
 
   // No trades → empty series. The UI's procedural sparkline takes
@@ -127,14 +179,7 @@ export async function GET(
   // sparklines just rescale on min/max of priceRaw, which is what
   // the procedural fake data already did. The full oracle wire-up
   // lives in the next slice (indexer aggregate sweep).
-  const buckets = downsampleBuckets(
-    trades.map((t) => ({
-      ts: t.createdAt.getTime(),
-      priceRaw: Number(t.pricePerToken),
-      solLamports: t.solLamports,
-    })),
-    points
-  );
+  const buckets = downsampleBuckets(trades, points);
 
   // Volume aggregate over the window — SOL summed, divided by SOL
   // count only if we had a USD oracle (which we don't here). Emit
@@ -148,7 +193,7 @@ export async function GET(
     range,
     /** True → the window held more than MAX_TRADE_ROWS trades and only the
      *  newest were scanned, so the series does not span the full `range`. */
-    truncated: trades.length >= MAX_TRADE_ROWS,
+    truncated: truncatedScan,
     points: buckets.map((b) => ({
       t: new Date(b.ts).toISOString(),
       // priceRaw is lamports-per-token * 1e12 (fixed-precision

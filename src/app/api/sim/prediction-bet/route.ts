@@ -43,8 +43,19 @@ export async function POST() {
   }
 
   // Pick a random OPEN market with at least two outcomes.
+  // PAPER MARKETS ONLY — mirrors the real bet route's
+  // NOT_A_PAPER_MARKET guard (prediction-markets/bet): escrow-backed
+  // (PARIMUTUEL) markets settle real money on-chain, so the simulator
+  // must never overwrite their prices, inflate their volume, or write
+  // synthetic bets into them. Also skip markets past their close
+  // (the real route's MARKET_PAST_CLOSE check).
   const markets = await prisma.predictionMarket.findMany({
-    where: { status: "OPEN" },
+    where: {
+      status: "OPEN",
+      escrowAddress: null,
+      engine: { not: "PARIMUTUEL" },
+      closesAt: { gt: new Date() },
+    },
     include: { outcomes: true },
   });
   const eligible = markets.filter((m) => m.outcomes.length >= 2);

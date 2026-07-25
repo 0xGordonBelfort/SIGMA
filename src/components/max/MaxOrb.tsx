@@ -52,6 +52,13 @@ interface MaxOrbProps {
   talking?: boolean;
   awakening?: boolean;
   live?: boolean;
+  /** Static snapshot mode — paint the fully formed steady-state
+   *  shell ONCE and never start the per-instance rAF loop. Used
+   *  for the small per-message avatars in the Max chat (every
+   *  bubble mounts its own orb; N live canvas loops would degrade
+   *  the whole app as the conversation grows). CSS wrapper
+   *  animations (breathe / voice-pulse) still apply. */
+  frozen?: boolean;
   className?: string;
 }
 
@@ -62,6 +69,7 @@ export function MaxOrb({
   talking = false,
   awakening = false,
   live = false,
+  frozen = false,
   className,
 }: MaxOrbProps) {
   return (
@@ -87,6 +95,7 @@ export function MaxOrb({
         awakening={awakening}
         breathing={breathing}
         talking={talking}
+        frozen={frozen}
       />
 
       {/* Voice ripples — outward expanding rings during speech */}
@@ -197,12 +206,14 @@ function ParticleLayer({
   awakening,
   breathing,
   talking,
+  frozen,
 }: {
   size: number;
   glow: boolean;
   awakening: boolean;
   breathing: boolean;
   talking: boolean;
+  frozen: boolean;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   // Captured once at mount. Subsequent prop changes (e.g. the
@@ -291,8 +302,9 @@ function ParticleLayer({
       tt < 0.5 ? 4 * tt * tt * tt : 1 - Math.pow(-2 * tt + 2, 3) / 2;
 
     // If we are NOT playing the awakening, skip directly to the
-    // steady state. Captured once at mount.
-    const SKIP_AWAKENING = !initialAwakeningRef.current;
+    // steady state. Captured once at mount. A frozen snapshot is
+    // always steady-state (it pre-paints the formed shell below).
+    const SKIP_AWAKENING = frozen || !initialAwakeningRef.current;
 
     // Orbital angular speed (revolutions per second). A short
     // SLOW → ACCEL ramp during the awakening intro; once at peak,
@@ -623,14 +635,23 @@ function ParticleLayer({
       lastT = t;
       rafId = requestAnimationFrame(loop);
     };
+    // Frozen snapshot mode: the trail buffer is already pre-
+    // populated with the steady-state shell (SKIP_AWAKENING above),
+    // so paint it exactly once and never start the rAF loop — a
+    // chat full of bubble avatars costs zero per-frame work.
+    if (frozen) {
+      drawFrame(T_OFFSET + 0.0001, 0.0001);
+      return;
+    }
+
     rafId = requestAnimationFrame(loop);
 
     return () => cancelAnimationFrame(rafId);
-    // Intentionally only depend on `size`: we don't want the
-    // 'powering' → 'done' flip (which changes `awakening`) to
+    // Intentionally only depend on `size` + `frozen`: we don't want
+    // the 'powering' → 'done' flip (which changes `awakening`) to
     // restart the canvas. The captured ref handles initial mode.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [size]);
+  }, [size, frozen]);
 
   // Wrapper animation class. During the awakening the canvas
   // handles its own internal animation, so the wrapper holds no

@@ -1,7 +1,7 @@
 "use client";
 
 // Reusable list of users with follow buttons. Used by /followers + /following.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, UserBadge } from "@/components/org/BadgeIcon";
@@ -36,11 +36,18 @@ export function UserList({
   // Follow-toggle failure — surfaced inline (the CommunityPage
   // join/leave banner grammar) instead of a silent rollback.
   const [followError, setFollowError] = useState<string | null>(null);
+  // Cursor pagination — ISO createdAt of the last follow row served
+  // (the routes' /api/posts/following-style convention). null = done.
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const sentinelRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let cancelled = false;
+    setUsers([]);
     setLoading(true);
     setError(null);
+    setCursor(null);
     fetch(endpoint)
       .then(async (r) => {
         const d = await r.json().catch(() => null);
@@ -53,6 +60,7 @@ export function UserList({
         }
         if (!cancelled) {
           setUsers(d.users ?? []);
+          setCursor((d.nextCursor as string | null) ?? null);
           setLoading(false);
         }
       })
@@ -69,6 +77,45 @@ export function UserList({
       cancelled = true;
     };
   }, [endpoint, reloadKey]);
+
+  async function loadMore() {
+    if (cursor === null || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const sep = endpoint.includes("?") ? "&" : "?";
+      const res = await fetch(
+        `${endpoint}${sep}cursor=${encodeURIComponent(cursor)}`
+      );
+      const d = await res.json();
+      const next: UserRow[] = d.users ?? [];
+      setUsers((prev) => {
+        // Defensive dedupe — a follow landing mid-pagination can shift
+        // rows across page boundaries (mirrors FeedTabs' seen-set).
+        const seen = new Set(prev.map((u) => u.id));
+        return [...prev, ...next.filter((u) => !seen.has(u.id))];
+      });
+      setCursor((d.nextCursor as string | null) ?? null);
+    } finally {
+      setLoadingMore(false);
+    }
+  }
+
+  // IntersectionObserver — infinite scroll, same sentinel pattern as
+  // FeedTabs (rootMargin pre-fetches a viewport ahead).
+  useEffect(() => {
+    const node = sentinelRef.current;
+    if (!node) return;
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (!entries[0].isIntersecting) return;
+        loadMore();
+      },
+      { rootMargin: "400px 0px" }
+    );
+    obs.observe(node);
+    return () => obs.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cursor, loadingMore, loading]);
 
   async function toggleFollow(u: UserRow) {
     const next = !u.viewerFollows;
@@ -177,6 +224,17 @@ export function UserList({
           </button>
         </div>
       ))}
+      {cursor !== null && (
+        // Load-more sentinel — same grammar as FeedTabs' sentinel row.
+        <div
+          ref={sentinelRef}
+          className="h-12 flex items-center justify-center"
+        >
+          {loadingMore && (
+            <Loader2 size={18} className="animate-spin text-ink-400" />
+          )}
+        </div>
+      )}
     </div>
   );
 }

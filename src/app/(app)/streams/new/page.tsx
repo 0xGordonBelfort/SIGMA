@@ -357,65 +357,83 @@ export default function NewStreamPage() {
     const promptForQuote = shareToTimeline && mode === "NOW";
 
     setLoading(true);
-    const res = await fetch("/api/streams", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        title,
-        description,
-        mode: spaceMedia,
-        backgroundUrl: backgroundUrl ?? undefined,
-        recordingEnabled: recordOption === "LIVE_AND_RECORD",
-        charityWalletAddress,
-        shareToTimeline: shareToTimeline && !promptForQuote,
-        requestAccessRequired,
-        superChatsEnabled,
-        superChatReceiverWallet,
-        subscriberGateEnabled,
-        tokenGateEnabled,
-        tokenGateChain: tokenGateEnabled ? tokenGateChain : null,
-        tokenGateMint: tokenGateEnabled ? tokenGateMint.trim() || null : null,
-        tokenGateMinAmount:
-          tokenGateEnabled && tokenGateChain === "SOLANA_SPL"
-            ? Number(tokenGateMinAmount) || null
-            : null,
-        // Max AI Co-Pilot — sent regardless of toggle so the API can
-        // explicitly receive `false` (and clear any stale context).
-        // Context is only meaningful when the toggle is on; the API
-        // route additionally normalizes empty/whitespace to null.
-        coPilotEnabled,
-        coPilotContext: coPilotEnabled ? coPilotContext.trim() || null : null,
-        goLive: mode === "NOW",
-        ...(scheduledForIso ? { scheduledFor: scheduledForIso } : {}),
-        // Live Spaces tagging — surface this room under the token's Live
-        // Spaces. The server re-validates CREATOR against the connected wallet.
-        ...(taggedToken
-          ? {
-              spaceType,
-              tagMint: taggedToken.mint,
-              tagTicker: taggedToken.ticker,
-              // Only meaningful with a tagged token: open the room in Trading
-              // View by default vs as a normal video/audio content stream.
-              showTradingViewDefault,
-            }
-          : {}),
-      }),
-    });
-    setLoading(false);
-    const data = await res.json();
-    if (!res.ok) return setError(data.error ?? "Failed to start stream");
+    try {
+      const res = await fetch("/api/streams", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          title,
+          description,
+          mode: spaceMedia,
+          backgroundUrl: backgroundUrl ?? undefined,
+          recordingEnabled: recordOption === "LIVE_AND_RECORD",
+          charityWalletAddress,
+          shareToTimeline: shareToTimeline && !promptForQuote,
+          requestAccessRequired,
+          superChatsEnabled,
+          superChatReceiverWallet,
+          subscriberGateEnabled,
+          tokenGateEnabled,
+          tokenGateChain: tokenGateEnabled ? tokenGateChain : null,
+          tokenGateMint: tokenGateEnabled ? tokenGateMint.trim() || null : null,
+          tokenGateMinAmount:
+            tokenGateEnabled && tokenGateChain === "SOLANA_SPL"
+              ? Number(tokenGateMinAmount) || null
+              : null,
+          // Max AI Co-Pilot — sent regardless of toggle so the API can
+          // explicitly receive `false` (and clear any stale context).
+          // Context is only meaningful when the toggle is on; the API
+          // route additionally normalizes empty/whitespace to null.
+          coPilotEnabled,
+          coPilotContext: coPilotEnabled ? coPilotContext.trim() || null : null,
+          goLive: mode === "NOW",
+          ...(scheduledForIso ? { scheduledFor: scheduledForIso } : {}),
+          // Live Spaces tagging — surface this room under the token's Live
+          // Spaces. The server re-validates CREATOR against the connected wallet.
+          ...(taggedToken
+            ? {
+                spaceType,
+                tagMint: taggedToken.mint,
+                tagTicker: taggedToken.ticker,
+                // Only meaningful with a tagged token: open the room in Trading
+                // View by default vs as a normal video/audio content stream.
+                showTradingViewDefault,
+              }
+            : {}),
+        }),
+      });
+      // Defensive parse — a non-JSON error body (e.g. a 500 HTML page)
+      // must surface as a form error, not an unhandled throw that
+      // leaves the button stuck on "Starting…".
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error ?? "Failed to start stream");
+        return;
+      }
+      const streamId: string | undefined = data?.stream?.id;
+      if (!streamId) {
+        setError("Failed to start stream");
+        return;
+      }
 
-    if (mode === "SCHEDULE") {
-      router.replace(`/streams/${data.stream.id}/edit?created=1`);
-      return;
+      if (mode === "SCHEDULE") {
+        router.replace(`/streams/${streamId}/edit?created=1`);
+        return;
+      }
+
+      if (promptForQuote) {
+        setSharePrompt({ streamId });
+        return;
+      }
+
+      router.replace(`/streams/${streamId}`);
+    } catch (e) {
+      // Network failure (offline, server unreachable) — same surfacing
+      // grammar as handleBackground above.
+      setError((e as Error).message || "Failed to start stream");
+    } finally {
+      setLoading(false);
     }
-
-    if (promptForQuote) {
-      setSharePrompt({ streamId: data.stream.id });
-      return;
-    }
-
-    router.replace(`/streams/${data.stream.id}`);
   }
 
   async function submitShare(skip: boolean) {

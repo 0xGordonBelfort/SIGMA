@@ -4,7 +4,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
-import { resolvePostGates } from "@/lib/creatorSubs";
+import { feedPostInclude, shapePosts } from "@/lib/posts";
 
 const BodySchema = z.object({ postId: z.string().min(1) });
 
@@ -22,61 +22,20 @@ export async function GET() {
     // Bookmarks page renders at most 50; 100 leaves headroom while
     // keeping the query bounded for heavy bookmarkers.
     take: 100,
-    include: {
-      post: {
-        include: {
-          author: {
-            select: { id: true, username: true, displayName: true, avatarUrl: true },
-          },
-          media: { orderBy: { position: "asc" } },
-        },
-      },
-    },
+    include: { post: { include: feedPostInclude(user.id) } },
   });
 
-  // Subscriber-only redaction — bookmarking a post never bypasses the
-  // gate (a lapsed subscriber's saved posts re-lock). Bespoke
-  // serializer → applies the same fetch-layer rule as shapePosts.
-  const { gatedIds, locked } = await resolvePostGates({
-    viewerId: user.id,
-    posts: bookmarks.map((b) => ({
-      id: b.post.id,
-      authorId: b.post.authorId,
-    })),
-  });
+  // shapePosts — the canonical serializer: real engagement counts,
+  // viewer state (liked/bookmarked/reposted), badges, quoted embeds,
+  // AND the subscriber-only redaction (a lapsed subscriber's saved
+  // posts re-lock). The bespoke shape here used to zero every count
+  // and lose the viewer's liked state.
+  const posts = await shapePosts(
+    bookmarks.map((b) => b.post),
+    user
+  );
 
-  return NextResponse.json({
-    posts: bookmarks.map((b) => {
-      const gate = locked.get(b.post.id);
-      return {
-        id: b.post.id,
-        body: gate ? null : b.post.body,
-        type: b.post.type,
-        createdAt: b.post.createdAt.toISOString(),
-        bookmarked: true,
-        author: b.post.author,
-        audience: gatedIds.has(b.post.id) ? "SUBSCRIBERS" : "PUBLIC",
-        gated: !!gate,
-        gate: gate
-          ? {
-              priceUsd:
-                gate.priceUsdCents != null ? gate.priceUsdCents / 100 : null,
-            }
-          : null,
-        media: gate
-          ? b.post.media.map((m) => ({
-              id: m.id,
-              url: "",
-              thumbnailUrl: null,
-              kind: m.kind,
-              width: m.width,
-              height: m.height,
-              placeholder: true,
-            }))
-          : b.post.media,
-      };
-    }),
-  });
+  return NextResponse.json({ posts });
 }
 
 export async function POST(req: Request) {

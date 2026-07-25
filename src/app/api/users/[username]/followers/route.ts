@@ -12,6 +12,11 @@ export async function GET(
   const me = await getCurrentUser();
   const url = new URL(req.url);
   const limit = Math.min(50, Number(url.searchParams.get("limit") ?? 30));
+  // Cursor pagination — `cursor` is the ISO createdAt of the last
+  // follow row served (same convention as /api/posts/following), so
+  // profiles with more than one page of followers can keep loading.
+  const cursor = url.searchParams.get("cursor");
+  const before = cursor ? new Date(cursor) : null;
 
   const target = await prisma.user.findUnique({
     where: { username: username.toLowerCase() },
@@ -20,7 +25,10 @@ export async function GET(
   if (!target) return NextResponse.json({ error: "USER_NOT_FOUND" }, { status: 404 });
 
   const follows = await prisma.follow.findMany({
-    where: { followingId: target.id },
+    where: {
+      followingId: target.id,
+      ...(before ? { createdAt: { lt: before } } : {}),
+    },
     orderBy: { createdAt: "desc" },
     take: limit,
     include: {
@@ -49,5 +57,9 @@ export async function GET(
       badges: badgeMap.get(f.follower.id) ?? [],
       viewerFollows: viewerFollowingIds.has(f.follower.id),
     })),
+    nextCursor:
+      follows.length === limit
+        ? follows[follows.length - 1].createdAt.toISOString()
+        : null,
   });
 }
