@@ -322,14 +322,21 @@ export async function POST(req: Request) {
       priceAtBet: result.bet.priceAtBet.toString(),
       shares: result.bet.shares.toString(),
     };
-    await supabaseAdmin
-      .channel(`prediction-market:${slug}`)
-      .send({
+    // Hold + remove the channel so the singleton admin client doesn't
+    // leak a RealtimeChannel per bet (the auction bid pattern —
+    // auctions/[id]/bid/route.ts).
+    const ch = supabaseAdmin.channel(`prediction-market:${slug}`);
+    try {
+      await ch.send({
         type: "broadcast",
         event: "bet:created",
         payload,
-      })
-      .catch(() => {});
+      });
+    } catch {
+      /* best-effort — never fails the bet */
+    } finally {
+      void supabaseAdmin.removeChannel(ch);
+    }
 
     // Strip the internal _broadcast field before responding so
     // it never reaches the wire format clients consume.

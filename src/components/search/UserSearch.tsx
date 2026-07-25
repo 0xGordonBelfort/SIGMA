@@ -30,19 +30,30 @@ export function UserSearch({ autoFocus = true }: { autoFocus?: boolean }) {
   useEffect(() => {
     if (!q.trim()) {
       setResults([]);
+      // Clearing the input can race a pending debounce timer whose
+      // effect already flipped loading on — reset it here so the
+      // spinner can't animate forever over an empty box.
+      setLoading(false);
       return;
     }
-    setLoading(true);
+    // `stale` guards the async gap: once q changes (cleanup runs),
+    // this effect's in-flight response must neither overwrite the
+    // newer query's results nor clobber its loading state.
+    let stale = false;
     const t = setTimeout(async () => {
+      setLoading(true);
       try {
         const res = await fetch(`/api/users/search?q=${encodeURIComponent(q)}`);
         const data = await res.json();
-        setResults(data.users ?? []);
+        if (!stale) setResults(data.users ?? []);
       } finally {
-        setLoading(false);
+        if (!stale) setLoading(false);
       }
     }, 200);
-    return () => clearTimeout(t);
+    return () => {
+      stale = true;
+      clearTimeout(t);
+    };
   }, [q]);
 
   // Mirrors NewMessageModal.openDM: check res.ok + the conversation id,

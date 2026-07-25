@@ -62,41 +62,21 @@ export async function POST(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  // ── DEBUG LOGGING (TEMPORARY) ───────────────────────────────
-  // These five log lines exist so we can pinpoint exactly which
-  // stage of the POST handler the request reaches. The expected
-  // log sequence on a successful @maxai mention is:
-  //   [chat POST] route hit url=...
-  //   [chat POST] auth ok user=...
-  //   [chat POST] body parsed: {...}
-  //   [chat POST] message inserted id=...
-  //   [chat POST] max-mention form=handle stream=... msg=...
-  // The FIRST line that DOESN'T appear in the terminal identifies
-  // the stage that's failing. Remove this whole block once the
-  // mention pipeline is confirmed working end-to-end.
-  console.log("[chat POST] route hit url=", req.url);
-
   let user;
   try {
     user = await requireUser();
-  } catch (authErr) {
-    console.log("[chat POST] AUTH FAILED:", authErr);
+  } catch {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
-  console.log(
-    `[chat POST] auth ok user=${user.id} username=${user.username}`
-  );
 
   const { id } = await params;
   let body: string;
   try {
     const parsed = PostSchema.parse(await req.json());
     body = parsed.body;
-  } catch (parseErr) {
-    console.log("[chat POST] BODY PARSE FAILED:", parseErr);
+  } catch {
     return NextResponse.json({ error: "BAD_REQUEST" }, { status: 400 });
   }
-  console.log(`[chat POST] body parsed stream=${id} body=${JSON.stringify(body)}`);
 
   const message = await prisma.chatMessage.create({
     data: { streamId: id, userId: user.id, body },
@@ -118,10 +98,6 @@ export async function POST(
       },
     },
   });
-
-  console.log(
-    `[chat POST] message inserted id=${message.id} userId=${message.userId} body=${JSON.stringify(message.body)}`
-  );
 
   // Broadcast over Supabase Realtime channel — same wire format
   // for human + Max messages so connected clients have one

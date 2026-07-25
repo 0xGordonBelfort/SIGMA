@@ -373,13 +373,18 @@ export async function stopStreamEgress(streamId: string): Promise<void> {
 
     console.info(`[streams/egress] stopped stream=${streamId}`);
   } finally {
-    // Clear egressId + hlsUrl regardless of stop outcome — the stream is over,
-    // so the card must fall back to its cover even if the LiveKit stop call
-    // hiccuped. updateMany so a deleted stream is a no-op.
+    // Clear hlsUrl regardless of stop outcome — the stream is over, so the
+    // card must fall back to its cover even if the LiveKit stop call hiccuped.
+    // Deliberately do NOT clear egressId: the trailing LiveKit EGRESS_COMPLETE
+    // webhook correlates by egressId to record the VOD recordingUrl (and to
+    // clear egressId itself). Nulling it here would make that terminal event
+    // unmatched and no stream would ever get a Replay URL. Streams are
+    // one-shot (only SCHEDULED→LIVE), so a lingering egressId on an ENDED row
+    // is inert. updateMany so a deleted stream is a no-op.
     await prisma.stream
       .updateMany({
         where: { id: streamId },
-        data: { egressId: null, hlsUrl: null },
+        data: { hlsUrl: null },
       })
       .catch((e) =>
         console.warn(

@@ -919,7 +919,10 @@ function MaxBubble({ body, ts }: { body: string; ts: number }) {
   return (
     <div className="group flex items-start gap-2.5 animate-max-message-in">
       <div className="pt-0.5">
-        <MaxOrb size={30} live={false} />
+        {/* frozen: static steady-state snapshot — every bubble
+            mounting its own live rAF canvas loop degrades the whole
+            app as the chat grows. Only the center orb stays live. */}
+        <MaxOrb size={30} live={false} frozen />
       </div>
       <div className="flex-1 min-w-0">
         <div
@@ -974,7 +977,10 @@ function MaxThinking() {
       aria-label="Max is thinking"
     >
       <div className="pt-0.5">
-        <MaxOrb size={30} breathing live={false} />
+        {/* frozen canvas snapshot + CSS breathe on the wrapper —
+            the "thinking" pulse survives without a per-bubble rAF
+            loop. */}
+        <MaxOrb size={30} breathing live={false} frozen />
       </div>
       <div
         className="rounded-2xl rounded-tl-md border border-green-500/40 bg-green-500/[0.07] px-3.5 py-3 inline-flex items-center gap-1.5"

@@ -93,35 +93,9 @@ async function runResolve() {
         resolvedAt?: Date;
       } = {};
 
+      let delta = 0;
       if (m > c.lastMultipleAwarded) {
-        const delta = calloutRewardDelta(c.lastMultipleAwarded, m);
-        if (delta > 0) {
-          await prisma.calloutReward.create({
-            data: {
-              calloutId: c.id,
-              userId: c.userId,
-              amount: delta,
-              multiple: m,
-            },
-          });
-          awardedRows++;
-          pointsAwarded += delta;
-          // Realtime nudge → the caller gets an exciting climb toast
-          // (CalloutRewardToaster subscribes to callouts:<userId>).
-          // Best-effort; never blocks the resolve loop.
-          await supabaseAdmin
-            .channel(`callouts:${c.userId}`)
-            .send({
-              type: "broadcast",
-              event: "climb",
-              payload: {
-                subjectName: c.subjectName,
-                multiple: m,
-                amount: delta,
-              },
-            })
-            .catch(() => {});
-        }
+        delta = calloutRewardDelta(c.lastMultipleAwarded, m);
         updates.lastMultipleAwarded = m;
       }
 
@@ -132,11 +106,67 @@ async function runResolve() {
       ) {
         updates.status = "RESOLVED";
         updates.resolvedAt = new Date(now);
-        resolved++;
       }
 
-      if (Object.keys(updates).length > 0) {
-        await prisma.callout.update({ where: { id: c.id }, data: updates });
+      if (Object.keys(updates).length === 0) continue;
+
+      // ONE transaction, guarded — the reward row and the
+      // lastMultipleAwarded advance commit together (a crash between
+      // them used to leave a stale watermark the next run re-awarded
+      // from). The updateMany's optimistic where (status still OPEN,
+      // watermark unmoved) makes overlapping runs idempotent: only
+      // the first to advance the row creates the reward; the loser
+      // matches 0 rows and skips.
+      const applied = await prisma.$transaction(async (tx) => {
+        const advanced = await tx.callout.updateMany({
+          where: {
+            id: c.id,
+            status: "OPEN",
+            lastMultipleAwarded: c.lastMultipleAwarded,
+          },
+          data: updates,
+        });
+        if (advanced.count === 0) return false;
+        if (delta > 0) {
+          await tx.calloutReward.create({
+            data: {
+              calloutId: c.id,
+              userId: c.userId,
+              amount: delta,
+              multiple: m,
+            },
+          });
+        }
+        return true;
+      });
+      if (!applied) continue;
+
+      if (updates.status === "RESOLVED") resolved++;
+      if (delta > 0) {
+        awardedRows++;
+        pointsAwarded += delta;
+        // Realtime nudge → the caller gets an exciting climb toast
+        // (CalloutRewardToaster subscribes to callouts:<userId>).
+        // Best-effort, AFTER commit; never blocks the resolve loop.
+        // Hold + remove the channel so the singleton admin client
+        // doesn't leak a RealtimeChannel per award (the auction bid
+        // pattern — auctions/[id]/bid/route.ts).
+        const ch = supabaseAdmin.channel(`callouts:${c.userId}`);
+        try {
+          await ch.send({
+            type: "broadcast",
+            event: "climb",
+            payload: {
+              subjectName: c.subjectName,
+              multiple: m,
+              amount: delta,
+            },
+          });
+        } catch {
+          /* best-effort — never blocks the resolve loop */
+        } finally {
+          void supabaseAdmin.removeChannel(ch);
+        }
       }
     } catch (e) {
       console.error(`[callouts/resolve] failed for ${c.id}:`, e);

@@ -24,8 +24,15 @@
 
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { fetchSolUsd } from "@/lib/launchpad/solUsdOracle";
 
 export const dynamic = "force-dynamic";
+
+/** Base units → whole tokens (lamports / USDC 1e6) — mirrors
+ *  rawToTokens in predictions/escrow/bets/route.ts. */
+function rawToTokens(raw: bigint, currency: string): number {
+  return Number(raw) / (currency === "USDC" ? 1e6 : 1e9);
+}
 
 const MAX_TRADERS_PER_REQUEST = 50;
 
@@ -88,8 +95,29 @@ export async function GET(
       firstAt: number;
     };
 
+    // Escrow-mirrored bets store TOKEN COUNTS in stakeUsdc (e.g. 0.05
+    // for a 0.05 SOL bet — predictions/escrow/bets fills the non-null
+    // AMM columns with stand-ins), so a $-denominated aggregation must
+    // convert through stakeRaw + currency instead. SOL converts at the
+    // live oracle rate; if the oracle is DOWN those bets are EXCLUDED
+    // (the trades route's rule: render nothing rather than a stale or
+    // invented rate) instead of mixing token counts into dollars.
+    const needsSolUsd = bets.some(
+      (b) => b.depositTxHash !== null && b.currency === "SOL"
+    );
+    const solUsd = needsSolUsd ? await fetchSolUsd().catch(() => null) : null;
+    const stakeUsdOf = (bet: (typeof bets)[number]): number | null => {
+      if (bet.depositTxHash === null) return Number(bet.stakeUsdc);
+      if (bet.stakeRaw == null) return null;
+      const tokens = rawToTokens(bet.stakeRaw, bet.currency ?? "SOL");
+      if (bet.currency === "USDC") return tokens;
+      return solUsd != null ? tokens * solUsd : null;
+    };
+
     const byUser = new Map<string, Entry>();
     for (const bet of bets) {
+      const stake = stakeUsdOf(bet);
+      if (stake === null) continue;
       let entry = byUser.get(bet.userId);
       if (!entry) {
         entry = {
@@ -103,7 +131,6 @@ export async function GET(
         };
         byUser.set(bet.userId, entry);
       }
-      const stake = Number(bet.stakeUsdc);
       entry.totalStake += stake;
       entry.betCount += 1;
       entry.firstAt = Math.min(entry.firstAt, bet.createdAt.getTime());

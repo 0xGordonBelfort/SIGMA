@@ -142,6 +142,13 @@ export async function POST(req: Request) {
     // and only when a CDN base is configured. Built from the same hlsPlaylistKey
     // the producer wrote, so the recorded URL provably matches the object.
     const isComplete = info.status === EgressStatus.EGRESS_COMPLETE;
+    // ENDING is NOT terminal: LiveKit delivers it (egress_updated) BEFORE the
+    // egress_ended COMPLETE event. Clearing egressId here would break the
+    // findUnique-by-egressId correlation the COMPLETE handler needs to record
+    // the VOD — recordingUrl could then never be written. On ENDING clear only
+    // hlsUrl; break the correlation only on the truly terminal statuses
+    // (COMPLETE/FAILED/ABORTED/LIMIT_REACHED).
+    const isTerminal = info.status !== EgressStatus.EGRESS_ENDING;
     const base = process.env.EGRESS_HLS_PUBLIC_BASE;
     let recordingUrl: string | undefined;
     if (isComplete && base) {
@@ -153,11 +160,12 @@ export async function POST(req: Request) {
         recordingUrl = hlsRecordingUrl(stream.id, base);
       }
     }
-    // Egress is terminal — clear hlsUrl so the card falls back to its cover,
-    // AND clear egressId so a later reordered/replayed ACTIVE for this egress
-    // can't re-publish a dead URL (it then falls through to the unmatched
-    // no-op). Idempotent; safe against chunk-1 stopStreamEgress, which sweeps
-    // any straggler egress by roomName, not egressId.
+    // Egress is winding down or dead — clear hlsUrl so the card falls back to
+    // its cover. On terminal statuses ALSO clear egressId so a later
+    // reordered/replayed ACTIVE for this egress can't re-publish a dead URL
+    // (it then falls through to the unmatched no-op). Idempotent; safe against
+    // chunk-1 stopStreamEgress, which sweeps any straggler egress by roomName,
+    // not egressId.
     //
     // On a clean COMPLETE the broadcast is over, so also flip the stream to
     // ENDED: a host who closed the tab (egress finished, but they never hit
@@ -169,7 +177,7 @@ export async function POST(req: Request) {
       where: { egressId },
       data: {
         hlsUrl: null,
-        egressId: null,
+        ...(isTerminal ? { egressId: null } : {}),
         ...(isComplete ? { status: "ENDED" as const, endedAt: new Date() } : {}),
         ...(recordingUrl ? { recordingUrl } : {}),
       },

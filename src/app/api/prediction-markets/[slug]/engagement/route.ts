@@ -108,15 +108,22 @@ export async function POST(
 
       let active = true;
       let engagementId: string | null = null;
+      let delta = 1;
 
       if (TOGGLE_KINDS.has(kind)) {
-        const existing = await tx.marketEngagement.findFirst({
+        // deleteMany, not findFirst+delete — MarketEngagement has no
+        // unique (marketId, userId, kind) key, so two concurrent
+        // POSTs can both pass a read-then-insert check and leave
+        // duplicate rows. Toggling OFF removes EVERY row of the kind
+        // and decrements by the true count removed, so a raced
+        // double-insert self-heals on the next toggle instead of
+        // leaving a permanently-active heart + a drifted counter.
+        const removed = await tx.marketEngagement.deleteMany({
           where: { marketId: market.id, userId: user.id, kind: kind as never },
-          select: { id: true },
         });
-        if (existing) {
-          await tx.marketEngagement.delete({ where: { id: existing.id } });
+        if (removed.count > 0) {
           active = false;
+          delta = -removed.count;
         } else {
           const created = await tx.marketEngagement.create({
             data: {
@@ -129,6 +136,7 @@ export async function POST(
           });
           engagementId = created.id;
           active = true;
+          delta = 1;
         }
       } else {
         // Action kind — always create a fresh row.
@@ -143,11 +151,11 @@ export async function POST(
         });
         engagementId = created.id;
         active = true;
+        delta = 1;
       }
 
       // Atomically bump the matching counter on the market row.
       const column = COUNTER_COLUMN[kind];
-      const delta = active ? 1 : -1;
       const updateData: Prisma.PredictionMarketUpdateInput = {
         [column]: { increment: delta },
       };
@@ -181,9 +189,12 @@ export async function POST(
     // Realtime — push the new counts so any subscribed clients
     // re-render in <1s. Same channel + best-effort pattern the
     // bet route uses; failure does not fail the engagement.
-    await supabaseAdmin
-      .channel(`prediction-market:${slug}`)
-      .send({
+    // Hold + remove the channel so the singleton admin client doesn't
+    // leak a RealtimeChannel per engagement (the auction bid pattern —
+    // auctions/[id]/bid/route.ts).
+    const ch = supabaseAdmin.channel(`prediction-market:${slug}`);
+    try {
+      await ch.send({
         type: "broadcast",
         event: "engagement:updated",
         payload: {
@@ -197,8 +208,12 @@ export async function POST(
             avatarUrl: user.avatarUrl ?? null,
           },
         },
-      })
-      .catch(() => {});
+      });
+    } catch {
+      /* best-effort — never fails the engagement */
+    } finally {
+      void supabaseAdmin.removeChannel(ch);
+    }
 
     return NextResponse.json({
       ok: true,
