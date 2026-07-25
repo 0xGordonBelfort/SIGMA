@@ -276,6 +276,16 @@ export function MarketEngagementRow({
       [countKey]: Math.max(0, prev[countKey] + optimisticDelta),
     }));
 
+    // Token cue cards ride this row through launchToPredictionShape with a
+    // `t-` slug — there IS no PredictionMarket row behind them, so the POST
+    // below would 404 and revert every ♥/repost/bookmark a beta user makes.
+    // Until the launch-heart API lands, keep the optimistic local state
+    // (the same behavior the grid cue cards get from useCardEngagement).
+    if (market.slug?.startsWith("t-")) {
+      setBusy(null);
+      return;
+    }
+
     try {
       const res = await fetch(
         `/api/prediction-markets/${market.slug}/engagement`,
