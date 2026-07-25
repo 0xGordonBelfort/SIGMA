@@ -114,11 +114,18 @@ export function LiveSpacesGrid({
 export function LiveSpaceCard({
   space,
   context = "feed",
+  hideMetrics = false,
 }: {
   space: LiveSpaceCardData;
   /** "dock" opens the v2 room INSIDE the Docking Station column; "feed"
    *  (default) opens it as a mid-screen modal. */
   context?: "feed" | "dock";
+  /** Skip the in-card ♥/◆/⋮ metric row. Timeline embeds pass this —
+   *  the PostCard engagement bar directly below already carries the
+   *  heart/diamond pair (the d49be19 de-dup convention: metrics live
+   *  ONLY in the engagement row on timeline surfaces). Standalone
+   *  mounts (live grid, dock module) keep the row. */
+  hideMetrics?: boolean;
 }) {
   const host = space.creator;
   const { openRoom } = useLiveRoom();
@@ -236,7 +243,10 @@ export function LiveSpaceCard({
 
         {/* ── Metric row (round 37): ♥ first · ◆ second-to-last · ⋮
             vertical last — the timeline cue-card grammar. Clicks stop
-            here so taps never join the room by accident. */}
+            here so taps never join the room by accident. Hidden on
+            timeline embeds (hideMetrics) — the post engagement bar
+            below the card already carries ♥/◆. */}
+        {!hideMetrics && (
         <div
           className="mt-2.5 flex items-center gap-4 border-t border-white/[0.06] pt-2"
           data-testid="live-space-metrics"
@@ -303,6 +313,7 @@ export function LiveSpaceCard({
             })}
           />
         </div>
+        )}
       </div>
     </div>
   );

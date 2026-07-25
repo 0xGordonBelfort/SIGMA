@@ -500,25 +500,6 @@ export function MarketEngagementRow({
         )}
         onClick={stop}
       >
-        {/* Heart */}
-        <EngagementButton
-          icon={
-            <Heart
-              size={iconSize}
-              className={
-                activeKinds.has("HEART") ? "fill-rose-400 text-rose-400" : ""
-              }
-              strokeWidth={2}
-            />
-          }
-          count={counts.heartCount}
-          active={activeKinds.has("HEART")}
-          activeClass="text-rose-300"
-          label={activeKinds.has("HEART") ? "Unheart" : "Heart"}
-          onClick={handleHeart}
-          compact={compact}
-        />
-
         {/* Reply — suppressed via `hideReply` on surfaces where a
             compose input sits directly above the row (Sigma
             tokens). Removing it lets the remaining 4 icons spread
@@ -599,6 +580,28 @@ export function MarketEngagementRow({
             </div>
           )}
         </div>
+
+        {/* Heart — AFTER Repost, matching the caller-bubble (PostCard
+            engagement bar) relative order: Reply · Repost · ♥ · … · ◆ ·
+            ⋮. The strip used to lead with ♥, giving the timeline three
+            competing metric orders (K2). */}
+        <EngagementButton
+          icon={
+            <Heart
+              size={iconSize}
+              className={
+                activeKinds.has("HEART") ? "fill-rose-400 text-rose-400" : ""
+              }
+              strokeWidth={2}
+            />
+          }
+          count={counts.heartCount}
+          active={activeKinds.has("HEART")}
+          activeClass="text-rose-300"
+          label={activeKinds.has("HEART") ? "Unheart" : "Heart"}
+          onClick={handleHeart}
+          compact={compact}
+        />
 
         {/* Call — 📣 megaphone. On cooldown the button greys out and
             shows the time remaining; otherwise it fires a call. The

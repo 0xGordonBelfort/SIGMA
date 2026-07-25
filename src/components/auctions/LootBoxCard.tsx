@@ -15,7 +15,7 @@ import { auctionCurrencyGlyph, formatBid } from "@/lib/auctions/format";
 import { auctionPill, PILL_TONE, PILL_TIP } from "@/lib/auctions/state";
 import type { AuctionVM } from "@/lib/auctions/types";
 import { DigitalClock } from "@/components/bagwork/DigitalClock";
-import { CircleAvatar } from "@/components/bagwork/CircleAvatar";
+import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow } from "@/components/org/BadgeIcon";
 import { LootBox3D } from "@/components/ui/LootBox3D";
 import { DiamondActionsMenu, SHARE_MENU_ITEMS } from "@/components/diamonds/DiamondActionsMenu";
@@ -134,7 +134,7 @@ export function LootBoxCard({
 
       {/* Platform byline */}
       <div className="flex items-center gap-2 px-0.5">
-        <CircleAvatar src={auction.seller.avatarUrl} alt={auction.seller.username} size={28} />
+        <Avatar src={auction.seller.avatarUrl} alt={auction.seller.username} size={28} />
         <span className="min-w-0 truncate text-[12px] font-semibold text-ink-300">@{auction.seller.username}</span>
         <BadgeRow badges={auction.seller.badges} size={13} max={2} />
         <span className="ml-auto shrink-0 text-[10.5px] text-ink-500">platform drop</span>
