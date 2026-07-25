@@ -1634,9 +1634,15 @@ function DexRowItem({
       if (mintPk) {
         const mint = mintPk;
         void (async () => {
+          // Connect if needed, then CONTINUE into the buy — returning here
+          // consumed the click (wallet connected, nothing bought) and the
+          // user had to press Buy again with no hint why.
           if (!h.sigma.ready) {
             await h.sigma.connect();
-            return;
+            if (!h.sigma.ready) {
+              flashItemToast("Connect your wallet to quick-buy");
+              return;
+            }
           }
           const quote = await h.sigma.quoteBuy(mint, solIn);
           await h.sigma.buy(mint, solIn, {
@@ -1645,6 +1651,13 @@ function DexRowItem({
           fireReward();
         })().catch((err) => {
           console.error("[Sigma DEX] Quick buy failed:", launch.ticker, err);
+          // Failures were console-only — the row just sat there. Surface
+          // them in the house bottom-center toast like every other row action.
+          flashItemToast(
+            err instanceof Error && err.message
+              ? `Quick buy failed — ${err.message}`
+              : `Quick buy failed for $${launch.ticker}`
+          );
         });
       } else {
         fireReward();
