@@ -26,6 +26,7 @@ import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
 import { makeReactionSource } from "@/lib/reaction-sources";
 import type { ReactionSourceClip } from "@/lib/clip-studio";
 import { formatCount } from "@/lib/streams/format";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { TIERS, TIER_LIST, type DiamondTier } from "@/lib/diamonds/tiers";
 import {
   VAULT_PRIZES,
@@ -59,7 +60,9 @@ const VERIFIED_BADGES: UserBadge[] = [
   { kind: "ORG", orgSlug: "delta", orgName: "Delta", badgeUrl: null },
 ];
 
-// Demo "recent reveals" feed (other collectors). The viewer's wins prepend live.
+// Demo "recent reveals" feed (other collectors) — a DEMO_MODE seam (demoMode.ts
+// contract): the real beta starts from an honest empty feed. The viewer's own
+// wins prepend live in both modes.
 const SEED_REVEALS: Reveal[] = [
   { id: 1, handle: "lumen", tier: "blue", ago: "2m", verified: true },
   { id: 2, handle: "nova", tier: "green", ago: "6m", verified: true },
@@ -224,7 +227,7 @@ export function DiamondVault({
 }) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [result, setResult] = useState<VaultOutcome | null>(null);
-  const [reveals, setReveals] = useState<Reveal[]>(SEED_REVEALS);
+  const [reveals, setReveals] = useState<Reveal[]>(() => (DEMO_MODE ? SEED_REVEALS : []));
   const [floorRange, setFloorRange] = useState<FloorRange>("24H");
   const [postOpen, setPostOpen] = useState(false); // the Post → Post / Quote Post / React modal
   const [quoteOpen, setQuoteOpen] = useState(false); // PostModal "Quote Post" → quote composer
@@ -500,29 +503,34 @@ export function DiamondVault({
         })}
       </div>
 
-      {/* floor-price trend chart (3 tier lines) — fills the bottom half */}
-      <FloorChart range={floorRange} />
+      {/* floor-price trend chart (3 tier lines) — fills the bottom half. The
+          series is fixture data (a DEMO_MODE seam) — the real beta shows the
+          honest placeholder panel until real floor trades feed it. */}
+      {DEMO_MODE ? <FloorChart range={floorRange} /> : <FloorChartEmpty />}
 
-      {/* cost (left) + time-range toggle (bottom-right of the column, below the chart) */}
+      {/* cost (left) + time-range toggle (bottom-right of the column, below the
+          chart — demo-only, there's nothing to zoom without a chart) */}
       <div className="mt-3 flex items-center justify-between gap-2">
         <div className="inline-flex items-center gap-1.5 rounded-lg bg-green-400/10 px-3 py-2 text-[11px] font-semibold text-green-300">
           <Coins size={13} />
           {cost} Green per scan
         </div>
-        <div className="inline-flex items-center gap-0.5 rounded-lg bg-ink-900/80 p-0.5 ring-1 ring-inset ring-white/10">
-          {(["1H", "6H", "24H"] as const).map((r) => (
-            <button
-              key={r}
-              type="button"
-              onClick={() => setFloorRange(r)}
-              className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold tabular-nums transition ${
-                floorRange === r ? "bg-green-400/20 text-green-200" : "text-ink-400 hover:text-white"
-              }`}
-            >
-              {r}
-            </button>
-          ))}
-        </div>
+        {DEMO_MODE ? (
+          <div className="inline-flex items-center gap-0.5 rounded-lg bg-ink-900/80 p-0.5 ring-1 ring-inset ring-white/10">
+            {(["1H", "6H", "24H"] as const).map((r) => (
+              <button
+                key={r}
+                type="button"
+                onClick={() => setFloorRange(r)}
+                className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold tabular-nums transition ${
+                  floorRange === r ? "bg-green-400/20 text-green-200" : "text-ink-400 hover:text-white"
+                }`}
+              >
+                {r}
+              </button>
+            ))}
+          </div>
+        ) : null}
       </div>
     </aside>
   );
@@ -532,6 +540,13 @@ export function DiamondVault({
     <aside className={`hidden flex-col ${BUBBLE} lg:flex`}>
       <PanelTitle>Recent Reveals</PanelTitle>
       <div className="mt-3 flex flex-col gap-1.5">
+        {/* Honest prod empty state (no demo seed rows) — the DiamondsRail
+            empty-strip grammar. The viewer's wins still prepend live. */}
+        {reveals.length === 0 ? (
+          <p className="py-10 text-sm text-ink-500">
+            No reveals yet — run a scan to be the first.
+          </p>
+        ) : null}
         {reveals.map((r) => {
           const t = TIERS[r.tier];
           const avatarSrc = `https://picsum.photos/seed/${r.handle}-pfp/120/120`;
@@ -541,6 +556,10 @@ export function DiamondVault({
               handle={r.handle}
               verified={r.verified}
               openOn="click"
+              // Every row is a demo/fixture handle (seed rows) or the local
+              // "you" placeholder — none has a real /profile route, so the
+              // card must not navigate (it would 404).
+              demo
               className={`grid cursor-pointer grid-cols-[auto_minmax(0,1fr)_auto_2.25rem_auto] items-center gap-2 rounded-lg border border-white/5 bg-white/[0.02] px-2.5 py-1.5 hover:border-white/10 hover:bg-white/[0.05] ${ROW_HOVER}`}
             >
               <Avatar src={avatarSrc} alt={r.handle} size={32} className="shrink-0 ring-1 ring-ink-700" />
@@ -1488,13 +1507,31 @@ function VaultMotes({ reduced }: { reduced: boolean }) {
 // recent tail. A ⋯ share menu (top-right) carries Post / Quote Post / Send via DM.
 export type FloorRange = "1H" | "6H" | "24H";
 
-// Per-tier 24H series (Gold dearest → Green cheapest); shorter ranges slice the tail.
+// Per-tier 24H series (Gold dearest → Green cheapest); shorter ranges slice the
+// tail. Fixture data — a DEMO_MODE seam: the chart renders only under
+// DEMO_MODE (prod shows FloorChartEmpty until real floor trades feed it).
 const FLOOR_24H: Record<DiamondTier, number[]> = {
   gold: [3.2, 3.35, 3.28, 3.5, 3.7, 3.62, 3.85, 4.0, 3.92, 4.15, 4.3, 4.22, 4.5, 4.7, 4.85, 5.1],
   blue: [1.7, 1.78, 1.74, 1.86, 1.98, 1.92, 2.08, 2.18, 2.12, 2.28, 2.4, 2.34, 2.52, 2.66, 2.78, 2.9],
   green: [0.85, 0.9, 0.88, 0.97, 1.06, 1.02, 1.14, 1.22, 1.18, 1.3, 1.4, 1.36, 1.5, 1.6, 1.65, 1.7],
 };
 const RANGE_POINTS: Record<FloorRange, number> = { "1H": 6, "6H": 10, "24H": 16 };
+
+// The honest prod stand-in for the floor chart (DEMO_MODE off): the same
+// container + title grammar as FloorChart, no fabricated series — just the
+// DiamondsRail-style empty note until real Market trades feed the chart.
+function FloorChartEmpty() {
+  return (
+    <div className="mt-[18px] flex flex-1 flex-col rounded-xl border border-white/5 bg-white/[0.02] p-3.5">
+      <span className="font-mono text-[9px] uppercase tracking-[0.18em] text-ink-500">
+        Floor Price
+      </span>
+      <p className="flex flex-1 items-center py-10 text-sm text-ink-500">
+        No floor data yet — Market trades will chart here.
+      </p>
+    </div>
+  );
+}
 
 function FloorChart({ range }: { range: FloorRange }) {
   const n = RANGE_POINTS[range];

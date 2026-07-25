@@ -59,6 +59,11 @@ const CHAT_USERNAMES = [
   "Reflecting-Gravity",
 ];
 
+// Max top-level messages kept in the simulated backlog — same cap
+// grammar as KickStyleChat, so a long-lived rail doesn't grow the
+// DOM without bound.
+const BACKLOG_CAP = 80;
+
 const CHAT_SEED_COMMENTS_BY_CATEGORY: Record<string, string[]> = {
   POLITICS: [
     "polls just shifted hard",
@@ -252,17 +257,25 @@ export function LiveChatBody({
   const [draft, setDraft] = useState("");
   const [replyTarget, setReplyTarget] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  // Whether the user is at (or near) the bottom of the chat — tracked
+  // on scroll so the auto-scroll below never yanks someone reading
+  // history back down when the simulator (or another user) appends.
+  const stickToBottomRef = useRef(true);
 
-  // Auto-scroll to bottom on new messages (matches the typical
-  // chat UX — the latest message is always visible).
+  // Auto-scroll to bottom on new messages — but ONLY while the user
+  // is already pinned near the bottom (typical chat UX: latest stays
+  // visible unless you've scrolled up to read history).
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
+    if (!stickToBottomRef.current) return;
     el.scrollTop = el.scrollHeight;
-  }, [messages.length]);
+  }, [messages]);
 
   // Soft simulator — drops a fresh comment every ~9s so the chat
   // visibly moves during design review. Real socket lands later.
+  // Backlog capped (same grammar as KickStyleChat's BACKLOG_CAP) so
+  // the DOM doesn't grow unbounded over long-lived sessions.
   useEffect(() => {
     const comments =
       CHAT_SEED_COMMENTS_BY_CATEGORY[market.category] ??
@@ -271,23 +284,29 @@ export function LiveChatBody({
     if (comments.length === 0) return;
     let i = 0;
     const id = setInterval(() => {
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `sim-${market.id}-${Date.now()}-${i}`,
-          username: CHAT_USERNAMES[i % CHAT_USERNAMES.length],
-          avatarUrl: null,
-          text: comments[i % comments.length],
-          kind: "comment",
-          tone: "neutral",
-          createdAt: Date.now(),
-          likes: 0,
-          reposts: 0,
-          liked: false,
-          reposted: false,
-          replies: [],
-        },
-      ]);
+      setMessages((prev) => {
+        // Cap the backlog so the DOM doesn't grow unbounded over
+        // long sessions — drop the oldest off the top.
+        const trimmed =
+          prev.length >= BACKLOG_CAP ? prev.slice(-BACKLOG_CAP + 1) : prev;
+        return [
+          ...trimmed,
+          {
+            id: `sim-${market.id}-${Date.now()}-${i}`,
+            username: CHAT_USERNAMES[i % CHAT_USERNAMES.length],
+            avatarUrl: null,
+            text: comments[i % comments.length],
+            kind: "comment",
+            tone: "neutral",
+            createdAt: Date.now(),
+            likes: 0,
+            reposts: 0,
+            liked: false,
+            reposted: false,
+            replies: [],
+          },
+        ];
+      });
       i++;
     }, 9_000);
     return () => clearInterval(id);
@@ -311,16 +330,24 @@ export function LiveChatBody({
       replies: [],
     };
     if (replyTarget) {
-      // Append as a nested reply under the targeted parent.
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === replyTarget
+      // Append under the targeted thread. The target may be a NESTED
+      // reply's id (ChatRow passes its own id from reply rows too) —
+      // resolve it to its TOP-LEVEL parent so the message attaches to
+      // that thread instead of silently matching nothing.
+      setMessages((prev) => {
+        const resolved = resolveReplyTarget(prev, replyTarget);
+        if (!resolved) return [...prev, newMsg]; // target gone — post top-level
+        return prev.map((m) =>
+          m.id === resolved.parent.id
             ? { ...m, replies: [...m.replies, newMsg] }
             : m
-        )
-      );
+        );
+      });
       setReplyTarget(null);
     } else {
+      // Sending your own top-level message re-pins the view to the
+      // bottom so it's visible even if you'd scrolled up.
+      stickToBottomRef.current = true;
       setMessages((prev) => [...prev, newMsg]);
     }
     setDraft("");
@@ -337,14 +364,22 @@ export function LiveChatBody({
     );
   }
 
+  // Same nested-aware walk as send() so the "Replying to @…" banner
+  // resolves reply-row targets too, not just top-level messages.
   const replyingTo = replyTarget
-    ? messages.find((m) => m.id === replyTarget)?.username ?? null
+    ? resolveReplyTarget(messages, replyTarget)?.target.username ?? null
     : null;
 
   return (
     <>
       <div
         ref={scrollRef}
+        onScroll={() => {
+          const el = scrollRef.current;
+          if (!el) return;
+          stickToBottomRef.current =
+            el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        }}
         // Bumped from `space-y-3` (12px) to `space-y-5` (20px) so
         // each chat thread gets ~10px more breathing room above it.
         // Matches the looser cadence the main For You timeline uses
@@ -682,6 +717,22 @@ function renderWithMentions(text: string): React.ReactNode[] {
     out.push(text.slice(lastIndex));
   }
   return out;
+}
+
+/** Resolve a reply target that may be a NESTED reply's id (replies
+ *  nest exactly one level): returns the top-level parent to attach a
+ *  new reply under, plus the targeted message itself (drives the
+ *  "Replying to @…" banner). Null when the id matches nothing. */
+function resolveReplyTarget(
+  messages: ChatMessage[],
+  id: string
+): { parent: ChatMessage; target: ChatMessage } | null {
+  for (const m of messages) {
+    if (m.id === id) return { parent: m, target: m };
+    const nested = m.replies.find((r) => r.id === id);
+    if (nested) return { parent: m, target: nested };
+  }
+  return null;
 }
 
 function walkAndToggle(

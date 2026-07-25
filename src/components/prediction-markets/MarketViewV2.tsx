@@ -40,6 +40,7 @@ import {
   BigLeadDisplay,
   InlineTrade,
   formatUsdc,
+  outcomeDisplayLabel,
   pricePct,
 } from "./PredictionPageRightRail";
 import { PredictionPriceChart } from "./PredictionPriceChart";
@@ -76,6 +77,10 @@ export function MarketViewV2({
   const yesPct = pricePct(yes?.currentPrice);
   const noPct = pricePct(no?.currentPrice);
   const yesLeads = yesPct >= noPct;
+  // Real outcome labels for the two positional slots — binary keeps
+  // YES/NO, SPORTS/MULTI_OUTCOME show their actual outcome names.
+  const yesLabel = outcomeDisplayLabel(yes?.label, "YES");
+  const noLabel = outcomeDisplayLabel(no?.label, "NO");
 
   // Esc returns to the grid (the back square does the same).
   useEffect(() => {
@@ -107,7 +112,11 @@ export function MarketViewV2({
       </div>
 
       <div className="mx-auto w-full max-w-[1720px] px-6 py-5">
-        <div className="grid grid-cols-[minmax(0,1fr)_400px] items-start gap-5">
+        {/* Responsive: single stacked column below lg (the fixed 400px
+            trade column would otherwise crush the chart column and
+            force horizontal scrolling on phones); the V2 two-column
+            grammar holds from lg up. */}
+        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_400px] items-start gap-5">
           {/* ── LEFT — header card + chart card + engagement + chat/news ── */}
           <div className="min-w-0 space-y-5">
             {/* Market identity header — the TokenHeader recipe. */}
@@ -144,7 +153,12 @@ export function MarketViewV2({
                     )}
                   </div>
                   <div className="mt-3">
-                    <BigLeadDisplay yesPct={yesPct} noPct={noPct} />
+                    <BigLeadDisplay
+                      yesPct={yesPct}
+                      noPct={noPct}
+                      yesLabel={yesLabel}
+                      noLabel={noLabel}
+                    />
                   </div>
                 </div>
               </div>
@@ -154,7 +168,7 @@ export function MarketViewV2({
                 REAL probability chart. */}
             <div className={`${CARD} p-4`}>
               <div className="flex items-center gap-1.5 text-[13px] font-medium text-[#8b938b]">
-                {yesLeads ? "YES" : "NO"} probability
+                {yesLeads ? yesLabel : noLabel} probability
               </div>
               <div className="mt-0.5 flex items-baseline gap-2.5">
                 <span className="text-[34px] font-bold leading-none tracking-tight text-white">
@@ -165,7 +179,7 @@ export function MarketViewV2({
                     yesLeads ? "text-[#93c5fd]" : "text-[#fdba74]"
                   }`}
                 >
-                  {yesLeads ? `NO ${noPct}%` : `YES ${yesPct}%`}{" "}
+                  {yesLeads ? `${noLabel} ${noPct}%` : `${yesLabel} ${yesPct}%`}{" "}
                   <span className="text-[#8b938b]">other side</span>
                 </span>
               </div>

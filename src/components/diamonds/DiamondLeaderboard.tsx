@@ -8,6 +8,7 @@
 // rotating; the popover follows the card via DiamondProfileCard's rAF re-measure loop.
 import { Gem, Trophy } from "lucide-react";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { DiamondProfileCard } from "./DiamondProfileCard";
 import { formatCount } from "@/lib/streams/format";
 
@@ -20,6 +21,8 @@ const VERIFIED_BADGES: UserBadge[] = [
   { kind: "ORG", orgSlug: "delta", orgName: "Delta", badgeUrl: null },
 ];
 
+// Fixture holders — a DEMO_MODE seam (demoMode.ts contract): the real beta
+// shows the honest empty strip until a real leaderboard feeds this rail.
 const HOLDERS: Holder[] = [
   { handle: "titan", diamonds: 48920, verified: true },
   { handle: "nova", diamonds: 41330, verified: true },
@@ -34,8 +37,11 @@ const HOLDERS: Holder[] = [
 ];
 
 export function DiamondLeaderboard() {
+  // Fixture holders render only under DEMO_MODE — the real beta shows the
+  // honest empty strip (the DiamondsRail grammar) until real ranks exist.
+  const holders = DEMO_MODE ? HOLDERS : [];
   // Doubled so the marquee can translate -50% and loop seamlessly.
-  const loop = [...HOLDERS, ...HOLDERS];
+  const loop = [...holders, ...holders];
 
   return (
     <section>
@@ -44,21 +50,29 @@ export function DiamondLeaderboard() {
         Top 10 Diamond Leaderboard
       </div>
 
-      {/* The carousel never pauses — hovering opens a profile card that tracks its
-          still-moving pill (see DiamondProfileCard's rAF loop). */}
+      {/* Honest prod empty state (DEMO_MODE off) — the DiamondsRail empty-strip
+          grammar. Otherwise: the carousel never pauses — hovering opens a
+          profile card that tracks its still-moving pill (see
+          DiamondProfileCard's rAF loop). */}
+      {holders.length === 0 ? (
+        <p className="py-10 text-sm text-ink-500">
+          No collectors ranked yet — earn Green Diamonds to claim a spot.
+        </p>
+      ) : (
       <div className="relative overflow-x-clip overflow-y-visible">
         <div
           className="flex w-max gap-2"
           style={{ animation: "sigma-diamond-marquee 48s linear infinite" }}
         >
           {loop.map((h, i) => {
-            const rank = (i % HOLDERS.length) + 1;
+            const rank = (i % holders.length) + 1;
             return (
               <DiamondProfileCard
                 key={i}
                 handle={h.handle}
                 verified={h.verified}
                 diamonds={h.diamonds}
+                demo
                 className="relative flex h-14 w-[240px] shrink-0 cursor-pointer items-center gap-2 rounded-xl border border-white/10 bg-ink-800 pl-1.5 pr-2.5 transition-all duration-150 ease-out will-change-transform hover:-translate-y-0.5 hover:border-white/30 active:scale-[0.98]"
               >
                 <span className="w-3.5 shrink-0 text-center text-[12px] font-bold tabular-nums text-ink-500">
@@ -86,6 +100,7 @@ export function DiamondLeaderboard() {
           })}
         </div>
       </div>
+      )}
     </section>
   );
 }

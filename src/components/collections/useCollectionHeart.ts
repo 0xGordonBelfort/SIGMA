@@ -82,7 +82,22 @@ export function useCollectionHeart(
       showNote("Can't heart your own");
       return;
     }
-    if (lastHeartAt && Date.now() - lastHeartAt < HEART_COOLDOWN_MS) {
+    // Cooldown gate — re-read localStorage at CLICK time, not just the mounted
+    // state: the marquee rails render duplicated instances of the same
+    // collection (plus its table row), and each copy hydrates lastHeartAt only
+    // once at mount. Without this re-read, hearting one instance leaves every
+    // other already-mounted copy holding a stale null and happily accepting
+    // another heart within the hour.
+    let last = lastHeartAt;
+    try {
+      const raw = window.localStorage.getItem(heartKey);
+      const t = raw ? Number(raw) : NaN;
+      if (Number.isFinite(t) && (last === null || t > last)) last = t;
+    } catch {
+      /* localStorage unavailable — in-memory only */
+    }
+    if (last && Date.now() - last < HEART_COOLDOWN_MS) {
+      if (last !== lastHeartAt) setLastHeartAt(last); // sync the stale copy
       showNote("1 heart per hour");
       return;
     }

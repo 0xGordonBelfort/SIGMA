@@ -119,16 +119,23 @@ export function MintingCueCard({
                 <span className="shrink-0 font-extrabold text-green-300" style={{ textShadow: "0 0 8px rgba(74,222,128,0.4)" }}>{price}</span>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => onMint?.(c)}
-              className={cn(
-                "inline-flex h-8 shrink-0 items-center justify-center rounded-lg px-3.5 text-[12.5px] font-bold transition-all duration-150 ease-out will-change-transform hover:-translate-y-px active:scale-[0.97]",
-                c.status === "LIVE" ? "bg-green-500 text-black hover:bg-green-400" : "bg-ink-800 text-ink-200 ring-1 ring-inset ring-white/10 hover:bg-ink-700"
-              )}
-            >
-              {c.status === "LIVE" ? "Mint" : c.status === "UPCOMING" ? "Notify me" : "View"}
-            </button>
+            {/* LIVE only. UPCOMING used to read "Notify me" and SOLD_OUT
+                "View", but neither had any backing behavior (no notify
+                subscription, no collection detail page yet) — a silent no-op
+                button reads as broken, so those states show no button until
+                the real destinations exist. */}
+            {c.status === "LIVE" ? (
+              <button
+                type="button"
+                onClick={() => onMint?.(c)}
+                className={cn(
+                  "inline-flex h-8 shrink-0 items-center justify-center rounded-lg px-3.5 text-[12.5px] font-bold transition-all duration-150 ease-out will-change-transform hover:-translate-y-px active:scale-[0.97]",
+                  "bg-green-500 text-black hover:bg-green-400"
+                )}
+              >
+                Mint
+              </button>
+            ) : null}
           </div>
         </div>
 
@@ -154,7 +161,7 @@ export function MintingCueCard({
           onClick={onHeart}
           title="Heart this collection — once per hour"
           aria-label={`Heart ${c.name}`}
-          className="absolute bottom-2 right-2 z-[6] inline-flex items-center gap-1.5 font-mono text-[13px] font-extrabold tabular-nums text-rose-300 opacity-0 transition-transform transition-opacity duration-200 hover:scale-110 active:scale-90 group-hover:opacity-100 group-focus-within:opacity-100"
+          className="absolute bottom-2 right-2 z-[6] inline-flex items-center gap-1.5 font-mono text-[13px] font-extrabold tabular-nums text-rose-300 opacity-0 transition-[transform,opacity] duration-200 hover:scale-110 active:scale-90 group-hover:opacity-100 group-focus-within:opacity-100"
           style={{ filter: "drop-shadow(0 1px 6px rgba(0,0,0,0.95))" }}
         >
           <Heart size={13} fill="currentColor" strokeWidth={0} />

@@ -126,6 +126,9 @@ export function PredictionMarketsPageLayout({
         }),
       });
       router.refresh();
+      // Hand the confirmed signature back so the composer's success
+      // state renders the REAL on-chain receipt (tx + explorer link).
+      return { signature: res.signature };
     },
     [escrow, router]
   );

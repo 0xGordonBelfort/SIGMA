@@ -7,14 +7,13 @@
 // markets. Opens above the ExpandedMarketModal when the user picks
 // "Quote post" from the repost dropdown. Single-line caption input
 // with the standard 280-character timeline limit, inline preview
-// pill showing the market being quoted, and a "Quote & Post" CTA
-// that mocks a 900ms network roundtrip and reports the caption
-// back to the caller.
+// pill showing the market being quoted, and a "Quote & Post" CTA.
 //
-// Production wiring would POST to /api/posts with
-// `repostedMarketId` + `body: caption` — this design surface
-// fakes the roundtrip so the flow feels real before the backend
-// lands.
+// Submit is REAL: sync `onSubmit` callers (the quote flows) delegate
+// the network call to the composer, which POSTs the caption + market
+// share line to /api/posts — the same pattern Bag Work's
+// BountyQuoteModal uses. Async `onSubmit` callers (the 📣 Call flow)
+// own their own roundtrip; the composer just awaits it.
 
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -113,11 +112,33 @@ export function MarketQuoteComposer({
           );
         });
     } else {
-      // Legacy sync path (quote flow) — unchanged pacing.
-      window.setTimeout(() => {
-        setPosting(false);
-        onClose();
-      }, 900);
+      // Sync path (quote flows): the caller only ran its optimistic UI
+      // bumps — the composer makes the REAL timeline post. Same grammar
+      // as Bag Work's BountyQuoteModal: POST /api/posts with the comment
+      // budgeted around the appended share line + URL (the route caps
+      // body at 500 chars). Closes only on success; a failure keeps the
+      // composer open with the caption intact.
+      const shareUrl =
+        typeof window !== "undefined"
+          ? `${window.location.origin}/prediction-markets#${market.slug}`
+          : `/prediction-markets#${market.slug}`;
+      const tail = `Trading "${market.question}" on Sigma\n${shareUrl}`;
+      const comment = trimmed.slice(0, Math.max(0, 500 - tail.length - 2));
+      const text = `${comment ? `${comment}\n\n` : ""}${tail}`;
+      fetch("/api/posts", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ body: text }),
+      })
+        .then((res) => {
+          if (!res.ok) throw new Error("post failed");
+          setPosting(false);
+          onClose();
+        })
+        .catch(() => {
+          setPosting(false);
+          setError("Couldn't post that. Please try again.");
+        });
     }
   }
 
@@ -132,8 +153,12 @@ export function MarketQuoteComposer({
     // z-[160] — same layer ClipQuoteComposer uses. Sits ABOVE the
     // ExpandedMarketModal frame (z-[120]) and its action cluster
     // (z-[140]) so the composer captures all input while open.
+    // No viewport gate (matches Bag Work's BountyQuoteModal): this row
+    // mounts on sub-lg surfaces too (MarketViewV2, timeline embeds) —
+    // a `hidden lg:` gate here would scroll-lock the page behind an
+    // invisible modal with no touch-reachable dismiss.
     <div
-      className="fixed inset-0 z-[160] hidden lg:flex items-center justify-center px-4 py-6"
+      className="fixed inset-0 z-[160] flex items-center justify-center px-4 py-6"
       role="dialog"
       aria-modal="true"
       aria-label={dialogLabel ?? "Quote post market"}
@@ -221,7 +246,8 @@ export function MarketQuoteComposer({
           </div>
         </div>
 
-        {/* Inline submit error — real async submits only. */}
+        {/* Inline submit error — both the composer's own /api/posts
+            call and async caller-owned submits surface here. */}
         {error && (
           <p className="px-4 pb-1 text-[11px] font-bold text-rose-300">
             {error}

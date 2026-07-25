@@ -43,6 +43,7 @@ export function DiamondProfileCard({
   className,
   onOpenChange,
   openOn = "hover",
+  demo = false,
   children,
 }: {
   handle: string;
@@ -55,6 +56,10 @@ export function DiamondProfileCard({
   /** How the card opens: "hover" (Top-10 leaderboard) or "click" (Recent Reveals,
    *  where the row/avatar must be clicked to reveal the card). */
   openOn?: "hover" | "click";
+  /** Demo/fixture handle — no real user row exists, so /profile/<handle> would
+   *  land on the app's 404. When set, clicks never navigate (the popover still
+   *  opens; hearts celebrate locally like every demo surface). */
+  demo?: boolean;
   children: ReactNode;
 }) {
   const router = useRouter();
@@ -103,8 +108,12 @@ export function DiamondProfileCard({
     setPos(null);
   };
   // Navigate to the user's profile (click on the card body, or on the trigger in
-  // hover mode). Front-end route is /profile/<handle>.
-  const goToProfile = () => router.push(`/profile/${handle}`);
+  // hover mode). Front-end route is /profile/<handle>. Demo handles have no real
+  // profile row — navigating would 404, so the gate no-ops for them.
+  const goToProfile = () => {
+    if (demo) return;
+    router.push(`/profile/${handle}`);
+  };
 
   const open = pos !== null;
 
@@ -179,7 +188,7 @@ export function DiamondProfileCard({
             onMouseLeave={openOn === "hover" ? hide : undefined}
             onClick={goToProfile}
             style={{ position: "fixed", left: pos.left, top: pos.top, width: PW }}
-            className="z-[200] animate-sigma-pop-in cursor-pointer overflow-hidden rounded-xl border border-ink-700 bg-ink-950/95 p-3 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.85)] backdrop-blur-md"
+            className={`z-[200] animate-sigma-pop-in ${demo ? "" : "cursor-pointer "}overflow-hidden rounded-xl border border-ink-700 bg-ink-950/95 p-3 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.85)] backdrop-blur-md`}
           >
             {/* gradient banner */}
             <div
