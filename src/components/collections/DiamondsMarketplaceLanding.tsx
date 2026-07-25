@@ -10,6 +10,7 @@
 // backend lands — the section hints say so.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { Search, Heart, ChevronLeft, ChevronRight, ChevronsUpDown, Plus, Star } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { TIERS } from "@/lib/diamonds/tiers";
@@ -74,8 +75,19 @@ function useAutoScroll(ref: React.RefObject<HTMLDivElement | null>, pxPerTick = 
 
 /* ── Auctions rail card — the Diamonds-rail size (168px square cue card).
    Rest = pure art (+ LIVE pill); hover = top strip (title + seller) with the
-   current bid bottom-left and the share kebab bottom-right. ── */
-function AuctionCueCard({ auction: a }: { auction: AuctionVM }) {
+   current bid bottom-left and the share kebab bottom-right. The card body is
+   CLICKABLE like the real Auctions-tab AuctionCard: a real auction carries a
+   stretched Link to its bid page; a demo row (no detail page) switches to the
+   Auctions tab via onOpenAuctions. ── */
+function AuctionCueCard({
+  auction: a,
+  onOpenAuctions,
+}: {
+  auction: AuctionVM;
+  /** Demo rows have no /diamonds/auctions/[id] page — clicking them jumps to
+   *  the Auctions tab (the real board) instead. */
+  onOpenAuctions?: () => void;
+}) {
   const t = a.tier ? TIERS[a.tier] : null;
   const media: React.CSSProperties = t
     ? { background: t.cardBg }
@@ -124,6 +136,19 @@ function AuctionCueCard({ auction: a }: { auction: AuctionVM }) {
         <span className="absolute bottom-1.5 right-1.5 z-10 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100" style={{ filter: "drop-shadow(0 1px 6px rgba(0,0,0,0.95))" }}>
           <CollectionShareMenu collection={shareVM} />
         </span>
+        {/* Whole-card click — the AuctionCard stretched-Link grammar (kebab +
+            bid chip sit above it via z-10). A real auction links to its bid
+            page; a demo row (no detail page) jumps to the Auctions tab. */}
+        {!a.demo ? (
+          <Link href={`/diamonds/auctions/${a.id}`} className="absolute inset-0 z-[6] rounded-xl" aria-label={a.title} />
+        ) : onOpenAuctions ? (
+          <button
+            type="button"
+            onClick={onOpenAuctions}
+            className="absolute inset-0 z-[6] rounded-xl"
+            aria-label={`${a.title} — open the Auctions tab`}
+          />
+        ) : null}
       </div>
     </article>
   );
@@ -383,10 +408,14 @@ export function DiamondsRail({ search = "" }: { search?: string }) {
 export function DiamondsMarketplaceLanding({
   search: externalSearch,
   onList,
+  onOpenAuctions,
 }: {
   search?: string;
   /** Opens the List-a-collectible modal (DiamondsView wires its own). */
   onList?: () => void;
+  /** Switches to the Auctions tab — demo auction-rail cards (which have no
+   *  detail page) click through to the real board via this. */
+  onOpenAuctions?: () => void;
 }) {
   // Fixture collections/auctions are a DEMO_MODE seam (demoMode.ts
   // contract): the real beta renders honest empty sections until the
@@ -569,7 +598,7 @@ export function DiamondsMarketplaceLanding({
       <SectionHead title="Auctions" hint="live bidding · sample data" onLeft={scroll(auctionRail, -368)} onRight={scroll(auctionRail, 368)} />
       <div ref={auctionRail} className="flex gap-3.5 overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {[...auctions, ...auctions, ...auctions, ...auctions].map((a, i) => (
-          <AuctionCueCard key={`${a.id}-${Math.floor(i / Math.max(auctions.length, 1))}`} auction={a} />
+          <AuctionCueCard key={`${a.id}-${Math.floor(i / Math.max(auctions.length, 1))}`} auction={a} onOpenAuctions={onOpenAuctions} />
         ))}
         {auctions.length === 0 ? (
           <p className="py-10 text-sm text-ink-500">

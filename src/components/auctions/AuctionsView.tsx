@@ -45,7 +45,19 @@ function StatBox({ label, value, money = false }: { label: string; value: string
   );
 }
 
-export function AuctionsView({ canCreate, canLoot, viewerId }: { canCreate: boolean; canLoot: boolean; viewerId: string | null }) {
+export function AuctionsView({
+  canCreate,
+  canLoot,
+  viewerId,
+  search: externalSearch = "",
+}: {
+  canCreate: boolean;
+  canLoot: boolean;
+  viewerId: string | null;
+  /** The /diamonds header's persistent "Search diamonds…" box — ANDs with the
+   *  board's own toolbar search (the DiamondsMarketplaceLanding pattern). */
+  search?: string;
+}) {
   const [rows, setRows] = useState<AuctionVM[]>(() => (DEMO_MODE ? demoAuctions() : []));
   const [filter, setFilter] = useState<Filter>("all");
   const [search, setSearch] = useState("");
@@ -103,14 +115,16 @@ export function AuctionsView({ canCreate, canLoot, viewerId }: { canCreate: bool
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const g = externalSearch.trim().toLowerCase();
     return rows.filter((a) => {
       if (filter === "nft" && a.kind !== "NFT") return false;
       if (filter === "loot" && a.kind !== "LOOT_BOX") return false;
       if (filter === "ending" && !endingSoon(a.endsAt)) return false;
       if (q && !`${a.title} ${a.seller.username}`.toLowerCase().includes(q)) return false;
+      if (g && !`${a.title} ${a.seller.username}`.toLowerCase().includes(g)) return false;
       return true;
     });
-  }, [rows, filter, search]);
+  }, [rows, filter, search, externalSearch]);
 
   const liveCount = rows.length;
   const endingCount = rows.filter((a) => endingSoon(a.endsAt)).length;

@@ -38,6 +38,7 @@ import {
   TraderRowComponent,
   formatCategory,
   formatUsdc,
+  outcomeDisplayLabel,
   pricePct,
   useTraders,
 } from "./PredictionPageRightRail";
@@ -133,22 +134,28 @@ export function ExpandedMarketModal({
     window.setTimeout(() => setFlash(null), 1600);
   }
   function handleShare() {
-    // Use native web-share when available; fall back to flashing
-    // the action confirmation. Real share-link copy + Sigma DM
-    // surface ship in a follow-up.
+    // Use native web-share when available; otherwise copy the link to
+    // the clipboard — the same fallback MarketEngagementRow's
+    // handleShareNative uses at the bottom of this modal. The "copied"
+    // confirmation only fires when a copy actually happened.
+    const url =
+      typeof window !== "undefined"
+        ? `${window.location.origin}/prediction-markets#${market.slug}`
+        : undefined;
     if (typeof navigator !== "undefined" && navigator.share) {
       navigator
         .share({
           title: market.question,
           text: `Trading "${market.question}" on Sigma`,
-          url:
-            typeof window !== "undefined"
-              ? `${window.location.origin}/prediction-markets#${market.slug}`
-              : undefined,
+          ...(url ? { url } : {}),
         })
         .catch(() => {});
+    } else if (url && typeof navigator !== "undefined" && navigator.clipboard) {
+      navigator.clipboard
+        .writeText(url)
+        .then(() => flashFor("Share link copied"))
+        .catch(() => {});
     }
-    flashFor("Share link copied");
   }
   function handleDirectRepost() {
     setReposted((r) => !r);
@@ -165,8 +172,9 @@ export function ExpandedMarketModal({
   }
   function handleQuoteSubmit(caption: string) {
     // Caller-side optimistic update — flip reposted true so the
-    // button reflects the engagement, then show a flash. Caption
-    // would ship to /api/posts as a quote-post body.
+    // button reflects the engagement, then show a flash. The composer
+    // itself makes the real POST /api/posts (sync-onSubmit contract)
+    // and stays open with an inline error if it fails.
     setReposted(true);
     flashFor(caption ? "Quote posted to feed" : "Reposted to feed");
   }
@@ -301,7 +309,12 @@ export function ExpandedMarketModal({
               {market.question}
             </h2>
             <div className="mt-2 flex items-end gap-3">
-              <BigLeadDisplay yesPct={yesPct} noPct={noPct} />
+              <BigLeadDisplay
+                yesPct={yesPct}
+                noPct={noPct}
+                yesLabel={outcomeDisplayLabel(yes?.label, "YES")}
+                noLabel={outcomeDisplayLabel(no?.label, "NO")}
+              />
               <div className="flex items-center gap-1.5 text-[10px] text-ink-400 tabular-nums pb-1">
                 {/* Paper chip beside the header's $ volume — one
                     badge + one explainer for the whole modal; the

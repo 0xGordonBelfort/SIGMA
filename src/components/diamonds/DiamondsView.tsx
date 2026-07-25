@@ -40,6 +40,18 @@ import type { DiamondMarketData, DiamondBundleVM } from "@/lib/diamonds/types";
 
 const GREEN_RGB = "74,222,128";
 
+// Friendly copy per known scan-endpoint error CODE. The Vault's error panel
+// renders these verbatim (suffixed with "· your diamonds are safe"), so keep
+// them short scanner-voice lines — never a raw code like NO_WALLET.
+const SCAN_ERROR_COPY: Record<string, string> = {
+  UNAUTHORIZED: "Your session expired — sign in again to scan",
+  NO_WALLET: "Link a wallet first so the Vault can deliver your collectible",
+  INSUFFICIENT_DIAMONDS: "Not enough Green Diamonds — your balance may have just changed",
+  VAULT_NOT_CONFIGURED: "The Vault is offline right now — try again later",
+  SCAN_FAILED: "The scan couldn't complete — try again",
+  NONCE_CONFLICT: "That scan was already submitted — start a fresh scan",
+};
+
 // Celebration burst per Vault outcome (null = no burst).
 const WIN_BURST: Record<VaultOutcome, { color: string; intensity: number } | null> = {
   gold: { color: TIERS.gold.rgb, intensity: 1.9 },
@@ -72,7 +84,8 @@ export function DiamondsView({
       ? tabParam
       : "diamonds"
   );
-  /** The persistent header-row search — filters the Marketplace landing. */
+  /** The persistent header-row search — filters the active tab's content
+   *  (Collections landing, Diamonds browse grid, Auctions board). */
   const [globalSearch, setGlobalSearch] = useState("");
   // Green Diamond balance — debited per scan.
   const [balance, setBalance] = useState(data.balance);
@@ -99,11 +112,16 @@ export function DiamondsView({
     setBurst((n) => n + 1);
   };
 
-  // Browse pipeline: tier filter → seller search → sort. Each stage returns a fresh
-  // array (filter/spread), so the final .sort() never mutates data.bundles. Default
-  // "rarity" sort = rarest first (Gold → Blue → Green), then cheapest within a tier.
+  // Browse pipeline: tier filter → seller search → global search → sort. Each stage
+  // returns a fresh array (filter/spread), so the final .sort() never mutates
+  // data.bundles. Default "rarity" sort = rarest first (Gold → Blue → Green), then
+  // cheapest within a tier. The header's "Search diamonds…" box ANDs with the
+  // toolbar's seller search and matches tier label, serial and seller — so typing
+  // in the page's most prominent search field actually filters this grid (it used
+  // to feed only the Collections landing).
   const visible = useMemo(() => {
     const q = sellerQuery.trim().toLowerCase();
+    const g = globalSearch.trim().toLowerCase();
     const byRarity = (a: DiamondBundleVM, b: DiamondBundleVM) =>
       TIERS[a.tier].order - TIERS[b.tier].order || a.priceSol - b.priceSol;
     const comparators: Record<
@@ -123,14 +141,23 @@ export function DiamondsView({
           b.seller.username.toLowerCase().includes(q) ||
           (b.seller.displayName?.toLowerCase().includes(q) ?? false)
       )
+      .filter(
+        (b) =>
+          !g ||
+          `${TIERS[b.tier].label} #${b.serial} ${b.seller.username} ${b.seller.displayName ?? ""}`
+            .toLowerCase()
+            .includes(g)
+      )
       .sort(comparators[sort]);
-  }, [data.bundles, tierFilter, sellerQuery, sort]);
+  }, [data.bundles, tierFilter, sellerQuery, globalSearch, sort]);
 
   const total = data.bundles.length;
-  const filtersActive = tierFilter !== "all" || sellerQuery.trim() !== "";
+  const filtersActive =
+    tierFilter !== "all" || sellerQuery.trim() !== "" || globalSearch.trim() !== "";
   const clearFilters = () => {
     setTierFilter("all");
     setSellerQuery("");
+    setGlobalSearch("");
   };
 
   const onBuy = (b: DiamondBundleVM) => {
@@ -175,15 +202,17 @@ export function DiamondsView({
         restore();
         // Surface a friendly line, never a raw error CODE. The scan
         // endpoint's 429 returns `{ error: "RATE_LIMITED" }` (no human
-        // copy), so translate that to a scanner-voice message; any other
-        // failure keeps its server `error` string, falling back to a
-        // generic line. This message renders in the Vault's error panel.
+        // copy), so translate that to a scanner-voice message; every other
+        // known code maps through SCAN_ERROR_COPY, and unknown failures
+        // fall back to a generic line (never the raw server string). This
+        // message renders in the Vault's error panel.
         if (r.status === 429) {
           throw new Error(
             "The Vault needs a moment — you're scanning too fast. Try again shortly."
           );
         }
-        throw new Error(typeof j.error === "string" ? j.error : "Scan failed");
+        const code = typeof j.error === "string" ? j.error : "";
+        throw new Error(SCAN_ERROR_COPY[code] ?? "Scan failed");
       }
       if (typeof j.newBalance === "number") setBalance(j.newBalance);
       // A refunded win (out of stock / transfer failed) delivered nothing → treat as a miss.
@@ -215,15 +244,20 @@ export function DiamondsView({
           tabs | short search | List, ~30px above the content. ── */}
       <div className="mb-[30px] flex flex-wrap items-center justify-center gap-3">
         <DiamondMarketTabs value={tab} onChange={setTab} />
-        <label className="flex h-11 w-[240px] items-center gap-2 rounded-xl border border-ink-700 bg-ink-850 px-3.5">
-          <Search size={14} className="shrink-0 text-ink-500" />
-          <input
-            value={globalSearch}
-            onChange={(e) => setGlobalSearch(e.target.value)}
-            placeholder="Search diamonds…"
-            className="min-w-0 flex-1 bg-transparent text-sm text-white placeholder:text-ink-500 focus:outline-none"
-          />
-        </label>
+        {/* The global search filters the ACTIVE tab (Collections landing,
+            Diamonds grid, Auctions board). The Vault has nothing searchable,
+            so the box hides there rather than sitting dead. */}
+        {tab !== "vault" && (
+          <label className="flex h-11 w-[240px] items-center gap-2 rounded-xl border border-ink-700 bg-ink-850 px-3.5">
+            <Search size={14} className="shrink-0 text-ink-500" />
+            <input
+              value={globalSearch}
+              onChange={(e) => setGlobalSearch(e.target.value)}
+              placeholder="Search diamonds…"
+              className="min-w-0 flex-1 bg-transparent text-sm text-white placeholder:text-ink-500 focus:outline-none"
+            />
+          </label>
+        )}
         <button
           type="button"
           onClick={() => {
@@ -241,7 +275,12 @@ export function DiamondsView({
       {/* Collections — the full landing: Diamonds rail + Collections
           carousel + Collections table + Auctions rail (sample data until
           the Collections backend lands). */}
-      {tab === "market" && <DiamondsMarketplaceLanding search={globalSearch} />}
+      {tab === "market" && (
+        <DiamondsMarketplaceLanding
+          search={globalSearch}
+          onOpenAuctions={() => setTab("auctions")}
+        />
+      )}
 
       {/* Diamonds (default) — the Sigma Diamonds HERO banner sits directly
           above the collectibles browse grid. The Diamonds carousel/rail was
@@ -322,7 +361,7 @@ export function DiamondsView({
         </div>
       )}
 
-      {tab === "auctions" && <AuctionsView canCreate={canCreateAuctions} canLoot={canLootAuctions} viewerId={viewerId} />}
+      {tab === "auctions" && <AuctionsView canCreate={canCreateAuctions} canLoot={canLootAuctions} viewerId={viewerId} search={globalSearch} />}
 
       {tab === "vault" && (
         <div className="space-y-5">

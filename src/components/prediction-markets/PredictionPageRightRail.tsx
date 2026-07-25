@@ -509,7 +509,12 @@ function PinnedDetailSection({
         <h2 className="text-[15px] font-extrabold text-white leading-snug">
           {market.question}
         </h2>
-        <BigLeadDisplay yesPct={yesPct} noPct={noPct} />
+        <BigLeadDisplay
+          yesPct={yesPct}
+          noPct={noPct}
+          yesLabel={outcomeDisplayLabel(yes?.label, "YES")}
+          noLabel={outcomeDisplayLabel(no?.label, "NO")}
+        />
         <div className="flex items-center gap-1.5 text-[11px] text-ink-400 tabular-nums">
           {/* Paper chip beside the header's $ volume — one badge +
               one explainer line for the whole detail surface; the
@@ -783,22 +788,29 @@ export function InlineTrade({
     <div className="space-y-2">
       {/* Polymarket-style outline plates with refined micro-
           interactions — hover lifts + brightens + shadows, active
-          press scales down for tactile feedback. */}
+          press scales down for tactile feedback. One button PER
+          outcome, labeled with the real outcome name: binary markets
+          render the classic Buy YES / Buy NO pair unchanged, while
+          SPORTS (team names) and MULTI_OUTCOME (N candidates) get
+          every outcome reachable under its own label instead of a
+          mislabeled positional YES/NO pair. */}
       <div className="grid grid-cols-2 gap-2">
-        <button
-          type="button"
-          onClick={() => outcomes[0] && setActiveOutcomeId(outcomes[0].id)}
-          className="h-11 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/45 hover:border-emerald-400/70 text-emerald-200 hover:text-emerald-100 text-[13px] font-extrabold uppercase tracking-wider transition-all duration-150 hover:-translate-y-px hover:shadow-lg active:scale-[0.97]"
-        >
-          Buy YES
-        </button>
-        <button
-          type="button"
-          onClick={() => outcomes[1] && setActiveOutcomeId(outcomes[1].id)}
-          className="h-11 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/45 hover:border-rose-400/70 text-rose-200 hover:text-rose-100 text-[13px] font-extrabold uppercase tracking-wider transition-all duration-150 hover:-translate-y-px hover:shadow-lg active:scale-[0.97]"
-        >
-          Buy NO
-        </button>
+        {outcomes.map((o, i) => (
+          <button
+            key={o.id}
+            type="button"
+            onClick={() => setActiveOutcomeId(o.id)}
+            className={cn(
+              "h-11 rounded-xl px-2 truncate border text-[13px] font-extrabold uppercase tracking-wider transition-all duration-150 hover:-translate-y-px hover:shadow-lg active:scale-[0.97]",
+              i % 2 === 0
+                ? "bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/45 hover:border-emerald-400/70 text-emerald-200 hover:text-emerald-100"
+                : "bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/45 hover:border-rose-400/70 text-rose-200 hover:text-rose-100"
+            )}
+            title={`Buy ${o.label}`}
+          >
+            Buy {outcomeDisplayLabel(o.label, i % 2 === 0 ? "YES" : "NO")}
+          </button>
+        ))}
       </div>
       {successBanner && (
         <div className="rounded-lg border border-blue-400/45 bg-blue-500/12 px-2.5 py-1.5 text-[11px] text-blue-200 text-center font-bold">
@@ -1079,6 +1091,22 @@ function aggregate24h(traders: TraderRow[]): string {
   return total.toFixed(0);
 }
 
+/** Display label for a positional outcome slot. Binary Yes/No labels
+ *  keep the classic uppercase YES/NO copy (pixel-identical to the old
+ *  hardcoded strings); any other outcome shape (SPORTS team names,
+ *  MULTI_OUTCOME candidates, Up/Down) surfaces the REAL outcome label
+ *  so headers and trade buttons never mislabel a team price as "YES". */
+export function outcomeDisplayLabel(
+  label: string | null | undefined,
+  fallback: "YES" | "NO"
+): string {
+  const trimmed = label?.trim();
+  if (!trimmed) return fallback;
+  const lower = trimmed.toLowerCase();
+  if (lower === "yes" || lower === "no") return lower.toUpperCase();
+  return trimmed;
+}
+
 export function pricePct(price?: string): number {
   if (!price) return 0;
   const n = Number(price);
@@ -1110,9 +1138,18 @@ export function formatCategory(c: string): string {
 export function BigLeadDisplay({
   yesPct,
   noPct,
+  yesLabel = "YES",
+  noLabel = "NO",
 }: {
   yesPct: number;
   noPct: number;
+  /** Real outcome labels for the two positional slots — pass
+   *  `outcomeDisplayLabel(outcomes[0]?.label, "YES")` (and the NO
+   *  twin) so SPORTS/MULTI_OUTCOME markets show their actual outcome
+   *  names instead of a hardcoded YES/NO. Defaults keep the binary
+   *  copy byte-identical for callers that don't pass them. */
+  yesLabel?: string;
+  noLabel?: string;
 }) {
   // Tone follows Polymarket: YES leader shows in primary blue,
   // NO leader shows in secondary orange. The previous emerald/red
@@ -1122,8 +1159,8 @@ export function BigLeadDisplay({
   const yesLeading = yesPct >= noPct;
   const leadPct = yesLeading ? yesPct : noPct;
   const trailPct = yesLeading ? noPct : yesPct;
-  const leadLabel = yesLeading ? "YES" : "NO";
-  const trailLabel = yesLeading ? "NO" : "YES";
+  const leadLabel = yesLeading ? yesLabel : noLabel;
+  const trailLabel = yesLeading ? noLabel : yesLabel;
   const toneClass = yesLeading ? "text-blue-300" : "text-orange-300";
   const shadowColor = yesLeading
     ? "0 0 16px rgba(96, 165, 250, 0.45)"
