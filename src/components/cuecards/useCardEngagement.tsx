@@ -7,8 +7,10 @@
 // house bottom-center toast. Extracted from the communities redesign's
 // CommunitiesView so all locked-grammar pages behave identically.
 //
-// TODO: persist heart taps to a real endpoint per asset type when they
-// exist (markets have /engagement; launches have none yet — recon'd).
+// Persistence: heart taps write the CueHeart ledger (POST /api/cue-hearts)
+// and page loads hydrate real totals + the caller's server-side cooldown
+// (GET batch) — counts survive reload, cooldown holds across devices.
+// Signed-out surfaces (401) keep the original local-optimistic behavior.
 
 import {
   useCallback,
@@ -47,6 +49,10 @@ export function useCardEngagement(items: EngagementBaseline[]) {
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
 
+  // Real ledger totals per subject (additive over the baseline — launch
+  // baselines are honest 0s outside demo, so base + ledger = the truth).
+  const [ledger, setLedger] = useState<Record<string, number>>({});
+
   // Hydrate persisted heart cooldowns (client-only — SSR renders unhearted).
   useEffect(() => {
     try {
@@ -60,6 +66,42 @@ export function useCardEngagement(items: EngagementBaseline[]) {
     } catch {
       /* localStorage unavailable — in-memory only */
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [items.map((i) => i.id).join("|")]);
+
+  // Hydrate the REAL ledger: totals + the caller's server-side cooldown
+  // stamps (folded into heartedAt so the 1h window holds across devices).
+  useEffect(() => {
+    const ids = items.map((i) => i.id).filter(Boolean);
+    if (!ids.length) return;
+    let cancelled = false;
+    fetch(`/api/cue-hearts?ids=${encodeURIComponent(ids.join(","))}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then(
+        (data: {
+          counts?: Record<string, number>;
+          heartedRecently?: { id: string; at: string }[];
+        } | null) => {
+          if (cancelled || !data) return;
+          if (data.counts) setLedger(data.counts);
+          if (Array.isArray(data.heartedRecently)) {
+            setHeartedAt((prev) => {
+              const next = { ...prev };
+              for (const e of data.heartedRecently!) {
+                const t = new Date(e.at).getTime();
+                if (Number.isFinite(t) && (next[e.id] == null || t > next[e.id])) {
+                  next[e.id] = t;
+                }
+              }
+              return next;
+            });
+          }
+        }
+      )
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items.map((i) => i.id).join("|")]);
 
@@ -82,8 +124,9 @@ export function useCardEngagement(items: EngagementBaseline[]) {
   );
 
   const heartsOf = useCallback(
-    (id: string, fallback: number) => counts[id]?.hearts ?? fallback,
-    [counts]
+    (id: string, fallback: number) =>
+      counts[id]?.hearts ?? fallback + (ledger[id] ?? 0),
+    [counts, ledger]
   );
   const diamondsOf = useCallback(
     (id: string, fallback: number) => counts[id]?.diamonds ?? fallback,
@@ -129,10 +172,20 @@ export function useCardEngagement(items: EngagementBaseline[]) {
       setCounts((prev) => ({
         ...prev,
         [id]: {
-          hearts: (prev[id]?.hearts ?? base.hearts) + 1,
+          // Baseline + real ledger + this tap (the ledger is folded into
+          // the un-tapped display via heartsOf).
+          hearts: (prev[id]?.hearts ?? base.hearts + (ledger[id] ?? 0)) + 1,
           diamonds: (prev[id]?.diamonds ?? base.diamonds) + 1,
         },
       }));
+      // Persist to the CueHeart ledger — fire-and-forget: signed-out
+      // surfaces (401) keep the local-optimistic behavior unchanged, and
+      // the server's own 1h cooldown backs the localStorage stamp.
+      fetch("/api/cue-hearts", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id }),
+      }).catch(() => {});
       // App-standard reward sequence (heart float → diamond burst → flights
       // to the creator + PTS counter → "+1" pop) via the shared bus.
       if (rects.heartRect) {
@@ -144,7 +197,7 @@ export function useCardEngagement(items: EngagementBaseline[]) {
         });
       }
     },
-    [baseline, heartedAt, rewards, showToast]
+    [baseline, heartedAt, ledger, rewards, showToast]
   );
 
   // Star-ADD reward (round 17) — the recovered CueHoverBubble idiom on the

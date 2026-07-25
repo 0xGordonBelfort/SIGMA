@@ -117,6 +117,7 @@ model User {
   payouts                 AffiliatePayout[]
   posts                   Post[]
   postDrafts              PostDraft[]
+  cueHearts               CueHeart[]
   bookmarks               Bookmark[]
   likes                   Like[]
   reposts                 Repost[]
@@ -602,6 +603,22 @@ model Bookmark {
 
   @@unique([userId, postId])
   @@index([userId, createdAt])
+}
+
+// Cue-card ♥ ledger — the locked-grammar cards' heart economy (launches,
+// presales, markets, spaces: any cue subject id). One row per heart; the
+// server enforces the app-standard 1h per-subject cooldown, so counts
+// finally survive reload (they were localStorage-only).
+model CueHeart {
+  id        String   @id @default(cuid())
+  userId    String
+  subjectId String
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([subjectId])
+  @@index([userId, subjectId, createdAt])
 }
 
 // Composer "Save to drafts" — a dedicated table (NOT a Post.isDraft flag)
