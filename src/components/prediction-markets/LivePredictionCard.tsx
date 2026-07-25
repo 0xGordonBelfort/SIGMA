@@ -121,6 +121,15 @@ export interface LivePredictionCardData {
   repostCount?: number | null;
   bookmarkCount?: number | null;
   shareCount?: number | null;
+  /** REAL market author + creation time from /api/prediction-markets/open
+   *  — absent on sources that don't carry them (cue surfaces then hide
+   *  the creator row / age stamp instead of inventing demo identities). */
+  createdBy?: {
+    username: string;
+    displayName: string | null;
+    avatarUrl: string | null;
+  } | null;
+  createdAt?: string | null;
   /** Layout discriminator — see PredictionMarketType in
    *  prisma/schema.prisma. The card switches its outcomes block
    *  based on this value. */
@@ -958,25 +967,29 @@ export function LivePredictionCard({
           {formatCategory(market.category)}
         </span>
         <LivePulseDot closesAt={market.closesAt} />
-        <span
-          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-black/60 backdrop-blur-md border border-green-400/45 text-green-300 tabular-nums"
-          title={`Earn ${resolveDiamondReward(
-            market.id,
-            market.diamondReward
-          )} diamonds for betting on this market`}
-          aria-label={`Diamond reward: ${resolveDiamondReward(
-            market.id,
-            market.diamondReward
-          )}`}
-          style={{
-            textShadow: "0 0 4px rgba(74, 222, 128, 0.55)",
-          }}
-        >
-          <DiamondGlyph size={10} className="text-green-300 shrink-0" />
-          <span className="text-[10px] font-extrabold leading-none">
-            +{resolveDiamondReward(market.id, market.diamondReward)}
+        {/* Hidden when no reward is configured (resolve returns 0 outside
+            demo) — a '+0 ◆' chip would advertise nothing. */}
+        {resolveDiamondReward(market.id, market.diamondReward) > 0 && (
+          <span
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-black/60 backdrop-blur-md border border-green-400/45 text-green-300 tabular-nums"
+            title={`Earn ${resolveDiamondReward(
+              market.id,
+              market.diamondReward
+            )} diamonds for betting on this market`}
+            aria-label={`Diamond reward: ${resolveDiamondReward(
+              market.id,
+              market.diamondReward
+            )}`}
+            style={{
+              textShadow: "0 0 4px rgba(74, 222, 128, 0.55)",
+            }}
+          >
+            <DiamondGlyph size={10} className="text-green-300 shrink-0" />
+            <span className="text-[10px] font-extrabold leading-none">
+              +{resolveDiamondReward(market.id, market.diamondReward)}
+            </span>
           </span>
-        </span>
+        )}
       </div>
 
       {/* ─── Bottom content block ──────────────────────────────
@@ -2335,6 +2348,10 @@ export function resolveDiamondReward(
   override?: number | null
 ): number {
   if (override != null && override > 0) return override;
+  // Outside demo, an unconfigured market advertises NO reward — the
+  // seeded chip promised '+N ◆' that no backend would ever pay
+  // (the token cards' seedDiamonds contract, EngagementCounters).
+  if (!DEMO_MODE) return 0;
   let h = 0;
   for (let i = 0; i < id.length; i++) {
     h = (h * 31 + id.charCodeAt(i)) >>> 0;
@@ -2354,6 +2371,10 @@ export function resolveHeartCount(
   override?: number | null
 ): number {
   if (override != null && override > 0) return override;
+  // Outside demo, real markets show their REAL count (0 included) —
+  // mirrors the token cards' seedHearts contract instead of inventing
+  // 12–712 hearts on markets nobody has hearted.
+  if (!DEMO_MODE) return 0;
   let h = 0;
   for (let i = 0; i < id.length; i++) {
     h = (h * 31 + id.charCodeAt(i)) >>> 0;

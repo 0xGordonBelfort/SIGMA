@@ -17,6 +17,7 @@ import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { BadgeRow } from "@/components/org/BadgeIcon";
 import { formatCompactAmount } from "@/lib/bagwork/format";
 import { demoCollections } from "@/lib/collections/demo";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { demoDiamonds, type DiamondItemVM } from "@/lib/collections/demoDiamonds";
 import { demoAuctions } from "@/lib/auctions/demo";
 import { auctionCurrencyGlyph, formatBid } from "@/lib/auctions/format";
@@ -331,7 +332,11 @@ function CollectionRow({
 /* ── the Diamonds rail — the clean diamonds carousel, self-contained so the
    Diamonds tab and the Collections landing both mount the SAME section. ── */
 export function DiamondsRail({ search = "" }: { search?: string }) {
-  const [dRows, setDRows] = useState<DiamondItemVM[]>(() => demoDiamonds());
+  // Fixture diamonds are a DEMO_MODE seam — the real beta shows the honest
+  // empty strip until listed diamonds feed this rail.
+  const [dRows, setDRows] = useState<DiamondItemVM[]>(() =>
+    DEMO_MODE ? demoDiamonds() : []
+  );
   const railRef = useRef<HTMLDivElement>(null);
   useAutoScroll(railRef, 0.6);
   const bumpEngagement = useCallback((id: string, hearts: number, diamonds: number) => {
@@ -349,6 +354,13 @@ export function DiamondsRail({ search = "" }: { search?: string }) {
   );
   // Labelless rail (no SectionHead): the strip auto-marquees and scrolls by
   // wheel/trackpad, so it needs no title or arrow controls of its own.
+  if (ranked.length === 0) {
+    return (
+      <p className="py-10 text-sm text-ink-500">
+        {q ? "No diamonds match the search." : "Nothing listed yet — reveal diamonds in The Vault to trade them here."}
+      </p>
+    );
+  }
   return (
     <div ref={railRef} className="flex gap-3.5 overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
       {[...ranked, ...ranked, ...ranked, ...ranked, ...ranked, ...ranked].map((d, i) => (
@@ -376,8 +388,14 @@ export function DiamondsMarketplaceLanding({
   /** Opens the List-a-collectible modal (DiamondsView wires its own). */
   onList?: () => void;
 }) {
-  const [rows, setRows] = useState<CollectionVM[]>(() => demoCollections());
-  const [aRows] = useState<AuctionVM[]>(() => demoAuctions());
+  // Fixture collections/auctions are a DEMO_MODE seam (demoMode.ts
+  // contract): the real beta renders honest empty sections until the
+  // Collections backend lands. The auctions rail should eventually ride
+  // the REAL /api auctions feed the Auctions tab uses — flagged.
+  const [rows, setRows] = useState<CollectionVM[]>(() =>
+    DEMO_MODE ? demoCollections() : []
+  );
+  const [aRows] = useState<AuctionVM[]>(() => (DEMO_MODE ? demoAuctions() : []));
   const [ownSearch, setOwnSearch] = useState("");
   const search = externalSearch ?? ownSearch;
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 } | null>(null);
@@ -387,7 +405,9 @@ export function DiamondsMarketplaceLanding({
   useAutoScroll(auctionRail, 0.55);
 
   // Ambient mints — LIVE collections tick so bars + trending stay alive.
+  // Demo-only: simulated mint activity must never run on the real beta.
   useEffect(() => {
+    if (!DEMO_MODE) return;
     const t = window.setInterval(() => {
       setRows((rs) => {
         const live = rs.filter((r) => r.status === "LIVE" && r.minted < r.supply);
@@ -497,7 +517,11 @@ export function DiamondsMarketplaceLanding({
             onEngagement={onEngagement}
           />
         ))}
-        {minting.length === 0 ? <p className="py-10 text-sm text-ink-500">Nothing minting matches the search.</p> : null}
+        {minting.length === 0 ? (
+          <p className="py-10 text-sm text-ink-500">
+            {q ? "Nothing minting matches the search." : "No drops minting yet — creator collections are coming soon."}
+          </p>
+        ) : null}
       </div>
 
       {/* ── Collections — frameless, FULL-BLEED (Magic Eden style) ── */}
@@ -533,7 +557,11 @@ export function DiamondsMarketplaceLanding({
             ))}
           </tbody>
         </table>
-        {table.length === 0 ? <p className="py-10 text-center text-sm text-ink-500">Nothing matches — clear the search.</p> : null}
+        {table.length === 0 ? (
+          <p className="py-10 text-center text-sm text-ink-500">
+            {q ? "Nothing matches — clear the search." : "No collections listed yet — check back soon."}
+          </p>
+        ) : null}
         </div>
       </div>
 
@@ -543,6 +571,11 @@ export function DiamondsMarketplaceLanding({
         {[...auctions, ...auctions, ...auctions, ...auctions].map((a, i) => (
           <AuctionCueCard key={`${a.id}-${Math.floor(i / Math.max(auctions.length, 1))}`} auction={a} />
         ))}
+        {auctions.length === 0 ? (
+          <p className="py-10 text-sm text-ink-500">
+            {q ? "No auctions match the search." : "No live auctions on the rail — see the Auctions tab for the real board."}
+          </p>
+        ) : null}
       </div>
       </div>
   );

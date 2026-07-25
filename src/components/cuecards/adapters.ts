@@ -14,6 +14,7 @@
 
 import { bondingCurvePct } from "@/components/launchpad/CreatorTokenCard";
 import { terminalEntryFromLaunch } from "@/components/launchpad/terminalData";
+import { DEMO_MODE } from "@/lib/demoMode";
 import {
   seedDiamonds,
   seedHearts,
@@ -131,24 +132,37 @@ export function marketToCueVM(
     yesPriceUsd: yesPrice,
     noPriceUsd: noPrice,
     winningSide: yesPrice >= noPrice ? "YES" : "NO",
-    // Round 23: the feed still carries no author — derive the SAME
-    // deterministic demo market-maker identity (handle + affiliation
-    // badges) the other cue surfaces use for authorless rows (seeds.ts).
-    creator: {
-      handle: extras.creatorHandle,
-      avatarUrl: null,
-      isReal: false,
-      badges: extras.creatorBadges,
-    },
+    // REAL author when the feed carries one (/open now serves createdBy).
+    // Otherwise: seeded demo identity in DEMO_MODE only — outside demo an
+    // authorless market hides its creator row (MarketCueCardVM contract)
+    // instead of wearing an invented handle + badges.
+    creator: m.createdBy
+      ? {
+          handle: m.createdBy.username,
+          avatarUrl: m.createdBy.avatarUrl,
+          isReal: true,
+          badges: [],
+        }
+      : DEMO_MODE
+        ? {
+            handle: extras.creatorHandle,
+            avatarUrl: null,
+            isReal: false,
+            badges: extras.creatorBadges,
+          }
+        : null,
     // SAME resolvers the compact LivePredictionCard used, so the counts
-    // a user sees for a market don't change with the card swap.
+    // a user sees for a market don't change with the card swap. (Both
+    // resolvers return honest 0s outside DEMO_MODE.)
     hearts:
       m.heartCount && m.heartCount > 0
         ? m.heartCount
         : resolveHeartCount(m.id),
     diamonds: resolveDiamondReward(m.id, m.diamondReward),
-    // Round 24: the feed carries no createdAt — seeded age (seeds.ts).
-    createdAt: new Date(Date.now() - extras.ageMs).toISOString(),
+    // REAL createdAt when served; seeded age only in DEMO_MODE.
+    createdAt:
+      m.createdAt ??
+      (DEMO_MODE ? new Date(Date.now() - extras.ageMs).toISOString() : undefined),
     motif: extras.motif,
     hue: extras.hue,
   };

@@ -11,6 +11,7 @@
 //      the norm; the real path needs no further work.)
 
 import type { LiveRoomsInfo } from "./useLiveRooms";
+import { DEMO_MODE } from "@/lib/demoMode";
 
 /** Minimal anchor the demo builders read — FakeSigmaLaunch satisfies it,
  *  and non-launch anchors (round 36: the predictions embed's market shim)
@@ -94,8 +95,12 @@ export function buildLiveSpaces(
     return buildFromRealRooms(live);
   }
   // DEMO fallback — deterministic per-mint rooms so the drawer is fully
-  // testable for any token even when nothing is live yet. (Remove this call
-  // once live rooms are the norm; the real path above already handles them.)
+  // testable for any token even when nothing is live yet. DEMO_MODE only:
+  // on the real beta, no live rooms means an HONEST empty drawer (and a 0
+  // badge) — never invented hosts with invented listener counts.
+  if (!DEMO_MODE) {
+    return { creator: null, community: [], totalListeners: 0 };
+  }
   return buildDemoSpaces(launch);
 }
 
@@ -190,6 +195,10 @@ const ROOM_TITLES = [
 export function buildGlobalDemoSpaces(
   launches: ReadonlyArray<SpacesAnchor & { ticker: string }>
 ): LiveSpaceRoom[] {
+  // Same honesty gate as buildLiveSpaces: fabricated global rooms are a
+  // DEMO_MODE seam. The real beta's header drawer shows its empty state
+  // (and the badge shows 0) until a global live-rooms endpoint exists.
+  if (!DEMO_MODE) return [];
   const rooms: LiveSpaceRoom[] = [];
   for (const l of launches.slice(0, 10)) {
     const s = buildDemoSpaces(l);

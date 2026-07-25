@@ -43,6 +43,11 @@ const MAX_SNAPSHOTS_PER_MARKET = 32;
 
 type MarketWithOutcomes = PredictionMarket & {
   outcomes: PredictionOutcome[];
+  createdBy: {
+    username: string;
+    displayName: string | null;
+    avatarUrl: string | null;
+  } | null;
 };
 
 interface TraderPreview {
@@ -80,6 +85,11 @@ export async function GET() {
       take: PAGE_SIZE,
       include: {
         outcomes: { orderBy: { order: "asc" } },
+        // Real market author — the cue cards were inventing demo
+        // creator identities because this feed carried none.
+        createdBy: {
+          select: { username: true, displayName: true, avatarUrl: true },
+        },
       },
     })) as MarketWithOutcomes[];
 
@@ -181,6 +191,14 @@ export async function GET() {
         imageUrl: m.imageUrl,
         category: m.category,
         marketType: m.marketType,
+        createdAt: m.createdAt.toISOString(),
+        createdBy: m.createdBy
+          ? {
+              username: m.createdBy.username,
+              displayName: m.createdBy.displayName,
+              avatarUrl: m.createdBy.avatarUrl,
+            }
+          : null,
         closesAt: m.closesAt.toISOString(),
         volumeUsdc: m.volumeUsdc.toString(),
         liquidityUsdc: m.liquidityUsdc ? m.liquidityUsdc.toString() : null,
