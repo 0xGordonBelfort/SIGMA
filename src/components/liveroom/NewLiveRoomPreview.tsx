@@ -334,6 +334,9 @@ export function NewLiveRoomPreview({
     viewerIsRoomHost ? "host" : "audience"
   );
   const [coPilotEnabled, setCoPilotEnabled] = useState(true);
+  // The viewer's own mic. Was hardcoded on with a noop toggle, so the
+  // action bar's Mute button never did anything.
+  const [micOn, setMicOn] = useState(true);
 
   // ── Max AI Super Chat: Read Aloud + Show as Overlay ──────────────────
   // Two independent, persisted toggles (⋯ → Max AI), restored verbatim from the
@@ -750,7 +753,9 @@ export function NewLiveRoomPreview({
     ...stage.map((p) => p.host.userId),
   ]);
   const hostMic = new Map<string, boolean>([
-    [currentHost.username, true],
+    // The acting host's tile mirrors the viewer's real mic when that host
+    // IS the viewer; other hosts stay unmuted (no remote mic state yet).
+    [currentHost.username, currentHost.userId === currentUserId ? micOn : true],
     ...stage.map((p) => [p.host.username, !p.muted] as [string, boolean]),
   ]);
   // Raised-hand (✋) + pending-dot indicators track the live requests.
@@ -1456,8 +1461,8 @@ export function NewLiveRoomPreview({
         {/* Bottom action bar (absolute, transparent variant). */}
         <LiveActionBar
           isHost={isHost}
-          micOn={true}
-          toggleMic={noop}
+          micOn={micOn}
+          toggleMic={() => setMicOn((v) => !v)}
           myRequestPending={speakRequests.some(
             (r) => r.userId === currentUserId
           )}
