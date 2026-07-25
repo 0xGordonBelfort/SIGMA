@@ -15,6 +15,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { stripe } from "@/lib/stripe";
+import { payoutWallet } from "@/lib/referralCore";
 import {
   SUPER_CHAT_MIN_USD,
   SUPER_CHAT_MAX_USD,
@@ -87,7 +88,11 @@ export async function POST(
 
   const stream = await prisma.stream.findUnique({
     where: { id: streamId },
-    include: { creator: { select: { walletAddress: true } } },
+    include: {
+      creator: {
+        select: { id: true, embeddedWalletAddress: true, walletAddress: true },
+      },
+    },
   });
   if (!stream) {
     return NextResponse.json({ error: "STREAM_NOT_FOUND" }, { status: 404 });
@@ -102,11 +107,15 @@ export async function POST(
 
   // Resolve the CREATOR-side destination wallet for USDC super chats.
   //   1. Per-stream override (e.g. host promoting a charity)
-  //   2. Creator's saved personal wallet
-  //   3. Platform treasury fallback (so payments can still complete)
+  //   2. Creator's payout wallet — embedded Sigma Wallet first, legacy
+  //      external fallback (payoutWallet, the house rule; same order as
+  //      referral + creator-subs payouts)
+  //   3. Platform treasury fallback ONLY when the creator has no wallet at
+  //      all (so payments can still complete)
+  // NOTE: the confirm route re-derives this identically — keep in lockstep.
   const creatorWallet =
     (stream as any).superChatReceiverWallet ||
-    stream.creator?.walletAddress ||
+    (stream.creator ? payoutWallet(stream.creator) : null) ||
     process.env.SOLANA_TREASURY_ADDRESS ||
     null;
   // Platform-side destination is always the treasury.

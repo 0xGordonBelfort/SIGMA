@@ -666,6 +666,9 @@ export function InlineTrade({
         signature: res.signature,
         userWallet: escrow.walletAddress,
       });
+      // Hand the confirmed signature back so the sheet's success state can
+      // show the on-chain receipt (tx + explorer link).
+      return { signature: res.signature };
     },
     [market?.escrowAddress, escrow]
   );
