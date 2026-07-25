@@ -275,7 +275,9 @@ export function ShellTopBar({
               meta: {
                 title: `@${room.handle}'s space`,
                 hostName: room.displayName ?? room.handle,
+                hostUsername: room.handle,
                 hostAvatarUrl: room.avatarUrl ?? null,
+                listenerCount: room.listeners,
               },
             });
           }}
