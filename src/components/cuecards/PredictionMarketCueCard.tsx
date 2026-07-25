@@ -14,6 +14,7 @@
 // YES/NO taps toast the TODO instead of opening a bet ticket.
 
 import { useRef, type ReactNode } from "react";
+import { useRouter } from "next/navigation";
 import { cn } from "@/lib/utils";
 import type { MarketCueCardVM } from "@/lib/cuecards/types";
 import { formatUsdCompact } from "@/lib/communities/format";
@@ -84,6 +85,7 @@ export function PredictionMarketCueCard({
    *  reactions spanning the bottom) — the reposted-in-feed layout. */
   layout?: "grid" | "timeline";
 }) {
+  const router = useRouter();
   const pfpRef = useRef<HTMLSpanElement>(null);
   const diamondChipRef = useRef<HTMLSpanElement>(null);
   const artWrapRef = useRef<HTMLDivElement>(null);
@@ -109,16 +111,9 @@ export function PredictionMarketCueCard({
       onBetOverride(side);
       return;
     }
-    // TODO: open the real bet ticket once a market detail/bet flow is
-    // reachable from outside /prediction-markets.
-    onToast(
-      <span>
-        <b className={side === "YES" ? "text-blue-300" : "text-orange-300"}>
-          {side}
-        </b>{" "}
-        on “{vm.question.slice(0, 42)}…” — bet ticket TODO
-      </span>
-    );
+    // No in-place bet surface on this mount — route to the market's real
+    // board (the share-link hash convention), where the bet flow lives.
+    router.push(`/prediction-markets#${vm.slug}`);
   };
 
   // ── TIMELINE (horizontal) layout — reposted in the For You feed ──────────

@@ -11,6 +11,7 @@
 // modal). A scan debits the balance; a win fires a tier-coloured celebration. Buying
 // a listing fires one too. FRONT-END ONLY — no backend / settlement yet (local demo).
 import { useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { Gem, Search, Plus } from "lucide-react";
 import { DiamondBundleCard } from "./DiamondBundleCard";
 import { DiamondHero } from "./DiamondHero";
@@ -61,7 +62,16 @@ export function DiamondsView({
   /** Viewer's user id — auctions filter their own realtime echoes with it. */
   viewerId?: string | null;
 }) {
-  const [tab, setTab] = useState<DiamondTab>("diamonds");
+  // Deep-linkable tab: /diamonds?tab=auctions lands on Auctions (the
+  // auction detail's back link relies on this). Unknown/absent → the
+  // default Diamonds tab, exactly as before.
+  const searchParams = useSearchParams();
+  const tabParam = searchParams.get("tab");
+  const [tab, setTab] = useState<DiamondTab>(
+    tabParam === "market" || tabParam === "auctions" || tabParam === "vault"
+      ? tabParam
+      : "diamonds"
+  );
   /** The persistent header-row search — filters the Marketplace landing. */
   const [globalSearch, setGlobalSearch] = useState("");
   // Green Diamond balance — debited per scan.

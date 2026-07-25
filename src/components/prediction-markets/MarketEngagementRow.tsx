@@ -253,8 +253,8 @@ export function MarketEngagementRow({
   async function postEngagement(
     kind: EngagementKind,
     opts?: { caption?: string }
-  ) {
-    if (busy) return;
+  ): Promise<boolean> {
+    if (busy) return false;
     setBusy(kind);
 
     // Optimistic update.
@@ -283,7 +283,7 @@ export function MarketEngagementRow({
     // (the same behavior the grid cue cards get from useCardEngagement).
     if (market.slug?.startsWith("t-")) {
       setBusy(null);
-      return;
+      return true;
     }
 
     try {
@@ -312,6 +312,7 @@ export function MarketEngagementRow({
           ...prev,
           [countKey]: Math.max(0, prev[countKey] - optimisticDelta),
         }));
+        return false;
       } else {
         const data = (await res.json()) as {
           counts?: EngagementCounts;
@@ -325,6 +326,7 @@ export function MarketEngagementRow({
     } finally {
       setBusy(null);
     }
+    return true;
   }
 
   function stop(e: React.MouseEvent) {
@@ -334,10 +336,12 @@ export function MarketEngagementRow({
   function handleHeart(e: React.MouseEvent) {
     stop(e);
     // Round 37: a fresh heart mints a diamond into the row's ◆ metric
-    // (the cue-card economy) — visual bump; the server aggregate stays
-    // heart-driven.
-    if (!activeKinds.has("HEART")) setDiamondBump((b) => b + 1);
-    postEngagement("HEART");
+    // (the cue-card economy). The mint waits for the heart to actually
+    // LAND — a failed POST used to revert the ♥ but leave the phantom ◆.
+    const fresh = !activeKinds.has("HEART");
+    void postEngagement("HEART").then((ok) => {
+      if (ok && fresh) setDiamondBump((b) => b + 1);
+    });
   }
   function handleReply(e: React.MouseEvent) {
     stop(e);

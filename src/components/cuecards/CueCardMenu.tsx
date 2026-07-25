@@ -132,11 +132,12 @@ function CueCardMenuActive({
     } as unknown as LaunchCardData)) as unknown as FakeSigmaLaunch;
 
   // Round 24 — THE standard six, exact order (standardItemActions).
-  // NOTE: markets carry no quotable launch, so their "Quote Post" opens
-  // the plain composer (flagged in the rollout report).
+  // NOTE: markets carry no quotable launch — their "Quote Post" opens the
+  // composer prefilled with the share text (never an empty composer, and
+  // never a fabricated LaunchCardData).
   const actions = standardItemActions({
     onPost: () => setComposer("post"),
-    onQuotePost: () => setComposer(quotedLaunch ? "quote" : "post"),
+    onQuotePost: () => setComposer("quote"),
     onSendDM: () =>
       shareViaDM({
         title: share.title,
@@ -186,6 +187,12 @@ function CueCardMenuActive({
             open
             onClose={() => setComposer(null)}
             quotedLaunch={composer === "quote" ? quotedLaunch : null}
+            // Markets carry no quotable launch (documented decision: never
+            // fabricate a LaunchCardData) — their Quote Post prefills the
+            // share text instead of silently opening an empty composer.
+            initialBody={
+              composer === "quote" && !quotedLaunch ? share.message : null
+            }
           />,
           document.body
         )}
