@@ -25,6 +25,7 @@ import {
 import { cn } from "@/lib/utils";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import { WithdrawModal } from "@/components/wallet/WithdrawModal";
 import { formatSol } from "@/lib/diamonds/format";
 import { formatUsd, formatUsd2, formatPct, deltaColor } from "@/lib/portfolio/format";
 import type {
@@ -59,6 +60,7 @@ export function PortfolioView({
   data: PortfolioData;
 }) {
   const [tab, setTab] = useState<PortfolioTab>("overview");
+  const [withdrawOpen, setWithdrawOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const wallet = useSigmaWallet();
   const { price: livePrice } = useSolUsd();
@@ -288,12 +290,17 @@ export function PortfolioView({
                 label="Deposit"
                 onClick={() => void wallet.fundWallet()}
               />
-              <HeroAction icon={<ArrowUpRight size={15} />} label="Withdraw" />
+              <HeroAction
+                icon={<ArrowUpRight size={15} />}
+                label="Withdraw"
+                onClick={() => setWithdrawOpen(true)}
+              />
               <HeroAction icon={<History size={15} />} label="History" onClick={() => setTab("activity")} />
             </div>
           </div>
         </div>
       </div>
+      {withdrawOpen && <WithdrawModal onClose={() => setWithdrawOpen(false)} />}
 
       {/* ── KPI tiles ── */}
       <div className="mb-6 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
