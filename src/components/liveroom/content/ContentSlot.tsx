@@ -171,6 +171,7 @@ export function ContentSlot({
   fastChatOpen = false,
   onToggleFastChat,
   canToggleFastChat = true,
+  canPin = true,
   token,
 }: {
   mode: ContentMode;
@@ -252,6 +253,11 @@ export function ContentSlot({
    *  can SEE the overlay but not turn it on/off, so the fullscreen toggle is
    *  hidden for them — mirrors the gated + button in the drawer header. */
   canToggleFastChat?: boolean;
+  /** Whether the viewer may PIN/UNPIN content into the room's drawer —
+   *  a broadcast control (it changes what every viewer sees), so it is
+   *  host/co-host only. Same audience-gating rule as canToggleFastChat:
+   *  the audience must never get broadcast/moderation controls. */
+  canPin?: boolean;
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
   // Streamer Modes render the ad behind their own facecams, so the full-panel
@@ -414,7 +420,7 @@ export function ContentSlot({
             videoHost={videoHost}
             hostCameraOn={hostCameraOn}
             pinnedCharts={pinnedCharts}
-            onToggleChartPin={toggleChartPin}
+            onToggleChartPin={canPin ? toggleChartPin : undefined}
             superChatActive={!!incomingSuperChat || !!overlaySuperChat}
           />
         </div>
@@ -547,7 +553,7 @@ export function ContentSlot({
           token={token}
           onOpenMenu={openMenuAt}
           pinnedCharts={pinnedCharts}
-          onUnpinChart={toggleChartPin}
+          onUnpinChart={canPin ? toggleChartPin : undefined}
           dismissed={dismissed}
           receivedSuperChats={receivedSuperChats}
           onReadSuperChat={onReadSuperChat}
@@ -584,6 +590,7 @@ export function ContentSlot({
         {cardMenu && (
           <CardActionSheet
             style={cardMenu.style}
+            canBroadcast={canPin}
             onClose={() => setCardMenu(null)}
             onOverlay={() => {
               addOverlay(cardMenu.item);
@@ -1039,12 +1046,17 @@ function CardActionSheet({
   onOverlay,
   onUnpin,
   onDm,
+  canBroadcast = true,
 }: {
   style: CSSProperties;
   onClose: () => void;
   onOverlay: () => void;
   onUnpin: () => void;
   onDm: () => void;
+  /** Overlay + Unpin change what EVERY viewer sees — host/co-host only
+   *  (the locked audience-gating rule). Send via DM is personal and
+   *  stays available to everyone, so the menu never renders empty. */
+  canBroadcast?: boolean;
 }) {
   return (
     <>
@@ -1054,24 +1066,28 @@ function CardActionSheet({
         className="absolute z-50 min-w-[190px] rounded-xl border border-white/15 shadow-2xl py-1"
         style={{ ...style, background: "#242429" }}
       >
-        <button
-          type="button"
-          role="menuitem"
-          onClick={onOverlay}
-          className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-green-300 hover:bg-green-500/10 transition text-left"
-        >
-          <PictureInPicture2 size={15} className="text-green-300 shrink-0" />
-          Overlay
-        </button>
-        <button
-          type="button"
-          role="menuitem"
-          onClick={onUnpin}
-          className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-ink-100 hover:bg-white/10 transition text-left"
-        >
-          <PinOff size={15} className="text-ink-300 shrink-0" />
-          Unpin
-        </button>
+        {canBroadcast && (
+          <>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={onOverlay}
+              className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-green-300 hover:bg-green-500/10 transition text-left"
+            >
+              <PictureInPicture2 size={15} className="text-green-300 shrink-0" />
+              Overlay
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={onUnpin}
+              className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-ink-100 hover:bg-white/10 transition text-left"
+            >
+              <PinOff size={15} className="text-ink-300 shrink-0" />
+              Unpin
+            </button>
+          </>
+        )}
         <button
           type="button"
           role="menuitem"

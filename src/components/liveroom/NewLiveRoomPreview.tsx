@@ -1345,6 +1345,9 @@ export function NewLiveRoomPreview({
             fastChatOpen={fastChatOpen}
             onToggleFastChat={() => setFastChatOpen((v) => !v)}
             canToggleFastChat={isHost}
+            // Pinning changes what EVERY viewer sees — a broadcast control,
+            // so host/co-host only (the locked audience-gating rule).
+            canPin={isHost}
             recordingOverlay={
               clipPhase === "recording" ? (
                 <ClipRecBubble
