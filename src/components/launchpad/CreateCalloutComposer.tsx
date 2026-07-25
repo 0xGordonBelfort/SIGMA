@@ -10,6 +10,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, Loader2, Megaphone, Search, X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { setCalloutCooldown } from "@/lib/launchpad/useCalloutCooldown";
 
 export interface CalloutSubject {
   kind: "TOKEN" | "MARKET";
@@ -46,6 +47,7 @@ export function CreateCalloutComposer({
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"ALL" | "TOKEN" | "MARKET">("ALL");
   const [selected, setSelected] = useState<CalloutSubject | null>(null);
+  const [quote, setQuote] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<{ name: string; reward: number } | null>(null);
@@ -56,6 +58,7 @@ export function CreateCalloutComposer({
     setQuery("");
     setFilter("ALL");
     setSelected(null);
+    setQuote("");
     setSubmitting(false);
     setError(null);
     setDone(null);
@@ -112,16 +115,19 @@ export function CreateCalloutComposer({
           subjectKind: selected.kind,
           subjectId: selected.id,
           subjectName: selected.name,
+          ...(quote.trim() ? { quote: quote.trim() } : {}),
         }),
       });
       if (res.status === 429) {
         const data = (await res.json().catch(() => ({}))) as {
           remainingMs?: number;
         };
+        const remaining = data.remainingMs ?? COOLDOWN_MS;
+        // Sync the SHARED countdown store so every 📣 button greys out —
+        // this composer used to skip it, leaving stale Call buttons live.
+        setCalloutCooldown(remaining);
         setError(
-          `On cooldown — you can call again in ${fmtCooldown(
-            data.remainingMs ?? COOLDOWN_MS
-          )}.`
+          `On cooldown — you can call again in ${fmtCooldown(remaining)}.`
         );
         return;
       }
@@ -130,6 +136,7 @@ export function CreateCalloutComposer({
         return;
       }
       const data = (await res.json().catch(() => ({}))) as { reward?: number };
+      setCalloutCooldown(COOLDOWN_MS);
       setDone({ name: selected.name, reward: data.reward ?? 100 });
       closeTimer.current = setTimeout(() => onClose(), 2200);
     } catch {
@@ -306,6 +313,19 @@ export function CreateCalloutComposer({
 
             {/* Footer CTA */}
             <div className="shrink-0 px-5 pt-2 pb-4 space-y-2">
+              {/* Quote-first: the thesis field appears once a subject is
+                  picked — recorded with the call (Callout.quote). */}
+              {selected && !done && (
+                <textarea
+                  value={quote}
+                  onChange={(e) => setQuote(e.target.value.slice(0, 280))}
+                  placeholder="Add your thesis (optional)…"
+                  rows={2}
+                  maxLength={280}
+                  aria-label="Call thesis"
+                  className="w-full resize-none rounded-2xl bg-ink-900/40 border border-ink-700/60 px-3 py-2.5 text-[13.5px] text-white placeholder:text-ink-500 outline-none focus:border-ink-500 transition"
+                />
+              )}
               {error && (
                 <p className="text-[12.5px] text-red-300 text-center">{error}</p>
               )}
