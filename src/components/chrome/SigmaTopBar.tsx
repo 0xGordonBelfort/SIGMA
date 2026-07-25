@@ -14,7 +14,11 @@
 // Pass `search`/`onSearchChange` to wire the field; omit them and the bar
 // keeps its own local state.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import { WithdrawModal } from "@/components/wallet/WithdrawModal";
 import {
   Search,
   ChevronLeft,
@@ -300,13 +304,65 @@ function WatchlistDropdown({ watchlist }: { watchlist: TopBarWatchlist }) {
    panel (USD, SOL available, ◆ Green Diamonds, address chip w/ copy) +
    Deposit / Withdraw / History tiles (preview stubs). ── */
 function WalletDropdown() {
+  const router = useRouter();
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [withdrawOpen, setWithdrawOpen] = useState(false);
+  // REAL balances — the kit used to hardcode $3,687 / 24.50 SOL / a fake
+  // address for every user. Null-safe outside the app providers (previews):
+  // the hook reports ready:false and the pill shows an em dash.
+  const wallet = useSigmaWallet();
+  const { price: solUsd } = useSolUsd();
+  // Green Diamonds — lazy /api/me read on first open (401 → hidden).
+  const [greenDiamonds, setGreenDiamonds] = useState<number | null>(null);
+  useEffect(() => {
+    if (!open || greenDiamonds !== null) return;
+    let cancelled = false;
+    fetch("/api/me")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { user?: { greenDiamonds?: number } } | null) => {
+        if (!cancelled && data?.user) {
+          setGreenDiamonds(data.user.greenDiamonds ?? 0);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open, greenDiamonds]);
+  const usdTotal =
+    wallet.solBalance != null && solUsd != null
+      ? wallet.solBalance * solUsd + (wallet.usdcBalance ?? 0)
+      : null;
+  const usdLabel =
+    usdTotal == null
+      ? "—"
+      : `$${usdTotal.toLocaleString(undefined, {
+          minimumFractionDigits: usdTotal >= 1000 ? 0 : 2,
+          maximumFractionDigits: usdTotal >= 1000 ? 0 : 2,
+        })}`;
+  const usdFull =
+    usdTotal == null
+      ? "—"
+      : `$${usdTotal.toLocaleString(undefined, {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        })}`;
+  const solLabel =
+    wallet.solBalance == null
+      ? "—"
+      : wallet.solBalance.toLocaleString(undefined, {
+          maximumFractionDigits: 4,
+        });
+  const shortAddr = wallet.address
+    ? `${wallet.address.slice(0, 4)}...${wallet.address.slice(-5)}`
+    : null;
   const TILE =
     "flex flex-col items-start gap-1.5 rounded-xl border border-[#232723] bg-[#161916] px-3.5 py-3 text-left transition hover:border-white/20";
   async function copyAddr() {
+    if (!wallet.address) return;
     try {
-      await navigator.clipboard.writeText("Bz3f7hK9pQvXw2mSigma");
+      await navigator.clipboard.writeText(wallet.address);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1600);
     } catch {
@@ -327,7 +383,7 @@ function WalletDropdown() {
         {/* Wallet icon (round-14 user ask; the canonical kit @ e4d3cfc used
             a green status dot — divergence). */}
         <Wallet size={15} aria-hidden className="shrink-0 text-green-300" />
-        $3,687
+        {usdLabel}
         <ChevronDown size={14} className={`text-[#8b938b] transition-transform ${open ? "rotate-180" : ""}`} />
       </button>
 
@@ -339,35 +395,60 @@ function WalletDropdown() {
               <span className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-[#8b938b]">Your balance</span>
               <Eye size={13} className="text-[#8b938b]" />
             </div>
-            <div className="mt-1 text-[30px] font-extrabold leading-none tracking-tight text-white">$3,687.25</div>
-            <div className="mt-1.5 text-[12px] font-semibold text-[#8b938b]">24.50 SOL Available</div>
-            <div className="mt-1 flex items-center gap-1.5 text-[12px] font-semibold text-green-300">
-              <DiamondGlyph size={13} className="shrink-0" />
-              12,480 Green Diamonds
-            </div>
+            <div className="mt-1 text-[30px] font-extrabold leading-none tracking-tight text-white">{usdFull}</div>
+            <div className="mt-1.5 text-[12px] font-semibold text-[#8b938b]">{solLabel} SOL Available</div>
+            {greenDiamonds !== null && (
+              <div className="mt-1 flex items-center gap-1.5 text-[12px] font-semibold text-green-300">
+                <DiamondGlyph size={13} className="shrink-0" />
+                {greenDiamonds.toLocaleString()} Green Diamonds
+              </div>
+            )}
 
-            <button
-              type="button"
-              onClick={copyAddr}
-              className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-[#232723] bg-[#161916] px-2.5 py-1.5 font-mono text-[11px] font-bold text-[#8b938b] transition hover:text-white"
-            >
-              Bz3f...Sigma
-              <Copy size={11} />
-              {copied ? <span className="text-green-300">copied</span> : null}
-            </button>
+            {shortAddr && (
+              <button
+                type="button"
+                onClick={copyAddr}
+                className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-[#232723] bg-[#161916] px-2.5 py-1.5 font-mono text-[11px] font-bold text-[#8b938b] transition hover:text-white"
+              >
+                {shortAddr}
+                <Copy size={11} />
+                {copied ? <span className="text-green-300">copied</span> : null}
+              </button>
+            )}
 
             <div className="mt-3 grid grid-cols-2 gap-2">
-              <button type="button" className={TILE}>
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false);
+                  void wallet.fundWallet();
+                }}
+                className={TILE}
+              >
                 <span className="grid h-8 w-8 place-items-center rounded-lg bg-green-500/15 text-green-300"><ArrowDownToLine size={15} /></span>
                 <span className="text-[13px] font-bold text-white">Deposit</span>
                 <span className="text-[11px] text-[#8b938b]">Crypto transfer</span>
               </button>
-              <button type="button" className={TILE}>
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false);
+                  setWithdrawOpen(true);
+                }}
+                className={TILE}
+              >
                 <span className="grid h-8 w-8 place-items-center rounded-lg bg-green-500/15 text-green-300"><ArrowUpFromLine size={15} /></span>
                 <span className="text-[13px] font-bold text-white">Withdraw</span>
                 <span className="text-[11px] text-[#8b938b]">Send to wallet</span>
               </button>
-              <button type="button" className={TILE}>
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false);
+                  router.push("/portfolio");
+                }}
+                className={TILE}
+              >
                 <span className="grid h-8 w-8 place-items-center rounded-lg bg-green-500/15 text-green-300"><Clock3 size={15} /></span>
                 <span className="text-[13px] font-bold text-white">History</span>
                 <span className="text-[11px] text-[#8b938b]">All activity</span>
@@ -376,6 +457,7 @@ function WalletDropdown() {
           </div>
         </>
       )}
+      {withdrawOpen && <WithdrawModal onClose={() => setWithdrawOpen(false)} />}
     </div>
   );
 }
