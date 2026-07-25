@@ -575,13 +575,21 @@ export function PostCard({
                 </div>
               ) : null}
               <div className="mt-1 px-3">
+                {/* Reply routes to the POST detail page (this bubble IS a
+                    post — replies, and the full ⋮ post menu with delete,
+                    live there). The strip's other actions stay subject-
+                    scoped; an in-row post-⋮ needs a design call (two
+                    kebabs in one row) — flagged. */}
                 {quotedLaunch ? (
                   <MarketEngagementRow
                     market={launchToPredictionShape(quotedLaunch)}
-                    hideReply
+                    onReply={() => router.push(`/posts/${post.id}`)}
                   />
                 ) : quotedMarket ? (
-                  <MarketEngagementRow market={quotedMarket} hideReply />
+                  <MarketEngagementRow
+                    market={quotedMarket}
+                    onReply={() => router.push(`/posts/${post.id}`)}
+                  />
                 ) : null}
               </div>
             </div>

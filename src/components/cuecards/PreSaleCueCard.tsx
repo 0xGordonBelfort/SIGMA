@@ -19,6 +19,7 @@ import { CueCardMenu } from "./CueCardMenu";
 import { CueCardReactions, type HeartTapRects } from "./CueCardReactions";
 import { CueCardStar } from "./CueCardStar";
 import { CueAgeStamp } from "./CueAgeStamp";
+import { CreatorProfileHoverBubble } from "./CreatorProfileHoverBubble";
 import { CreatorRow } from "./CreatorRow";
 import {
   CueBondLCD,
@@ -162,12 +163,28 @@ export function PreSaleCueCard({
                 height={15}
               />
             </div>
-            <CreatorRow
-              ref={pfpRef}
+            {/* Same creator grammar as the token timeline card: hover
+                profile bubble + blue handle + creator chip (the three
+                horizontal cards share one feed — one identity grammar). */}
+            <CreatorProfileHoverBubble
               creator={vm.creator}
-              onDemoProfile={onDemoProfile}
-              className="mt-[9px]"
-            />
+              diamonds={vm.diamonds}
+              className="mt-[9px] inline-flex max-w-full"
+            >
+              <CreatorRow
+                ref={pfpRef}
+                creator={vm.creator}
+                onDemoProfile={onDemoProfile}
+                truncateHandle={10}
+                pfpClassName="h-6 w-6"
+                handleClassName="text-blue-400 hover:text-blue-300"
+                afterHandle={
+                  <span className="shrink-0 rounded-[4px] bg-green-500/15 px-1.5 py-[1px] text-[9px] font-bold uppercase tracking-[0.06em] text-green-400/80">
+                    creator
+                  </span>
+                }
+              />
+            </CreatorProfileHoverBubble>
           </div>
         </div>
 
