@@ -29,6 +29,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
   type Ref,
@@ -39,6 +40,12 @@ import {
   type TopBarWatchlist,
   type TopBarWatchlistToken,
 } from "./SigmaTopBar";
+import { LiveSpacesDrawer } from "@/components/launchpad/LiveSpacesDrawer";
+import {
+  buildGlobalDemoSpaces,
+  buildLiveSpaces,
+} from "@/components/launchpad/liveSpaces";
+import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
 import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
 import {
   getTerminalEntryByMint,
@@ -167,6 +174,27 @@ export function ShellTopBar({
   // uses, mounted here (lazily) for pages that don't host their own.
   const [baseCategory, setBaseCategory] = useTrendingCategory();
   const [baseBoostsOpen, setBaseBoostsOpen] = useState(false);
+  // Base Live Spaces DROPDOWN — pages that register nothing used to fall
+  // back to router.push("/streams") while the badge advertised the kit's
+  // mock "69". Now every page gets the Terminal's LiveSpacesDrawer in
+  // global mode, with the badge counting what the drawer actually lists.
+  const { openRoom } = useLiveRoom();
+  const [baseSpacesOpen, setBaseSpacesOpen] = useState(false);
+  const baseSpacesBtnRef = useRef<HTMLButtonElement>(null);
+  const baseSpaceRows = useMemo(() => buildDexRows(), []);
+  const baseGlobalRooms = useMemo(
+    () => buildGlobalDemoSpaces(baseSpaceRows.map((r) => r.launch)),
+    [baseSpaceRows]
+  );
+  const baseSpacesAnchor = baseSpaceRows[0]?.launch ?? null;
+  const baseSpaces = useMemo(
+    () => (baseSpacesAnchor ? buildLiveSpaces(baseSpacesAnchor) : null),
+    [baseSpacesAnchor]
+  );
+  const baseLiveCount = useMemo(
+    () => baseGlobalRooms.reduce((s, r) => s + r.listeners, 0),
+    [baseGlobalRooms]
+  );
   const baseTrendingSlot = (
     <TopRailCategoryDropdown
       value={baseCategory}
@@ -220,11 +248,43 @@ export function ShellTopBar({
         watchlist={slots?.watchlist ?? baseWatchlist}
         trendingSlot={slots?.trendingSlot ?? baseTrendingSlot}
         onBoost={slots?.onBoost ?? (() => setBaseBoostsOpen(true))}
-        liveSpacesCount={slots?.liveSpacesCount}
-        onLiveSpaces={slots?.onLiveSpaces ?? (() => router.push("/streams"))}
-        liveSpacesButtonRef={slots?.liveSpacesButtonRef}
+        liveSpacesCount={slots?.liveSpacesCount ?? baseLiveCount}
+        onLiveSpaces={
+          slots?.onLiveSpaces ?? (() => setBaseSpacesOpen((v) => !v))
+        }
+        liveSpacesButtonRef={slots?.liveSpacesButtonRef ?? baseSpacesBtnRef}
         onGoLive={slots?.onGoLive ?? (() => router.push("/streams/new"))}
       />
+      {/* Base global Live Spaces dropdown — only when the page didn't
+          register its own handler (the Terminal/TradeViewV2 mount their
+          own scoped drawers). A room click hands off to the app-wide
+          LiveRoomController: dock takeover where a dock column exists,
+          modal fallback everywhere else. */}
+      {!slots?.onLiveSpaces && baseSpacesAnchor && baseSpaces && (
+        <LiveSpacesDrawer
+          open={baseSpacesOpen}
+          onClose={() => setBaseSpacesOpen(false)}
+          ticker={baseSpacesAnchor.ticker}
+          spaces={baseSpaces}
+          globalRooms={baseGlobalRooms}
+          anchorRef={baseSpacesBtnRef}
+          onJoin={(room) => {
+            setBaseSpacesOpen(false);
+            openRoom(room.streamId ?? `space-${room.handle}`, {
+              surface: "dock",
+              meta: {
+                title: `@${room.handle}'s space`,
+                hostName: room.displayName ?? room.handle,
+                hostAvatarUrl: room.avatarUrl ?? null,
+              },
+            });
+          }}
+          onCreate={() => {
+            setBaseSpacesOpen(false);
+            router.push("/streams/new");
+          }}
+        />
+      )}
       {/* Default gold-Σ boost modal — mounted only while open, and only
           when the page didn't register its own onBoost handler. */}
       {!slots?.onBoost && baseBoostsOpen && (
