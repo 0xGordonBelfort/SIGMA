@@ -71,6 +71,8 @@ const DOCK_CHART_UI: ChartUi = {
   setShowBubbles: () => {},
   priceMode: false,
   setPriceMode: () => {},
+  scaleMode: "auto",
+  setScaleMode: () => {},
   rangeLabel: "1D",
 };
 

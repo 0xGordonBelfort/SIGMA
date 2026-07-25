@@ -27,8 +27,11 @@ import {
   useRef,
   useState,
 } from "react";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, Wallet } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { NoWalletError, TxError } from "@/lib/solana/useSigma";
+import { useTokenTrade } from "@/lib/solana/useTokenTrade";
+import { getActivePreset } from "@/lib/launchpad/tradePresets";
 import type { ChartRange } from "@/lib/launchpad/useTokenChart";
 // Lazy-load the chart to keep the heavy TradingView lightweight-
 // charts bundle out of the initial modal mount. Trading View mode
@@ -1005,10 +1008,91 @@ function KickStyleChatBody({
  *  progress bar, CTA) is unchanged. */
 function PresaleContributeBody({ launch }: { launch: FakeSigmaLaunch }) {
   const [amount, setAmount] = useState<string>("");
+  // Real contribution path — the same useTokenTrade stack SimpleSwapPanel
+  // (the sibling swap body in this very bubble) executes through. A presale
+  // contribution is a curve buy with no tokens-out leg (minTokensOut: 0n).
+  const trade = useTokenTrade(launch);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
+  // Reset whenever the drawer points the body at a different launch so
+  // prior input doesn't bleed forward (mirrors SimpleSwapPanel).
+  useEffect(() => {
+    setAmount("");
+    setError(null);
+    setSuccess(null);
+  }, [launch.mint]);
   const raised = launch.raisedSol ?? 0;
   const goal = launch.graduationSol ?? 1;
   const pct = Math.min(100, (raised / goal) * 100);
   const numeric = Number(amount) || 0;
+  const valid = Number.isFinite(numeric) && numeric > 0;
+
+  async function handleSubmit() {
+    if (!trade.ready) {
+      try {
+        await trade.connect();
+      } catch (e) {
+        setError(
+          e instanceof Error
+            ? `Wallet connect failed: ${e.message}`
+            : "Wallet connect failed."
+        );
+      }
+      return;
+    }
+    if (!valid) return;
+    if (!trade.configured) {
+      setError(
+        `Launchpad not configured (${trade.missingEnvKeys.join(", ")}).`
+      );
+      return;
+    }
+    setSubmitting(true);
+    setError(null);
+    setSuccess(null);
+    try {
+      // Whitelist-Only Bonding Curve gate — the same pre-flight
+      // SimpleSwapPanel runs before curve buys. No-op for non-gated
+      // launches (returns allowed:true).
+      if (!trade.isAmm && trade.walletAddress) {
+        const gate = await checkPresaleWhitelist(
+          launch.mint,
+          trade.walletAddress
+        );
+        if (!gate.allowed) {
+          setError(
+            gate.reason || "This coin's bonding curve is whitelist-only."
+          );
+          return;
+        }
+      }
+      // A PRESALE_FIXED contribution has no tokens-out leg → no slippage
+      // guard (minTokensOut: 0n), same as every sibling presale surface.
+      const result = await trade.buy(numeric, getActivePreset().slippagePct, {
+        minTokensOut: 0n,
+      });
+      setSuccess(result.signature);
+      setAmount("");
+    } catch (e) {
+      if (e instanceof NoWalletError) {
+        setError("Wallet not ready. Reconnect and try again.");
+      } else if (e instanceof TxError) {
+        setError(`${e.code}: ${e.message}`);
+      } else {
+        setError(e instanceof Error ? e.message : "Contribution failed.");
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  const ctaLabel = !trade.ready
+    ? "Connect wallet to trade"
+    : submitting
+      ? "Sending tx…"
+      : "Contribute";
+  const ctaDisabled = trade.ready && (!valid || submitting);
   const max = 5; // 5 SOL ceiling per contribution — matches presale UX
   const sliderPct = Math.max(0, Math.min(100, (numeric / max) * 100));
   const presets: Array<{ label: string; value: number }> = [
@@ -1162,14 +1246,40 @@ function PresaleContributeBody({ launch }: { launch: FakeSigmaLaunch }) {
 
       {/* CTA — blue pill, same size + shape as SimpleSwapPanel's
           Place Trade CTA, just blue. mt-auto pushes it down so the
-          footer row below sits at the bubble's bottom edge. */}
+          footer row below sits at the bubble's bottom edge. Now a REAL
+          contribution: connect → whitelist gate → trade.buy (curve,
+          minTokensOut 0n), with SimpleSwapPanel's CTA state grammar. */}
       <button
         type="button"
-        className="mt-auto w-full h-12 rounded-xl bg-blue-500 hover:bg-blue-400 text-white text-[13px] font-extrabold uppercase tracking-wider transition active:scale-[0.98]"
-        style={{ boxShadow: "0 10px 28px -10px rgba(59,130,246,0.65)" }}
+        onClick={handleSubmit}
+        disabled={ctaDisabled}
+        className={cn(
+          "mt-auto w-full h-12 rounded-xl text-[13px] font-extrabold uppercase tracking-wider transition inline-flex items-center justify-center gap-2",
+          ctaDisabled
+            ? "bg-ink-800 text-ink-500 cursor-not-allowed border border-ink-700"
+            : "bg-blue-500 hover:bg-blue-400 text-white active:scale-[0.98]"
+        )}
+        style={
+          ctaDisabled
+            ? undefined
+            : { boxShadow: "0 10px 28px -10px rgba(59,130,246,0.65)" }
+        }
       >
-        Contribute
+        {!trade.ready && <Wallet size={14} />}
+        {ctaLabel}
       </button>
+
+      {/* Inline status banners — same grammar as SimpleSwapPanel. */}
+      {error && (
+        <div className="rounded-lg border border-rose-400/45 bg-rose-500/10 px-2.5 py-1.5 text-[10px] text-rose-200 font-bold">
+          {error}
+        </div>
+      )}
+      {success && (
+        <div className="rounded-lg border border-green-400/55 bg-green-500/15 px-2.5 py-1.5 text-[10px] text-green-200 font-bold font-mono break-all">
+          tx: {success.slice(0, 24)}…
+        </div>
+      )}
 
       {/* Footer row — token graphic + $TICKER bottom-left, Σ +
           "Sigma" wordmark bottom-right. Same shape, same size,
@@ -1212,5 +1322,28 @@ function PresaleContributeBody({ launch }: { launch: FakeSigmaLaunch }) {
       </div>
     </div>
   );
+}
+
+/** Ask the server whether `wallet` may buy on `mint`'s bonding curve
+ *  (Whitelist-Only Bonding Curve gate). Local mirror of the module-
+ *  private helper in SimpleSwapPanel / TradeViewV2 — fails OPEN on
+ *  any network/parse error so a transient outage never blocks normal
+ *  trading; the on-chain program remains the final arbiter either way. */
+async function checkPresaleWhitelist(
+  mint: string,
+  walletAddr: string
+): Promise<{ allowed: boolean; reason: string }> {
+  try {
+    const res = await fetch(
+      `/api/launchpad/whitelist/check?mint=${encodeURIComponent(
+        mint
+      )}&wallet=${encodeURIComponent(walletAddr)}`
+    );
+    if (!res.ok) return { allowed: true, reason: "" };
+    const body = (await res.json()) as { allowed?: boolean; reason?: string };
+    return { allowed: body.allowed !== false, reason: body.reason ?? "" };
+  } catch {
+    return { allowed: true, reason: "" };
+  }
 }
 

@@ -66,7 +66,10 @@ export function PriorityFeeModal({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[140] flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
+      // z-[340]: above every surface that can open this modal — the swap
+      // ticket's cog lives inside LaunchDetailModal (z-[200]) and
+      // FullSwapModal (z-[330]); at the old z-[140] it opened BEHIND them.
+      className="fixed inset-0 z-[340] flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
       onClick={onClose}
       role="dialog"
       aria-modal="true"

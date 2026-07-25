@@ -428,31 +428,41 @@ export function LaunchpadPageLayout({
     [v2Mint, entryCache, dexEntryByMint]
   );
 
-  // Cold deep-link resolver — ?token=<mint> arriving from ANOTHER page
-  // (feed Q-cards, shared links, refreshes) has an empty entryCache,
-  // and getTerminalEntryByMint only knows the DEV fixture pool, so a
-  // REAL TokenLaunch mint would previously fall through to the board
-  // silently. Resolve it against /api/launchpad/[mint] (Prisma-backed,
-  // serializeForCard shape) and map through terminalEntryFromLaunch —
-  // the SAME adapter the trending carousel already uses for real
-  // presale rows, and exactly what a board-card click would have
-  // cached. Distinguishes loading / not-found / error so the user
-  // always sees an honest state instead of a quiet board landing.
+  // Cold deep-link resolver — ?token=<mint> OR ?v2=<mint> arriving from
+  // ANOTHER page (feed Q-cards, shared links, refreshes) has an empty
+  // entryCache, and getTerminalEntryByMint only knows the DEV fixture
+  // pool, so a REAL TokenLaunch mint would previously fall through
+  // silently — ?token= to the board, ?v2= to the $Bread demo fixture
+  // (a stale share link rendered a fully-populated fake token). Resolve
+  // it against /api/launchpad/[mint] (Prisma-backed, serializeForCard
+  // shape) and map through terminalEntryFromLaunch — the SAME adapter
+  // the trending carousel already uses for real presale rows, and
+  // exactly what a board-card click would have cached. Distinguishes
+  // loading / not-found / error so the user always sees an honest state.
   const [deepLinkStatus, setDeepLinkStatus] = useState<
     "loading" | "notFound" | "error" | null
   >(null);
+  // The one unresolved deep-link mint (?token= takes precedence; the two
+  // params never ride the same URL). null when everything resolves locally.
+  const pendingDeepLinkMint =
+    tokenMint && !entryCache[tokenMint] && !getTerminalEntryByMint(tokenMint)
+      ? tokenMint
+      : v2Mint && !v2Entry
+        ? v2Mint
+        : null;
   useEffect(() => {
     // Already resolvable (cached click or fixture mint) — nothing to do.
-    if (!tokenMint || entryCache[tokenMint] || getTerminalEntryByMint(tokenMint)) {
+    if (!pendingDeepLinkMint) {
       setDeepLinkStatus(null);
       return;
     }
+    const mint = pendingDeepLinkMint;
     let cancelled = false;
     setDeepLinkStatus("loading");
     (async () => {
       try {
         const res = await fetch(
-          `/api/launchpad/${encodeURIComponent(tokenMint)}`,
+          `/api/launchpad/${encodeURIComponent(mint)}`,
           { cache: "no-store" }
         );
         if (res.status === 404) {
@@ -486,7 +496,7 @@ export function LaunchpadPageLayout({
     return () => {
       cancelled = true;
     };
-  }, [tokenMint, entryCache]);
+  }, [pendingDeepLinkMint]);
 
   // NOTE: the "Sigma Predictions" tab no longer keeps any local state
   // here. It renders the full <PredictionMarketsPageLayout /> (the exact
@@ -608,7 +618,8 @@ export function LaunchpadPageLayout({
   // and server-resolved: it can only render tokens that exist as TokenLaunch
   // rows. Several surfaces here are fixture-backed and have no row —
   // DexBoostRail's `<ticker>sigmadex` mints, and the whole terminal board when
-  // NEXT_PUBLIC_TERMINAL_DATA_SOURCE is "mock" (the default). Sending those to
+  // NEXT_PUBLIC_TERMINAL_DATA_SOURCE is "mock" (explicit dev opt-in — the
+  // default is "live"). Sending those to
   // the route would be a guaranteed 404, so they keep the in-page ?token= view.
   const openTokenInPage = useCallback(
     (entry: TerminalEntry) => {
@@ -1117,14 +1128,47 @@ export function LaunchpadPageLayout({
   // (the two-tone palette now comes from the SHELL mount — round 27), so
   // it replaces the whole Terminal frame like the classic token view
   // does; browser back (or its back square) pops the
-  // param and lands back on the DEX screener. Unresolvable mints fall
-  // back to the $Bread design fixture rather than a dead end.
+  // param and lands back on the DEX screener. Unresolvable mints go
+  // through the shared cold deep-link gate below (loading / not-found /
+  // error) — the $Bread fixture is reserved for the /trade-view-v2
+  // design route and never impersonates a linked token here.
   if (v2Mint) {
+    if (!v2Entry) {
+      // Same states + grammar as the ?token= gate below.
+      return (
+        <div className="flex flex-col items-center justify-center gap-3 py-32 px-6 text-center">
+          {deepLinkStatus === "notFound" || deepLinkStatus === "error" ? (
+            <>
+              <div className="text-white text-base font-extrabold">
+                {deepLinkStatus === "notFound"
+                  ? "Token not found"
+                  : "Couldn't load this token"}
+              </div>
+              <div className="text-ink-400 text-sm max-w-sm break-all">
+                {deepLinkStatus === "notFound"
+                  ? `No Sigma launch exists for ${v2Mint}. It may have been removed.`
+                  : "Something went wrong fetching the launch — try again shortly."}
+              </div>
+              <button
+                type="button"
+                onClick={closeToken}
+                className="mt-2 h-10 px-5 rounded-xl bg-ink-800 border border-ink-600 text-white text-sm font-bold hover:bg-ink-700 transition"
+              >
+                Back to the board
+              </button>
+            </>
+          ) : (
+            <>
+              <Loader2 size={22} className="animate-spin text-ink-400" />
+              <div className="text-ink-400 text-sm">Loading token…</div>
+            </>
+          )}
+        </div>
+      );
+    }
     return (
       <Suspense fallback={null}>
-        <TradeViewV2Preview
-          token={v2Entry ? entryToTv2Token(v2Entry) : TV2_DEMO_TOKEN}
-        />
+        <TradeViewV2Preview token={entryToTv2Token(v2Entry)} />
       </Suspense>
     );
   }

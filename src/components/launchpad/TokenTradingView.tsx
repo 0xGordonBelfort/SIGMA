@@ -49,7 +49,6 @@ import {
   Bell,
   Bot,
   Camera,
-  ChevronDown,
   CircleDollarSign,
   Copy,
   Crosshair,
@@ -76,6 +75,7 @@ import {
 } from "lucide-react";
 import { PublicKey } from "@solana/web3.js";
 import { cn } from "@/lib/utils";
+import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { useTokenTrade } from "@/lib/solana/useTokenTrade";
 import { useReferrerWallet } from "@/lib/solana/useReferrerWallet";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
@@ -1984,6 +1984,15 @@ function TradeRail({
   // historical non-executing ticket (the CTA click is a no-op).
   // Routes curve ↔ AMM by launch.phase — graduated tokens trade on the DEX.
   const trade = useTokenTrade(launch);
+  // Real embedded-wallet SOL balance for the wallet row (null while
+  // loading / signed out) — replaces the old hardcoded "◎12.40".
+  const wallet = useSigmaWallet();
+  const walletSolLabel =
+    wallet.solBalance == null
+      ? "0"
+      : wallet.solBalance.toLocaleString(undefined, {
+          maximumFractionDigits: 4,
+        });
   // Referral payout wallet (?ref= link or signup referrer) — AMM swaps only.
   const referrer = useReferrerWallet();
   const mintPubkey = useMemo(() => {
@@ -2110,21 +2119,21 @@ function TradeRail({
         />
       </div>
 
-      {/* Wallet — Privy keeps a wallet connected, so this is always populated. */}
-      <button
-        type="button"
+      {/* Wallet — the REAL Privy embedded-wallet SOL balance. A static row
+          now (the old chevron implied a wallet switcher that never
+          existed; there's only the one embedded wallet). */}
+      <div
         title="Connected wallet (Privy)"
-        className="flex items-center justify-between border-b border-ink-800 px-3 py-2.5 text-left transition hover:bg-white/[0.03]"
+        className="flex items-center justify-between border-b border-ink-800 px-3 py-2.5 text-left"
       >
         <span className="flex items-center gap-1.5 text-[12px] font-bold text-ink-200">
           <Wallet size={13} className="text-green-400" />
           Main Wallet
         </span>
         <span className="flex items-center gap-1 text-[12px] font-bold tabular-nums text-white">
-          ◎12.40
-          <ChevronDown size={13} className="text-ink-500" />
+          ◎{walletSolLabel}
         </span>
-      </button>
+      </div>
 
       {/* Buy / Sell */}
       <div className="space-y-2.5 p-3">

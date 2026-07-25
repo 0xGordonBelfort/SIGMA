@@ -7,7 +7,10 @@
 //   • the right-column bubble's "Calls" tab
 //
 // Each row carries a repost icon so the user can repost / quote-post
-// that specific caller. Mock data is deterministic per mint.
+// that specific caller. Rows come from the REAL Callout table via
+// useTv2Callouts (GET /api/callouts/by-mint) — the same read path the
+// expanded trade view's "Recent callouts" card uses — so both surfaces
+// agree. The deterministic mock cohort only renders in DEMO_MODE.
 
 import { useMemo } from "react";
 import { cn } from "@/lib/utils";
@@ -20,33 +23,96 @@ import { useShareDM } from "./useShareDM";
 import { calculateCalloutReward } from "@/lib/launchpad/callouts";
 import { formatPoints } from "@/lib/points";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
+import { useTv2Callouts } from "./tradeViewV2/useTv2Tables";
+import { DEMO_MODE } from "@/lib/demoMode";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
-interface MockCallout {
+interface CalloutRow {
   id: string;
+  /** @-less handle — rendered (and pravatar-seeded) as `@${username}`. */
   username: string;
-  /** Market cap (USD) the caller called the token at. */
-  calledAtMc: number;
-  /** Multiplier since the call (currentMc / calledAtMc). */
-  multiple: number;
-  ageSec: number;
+  /** Real avatar when the caller has one; null → seeded fallback. */
+  avatarUrl: string | null;
+  /** Market cap (USD) the caller called the token at. Null when the
+   *  call predates a usable market cap (legacy rows). */
+  calledAtMc: number | null;
+  /** Multiplier since the call. Null when it can't be measured. */
+  multiple: number | null;
+  /** Pre-formatted "3m ago" style label. */
+  ageLabel: string;
 }
 
 export function CalloutsList({ launch }: { launch: FakeSigmaLaunch }) {
-  const callouts = useMemo(
-    () => generateMockCallouts(launch.mint, 18, launch.marketCapUsd),
-    [launch.mint, launch.marketCapUsd]
-  );
+  // Real read path (skipped entirely in DEMO_MODE — empty mint = no fetch).
+  const { rows, loading, error } = useTv2Callouts(DEMO_MODE ? "" : launch.mint);
+
+  const callouts = useMemo<CalloutRow[]>(() => {
+    if (DEMO_MODE) {
+      return generateMockCallouts(launch.mint, 18, launch.marketCapUsd).map(
+        (c) => ({
+          id: c.id,
+          username: c.username,
+          avatarUrl: null,
+          calledAtMc: c.calledAtMc,
+          multiple: c.multiple,
+          ageLabel: formatCalloutAge(c.ageSec),
+        })
+      );
+    }
+    return rows.map((r) => ({
+      id: r.key,
+      username: r.handle,
+      avatarUrl: r.avatarUrl,
+      calledAtMc: r.calledAtMcUsd,
+      // Measured against the cap the surrounding modal displays — same
+      // "genuine measurement or null" rule as /api/callouts/by-mint.
+      multiple:
+        r.calledAtMcUsd != null &&
+        r.calledAtMcUsd > 0 &&
+        launch.marketCapUsd > 0
+          ? launch.marketCapUsd / r.calledAtMcUsd
+          : null,
+      ageLabel: r.time,
+    }));
+  }, [rows, launch.mint, launch.marketCapUsd]);
   const { openQuote, repost, openReact, composer } = useTokenQuote();
   const { pin } = usePinnedItems();
   const { shareViaDM, dmModal } = useShareDM();
+
+  // Honest states for the real path — copy matches the expanded trade
+  // view's CalloutsCard, wrapper matches HoldersList's placeholder.
+  if (callouts.length === 0) {
+    return (
+      <div className="h-full flex items-center justify-center px-6 py-10 text-center">
+        <div className="text-xs text-ink-400 max-w-[16rem]">
+          {loading
+            ? "Loading callouts…"
+            : error
+              ? "Callouts unavailable."
+              : `Nobody has called $${launch.ticker} yet.`}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="h-full overflow-y-auto">
       <div className="flex flex-col gap-2 px-3 py-3">
         {callouts.map((c) => {
           const handle = `@${c.username}`;
-          const up = c.multiple >= 1;
+          const up = (c.multiple ?? 1) >= 1;
+          const multLabel =
+            c.multiple != null
+              ? `${c.multiple.toFixed(c.multiple >= 10 ? 0 : 1)}×`
+              : null;
+          const subline = [
+            multLabel,
+            c.calledAtMc != null
+              ? `called at $${formatCompact(c.calledAtMc)} MC`
+              : null,
+          ]
+            .filter(Boolean)
+            .join(" · ");
           return (
             <div
               key={c.id}
@@ -55,7 +121,7 @@ export function CalloutsList({ launch }: { launch: FakeSigmaLaunch }) {
               <div className="flex items-center gap-3">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
-                  src={pravatarFor(c.username, 72)}
+                  src={c.avatarUrl || pravatarFor(c.username, 72)}
                   alt=""
                   aria-hidden
                   loading="lazy"
@@ -68,35 +134,44 @@ export function CalloutsList({ launch }: { launch: FakeSigmaLaunch }) {
                     {handle}
                   </span>
                   <span className="text-[10px] text-ink-500 tabular-nums truncate mt-1">
-                    Called at ${formatCompact(c.calledAtMc)} MC ·{" "}
-                    {formatCalloutAge(c.ageSec)}
+                    {c.calledAtMc != null
+                      ? `Called at $${formatCompact(c.calledAtMc)} MC · `
+                      : "Called "}
+                    {c.ageLabel}
                   </span>
                 </div>
-                {/* Multiplier badge — the headline number people scan. */}
-                <span
-                  className={cn(
-                    "shrink-0 text-[13px] font-extrabold tabular-nums px-2 py-0.5 rounded-md border",
-                    up
-                      ? "text-green-300 border-green-500/40 bg-green-500/10"
-                      : "text-rose-300 border-rose-500/40 bg-rose-500/10"
-                  )}
-                  style={{
-                    textShadow: up
-                      ? "0 0 6px rgba(74,222,128,0.45)"
-                      : "0 0 6px rgba(251,113,133,0.45)",
-                  }}
-                >
-                  {c.multiple.toFixed(c.multiple >= 10 ? 0 : 1)}×
-                </span>
+                {/* Multiplier badge — the headline number people scan.
+                    Hidden when the multiple genuinely can't be measured. */}
+                {c.multiple != null && (
+                  <span
+                    className={cn(
+                      "shrink-0 text-[13px] font-extrabold tabular-nums px-2 py-0.5 rounded-md border",
+                      up
+                        ? "text-green-300 border-green-500/40 bg-green-500/10"
+                        : "text-rose-300 border-rose-500/40 bg-rose-500/10"
+                    )}
+                    style={{
+                      textShadow: up
+                        ? "0 0 6px rgba(74,222,128,0.45)"
+                        : "0 0 6px rgba(251,113,133,0.45)",
+                    }}
+                  >
+                    {multLabel}
+                  </span>
+                )}
                 {/* Diamond reward earned on this callout — same chip + spot as
-                    the Trades tab (right side, before the repost/actions). */}
-                <span
-                  title="Diamonds earned on this callout"
-                  className="inline-flex shrink-0 items-center gap-1 text-[12px] font-bold tabular-nums text-green-300/90"
-                >
-                  <DiamondGlyph size={13} />
-                  {formatPoints(calculateCalloutReward(c.multiple))}
-                </span>
+                    the Trades tab (right side, before the repost/actions).
+                    Only shown when the multiple is measurable (the reward is
+                    a pure function of the multiple). */}
+                {c.multiple != null && (
+                  <span
+                    title="Diamonds earned on this callout"
+                    className="inline-flex shrink-0 items-center gap-1 text-[12px] font-bold tabular-nums text-green-300/90"
+                  >
+                    <DiamondGlyph size={13} />
+                    {formatPoints(calculateCalloutReward(c.multiple))}
+                  </span>
+                )}
                 <RepostEntryMenu
                   label={handle}
                   onRepost={() => repost(launch)}
@@ -110,24 +185,21 @@ export function CalloutsList({ launch }: { launch: FakeSigmaLaunch }) {
                       id: `callout:${c.id}`,
                       kind: "callout",
                       label: handle,
-                      sublabel: `${c.multiple.toFixed(
-                        c.multiple >= 10 ? 0 : 1
-                      )}× · called at $${formatCompact(c.calledAtMc)} MC`,
+                      sublabel: subline || `called ${c.ageLabel}`,
                       data: c,
                     })
                   }
                   onSendDM={() =>
                     shareViaDM({
                       title: handle,
-                      subtitle: `${c.multiple.toFixed(
-                        c.multiple >= 10 ? 0 : 1
-                      )}× · called at $${formatCompact(c.calledAtMc)} MC`,
-                      avatarUrl: pravatarFor(c.username, 80),
-                      message: `${handle} called $${launch.ticker} at $${formatCompact(
-                        c.calledAtMc
-                      )} MC — now ${c.multiple.toFixed(
-                        c.multiple >= 10 ? 0 : 1
-                      )}×`,
+                      subtitle: subline || `called ${c.ageLabel}`,
+                      avatarUrl: c.avatarUrl || pravatarFor(c.username, 80),
+                      message:
+                        c.calledAtMc != null
+                          ? `${handle} called $${launch.ticker} at $${formatCompact(
+                              c.calledAtMc
+                            )} MC${multLabel ? ` — now ${multLabel}` : ""}`
+                          : `${handle} called $${launch.ticker} ${c.ageLabel}`,
                     })
                   }
                 />
@@ -145,7 +217,17 @@ export function CalloutsList({ launch }: { launch: FakeSigmaLaunch }) {
   );
 }
 
-/* ── Mock data generator ────────────────────────────────────── */
+/* ── Mock data generator (DEMO_MODE only) ───────────────────────── */
+
+interface MockCallout {
+  id: string;
+  username: string;
+  /** Market cap (USD) the caller called the token at. */
+  calledAtMc: number;
+  /** Multiplier since the call (currentMc / calledAtMc). */
+  multiple: number;
+  ageSec: number;
+}
 
 const CALLER_NAMES = [
   "alphahunter",

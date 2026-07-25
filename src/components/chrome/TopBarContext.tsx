@@ -195,6 +195,25 @@ export function ShellTopBar({
     () => baseGlobalRooms.reduce((s, r) => s + r.listeners, 0),
     [baseGlobalRooms]
   );
+  // ⌘K / Ctrl+K — the search field advertises the shortcut with keycap
+  // chips, but only pages that register their own searchInputRef (the
+  // Terminal) ever bound a listener. Shell-level fallback: focus the base
+  // bar's input on every page that registered no ref of its own. Same
+  // handler grammar as LaunchpadPageLayout's Terminal binding.
+  const baseSearchRef = useRef<HTMLInputElement>(null);
+  const hasPageSearchRef = !!slots?.searchInputRef;
+  const barHidden = !!slots?.hidden;
+  useEffect(() => {
+    if (hasPageSearchRef || barHidden) return;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        baseSearchRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [hasPageSearchRef, barHidden]);
   const baseTrendingSlot = (
     <TopRailCategoryDropdown
       value={baseCategory}
@@ -243,7 +262,7 @@ export function ShellTopBar({
                     : "/search"
                 )
         }
-        searchInputRef={slots?.searchInputRef}
+        searchInputRef={slots?.searchInputRef ?? baseSearchRef}
         onBack={slots?.onBack ?? (() => window.history.back())}
         watchlist={slots?.watchlist ?? baseWatchlist}
         trendingSlot={slots?.trendingSlot ?? baseTrendingSlot}

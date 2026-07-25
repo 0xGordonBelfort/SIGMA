@@ -12,7 +12,13 @@ import { prisma } from "@/lib/prisma";
 const cache = new Map<string, Promise<boolean>>();
 
 /** Does a table exist in the public schema? Cached per process —
- *  restart long-running servers after migrating a fresh environment. */
+ *  restart long-running servers after migrating a fresh environment.
+ *  Only a SUCCESSFUL probe is cached: "query threw" (connection blip,
+ *  pool exhaustion, timeout) is not "table absent", so a failed probe
+ *  evicts itself and the next call re-probes — otherwise one transient
+ *  DB error would freeze every creator-subs write at 503 NOT_MIGRATED
+ *  until restart. Mirrors lib/max/platform-data.ts's failed-promise
+ *  eviction. */
 export function pgTableExists(table: string): Promise<boolean> {
   let hit = cache.get(table);
   if (!hit) {
@@ -25,7 +31,10 @@ export function pgTableExists(table: string): Promise<boolean> {
         table
       )
       .then((rows) => !!rows[0]?.exists)
-      .catch(() => false);
+      .catch(() => {
+        cache.delete(table);
+        return false;
+      });
     cache.set(table, hit);
   }
   return hit;

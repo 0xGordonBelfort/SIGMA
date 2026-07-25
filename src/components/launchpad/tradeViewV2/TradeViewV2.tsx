@@ -54,6 +54,13 @@ import {
   useCalloutCooldownRemaining,
 } from "@/lib/launchpad/useCalloutCooldown";
 import { flashItemToast } from "@/components/launchpad/standardItemActions";
+import { useTokenQuote } from "@/components/launchpad/useTokenQuote";
+import {
+  useShareDM,
+  type ShareDMPayload,
+} from "@/components/launchpad/useShareDM";
+import { PriorityFeeModal } from "@/components/launchpad/PriorityFeeModal";
+import { terminalLinks } from "@/lib/terminal/source";
 import { useReferrerWallet } from "@/lib/solana/useReferrerWallet";
 import { getActivePreset } from "@/lib/launchpad/tradePresets";
 import { getConnection } from "@/lib/solanaConfig";
@@ -87,7 +94,6 @@ import {
   ArrowLeftRight,
   ArrowRight,
   ArrowUpDown,
-  CalendarDays,
   Check,
   ChevronDown,
   Clapperboard,
@@ -811,10 +817,16 @@ export interface ChartUi {
   /** true → price axis; false → market-cap axis ("Price/MCap" toggle). */
   priceMode: boolean;
   setPriceMode: (v: boolean) => void;
+  /** Price-scale mode — the footer's %/log/auto trio. "auto" = normal
+   *  autoscaled axis, "percent"/"log" map onto lightweight-charts'
+   *  Percentage / Logarithmic price-scale modes. */
+  scaleMode: ScaleMode;
+  setScaleMode: (m: ScaleMode) => void;
   /** The ACTIVE timeframe (1D/5D/1M/3M/1Y) — the control row used to print a
    *  static "12h" that contradicted the range actually being fetched. */
   rangeLabel: string;
 }
+export type ScaleMode = "auto" | "percent" | "log";
 export function tv2Sma(closes: number[], n: number): (number | null)[] {
   return closes.map((_, i) =>
     i < n - 1
@@ -952,7 +964,8 @@ function ChartControls({ ui }: { ui: ChartUi }) {
           </>
         )}
       </div>
-      <button type="button" className="text-[#8b938b] transition hover:text-white">Trade Display</button>
+      {/* ("Trade Display" removed — it had no behavior behind it. Reinstate
+          only alongside a real trade-marker overlay.) */}
       {/* Bubbles — toggles the on-chart callout bubbles (check when on, grayed off). */}
       <button
         type="button"
@@ -1273,12 +1286,11 @@ function ChartFooter({
           </button>
         ))}
         <span className="mx-1 h-4 w-px bg-white/[0.08]" />
-        <button type="button" aria-label="Go to date" className="text-[#8b938b] hover:text-white">
-          <CalendarDays size={14} />
-        </button>
+        {/* ("Go to date" calendar removed — there was no date-jump behavior
+            behind it; the range buttons are the real navigation.) */}
 
-        {/* Chart tools — same line as the range buttons, ~20px right of the
-            calendar. Icons use the chart UI palette (muted → white/green). */}
+        {/* Chart tools — same line as the range buttons. Icons use the
+            chart UI palette (muted → white/green). */}
         <div className="ml-5 flex items-center gap-2.5">
           {/* Crosshair tool */}
           <button
@@ -1356,9 +1368,37 @@ function ChartFooter({
       <div className="flex items-center gap-3 tabular-nums text-[#8b938b]">
         <span>{useUtcClock()}</span>
         <span className="h-4 w-px bg-white/[0.08]" />
-        <button type="button" className="hover:text-white">%</button>
-        <button type="button" className="hover:text-white">log</button>
-        <button type="button" className="font-semibold text-[#4ade80]">auto</button>
+        {/* Price-scale modes — now live. % = percentage axis, log =
+            logarithmic axis, auto = normal autoscale. Active mode adopts
+            the green the static "auto" always wore. */}
+        <button
+          type="button"
+          aria-pressed={ui.scaleMode === "percent"}
+          onClick={() =>
+            ui.setScaleMode(ui.scaleMode === "percent" ? "auto" : "percent")
+          }
+          className={ui.scaleMode === "percent" ? "font-semibold text-[#4ade80]" : "hover:text-white"}
+        >
+          %
+        </button>
+        <button
+          type="button"
+          aria-pressed={ui.scaleMode === "log"}
+          onClick={() =>
+            ui.setScaleMode(ui.scaleMode === "log" ? "auto" : "log")
+          }
+          className={ui.scaleMode === "log" ? "font-semibold text-[#4ade80]" : "hover:text-white"}
+        >
+          log
+        </button>
+        <button
+          type="button"
+          aria-pressed={ui.scaleMode === "auto"}
+          onClick={() => ui.setScaleMode("auto")}
+          className={ui.scaleMode === "auto" ? "font-semibold text-[#4ade80]" : "hover:text-white"}
+        >
+          auto
+        </button>
       </div>
     </div>
   );
@@ -1375,6 +1415,7 @@ function ChartSection() {
   const [indicators, setIndicators] = useState<IndicatorKey[]>([]);
   const [showBubbles, setShowBubbles] = useState(true);
   const [priceMode, setPriceMode] = useState(false); // default: market cap
+  const [scaleMode, setScaleMode] = useState<ScaleMode>("auto");
   const ui: ChartUi = {
     chartType,
     setChartType,
@@ -1393,6 +1434,8 @@ function ChartSection() {
     setShowBubbles,
     priceMode,
     setPriceMode,
+    scaleMode,
+    setScaleMode,
     rangeLabel: range,
   };
   const TOKEN = useTv2Display();
@@ -1525,18 +1568,54 @@ function AboutCard() {
 /* ── Shared row-actions menu (⋮) ─────────────────────────────────────────────
    The three-dot menu on every Holders row, Trades row, and Recent-callout item.
    Portalled + fixed-positioned so it never clips inside a card's overflow; closes
-   on outside-click / Escape / scroll. Preview actions are mock (each item just
-   closes the menu). */
-const ROW_MENU_ITEMS: { icon: typeof PenSquare; label: string }[] = [
+   on outside-click / Escape / scroll. Actions are wired through the SAME flows
+   the terminal board rows use (useTokenQuote repost/quote/react + useShareDM,
+   with the board's "coming soon" toasts for the two unwired live-room items) —
+   see useRowMenuActions below; each host panel mounts the composer/DM modal
+   OUTSIDE this menu so closing it never unmounts an open launcher. */
+const ROW_MENU_ITEMS = [
   { icon: PenSquare, label: "Post" },
   { icon: Quote, label: "Quote Post" },
   { icon: Send, label: "Send via DM" },
   { icon: Clapperboard, label: "Reaction Video" },
   { icon: Pin, label: "Pin to Live Room" },
   { icon: MonitorPlay, label: "Video Overlay" },
-];
+] as const;
 
-function RowMenu({ label = "Row actions" }: { label?: string }) {
+type RowMenuActions = Record<
+  (typeof ROW_MENU_ITEMS)[number]["label"],
+  () => void
+>;
+
+/** Per-panel wiring for RowMenu — mounted once by HoldersPanel / CalloutsCard
+ *  (mirrors HoldersList: one useTokenQuote + useShareDM per list, handlers per
+ *  row). Post / Quote Post / Reaction Video act on the token (the board rows'
+ *  grammar — repost(launch) etc.); Send via DM carries the row's own payload. */
+function useRowMenuActions() {
+  const launch = useTv2Launch();
+  const { openQuote, repost, openReact, composer } = useTokenQuote();
+  const { shareViaDM, dmModal } = useShareDM();
+  const build = (dm: ShareDMPayload): RowMenuActions => ({
+    Post: () => void repost(launch),
+    "Quote Post": () => openQuote(launch),
+    "Send via DM": () => shareViaDM(dm),
+    "Reaction Video": () => openReact(launch),
+    // Same stub copy as the board rows' standard ⋮ (TerminalTokenRow).
+    "Pin to Live Room": () =>
+      flashItemToast(`Pin to Live Room — coming soon for $${launch.ticker}`),
+    "Video Overlay": () =>
+      flashItemToast("Video Overlay — coming to Live Rooms"),
+  });
+  return { build, composer, dmModal };
+}
+
+function RowMenu({
+  label = "Row actions",
+  actions,
+}: {
+  label?: string;
+  actions: RowMenuActions;
+}) {
   const [open, setOpen] = useState(false);
   const btnRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -1625,6 +1704,7 @@ function RowMenu({ label = "Row actions" }: { label?: string }) {
                 onClick={() => {
                   setOpen(false);
                   btnRef.current?.focus();
+                  actions[item]();
                 }}
                 className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium text-[#c9d1c9] transition hover:bg-white/[0.06] hover:text-white"
               >
@@ -1787,6 +1867,9 @@ function HoldersPanel() {
   const [holderIdx, setHolderIdx] = useState<number | null>(null);
   const holders = useTv2Holders(TOKEN.mint);
   const trades = useTv2Trades(TOKEN.mint, "all");
+  // Row ⋮ actions — one composer/DM-modal mount for the whole panel
+  // (HoldersList's pattern), handlers built per row.
+  const rowMenu = useRowMenuActions();
   // Real badges keyed by lowercased @handle — only wallets that actually resolve
   // to a Sigma user have one, so unlinked wallets simply get no badge row.
   const realBadges = useHandleBadges([
@@ -1828,8 +1911,13 @@ function HoldersPanel() {
                 <span className="text-[12.5px] font-semibold text-[#8b938b]">
                   {holders.top10Pct != null ? `Top 10 hold ${holders.top10Pct}%` : ""}
                 </span>
+                {/* No holder bubble-map surface exists yet (BubbleMapPanel is
+                    the multi-token universe map, not a per-holder view), so
+                    this says so honestly — the house toast the board's
+                    unwired ⋮ actions use — instead of doing nothing. */}
                 <button
                   type="button"
+                  onClick={() => flashItemToast("Bubble map — coming soon")}
                   className="h-9 rounded-lg border border-[#232723] bg-[#161916] px-3 text-[13px] font-semibold text-[#c9d1c9] transition hover:text-white"
                 >
                   Bubble map
@@ -1921,7 +2009,16 @@ function HoldersPanel() {
                     onClick={(e) => e.stopPropagation()}
                     onKeyDown={(e) => e.stopPropagation()}
                   >
-                    <RowMenu label={`Actions for ${h.handle ? "@" + h.handle : h.wallet}`} />
+                    <RowMenu
+                      label={`Actions for ${h.handle ? "@" + h.handle : h.wallet}`}
+                      actions={rowMenu.build({
+                        // DM payload — HoldersList's holder-share grammar.
+                        title: h.handle ? `@${h.handle}` : h.wallet,
+                        subtitle: `${h.supply} of ${TOKEN.ticker}`,
+                        avatarUrl: h.avatarUrl ?? undefined,
+                        message: `${h.handle ? `@${h.handle}` : h.wallet} holds ${h.supply} of ${TOKEN.ticker}`,
+                      })}
+                    />
                   </span>
                 </div>
               ))
@@ -1993,7 +2090,16 @@ function HoldersPanel() {
                   {/* No per-trade engagement store exists. */}
                   <span className="text-center text-[13px] font-semibold text-[#4d564d]">—</span>
                   <span className="whitespace-nowrap text-[12px] text-[#8b938b]">{t.time}</span>
-                  <RowMenu label={`Actions for ${t.handle ? "@" + t.handle : t.wallet}`} />
+                  <RowMenu
+                    label={`Actions for ${t.handle ? "@" + t.handle : t.wallet}`}
+                    actions={rowMenu.build({
+                      // DM payload — TradingDataPanel's trade-share grammar.
+                      title: t.handle ? `@${t.handle}` : t.wallet,
+                      subtitle: `${t.side === "BUY" ? "Buy" : "Sell"} ${t.amount}${t.usd ? ` · ${t.usd}` : ""}`,
+                      avatarUrl: t.avatarUrl ?? undefined,
+                      message: `${t.handle ? `@${t.handle}` : t.wallet} ${t.side === "BUY" ? "bought" : "sold"} ${t.amount}${t.usd ? ` (${t.usd})` : ""} of ${TOKEN.ticker}`,
+                    })}
+                  />
                 </div>
               ))
               )}
@@ -2006,6 +2112,11 @@ function HoldersPanel() {
           onClose={() => setHolderIdx(null)}
         />
       )}
+      {/* Quote composer + share-via-DM modal — body portals (null when
+          closed), mounted at the PANEL level (never inside the ⋮ portal,
+          which unmounts on outside-click). */}
+      {rowMenu.composer}
+      {rowMenu.dmModal}
     </div>
   );
 }
@@ -2111,14 +2222,31 @@ function HolderModal({
           ))}
         </div>
 
-        {/* Actions — View wallet + Follow */}
+        {/* Actions — View wallet + Follow. View wallet opens the holder's
+            Solscan account page (terminalLinks.solscanAccount — the same
+            canonical builder TokenTradingView's DA row uses). When the
+            owner wallet couldn't be resolved from chain there's nothing to
+            link, so the button renders disabled instead of dead. */}
         <div className="grid grid-cols-2 gap-1.5 border-t border-[#232723] p-2">
-          <button
-            type="button"
-            className="h-9 rounded-lg border border-[#232723] bg-[#161916] text-[12.5px] font-bold text-[#c9d1c9] transition hover:text-white"
-          >
-            View wallet
-          </button>
+          {holder.fullWallet ? (
+            <a
+              href={terminalLinks.solscanAccount(holder.fullWallet)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex h-9 items-center justify-center rounded-lg border border-[#232723] bg-[#161916] text-[12.5px] font-bold text-[#c9d1c9] transition hover:text-white"
+            >
+              View wallet
+            </a>
+          ) : (
+            <button
+              type="button"
+              disabled
+              title="Wallet address unavailable"
+              className="h-9 cursor-not-allowed rounded-lg border border-[#232723] bg-[#161916] text-[12.5px] font-bold text-[#c9d1c9] opacity-50"
+            >
+              View wallet
+            </button>
+          )}
           <FollowToggle />
         </div>
       </div>
@@ -2166,6 +2294,10 @@ export function TradePanel() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  // Trade-settings gear → the app's real Transaction Priority Fee modal
+  // (same surface LaunchpadPageLayout's Gauge button opens; the saved
+  // config rides every Sigma on-chain tx via a ComputeBudget ix).
+  const [feeModalOpen, setFeeModalOpen] = useState(false);
   // Real embedded-wallet balance (Privy) — the provider is mounted app-wide, so
   // this is safe on the preview; it returns null while loading / when signed out.
   const wallet = useSigmaWallet();
@@ -2411,7 +2543,13 @@ export function TradePanel() {
           >
             MAX
           </button>
-          <button type="button" aria-label="Trade settings" className="text-[#8b938b] hover:text-white">
+          <button
+            type="button"
+            aria-label="Trade settings"
+            title="Transaction priority fee"
+            onClick={() => setFeeModalOpen(true)}
+            className="text-[#8b938b] hover:text-white"
+          >
             <Settings size={14} />
           </button>
         </span>
@@ -2499,6 +2637,10 @@ export function TradePanel() {
           </button>
         ))}
       </div>
+
+      {/* Transaction Priority Fee settings — the shared modal (portals to
+          <body>), opened by the gear next to MAX. */}
+      <PriorityFeeModal open={feeModalOpen} onClose={() => setFeeModalOpen(false)} />
     </div>
   );
 }
@@ -2838,7 +2980,12 @@ function CommunityCard() {
 }
 
 // Map a REAL callout row → the shared CalloutPopover's SelectedCallout shape.
-function calloutToSelected(c: Tv2CalloutRow, calledAtMc: number): SelectedCallout {
+// The row carries the REAL call time + at-call market cap (useTv2Callouts), so
+// the popover reports those — it used to pass atSec=now and the CURRENT cap,
+// making every popover read "Called just now · Since call +0.0%" while the row
+// under it showed the true age/at-call figures.
+function calloutToSelected(c: Tv2CalloutRow, fallbackMc: number): SelectedCallout {
+  const calledMs = Date.parse(c.calledAtIso);
   return {
     id: c.key,
     name: c.name,
@@ -2854,8 +3001,12 @@ function calloutToSelected(c: Tv2CalloutRow, calledAtMc: number): SelectedCallou
     pnlUsd: 0,
     pnlPct: 0,
     diamonds: c.diamonds,
-    calledAtMc,
-    atSec: Math.floor(Date.now() / 1000),
+    // Legacy quote-less calls may lack the recorded cap — the current cap is
+    // the honest fallback ("since call" then reads flat rather than invented).
+    calledAtMc: c.calledAtMcUsd ?? fallbackMc,
+    atSec: Number.isFinite(calledMs)
+      ? Math.floor(calledMs / 1000)
+      : Math.floor(Date.now() / 1000),
     anchorX: 0,
     anchorY: 0,
   };
@@ -2869,6 +3020,8 @@ function CalloutsCard() {
   const [selected, setSelected] = useState<SelectedCallout | null>(null);
   const marketCapUsd = TOKEN.marketCapUsd;
   const { rows, loading, error } = useTv2Callouts(TOKEN.mint);
+  // Row ⋮ actions — one composer/DM-modal mount for the card.
+  const rowMenu = useRowMenuActions();
   const open = (c: Tv2CalloutRow) =>
     setSelected(calloutToSelected(c, marketCapUsd));
 
@@ -2951,7 +3104,18 @@ function CalloutsCard() {
               onClick={(e) => e.stopPropagation()}
               onKeyDown={(e) => e.stopPropagation()}
             >
-              <RowMenu label={`Actions for @${c.handle}'s callout`} />
+              <RowMenu
+                label={`Actions for @${c.handle}'s callout`}
+                actions={rowMenu.build({
+                  // DM payload — CalloutsList's callout-share grammar.
+                  title: `@${c.handle}`,
+                  subtitle: c.price
+                    ? `Called at ${c.price} MC${c.mult ? ` · ${c.mult}` : ""}`
+                    : `Called ${c.time}`,
+                  avatarUrl: c.avatarUrl ?? undefined,
+                  message: `@${c.handle} called ${TOKEN.ticker} ${c.time}${c.price ? ` at ${c.price} MC` : ""}${c.mult ? ` — now ${c.mult}` : ""}`,
+                })}
+              />
             </span>
           </div>
         ))
@@ -2968,6 +3132,10 @@ function CalloutsCard() {
           onClose={() => setSelected(null)}
         />
       )}
+      {/* Quote composer + share-via-DM modal — body portals (null when
+          closed), mounted at the CARD level (never inside the ⋮ portal). */}
+      {rowMenu.composer}
+      {rowMenu.dmModal}
     </div>
   );
 }
