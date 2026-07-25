@@ -21,6 +21,9 @@ const Schema = z.object({
   subjectKind: z.enum(["TOKEN", "MARKET"]),
   subjectId: z.string().min(1).max(120),
   subjectName: z.string().max(160).optional(),
+  // The caller's thesis, written BEFORE the call is recorded (quote-first
+  // flow). Optional server-side so legacy clients keep working.
+  quote: z.string().trim().max(280).optional(),
 });
 
 export async function POST(req: Request) {
@@ -89,6 +92,7 @@ export async function POST(req: Request) {
       subjectKind: body.subjectKind,
       subjectId: body.subjectId,
       subjectName: body.subjectName ?? null,
+      quote: body.quote || null,
       calledAtMarketCapUsd,
       lastMultipleAwarded: 1,
       rewards: {

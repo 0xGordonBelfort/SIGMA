@@ -338,8 +338,9 @@ export interface Tv2CalloutRow {
   mult: string | null;
   /** Not served: greenDiamonds is private and not token-specific. */
   diamonds: null;
-  /** The Callout table stores no note/comment column. */
-  note: null;
+  /** The caller's quote/thesis from the quote-first call composer
+   *  (Callout.quote) — null for legacy quote-less calls. */
+  note: string | null;
   hearts: null;
 }
 
@@ -352,6 +353,7 @@ interface CalloutsResponse {
     calledAt: string;
     calledAtMarketCapUsd: number | null;
     multiple: number | null;
+    quote?: string | null;
   }[];
 }
 
@@ -375,7 +377,7 @@ export function useTv2Callouts(mint: string) {
         calledAtMcUsd: c.calledAtMarketCapUsd,
         mult: c.multiple != null ? `${c.multiple.toFixed(1)}x` : null,
         diamonds: null,
-        note: null,
+        note: c.quote ?? null,
         hearts: null,
       })),
     [data],

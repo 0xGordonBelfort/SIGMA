@@ -29,8 +29,19 @@ interface Props {
   market: LivePredictionCardData;
   /** Called with the trimmed caption when the user posts. Caller
    *  can run any optimistic UI bumps here (e.g. flip the parent
-   *  modal's reposted flag). */
-  onSubmit: (caption: string) => void;
+   *  modal's reposted flag). May return a Promise: the composer then
+   *  shows the real pending state, closes on resolve, and stays open
+   *  with an inline error on reject (the caption is preserved). */
+  onSubmit: (caption: string) => void | Promise<void>;
+  /* ── Variant copy overrides (default-preserving — the quote flow
+     renders pixel-identical when these are unset). The 📣 call-first
+     flow reuses this exact modal with its own labels. ── */
+  title?: string;
+  ctaLabel?: string;
+  ctaBusyLabel?: string;
+  placeholder?: string;
+  dialogLabel?: string;
+  icon?: React.ReactNode;
 }
 
 const CAPTION_MAX = 280;
@@ -40,10 +51,17 @@ export function MarketQuoteComposer({
   onClose,
   market,
   onSubmit,
+  title,
+  ctaLabel,
+  ctaBusyLabel,
+  placeholder,
+  dialogLabel,
+  icon,
 }: Props) {
   const [mounted, setMounted] = useState(false);
   const [caption, setCaption] = useState("");
   const [posting, setPosting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const captionRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => setMounted(true), []);
@@ -54,6 +72,7 @@ export function MarketQuoteComposer({
     if (!open) return;
     setCaption("");
     setPosting(false);
+    setError(null);
     requestAnimationFrame(() => captionRef.current?.focus());
   }, [open]);
 
@@ -74,12 +93,32 @@ export function MarketQuoteComposer({
   function handlePost() {
     if (posting) return;
     setPosting(true);
+    setError(null);
     const trimmed = caption.trim();
-    window.setTimeout(() => {
-      setPosting(false);
-      onSubmit(trimmed);
-      onClose();
-    }, 900);
+    const ret = onSubmit(trimmed);
+    if (ret && typeof (ret as Promise<void>).then === "function") {
+      // Real async submit: close only on success; a rejection keeps the
+      // composer open with the caption intact so nothing is lost.
+      (ret as Promise<void>)
+        .then(() => {
+          setPosting(false);
+          onClose();
+        })
+        .catch((e) => {
+          setPosting(false);
+          setError(
+            e instanceof Error && e.message
+              ? e.message
+              : "Couldn't submit — try again."
+          );
+        });
+    } else {
+      // Legacy sync path (quote flow) — unchanged pacing.
+      window.setTimeout(() => {
+        setPosting(false);
+        onClose();
+      }, 900);
+    }
   }
 
   if (!mounted || !open) return null;
@@ -97,7 +136,7 @@ export function MarketQuoteComposer({
       className="fixed inset-0 z-[160] hidden lg:flex items-center justify-center px-4 py-6"
       role="dialog"
       aria-modal="true"
-      aria-label="Quote post market"
+      aria-label={dialogLabel ?? "Quote post market"}
     >
       <button
         type="button"
@@ -112,9 +151,9 @@ export function MarketQuoteComposer({
         {/* Header */}
         <div className="flex items-center justify-between px-4 py-3 border-b border-ink-800">
           <div className="inline-flex items-center gap-2">
-            <Quote size={14} className="text-blue-300" />
+            {icon ?? <Quote size={14} className="text-blue-300" />}
             <h2 className="text-sm font-extrabold text-white tracking-tight">
-              Quote market
+              {title ?? "Quote market"}
             </h2>
           </div>
           <button
@@ -139,7 +178,7 @@ export function MarketQuoteComposer({
                 handlePost();
               }
             }}
-            placeholder="Add a comment…"
+            placeholder={placeholder ?? "Add a comment…"}
             rows={3}
             maxLength={CAPTION_MAX}
             aria-label="Quote caption"
@@ -182,6 +221,13 @@ export function MarketQuoteComposer({
           </div>
         </div>
 
+        {/* Inline submit error — real async submits only. */}
+        {error && (
+          <p className="px-4 pb-1 text-[11px] font-bold text-rose-300">
+            {error}
+          </p>
+        )}
+
         {/* Footer */}
         <div className="flex items-center justify-between px-4 py-3 border-t border-ink-800">
           <span
@@ -206,10 +252,10 @@ export function MarketQuoteComposer({
             {posting ? (
               <>
                 <Loader2 size={13} className="animate-spin" />
-                Posting…
+                {ctaBusyLabel ?? "Posting…"}
               </>
             ) : (
-              <>Quote &amp; Post</>
+              <>{ctaLabel ?? "Quote & Post"}</>
             )}
           </button>
         </div>

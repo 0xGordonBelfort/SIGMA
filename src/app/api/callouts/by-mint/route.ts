@@ -57,6 +57,7 @@ export async function GET(req: Request) {
         createdAt: true,
         calledAtMarketCapUsd: true,
         status: true,
+        quote: true,
         user: {
           select: {
             username: true,
@@ -92,6 +93,7 @@ export async function GET(req: Request) {
       currentMarketCapUsd: currentMcapUsd,
       multiple,
       status: r.status,
+      quote: r.quote,
       // No position store exists — see the header note.
       hasPosition: null,
       positionUsd: null,

@@ -2531,6 +2531,10 @@ model Callout {
   subjectId   String
   subjectName String?
 
+  // The caller's quote/thesis, written in the call composer BEFORE the
+  // call is recorded (the quote-first flow — the timer starts at POST).
+  quote String?
+
   // Market cap (USD) at call time — the 1× baseline for the multiple.
   calledAtMarketCapUsd Float @default(0)
 
