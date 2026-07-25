@@ -45,12 +45,21 @@ type HomeSurface = "modal" | "dock";
 /** The surface actually being presented right now. */
 export type LiveRoomSurface = HomeSurface | "minimized";
 
-/** Small display hints for the minimized bubble (optional — falls back to
- *  generic "Live Room" copy). */
+/** The opened room's identity — consumed by the minimized bubble, the surface
+ *  title bar, AND the room itself (host identity / title / listener count /
+ *  viewer role). Optional fields fall back to generic "Live Room" copy. */
 export interface LiveRoomMeta {
   title?: string;
   hostName?: string;
+  /** The host's @handle — the room's HostIdentity profile link + host tiles. */
+  hostUsername?: string;
   hostAvatarUrl?: string | null;
+  /** Live listener/viewer count the opener knew (card/drawer row count). */
+  listenerCount?: number;
+  /** True ONLY when the signed-in viewer is this room's creator (a Go Live /
+   *  own-room path). Rooms JOINED from a card/drawer omit it — the room then
+   *  runs as audience and every host/moderation control stays hidden. */
+  viewerIsHost?: boolean;
 }
 
 interface OpenOpts {
@@ -323,6 +332,7 @@ export function LiveRoomHost({
             key={roomId}
             currentUser={currentUser}
             embedded
+            roomMeta={meta}
             paused={surface === "minimized"}
             onMinimize={minimize}
             onClose={close}

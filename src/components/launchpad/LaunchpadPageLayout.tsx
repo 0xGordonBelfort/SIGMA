@@ -818,13 +818,15 @@ export function LaunchpadPageLayout({
   // still opens).
   const { openRoom } = useLiveRoom();
   const openLiveRoomFromDrawer = useCallback(
-    (room: { streamId: string | null; handle: string; displayName?: string | null; avatarUrl?: string | null }) => {
+    (room: { streamId: string | null; handle: string; displayName?: string | null; avatarUrl?: string | null; listeners?: number }) => {
       openRoom(room.streamId ?? `space-${room.handle}`, {
         surface: "dock",
         meta: {
           title: `@${room.handle}'s space`,
           hostName: room.displayName ?? room.handle,
+          hostUsername: room.handle,
           hostAvatarUrl: room.avatarUrl ?? null,
+          listenerCount: room.listeners,
         },
       });
     },

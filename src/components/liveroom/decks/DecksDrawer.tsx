@@ -256,6 +256,7 @@ export function DecksDrawer({
   target,
   isHost = false,
   onHeart,
+  onLinkToken,
 }: {
   open: boolean;
   onClose: () => void;
@@ -270,6 +271,9 @@ export function DecksDrawer({
   /** Tapping a cue card's ♥ fires this — floats a heart up over the room and
    *  gives the creator a diamond. Threaded to every card via DeckHeartContext. */
   onHeart?: () => void;
+  /** + → Link Token → "Link": attaches the picked token to the ROOM (the room
+   *  flips to its token top bar + token drawer tabs). Host/co-host only. */
+  onLinkToken?: (token: FakeSigmaLaunch) => void;
 }) {
   const [tab, setTab] = useState<Tab>("dex");
   const [detail, setDetail] = useState<Subject | null>(null);
@@ -614,7 +618,10 @@ export function DecksDrawer({
             ) : linkView ? (
               <LinkTokenPanel
                 onBack={() => setLinkView(false)}
-                onSelect={() => setLinkView(false)}
+                onSelect={(t) => {
+                  setLinkView(false);
+                  onLinkToken?.(t);
+                }}
               />
             ) : diamondsView ? (
               <DiamondsPanel onMenu={openDiamondMenu} />
@@ -1094,7 +1101,8 @@ function LinkTokenPanel({
   onSelect,
 }: {
   onBack: () => void;
-  onSelect: () => void;
+  /** Fires with the token the "Link" button was tapped on. */
+  onSelect: (token: FakeSigmaLaunch) => void;
 }) {
   const [q, setQ] = useState("");
   const shown = DEX_TOKENS.filter(
@@ -1136,7 +1144,7 @@ function LinkTokenPanel({
           <button
             key={t.mint}
             type="button"
-            onClick={onSelect}
+            onClick={() => onSelect(t)}
             className="w-full flex items-center gap-2.5 rounded-2xl border border-white/[0.07] bg-ink-800 p-2 cursor-pointer hover:border-white/20 transition text-left"
           >
             <TokenGraphic

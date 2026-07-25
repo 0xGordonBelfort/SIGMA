@@ -79,6 +79,9 @@ import { AdManagerModal } from "./ads/AdManagerModal";
 import { HostInfoModal } from "./host/HostInfoModal";
 import { MaxChatModal } from "./max/MaxChatModal";
 import { AudienceInviteSheet } from "./host/AudienceInviteSheet";
+// Type-only (erased at compile time, so no runtime cycle with the controller's
+// dynamic import of this module): the opened room's identity meta.
+import type { LiveRoomMeta } from "./LiveRoomController";
 
 const noop = () => {};
 
@@ -253,11 +256,18 @@ export type PreviewCurrentUser = {
 export function NewLiveRoomPreview({
   currentUser = null,
   embedded = false,
+  roomMeta = null,
   paused = false,
   onMinimize,
   onClose,
 }: {
   currentUser?: PreviewCurrentUser | null;
+  /** The OPENED room's identity (title / host / listener count / viewer role)
+   *  from LiveRoomController's openRoom meta. Consumed when embedded so the
+   *  room renders the space that was actually clicked — not the viewer's own
+   *  identity or the preview's hardcoded title. Joined rooms (meta without
+   *  viewerIsHost) run as AUDIENCE: every host/moderation control is hidden. */
+  roomMeta?: LiveRoomMeta | null;
   /** The room is mounted but PARKED (minimized to the floating bubble). It
    *  stays rendered so audio survives, but all the preview's fake-data timers
    *  (speaker rotator, incoming Super Chats) stop and the heavy Sigma app-share
@@ -275,22 +285,46 @@ export function NewLiveRoomPreview({
   /** Fully leave/close the room (the ⋯ → End Space action when embedded). */
   onClose?: () => void;
 }) {
-  // The signed-in VIEWER — the room's original creator + the chat author. The
-  // room HOST can change via hand-off, so the display host is `currentHost`
-  // (derived below from `currentHostId`), else the mock creator when logged out.
+  // Is the signed-in viewer this room's creator? The standalone preview page
+  // defaults to the Host toggle; EMBEDDED rooms (opened via openRoom) are
+  // host-role ONLY when the opener said so (a Go Live / own-room path) —
+  // rooms joined from a card/drawer default to AUDIENCE (deny by default).
+  const viewerIsRoomHost = !embedded || Boolean(roomMeta?.viewerIsHost);
+
+  // The signed-in VIEWER — the chat author (and the room's creator only when
+  // viewerIsRoomHost). The room HOST can change via hand-off, so the display
+  // host is `currentHost` (derived below from `currentHostId`), else the mock
+  // creator when logged out.
   const viewer: MobileHost = currentUser
     ? {
         userId: currentUser.id,
         username: currentUser.username,
         displayName: currentUser.displayName ?? currentUser.username,
         avatarUrl: currentUser.avatarUrl,
-        isCreator: true,
+        isCreator: viewerIsRoomHost,
         badges: currentUser.badges ?? [],
       }
     : MOCK_CREATOR;
 
+  // The REAL host of a joined embedded room, built from the opener's meta —
+  // never the viewer. Badges stay empty (we don't know the host's real badges;
+  // fabricating the gold check here would be dishonest).
+  const roomHost: MobileHost | null =
+    embedded && !viewerIsRoomHost
+      ? {
+          userId: `room-host:${roomMeta?.hostUsername ?? roomMeta?.hostName ?? "host"}`,
+          username: roomMeta?.hostUsername ?? roomMeta?.hostName ?? "host",
+          displayName: roomMeta?.hostName ?? roomMeta?.hostUsername ?? null,
+          avatarUrl: roomMeta?.hostAvatarUrl ?? null,
+          isCreator: true,
+          badges: [],
+        }
+      : null;
+
   const [contentMode, setContentMode] = useState<ContentMode>("video");
-  const [role, setRole] = useState<"host" | "audience">("host");
+  const [role, setRole] = useState<"host" | "audience">(
+    viewerIsRoomHost ? "host" : "audience"
+  );
   const [coPilotEnabled, setCoPilotEnabled] = useState(true);
 
   // ── Max AI Super Chat: Read Aloud + Show as Overlay ──────────────────
@@ -539,8 +573,13 @@ export function NewLiveRoomPreview({
     { host: COHOST, cohost: true, video: true, muted: false },
     { host: SPEAKER_IVY, cohost: false, video: true, muted: false },
   ]);
-  // Which participant is the room host (hand-off flips this).
-  const [currentHostId, setCurrentHostId] = useState(viewer.userId);
+  // Which participant is the room host (hand-off flips this). A joined
+  // embedded room seeds the REAL host from the opener's meta — the viewer is
+  // the host only in their own room (key={roomId} remounts per room, so the
+  // initial value is always the freshly-opened room's host).
+  const [currentHostId, setCurrentHostId] = useState(
+    roomHost ? roomHost.userId : viewer.userId
+  );
   // Host Info modal (with the hand-off flow).
   const [hostInfoOpen, setHostInfoOpen] = useState(false);
   // Max AI chat modal — opened by tapping the Max co-host avatar (anyone can
@@ -645,20 +684,27 @@ export function NewLiveRoomPreview({
   const isHost = role === "host";
 
   // ── Derived stage / host model ────────────────────────────────────────
-  // Look up any known participant by id — covers all mock users so a handed-off
-  // host (removed from `stage`) is still resolvable.
+  // Look up any known participant by id — covers all mock users (+ the real
+  // host of a joined embedded room) so a handed-off host (removed from
+  // `stage`) is still resolvable.
   const participantsById = new Map<string, MobileHost>(
-    [viewer, COHOST, SPEAKER_IVY, ...LISTENERS].map((p) => [p.userId, p])
+    [viewer, ...(roomHost ? [roomHost] : []), COHOST, SPEAKER_IVY, ...LISTENERS].map(
+      (p) => [p.userId, p]
+    )
   );
   // Current room host (display) — isCreator:true so the grid renders "Host".
   const currentHost: MobileHost = {
-    ...(participantsById.get(currentHostId) ?? viewer),
+    ...(participantsById.get(currentHostId) ?? roomHost ?? viewer),
     isCreator: true,
   };
   // The viewer is the acting host until they hand off → gates hand-off + End.
   const isCurrentHost = currentHostId === viewer.userId;
   const isCreator = isHost && isCurrentHost;
-  const currentUserId = isHost ? viewer.userId : LISTENER_KAI.userId;
+  // Who the viewer IS in the room: embedded rooms always use the signed-in
+  // viewer's identity (host or listener); the standalone preview keeps its
+  // Kai-as-audience demo convention for the Audience toggle.
+  const currentUserId =
+    embedded || isHost ? viewer.userId : LISTENER_KAI.userId;
 
   // Co-hosts = hand-off targets.
   const coHosts: MobileHost[] = stage
@@ -671,10 +717,21 @@ export function NewLiveRoomPreview({
   const videoCount = stage.filter((p) => p.video).length;
 
   // Grid = host + stage + audience (mock listeners not on stage / not host).
+  // In an embedded joined room the signed-in viewer appears in the audience
+  // (they joined as a listener) — that's also what anchors their self-reaction
+  // pops + the lit "Request to Speak" state to a real tile.
   const stageIds = new Set(stage.map((p) => p.host.userId));
-  const audience = LISTENERS.filter(
-    (l) => !stageIds.has(l.userId) && l.userId !== currentHostId
-  );
+  const audience = [
+    ...(embedded &&
+    !isHost &&
+    viewer.userId !== currentHostId &&
+    !stageIds.has(viewer.userId)
+      ? [{ ...viewer, isCreator: false }]
+      : []),
+    ...LISTENERS.filter(
+      (l) => !stageIds.has(l.userId) && l.userId !== currentHostId
+    ),
+  ];
   const hosts: MobileHost[] = [
     currentHost,
     ...stage.map((p) => ({ ...p.host, isCreator: false })),
@@ -778,7 +835,10 @@ export function NewLiveRoomPreview({
   // promotes me onto the stage and drops the request. Only meaningful as an
   // audience viewer (currentUserId = a listener); no-ops for the host.
   const toggleSpeakRequest = () => {
-    const me = LISTENERS.find((l) => l.userId === currentUserId);
+    if (isHost) return;
+    // The viewer's own identity (embedded rooms) or the Kai demo listener
+    // (standalone preview's Audience toggle) — both resolve from the map.
+    const me = participantsById.get(currentUserId);
     if (!me) return;
     setSpeakRequests((prev) =>
       prev.some((r) => r.userId === currentUserId)
@@ -996,6 +1056,14 @@ export function NewLiveRoomPreview({
           athUsd: attachedToken.athUsd ?? attachedToken.priceUsd * 1.6,
         }
       : { ...attachedToken, phase: "live" as const };
+  // The room's title + listener count. Embedded rooms render the OPENED
+  // space's real title/count from the controller meta (fallback copy matches
+  // the controller's own title-bar fallback); the standalone preview keeps its
+  // demo values.
+  const roomTitle = embedded
+    ? (roomMeta?.title ?? "Live Room")
+    : "Sigma Live — The Social Σxchange";
+  const listenerCount = embedded ? (roomMeta?.listenerCount ?? 0) : 1284;
   // Chart identity for the Chart / Video + Chart modes follows the linked
   // token (null → no chart until a token is attached).
   const activeChart: ChartToken | null = attachedToken
@@ -1160,7 +1228,7 @@ export function NewLiveRoomPreview({
             reserves room for the transparent (absolute) action bar. */}
         <div className="h-full flex flex-col" style={{ paddingBottom: 96 }}>
           <LiveTopBar
-            title="Sigma Live — The Social Σxchange"
+            title={roomTitle}
             token={activeToken}
             host={{
               username: currentHost.username,
@@ -1170,7 +1238,7 @@ export function NewLiveRoomPreview({
             }}
             taggedBy={taggedBy}
             floating={false}
-            listenerCount={1284}
+            listenerCount={listenerCount}
             heartTotal={heartTotal}
             diamondAwardKey={diamondAwardKey}
             diamondTotal={diamondTotal}
@@ -1231,7 +1299,14 @@ export function NewLiveRoomPreview({
               avatarUrl: currentHost.avatarUrl,
             }}
             hostCameraOn={cameraOnIds.has(currentHost.userId)}
-            onToggleHostCamera={() => toggleTileCamera(currentHost.userId)}
+            // Toggle ONLY when the viewer IS the host — same rule as the
+            // per-tile onToggleCamera above (a viewer can never flip someone
+            // else's camera).
+            onToggleHostCamera={
+              currentHost.userId === currentUserId
+                ? () => toggleTileCamera(currentHost.userId)
+                : undefined
+            }
             drawerOpen={drawerOpen}
             onToggleDrawer={toggleDrawer}
             fullscreen={fullscreen}
@@ -1320,6 +1395,17 @@ export function NewLiveRoomPreview({
               target={decksTarget}
               isHost={isHost}
               onHeart={() => floatEmoji("❤️", 1500)}
+              // Link Token (host/co-host only — the + menu already gates the
+              // entry, and we default-deny here too): attaching upgrades the
+              // room to a token room (bonding/ATH top bar + token drawer tabs).
+              onLinkToken={
+                isHost
+                  ? (t) => {
+                      setAttachedToken(t);
+                      setGraduated(t.phase === "graduated");
+                    }
+                  : undefined
+              }
             />
             {/* Floating emoji reactions rise over the speaker PFPs (z-35, over
                 the drawers so a burst is always visible). */}
@@ -1410,7 +1496,7 @@ export function NewLiveRoomPreview({
             onClose={closeClip}
             space={{
               id: "preview",
-              title: "Sigma Live — The Social Σxchange",
+              title: roomTitle,
               backgroundUrl: currentHost.avatarUrl ?? null,
               mode: "STAGE",
               durationSec: Math.max(1, clipElapsed),

@@ -138,7 +138,9 @@ export function LiveSpaceCard({
       meta: {
         title: space.title,
         hostName: host.displayName ?? host.username,
+        hostUsername: host.username,
         hostAvatarUrl: host.avatarUrl,
+        listenerCount: space.listenerEstimate,
       },
     });
   return (

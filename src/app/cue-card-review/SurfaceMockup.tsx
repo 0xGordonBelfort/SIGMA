@@ -690,7 +690,16 @@ export function LiveRoomBackdrop({ active }: { active: boolean }) {
           filter: "saturate(0.9)",
         }}
       >
-        <NewLiveRoomPreview currentUser={null} embedded paused />
+        {/* viewerIsHost keeps the backdrop on the HOST-side chrome (embedded
+            rooms otherwise default to the audience role now) so the reviewed
+            host-only slots — Requests tab, ad dot, ⋯ host section — still
+            have their production backdrop. */}
+        <NewLiveRoomPreview
+          currentUser={null}
+          embedded
+          roomMeta={{ viewerIsHost: true }}
+          paused
+        />
       </div>
     </div>
   );
