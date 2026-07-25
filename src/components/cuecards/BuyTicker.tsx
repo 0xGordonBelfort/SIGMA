@@ -11,6 +11,7 @@
 
 import { useEffect, useState } from "react";
 import { SevenSegLCD } from "./SevenSegLCD";
+import { DEMO_MODE } from "@/lib/demoMode";
 
 export function BuyTicker({
   maxAmount = 4600,
@@ -25,6 +26,10 @@ export function BuyTicker({
   const [show, setShow] = useState(false);
 
   useEffect(() => {
+    // Random amounts are a DEMO seam — outside demo the ticker stays
+    // silent until the real trade feed drives it (see header TODO):
+    // flashing invented "+$N" buys on real tokens fabricates volume.
+    if (!DEMO_MODE) return;
     if (
       typeof window.matchMedia === "function" &&
       window.matchMedia("(prefers-reduced-motion: reduce)").matches

@@ -166,6 +166,11 @@ export function LiveSpaceCard({
       aria-label={`Open ${space.title} — join the live room`}
       onClick={join}
       onKeyDown={(e) => {
+        // Only when the CARD itself is focused — the metric row stops
+        // click propagation but keydowns on its ♥/⋮ still bubble here,
+        // and joining on those would fire the control AND open the room
+        // in one keypress (the PostCard Q-card wrapper's guard).
+        if (e.target !== e.currentTarget) return;
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
           join();

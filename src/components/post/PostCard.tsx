@@ -268,8 +268,12 @@ export function PostCard({
   // Diamond counter shown in the engagement row (just before the ⋮ menu, per
   // review): the cue-card economy — a fresh heart from the viewer MINTS a
   // diamond, so the count ticks up (with a sigma-count-pop) the moment they
-  // react. Base is deterministic per post.
-  const baseDiamonds = 40 + (seedFrom(`${post.id}-diamonds`) % 4000);
+  // react. The seeded 40–4040 base is a DEMO seam — outside demo a real
+  // post shows only real mints (the viewer's own heart until a per-post
+  // diamond aggregate exists server-side).
+  const baseDiamonds = DEMO_MODE
+    ? 40 + (seedFrom(`${post.id}-diamonds`) % 4000)
+    : 0;
   const diamondCount = baseDiamonds + (liked ? 1 : 0);
 
   async function toggleBookmark() {

@@ -177,7 +177,7 @@ export function AuctionDetailView({
     <div className="mx-auto w-full max-w-[1180px] px-1 pb-16">
       {/* Back */}
       <Link
-        href="/diamonds"
+        href="/diamonds?tab=auctions"
         className="mb-4 inline-flex items-center gap-1.5 text-[13px] font-bold text-ink-400 transition hover:text-white"
       >
         <ArrowLeft size={15} /> Auctions

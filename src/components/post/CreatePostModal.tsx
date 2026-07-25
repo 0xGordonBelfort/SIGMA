@@ -64,6 +64,10 @@ interface CreatePostModalProps {
    *  user can finish + post (or re-save). The /drafts page wires this
    *  prop when the user taps a saved draft. */
   initialDraft?: { id: string; body: string } | null;
+  /** Prefill the composer body WITHOUT draft semantics (no PATCH target)
+   *  — e.g. a market share text from the cue-card ⋮ Quote Post, which
+   *  has no quotable launch to embed. Ignored when initialDraft is set. */
+  initialBody?: string | null;
 }
 
 interface PendingMedia {
@@ -126,6 +130,7 @@ export function CreatePostModal({
   quotedPost,
   quotedLaunch,
   initialDraft,
+  initialBody,
 }: CreatePostModalProps) {
   const [body, setBody] = useState("");
   const [media, setMedia] = useState<PendingMedia[]>([]);
@@ -203,8 +208,11 @@ export function CreatePostModal({
       // Editing an existing draft → prefill the body. Media is not yet
       // round-tripped through drafts (see TODO in saveDraft).
       setBody(initialDraft.body);
+    } else if (initialBody) {
+      // Plain prefill (no draft semantics) — cue-card market quotes.
+      setBody(initialBody);
     }
-  }, [open, initialDraft]);
+  }, [open, initialDraft, initialBody]);
 
   if (!open) return null;
 
@@ -480,8 +488,14 @@ export function CreatePostModal({
             className="w-full bg-transparent text-white text-[17px] font-medium placeholder:text-ink-500 focus:outline-none resize-none"
           />
 
-          {/* Quoted post embedded preview */}
-          {quotedPost && <PostCard post={quotedPost} embedded />}
+          {/* Quoted post embedded preview — inert: the embed renders
+              profile/post Links, and a click here would navigate away
+              and destroy the draft mid-compose. */}
+          {quotedPost && (
+            <div aria-hidden className="pointer-events-none select-none">
+              <PostCard post={quotedPost} embedded />
+            </div>
+          )}
           {/* Quoted token — the Q-card preview the timeline will render
               (the horizontal timeline cue card, matching the real feed). */}
           {quotedLaunch && (
