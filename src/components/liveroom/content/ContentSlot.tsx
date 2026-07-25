@@ -2717,9 +2717,13 @@ export function ChartPinCard({
         </>
       }
       rightAction={
+        // × (not a ⋮): this control unpins IMMEDIATELY. Wearing the sibling
+        // cards' kebab icon for a destructive one-shot was the surprise —
+        // the icon now matches the behavior the code always had.
         <button
           type="button"
-          aria-label={`${ticker} chart options`}
+          aria-label={`Unpin ${ticker} chart`}
+          title={`Unpin ${ticker} chart`}
           onClick={(e) => {
             e.stopPropagation();
             onUnpin();
@@ -2727,7 +2731,7 @@ export function ChartPinCard({
           className="relative shrink-0 -mr-1 inline-flex items-center justify-center rounded-md text-ink-500 hover:text-white transition"
           style={{ width: 20, height: 28 }}
         >
-          <MoreVertical size={16} aria-hidden />
+          <X size={15} aria-hidden />
         </button>
       }
     />
@@ -3705,17 +3709,23 @@ function ContentDrawer({
   };
   const runItemAction = (key: string) => {
     const label = itemMenu?.label ?? "";
-    const verb =
+    // These row menus (Callouts / Recent Trades / Metrics) have NO backing
+    // action yet — they used to flash a green-check "Posted …" / "Pinned …"
+    // confirmation for something that never happened. Say so plainly
+    // instead (the house coming-soon grammar) until each is wired.
+    const noun =
       key === "post"
-        ? "Posted"
+        ? "Post"
         : key === "quote"
-          ? "Quoted"
+          ? "Quote post"
           : key === "dm"
-            ? "Sent via DM ·"
+            ? "Send via DM"
             : key === "pin"
-              ? "Pinned"
-              : "Overlaid";
-    showDrawerToast(`${verb} ${label}`.trim());
+              ? "Pin"
+              : "Overlay";
+    showDrawerToast(
+      `${noun}${label ? ` ${label}` : ""} — not available in rooms yet`
+    );
     setItemMenu(null);
   };
   // Clear the menu + toast when the drawer closes; clear the timer on unmount.

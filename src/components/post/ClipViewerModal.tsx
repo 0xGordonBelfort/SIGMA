@@ -267,9 +267,20 @@ export function ClipViewerModal({
       if (e.key === "Escape") onClose();
     }
     window.addEventListener("keydown", onKey);
+    // This shell is `hidden lg:flex` — below the lg breakpoint the whole
+    // modal (close button included) disappears while the lock keeps the
+    // page unscrollable. Close on the breakpoint change so a resize or
+    // rotate can't strand the user behind an invisible modal.
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const onBreakpoint = () => {
+      if (!mq.matches) onClose();
+    };
+    mq.addEventListener("change", onBreakpoint);
+    onBreakpoint();
     return () => {
       document.body.style.overflow = prev;
       window.removeEventListener("keydown", onKey);
+      mq.removeEventListener("change", onBreakpoint);
     };
   }, [open, onClose]);
 
