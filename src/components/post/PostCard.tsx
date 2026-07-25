@@ -38,6 +38,7 @@ import {
   useInViewport,
 } from "@/components/post/HostCameraPreview";
 import { ChartPlaceholder } from "@/components/stream/ChartPlaceholder";
+import { ReplayModal } from "@/components/streams/ReplayModal";
 import { ClipButton } from "@/components/post/ClipButton";
 import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
 import { reactionSourceFromPost } from "@/lib/reaction-sources";
@@ -962,8 +963,11 @@ function formatNumber(n: number): string {
  *               - Headphones + "Tuned In" + total count pill
  *                 replaces the live-listener pill (top-right)
  *               - No live audience stack (those listeners are gone)
- *               - Whole card links to the recording when present,
- *                 otherwise to the room page
+ *               - Whole card opens the in-app ReplayModal when a
+ *                 recording is present (the recordingUrl is an HLS
+ *                 .m3u8 manifest browsers can't play natively — it
+ *                 must never be a navigation target), otherwise
+ *                 links to the room page
  *   • SCHEDULED — keeps the tighter 200px layout (no listeners yet,
  *             no Join CTA, just title + reminder button + date).
  */
@@ -973,6 +977,11 @@ export function LiveSpaceCardOverlay({ stream }: { stream: LinkedStream }) {
   const isEnded = stream.status === "ENDED";
   const hasRecording = isEnded && !!stream.recordingUrl;
   const primaryHost = stream.hosts[0];
+  // ENDED-with-recording cards play the VOD in the in-app ReplayModal
+  // (same viewer the /streams ReplayCards use) — recordingUrl is an
+  // HLS playlist, which a browser navigation would download as a raw
+  // .m3u8 file instead of playing.
+  const [replayOpen, setReplayOpen] = useState(false);
 
   // Round 38 (item 2): the r37 audit's stale mount — LIVE shares in the
   // timeline (feed embeds + profile sections) still rendered the pre-r32
@@ -980,7 +989,7 @@ export function LiveSpaceCardOverlay({ stream }: { stream: LinkedStream }) {
   // /streams link). They now mount the ONE canonical LiveSpaceCard: info
   // below art, ♥ first / ◆ second-to-last / vertical ⋮, and the join
   // routed through the v2 LiveRoomController like every other card.
-  // ENDED keeps the big recording card below (recording link + Clip);
+  // ENDED keeps the big recording card below (in-app replay + Clip);
   // SCHEDULED keeps its reminder layout — neither is a live space card.
   if (isLive && primaryHost) {
     const space: LiveSpaceCardData = {
@@ -1003,11 +1012,10 @@ export function LiveSpaceCardOverlay({ stream }: { stream: LinkedStream }) {
       </div>
     );
   }
-  const targetHref = isLive
-    ? `/streams/${stream.id}`
-    : hasRecording
-      ? stream.recordingUrl!
-      : `/streams/${stream.id}`;
+  // Always the room page — never the raw recordingUrl manifest. When a
+  // recording exists the plain click is intercepted below to open the
+  // ReplayModal; the href keeps sane new-tab/middle-click semantics.
+  const targetHref = `/streams/${stream.id}`;
 
   // (No local clip state needed — the <ClipButton> component
   // owns its own modal open/close so the host card stays
@@ -1056,6 +1064,18 @@ export function LiveSpaceCardOverlay({ stream }: { stream: LinkedStream }) {
         // is gone. AUDIO mode keeps the meme/background graphic
         // untouched, which is the visual we want on past spaces too.
         viewMode={isEnded ? "AUDIO" : (stream.viewMode ?? "AUDIO")}
+        // Recorded spaces play in-app: a plain click opens ReplayModal
+        // instead of following the href. Modified clicks (cmd/ctrl/
+        // shift/alt) keep native new-tab semantics on the room page.
+        onClick={
+          hasRecording
+            ? (e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                e.preventDefault();
+                setReplayOpen(true);
+              }
+            : undefined
+        }
       >
         <div
           className={
@@ -1162,7 +1182,7 @@ export function LiveSpaceCardOverlay({ stream }: { stream: LinkedStream }) {
               left; "Clip" button on the right (ENDED + recorded
               only). The wrapping LiveCardWrapper IS the Link, so
               the Clip button stops propagation + preventDefault to
-              avoid navigating to the recording. The button is
+              avoid opening the replay. The button is
               visible to everyone — not gated to the host — so any
               viewer can clip a recorded space and help it spread. */}
           <div className="flex items-center justify-between gap-3 min-w-0">
@@ -1203,6 +1223,17 @@ export function LiveSpaceCardOverlay({ stream }: { stream: LinkedStream }) {
           </div>
         </div>
       </LiveCardWrapper>
+      {/* Full-recording playback — mounted only after a click. Same
+          in-app viewer the /streams ReplayCards open (HlsVideo plays
+          both the finalized .m3u8 playlist and plain .mp4 files). */}
+      {hasRecording && replayOpen && (
+        <ReplayModal
+          title={stream.title}
+          recordingUrl={stream.recordingUrl!}
+          poster={stream.backgroundUrl}
+          onClose={() => setReplayOpen(false)}
+        />
+      )}
       </>
     );
   }
@@ -1394,6 +1425,7 @@ export function LiveCardWrapper({
   cameraHostIdentity,
   hostCameraOn,
   viewMode,
+  onClick,
   children,
 }: {
   href: string;
@@ -1405,6 +1437,10 @@ export function LiveCardWrapper({
   hostCameraOn: boolean;
   /** Defaults to "AUDIO" upstream so this is always populated. */
   viewMode: "AUDIO" | "STAGE" | "PODCAST" | "TRADE";
+  /** Optional click interception on the card's Link — the ENDED-with-
+   *  recording card preventDefaults a plain click to open the in-app
+   *  ReplayModal instead of navigating. */
+  onClick?: (e: React.MouseEvent<HTMLAnchorElement>) => void;
   children: React.ReactNode;
 }) {
   const { ref, inView } = useInViewport<HTMLAnchorElement>();
@@ -1425,6 +1461,7 @@ export function LiveCardWrapper({
     <Link
       ref={ref as any}
       href={href}
+      onClick={onClick}
       className={className}
       style={
         backgroundUrl

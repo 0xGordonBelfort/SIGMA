@@ -23,8 +23,10 @@
 //
 // Keyboard- and swipe-friendly across all three tabs.
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { Compass, Loader2, Play } from "lucide-react";
 import { PostCard, PostCardData } from "@/components/post/PostCard";
+import { tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
 import { LiveSpaceCard, type LiveSpaceCardData } from "./LiveSpacesGrid";
 import { ClipViewerModal } from "@/components/post/ClipViewerModal";
 import { Avatar } from "@/components/ui/Avatar";
@@ -532,6 +534,7 @@ export function DiscoveryCard({
 }: {
   item: Exclude<FeedItem, { kind: "post" }>;
 }) {
+  const router = useRouter();
   return (
     <div className="border-b border-ink-600 px-4 py-3">
       <div className="mb-2 inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-ink-400">
@@ -539,7 +542,28 @@ export function DiscoveryCard({
       </div>
       {item.kind === "token" ? (
         <>
-          <div className="rounded-2xl border border-ink-700 p-3">
+          <div
+            role="link"
+            tabIndex={0}
+            aria-label={`Open ${item.launch.ticker} on the launchpad`}
+            // Same navigation wrapper PostCard's quoted Q-card uses —
+            // the timeline cue card renders no internal navigation, so
+            // the wrapper owns the click. tokenHref = the shared V2
+            // trade-view builder (real route on live data, in-page
+            // ?v2= on the mock seam).
+            onClick={() => router.push(tokenHref(item.launch.mint))}
+            onKeyDown={(e) => {
+              // Only act on Enter pressed ON the wrapper itself —
+              // inner controls (the cue card's star button) stop
+              // click propagation but their Enter KEYDOWN bubbles
+              // here, and acting on it would toggle the favorite
+              // AND navigate in the same keypress.
+              if (e.key === "Enter" && e.target === e.currentTarget) {
+                router.push(tokenHref(item.launch.mint));
+              }
+            }}
+            className="rounded-2xl border border-ink-700 cursor-pointer p-3"
+          >
             <TimelineLaunchCard launch={item.launch} />
           </div>
           <div className="mt-1 px-3">
@@ -632,6 +656,9 @@ function toReelClip(post: PostCardData): MockClip[] {
   return [
     {
       id: post.id,
+      // These reel items ARE timeline Posts — thread the id through so
+      // the viewer's quote/repost actions can hit the real APIs.
+      postId: post.id,
       title: post.body ?? "",
       thumbnailUrl: video.thumbnailUrl ?? "",
       videoUrl: video.url,
