@@ -21,7 +21,7 @@ import { Coins, Gem, Info, PenSquare, PictureInPicture2, Plus, Quote, RotateCcw,
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { DiamondProfileCard } from "./DiamondProfileCard";
-import { DiamondActionsMenu, SHARE_MENU_ITEMS } from "./DiamondActionsMenu";
+import { DiamondActionsMenu, DiamondShareQuoteModal, diamondShareUrl, SHARE_MENU_ITEMS } from "./DiamondActionsMenu";
 import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
 import { makeReactionSource } from "@/lib/reaction-sources";
 import type { ReactionSourceClip } from "@/lib/clip-studio";
@@ -227,7 +227,11 @@ export function DiamondVault({
   const [reveals, setReveals] = useState<Reveal[]>(SEED_REVEALS);
   const [floorRange, setFloorRange] = useState<FloorRange>("24H");
   const [postOpen, setPostOpen] = useState(false); // the Post → Post / Quote Post / React modal
+  const [quoteOpen, setQuoteOpen] = useState(false); // PostModal "Quote Post" → quote composer
   const [confirmOpen, setConfirmOpen] = useState(false); // "Are you sure?" before a scan
+  // Post/Quote feedback — the CollectionShareMenu bottom-center flash pill.
+  const [shareNotice, setShareNotice] = useState<string | null>(null);
+  const shareNoticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // PostModal "React" → Clip Studio in reaction mode over the scan result
   // (state-held so the source reference stays stable while the studio is open).
   const [reactSource, setReactSource] = useState<ReactionSourceClip | null>(null);
@@ -360,6 +364,45 @@ export function DiamondVault({
     setResult(null);
     setScanError(null);
     setPostOpen(false);
+    setQuoteOpen(false);
+  };
+
+  // The one-line share text for the current result — shared by the Share sheet,
+  // the PostModal's Post action, and the quote composer.
+  const resultShareText = (): string | null => {
+    if (!result) return null;
+    return result === "nothing"
+      ? "I ran a Sigma Vault scan — no anomaly detected this time."
+      : `I just secured a ${TIERS[result].label} in the Sigma Vault.`;
+  };
+
+  const flashShareNotice = (msg: string) => {
+    setShareNotice(msg);
+    if (shareNoticeTimer.current) clearTimeout(shareNoticeTimer.current);
+    shareNoticeTimer.current = setTimeout(() => setShareNotice(null), 2600);
+  };
+  useEffect(
+    () => () => {
+      if (shareNoticeTimer.current) clearTimeout(shareNoticeTimer.current);
+    },
+    []
+  );
+
+  // PostModal "Post" → really posts the share line to the feed (POST /api/posts,
+  // the CollectionShareMenu pattern), then flashes the result.
+  const postResultToFeed = async () => {
+    const text = resultShareText();
+    if (!text) return;
+    try {
+      const res = await fetch("/api/posts", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ body: `${text}\n${diamondShareUrl()}` }),
+      });
+      flashShareNotice(res.ok ? "Posted to your feed" : "Couldn't post. Try again.");
+    } catch {
+      flashShareNotice("Couldn't post. Try again.");
+    }
   };
 
   // Share the result. Front-end only: the native share sheet, falling back to the
@@ -367,11 +410,8 @@ export function DiamondVault({
   // rejection (user dismisses the sheet / clipboard denied) is swallowed via .catch
   // so it never surfaces as an unhandled rejection.
   const onShare = () => {
-    if (!result || typeof navigator === "undefined") return;
-    const text =
-      result === "nothing"
-        ? "I ran a Sigma Vault scan — no anomaly detected this time."
-        : `I just secured a ${TIERS[result].label} in the Sigma Vault.`;
+    const text = resultShareText();
+    if (!text || typeof navigator === "undefined") return;
     try {
       const p = navigator.share
         ? navigator.share({ title: "Sigma Diamonds", text })
@@ -511,7 +551,17 @@ export function DiamondVault({
               {/* hollow diamond, tier-coloured outline — fixed column so these line up */}
               <Gem size={15} style={{ color: `rgb(${t.rgb})` }} />
               <span className="text-right font-mono text-[10px] tabular-nums text-ink-500">{r.ago}</span>
-              <DiamondActionsMenu />
+              <DiamondActionsMenu
+                share={{
+                  title: r.handle === "you" ? "My Vault reveal" : `@${r.handle}`,
+                  subtitle: `${t.label} · Vault reveal`,
+                  avatarUrl: avatarSrc,
+                  message:
+                    r.handle === "you"
+                      ? `I just secured a ${t.label} in the Sigma Vault.`
+                      : `@${r.handle} just secured a ${t.label} in the Sigma Vault.`,
+                }}
+              />
             </DiamondProfileCard>
           );
         })}
@@ -970,7 +1020,38 @@ export function DiamondVault({
         {chamberBubble}
         {recentBubble}
       </div>
-      <PostModal open={postOpen} onClose={() => setPostOpen(false)} onReact={onReactToResult} />
+      <PostModal
+        open={postOpen}
+        onClose={() => setPostOpen(false)}
+        onPost={postResultToFeed}
+        onQuote={() => setQuoteOpen(true)}
+        onReact={onReactToResult}
+      />
+      {/* PostModal "Quote Post" → the shared quote composer over the scan result. */}
+      {quoteOpen && result ? (
+        <DiamondShareQuoteModal
+          subject={{
+            title: result === "nothing" ? "Sigma Vault scan" : `${TIERS[result].label} — Vault scan`,
+            subtitle: "The Vault · Sigma Diamonds",
+            emoji: "💎",
+            message: resultShareText() ?? "",
+          }}
+          heading="Quote your scan result"
+          onClose={() => setQuoteOpen(false)}
+          onDone={() => flashShareNotice("Quote posted")}
+        />
+      ) : null}
+      {/* Post/Quote feedback pill — the CollectionShareMenu notice grammar. */}
+      {shareNotice
+        ? createPortal(
+            <div className="pointer-events-none fixed inset-x-0 bottom-6 z-[320] flex justify-center px-4" role="status">
+              <div className="rounded-full border border-ink-700 bg-ink-800 px-4 py-2 text-sm font-semibold text-white shadow-2xl">
+                {shareNotice}
+              </div>
+            </div>,
+            document.body
+          )
+        : null}
       {/* Clip Studio in reaction mode — opened from the Post modal's React
           option. Lazy: nothing mounts until the first open. */}
       <ReactStudioLauncher source={reactSource} onClose={() => setReactSource(null)} />
@@ -1000,8 +1081,9 @@ function PanelTitle({ children }: { children: ReactNode }) {
 
 // "Post" result action → a small modal offering Post, Quote Post or React. Matches the
 // app's modal vocabulary (portal, blurred backdrop, pop-in card, Escape + scroll
-// lock). FRONT-END ONLY: Post / Quote Post are stubs (close) until the posting flow
-// lands; React really opens the Clip Studio over the result (via onReact).
+// lock). All three options are real: Post posts the share line straight to the feed
+// (onPost → POST /api/posts), Quote Post opens the quote composer (onQuote), and
+// React opens the Clip Studio over the result (via onReact).
 const POST_OPTIONS: { icon: LucideIcon; label: string; sub: string }[] = [
   { icon: PenSquare, label: "Post", sub: "Share it straight to your feed" },
   { icon: Quote, label: "Quote Post", sub: "Add your own commentary" },
@@ -1011,10 +1093,16 @@ const POST_OPTIONS: { icon: LucideIcon; label: string; sub: string }[] = [
 function PostModal({
   open,
   onClose,
+  onPost,
+  onQuote,
   onReact,
 }: {
   open: boolean;
   onClose: () => void;
+  /** The Post option — posts the share line straight to the feed. */
+  onPost: () => void;
+  /** The Quote Post option — opens the quote composer over the share line. */
+  onQuote: () => void;
   /** The React option — opens the Clip Studio in reaction mode over the scan result. */
   onReact: () => void;
 }) {
@@ -1066,6 +1154,8 @@ function PostModal({
               onClick={() => {
                 onClose();
                 if (o.label === "React") onReact();
+                else if (o.label === "Quote Post") onQuote();
+                else onPost();
               }}
               className="flex items-center gap-3 rounded-xl border border-ink-700 bg-ink-850 px-3.5 py-3 text-left transition hover:border-white/20 hover:bg-ink-800 active:scale-[0.99]"
             >
@@ -1412,14 +1502,16 @@ function FloorChart({ range }: { range: FloorRange }) {
   // Share menu "React" → Clip Studio in reaction mode over the current floors,
   // rendered as a quote card (state-held so the source reference stays stable).
   const [reactSource, setReactSource] = useState<ReactionSourceClip | null>(null);
+  // The one-line floors summary — shared by React, Post/Quote Post and Send via DM.
+  const floorsLine = `Diamond floors (${range}) — ${lines
+    .map((l) => `${l.short} ${l.data[l.data.length - 1].toFixed(1)} SOL`)
+    .join(" · ")}`;
   const onReact = () =>
     setReactSource(
       makeReactionSource({
         id: "diamond-floor-chart",
         title: "Diamond floor prices",
-        postText: `Diamond floors (${range}) — ${lines
-          .map((l) => `${l.short} ${l.data[l.data.length - 1].toFixed(1)} SOL`)
-          .join(" · ")}`,
+        postText: floorsLine,
         author: { username: "you" },
       })
     );
@@ -1440,7 +1532,16 @@ function FloorChart({ range }: { range: FloorRange }) {
         <span className="font-mono text-[9px] uppercase tracking-[0.18em] text-ink-500">
           Floor Price · Speculative
         </span>
-        <DiamondActionsMenu items={SHARE_MENU_ITEMS} onReact={onReact} />
+        <DiamondActionsMenu
+          items={SHARE_MENU_ITEMS}
+          share={{
+            title: "Diamond floor prices",
+            subtitle: `Speculative floors · ${range}`,
+            emoji: "💎",
+            message: floorsLine,
+          }}
+          onReact={onReact}
+        />
       </div>
       {/* tier legend — a small tier-coloured diamond per line */}
       <div className="mt-1.5 flex items-center gap-3">

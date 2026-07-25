@@ -43,6 +43,30 @@ export function DiamondListingView({ listing }: { listing: DiamondBundleVM }) {
     // keep the modal open: it flips to its success state, then closes via onClose
   };
 
+  // The Seller row's inner content — identical whether or not it links (the
+  // wrapper is a <Link> only when the seller resolved to a real Sigma profile).
+  const sellerRow = (
+    <>
+      <Avatar
+        src={seller.avatarUrl}
+        alt={sellerName}
+        size={36}
+        className="shrink-0 ring-1 ring-ink-700"
+      />
+      <div className="min-w-0">
+        <div className="text-[11px] font-semibold uppercase tracking-wide text-ink-400">
+          Seller
+        </div>
+        <div className="flex min-w-0 items-center text-sm font-bold text-white">
+          <span className="truncate">@{seller.username}</span>
+          {seller.badges?.length ? (
+            <BadgeRow badges={seller.badges} size={13} max={2} />
+          ) : null}
+        </div>
+      </div>
+    </>
+  );
+
   return (
     <div className="mx-auto max-w-[1100px]">
       <Link
@@ -89,29 +113,20 @@ export function DiamondListingView({ listing }: { listing: DiamondBundleVM }) {
 
         {/* ── RIGHT: buy panel ── */}
         <aside className="flex flex-col gap-4 rounded-2xl border border-ink-700 bg-ink-800 p-5">
-          {/* Seller */}
-          <Link
-            href={`/profile/${seller.username}`}
-            className="flex items-center gap-2.5 rounded-xl p-1 transition hover:bg-white/5"
-          >
-            <Avatar
-              src={seller.avatarUrl}
-              alt={sellerName}
-              size={36}
-              className="shrink-0 ring-1 ring-ink-700"
-            />
-            <div className="min-w-0">
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-ink-400">
-                Seller
-              </div>
-              <div className="flex min-w-0 items-center text-sm font-bold text-white">
-                <span className="truncate">@{seller.username}</span>
-                {seller.badges?.length ? (
-                  <BadgeRow badges={seller.badges} size={13} max={2} />
-                ) : null}
-              </div>
-            </div>
-          </Link>
+          {/* Seller — links to the seller's Sigma profile ONLY when the wallet
+              resolved to a real account (profileUsername, resolved server-side).
+              Unresolved sellers (truncated wallet address / demo handle) render
+              the same row unlinked instead of a guaranteed 404. */}
+          {seller.profileUsername ? (
+            <Link
+              href={`/profile/${seller.profileUsername}`}
+              className="flex items-center gap-2.5 rounded-xl p-1 transition hover:bg-white/5"
+            >
+              {sellerRow}
+            </Link>
+          ) : (
+            <div className="flex items-center gap-2.5 rounded-xl p-1">{sellerRow}</div>
+          )}
 
           <div className="h-px bg-ink-700" />
 

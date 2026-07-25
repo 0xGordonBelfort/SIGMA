@@ -20,6 +20,14 @@ export interface DiamondBundleVM {
     displayName: string | null;
     avatarUrl: string | null;
     badges?: UserBadge[];
+    /** Raw seller wallet address (on-chain listings) — the server-side key for
+     *  resolving the seller's Sigma profile. */
+    wallet?: string;
+    /** The seller's REAL Sigma handle, resolved server-side from the wallet.
+     *  Only when set does the UI link to /profile/… — an unresolved seller
+     *  (truncated wallet address / demo handle) renders unlinked, since no
+     *  such profile route exists. */
+    profileUsername?: string;
   };
 }
 
