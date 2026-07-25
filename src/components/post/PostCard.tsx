@@ -50,6 +50,7 @@ import {
   TimelineMarketCard,
 } from "@/components/cuecards/TimelineCueCards";
 import { launchToPredictionShape } from "@/lib/launchpad/launchToPredictionShape";
+import { marketToCueVM } from "@/components/cuecards/adapters";
 import {
   LivePredictionCard,
   type LivePredictionCardData,
@@ -562,7 +563,15 @@ export function PostCard({
                 </div>
               ) : quotedMarket ? (
                 <div className="rounded-2xl border border-ink-700 p-3">
-                  <TimelineMarketCard market={quotedMarket} />
+                  {/* TimelineMarketCard shapes BINARY markets only (returns
+                      null otherwise) — multi-outcome/sports quotes fall back
+                      to the compact LivePredictionCard so the frame is never
+                      an empty bordered box. */}
+                  {marketToCueVM(quotedMarket) ? (
+                    <TimelineMarketCard market={quotedMarket} />
+                  ) : (
+                    <LivePredictionCard market={quotedMarket} compact />
+                  )}
                 </div>
               ) : null}
               <div className="mt-1 px-3">

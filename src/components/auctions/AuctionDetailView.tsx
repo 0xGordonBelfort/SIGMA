@@ -345,7 +345,11 @@ export function AuctionDetailView({
               </div>
               {auction.reservePrice != null ? (
                 <p className="mt-2 text-center text-[11px] text-ink-500">
-                  {auction.reserveMet ? "Reserve met ✓" : `Reserve ${glyph} ${formatBid(auction.reservePrice, auction.currency)} not met`}
+                  {/* Live-derived: the snapshot's reserveMet goes stale the
+                      moment realtime bids cross the reserve mid-view. */}
+                  {auction.reserveMet || currentBid >= auction.reservePrice
+                    ? "Reserve met ✓"
+                    : `Reserve ${glyph} ${formatBid(auction.reservePrice, auction.currency)} not met`}
                 </p>
               ) : null}
             </div>
