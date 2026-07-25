@@ -33,6 +33,7 @@ import {
 } from "lucide-react";
 import { generateCandles } from "@/lib/charts/generateCandles";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import { DEMO_MODE } from "@/lib/demoMode";
 import {
   tv2SeriesFrom,
   type Candle,
@@ -595,6 +596,15 @@ export function SwapChartPanel({
         style={{ height: fullscreen ? Math.max(height, 640) : height }}
         data-testid="swap-tv2-chart"
       >
+        {/* Candles are a seeded walk pinned to static anchors (no real pair
+            feed exists in-tree). Outside demo mode — the real beta — carry
+            the same 'Simulated' disclosure LaunchCandleChart uses, on the
+            one surface where users actually execute swaps. */}
+        {!DEMO_MODE && (
+          <div className="absolute right-2 top-2 z-[60] pointer-events-none rounded-md bg-black/60 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-amber-300/90 backdrop-blur-sm">
+            Simulated
+          </div>
+        )}
         <div className="absolute left-1 top-1 z-10 text-[12px]">
           <div className="flex flex-wrap items-center gap-x-2 text-[#c9d1c9]">
             <span>
