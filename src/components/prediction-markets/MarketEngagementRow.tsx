@@ -135,6 +135,7 @@ export function MarketEngagementRow({
   const [busy, setBusy] = useState<EngagementKind | null>(null);
   const [repostMenuOpen, setRepostMenuOpen] = useState(false);
   const [quoteOpen, setQuoteOpen] = useState(false);
+  const [callOpen, setCallOpen] = useState(false);
   // Clip Studio in reaction mode over THIS market (repost menu →
   // React). State-held so the source stays referentially stable
   // while the studio is open.
@@ -356,8 +357,25 @@ export function MarketEngagementRow({
     stop(e);
     postEngagement("BOOKMARK");
   }
-  async function handleCall(e: React.MouseEvent) {
+  function handleCall(e: React.MouseEvent) {
     stop(e);
+    if (calling) return;
+    // Already on cooldown → surface the countdown, skip the composer.
+    if (cooldownRemaining > 0) {
+      setCallNotice({
+        tone: "cooldown",
+        text: `On cooldown — you can call again in ${formatCalloutCooldown(
+          cooldownRemaining
+        )}.`,
+      });
+      return;
+    }
+    // Quote-first flow: the composer opens BEFORE anything is recorded.
+    // The call timestamp / MC baseline / +100 reward / 6h cooldown all
+    // start at POST time — i.e. only after the user submits their call.
+    setCallOpen(true);
+  }
+  async function submitCall(quote: string) {
     if (calling) return;
     setCalling(true);
     try {
@@ -372,10 +390,12 @@ export function MarketEngagementRow({
           subjectKind,
           subjectId: market.id,
           subjectName: market.question,
+          ...(quote ? { quote } : {}),
         }),
       });
       if (res.status === 429) {
-        // Server-enforced 6h cooldown.
+        // Server-enforced 6h cooldown — not a retryable composer error:
+        // close normally and show the countdown toast.
         const data = (await res.json().catch(() => ({}))) as {
           remainingMs?: number;
         };
@@ -390,11 +410,8 @@ export function MarketEngagementRow({
         return;
       }
       if (!res.ok) {
-        setCallNotice({
-          tone: "cooldown",
-          text: "Couldn't record your call — try again.",
-        });
-        return;
+        // Throw → the composer stays open with the quote intact.
+        throw new Error("Couldn't record your call — try again.");
       }
       const data = (await res.json().catch(() => ({}))) as { reward?: number };
       const reward = typeof data.reward === "number" ? data.reward : CALLOUT_BASE_REWARD;
@@ -406,11 +423,10 @@ export function MarketEngagementRow({
       });
       // Multiplier bonuses (+100/×1 to 10×, +200/×1 beyond) accrue
       // server-side via the resolver cron as the token climbs.
-    } catch {
-      setCallNotice({
-        tone: "cooldown",
-        text: "Network error — try again.",
-      });
+    } catch (e) {
+      // Keep house copy for transport failures; composer shows the message.
+      if (e instanceof Error && e.message.startsWith("Couldn't")) throw e;
+      throw new Error("Network error — try again.");
     } finally {
       setCalling(false);
     }
@@ -726,6 +742,22 @@ export function MarketEngagementRow({
         onClose={() => setQuoteOpen(false)}
         market={market}
         onSubmit={handleQuoteSubmit}
+      />
+
+      {/* 📣 Call composer — the quote-first flow. Same modal grammar as
+          the quote composer; the call is recorded (and the timer starts)
+          only when the user submits. */}
+      <MarketQuoteComposer
+        open={callOpen}
+        onClose={() => setCallOpen(false)}
+        market={market}
+        onSubmit={submitCall}
+        title="Make your call"
+        ctaLabel="📣 Call it"
+        ctaBusyLabel="Calling…"
+        placeholder="Add your thesis (optional)…"
+        dialogLabel="Make your call"
+        icon={<Megaphone size={14} className="text-green-300" />}
       />
 
       {/* Clip Studio in reaction mode — opened from the repost menu's
