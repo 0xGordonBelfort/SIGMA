@@ -629,6 +629,11 @@ export const MOCK_LIVE_SPACES: LiveSpaceCardData[] = [
 
 export interface MockClip {
   id: string;
+  /** Timeline Post backing this clip, when the reel was built from
+   *  real video posts (the feed's Clips tab). Quote/repost actions
+   *  target this id; absent on mock fixtures + Clip-table rows,
+   *  which have no Post row to reference. */
+  postId?: string;
   title: string;
   thumbnailUrl: string;
   /** Public sample MP4 used by the sidebar Clips reel. The

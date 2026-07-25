@@ -5,10 +5,11 @@
 // Opens above the clip viewer when the user picks "Quote clip"
 // from the repost menu. Layout matches the other compact desktop
 // modals (centered ink-950 sheet, X close, single-line caption
-// input, big primary CTA). Production wiring would POST to
-// /api/posts with `repostedClipId` + `body: caption`; this design
-// surface fakes the roundtrip with a 900ms spinner so the flow
-// feels real.
+// input, big primary CTA). The caller's async `onSubmit` performs
+// the REAL publish (POST /api/posts with `quotedPostId` + `body:
+// caption`); the composer shows the real pending state, closes on
+// resolve, and stays open with an inline error on reject so the
+// caption is never lost (same contract MarketQuoteComposer runs).
 
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -34,10 +35,12 @@ interface Props {
   /** Clip metadata used to render the inline preview pill so the
    *  user sees what they're quoting. */
   clip: ClipQuoteSource;
-  /** Called with the trimmed caption when the user posts. The
-   *  caller can run any optimistic UI bumps here (e.g. flip
-   *  `reposted` to true). */
-  onSubmit: (caption: string) => void;
+  /** Called with the trimmed caption when the user posts — the
+   *  caller owns the real POST /api/posts roundtrip (and any
+   *  optimistic UI bumps on success, e.g. flipping `reposted` to
+   *  true). The composer closes on resolve and stays open with an
+   *  inline error on reject (the caption is preserved). */
+  onSubmit: (caption: string) => Promise<void>;
 }
 
 const CAPTION_MAX = 280;
@@ -51,6 +54,7 @@ export function ClipQuoteComposer({
   const [mounted, setMounted] = useState(false);
   const [caption, setCaption] = useState("");
   const [posting, setPosting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const captionRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => setMounted(true), []);
@@ -61,6 +65,7 @@ export function ClipQuoteComposer({
     if (!open) return;
     setCaption("");
     setPosting(false);
+    setError(null);
     // Focus the textarea on the next tick so the user can start
     // typing immediately. Safe here (unlike in the comments
     // sheet) because the modal is conditionally mounted on
@@ -86,13 +91,24 @@ export function ClipQuoteComposer({
   function handlePost() {
     if (posting) return;
     setPosting(true);
+    setError(null);
     const trimmed = caption.trim();
-    // Mock the network roundtrip so the spinner reads as real.
-    window.setTimeout(() => {
-      setPosting(false);
-      onSubmit(trimmed);
-      onClose();
-    }, 900);
+    // Real async submit (the caller POSTs /api/posts): close only on
+    // success; a rejection keeps the composer open with the caption
+    // intact so nothing is lost. (Grammar: MarketQuoteComposer.)
+    onSubmit(trimmed)
+      .then(() => {
+        setPosting(false);
+        onClose();
+      })
+      .catch((e) => {
+        setPosting(false);
+        setError(
+          e instanceof Error && e.message
+            ? e.message
+            : "Couldn't submit — try again."
+        );
+      });
   }
 
   if (!mounted || !open) return null;
@@ -191,6 +207,13 @@ export function ClipQuoteComposer({
             </div>
           </div>
         </div>
+
+        {/* Inline submit error — same grammar as MarketQuoteComposer. */}
+        {error && (
+          <p className="px-4 pb-1 text-[11px] font-bold text-rose-300">
+            {error}
+          </p>
+        )}
 
         {/* Footer */}
         <div className="flex items-center justify-between px-4 py-3 border-t border-ink-800">
