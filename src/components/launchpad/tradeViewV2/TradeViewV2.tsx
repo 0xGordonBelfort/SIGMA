@@ -40,6 +40,13 @@ import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import { NoWalletError, TxError } from "@/lib/solana/useSigma";
+import { useTokenTrade } from "@/lib/solana/useTokenTrade";
+import { useReferrerWallet } from "@/lib/solana/useReferrerWallet";
+import { getActivePreset } from "@/lib/launchpad/tradePresets";
+import { getConnection } from "@/lib/solanaConfig";
+import { getAssociatedTokenAddressSync } from "@solana/spl-token";
+import { PublicKey } from "@solana/web3.js";
 import {
   generateChartCallouts,
   type ChartCallout,
@@ -47,6 +54,7 @@ import {
 import { tv2SeriesFrom, type Candle, type Series } from "./tv2ChartMath";
 import {
   useTv2Display,
+  useTv2Launch,
   type Tv2Display,
   type Tv2TokenData,
 } from "./tokenContext";
@@ -2020,6 +2028,29 @@ function HolderModal({
 
 /* ═══════════════════════════ RIGHT COLUMN ═══════════════════════════════ */
 
+/** Ask the server whether `wallet` may buy on `mint`'s bonding curve
+ *  (Whitelist-Only Bonding Curve gate). Local mirror of the module-
+ *  private helper in SimpleSwapPanel / MobileLiveLayout — fails OPEN on
+ *  any network/parse error so a transient outage never blocks normal
+ *  trading; the on-chain program remains the final arbiter either way. */
+async function checkCurveWhitelist(
+  mint: string,
+  walletAddr: string
+): Promise<{ allowed: boolean; reason: string }> {
+  try {
+    const res = await fetch(
+      `/api/launchpad/whitelist/check?mint=${encodeURIComponent(
+        mint
+      )}&wallet=${encodeURIComponent(walletAddr)}`
+    );
+    if (!res.ok) return { allowed: true, reason: "" };
+    const body = (await res.json()) as { allowed?: boolean; reason?: string };
+    return { allowed: body.allowed !== false, reason: body.reason ?? "" };
+  } catch {
+    return { allowed: true, reason: "" };
+  }
+}
+
 /** Buy/Sell trade panel — the big $0, balance, Add SOL, preset chips.
  *  Round 29 (ws3): exported — the Terminal's Creators/Pre-Sales right
  *  rail mounts it (inside a Tv2TokenProvider) as its swap panel. */
@@ -2027,12 +2058,163 @@ export function TradePanel() {
   const [side, setSide] = useState<"buy" | "sell">("buy");
   const [amount, setAmount] = useState(0);
   const [pctPreset, setPctPreset] = useState<string | null>(null);
+  // Display unit for the big figure + slider. The ArrowUpDown toggle
+  // cycles USD ⇄ SOL; switching clears the amount so a $14,000 figure
+  // can't silently become ◎14,000.
+  const [unit, setUnit] = useState<"USD" | "SOL">("USD");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
   // Real embedded-wallet balance (Privy) — the provider is mounted app-wide, so
   // this is safe on the preview; it returns null while loading / when signed out.
   const wallet = useSigmaWallet();
   const { price: solUsd } = useSolUsd();
+  // Real token + venue routing — same stack as every live swap surface:
+  // useTokenTrade routes curve ↔ AMM by launch.phase and owns quote/min-out.
+  const launch = useTv2Launch();
+  const trade = useTokenTrade(launch);
+  const referrer = useReferrerWallet();
+  const isPresale = launch.kind === "max" && launch.phase === "presale";
+  // Wallet's SPL position in this mint (ATA read on the shared connection,
+  // same pattern as MobileLiveLayout's BuySellButton) — null while loading
+  // or when the wallet holds none. Drives the sell % presets.
+  const [position, setPosition] = useState<{ raw: bigint; decimals: number } | null>(null);
+  const [positionVersion, setPositionVersion] = useState(0);
   const solBalance = wallet.solBalance; // whole SOL (e.g. 0.0123) | null
   const hasSol = (solBalance ?? 0) > 0;
+
+  useEffect(() => {
+    let cancelled = false;
+    setPosition(null);
+    if (!wallet.address || !launch.mint) return;
+    (async () => {
+      try {
+        const ata = getAssociatedTokenAddressSync(
+          new PublicKey(launch.mint),
+          new PublicKey(wallet.address as string)
+        );
+        const bal = await getConnection().getTokenAccountBalance(ata, "confirmed");
+        if (cancelled) return;
+        setPosition({
+          raw: BigInt(bal.value.amount),
+          decimals: bal.value.decimals,
+        });
+      } catch {
+        // Missing ATA (never held) or transient RPC failure → no position.
+        if (!cancelled) setPosition(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [wallet.address, launch.mint, positionVersion]);
+
+  // Typed amount → SOL for the on-chain calls. USD divides by the live
+  // oracle rate; fails closed (null) while the oracle hasn't loaded.
+  const amountSol =
+    unit === "SOL" ? amount : solUsd && solUsd > 0 ? amount / solUsd : null;
+
+  async function handleSubmit() {
+    if (side === "buy" && !hasSol) {
+      void wallet.fundWallet();
+      return;
+    }
+    if (!trade.ready) {
+      try {
+        await trade.connect();
+      } catch (e) {
+        setError(
+          e instanceof Error
+            ? `Wallet connect failed: ${e.message}`
+            : "Wallet connect failed."
+        );
+      }
+      return;
+    }
+    if (!trade.configured) {
+      setError(`Launchpad not configured (${trade.missingEnvKeys.join(", ")}).`);
+      return;
+    }
+    const pct = pctPreset ? parseInt(pctPreset, 10) : null;
+    if (side === "buy" && amount <= 0) {
+      setError("Set an amount first — drag the slider.");
+      return;
+    }
+    if (side === "sell" && amount <= 0 && !pct) {
+      setError("Pick a % of your position or drag the slider.");
+      return;
+    }
+    setSubmitting(true);
+    setError(null);
+    setSuccess(null);
+    try {
+      const slippagePct = getActivePreset().slippagePct;
+      let result;
+      if (side === "buy") {
+        // Whitelist-Only Bonding Curve gate — curve-only (graduated tokens
+        // aren't whitelist-gated). No-op for non-gated launches.
+        if (!trade.isAmm && trade.walletAddress) {
+          const gate = await checkCurveWhitelist(launch.mint, trade.walletAddress);
+          if (!gate.allowed) {
+            setError(gate.reason || "This coin's bonding curve is whitelist-only.");
+            return;
+          }
+        }
+        if (amountSol === null) {
+          setError(
+            "SOL/USD price unavailable — try again in a moment or switch the input to SOL."
+          );
+          return;
+        }
+        // A PRESALE_FIXED contribution has no tokens-out leg → no slippage guard.
+        result = await trade.buy(
+          amountSol,
+          slippagePct,
+          isPresale ? { minTokensOut: 0n } : { referrer }
+        );
+      } else {
+        // Sell: a % preset sells that fraction of the REAL position;
+        // otherwise the slider amount is sold as SOL-worth at the active
+        // venue's spot price (pool reserves when graduated, curve otherwise).
+        let tokensRaw: bigint;
+        if (pct) {
+          if (!position || position.raw <= 0n) {
+            setError(`You don't hold any ${launch.ticker} in this wallet.`);
+            return;
+          }
+          tokensRaw = (position.raw * BigInt(pct)) / 100n;
+        } else {
+          if (amountSol === null) {
+            setError(
+              "SOL/USD price unavailable — try again in a moment or switch the input to SOL."
+            );
+            return;
+          }
+          tokensRaw = await trade.tokensForSol(amountSol);
+        }
+        if (tokensRaw <= 0n) {
+          setError("No live market for this token yet, or the amount is too small.");
+          return;
+        }
+        result = await trade.sell(tokensRaw, slippagePct, { referrer });
+      }
+      setSuccess(result.signature);
+      setAmount(0);
+      setPctPreset(null);
+      setPositionVersion((v) => v + 1);
+    } catch (e) {
+      if (e instanceof NoWalletError) {
+        setError("Wallet not ready. Reconnect and try again.");
+      } else if (e instanceof TxError) {
+        setError(`${e.code}: ${e.message}`);
+      } else {
+        setError(e instanceof Error ? e.message : "Trade failed.");
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   // CTA: 0 SOL → "Add Solana" (opens the Privy on-ramp); any SOL → "Buy".
   const solLabel =
     solBalance == null
@@ -2080,7 +2262,9 @@ export function TradePanel() {
       {/* Amount */}
       <div className="relative flex items-center justify-center py-8">
         <div className="flex items-start gap-1">
-          <span className="pt-2 text-[28px] font-semibold text-[#646c64]">$</span>
+          <span className="pt-2 text-[28px] font-semibold text-[#646c64]">
+            {unit === "SOL" ? "◎" : "$"}
+          </span>
           <span
             className={cx(
               "text-[64px] font-semibold leading-none tabular-nums",
@@ -2092,9 +2276,13 @@ export function TradePanel() {
         </div>
         <button
           type="button"
+          onClick={() => {
+            setUnit((u) => (u === "USD" ? "SOL" : "USD"));
+            setAmount(0);
+          }}
           className="absolute right-0 top-1/2 flex -translate-y-1/2 items-center gap-1 text-[12.5px] font-semibold text-[#8b938b] transition hover:text-white"
         >
-          USD <ArrowUpDown size={12} />
+          {unit} <ArrowUpDown size={12} />
         </button>
       </div>
 
@@ -2105,7 +2293,21 @@ export function TradePanel() {
           <span>({usdLabel})</span>
         </span>
         <span className="flex items-center gap-2.5">
-          <button type="button" className="font-bold text-[#c9d1c9] transition hover:text-white">
+          <button
+            type="button"
+            onClick={() => {
+              // Full spendable balance in the active unit, clamped to the
+              // slider range. 0.01 SOL stays behind for fees.
+              if (solBalance == null) return;
+              const spendable = Math.max(0, solBalance - 0.01);
+              if (unit === "SOL") {
+                setAmount(Math.min(100, Math.floor(spendable * 4) / 4));
+              } else if (solUsd && solUsd > 0) {
+                setAmount(Math.min(15000, Math.floor(spendable * solUsd)));
+              }
+            }}
+            className="font-bold text-[#c9d1c9] transition hover:text-white"
+          >
             MAX
           </button>
           <button type="button" aria-label="Trade settings" className="text-[#8b938b] hover:text-white">
@@ -2114,35 +2316,67 @@ export function TradePanel() {
         </span>
       </div>
 
-      {/* CTA — label + action driven by the real SOL balance (#1). */}
+      {/* CTA — real trade execution (curve ↔ AMM via useTokenTrade). Buy with
+          0 SOL still routes to the Privy on-ramp; the sell side goes rose to
+          match the Sell tab + every sibling swap surface. */}
       <button
         type="button"
-        onClick={hasSol ? undefined : () => void wallet.fundWallet()}
-        className="mt-3 h-12 w-full rounded-xl bg-[#4ade80] text-[15px] font-bold text-[#052e16] transition hover:bg-[#86efac]"
+        onClick={() => void handleSubmit()}
+        disabled={submitting}
+        className={cx(
+          "mt-3 h-12 w-full rounded-xl text-[15px] font-bold transition",
+          submitting
+            ? "cursor-wait bg-[#232723] text-[#8b938b]"
+            : side === "sell"
+              ? "bg-[#fb7185] text-[#450a12] hover:bg-[#fda4af]"
+              : "bg-[#4ade80] text-[#052e16] hover:bg-[#86efac]"
+        )}
       >
-        {hasSol ? "Buy" : "Add Solana"}
+        {submitting
+          ? "Sending tx…"
+          : side === "sell"
+            ? `Sell ${launch.ticker}`
+            : !hasSol
+              ? "Add Solana"
+              : !trade.ready
+                ? "Connect wallet to trade"
+                : isPresale
+                  ? "Contribute"
+                  : "Buy"}
       </button>
+
+      {/* Inline status banners — same grammar as SimpleSwapPanel. */}
+      {error && (
+        <div className="mt-2 rounded-lg border border-rose-400/45 bg-rose-500/10 px-2.5 py-1.5 text-[10px] font-bold text-rose-200">
+          {error}
+        </div>
+      )}
+      {success && (
+        <div className="mt-2 break-all rounded-lg border border-green-400/55 bg-green-500/15 px-2.5 py-1.5 font-mono text-[10px] font-bold text-green-200">
+          tx: {success.slice(0, 24)}…
+        </div>
+      )}
 
       {/* Buy amount — draggable green slider, $0–$15,000 (replaces the $ preset
           chips, #2). The track fills green up to the thumb; dragging drives the
-          big $ amount above. */}
+          big $ amount above. The ◎ unit rescales the lane to 0–100 SOL. */}
       <div className="mt-4">
         <input
           type="range"
           min={0}
-          max={15000}
-          step={25}
+          max={unit === "SOL" ? 100 : 15000}
+          step={unit === "SOL" ? 0.25 : 25}
           value={amount}
           onChange={(e) => setAmount(Number(e.target.value))}
-          aria-label="Buy amount in USD"
+          aria-label={unit === "SOL" ? "Amount in SOL" : "Amount in USD"}
           className="h-2 w-full cursor-pointer appearance-none rounded-full outline-none [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:appearance-none [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-[#052e16] [&::-moz-range-thumb]:bg-[#4ade80] [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-[#052e16] [&::-webkit-slider-thumb]:bg-[#4ade80] [&::-webkit-slider-thumb]:shadow-[0_0_0_4px_rgba(74,222,128,0.25)] [&::-webkit-slider-thumb]:transition"
           style={{
-            background: `linear-gradient(to right, #4ade80 ${(amount / 15000) * 100}%, #232723 ${(amount / 15000) * 100}%)`,
+            background: `linear-gradient(to right, #4ade80 ${(amount / (unit === "SOL" ? 100 : 15000)) * 100}%, #232723 ${(amount / (unit === "SOL" ? 100 : 15000)) * 100}%)`,
           }}
         />
         <div className="mt-1.5 flex items-center justify-between text-[11px] font-semibold tabular-nums text-[#8b938b]">
-          <span>$0</span>
-          <span>$15,000</span>
+          <span>{unit === "SOL" ? "◎0" : "$0"}</span>
+          <span>{unit === "SOL" ? "◎100" : "$15,000"}</span>
         </div>
       </div>
 
