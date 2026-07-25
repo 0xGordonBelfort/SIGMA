@@ -497,6 +497,19 @@ function CreatorProfileHover({
 function TokenHeader() {
   const TOKEN = useTv2Display();
   const creatorRef = useRef<HTMLSpanElement>(null);
+  // Address chip → copies the FULL mint (the chip only displays the
+  // truncated form). Same transient "copied" affordance as the header
+  // wallet dropdown's address chip (SigmaTopBar WalletDropdown).
+  const [copied, setCopied] = useState(false);
+  async function copyMint() {
+    try {
+      await navigator.clipboard.writeText(TOKEN.mint);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    } catch {
+      /* clipboard unavailable */
+    }
+  }
   return (
     <div className={cx(CARD, "p-4")}>
       <div className="flex items-start gap-4">
@@ -616,9 +629,12 @@ function TokenHeader() {
             </button>
             <button
               type="button"
+              title={`Copy ${TOKEN.mint}`}
+              onClick={() => void copyMint()}
               className="flex h-8 items-center gap-2 rounded-lg border border-[#232723] bg-[#161916] px-3 text-[12.5px] font-semibold text-[#c9d1c9] transition hover:border-white/20 hover:text-white"
             >
               <Copy size={13} className="text-[#8b938b]" /> {TOKEN.address}
+              {copied ? <span className="text-green-300">copied</span> : null}
             </button>
           </div>
         </div>

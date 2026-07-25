@@ -128,9 +128,10 @@ import {
 import { PriorityFeeModal } from "./PriorityFeeModal";
 import { PurchaseDexBoostsModal } from "./PurchaseDexBoostsModal";
 import { PublicKey } from "@solana/web3.js";
-import { useSigma } from "@/lib/solana/useSigma";
+import { NoWalletError, TxError, useSigma } from "@/lib/solana/useSigma";
 import { applySlippage } from "@/lib/solana/marketDecode";
 import { getActivePreset } from "@/lib/launchpad/tradePresets";
+import { flashItemToast } from "./standardItemActions";
 
 // Padre-style full-page trading view — replaces the board (keeping the
 // left nav) when a board card or trending cue card is opened. URL-driven
@@ -669,27 +670,52 @@ export function LaunchpadPageLayout({
   // ── Fast Buy ───────────────────────────────────────────────────
   // Real on-chain buy ONLY when the program env is configured AND the
   // entry is a real DB-backed launch (mock-dataset entries have no
-  // market). Otherwise keep the demo console stub so pre-deploy
-  // behaviour is unchanged. The slippage guard reaches the chain as
-  // min_tokens_out: the curve quote scaled by the ACTIVE trade
-  // preset's tolerance (tradePresets store).
+  // market). Otherwise the demo stub says so via the house toast. The
+  // slippage guard reaches the chain as min_tokens_out: the curve
+  // quote scaled by the ACTIVE trade preset's tolerance (tradePresets
+  // store).
   const sigma = useSigma();
   const handleFastBuy = useCallback(
     (entry: TerminalEntry, solAmount: number) => {
       const isMockEntry = getTerminalEntryByMint(entry.launch.mint) !== null;
       if (!sigma.configured || isMockEntry || !(solAmount > 0)) {
-        // Quick buy — stubbed for mock mints (no server buy path).
-        // eslint-disable-next-line no-console
-        console.info("[Sigma Terminal] Fast buy:", entry.launch.ticker);
+        // Quick buy — stubbed for mock mints (no server buy path). Honest
+        // on-screen feedback via the house bottom-center toast (the same
+        // flashItemToast the board rows use for unwired ⋮ actions).
+        flashItemToast(
+          `Fast Buy $${entry.launch.ticker} — demo board, trading not live yet`
+        );
         return;
       }
       void (async () => {
+        // Same wallet gate as the DEX screener's quick-buy row (DexScreener
+        // onBuy): not connected → open the connect flow, don't fire a
+        // buy that is guaranteed to throw NoWalletError.
+        if (!sigma.ready) {
+          await sigma.connect();
+          return;
+        }
+        flashItemToast(`Buying ${solAmount} SOL of $${entry.launch.ticker}…`);
         const mint = new PublicKey(entry.launch.mint);
         const quote = await sigma.quoteBuy(mint, solAmount);
         const minTokensOut = applySlippage(quote, getActivePreset().slippagePct);
         await sigma.buy(mint, solAmount, { minTokensOut });
+        flashItemToast(
+          `Buy confirmed — ${solAmount} SOL of $${entry.launch.ticker}`
+        );
       })().catch((err) => {
         console.error("[Sigma Terminal] Fast buy failed:", err);
+        // Failure copy mirrors the V2 trade panel's error branching
+        // (NoWalletError / TxError / Error) — surfaced as the house toast.
+        flashItemToast(
+          err instanceof NoWalletError
+            ? "Fast Buy failed — wallet not ready. Reconnect and try again."
+            : err instanceof TxError
+              ? `Fast Buy failed — ${err.code}: ${err.message}`
+              : err instanceof Error && err.message
+                ? `Fast Buy failed — ${err.message}`
+                : "Fast Buy failed — trade failed."
+        );
       });
     },
     [sigma]
