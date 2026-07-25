@@ -116,6 +116,7 @@ model User {
   asReferred              Affiliate?                @relation("AffiliateReferred")
   payouts                 AffiliatePayout[]
   posts                   Post[]
+  postDrafts              PostDraft[]
   bookmarks               Bookmark[]
   likes                   Like[]
   reposts                 Repost[]
@@ -601,6 +602,23 @@ model Bookmark {
 
   @@unique([userId, postId])
   @@index([userId, createdAt])
+}
+
+// Composer "Save to drafts" — a dedicated table (NOT a Post.isDraft flag)
+// so timeline/feed queries never need a draft filter. Media round-trip is
+// still open (CreatePostModal TODO): drafts persist text + quote refs.
+model PostDraft {
+  id               String   @id @default(cuid())
+  userId           String
+  body             String?
+  quotedPostId     String?
+  quotedLaunchMint String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, updatedAt])
 }
 
 // ──────────────────────────────────────────────────────────
