@@ -33,6 +33,7 @@ import {
   ArrowLeft,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 
 const QUICK_AMOUNTS = [5, 10, 20, 50, 100] as const;
@@ -186,6 +187,9 @@ export function SuperChatModal({
   const creatorReceives = amount * (CREATOR_PCT / 100);
   const platformFee = amount * ((100 - CREATOR_PCT) / 100);
 
+  // Real embedded-wallet handle — powers the top-up (Apple Pay / on-ramp)
+  // affordance below. Null-safe outside the app providers (previews).
+  const wallet = useSigmaWallet();
   const balanceUsd = token.balance * token.priceUsd;
   const insufficient = amount > balanceUsd;
   const balanceLabel = `${fmtTokenAmount(token.balance, token)} ${token.ticker}`;
@@ -197,7 +201,9 @@ export function SuperChatModal({
     : `Send ${fmtUsd(amount)} ${token.ticker}`;
 
   const submit = () => {
-    if (amount <= 0) return;
+    // The balance strip and this guard must agree: a tip the wallet can't
+    // cover is never sent (the CTA is disabled too — this is the backstop).
+    if (amount <= 0 || insufficient) return;
     onSend({
       amountUsd: amount,
       token: token.ticker,
@@ -406,9 +412,7 @@ export function SuperChatModal({
                 </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    // Mock: real flow opens an Apple Pay sheet to top up.
-                  }}
+                  onClick={() => void wallet.fundWallet()}
                   className="shrink-0 h-8 px-3 rounded-full bg-white text-black text-[12px] font-bold inline-flex items-center gap-1 hover:bg-ink-100 transition"
                 >
                   <AppleGlyph />
@@ -423,16 +427,16 @@ export function SuperChatModal({
             <button
               type="button"
               onClick={submit}
-              disabled={amount <= 0}
+              disabled={amount <= 0 || insufficient}
               className="w-full h-12 rounded-2xl bg-green-500 text-black font-extrabold text-sm inline-flex items-center justify-center gap-2 hover:bg-green-400 active:scale-[0.99] transition disabled:opacity-40 disabled:cursor-not-allowed"
               style={
-                amount > 0
+                amount > 0 && !insufficient
                   ? { boxShadow: "0 0 18px rgba(74,222,128,0.45)" }
                   : undefined
               }
             >
               <Send size={16} />
-              {payLabel}
+              {insufficient ? `Not enough ${token.ticker}` : payLabel}
             </button>
             <div className="mt-2 flex items-center justify-center gap-1.5 text-[10px] text-ink-500">
               <Check size={11} className="text-green-400" />
