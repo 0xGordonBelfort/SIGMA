@@ -9,6 +9,7 @@
 
 import { NextResponse } from "next/server";
 import { Connection } from "@solana/web3.js";
+import { Prisma } from "@prisma/client";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import {
@@ -133,10 +134,64 @@ export async function POST(req: Request) {
       ? Math.min(86_400, Math.round(durationFromClient))
       : Number(m.resolvesAt) - Number(m.closesAt) + 5;
 
-  try {
-    const market = await prisma.predictionMarket.create({
+  // The slug base is deterministic (question-derived), so two markets with
+  // the same question collide on the @unique slug. By the time we're here the
+  // user has ALREADY signed and paid the on-chain create_market — a permanent
+  // persist failure would strand a funded market with no DB row. So: try the
+  // deterministic slug first, and on a unique-constraint collision retry with
+  // a fresh random suffix (same grammar as prediction-markets/suggest).
+  const baseSlug = slugify(question);
+  // Snapshot the narrowed lets for the inner create closure — TS
+  // narrowing on `let` doesn't flow into hoisted functions.
+  const mRow = m;
+  const cfg = config;
+  const creator = user;
+  let market: { id: string; slug: string } | null = null;
+  let lastErr: unknown = null;
+  for (let attempt = 0; attempt < 4 && !market; attempt++) {
+    const slug =
+      attempt === 0
+        ? baseSlug
+        : `${baseSlug}-${Math.random().toString(36).slice(2, 8)}`;
+    try {
+      market = await createMarketRow(slug);
+    } catch (err) {
+      lastErr = err;
+      if (
+        err instanceof Prisma.PrismaClientKnownRequestError &&
+        err.code === "P2002"
+      ) {
+        // Unique-constraint hit. A concurrent double-mirror of the SAME
+        // market trips the escrowAddress unique — return the winner's row
+        // (idempotent, matching the pre-create check). Anything else is a
+        // slug collision → loop with a fresh random suffix.
+        const dupe = await prisma.predictionMarket.findUnique({
+          where: { escrowAddress },
+          select: { id: true, slug: true },
+        });
+        if (dupe) {
+          return NextResponse.json({ ok: true, ...dupe, deduped: true });
+        }
+        continue;
+      }
+      break;
+    }
+  }
+  if (!market) {
+    return NextResponse.json(
+      {
+        error: "PERSIST_FAILED",
+        message: lastErr instanceof Error ? lastErr.message : "unknown",
+      },
+      { status: 500 }
+    );
+  }
+  return NextResponse.json({ ok: true, ...market, depositTxHash });
+
+  function createMarketRow(slug: string) {
+    return prisma.predictionMarket.create({
       data: {
-        slug: slugify(question),
+        slug,
         question,
         description: null,
         category,
@@ -150,21 +205,21 @@ export async function POST(req: Request) {
         currency,
         resolutionKind,
         durationSeconds,
-        poolYesRaw: m.poolYes,
-        poolNoRaw: m.poolNo,
+        poolYesRaw: mRow.poolYes,
+        poolNoRaw: mRow.poolNo,
         // Fee bps come from the on-chain Config (what resolve/claim will
         // actually charge), not hardcoded constants that could drift.
-        platformFeeBps: config?.platformFeeBps ?? 400,
-        creatorFeeBps: config?.creatorFeeBps ?? 100,
+        platformFeeBps: cfg?.platformFeeBps ?? 400,
+        creatorFeeBps: cfg?.creatorFeeBps ?? 100,
         escrowAddress,
-        escrowBump: m.bump,
+        escrowBump: mRow.bump,
         pythFeedId:
-          m.resolution === ResolutionEnum.PRICE_PYTH
-            ? Buffer.from(m.feedId).toString("hex")
+          mRow.resolution === ResolutionEnum.PRICE_PYTH
+            ? Buffer.from(mRow.feedId).toString("hex")
             : null,
-        comparator: m.comparator === 1 ? "LTE" : "GTE",
-        thresholdUsd: m.thresholdE6 ? Number(m.thresholdE6) / 1e6 : null,
-        createdById: user.id,
+        comparator: mRow.comparator === 1 ? "LTE" : "GTE",
+        thresholdUsd: mRow.thresholdE6 ? Number(mRow.thresholdE6) / 1e6 : null,
+        createdById: creator.id,
         // Seed YES/NO outcomes so the binary card renders its buttons.
         outcomes: {
           create: [
@@ -175,14 +230,5 @@ export async function POST(req: Request) {
       },
       select: { id: true, slug: true },
     });
-    return NextResponse.json({ ok: true, ...market, depositTxHash });
-  } catch (err) {
-    return NextResponse.json(
-      {
-        error: "PERSIST_FAILED",
-        message: err instanceof Error ? err.message : "unknown",
-      },
-      { status: 500 }
-    );
   }
 }
