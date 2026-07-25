@@ -433,8 +433,20 @@ export function PredictionMarketsPageLayout({
               ref={registerFlip(m.id)}
               role="button"
               tabIndex={0}
-              onClick={select}
+              onClick={(e) => {
+                // CueCardMenu portals its composer/DM/React-Studio modals
+                // to <body>; their clicks bubble through the REACT tree to
+                // this wrapper. Only select when the click actually landed
+                // inside the tile's own DOM.
+                if (!e.currentTarget.contains(e.target as Node)) return;
+                select();
+              }}
               onKeyDown={(e) => {
+                // Only when the TILE itself is focused — not a nested
+                // control (the card's YES/NO keep native Enter activation)
+                // or a portaled modal (preventDefault here would swallow
+                // Space/newlines typed into the composer).
+                if (e.target !== e.currentTarget) return;
                 if (e.key === "Enter" || e.key === " ") {
                   e.preventDefault();
                   select();
@@ -470,11 +482,27 @@ export function PredictionMarketsPageLayout({
           );
         }
         return (
-          <button
+          // div[role=button] like the cue path above — the wrapped
+          // LivePredictionCard renders REAL <button> children (YES/NO
+          // OutcomeButtons on SPORTS cards, BetButtons in banner mode),
+          // so a <button> wrapper nested buttons → the long-standing
+          // hydration error + full client re-render.
+          <div
             key={m.id}
             ref={registerFlip(m.id)}
-            type="button"
+            role="button"
+            tabIndex={0}
             onClick={() => setSelectedId(m.id)}
+            onKeyDown={(e) => {
+              // Only when the TILE itself is focused — not the card's own
+              // outcome buttons (their Enter/Space keep native activation
+              // instead of being preventDefault-ed here).
+              if (e.target !== e.currentTarget) return;
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                setSelectedId(m.id);
+              }
+            }}
             className={cn(
               // Round 8 (user): borderless like the rest of the locked
               // cue-card grammar — the old three-border-state plate
@@ -482,7 +510,9 @@ export function PredictionMarketsPageLayout({
               // white/45) is gone; the -translate-y raise is the whole
               // hover/selected cue. `active:scale-[0.99]` stays as the
               // press-down ack.
-              "w-full block rounded-2xl overflow-hidden transition-all duration-200",
+              // cursor + focus ring: same grammar as the cue tile above
+              // (a div wrapper carries neither natively, unlike <button>).
+              "w-full block rounded-2xl overflow-hidden transition-all duration-200 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/70",
               // Grid mode uses the new image-top CreatorTokenCard-style
               // compact card, which sizes to its own content (image +
               // metrics) — no fixed height. Banner keeps the full-bleed
@@ -505,7 +535,7 @@ export function PredictionMarketsPageLayout({
               // Terminal embed (wide): no paper badges/copy (round 18).
               hidePaper={wide}
             />
-          </button>
+          </div>
         );
       })}
       </div>
