@@ -109,8 +109,19 @@ export function TerminalQCardGrid({
               data-mint={vm.mint}
               role="button"
               tabIndex={0}
-              onClick={open}
+              onClick={(e) => {
+                // CueCardMenu portals its composer/DM/React-Studio modals
+                // to <body>; their clicks bubble through the REACT tree to
+                // this wrapper. Only open when the click actually landed
+                // inside the tile's own DOM.
+                if (!e.currentTarget.contains(e.target as Node)) return;
+                open();
+              }}
               onKeyDown={(e) => {
+                // Only when the TILE itself is focused — not a nested
+                // control or a portaled modal (preventDefault here would
+                // swallow Space/newlines typed into the composer).
+                if (e.target !== e.currentTarget) return;
                 if (e.key === "Enter" || e.key === " ") {
                   e.preventDefault();
                   open();
