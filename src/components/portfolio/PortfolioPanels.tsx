@@ -195,21 +195,26 @@ export function LpRow({
         </div>
       </div>
       {withActions ? (
+        // Add / Remove route to the Terminal's liquidity flow — same
+        // destination DashboardPanels' LiquidityPanel uses for its
+        // Add/Remove controls (no in-page LP flow exists yet).
         <div className="ml-1 flex items-center gap-1.5">
-          <button
-            type="button"
+          <Link
+            href="/launchpad"
             aria-label="Add liquidity"
+            title="Add liquidity on the Terminal"
             className="grid h-8 w-8 place-items-center rounded-xl bg-ink-700/70 text-white transition-colors hover:bg-ink-700"
           >
             <Plus size={15} />
-          </button>
-          <button
-            type="button"
+          </Link>
+          <Link
+            href="/launchpad"
             aria-label="Remove liquidity"
+            title="Remove liquidity on the Terminal"
             className="grid h-8 w-8 place-items-center rounded-xl bg-ink-700/70 text-white transition-colors hover:bg-ink-700"
           >
             <Minus size={15} />
-          </button>
+          </Link>
         </div>
       ) : null}
     </div>
@@ -330,11 +335,23 @@ export function OverviewPanel({
             </button>
           }
         />
-        <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
-          {topTokens.map((t) => (
-            <TokenRow key={t.mint} holding={t} />
-          ))}
-        </div>
+        {topTokens.length === 0 ? (
+          // Same empty copy as TokensPanel — a fresh wallet's real read
+          // layers load empty arrays; a bare card frame reads as broken.
+          <div className={cn(CARD, "px-6 py-10 text-center")}>
+            <div className="text-sm font-semibold text-white">No token holdings yet</div>
+            <div className="mt-1 text-xs text-ink-400">
+              Sigma tokens you buy will show up here. Explore launches on the{" "}
+              <span className="text-green-400">Terminal</span>.
+            </div>
+          </div>
+        ) : (
+          <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
+            {topTokens.map((t) => (
+              <TokenRow key={t.mint} holding={t} />
+            ))}
+          </div>
+        )}
       </section>
 
       {/* LP + recent activity */}
@@ -352,11 +369,19 @@ export function OverviewPanel({
               </button>
             }
           />
-          <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
-            {topLp.map((p) => (
-              <LpRow key={p.poolId} pos={p} />
-            ))}
-          </div>
+          {topLp.length === 0 ? (
+            <EmptyState
+              icon={<Droplets size={22} />}
+              title="No liquidity positions"
+              body="Add liquidity to a graduated pool to start earning fees."
+            />
+          ) : (
+            <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
+              {topLp.map((p) => (
+                <LpRow key={p.poolId} pos={p} />
+              ))}
+            </div>
+          )}
         </section>
         <section>
           <SectionHeader
@@ -371,11 +396,19 @@ export function OverviewPanel({
               </button>
             }
           />
-          <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
-            {recent.map((a) => (
-              <ActivityRow key={a.id} item={a} />
-            ))}
-          </div>
+          {recent.length === 0 ? (
+            <EmptyState
+              icon={<Radar size={22} />}
+              title="No activity yet"
+              body="Your trades, liquidity moves, and Vault scans will show up here."
+            />
+          ) : (
+            <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
+              {recent.map((a) => (
+                <ActivityRow key={a.id} item={a} />
+              ))}
+            </div>
+          )}
         </section>
       </div>
 

@@ -97,11 +97,16 @@ export async function routeReply(
     matchThanks,
     matchAboutMax,
     (t, raw) => matchLore(t, raw, lore),
+    // How-to questions run BEFORE the live-board matcher: "how do I go
+    // live?" must reach matchHowDoI's go-live instructions instead of
+    // being hijacked into a live-rooms listing. matchHowDoI is strictly
+    // anchored to "how do/can I …" / "how to …", so it can't steal
+    // genuine what's-live questions.
+    matchHowDoI,
     matchWhatsLive,
     matchTrendingLaunches,
     matchPointsRank,
     matchPlatformOverview,
-    matchHowDoI,
     matchSpecificUserOrToken,
     (t, raw) => matchCoPilotContextNote(t, raw, opts.spaceContext),
   ];
@@ -206,8 +211,13 @@ function matchAboutMax(t: string): string | null {
 }
 
 async function matchWhatsLive(t: string): Promise<string | null> {
+  // NO bare `live` alternative: it used to match the word "live"
+  // anywhere in the message, hijacking every question that merely
+  // contained it (and making all the specific alternatives below
+  // dead). A bare "live"/"live?" message alone still lists the board.
   if (
-    /\b(live|live\s+(space|now|right\s+now|rooms?)|what(?:'?s| is)\s+(live|happening|on|going on)|active\s+rooms?|who(?:'?s| is)\s+(live|hosting))\b/.test(
+    /^live[\s?!.]*$/.test(t) ||
+    /\b(live\s+(space|now|right\s+now|rooms?)|what(?:'?s| is)\s+(live|happening|on|going on)|active\s+rooms?|who(?:'?s| is)\s+(live|hosting))\b/.test(
       t
     )
   ) {

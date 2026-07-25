@@ -184,7 +184,9 @@ function SkeletonRows({ n }: { n: number }) {
   );
 }
 
-function InlineError({
+// Exported: PortfolioView reuses this exact failed-fetch banner so both
+// money surfaces error identically instead of asserting empty data.
+export function InlineError({
   message,
   onRetry,
 }: {

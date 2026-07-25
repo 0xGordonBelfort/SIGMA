@@ -1108,13 +1108,18 @@ export function TerminalTokenRow({
               <span ref={creatorRef} className="inline-flex">
                 <CreatorPfp handle={launch.creator} size={16} />
               </span>
-              <button
-                type="button"
+              {/* Click navigates to the creator's Sigma profile — the same
+                  destination the profile hover card's @handle and the
+                  CalloutPopover use app-wide (this used to be a
+                  stopPropagation-only dead end). Link-in-card grammar
+                  matches the community badge below. */}
+              <Link
+                href={terminalLinks.profile(launch.creator)}
                 onClick={(e) => e.stopPropagation()}
                 className="truncate text-[12px] font-bold tracking-tight text-sky-400 hover:text-sky-300 transition"
               >
                 @{launch.creator}
-              </button>
+              </Link>
               {/* Creator badges — gold founder check / Delta org tile,
                   balanced as a matched pair (see CreatorBadges). */}
               <CreatorBadges handle={launch.creator} size={13} />
@@ -1336,11 +1341,22 @@ export function TerminalTokenRow({
                 label="X / Twitter"
                 href={terminalLinks.twitter(launch.creator, entry.twitterUrl)}
               />
-              <SocialIcon
-                icon={<Globe size={12} />}
-                label="Website"
-                href={terminalLinks.pumpFun(launch.mint)}
-              />
+              {/* Website — the project's actual site (launch.socials.website,
+                  protocol-normalized like TradeViewV2's webHref). This used to
+                  send every row to pump.fun/<mint>: semantically wrong for
+                  Sigma launches and a guaranteed 404 for board mints. Hidden
+                  when no website was ever set — no fabricated destination. */}
+              {launch.socials?.website && (
+                <SocialIcon
+                  icon={<Globe size={12} />}
+                  label="Website"
+                  href={
+                    /^https?:\/\//i.test(launch.socials.website)
+                      ? launch.socials.website
+                      : `https://${launch.socials.website}`
+                  }
+                />
+              )}
               <SocialIcon
                 icon={<Send size={12} />}
                 label="Telegram"

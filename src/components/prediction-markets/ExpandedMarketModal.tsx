@@ -321,11 +321,17 @@ export function ExpandedMarketModal({
               don't drag the chat panel below out of view. */}
           <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 space-y-3 border-b border-ink-800">
             {/* Bonding curve → $69K graduation — the SAME engine Creator
-                Tokens use, so the market climbs the curve, fires the
-                escalating $10K diamond milestones, and throws the big
-                $69K graduation finale. */}
+                Tokens use. CONTROLLED: progress is the market's real
+                volume toward the $69K target, so the bar sits at a
+                genuine measurement instead of running the legacy seeded
+                demo climb (auto-simulated buys + milestone diamonds for
+                progress the market never made). */}
             <BondingCurveBar
               seed={market.id}
+              progress={Math.min(
+                100,
+                ((Number(market.volumeUsdc) || 0) / 69_000) * 100
+              )}
               metrics={
                 <>
                   <span className="whitespace-nowrap leading-none">

@@ -36,7 +36,6 @@ import {
   EyeOff,
   Link2,
   MessageCircle,
-  MoreVertical,
   Music2,
   Newspaper,
   PictureInPicture2,
@@ -561,45 +560,11 @@ function BottomDrawer({
   );
 }
 
-/* ── Three-dot repost menu (presentational) ──────────────────────────
- * Sits on social-style rows where reposting to the timeline makes sense.
- * Opens UPWARD (panels live near the bottom of the screen). */
-function RepostMenu({ extra }: { extra?: { icon: ReactNode; label: string }[] }) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLSpanElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const onPointer = (e: PointerEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener("pointerdown", onPointer);
-    return () => document.removeEventListener("pointerdown", onPointer);
-  }, [open]);
-  return (
-    <span ref={ref} className="relative shrink-0">
-      <button
-        type="button"
-        aria-label="More actions"
-        onClick={(e) => {
-          e.stopPropagation();
-          setOpen((o) => !o);
-        }}
-        className="inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-400 transition hover:bg-white/10 hover:text-white"
-      >
-        <MoreVertical size={14} />
-      </button>
-      {open && (
-        <div className="absolute bottom-full right-0 z-10 mb-1 w-44 rounded-lg border border-white/10 bg-ink-800 p-1 shadow-[0_16px_40px_-12px_rgba(0,0,0,0.9)]">
-          <MenuItem icon={<Repeat2 size={13} />} label="Repost to timeline" onClick={() => setOpen(false)} />
-          <MenuItem icon={<Share2 size={13} />} label="Share" onClick={() => setOpen(false)} />
-          {extra?.map((x) => (
-            <MenuItem key={x.label} icon={x.icon} label={x.label} onClick={() => setOpen(false)} />
-          ))}
-        </div>
-      )}
-    </span>
-  );
-}
+/* (The old "RepostMenu" ⋮ — Repost to timeline / Share / Remove / Stop
+ * tracking — was purely presentational: every item only closed the menu.
+ * Destructive-looking no-ops are worse than no menu, so it's removed
+ * until the actions are actually wired. MenuItem below stays — the PnL
+ * drawers' Post/Quote/React menus use it with real handlers.) */
 
 function MenuItem({ icon, label, onClick }: { icon: ReactNode; label: string; onClick: () => void }) {
   return (
@@ -773,7 +738,6 @@ function TokensWatchlist() {
             <div className="text-[10px] text-ink-500">MC {t.mc}</div>
           </div>
           <Delta pct={t.change} />
-          <RepostMenu extra={[{ icon: <Trash2 size={13} />, label: "Remove" }]} />
         </div>
       ))}
     </div>
@@ -887,7 +851,6 @@ function WalletsDrawer() {
             {w.pnl >= 0 ? "+" : ""}
             {w.pnl}
           </span>
-          <RepostMenu extra={[{ icon: <BellRing size={13} />, label: "Stop tracking" }]} />
         </div>
       ))}
     </div>
@@ -2138,55 +2101,240 @@ function PnlStat({
 
 /* ── Alerts ──────────────────────────────────────────────────────── */
 
-const ALERTS = [
-  { ticker: "WIF", cond: "≥ $3.50", armed: true },
-  { ticker: "BONK", cond: "≤ $0.000018", armed: true },
-  { ticker: "PNUT", cond: "+25% in 1h", armed: false },
-];
+// localStorage-backed price alerts — the drawer used to render a fixed
+// fixture list ("GIGA crossed $2M…") as if it were the user's own alerts,
+// with a dead "+ New" button. Storage grammar mirrors useLocalFavorites
+// (read/write + in-tab sync event + cross-tab "storage" listener), keyed
+// "sigma:price-alerts". Nothing evaluates these yet — creating one only
+// stores it — so the drawer says so instead of inventing notifications.
+interface PriceAlert {
+  id: string;
+  ticker: string;
+  cond: string;
+  armed: boolean;
+}
+const ALERTS_STORAGE_KEY = "sigma:price-alerts";
+const ALERTS_SYNC_EVENT = "sigma:price-alerts:sync";
+const MAX_ALERTS = 50;
 
-const NOTIFS = [
-  { text: "GIGA crossed $2M market cap", time: "4m" },
-  { text: "Cupsey opened a 12 SOL POPCAT position", time: "18m" },
-  { text: "WAFFLES is 90% to graduation", time: "1h" },
-];
+function readPriceAlerts(): PriceAlert[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(ALERTS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    // Defensive: enforce shape + length cap on read so a tampered
+    // localStorage value can't blow up the drawer.
+    return parsed
+      .filter(
+        (x): x is PriceAlert =>
+          !!x &&
+          typeof x === "object" &&
+          typeof (x as PriceAlert).id === "string" &&
+          typeof (x as PriceAlert).ticker === "string" &&
+          typeof (x as PriceAlert).cond === "string" &&
+          typeof (x as PriceAlert).armed === "boolean"
+      )
+      .slice(0, MAX_ALERTS);
+  } catch {
+    return [];
+  }
+}
+
+function writePriceAlerts(alerts: PriceAlert[]): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      ALERTS_STORAGE_KEY,
+      JSON.stringify(alerts.slice(0, MAX_ALERTS))
+    );
+    // Microtask, not synchronous — same reasoning as useLocalFavorites'
+    // sync event (never setState other mounts mid-click-handler).
+    queueMicrotask(() =>
+      window.dispatchEvent(new CustomEvent(ALERTS_SYNC_EVENT))
+    );
+  } catch {
+    /* quota / private mode — alerts just don't persist */
+  }
+}
+
+function usePriceAlerts() {
+  const [alerts, setAlerts] = useState<PriceAlert[]>(() => readPriceAlerts());
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const refresh = () => setAlerts(readPriceAlerts());
+    window.addEventListener("storage", refresh);
+    window.addEventListener(ALERTS_SYNC_EVENT, refresh);
+    return () => {
+      window.removeEventListener("storage", refresh);
+      window.removeEventListener(ALERTS_SYNC_EVENT, refresh);
+    };
+  }, []);
+  const add = (ticker: string, cond: string) =>
+    setAlerts((prev) => {
+      const next = [
+        {
+          id: `pa-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          ticker,
+          cond,
+          armed: true,
+        },
+        ...prev,
+      ].slice(0, MAX_ALERTS);
+      writePriceAlerts(next);
+      return next;
+    });
+  const toggleArmed = (id: string) =>
+    setAlerts((prev) => {
+      const next = prev.map((a) =>
+        a.id === id ? { ...a, armed: !a.armed } : a
+      );
+      writePriceAlerts(next);
+      return next;
+    });
+  const remove = (id: string) =>
+    setAlerts((prev) => {
+      const next = prev.filter((a) => a.id !== id);
+      writePriceAlerts(next);
+      return next;
+    });
+  return { alerts, add, toggleArmed, remove };
+}
 
 function AlertsDrawer() {
+  const { alerts, add, toggleArmed, remove } = usePriceAlerts();
+  const [creating, setCreating] = useState(false);
+  const [ticker, setTicker] = useState("");
+  const [cond, setCond] = useState("");
+
+  const submit = () => {
+    const t = ticker.trim().replace(/^\$/, "").toUpperCase();
+    const c = cond.trim();
+    if (!t || !c) return;
+    add(t, c);
+    setTicker("");
+    setCond("");
+    setCreating(false);
+  };
+
   return (
     <div className="space-y-3">
       <div>
         <div className="mb-1.5 flex items-center justify-between">
           <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">Price alerts</span>
-          <button type="button" className="inline-flex items-center gap-1 rounded-md bg-white/[0.06] px-1.5 py-0.5 text-[10.5px] font-bold text-ink-200 transition hover:bg-white/10 hover:text-white">
-            <Plus size={11} /> New
+          <button
+            type="button"
+            onClick={() => setCreating((o) => !o)}
+            aria-expanded={creating}
+            className="inline-flex items-center gap-1 rounded-md bg-white/[0.06] px-1.5 py-0.5 text-[10.5px] font-bold text-ink-200 transition hover:bg-white/10 hover:text-white"
+          >
+            {creating ? <X size={11} /> : <Plus size={11} />} {creating ? "Cancel" : "New"}
           </button>
         </div>
-        <div className="space-y-1">
-          {ALERTS.map((a) => (
-            <div key={a.ticker + a.cond} className="flex items-center gap-2.5 rounded-lg border border-white/[0.05] bg-white/[0.02] px-2.5 py-2">
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-green-500/10 text-green-300 ring-1 ring-inset ring-green-400/25">
-                <BellRing size={13} />
-              </span>
-              <div className="min-w-0 flex-1">
-                <span className="text-[12px] font-extrabold text-white">${a.ticker}</span>
-                <div className="text-[10px] text-ink-500">{a.cond}</div>
+        {/* Inline create form — opened by "+ New". */}
+        {creating && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              submit();
+            }}
+            className="mb-1.5 space-y-1.5 rounded-lg border border-white/[0.05] bg-white/[0.02] px-2.5 py-2"
+          >
+            <div className="flex items-center gap-1.5">
+              <div className="flex h-8 min-w-0 flex-1 items-center rounded-lg bg-white/[0.06] px-2.5 transition-colors focus-within:bg-white/[0.09]">
+                <input
+                  value={ticker}
+                  onChange={(e) => setTicker(e.target.value)}
+                  placeholder="Ticker (e.g. WIF)"
+                  aria-label="Alert ticker"
+                  autoCapitalize="characters"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  className="min-w-0 flex-1 bg-transparent text-[12px] font-bold text-white placeholder:text-ink-400 focus:outline-none"
+                />
               </div>
-              <span className={cn("shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold", a.armed ? "bg-green-500/15 text-green-300" : "bg-white/[0.06] text-ink-400")}>
-                {a.armed ? "Armed" : "Paused"}
-              </span>
+              <div className="flex h-8 min-w-0 flex-1 items-center rounded-lg bg-white/[0.06] px-2.5 transition-colors focus-within:bg-white/[0.09]">
+                <input
+                  value={cond}
+                  onChange={(e) => setCond(e.target.value)}
+                  placeholder="Condition (e.g. ≥ $3.50)"
+                  aria-label="Alert condition"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  className="min-w-0 flex-1 bg-transparent text-[12px] text-white placeholder:text-ink-400 focus:outline-none"
+                />
+              </div>
             </div>
-          ))}
-        </div>
+            <button
+              type="submit"
+              disabled={!ticker.trim() || !cond.trim()}
+              className={cn(
+                "flex h-8 w-full items-center justify-center gap-1.5 rounded-lg text-[11px] font-extrabold uppercase tracking-wider transition",
+                ticker.trim() && cond.trim()
+                  ? "bg-green-500 text-black hover:bg-green-400"
+                  : "cursor-not-allowed bg-ink-800 text-ink-500"
+              )}
+            >
+              <BellRing size={12} /> Add alert
+            </button>
+          </form>
+        )}
+        {alerts.length === 0 ? (
+          !creating && (
+            <div className="rounded-lg border border-dashed border-white/10 px-3 py-8 text-center">
+              <BellRing className="mx-auto mb-2 text-green-400/70" size={20} />
+              <div className="text-[12px] font-bold text-ink-300">No price alerts yet</div>
+              <div className="mt-1 text-[11px] text-ink-500">
+                Tap + New to set an alert on a ticker.
+              </div>
+            </div>
+          )
+        ) : (
+          <div className="space-y-1">
+            {alerts.map((a) => (
+              <div key={a.id} className="flex items-center gap-2.5 rounded-lg border border-white/[0.05] bg-white/[0.02] px-2.5 py-2">
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-green-500/10 text-green-300 ring-1 ring-inset ring-green-400/25">
+                  <BellRing size={13} />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <span className="text-[12px] font-extrabold text-white">${a.ticker}</span>
+                  <div className="text-[10px] text-ink-500">{a.cond}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => toggleArmed(a.id)}
+                  aria-pressed={a.armed}
+                  title={a.armed ? "Pause alert" : "Arm alert"}
+                  className={cn("shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold transition", a.armed ? "bg-green-500/15 text-green-300" : "bg-white/[0.06] text-ink-400")}
+                >
+                  {a.armed ? "Armed" : "Paused"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => remove(a.id)}
+                  aria-label={`Delete alert for $${a.ticker}`}
+                  title="Delete alert"
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-400 transition hover:bg-white/10 hover:text-white"
+                >
+                  <Trash2 size={13} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
       <div>
         <div className="mb-1.5 text-[9px] font-bold uppercase tracking-wide text-ink-500">Recent</div>
-        <div className="space-y-1">
-          {NOTIFS.map((n) => (
-            <div key={n.text} className="flex items-start gap-2 px-0.5 py-1 text-[11.5px] text-ink-200">
-              <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-green-400" />
-              <span className="min-w-0 flex-1 leading-snug">{n.text}</span>
-              <span className="shrink-0 text-[9px] text-ink-500">{n.time}</span>
-            </div>
-          ))}
+        {/* Honest empty state — there's no alert-evaluation engine yet, so
+            nothing can trigger. No invented notifications. */}
+        <div className="rounded-lg border border-dashed border-white/10 px-3 py-6 text-center">
+          <Bell className="mx-auto mb-2 text-ink-500" size={18} />
+          <div className="text-[12px] font-bold text-ink-300">No alert activity yet</div>
+          <div className="mt-1 text-[11px] text-ink-500">
+            Saved alerts don&apos;t fire notifications yet — that engine is
+            still being built.
+          </div>
         </div>
       </div>
     </div>
@@ -2261,7 +2409,6 @@ function NewsDrawer() {
               <span className="text-ink-600">·</span>
               <span className="shrink-0 text-ink-500">{n.time}</span>
             </div>
-            <RepostMenu />
           </div>
           <div className="mt-0.5 text-[12.5px] font-bold leading-snug text-white">{n.title}</div>
         </div>

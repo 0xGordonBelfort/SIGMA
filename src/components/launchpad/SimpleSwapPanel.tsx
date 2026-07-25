@@ -24,6 +24,7 @@ import { useTokenTrade } from "@/lib/solana/useTokenTrade";
 import { useReferrerWallet } from "@/lib/solana/useReferrerWallet";
 import { getActivePreset } from "@/lib/launchpad/tradePresets";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import { PriorityFeeModal } from "./PriorityFeeModal";
 import { TokenGraphic } from "./TokenGraphic";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
@@ -77,6 +78,10 @@ export function SimpleSwapPanel({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  // Trade settings (the cog next to the preset chips) — opens the app's
+  // real Transaction Priority Fee modal, whose saved config the on-chain
+  // trade path applies via a ComputeBudget instruction.
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   // Reset whenever the user pins a different launch so prior
   // input doesn't bleed forward.
@@ -362,11 +367,18 @@ export function SimpleSwapPanel({
           type="button"
           aria-label="Trade settings"
           title="Trade settings"
+          onClick={() => setSettingsOpen(true)}
           className="h-7 w-7 inline-flex items-center justify-center rounded-full text-ink-400 hover:text-white hover:bg-white/[0.06] transition"
         >
           <Settings size={14} />
         </button>
       </div>
+
+      {/* Priority-fee settings — self-portalling modal (null when closed). */}
+      <PriorityFeeModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+      />
 
       {/* Drag/purchase slider */}
       <div className="px-1">

@@ -2,6 +2,7 @@ import { prisma } from "@/lib/prisma";
 import { getBadgesForUsers } from "@/lib/badges";
 import type { UserBadge } from "@/components/org/BadgeIcon";
 import { demoExtrasFor } from "@/lib/communities/demo";
+import { DEMO_MODE } from "@/lib/demoMode";
 
 // One discovery card on /communities. PLAIN serializable types only (no
 // Prisma Decimal / BigInt) so the view-model can cross into the client
@@ -42,7 +43,8 @@ export interface CommunityCardVM {
   /** Badge list for BadgeRow — real (getBadgesForUsers) for resolvable
    *  creators, mockup-deterministic for demo rows. */
   badges: UserBadge[];
-  /** Demo baselines. TODO: wire to a real launch heart/diamond API. */
+  /** Demo baselines (DEMO_MODE only — 0 on the real path). TODO: wire
+   *  to a real launch heart/diamond API. */
   hearts: number;
   diamonds: number;
   /** Procedural-art recipe (used when imageUrl is null). */
@@ -171,12 +173,20 @@ export async function getCommunities(): Promise<CommunityCardVM[]> {
           ? liveCreatorIds.has(r.launch.createdById)
           : // Demo rows have no creator who could be live; keep the mockup's
             // LIVE states for the known demo tickers so the review shows them.
+            // DEMO_MODE-only: a real launch whose ticker happens to collide
+            // (GRIND/CANDL/FROG/PIT) must never be badged LIVE.
+            DEMO_MODE &&
             ["GRIND", "CANDL", "FROG", "PIT"].includes(r.launch.ticker),
       badges: realCreator
         ? (badgeMap.get(r.launch.createdById!) ?? [])
-        : demoBadges(extras),
-      hearts: extras.hearts,
-      diamonds: extras.diamonds,
+        : DEMO_MODE
+          ? demoBadges(extras)
+          : [],
+      // Seeded engagement baselines are DEMO-ONLY (matching the token
+      // cards' convention) — real communities start at their true 0
+      // until the launch heart/diamond API exists.
+      hearts: DEMO_MODE ? extras.hearts : 0,
+      diamonds: DEMO_MODE ? extras.diamonds : 0,
       motif: extras.motif,
       hue: extras.hue,
       rank: null, // filled below

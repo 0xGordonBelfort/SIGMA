@@ -37,7 +37,9 @@ import type { ReactionSourceClip } from "@/lib/clip-studio";
 
 export interface PortfolioShareSummary {
   netWorthUsd: number;
-  change24hPct: number;
+  /** Null when no real 24h change feed exists (the live-data path) —
+   *  the pct is then omitted rather than sharing a fabricated figure. */
+  change24hPct: number | null;
   /** Allocation segments for the mini bar: label, percent, "r,g,b" accent. */
   segments: { label: string; pct: number; rgb: string }[];
   /** True when the underlying figures are still demo/preview data. */
@@ -54,9 +56,9 @@ function summaryText(s: PortfolioShareSummary): string {
     .filter((x) => x.pct >= 1)
     .map((x) => `${Math.round(x.pct)}% ${x.label}`)
     .join(" · ");
-  return `My Sigma portfolio: ${formatUsd2(s.netWorthUsd)} net worth (${formatPct(
-    s.change24hPct
-  )} 24h)${alloc ? ` — ${alloc}` : ""}. 💎`;
+  const change =
+    s.change24hPct != null ? ` (${formatPct(s.change24hPct)} 24h)` : "";
+  return `My Sigma portfolio: ${formatUsd2(s.netWorthUsd)} net worth${change}${alloc ? ` — ${alloc}` : ""}. 💎`;
 }
 
 export function PortfolioShareMenu({ summary }: { summary: PortfolioShareSummary }) {
@@ -196,7 +198,7 @@ function PortfolioShareComposer({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  const up = summary.change24hPct >= 0;
+  const up = (summary.change24hPct ?? 0) >= 0;
 
   async function submit() {
     if (posting) return;
@@ -282,14 +284,16 @@ function PortfolioShareComposer({
               <span className="text-[26px] font-extrabold leading-none tabular-nums text-white">
                 {formatUsd2(summary.netWorthUsd)}
               </span>
-              <span
-                className={cn(
-                  "rounded-full px-2 py-0.5 text-[11px] font-bold",
-                  up ? "bg-green-400/14 text-green-400" : "bg-rose-400/14 text-rose-400"
-                )}
-              >
-                {formatPct(summary.change24hPct)} · 24h
-              </span>
+              {summary.change24hPct != null && (
+                <span
+                  className={cn(
+                    "rounded-full px-2 py-0.5 text-[11px] font-bold",
+                    up ? "bg-green-400/14 text-green-400" : "bg-rose-400/14 text-rose-400"
+                  )}
+                >
+                  {formatPct(summary.change24hPct)} · 24h
+                </span>
+              )}
             </div>
             <div className="mt-3 flex h-2 overflow-hidden rounded-full bg-ink-950">
               {summary.segments.map((s) => (

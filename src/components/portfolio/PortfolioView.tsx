@@ -35,6 +35,7 @@ import type {
   ActivityVM,
   CollectibleVM,
 } from "@/lib/portfolio/types";
+import { InlineError } from "@/components/wallet/PanelDashboardTab";
 import { PortfolioTabs, type PortfolioTab } from "./PortfolioTabs";
 import { PortfolioShareMenu } from "./PortfolioShareMenu";
 import {
@@ -86,9 +87,12 @@ export function PortfolioView({
     activity: ActivityVM[];
     collectibles: CollectibleVM[];
   }>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [loadNonce, setLoadNonce] = useState(0);
   useEffect(() => {
     if (!wallet.ready || !wallet.address) {
       setReal(null);
+      setLoadFailed(false);
       return;
     }
     let cancelled = false;
@@ -104,6 +108,17 @@ export function PortfolioView({
       get("collectibles"),
     ]).then(([h, l, a, c]) => {
       if (cancelled) return;
+      // A failed fetch (network error / non-2xx) resolves null. That is
+      // an ERROR, not an empty portfolio: keep whatever we last showed
+      // (a previous real load, or the demo sample with its "Preview
+      // data" chip) and surface an inline error + Retry — mirroring
+      // PanelDashboardTab's summaryFailed rule instead of silently
+      // asserting "no holdings" as authoritative fact.
+      if (h == null || l == null || a == null || c == null) {
+        setLoadFailed(true);
+        return;
+      }
+      setLoadFailed(false);
       setReal({
         tokens: Array.isArray(h?.tokens) ? h.tokens : [],
         lpPositions: Array.isArray(l?.lpPositions) ? l.lpPositions : [],
@@ -114,7 +129,7 @@ export function PortfolioView({
     return () => {
       cancelled = true;
     };
-  }, [wallet.ready, wallet.address]);
+  }, [wallet.ready, wallet.address, loadNonce]);
 
   // Effective view data: the real read layers replace the demo sample once
   // loaded. Collectibles aren't USD-valued yet (needs a diamond floor feed), so
@@ -172,18 +187,23 @@ export function PortfolioView({
     }
   };
 
-  const up = data.change24hPct >= 0;
+  // 24h change: the demo sample carries a fixture figure, but no real
+  // change feed exists yet — on the real path the pill (and the share
+  // text's pct) is hidden rather than pairing real dollars with a
+  // fabricated daily move.
+  const change24hPct = viewData.demo ? viewData.change24hPct : null;
+  const up = (change24hPct ?? 0) >= 0;
 
   // Shareable snapshot for the hero ⋯ menu (Post / Quote / Send via DM).
   const shareSummary = {
     netWorthUsd: total,
-    change24hPct: data.change24hPct,
+    change24hPct,
     segments: segments.map((s) => ({
       label: s.label,
       pct: s.pct,
       rgb: ALLOC_COLORS[s.key],
     })),
-    isDemo: data.demo,
+    isDemo: viewData.demo,
   };
 
   return (
@@ -238,7 +258,7 @@ export function PortfolioView({
               <span className="text-[11px] font-bold uppercase tracking-[0.18em] text-ink-500">
                 Net worth
               </span>
-              {data.demo ? (
+              {viewData.demo ? (
                 <span className="rounded-full border border-ink-700 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-ink-500">
                   Preview data
                 </span>
@@ -248,17 +268,19 @@ export function PortfolioView({
               <span className="text-[34px] font-extrabold leading-none tabular-nums text-white">
                 {formatUsd2(total)}
               </span>
-              <span
-                className={cn(
-                  "inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-bold",
-                  up
-                    ? "bg-green-400/14 text-green-400"
-                    : "bg-rose-400/14 text-rose-400"
-                )}
-              >
-                {up ? <TrendingUp size={13} /> : <TrendingDown size={13} />}
-                {formatPct(data.change24hPct)} · 24h
-              </span>
+              {change24hPct != null && (
+                <span
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-bold",
+                    up
+                      ? "bg-green-400/14 text-green-400"
+                      : "bg-rose-400/14 text-rose-400"
+                  )}
+                >
+                  {up ? <TrendingUp size={13} /> : <TrendingDown size={13} />}
+                  {formatPct(change24hPct)} · 24h
+                </span>
+              )}
             </div>
           </div>
 
@@ -302,6 +324,17 @@ export function PortfolioView({
       </div>
       {withdrawOpen && <WithdrawModal onClose={() => setWithdrawOpen(false)} />}
 
+      {/* Real-data fetch failure — the shared wallet-panel InlineError
+          (same banner both money surfaces use for a failed read). */}
+      {loadFailed && (
+        <div className="mb-3">
+          <InlineError
+            message="Couldn't load your portfolio data."
+            onRetry={() => setLoadNonce((n) => n + 1)}
+          />
+        </div>
+      )}
+
       {/* ── KPI tiles ── */}
       <div className="mb-6 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
         <KpiTile
@@ -319,7 +352,7 @@ export function PortfolioView({
         <KpiTile
           label="LP positions"
           value={formatUsd(lpUsd)}
-          sub={`${data.lpPositions.length} pools`}
+          sub={`${viewData.lpPositions.length} pools`}
           subClass="text-ink-400"
         />
         <KpiTile
@@ -332,8 +365,8 @@ export function PortfolioView({
         />
         <KpiTile
           label="Collectibles"
-          value={`${data.collectibles.length} NFTs`}
-          sub={`floor ${formatSol(data.collectiblesFloorSol)} ◎`}
+          value={`${viewData.collectibles.length} NFTs`}
+          sub={`floor ${formatSol(viewData.collectiblesFloorSol)} ◎`}
           subClass="text-amber-400"
         />
       </div>

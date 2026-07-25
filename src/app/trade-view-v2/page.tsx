@@ -9,7 +9,12 @@
 // unmodified) with a mock viewer — the Pump sidebar is gone, replaced by our
 // app's normal left navigation. Same pattern as /token-trade-full; AppShell is
 // self-contained (provides all its own contexts) and only needs display props.
+//
+// DEV-ONLY: hard-404 outside `next dev` (same gate as every *-preview sandbox,
+// e.g. cue-card-review/page.tsx) — otherwise any logged-out visitor in prod
+// gets the full app chrome rendered as a fake signed-in "degen" viewer.
 
+import { notFound } from "next/navigation";
 import { AppShell } from "@/components/nav/AppShell";
 import { TradeViewV2Preview } from "@/components/launchpad/tradeViewV2/TradeViewV2Preview";
 import { TV2_DEMO_TOKEN } from "@/components/launchpad/tradeViewV2/TradeViewV2";
@@ -21,6 +26,7 @@ export const metadata = {
 export const dynamic = "force-dynamic";
 
 export default function TradeViewV2Page() {
+  if (process.env.NODE_ENV !== "development") notFound();
   return (
     <>
       {/* The route-scoped palette (recoloring the app's neutral "ink" chrome —

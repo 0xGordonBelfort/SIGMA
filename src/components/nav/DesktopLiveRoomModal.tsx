@@ -24,6 +24,7 @@ import type {
   MobileLiveLayoutProps,
   SpoofMode,
   SpoofPinnedPost,
+  SpoofSuperChat,
 } from "@/components/stream/MobileLiveLayout";
 
 // Lazy-load MobileLiveLayout — the file is ~10k lines and is the
@@ -307,6 +308,11 @@ function LiveRoomInModal({
   const [pinnedPosts, setPinnedPosts] = useState<SpoofPinnedPost[]>(
     baseProps.spoof?.pinnedPosts ?? []
   );
+  // Pinned super chats — promoted to state (same owner-state pattern as
+  // pinnedPosts) so the bubble menu's Unpin actually removes the card.
+  const [pinnedSuperChats, setPinnedSuperChats] = useState<SpoofSuperChat[]>(
+    baseProps.spoof?.pinnedSuperChats ?? []
+  );
   // Pump.Max presale state — drives Pin / Overlay buttons inside the
   // PresalePanel drawer. Without these slots wired into MobileLiveLayout
   // the PresalePanel would receive `setPinnedPresales`/`setOverlayPresale`
@@ -385,8 +391,9 @@ function LiveRoomInModal({
     overlayPresale,
     setOverlayPresale,
     setPinnedPosts,
+    setPinnedSuperChats,
     spoof: baseProps.spoof
-      ? { ...baseProps.spoof, pinnedPosts }
+      ? { ...baseProps.spoof, pinnedPosts, pinnedSuperChats }
       : undefined,
     forceMobileChrome: true,
     // Heart-spam wiring. baseProps had `tapHeart: noop` + an empty

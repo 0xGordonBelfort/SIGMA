@@ -507,8 +507,10 @@ export function LeftSidebar({
  * money-bag glyph (Briefcase read as luggage), so this is a small inline
  * SVG in lucide's stroke conventions — 24×24 viewBox, currentColor
  * stroke, round caps/joins, strokeWidth prop — drawing a tied sack with
- * a $ face. Accepts the same {size, strokeWidth} the nav render passes. */
-function MoneyBagIcon({
+ * a $ face. Accepts the same {size, strokeWidth} the nav render passes.
+ * Exported so MobileNavDrawer's Bag Work row renders the SAME glyph
+ * instead of forking a copy. */
+export function MoneyBagIcon({
   size = 20,
   strokeWidth = 2,
 }: {

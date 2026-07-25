@@ -483,42 +483,11 @@ function ChartPanel({ token }: { token: FakePumpFunToken | null }) {
             loading="lazy"
           />
         )}
-        {/* Buy / Sell affordance — UI only for now. Lives inside the
-            chart panel so it always reads as "the trading surface". */}
-        {token && (
-          <div className="absolute bottom-3 left-3 right-3 flex gap-2 z-10">
-            <button
-              type="button"
-              className="
-                flex-1 h-11 rounded-xl
-                bg-green-500 hover:bg-green-400 active:bg-green-600
-                text-black font-extrabold tracking-wide text-sm
-                transition flex items-center justify-center gap-1.5
-              "
-              style={{
-                boxShadow:
-                  "0 0 14px rgba(74, 222, 128, 0.45), 0 0 30px rgba(74, 222, 128, 0.18)",
-              }}
-            >
-              <ArrowUp size={14} /> Buy
-            </button>
-            <button
-              type="button"
-              className="
-                flex-1 h-11 rounded-xl
-                bg-red-500 hover:bg-red-400 active:bg-red-600
-                text-white font-extrabold tracking-wide text-sm
-                transition flex items-center justify-center gap-1.5
-              "
-              style={{
-                boxShadow:
-                  "0 0 14px rgba(239, 68, 68, 0.45), 0 0 30px rgba(239, 68, 68, 0.18)",
-              }}
-            >
-              <ArrowDown size={14} /> Sell
-            </button>
-          </div>
-        )}
+        {/* (The Buy/Sell button overlay is gone — it was UI-only with no
+            handlers, i.e. core-looking trade controls that did nothing.
+            The room's real trade path is the DEX drawer's TradeSheet
+            (MobileLiveLayout); reinstate these only when they route into
+            that flow for the selected token.) */}
       </div>
     </div>
   );

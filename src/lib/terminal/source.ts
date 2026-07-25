@@ -4,10 +4,11 @@
 //
 // One switch decides where the board's data comes from:
 //
-//     NEXT_PUBLIC_TERMINAL_DATA_SOURCE = "mock" | "live"   (default "mock")
+//     NEXT_PUBLIC_TERMINAL_DATA_SOURCE = "mock" | "live"   (default "live")
 //
 //   • "mock" → the deterministic dev dataset in terminalData.ts. Keeps the
-//     UI fully populated while we build, with zero network calls.
+//     UI fully populated while we build, with zero network calls. EXPLICIT
+//     dev opt-in only — absence (or a typo'd value) resolves to "live".
 //   • "live" → fetch the real board feed (TERMINAL_ENDPOINTS.board) and run
 //     each token through `mapApiTokenToEntry()`, which yields the SAME
 //     `TerminalEntry` shape the cards already render. Flipping the flag is
@@ -29,12 +30,16 @@ import { TERMINAL_ENDPOINTS } from "./fieldMap";
 export type TerminalDataSourceMode = "mock" | "live";
 
 /** The active data source. Reads the public env flag so it's available in
- *  the browser bundle; defaults to "mock" so nothing breaks pre-launch. */
+ *  the browser bundle. Defaults to "live": a deploy that forgets (or
+ *  typos) the var must serve the real feed — worst case an honest empty
+ *  board — never silently revert the primary DEX surface to the
+ *  fabricated fixtures. Mock is an explicit dev opt-in
+ *  (NEXT_PUBLIC_TERMINAL_DATA_SOURCE=mock). */
 export const TERMINAL_DATA_SOURCE: TerminalDataSourceMode =
   (process.env.NEXT_PUBLIC_TERMINAL_DATA_SOURCE as TerminalDataSourceMode) ===
-  "live"
-    ? "live"
-    : "mock";
+  "mock"
+    ? "mock"
+    : "live";
 
 export const isLiveTerminal = TERMINAL_DATA_SOURCE === "live";
 
@@ -270,43 +275,35 @@ const EMPTY_COLUMNS = (): Record<TerminalBucket, TerminalEntry[]> => ({
 
 /* ── Live fetcher ────────────────────────────────────────────────────
  * Hits the board endpoint, maps each token, and groups into the three
- * lifecycle columns. The endpoint doesn't exist yet, so a failed fetch
- * degrades to empty columns (with a console warning) rather than throwing
- * — the UI stays mounted and simply shows "Nothing here yet." */
+ * lifecycle columns. Failures THROW (they used to degrade silently to
+ * empty columns) so useTerminalColumns can distinguish "the feed is
+ * down" from "the market is genuinely empty" and offer a retry instead
+ * of rendering "Nothing here yet." over an outage. */
 export async function fetchLiveTerminalColumns(
   tab: TerminalTab,
   signal?: AbortSignal
 ): Promise<Record<TerminalBucket, TerminalEntry[]>> {
-  try {
-    const res = await fetch(`${TERMINAL_ENDPOINTS.board}?tab=${tab}`, {
-      signal,
-      headers: { accept: "application/json" },
-    });
-    if (!res.ok) throw new Error(`board ${res.status}`);
-    const data = (await res.json()) as TerminalBoardResponse;
+  const res = await fetch(`${TERMINAL_ENDPOINTS.board}?tab=${tab}`, {
+    signal,
+    headers: { accept: "application/json" },
+  });
+  if (!res.ok) throw new Error(`board ${res.status}`);
+  const data = (await res.json()) as TerminalBoardResponse;
 
-    const cols = EMPTY_COLUMNS();
-    if (data.columns) {
-      (Object.keys(cols) as TerminalBucket[]).forEach((b) => {
-        cols[b] = (data.columns?.[b] ?? []).map((t) =>
-          mapApiTokenToEntry(t, data.solUsd)
-        );
-      });
-    } else if (data.tokens) {
-      for (const t of data.tokens) {
-        const e = mapApiTokenToEntry(t, data.solUsd);
-        cols[e.bucket].push(e);
-      }
+  const cols = EMPTY_COLUMNS();
+  if (data.columns) {
+    (Object.keys(cols) as TerminalBucket[]).forEach((b) => {
+      cols[b] = (data.columns?.[b] ?? []).map((t) =>
+        mapApiTokenToEntry(t, data.solUsd)
+      );
+    });
+  } else if (data.tokens) {
+    for (const t of data.tokens) {
+      const e = mapApiTokenToEntry(t, data.solUsd);
+      cols[e.bucket].push(e);
     }
-    return cols;
-  } catch (err) {
-    if ((err as Error)?.name === "AbortError") throw err;
-    console.warn(
-      "[terminal] live board fetch failed; rendering empty columns:",
-      err instanceof Error ? err.message : err
-    );
-    return EMPTY_COLUMNS();
   }
+  return cols;
 }
 
 /** Mock columns passthrough — synchronous, used when the flag is "mock". */

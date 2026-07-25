@@ -18,6 +18,7 @@ import {
   createChart,
   CrosshairMode,
   LineStyle,
+  PriceScaleMode,
   type IChartApi,
   type ISeriesApi,
   type CandlestickData,
@@ -42,7 +43,7 @@ import {
   type ChartUi,
   type Series,
 } from "./TradeViewV2";
-import { useTv2Display } from "./tokenContext";
+import { useTv2Display, useTv2Launch } from "./tokenContext";
 
 // "when they called" — from the REAL call timestamp. This used to be derived
 // from the bubble's normalized position along the series against a hardcoded
@@ -86,6 +87,8 @@ interface Placed {
 
 export default function Tv2Chart({ series, ui }: { series: Series; ui: ChartUi }) {
   const TOKEN = useTv2Display();
+  // Emoji fallback for the creator-perch bubble when the token has no art.
+  const launch = useTv2Launch();
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const priceRef = useRef<ISeriesApi<"Candlestick"> | ISeriesApi<"Area"> | null>(null);
@@ -105,7 +108,7 @@ export default function Tv2Chart({ series, ui }: { series: Series; ui: ChartUi }
   const [hoverId, setHoverId] = useState<string | null>(null);
   const [selected, setSelected] = useState<SelectedCallout | null>(null);
 
-  const { chartType, showVolume, showGrid, crosshair, indicators, showBubbles, priceMode } = ui;
+  const { chartType, showVolume, showGrid, crosshair, indicators, showBubbles, priceMode, scaleMode } = ui;
   const CLOSE = series.close;
   // Axis formatter follows the Price/MCap toggle (same data, relabelled units).
   // Real circulating supply (indexer cap/price), not the 1e9 fixture constant.
@@ -328,6 +331,22 @@ export default function Tv2Chart({ series, ui }: { series: Series; ui: ChartUi }
     chartRef.current?.applyOptions({ localization: { priceFormatter } });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [priceMode]);
+  // %/log/auto price-scale mode (the footer trio). Depends on chartType +
+  // showVolume too so a chart REBUILD (which resets the scale to Normal)
+  // re-applies the active mode — this effect is declared after the rebuild
+  // effect, so it runs once the fresh chart exists.
+  useEffect(() => {
+    chartRef.current?.applyOptions({
+      rightPriceScale: {
+        mode:
+          scaleMode === "log"
+            ? PriceScaleMode.Logarithmic
+            : scaleMode === "percent"
+              ? PriceScaleMode.Percentage
+              : PriceScaleMode.Normal,
+      },
+    });
+  }, [scaleMode, chartType, showVolume]);
 
   // Indicator line series (EMA / SMA overlaid on price; RSI scaled into a bottom
   // band) — added/removed per toggle, re-fed on data change.
@@ -375,10 +394,18 @@ export default function Tv2Chart({ series, ui }: { series: Series; ui: ChartUi }
   }, [series, indicators, chartType, showVolume]);
 
   const openCallout = (p: Placed) => {
+    // REAL call time + at-call cap when the callout carries them (same
+    // preference order as the hover tooltip below) — this used to hardcode
+    // atSec = now − 3600, so every popover said "Called 1h ago" while the
+    // bubble's own tooltip showed the true age. Fixture callouts without a
+    // timestamp fall back to their anchor candle's synthetic slot time.
+    const calledMs = p.co.calledAtIso ? Date.parse(p.co.calledAtIso) : NaN;
     setSelected({
       ...p.co,
-      calledAtMc: p.calledAt,
-      atSec: Math.floor(Date.now() / 1000) - 3600,
+      calledAtMc: p.co.calledAtMcUsd ?? p.calledAt,
+      atSec: Number.isFinite(calledMs)
+        ? Math.floor(calledMs / 1000)
+        : dataRef.current.times[p.i] ?? Math.floor(Date.now() / 1000),
       anchorX: 0,
       anchorY: 0,
     });
@@ -389,13 +416,25 @@ export default function Tv2Chart({ series, ui }: { series: Series; ui: ChartUi }
       {/* Real lightweight-charts canvas */}
       <div ref={wrapRef} className="absolute inset-0 h-full w-full" />
 
-      {/* Creator avatar perched on the peak candle (part of the Bubbles toggle) */}
+      {/* Creator avatar perched on the peak candle (part of the Bubbles toggle).
+          THIS token's art (imageUrl, else its emoji) — it used to be a hardcoded
+          🍞 left over from the $Bread fixture, riding every token's peak. */}
       {showBubbles && creator && (
         <div
           className="pointer-events-none absolute z-[5] flex h-6 w-6 -translate-x-1/2 -translate-y-full items-center justify-center rounded-lg bg-[#1e221e] text-[13px] ring-2 ring-[#4ade80]"
           style={{ left: creator.x, top: creator.y }}
         >
-          🍞
+          {TOKEN.imageUrl ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={TOKEN.imageUrl}
+              alt=""
+              aria-hidden
+              className="h-full w-full rounded-lg object-cover"
+            />
+          ) : (
+            launch.emoji
+          )}
         </div>
       )}
 

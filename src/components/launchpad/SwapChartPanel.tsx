@@ -234,6 +234,8 @@ export function SwapChartPanel({
     setShowBubbles: () => {},
     priceMode: true,
     setPriceMode: () => {},
+    scaleMode: "auto",
+    setScaleMode: () => {},
     rangeLabel,
   };
 

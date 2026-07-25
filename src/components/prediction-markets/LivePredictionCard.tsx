@@ -1547,34 +1547,40 @@ function LiveActivityScroll({
         tone: a.side === "YES" ? "yes" : "no",
       });
     });
-    const comments =
-      MOCK_CHAT_BY_CATEGORY[category] ??
-      MOCK_CHAT_BY_CATEGORY.GENERAL ??
-      [];
-    // Deterministic per-market shuffle seed so the comment order
-    // is stable across renders. Otherwise a re-render would jump
-    // mid-cycle.
-    let seed = 0;
-    for (let i = 0; i < marketId.length; i++) {
-      seed = (seed * 31 + marketId.charCodeAt(i)) >>> 0;
-    }
-    const rand = () => {
-      seed = (seed * 1664525 + 1013904223) >>> 0;
-      return seed / 0x100000000;
-    };
-    comments.forEach((c, i) => {
-      const username =
-        MOCK_CHAT_USERNAMES[
-          Math.floor(rand() * MOCK_CHAT_USERNAMES.length)
-        ];
-      items.push({
-        key: `comment-${marketId}-${i}`,
-        kind: "comment",
-        username,
-        text: c,
-        tone: "neutral",
+    // Canned commentary from invented usernames is DEMO-ONLY — same
+    // gate as CardNewsSnippet above. With demo off the pool is real
+    // bets only; the <4-item pause below keeps quiet markets static
+    // instead of cycling fake social proof between real bet rows.
+    if (DEMO_MODE) {
+      const comments =
+        MOCK_CHAT_BY_CATEGORY[category] ??
+        MOCK_CHAT_BY_CATEGORY.GENERAL ??
+        [];
+      // Deterministic per-market shuffle seed so the comment order
+      // is stable across renders. Otherwise a re-render would jump
+      // mid-cycle.
+      let seed = 0;
+      for (let i = 0; i < marketId.length; i++) {
+        seed = (seed * 31 + marketId.charCodeAt(i)) >>> 0;
+      }
+      const rand = () => {
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        return seed / 0x100000000;
+      };
+      comments.forEach((c, i) => {
+        const username =
+          MOCK_CHAT_USERNAMES[
+            Math.floor(rand() * MOCK_CHAT_USERNAMES.length)
+          ];
+        items.push({
+          key: `comment-${marketId}-${i}`,
+          kind: "comment",
+          username,
+          text: c,
+          tone: "neutral",
+        });
       });
-    });
+    }
     return items;
   }, [marketId, category, recentActivity]);
 

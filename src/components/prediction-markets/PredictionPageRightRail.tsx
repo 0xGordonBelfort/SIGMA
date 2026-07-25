@@ -38,6 +38,7 @@ import {
   Users,
   X,
 } from "lucide-react";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { cn } from "@/lib/utils";
 import {
   resolveDiamondReward,
@@ -852,36 +853,55 @@ function CryptoMicroPanel() {
           <span className="text-[11px] uppercase tracking-wider font-bold text-ink-300">
             {asset === "SOL" ? "Will SOL be UP in 5m?" : "Will BTC be UP in 5m?"}
           </span>
-          <span className="text-[10px] text-ink-400 tabular-nums inline-flex items-center gap-1">
-            <span className="relative flex h-1.5 w-1.5">
-              <span className="absolute inline-flex h-full w-full rounded-full bg-red-500 opacity-75 animate-ping" />
-              <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-red-500" />
+          {/* The pulsing "live" dot + countdown are demo dressing —
+              no price feed exists yet. Real path: honest "Coming
+              soon" chip instead of a fake live signal. */}
+          {DEMO_MODE ? (
+            <span className="text-[10px] text-ink-400 tabular-nums inline-flex items-center gap-1">
+              <span className="relative flex h-1.5 w-1.5">
+                <span className="absolute inline-flex h-full w-full rounded-full bg-red-500 opacity-75 animate-ping" />
+                <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-red-500" />
+              </span>
+              closes 4:08
             </span>
-            closes 4:08
-          </span>
+          ) : (
+            // Same chip grammar as the portfolio's "Preview data"
+            // DemoChip (PortfolioPanels.tsx).
+            <span className="rounded-full border border-ink-700 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-ink-500">
+              Coming soon
+            </span>
+          )}
         </div>
-        <div className="flex items-baseline gap-2">
-          <span
-            className="text-2xl font-extrabold text-white tabular-nums leading-none"
-            style={{
-              // Amber glow matches the orange CryptoMicroLiveChart
-              // stroke below — keeps the price + chart visually
-              // bonded as one unit instead of fighting on green.
-              textShadow: "0 0 14px rgba(251, 146, 60, 0.45)",
-            }}
-          >
-            {asset === "SOL" ? "$189.40" : "$73,438"}
-          </span>
-          <span className="text-[11px] text-amber-300 font-bold tabular-nums">
-            +0.4%
-          </span>
-        </div>
-        {/* Real-time animated green-glow chart. Client-side random
-            walk drives the visual until the Pyth/Coinbase feed
-            worker lands. */}
-        <div className="-mx-1">
-          <CryptoMicroLiveChart asset={asset} />
-        </div>
+        {/* Hardcoded price/pct + the client-side random-walk chart are
+            DEMO-ONLY — they styled fabricated numbers as a live feed.
+            Hidden on the real path until the Pyth/Coinbase price-feed
+            worker lands (the disabled Up/Down buttons below stay). */}
+        {DEMO_MODE && (
+          <>
+            <div className="flex items-baseline gap-2">
+              <span
+                className="text-2xl font-extrabold text-white tabular-nums leading-none"
+                style={{
+                  // Amber glow matches the orange CryptoMicroLiveChart
+                  // stroke below — keeps the price + chart visually
+                  // bonded as one unit instead of fighting on green.
+                  textShadow: "0 0 14px rgba(251, 146, 60, 0.45)",
+                }}
+              >
+                {asset === "SOL" ? "$189.40" : "$73,438"}
+              </span>
+              <span className="text-[11px] text-amber-300 font-bold tabular-nums">
+                +0.4%
+              </span>
+            </div>
+            {/* Real-time animated green-glow chart. Client-side random
+                walk drives the visual until the Pyth/Coinbase feed
+                worker lands. */}
+            <div className="-mx-1">
+              <CryptoMicroLiveChart asset={asset} />
+            </div>
+          </>
+        )}
         {/* Polymarket-style Up/Down. Soft tinted fills + 1px border
             in place of the saturated -700 solid blocks the earlier
             slice shipped (which read as Christmas red/green and

@@ -547,6 +547,11 @@ export interface MobileLiveLayoutProps {
   /** Host-only setter for pinned posts array in live space. */
   setPinnedPosts?: (next: SpoofPinnedPost[]) => void;
 
+  /** Host-only setter for the pinned super-chats array — powers the
+   *  bubble menu's Unpin item (same owner-state pattern as
+   *  setPinnedPosts). When absent the Unpin item is hidden. */
+  setPinnedSuperChats?: (next: SpoofSuperChat[]) => void;
+
   hostUsername: string;
   hostReferralCode: string;
   hostWalletAddress: string | null;
@@ -1005,9 +1010,14 @@ export function MobileLiveLayout(props: MobileLiveLayoutProps) {
   //                            directly (logic inlined here so
   //                            the closure always reads current
   //                            props.viewMode).
-  //   • Unpin                → STUB until `setPinnedSuperChats` is
-  //                            threaded through.
-  //   • Report               → STUB until moderation API ships.
+  //   • Unpin                → REAL: filters the chat out of the
+  //                            owner's pinned array via the threaded
+  //                            `setPinnedSuperChats` (same pattern as
+  //                            handleUnpinPost). Hidden when the
+  //                            owner didn't thread a setter.
+  //   • Report               → HIDDEN until the moderation API ships
+  //                            (was a console stub that looked like a
+  //                            working action and did nothing).
   const pinnedSuperChatActions = {
     // Top-pinned slot is gone; keep `topPinnedSuperChatId: null`
     // for prop-shape compatibility with PinnedSuperChats / the
@@ -1017,12 +1027,18 @@ export function MobileLiveLayout(props: MobileLiveLayoutProps) {
     // since the handler is undefined.
     topPinnedSuperChatId: null as string | null,
     onTogglePinTop: undefined as ((sc: SpoofSuperChat) => void) | undefined,
-    onUnpin: (sc: SpoofSuperChat) => {
-      console.warn(
-        "[live-room] Unpin super chat — wiring stub:",
-        sc.id
-      );
-    },
+    onUnpin: props.setPinnedSuperChats
+      ? (sc: SpoofSuperChat) => {
+          props.setPinnedSuperChats!(
+            (props.spoof?.pinnedSuperChats ?? []).filter(
+              (p) => p.id !== sc.id
+            )
+          );
+          // If this chat is currently overlaid on the video, clear the
+          // overlay too — an unpinned chat shouldn't linger on screen.
+          setOverlaySuperChat((cur) => (cur?.id === sc.id ? null : cur));
+        }
+      : undefined,
     onOverlayOnVideo: (sc: SpoofSuperChat) => {
       // Mounts the WHOLE bubble as a floating card on top of the
       // video (state read by VideoView and rendered there). Used
@@ -1035,12 +1051,11 @@ export function MobileLiveLayout(props: MobileLiveLayoutProps) {
       }
       setOverlaySuperChat(sc);
     },
-    onReport: (sc: SpoofSuperChat) => {
-      console.info(
-        "[live-room] Report super chat — wiring stub:",
-        sc.id
-      );
-    },
+    // Report — intentionally NOT wired: there's no moderation endpoint
+    // yet, and a menu item that silently console.logs reads as a working
+    // action that ate the report. The viewer menu falls back to its
+    // existing "No actions available" state until the pipeline ships.
+    onReport: undefined as ((sc: SpoofSuperChat) => void) | undefined,
     onTextReadout: (sc: SpoofSuperChat) => {
       // Fires the existing tickerBanner typewriter for this
       // super chat. Used to be the Overlay menu's behavior;
@@ -11160,6 +11175,14 @@ function SuperChatActionsMenu({
                     >
                       Unpin
                     </button>
+                  )}
+                  {/* Host with neither Overlay (audio view) nor Unpin (no
+                      owner setter threaded) — don't render an empty
+                      popover; reuse the viewer fallback copy. */}
+                  {!showOverlay && !onUnpin && (
+                    <div className="px-3 py-2 text-[12px] text-green-300/70 italic">
+                      No actions available
+                    </div>
                   )}
                 </>
               ) : onReport ? (

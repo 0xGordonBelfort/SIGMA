@@ -9,7 +9,9 @@
 // Toolbar wiring: the quick-buy amount is column state threaded down to
 // every row's Fast Buy button, and P1/P2/P3 read/write the shared
 // tradePresets store (whose active slippage the Fast Buy path applies).
-// Filters / sound alerts / exit strategy remain client-side UI stubs.
+// Filters are APPLIED to the column's row list (bundled/dev-sold/pro data
+// all live on TerminalEntry); sound alerts + exit strategy have no engine
+// yet and say so honestly (house toast / coming-soon caption).
 // The trending cue rail is owned by the parent (pinned above the board),
 // not rendered here.
 
@@ -21,13 +23,13 @@ import {
   Search,
   Zap,
   SlidersHorizontal,
-  Bell,
   BellOff,
   LogOut,
   ListChecks,
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { flashItemToast } from "./standardItemActions";
 import { TerminalTokenRow } from "./TerminalTokenRow";
 import {
   TERMINAL_BUCKET_LABELS,
@@ -71,6 +73,16 @@ const ORDER: TerminalBucket[] = ["new", "mid", "graduated"];
 
 const QUICK_BUY_PRESETS = [0.5, 1, 2, 5];
 
+/** Column row filters (the sliders panel). Applied in BoardColumn's row
+ *  list — thresholds mirror the safety popover's own warn cutoffs
+ *  (TerminalTokenRow's KV rows: Bundled warns > 12%). */
+interface ColumnFilters {
+  hideBundled: boolean;
+  hideDevSold: boolean;
+  proOnly: boolean;
+}
+const BUNDLED_WARN_PCT = 12;
+
 export function TerminalBoard({
   tab,
   searchQuery,
@@ -96,6 +108,7 @@ export function TerminalBoard({
   const fetched = useTerminalColumns(tab);
   const cols = columnsOverride ?? fetched.columns;
   const loading = columnsOverride ? false : fetched.loading;
+  const error = columnsOverride ? false : fetched.error;
   const globalQ = searchQuery.trim().toLowerCase();
 
   return (
@@ -108,6 +121,8 @@ export function TerminalBoard({
           bucket={bucket}
           entries={cols[bucket]}
           loading={loading}
+          error={error}
+          onRetry={fetched.refresh}
           globalQ={globalQ}
           onOpen={onOpen}
           onFastBuy={onFastBuy}
@@ -121,6 +136,8 @@ function BoardColumn({
   bucket,
   entries,
   loading,
+  error,
+  onRetry,
   globalQ,
   onOpen,
   onFastBuy,
@@ -128,6 +145,10 @@ function BoardColumn({
   bucket: TerminalBucket;
   entries: TerminalEntry[];
   loading: boolean;
+  /** Live feed fetch failed (see useTerminalColumns) — render the error +
+   *  retry row instead of the ambiguous "Nothing here yet." empty state. */
+  error: boolean;
+  onRetry: () => void;
   globalQ: string;
   onOpen: (entry: TerminalEntry) => void;
   onFastBuy: (entry: TerminalEntry, solAmount: number) => void;
@@ -137,16 +158,35 @@ function BoardColumn({
   // Quick-buy amount lives at the column level so the toolbar control and
   // every row's Fast Buy button share the same value.
   const [quickBuy, setQuickBuy] = useState(1);
+  // Row filters live at the column level too (same pattern as quickBuy) so
+  // the toolbar's checkboxes actually filter THIS list, not dead local state.
+  const [filters, setFilters] = useState<ColumnFilters>({
+    hideBundled: false,
+    hideDevSold: false,
+    proOnly: false,
+  });
 
   const q = `${globalQ} ${colQ.trim().toLowerCase()}`.trim();
   const terms = q.split(/\s+/).filter(Boolean);
-  const items = terms.length
+  const searched = terms.length
     ? entries.filter((e) => {
         const hay =
           `${e.launch.ticker} ${e.launch.name} ${e.launch.creator}`.toLowerCase();
         return terms.every((t) => hay.includes(t));
       })
     : entries;
+  // Filters — the same fields the row's T10 safety popover reads:
+  //   • Hide bundled  → bundlePct above the popover's warn cutoff (12%).
+  //   • Hide dev-sold → devSoldAgoMin set (the row shows "Sold Xm ago").
+  //   • Pro only      → at least one pro trader holding.
+  const items = searched.filter(
+    (e) =>
+      !(filters.hideBundled && e.bundlePct > BUNDLED_WARN_PCT) &&
+      !(filters.hideDevSold && e.devSoldAgoMin != null) &&
+      !(filters.proOnly && e.proHolders <= 0)
+  );
+  const filtersActive =
+    filters.hideBundled || filters.hideDevSold || filters.proOnly;
 
   return (
     <div className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-white/10 bg-ink-900/40">
@@ -193,15 +233,40 @@ function BoardColumn({
               </button>
             )}
           </div>
-          <ColumnToolbar bucket={bucket} quickBuy={quickBuy} onQuickBuy={setQuickBuy} />
+          <ColumnToolbar
+            bucket={bucket}
+            quickBuy={quickBuy}
+            onQuickBuy={setQuickBuy}
+            filters={filters}
+            onFilters={setFilters}
+          />
         </div>
       </div>
 
       <div className="flex flex-col gap-2 p-2">
         {items.length === 0 ? (
-          <div className="py-10 text-center text-[12px] text-ink-500">
-            {loading ? "Loading live tokens…" : q ? "No matches." : "Nothing here yet."}
-          </div>
+          error && !loading && !q && !filtersActive ? (
+            // Feed outage ≠ empty market. Button grammar copies the deep-link
+            // gate's "Back to the board" (LaunchpadPageLayout), column-sized.
+            <div className="flex flex-col items-center gap-2 py-10 text-center text-[12px] text-ink-500">
+              <span>Couldn&apos;t load live tokens.</span>
+              <button
+                type="button"
+                onClick={onRetry}
+                className="h-8 rounded-xl border border-ink-600 bg-ink-800 px-4 text-[12px] font-bold text-white transition hover:bg-ink-700"
+              >
+                Retry
+              </button>
+            </div>
+          ) : (
+            <div className="py-10 text-center text-[12px] text-ink-500">
+              {loading
+                ? "Loading live tokens…"
+                : q || filtersActive
+                  ? "No matches."
+                  : "Nothing here yet."}
+            </div>
+          )
         ) : (
           items.map((entry) => (
             <TerminalTokenRow
@@ -218,17 +283,23 @@ function BoardColumn({
   );
 }
 
-/* ── Per-column trade controls (interactive UI stubs) ───────────────── */
+/* ── Per-column trade controls ──────────────────────────────────────── */
 
 function ColumnToolbar({
   quickBuy,
   onQuickBuy,
+  filters,
+  onFilters,
 }: {
   bucket: TerminalBucket;
   /** Active quick-buy amount (SOL) — owned by the column so the rows'
    *  Fast Buy buttons read the same value. */
   quickBuy: number;
   onQuickBuy: (v: number) => void;
+  /** Row filters — owned by the column (same lift as quickBuy) so the
+   *  checkboxes drive the actual row list. */
+  filters: ColumnFilters;
+  onFilters: (next: ColumnFilters) => void;
 }) {
   // Each control's state is held here and persists for the session.
   const [open, setOpen] = useState<null | "buy" | "presets" | "filters" | "exit">(
@@ -237,12 +308,6 @@ function ColumnToolbar({
   // P1/P2/P3 read + write the shared tradePresets store, so the active
   // preset's slippage is what the Fast Buy path applies as min_tokens_out.
   const { active: preset, presets } = useTradePresets();
-  const [soundOn, setSoundOn] = useState(false);
-  const [filters, setFilters] = useState({
-    hideBundled: false,
-    hideDevSold: false,
-    proOnly: false,
-  });
   const [exit, setExit] = useState({ takeProfit: 100, stopLoss: 30 });
 
   const toggle = (k: typeof open) => setOpen((cur) => (cur === k ? null : k));
@@ -300,17 +365,14 @@ function ColumnToolbar({
         <SlidersHorizontal size={12} />
       </ToolButton>
 
-      {/* Sound alerts (toggle) */}
+      {/* Sound alerts — no alert engine exists yet, so this is an honest
+          "coming soon" (the house toast the board's unwired ⋮ actions use)
+          rather than a toggle that flips on and never plays a sound. */}
       <ToolButton
-        label={soundOn ? "Sound alerts on" : "Sound alerts off"}
-        active={soundOn}
-        onClick={() => setSoundOn((v) => !v)}
+        label="Sound alerts — coming soon"
+        onClick={() => flashItemToast("Sound alerts — coming soon")}
       >
-        {soundOn ? (
-          <Bell size={12} className="text-green-300" />
-        ) : (
-          <BellOff size={12} />
-        )}
+        <BellOff size={12} />
       </ToolButton>
 
       {/* Exit strategy */}
@@ -408,17 +470,17 @@ function ColumnToolbar({
                 <CheckRow
                   label="Hide bundled launches"
                   checked={filters.hideBundled}
-                  onChange={(v) => setFilters((f) => ({ ...f, hideBundled: v }))}
+                  onChange={(v) => onFilters({ ...filters, hideBundled: v })}
                 />
                 <CheckRow
                   label="Hide dev-sold"
                   checked={filters.hideDevSold}
-                  onChange={(v) => setFilters((f) => ({ ...f, hideDevSold: v }))}
+                  onChange={(v) => onFilters({ ...filters, hideDevSold: v })}
                 />
                 <CheckRow
                   label="Pro holders only"
                   checked={filters.proOnly}
-                  onChange={(v) => setFilters((f) => ({ ...f, proOnly: v }))}
+                  onChange={(v) => onFilters({ ...filters, proOnly: v })}
                 />
               </ToolPanel>
             )}
@@ -437,6 +499,12 @@ function ColumnToolbar({
                   suffix="%"
                   onChange={(v) => setExit((e) => ({ ...e, stopLoss: v }))}
                 />
+                {/* No exit-order engine exists yet — say so (caption grammar
+                    from TokenTradingView's TradeSettingsMenu explainer). */}
+                <p className="mt-1 text-[9.5px] leading-snug text-ink-500">
+                  Coming soon — saved here, but exit orders aren&apos;t placed
+                  yet.
+                </p>
               </ToolPanel>
             )}
             </div>

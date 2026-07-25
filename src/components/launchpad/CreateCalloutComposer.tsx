@@ -11,6 +11,10 @@ import { createPortal } from "react-dom";
 import { Check, Loader2, Megaphone, Search, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { setCalloutCooldown } from "@/lib/launchpad/useCalloutCooldown";
+import {
+  CALLOUT_COOLDOWN_MS,
+  formatCalloutCooldown,
+} from "@/lib/launchpad/callouts";
 
 export interface CalloutSubject {
   kind: "TOKEN" | "MARKET";
@@ -21,15 +25,6 @@ export interface CalloutSubject {
   sublabel?: string | null;
   imageUrl?: string | null;
   emoji?: string | null;
-}
-
-const COOLDOWN_MS = 6 * 60 * 60 * 1000;
-
-function fmtCooldown(ms: number): string {
-  const h = Math.floor(ms / 3_600_000);
-  const m = Math.round((ms % 3_600_000) / 60_000);
-  if (h) return `${h}h ${m}m`;
-  return `${m}m`;
 }
 
 export function CreateCalloutComposer({
@@ -122,12 +117,12 @@ export function CreateCalloutComposer({
         const data = (await res.json().catch(() => ({}))) as {
           remainingMs?: number;
         };
-        const remaining = data.remainingMs ?? COOLDOWN_MS;
+        const remaining = data.remainingMs ?? CALLOUT_COOLDOWN_MS;
         // Sync the SHARED countdown store so every 📣 button greys out —
         // this composer used to skip it, leaving stale Call buttons live.
         setCalloutCooldown(remaining);
         setError(
-          `On cooldown — you can call again in ${fmtCooldown(remaining)}.`
+          `On cooldown — you can call again in ${formatCalloutCooldown(remaining)}.`
         );
         return;
       }
@@ -136,7 +131,7 @@ export function CreateCalloutComposer({
         return;
       }
       const data = (await res.json().catch(() => ({}))) as { reward?: number };
-      setCalloutCooldown(COOLDOWN_MS);
+      setCalloutCooldown(CALLOUT_COOLDOWN_MS);
       setDone({ name: selected.name, reward: data.reward ?? 100 });
       closeTimer.current = setTimeout(() => onClose(), 2200);
     } catch {
