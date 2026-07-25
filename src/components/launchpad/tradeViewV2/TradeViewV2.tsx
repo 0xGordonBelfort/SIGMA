@@ -42,6 +42,18 @@ import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { NoWalletError, TxError } from "@/lib/solana/useSigma";
 import { useTokenTrade } from "@/lib/solana/useTokenTrade";
+import { MarketQuoteComposer } from "@/components/prediction-markets/MarketQuoteComposer";
+import { launchToPredictionShape } from "@/lib/launchpad/launchToPredictionShape";
+import {
+  CALLOUT_COOLDOWN_MS,
+  CALLOUT_BASE_REWARD,
+  formatCalloutCooldown,
+} from "@/lib/launchpad/callouts";
+import {
+  setCalloutCooldown,
+  useCalloutCooldownRemaining,
+} from "@/lib/launchpad/useCalloutCooldown";
+import { flashItemToast } from "@/components/launchpad/standardItemActions";
 import { useReferrerWallet } from "@/lib/solana/useReferrerWallet";
 import { getActivePreset } from "@/lib/launchpad/tradePresets";
 import { getConnection } from "@/lib/solanaConfig";
@@ -496,7 +508,64 @@ function CreatorProfileHover({
  *  CHANGE #2: wrapped in a rounded bubble/card. */
 function TokenHeader() {
   const TOKEN = useTv2Display();
+  const launch = useTv2Launch();
   const creatorRef = useRef<HTMLSpanElement>(null);
+  // 📣 Call — the quote-first flow (same composer + rules as the cue-card
+  // engagement strip): composer first, the call records on submit only.
+  const [callOpen, setCallOpen] = useState(false);
+  const cooldownRemaining = useCalloutCooldownRemaining();
+  const callMarket = useMemo(() => launchToPredictionShape(launch), [launch]);
+  function handleCallClick() {
+    if (cooldownRemaining > 0) {
+      flashItemToast(
+        `On cooldown — you can call again in ${formatCalloutCooldown(cooldownRemaining)}.`
+      );
+      return;
+    }
+    setCallOpen(true);
+  }
+  async function submitCall(quote: string) {
+    const res = await fetch("/api/callouts", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        subjectKind: "TOKEN",
+        subjectId: launch.mint,
+        subjectName: TOKEN.name,
+        ...(quote ? { quote } : {}),
+      }),
+    }).catch(() => null);
+    if (!res) throw new Error("Network error — try again.");
+    if (res.status === 429) {
+      const data = (await res.json().catch(() => ({}))) as { remainingMs?: number };
+      const remaining = data.remainingMs ?? CALLOUT_COOLDOWN_MS;
+      setCalloutCooldown(remaining);
+      flashItemToast(
+        `On cooldown — you can call again in ${formatCalloutCooldown(remaining)}.`
+      );
+      return;
+    }
+    if (!res.ok) throw new Error("Couldn't record your call — try again.");
+    const data = (await res.json().catch(() => ({}))) as { reward?: number };
+    setCalloutCooldown(CALLOUT_COOLDOWN_MS);
+    flashItemToast(
+      `📣 Called! +${data.reward ?? CALLOUT_BASE_REWARD} Diamond Points — now climb, baby, climb 🚀`
+    );
+  }
+  // Share — native sheet where available, clipboard fallback (the
+  // engagement strip's handleShareNative grammar), targeting the
+  // canonical ?v2= deep link.
+  function handleShare() {
+    const url = `${window.location.origin}/launchpad?tab=dex&v2=${launch.mint}`;
+    if (navigator.share) {
+      navigator
+        .share({ title: TOKEN.name, text: `$${launch.ticker} on Sigma`, url })
+        .catch(() => {});
+    } else {
+      navigator.clipboard?.writeText(url).catch(() => {});
+      flashItemToast("Link copied");
+    }
+  }
   // Address chip → copies the FULL mint (the chip only displays the
   // truncated form). Same transient "copied" affordance as the header
   // wallet dropdown's address chip (SigmaTopBar WalletDropdown).
@@ -616,6 +685,7 @@ function TokenHeader() {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              onClick={handleShare}
               className="flex h-8 items-center gap-2 rounded-lg border border-[#232723] bg-[#161916] px-3.5 text-[13px] font-bold text-[#c9d1c9] transition hover:border-white/20 hover:text-white"
             >
               <Share size={14} /> Share
@@ -623,6 +693,7 @@ function TokenHeader() {
             <button
               type="button"
               aria-label="Call"
+              onClick={handleCallClick}
               className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#232723] bg-[#161916] text-[#c9d1c9] transition hover:border-white/20 hover:text-white"
             >
               <Megaphone size={15} />
@@ -645,6 +716,20 @@ function TokenHeader() {
           <CommunityCard />
         </div>
       </div>
+
+      {/* 📣 Call composer — quote-first; the call records on submit. */}
+      <MarketQuoteComposer
+        open={callOpen}
+        onClose={() => setCallOpen(false)}
+        market={callMarket}
+        onSubmit={submitCall}
+        title="Make your call"
+        ctaLabel="📣 Call it"
+        ctaBusyLabel="Calling…"
+        placeholder="Add your thesis (optional)…"
+        dialogLabel="Make your call"
+        icon={<Megaphone size={14} className="text-green-300" />}
+      />
     </div>
   );
 }
@@ -2820,6 +2905,9 @@ function CalloutsCard() {
                 open(c);
               }
             }}
+            // Quote-first thesis surfaces as a hover tooltip (zero layout
+            // change — an in-row quote line needs a design pass, flagged).
+            title={c.note ?? undefined}
             className="flex cursor-pointer items-start gap-2.5 rounded-lg px-1.5 py-2.5 transition hover:bg-white/[0.04]"
           >
             <Tv2Img
