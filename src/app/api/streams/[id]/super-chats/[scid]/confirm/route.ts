@@ -11,6 +11,7 @@ import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
+import { payoutWallet } from "@/lib/referralCore";
 import { broadcastSuperChat } from "@/lib/super-chats";
 import { verifyUsdcTransfers } from "@/lib/solana";
 import { usdcSignatureAlreadyUsed } from "@/lib/usdcReplay";
@@ -71,7 +72,11 @@ export async function POST(
 
   const stream = await prisma.stream.findUnique({
     where: { id: streamId },
-    include: { creator: { select: { walletAddress: true } } },
+    include: {
+      creator: {
+        select: { id: true, embeddedWalletAddress: true, walletAddress: true },
+      },
+    },
   });
   if (!stream) {
     return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
@@ -80,9 +85,12 @@ export async function POST(
   // Re-derive the recipients the POST route handed the client. CHARITY tips
   // record platformAmountCents = 0 and route 100% to the charity wallet;
   // HOST tips split creator/platform (75/25 web, mobile split on iOS/Android).
+  // Creator leg: embedded Sigma Wallet first, legacy external fallback
+  // (payoutWallet, the house rule), treasury ONLY when the creator has no
+  // wallet at all — MUST stay in lockstep with the create route.
   const creatorWallet =
     (stream as any).superChatReceiverWallet ||
-    stream.creator?.walletAddress ||
+    (stream.creator ? payoutWallet(stream.creator) : null) ||
     process.env.SOLANA_TREASURY_ADDRESS ||
     null;
   const platformWallet = process.env.SOLANA_TREASURY_ADDRESS ?? null;
