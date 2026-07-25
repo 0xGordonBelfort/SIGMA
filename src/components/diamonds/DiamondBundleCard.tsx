@@ -208,6 +208,14 @@ export const DiamondBundleCard = memo(function DiamondBundleCard({
           <div className="relative z-10 shrink-0">
             <DiamondActionsMenu
               items={SHARE_MENU_ITEMS}
+              share={{
+                title: `${t.label} ${serialTag(bundle.serial)}`,
+                subtitle: `${formatSol(bundle.priceSol)} SOL ask · @${seller.username}`,
+                avatarUrl: seller.avatarUrl,
+                emoji: "💎",
+                message: `${t.label} ${serialTag(bundle.serial)} · ${formatSol(bundle.priceSol)} SOL ask`,
+                path: `/diamonds/${bundle.id}`,
+              }}
               onReact={() =>
                 setReactSource(
                   makeReactionSource({

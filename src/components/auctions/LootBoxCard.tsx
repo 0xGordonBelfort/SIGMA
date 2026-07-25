@@ -7,6 +7,7 @@ import Link from "next/link";
 // (LootBox3D) over the tier tone, with the platform-authored odds chips
 // riding the bottom of the art. Contents reveal to the winner only.
 
+import { useState } from "react";
 import { Gavel } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { TIERS } from "@/lib/diamonds/tiers";
@@ -18,6 +19,9 @@ import { CircleAvatar } from "@/components/bagwork/CircleAvatar";
 import { BadgeRow } from "@/components/org/BadgeIcon";
 import { LootBox3D } from "@/components/ui/LootBox3D";
 import { DiamondActionsMenu, SHARE_MENU_ITEMS } from "@/components/diamonds/DiamondActionsMenu";
+import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
+import { makeReactionSource } from "@/lib/reaction-sources";
+import type { ReactionSourceClip } from "@/lib/clip-studio";
 import { auctionMediaStyle } from "./AuctionCard";
 
 const BTN =
@@ -33,6 +37,11 @@ export function LootBoxCard({
   onBid: (a: AuctionVM) => void;
 }) {
   const pill = auctionPill(auction);
+  // Share menu "React" → Clip Studio in reaction mode over this drop
+  // (state-held so the source reference stays stable — the DiamondBundleCard pattern).
+  const [reactSource, setReactSource] = useState<ReactionSourceClip | null>(null);
+  const bidLine = `${auctionCurrencyGlyph(auction.currency)} ${formatBid(auction.currentBid, auction.currency)}`;
+  const shareLine = `🎁 Σ Loot Box: ${auction.title} — current bid ${bidLine} · ${auction.bids} bids`;
 
   return (
     <article className="group relative flex min-w-0 flex-col gap-2.5 transition-transform duration-200 ease-out will-change-transform hover:-translate-y-1">
@@ -66,7 +75,32 @@ export function LootBoxCard({
         </span>
 
         <span className="absolute right-2 top-2 z-10" onClick={(e) => e.stopPropagation()}>
-          <DiamondActionsMenu items={SHARE_MENU_ITEMS} />
+          <DiamondActionsMenu
+            items={SHARE_MENU_ITEMS}
+            share={{
+              title: auction.title,
+              subtitle: `Current bid ${bidLine} · @${auction.seller.username}`,
+              avatarUrl: auction.imageUrl ?? auction.seller.avatarUrl,
+              emoji: auction.glyph,
+              message: shareLine,
+              path: auction.demo ? undefined : `/diamonds/auctions/${auction.id}`,
+            }}
+            onReact={() =>
+              setReactSource(
+                makeReactionSource({
+                  id: auction.id,
+                  title: auction.title,
+                  thumbnailUrl: auction.imageUrl,
+                  postText: shareLine,
+                  author: {
+                    username: auction.seller.username,
+                    displayName: auction.seller.displayName,
+                    avatarUrl: auction.seller.avatarUrl,
+                  },
+                })
+              )
+            }
+          />
         </span>
 
         {/* platform-authored odds teaser */}
@@ -127,6 +161,10 @@ export function LootBoxCard({
           Bid
         </button>
       </div>
+
+      {/* Clip Studio in reaction mode — share menu → React. Lazy until
+          the first open, so the board's many cards pay no cost. */}
+      <ReactStudioLauncher source={reactSource} onClose={() => setReactSource(null)} />
     </article>
   );
 }

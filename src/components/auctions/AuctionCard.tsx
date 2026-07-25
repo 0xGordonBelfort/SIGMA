@@ -10,6 +10,7 @@ import Link from "next/link";
 // seller byline and the CURRENT BID vs Bid button bottom row.
 
 import Image from "next/image";
+import { useState } from "react";
 import { Gavel } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { TIERS } from "@/lib/diamonds/tiers";
@@ -20,6 +21,9 @@ import { DigitalClock } from "@/components/bagwork/DigitalClock";
 import { CircleAvatar } from "@/components/bagwork/CircleAvatar";
 import { BadgeRow } from "@/components/org/BadgeIcon";
 import { DiamondActionsMenu, SHARE_MENU_ITEMS } from "@/components/diamonds/DiamondActionsMenu";
+import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
+import { makeReactionSource } from "@/lib/reaction-sources";
+import type { ReactionSourceClip } from "@/lib/clip-studio";
 
 // Button grammar — identical constants to BountyCard.
 const BTN =
@@ -46,6 +50,11 @@ export function AuctionCard({
 }) {
   const pill = auctionPill(auction);
   const glyphColor = auction.tier ? `rgba(${TIERS[auction.tier].rgb},0.95)` : "rgba(196,181,253,0.95)";
+  // Share menu "React" → Clip Studio in reaction mode over this auction
+  // (state-held so the source reference stays stable — the DiamondBundleCard pattern).
+  const [reactSource, setReactSource] = useState<ReactionSourceClip | null>(null);
+  const bidLine = `${auctionCurrencyGlyph(auction.currency)} ${formatBid(auction.currentBid, auction.currency)}`;
+  const shareLine = `🔨 Auction: ${auction.title} — current bid ${bidLine} · ${auction.bids} bids`;
 
   return (
     <article className="group relative flex min-w-0 flex-col gap-2.5 transition-transform duration-200 ease-out will-change-transform hover:-translate-y-1">
@@ -97,7 +106,32 @@ export function AuctionCard({
 
         {/* share kebab — the marketplace's own menu (Post · Quote Post · DM) */}
         <span className="absolute right-2 top-2 z-10" onClick={(e) => e.stopPropagation()}>
-          <DiamondActionsMenu items={SHARE_MENU_ITEMS} />
+          <DiamondActionsMenu
+            items={SHARE_MENU_ITEMS}
+            share={{
+              title: auction.title,
+              subtitle: `Current bid ${bidLine} · @${auction.seller.username}`,
+              avatarUrl: auction.imageUrl ?? auction.seller.avatarUrl,
+              emoji: auction.glyph,
+              message: shareLine,
+              path: auction.demo ? undefined : `/diamonds/auctions/${auction.id}`,
+            }}
+            onReact={() =>
+              setReactSource(
+                makeReactionSource({
+                  id: auction.id,
+                  title: auction.title,
+                  thumbnailUrl: auction.imageUrl,
+                  postText: shareLine,
+                  author: {
+                    username: auction.seller.username,
+                    displayName: auction.seller.displayName,
+                    avatarUrl: auction.seller.avatarUrl,
+                  },
+                })
+              )
+            }
+          />
         </span>
 
         {/* LED clock ON the media — same behavior as bagwork (heat states) */}
@@ -148,6 +182,10 @@ export function AuctionCard({
           Bid
         </button>
       </div>
+
+      {/* Clip Studio in reaction mode — share menu → React. Lazy until
+          the first open, so the board's many cards pay no cost. */}
+      <ReactStudioLauncher source={reactSource} onClose={() => setReactSource(null)} />
     </article>
   );
 }
