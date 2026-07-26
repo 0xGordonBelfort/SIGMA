@@ -1,13 +1,8 @@
 {
-  "/api/posts/[id]/like/route": "app/api/posts/[id]/like/route.js",
-  "/api/oracle/sol-usd/route": "app/api/oracle/sol-usd/route.js",
-  "/api/terminal/board/route": "app/api/terminal/board/route.js",
-  "/api/conversations/unread-count/route": "app/api/conversations/unread-count/route.js",
-  "/api/notifications/unread-count/route": "app/api/notifications/unread-count/route.js",
-  "/api/me/dock/route": "app/api/me/dock/route.js",
-  "/api/launchpad/live/route": "app/api/launchpad/live/route.js",
   "/api/cue-hearts/route": "app/api/cue-hearts/route.js",
-  "/api/prediction-markets/open/route": "app/api/prediction-markets/open/route.js",
   "/page": "app/page.js",
-  "/foryou-preview/page": "app/foryou-preview/page.js"
+  "/foryou-preview/page": "app/foryou-preview/page.js",
+  "/liveroom-v2-preview/page": "app/liveroom-v2-preview/page.js",
+  "/diamonds-preview/page": "app/diamonds-preview/page.js",
+  "/trenches-preview/page": "app/trenches-preview/page.js"
 }

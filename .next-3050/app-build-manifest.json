@@ -71,6 +71,32 @@
       "static/chunks/webpack.js",
       "static/chunks/main-app.js",
       "static/chunks/app/api/me/dock/route.js"
+    ],
+    "/liveroom-v2-preview/page": [
+      "static/chunks/webpack.js",
+      "static/chunks/main-app.js",
+      "static/css/app/liveroom-v2-preview/page.css",
+      "static/chunks/app/liveroom-v2-preview/page.js"
+    ],
+    "/diamonds-preview/page": [
+      "static/chunks/webpack.js",
+      "static/chunks/main-app.js",
+      "static/chunks/app/diamonds-preview/page.js"
+    ],
+    "/collections-preview/page": [
+      "static/chunks/webpack.js",
+      "static/chunks/main-app.js",
+      "static/chunks/app/collections-preview/page.js"
+    ],
+    "/clip-studio-preview/page": [
+      "static/chunks/webpack.js",
+      "static/chunks/main-app.js",
+      "static/chunks/app/clip-studio-preview/page.js"
+    ],
+    "/trenches-preview/page": [
+      "static/chunks/webpack.js",
+      "static/chunks/main-app.js",
+      "static/chunks/app/trenches-preview/page.js"
     ]
   }
 }

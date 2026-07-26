@@ -216,6 +216,13 @@ function ParticleLayer({
   frozen: boolean;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  // On-screen gate for the particle loop. Every mounted orb otherwise runs a
+  // full 60fps canvas loop (up to ~1000 drawImage calls/frame) forever — and
+  // the app mounts dozens (chat bubbles, tiles, avatars). The rAF keeps
+  // ticking so the animation's timeline never jumps, but the EXPENSIVE draw
+  // is skipped while the orb is scrolled OUT OF VIEW. An orb that is on
+  // screen draws exactly as before — no visual change.
+  const onScreenRef = useRef(true);
   // Captured once at mount. Subsequent prop changes (e.g. the
   // 'powering' → 'done' flip) MUST NOT restart the canvas — it's
   // already in steady state by then. Wrapper CSS state still
@@ -631,7 +638,14 @@ function ParticleLayer({
       if (!startTime) startTime = now;
       const t = T_OFFSET + (now - startTime) / 1000;
       const dt = Math.min(0.05, Math.max(0.0001, t - lastT));
-      drawFrame(t, dt);
+      // Off-screen: keep the clock advancing but skip the per-particle
+      // draw — that is where essentially all the cost is. Deliberately NOT
+      // gated on document.hidden: browsers already suspend rAF in a hidden
+      // tab, and adding that check only risks a blank orb on surfaces whose
+      // visibility state is unusual (embedded panes, prerender).
+      if (onScreenRef.current) {
+        drawFrame(t, dt);
+      }
       lastT = t;
       rafId = requestAnimationFrame(loop);
     };
@@ -646,7 +660,23 @@ function ParticleLayer({
 
     rafId = requestAnimationFrame(loop);
 
-    return () => cancelAnimationFrame(rafId);
+    // rootMargin keeps an orb "live" slightly before it scrolls in, so it is
+    // never caught mid-pop at the viewport edge.
+    let io: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver !== "undefined" && canvas) {
+      io = new IntersectionObserver(
+        (entries) => {
+          onScreenRef.current = entries.some((e) => e.isIntersecting);
+        },
+        { rootMargin: "120px" }
+      );
+      io.observe(canvas);
+    }
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      io?.disconnect();
+    };
     // Intentionally only depend on `size` + `frozen`: we don't want
     // the 'powering' → 'done' flip (which changes `awakening`) to
     // restart the canvas. The captured ref handles initial mode.

@@ -3,6 +3,7 @@
 // The root app/layout.tsx already provides globals.css + the ink/green
 // Tailwind theme, so the copied chrome renders with full fidelity here.
 
+import { notFound } from "next/navigation";
 import {
   NewLiveRoomPreview,
   type PreviewCurrentUser,
@@ -26,6 +27,7 @@ export const metadata = {
 };
 
 export default async function LiveRoomV2PreviewPage() {
+  if (process.env.NODE_ENV !== "development") notFound();
   // Pull the signed-in user's REAL profile (avatar, @handle, badges) so the
   // preview's Host — both the top-left identity AND the Host tile in the
   // speaker grid — is the actual logged-in person, not mock data. This page

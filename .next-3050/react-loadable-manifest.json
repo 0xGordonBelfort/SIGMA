@@ -793,9 +793,57 @@
     "id": "../node_modules/viem/_esm/utils/signature/recoverPublicKey.js -> @noble/curves/secp256k1",
     "files": []
   },
+  "components/dock/DockSemiExpanded.tsx -> @/components/launchpad/tradeViewV2/Tv2Chart": {
+    "id": "components/dock/DockSemiExpanded.tsx -> @/components/launchpad/tradeViewV2/Tv2Chart",
+    "files": [
+      "static/chunks/_app-pages-browser_src_components_launchpad_tradeViewV2_Tv2Chart_tsx.js"
+    ]
+  },
+  "components/launchpad/KickStyleChat.tsx -> @/components/post/CreatePostModal": {
+    "id": "components/launchpad/KickStyleChat.tsx -> @/components/post/CreatePostModal",
+    "files": []
+  },
   "components/launchpad/LaunchCandleChart.tsx -> @/components/charts/TradingViewCandles": {
     "id": "components/launchpad/LaunchCandleChart.tsx -> @/components/charts/TradingViewCandles",
+    "files": [
+      "static/chunks/_app-pages-browser_src_components_charts_TradingViewCandles_tsx.js"
+    ]
+  },
+  "components/launchpad/LaunchDetailModal.tsx -> @/components/clips/editor/CreateClipStudio": {
+    "id": "components/launchpad/LaunchDetailModal.tsx -> @/components/clips/editor/CreateClipStudio",
     "files": []
+  },
+  "components/launchpad/LaunchpadPageLayout.tsx -> ./LaunchCreateInline": {
+    "id": "components/launchpad/LaunchpadPageLayout.tsx -> ./LaunchCreateInline",
+    "files": [
+      "static/chunks/_app-pages-browser_src_components_launchpad_LaunchCreateInline_tsx.js"
+    ]
+  },
+  "components/launchpad/LaunchpadPageLayout.tsx -> ./TokenTradingView": {
+    "id": "components/launchpad/LaunchpadPageLayout.tsx -> ./TokenTradingView",
+    "files": [
+      "static/chunks/_app-pages-browser_src_components_launchpad_TokenTradingView_tsx.js"
+    ]
+  },
+  "components/launchpad/LaunchpadPageLayout.tsx -> @/components/prediction-markets/PredictionMarketsPageLayout": {
+    "id": "components/launchpad/LaunchpadPageLayout.tsx -> @/components/prediction-markets/PredictionMarketsPageLayout",
+    "files": [
+      "static/chunks/_app-pages-browser_src_components_prediction-markets_PredictionMarketsPageLayout_tsx.js"
+    ]
+  },
+  "components/launchpad/ModalRightColumn.tsx -> ./LaunchCandleChart": {
+    "id": "components/launchpad/ModalRightColumn.tsx -> ./LaunchCandleChart",
+    "files": []
+  },
+  "components/launchpad/SharedLaunchRightRail.tsx -> ./LaunchCandleChart": {
+    "id": "components/launchpad/SharedLaunchRightRail.tsx -> ./LaunchCandleChart",
+    "files": []
+  },
+  "components/launchpad/SwapChartPanel.tsx -> ./tradeViewV2/Tv2Chart": {
+    "id": "components/launchpad/SwapChartPanel.tsx -> ./tradeViewV2/Tv2Chart",
+    "files": [
+      "static/chunks/_app-pages-browser_src_components_launchpad_tradeViewV2_Tv2Chart_tsx.js"
+    ]
   },
   "components/launchpad/tradeViewV2/TradeViewV2.tsx -> ./Tv2Chart": {
     "id": "components/launchpad/tradeViewV2/TradeViewV2.tsx -> ./Tv2Chart",
@@ -837,7 +885,9 @@
   },
   "components/nav/AppShell.tsx -> @/components/post/CreatePostModal": {
     "id": "components/nav/AppShell.tsx -> @/components/post/CreatePostModal",
-    "files": []
+    "files": [
+      "static/chunks/_app-pages-browser_src_components_launchpad_useTokenQuote_tsx-_eec80.js"
+    ]
   },
   "components/nav/DesktopLiveRoomModal.tsx -> @/components/stream/MobileLiveLayout": {
     "id": "components/nav/DesktopLiveRoomModal.tsx -> @/components/stream/MobileLiveLayout",
@@ -851,7 +901,9 @@
   },
   "components/post/ReactStudioLauncher.tsx -> @/components/clips/editor/CreateClipStudio": {
     "id": "components/post/ReactStudioLauncher.tsx -> @/components/clips/editor/CreateClipStudio",
-    "files": []
+    "files": [
+      "static/chunks/_app-pages-browser_src_components_clips_editor_CreateClipStudio_tsx.js"
+    ]
   },
   "components/stream/MobileLiveLayout.tsx -> @/app/(app)/pump-max/CreatePresaleModal": {
     "id": "components/stream/MobileLiveLayout.tsx -> @/app/(app)/pump-max/CreatePresaleModal",
@@ -869,7 +921,9 @@
   },
   "components/stream/MobileLiveLayout.tsx -> @/components/post/CreatePostModal": {
     "id": "components/stream/MobileLiveLayout.tsx -> @/components/post/CreatePostModal",
-    "files": []
+    "files": [
+      "static/chunks/_app-pages-browser_src_components_launchpad_useTokenQuote_tsx-_eec81.js"
+    ]
   },
   "components/stream/SuperChatComposer.tsx -> @solana/spl-token": {
     "id": "components/stream/SuperChatComposer.tsx -> @solana/spl-token",
@@ -885,6 +939,19 @@
     "id": "components/stream/TradeViewLayout.tsx -> @/components/charts/TradingViewCandles",
     "files": [
       "static/chunks/_app-pages-browser_src_components_charts_TradingViewCandles_tsx.js"
+    ]
+  },
+  "components/streams/LiveStreamTabController.tsx -> ./LiveHlsPlayer": {
+    "id": "components/streams/LiveStreamTabController.tsx -> ./LiveHlsPlayer",
+    "files": [
+      "static/chunks/_app-pages-browser_src_components_streams_LiveHlsPlayer_tsx.js"
+    ]
+  },
+  "components/streams/LiveStreamTabController.tsx -> ./LiveKitAudioWrapper": {
+    "id": "components/streams/LiveStreamTabController.tsx -> ./LiveKitAudioWrapper",
+    "files": [
+      "static/css/_app-pages-browser_src_components_streams_LiveKitAudioWrapper_tsx.css",
+      "static/chunks/_app-pages-browser_src_components_streams_LiveKitAudioWrapper_tsx.js"
     ]
   },
   "lib/diamonds/onchain/buyArgs.ts -> @metaplex-foundation/digital-asset-standard-api": {

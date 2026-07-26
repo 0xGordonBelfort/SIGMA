@@ -10,6 +10,16 @@ exports.id = "vendor-chunks/next";
 exports.ids = ["vendor-chunks/next"];
 exports.modules = {
 
+/***/ "(rsc)/./node_modules/next/font/google/target.css?{\"path\":\"src/app/liveroom-v2-preview/page.tsx\",\"import\":\"Orbitron\",\"arguments\":[{\"subsets\":[\"latin\"],\"weight\":[\"700\",\"800\"],\"variable\":\"--font-ticker\",\"display\":\"swap\"}],\"variableName\":\"tickerFont\"}":
+/*!*********************************************************************************************************************************************************************************************************************************************************!*\
+  !*** ./node_modules/next/font/google/target.css?{"path":"src/app/liveroom-v2-preview/page.tsx","import":"Orbitron","arguments":[{"subsets":["latin"],"weight":["700","800"],"variable":"--font-ticker","display":"swap"}],"variableName":"tickerFont"} ***!
+  \*********************************************************************************************************************************************************************************************************************************************************/
+/***/ ((module) => {
+
+eval("// Exports\nmodule.exports = {\n\t\"style\": {\"fontFamily\":\"'Orbitron', 'Orbitron Fallback'\",\"fontStyle\":\"normal\"},\n\t\"className\": \"__className_7af720\",\n\t\"variable\": \"__variable_7af720\"\n};\n//# sourceURL=[module]\n//# sourceMappingURL=data:application/json;charset=utf-8;base64,eyJ2ZXJzaW9uIjozLCJmaWxlIjoiKHJzYykvLi9ub2RlX21vZHVsZXMvbmV4dC9mb250L2dvb2dsZS90YXJnZXQuY3NzP3tcInBhdGhcIjpcInNyYy9hcHAvbGl2ZXJvb20tdjItcHJldmlldy9wYWdlLnRzeFwiLFwiaW1wb3J0XCI6XCJPcmJpdHJvblwiLFwiYXJndW1lbnRzXCI6W3tcInN1YnNldHNcIjpbXCJsYXRpblwiXSxcIndlaWdodFwiOltcIjcwMFwiLFwiODAwXCJdLFwidmFyaWFibGVcIjpcIi0tZm9udC10aWNrZXJcIixcImRpc3BsYXlcIjpcInN3YXBcIn1dLFwidmFyaWFibGVOYW1lXCI6XCJ0aWNrZXJGb250XCJ9IiwibWFwcGluZ3MiOiJBQUFBO0FBQ0E7QUFDQSxXQUFXLG9FQUFvRTtBQUMvRTtBQUNBO0FBQ0EiLCJzb3VyY2VzIjpbIndlYnBhY2s6Ly9zaWdtYS8uL25vZGVfbW9kdWxlcy9uZXh0L2ZvbnQvZ29vZ2xlL3RhcmdldC5jc3M/YjQ4ZSJdLCJzb3VyY2VzQ29udGVudCI6WyIvLyBFeHBvcnRzXG5tb2R1bGUuZXhwb3J0cyA9IHtcblx0XCJzdHlsZVwiOiB7XCJmb250RmFtaWx5XCI6XCInT3JiaXRyb24nLCAnT3JiaXRyb24gRmFsbGJhY2snXCIsXCJmb250U3R5bGVcIjpcIm5vcm1hbFwifSxcblx0XCJjbGFzc05hbWVcIjogXCJfX2NsYXNzTmFtZV83YWY3MjBcIixcblx0XCJ2YXJpYWJsZVwiOiBcIl9fdmFyaWFibGVfN2FmNzIwXCJcbn07XG4iXSwibmFtZXMiOltdLCJzb3VyY2VSb290IjoiIn0=\n//# sourceURL=webpack-internal:///(rsc)/./node_modules/next/font/google/target.css?{\"path\":\"src/app/liveroom-v2-preview/page.tsx\",\"import\":\"Orbitron\",\"arguments\":[{\"subsets\":[\"latin\"],\"weight\":[\"700\",\"800\"],\"variable\":\"--font-ticker\",\"display\":\"swap\"}],\"variableName\":\"tickerFont\"}\n");
+
+/***/ }),
+
 /***/ "(ssr)/./node_modules/next/dist/api/app-dynamic.js":
 /*!***************************************************!*\
   !*** ./node_modules/next/dist/api/app-dynamic.js ***!

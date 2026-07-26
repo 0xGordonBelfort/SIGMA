@@ -7,10 +7,12 @@
 // video / audio space / reaction) before the swap is greenlit.
 
 import { StudioPreviewHarness } from "./StudioPreviewHarness";
+import { notFound } from "next/navigation";
 
 export const metadata = { title: "Clip Studio Preview · Sigma" };
 
 export default function ClipStudioPreviewPage() {
+  if (process.env.NODE_ENV !== "development") notFound();
   return (
     <div className="min-h-screen w-full bg-[#0b0b0b] flex items-center justify-center px-4 py-10">
       <StudioPreviewHarness />
