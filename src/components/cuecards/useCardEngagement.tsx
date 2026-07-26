@@ -178,14 +178,113 @@ export function useCardEngagement(items: EngagementBaseline[]) {
           diamonds: (prev[id]?.diamonds ?? base.diamonds) + 1,
         },
       }));
-      // Persist to the CueHeart ledger — fire-and-forget: signed-out
-      // surfaces (401) keep the local-optimistic behavior unchanged, and
-      // the server's own 1h cooldown backs the localStorage stamp.
+      // Persist to the CueHeart ledger. 401 (signed-out preview surfaces)
+      // deliberately keeps the local-optimistic behavior — but every OTHER
+      // failure must not lie: the old fire-and-forget let a 429/5xx/network
+      // failure keep the heart visually landed AND leave the localStorage
+      // stamp, locking the user out for an hour with nothing persisted
+      // (the heart then vanished on reload — "hearts don't stick").
       fetch("/api/cue-hearts", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ id }),
-      }).catch(() => {});
+      })
+        .then(async (res) => {
+          if (res.ok || res.status === 401) return;
+          // Revert the optimistic bump — this tap did not land.
+          setCounts((prev) => {
+            const cur = prev[id];
+            if (!cur) return prev;
+            return {
+              ...prev,
+              [id]: {
+                hearts: Math.max(0, cur.hearts - 1),
+                diamonds: Math.max(0, cur.diamonds - 1),
+              },
+            };
+          });
+          if (res.status === 429) {
+            // Server-side 1h cooldown (localStorage was cleared or another
+            // device hearted). Re-align the local stamp to the SERVER's
+            // remaining window so the local gate agrees with it.
+            const data = (await res.json().catch(() => ({}))) as {
+              remainingMs?: number;
+            };
+            const remaining = Math.min(
+              HEART_COOLDOWN_MS,
+              Math.max(0, data.remainingMs ?? HEART_COOLDOWN_MS)
+            );
+            const stampAt = Date.now() - (HEART_COOLDOWN_MS - remaining);
+            setHeartedAt((prev) => ({ ...prev, [id]: stampAt }));
+            try {
+              window.localStorage.setItem(heartKey(id), String(stampAt));
+            } catch {
+              /* ignore */
+            }
+            const mins = Math.ceil(remaining / 60_000);
+            showToast(
+              <>
+                <Heart
+                  size={14}
+                  fill="currentColor"
+                  className="shrink-0 text-rose-300"
+                />
+                <span>
+                  One heart per hour — come back soon.{" "}
+                  <b className="tabular-nums">{mins >= 1 ? `${mins}m` : "<1m"}</b>
+                </span>
+              </>
+            );
+            return;
+          }
+          // 5xx / anything else: clear the stamp so the user can retry.
+          setHeartedAt((prev) => {
+            const next = { ...prev };
+            delete next[id];
+            return next;
+          });
+          try {
+            window.localStorage.removeItem(heartKey(id));
+          } catch {
+            /* ignore */
+          }
+          showToast(
+            <>
+              <Heart size={14} className="shrink-0 text-rose-300" />
+              <span>Couldn&apos;t save that heart — try again.</span>
+            </>
+          );
+        })
+        .catch(() => {
+          // Network failure — same retryable revert as 5xx.
+          setCounts((prev) => {
+            const cur = prev[id];
+            if (!cur) return prev;
+            return {
+              ...prev,
+              [id]: {
+                hearts: Math.max(0, cur.hearts - 1),
+                diamonds: Math.max(0, cur.diamonds - 1),
+              },
+            };
+          });
+          setHeartedAt((prev) => {
+            const next = { ...prev };
+            delete next[id];
+            return next;
+          });
+          try {
+            window.localStorage.removeItem(heartKey(id));
+          } catch {
+            /* ignore */
+          }
+          showToast(
+            <>
+              <Heart size={14} className="shrink-0 text-rose-300" />
+              <span>Couldn&apos;t save that heart — try again.</span>
+            </>
+          );
+        });
       // App-standard reward sequence (heart float → diamond burst → flights
       // to the creator + PTS counter → "+1" pop) via the shared bus.
       if (rects.heartRect) {
