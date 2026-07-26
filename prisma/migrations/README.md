@@ -34,20 +34,26 @@ anything else:
 | --- | --- | --- |
 | `20260611120000_add_launch_banner_media` | 2026-07-18 09:07:34Z | **null** |
 
-### What a deploy needs (ops, run by a human against the real database)
+### What a deploy needs (ops — one command, run by a human)
 
-1. Resolve the failed row — pick the branch that matches reality (the column *does* exist,
-   so `applied` is almost certainly correct; confirm first):
-   ```bash
-   npx prisma migrate resolve --applied 20260611120000_add_launch_banner_media
-   ```
-2. Baseline every already-applied-but-unrecorded migration, oldest → newest:
-   ```bash
-   npx prisma migrate resolve --applied <migration_name>   # repeat per folder
-   ```
-   Verify with `npx prisma migrate status` until it reports the schema up to date.
-3. Only then is `npx prisma migrate deploy` safe — and on a **fresh** environment
-   (a new database with no `_prisma_migrations`) it already works today with no baselining.
+`scripts/baseline-migrations.ts` does the whole pass. It computes the work from the LIVE
+database (never a hardcoded list, so it stays correct as migrations are added) and **refuses
+to run unless `prisma migrate diff` confirms the database already matches `schema.prisma`** —
+because baselining is only sound when the changes really are present.
 
-These steps are deliberately **not** scripted here: they mutate migration history on a live
-Supabase database, and step 1 needs a human to confirm the failed migration's real state.
+```bash
+npx tsx scripts/baseline-migrations.ts            # inspect: prints the exact commands
+npx tsx scripts/baseline-migrations.ts --apply    # perform the baseline
+npx prisma migrate status                         # verify: "up to date"
+```
+
+As of 2026-07-25 it reports **1 unfinished + 20 unapplied** folders and confirms the schema
+already matches, so the baseline is sound to run.
+
+`migrate resolve --applied` only writes to `_prisma_migrations` — it runs no SQL and touches
+no data. It is still **deliberately left for a human to execute**: it rewrites migration
+history on a live Supabase database, and that is not an agent's call to make unprompted. Run
+it against one environment at a time.
+
+After the baseline, `npx prisma migrate deploy` is safe. A **fresh** database (no
+`_prisma_migrations`) deploys cleanly today with no baselining at all.
