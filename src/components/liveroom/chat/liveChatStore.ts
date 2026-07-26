@@ -12,6 +12,7 @@
 // Date.now / Math.random) so SSR + hydration stay stable.
 
 import { useSyncExternalStore } from "react";
+import { DEMO_MODE } from "@/lib/demoMode";
 import type { UserBadge } from "@/components/org/BadgeIcon";
 
 export type LiveChatMsg = {
@@ -84,6 +85,12 @@ function push(msg: LiveChatMsg) {
 }
 
 function startStream() {
+  // The ambient "other viewers" stream is FABRICATED chat (AUTO_LINES) —
+  // demo seam only. Outside demo it must not invent messages in a real
+  // room, and skipping it also stops a 2.4s interval that re-rendered
+  // every subscriber (including a CLOSED drawer and a MINIMIZED room)
+  // for the entire session.
+  if (!DEMO_MODE) return;
   if (timer) return;
   timer = setInterval(() => {
     const line = AUTO_LINES[autoIdx % AUTO_LINES.length];

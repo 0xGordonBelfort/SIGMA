@@ -35,6 +35,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -348,10 +349,19 @@ export function DiamondRewardsProvider({
     [spawn, nextId, pickVisibleCounter]
   );
 
+  // Memoized context value. This provider also owns the FX arrays (hearts /
+  // flying diamonds / bursts), so a single heart tap runs ~10 state updates
+  // as the animation advances. With a fresh object literal here, EVERY
+  // consumer — every cue card, board row and engagement strip mounted
+  // anywhere in the tree — re-rendered on each of those ticks. Only `bonus`
+  // actually changes; the two callbacks are already useCallback-stable.
+  const ctxValue = useMemo(
+    () => ({ bonus, registerCounter, rewardFromHeart }),
+    [bonus, registerCounter, rewardFromHeart]
+  );
+
   return (
-    <DiamondRewardsCtx.Provider
-      value={{ bonus, registerCounter, rewardFromHeart }}
-    >
+    <DiamondRewardsCtx.Provider value={ctxValue}>
       {children}
       {mounted &&
         createPortal(

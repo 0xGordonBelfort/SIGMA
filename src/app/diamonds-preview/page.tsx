@@ -3,10 +3,12 @@
 // Currently Minting carousel, all-collections table). Same pattern as
 // /collections-preview; nothing here ships until the main-app integration.
 import { DiamondsLandingPreview } from "@/components/collections/DiamondsLandingPreview";
+import { notFound } from "next/navigation";
 
 export const dynamic = "force-dynamic";
 
 export default function DiamondsPreviewPage() {
+  if (process.env.NODE_ENV !== "development") notFound();
   return (
     <>
       {/* Route-scoped: remap the app's neutral "ink" chrome to the top
