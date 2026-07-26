@@ -617,11 +617,16 @@ function ChatMsgMenu({
   style,
   onShareDM,
   onClose,
+  isPrivate = false,
 }: {
   style: CSSProperties;
   /** Opens the real Share-via-DM modal pre-loaded with this message. */
   onShareDM: () => void;
   onClose: () => void;
+  /** Stage-only ("Private") note — forwarding it off the stage would defeat
+   *  the visibility the sender chose, so the DM action is withheld and the
+   *  menu says why instead of silently offering it. */
+  isPrivate?: boolean;
 }) {
   return (
     <>
@@ -631,18 +636,24 @@ function ChatMsgMenu({
         className="absolute z-50 min-w-[184px] rounded-xl border border-white/15 shadow-2xl py-1"
         style={{ ...style, background: "#242429" }}
       >
-        <button
-          type="button"
-          role="menuitem"
-          onClick={() => {
-            onShareDM();
-            onClose();
-          }}
-          className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-ink-100 hover:bg-white/10 transition text-left"
-        >
-          <Send size={15} className="text-ink-300 shrink-0" />
-          Send via DM
-        </button>
+        {isPrivate ? (
+          <p className="px-3 py-2 text-[12.5px] font-semibold leading-snug text-ink-400">
+            Private note — stage only
+          </p>
+        ) : (
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onShareDM();
+              onClose();
+            }}
+            className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-ink-100 hover:bg-white/10 transition text-left"
+          >
+            <Send size={15} className="text-ink-300 shrink-0" />
+            Send via DM
+          </button>
+        )}
       </div>
     </>
   );
@@ -1012,6 +1023,7 @@ export function StageChatTab({
                   message: `"${m.body}" — @${uname} in Stage Chat`,
                 })
               }
+              isPrivate={!!m.private}
               onClose={() => setMsgMenu(null)}
             />
           );
