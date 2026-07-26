@@ -1,5 +1,7 @@
 node_modules/
 .next/
+# Per-port dev build dirs (NEXT_DIST_DIR — see next.config.ts)
+.next-*/
 .vercel/
 out/
 dist/
