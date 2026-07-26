@@ -22,7 +22,7 @@ import { cn } from "@/lib/utils";
 import { NoWalletError, TxError } from "@/lib/solana/useSigma";
 import { useTokenTrade } from "@/lib/solana/useTokenTrade";
 import { useReferrerWallet } from "@/lib/solana/useReferrerWallet";
-import { getActivePreset } from "@/lib/launchpad/tradePresets";
+import { getActivePreset, useTradePresets } from "@/lib/launchpad/tradePresets";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { PriorityFeeModal } from "./PriorityFeeModal";
 import { TokenGraphic } from "./TokenGraphic";
@@ -63,6 +63,12 @@ export function SimpleSwapPanel({
   const trade = useTokenTrade(launch);
   // Referral payout wallet (?ref= link or signup referrer) — AMM swaps only.
   const referrer = useReferrerWallet();
+  // Active trade preset — the ticket applies its slippage as the on-chain
+  // min-out guard, so the number is shown here rather than left invisible.
+  // Editing lives in ONE place (⚡ Trade Settings) so the two can't diverge.
+  const tradePresets = useTradePresets();
+  const activeSlippagePct =
+    tradePresets.presets[tradePresets.active].slippagePct;
   // Live SOL/USD from the shared oracle hook — null until first load.
   // USD/USDC-denominated submits fail closed (inline error) while null.
   const { price: solUsd } = useSolUsd();
@@ -363,6 +369,12 @@ export function SimpleSwapPanel({
             );
           })}
         </div>
+        <span
+          className="ml-auto mr-1 text-[10px] font-semibold tabular-nums text-ink-400"
+          title={`Slippage ${activeSlippagePct}% — from the active ⚡ Trade Settings preset (${tradePresets.active}). Change it there.`}
+        >
+          {activeSlippagePct}% slip
+        </span>
         <button
           type="button"
           aria-label="Trade settings"
