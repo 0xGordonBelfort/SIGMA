@@ -25,3 +25,28 @@ export function formatRelative(date: Date | string) {
 export function generateRoomName(streamId: string) {
   return `sigma-${streamId}-${Date.now().toString(36)}`;
 }
+
+/** One calendar month after `from`, CLAMPED to the target month's last day.
+ *
+ *  Plain `d.setMonth(d.getMonth() + 1)` OVERFLOWS when the target month is
+ *  shorter — Jan 31 → Mar 3, Aug 31 → Oct 1 — which stretches a "month" to
+ *  28–34 days and drifts every month-end renewal anniversary forward. Used by
+ *  every subscription/billing period-end calculation (creator subs, org
+ *  checkout, USDC + Solana subscription creates) so they all agree.
+ *  Time-of-day is preserved.
+ */
+export function addOneMonth(from: Date): Date {
+  const end = new Date(from);
+  const day = end.getDate();
+  // Park on the 1st first so the month bump itself can't overflow.
+  end.setDate(1);
+  end.setMonth(end.getMonth() + 1);
+  // Day 0 of the FOLLOWING month = last day of the target month.
+  const daysInTarget = new Date(
+    end.getFullYear(),
+    end.getMonth() + 1,
+    0
+  ).getDate();
+  end.setDate(Math.min(day, daysInTarget));
+  return end;
+}

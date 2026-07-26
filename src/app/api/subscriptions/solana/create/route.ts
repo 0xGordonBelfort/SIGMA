@@ -29,6 +29,7 @@
 //     into the period is strictly better than voiding it.
 //   • replayed signature → Payment.externalId dupe check (idempotent).
 import { NextResponse } from "next/server";
+import { addOneMonth } from "@/lib/utils";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
@@ -230,8 +231,7 @@ export async function POST(req: Request) {
       // renewal keeps the remainder; grace catch-up rolls from now).
       const base =
         live.currentPeriodEnd > now ? new Date(live.currentPeriodEnd) : now;
-      const periodEnd = new Date(base);
-      periodEnd.setMonth(periodEnd.getMonth() + 1);
+      const periodEnd = addOneMonth(base);
       sub = await tx.subscription.update({
         where: { id: live.id },
         data: {
@@ -247,8 +247,7 @@ export async function POST(req: Request) {
         },
       });
     } else {
-      const periodEnd = new Date(now);
-      periodEnd.setMonth(periodEnd.getMonth() + 1);
+      const periodEnd = addOneMonth(now);
       // Explicit kind — the schema default is the retired ACCESS kind,
       // which grants no badge (getBadgesForUsers filters on
       // kind: GREEN_MATRIX). Row shape matches what the Stripe webhook

@@ -60,6 +60,10 @@ export function ConversationThread({
   const [messages, setMessages] = useState<Message[]>([]);
   const [draft, setDraft] = useState("");
   const [loading, setLoading] = useState(true);
+  // A failed initial load is NOT an empty thread — without this the
+  // skeleton span forever on any network/API failure.
+  const [loadError, setLoadError] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
   const [sending, setSending] = useState(false);
   // Older-history pagination — the API caps each page at 50 (its default
   // take) and supports ?cursor=<createdAt>; scrolling to the top pulls
@@ -94,17 +98,32 @@ export function ConversationThread({
 
   // Initial fetch
   useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setLoadError(false);
     fetch(`/api/conversations/${conversationId}/messages`)
-      .then((r) => r.json())
+      .then(async (r) => {
+        if (!r.ok) throw new Error(String(r.status));
+        return r.json();
+      })
       .then((d) => {
+        if (cancelled) return;
         const rows: Message[] = d.messages ?? [];
         setMessages(rows);
         // The API serves its default 50-message page — a full page means
         // older history (probably) exists above it.
         setHasMore(rows.length >= DM_PAGE_SIZE);
         setLoading(false);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setLoadError(true);
+        setLoading(false);
       });
-  }, [conversationId]);
+    return () => {
+      cancelled = true;
+    };
+  }, [conversationId, reloadKey]);
 
   /** Pull the page BEFORE the oldest loaded message and prepend it,
    *  keeping the viewport anchored on the row the user was looking at. */
@@ -331,6 +350,19 @@ export function ConversationThread({
       >
         {loading ? (
           <ThreadSkeleton />
+        ) : loadError ? (
+          <div className="pt-10 text-center">
+            <p className="text-sm font-semibold text-ink-200">
+              Couldn&apos;t load this conversation
+            </p>
+            <button
+              type="button"
+              onClick={() => setReloadKey((k) => k + 1)}
+              className="mt-3 rounded-full border border-ink-600 px-4 py-1.5 text-xs font-bold text-white transition hover:bg-white/[0.06]"
+            >
+              Try again
+            </button>
+          </div>
         ) : messages.length === 0 ? (
           <div className="pt-10 text-center text-sm text-ink-500">
             No messages yet. Say hi 👋
