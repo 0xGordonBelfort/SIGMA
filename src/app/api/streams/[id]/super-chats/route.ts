@@ -185,6 +185,11 @@ export async function POST(
       message: body.message,
       method: body.method,
       status: "PENDING",
+      // Record the creator-side destination this tip is quoted AGAINST, so
+      // confirm verifies the transfer landed where the viewer was told to
+      // send it — not wherever the wallet resolves to minutes later.
+      // USDC only; the card path has no on-chain destination.
+      creatorWallet: body.method === "USDC" ? creatorWallet : null,
     },
   });
 

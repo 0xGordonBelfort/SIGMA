@@ -297,7 +297,19 @@ export function NewLiveRoomPreview({
   // defaults to the Host toggle; EMBEDDED rooms (opened via openRoom) are
   // host-role ONLY when the opener said so (a Go Live / own-room path) —
   // rooms joined from a card/drawer default to AUDIENCE (deny by default).
-  const viewerIsRoomHost = !embedded || Boolean(roomMeta?.viewerIsHost);
+  // Host when: not embedded (the standalone preview), the opener explicitly
+  // said so, OR the viewer demonstrably IS this room's host (id match, or
+  // handle match for openers that only carry a handle). Everything else is
+  // audience — deny by default.
+  const viewerIsRoomHost =
+    !embedded ||
+    Boolean(roomMeta?.viewerIsHost) ||
+    Boolean(
+      currentUser &&
+        ((roomMeta?.hostUserId && roomMeta.hostUserId === currentUser.id) ||
+          (roomMeta?.hostUsername &&
+            roomMeta.hostUsername === currentUser.username))
+    );
 
   // The signed-in VIEWER — the chat author (and the room's creator only when
   // viewerIsRoomHost). The room HOST can change via hand-off, so the display

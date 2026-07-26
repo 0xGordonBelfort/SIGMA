@@ -88,7 +88,13 @@ export async function POST(
   // Creator leg: embedded Sigma Wallet first, legacy external fallback
   // (payoutWallet, the house rule), treasury ONLY when the creator has no
   // wallet at all — MUST stay in lockstep with the create route.
+  // Prefer the destination RECORDED at creation (sc.creatorWallet): that is
+  // the address the viewer was actually given, so a creator who links or
+  // changes a wallet mid-flight can no longer turn a valid payment into
+  // PAYMENT_NOT_VERIFIED. Rows created before that column existed fall back
+  // to re-deriving, which is the previous behavior verbatim.
   const creatorWallet =
+    (sc as any).creatorWallet ||
     (stream as any).superChatReceiverWallet ||
     (stream.creator ? payoutWallet(stream.creator) : null) ||
     process.env.SOLANA_TREASURY_ADDRESS ||

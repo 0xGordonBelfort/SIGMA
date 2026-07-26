@@ -1090,6 +1090,14 @@ model SuperChat {
   message             String
   method              SuperChatMethod
   status              SuperChatStatus @default(PENDING)
+  // For USDC: the creator-side destination this super chat was quoted
+  // AGAINST, recorded at creation. The confirm step verifies the on-chain
+  // transfer landed here instead of re-deriving the wallet — a creator who
+  // links or changes a wallet mid-flight used to fail verification even
+  // though the viewer paid exactly the address they were given. Null for
+  // card payments and for rows created before this column existed (confirm
+  // falls back to re-deriving, the old behavior).
+  creatorWallet       String?
   // For USDC: on-chain transfer signature/hash
   txHash              String?
   // For card: Stripe Checkout / PaymentIntent id
