@@ -41,6 +41,36 @@
       "static/chunks/webpack.js",
       "static/chunks/main-app.js",
       "static/chunks/app/foryou-preview/page.js"
+    ],
+    "/api/posts/[id]/like/route": [
+      "static/chunks/webpack.js",
+      "static/chunks/main-app.js",
+      "static/chunks/app/api/posts/[id]/like/route.js"
+    ],
+    "/api/terminal/board/route": [
+      "static/chunks/webpack.js",
+      "static/chunks/main-app.js",
+      "static/chunks/app/api/terminal/board/route.js"
+    ],
+    "/api/cue-hearts/route": [
+      "static/chunks/webpack.js",
+      "static/chunks/main-app.js",
+      "static/chunks/app/api/cue-hearts/route.js"
+    ],
+    "/api/launchpad/live/route": [
+      "static/chunks/webpack.js",
+      "static/chunks/main-app.js",
+      "static/chunks/app/api/launchpad/live/route.js"
+    ],
+    "/api/prediction-markets/open/route": [
+      "static/chunks/webpack.js",
+      "static/chunks/main-app.js",
+      "static/chunks/app/api/prediction-markets/open/route.js"
+    ],
+    "/api/me/dock/route": [
+      "static/chunks/webpack.js",
+      "static/chunks/main-app.js",
+      "static/chunks/app/api/me/dock/route.js"
     ]
   }
 }
