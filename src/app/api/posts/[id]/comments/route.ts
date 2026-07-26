@@ -2,6 +2,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
+import { MENTION_RE } from "@/lib/notifications";
 import { getCurrentUser, requireUser } from "@/lib/auth";
 import { createNotification, fanoutMentions } from "@/lib/notifications";
 import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
@@ -73,7 +74,7 @@ export async function POST(
   // reply. Authors can always reply to themselves regardless of the gate.
   const parent = await prisma.post.findUnique({
     where: { id },
-    select: { authorId: true, replyAudience: true },
+    select: { authorId: true, replyAudience: true, body: true },
   });
   if (!parent) {
     return NextResponse.json({ error: "PARENT_NOT_FOUND" }, { status: 404 });
@@ -111,12 +112,21 @@ export async function POST(
         );
       }
     } else if (parent.replyAudience === "MENTIONED") {
-      // Mention parsing isn't wired yet — until then, "Only mentioned"
-      // means only the author can reply.
-      return NextResponse.json(
-        { error: "REPLIES_RESTRICTED_TO_MENTIONED" },
-        { status: 403 }
+      // "Only mentioned" now means what it says: anyone @-mentioned in the
+      // post may reply. Uses the SAME parser the mention fan-out runs, so a
+      // user notified as mentioned can never be refused a reply. (It used to
+      // 403 everyone but the author, because mention parsing didn't exist.)
+      const mentioned = new Set(
+        [...(parent.body ?? "").matchAll(MENTION_RE)].map((m) =>
+          m[1].toLowerCase()
+        )
       );
+      if (!mentioned.has(me.username.toLowerCase())) {
+        return NextResponse.json(
+          { error: "REPLIES_RESTRICTED_TO_MENTIONED" },
+          { status: 403 }
+        );
+      }
     }
   }
 

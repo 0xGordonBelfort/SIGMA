@@ -134,7 +134,10 @@ export async function fanoutNewPost(args: {
  *  can be shorter, so no minimum here). Trailing (?![a-z0-9_]) stops the
  *  match at the first non-handle char so "@maya's" resolves "maya";
  *  non-existent handles are dropped by the DB lookup below. */
-const MENTION_RE = /@([a-z0-9_]{1,20})(?![a-z0-9_])/gi;
+/** The ONE mention parser — fan-out and the "Only mentioned" reply gate must
+ *  agree on what counts as a mention, or a user notified as mentioned could
+ *  still be refused a reply. */
+export const MENTION_RE = /@([a-z0-9_]{1,20})(?![a-z0-9_])/gi;
 
 /**
  * Fan out MENTION notifications for every @handle named in a post or
