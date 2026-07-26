@@ -1,7 +1,8 @@
-# Sigma audit fix-loop — handoff (Fable 5 → Opus 5)
+# Sigma audit fix-loop — COMPLETE
 
-**Written 2026-07-25 by Fable 5** at the point Fable 5's weekly usage ran low.
-Pick this up and continue the loop; everything you need is below.
+**Written 2026-07-25. Updated when the last finding closed — the audit is CLEAR.**
+Kept as the record of what was fixed, how it was verified, and what still needs
+a product decision.
 
 ---
 
@@ -11,7 +12,7 @@ Audit baseline: `main@2786f0f`, **254 verified findings** (2 P0 · 35 P1 · 117 
 plus the 5 user-reported known issues (K1–K5). Report artifact:
 <https://claude.ai/code/artifact/0ea6c253-f6cb-45db-8903-00c8533a85fd>
 
-**Current HEAD: `e5913e6`** — 31 commits on `main`, working tree clean, `npx tsc --noEmit` green.
+**Current HEAD: `f3aa19e`** — 36 commits on `main`, working tree clean, `npx tsc --noEmit` green.
 
 | Bucket | Status |
 | --- | --- |
@@ -19,11 +20,12 @@ plus the 5 user-reported known issues (K1–K5). Report artifact:
 | Known issues K1–K5 | ✅ fixed (all verified in-browser) |
 | P1 (35) | ✅ fixed |
 | P2 (117) | ✅ fixed |
-| P3 (95) | 🟡 **75 fixed, 20 remain** — listed in §4 |
+| P3 (95) | ✅ fixed |
 | Live-room audience gating | ✅ fixed **and re-verified on :3050** (treated as P0) |
 
-**Nothing is known-broken.** The 20 remaining items are P3 nits (dead code, stale
-comments, cosmetic inconsistencies, two real-but-minor functional gaps).
+**All 254 findings + K1–K5 are closed. Nothing is known-broken.**
+What remains is the product-decision list in §7 — deliberate open questions, not defects.
+Every fix was verified against the running app on **:3050**.
 
 ## 2. Servers
 
@@ -64,39 +66,34 @@ against `currentUser.id`. Either add the creator id at the `openRoom` call sites
 Go Live a path that passes `viewerIsHost: true`. Today Go Live routes to legacy
 `/streams/new`, so nobody is locked out of a room they host.
 
-## 4. Remaining ledger — 20 P3s
+## 4. Remaining ledger — EMPTY
 
-Machine-readable: `/Users/maxgains/Documents/Claude/Projects/sigma-audit-remaining-p3.json`
-(full 254-finding set: `sigma-audit-findings-full.json`, same folder — copied out of `/tmp`,
-which gets wiped nightly). Each entry has `file`, `line`, `code_quote`, `description`,
-`repro`, `suggested_fix`.
+All 95 P3s are fixed. The final 20 (the two fleet clusters that died on the spend
+limit) were completed by hand in four verified batches:
 
-These are the two fleet clusters that died on the spend limit (P3TERM, P3LIVE):
+- **SuperChat balance guard** — Send disabled + relabeled while the wallet can't cover the
+  tip, guard inside `submit()`, Apple-Pay button opens the real Privy on-ramp.
+- **DexScreener instant buy** — continues into quote+buy after connecting (it used to
+  consume the click and silently never buy); failures surface as toasts.
+- **Invisible-modal trap** — both clip modals close when the viewport drops below `lg`
+  instead of leaving the page scroll-locked behind hidden UI.
+- **Room drawer honesty** — row menus no longer confirm actions that never ran; the
+  pinned-chart ⋮ became an × to match its instant-unpin behavior.
+- **Hydration** — `useLocalFavorites` starts empty and loads storage on mount (starred
+  mints no longer mismatch between server HTML and first client render).
+- **Data agreement** — DEX mid-curve rows carry `phase: "live"` so the row badge and the
+  BondingBar stop contradicting each other; Tv2Chart's popover prices off real supply.
+- **No 404 links** — `ChartCallout.isReal` gates profile navigation; procedural callers
+  render inert instead of navigating to a not-found page.
+- **Pin consistency** — `PinnedItemsApi.available` (stamped by the provider) makes board
+  rows, screener rows and cue-card menus all do the REAL pin where a pinned area exists
+  and show the same honest message where it doesn't.
+- Plus: dead `onCallOut` removed, SPA navigation for 'start a space', 10-char handle cap
+  on presale cards, real launch age in the quote preview, voice-FX seek clamped, and four
+  stale doc comments corrected.
 
-**Terminal / cue cards (13)** — `TerminalTokenRow.tsx:545` orphaned `onCallOut` dead code ·
-`TerminalTokenRow.tsx:1095` same ⋮ action behaves differently across sibling surfaces ·
-`DexScreener.tsx:1638` Instant Buy stops after wallet connect (**real functional gap**) ·
-`dexScreenerData.ts:229` mid-curve rows carry `phase:'graduated'` contradicting their badge ·
-`CalloutDetailModal.tsx:236` popover avatar 404s for fixture handles ·
-`Tv2Chart.tsx:556` popover uses the deprecated 1e9 fixture supply ·
-`TokenTradingView.tsx:317` classic chart toolbar buttons dead ·
-`LaunchDetailModal.tsx:4930` Sigma Voice ⋯ preventDefault-only stubs ·
-`TradeViewV2.tsx:2707` 'start a space' uses `window.location.href` (full reload) ·
-`CueCardMenu.tsx:149` Pin/Overlay coming-soon stubs · `PreSaleCueCard.tsx:275` missing the
-10-char handle cap · `PreSaleCueCard.tsx:134` hand-rolled status badges vs shared `CuePill` ·
-`CreatorTokenCueCard.tsx:88` quote preview always shows age "0m" ·
-`useLocalFavorites.ts:85` watchlist ★ hydration mismatch ·
-`PredictionMarketCueCard.tsx:129` stale doc comment.
-
-**Live room / clips (5)** — `ContentSlot.tsx:3702` token-tab ⋮ confirms actions that never ran ·
-`ContentSlot.tsx:2709` pinned-chart ⋮ instantly unpins instead of opening a menu ·
-`SuperChatModal.tsx:410` Apple Pay Pay is a no-op **and Send ignores insufficient balance**
-(**do this one first — money-adjacent**) · `ClipsReelModal.tsx:164` shrinking below `lg`
-leaves an invisible modal holding a scroll lock · `CreateClipStudio.tsx:1107` voice-FX
-audition seeks to t=8s (silent for short clips).
-
-Suggested order: SuperChat balance guard → DexScreener Instant Buy → the two ContentSlot ⋮
-menus → the scroll-lock trap → the rest (cosmetic).
+Historical data (kept for reference):
+`~/Documents/Claude/Projects/sigma-audit-findings-full.json` — all 254 findings.
 
 ## 5. How to run the loop (this worked; reuse it)
 
