@@ -135,19 +135,24 @@ no schema changes without flagging; if a product decision is needed, implement t
 - `npm run dev` on a fresh server needs ~10–60 s to compile a heavy route; a `000`/timeout is
   usually "still compiling", not "hung" (I nearly killed a healthy server over this).
 
-## 7. Product decisions awaiting the user (~40, none blocking)
+## 7. Product decisions — see OPEN-DECISIONS.md
 
-Collected in the wave outputs (`tasks/w8hbo0xjj.output`, `tasks/wleq3nupi.output` — copy out
-of `/tmp` if still needed). The recurring ones: clip→post backing for mock reels (blocks real
-clip comments + quoting); a `SuperChat.creatorWallet` column so confirm verifies against the
-recorded wallet; own-room host detection (§3); whether dock default modules should drop
-fixture data; a drafts-list surface (drafts persist but nothing lists them); a slippage
-control on the trade ticket (the submit path already reads `getActivePreset().slippagePct`).
+The agents flagged **78** items (this section previously said "~40" — an undercount).
+Every one now has an explicit disposition in **`OPEN-DECISIONS.md`**:
+12 CLOSED (fixed since flagging), 9 NO ACTION (verified — including one flag that was
+based on stale memory and would have broken a live billing surface), 41 RESOLVED BY
+DESIGN (already honest), and **16 genuine product calls** ranked by what they unlock.
 
-Each was left working, labeled, or hidden — **never fake**.
+Nothing is faked: every unbuilt affordance works, says it isn't available yet, or is hidden.
 
 ## 8. Schema changes made this session
 
 `PostDraft` (composer drafts), `Callout.quote` (quote-first calls), `CueHeart` (cue-card heart
-ledger). All pushed to the dev DB via `prisma db push`. **No migration files were written** —
-generate them before any deploy.
+ledger), plus `CalloutReward @@unique([calloutId, multiple])` and a partial unique index on
+`MarketEngagement` toggle kinds.
+
+**Migration files are written and verified** — see `prisma/migrations/README.md`, which also
+documents a PRE-EXISTING deploy blocker: the migration history was never baselined (this repo
+was developed with `db push`), and one row is stuck unfinished, so `migrate deploy` needs a
+one-time `migrate resolve` pass on the existing database. A fresh database deploys cleanly
+today.
