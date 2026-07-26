@@ -741,7 +741,13 @@ function CommunityGridCard({
           )}
         </span>
         <div className="min-w-0 flex-1">
-          {c.creator.isReal ? (
+          {!c.creator.handle ? (
+            // No creator identity exists for this launch (no Sigma owner, no
+            // on-chain address) — say so rather than render a fake @mention.
+            <span className="block max-w-full truncate text-[12.5px] font-bold text-ink-400">
+              Creator unknown
+            </span>
+          ) : c.creator.isReal ? (
             <Link
               href={`/profile/${c.creator.handle}`}
               className="block max-w-full truncate text-[12.5px] font-bold text-sky-400 transition hover:text-sky-300 hover:underline hover:underline-offset-2"

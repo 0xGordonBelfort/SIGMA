@@ -112,6 +112,9 @@ export async function getCommunities(): Promise<CommunityCardVM[]> {
             marketCapUsd: true,
             change24hPct: true,
             createdById: true,
+            // Real on-chain creator — the honest fallback when no Sigma
+            // user owns the launch (see the creator mapping below).
+            creatorAddress: true,
             createdBy: {
               select: { username: true, avatarUrl: true },
             },
@@ -161,13 +164,31 @@ export async function getCommunities(): Promise<CommunityCardVM[]> {
         Math.floor((now - r.createdAt.getTime()) / 86_400_000)
       ),
       gated: r.minHoldRaw > 0n,
+      // Creator identity, in descending order of truth:
+      //   1. the Sigma user who owns the launch (links to their profile);
+      //   2. the REAL on-chain creator wallet, truncated (no profile to
+      //      link to — isReal:false keeps it from routing to a 404);
+      //   3. the seeded demo handle — DEMO_MODE ONLY. Outside demo a real
+      //      community must never wear an invented @handle (the same rule
+      //      the market cue cards follow).
       creator: realCreator
         ? {
             handle: realCreator.username,
             avatarUrl: realCreator.avatarUrl,
             isReal: true,
           }
-        : { handle: extras.demoHandle, avatarUrl: null, isReal: false },
+        : r.launch.creatorAddress
+          ? {
+              handle: `${r.launch.creatorAddress.slice(0, 4)}…${r.launch.creatorAddress.slice(-4)}`,
+              avatarUrl: null,
+              isReal: false,
+            }
+          : DEMO_MODE
+            ? { handle: extras.demoHandle, avatarUrl: null, isReal: false }
+            // No Sigma owner and no on-chain address: there is no identity
+            // to show. Empty handle → the card renders "Creator unknown" as
+            // plain text instead of a fake @mention.
+            : { handle: "", avatarUrl: null, isReal: false },
       live:
         r.launch.createdById != null
           ? liveCreatorIds.has(r.launch.createdById)
