@@ -1500,6 +1500,9 @@ interface RowHandlers {
   openQuote: (launch: FakeSigmaLaunch) => void;
   openReact: (launch: FakeSigmaLaunch) => void;
   pin: (item: PinnedItem) => void;
+  /** False when no pinned area exists — rows then show the honest
+   *  coming-soon toast instead of pinning into the void. */
+  pinAvailable: boolean;
   shareViaDM: (payload: ShareDMPayload) => void;
   favorites: FavoritesApi;
   boosts: DexBoostsApi;
@@ -1972,13 +1975,17 @@ function DexRowItem({
                   message: `Check out $${launch.ticker} on Sigma DEX`,
                 }),
               onPinLiveRoom: () =>
-                h.pin({
-                  id: `token:${launch.mint}`,
-                  kind: "token",
-                  label: `$${launch.ticker}`,
-                  sublabel: launch.name,
-                  data: launch,
-                }),
+                h.pinAvailable
+                  ? h.pin({
+                      id: `token:${launch.mint}`,
+                      kind: "token",
+                      label: `$${launch.ticker}`,
+                      sublabel: launch.name,
+                      data: launch,
+                    })
+                  : flashItemToast(
+                      `Pin to Live Room — coming soon for $${launch.ticker}`
+                    ),
               onVideoOverlay: () =>
                 flashItemToast("Video Overlay — coming to Live Rooms"),
               onReactVideo: () => h.openReact(launch),
@@ -2401,7 +2408,7 @@ export function DexScreener({
   const sigma = useSigma();
   const { price: liveSolUsd } = useSolUsd();
   const { openQuote, repost, openReact, composer } = useTokenQuote();
-  const { pin } = usePinnedItems();
+  const { pin, available: pinAvailable } = usePinnedItems();
   const { shareViaDM, dmModal } = useShareDM();
 
   const query = searchQuery.trim().toLowerCase();
@@ -2454,6 +2461,7 @@ export function DexScreener({
     openQuote,
     openReact,
     pin,
+    pinAvailable,
     shareViaDM,
     favorites,
     boosts,

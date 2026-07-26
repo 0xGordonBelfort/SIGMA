@@ -85,7 +85,10 @@ export function toQuotedLaunch(
     raisedSol: presale ? vm.raisedSol : null,
     graduationSol: presale ? vm.targetSol : 116,
     chartSeries: [],
-    launchedAt: new Date().toISOString(),
+    // The VM's REAL launch time — stamping "now" made the quote-composer
+    // preview show a fresh "0m" age for days-old tokens while the posted
+    // card showed the true age.
+    launchedAt: vm.launchedAt ?? new Date().toISOString(),
     degen: false,
     degenUntil: null,
   };
@@ -403,7 +406,9 @@ export function CreatorTokenCueCard({
   // Same primitives as the grid card, re-arranged: a clean art SQUARE on the
   // left (only a status badge top-left — no star, no ⋮, no % on the art), the
   // content column on the right (name · $ticker+age · MC + bond% LCD · creator),
-  // and the ◆-left/♥-right reactions row spanning the bottom.
+  // and NO reactions row — on the timeline the ♥/◆ pair lives in the
+  // engagement strip rendered BELOW the card (the d49be19 de-dup rule),
+  // so the card must not render its own or the metrics appear twice.
   if (layout === "timeline") {
     return (
       <article

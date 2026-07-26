@@ -110,7 +110,8 @@ export function PreSaleCueCard({
   // Same primitives as the grid presale card, re-arranged: a clean art SQUARE
   // on the left (only the PRESALE badge top-left — no star/⋮/% on the art), the
   // content column on the right (name · $ticker+age · raised/target + blue
-  // fill% LCD · creator), and the ◆-left/♥-right reactions row on the bottom.
+  // fill% LCD · creator). NO reactions row: on the timeline the ♥/◆ pair
+  // lives in the engagement strip BELOW the card (the d49be19 de-dup rule).
   if (layout === "timeline") {
     return (
       <article
@@ -293,6 +294,7 @@ export function PreSaleCueCard({
         ref={pfpRef}
         creator={vm.creator}
         onDemoProfile={onDemoProfile}
+        truncateHandle={10}
         className="mt-[9px]"
       />
 
