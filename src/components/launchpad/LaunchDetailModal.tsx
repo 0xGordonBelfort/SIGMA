@@ -128,6 +128,7 @@ import { VerifiedCheck } from "@/components/verification/VerifiedCheck";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { PinnedItemsProvider, type PinnedItem } from "./pinnedItems";
+import { flashItemToast } from "./standardItemActions";
 import { OverlayItemsProvider, useOverlayItems } from "./overlayItems";
 import { useOverlayDrag, type OverlayPos } from "./useOverlayDrag";
 import {
@@ -4927,7 +4928,13 @@ const SigmaVoiceSuperChatsStrip = memo(function SigmaVoiceSuperChatsStrip({
             type="button"
             aria-label="Super chat options"
             className="absolute bottom-1 right-1 h-7 w-7 inline-flex items-center justify-center text-white/85 hover:text-white transition"
-            onClick={(e) => e.preventDefault()}
+            // The live room's SuperChatActionsMenu isn't mounted in this
+            // modal preview — say so rather than opening nothing (the
+            // affordance stays so the card keeps its locked composition).
+            onClick={(e) => {
+              e.preventDefault();
+              flashItemToast("Super Chat actions — open the live room");
+            }}
           >
             <span className="text-[18px] leading-none font-bold">⋯</span>
           </button>
@@ -5007,7 +5014,13 @@ const SigmaVoicePinnedPostsStrip = memo(function SigmaVoicePinnedPostsStrip({
             type="button"
             aria-label="Pinned post options"
             className="absolute top-2 right-2 h-7 w-7 inline-flex items-center justify-center text-white/85 hover:text-white transition z-10"
-            onClick={(e) => e.preventDefault()}
+            // Same as the super-chat strip above: the room's pinned-post
+            // menu isn't mounted here, so the button says so instead of
+            // being an inert affordance.
+            onClick={(e) => {
+              e.preventDefault();
+              flashItemToast("Pinned post actions — open the live room");
+            }}
           >
             <span className="text-[18px] leading-none font-bold">⋯</span>
           </button>

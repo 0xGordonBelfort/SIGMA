@@ -29,6 +29,7 @@ import { standardItemActions } from "@/components/launchpad/standardItemActions"
 import { useShareDM } from "@/components/launchpad/useShareDM";
 import { useTokenQuote } from "@/components/launchpad/useTokenQuote";
 import { CreatePostModal } from "@/components/post/CreatePostModal";
+import { usePinnedItems } from "@/components/launchpad/pinnedItems";
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import type { LaunchCardData } from "@/lib/launchpad/serialize";
 
@@ -103,6 +104,8 @@ function CueCardMenuActive({
   onToast: (msg: ReactNode) => void;
 }) {
   const { shareViaDM, dmModal } = useShareDM();
+  // Pin target — present only inside a pinned area (e.g. the token modal).
+  const pinned = usePinnedItems();
   // React with Video — the shared ReactStudioLauncher via useTokenQuote.
   // This component is a PERSISTENT host (stays armed after the dropdown
   // closes), so mounting the launcher here honors the hoisting lesson:
@@ -145,17 +148,26 @@ function CueCardMenuActive({
         avatarUrl: share.avatarUrl,
         message: share.message,
       }),
-    // TODO: wire to the Live Room pinned-bubbles flow when a host-side
-    // launcher exists outside the room shell.
+    // Real pin where a pinned area exists (the same rule the board /
+    // screener row menus follow); the honest message elsewhere — a
+    // host-side launcher outside the room shell still doesn't exist.
     onPinLiveRoom: () =>
-      onToast(
-        <>
-          <Pin size={13} className="text-green-300" />
-          <span>
-            Pin to Live Room — coming soon for <b>{displayName}</b>
-          </span>
-        </>
-      ),
+      pinned.available && quotedLaunch
+        ? pinned.pin({
+            id: `token:${quotedLaunch.mint}`,
+            kind: "token",
+            label: displayName,
+            sublabel: share.title,
+            data: quotedLaunch,
+          })
+        : onToast(
+            <>
+              <Pin size={13} className="text-green-300" />
+              <span>
+                Pin to Live Room — coming soon for <b>{displayName}</b>
+              </span>
+            </>
+          ),
     // No overlay launcher exists outside the live-room stack yet.
     onVideoOverlay: () =>
       onToast(
