@@ -1,8 +1,6 @@
 {
-  "/api/cue-hearts/route": "app/api/cue-hearts/route.js",
-  "/page": "app/page.js",
   "/foryou-preview/page": "app/foryou-preview/page.js",
-  "/liveroom-v2-preview/page": "app/liveroom-v2-preview/page.js",
-  "/diamonds-preview/page": "app/diamonds-preview/page.js",
-  "/trenches-preview/page": "app/trenches-preview/page.js"
+  "/page": "app/page.js",
+  "/trenches-preview/page": "app/trenches-preview/page.js",
+  "/liveroom-v2-preview/page": "app/liveroom-v2-preview/page.js"
 }
