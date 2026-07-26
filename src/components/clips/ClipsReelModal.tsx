@@ -50,6 +50,10 @@ interface ApiClip {
   /** Render lifecycle (PENDING → RENDERING → READY | FAILED); null =
    *  plain upload. Until READY the videoUrl is the un-encoded master. */
   renderStatus: string | null;
+  /** Backing timeline Post — present for clips created after the
+   *  backing-post rollout (and for older ones once the backfill script has
+   *  run). Quote / repost / reply target this id. */
+  postId: string | null;
   author: {
     username: string;
     displayName: string | null;
@@ -72,6 +76,9 @@ function relTime(iso: string): string {
 function shapeClip(c: ApiClip): MockClip {
   return {
     id: c.id,
+    // Threads the backing post through so the reel's quote/repost actions
+    // hit the real APIs instead of degrading to a local-only toggle.
+    postId: c.postId ?? undefined,
     title: c.title,
     thumbnailUrl:
       c.thumbnailUrl ?? `https://picsum.photos/seed/clip-${c.id}/640/360`,
