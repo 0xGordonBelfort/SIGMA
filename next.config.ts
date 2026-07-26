@@ -1,6 +1,16 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  // Per-server build directory.
+  //
+  // Two `next dev` instances started from THIS checkout (e.g. :3000 for the
+  // app and :3050 for design review) both write `.next` by default. They race
+  // on the same chunk manifest, and the loser serves a poisoned graph —
+  // "TypeError: Cannot read properties of undefined (reading 'call')" out of
+  // webpack-runtime, which surfaces as random route 500s (a heart tap that
+  // silently reverts, a page that won't compile). Set NEXT_DIST_DIR per port
+  // and each server gets its own build output.
+  distDir: process.env.NEXT_DIST_DIR || ".next",
   reactStrictMode: true,
   images: {
     formats: ["image/avif", "image/webp"],
