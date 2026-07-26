@@ -100,6 +100,19 @@ export async function POST(
   const gate = rateLimit(`like:${me.id}`, SOCIAL_LIMITS.like);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
+  // The post must exist: Like.postId is a FK, so upserting against a
+  // missing row throws P2003 and 500s — which the client can only read as
+  // "something broke", so it silently reverts the heart. Fixture ids and
+  // posts deleted between page load and tap both land here. Answer 404 so
+  // the caller can tell "gone" from "server error".
+  const target = await prisma.post.findUnique({
+    where: { id },
+    select: { authorId: true },
+  });
+  if (!target) {
+    return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  }
+
   // Detect first-time-like so we only notify once per (liker, post)
   // pair, regardless of how many times they swap emoji.
   const existing = await prisma.like.findUnique({
@@ -113,10 +126,7 @@ export async function POST(
   const count = await prisma.like.count({ where: { postId: id } });
   const breakdown = await readBreakdown(id);
   if (!existing) {
-    const post = await prisma.post.findUnique({
-      where: { id },
-      select: { authorId: true },
-    });
+    const post = target;
     if (post) {
       createNotification({
         recipientId: post.authorId,

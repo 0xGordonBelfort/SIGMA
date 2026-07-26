@@ -281,6 +281,7 @@ export function PostCard({
     const next = !bookmarked;
     setBookmarked(next);
     setBookmarkCount((c) => c + (next ? 1 : -1));
+    if (isFixturePost) return; // no DB row to write against
     try {
       const res = await fetch("/api/bookmarks", {
         method: next ? "POST" : "DELETE",
@@ -308,6 +309,13 @@ export function PostCard({
     });
   }
 
+  // DEMO_MODE fixture posts (buildFakeEndedPosts → "__fake_…" ids) have no
+  // Post row, so every engagement POST against them fails on the FK and the
+  // optimistic state rolls back — the "hearts don't work on my profile"
+  // report on any demo build. Treat them as local-only, the same seam
+  // MarketEngagementRow uses for `t-` token subjects.
+  const isFixturePost = post.id.startsWith("__fake_");
+
   /** Set the viewer's reaction to `next` — replaces the current emoji
    *  if any. The total like count only changes when going from no-react
    *  to react (or react to no-react via clearReaction). */
@@ -319,6 +327,7 @@ export function PostCard({
     setReactionEmoji(next);
     if (!wasLiked) setLikeCount((c) => c + 1);
     adjustReactionRow(prev, next);
+    if (isFixturePost) return; // no DB row to write against
     try {
       const res = await fetch(`/api/posts/${post.id}/like`, {
         method: "POST",
@@ -343,6 +352,15 @@ export function PostCard({
   /** Remove the viewer's reaction entirely. */
   async function clearReaction() {
     if (!liked) return;
+    if (isFixturePost) {
+      // Local-only: mirror the optimistic clear without a doomed roundtrip.
+      setLiked(false);
+      const prev = reactionEmoji;
+      setReactionEmoji(null);
+      setLikeCount((c) => Math.max(0, c - 1));
+      adjustReactionRow(prev, null);
+      return;
+    }
     const prev = reactionEmoji;
     setLiked(false);
     setReactionEmoji(null);
@@ -368,6 +386,7 @@ export function PostCard({
     const next = !reposted;
     setReposted(next);
     setRepostCount((c) => c + (next ? 1 : -1));
+    if (isFixturePost) return; // no DB row to write against
     try {
       const res = await fetch(`/api/posts/${post.id}/repost`, {
         method: next ? "POST" : "DELETE",
