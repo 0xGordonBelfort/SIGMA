@@ -1,5 +1,18 @@
 "use client";
 
+// ⚠️ DEPRECATED / UNREFERENCED (2026-07-25 audit).
+//
+// Every clip entry point now opens the V2 editor —
+// @/components/clips/editor/CreateClipStudio — which several call sites
+// import ALIASED as `CreateClipModal`, so a grep for that name is
+// misleading: nothing imports THIS file. Its handlePost was a placeholder
+// that never created a clip, which is why it must not be wired back up.
+//
+// Kept only as a design reference for the V2 editor. Safe to delete in a
+// cleanup pass — left in place because deleting 2.7k lines of someone
+// else's work is a call for the repo owner, not the audit.
+//
+// ── original header ──────────────────────────────────────────────────
 // Create-Clip-from-Space editor.
 //
 // Opened from the 3-dot menu on any ENDED + recorded space card
