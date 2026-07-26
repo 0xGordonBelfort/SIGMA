@@ -75,6 +75,7 @@ import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
 import { useTokenQuote } from "./useTokenQuote";
 import { useShareDM } from "./useShareDM";
 import { ItemActionsMenu } from "./ItemActionsMenu";
+import { usePinnedItems } from "./pinnedItems";
 import {
   flashItemToast,
   standardItemActions,
@@ -448,6 +449,8 @@ export function TerminalTokenRow({
   const favorites = useLocalFavorites();
   const { openQuote, repost, openReact, composer } = useTokenQuote();
   const { shareViaDM, dmModal } = useShareDM();
+  // Pin target (only present inside a pinned area, e.g. the token modal).
+  const pinned = usePinnedItems();
 
   // ── Heart → Diamond reward interaction ──────────────────────────
   // Tapping the heart "likes" the token and instantly earns the user a
@@ -542,32 +545,12 @@ export function TerminalTokenRow({
   // Every action closes the menu first; the work itself is fire-and-
   // forget (failures log only — the menu owns no error UI). Bookmark
   // and Blacklist Creator have no backend yet and keep close-only.
-  const onCallOut = () => {
-    setMenuOpen(false);
-    void fetch("/api/callouts", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        subjectKind: "TOKEN",
-        subjectId: launch.mint,
-        subjectName: launch.name,
-      }),
-    })
-      .then(async (res) => {
-        if (res.status === 429) {
-          const data = (await res.json().catch(() => ({}))) as {
-            remainingMs?: number;
-          };
-          console.warn(
-            "[terminal] Call Out on cooldown — remaining ms:",
-            data.remainingMs ?? "unknown"
-          );
-        } else if (!res.ok) {
-          console.error("[terminal] Call Out failed:", res.status);
-        }
-      })
-      .catch((err) => console.error("[terminal] Call Out failed:", err));
-  };
+  // (The round-24 standard ⋮ menu intentionally dropped "Call Out"; the
+  // orphaned handler that used to live here was deleted — it POSTed
+  // /api/callouts directly, bypassing the quote-first call composer, the
+  // shared 6h cooldown store and all user-facing feedback. The Call action
+  // lives on the engagement strip. Whether board rows should ALSO offer
+  // Call is a product call — flagged, not invented.)
   const onRepost = () => {
     setMenuOpen(false);
     void repost(launch);
@@ -1090,10 +1073,22 @@ export function TerminalTokenRow({
                   onPost: onRepost,
                   onQuotePost: onQuotePost,
                   onSendDM: onMessage,
+                  // Same behavior as the DEX screener rows' identical menu
+                  // item (the round-24 contract): the REAL pin flow where a
+                  // pinned area exists, the honest message where it doesn't
+                  // — never a silent no-op.
                   onPinLiveRoom: () =>
-                    flashItemToast(
-                      `Pin to Live Room — coming soon for $${launch.ticker}`
-                    ),
+                    pinned.available
+                      ? pinned.pin({
+                          id: `token:${launch.mint}`,
+                          kind: "token",
+                          label: `$${launch.ticker}`,
+                          sublabel: launch.name,
+                          data: launch,
+                        })
+                      : flashItemToast(
+                          `Pin to Live Room — coming soon for $${launch.ticker}`
+                        ),
                   onVideoOverlay: () =>
                     flashItemToast("Video Overlay — coming to Live Rooms"),
                   onReactVideo: onReact,

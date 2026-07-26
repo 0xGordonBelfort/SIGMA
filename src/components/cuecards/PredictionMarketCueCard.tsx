@@ -122,7 +122,8 @@ export function PredictionMarketCueCard({
   // on the left (only the PREDICTION badge top-left — no star/⋮/BuyTicker and
   // the odds LCD is OFF the art), the content column on the right (question ·
   // category/vol/ends+age · YES/NO + winning-side odds LCD · creator), and the
-  // ◆-left/♥-right reactions row spanning the bottom.
+  // and NO reactions row — on the timeline the ♥/◆ pair lives in the
+  // engagement strip BELOW the card (the d49be19 de-dup rule).
   if (layout === "timeline") {
     return (
       <article

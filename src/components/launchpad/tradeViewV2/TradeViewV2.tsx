@@ -24,6 +24,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useRouter } from "next/navigation";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
 import { BondingBar } from "./BondingBar";
@@ -3143,6 +3144,7 @@ function CalloutsCard() {
 }
 
 export function TradeViewV2() {
+  const router = useRouter();
   const TOKEN = useTv2Display();
   // Round 36 (item 4): this EXPANDED view's Live Spaces cluster is REAL
   // and SCOPED to its own token (the header-global drawer lists all
@@ -3214,7 +3216,17 @@ export function TradeViewV2() {
         }}
         onCreate={() => {
           setSpacesOpen(false);
-          window.location.href = "/streams/new";
+          // SPA navigation carrying this view's token, matching every other
+          // Live Spaces surface (CommunitiesTopBar / LaunchpadPageLayout).
+          // The hard document navigation here dropped the app shell, the
+          // scroll position and all in-memory state on a full reload.
+          router.push(
+            `/streams/new?${new URLSearchParams({
+              tagMint: TOKEN.mint,
+              tagHandle: TOKEN.creator.replace(/^@/, ""),
+              tagTicker: TOKEN.ticker.replace(/^\$/, ""),
+            }).toString()}`
+          );
         }}
       />
 
