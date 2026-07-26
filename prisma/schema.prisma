@@ -517,6 +517,8 @@ model Post {
 
   author    User        @relation(fields: [authorId], references: [id], onDelete: Cascade)
   media     PostMedia[]
+  // Set when this Post is the backing post of a Clip (Clip.postId).
+  clip      Clip?      @relation("ClipPost")
   bookmarks Bookmark[]
   likes     Like[]
   reposts   Repost[]
@@ -1040,6 +1042,15 @@ model Clip {
   renderedAt   DateTime?
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
+
+  // Backing timeline Post — the ENGAGEMENT target for this clip. Quote,
+  // repost, reply and like all run through the normal Post routes against
+  // this id, so clips reuse the whole social stack instead of needing a
+  // parallel ClipComment/ClipRepost world. Nullable: clips created before
+  // the backing-post rollout have none (scripts/backfill-clip-posts.ts
+  // fills them in), and the reel degrades to a read-only card without it.
+  postId String? @unique
+  post   Post?   @relation("ClipPost", fields: [postId], references: [id], onDelete: SetNull)
 
   author User    @relation(fields: [authorId], references: [id], onDelete: Cascade)
   stream Stream? @relation(fields: [streamId], references: [id], onDelete: SetNull)

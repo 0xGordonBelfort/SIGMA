@@ -1,3 +1,13 @@
+// POST /api/clips — create a clip AND its backing timeline Post.
+//
+// Every clip owns a real Post (type VIDEO, one PostMedia row for the video),
+// and that post is the clip's ENGAGEMENT target: quote / repost / reply / like
+// all run through the normal Post routes against Clip.postId. Clips therefore
+// reuse the whole social stack instead of needing a parallel comment/repost
+// world. The two rows are created in ONE transaction — a clip with a dangling
+// half-created post (or vice versa) would strand engagement.
+//
+// Original note:
 // POST /api/clips — create a clip. The video itself is supplied as a URL; recording a clip
 // from a live stream's HLS is the gated piece (needs the egress pipeline), so this records the
 // Clip row from a provided videoUrl. authorId = the caller. Shows up in the /streams "Trending
@@ -9,6 +19,7 @@ import { z } from "zod";
 import type { Prisma } from "@prisma/client";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { fanoutNewPost } from "@/lib/notifications";
 
 export const runtime = "nodejs";
 
@@ -59,6 +70,8 @@ export async function GET() {
       // plain upload) — until READY, videoUrl is still the un-encoded
       // master, so clients badge the clip as still rendering.
       renderStatus: true,
+      // Backing Post — the client gates quote/repost/reply on this id.
+      postId: true,
       author: { select: { username: true, displayName: true, avatarUrl: true } },
     },
     orderBy: [{ views: "desc" }, { createdAt: "desc" }],
@@ -107,8 +120,32 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "EDIT_PAYLOAD_TOO_LARGE" }, { status: 400 });
   }
 
-  const clip = await prisma.clip.create({
+  const { clip, postId } = await prisma.$transaction(async (tx) => {
+    // The backing timeline post. Body mirrors what the reel shows (title +
+    // optional description) so the timeline card and the clip read the same.
+    const post = await tx.post.create({
+      data: {
+        authorId: me.id,
+        body: [body.title, body.description].filter(Boolean).join("\n\n") || null,
+        type: "VIDEO",
+        streamId: body.streamId ?? null,
+        media: {
+          create: [
+            {
+              url: body.videoUrl,
+              kind: "video",
+              thumbnailUrl: body.thumbnailUrl ?? null,
+              durationSec: body.durationSec ?? null,
+              position: 0,
+            },
+          ],
+        },
+      },
+      select: { id: true },
+    });
+    const created = await tx.clip.create({
     data: {
+      postId: post.id,
       title: body.title,
       videoUrl: body.videoUrl,
       thumbnailUrl: body.thumbnailUrl ?? null,
@@ -134,8 +171,15 @@ export async function POST(req: Request) {
       views: true,
       createdAt: true,
       renderStatus: true,
+      postId: true,
     },
+    });
+    return { clip: created, postId: post.id };
   });
+
+  // Follower fan-out for the backing post — same call the composer makes, so
+  // a clip reaches followers exactly like any other video post.
+  fanoutNewPost({ authorId: me.id, postId, isReply: false }).catch(() => {});
 
   return NextResponse.json({ ok: true, clip }, { status: 201 });
 }
