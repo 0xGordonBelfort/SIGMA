@@ -9,10 +9,11 @@ each one a disposition so nothing is left ambiguous:
 | **CLOSED** | Fixed in code since it was flagged | 12 |
 | **NO ACTION — verified correct** | Flag was based on stale info, or the current behavior is right; checked, nothing to change | 9 |
 | **RESOLVED BY DESIGN** | Already honest (working, labeled, or hidden). A note explaining a deliberate choice, not a defect | 41 |
-| **NEEDS PRODUCT CALL** | Genuinely yours to decide — the surface is honest today either way | 16 |
+| **IMPLEMENTED** | Product calls now built (see the table at the end) | 11 |
+| **STILL OPEN** | Needs a data feed or a design review — honest on screen today | 5 |
 
 **Nothing in this repo is faked.** Every unbuilt affordance either works, says plainly that
-it isn't available yet, or is hidden. The 16 product calls are about *what to build next*,
+it isn't available yet, or is hidden. The 5 remaining calls are about *what to build next*,
 not about anything currently lying to a user.
 
 ---
@@ -64,36 +65,29 @@ These are notes explaining a deliberate honest state. Representative examples:
 - Deliberate scope notes: z-index bump, MULTI_OUTCOME lead display, quote-post shape,
   escrow trader currency conversion, transitional super-chat rows, etc.
 
-## NEEDS PRODUCT CALL — yours to decide (16)
+## NEEDS PRODUCT CALL — status after the implementation pass
 
-Ranked by how much they unlock. Each is honest today; none blocks beta.
+**11 of the 16 are now implemented** (see commits `9198471`…`f04b0d2`, `561dd12`).
+What each became:
 
-1. **Clip → Post backing.** Clip-table reels aren't Posts, so quoting/reposting/commenting on
-   them can't persist. Either give `Clip` a backing `Post` or add `ClipComment`. Unblocks
-   #1, #2, #29, #53 together — the single highest-value decision here.
-2. **`SuperChat.creatorWallet` column.** Create and confirm re-derive the payout wallet
-   independently, so a creator who links a wallet mid-flight fails verification (#18, #20).
-3. **Own-room host detection.** `LiveRoomMeta` carries no creator id, so a host opening their
-   own room from a card gets audience chrome (#11, #12). Needs either the creator id at
-   `openRoom` call sites or a Go-Live path passing `viewerIsHost`.
-4. **Dock default modules** still render fixtures — drive from the real feed or drop from
-   `DEFAULT_DOCK_MODULES` (#14, #15).
-5. **Drafts list surface.** Drafts persist and restore, but nothing lists them (#—, §8).
-6. **Slippage control on the trade ticket.** The submit path already reads
-   `getActivePreset().slippagePct`; only the editor is missing (#33).
-7. **Collections auctions rail** → real auction feed (#40).
-8. **Vault leaderboard/reveals** → real users (#42, #43).
-9. **Communities creator row** nullability (#21).
-10. **Portfolio Collectibles floor** feed (#24).
-11. **`replyAudience: MENTIONED`** currently means author-only (#55).
-12. **Personal-sub `trialing` mapping** — org branch maps it ACTIVE, personal leaves it
-    untouched; aligning them is monetization-visible (#77).
-13. **Presale fixture mints** aren't in the `?v2=` resolver chain (#15).
-14. **LiveKit `egressId` lifecycle** when webhooks aren't configured (#67).
-15. **Stage-chat DM forwarding** of Private messages (#47).
-16. **`MaxOrb` rAF loops** in other per-row surfaces (#66).
+| # | Decision | Outcome |
+| --- | --- | --- |
+| 1 | Clip → Post backing | ✅ **Implemented.** Every clip owns a real Post (type VIDEO); quote/repost/reply run through the normal Post routes. Migration + idempotent backfill script. Unblocked #2·#29·#53 of the raw flags. |
+| 2 | `SuperChat.creatorWallet` | ✅ **Implemented.** Create records the quoted destination; confirm verifies against it (pre-column rows fall back to re-deriving). |
+| 3 | Own-room host detection | ✅ **Implemented.** `LiveRoomMeta.hostUserId`; host chrome when the viewer demonstrably IS the host. Audience default-deny re-verified. |
+| 4 | Dock fixture modules | ✅ **Implemented.** Tokens + Pre-Sales ride the real feed (cache generalised per kind); fixtures are DEMO_MODE-only. |
+| 5 | Drafts list surface | ✅ **Implemented** at `/drafts` — ⚠️ **not linked from the nav**: the LeftSidebar is frozen by standing instruction. One line in its settings submenu (next to Bookmarks) needs your go. |
+| 6 | Slippage control | ✅ **Implemented as a readout.** The ticket shows the live preset slippage; editing stays in ⚡ Trade Settings so two editors can't diverge. Say the word if you want it editable in both places. |
+| 7 | Collections auctions rail | ✅ **Implemented.** Fetches the real `/api/auctions` board; demo rows only when it's genuinely empty. |
+| 11 | `replyAudience: MENTIONED` | ✅ **Implemented.** Anyone @-mentioned may reply, using the same parser as mention fan-out. |
+| 12 | Personal-sub `trialing` | ✅ **Aligned** to the shared mapper (trial ⇒ ACTIVE, matching orgs). One-line revert in `mapStripeStatus` if product disagrees. |
+| 13 | Presale fixture mints in `?v2=` | ✅ **Resolved by #4** — the dock now serves real presale mints, which the resolver handles. |
+| 15 | Stage-chat DM of Private notes | ✅ **Implemented.** The ⋯ menu withholds DM forwarding on stage-only notes and says why. |
+| 8 | Vault leaderboard/reveals → real users | ⏳ **Still open.** Needs a real diamond-holders feed; honest empty states in production today. |
+| 9 | Communities creator row nullability | ⏳ **Still open.** Needs `CommunityCardVM.creator` to become nullable across its consumers. |
+| 10 | Portfolio Collectibles floor | ⏳ **Still open.** Needs a diamond floor-price feed; shows an honest 0 today. |
+| 14 | LiveKit `egressId` lifecycle | ⏳ **Accepted as-is.** Deliberately retained so a trailing `EGRESS_COMPLETE` can still record the VOD; only leaves a stale field in webhook-less deployments. |
+| 16 | `MaxOrb` rAF loops elsewhere | ⏳ **Still open.** rAF is already throttled in hidden tabs; an off-screen pause touches a visually locked component and wants its own review. |
 
----
+The five still open are genuinely product/data-feed decisions — each is honest on screen today.
 
-*Generated 2026-07-25 at the close of the audit fix-loop. Source of truth for the raw
-flags: `~/Documents/Claude/Projects/sigma-open-decisions.json`.*

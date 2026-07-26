@@ -504,21 +504,19 @@ export async function processStripeEvent(event: Stripe.Event): Promise<void> {
         })
         .catch(() => {});
       // Personal subscription row (same kind-agnostic externalId match as
-      // the deleted handler). Only the four Stripe statuses with a clear
-      // SubscriptionStatus analogue map; anything else (trialing, paused,
-      // incomplete…) leaves the row untouched rather than guessing —
-      // GRACE_PERIOD in particular is owned by the USDC flow and must not
-      // be stomped from here.
-      const mapped =
-        sub.status === "active"
-          ? ("ACTIVE" as const)
-          : sub.status === "past_due"
-            ? ("PAST_DUE" as const)
-            : sub.status === "canceled"
-              ? ("CANCELED" as const)
-              : sub.status === "unpaid"
-                ? ("EXPIRED" as const)
-                : null;
+      // the deleted handler). Uses the SHARED mapStripeStatus so personal
+      // and org subscriptions can't disagree about what a Stripe status
+      // means — the only behavioural difference was `trialing`, which this
+      // branch used to ignore while the org branch marked it ACTIVE.
+      //
+      // trialing ⇒ ACTIVE is deliberate: a Stripe trial is granted by us and
+      // IS good standing, so the member should have their entitlement (badge,
+      // gated posts, Bag Work) for its duration. If product ever wants trials
+      // to be non-entitling, change it in mapStripeStatus — one place, both
+      // branches. Unmapped statuses (paused, incomplete…) still leave the row
+      // untouched rather than guessing; GRACE_PERIOD stays owned by the USDC
+      // flow and is never stomped from here.
+      const mapped = mapStripeStatus(sub.status);
       if (mapped) {
         await prisma.subscription
           .update({
