@@ -424,7 +424,27 @@ export function DiamondsMarketplaceLanding({
   const [rows, setRows] = useState<CollectionVM[]>(() =>
     DEMO_MODE ? demoCollections() : []
   );
-  const [aRows] = useState<AuctionVM[]>(() => (DEMO_MODE ? demoAuctions() : []));
+  // REAL auctions (GET /api/auctions — the same board the Auctions tab
+  // renders, identical AuctionVM shape). Demo rows only as the DEMO_MODE
+  // fallback when the board is genuinely empty, so the rail can no longer
+  // show fabricated auctions one tab away from the real ones.
+  const [aRows, setARows] = useState<AuctionVM[]>(() =>
+    DEMO_MODE ? demoAuctions() : []
+  );
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/auctions")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { auctions?: AuctionVM[] } | null) => {
+        if (cancelled || !d?.auctions) return;
+        if (d.auctions.length > 0) setARows(d.auctions);
+        else if (!DEMO_MODE) setARows([]);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [ownSearch, setOwnSearch] = useState("");
   const search = externalSearch ?? ownSearch;
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 } | null>(null);
