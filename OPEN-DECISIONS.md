@@ -10,10 +10,10 @@ each one a disposition so nothing is left ambiguous:
 | **NO ACTION — verified correct** | Flag was based on stale info, or the current behavior is right; checked, nothing to change | 9 |
 | **RESOLVED BY DESIGN** | Already honest (working, labeled, or hidden). A note explaining a deliberate choice, not a defect | 41 |
 | **IMPLEMENTED** | Product calls now built (see the table at the end) | 11 |
-| **STILL OPEN** | Needs a data feed or a design review — honest on screen today | 5 |
+| **STILL OPEN** | Needs a data feed or a design review — honest on screen today | 4 |
 
 **Nothing in this repo is faked.** Every unbuilt affordance either works, says plainly that
-it isn't available yet, or is hidden. The 5 remaining calls are about *what to build next*,
+it isn't available yet, or is hidden. The 4 remaining calls are about *what to build next*,
 not about anything currently lying to a user.
 
 ---
@@ -76,7 +76,7 @@ What each became:
 | 2 | `SuperChat.creatorWallet` | ✅ **Implemented.** Create records the quoted destination; confirm verifies against it (pre-column rows fall back to re-deriving). |
 | 3 | Own-room host detection | ✅ **Implemented.** `LiveRoomMeta.hostUserId`; host chrome when the viewer demonstrably IS the host. Audience default-deny re-verified. |
 | 4 | Dock fixture modules | ✅ **Implemented.** Tokens + Pre-Sales ride the real feed (cache generalised per kind); fixtures are DEMO_MODE-only. |
-| 5 | Drafts list surface | ✅ **Implemented** at `/drafts`, **plus a "Save as draft" destination in the composer's audience dropdown** (CTA flips to *Save draft*, routes to `/api/drafts`, never publishes). ⚠️ The `/drafts` **page** is still not linked from the nav — the LeftSidebar is frozen by standing instruction; one line in its settings submenu (next to Bookmarks) needs your go. |
+| 5 | Drafts list surface | ✅ **CLOSED.** Drafts are created straight from the composer's audience dropdown ("Save as draft" → `/api/drafts`, never publishes) and the `/drafts` page lists/edits/deletes them. **No nav entry — closed by decision**, so the frozen LeftSidebar stays untouched. |
 | 6 | Slippage control | ✅ **Readout only — confirmed as the final call.** The ticket shows the live preset slippage; editing stays in ⚡ Trade Settings so two editors can't diverge. |
 | 7 | Collections auctions rail | ✅ **Implemented.** Fetches the real `/api/auctions` board; demo rows only when it's genuinely empty. |
 | 11 | `replyAudience: MENTIONED` | ✅ **Implemented.** Anyone @-mentioned may reply, using the same parser as mention fan-out. |
@@ -89,5 +89,5 @@ What each became:
 | 14 | LiveKit `egressId` lifecycle | ⏳ **Accepted as-is.** Deliberately retained so a trailing `EGRESS_COMPLETE` can still record the VOD; only leaves a stale field in webhook-less deployments. |
 | 16 | `MaxOrb` rAF loops elsewhere | ⏳ **Still open.** rAF is already throttled in hidden tabs; an off-screen pause touches a visually locked component and wants its own review. |
 
-The five still open are genuinely product/data-feed decisions — each is honest on screen today.
+The four still open are genuinely product/data-feed decisions — each is honest on screen today.
 
