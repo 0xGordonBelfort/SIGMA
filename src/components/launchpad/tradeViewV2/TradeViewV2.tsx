@@ -2990,6 +2990,8 @@ function calloutToSelected(c: Tv2CalloutRow, fallbackMc: number): SelectedCallou
     id: c.key,
     name: c.name,
     handle: c.handle,
+    // Real rows from /api/callouts/by-mint — profile links are safe.
+    isReal: true,
     // Empty string => CalloutPopover renders the initial-letter fallback.
     avatarUrl: c.avatarUrl ?? "",
     at: 0.5,

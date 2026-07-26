@@ -81,17 +81,22 @@ export interface FavoritesApi {
 }
 
 export function useLocalFavorites(): FavoritesApi {
-  // Lazy initializer so we don't read storage on SSR.
-  const [mints, setMints] = useState<Set<string>>(() => readStorage());
+  // EMPTY on the first render — client and server must agree. Reading
+  // storage in a lazy initializer made every already-starred mint render
+  // filled/aria-pressed on the client but not in the server HTML, so
+  // CueCardStar tripped a hydration mismatch on every grid page. The
+  // mount effect below loads the real set immediately after hydration.
+  const [mints, setMints] = useState<Set<string>>(() => new Set<string>());
 
-  // Cross-tab + in-tab sync. The storage event fires on OTHER tabs;
-  // the custom SYNC_EVENT fires on THIS tab. Together they keep
-  // every mounted hook reading the same source of truth.
+  // Initial load + cross-tab/in-tab sync. The storage event fires on
+  // OTHER tabs; the custom SYNC_EVENT fires on THIS tab. Together they
+  // keep every mounted hook reading the same source of truth.
   useEffect(() => {
     if (typeof window === "undefined") return;
     function refresh() {
       setMints(readStorage());
     }
+    refresh();
     window.addEventListener("storage", refresh);
     window.addEventListener(SYNC_EVENT, refresh);
     return () => {

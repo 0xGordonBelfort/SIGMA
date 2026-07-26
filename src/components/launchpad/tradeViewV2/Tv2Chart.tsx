@@ -592,7 +592,11 @@ export default function Tv2Chart({ series, ui }: { series: Series; ui: ChartUi }
           callout={selected}
           token={{
             ticker: TOKEN.ticker.replace(/^\$/, ""),
-            priceUsd: CLOSE / 1_000_000_000,
+            // Real circulating supply (the local `supply` above), not the
+            // deprecated 1e9 fixture constant — the popover's token-amount
+            // line (positionUsd / priceUsd) was off by supply/1e9 for every
+            // token whose supply isn't exactly 1e9.
+            priceUsd: CLOSE / supply,
             marketCapUsd: CLOSE,
           }}
           onClose={() => setSelected(null)}
