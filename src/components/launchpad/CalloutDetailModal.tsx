@@ -231,7 +231,12 @@ export function CalloutPopover({
     setQuoteText("");
   };
 
+  // Only REAL callers have a profile — procedural chart bubbles use
+  // invented handles, and navigating there abandoned the trading view for
+  // a 404. For those the avatar/name stay inert (the popover stays open).
+  const canOpenProfile = callout.isReal === true;
   const goToProfile = () => {
+    if (!canOpenProfile) return;
     onClose();
     router.push(`/profile/${callout.handle}`);
   };
@@ -362,8 +367,18 @@ export function CalloutPopover({
           ref={callerAvatarRef}
           type="button"
           onClick={goToProfile}
-          aria-label={`Open @${callout.handle}'s profile`}
-          className="shrink-0 rounded-xl ring-1 ring-inset ring-white/15 transition hover:ring-[#4ade80]/60 active:scale-95"
+          disabled={!canOpenProfile}
+          aria-label={
+            canOpenProfile
+              ? `Open @${callout.handle}'s profile`
+              : `@${callout.handle}`
+          }
+          className={cn(
+            "shrink-0 rounded-xl ring-1 ring-inset ring-white/15 transition",
+            canOpenProfile
+              ? "hover:ring-[#4ade80]/60 active:scale-95"
+              : "cursor-default"
+          )}
         >
           {/* A REAL caller may simply have no avatar set. Render their initial
               rather than substituting a stock photo of a stranger. */}
@@ -387,7 +402,11 @@ export function CalloutPopover({
           <button
             type="button"
             onClick={goToProfile}
-            className="block truncate text-left text-[14px] font-extrabold text-white hover:underline"
+            disabled={!canOpenProfile}
+            className={cn(
+              "block truncate text-left text-[14px] font-extrabold text-white",
+              canOpenProfile ? "hover:underline" : "cursor-default"
+            )}
           >
             {callout.name}
           </button>

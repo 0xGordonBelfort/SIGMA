@@ -13,6 +13,11 @@ export interface ChartCallout {
   name: string;
   /** Caller @handle (without the @). */
   handle: string;
+  /** True only when the caller is a REAL Sigma user (a row from the
+   *  Callout table). The procedural chart bubbles invent handles with no
+   *  User behind them, so their avatar/name must NOT link to a profile —
+   *  it would land on the 404 page. */
+  isReal?: boolean;
   /** Square-rounded avatar URL. */
   avatarUrl: string;
   /** Position along the visible series, 0 (oldest) → 1 (newest). Drives the

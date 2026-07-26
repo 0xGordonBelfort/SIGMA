@@ -226,7 +226,12 @@ function makeRow(spec: { ticker: string; name: string; emoji: string }): DexRow 
     tagline: TAGLINES[hash(t + ":tag") % TAGLINES.length],
     creator: HANDLES[hash(t + ":h") % HANDLES.length],
     kind: "fair",
-    phase: bucket === "new" ? "live" : "graduated",
+    // "mid" rows are still ON the curve — the screener's own icon grid
+    // shows "Not graduated yet" for them, and TradeViewV2's BondingBar
+    // keys its graduated/ATH treatment off this phase. Only "graduated"
+    // bucket rows are graduated, or the two surfaces contradict each
+    // other for the same token.
+    phase: bucket === "graduated" ? "graduated" : "live",
     priceUsd,
     change24h,
     marketCapUsd,

@@ -1115,14 +1115,23 @@ export function CreateClipStudio({
       }
     }
     buildEffectChain(ctx, audioSourceRef.current.node, effect, audio);
-    // Jump into the dialogue band of the sample so the effect is audible.
-    if (audio.currentTime < 5 || audio.currentTime > 25) {
+    // Jump somewhere audible so the effect is actually hearable. The old
+    // hard-coded 8s assumed the long Sintel sample — when the studio opens
+    // from a reel clip the source IS that clip (often 7–15s), so the seek
+    // landed at/past the end and the audition played nothing. Clamp into
+    // the source: 8s when it's long enough, else 30% in.
+    const dur = Number.isFinite(audio.duration) ? audio.duration : 0;
+    const target = dur > 0 ? Math.min(8, dur * 0.3) : 8;
+    if (dur === 0 || audio.currentTime < target - 3 || audio.currentTime > 25) {
       try {
-        audio.currentTime = 8;
+        audio.currentTime = target;
       } catch {
         /* ignore */
       }
     }
+    // Short sources would end mid-audition — loop so the 6s window always
+    // has audio to work with (cleared when the audition stops).
+    audio.loop = dur > 0 && dur < 12;
     void audio.play().catch(() => undefined);
     setPreviewingEffect(effect);
     if (audioStopTimerRef.current !== null) {
