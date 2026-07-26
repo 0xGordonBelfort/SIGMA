@@ -10,6 +10,7 @@
 //     row. Back returns to the list.
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { DEMO_MODE } from "@/lib/demoMode";
 import {
   ArrowLeft,
   ChevronDown,
@@ -51,6 +52,10 @@ export function DexTokenList({
   const [selectedMint, setSelectedMint] = useState<string | null>(null);
 
   const tokens = useMemo(() => {
+    // FAKE_SIGMA_LAUNCHES is a fixture universe — demo seam only. Outside
+    // demo this list stays empty (honest empty state below) rather than
+    // presenting invented tokens as a real browsable DEX.
+    if (!DEMO_MODE) return [];
     const base = [...FAKE_SIGMA_LAUNCHES].sort(
       (a, b) => b.volumeUsd24h - a.volumeUsd24h
     );
