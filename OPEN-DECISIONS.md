@@ -10,10 +10,10 @@ each one a disposition so nothing is left ambiguous:
 | **NO ACTION — verified correct** | Flag was based on stale info, or the current behavior is right; checked, nothing to change | 9 |
 | **RESOLVED BY DESIGN** | Already honest (working, labeled, or hidden). A note explaining a deliberate choice, not a defect | 41 |
 | **IMPLEMENTED** | Product calls now built (see the table at the end) | 11 |
-| **STILL OPEN** | Needs a data feed or a design review — honest on screen today | 4 |
+| **STILL OPEN** | Needs a data feed or a design review — honest on screen today | 3 |
 
 **Nothing in this repo is faked.** Every unbuilt affordance either works, says plainly that
-it isn't available yet, or is hidden. The 4 remaining calls are about *what to build next*,
+it isn't available yet, or is hidden. The 3 remaining calls are about *what to build next*,
 not about anything currently lying to a user.
 
 ---
@@ -84,10 +84,12 @@ What each became:
 | 13 | Presale fixture mints in `?v2=` | ✅ **Resolved by #4** — the dock now serves real presale mints, which the resolver handles. |
 | 15 | Stage-chat DM of Private notes | ✅ **Implemented.** The ⋯ menu withholds DM forwarding on stage-only notes and says why. |
 | 8 | Vault leaderboard/reveals → real users | ⏳ **Still open.** Needs a real diamond-holders feed; honest empty states in production today. |
-| 9 | Communities creator row nullability | ⏳ **Still open.** Needs `CommunityCardVM.creator` to become nullable across its consumers. |
+| 9 | Communities creator row | ✅ **CLOSED.** Identity resolves Sigma owner → real on-chain `creatorAddress` (truncated) → demo handle (DEMO_MODE only) → "Creator unknown". The fabricated `*_dev` handles on real rows are gone without the nullable-VM refactor. |
 | 10 | Portfolio Collectibles floor | ⏳ **Still open.** Needs a diamond floor-price feed; shows an honest 0 today. |
 | 14 | LiveKit `egressId` lifecycle | ⏳ **Accepted as-is.** Deliberately retained so a trailing `EGRESS_COMPLETE` can still record the VOD; only leaves a stale field in webhook-less deployments. |
 | 16 | `MaxOrb` rAF loops elsewhere | ⏳ **Still open.** rAF is already throttled in hidden tabs; an off-screen pause touches a visually locked component and wants its own review. |
 
-The four still open are genuinely product/data-feed decisions — each is honest on screen today.
+The three still open all need a DATA FEED that doesn't exist yet (a diamond-holders
+leaderboard, a diamond floor price) or a perf review of a visually locked component. None is
+a defect: each surface is honest on screen today.
 
