@@ -53,6 +53,10 @@ export interface LiveRoomMeta {
   hostName?: string;
   /** The host's @handle — the room's HostIdentity profile link + host tiles. */
   hostUsername?: string;
+  /** The host's user id, when the opener knows it (feed cards do). Lets the
+   *  room recognise the viewer's OWN room and grant host chrome without any
+   *  caller having to assert viewerIsHost. */
+  hostUserId?: string;
   hostAvatarUrl?: string | null;
   /** Live listener/viewer count the opener knew (card/drawer row count). */
   listenerCount?: number;

@@ -146,6 +146,7 @@ export function LiveSpaceCard({
         title: space.title,
         hostName: host.displayName ?? host.username,
         hostUsername: host.username,
+        hostUserId: host.id,
         hostAvatarUrl: host.avatarUrl,
         listenerCount: space.listenerEstimate,
       },
