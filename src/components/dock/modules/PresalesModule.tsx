@@ -16,6 +16,9 @@
 import { useMemo } from "react";
 import { useRouter } from "next/navigation";
 import { activePresales } from "@/components/launchpad/fakeLaunches";
+import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
+import { useLiveLaunches } from "./LiveTokensModule";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { launchToPresaleCueVM } from "@/components/cuecards/adapters";
 import { PreSaleCueCard } from "@/components/cuecards/PreSaleCueCard";
 import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
@@ -25,15 +28,55 @@ const MAX_CARDS = 12;
 
 export function PresalesModule() {
   const router = useRouter();
-  const vms = useMemo(
-    () => activePresales().slice(0, MAX_CARDS).map(launchToPresaleCueVM),
-    []
-  );
+  // REAL presale feed (shared dock cache, ?kind=presale) — fixtures only as
+  // the DEMO_MODE fallback when the API resolves empty, matching the Live
+  // Tokens module. This tile used to render pure fixtures for every viewer.
+  const { launches, failed, retry } = useLiveLaunches("presale");
+  const vms = useMemo(() => {
+    if (launches === null) return null;
+    const rows: FakeSigmaLaunch[] =
+      launches.length === 0
+        ? DEMO_MODE
+          ? activePresales()
+          : []
+        : (launches as unknown as FakeSigmaLaunch[]);
+    return rows.slice(0, MAX_CARDS).map(launchToPresaleCueVM);
+  }, [launches]);
   const baselines = useMemo(
-    () => vms.map((v) => ({ id: v.mint, hearts: v.hearts, diamonds: v.diamonds })),
+    () =>
+      (vms ?? []).map((v) => ({
+        id: v.mint,
+        hearts: v.hearts,
+        diamonds: v.diamonds,
+      })),
     [vms]
   );
   const eng = useCardEngagement(baselines);
+  if (vms === null) {
+    return (
+      <div className="px-3 py-6 text-center">
+        <p className="text-[11px] text-ink-400">
+          {failed ? "Couldn't load pre-sales." : "Loading pre-sales…"}
+        </p>
+        {failed && (
+          <button
+            type="button"
+            onClick={retry}
+            className="mt-2 inline-flex items-center gap-1 px-2.5 h-6 rounded-full bg-white/5 border border-white/15 text-[10px] font-bold text-ink-200 hover:bg-white/10 hover:text-white transition"
+          >
+            Retry
+          </button>
+        )}
+      </div>
+    );
+  }
+  if (vms.length === 0) {
+    return (
+      <div className="px-3 py-6 text-center">
+        <p className="text-[11px] text-ink-400">No active pre-sales.</p>
+      </div>
+    );
+  }
   return (
     <div className="p-3" data-testid="dock-presales-module">
       <DockCueBands>
