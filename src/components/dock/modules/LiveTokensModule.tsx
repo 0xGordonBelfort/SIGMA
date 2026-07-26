@@ -61,15 +61,37 @@ interface CacheState {
   failed: boolean;
 }
 
-let cache: CacheState = { launches: null, failed: false };
-let fetchedAt = 0;
-let inflight: Promise<void> | null = null;
-let timer: ReturnType<typeof setInterval> | null = null;
-const listeners = new Set<(s: CacheState) => void>();
+/** Feed kind — the dock's Tokens tile rides "fair", Pre-Sales rides
+ *  "presale". One cache + one poller PER KIND, shared by every consumer. */
+export type LiveFeedKind = "fair" | "presale";
 
-async function fetchLaunches(): Promise<LaunchCardData[] | null> {
+interface KindState {
+  cache: CacheState;
+  fetchedAt: number;
+  inflight: Promise<void> | null;
+  timer: ReturnType<typeof setInterval> | null;
+  listeners: Set<(s: CacheState) => void>;
+}
+
+const feeds = new Map<LiveFeedKind, KindState>();
+function feed(kind: LiveFeedKind): KindState {
+  let f = feeds.get(kind);
+  if (!f) {
+    f = {
+      cache: { launches: null, failed: false },
+      fetchedAt: 0,
+      inflight: null,
+      timer: null,
+      listeners: new Set(),
+    };
+    feeds.set(kind, f);
+  }
+  return f;
+}
+
+async function fetchLaunches(kind: LiveFeedKind): Promise<LaunchCardData[] | null> {
   try {
-    const res = await fetch("/api/launchpad/live?kind=fair", {
+    const res = await fetch(`/api/launchpad/live?kind=${kind}`, {
       headers: { accept: "application/json" },
     });
     if (!res.ok) return null;
@@ -80,47 +102,57 @@ async function fetchLaunches(): Promise<LaunchCardData[] | null> {
   }
 }
 
-function refresh(): Promise<void> {
-  if (!inflight) {
-    inflight = fetchLaunches()
+function refresh(kind: LiveFeedKind): Promise<void> {
+  const f = feed(kind);
+  if (!f.inflight) {
+    f.inflight = fetchLaunches(kind)
       .then((launches) => {
         if (launches !== null) {
-          cache = { launches, failed: false };
-          fetchedAt = Date.now();
+          f.cache = { launches, failed: false };
+          f.fetchedAt = Date.now();
         } else {
-          cache = { launches: cache.launches, failed: cache.launches === null };
+          f.cache = {
+            launches: f.cache.launches,
+            failed: f.cache.launches === null,
+          };
         }
-        for (const notify of listeners) notify(cache);
+        for (const notify of f.listeners) notify(f.cache);
       })
       .finally(() => {
-        inflight = null;
+        f.inflight = null;
       });
   }
-  return inflight;
+  return f.inflight;
 }
 
-function useLiveLaunches(): CacheState & { retry: () => void } {
-  const [state, setState] = useState<CacheState>(cache);
+/** Shared live-launch feed for the dock (module-scoped cache + 1 poller for
+ *  every mounted consumer). Exported so the Tokens / Pre-Sales modules ride
+ *  the SAME real feed instead of rendering fixtures. */
+export function useLiveLaunches(
+  kind: LiveFeedKind = "fair"
+): CacheState & { retry: () => void } {
+  const [state, setState] = useState<CacheState>(() => feed(kind).cache);
 
   useEffect(() => {
-    listeners.add(setState);
-    setState(cache);
-    if (timer === null) {
-      timer = setInterval(() => void refresh(), REFRESH_MS);
+    const f = feed(kind);
+    f.listeners.add(setState);
+    setState(f.cache);
+    if (f.timer === null) {
+      f.timer = setInterval(() => void refresh(kind), REFRESH_MS);
     }
-    if (cache.launches === null || Date.now() - fetchedAt >= REFRESH_MS) {
-      void refresh();
+    if (f.cache.launches === null || Date.now() - f.fetchedAt >= REFRESH_MS) {
+      void refresh(kind);
     }
     return () => {
-      listeners.delete(setState);
-      if (listeners.size === 0 && timer !== null) {
-        clearInterval(timer);
-        timer = null;
+      f.listeners.delete(setState);
+      if (f.listeners.size === 0 && f.timer !== null) {
+        clearInterval(f.timer);
+        f.timer = null;
       }
     };
-  }, []);
+  }, [kind]);
 
-  return { ...state, retry: () => void refresh() };
+  return { ...state, retry: () => void refresh(kind) };
 }
 
 /* ── rows ─────────────────────────────────────────────────────── */
