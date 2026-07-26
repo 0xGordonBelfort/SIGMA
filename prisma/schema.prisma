@@ -2591,6 +2591,12 @@ model CalloutReward {
   createdAt DateTime @default(now())
 
   // Summed per-user by computePointsForUser.
+  //
+  // One reward row per (callout, multiple) tier — the DB-level backstop
+  // for the resolver's idempotency. Without it a crash-replay or two
+  // concurrent cron runs could both award the same multiple, double-
+  // minting Diamond Points.
+  @@unique([calloutId, multiple])
   @@index([userId])
   @@index([calloutId])
 }
