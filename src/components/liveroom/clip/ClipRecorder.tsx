@@ -7,9 +7,10 @@
 //
 // The Video/Screen mode is chosen IN-PLACE inside the Plus popover (see
 // LiveActionBar). The parent (NewLiveRoomPreview) owns the phase + the
-// ~2-minute timer and, on stop (timer or X), opens the REAL old editor
-// (@/components/post/CreateClipModal) to review / trim / title / post. MOCK: no
-// real capture — a Sintel stub feeds the editor's preview.
+// ~2-minute timer and, on stop (timer or X), opens the V2 editor
+// (@/components/clips/editor/CreateClipStudio — imported aliased as
+// `CreateClipModal`) to review / trim / title / post. MOCK: no real
+// capture — a Sintel stub feeds the editor's preview.
 
 import { X } from "lucide-react";
 
