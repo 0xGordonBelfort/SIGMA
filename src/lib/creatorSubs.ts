@@ -1,3 +1,4 @@
+import { addOneMonth } from "@/lib/utils";
 import "server-only";
 
 // Creator subscriptions (badge-billing phase 3) — data access + the
@@ -193,28 +194,6 @@ export async function countActiveSubscribers(
   }
 }
 
-/** One calendar month after `from`, CLAMPED to the target month's last
- *  day. Plain `setMonth(getMonth() + 1)` overflows when the target month
- *  is shorter (Jan 31 → Mar 3, Aug 31 → Oct 1), which stretches period
- *  length to 28–34 days, drifts the anniversary forward on every
- *  month-end renewal, and carries that drift into
- *  runCreatorSubLifecycle's grace/lapse dates (they key off this same
- *  currentPeriodEnd). Time-of-day is preserved. */
-function addOneMonth(from: Date): Date {
-  const end = new Date(from);
-  const day = end.getDate();
-  // Park on the 1st first so the month bump itself can't overflow.
-  end.setDate(1);
-  end.setMonth(end.getMonth() + 1);
-  // Day 0 of the FOLLOWING month = last day of the target month.
-  const daysInTarget = new Date(
-    end.getFullYear(),
-    end.getMonth() + 1,
-    0
-  ).getDate();
-  end.setDate(Math.min(day, daysInTarget));
-  return end;
-}
 
 /** Create or EXTEND (never duplicate — @@unique([subscriberId,
  *  creatorId])) the pair's sub after a verified payment. Early renewal

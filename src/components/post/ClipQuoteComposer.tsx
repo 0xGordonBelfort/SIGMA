@@ -82,9 +82,21 @@ export function ClipQuoteComposer({
       if (e.key === "Escape") onClose();
     }
     window.addEventListener("keydown", onKey);
+    // This shell is lg-gated — below the breakpoint the whole modal
+    // (close button included) is hidden while this lock keeps the page
+    // unscrollable. Close on the breakpoint change so a resize/rotate
+    // can't strand the user behind invisible UI (same guard as the clip
+    // reel + viewer modals).
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const onBreakpoint = () => {
+      if (!mq.matches) onClose();
+    };
+    mq.addEventListener("change", onBreakpoint);
+    onBreakpoint();
     return () => {
       document.body.style.overflow = prev;
       window.removeEventListener("keydown", onKey);
+      mq.removeEventListener("change", onBreakpoint);
     };
   }, [open, onClose]);
 

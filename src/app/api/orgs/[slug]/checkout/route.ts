@@ -9,6 +9,7 @@
 // whitelist path, or { checkoutUrl } for both paid paths. The previous
 // HTML-form redirect flow is gone — the OrgDashboard now POSTs JSON.
 import { NextResponse } from "next/server";
+import { addOneMonth } from "@/lib/utils";
 import { z } from "zod";
 import { stripe } from "@/lib/stripe";
 import { prisma } from "@/lib/prisma";
@@ -79,8 +80,7 @@ export async function POST(
 
   // 1) Whitelist path — activate immediately, skip Stripe entirely.
   if (await isUserOrgWhitelisted(user.id)) {
-    const monthFromNow = new Date();
-    monthFromNow.setMonth(monthFromNow.getMonth() + 1);
+    const monthFromNow = addOneMonth(new Date());
     await prisma.organization.update({
       where: { id: org.id },
       data: { status: "ACTIVE", currentPeriodEnd: monthFromNow },

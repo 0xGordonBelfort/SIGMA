@@ -3,6 +3,7 @@
 // transfer with their connected Phantom / MetaMask wallet. The client then
 // PATCHes back with the on-chain tx signature to mark the subscription paid.
 import { NextResponse } from "next/server";
+import { addOneMonth } from "@/lib/utils";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
@@ -61,8 +62,7 @@ export async function POST(
   // Whitelist path — flip ACTIVE for free, skip USDC.
   if (await isUserOrgWhitelisted(user.id)) {
     const now = new Date();
-    const monthFromNow = new Date(now);
-    monthFromNow.setMonth(monthFromNow.getMonth() + 1);
+    const monthFromNow = addOneMonth(now);
     await prisma.organization.update({
       where: { id: org.id },
       data: { status: "ACTIVE", currentPeriodEnd: monthFromNow },
@@ -282,8 +282,7 @@ export async function PATCH(
     org.currentPeriodEnd && org.currentPeriodEnd > now
       ? new Date(org.currentPeriodEnd)
       : now;
-  const monthFromNow = new Date(base);
-  monthFromNow.setMonth(monthFromNow.getMonth() + 1);
+  const monthFromNow = addOneMonth(base);
 
   const subRow = await prisma.subscription.upsert({
     where: { externalId: txHash },
