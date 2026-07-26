@@ -30,6 +30,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ChevronDown,
+  FileText,
   Film,
   Globe2,
   ImagePlus,
@@ -88,6 +89,9 @@ const MEDIA_MAX = 4;
  *     author's creator subscriptions are enabled; maps to
  *     { audience: "EVERYONE", contentAudience: "SUBSCRIBERS" } in the
  *     submit payload (destination vs readability are separate axes).
+ *   • DRAFT — NOT published at all: the primary CTA becomes "Save draft"
+ *     and routes to /api/drafts (the same store the footer button and the
+ *     close-confirmation sheet write to). Never reaches POST /api/posts.
  *
  * The destination selection is included in the submit payload, but the
  * server routing logic isn't wired up yet — the API still treats every
@@ -98,7 +102,12 @@ const MEDIA_MAX = 4;
  * than promised (a "Clips" post never reached the reel, and
  * "Communities" never had its picker step).
  */
-type PostAudience = "EVERYONE" | "CLIPS" | "COMMUNITIES" | "SUBSCRIBERS";
+type PostAudience =
+  | "EVERYONE"
+  | "CLIPS"
+  | "COMMUNITIES"
+  | "SUBSCRIBERS"
+  | "DRAFT";
 
 const AUDIENCE_OPTIONS: {
   id: PostAudience;
@@ -119,6 +128,17 @@ const AUDIENCE_OPTIONS: {
     label: "Subscribers only",
     hint: "Locked to your paid subscribers",
     icon: Lock,
+  },
+  // DRAFT is a DESTINATION, not a visibility: picking it swaps the primary
+  // CTA from Post to Save draft and routes to /api/drafts (the same store
+  // the footer's "Save to Drafts" and the close-confirmation sheet use), so
+  // nothing is published. Listed here because this chip is where users look
+  // to decide where a post goes.
+  {
+    id: "DRAFT",
+    label: "Save as draft",
+    hint: "Private · finish it later in Drafts",
+    icon: FileText,
   },
 ];
 
@@ -307,6 +327,10 @@ export function CreatePostModal({
   }
 
   async function submit() {
+    // The Drafts destination never publishes — the CTA calls saveDraft()
+    // instead. Guard here too so no future call site can publish a post the
+    // user marked as a draft.
+    if (audience === "DRAFT") return saveDraft();
     // Quote posts (a quoted post OR a token Q-card) are content-bearing
     // on their own, so an empty comment is allowed for those.
     if (!canSubmit) {
@@ -542,6 +566,15 @@ export function CreatePostModal({
               {error}
             </p>
           )}
+          {/* Draft-save failures surface HERE too, not only inside the
+              close-confirmation sheet: the Drafts destination saves straight
+              from this footer, so a failure there would otherwise leave the
+              modal open with no explanation. */}
+          {draftError && (
+            <p className="mt-2 text-[12.5px] font-bold text-rose-300">
+              {draftError}
+            </p>
+          )}
         </div>
 
         {/* ------------------------------ tool dock --------------------- */}
@@ -608,7 +641,7 @@ export function CreatePostModal({
           </button>
           <button
             type="button"
-            onClick={submit}
+            onClick={audience === "DRAFT" ? saveDraft : submit}
             disabled={submitting || savingDraft || !canSubmit}
             className="h-10 px-6 rounded-xl bg-green-500 hover:bg-green-400 active:bg-green-600 text-white font-extrabold text-sm tracking-wide transition inline-flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
             style={{
@@ -616,9 +649,14 @@ export function CreatePostModal({
                 "0 0 18px rgba(34, 197, 94, 0.5), 0 0 36px rgba(34, 197, 94, 0.22)",
             }}
           >
-            {submitting ? (
+            {submitting || (savingDraft && audience === "DRAFT") ? (
               <>
-                <Loader2 size={16} className="animate-spin" /> Posting…
+                <Loader2 size={16} className="animate-spin" />{" "}
+                {audience === "DRAFT" ? "Saving…" : "Posting…"}
+              </>
+            ) : audience === "DRAFT" ? (
+              <>
+                <Save size={16} /> Save draft
               </>
             ) : (
               <>
