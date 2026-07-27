@@ -37,42 +37,11 @@
  },
  {
   "severity": "P2",
-  "title": "Dock Fast Buy consumes the click when the wallet is unconnected \u2014 the exact trap already fixed on DexScreener",
-  "file": "src/components/dock/modules/LiveTokensModule.tsx",
-  "line": 192,
-  "evidence": "`if (!sigma.ready) { await sigma.connect(); return; }` \u2014 comment cites DexScreener onBuy as precedent, but DexScreener.tsx:1640-1648 was fixed in the audit loop to re-check readiness and CONTINUE into quote+buy after connecting (\"returning here consumed the click... nothing bought\"), with an honest toast fallback. AUDIT-HANDOFF section 4 lists that fix; nothing dispositions this sibling.",
-  "scenario": "A user with a real launch in the dock's Live Tokens module (sigma configured, non-mock entry) clicks Fast Buy before connecting a wallet. The connect flow opens, the user connects \u2014 then nothing happens: no 'Buying...' toast, no purchase, no explanation. They must find and click Fast Buy again, inconsistent with the DEX screener's quick-buy row which now completes the buy (or explains why not) after the same connect step.",
-  "source": "markets",
-  "verdict": "REFUTED",
-  "finalSeverity": "P2",
-  "verifyReason": "verifier died",
-  "unverified_note": "verifier fleet died on spend limit"
- },
- {
-  "severity": "P2",
-  "title": "Board Fast Buy consumes the first click when the wallet isn't connected, with no feedback",
-  "file": "src/components/launchpad/LaunchpadPageLayout.tsx",
-  "line": 705,
-  "scenario": "On the Quick Trade board a user with a configured program but no connected wallet clicks a row's Fast Buy pill. handleFastBuy clears the mock guard, enters the async block, hits if (!sigma.ready) { await sigma.connect(); return; } and returns -- no quote, no buy, no toast (the first flashItemToast sits after this branch). They connect, the board looks unchanged, and must press Fast Buy again with no hint why. The identical defect was already closed on the DEX screener (DexScreener:1643-1649). The dock copy has the same gap (dock/modules/LiveTokensModule.tsx:191).",
-  "evidence": "LaunchpadPageLayout.tsx:705-708 if (!sigma.ready) { await sigma.connect(); return; } -- silent return; first flashItemToast is at :709.",
-  "source": "launchpad"
- },
- {
-  "severity": "P2",
   "title": "Bottom-bar Wallets / News / Feeds drawers and market stats are ungated fixtures",
   "file": "src/components/launchpad/TerminalBottomBar.tsx",
   "line": 838,
   "scenario": "The permanently mounted bar ships four fixture surfaces with no DEMO_MODE gate, while siblings in the same file were gated (WatchlistDrawer :732) or made honest (AlertsDrawer :2341). Wallets lists invented KOL wallets with invented PnL. News prints four fabricated headlines bylined to real outlets (The Block, Cointelegraph, Decrypt, DL News). Social Feeds ships X pre-marked connected as \"@you\"; Connect only flips local state. The right cluster hardcodes SOL $171.41 / Vol $619.2M / TPS 1,803 though useSolUsd gives a live price.",
   "evidence": "TerminalBottomBar.tsx:838 const WALLETS=[{name:\"Cupsey\",pnl:412.5,kol:true},...]; :2405 const NEWS=[{src:\"The Block\"},{src:\"Cointelegraph\"},...]; :2359 {key:\"x\",connected:true,handle:\"@you\"}; :308 <BottomStat label=\"SOL\" value=\"$171.41\"/>.",
-  "source": "launchpad"
- },
- {
-  "severity": "P2",
-  "title": "Menu \"Post\" swallows failures and never confirms -- silent no-op when signed out",
-  "file": "src/components/launchpad/useTokenQuote.tsx",
-  "line": 59,
-  "scenario": "A user opens the vertical-dots menu on a board row (TerminalTokenRow:560), a DEX screener row (DexScreener:1968), a holders/trades/callouts row, or the TradeView V2 header (TradeViewV2:1600) and picks \"Post\". repost() fires POST /api/posts but never checks res.ok, so a 401 from an expired session or a 5xx resolves normally and the catch never runs; the menu just closes. There is no success toast either. The user gets zero feedback in every case and on failure no Q-card is ever created. LiveCardMenu.tsx:116 does this correctly with res.ok plus a flash message.",
-  "evidence": "useTokenQuote.tsx:59-73 async function repost(launch){ try { await fetch(\"/api/posts\",{...}); } catch { /* best-effort */ } } -- no res.ok check, no user-facing result.",
   "source": "launchpad"
  },
  {
