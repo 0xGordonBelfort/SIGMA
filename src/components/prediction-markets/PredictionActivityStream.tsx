@@ -1,3 +1,11 @@
+// ⚠️ DEAD CODE — NOT MOUNTED ANYWHERE (verified 2026-07-27: no importer).
+// Kept because it is a working reference implementation of the bet:created
+// feed. If you revive it, note it shares the `prediction-market:<slug>`
+// topic with MarketEngagementRow and supabase hands BOTH the same channel
+// instance — it already routes through the refcounted bus in
+// src/lib/prediction-markets/marketChannelBus.ts, so keep it that way or a
+// single unmount will kill realtime for every engagement row on the page.
+
 "use client";
 
 // PredictionActivityStream — bet-derived comments feed below the
