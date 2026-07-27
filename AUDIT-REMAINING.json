@@ -54,19 +54,6 @@
  },
  {
   "severity": "P2",
-  "title": "Standalone /streams/[id] shows raw gate codes ('Error: SUBSCRIBER_ONLY') instead of the gate UI",
-  "file": "src/components/stream/StreamRoom.tsx",
-  "line": 194,
-  "evidence": "setError(d.error ?? \"Failed to get token\") then renders `Error: {error}` in red. loadStreamRoomData.ts does no gate checks, so gated rooms render the shell and the token POST 403s with a bare code. The graceful handling (Subscribe CTA, \"Request access to listen\") exists only in LiveKitAudioWrapper.tsx:39-51, the modal path.",
-  "scenario": "LiveCardMenu's \"Send via DM\" shares the literal /streams/[id] URL (LiveCardMenu.tsx:125-128). A recipient without access opens the link to a subscribers-only, request-access, or token-gated room and gets a red \"Error: SUBSCRIBER_ONLY\" / \"Error: ACCESS_REQUEST_REQUIRED\" / \"Error: TOKEN_GATE_FAILED\" string with no subscribe/request/hold-the-token affordance \u2014 a dead end on the room's canonical URL, and a lost conversion for the paid subscriber gate.",
-  "source": "streams-legacy",
-  "verdict": "REFUTED",
-  "finalSeverity": "P2",
-  "verifyReason": "verifier died",
-  "unverified_note": "verifier fleet died on spend limit"
- },
- {
-  "severity": "P2",
   "title": "sendBountyTx loses broadcast signature on confirm failure; fund retry re-signs, deposit orphaned",
   "file": "src/lib/bagwork/escrow.ts",
   "line": 397,
