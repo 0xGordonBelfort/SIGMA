@@ -50,19 +50,6 @@
  },
  {
   "severity": "P2",
-  "title": "Following tab latches a false 'empty'/'caught up' state on fetch failure, no retry path",
-  "file": "src/components/feed/FeedTabs.tsx",
-  "line": 253,
-  "evidence": "loadFollowing swallows network errors (catch at line 241) and treats !res.ok as an empty page: next=[], nextCursor=null \u2192 setFollowingDone(true) + setFollowingLoaded(true). No followingFailed state exists, unlike For You (forYouFailed, 190-195) and Clips (clipsFailed, 275-278) which were explicitly fixed for this exact latch. The tab-change effect (158) only reloads when !followingLoaded.",
-  "scenario": "User opens the Following tab during a transient 5xx or offline blip: the tab permanently shows 'Your Following feed is empty. Follow accounts and their posts will land here.' (line 543) even though they follow many accounts \u2014 switching tabs away and back never refetches and there is no Retry button. A failure mid-pagination instead shows a premature 'You're caught up.', silently ending the feed.",
-  "source": "social-core",
-  "verdict": "REFUTED",
-  "finalSeverity": "P2",
-  "verifyReason": "verifier died",
-  "unverified_note": "verifier fleet died on spend limit"
- },
- {
-  "severity": "P2",
   "title": "Board Fast Buy consumes the first click when the wallet isn't connected, with no feedback",
   "file": "src/components/launchpad/LaunchpadPageLayout.tsx",
   "line": 705,
@@ -181,15 +168,6 @@
   "source": "lib-data"
  },
  {
-  "severity": "P2",
-  "title": "Rate-limiter sweep evicts 10-minute buckets using the caller's 60-second window",
-  "file": "src/lib/rateLimit.ts",
-  "line": 80,
-  "evidence": "`if (buckets.size > 64) { for (const [k,b] of buckets) if (now - b.newest >= windowMs) buckets.delete(k); }` uses THIS call's window. SOCIAL_LIMITS mixes 60_000 windows (like/repost/bookmark/follow/block/dm) with 600_000 ones (postCreate 20, postEdit 40, comment 40, convoCreate 20). The comment claims this is fine as \"all social windows are within an order of magnitude\"; the ratio is exactly 10x.",
-  "scenario": "With ~7 concurrent users the Map exceeds 64 keys. A spammer burns postCreate's 20-per-10-minutes cap in 30 seconds, then idles 61 s. The next `like:` call from any user (windowMs 60_000) sweeps and deletes the spammer's `post:create:<id>` bucket because its newest stamp is older than 60 s. The spammer immediately gets 20 more posts. Every 10-minute cap (posts, edits, comments, conversation creates) is effectively enforced as a 1-minute cap whenever the process is busy.",
-  "source": "lib-data"
- },
- {
   "severity": "P3",
   "title": "/video zeroes every engagement count and the viewer's liked state",
   "file": "src/app/(app)/video/page.tsx",
@@ -272,14 +250,5 @@
   "finalSeverity": "P3",
   "verifyReason": "verifier died",
   "unverified_note": "verifier fleet died on spend limit"
- },
- {
-  "severity": "P3",
-  "title": "useLocalFavorites: the 501st star fires the diamond reward, then silently un-stars itself",
-  "file": "src/lib/launchpad/useLocalFavorites.ts",
-  "line": 54,
-  "evidence": "writeStorage persists `[...set].slice(0, MAX_FAVORITES)` and dispatches that sliced array as the sync payload (line 69), while toggle returns the un-sliced set to state and reports `added = true` (146/151). The listener's equality check (107) sees `prev.size (501) !== next.size (500)` and overwrites state with the sliced list.",
-  "scenario": "A power user with 500 starred mints clicks the star on a 501st token. CueCardStar:64 receives `added === true` and plays the diamond-reward burst; the star renders filled. On the next microtask the sync event delivers the 500-entry payload (the new mint was dropped by the slice, since Set iteration is insertion order and it is last), apply() replaces state, and the star un-fills. The user is shown a reward for a favorite that was never saved, with no message explaining the 500 cap.",
-  "source": "lib-data"
  }
 ]
