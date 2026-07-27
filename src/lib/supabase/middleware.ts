@@ -41,7 +41,18 @@ export async function updateSession(request: NextRequest) {
   } = await supabase.auth.getUser();
 
   // Gate authenticated routes
-  const protectedPaths = ["/feed", "/streams", "/profile", "/settings"];
+  // /welcome moved OUT of the (app) route group so the post-signup takeover
+  // screen stops rendering nested inside the full app shell (left nav, top
+  // bar) it was designed to replace. It has no server-side auth of its own —
+  // it relied entirely on the (app) layout gate — so it is listed here to
+  // keep it behind auth.
+  const protectedPaths = [
+    "/feed",
+    "/streams",
+    "/profile",
+    "/settings",
+    "/welcome",
+  ];
   const isProtected = protectedPaths.some((p) =>
     request.nextUrl.pathname.startsWith(p)
   );
