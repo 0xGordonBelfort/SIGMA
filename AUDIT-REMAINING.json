@@ -125,19 +125,6 @@
  },
  {
   "severity": "P2",
-  "title": "Legacy live-room Decks drawer always lists three invented prediction markets",
-  "file": "src/components/stream/decks/DecksDrawer.tsx",
-  "line": 184,
-  "scenario": "In a real /streams room a viewer opens Decks -> Markets and always sees \"Will SOL close above $250 this week?\" (62% Yes, $48.2K volume), \"Will $SIGMA 2x before this stream ends?\" and \"Will the host hit 1,000 listeners today?\" - DEMO_MARKETS is spread into the list unconditionally alongside real localMarkets/pinnedMarkets. A host can then pin one of these non-existent markets into the room for the whole audience. The DEX tab below in the same file IS gated at :308, so the markets list is a missed sibling.",
-  "evidence": "DecksDrawer.tsx:184 `for (const m of [...localMarkets, ...pinnedMarkets, ...DEMO_MARKETS])`; DEMO_MARKETS defined :76-80 with invented yesPct/volumeUsd; contrast :308 `const base = !DEMO_MODE ? [] : ...` for the DEX list.",
-  "source": "mock-gating",
-  "sources": [
-   "mock-gating",
-   "streams-legacy"
-  ]
- },
- {
-  "severity": "P2",
   "title": "First login provisions reserved handles (@support, @admin, @sigma) - auth.ts skips the validator",
   "file": "src/lib/auth.ts",
   "line": 40,
@@ -196,19 +183,6 @@
  },
  {
   "severity": "P3",
-  "title": "LiveSpacesGrid grid wrapper is dead code with an uncaught initial fetch that spins forever",
-  "file": "src/components/feed/LiveSpacesGrid.tsx",
-  "line": 79,
-  "evidence": "fetch('/api/streams/live').then(...) has no .catch, and setLoading(false) runs only on success; the 20s auto-refresh (88-97) updates spaces but never clears loading. No surface mounts <LiveSpacesGrid> \u2014 every consumer (FeedTabs, PostCard, LiveSpacesModule, DesktopLiveRoomModal, cue-card-review) imports only LiveSpaceCard or the type.",
-  "scenario": "Latent today (the grid is never mounted), but any future mount without initialSpaces hits it: one failed first request to /api/streams/live throws an unhandled rejection and pins the Live grid on an infinite spinner even after connectivity returns, because the refresh interval never resets `loading`. Either delete the unmounted wrapper or add the catch before it is remounted.",
-  "source": "social-core",
-  "verdict": "REFUTED",
-  "finalSeverity": "P3",
-  "verifyReason": "verifier died",
-  "unverified_note": "verifier fleet died on spend limit"
- },
- {
-  "severity": "P3",
   "title": "Dead LaunchActionPanel buys with no slippage guard (minTokensOut defaults to 0n)",
   "file": "src/components/launchpad/LaunchActionPanel.tsx",
   "line": 122,
@@ -233,19 +207,6 @@
   "evidence": "grep for 'ActivityStream' across src finds zero importers \u2014 the component (which subscribes to prediction-market:${slug}) is mounted nowhere. The bet route's broadcast (src/app/api/prediction-markets/bet/route.ts:328) therefore has no client listener, and MarketEngagementRow.tsx:225-227 justifies the shared-topic design with 'Same channel the activity stream + bet route use'.",
   "scenario": "Maintainer harm: the file advertises a live-activity feature no surface renders, and the engagement row's comment cites it as a co-subscriber of the shared channel \u2014 misleading anyone reasoning about channel lifecycle (see the P1: the shared topic is exactly where teardown bites). The next developer either re-wires a stale component or trusts a comment describing subscribers that do not exist.",
   "source": "markets",
-  "verdict": "REFUTED",
-  "finalSeverity": "P3",
-  "verifyReason": "verifier died",
-  "unverified_note": "verifier fleet died on spend limit"
- },
- {
-  "severity": "P3",
-  "title": "DecksDrawer DEX empty state reads 'No tokens match \"\".' in production",
-  "file": "src/components/stream/decks/DecksDrawer.tsx",
-  "line": 359,
-  "evidence": "{list.length === 0 && <div>No tokens match \u201c{q}\u201d.</div>} \u2014 outside DEMO_MODE base is [] (lines 308-312), so with no pinned tokens and an empty query the message interpolates the empty string.",
-  "scenario": "A production (non-demo) viewer opens Decks \u2192 DEX in a room where the host has pinned nothing: before typing anything they see the grammatically broken 'No tokens match \u201c\u201d.' instead of an honest 'nothing pinned yet' empty state \u2014 the sweep's stated goal for this exact gate.",
-  "source": "streams-legacy",
   "verdict": "REFUTED",
   "finalSeverity": "P3",
   "verifyReason": "verifier died",
