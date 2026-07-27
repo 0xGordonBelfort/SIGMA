@@ -85,15 +85,6 @@
  },
  {
   "severity": "P3",
-  "title": "Dead LaunchActionPanel buys with no slippage guard (minTokensOut defaults to 0n)",
-  "file": "src/components/launchpad/LaunchActionPanel.tsx",
-  "line": 122,
-  "scenario": "LaunchActionPanel is unreferenced anywhere in src (grep finds only its own definition plus doc comments), yet it is a complete wired buy surface whose submit calls sigma.buy(mintPubkey, numeric) with no opts, and useSigma.ts:610 defaults minTokensOut to 0n -- accept any fill. Every live sibling routes through useTokenTrade with getActivePreset().slippagePct (SimpleSwapPanel:184, TradeViewV2:2404) or applies applySlippage explicitly (LaunchpadPageLayout:712). Leaving an unprotected buy panel in the tree invites a future caller to re-mount it and ship sandwich-able trades.",
-  "evidence": "LaunchActionPanel.tsx:122 const result = await sigma.buy(mintPubkey, numeric); (no BuyOpts) vs useSigma.ts:610 minTokensOut: opts.minTokensOut ?? 0n.",
-  "source": "launchpad"
- },
- {
-  "severity": "P3",
   "title": "PredictionActivityStream is dead code, and MarketEngagementRow's channel comment leans on it",
   "file": "src/components/prediction-markets/PredictionActivityStream.tsx",
   "line": 1,
