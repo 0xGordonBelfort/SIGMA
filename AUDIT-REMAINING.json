@@ -125,15 +125,6 @@
  },
  {
   "severity": "P3",
-  "title": "Memoized board rows subscribe to useLocalFavorites for a handler that is never wired up",
-  "file": "src/components/launchpad/TerminalTokenRow.tsx",
-  "line": 455,
-  "scenario": "TerminalTokenRow calls useLocalFavorites() and defines onWatchlist(), but the round-24 menu passes only onPost/onQuotePost/onSendDM/onPinLiveRoom/onVideoOverlay/onReactVideo (:1078-1101), so onWatchlist is dead and the hook has no live consumer. The hook subscribes to the sigma:dex-favorites:sync event and holds mints in state, so starring any token anywhere (DEX star column, carousel chip, top-bar watchlist) setStates in all ~29 mounted rows. Hook-driven re-renders bypass the memo boundary added in 4203e64, so the perf work that stopped keystroke re-renders is undone by any star toggle.",
-  "evidence": "TerminalTokenRow.tsx:455 const favorites = useLocalFavorites(); :582-585 const onWatchlist = () => { setMenuOpen(false); favorites.toggle(launch.mint); }; -- onWatchlist appears nowhere else in the file.",
-  "source": "launchpad"
- },
- {
-  "severity": "P3",
   "title": "PredictionActivityStream is dead code, and MarketEngagementRow's channel comment leans on it",
   "file": "src/components/prediction-markets/PredictionActivityStream.tsx",
   "line": 1,
