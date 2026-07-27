@@ -82,7 +82,24 @@ export function BidModal({
   // already read "Ended") — the server rejects those bids with ENDED, so the
   // CTA must go with the clock instead of walking a SOL bidder into a wallet
   // signature (and its fee) for a doomed bid.
+  // Auction expiry. This was previously computed ONCE at mount and never
+  // read again — `isOver` had no other reference in the file and setIsOver
+  // was never called — so place() happily took a wallet-signed bid on an
+  // auction whose clock had already run out (the settle cron then ignores
+  // it, and the bidder has signed for nothing). Now it tracks the live
+  // endsAt, including anti-snipe extensions pushed over realtime.
   const [isOver, setIsOver] = useState(() => ended(auction.endsAt));
+  useEffect(() => {
+    setIsOver(ended(endsAt));
+    if (ended(endsAt)) return;
+    const id = window.setInterval(() => {
+      if (ended(endsAt)) {
+        setIsOver(true);
+        window.clearInterval(id);
+      }
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [endsAt]);
   const busy = phase === "signing" || phase === "posting";
   // Only the server write blocks dismissal. The wallet sign step awaits a
   // promise that can hang forever (extension killed / bridge stuck), and
@@ -211,6 +228,10 @@ export function BidModal({
   /* ── place the bid ── */
   async function place() {
     if (busy) return;
+    if (isOver) {
+      setError("This auction has ended.");
+      return;
+    }
     const value = Number(amount);
     if (!Number.isFinite(value) || value < minNext) {
       setError(`Minimum bid is ${glyph} ${formatBid(minNext, auction.currency)}.`);
@@ -293,8 +314,9 @@ export function BidModal({
     }
   }
 
-  const cta =
-    phase === "signing"
+  const cta = isOver
+    ? "Auction ended"
+    : phase === "signing"
       ? "Approve in your wallet…"
       : phase === "posting"
         ? "Placing bid…"
@@ -458,7 +480,9 @@ export function BidModal({
           <button
             type="button"
             onClick={() => void place()}
-            disabled={busy || phase === "leading" || auction.viewerIsSeller}
+            disabled={
+              busy || isOver || phase === "leading" || auction.viewerIsSeller
+            }
             title={auction.viewerIsSeller ? "You can't bid on your own auction" : undefined}
             className={cn(
               "inline-flex h-11 w-full items-center justify-center gap-2 rounded-2xl text-sm font-extrabold transition-all duration-150 will-change-transform active:scale-[0.98]",

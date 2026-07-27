@@ -63,6 +63,7 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { useSigma } from "@/lib/solana/useSigma";
 import type { ChartRange } from "@/lib/launchpad/useTokenChart";
 import {
@@ -453,8 +454,11 @@ export function LaunchDetailModal({
   // the host can exercise Accept/Decline) + the guests already promoted
   // onto the stage (drives the dynamic video split). The Requests modal
   // is opened from the title-bar 3-dot menu.
+  // seedJoinRequests invents pending "let me on stage" requests from mock
+  // viewers so the host can exercise Accept/Decline. Demo seam only — a real
+  // creator must never see requests from people who never asked.
   const [joinRequests, setJoinRequests] = useState<SpeakRequest[]>(() =>
-    seedJoinRequests(launch?.mint ?? "")
+    DEMO_MODE ? seedJoinRequests(launch?.mint ?? "") : []
   );
   const [stageGuests, setStageGuests] = useState<StageGuest[]>([]);
   const [requestsModalOpen, setRequestsModalOpen] = useState(false);
@@ -1130,6 +1134,7 @@ export function LaunchDetailModal({
             <PinnedTokenDrawer
               launch={launch}
               fill
+              isCreator={isCreator}
               agentSlide={agentSlide}
               onActivateItem={activateItem}
               pendingRequestsCount={joinRequests.length}
@@ -1221,6 +1226,7 @@ export function LaunchDetailModal({
               <div className="shrink-0 px-4 pt-2 pb-1">
                 <PinnedTokenDrawer
                   launch={launch}
+                  isCreator={isCreator}
                   compact
                   headerTitle={launch.name}
                   agentSlide={agentSlide}
@@ -1577,13 +1583,13 @@ export function LaunchDetailModal({
                 selfBadge
                 // Host-side request-to-join flow: the next pending request
                 // shows as a compact bubble at the top of the chat (Accept
-                // → Speaker / Co-host, or Decline). Forced host mode (like
-                // the title-bar menu + Host Info panel in this view) so the
-                // request affordances render in the preview regardless of
-                // the wallet-level creator check. (Inviting audience members
-                // to the stage happens from the Live Chat, not here — stage-
-                // chat members are already speakers / co-hosts.)
-                isHost
+                // → Speaker / Co-host, or Decline). This used to force host
+                // mode "regardless of the wallet-level creator check", which
+                // handed stage-moderation controls to every viewer. Gated on
+                // the real creator check now — deny by default, same rule the
+                // live room's audience follows. (Inviting audience members to
+                // the stage happens from the Live Chat, not here.)
+                isHost={isCreator}
                 joinRequests={joinRequests}
                 onAcceptRequest={acceptJoinRequest}
                 onDeclineRequest={declineJoinRequest}
@@ -3108,9 +3114,15 @@ function PinnedTokenDrawer({
   onActivateItem,
   pendingRequestsCount,
   onOpenRequests,
+  isCreator = false,
   children,
 }: {
   launch: FakeSigmaLaunch;
+  /** Whether the VIEWER is this launch's creator (wallet match). Host-only
+   *  chrome — the title-row host menu, join-request accept/decline — is
+   *  gated on this. Defaults to false: deny by default, matching the live
+   *  room's audience rule. */
+  isCreator?: boolean;
   /** Creator-only Tokenized Agent bubble, pinned at the FRONT of the
    *  carousel. Supplied by the modal only when the viewer is the creator
    *  and the launch opted into the agent. undefined → no agent slide. */
@@ -3254,9 +3266,12 @@ function PinnedTokenDrawer({
                   are local mock handlers for now. Keeps the existing
                   bordered ⋯ button via the trigger overrides. */}
               <FixedTitleRowMenu
-                isCreator
-                isCurrentHost
-                isHost
+                // Was hardcoded true, which handed the host menu (end space,
+                // moderation) to EVERY viewer of a live token modal. Gated
+                // on the real wallet-level creator check now.
+                isCreator={isCreator}
+                isCurrentHost={isCreator}
+                isHost={isCreator}
                 viewMode={launch.liveMode === "audio" ? "AUDIO" : "STAGE"}
                 endSpace={() => {}}
                 streamId={launch.activeStreamId ?? `sigma-live-${launch.mint}`}
