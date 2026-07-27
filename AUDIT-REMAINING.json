@@ -10,24 +10,6 @@
  },
  {
   "severity": "P2",
-  "title": "Auctions hero \"24h volume\" sums current asks on all live auctions, including zero-bid ones",
-  "file": "src/components/auctions/AuctionsView.tsx",
-  "line": 132,
-  "evidence": "L132-134 `const volumeSol = rows.filter(a => a.currency === \"SOL\").reduce((s, a) => s + a.currentBid, 0);` rendered at L185 as `<StatBox label=\"24h volume\" \u2026 money />`. `rows` is the whole LIVE board (durations up to 14 days) and getAuctions.ts:56 sets `currentBid: toDisplay(r.currentBid ?? r.startPrice)` \u2014 a zero-bid auction contributes its START PRICE.",
-  "scenario": "Board holds three SOL auctions with no bids at all, each starting at \u25ce10, listed six days ago. The hero stat box reads \"24h volume \u25ce 30\" in money-green with a glow, when actual 24h traded volume is \u25ce 0 and nothing has sold. Anyone sizing up marketplace liquidity (bidder deciding to bid, seller deciding to list) reads a fabricated figure. It also never falls as auctions settle, since settled rows simply drop off the LIVE board.",
-  "source": "diamonds-suite"
- },
- {
-  "severity": "P2",
-  "title": "Bid modal names the wrong leader \u2014 live topBidder state is set but never rendered",
-  "file": "src/components/auctions/BidModal.tsx",
-  "line": 342,
-  "evidence": "L62 declares `topBidder` state and L151 `setTopBidder(e.bidder)` updates it from the channel, but the JSX reads the prop: L342-343 `{auction.topBidder && phase !== \"leading\" ? <span>@{auction.topBidder} leads</span> : \u2026}`. L55-58 comment: the leader is state precisely because the prop is \"a frozen click-time snapshot\".",
-  "scenario": "AuctionsView stores the clicked row in `bidding` (L65) \u2014 a frozen snapshot; patchRow updates `rows`, not `bidding`. Viewer opens the modal while @alice leads at \u25ce10; @bob bids \u25ce12. The channel updates currentBid state so the modal shows \"Current bid \u25ce 12\", but the caption underneath still reads \"@alice leads\". If there were zero bids at open, auction.topBidder is null so the leader line never appears at all, however many live bids land.",
-  "source": "diamonds-suite"
- },
- {
-  "severity": "P2",
   "title": "Bottom-bar Wallets / News / Feeds drawers and market stats are ungated fixtures",
   "file": "src/components/launchpad/TerminalBottomBar.tsx",
   "line": 838,
