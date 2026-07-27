@@ -102,51 +102,33 @@ a defect: each surface is honest on screen today.
 A four-agent investigation (heart path, V15 grammar, mock leaks, perf) plus live
 driving on :3050. Fixed and verified: see commits `cbb3158`…`8149375`.
 
-### Verified mock leaks still OPEN (fixtures on real surfaces, DEMO_MODE off)
+### Sweep items — ALL CLOSED 2026-07-26 (commits `ed0fc38`, `4cfda11`, `4203e64`)
 
-Each is a real leak, located and confirmed — none is a crash, all show plausible
-fixture data where real data belongs. Gate or wire per the pattern already used
-(DEMO_MODE + honest empty state, or a real feed like the dock modules got):
+**Mock leaks (7):** 6 gated behind `DEMO_MODE` with honest empty states — token-modal
+presale drawer, liquidity pools, terminal bottom-bar Watchlist fallback, Gold-Σ boost
+picker (paid flow — empty picker + "nothing will be charged"), and both legacy `/streams`
+drawers (the DEX drawer carried REAL mints with STALE fixture prices into the live trade
+path). The 7th (`?token=`/`?v2=` fixture-mint resolution) is **closed as
+verified-correct**: `getTerminalEntryByMint` doubles as the mock DETECTOR
+(`isMockEntry` in `LaunchpadPageLayout:691` + `LiveTokensModule:177`) — gating it would
+make fixture tokens look REAL to the on-chain Fast Buy path. Fixture mints aren't linked
+anywhere in production; the deep link is only reachable by typing one.
 
-| Surface | File | Note |
-| --- | --- | --- |
-| Token-modal presale drawer | `LaunchModalPresaleDrawer.tsx:384` | `activePresales()` fixtures |
-| Liquidity pools | `liquidityMock.ts:128` | fixture pools from the mock terminal dataset |
-| Terminal bottom-bar Watchlist | `TerminalBottomBar.tsx:730` | hardcoded `WATCHLIST` fallback when nothing is starred |
-| `?token=` / `?v2=` deep links | `LaunchpadPageLayout.tsx:400` | resolves fixture mints before the real API |
-| Gold-Σ boost token picker | `PurchaseDexBoostsModal.tsx:45` | `buildDexRows()` fixture universe — app-wide modal |
-| Legacy `/streams` DEX drawer | `stream/decks/DecksDrawer.tsx:303` | `FAKE_PUMPFUN_TOKENS` with REAL trade wiring |
-| Legacy `/streams` presale drawer | `stream/MobileLiveLayout.tsx:3902` | `FAKE_PUMP_MAX` ungated |
+**V15 divergences (6):** 4 fixed — art-only border (the SCHEDULED sibling's documented
+"only bordered element" rule), LIVE + Upcoming as canonical `CuePill` (top-right, pulse
+dot), 10-char handle cap, and the heart now rides the app-standard `sigma:heart:<id>`
+cooldown stamp with cross-mount sync. 2 **closed as verified-correct**: the Discover
+space item KEEPS its in-card metrics (it has no engagement strip below — `hideMetrics`
+would remove its only metrics), and the ENDED card's overlay is that card's authored
+spec per the review surface.
 
-The two legacy `/streams` entries sit on the room the v2 live room replaces.
+**Perf (5):** all fixed — TerminalTokenRow memo boundary + pinned column callbacks
+(13.3ms/key, 0 long tasks), viewport-gated engagement channels/GETs, PostCard memo
+boundary + pinned onDeleted, viewport-gated activity ticker, favorites sync event
+carries its payload. Plus `CueAgeStamp` `suppressHydrationWarning` (relative-to-now
+content can't hydrate byte-identical).
 
-### V15 cue-card divergences still OPEN
-
-Audited against the locked grammar. **Correct today:** the LIVE timeline embed
-mounts the canonical `LiveSpaceCard` with `hideMetrics` (no duplicate metrics),
-and the SCHEDULED card's art-block + content-below restructure matches.
-
-Remaining, in priority order:
-1. `FeedTabs.tsx:675` — the Discover **space** item keeps in-card metrics while its
-   token/market siblings delegate to the engagement strip. Pass `hideMetrics`.
-2. `LiveSpacesGrid.tsx:180` — border wraps the whole card rather than art-only.
-3. `LiveSpacesGrid.tsx:203` / `PostCard.tsx:1313` — status pills are bespoke
-   (`LiveBadge` in the info block; "Upcoming" top-LEFT, no pulse) instead of `CuePill`.
-4. `PostCard.tsx:1131` — the ENDED recording card still prints title/host/CTA over the
-   art. **Note:** the cue-card review surface documents this as that card's authored
-   spec, so changing it is a design call, not a bug fix.
-5. `LiveSpacesGrid.tsx:232` — 10-char handle cap missing across the live-space family.
-6. `LiveSpacesGrid.tsx:138` — heart state is per-mount local (no cooldown/cross-card sync).
-
-### Perf — remaining, ranked
-
-1. `TerminalBoard.tsx:277` — every search keystroke re-renders ~29 unmemoized
-   `TerminalTokenRow`s (the file is ~2000 lines). Memo boundary needed.
-2. `MarketEngagementRow.tsx:207` — each quoted token/market card opens its own Supabase
-   channel + engagement GET; a feed of them multiplies connections.
-3. `FeedTabs.tsx:535` — the PostCard column re-renders 3× per infinite-scroll page.
-4. `LivePredictionCard.tsx:1590` — per-card 3.5s interval with no viewport gate.
-5. `useLocalFavorites.ts:97` — every mounted instance re-parses localStorage on any star.
-
-Measured idle baseline after this sweep: **0 long tasks** over 6s windows on the feed,
-Terminal and live room.
+**Register status: no open items.** The 3 "STILL OPEN" product calls above (vault
+leaderboard feed, collectibles floor feed, egressId) each wait on a DATA FEED that
+doesn't exist yet and are honest on screen today — they are future feature work, not
+defects or ambiguity.
