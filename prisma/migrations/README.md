@@ -57,3 +57,31 @@ it against one environment at a time.
 
 After the baseline, `npx prisma migrate deploy` is safe. A **fresh** database (no
 `_prisma_migrations`) deploys cleanly today with no baselining at all.
+
+---
+
+## ✅ BASELINED 2026-07-27 — this blocker is CLOSED
+
+The existing database has been baselined. All **35** migration folders are
+recorded in `_prisma_migrations`, and both checks are clean:
+
+    prisma migrate status  → "Database schema is up to date!"
+    prisma migrate deploy  → "No pending migrations to apply."
+
+What was actually wrong (it differed from this file's earlier description):
+there was **no `_prisma_migrations` table at all** — the database had been
+built entirely with `db push`, so there was no partial history to repair and
+`scripts/baseline-migrations.ts` failed on its first query (42P01). The fix
+was the documented Prisma baselining path: `prisma migrate resolve --applied`
+for each folder, which creates the table and records each migration.
+
+This was safe because the live database already matched `schema.prisma`
+exactly (`migrate diff --from-schema-datasource → "No difference detected"`),
+so marking every migration applied is consistent with what is really there.
+No application data was touched — the operation only creates
+`_prisma_migrations` and inserts one row per folder.
+
+Companion change: `20260727000000_backfill_missing_schema_objects` supplies
+the 10 tables / 8 enums / 9 columns that had never been captured as
+migrations, so a FRESH database now deploys the complete schema
+(`migrate diff --from-migrations → "No difference detected"`).
