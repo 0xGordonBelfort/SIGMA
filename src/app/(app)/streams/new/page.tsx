@@ -20,7 +20,6 @@ import {
   ChevronDown,
   Globe,
   Heart,
-  Link as LinkIcon,
 } from "lucide-react";
 import { Input, Textarea } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
@@ -949,13 +948,16 @@ export default function NewStreamPage() {
                     title="Token gated"
                     subtitle="Restrict entry to holders of a specific token. We verify on-chain ownership."
                   />
-                  <PrivacyChoice
-                    active={privacy === "REFERRAL_ONLY"}
-                    onSelect={() => setPrivacy("REFERRAL_ONLY")}
-                    icon={<LinkIcon size={14} className="text-ink-300" />}
-                    title="Referral only"
-                    subtitle="Only people who joined Sigma using your referral link can enter."
-                  />
+                  {/* "Referral only" is HIDDEN until the backend gate exists.
+                      It mapped to no gate at all — start() only derives
+                      requestAccessRequired / tokenGateEnabled /
+                      subscriberGateEnabled, and there is zero referral
+                      handling in src/app/api/streams/ — so a host who picked
+                      it got a fully PUBLIC room while the UI promised "only
+                      people who joined using your referral link can enter".
+                      A privacy control that fails OPEN is worse than a missing
+                      one, so it is not offered until the join-time referrer
+                      check lands. Restore this block together with that gate. */}
                   {/* Creator subs (phase 3) — offered only when the
                       host's creator subscriptions are enabled. */}
                   {creatorSubsEnabled && (

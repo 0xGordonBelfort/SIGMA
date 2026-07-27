@@ -4,6 +4,7 @@
 // live room and the per-token "Live Chat" tab render the IDENTICAL component
 // (small square PFPs, colored @handles, fast-moving messages). Seeded per
 // launch mint, so every token gets its own dedicated, deterministic room.
+import { DEMO_MODE } from "@/lib/demoMode";
 import {
   lazy,
   memo,
@@ -293,6 +294,11 @@ export function KickStyleChatBody({
     // Pool includes the room host so they appear in the Fast Chat
     // stream alongside everyone else — picked up by the green
     // treatment via colorForUsername.
+    // The seeded stream puts words in the REAL creator's mouth (the pool
+    // literally includes hostUsername, and KICK_MESSAGES contains "scam",
+    // "+10% in 5 minutes wtf"). That is a demo-only affordance: outside
+    // DEMO_MODE the room starts empty and only real messages appear.
+    if (!DEMO_MODE) return [];
     const pool = [hostUsername, ...KICK_USERNAMES];
     const out: KickMessage[] = [];
     for (let i = 0; i < SEED_COUNT; i++) {
@@ -317,6 +323,9 @@ export function KickStyleChatBody({
   // periodically. Per-message color + avatar are pre-computed so
   // the row render stays a pure JSX assembly.
   useEffect(() => {
+    // Same reason as the seed above: this interval invents messages under
+    // real usernames (the host included). Demo seam only.
+    if (!DEMO_MODE) return;
     const pool = [hostUsername, ...KICK_USERNAMES];
     const mintHash = hashUsername(launchMint);
     let i = 0;
