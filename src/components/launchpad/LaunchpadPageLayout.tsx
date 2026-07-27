@@ -703,7 +703,16 @@ export function LaunchpadPageLayout({
         // onBuy): not connected → open the connect flow, don't fire a
         // buy that is guaranteed to throw NoWalletError.
         if (!sigma.ready) {
+          // The click is consumed by the connect flow — no buy happens on
+          // this tap. Previously that was SILENT: the user pressed Fast Buy,
+          // approved a wallet connection, and nothing was purchased with no
+          // explanation. Deliberately NOT auto-firing the buy after connect:
+          // that would move real money on a tap the user made before the
+          // wallet existed. Tell them, and let them confirm.
           await sigma.connect();
+          flashItemToast(
+            `Wallet connected — tap Buy again to purchase $${entry.launch.ticker}`
+          );
           return;
         }
         flashItemToast(`Buying ${solAmount} SOL of $${entry.launch.ticker}…`);
