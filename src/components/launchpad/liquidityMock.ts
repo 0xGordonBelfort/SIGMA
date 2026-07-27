@@ -7,6 +7,7 @@
 // models, so Phase 2 can swap mock → real API data with no UI changes.
 
 import { terminalColumns } from "./terminalData";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { lpAprPct, resolveDexTier } from "@/lib/launchpad/fees";
 
 export type LiquidityQuote = "SOL" | "USDC";
@@ -125,6 +126,14 @@ let POOLS: SigmaPool[] | null = null;
 
 export function getSigmaPools(): SigmaPool[] {
   if (POOLS) return POOLS;
+  // Pools are derived from the FIXTURE terminal dataset with seeded TVL /
+  // APR / volume — entirely invented liquidity. Demo seam only: outside demo
+  // the surface shows its honest empty state instead of inviting users to
+  // add liquidity to pools that do not exist.
+  if (!DEMO_MODE) {
+    POOLS = [];
+    return POOLS;
+  }
   const graduated = terminalColumns("dex").graduated;
   POOLS = graduated
     .map((e): SigmaPool => {

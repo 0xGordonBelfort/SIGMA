@@ -26,6 +26,7 @@
 //     underneath).
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { ChevronDown, Search, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { CreatorTokenCard } from "./CreatorTokenCard";
@@ -381,7 +382,9 @@ function PresaleFeed({
   onSelect: (launch: FakeSigmaLaunch) => void;
 }) {
   const presales = useMemo(() => {
-    const all = activePresales();
+    // activePresales() is a fixture set — demo seam only. Outside demo the
+    // picker is empty rather than offering presales that don't exist.
+    const all = DEMO_MODE ? activePresales() : [];
     const q = query.trim().toLowerCase();
     if (!q) return all;
     return all.filter(
