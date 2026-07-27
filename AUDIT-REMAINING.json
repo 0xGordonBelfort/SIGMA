@@ -1,15 +1,6 @@
 [
  {
   "severity": "P2",
-  "title": "Bottom-bar Wallets / News / Feeds drawers and market stats are ungated fixtures",
-  "file": "src/components/launchpad/TerminalBottomBar.tsx",
-  "line": 838,
-  "scenario": "The permanently mounted bar ships four fixture surfaces with no DEMO_MODE gate, while siblings in the same file were gated (WatchlistDrawer :732) or made honest (AlertsDrawer :2341). Wallets lists invented KOL wallets with invented PnL. News prints four fabricated headlines bylined to real outlets (The Block, Cointelegraph, Decrypt, DL News). Social Feeds ships X pre-marked connected as \"@you\"; Connect only flips local state. The right cluster hardcodes SOL $171.41 / Vol $619.2M / TPS 1,803 though useSolUsd gives a live price.",
-  "evidence": "TerminalBottomBar.tsx:838 const WALLETS=[{name:\"Cupsey\",pnl:412.5,kol:true},...]; :2405 const NEWS=[{src:\"The Block\"},{src:\"Cointelegraph\"},...]; :2359 {key:\"x\",connected:true,handle:\"@you\"}; :308 <BottomStat label=\"SOL\" value=\"$171.41\"/>.",
-  "source": "launchpad"
- },
- {
-  "severity": "P2",
   "title": "Media-only 'Save to drafts' is a dead-end: server 400s EMPTY_DRAFT, UI says 'Try again' forever",
   "file": "src/components/post/CreatePostModal.tsx",
   "line": 279,
@@ -51,18 +42,5 @@
   "scenario": "A viewer sends a USDC super chat where the host has no payout wallet and SOLANA_TREASURY_ADDRESS is unset. `superChat.create` already wrote a PENDING row at line 178; only then does line 246 find no destination and return NO_RECEIVER_WALLET_CONFIGURED with status 500. The viewer gets a hard error and an orphan PENDING SuperChat row is left behind on every attempt \u2014 those rows never reach the confirm route, so they accumulate and skew PENDING-based operator reporting. Destination resolution (lines 116-123) is pure reads and could run before the insert.",
   "evidence": "const superChat = await prisma.superChat.create({ ..., status: \"PENDING\" });   // line 178\nif (!usdcDestination || ...) return NextResponse.json({ error: \"NO_RECEIVER_WALLET_CONFIGURED\" }, { status: 500 });  // line 246",
   "source": "api-correctness"
- },
- {
-  "severity": "P3",
-  "title": "PredictionActivityStream is dead code, and MarketEngagementRow's channel comment leans on it",
-  "file": "src/components/prediction-markets/PredictionActivityStream.tsx",
-  "line": 1,
-  "evidence": "grep for 'ActivityStream' across src finds zero importers \u2014 the component (which subscribes to prediction-market:${slug}) is mounted nowhere. The bet route's broadcast (src/app/api/prediction-markets/bet/route.ts:328) therefore has no client listener, and MarketEngagementRow.tsx:225-227 justifies the shared-topic design with 'Same channel the activity stream + bet route use'.",
-  "scenario": "Maintainer harm: the file advertises a live-activity feature no surface renders, and the engagement row's comment cites it as a co-subscriber of the shared channel \u2014 misleading anyone reasoning about channel lifecycle (see the P1: the shared topic is exactly where teardown bites). The next developer either re-wires a stale component or trusts a comment describing subscribers that do not exist.",
-  "source": "markets",
-  "verdict": "REFUTED",
-  "finalSeverity": "P3",
-  "verifyReason": "verifier died",
-  "unverified_note": "verifier fleet died on spend limit"
  }
 ]
