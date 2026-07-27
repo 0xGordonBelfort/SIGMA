@@ -15,6 +15,7 @@
 // overlays — not portalled to document.body like the shared MaxAIModal.
 
 import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { DEMO_MODE } from "@/lib/demoMode";
 import {
   X,
   MoreVertical,
@@ -48,7 +49,11 @@ const SEED: MaxMsg[] = [
   },
 ];
 
-// Canned replies (the real room routes to the Max LLM + speakText TTS).
+// Canned replies. These are MARKET-SHAPED ("momentum's up and buyers are
+// stepping in", "the chart's holding its trend") and were served in real
+// rooms as if Max had actually looked — fabricated analysis next to a live
+// Buy control. Demo seam only; outside demo Max says it isn't connected here
+// rather than inventing a read (see the reply selection below).
 const MAX_REPLIES = [
   "On it — quick read: momentum's up and buyers are stepping in. Want me to pin that or drop it as an overlay?",
   "Good question. Short version: yes — and I can post a one-line recap to the timeline if that helps.",
@@ -193,7 +198,11 @@ export function MaxChatModal({
     const base = messages.length;
     setMessages((m) => [...m, { id: `u-${base}`, kind: "user", body }]);
     setDraft("");
-    const reply = MAX_REPLIES[replyIdx.current % MAX_REPLIES.length];
+    // Outside demo, do not invent a market read. Say plainly that the
+    // in-room assistant isn't wired to the Max backend yet.
+    const reply = DEMO_MODE
+      ? MAX_REPLIES[replyIdx.current % MAX_REPLIES.length]
+      : "I'm not connected in this room yet — I can't answer about the token or the market here.";
     replyIdx.current += 1;
     // Max "thinks" for a beat, then replies.
     window.setTimeout(() => {

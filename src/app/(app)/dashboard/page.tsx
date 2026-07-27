@@ -11,6 +11,7 @@
 // consolidated read layer yet (demo, flagged), and the Big Red controls are
 // captured-intent only — the program isn't wired to the app. No funds move here.
 import { getCurrentUser } from "@/lib/auth";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { prisma } from "@/lib/prisma";
 import { getDashboardDemo } from "@/lib/dashboard/demo";
 import type { CreatorLaunchVM, LaunchPhase } from "@/lib/dashboard/types";
@@ -125,10 +126,16 @@ export default async function DashboardPage() {
   // Real launches when the creator has any; demo sample otherwise so the hub is
   // always demonstrable. Earnings + Big Red pot stay demo (no read layer yet) and
   // are flagged "Preview" in the UI regardless of this flag.
+  // A creator with no launches used to get the ENTIRE demo object — so the
+  // KPI tiles reported someone else's launches as their own numbers. (The
+  // earnings + Big Red pot tiles are labelled "Preview" in the UI; the
+  // launches list was not.) Outside demo they now get a truthful empty hub.
   const data =
     rows.length > 0
       ? { ...demo, launches: rows.map(mapLaunch), demo: false }
-      : demo;
+      : DEMO_MODE
+        ? demo
+        : { ...demo, launches: [], demo: false };
 
   return <DashboardView data={data} />;
 }
