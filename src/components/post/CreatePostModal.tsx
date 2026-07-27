@@ -277,8 +277,18 @@ export function CreatePostModal({
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
             body: body.trim() || null,
-            quotedPostId: quotedPost?.id ?? null,
-            quotedLaunchMint: quotedLaunch?.mint ?? null,
+            // Only send the quote refs when this composer actually carries
+            // quote context. Editing a saved draft opens WITHOUT the quote
+            // props, and the PATCH route writes `?? null` for any key that is
+            // present — so sending them unconditionally silently destroyed the
+            // stored quotedPostId/quotedLaunchMint on every re-save. Omitted
+            // keys are left untouched by the route.
+            ...(quotedPost || quotedLaunch || !initialDraft
+              ? {
+                  quotedPostId: quotedPost?.id ?? null,
+                  quotedLaunchMint: quotedLaunch?.mint ?? null,
+                }
+              : {}),
           }),
         }
       );

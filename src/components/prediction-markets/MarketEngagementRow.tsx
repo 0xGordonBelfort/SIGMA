@@ -46,6 +46,7 @@ import {
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { seedDiamonds } from "@/components/launchpad/EngagementCounters";
 import { createPortal } from "react-dom";
+import { subscribeMarketChannel } from "@/lib/prediction-markets/marketChannelBus";
 import { createClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/utils";
 import {
@@ -227,17 +228,20 @@ export function MarketEngagementRow({
   // mounted card covers everything.
   const supabase = useMemo(() => createClient(), []);
   useEffect(() => {
-    if (!onScreen) return; // viewport gate — no channel while off screen
-    const channel = supabase
-      .channel(`prediction-market:${market.slug}`)
-      .on("broadcast", { event: "engagement:updated" }, ({ payload }) => {
+    if (!onScreen) return; // viewport gate — no subscription while off screen
+    // Refcounted: supabase.channel(topic) hands back the SAME instance to
+    // every row showing this market, so tearing it down directly here would
+    // kill realtime for the other rows still on screen. The bus removes the
+    // channel only when the last subscriber releases it.
+    return subscribeMarketChannel(
+      supabase,
+      market.slug,
+      "engagement:updated",
+      (payload) => {
         const next = (payload as { counts?: EngagementCounts })?.counts;
         if (next) setCounts(next);
-      })
-      .subscribe();
-    return () => {
-      supabase.removeChannel(channel);
-    };
+      }
+    );
   }, [market.slug, supabase, onScreen]);
 
   // Outside-tap closes both the repost dropdown and the share
