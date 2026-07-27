@@ -1,30 +1,12 @@
 [
  {
   "severity": "P2",
-  "title": "Creator Dashboard KPI tiles present demo launches as the creator's real numbers",
-  "file": "src/app/(app)/dashboard/page.tsx",
-  "line": 129,
-  "scenario": "A real signed-in creator with no indexed TokenLaunch rows opens /dashboard. loadLaunches returns [], so the page falls through to getDashboardDemo() and DashboardView renders the sample WOJAK/other launches. The \"My launches\" section headers carry a Demo chip, but the KPI row above does not: \"Launches 2 / 1 live / 1 graduated\", \"Combined mcap $1.2M\" and \"24h volume\" are computed from the demo rows and shown unlabelled, so the creator's headline numbers describe tokens they never launched.",
-  "evidence": "dashboard/page.tsx:127-131 `const data = rows.length > 0 ? {...demo, launches: rows.map(mapLaunch), demo: false} : demo;`; DashboardView.tsx:100-125 KpiTile \"Launches\"/\"Combined mcap\"/\"24h volume\" derive from data.launches with no `preview` flag (only \"Creator earnings\" passes preview); lib/dashboard/demo.ts:15-30 WOJAK marketCapUsd 1_240_000.",
-  "source": "mock-gating"
- },
- {
-  "severity": "P2",
   "title": "Bottom-bar Wallets / News / Feeds drawers and market stats are ungated fixtures",
   "file": "src/components/launchpad/TerminalBottomBar.tsx",
   "line": 838,
   "scenario": "The permanently mounted bar ships four fixture surfaces with no DEMO_MODE gate, while siblings in the same file were gated (WatchlistDrawer :732) or made honest (AlertsDrawer :2341). Wallets lists invented KOL wallets with invented PnL. News prints four fabricated headlines bylined to real outlets (The Block, Cointelegraph, Decrypt, DL News). Social Feeds ships X pre-marked connected as \"@you\"; Connect only flips local state. The right cluster hardcodes SOL $171.41 / Vol $619.2M / TPS 1,803 though useSolUsd gives a live price.",
   "evidence": "TerminalBottomBar.tsx:838 const WALLETS=[{name:\"Cupsey\",pnl:412.5,kol:true},...]; :2405 const NEWS=[{src:\"The Block\"},{src:\"Cointelegraph\"},...]; :2359 {key:\"x\",connected:true,handle:\"@you\"}; :308 <BottomStat label=\"SOL\" value=\"$171.41\"/>.",
   "source": "launchpad"
- },
- {
-  "severity": "P2",
-  "title": "In-room Max AI answers questions with canned market commentary",
-  "file": "src/components/liveroom/max/MaxChatModal.tsx",
-  "line": 52,
-  "scenario": "Any viewer taps the Max co-host tile in a real room and asks about the token. After a delay, Max replies with the next line of a 4-item rotation \u2014 e.g. \"quick read: momentum's up and buyers are stepping in\" or \"the chart's holding its trend\" \u2014 presented in the verified Max identity as analysis of that room's actual token. A viewer can act on invented market commentary; there is no 'not available yet' label and no LLM call.",
-  "evidence": "max/MaxChatModal.tsx:51-57 `const MAX_REPLIES = [...]` with the comment \"Canned replies (the real room routes to the Max LLM + speakText TTS)\"; :196-200 `const reply = MAX_REPLIES[replyIdx.current % MAX_REPLIES.length]` appended as a `kind: \"max\"` message. No fetch/API call anywhere in the file.",
-  "source": "liveroom"
  },
  {
   "severity": "P2",
