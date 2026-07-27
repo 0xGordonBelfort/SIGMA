@@ -81,7 +81,10 @@ export function LiveSpacesGrid({
       .then((d) => {
         setSpaces(d.streams ?? []);
         setLoading(false);
-      });
+      })
+      // Without this, a failed initial fetch left the spinner running
+      // forever — the grid never resolved to content OR an empty state.
+      .catch(() => setLoading(false));
   }, [initialSpaces]);
 
   // Auto-refresh every 20s
