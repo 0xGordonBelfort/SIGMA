@@ -1,23 +1,5 @@
 [
  {
-  "severity": "P1",
-  "title": "Decks drawer Diamond marketplace confirms a purchase that never happened",
-  "file": "src/components/liveroom/decks/DecksDrawer.tsx",
-  "line": 3275,
-  "scenario": "Any viewer in a real room opens the Decks drawer's \u25c6 tab, taps Buy on a collectible, sees a SOL price breakdown (\"You pay X SOL / Seller receives \u2026\") and presses \"Confirm purchase\". The screen returns \"Purchased! <tier> #<serial> is now in your collection\" with a check badge and the grid card flips to \"Owned\" \u2014 but the provider is mounted onchainLive={false}, so buy() only debits play money. No transaction, no NFT. Every sibling action in the same file was made honest (swap says \"no trade was made\", :3043); this one was missed.",
-  "evidence": "DecksDrawer.tsx:3071-3074 `<DiamondAccountProvider initialSolBalance={DIAMOND_MARKET.solBalance} onchainLive={false}>`; :127 `const DIAMOND_MARKET = demoDiamondMarket()` (module scope, ungated). DiamondAccountProvider.tsx:171 `walletConnected = onchainLive ? \u2026 : true` and :191 returns the demo balance, so canAfford is true and Confirm is enabled.",
-  "source": "liveroom"
- },
- {
-  "severity": "P2",
-  "title": "/clips shows a random Lorem Picsum stock photo as a real clip's poster in production",
-  "file": "src/app/(app)/clips/page.tsx",
-  "line": 58,
-  "scenario": "Clip Studio posts `thumbnailUrl: isHttp(thumb) ? thumb : undefined` where thumb = reaction source thumb ?? space.backgroundUrl, so a clip cut from a space with neither is stored with thumbnailUrl null. /clips then renders that real user's clip with an unrelated third-party stock photo as its cover. The fallback is NOT behind DEMO_MODE (unlike MOCK_CLIPS on line 87), so it fires with NEXT_PUBLIC_DEMO_MODE=0, and picsum.photos is marked DEV-ONLY in next.config.ts:21-24 \u2014 once removed the poster becomes a broken image.",
-  "evidence": "clips/page.tsx:58 `thumbnailUrl: c.thumbnailUrl ?? `https://picsum.photos/seed/clip-${c.id}/640/360`` \u2014 unconditional, outside the DEMO_MODE branch on line 87. Same fallback in ClipsReelModal.tsx:84. CreateClipStudio.tsx:1202,1257 is the null source; Clip.thumbnailUrl is nullable.",
-  "source": "pages-shell"
- },
- {
   "severity": "P2",
   "title": "Creator Dashboard KPI tiles present demo launches as the creator's real numbers",
   "file": "src/app/(app)/dashboard/page.tsx",
@@ -51,24 +33,6 @@
   "line": 342,
   "evidence": "L62 declares `topBidder` state and L151 `setTopBidder(e.bidder)` updates it from the channel, but the JSX reads the prop: L342-343 `{auction.topBidder && phase !== \"leading\" ? <span>@{auction.topBidder} leads</span> : \u2026}`. L55-58 comment: the leader is state precisely because the prop is \"a frozen click-time snapshot\".",
   "scenario": "AuctionsView stores the clicked row in `bidding` (L65) \u2014 a frozen snapshot; patchRow updates `rows`, not `bidding`. Viewer opens the modal while @alice leads at \u25ce10; @bob bids \u25ce12. The channel updates currentBid state so the modal shows \"Current bid \u25ce 12\", but the caption underneath still reads \"@alice leads\". If there were zero bids at open, auction.topBidder is null so the leader line never appears at all, however many live bids land.",
-  "source": "diamonds-suite"
- },
- {
-  "severity": "P2",
-  "title": "Collection/auction card \u22ee \"Video Overlay\" confirms an action that never runs",
-  "file": "src/components/collections/CollectionShareMenu.tsx",
-  "line": 116,
-  "evidence": "L113-117 `function videoOverlay() { /* Preview stand-in \u2026 */ flash(\"Overlay queued for your Live Room\"); }` \u2014 no fetch, no state write, no room API. Wired as a first-class item at L142. The sibling `pin()` (L102-111) really copies to the clipboard and says so, so this one breaks the file's own honesty pattern.",
-  "scenario": "On the /diamonds Collections tab the Auctions rail renders REAL rows from GET /api/auctions (DiamondsMarketplaceLanding.tsx:436-447) and each AuctionCueCard mounts this menu (L137). A user opens \u22ee on a live auction, picks \"Video Overlay\", and gets a confirmation pill: \"Overlay queued for your Live Room.\" Nothing is queued; they go to their Live Room and find no overlay. This is the exact pattern the audit closed elsewhere (\"row menus no longer confirm actions that never ran\", AUDIT-HANDOFF \u00a74) \u2014 this call site was missed.",
-  "source": "diamonds-suite"
- },
- {
-  "severity": "P2",
-  "title": "Auctions rail on the Collections landing labels real, live-money auctions \"sample data\"",
-  "file": "src/components/collections/DiamondsMarketplaceLanding.tsx",
-  "line": 618,
-  "evidence": "L618 `<SectionHead title=\"Auctions\" hint=\"live bidding \u00b7 sample data\" \u2026 />`, but L434-447 fetches GET /api/auctions and `if (d.auctions.length > 0) setARows(d.auctions)` \u2014 real rows replace demo whenever the board is non-empty (OPEN-DECISIONS #7: \"Implemented. Fetches the real /api/auctions board; demo rows only when it's genuinely empty\"). The hint was never updated with that fix.",
-  "scenario": "A seller lists a real SOL auction; it goes LIVE and appears on the /diamonds Collections rail with a real stretched link to /diamonds/auctions/[id]. The section header above it reads \"Auctions \u2014 live bidding \u00b7 sample data\", so a user who trusts the label skips a real auction with real bids and a running clock. The header is equally wrong in the empty case, where the rail body correctly says \"No live auctions on the rail \u2014 see the Auctions tab for the real board.\"",
   "source": "diamonds-suite"
  },
  {
