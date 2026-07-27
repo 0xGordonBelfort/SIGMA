@@ -18,6 +18,8 @@
 import { useEffect, useRef, useState } from "react";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { resetLiveChatForRoom } from "./chat/liveChatStore";
+import { useRoomConnection } from "./hooks/useRoomConnection";
+import { RoomAudioProvider } from "./RoomAudioProvider";
 import type { MobileHost } from "@/components/stream/MobileLiveLayout";
 import type { UserBadge } from "@/components/org/BadgeIcon";
 import {
@@ -510,6 +512,17 @@ export function NewLiveRoomPreview({
   useEffect(() => {
     if (roomId) resetLiveChatForRoom(roomId);
   }, [roomId]);
+
+  // REAL LiveKit session. Until this landed, the v2 room — the only live room
+  // in the app — never opened a connection at all, so "joining" a live space
+  // was silent. Audience gets a subscribe-only token; publish rights come from
+  // the server grants, not from this client.
+  const connection = useRoomConnection(roomId, "AUDIO", {
+    asHost: viewerIsRoomHost,
+    // Don't mint a token for the standalone design preview (no real stream
+    // row behind it) — only for rooms actually opened in the app.
+    enabled: embedded && Boolean(roomId),
+  });
 
   const fireIncomingRef = useRef(fireIncomingSuperChat);
   fireIncomingRef.current = fireIncomingSuperChat;
@@ -1141,11 +1154,33 @@ export function NewLiveRoomPreview({
     : null;
 
   return (
+    // RoomAudioProvider mounts the ONE <LiveKitRoom> + <RoomAudioRenderer>
+    // for this room. It renders children unwrapped until a token exists, so
+    // the room chrome never blocks on the connection.
+    <RoomAudioProvider connection={connection}>
     <div
       className={
         embedded ? "w-full h-full" : "w-full flex flex-col items-center"
       }
     >
+      {/* Audio failure notice. The locked room design has no slot for
+          connection state and the happy path stays untouched — but a room
+          that cannot connect used to fail SILENTLY (you joined, heard
+          nothing, and nothing said why). Only rendered on a hard failure. */}
+      {connection.status === "failed" && (
+        <div
+          role="status"
+          className="absolute inset-x-0 top-0 z-50 bg-rose-950/85 px-3 py-1.5 text-center text-[11px] font-semibold text-rose-100 backdrop-blur-sm"
+        >
+          {connection.error === "SUBSCRIBER_ONLY"
+            ? "This space is for subscribers only."
+            : connection.error === "ACCESS_REQUEST_REQUIRED"
+              ? "Request access to listen to this space."
+              : connection.error === "TOKEN_GATE_FAILED"
+                ? "You need the required token to enter this space."
+                : "Audio couldn't connect — you won't hear this space."}
+        </div>
+      )}
       {/* Preview-only controls (plain, not app-styled). Hidden when the room is
           embedded in the app (modal / dock / bubble surfaces). */}
       {!embedded && (
@@ -1510,7 +1545,12 @@ export function NewLiveRoomPreview({
         <LiveActionBar
           isHost={isHost}
           micOn={micOn}
-          toggleMic={() => setMicOn((v) => !v)}
+          toggleMic={() => {
+            setMicOn((v) => !v);
+            // Publish intent for the real session. Audience grants deny
+            // publish server-side, so this can't put a listener on air.
+            void connection.toggleMic();
+          }}
           myRequestPending={speakRequests.some(
             (r) => r.userId === currentUserId
           )}
@@ -1655,5 +1695,6 @@ export function NewLiveRoomPreview({
         />
       </div>
     </div>
+    </RoomAudioProvider>
   );
 }
