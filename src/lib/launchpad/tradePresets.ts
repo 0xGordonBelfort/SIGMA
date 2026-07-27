@@ -124,7 +124,13 @@ export function toggleSniper(id: PresetId = current.active): void {
 
 /** Subscribe to the presets (re-renders on save, cross-tab too). */
 export function useTradePresets(): TradePresetsState {
-  const [state, setState] = useState<TradePresetsState>(current);
+  // DEFAULT on the first render, NOT `current`. read() runs at module load
+  // (line ~79), so on the client `current` already holds the user's stored
+  // presets before React hydrates — while the server rendered DEFAULT. Seeding
+  // from `current` therefore produced a hydration mismatch on every Terminal
+  // toolbar with non-default presets. The effect below syncs the real values
+  // immediately after mount, which is the same rule useLocalFavorites follows.
+  const [state, setState] = useState<TradePresetsState>(DEFAULT);
   useEffect(() => {
     const sync = () => setState(read());
     sync();
