@@ -19,6 +19,7 @@ import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
 import type { ReactionSourceClip } from "@/lib/clip-studio";
 import { makeReactionSource } from "@/lib/reaction-sources";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
+import { flashItemToast } from "./standardItemActions";
 
 // Lazy so the post composer isn't pulled into the initial bundle of
 // pages that render these lists (notably the Creator Tokens rail via
@@ -57,8 +58,11 @@ export function useTokenQuote() {
   }
 
   async function repost(launch: FakeSigmaLaunch) {
+    // This used to ignore BOTH the response status and any thrown error, so a
+    // 401 (signed out) or a 5xx produced no post and NO feedback — the user
+    // saw the menu close and believed they had reposted. Confirm or explain.
     try {
-      await fetch("/api/posts", {
+      const res = await fetch("/api/posts", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
@@ -67,8 +71,17 @@ export function useTokenQuote() {
           quotedLaunchMint: launch.mint,
         }),
       });
+      if (!res.ok) {
+        flashItemToast(
+          res.status === 401
+            ? "Sign in to repost."
+            : "Couldn't repost — try again."
+        );
+        return;
+      }
+      flashItemToast(`Reposted $${launch.ticker}`);
     } catch {
-      /* best-effort — the Q-card surfaces on the timeline on next load */
+      flashItemToast("Couldn't repost — check your connection.");
     }
   }
 
