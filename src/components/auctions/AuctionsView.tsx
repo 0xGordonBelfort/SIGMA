@@ -129,8 +129,13 @@ export function AuctionsView({
   const liveCount = rows.length;
   const endingCount = rows.filter((a) => endingSoon(a.endsAt)).length;
   const lootCount = rows.filter((a) => a.kind === "LOOT_BOX").length;
+  // Only auctions that have actually been bid on. `currentBid` on a
+  // zero-bid auction is the STARTING ASK, so summing every live auction
+  // counted money nobody had committed — a board of untouched listings
+  // reported a healthy "volume" figure. (Still the sum of standing top bids
+  // on live auctions, not settled 24h turnover — see the label below.)
   const volumeSol = rows
-    .filter((a) => a.currency === "SOL")
+    .filter((a) => a.currency === "SOL" && a.bids > 0)
     .reduce((s, a) => s + a.currentBid, 0);
 
   const onBid = (a: AuctionVM) => setBidding(a);

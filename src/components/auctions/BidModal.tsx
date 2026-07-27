@@ -361,8 +361,12 @@ export function BidModal({
               >
                 {glyph} {formatBid(currentBid, auction.currency)}
               </span>
-              {auction.topBidder && phase !== "leading" ? (
-                <span className="mt-1 block truncate text-[10.5px] text-ink-500">@{auction.topBidder} leads</span>
+              {/* `topBidder` STATE, not the prop: the prop is frozen at mount
+                  while the state tracks realtime outbid events, so this used
+                  to keep naming the original leader after someone else took
+                  the lead. */}
+              {topBidder && phase !== "leading" ? (
+                <span className="mt-1 block truncate text-[10.5px] text-ink-500">@{topBidder} leads</span>
               ) : phase === "leading" ? (
                 <span className="mt-1 block text-[10.5px] font-bold text-green-300">you lead ✓</span>
               ) : null}
