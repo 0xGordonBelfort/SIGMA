@@ -19,6 +19,7 @@
 //    Created markets live in local state and can be pinned to the room.
 
 import { useEffect, useMemo, useState } from "react";
+import { DEMO_MODE } from "@/lib/demoMode";
 import {
   ArrowLeft,
   Check,
@@ -300,7 +301,15 @@ function DexBrowse({
 }) {
   const [q, setQ] = useState("");
   const list = useMemo(() => {
-    const base = q.trim() ? searchFakePumpFunTokens(q) : FAKE_PUMPFUN_TOKENS;
+    // FAKE_PUMPFUN_TOKENS carries REAL mints with STALE fixture prices, and
+    // this drawer wires straight into the live trade path — the worst
+    // combination. Demo seam only; outside demo the picker lists just the
+    // host's pinned tokens.
+    const base = !DEMO_MODE
+      ? []
+      : q.trim()
+        ? searchFakePumpFunTokens(q)
+        : FAKE_PUMPFUN_TOKENS;
     // Pinned first (deduped), then the rest.
     const seen = new Set(pinned.map((t) => t.address));
     return [...pinned.filter((t) => !q.trim() || t.ticker.toLowerCase().includes(q.trim().toLowerCase())), ...base.filter((t) => !seen.has(t.address))];

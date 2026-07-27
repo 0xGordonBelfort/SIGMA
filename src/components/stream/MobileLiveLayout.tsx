@@ -33,6 +33,7 @@
 // shell, different body component. They aren't the focus of this rebuild
 // but they still mount + run.
 
+import { DEMO_MODE } from "@/lib/demoMode";
 import {
   lazy,
   Suspense,
@@ -3899,9 +3900,12 @@ export function PresalePanel({
   // placeholder until that wire-up lands. Filtering keeps this
   // tab focused on actively-raising launches (live launches show
   // on the main /pump-max feed).
-  const presaleLaunches = FAKE_PUMP_MAX.filter(
-    (l) => l.phase === "presale"
-  );
+  // FAKE_PUMP_MAX is the documented placeholder until /api/pump-max is wired
+  // — demo seam only, so a real room never advertises presales that don't
+  // exist.
+  const presaleLaunches = DEMO_MODE
+    ? FAKE_PUMP_MAX.filter((l) => l.phase === "presale")
+    : [];
 
   // Search-filtered list — case-insensitive substring across
   // ticker / name / description. When the query is empty we hand

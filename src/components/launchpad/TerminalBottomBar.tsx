@@ -20,6 +20,7 @@
 // trade, posts to the timeline, or connects a real account).
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { createPortal } from "react-dom";
 import {
   Activity,
@@ -721,6 +722,17 @@ function TokensWatchlist() {
             </button>
           </div>
         ))}
+      </div>
+    );
+  }
+
+  // Nothing starred. The hardcoded WATCHLIST below is a mockup fixture —
+  // demo seam only; a real user with an empty watchlist gets told so rather
+  // than shown four tokens they never starred.
+  if (!DEMO_MODE) {
+    return (
+      <div className="px-2 py-6 text-center text-[11px] text-ink-500">
+        Nothing on your watchlist yet — tap ★ on any token to add it.
       </div>
     );
   }

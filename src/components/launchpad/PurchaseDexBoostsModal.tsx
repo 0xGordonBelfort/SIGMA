@@ -18,6 +18,7 @@
 // real payment rail (SOL charge / escrow) is a separate backend step.
 
 import { useEffect, useMemo, useState } from "react";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { createPortal } from "react-dom";
 import { ChevronUp, X } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -40,13 +41,18 @@ export function PurchaseDexBoostsModal({
   const boosts = useDexBoosts();
   const { price: liveSolUsd } = useSolUsd();
   // The boostable token universe — same set the DEX table shows.
+  // buildDexRows() is the FIXTURE universe. Offering invented tokens in a
+  // paid boost flow is the worst place for mock data, so outside demo the
+  // picker starts empty and the modal says why (below).
   const tokens = useMemo(
     () =>
-      buildDexRows().map((r) => ({
-        ticker: r.launch.ticker,
-        name: r.launch.name,
-        emoji: r.launch.emoji,
-      })),
+      !DEMO_MODE
+        ? []
+        : buildDexRows().map((r) => ({
+            ticker: r.launch.ticker,
+            name: r.launch.name,
+            emoji: r.launch.emoji,
+          })),
     []
   );
   const tokenByTicker = useMemo(() => {
@@ -283,12 +289,21 @@ export function PurchaseDexBoostsModal({
               }}
               className="mb-4 h-11 w-full appearance-none rounded-xl border border-ink-700 bg-ink-900 px-3.5 text-[14px] font-bold text-white focus:border-amber-400/55 focus:outline-none"
             >
+              {tokens.length === 0 && (
+                <option value="">No boostable tokens yet</option>
+              )}
               {tokens.map((t) => (
                 <option key={t.ticker} value={t.ticker}>
                   {t.emoji} ${t.ticker} — {t.name}
                 </option>
               ))}
             </select>
+            {tokens.length === 0 && (
+              <p className="-mt-3 mb-4 text-[11.5px] leading-snug text-ink-400">
+                Boosts need a live token feed — none is wired yet, so there is
+                nothing to boost. Nothing will be charged.
+              </p>
+            )}
 
             {/* Quantity */}
             <div className="mb-1.5 text-[12px] font-bold text-amber-300">
