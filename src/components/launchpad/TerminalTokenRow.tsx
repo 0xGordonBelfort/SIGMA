@@ -71,7 +71,7 @@ import {
   feeLabel,
   type TradeFeeBreakdown,
 } from "@/lib/launchpad/fees";
-import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
+import { toggleFavoriteMint } from "@/lib/launchpad/useLocalFavorites";
 import { useTokenQuote } from "./useTokenQuote";
 import { useShareDM } from "./useShareDM";
 import { ItemActionsMenu } from "./ItemActionsMenu";
@@ -452,7 +452,9 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
   // Watchlist shares the SAME localStorage favorites the DEX star uses;
   // Repost / Quote Post go through the shared token-quote pipeline (real
   // POST /api/posts Q-cards); Message reuses the share-via-DM modal.
-  const favorites = useLocalFavorites();
+  // NOT useLocalFavorites(): that subscribes, so every star anywhere
+  // re-rendered all ~29 memoized board rows. This row only WRITES (it
+  // doesn't render star state), so it uses the non-subscribing helper.
   const { openQuote, repost, openReact, composer } = useTokenQuote();
   const { shareViaDM, dmModal } = useShareDM();
   // Pin target (only present inside a pinned area, e.g. the token modal).
@@ -581,7 +583,7 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
   };
   const onWatchlist = () => {
     setMenuOpen(false);
-    favorites.toggle(launch.mint);
+    toggleFavoriteMint(launch.mint);
   };
 
   // ── Creator Follow ───────────────────────────────────────────────

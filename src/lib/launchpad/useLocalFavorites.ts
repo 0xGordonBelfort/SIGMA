@@ -74,6 +74,31 @@ function writeStorage(set: Set<string>): void {
   }
 }
 
+/**
+ * Toggle a favourite WITHOUT subscribing to the store.
+ *
+ * `useLocalFavorites()` registers a listener, so any component calling it
+ * re-renders on every star anywhere — which silently defeated the memo
+ * boundary on TerminalTokenRow (~29 board rows all re-rendering when one
+ * star changed). Callers that only need to WRITE should use this instead of
+ * the hook. Returns true if the mint is now favourited.
+ */
+export function toggleFavoriteMint(mint: string): boolean {
+  const current = readStorage();
+  let added: boolean;
+  if (current.has(mint)) {
+    current.delete(mint);
+    added = false;
+  } else if (current.size >= MAX_FAVORITES) {
+    return false; // at the cap — refuse rather than silently drop (see toggle)
+  } else {
+    current.add(mint);
+    added = true;
+  }
+  writeStorage(current);
+  return added;
+}
+
 export interface FavoritesApi {
   /** Set of mint addresses the user has favorited. */
   mints: Set<string>;
