@@ -318,7 +318,14 @@ export const PostCard = memo(function PostCard({
   // optimistic state rolls back — the "hearts don't work on my profile"
   // report on any demo build. Treat them as local-only, the same seam
   // MarketEngagementRow uses for `t-` token subjects.
-  const isFixturePost = post.id.startsWith("__fake_");
+  // Fixture ids come in TWO shapes and the guard originally covered only the
+  // first: buildFakeEndedPosts uses "__fake_…" (profile) and MOCK_FOR_YOU_POSTS
+  // uses "p_fy_…" (For You). The p_fy_ posts therefore still POSTed to
+  // /api/posts/p_fy_1/like, which 404s, so hearts/bookmarks/reposts landed
+  // optimistically and then rolled back — the original "hearts don't work"
+  // symptom, on any demo build.
+  const isFixturePost =
+    post.id.startsWith("__fake_") || post.id.startsWith("p_fy_");
 
   /** Set the viewer's reaction to `next` — replaces the current emoji
    *  if any. The total like count only changes when going from no-react

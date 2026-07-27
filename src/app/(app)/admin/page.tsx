@@ -26,6 +26,7 @@ import {
   Users,
 } from "lucide-react";
 import { prisma } from "@/lib/prisma";
+import { SUPER_CHAT_CREATOR_PCT } from "@/lib/super-chats-shared";
 import { getCurrentUser } from "@/lib/auth";
 import { isAdminUser } from "@/lib/admin";
 import { Avatar } from "@/components/ui/Avatar";
@@ -366,13 +367,16 @@ export default async function FounderDashboard() {
           />
           <RevenueCueCard
             icon={<Users size={18} />}
-            label="Creator / Affiliate 39%"
+            // Labels are derived from the SINGLE source of truth so they can
+            // never drift from the arithmetic again — these read 39%/61% while
+            // splitSuperChatCents was paying 75%/25%.
+            label={`Creator / Affiliate ${SUPER_CHAT_CREATOR_PCT}%`}
             value={`$${formatMoney(creatorMonthUsd)}`}
             sub={`$${creatorMonthUsd.toLocaleString()} exact`}
           />
           <RevenueCueCard
             icon={<Building2 size={18} />}
-            label="Platform 61%"
+            label={`Platform ${100 - SUPER_CHAT_CREATOR_PCT}%`}
             value={`$${formatMoney(platformMonthUsd)}`}
             sub={`$${platformMonthUsd.toLocaleString()} exact`}
           />
