@@ -141,6 +141,13 @@ export function useLocalFavorites(): FavoritesApi {
         if (next.has(mint)) {
           next.delete(mint);
           added = false;
+        } else if (prev.size >= MAX_FAVORITES) {
+          // At the cap, writeStorage's slice(0, MAX_FAVORITES) silently
+          // dropped the new mint while the UI had already starred it and
+          // fired the diamond reward — so the star reverted on the next sync
+          // with no explanation. Refuse the add instead; `added` stays false,
+          // so callers don't award anything.
+          return prev;
         } else {
           next.add(mint);
           added = true;
