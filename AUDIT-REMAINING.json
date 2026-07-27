@@ -79,15 +79,6 @@
   "unverified_note": "verifier fleet died on spend limit"
  },
  {
-  "severity": "P2",
-  "title": "tradePresets reads localStorage at module load, mismatching the SSR'd Terminal toolbar",
-  "file": "src/lib/launchpad/tradePresets.ts",
-  "line": 79,
-  "evidence": "`read(); // hydrate cache on module load (client)` mutates module-level `current` before hydration, and useTradePresets seeds from it: `useState(current)` (line 127). The server sees DEFAULT (active \"P1\") since read() early-returns without a window. Both sibling stores were fixed for this: useLocalFavorites:96 and useDexBoosts:123 start EMPTY and load in an effect.",
-  "scenario": "A user selects preset P2 or P3 and reloads /launchpad. TerminalBoard:328 destructures `{ active: preset }` and renders it as a text node in the always-visible toolbar chip (TerminalBoard:374). Server HTML says \"P1\", the first client render says \"P2\" -> React 19 hydration mismatch; React discards the server HTML for that root and re-renders client-side, giving a visible flash of the Terminal board plus a console error on every load for anyone who touched their trade presets.",
-  "source": "lib-data"
- },
- {
   "severity": "P3",
   "title": "Post-signup /welcome renders inside the full app shell it was designed to replace",
   "file": "src/app/(app)/welcome/page.tsx",
