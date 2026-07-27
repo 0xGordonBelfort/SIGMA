@@ -1,17 +1,23 @@
 "use client";
 
-// useRoomConnection — LiveKit session for the room. SKELETON.
+// useRoomConnection — LiveKit session for the v2 room.
 //
-// WRAPS (fill-in imports, zero re-implementation):
-//   • GET /api/streams/[id]/token — the existing token mint (role-aware
-//     grants: hosts get canPublish, audience subscribe-only).
-//   • <LiveKitRoom> / useRoomContext from @livekit/components-react — the
-//     exact provider AudioSpaceLayout uses today.
+// WRAPS (zero re-implementation):
+//   • POST /api/streams/[id]/token — the existing role-aware token mint
+//     (hosts get canPublish; audience is subscribe-only, enforced by the
+//     GRANTS, so a client-side bug can't put a listener on air).
+//   • <LiveKitRoom> / RoomAudioRenderer from @livekit/components-react —
+//     the same provider StreamRoom mounts today.
 //
-// CONTRACT: NewLiveRoom mounts ONE connection provider; every stage/chat
-// surface reads through it. Reconnection, token refresh, and disconnect-on-
-// unmount live here and nowhere else.
+// CONTRACT: NewLiveRoomPreview mounts ONE provider (RoomAudioProvider);
+// every stage/chat surface reads through it. Disconnect-on-unmount is
+// <LiveKitRoom>'s own behaviour.
+//
+// This hook owns the token lifecycle + publish intent. The connection
+// lifecycle belongs to <LiveKitRoom>, which reports back through the
+// onConnected / onDisconnected / onConnectError callbacks below.
 
+import { useCallback, useEffect, useState } from "react";
 import type { RoomMode } from "../types";
 
 export interface RoomConnection {
@@ -26,13 +32,102 @@ export interface RoomConnection {
   toggleMic: () => Promise<void>;
   toggleCam: () => Promise<void>; // VIDEO rooms only
   error: string | null;
+  /** Wired to <LiveKitRoom> by RoomAudioProvider. */
+  onConnected: () => void;
+  onDisconnected: () => void;
+  onConnectError: (e: Error) => void;
 }
 
 export function useRoomConnection(
-  _streamId: string,
-  _mode: RoomMode
+  streamId: string | null,
+  mode: RoomMode,
+  opts: { asHost?: boolean; enabled?: boolean } = {}
 ): RoomConnection {
-  // TODO(fill-in 1): fetch token route → hold LiveKitRoom props; mirror
-  // AudioSpaceLayout's connect options (adaptiveStream, audio-first).
-  throw new Error("SKELETON: useRoomConnection not implemented");
+  const { asHost = false, enabled = true } = opts;
+  const [token, setToken] = useState<string | null>(null);
+  const [status, setStatus] = useState<RoomConnection["status"]>("idle");
+  const [error, setError] = useState<string | null>(null);
+  const [micOn, setMicOn] = useState(false);
+  const [camOn, setCamOn] = useState(false);
+
+  const serverUrl = process.env.NEXT_PUBLIC_LIVEKIT_URL ?? null;
+
+  // Token fetch — mirrors StreamRoom's call exactly (POST + { asHost }) so
+  // both rooms mint through one server code path.
+  useEffect(() => {
+    if (!enabled || !streamId || !serverUrl) {
+      setToken(null);
+      setStatus("idle");
+      return;
+    }
+    let cancelled = false;
+    setStatus("connecting");
+    setError(null);
+    fetch(`/api/streams/${streamId}/token`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ asHost }),
+    })
+      .then((r) => r.json())
+      .then((d) => {
+        if (cancelled) return;
+        if (d.token) {
+          setToken(d.token);
+        } else {
+          // Gated rooms return a bare code (SUBSCRIBER_ONLY,
+          // ACCESS_REQUEST_REQUIRED, TOKEN_GATE_FAILED). Surface it; the
+          // room shell maps it to a human message.
+          setToken(null);
+          setError(d.error ?? "TOKEN_FAILED");
+          setStatus("failed");
+        }
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        setToken(null);
+        setError(e instanceof Error ? e.message : String(e));
+        setStatus("failed");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [streamId, asHost, enabled, serverUrl]);
+
+  // Publish intent. <LiveKitRoom audio={micOn} video={camOn}> applies these.
+  // For audience the server grants deny publish, so flipping them locally
+  // cannot promote a listener.
+  const toggleMic = useCallback(async () => {
+    setMicOn((v) => !v);
+  }, []);
+  const toggleCam = useCallback(async () => {
+    if (mode !== "VIDEO") return; // audio rooms have no camera leg
+    setCamOn((v) => !v);
+  }, [mode]);
+
+  const onConnected = useCallback(() => setStatus("connected"), []);
+  const onDisconnected = useCallback(() => {
+    // Only downgrade from a live state — a disconnect fired during teardown
+    // must not clobber a "failed" we already surfaced.
+    setStatus((s) => (s === "connected" || s === "reconnecting" ? "idle" : s));
+    setMicOn(false);
+    setCamOn(false);
+  }, []);
+  const onConnectError = useCallback((e: Error) => {
+    setError(e.message);
+    setStatus("failed");
+  }, []);
+
+  return {
+    status,
+    token,
+    serverUrl,
+    micOn,
+    camOn,
+    toggleMic,
+    toggleCam,
+    error,
+    onConnected,
+    onDisconnected,
+    onConnectError,
+  };
 }
