@@ -23,6 +23,18 @@ export async function POST(
   const gate = rateLimit(`repost:${me.id}`, SOCIAL_LIMITS.repost);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
+  // Repost.postId is a required FK. The lookup below used to run AFTER this
+  // upsert (only to pick a notification recipient), so a post deleted while
+  // the viewer had the feed open raised P2003 here and 500'd — PostCard then
+  // rolled the state back and the repost silently un-did itself. Check first.
+  const target = await prisma.post.findUnique({
+    where: { id },
+    select: { authorId: true },
+  });
+  if (!target) {
+    return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  }
+
   const existing = await prisma.repost.findUnique({
     where: { userId_postId: { userId: me.id, postId: id } },
   });
@@ -33,10 +45,7 @@ export async function POST(
   });
   const count = await prisma.repost.count({ where: { postId: id } });
   if (!existing) {
-    const post = await prisma.post.findUnique({
-      where: { id },
-      select: { authorId: true },
-    });
+    const post = target; // already fetched above
     if (post) {
       createNotification({
         recipientId: post.authorId,

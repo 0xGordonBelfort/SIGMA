@@ -58,6 +58,18 @@ export async function POST(req: Request) {
   const gate = rateLimit(`bookmark:${user.id}`, SOCIAL_LIMITS.bookmark);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
+  // Bookmark.postId is a required FK. If the post was deleted while the
+  // viewer had the feed open, the create half of this upsert raised P2003 and
+  // the route 500'd (PostCard then silently rolled the icon back, so the
+  // bookmark just refused to stick). Same guard the like route already has.
+  const target = await prisma.post.findUnique({
+    where: { id: postId },
+    select: { id: true },
+  });
+  if (!target) {
+    return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  }
+
   await prisma.bookmark.upsert({
     where: { userId_postId: { userId: user.id, postId } },
     update: {},
