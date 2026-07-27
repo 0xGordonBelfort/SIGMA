@@ -50,7 +50,11 @@ import {
   Wallet,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { ixCreateBounty, sendBountyTx } from "@/lib/bagwork/escrow";
+import {
+  ixCreateBounty,
+  sendBountyTx,
+  BagworkEscrowUnconfirmedError,
+} from "@/lib/bagwork/escrow";
 import { SOL_OPTION } from "@/lib/bagwork/reward";
 import { CONFIRM_LEGAL, CONFIRM_SPEC } from "@/lib/bagwork/guidelines";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
@@ -360,6 +364,27 @@ export function PostBountyModal({
       }
       await confirmDeposit(bountyId, signature);
     } catch (e) {
+      // Broadcast landed but confirmation didn't complete. The deposit may
+      // ALREADY be on-chain, so persist the signature and hand it to the
+      // server verifier instead of letting the user re-sign a second one.
+      if (e instanceof BagworkEscrowUnconfirmedError) {
+        setSentSig(e.signature);
+        try {
+          window.localStorage.setItem(lsKey(bountyId), e.signature);
+        } catch {
+          /* ignore */
+        }
+        try {
+          await confirmDeposit(bountyId, e.signature);
+          return;
+        } catch {
+          fail(
+            "sign",
+            "Your deposit was sent but we couldn't confirm it yet. Don't re-fund — reopen this bounty in a moment and we'll pick it up from the saved signature."
+          );
+          return;
+        }
+      }
       const msg = e instanceof Error ? e.message : "Transaction failed.";
       if (/reject|cancel|denied|declined/i.test(msg)) {
         fail("sign", "You cancelled in your wallet — nothing moved. Your bounty is saved unlisted; fund it whenever you're ready.");
