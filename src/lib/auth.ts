@@ -11,6 +11,7 @@ import "server-only";
 import { cache } from "react";
 import { Prisma } from "@prisma/client";
 import { createClient } from "@/lib/supabase/server";
+import { isReservedHandle } from "@/lib/reserved-handles";
 import { prisma } from "@/lib/prisma";
 
 // cache(): the (app) layout AND most pages call this during the same
@@ -37,11 +38,19 @@ export const getCurrentUser = cache(async () => {
   if (!user) {
     // Base handle from the email local-part. Can be EMPTY after stripping
     // (e.g. "总裁@qq.com") — fall back to an id-derived handle.
-    const base =
+    const rawBase =
       (authUser.email?.split("@")[0] ?? authUser.id.slice(0, 8))
         .toLowerCase()
         .replace(/[^a-z0-9_]/g, "")
         .slice(0, 20) || `user_${authUser.id.slice(0, 8)}`;
+    // Auto-provisioning skipped the reserved-handle check that every OTHER
+    // handle path enforces, so signing up as support@… / admin@… / sigma@…
+    // silently claimed @support, @admin or @sigma — handles that read as
+    // official and that the app reserves precisely to prevent impersonation.
+    // Suffix them into an ordinary handle instead.
+    const base = isReservedHandle(rawBase)
+      ? `${rawBase}_${authUser.id.slice(0, 6)}`.slice(0, 30)
+      : rawBase;
     // P2002 here has TWO distinct causes and they need opposite handling:
     //   • concurrent first-login race on THIS account (supabaseId unique) →
     //     adopt the row the winning request provisioned;
