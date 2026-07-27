@@ -41,6 +41,12 @@ interface PostActionsMenuProps {
   promotionalLabel?: boolean;
   /** Called after a successful delete so the parent can remove the row. */
   onDeleted?: () => void;
+  /** Fired after a successful moderation patch (pin/unpin, highlight,
+   *  audience, disclosure…). Surfaces that hold posts in CLIENT state — the
+   *  feed's FeedTabs list — must use this to update their copy: patch() calls
+   *  router.refresh(), which only re-runs server components and leaves those
+   *  lists untouched. Server-rendered surfaces can ignore it. */
+  onChanged?: (action: string) => void;
 }
 
 export function PostActionsMenu(props: PostActionsMenuProps) {
@@ -69,6 +75,13 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
   const ageMs = Date.now() - new Date(props.createdAt).getTime();
   const editAvailable = isAuthor && ageMs < EDIT_WINDOW_MS;
 
+  // Locally-tracked moderation state. null = "no local change yet, trust the
+  // prop"; true/false = this menu changed it during this session.
+  const [pinnedLocal, setPinnedLocal] = useState<boolean | null>(null);
+  const [highlightedLocal, setHighlightedLocal] = useState<boolean | null>(null);
+  const isPinned = pinnedLocal ?? Boolean(props.pinnedAt);
+  const isHighlighted = highlightedLocal ?? Boolean(props.highlightedAt);
+
   async function patch(payload: Record<string, unknown>) {
     const res = await fetch(`/api/posts/${props.postId}`, {
       method: "PATCH",
@@ -82,6 +95,17 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
     }
     setOpen(false);
     setSubmenu(null);
+    // Track the change locally so THIS menu's labels are correct immediately.
+    // props.pinnedAt / props.highlightedAt come from the parent's data, which
+    // on a client-state feed never updates — so without this the item still
+    // read "Pin to profile" on an already-pinned post, and tapping it fired
+    // the wrong action.
+    const act = typeof payload.action === "string" ? payload.action : "";
+    if (act === "pin") setPinnedLocal(true);
+    if (act === "unpin") setPinnedLocal(false);
+    if (act === "highlight") setHighlightedLocal(true);
+    if (act === "unhighlight") setHighlightedLocal(false);
+    props.onChanged?.(act);
     router.refresh();
     return true;
   }
@@ -174,9 +198,9 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
           {isAuthor && (
             <MenuItem
               icon={<Pin size={14} />}
-              label={props.pinnedAt ? "Unpin from profile" : "Pin to profile"}
+              label={isPinned ? "Unpin from profile" : "Pin to profile"}
               onClick={() =>
-                patch({ action: props.pinnedAt ? "unpin" : "pin" })
+                patch({ action: isPinned ? "unpin" : "pin" })
               }
             />
           )}
@@ -187,13 +211,13 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
             <MenuItem
               icon={<Star size={14} />}
               label={
-                props.highlightedAt
+                isHighlighted
                   ? "Remove from highlights"
                   : "Add to highlights"
               }
               onClick={() =>
                 patch({
-                  action: props.highlightedAt ? "unhighlight" : "highlight",
+                  action: isHighlighted ? "unhighlight" : "highlight",
                 })
               }
             />
