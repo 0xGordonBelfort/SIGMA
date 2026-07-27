@@ -83,6 +83,30 @@ export class BagworkEscrowTxError extends Error {
   }
 }
 
+/**
+ * Broadcast SUCCEEDED but confirmation did not complete (RPC timeout,
+ * blockhash expiry surfaced late, dropped websocket…). The transaction may
+ * well have landed, so this carries the signature.
+ *
+ * Callers MUST NOT treat this as "the transaction failed" and re-sign: the
+ * fund path re-signing on this error is how a second deposit gets broadcast
+ * while the first is still settling, orphaning funds in the escrow PDA.
+ * Check the signature's status first.
+ */
+export class BagworkEscrowUnconfirmedError extends Error {
+  code = "TX_UNCONFIRMED";
+  signature: string;
+  constructor(signature: string, cause?: unknown) {
+    super(
+      `Transaction ${signature} was broadcast but not confirmed in time. ` +
+        `Check its status before retrying — it may have succeeded.`
+    );
+    this.name = "BagworkEscrowUnconfirmedError";
+    this.signature = signature;
+    if (cause !== undefined) this.cause = cause;
+  }
+}
+
 /* ── PDAs (mirror programs/bounty-escrow/src/constants.rs exactly) ─────── */
 
 const CONFIG_SEED = Buffer.from("config");
@@ -394,10 +418,19 @@ export async function sendBountyTx(
     skipPreflight: false,
     preflightCommitment: "confirmed",
   });
-  await connection.confirmTransaction(
-    { signature, blockhash: bh.blockhash, lastValidBlockHeight: bh.lastValidBlockHeight },
-    "confirmed"
-  );
+  // The transaction is ALREADY BROADCAST at this point. If confirmation
+  // throws, the old code let that error propagate and the signature was
+  // lost — so a fund retry re-signed a brand-new deposit while the first
+  // may have been settling, orphaning SOL in the escrow PDA. Surface the
+  // signature instead so callers can check status rather than re-sign.
+  try {
+    await connection.confirmTransaction(
+      { signature, blockhash: bh.blockhash, lastValidBlockHeight: bh.lastValidBlockHeight },
+      "confirmed"
+    );
+  } catch (e) {
+    throw new BagworkEscrowUnconfirmedError(signature, e);
+  }
   return signature;
 }
 
