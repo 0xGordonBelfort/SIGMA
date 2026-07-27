@@ -10,15 +10,6 @@
  },
  {
   "severity": "P2",
-  "title": "Accepting a co-host invite 500s and strands the invite when the invitee is already a host",
-  "file": "src/app/api/streams/[id]/cohost-invites/[inviteId]/route.ts",
-  "line": 71,
-  "scenario": "Host invites listener A (invite PENDING). Before A responds, A raises a hand and the host promotes them (AudioSpaceLayout.tsx:1706), creating a StreamHost row. A then taps Accept on the still-PENDING toast (CoHostInviteToast.tsx:48). `streamHost.create` violates @@unique([streamId, userId]) (schema.prisma:865) \u2192 P2002 \u2192 no try/catch \u2192 500. The $transaction rolls back so the invite stays PENDING forever and re-tapping 500s again. Same P2002 on a double-tap race. The invite-CREATE route checks alreadyHost (cohost-invites/route.ts:46-48); accept never re-checks.",
-  "evidence": "await prisma.$transaction([\n  prisma.streamHost.create({ data: { streamId: id, userId: me.id, slot } }),  // P2002 if already a host\n  prisma.coHostInvite.update({ where: { id: inviteId }, data: { status: \"ACCEPTED\" } }),\n]);",
-  "source": "api-correctness"
- },
- {
-  "severity": "P2",
   "title": "Auctions hero \"24h volume\" sums current asks on all live auctions, including zero-bid ones",
   "file": "src/components/auctions/AuctionsView.tsx",
   "line": 132,
@@ -91,15 +82,6 @@
   "finalSeverity": "P2",
   "verifyReason": "verifier died",
   "unverified_note": "verifier fleet died on spend limit"
- },
- {
-  "severity": "P2",
-  "title": "First login provisions reserved handles (@support, @admin, @sigma) - auth.ts skips the validator",
-  "file": "src/lib/auth.ts",
-  "line": 40,
-  "evidence": "The email local-part is lowercased, stripped to [a-z0-9_] and sliced to 20, then written straight into `prisma.user.create({ data: { username } })` (auth.ts:58). No validateHandleFull / describeHandleProblem call, unlike /api/me, /api/me/bootstrap and /api/users/check-handle, which reject these via reserved-handles.ts:73 (the set includes support, admin, sigma, official, team).",
-  "scenario": "Anyone controlling support@gmail.com (or admin@, sigma@, official@) authenticates via Supabase. getCurrentUser lazily creates their Prisma row with username \"support\" before the profile step runs. If they abandon /api/me/bootstrap - the only place the reserved list is enforced - the account keeps the reserved handle permanently: it resolves in @-mention fan-out (notifications.ts:165 matches usernames verbatim), in user lists, and at their profile URL. The same path also mints sub-3-character handles that describeHandleProblem:69 rejects.",
-  "source": "lib-data"
  },
  {
   "severity": "P2",
