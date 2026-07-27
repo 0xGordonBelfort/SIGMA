@@ -19,6 +19,7 @@
 //                  overlaid at full opacity on a transparent chart canvas
 // (Pinned + Super Chat content now live in the pull-down ContentDrawer.)
 
+import { DEMO_MODE } from "@/lib/demoMode";
 import {
   memo,
   useEffect,
@@ -3673,7 +3674,14 @@ function ContentDrawer({
     ...receivedSuperChats.map((s) => ({ ...s, warn: false })),
     ...DRAWER_SUPERCHATS,
   ].filter((s) => !dismissed.includes(s.id));
-  const pinnedItems = DRAWER_PINNED.filter((p) => !dismissed.includes(p.id));
+  // DRAWER_PINNED is demo furniture — invented pins including a GOLD-VERIFIED
+  // "gm degens … drop your wallets 👇" post attributed to a made-up Sigma-badged
+  // account. Shipping that into every real room is a scam-solicitation pattern
+  // wearing official verification, so it is demo-only; a real room shows only
+  // what its host actually pinned.
+  const pinnedItems = (DEMO_MODE ? DRAWER_PINNED : []).filter(
+    (p) => !dismissed.includes(p.id)
+  );
   // Token-linked tab strip (top-right). Only rendered when a token is attached;
   // "drawer" is the original Super Chats + Pinned view.
   const [drawerTab, setDrawerTab] = useState<DrawerTab>("drawer");
