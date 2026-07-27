@@ -1,65 +1,12 @@
 [
  {
   "severity": "P1",
-  "title": "Non-on-chain \"List a collectible\" flow fabricates a collection and fakes a successful listing",
-  "file": "src/components/diamonds/DiamondSellForm.tsx",
-  "line": 15,
-  "evidence": "L15 `const OWNED: Record<DiamondTier, number> = { gold: 1, blue: 2, green: 5 };` \u2014 hardcoded, never read from the viewer. L41-44 `onList = () => { if (!valid) return; setListed(true); }` \u2192 CTA flips to \"Listed \u2713\" (L140), no network call. Gated on `isDiamondsOnchain()` (DiamondListModal.tsx:63), NOT DEMO_MODE; onchain/README.md:42 says \"demo stays the default\".",
-  "scenario": "With DEMO_MODE=0 (.env:109) and DIAMONDS_ONCHAIN unset/unconfigured \u2014 the documented default \u2014 the /diamonds header \"List\" button (DiamondsView.tsx:261, on every tab) and the Vault win's \"+ List\" open this form. A user owning nothing sees \"Your collection: Gold \u00d71, Blue \u00d72, Green \u00d75\", sets a price, clicks \"List for sale\" and gets \"Listed \u2713\" plus \"You can cancel any time before it sells.\" Nothing was listed: no PDA, no DB row, no API call. The market grid beside it is correctly empty, so the two surfaces contradict each other.",
-  "source": "diamonds-suite"
- },
- {
-  "severity": "P1",
-  "title": "PnL drawer shows hardcoded profit as the signed-in user's own and fakes Save/Post",
-  "file": "src/components/launchpad/TerminalBottomBar.tsx",
-  "line": 875,
-  "scenario": "Any desktop user clicks \"PnL\" in the bottom bar (mounted unconditionally, LaunchpadPageLayout:1643). PnlDrawer builds a share card from the REAL viewer (name/avatar/wallet/badges, :1392) but prices it off ungated constants PNL_TOTAL {sol:34.1,pct:18.4} and PNL_POSITIONS, so every user sees \"+34.1 SOL / +18.4%\" as their own portfolio. \"Save\" only sets state and relabels to \"Saved\"; \"Post PnL -> Quote/Repost\" only relabel to \"Quoted\"/\"Posted\" with no /api/posts call. shareToDM (:219) stashes that fabricated card and opens a real conversation, so it can be sent to another person.",
-  "evidence": "TerminalBottomBar.tsx:875 const PNL_TOTAL = { sol: 34.1, pct: 18.4 }; :1405 cur = sel===null?PNL_TOTAL:PNL_POSITIONS[sel]; :1512 onClick={()=>setSaved(true)}; :1536/:1544 setPosted(\"quote\"/\"repost\") with no network call.",
-  "source": "launchpad",
-  "sources": [
-   "launchpad",
-   "mock-gating"
-  ]
- },
- {
-  "severity": "P1",
   "title": "Decks drawer Diamond marketplace confirms a purchase that never happened",
   "file": "src/components/liveroom/decks/DecksDrawer.tsx",
   "line": 3275,
   "scenario": "Any viewer in a real room opens the Decks drawer's \u25c6 tab, taps Buy on a collectible, sees a SOL price breakdown (\"You pay X SOL / Seller receives \u2026\") and presses \"Confirm purchase\". The screen returns \"Purchased! <tier> #<serial> is now in your collection\" with a check badge and the grid card flips to \"Owned\" \u2014 but the provider is mounted onchainLive={false}, so buy() only debits play money. No transaction, no NFT. Every sibling action in the same file was made honest (swap says \"no trade was made\", :3043); this one was missed.",
   "evidence": "DecksDrawer.tsx:3071-3074 `<DiamondAccountProvider initialSolBalance={DIAMOND_MARKET.solBalance} onchainLive={false}>`; :127 `const DIAMOND_MARKET = demoDiamondMarket()` (module scope, ungated). DiamondAccountProvider.tsx:171 `walletConnected = onchainLive ? \u2026 : true` and :191 returns the demo balance, so canAfford is true and Confirm is enabled.",
   "source": "liveroom"
- },
- {
-  "severity": "P1",
-  "title": "Group DM messages render with no sender identity \u2014 group chats are unreadable",
-  "file": "src/components/messages/ConversationThread.tsx",
-  "line": 542,
-  "evidence": "MessageBubbleRow renders only `{hasText && <TextBubble body={m.body} fromMe={fromMe}/>}` plus a timestamp \u2014 no sender avatar or name anywhere. The thread page (messages/[id]/page.tsx:64) mounts this same component for isGroup conversations; `others` is used only in the header's \"N members\" title.",
-  "scenario": "In a 3+ member group DM, every incoming message from every participant renders as an identical left-aligned gray bubble with no name or avatar. When Alice and Bob both reply, the viewer cannot tell who wrote which message \u2014 the group-chat feature shipped in the DM build is functionally unusable for following a multi-party conversation.",
-  "source": "misc-surfaces",
-  "verdict": "REFUTED",
-  "finalSeverity": "P1",
-  "verifyReason": "verifier died",
-  "unverified_note": "verifier fleet died on spend limit"
- },
- {
-  "severity": "P1",
-  "title": "Prediction-market and token-modal chat manufacture comments every 9s on real markets",
-  "file": "src/components/prediction-markets/MarketChatNewsPanel.tsx",
-  "line": 212,
-  "scenario": "A user opens a real OPEN prediction market (PredictionPageRightRail.tsx:121/133, MarketViewV2.tsx:212) or any token detail modal in voice/trading view (ModalRightColumn.tsx:483 renders LiveChatBody, the DEFAULT chat style). The panel seeds comments under invented handles (\"nightshade\", \"voltage\") and a setInterval appends another every 9s, so a market with zero real discussion looks actively debated next to its Yes/No buy form. Neighbours in the same rail gate their fixtures, and LivePredictionCard.tsx:1554 gates the identical mock chat behind DEMO_MODE.",
-  "evidence": "MarketChatNewsPanel.tsx:212-231 seeds from CHAT_SEED_COMMENTS_BY_CATEGORY + CHAT_USERNAMES; :286 `const id = setInterval(() => {...}, 9_000)` appending sim- messages; grep DEMO_MODE MarketChatNewsPanel.tsx = 0 hits. Compare LivePredictionCard.tsx:1554 `if (DEMO_MODE) {` around the same pools.",
-  "source": "mock-gating"
- },
- {
-  "severity": "P2",
-  "title": "Founder dashboard labels the Super Chat split 39%/61% while the values are the real 75%/25%",
-  "file": "src/app/(app)/admin/page.tsx",
-  "line": 369,
-  "scenario": "The Revenue tiles sum SuperChat.creatorAmountCents / platformAmountCents (page.tsx:150-151), written from splitSuperChatCents() at 75/25. A $1,000 month renders \"Creator / Affiliate 39% \u2192 $750\" beside \"Platform 61% \u2192 $250\". 39/61 is the affiliate referral rate, not the Super Chat split, and the SuperChatAnalytics panel on the SAME admin page says \"75% share routed out\" / \"25% to treasury\". The operator gets two contradictory splits on one screen and a label understating creator payout by 36 points.",
-  "evidence": "admin/page.tsx:369 `label=\"Creator / Affiliate 39%\"`, :375 `label=\"Platform 61%\"`; src/lib/super-chats-shared.ts:43 `export const SUPER_CHAT_CREATOR_PCT = 75;` :44 `SUPER_CHAT_PLATFORM_PCT = 25`; admin/SuperChatAnalytics.tsx:145 \"75% share routed out\", :158 \"25% to treasury\".",
-  "source": "pages-shell"
  },
  {
   "severity": "P2",
@@ -78,33 +25,6 @@
   "scenario": "A real signed-in creator with no indexed TokenLaunch rows opens /dashboard. loadLaunches returns [], so the page falls through to getDashboardDemo() and DashboardView renders the sample WOJAK/other launches. The \"My launches\" section headers carry a Demo chip, but the KPI row above does not: \"Launches 2 / 1 live / 1 graduated\", \"Combined mcap $1.2M\" and \"24h volume\" are computed from the demo rows and shown unlabelled, so the creator's headline numbers describe tokens they never launched.",
   "evidence": "dashboard/page.tsx:127-131 `const data = rows.length > 0 ? {...demo, launches: rows.map(mapLaunch), demo: false} : demo;`; DashboardView.tsx:100-125 KpiTile \"Launches\"/\"Combined mcap\"/\"24h volume\" derive from data.launches with no `preview` flag (only \"Creator earnings\" passes preview); lib/dashboard/demo.ts:15-30 WOJAK marketCapUsd 1_240_000.",
   "source": "mock-gating"
- },
- {
-  "severity": "P2",
-  "title": "Bounty-heart diamond mint is capped per bounty, not per user, so green diamonds can be farmed at scale",
-  "file": "src/app/api/bagwork/bounties/[id]/heart/route.ts",
-  "line": 38,
-  "scenario": "Each heart mints 1 real greenDiamond to the hearter and 1 to the poster (l.67-88); greenDiamonds are the Vault currency (500 = one real cNFT scan) and the DIAMONDS auction currency. The 1-hour cooldown is keyed on (bountyId, userId) (l.38-42), bounding hearts per bounty, not per account, and the route never checks bounty status/escrowStatus so UNFUNDED drafts count. Two colluding accounts (one with a $18 Matrix sub) create bounties at the 15-per-10-min cap and cross-heart every id, reaching thousands of diamonds/hour each - several free real cNFT awards per hour.",
-  "evidence": "l.38-42 `prisma.bountyHeart.findFirst({ where: { bountyId: id, userId: user.id }, ... })` - cooldown scoped to one bounty. l.82/88 `data: { greenDiamonds: { increment: posterCredit.credited } }` and `{ increment: hearterCredit.credited }`. Only guard is l.33 `bounty.posterUserId === user.id` (self-heart). Create cap: bagwork/bounties/route.ts:142 max 15 per 10 min.",
-  "source": "api-security"
- },
- {
-  "severity": "P2",
-  "title": "Bounty redeem reports every DB failure as terminal 409 ALREADY_SETTLED",
-  "file": "src/app/api/bagwork/bounties/[id]/redeem/route.ts",
-  "line": 145,
-  "scenario": "Winner redeems an on-chain-funded bounty; verifyBountyProgramTx has already confirmed the release tx (money moved). The DB transaction then hits any transient error (connection drop, deadlock, timeout) and the catch-all returns 409 ALREADY_SETTLED \u2014 identical to the genuine already-redeemed response. Claim stays APPROVED, winnersPaid never increments, the bounty never COMPLETES, and the payout is missing from Top Earners. The client is told the state is terminal so it stops retrying, even though a retry would heal it. Only P2002 on payoutTxSig warrants 409.",
-  "evidence": "} catch (err) {\n  if (err.message === \"ALREADY_SETTLED\") return 409;\n  console.error(\"[bagwork/redeem] settle failed:\", ...);\n  return NextResponse.json({ error: \"ALREADY_SETTLED\" }, { status: 409 });  // any error \u2192 terminal 409",
-  "source": "api-correctness"
- },
- {
-  "severity": "P2",
-  "title": "GET /api/launchpad/whitelist/check is an unauthenticated wallet-address to @handle deanonymization oracle",
-  "file": "src/app/api/launchpad/whitelist/check/route.ts",
-  "line": 89,
-  "scenario": "The route is public (no auth, no rate limit, stated at l.16). For any mint whose launch has whitelistBondingCurve=true it resolves ?wallet= to a User via embeddedWalletAddress OR walletAddress and returns that user's handle in the body (l.89) whether or not the wallet is on the list. An attacker first creates their own gated launch (POST /api/launchpad/metadata, kind PUMP_MAX + whitelistBondingCurve), then iterates arbitrary Solana addresses against ?mint=<theirs>&wallet=<target>, bulk-mapping every Sigma user's trading wallet to their public handle.",
-  "evidence": "l.60-65 `prisma.user.findFirst({ where: { OR: [{embeddedWalletAddress: wallet}, {walletAddress: wallet}] }, select: { id: true, username: true } })`; l.74 `const buyerUsername = user.username.toLowerCase();`; l.83-90 `return NextResponse.json({ ...decideWhitelistGate({gated:true, buyerUsername, onList: !!entry}), username: buyerUsername })`. Header l.15-16: \"Public + read-only - no auth\".",
-  "source": "api-security"
  },
  {
   "severity": "P2",
@@ -215,19 +135,6 @@
  },
  {
   "severity": "P2",
-  "title": "Conversation list shows \"No messages yet\" when the inbox fetch fails (no error state, no retry)",
-  "file": "src/components/messages/ConversationList.tsx",
-  "line": 63,
-  "evidence": "`load` ends with `.catch(() => setLoading(false))` and the non-OK path stores `d.conversations ?? []`; render then hits `if (convos.length === 0)` \u2192 the \"No messages yet / Start a conversation\u2026\" empty state. Same failure-\u2260-empty class the fix-loop closed for the thread (OPEN-DECISIONS #56) but never applied to the list.",
-  "scenario": "A user with existing DM threads opens /messages on a flaky connection (or /api/conversations returns 500). The fetch fails, convos stays [], and the sidebar tells them \"No messages yet\" with onboarding copy \u2014 their real conversations appear deleted, with no retry affordance short of a full reload. The realtime inbox re-load can never fire either, since viewerId only arrives from the same failed fetch.",
-  "source": "misc-surfaces",
-  "verdict": "REFUTED",
-  "finalSeverity": "P2",
-  "verifyReason": "verifier died",
-  "unverified_note": "verifier fleet died on spend limit"
- },
- {
-  "severity": "P2",
   "title": "Media-only 'Save to drafts' is a dead-end: server 400s EMPTY_DRAFT, UI says 'Try again' forever",
   "file": "src/components/post/CreatePostModal.tsx",
   "line": 279,
@@ -246,19 +153,6 @@
   "line": 86,
   "evidence": "patch()/handleDelete rely on router.refresh(), but /feed rows live in FeedTabs client state (FeedTabs.tsx:106 useState(seededForYou), rendered 548-566) which never reconciles with refreshed server props. PostCard reads body/pinnedAt/promotionalLabel from those stale objects; the promo toggle sends !props.promotionalLabel (line 233) off the stale prop.",
   "scenario": "Author edits their fresh post from the For You feed (within the 10-min window): PATCH succeeds but the feed keeps showing the pre-edit body until a full reload \u2014 the edit looks broken. After 'Add promotional label' succeeds, reopening the \u22ee still says 'Add promotional label'; clicking again re-sends true, so the label can never be removed from the feed surface. Server-rendered surfaces (profile, post detail) refresh correctly \u2014 only the client-paginated feed is wrong.",
-  "source": "social-core",
-  "verdict": "REFUTED",
-  "finalSeverity": "P2",
-  "verifyReason": "verifier died",
-  "unverified_note": "verifier fleet died on spend limit"
- },
- {
-  "severity": "P2",
-  "title": "DEMO_MODE For You mock posts miss the fixture guard: hearts/bookmarks/reposts flash on then roll back",
-  "file": "src/components/post/PostCard.tsx",
-  "line": 321,
-  "evidence": "isFixturePost only matches '__fake_' ids, but DEMO_MODE seeds the feed with MOCK_FOR_YOU_POSTS whose ids are 'p_fy_1'\u2026 (lib/mock-content.ts:234; seeded FeedTabs.tsx:96-101). Engagement writes hit /api/posts/p_fy_1/like etc., fail (no Post row) and trigger the optimistic rollback (347-353, 296-299, 399-402). The guard's own comment (316-320) names this exact symptom as the bug it fixed.",
-  "scenario": "On any demo build, a signed-in user hearts, bookmarks, or reposts a seeded For You post: the control lights, the count bumps, then ~a round-trip later it silently reverts \u2014 the 'hearts don't work' report the __fake_ guard fixed for profile fixtures, reproduced on the main feed's demo seed. Same for Set Reminder on the mock stream post (st_ronan_1 \u2192 404 \u2192 rollback). Demo-mode surface only; production feeds serve real rows and are unaffected.",
   "source": "social-core",
   "verdict": "REFUTED",
   "finalSeverity": "P2",
@@ -348,24 +242,6 @@
   "scenario": "/welcome sits in the (app) group, so AppShell mounts LeftSidebar + MainColumn + dock around it (no path exception in AppShell). The page is authored as a standalone screen \u2014 min-h-screen centred main, 112px SigmaMark lockup \u2014 deliberately matched to /login and /signup, which live in (auth) with no layout at all. Signup's own comment says the three screens should read as one branded sequence, but the third is the only one wrapped in nav chrome, and its min-h-screen inside MainColumn's padded column adds page scroll. Every new user hits this right after signup.",
   "evidence": "welcome/page.tsx:63 `<main className=\"min-h-screen flex items-center justify-center px-6 py-10 bg-ink-900\">` under src/app/(app)/, wrapped by (app)/layout.tsx:141 `<AppShell \u2026>`; AppShell.tsx:214/259 render LeftSidebar + MainColumn unconditionally; signup/page.tsx:321 `router.replace(`/welcome?handle=\u2026&fresh=1`)`.",
   "source": "pages-shell"
- },
- {
-  "severity": "P3",
-  "title": "Merch PATCH returns 500 instead of 404 for an unknown item id",
-  "file": "src/app/api/merch/[id]/route.ts",
-  "line": 34,
-  "scenario": "An admin edits a merch item while a second admin (or the same admin in another tab) deletes it. `merchItem.update({ where: { id } })` has no existence check and no try/catch \u2192 P2025 \u2192 unhandled 500; the admin sees an opaque server error instead of 'item no longer exists'. The sibling DELETE at line 51 already handles this with `.catch(() => {})`, and drafts/[id] + orgs/[slug]/members/[memberId] use the scoped updateMany + count-0 \u2192 404 pattern.",
-  "evidence": "const item = await prisma.merchItem.update({ where: { id }, data });  // no findUnique, no catch \u2192 P2025 500",
-  "source": "api-correctness"
- },
- {
-  "severity": "P3",
-  "title": "Pinning a post clears the previous pin before a write that can fail, losing pin state",
-  "file": "src/app/api/posts/[id]/route.ts",
-  "line": 141,
-  "scenario": "Author pins post B from the \u22ee menu. The handler first `updateMany`s away the pin on post A, then `update`s post B. If B was deleted in another tab between the findUnique guard at line 96 and this write, the update throws P2025 with no catch \u2192 500 \u2014 but the updateMany already committed. The profile now shows NO pinned post (A unpinned, B never pinned) and the UI reports only a generic failure. The two writes need to be one transaction, or the update should run first.",
-  "evidence": "await prisma.post.updateMany({ where: { authorId: user.id, pinnedAt: { not: null } }, data: { pinnedAt: null } });\nconst updated = await prisma.post.update({ where: { id }, data: { pinnedAt: new Date() } });  // unguarded P2025",
-  "source": "api-correctness"
  },
  {
   "severity": "P3",
