@@ -21,6 +21,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Heart, MessageCircle, Repeat2, SendHorizontal } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { DEMO_MODE } from "@/lib/demoMode";
 import {
   type LivePredictionCardData,
 } from "./LivePredictionCard";
@@ -208,10 +209,14 @@ export function LiveChatBody({
     };
     const now = Date.now();
     const out: ChatMessage[] = [];
-    const comments =
-      CHAT_SEED_COMMENTS_BY_CATEGORY[market.category] ??
-      CHAT_SEED_COMMENTS_BY_CATEGORY.GENERAL ??
-      [];
+    // Seeded "traders" saying seeded things about a REAL market, under
+    // invented handles, refreshed on an interval — indistinguishable from
+    // genuine discussion of a market people have money on. Demo seam only.
+    const comments = !DEMO_MODE
+      ? []
+      : CHAT_SEED_COMMENTS_BY_CATEGORY[market.category] ??
+        CHAT_SEED_COMMENTS_BY_CATEGORY.GENERAL ??
+        [];
     comments.forEach((c, i) => {
       const username =
         CHAT_USERNAMES[Math.floor(rand() * CHAT_USERNAMES.length)];
@@ -278,9 +283,13 @@ export function LiveChatBody({
   // the DOM doesn't grow unbounded over long-lived sessions.
   useEffect(() => {
     const comments =
-      CHAT_SEED_COMMENTS_BY_CATEGORY[market.category] ??
-      CHAT_SEED_COMMENTS_BY_CATEGORY.GENERAL ??
-      [];
+      // Demo seam only — see the seed above. With no comments the interval
+      // below never starts, so a real market's chat stays genuine.
+      !DEMO_MODE
+        ? []
+        : CHAT_SEED_COMMENTS_BY_CATEGORY[market.category] ??
+          CHAT_SEED_COMMENTS_BY_CATEGORY.GENERAL ??
+          [];
     if (comments.length === 0) return;
     let i = 0;
     const id = setInterval(() => {

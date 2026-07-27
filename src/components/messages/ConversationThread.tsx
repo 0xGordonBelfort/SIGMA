@@ -387,6 +387,7 @@ export function ConversationThread({
                   // divider's own my-3 already provides the gap.
                   newGroup={it.newGroup && threadItems[i - 1]?.kind !== "divider"}
                   groupEnd={it.groupEnd}
+                  isGroup={isGroup}
                 />
               )
             )}
@@ -544,11 +545,15 @@ function MessageBubbleRow({
   fromMe,
   newGroup,
   groupEnd,
+  isGroup = false,
 }: {
   m: Message;
   fromMe: boolean;
   newGroup: boolean;
   groupEnd: boolean;
+  /** Group threads label who sent each message — a 1:1 thread doesn't need
+   *  it (there is only one other person). */
+  isGroup?: boolean;
 }) {
   const card =
     m.attachment && m.attachment.type === "pnl_card" ? m.attachment : null;
@@ -588,6 +593,15 @@ function MessageBubbleRow({
           fromMe ? "items-end" : "items-start"
         )}
       >
+        {/* Group threads carry no sender identity otherwise — every
+            participant's messages rendered identically, so a group chat was
+            unreadable. Shown once per run of consecutive messages, and never
+            for your own (they're already right-aligned). */}
+        {isGroup && !fromMe && newGroup && (
+          <span className="px-1 text-[11px] font-bold text-ink-300">
+            {m.sender.displayName ?? m.sender.username}
+          </span>
+        )}
         {hasText && <TextBubble body={m.body} fromMe={fromMe} />}
         {card && <PnlCardBubble card={card} fromMe={fromMe} />}
       </div>
