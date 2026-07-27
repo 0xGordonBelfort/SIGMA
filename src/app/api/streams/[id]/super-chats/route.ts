@@ -122,6 +122,22 @@ export async function POST(
   const platformWallet = process.env.SOLANA_TREASURY_ADDRESS ?? null;
   const charityWallet = (stream as any).charityWalletAddress ?? null;
 
+  // Destination check moved UP (was ~line 248, i.e. AFTER superChat.create).
+  // A stream with no configured receiver wallet had a PENDING SuperChat row
+  // written first and then 500'd, orphaning a row that could never resolve —
+  // it just sat in the sender's history as a tip that never happened.
+  // Nothing is persisted until we know where the money would go.
+  {
+    const dest =
+      body.recipient === "CHARITY" ? charityWallet : creatorWallet;
+    if (!dest || (body.recipient === "HOST" && !platformWallet)) {
+      return NextResponse.json(
+        { error: "NO_RECEIVER_WALLET_CONFIGURED" },
+        { status: 500 }
+      );
+    }
+  }
+
   // Reject CHARITY tips when the stream has no charity wallet configured —
   // a UI-side guard already hides the toggle, but defense in depth.
   if (body.recipient === "CHARITY" && !charityWallet) {
@@ -243,6 +259,9 @@ export async function POST(
   // payload path.
   const usdcDestination =
     body.recipient === "CHARITY" ? charityWallet! : creatorWallet;
+  // Backstop only — the same condition is checked before the row is created
+  // (see above). Retained so a future refactor that moves the create earlier
+  // still can't hand the client a null destination.
   if (!usdcDestination || (body.recipient === "HOST" && !platformWallet)) {
     return NextResponse.json(
       { error: "NO_RECEIVER_WALLET_CONFIGURED" },

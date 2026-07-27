@@ -267,6 +267,16 @@ export function CreatePostModal({
    *  are what a draft restores today. On failure the sheet stays open
    *  with an inline error so the user's content is never lost. */
   async function saveDraft() {
+    // Drafts persist body + quote refs only — there is no media column, so a
+    // media-only composer POSTed, got 400 EMPTY_DRAFT, and the UI showed
+    // "Couldn't save the draft. Try again." forever: retrying could never
+    // succeed. Say what's actually wrong instead of looping the user.
+    if (!body.trim() && !quotedPost && !quotedLaunch && media.length > 0) {
+      setDraftError(
+        "Drafts can't hold photos or video yet — add a caption to save this as a draft, or post it now."
+      );
+      return;
+    }
     setSavingDraft(true);
     setDraftError(null);
     try {
