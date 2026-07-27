@@ -32,6 +32,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
+import { rateLimit, rateLimited } from "@/lib/rateLimit";
 
 export const dynamic = "force-dynamic";
 
@@ -42,6 +43,18 @@ export async function POST() {
   } catch {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
+
+  // Every claim PERMANENTLY consumes a pre-ground vanity mint (claimedBy set,
+  // secretKey nulled — irreversible), and each row costs ~20-25 min of
+  // single-core CPU to regrind. Without a limit one signed-in account could
+  // loop this endpoint and drain the pool, leaving every other user's launch
+  // failing at step 1 with 503 POOL_EMPTY for days. A real launch claims one
+  // mint, so a handful per hour is far above legitimate use.
+  const gate = rateLimit(`mint:grinded:${user.id}`, {
+    max: 5,
+    windowMs: 60 * 60 * 1000,
+  });
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   // Atomic claim — single Postgres CTE that picks the oldest
   // available row, locks it (SKIP LOCKED so two parallel requests

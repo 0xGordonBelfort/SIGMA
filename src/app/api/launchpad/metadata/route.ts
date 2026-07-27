@@ -27,6 +27,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
+import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import { degenWindowMs } from "@/lib/launchpad/degen";
 import { parseHandleList } from "@/lib/launchpad/whitelist";
 import { generateAgentDepositAddress } from "@/lib/launchpad/agent";
@@ -97,6 +98,18 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
+
+  // Each accepted POST upserts a PENDING TokenLaunch (+ a Community row), and
+  // GET /api/launchpad/live returns PENDING rows newest-first — so an
+  // unbounded loop here fills the public presale feed and the dock module
+  // with fabricated coin cards, burying every genuine pending launch.
+  // requireUser alone is NOT a rate limit (the header comment used to claim
+  // it was). A real creator saves a draft a handful of times.
+  const gate = rateLimit(`launchpad:metadata:${user.id}`, {
+    max: 30,
+    windowMs: 10 * 60 * 1000,
+  });
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   let body: MetadataPostBody;
   try {
@@ -277,6 +290,32 @@ export async function POST(req: Request) {
   const agentDepositAddress = agentOn
     ? existing?.agentDepositAddress ?? generateAgentDepositAddress()
     : null;
+
+  // The regex + "ends with sigma" checks above only constrain the SHAPE of
+  // the string — any base58-looking value ending in "sigma" passed. Require
+  // that the mint was actually claimed from the grinder pool BY THIS USER, so
+  // launches can't be conjured for arbitrary addresses (and can't be created
+  // against another creator's claimed mint).
+  // Editing a row you already own stays allowed even if its mint predates
+  // pool tracking — otherwise this check would lock creators out of their own
+  // existing drafts.
+  const ownsExisting = existing?.createdById === user.id;
+  const claimed = ownsExisting
+    ? null
+    : await prisma.grindedMint.findUnique({
+        where: { publicKey: body.mint },
+        select: { claimedBy: true },
+      });
+  if (!ownsExisting && (!claimed || claimed.claimedBy !== user.id)) {
+    return NextResponse.json(
+      {
+        error: "MINT_NOT_CLAIMED",
+        message:
+          "Claim a mint from /api/mint/grinded before saving launch metadata.",
+      },
+      { status: 403 }
+    );
+  }
 
   try {
     const row = await prisma.tokenLaunch.upsert({
