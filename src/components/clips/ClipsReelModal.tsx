@@ -80,8 +80,11 @@ function shapeClip(c: ApiClip): MockClip {
     // hit the real APIs instead of degrading to a local-only toggle.
     postId: c.postId ?? undefined,
     title: c.title,
+    // Same rule as /clips: never substitute a random stock photo for a real
+    // clip's poster. Demo seam only.
     thumbnailUrl:
-      c.thumbnailUrl ?? `https://picsum.photos/seed/clip-${c.id}/640/360`,
+      c.thumbnailUrl ??
+      (DEMO_MODE ? `https://picsum.photos/seed/clip-${c.id}/640/360` : null),
     videoUrl: c.videoUrl,
     durationSec: c.durationSec ?? 0,
     views: c.views,

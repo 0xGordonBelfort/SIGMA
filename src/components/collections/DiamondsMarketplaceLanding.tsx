@@ -431,14 +431,22 @@ export function DiamondsMarketplaceLanding({
   const [aRows, setARows] = useState<AuctionVM[]>(() =>
     DEMO_MODE ? demoAuctions() : []
   );
+  // True while the rail is showing the DEMO_MODE seed rather than rows that
+  // came back from /api/auctions — drives the "sample data" hint below.
+  const [aRowsAreDemo, setARowsAreDemo] = useState(DEMO_MODE);
   useEffect(() => {
     let cancelled = false;
     fetch("/api/auctions")
       .then((r) => (r.ok ? r.json() : null))
       .then((d: { auctions?: AuctionVM[] } | null) => {
         if (cancelled || !d?.auctions) return;
-        if (d.auctions.length > 0) setARows(d.auctions);
-        else if (!DEMO_MODE) setARows([]);
+        if (d.auctions.length > 0) {
+          setARows(d.auctions);
+          setARowsAreDemo(false);
+        } else if (!DEMO_MODE) {
+          setARows([]);
+          setARowsAreDemo(false);
+        }
       })
       .catch(() => {});
     return () => {
@@ -615,7 +623,11 @@ export function DiamondsMarketplaceLanding({
       </div>
 
       {/* ── Auctions rail — the very bottom, Diamonds-rail size ── */}
-      <SectionHead title="Auctions" hint="live bidding · sample data" onLeft={scroll(auctionRail, -368)} onRight={scroll(auctionRail, 368)} />
+      {/* The hint used to read "sample data" unconditionally, but this rail
+          fetches REAL /api/auctions rows with real money on them (demo rows
+          only appear as the DEMO_MODE seed when the API returns none) — so it
+          told users a live auction they could bid on was fake. Derived now. */}
+      <SectionHead title="Auctions" hint={aRowsAreDemo ? "live bidding · sample data" : "live bidding"} onLeft={scroll(auctionRail, -368)} onRight={scroll(auctionRail, 368)} />
       <div ref={auctionRail} className="flex gap-3.5 overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {[...auctions, ...auctions, ...auctions, ...auctions].map((a, i) => (
           <AuctionCueCard key={`${a.id}-${Math.floor(i / Math.max(auctions.length, 1))}`} auction={a} onOpenAuctions={onOpenAuctions} />
