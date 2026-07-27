@@ -1,3 +1,11 @@
+// ⚠️ DEAD CODE — NOT MOUNTED ANYWHERE (verified 2026-07-27: the only
+// references are comments in PumpMaxActionModal). Do NOT revive as-is: the
+// buy path below calls sigma.buy() with no minTokensOut, so it defaults to
+// 0n and accepts ANY tokens out — an unguarded, fully sandwichable trade.
+// PumpMaxActionModal inherited that shape from here and it was fixed there;
+// apply the same slippage guard (quoteBuy → applySlippage → minTokensOut)
+// before this file is used again.
+
 "use client";
 
 // LaunchActionPanel — Contribute (presale) / Buy (live) action
