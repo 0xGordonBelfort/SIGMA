@@ -16,6 +16,7 @@
 // No LiveKit connection — tiles fall back to avatar/initials.
 
 import { useEffect, useRef, useState } from "react";
+import { DEMO_MODE } from "@/lib/demoMode";
 import type { MobileHost } from "@/components/stream/MobileLiveLayout";
 import type { UserBadge } from "@/components/org/BadgeIcon";
 import {
@@ -613,11 +614,21 @@ export function NewLiveRoomPreview({
   const [followingHost, setFollowingHost] = useState(false);
   // Demo host profile figures surfaced in the Host Info modal (diamond PTS
   // total + receive wallets). Local so Fast Refresh always re-evaluates it.
-  const HOST_INFO_DEMO = {
-    points: 128_400,
-    walletAddress: "8sX2kQ9mVnQ4rT7pZ1cLbW3hJ6yD5fA2gN0uE8sHkRq",
-    charityWalletAddress: "So1anaG1veF0rGoodC4useV4u1tPubKey11111111111",
-  };
+  // These addresses are INVENTED. Rendering them with copy buttons in a
+  // real room invites an audience member to send SOL to a wallet nobody
+  // controls, so outside DEMO_MODE there is no address to copy — the Host
+  // Info modal falls back to "not shared" (see the modal's null handling).
+  const HOST_INFO_DEMO = DEMO_MODE
+    ? {
+        points: 128_400,
+        walletAddress: "8sX2kQ9mVnQ4rT7pZ1cLbW3hJ6yD5fA2gN0uE8sHkRq",
+        charityWalletAddress: "So1anaG1veF0rGoodC4useV4u1tPubKey11111111111",
+      }
+    : {
+        points: 0,
+        walletAddress: null as string | null,
+        charityWalletAddress: null as string | null,
+      };
   // The host's camera for the solo VideoPanel (shown when nobody else is on
   // video) reads the SAME source of truth as their grid tile — cameraOnIds —
   // so toggling it in either view stays in sync across the solo↔grid switch.

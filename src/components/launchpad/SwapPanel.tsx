@@ -16,6 +16,7 @@ import {
   Settings2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { getSigmaPools } from "./liquidityMock";
 import {
   getPriorityFee,
@@ -107,6 +108,43 @@ export function SwapPanel({
   initialFrom?: string;
   initialTo?: string;
 } = {}) {
+  // This panel is a PREVIEW: `useSwapTokens` hardcodes balances (4.218 SOL /
+  // 820.5 USDC) and quotes non-SOL pairs from synthPrice(), and doSwap() below
+  // resolves a setTimeout into "Swapped" without ever building a transaction.
+  // No swap router is wired in this repo. Rather than show invented balances
+  // and confirm a trade that never happened, production gets an honest
+  // unavailable state that points at the REAL per-token swap (SimpleSwapPanel,
+  // which executes through useTokenTrade and returns a signature).
+  if (!DEMO_MODE) return <SwapUnavailable />;
+  return <SwapPreview initialFrom={initialFrom} initialTo={initialTo} />;
+}
+
+/** Honest production state for the Terminal's Swap tab. */
+function SwapUnavailable() {
+  return (
+    <div className="flex justify-center px-1 pb-8 pt-2">
+      <div className="w-full max-w-[460px] rounded-2xl border border-ink-700 bg-ink-900/60 p-6 text-center">
+        <h2 className="text-[16px] font-black tracking-tight text-white">Swap</h2>
+        <p className="mt-2 text-[12.5px] leading-relaxed text-ink-300">
+          Token-to-token routing isn&apos;t live yet, so this tab can&apos;t
+          quote or execute a swap.
+        </p>
+        <p className="mt-2 text-[12.5px] leading-relaxed text-ink-400">
+          You can still trade any Sigma token now — open it from the DEX or
+          Trenches board and use the Buy / Sell panel on its token page.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+function SwapPreview({
+  initialFrom,
+  initialTo,
+}: {
+  initialFrom?: string;
+  initialTo?: string;
+}) {
   const tokens = useSwapTokens();
   const byKey = useMemo(() => new Map(tokens.map((t) => [t.key, t])), [tokens]);
 
