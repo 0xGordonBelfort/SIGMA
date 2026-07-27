@@ -843,6 +843,15 @@ const WALLETS = [
 ];
 
 function WalletsDrawer() {
+  // WALLETS is invented: made-up KOL names, truncated addresses and PnL
+  // figures, presented as tracked smart money. Demo seam only.
+  if (!DEMO_MODE) {
+    return (
+      <div className="px-2 py-6 text-center text-[11px] text-ink-500">
+        Wallet tracking isn&apos;t live yet.
+      </div>
+    );
+  }
   return (
     <div className="space-y-1">
       {WALLETS.map((w) => (
@@ -2417,6 +2426,17 @@ const NEWS = [
 ];
 
 function NewsDrawer() {
+  // NEWS is invented: fabricated headlines attributed to REAL outlets
+  // (The Block, Cointelegraph, DL News, Decrypt) with invented timestamps.
+  // Putting words in named publications' mouths is the worst shape this
+  // could take, so it is strictly a demo seam.
+  if (!DEMO_MODE) {
+    return (
+      <div className="px-2 py-6 text-center text-[11px] text-ink-500">
+        No news feed connected yet.
+      </div>
+    );
+  }
   return (
     <div className="space-y-1">
       {NEWS.map((n) => (
