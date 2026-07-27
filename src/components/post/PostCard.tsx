@@ -44,7 +44,7 @@ import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
 import { reactionSourceFromPost } from "@/lib/reaction-sources";
 import { seedFrom } from "@/lib/cuecards/seeds";
 import type { ReactionSourceClip } from "@/lib/clip-studio";
-import { tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
+import { CuePill, tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
 import {
   TimelineLaunchCard,
   TimelineMarketCard,
@@ -1329,9 +1329,9 @@ export function LiveSpaceCardOverlay({
               : "absolute inset-0 bg-gradient-to-br from-ink-700 to-ink-900"
           }
         />
-        <span className="absolute left-4 top-4 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-ink-600 text-ink-200 text-[10px] font-extrabold tracking-wider">
-          Upcoming
-        </span>
+        {/* Canonical CuePill (top-right, pulse dot) — was a bespoke
+            top-LEFT chip, the one live-space pill off the V15 grammar. */}
+        <CuePill label="Upcoming" />
       </div>
 
       <div className="mt-3 flex flex-col gap-2">
