@@ -635,7 +635,10 @@ export interface MockClip {
    *  which have no Post row to reference. */
   postId?: string;
   title: string;
-  thumbnailUrl: string;
+  /** null when a real clip has no stored poster — consumers fall back to the
+   *  <video> element's own first frame rather than substituting unrelated
+   *  stock imagery. */
+  thumbnailUrl: string | null;
   /** Public sample MP4 used by the sidebar Clips reel. The
    *  `<video poster>` attribute falls back to thumbnailUrl if the
    *  network can't reach the sample bucket. */

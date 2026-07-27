@@ -29,6 +29,7 @@ import {
   type ReactNode,
   type MouseEvent as ReactMouseEvent,
 } from "react";
+import { DEMO_MODE } from "@/lib/demoMode";
 import {
   CandlestickChart,
   ArrowLeftRight,
@@ -124,7 +125,14 @@ const DEX_TOKENS = [SIGMA_TOKEN, ..._fair];
 const PRESALES = activePresales();
 // The real demo Diamond Marketplace (12 collectibles + market stats). Client-safe
 // (types-only import); the drawer's ◆ tab renders these + the real buy flow.
+// demoDiamondMarket() is fixture inventory with a fixture SOL balance, and
+// the in-drawer buy flow's demo branch just debits that local balance and
+// marks the bundle owned — then renders "Purchased! … is now in your
+// collection." No listing is bought and nothing enters the user's wallet.
+// Demo seam only; outside demo the drawer says so and points at /diamonds,
+// which runs the real market.
 const DIAMOND_MARKET = demoDiamondMarket();
+const DIAMOND_MARKET_LIVE = DEMO_MODE;
 
 interface DeckMarket {
   id: string;

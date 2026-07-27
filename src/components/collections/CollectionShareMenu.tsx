@@ -111,9 +111,11 @@ function ActiveMenu({ collection: c }: { collection: CollectionVM }) {
   }
 
   function videoOverlay() {
-    // Preview stand-in: the real wiring rides the Live Room overlay pipeline
-    // (broadcast control — host/co-host gated on the room side).
-    flash("Overlay queued for your Live Room");
+    // The overlay pipeline isn't wired from this menu yet. Reporting
+    // "Overlay queued for your Live Room" claimed a broadcast action had been
+    // scheduled when nothing happened at all — the user would go looking for
+    // it in their room. Say what is true instead.
+    flash("Video Overlay isn't available from here yet");
   }
 
   function openReact() {

@@ -55,7 +55,13 @@ async function realClips(): Promise<MockClip[]> {
   return rows.map((c) => ({
     id: c.id,
     title: c.title,
-    thumbnailUrl: c.thumbnailUrl ?? `https://picsum.photos/seed/clip-${c.id}/640/360`,
+    // A real clip with no thumbnail used to fall back to a RANDOM Lorem
+    // Picsum stock photo, presented as that clip's own poster frame. Demo
+    // seam only — outside demo the player renders its own poster from the
+    // video instead of showing unrelated stock imagery.
+    thumbnailUrl:
+      c.thumbnailUrl ??
+      (DEMO_MODE ? `https://picsum.photos/seed/clip-${c.id}/640/360` : null),
     videoUrl: c.videoUrl,
     durationSec: c.durationSec ?? 0,
     views: c.views,
