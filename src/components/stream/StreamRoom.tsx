@@ -191,7 +191,29 @@ export function StreamRoom({
     };
   }, [streamId, isHost]);
 
-  if (error) return <div className="p-8 text-red-400">Error: {error}</div>;
+  // The token route answers gated rooms with a bare CODE. Printing it raw
+  // gave anyone opening a shared /streams/[id] link a dead end reading
+  // "Error: SUBSCRIBER_ONLY" — no explanation and no way forward, on the
+  // room's canonical URL. Map the codes the route actually returns; anything
+  // unrecognised still shows the raw value for debugging.
+  if (error) {
+    const friendly =
+      error === "SUBSCRIBER_ONLY"
+        ? "This space is for the host's subscribers."
+        : error === "ACCESS_REQUEST_REQUIRED"
+          ? "This space is request-only — ask the host for access to listen."
+          : error === "TOKEN_GATE_FAILED"
+            ? "You need the required token in your wallet to enter this space."
+            : null;
+    return (
+      <div className="p-8 text-center">
+        <p className="font-bold text-white">
+          {friendly ? "Can't join this space" : "Couldn't join this space"}
+        </p>
+        <p className="mt-2 text-sm text-ink-400">{friendly ?? `Error: ${error}`}</p>
+      </div>
+    );
+  }
   if (!token) return <div className="p-8 text-ink-400">Connecting…</div>;
 
   return (
