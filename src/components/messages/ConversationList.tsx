@@ -49,6 +49,7 @@ export function ConversationList({
 }) {
   const [convos, setConvos] = useState<Conversation[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
   const [viewerId, setViewerId] = useState<string | null>(null);
 
   const load = useCallback(
@@ -56,11 +57,18 @@ export function ConversationList({
       fetch("/api/conversations")
         .then((r) => r.json())
         .then((d) => {
+          setLoadError(false);
           setConvos(d.conversations ?? []);
           if (d.viewerId) setViewerId(d.viewerId);
           setLoading(false);
         })
-        .catch(() => setLoading(false)),
+        // A failed inbox fetch used to land on the same empty state as a
+        // genuinely empty inbox — "No messages yet" with no error and no
+        // retry — so a user with unread DMs was told they had none.
+        .catch(() => {
+          setLoadError(true);
+          setLoading(false);
+        }),
     []
   );
 
@@ -115,6 +123,28 @@ export function ConversationList({
     return (
       <div className="px-6 py-10 text-center text-[13px] text-ink-500">
         No conversations match “{query}”.
+      </div>
+    );
+  }
+
+  // Distinguish "your inbox is empty" from "we couldn't load your inbox".
+  if (loadError && convos.length === 0) {
+    return (
+      <div className="px-6 py-16 text-center">
+        <p className="mb-1 font-bold text-white">Couldn&apos;t load messages</p>
+        <p className="mb-4 text-sm text-ink-400">
+          Something went wrong reaching your inbox.
+        </p>
+        <button
+          type="button"
+          onClick={() => {
+            setLoading(true);
+            void load();
+          }}
+          className="rounded-xl border border-ink-600 px-4 py-2 text-sm font-bold text-white transition hover:bg-white/5"
+        >
+          Try again
+        </button>
       </div>
     );
   }
