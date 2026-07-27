@@ -89,15 +89,6 @@
  },
  {
   "severity": "P3",
-  "title": "/video zeroes every engagement count and the viewer's liked state",
-  "file": "src/app/(app)/video/page.tsx",
-  "line": 34,
-  "scenario": "The page hand-builds PostCardData with no `counts` and no `viewer` (the Prisma query includes only `bookmarks` \u2014 no likes/reposts/_count). PostCard then falls back to zeros and liked:false, so a video post with 500 likes and 40 replies renders 0/0/0 with an unfilled heart even for a viewer who liked it. This is the exact defect the audit already fixed on /bookmarks by moving to shapePosts; /video kept the bespoke shape. P3 only because no href to /video exists anywhere in src \u2014 it is reachable only by typed URL.",
-  "evidence": "video/page.tsx:34-71 emits id/body/type/createdAt/bookmarked/author/audience/gated/gate/media only; PostCard.tsx:238 `const initialCounts = post.counts ?? { likes: 0, comments: 0, bookmarks: 0, reposts: 0 };` and :232 `const initial = post.viewer ?? { liked: false, \u2026 }`. Contrast bookmarks/page.tsx:36-40.",
-  "source": "pages-shell"
- },
- {
-  "severity": "P3",
   "title": "Post-signup /welcome renders inside the full app shell it was designed to replace",
   "file": "src/app/(app)/welcome/page.tsx",
   "line": 63,
