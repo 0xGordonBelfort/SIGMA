@@ -102,6 +102,32 @@ export const getCurrentUser = cache(async () => {
   return user;
 });
 
+/**
+ * True when a VALID Supabase session exists but the app row is frozen.
+ *
+ * getCurrentUser() returns null for both "signed out" and "frozen", which
+ * made the two indistinguishable — and that produced a lockout loop:
+ * (app)/layout redirected the frozen user to /login, and the middleware
+ * bounced them straight back to /feed because the Supabase session was still
+ * valid. Callers use this to route frozen users somewhere terminal instead.
+ */
+export async function isFrozenSession(): Promise<boolean> {
+  try {
+    const supabase = await createClient();
+    const {
+      data: { user: authUser },
+    } = await supabase.auth.getUser();
+    if (!authUser) return false;
+    const row = await prisma.user.findUnique({
+      where: { supabaseId: authUser.id },
+      select: { frozenAt: true },
+    });
+    return Boolean(row?.frozenAt);
+  } catch {
+    return false;
+  }
+}
+
 export async function requireUser() {
   const user = await getCurrentUser();
   if (!user) throw new Error("UNAUTHORIZED");

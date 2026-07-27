@@ -329,7 +329,13 @@ export async function getGatedPostIds(
     });
     for (const r of rows) set.add(r.id);
   } catch {
-    /* feeds call this — degrade to empty */
+    // FAIL CLOSED. This set drives redaction of SUBSCRIBERS-only posts, so
+    // returning an empty set on error meant "nothing is gated" — a transient
+    // query failure silently served every creator's PAID post body and media
+    // to everyone. Treating the whole candidate list as gated over-redacts a
+    // page in that rare case (recoverable, and visible to the user), which is
+    // strictly better than giving paid content away irreversibly.
+    for (const id of postIds) set.add(id);
   }
   return set;
 }

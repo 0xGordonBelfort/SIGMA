@@ -1,7 +1,7 @@
 import { AppShell } from "@/components/nav/AppShell";
 import { TerminalModeProvider } from "@/components/nav/TerminalModeContext";
 import { CalloutRewardToaster } from "@/components/launchpad/CalloutRewardToaster";
-import { getCurrentUser } from "@/lib/auth";
+import { getCurrentUser, isFrozenSession } from "@/lib/auth";
 import { isAdminUser, getFounderUser } from "@/lib/admin";
 import { getBadgesForUser } from "@/lib/badges";
 import { computePointsForUser } from "@/lib/points";
@@ -34,6 +34,14 @@ export default async function AppLayout({
 }) {
   const user = await getCurrentUser();
   if (!user) {
+    // A frozen account keeps a VALID Supabase session, so sending it to
+    // /login deadlocked: the middleware bounces /login back to /feed while a
+    // session exists, and this layout bounces /feed back to /login because
+    // getCurrentUser() reports frozen users as signed out. Route them to the
+    // terminal /frozen page instead (neither protected nor an auth route, so
+    // nothing redirects it) where they can actually sign out.
+    if (await isFrozenSession()) redirect("/frozen");
+
     // Preserve the destination. The middleware only appends ?next= for its
     // own protectedPaths list (/feed, /streams, /profile, /settings), so a
     // shared link to any OTHER (app) route — /posts/[id], /diamonds,
