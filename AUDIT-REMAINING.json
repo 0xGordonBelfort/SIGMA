@@ -1,19 +1,6 @@
 [
  {
   "severity": "P2",
-  "title": "Media-only 'Save to drafts' is a dead-end: server 400s EMPTY_DRAFT, UI says 'Try again' forever",
-  "file": "src/components/post/CreatePostModal.tsx",
-  "line": 279,
-  "evidence": "saveDraft sends body: body.trim() || null with no media and no quote refs; POST /api/drafts (route.ts:44-46) 400s EMPTY_DRAFT when all three are null. Every non-401 failure maps to 'Couldn't save the draft. Try again.' (285-291). The footer button (629) and close-confirmation sheet (701) are both enabled for media-only composes because isDirty counts media (241).",
-  "scenario": "User attaches photos/videos, types no text, taps close \u2192 'Save your post?' \u2192 'Save to drafts': it errors 'Couldn't save the draft. Try again.' and retrying fails identically every time \u2014 the 400 is deterministic, not transient. Their only exits are Cancel or 'Delete post'; the media cannot be saved and is lost on close, behind an error message that misrepresents a permanent rejection as a retryable one.",
-  "source": "social-core",
-  "verdict": "REFUTED",
-  "finalSeverity": "P2",
-  "verifyReason": "verifier died",
-  "unverified_note": "verifier fleet died on spend limit"
- },
- {
-  "severity": "P2",
   "title": "Feed never reflects post edits or \u22ee moderation changes \u2014 stale props mislabel toggles",
   "file": "src/components/post/PostActionsMenu.tsx",
   "line": 86,
@@ -33,14 +20,5 @@
   "scenario": "/welcome sits in the (app) group, so AppShell mounts LeftSidebar + MainColumn + dock around it (no path exception in AppShell). The page is authored as a standalone screen \u2014 min-h-screen centred main, 112px SigmaMark lockup \u2014 deliberately matched to /login and /signup, which live in (auth) with no layout at all. Signup's own comment says the three screens should read as one branded sequence, but the third is the only one wrapped in nav chrome, and its min-h-screen inside MainColumn's padded column adds page scroll. Every new user hits this right after signup.",
   "evidence": "welcome/page.tsx:63 `<main className=\"min-h-screen flex items-center justify-center px-6 py-10 bg-ink-900\">` under src/app/(app)/, wrapped by (app)/layout.tsx:141 `<AppShell \u2026>`; AppShell.tsx:214/259 render LeftSidebar + MainColumn unconditionally; signup/page.tsx:321 `router.replace(`/welcome?handle=\u2026&fresh=1`)`.",
   "source": "pages-shell"
- },
- {
-  "severity": "P3",
-  "title": "Super Chat creates a PENDING row before validating the USDC destination, then 500s",
-  "file": "src/app/api/streams/[id]/super-chats/route.ts",
-  "line": 246,
-  "scenario": "A viewer sends a USDC super chat where the host has no payout wallet and SOLANA_TREASURY_ADDRESS is unset. `superChat.create` already wrote a PENDING row at line 178; only then does line 246 find no destination and return NO_RECEIVER_WALLET_CONFIGURED with status 500. The viewer gets a hard error and an orphan PENDING SuperChat row is left behind on every attempt \u2014 those rows never reach the confirm route, so they accumulate and skew PENDING-based operator reporting. Destination resolution (lines 116-123) is pure reads and could run before the insert.",
-  "evidence": "const superChat = await prisma.superChat.create({ ..., status: \"PENDING\" });   // line 178\nif (!usdcDestination || ...) return NextResponse.json({ error: \"NO_RECEIVER_WALLET_CONFIGURED\" }, { status: 500 });  // line 246",
-  "source": "api-correctness"
  }
 ]
