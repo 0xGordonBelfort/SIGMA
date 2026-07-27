@@ -53,19 +53,6 @@
   "unverified_note": "verifier fleet died on spend limit"
  },
  {
-  "severity": "P2",
-  "title": "sendBountyTx loses broadcast signature on confirm failure; fund retry re-signs, deposit orphaned",
-  "file": "src/lib/bagwork/escrow.ts",
-  "line": 397,
-  "evidence": "sendBountyTx broadcasts (line 393) then awaits confirmTransaction (397); a post-broadcast confirm rejection throws without exposing the signature. PostBountyModal.tsx:354 sets sentSig/localStorage only after return, so its catch marks the failure retryable and re-signs; BagWorkPageLayout.tsx:229 writes its redeem/cancel stash only after return. Other money modals hoist the sig pre-confirm.",
-  "scenario": "Poster funds a bounty; the deposit broadcasts, then confirmTransaction rejects on a websocket drop while the tx lands anyway. The signature is lost, /escrow/confirm never runs, depositTxSig stays null (row UNFUNDED). Retry funding re-signs and fails preflight with a raw already-in-use error; funds sit in the on-chain vault while the bounty never goes live, and Cancel deletes the row with no refund, orphaning the escrow until the 30-90d permissionless refund is cranked manually. Same cause leaves a paid redeem stuck APPROVED with a misleading approval error.",
-  "source": "commerce",
-  "verdict": "REFUTED",
-  "finalSeverity": "P2",
-  "verifyReason": "verifier died",
-  "unverified_note": "verifier fleet died on spend limit"
- },
- {
   "severity": "P3",
   "title": "Post-signup /welcome renders inside the full app shell it was designed to replace",
   "file": "src/app/(app)/welcome/page.tsx",
