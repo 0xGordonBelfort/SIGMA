@@ -23,6 +23,7 @@
 // when the production widget URL is finalized.
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { DEMO_MODE } from "@/lib/demoMode";
 import dynamic from "next/dynamic";
 import { generateCandles } from "@/lib/charts/generateCandles";
 
@@ -194,7 +195,15 @@ function TokenSearch({
     return () => document.removeEventListener("mousedown", onDoc);
   }, [open]);
 
-  const results = useMemo(() => searchFakePumpFunTokens(query, 6), [query]);
+  // searchFakePumpFunTokens is the DEV-ONLY directory: REAL mints (BONK,
+  // WIF…) carrying HARDCODED prices. Picking one here persists + broadcasts
+  // it, so every viewer sees a stale fixture price rendered as live market
+  // data. Demo seam only — outside demo the picker returns nothing and the
+  // empty state below says the directory isn't wired.
+  const results = useMemo(
+    () => (DEMO_MODE ? searchFakePumpFunTokens(query, 6) : []),
+    [query]
+  );
 
   // When a non-host is in the room they see the selected-token chip but
   // the input is disabled — only the creator can swap the chart target.

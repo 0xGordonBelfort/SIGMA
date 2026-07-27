@@ -10030,7 +10030,12 @@ function UserProfileSheet({
                 don't 404 against fake post ids. */}
             <div className="px-4 pt-3 pb-4">
               {profile ? (
-                profile.posts.length === 0 ? (
+                // The MOCK_PROFILE_POSTS fallback attributes invented posts
+                // (with invented like/reply/repost counts) to whoever's PFP
+                // was tapped — including REAL accounts that simply have no
+                // posts yet. That puts words in a real user's mouth, so it is
+                // demo-only; a real empty profile now says it's empty.
+                profile.posts.length === 0 && DEMO_MODE ? (
                   <div className="space-y-2">
                     {MOCK_PROFILE_POSTS.map((p) => (
                       <SheetPostCard
@@ -10049,6 +10054,12 @@ function UserProfileSheet({
                         forceProfileNav
                       />
                     ))}
+                  </div>
+                ) : profile.posts.length === 0 ? (
+                  // Real account with nothing posted yet — say so rather than
+                  // render an empty slab (or, as before, invented posts).
+                  <div className="rounded-xl border border-ink-700 bg-ink-800/60 px-3 py-6 text-center text-[12px] text-ink-400">
+                    No posts yet.
                   </div>
                 ) : (
                   <div className="space-y-2">

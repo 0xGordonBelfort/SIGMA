@@ -7,9 +7,11 @@
 // through its existing `initialDraft` prop (which already PATCHes instead of
 // creating a second row). Deleting hits DELETE /api/drafts/[id].
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { FileText, Loader2, Trash2 } from "lucide-react";
 import { CreatePostModal } from "@/components/post/CreatePostModal";
+import type { PostCardData } from "@/components/post/PostCard";
+import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import { formatRelative } from "@/lib/utils";
 
 export interface DraftRow {
@@ -25,6 +27,46 @@ export function DraftsList({ initialDrafts }: { initialDrafts: DraftRow[] }) {
   const [editing, setEditing] = useState<DraftRow | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Rehydrated quote context for the draft being edited. Without this the
+  // composer opened with no embed, couldn't be submitted (canSubmit needs a
+  // body or media), and publishing produced a plain post — the quote the user
+  // saved was gone. Fetched from the same endpoints the timeline uses.
+  const [quotedPost, setQuotedPost] = useState<PostCardData | null>(null);
+  const [quotedLaunch, setQuotedLaunch] = useState<FakeSigmaLaunch | null>(null);
+
+  useEffect(() => {
+    if (!editing) {
+      setQuotedPost(null);
+      setQuotedLaunch(null);
+      return;
+    }
+    const { quotedPostId, quotedLaunchMint } = editing;
+    if (!quotedPostId && !quotedLaunchMint) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        if (quotedPostId) {
+          const r = await fetch(`/api/posts/${quotedPostId}`);
+          if (r.ok && !cancelled) {
+            const d = await r.json();
+            setQuotedPost((d.post ?? d) as PostCardData);
+          }
+        } else if (quotedLaunchMint) {
+          const r = await fetch(`/api/launchpad/${quotedLaunchMint}`);
+          if (r.ok && !cancelled) {
+            const d = await r.json();
+            setQuotedLaunch((d.launch ?? d) as FakeSigmaLaunch);
+          }
+        }
+      } catch {
+        // Leave the quote unresolved — the composer still opens, and the
+        // no-clobber guard in saveDraft keeps the stored ref intact.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [editing]);
 
   async function remove(id: string) {
     setDeletingId(id);
@@ -108,6 +150,8 @@ export function DraftsList({ initialDrafts }: { initialDrafts: DraftRow[] }) {
           open
           onClose={() => setEditing(null)}
           initialDraft={{ id: editing.id, body: editing.body ?? "" }}
+          quotedPost={quotedPost}
+          quotedLaunch={quotedLaunch}
           onCreated={() => {
             // Posted from the draft — drop it from the list.
             setDrafts((d) => d.filter((x) => x.id !== editing.id));
