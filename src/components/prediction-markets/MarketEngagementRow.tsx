@@ -149,6 +149,28 @@ export function MarketEngagementRow({
   const [diamondBump, setDiamondBump] = useState(0);
   const diamondCount = seedDiamonds(market.id) + diamondBump;
   const repostBtnRef = useRef<HTMLDivElement>(null);
+  // Viewport gate (perf, 2026-07-26): a feed of quoted market cards used
+  // to open one Supabase channel + one engagement GET PER MOUNTED CARD,
+  // visible or not. The row now hydrates and subscribes only while on
+  // screen (±200px preload); scrolling away tears the channel down and
+  // re-entering refetches, so a long feed holds a handful of
+  // connections instead of dozens. Counts keep their last-known values
+  // while off screen.
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [onScreen, setOnScreen] = useState(false);
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") {
+      setOnScreen(true); // no observer support — behave as before
+      return;
+    }
+    const io = new IntersectionObserver(
+      ([e]) => setOnScreen(e.isIntersecting),
+      { rootMargin: "200px" }
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
   const shareBtnRef = useRef<HTMLDivElement>(null);
   // 📣 Call feedback toast — { tone, text }. Auto-dismisses.
   const [callNotice, setCallNotice] = useState<{
@@ -168,7 +190,9 @@ export function MarketEngagementRow({
 
   // Hydrate user-specific active state on mount. Counts come back
   // too — if they drifted from the bundled payload, server wins.
+  // (Deferred until the row is on screen — see the viewport gate.)
   useEffect(() => {
+    if (!onScreen) return;
     let cancelled = false;
     (async () => {
       try {
@@ -196,13 +220,14 @@ export function MarketEngagementRow({
     return () => {
       cancelled = true;
     };
-  }, [market.slug]);
+  }, [market.slug, onScreen]);
 
   // Realtime — bump counts when ANY user engages. Same channel
   // the activity stream + bet route use, so one subscription per
   // mounted card covers everything.
   const supabase = useMemo(() => createClient(), []);
   useEffect(() => {
+    if (!onScreen) return; // viewport gate — no channel while off screen
     const channel = supabase
       .channel(`prediction-market:${market.slug}`)
       .on("broadcast", { event: "engagement:updated" }, ({ payload }) => {
@@ -213,7 +238,7 @@ export function MarketEngagementRow({
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [market.slug, supabase]);
+  }, [market.slug, supabase, onScreen]);
 
   // Outside-tap closes both the repost dropdown and the share
   // dropdown. Single listener pair handles both menus.
@@ -493,6 +518,7 @@ export function MarketEngagementRow({
   return (
     <>
       <div
+        ref={rootRef}
         className={cn(
           "flex items-center",
           // "cluster" packs the icons into a tight, content-width group

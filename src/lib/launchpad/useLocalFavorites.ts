@@ -60,7 +60,14 @@ function writeStorage(set: Set<string>): void {
     // setState mid-handler, which surfaced a React "Cannot update a component
     // while rendering a different component" warning. The fresh value is
     // already written above, so listeners still read the latest state.
-    queueMicrotask(() => window.dispatchEvent(new CustomEvent(SYNC_EVENT)));
+    // The event CARRIES the fresh list (perf, 2026-07-26): with N hook
+    // mounts on a grid page, a detail-less event made every instance
+    // re-read + JSON.parse localStorage per star. Listeners now take the
+    // payload directly; only the cross-tab native "storage" event still
+    // re-parses (it has to — the write happened in another tab).
+    queueMicrotask(() =>
+      window.dispatchEvent(new CustomEvent<string[]>(SYNC_EVENT, { detail: arr }))
+    );
   } catch {
     /* ignore quota / private-mode errors — the UI degrades to
        "favorites don't persist" rather than crashing */
@@ -93,15 +100,31 @@ export function useLocalFavorites(): FavoritesApi {
   // keep every mounted hook reading the same source of truth.
   useEffect(() => {
     if (typeof window === "undefined") return;
+    // Skip the setState when nothing actually changed — a sync echo on
+    // a page of 30 rows otherwise re-renders all of them for no reason.
+    const apply = (next: Set<string>) =>
+      setMints((prev) =>
+        prev.size === next.size && [...next].every((m) => prev.has(m))
+          ? prev
+          : next
+      );
     function refresh() {
-      setMints(readStorage());
+      apply(readStorage());
+    }
+    function onSync(e: Event) {
+      const detail = (e as CustomEvent<string[]>).detail;
+      if (Array.isArray(detail)) {
+        apply(new Set(detail.slice(0, MAX_FAVORITES)));
+      } else {
+        refresh(); // legacy detail-less dispatch — fall back to a read
+      }
     }
     refresh();
     window.addEventListener("storage", refresh);
-    window.addEventListener(SYNC_EVENT, refresh);
+    window.addEventListener(SYNC_EVENT, onSync);
     return () => {
       window.removeEventListener("storage", refresh);
-      window.removeEventListener(SYNC_EVENT, refresh);
+      window.removeEventListener(SYNC_EVENT, onSync);
     };
   }, []);
 

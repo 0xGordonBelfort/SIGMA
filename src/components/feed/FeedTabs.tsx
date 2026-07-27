@@ -22,7 +22,7 @@
 // trending module. The Live grid lives on /streams + the dock.)
 //
 // Keyboard- and swipe-friendly across all three tabs.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Compass, Loader2, Play, RotateCw } from "lucide-react";
 import { PostCard, PostCardData } from "@/components/post/PostCard";
@@ -163,6 +163,21 @@ export function FeedTabs({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab]);
+
+  // Pinned delete handlers — PostCard is memoized, so these must be
+  // referentially stable (functional setState, no deps).
+  const handleForYouDeleted = useCallback(
+    (deletedId: string) =>
+      setForYouItems((cur) =>
+        cur.filter((x) => x.kind !== "post" || x.post.id !== deletedId)
+      ),
+    []
+  );
+  const handleFollowingDeleted = useCallback(
+    (deletedId: string) =>
+      setFollowingPosts((cur) => cur.filter((x) => x.id !== deletedId)),
+    []
+  );
 
   async function loadForYou() {
     if (forYouCursor === null || forYouDone || forYouLoading) return;
@@ -536,13 +551,7 @@ export function FeedTabs({
                     key={item.post.id}
                     post={item.post}
                     viewerUserId={viewerUserId}
-                    onDeleted={(deletedId) =>
-                      setForYouItems((cur) =>
-                        cur.filter(
-                          (x) => x.kind !== "post" || x.post.id !== deletedId
-                        )
-                      )
-                    }
+                    onDeleted={handleForYouDeleted}
                   />
                 ) : (
                   <DiscoveryCard key={item.id} item={item} />
@@ -553,11 +562,7 @@ export function FeedTabs({
                   key={p.id}
                   post={p}
                   viewerUserId={viewerUserId}
-                  onDeleted={(deletedId) =>
-                    setFollowingPosts((cur) =>
-                      cur.filter((x) => x.id !== deletedId)
-                    )
-                  }
+                  onDeleted={handleFollowingDeleted}
                 />
               ))}
 

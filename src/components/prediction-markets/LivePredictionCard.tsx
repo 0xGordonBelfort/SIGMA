@@ -1585,13 +1585,30 @@ function LiveActivityScroll({
   }, [marketId, category, recentActivity]);
 
   const [head, setHead] = useState(0);
+  // Viewport gate (perf, 2026-07-26): a feed can mount dozens of these
+  // cards, and each ticker used to hold its own 3.5s interval whether or
+  // not the card was anywhere near the screen. The rotation now runs only
+  // while the ticker is visible — off-screen cards freeze on their last
+  // frame and resume when scrolled back in.
+  const tickerRef = useRef<HTMLDivElement>(null);
+  const [onScreen, setOnScreen] = useState(false);
   useEffect(() => {
-    if (pool.length < 4) return;
+    const el = tickerRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") {
+      setOnScreen(true); // no observer support — behave as before
+      return;
+    }
+    const io = new IntersectionObserver(([e]) => setOnScreen(e.isIntersecting));
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+  useEffect(() => {
+    if (pool.length < 4 || !onScreen) return;
     const id = setInterval(() => {
       setHead((h) => (h + 1) % pool.length);
     }, 3500);
     return () => clearInterval(id);
-  }, [pool.length]);
+  }, [pool.length, onScreen]);
 
   if (pool.length === 0) return null;
   const visibleCount = Math.min(3, pool.length);
@@ -1601,7 +1618,10 @@ function LiveActivityScroll({
   }
 
   return (
-    <div className="rounded-lg bg-black/55 backdrop-blur-sm border border-white/8 px-2.5 py-2 space-y-1">
+    <div
+      ref={tickerRef}
+      className="rounded-lg bg-black/55 backdrop-blur-sm border border-white/8 px-2.5 py-2 space-y-1"
+    >
       <div className="flex items-center gap-1.5 text-[9px] uppercase font-extrabold tracking-wider text-white/55">
         <span className="relative flex h-1.5 w-1.5">
           <span className="absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75 animate-ping" />
